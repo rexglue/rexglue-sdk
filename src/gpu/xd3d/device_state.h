@@ -436,6 +436,10 @@ struct StateManager::Impl {
   bool viewport_dirty = true;
   bool streams_dirty = true;
   bool scissor_enable = false;
+  // The viewport of the last GetDrawState.
+  DrawCallState::HostViewport host_viewport{};
+  bool apply_transform = false;
+  u64 viewport_list_number = 0;
   std::array<std::optional<u32>, kernel::xd3d::kTextureCount> min_mip_levels{};
   std::array<std::optional<u32>, kernel::xd3d::kTextureCount> max_mip_levels{};
   void SetDefaultViewport();
@@ -445,10 +449,12 @@ struct StateManager::Impl {
 };
 
 struct DrawCall;
+struct PendingDraw;
 
 // False for a primitive type that is drawn as a list of converted indices.
 bool GetDirectTopology(xenos::PrimitiveType type, nri::Topology& topology);
 nri::Topology GetListTopology(xenos::PrimitiveType type);
+i32 ScaleCoordinate(i32 value, f32 scale, u32 limit);
 
 struct DrawManager::Impl {
   explicit Impl(DrawManager& owner);
@@ -459,6 +465,9 @@ struct DrawManager::Impl {
   bool BindTargets(CommandList& list) const;
   void MarkAllDirty();
   bool Draw(const DrawCall& call);
+  // The draw that DrawWithState records, null outside of it.
+  PendingDraw* pending = nullptr;
+  bool RecordDraw(const PendingDraw& draw, const DrawCallState& state);
   /** Clears the bound targets that the flags select, the whole of them with no area. */
   void ClearTargets(std::span<const kernel::xd3d::Rect> areas, u32 flags,
                     const nri::Color32f& color, f64 z, u32 stencil);
@@ -475,7 +484,8 @@ struct DrawManager::Impl {
   HostTexture* last_target = nullptr;
   HostTexture* last_resolved = nullptr;
   bool drew_since_swap = false;
-  bool UpdateSharedConstants(const DrawCallState& state, const ViewportState& viewport);
+  bool UpdateSharedConstants(const DrawCallState& state, f32 scale_x, f32 scale_y,
+                             bool apply_transform);
   bool BindConstants(CommandList& list);
   bool RunFullscreenPass(CommandList& list, const FullscreenPass& pass);
   bool RunCopyPass(CommandList& list, const ResolveCopy& copy);

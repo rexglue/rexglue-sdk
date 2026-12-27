@@ -49,6 +49,44 @@ u32 ClampExtent(u32 start, u32 extent, u32 limit) {
   return std::min(extent, limit - start);
 }
 
+DrawCallState::HostViewport MakeHostViewport(const kernel::xd3d::Viewport& title,
+                                             const kernel::xd3d::Rect* scissor, bool transform,
+                                             const HostTexture& target) {
+  DrawCallState::HostViewport viewport{};
+  if (transform) {
+    viewport.x = static_cast<f32>(u32{title.x}) * target.scale_x;
+    viewport.y = static_cast<f32>(u32{title.y}) * target.scale_y;
+    viewport.width = static_cast<f32>(u32{title.width}) * target.scale_x;
+    viewport.height = static_cast<f32>(u32{title.height}) * target.scale_y;
+    viewport.min_depth = title.min_z;
+    viewport.max_depth = title.max_z;
+  } else {
+    viewport.width = static_cast<f32>(target.info.width);
+    viewport.height = static_cast<f32>(target.info.height);
+    viewport.max_depth = 1.0f;
+  }
+  const u32 width = target.info.width;
+  const u32 height = target.info.height;
+  const i32 width_limit = static_cast<i32>(width);
+  const i32 height_limit = static_cast<i32>(height);
+  const auto round = [](f32 value) { return static_cast<i32>(std::lround(value)); };
+  viewport.scissor_left = std::clamp(round(viewport.x), 0, width_limit);
+  viewport.scissor_top = std::clamp(round(viewport.y), 0, height_limit);
+  viewport.scissor_right = std::clamp(round(viewport.x + viewport.width), 0, width_limit);
+  viewport.scissor_bottom = std::clamp(round(viewport.y + viewport.height), 0, height_limit);
+  if (scissor != nullptr) {
+    viewport.scissor_left =
+        std::max(viewport.scissor_left, ScaleCoordinate(scissor->left, target.scale_x, width));
+    viewport.scissor_top =
+        std::max(viewport.scissor_top, ScaleCoordinate(scissor->top, target.scale_y, height));
+    viewport.scissor_right =
+        std::min(viewport.scissor_right, ScaleCoordinate(scissor->right, target.scale_x, width));
+    viewport.scissor_bottom =
+        std::min(viewport.scissor_bottom, ScaleCoordinate(scissor->bottom, target.scale_y, height));
+  }
+  return viewport;
+}
+
 }  // namespace
 
 StateManager::Impl::Impl(StateManager& owner) : owner(owner) {}
@@ -510,7 +548,7 @@ u32 StateManager::GetIndices() {
   return device.IsRunning() ? GetImpl().indices : 0;
 }
 
-DrawCallState StateManager::GetDrawState() {
+DrawCallState StateManager::GetDrawState() const {
   DrawCallState draw{};
   RenderDevice& render_device = GetRenderDevice();
   RenderDevice::Impl& device = render_device.GetImpl();
@@ -518,10 +556,17 @@ DrawCallState StateManager::GetDrawState() {
   const kernel::xd3d::DeviceRegisters* registers =
       device.IsRunning() ? render_device.GetRegisters() : nullptr;
   if (registers == nullptr) {
-    draw.skip_draw = true;
     return draw;
   }
-  const Impl& impl = GetImpl();
+  Impl& impl = GetImpl();
+  HostTexture* target = GetHostRenderTarget(0);
+  if (target == nullptr) {
+    target = GetHostDepthTarget();
+  }
+  if (target != nullptr && !target->scale_decided && !target->surface &&
+      !target->from_title_header) {
+    render_device.GetTextureManager().GetImpl().GetAttachment(*target);
+  }
   const auto shadow = [&impl](kernel::xd3d::RenderStateType type) {
     return impl.render_states[static_cast<size_t>(type)];
   };
@@ -624,10 +669,6 @@ DrawCallState StateManager::GetDrawState() {
   draw.alpha_function = color_control.alpha_func;
   draw.alpha_reference = registers->alpha_ref;
 
-  const HostTexture* target = GetHostRenderTarget(0);
-  if (target == nullptr) {
-    target = GetHostDepthTarget();
-  }
   const bool cutout =
       draw.alpha_test && (draw.alpha_function == xenos::CompareFunction::kGreater ||
                           draw.alpha_function == xenos::CompareFunction::kGreaterEqual);
@@ -644,6 +685,23 @@ DrawCallState StateManager::GetDrawState() {
   clip.value = registers->clip_control;
   draw.clip_plane_mask = clip.clip_disable ? 0 : clip.ucp_ena;
   draw.clip_planes = impl.clip_planes;
+
+  if (target != nullptr) {
+    xenos::reg::PA_CL_VTE_CNTL vte{};
+    vte.value = registers->vertex_transform_control;
+    const bool transform = vte.vport_x_scale_ena != 0;
+    const u64 list_number = device.frames.GetListNumber();
+    if (impl.viewport_dirty || impl.targets_dirty || impl.apply_transform != transform ||
+        impl.viewport_list_number != list_number) {
+      impl.host_viewport = MakeHostViewport(
+          impl.viewport, impl.scissor_enable ? &impl.scissor : nullptr, transform, *target);
+      impl.apply_transform = transform;
+      impl.viewport_list_number = list_number;
+      impl.viewport_dirty = false;
+      impl.targets_dirty = false;
+    }
+    draw.viewport = impl.host_viewport;
+  }
   return draw;
 }
 

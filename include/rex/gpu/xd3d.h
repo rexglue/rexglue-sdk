@@ -117,25 +117,6 @@ struct TitleSurfaceInfo {
   const HostTexture* resolve_source;
 };
 
-/** The viewport and scissor of a draw in host pixels. */
-struct ViewportState {
-  f32 x;
-  f32 y;
-  f32 width;
-  f32 height;
-  f32 min_depth;
-  f32 max_depth;
-  i32 scissor_left;
-  i32 scissor_top;
-  i32 scissor_right;
-  i32 scissor_bottom;
-  bool apply_transform; /**< False when the vertex shader writes pixel positions. */
-  u32 target_width;
-  u32 target_height;
-  f32 scale_x; /**< Host pixels for each pixel of the title. */
-  f32 scale_y;
-};
-
 struct BlendState {
   bool enable;
   xenos::BlendFactor source;
@@ -156,8 +137,22 @@ struct StencilFace {
 
 /** The state of one draw, read from the registers of the title. */
 struct DrawCallState {
-  u64 vertex_shader; /**< The hash. Not changed by OverrideDrawState. */
-  u64 pixel_shader;  /**< The hash, 0 without a pixel shader. Not changed by OverrideDrawState. */
+  /** The viewport and scissor in host pixels. */
+  struct HostViewport {
+    f32 x;
+    f32 y;
+    f32 width;
+    f32 height;
+    f32 min_depth;
+    f32 max_depth;
+    i32 scissor_left;
+    i32 scissor_top;
+    i32 scissor_right;
+    i32 scissor_bottom;
+  };
+
+  u64 vertex_shader; /**< The hash of the bound shader. */
+  u64 pixel_shader;  /**< The hash of the bound shader, 0 without a pixel shader. */
   BlendState blend[kernel::xd3d::kRenderTargetCount];
   f32 blend_factor[4];
   bool depth_test;
@@ -181,14 +176,11 @@ struct DrawCallState {
   bool alpha_to_coverage;
   u32 clip_plane_mask; /**< Bit n enables clip_planes[n]. Planes clip only triangles. */
   std::array<std::array<f32, 4>, kernel::xd3d::kClipPlaneCount> clip_planes; /**< In clip space. */
-  bool skip_draw; /**< True skips the draw. */
+  HostViewport viewport; /**< Zero with no bound target. */
 };
 
 /** The sampler of one texture slot of a draw. */
 struct SamplerState {
-  u32 slot;         /**< The slot. Not changed by OverrideSamplerState. */
-  u64 pixel_shader; /**< The hash, 0 without a pixel shader. Not changed by OverrideSamplerState. */
-  HostTexture* texture; /**< The texture in the slot. Not changed by OverrideSamplerState. */
   xenos::ClampMode clamp_x;
   xenos::ClampMode clamp_y;
   xenos::ClampMode clamp_z;
@@ -554,6 +546,11 @@ class REX_GPU_XD3D_API StateManager : public kernel::xd3d::StateManager {
   HostTexture* GetHostRenderTarget(u32 index) const;
   /** Returns the bound depth target, null for none. */
   HostTexture* GetHostDepthTarget() const;
+  /**
+   * Returns the state of the next draw, read from the registers of the title and the bound
+   * targets.
+   */
+  DrawCallState GetDrawState() const;
 
   u32 GetRenderState(kernel::xd3d::RenderStateType state) override;
   void SetRenderState(kernel::xd3d::RenderStateType state, u32 value) override;
@@ -585,10 +582,6 @@ class REX_GPU_XD3D_API StateManager : public kernel::xd3d::StateManager {
 
   Result<void> OnAttachTitle() override;
   void OnDetachTitle() override;
-
- protected:
-  /** Reads the state of a draw from the registers of the title. Called for each draw. */
-  virtual DrawCallState GetDrawState();
 
  private:
   friend class BufferManager;
@@ -651,12 +644,17 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
   void OnDetachTitle() override;
 
  protected:
-  /** Changes the viewport of the next draws. Called after the viewport or a target changed. */
-  virtual void OverrideViewport(ViewportState& viewport);
-  /** Changes the state of a draw. Called for each draw. */
-  virtual void OverrideDrawState(DrawCallState& state);
-  /** Changes the sampler of a slot. Called after its texture, state or the pixel shader changed. */
-  virtual void OverrideSamplerState(SamplerState& sampler);
+  /**
+   * Draws the draw call in progress with a state. Called for each draw on the thread that draws.
+   * The base draws. An override calls the base with a changed state, or returns without the call
+   * to skip the draw. The base can be called once.
+   */
+  virtual void DrawWithState(const DrawCallState& state);
+  /**
+   * Changes the sampler of a slot. Called after the texture of the slot, its sampler state or the
+   * pixel shader changed. The result is used until the next such change.
+   */
+  virtual void OverrideSamplerState(u32 slot, SamplerState& sampler);
   /**
    * Fills the constants that the project added to its shader layout. Called for each draw. The
    * renderer filled its own constants before the call. The targets are not bound yet, so the
@@ -668,11 +666,10 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
   /**
    * Changes the vertices of a DrawVerticesUP or EndVertices call before the upload.
    *
-   * @param source_address The address of the vertices in title memory, 0 for EndVertices.
    * @param vertices The vertices in the byte order of the title.
    */
-  virtual void OverrideVertices(xenos::PrimitiveType type, u32 source_address,
-                                std::span<std::byte> vertices, u32 stride);
+  virtual void OverrideVertices(xenos::PrimitiveType type, std::span<std::byte> vertices,
+                                u32 stride);
 
  private:
   friend class BufferManager;

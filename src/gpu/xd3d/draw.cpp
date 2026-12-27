@@ -37,11 +37,26 @@ struct DrawCall {
   u32 stride = 0;
 };
 
+struct PendingDraw {
+  const VertexDeclarationResource* declaration = nullptr;
+  xenos::PrimitiveType primitive = xenos::PrimitiveType::kTriangleList;
+  nri::Topology topology = nri::Topology::TRIANGLE_LIST;
+  bool indexed = false;
+  u32 count = 0;
+  u32 start = 0;
+  i32 base_vertex = 0;
+  u32 stride = 0;
+  UploadAllocation vertices{};  // stream 0, empty for the bound stream
+  BufferRef indices{};          // empty for a draw without indices
+  nri::IndexType index_type = nri::IndexType::UINT32;
+  u32 index_count = 0;
+  u32 first_index = 0;
+  bool apply_transform = false;
+  bool drawn = false;
+};
+
 struct DrawManagerData {
   u64 list_number = 0;
-  bool viewport_valid = false;
-  bool apply_transform = false;
-  ViewportState viewport{};
   u64 texture_generation = 0;
   u64 transition_count = 0;
   std::array<HostTexture*, kernel::xd3d::kTextureCount> prepared_textures{};
@@ -220,11 +235,6 @@ u32 GetPatternIndexCount(xenos::PrimitiveType type, u32 vertex_count) {
   }
 }
 
-i32 ScaleCoordinate(i32 value, f32 scale, u32 limit) {
-  const i64 scaled = std::lround(static_cast<f32>(value) * scale);
-  return static_cast<i32>(std::clamp<i64>(scaled, 0, limit));
-}
-
 nri::Color32f ToColor(u32 argb) {
   const auto channel = [argb](u32 shift) {
     return static_cast<f32>((argb >> shift) & 0xFF) / 255.0f;
@@ -247,6 +257,11 @@ u32 GetIndexCapacity(std::span<const std::byte> memory, bool wide) {
 
 }  // namespace
 
+i32 ScaleCoordinate(i32 value, f32 scale, u32 limit) {
+  const i64 scaled = std::lround(static_cast<f32>(value) * scale);
+  return static_cast<i32>(std::clamp<i64>(scaled, 0, limit));
+}
+
 DrawManager::Impl::Impl(DrawManager& owner)
     : owner(owner),
       draws(CreateDrawManagerData()),
@@ -256,7 +271,6 @@ DrawManager::Impl::Impl(DrawManager& owner)
 void DrawManager::Impl::MarkAllDirty() {
   constants_dirty = true;
   if (draws != nullptr) {
-    draws->viewport_valid = false;
     draws->texture_generation = 0;
     draws->prepared_textures = {};
   }
@@ -291,7 +305,6 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
   }
   StateManager& state_manager = device.GetStateManager();
   StateManager::Impl& states = state_manager.GetImpl();
-  TextureManager::Impl& textures = device.GetTextureManager().GetImpl();
   BufferManager::Impl& buffers = device.GetBufferManager().GetImpl();
   ShaderManager::Impl& shaders = device.GetShaderManager().GetImpl();
 
@@ -352,7 +365,6 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
   draws->converted_indices.clear();
   nri::Buffer* pattern = nullptr;
   u32 pattern_count = 0;
-  bool wide_converted = true;
   const bool provoking_last = mode.provoking_vtx_last != 0;
   if (convert && call.indexed) {
     draws->indices.resize(call.count);
@@ -408,7 +420,6 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
         cached = std::move(buffer);
       }
       pattern = cached.get();
-      wide_converted = false;
     } else {
       draws->indices.resize(call.count);
       std::iota(draws->indices.begin(), draws->indices.end(), 0u);
@@ -419,24 +430,65 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     return true;
   }
 
-  UploadAllocation upload;
+  PendingDraw draw{.declaration = declaration,
+                   .primitive = primitive,
+                   .topology = topology,
+                   .indexed = call.indexed,
+                   .count = call.count,
+                   .start = call.start,
+                   .base_vertex = call.base_vertex,
+                   .stride = call.stride};
   if (!call.vertices.empty()) {
-    upload = rs.frames.Allocate(static_cast<u32>(call.vertices.size()), 4);
-    if (upload.memory == nullptr) {
+    draw.vertices = rs.frames.Allocate(static_cast<u32>(call.vertices.size()), 4);
+    if (draw.vertices.memory == nullptr) {
       return false;
     }
-    std::memcpy(upload.memory, call.vertices.data(), call.vertices.size());
+    std::memcpy(draw.vertices.memory, call.vertices.data(), call.vertices.size());
   }
+  if (pattern != nullptr) {
+    draw.indices = {pattern, 0};
+    draw.index_type = nri::IndexType::UINT16;
+    draw.index_count = pattern_count;
+  } else if (convert) {
+    const u32 count = static_cast<u32>(draws->converted_indices.size());
+    const UploadAllocation allocation =
+        rs.frames.Allocate(count * static_cast<u32>(sizeof(u32)), sizeof(u32));
+    if (allocation.memory == nullptr) {
+      return false;
+    }
+    std::memcpy(allocation.memory, draws->converted_indices.data(), count * sizeof(u32));
+    draw.indices = allocation.buffer;
+    draw.index_count = count;
+  } else if (call.indexed) {
+    draw.indices = index_data.buffer;
+    draw.index_type = wide ? nri::IndexType::UINT32 : nri::IndexType::UINT16;
+    draw.index_count = call.count;
+    draw.first_index = call.start;
+  }
+  xenos::reg::PA_CL_VTE_CNTL vte{};
+  vte.value = registers->vertex_transform_control;
+  draw.apply_transform = vte.vport_x_scale_ena != 0;
 
-  DrawCallState draw = state_manager.GetDrawState();
-  owner.OverrideDrawState(draw);
-  if (draw.skip_draw) {
-    return false;
-  }
-  if (draw_state::IsPrimitivePolygonal(false, primitive) && draw.cull_front && draw.cull_back) {
+  PendingDraw* const outer = std::exchange(pending, &draw);
+  owner.DrawWithState(state_manager.GetDrawState());
+  pending = outer;
+  return draw.drawn;
+}
+
+bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState& state) {
+  RenderDevice& device = owner.GetRenderDevice();
+  RenderDevice::Impl& rs = device.GetImpl();
+  StateManager& state_manager = device.GetStateManager();
+  const StateManager::Impl& states = state_manager.GetImpl();
+  TextureManager::Impl& textures = device.GetTextureManager().GetImpl();
+  BufferManager::Impl& buffers = device.GetBufferManager().GetImpl();
+  ShaderManager::Impl& shaders = device.GetShaderManager().GetImpl();
+  primitive = draw.primitive;
+  if (draw_state::IsPrimitivePolygonal(false, primitive) && state.cull_front && state.cull_back) {
     return true;
   }
 
+  CommandList* list = nullptr;
   RenderTargets targets;
   u64 list_number = 0;
   const auto reopened = [&] {
@@ -450,7 +502,6 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     list_number = rs.frames.GetListNumber();
     if (list_number != draws->list_number) {
       draws->list_number = list_number;
-      draws->viewport_valid = false;
       draws->texture_generation = 0;
     }
 
@@ -483,10 +534,10 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
       draws->transition_count = list->GetTransitionCount();
     }
 
-    bool clip = draw.clip_plane_mask != 0;
-    if (clip &&
-        (primitive == xenos::PrimitiveType::kRectangleList ||
-         (topology != nri::Topology::TRIANGLE_LIST && topology != nri::Topology::TRIANGLE_STRIP))) {
+    bool clip = state.clip_plane_mask != 0;
+    if (clip && (primitive == xenos::PrimitiveType::kRectangleList ||
+                 (draw.topology != nri::Topology::TRIANGLE_LIST &&
+                  draw.topology != nri::Topology::TRIANGLE_STRIP))) {
       REXGPU_WARN_FIRST(1, "user clip planes do not clip rectangles, lines and points");
       clip = false;
     }
@@ -496,83 +547,30 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
       clip = false;
     }
 
-    const bool transform = [registers] {
-      xenos::reg::PA_CL_VTE_CNTL vte{};
-      vte.value = registers->vertex_transform_control;
-      return vte.vport_x_scale_ena != 0;
-    }();
-    if (!draws->viewport_valid || draws->apply_transform != transform || states.viewport_dirty ||
-        states.targets_dirty) {
-      const HostTexture& target = *targets.GetFirstTarget();
-      ViewportState viewport{};
-      viewport.apply_transform = transform;
-      viewport.target_width = target.info.width;
-      viewport.target_height = target.info.height;
-      viewport.scale_x = target.scale_x;
-      viewport.scale_y = target.scale_y;
-      if (transform) {
-        viewport.x = static_cast<f32>(u32{states.viewport.x}) * target.scale_x;
-        viewport.y = static_cast<f32>(u32{states.viewport.y}) * target.scale_y;
-        viewport.width = static_cast<f32>(u32{states.viewport.width}) * target.scale_x;
-        viewport.height = static_cast<f32>(u32{states.viewport.height}) * target.scale_y;
-        viewport.min_depth = states.viewport.min_z;
-        viewport.max_depth = states.viewport.max_z;
-      } else {
-        viewport.width = static_cast<f32>(target.info.width);
-        viewport.height = static_cast<f32>(target.info.height);
-        viewport.max_depth = 1.0f;
-      }
-      const u32 width = target.info.width;
-      const u32 height = target.info.height;
-      const i32 width_limit = static_cast<i32>(width);
-      const i32 height_limit = static_cast<i32>(height);
-      const auto round = [](f32 value) { return static_cast<i32>(std::lround(value)); };
-      viewport.scissor_left = std::clamp(round(viewport.x), 0, width_limit);
-      viewport.scissor_top = std::clamp(round(viewport.y), 0, height_limit);
-      viewport.scissor_right = std::clamp(round(viewport.x + viewport.width), 0, width_limit);
-      viewport.scissor_bottom = std::clamp(round(viewport.y + viewport.height), 0, height_limit);
-      if (states.scissor_enable) {
-        viewport.scissor_left = std::max(
-            viewport.scissor_left, ScaleCoordinate(states.scissor.left, target.scale_x, width));
-        viewport.scissor_top = std::max(
-            viewport.scissor_top, ScaleCoordinate(states.scissor.top, target.scale_y, height));
-        viewport.scissor_right = std::min(
-            viewport.scissor_right, ScaleCoordinate(states.scissor.right, target.scale_x, width));
-        viewport.scissor_bottom =
-            std::min(viewport.scissor_bottom,
-                     ScaleCoordinate(states.scissor.bottom, target.scale_y, height));
-      }
-      owner.OverrideViewport(viewport);
-      draws->viewport = viewport;
-      draws->apply_transform = transform;
-      draws->viewport_valid = true;
-      states.viewport_dirty = false;
-      states.targets_dirty = false;
-    }
     if (reopened() && attempt == 0) {
       continue;
     }
 
     input = {};
-    input.declaration = declaration;
-    for (const nri::VertexAttributeDesc& attribute : declaration->attributes) {
+    input.declaration = draw.declaration;
+    for (const nri::VertexAttributeDesc& attribute : draw.declaration->attributes) {
       const u32 slot = attribute.streamIndex;
       if (slot >= kernel::xd3d::kStreamCount || input.streams[slot].buffer.buffer != nullptr) {
         continue;
       }
       const StateManager::Impl::Stream& stream = states.streams[slot];
-      if (slot == 0 && upload.memory != nullptr) {
-        input.streams[0] = {.buffer = upload.buffer,
-                            .size = upload.size,
+      if (slot == 0 && draw.vertices.memory != nullptr) {
+        input.streams[0] = {.buffer = draw.vertices.buffer,
+                            .size = draw.vertices.size,
                             .vertex_buffer_slot = 0,
-                            .address = upload.address};
-        input.strides[0] = call.stride;
+                            .address = draw.vertices.address};
+        input.strides[0] = draw.stride;
       } else if (stream.buffer != 0) {
         input.streams[slot] = buffers.GetVertexBinding(stream.buffer, stream.offset);
         input.strides[slot] = stream.stride;
       }
     }
-    input.vertex_index_offset = call.indexed ? call.base_vertex : static_cast<i32>(call.start);
+    input.vertex_index_offset = draw.indexed ? draw.base_vertex : static_cast<i32>(draw.start);
     bool offset_bindings = true;
     for (u32 slot = 0; slot < kernel::xd3d::kStreamCount; ++slot) {
       if (input.streams[slot].buffer.buffer != nullptr &&
@@ -587,7 +585,9 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
       input.vertex_index_offset = 0;
     }
 
-    if (!UpdateSharedConstants(draw, draws->viewport)) {
+    const HostTexture& first_target = *targets.GetFirstTarget();
+    if (!UpdateSharedConstants(state, first_target.scale_x, first_target.scale_y,
+                               draw.apply_transform)) {
       return false;
     }
     if (reopened() && attempt == 0) {
@@ -598,7 +598,7 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
       return false;
     }
 
-    const ViewportState& viewport = draws->viewport;
+    const DrawCallState::HostViewport& viewport = state.viewport;
     const i32 scissor_width = std::max(viewport.scissor_right - viewport.scissor_left, 0);
     const i32 scissor_height = std::max(viewport.scissor_bottom - viewport.scissor_top, 0);
     // Vulkan has no empty viewport.
@@ -619,7 +619,7 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
                       .height = static_cast<nri::Dim_t>(scissor_height)});
 
     ShaderManager::Impl::PipelineDrawInfo draw_info;
-    draw_info.topology = topology;
+    draw_info.topology = draw.topology;
     draw_info.rectangle_list = primitive == xenos::PrimitiveType::kRectangleList;
     draw_info.clip_planes = clip;
     draw_info.strides = input.strides;
@@ -630,21 +630,22 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
       draw_info.depth = targets.depth->format;
     }
     draw_info.sample_count = static_cast<u8>(targets.GetFirstTarget()->info.sample_count);
-    const PipelineKey key = ShaderManager::Impl::MakePipelineKey(draw, *declaration, draw_info);
+    const PipelineKey key =
+        ShaderManager::Impl::MakePipelineKey(state, *draw.declaration, draw_info);
     const nri::Pipeline* pipeline = shaders.GetPipeline(key);
     if (pipeline == nullptr) {
       return false;
     }
     list->SetPipeline(*pipeline);
-    list->SetStencilReference(draw.stencil_reference);
-    list->SetBlendConstants(
-        {draw.blend_factor[0], draw.blend_factor[1], draw.blend_factor[2], draw.blend_factor[3]});
+    list->SetStencilReference(state.stencil_reference);
+    list->SetBlendConstants({state.blend_factor[0], state.blend_factor[1], state.blend_factor[2],
+                             state.blend_factor[3]});
     if (!BindConstants(*list)) {
       return false;
     }
 
     u32 bound = 0;
-    for (const nri::VertexAttributeDesc& attribute : declaration->attributes) {
+    for (const nri::VertexAttributeDesc& attribute : draw.declaration->attributes) {
       const u32 slot = attribute.streamIndex;
       if (slot >= kernel::xd3d::kStreamCount || (bound & (1u << slot)) != 0) {
         continue;
@@ -664,36 +665,15 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     }
 
     const i32 host_base = offset_bindings ? 0 : base;
-    if (convert) {
-      u32 count = pattern_count;
-      BufferRef indices{pattern, 0};
-      if (pattern == nullptr) {
-        count = static_cast<u32>(draws->converted_indices.size());
-        const UploadAllocation allocation =
-            rs.frames.Allocate(count * static_cast<u32>(sizeof(u32)), sizeof(u32));
-        if (allocation.memory == nullptr) {
-          return false;
-        }
-        std::memcpy(allocation.memory, draws->converted_indices.data(), count * sizeof(u32));
-        indices = allocation.buffer;
-      }
-      list->SetIndexBuffer(indices,
-                           wide_converted ? nri::IndexType::UINT32 : nri::IndexType::UINT16);
-      list->DrawIndexed({.indexNum = count,
+    if (draw.indices.buffer != nullptr) {
+      list->SetIndexBuffer(draw.indices, draw.index_type);
+      list->DrawIndexed({.indexNum = draw.index_count,
                          .instanceNum = 1,
-                         .baseIndex = 0,
-                         .baseVertex = host_base,
-                         .baseInstance = {}});
-    } else if (call.indexed) {
-      list->SetIndexBuffer(index_data.buffer,
-                           wide ? nri::IndexType::UINT32 : nri::IndexType::UINT16);
-      list->DrawIndexed({.indexNum = call.count,
-                         .instanceNum = 1,
-                         .baseIndex = call.start,
+                         .baseIndex = draw.first_index,
                          .baseVertex = host_base,
                          .baseInstance = {}});
     } else {
-      list->Draw({.vertexNum = call.count,
+      list->Draw({.vertexNum = draw.count,
                   .instanceNum = 1,
                   .baseVertex = static_cast<u32>(host_base),
                   .baseInstance = {}});
@@ -913,7 +893,7 @@ i32 DrawManager::DrawVerticesUP(u32 primitive_type, u32 vertex_count, u32 data, 
   const auto* source = render_device.GetMemory().GetView().TranslateVirtual<const std::byte*>(data);
   std::vector<std::byte>& host = impl.draws->vertices;
   host.assign(source, source + size);
-  OverrideVertices(type, data, host, stride);
+  OverrideVertices(type, host, stride);
   ByteSwapWords(host);
   impl.Draw({.primitive = type, .count = vertex_count, .vertices = host, .stride = stride});
   return 0;
@@ -961,7 +941,7 @@ i32 DrawManager::EndVertices() {
   const auto* source = render_device.GetMemory().GetView().TranslateVirtual<const std::byte*>(
       draws.begin_vertices_address);
   draws.vertices.assign(source, source + u64{count} * stride);
-  OverrideVertices(draws.pending_primitive, 0, draws.vertices, stride);
+  OverrideVertices(draws.pending_primitive, draws.vertices, stride);
   ByteSwapWords(draws.vertices);
   impl.Draw({.primitive = draws.pending_primitive,
              .count = count,
@@ -1041,16 +1021,19 @@ void DrawManager::OnDetachTitle() {
   }
 }
 
-void DrawManager::OverrideViewport([[maybe_unused]] ViewportState& viewport) {}
+void DrawManager::DrawWithState(const DrawCallState& state) {
+  Impl& impl = GetImpl();
+  if (PendingDraw* const draw = std::exchange(impl.pending, nullptr)) {
+    draw->drawn = impl.RecordDraw(*draw, state);
+  }
+}
 
-void DrawManager::OverrideDrawState([[maybe_unused]] DrawCallState& state) {}
-
-void DrawManager::OverrideSamplerState([[maybe_unused]] SamplerState& sampler) {}
+void DrawManager::OverrideSamplerState([[maybe_unused]] u32 slot,
+                                       [[maybe_unused]] SamplerState& sampler) {}
 
 void DrawManager::FillSharedConstants([[maybe_unused]] std::span<std::byte> constants) {}
 
 void DrawManager::OverrideVertices([[maybe_unused]] xenos::PrimitiveType type,
-                                   [[maybe_unused]] u32 source_address,
                                    [[maybe_unused]] std::span<std::byte> vertices,
                                    [[maybe_unused]] u32 stride) {}
 

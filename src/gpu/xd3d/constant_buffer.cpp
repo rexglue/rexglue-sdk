@@ -202,8 +202,8 @@ u32 GetAnisotropy(xenos::AnisoFilter filter) {
 
 }  // namespace
 
-bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
-                                              const ViewportState& viewport) {
+bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 scale_x, f32 scale_y,
+                                              bool apply_transform) {
   RenderDevice& device = owner.GetRenderDevice();
   RenderDevice::Impl& rs = device.GetImpl();
   StateManager& state_manager = device.GetStateManager();
@@ -283,9 +283,6 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
       if (cached.texture != texture || cached.fetch != source ||
           cached.pixel_shader != state.pixel_shader || cached.anisotropy != anisotropy) {
         SamplerState sampler{};
-        sampler.slot = slot;
-        sampler.pixel_shader = state.pixel_shader;
-        sampler.texture = texture;
         sampler.clamp_x = fetch.clamp_x;
         sampler.clamp_y = fetch.clamp_y;
         sampler.clamp_z = fetch.clamp_z;
@@ -305,7 +302,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
         sampler.lod_bias = static_cast<f32>(fetch.lod_bias) / 32.0f;
         sampler.min_lod = static_cast<f32>(min_level);
         sampler.max_lod = static_cast<f32>(max_level);
-        owner.OverrideSamplerState(sampler);
+        owner.OverrideSamplerState(slot, sampler);
         cached = {texture, source, state.pixel_shader, anisotropy,
                   textures.GetSamplerSlot(sampler)};
       }
@@ -337,10 +334,10 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
     WriteConstant(block, offsets.loop_constants, loops);
   }
 
-  const f32 width = viewport.width / viewport.scale_x;
-  const f32 height = viewport.height / viewport.scale_y;
+  const f32 width = state.viewport.width / scale_x;
+  const f32 height = state.viewport.height / scale_y;
   const bool sized = width > 0.0f && height > 0.0f;
-  const bool scale = !viewport.apply_transform && sized;
+  const bool scale = !apply_transform && sized;
   const std::array<f32, 2> half_pixel{sized ? 1.0f / width : 0.0f, sized ? -1.0f / height : 0.0f};
   const std::array<f32, 2> position_scale{scale ? 2.0f / width : 1.0f,
                                           scale ? -2.0f / height : 1.0f};
@@ -368,8 +365,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
     }
     WriteConstant(block, offsets.clip_planes, planes);
   }
-  WriteConstant(block, offsets.pixel_scale_inv,
-                std::array<f32, 2>{1.0f / viewport.scale_x, 1.0f / viewport.scale_y});
+  WriteConstant(block, offsets.pixel_scale_inv, std::array<f32, 2>{1.0f / scale_x, 1.0f / scale_y});
 
   WriteConstant(block, offsets.alpha_reference, state.alpha_reference);
   WriteConstant(

@@ -16,6 +16,7 @@
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <functional>
 #include <future>
 #include <memory>
 #include <optional>
@@ -398,17 +399,6 @@ class FloatRenderDevice final : public xd3d::RenderDevice {
   FloatRenderDevice() { SetTextureManager(std::make_unique<FloatTextureManager>(*this)); }
 };
 
-class DrawStateManager final : public xd3d::StateManager {
- public:
-  using StateManager::GetDrawState;
-  using StateManager::StateManager;
-};
-
-class DrawStateRenderDevice final : public xd3d::RenderDevice {
- public:
-  DrawStateRenderDevice() { SetStateManager(std::make_unique<DrawStateManager>(*this)); }
-};
-
 // Scales surfaces by a factor that a test can change. A texture keeps the choice of the base.
 class ScalingTextureManager final : public xd3d::TextureManager {
  public:
@@ -431,10 +421,39 @@ class ScalingRenderDevice final : public xd3d::RenderDevice {
     auto manager = std::make_unique<ScalingTextureManager>(*this);
     texture_manager = manager.get();
     SetTextureManager(std::move(manager));
-    SetStateManager(std::make_unique<DrawStateManager>(*this));
   }
 
   ScalingTextureManager* texture_manager = nullptr;
+};
+
+// Runs the function a test gives in place of each draw.
+class OverrideDrawManager final : public xd3d::DrawManager {
+ public:
+  using xd3d::DrawManager::DrawManager;
+
+  std::function<void(const xd3d::DrawCallState&)> override_draw;
+
+  void DrawBase(const xd3d::DrawCallState& state) { xd3d::DrawManager::DrawWithState(state); }
+
+ protected:
+  void DrawWithState(const xd3d::DrawCallState& state) override {
+    if (override_draw) {
+      override_draw(state);
+    } else {
+      DrawBase(state);
+    }
+  }
+};
+
+class OverrideDrawRenderDevice final : public xd3d::RenderDevice {
+ public:
+  OverrideDrawRenderDevice() {
+    auto manager = std::make_unique<OverrideDrawManager>(*this);
+    draw_manager = manager.get();
+    SetDrawManager(std::move(manager));
+  }
+
+  OverrideDrawManager* draw_manager = nullptr;
 };
 
 class ExtraFramePresentManager final : public xd3d::PresentManager {
@@ -672,6 +691,18 @@ void SetOnlyClipPlane(xd3d::RenderDevice& device, rex::u32 index,
   device.GetRegisters()->clip_control = clip.value;
 }
 
+rex::u64 WaitForPixels(xd3d::RenderDevice& device, const xd3d::OcclusionQuery& query) {
+  device.GetPresentManager().Swap(0, 0);
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  std::optional<rex::u64> pixels = query.GetResult();
+  while (!pixels && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(1ms);
+    pixels = query.GetResult();
+  }
+  REQUIRE(pixels);
+  return pixels.value_or(0);
+}
+
 template <typename Draws>
 rex::u64 CountPixels(xd3d::RenderDevice& device, const Draws& draws) {
   const std::unique_ptr<xd3d::OcclusionQuery> query =
@@ -680,15 +711,7 @@ rex::u64 CountPixels(xd3d::RenderDevice& device, const Draws& draws) {
   query->Begin();
   draws();
   query->End();
-  device.GetPresentManager().Swap(0, 0);
-  const auto deadline = std::chrono::steady_clock::now() + 10s;
-  std::optional<rex::u64> pixels = query->GetResult();
-  while (!pixels && std::chrono::steady_clock::now() < deadline) {
-    std::this_thread::sleep_for(1ms);
-    pixels = query->GetResult();
-  }
-  REQUIRE(pixels);
-  return pixels.value_or(0);
+  return WaitForPixels(device, *query);
 }
 
 constexpr auto kDepthFormat = static_cast<rex::u32>(rex::xenos::TextureFormat::k_24_8);
@@ -810,8 +833,8 @@ REX_TEST_CASE("a texture manager of the project selects the host format of color
 }
 
 REX_TEST_CASE("a draw takes the user clip planes that the title enabled", "[gpu]") {
-  DrawStateRenderDevice device;
-  auto& states = static_cast<DrawStateManager&>(device.GetStateManager());
+  xd3d::RenderDevice device;
+  xd3d::StateManager& states = device.GetStateManager();
   XD3DRendererFixture renderer(device);
   const XD3DTitleImage library;
   renderer.RequireAttach(library);
@@ -862,7 +885,7 @@ REX_TEST_CASE("the XD3D renderer returns the targets and shaders that were set",
 
 REX_TEST_CASE("an XD3D shader that the title registers draws with the hash of its container",
               "[gpu]") {
-  DrawStateRenderDevice device;
+  xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
@@ -871,7 +894,7 @@ REX_TEST_CASE("an XD3D shader that the title registers draws with the hash of it
   constexpr rex::u32 kPhysicalSize = 0x10;
   constexpr rex::u32 kPhysical = 0x800;
   const rex::kernel::MemoryView view = device.GetMemory().GetView();
-  auto& states = static_cast<DrawStateManager&>(device.GetStateManager());
+  xd3d::StateManager& states = device.GetStateManager();
 
   const auto register_shader = [&](rex::u32 header_bytes, rex::u32 flags) {
     const rex::Result<rex::u32> shader =
@@ -1022,6 +1045,94 @@ REX_TEST_CASE("an XD3D draw over the whole target covers every pixel", "[gpu]") 
     CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
   });
   CHECK(covered == kTargetPixels);
+}
+
+REX_TEST_CASE("a draw manager of the project skips an XD3D draw", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  int draws = 0;
+  xd3d::DrawCallState::HostViewport viewport{};
+  device.draw_manager->override_draw = [&](const xd3d::DrawCallState& state) {
+    ++draws;
+    viewport = state.viewport;
+  };
+
+  const rex::u64 covered = CountPixels(device, [&] {
+    CHECK_FALSE(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  });
+  CHECK(covered == 0);
+  CHECK(draws == 1);
+  CHECK(viewport.x == 0.0f);
+  CHECK(viewport.width == static_cast<rex::f32>(kWidth));
+  CHECK(viewport.height == static_cast<rex::f32>(kHeight));
+  CHECK(viewport.scissor_right == static_cast<rex::i32>(kWidth));
+  CHECK(viewport.scissor_bottom == static_cast<rex::i32>(kHeight));
+}
+
+REX_TEST_CASE("a draw manager of the project changes the state of an XD3D draw", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  device.draw_manager->override_draw = [&](const xd3d::DrawCallState& state) {
+    xd3d::DrawCallState changed = state;
+    changed.viewport.scissor_right = static_cast<rex::i32>(kWidth / 4);
+    device.draw_manager->DrawBase(changed);
+  };
+  const auto draw = [&] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  };
+
+  CHECK(CountPixels(device, draw) == kTargetPixels / 4);
+  device.draw_manager->override_draw = nullptr;
+  CHECK(CountPixels(device, draw) == kTargetPixels);
+}
+
+REX_TEST_CASE("a draw manager of the project moves a viewport by half a host pixel", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  // The edges are at 16.75 and 32.25 pixels, and 0.5 pixels further right after the move.
+  const std::array<rex::f32, 8> strip{-0.4921875f, 2.0f,  -0.0078125f, 2.0f,
+                                      -0.4921875f, -2.0f, -0.0078125f, -2.0f};
+  const auto draw = [&] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, strip));
+  };
+
+  CHECK(CountPixels(device, draw) == 15 * kHeight);
+  device.draw_manager->override_draw = [&](const xd3d::DrawCallState& state) {
+    xd3d::DrawCallState moved = state;
+    moved.viewport.x += 0.5f;
+    device.draw_manager->DrawBase(moved);
+  };
+  CHECK(CountPixels(device, draw) == 16 * kHeight);
+}
+
+REX_TEST_CASE("a draw manager of the project surrounds one XD3D draw", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const std::unique_ptr<xd3d::OcclusionQuery> query =
+      device.GetQueryManager().CreateOcclusionQuery();
+  REQUIRE(query);
+  device.draw_manager->override_draw = [&](const xd3d::DrawCallState& state) {
+    query->Begin();
+    device.draw_manager->DrawBase(state);
+    // The second call draws nothing.
+    device.draw_manager->DrawBase(state);
+    query->End();
+  };
+
+  CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  CHECK(WaitForPixels(device, *query) == kTargetPixels);
 }
 
 REX_TEST_CASE("an XD3D draw is clipped by the user clip planes of the title", "[gpu]") {
@@ -1229,7 +1340,7 @@ REX_TEST_CASE("the XD3D renderer limits a scale to the largest texture of the ho
 
 REX_TEST_CASE("the XD3D slope bias follows the scale of the depth target", "[gpu]") {
   ScalingRenderDevice device;
-  auto& states = static_cast<DrawStateManager&>(device.GetStateManager());
+  xd3d::StateManager& states = device.GetStateManager();
   XD3DRendererFixture renderer(device);
   const XD3DTitleImage library;
   renderer.RequireAttach(library);

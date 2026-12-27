@@ -145,6 +145,9 @@ class CommandList : public NonCopyable {
   std::array<std::optional<nri::Color32f>, kMaxColorTargets> clear_colors_{};
   std::optional<f32> clear_depth_;
   std::optional<u8> clear_stencil_;
+  // As the command buffer holds them.
+  std::optional<nri::Viewport> viewport_;
+  std::optional<nri::Rect> scissor_;
 
   std::vector<nri::TextureBarrierDesc> texture_barriers_;
   std::vector<nri::BufferBarrierDesc> buffer_barriers_;

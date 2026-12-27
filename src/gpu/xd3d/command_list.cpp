@@ -52,6 +52,8 @@ bool CommandList::Begin(const nri::DescriptorPool& pool) {
   clear_colors_ = {};
   clear_depth_.reset();
   clear_stencil_.reset();
+  viewport_.reset();
+  scissor_.reset();
   texture_barriers_.clear();
   buffer_barriers_.clear();
   nri.ResetCommandAllocator(*allocator_);
@@ -248,12 +250,23 @@ void CommandList::SetPipeline(const nri::Pipeline& pipeline) {
 }
 
 void CommandList::SetViewport(const nri::Viewport& viewport) {
+  if (viewport_ && viewport_->x == viewport.x && viewport_->y == viewport.y &&
+      viewport_->width == viewport.width && viewport_->height == viewport.height &&
+      viewport_->depthMin == viewport.depthMin && viewport_->depthMax == viewport.depthMax) {
+    return;
+  }
+  viewport_ = viewport;
   nri::Viewport adjusted = viewport;
   adjusted.originBottomLeft = vulkan_;
   GetNRI().CmdSetViewports(*buffer_, &adjusted, 1);
 }
 
 void CommandList::SetScissor(const nri::Rect& rect) {
+  if (scissor_ && scissor_->x == rect.x && scissor_->y == rect.y && scissor_->width == rect.width &&
+      scissor_->height == rect.height) {
+    return;
+  }
+  scissor_ = rect;
   GetNRI().CmdSetScissors(*buffer_, &rect, 1);
 }
 
