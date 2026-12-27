@@ -4018,19 +4018,32 @@ REX_TEST_CASE("an XD3D texture swaps the bytes of whole words at the end of a ro
   SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
   constexpr rex::u32 kEndianShift = 6;
   constexpr rex::u32 kTextureType = 3;
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
   // The first texel of a row of one texel is the byte that the swap moves to address 0.
-  const auto count_pixels = [&](rex::xenos::Endian endian, rex::u32 written_byte) {
+  const auto count_pixels = [&](rex::xenos::Endian endian, rex::u32 written_byte,
+                                bool from_title_header) {
     const rex::u32 texture = device.GetTextureManager().CreateTexture(
         1, 1, 1, 1, 0,
         static_cast<rex::u32>(rex::xenos::TextureFormat::k_8) |
             (static_cast<rex::u32>(endian) << kEndianShift),
         0, kTextureType);
     REQUIRE(texture != 0);
+    if (from_title_header) {
+      const rex::Result<rex::u32> address =
+          device.GetMemory().Allocate(0x2000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+      REQUIRE(address);
+      view.TranslateVirtual<rex::u8*>(*address + 0x1000)[written_byte] = 0xFF;
+      auto* header = view.TranslateVirtual<kernel_xd3d::TextureHeader*>(*address);
+      *header = *view.TranslateVirtual<const kernel_xd3d::TextureHeader*>(texture);
+      header->fetch[1] = header->fetch[1] | (*address + 0x1000);
+      device.GetStateManager().SetTexture(0, *address, 0);
+      return CountTargetPixels(device);
+    }
     kernel_xd3d::LockedRect rect{};
     device.GetTextureManager().LockRect(
         texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
     REQUIRE(rect.bits != 0);
-    device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits)[written_byte] = 0xFF;
+    view.TranslateVirtual<rex::u8*>(rect.bits)[written_byte] = 0xFF;
     device.UnlockDeviceResource(texture, 0, 0);
     device.GetStateManager().SetTexture(0, texture, 0);
     return CountTargetPixels(device);
@@ -4040,8 +4053,11 @@ REX_TEST_CASE("an XD3D texture swaps the bytes of whole words at the end of a ro
        {std::pair{Endian::kNone, 0u}, std::pair{Endian::k8in16, 1u}, std::pair{Endian::k8in32, 3u},
         std::pair{Endian::k16in32, 2u}}) {
     CAPTURE(static_cast<rex::u32>(endian));
-    CHECK(count_pixels(endian, byte) == kTargetPixels);
-    CHECK(count_pixels(endian, byte ^ 1) == 0);
+    for (const bool from_title_header : {false, true}) {
+      CAPTURE(from_title_header);
+      CHECK(count_pixels(endian, byte, from_title_header) == kTargetPixels);
+      CHECK(count_pixels(endian, byte ^ 1, from_title_header) == 0);
+    }
   }
 }
 

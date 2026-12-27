@@ -817,8 +817,9 @@ void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestM
     const u32 rows = (GetLevelSize(info.height, level) + blocks.height - 1) / blocks.height;
     const u32 slices = volume ? GetLevelSize(info.depth, level) : 1;
     for (u32 layer = 0; layer < layers; ++layer) {
-      const auto span = memory.GetReadOnlySpan(address + layer * source.array_layer_stride_bytes,
-                                               source.array_layer_data_extent_bytes);
+      const auto span = memory.GetReadOnlySpan(
+          address + layer * source.array_layer_stride_bytes,
+          rex::RoundUpPow2(source.array_layer_data_extent_bytes, static_cast<u32>(sizeof(u32))));
       if (!span) {
         REXGPU_WARN_FIRST(8, "The memory of a texture at {:08X} is not readable", address);
         continue;
