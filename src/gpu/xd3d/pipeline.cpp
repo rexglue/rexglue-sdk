@@ -28,7 +28,6 @@
 #include <rex/platform/file.h>
 #include <rex/platform/perf.h>
 #include <rex/platform/thread.h>
-#include <rex/xenos/register.h>
 
 #if REX_PLATFORM_WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -881,11 +880,6 @@ void ShaderManager::PreparePipeline(const PipelineRequest& request) {
     draw_info.topology = GetListTopology(request.primitive);
   }
   draw_info.rectangle_list = request.primitive == xenos::PrimitiveType::kRectangleList;
-  if (const kernel::xd3d::DeviceRegisters* registers = GetRenderDevice().GetRegisters()) {
-    xenos::reg::PA_SU_SC_MODE_CNTL mode{};
-    mode.value = registers->mode_control;
-    draw_info.primitive_restart = mode.multi_prim_ib_ena != 0;
-  }
   draw_info.strides = request.strides;
   for (u32 i = 0; i < kernel::xd3d::kRenderTargetCount; ++i) {
     if (request.render_target_formats[i] != HostFormat::kUnknown) {
@@ -896,21 +890,23 @@ void ShaderManager::PreparePipeline(const PipelineRequest& request) {
     draw_info.depth = GetNRIFormat(request.depth_format);
   }
   draw_info.sample_count = static_cast<u8>(request.sample_count);
-  const PipelineKey key = Impl::MakePipelineKey(request.state, *declaration, draw_info);
   PipelineData& manager_data = *impl.pipelines;
   {
     std::lock_guard lock(manager_data.mutex);
     if (!manager_data.running) {
       return;
     }
-    PipelineEntry& entry = GetEntry(manager_data, key);
-    if (entry.state == BuildState::kBuilding || entry.state == BuildState::kBuilt ||
-        std::chrono::steady_clock::now() < entry.retry_time) {
-      return;
+    for (const bool primitive_restart : {false, true}) {
+      draw_info.primitive_restart = primitive_restart;
+      const PipelineKey key = Impl::MakePipelineKey(request.state, *declaration, draw_info);
+      PipelineEntry& entry = GetEntry(manager_data, key);
+      if (entry.state != BuildState::kBuilding && entry.state != BuildState::kBuilt &&
+          std::chrono::steady_clock::now() >= entry.retry_time) {
+        QueueRequestedKey(manager_data, key, entry);
+      }
     }
-    QueueRequestedKey(manager_data, key, entry);
   }
-  manager_data.wake.notify_one();
+  manager_data.wake.notify_all();
 }
 
 Result<void> ShaderManager::PreparePipelines(std::span<const std::byte> list) {

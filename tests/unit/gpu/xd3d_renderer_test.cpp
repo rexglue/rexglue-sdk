@@ -5323,9 +5323,17 @@ REX_TEST_CASE("an XD3D draw uses the pipeline that the project prepared for it",
   for (int i = 0; i < 16; ++i) {
     device.GetShaderManager().PreparePipeline(request);
   }
+  // The project prepared the strip with and without primitive reset.
+  const rex::u32 mode_control = device.GetRegisters()->mode_control;
+  rex::xenos::reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.value = mode_control;
+  mode.multi_prim_ib_ena = 1;
+  device.GetRegisters()->mode_control = mode.value;
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+  device.GetRegisters()->mode_control = mode_control;
   draw_both_shaders();
   renderer.Detach();
-  CHECK(ReadPipelineList().size() == list.size());
+  CHECK(GetListedKeys(ReadPipelineList()).size() == GetListedKeys(list).size() + 1);
 }
 
 REX_TEST_CASE("an unfinished XD3D occlusion query returns one sample", "[gpu]") {
