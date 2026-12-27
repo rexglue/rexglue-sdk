@@ -690,7 +690,7 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
 
   RenderDevice& GetRenderDevice() const;
 
-  /** Returns the size of the window image, 0 while the window has none. Any thread. */
+  /** Returns the size of the window in pixels, 0 while there is no window. Any thread. */
   u32 GetOutputWidth() const;
   u32 GetOutputHeight() const;
 

@@ -279,8 +279,8 @@ void HLSLShaderTranslator::ProcessVertexFetchInstruction(
   BeginInstructionPredicate(instr.is_predicated, instr.predicate_condition);
   std::string value = GetVertexElementValue(*binding, input, address, instr.attributes);
   if (!binding->wrapper.empty()) {
-    value = ReplaceAll(ReplaceAll(binding->wrapper, "{value}", value), "{index}",
-                       std::to_string(element->usage_index));
+    value = ReplaceAll(ReplaceAll(ReplaceAll(binding->wrapper, "{value}", value), "{input}", input),
+                       "{index}", std::to_string(element->usage_index));
   }
   StoreResult(instr.result, value);
   EndInstructionPredicate(instr.is_predicated);

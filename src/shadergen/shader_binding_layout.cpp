@@ -616,11 +616,8 @@ VertexInputBinding MakeXD3DVertexInput(ShaderUsage usage, u8 index, u32 location
   input.location = location;
   input.format = VertexFormat::k_32_32_32_32;
   input.is_integer = true;
-  std::string_view semantic;
-  std::string_view stem;
-  GetUsageNames(usage, semantic, stem);
-  input.wrapper = std::format("{}(rexVertexInputType({}), i{}{}, {})", kVertexInputDecoderName,
-                              location, stem, index, usage == ShaderUsage::kColor ? "1.0" : "0.0");
+  input.wrapper = std::format("{}(rexVertexInputType({}), {{input}}, {})", kVertexInputDecoderName,
+                              location, usage == ShaderUsage::kColor ? "1.0" : "0.0");
   return input;
 }
 

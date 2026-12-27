@@ -246,8 +246,8 @@ class VertexFetchRunner {
         entry.is_signed = false;
         entry.is_integer = true;
         entry.swizzle = "xyzw";
-        entry.wrapper = std::format("{}(rexVertexInputType({}), iPosition{}, 0.0)",
-                                    rex::xenos::kVertexInputDecoderName, i, i);
+        entry.wrapper = std::format("{}(rexVertexInputType({}), {{input}}, 0.0)",
+                                    rex::xenos::kVertexInputDecoderName, i);
       }
       layout_.vertex_inputs.push_back(std::move(entry));
       fixture.elements.push_back({ShaderUsage::kPosition, static_cast<u8>(i),
@@ -486,15 +486,18 @@ REX_TEST_CASE("rexDecodeVertexInput gives the value of the fetch for every forma
     }
   }
   VertexFetchRunner fetches;
-  VertexFetchRunner decoder(false, true);
   const std::vector<Bits4> expected = fetches.RunRecords(records);
   for (size_t i = 0; i < records.size(); ++i) {
     records[i].expected = expected[i];
   }
-  const Score score = decoder.ScoreRecords(records);
-  INFO(score.misses);
-  CHECK(score.total == records.size());
-  CHECK(score.matched == score.total);
+  for (const bool from_buffer : {false, true}) {
+    CAPTURE(from_buffer);
+    VertexFetchRunner decoder(from_buffer, true);
+    const Score score = decoder.ScoreRecords(records);
+    INFO(score.misses);
+    CHECK(score.total == records.size());
+    CHECK(score.matched == score.total);
+  }
 }
 
 REX_TEST_CASE("V-HALF: an emitted 16_16_FLOAT fetch gives the console bits",

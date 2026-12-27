@@ -167,7 +167,7 @@ const SubKeys& GetVertexInputKeys() {
       {"wrapper",
        "An expression that turns the converted element, a float4, into the value the shader reads, "
        "or empty for a plain read.",
-       {"value", "index"}},
+       {"value", "input", "index"}},
   };
   return kKeys;
 }

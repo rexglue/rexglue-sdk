@@ -419,6 +419,29 @@ class DrawStateRenderDevice final : public xd3d::RenderDevice {
   DrawStateRenderDevice() { SetStateManager(std::make_unique<DrawStateManager>(*this)); }
 };
 
+class ExtraFramePresentManager final : public xd3d::PresentManager {
+ public:
+  using xd3d::PresentManager::PresentManager;
+
+  bool swaps_extra_frame = false;
+
+ protected:
+  rex::u32 GetVBlanksPerSwap() const override {
+    return swaps_extra_frame ? 0 : xd3d::PresentManager::GetVBlanksPerSwap();
+  }
+};
+
+class ExtraFrameRenderDevice final : public xd3d::RenderDevice {
+ public:
+  ExtraFrameRenderDevice() {
+    auto manager = std::make_unique<ExtraFramePresentManager>(*this);
+    present_manager = manager.get();
+    SetPresentManager(std::move(manager));
+  }
+
+  ExtraFramePresentManager* present_manager = nullptr;
+};
+
 void PrepareDraws(xd3d::RenderDevice& device) {
   const rex::Result<rex::u32> address =
       device.GetMemory().Allocate(0x4000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
@@ -695,6 +718,29 @@ REX_TEST_CASE("each XD3D swap of a drawn frame waits for its own vertical blank"
   CHECK(third.wait_for(5s) == std::future_status::ready);
   UnblockSwap(third, present);
   CHECK(present.GetVBlankCount() == blanks + 1);
+}
+
+REX_TEST_CASE("a project swaps an extra XD3D frame without a wait", "[gpu]") {
+  ExtraFrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::PresentManager& present = device.GetPresentManager();
+  BindTarget(device);
+  NoInterrupts interrupts;
+
+  ClearAndSwap(device);
+  device.present_manager->swaps_extra_frame = true;
+  std::future<void> extra = std::async(std::launch::async, [&device] { ClearAndSwap(device); });
+  CHECK(extra.wait_for(5s) == std::future_status::ready);
+  UnblockSwap(extra, present);
+
+  device.present_manager->swaps_extra_frame = false;
+  std::future<void> next = std::async(std::launch::async, [&device] { ClearAndSwap(device); });
+  CHECK(next.wait_for(50ms) == std::future_status::timeout);
+  present.RaiseVBlank(interrupts);
+  CHECK(next.wait_for(5s) == std::future_status::ready);
+  UnblockSwap(next, present);
 }
 
 REX_TEST_CASE("an XD3D draw over the whole target covers every pixel", "[gpu]") {

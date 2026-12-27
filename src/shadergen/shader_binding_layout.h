@@ -169,8 +169,8 @@ struct VertexInputBinding {
   u32 location = 0;
   /**
    * Text that wraps every read of the input, or empty for a plain read. The text "{value}" is
-   * replaced by the converted element as a float4 and "{index}" by the usage index. The wrapper
-   * returns a float4.
+   * replaced by the converted element as a float4, "{input}" by the element in the type of the host
+   * input and "{index}" by the usage index. The wrapper returns a float4.
    */
   std::string wrapper;
 

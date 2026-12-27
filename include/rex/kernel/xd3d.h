@@ -543,8 +543,11 @@ class REX_KERNEL_API PresentManager : public ManagerBase {
   void CountSwap() { swap_count_.fetch_add(1, std::memory_order_acq_rel); }
   /** Blocks a title thread until the count reaches the value. The count wraps. */
   void WaitForVBlank(u32 count) const;
-  /** Returns the vertical blanks between two swaps, 0 for no wait. */
-  u32 GetVBlanksPerSwap() const;
+  /**
+   * Returns the vertical blanks between two swaps, 0 for no wait. A project overrides it to swap a
+   * frame of its own between two frames of the title.
+   */
+  virtual u32 GetVBlanksPerSwap() const;
 
  private:
   std::atomic<u32> vblank_count_{0};

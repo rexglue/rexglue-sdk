@@ -123,6 +123,7 @@ An override can call the function of its base class to keep the original behavio
 | Fill constants that you added to the [shader layout](../reference/shader-layout.md#shared-constants) | `DrawManager::FillSharedConstants` |
 | Draw a full screen effect | `DrawManager::DrawFullscreenPass` with a [full screen shader](../reference/shader-layout.md#full-screen-shaders) |
 | Change how a frame appears in the window | `PresentManager::OverridePresentState` |
+| Show a frame of your own between two frames of the game | `PresentManager::GetVBlanksPerSwap`. Return 0 while you swap this frame, and the swap does not wait. |
 | Show the time that the GPU needs for a frame | `RenderDevice::GetGPUFrameTime` |
 | Name a group of commands in a GPU capture and in [Tracy](../contributing/profiling-with-tracy.md#gpu-zones) | `RenderDevice::BeginGPUEvent` |
 

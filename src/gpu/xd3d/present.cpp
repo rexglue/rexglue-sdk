@@ -242,15 +242,19 @@ struct PresentManagerData {
   u32 target_index = 0;
   bool frame_open = false;
 
+  void SetOutputSize(u32 new_width, u32 new_height);
   void DestroySwapChain();
   bool CreateSwapChain(bool vsync);
   bool UploadRamp(CommandList& list);
   const nri::Pipeline* GetPipeline();
 };
 
+void PresentManagerData::SetOutputSize(u32 new_width, u32 new_height) {
+  output_width.store(new_width, std::memory_order_relaxed);
+  output_height.store(new_height, std::memory_order_relaxed);
+}
+
 void PresentManagerData::DestroySwapChain() {
-  output_width.store(0, std::memory_order_relaxed);
-  output_height.store(0, std::memory_order_relaxed);
   chain_width = 0;
   chain_height = 0;
   frame_open = false;
@@ -346,8 +350,7 @@ bool PresentManagerData::CreateSwapChain(bool vsync) {
   requested_width = width;
   requested_height = height;
   chain_vsync = vsync;
-  output_width.store(chain_width, std::memory_order_relaxed);
-  output_height.store(chain_height, std::memory_order_relaxed);
+  SetOutputSize(chain_width, chain_height);
   return true;
 }
 
@@ -716,6 +719,9 @@ Result<void> PresentManager::Impl::SetSurface(const NativeWindow& window) {
   manager_data.DestroySwapChain();
   manager_data.chain_failed = false;
   manager_data.window = ToNRIWindow(window);
+  if (!manager_data.window) {
+    manager_data.SetOutputSize(0, 0);
+  }
   if (manager_data.window && !impl.host.IsVulkan() && window.type != NativeWindow::Type::kWin32) {
     manager_data.window.reset();
     return Err(ErrorCategory::kRuntime, "Direct3D 12 presents to a Win32 window only");
@@ -738,6 +744,9 @@ void PresentManager::Impl::ResizeSurface(u32 width, u32 height) const {
   manager_data.width = width;
   manager_data.height = height;
   manager_data.swap_chain_outdated = true;
+  if (manager_data.window && width != 0 && height != 0) {
+    manager_data.SetOutputSize(width, height);
+  }
 }
 
 FrameStatus PresentManager::Impl::WaitForFrame(u32 timeout_ms) const {
@@ -955,6 +964,7 @@ void PresentManager::Impl::Shutdown() const {
     }
   }
   manager_data.window.reset();
+  manager_data.SetOutputSize(0, 0);
 }
 
 }  // namespace rex::gpu::xd3d

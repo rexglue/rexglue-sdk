@@ -287,7 +287,7 @@ location = 7
 | `swizzle` | `xyzw` | Four characters from `x`, `y`, `z`, `w`, `0` and `1` that select the value of each component. It applies to a fetch that takes its format from this table. |
 | `endian` | `8in32` | The byte order of the element, `8in32` or `8in16`. |
 | `location` | `0` | The Vulkan location and the Metal attribute index of the attribute, and the row of the element in `g_VertexElements`. Each entry needs its own location. |
-| `wrapper` | empty | An expression that changes the converted element before the shader reads it. `{value}` stands for the element as a `float4`, and `{index}` for the usage index. The result is a `float4`. |
+| `wrapper` | empty | An expression that changes the converted element before the shader reads it. `{value}` stands for the converted element as a `float4`, `{input}` for the element before the conversion and `{index}` for the usage index. The result is a `float4`. |
 
 The usages are `Position`, `PositionT`, `BlendWeight`, `BlendIndices`, `Normal`, `Tangent`, `Binormal`, `TexCoord`, `Color`, `PointSize`, `TessFactor`, `Fog`, `Depth` and `Sample`.
 
