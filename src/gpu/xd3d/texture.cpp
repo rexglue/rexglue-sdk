@@ -449,18 +449,25 @@ void CopyTexels(std::span<const std::byte> memory, const TexelLayout& layout, u3
   u8* out = output.data();
   for (u32 z = 0; z < slices; ++z) {
     for (u32 y = 0; y < rows; ++y) {
-      for (u32 x = 0; x < columns; ++x, out += texel_bytes) {
-        const i32 bx = static_cast<i32>(x + layout.packed_x);
-        const i32 by = static_cast<i32>(y + layout.packed_y);
-        const i32 bz = static_cast<i32>(z + layout.packed_z);
-        i64 offset = 0;
+      const i32 by = static_cast<i32>(y + layout.packed_y);
+      const i32 bz = static_cast<i32>(z + layout.packed_z);
+      const auto get_offset = [&](u32 bx) -> i64 {
         if (!layout.tiled) {
-          offset = (i64{bz} * layout.slice_rows + by) * layout.row_pitch + i64{bx} * texel_bytes;
-        } else if (layout.volume) {
-          offset = rex::xenos::GetTiledOffset3D(bx, by, bz, pitch, layout.slice_rows, log2);
-        } else {
-          offset = rex::xenos::GetTiledOffset2D(bx, by, pitch, log2);
+          return (i64{bz} * layout.slice_rows + by) * layout.row_pitch + i64{bx} * texel_bytes;
         }
+        if (layout.volume) {
+          return rex::xenos::GetTiledOffset3D(static_cast<i32>(bx), by, bz, pitch,
+                                              layout.slice_rows, log2);
+        }
+        return rex::xenos::GetTiledOffset2D(static_cast<i32>(bx), by, pitch, log2);
+      };
+      if (layout.tiled && !swaps && std::has_single_bit(texel_bytes)) {
+        rex::xenos::CopyTiledRow(memory, layout.packed_x, columns, log2, out, get_offset);
+        out += size_t{columns} * texel_bytes;
+        continue;
+      }
+      for (u32 x = 0; x < columns; ++x, out += texel_bytes) {
+        const i64 offset = get_offset(x + layout.packed_x);
         if (offset < 0 || static_cast<u64>(offset) + texel_bytes > memory.size()) {
           continue;
         }
