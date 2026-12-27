@@ -22,6 +22,7 @@
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
 #include <rex/logging/log_category.h>
+#include <rex/math.h>
 
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -37,6 +38,20 @@ constexpr u64 kQueryBytes = sizeof(u64);
 constexpr u32 kIssueEnd = 1;
 constexpr u32 kIssueBegin = 2;
 constexpr u32 kGetDataFlush = 1;
+constexpr u32 kQueryTypeOffset = 4;
+constexpr u32 kScreenExtentType = 10;
+constexpr u32 kExtentAlignment = 8;
+
+// The data of a screen extent query.
+struct ScreenExtent {
+  be_u32 min_x;
+  be_u32 max_x;
+  be_u32 min_y;
+  be_u32 max_y;
+  be_f32 min_z;
+  be_f32 max_z;
+};
+static_assert(sizeof(ScreenExtent) == 0x18);
 constexpr u32 kFrameQueryCount = 2 * GPUTimestampRing::kSlotCount;
 
 struct QueryResult {
@@ -50,6 +65,9 @@ struct Query {
   bool issued = false;
   bool event = false;
   u64 event_value = 0;
+  bool screen_extent = false;
+  u32 extent_width = 0;
+  u32 extent_height = 0;
 };
 
 struct HostQuery {
@@ -469,6 +487,23 @@ void IssueQuery(QueryManagerData& manager_data, Device& device, const StateManag
   BeginHostQuery(manager_data, device, states, *list);
 }
 
+bool IsScreenExtentQuery(const kernel::MemoryView& memory, u32 query) {
+  const auto* type = memory.TryTranslateVirtual<const be_u32*>(query + kQueryTypeOffset);
+  return type != nullptr && u32{*type} == kScreenExtentType;
+}
+
+// The host does not report the bounds of the draws. The extent is the target of the query.
+void ExtendToTarget(Query& query, const StateManager& states) {
+  const HostTexture* target = states.GetHostRenderTarget(0);
+  if (target == nullptr) {
+    target = states.GetHostDepthTarget();
+  }
+  if (target != nullptr) {
+    query.extent_width = std::max(query.extent_width, target->title_width);
+    query.extent_height = std::max(query.extent_height, target->title_height);
+  }
+}
+
 }  // namespace
 
 void QueryManager::Impl::ResumeQueries(CommandList& list) const {
@@ -574,6 +609,15 @@ i32 QueryManager::Issue(u32 query, u32 flags) {
     entry = std::make_shared<Query>();
   }
   if ((flags & kIssueBegin) != 0) {
+    entry->screen_extent = IsScreenExtentQuery(render_device.GetMemory().GetView(), query);
+    entry->extent_width = 0;
+    entry->extent_height = 0;
+  }
+  if (entry->screen_extent) {
+    REXGPU_WARN_FIRST(1, "A screen extent query returns the size of the render target");
+    ExtendToTarget(*entry, render_device.GetStateManager());
+  }
+  if ((flags & kIssueBegin) != 0) {
     IssueQuery(*impl.queries, device, render_device.GetStateManager(), entry, true);
   } else if ((flags & kIssueEnd) != 0) {
     if (entry->running) {
@@ -609,6 +653,17 @@ i32 QueryManager::GetData(u32 query, u32 data, u32 size, u32 flags) {
         device.SubmitList();
       }
       return 1;
+    }
+    if (entry.screen_extent && data != 0 && size >= sizeof(ScreenExtent)) {
+      ScreenExtent extent{};
+      if (entry.result->samples != 0) {
+        extent.max_x = rex::RoundUpPow2(entry.extent_width, kExtentAlignment);
+        extent.max_y = rex::RoundUpPow2(entry.extent_height, kExtentAlignment);
+        extent.max_z = 1.0f;
+      }
+      std::memcpy(render_device.GetMemory().GetView().TranslateVirtual<u8*>(data), &extent,
+                  sizeof(extent));
+      return 0;
     }
     count = entry.event ? 1 : static_cast<u32>(std::min<u64>(entry.result->samples, UINT32_MAX));
   }
