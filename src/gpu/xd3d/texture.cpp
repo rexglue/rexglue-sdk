@@ -241,6 +241,56 @@ bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& textur
   return true;
 }
 
+bool CreateSampledViews(HostDevice& host, HostTexture& texture, const std::string& name) {
+  const HostTextureInfo& info = texture.info;
+  nri::TextureViewDesc view{};
+  view.texture = texture.texture.get();
+  view.type = info.dimension == TextureDimension::k2DArray ? nri::TextureView::TEXTURE_ARRAY
+              : info.dimension == TextureDimension::kCube  ? nri::TextureView::TEXTURE_CUBE
+                                                           : nri::TextureView::TEXTURE;
+  view.format =
+      texture.surface ? texture.format : GetSampledFormat(texture.title_format, texture.format);
+  view.mipNum = nri::REMAINING;
+  view.layerNum = static_cast<nri::Dim_t>(GetLayerCount(info));
+  view.sliceNum = nri::REMAINING;
+  view.planes = IsDepth(info.format) ? nri::PlaneBits::DEPTH : nri::PlaneBits::ALL;
+  view.components = GetSwizzle(texture.title_format, info.format, texture.bgra);
+  texture.view = host.CreateTextureView(view, name.c_str());
+  if (texture.view == nullptr) {
+    return false;
+  }
+  const nri::Format linear_format =
+      texture.surface ? texture.format : GetLinearFormat(texture.title_format, texture.format);
+  if (linear_format != texture.format) {
+    view.format = linear_format;
+    texture.linear_view = host.CreateTextureView(view, name.c_str());
+    if (texture.linear_view == nullptr) {
+      return false;
+    }
+  }
+
+  texture.slot =
+      host.AllocateTextureSlot(*texture.view, info.dimension == TextureDimension::k2DArray);
+  if (texture.linear_view != nullptr) {
+    texture.linear_slot = host.AllocateTextureSlot(*texture.linear_view,
+                                                   info.dimension == TextureDimension::k2DArray);
+  }
+  return true;
+}
+
+void DestroySampledViews(FrameRing& frames, HostTexture& texture) {
+  if (texture.slot != 0) {
+    frames.FreeTextureSlotDeferred(texture.slot);
+    texture.slot = 0;
+  }
+  if (texture.linear_slot != 0) {
+    frames.FreeTextureSlotDeferred(texture.linear_slot);
+    texture.linear_slot = 0;
+  }
+  frames.DestroyDeferred(std::move(texture.view));
+  frames.DestroyDeferred(std::move(texture.linear_view));
+}
+
 bool CreateHostResources(HostDevice& host, HostTexture& texture, const std::string& name) {
   const HostTextureInfo& info = texture.info;
   const bool depth = IsDepth(info.format);
@@ -267,30 +317,8 @@ bool CreateHostResources(HostDevice& host, HostTexture& texture, const std::stri
     return false;
   }
 
-  nri::TextureViewDesc view{};
-  view.texture = texture.texture.get();
-  view.type = info.dimension == TextureDimension::k2DArray ? nri::TextureView::TEXTURE_ARRAY
-              : info.dimension == TextureDimension::kCube  ? nri::TextureView::TEXTURE_CUBE
-                                                           : nri::TextureView::TEXTURE;
-  view.format =
-      texture.surface ? texture.format : GetSampledFormat(texture.title_format, texture.format);
-  view.mipNum = nri::REMAINING;
-  view.layerNum = static_cast<nri::Dim_t>(GetLayerCount(info));
-  view.sliceNum = nri::REMAINING;
-  view.planes = depth ? nri::PlaneBits::DEPTH : nri::PlaneBits::ALL;
-  view.components = GetSwizzle(texture.title_format, info.format);
-  texture.view = host.CreateTextureView(view, name.c_str());
-  if (texture.view == nullptr) {
+  if (!CreateSampledViews(host, texture, name)) {
     return false;
-  }
-  const nri::Format linear_format =
-      texture.surface ? texture.format : GetLinearFormat(texture.title_format, texture.format);
-  if (linear_format != texture.format) {
-    view.format = linear_format;
-    texture.linear_view = host.CreateTextureView(view, name.c_str());
-    if (texture.linear_view == nullptr) {
-      return false;
-    }
   }
 
   if (attachment) {
@@ -307,12 +335,6 @@ bool CreateHostResources(HostDevice& host, HostTexture& texture, const std::stri
     }
   }
 
-  texture.slot =
-      host.AllocateTextureSlot(*texture.view, info.dimension == TextureDimension::k2DArray);
-  if (texture.linear_view != nullptr) {
-    texture.linear_slot = host.AllocateTextureSlot(*texture.linear_view,
-                                                   info.dimension == TextureDimension::k2DArray);
-  }
   texture.state = kStateUndefined;
   texture.content_undefined = true;
 
@@ -329,6 +351,7 @@ bool CreateHostResources(HostDevice& host, HostTexture& texture, const std::stri
     slice.title_width = texture.title_width;
     slice.title_height = texture.title_height;
     slice.title_format = texture.title_format;
+    slice.bgra = texture.bgra;
     if (!CreateHostResources(host, slice, name)) {
       return false;
     }
@@ -346,16 +369,7 @@ void DestroyHostResources(FrameRing& frames, HostTexture& texture) {
       list->UnbindTarget(texture.texture.get());
     }
   }
-  if (texture.slot != 0) {
-    frames.FreeTextureSlotDeferred(texture.slot);
-    texture.slot = 0;
-  }
-  if (texture.linear_slot != 0) {
-    frames.FreeTextureSlotDeferred(texture.linear_slot);
-    texture.linear_slot = 0;
-  }
-  frames.DestroyDeferred(std::move(texture.view));
-  frames.DestroyDeferred(std::move(texture.linear_view));
+  DestroySampledViews(frames, texture);
   frames.DestroyDeferred(std::move(texture.attachment));
   frames.DestroyDeferred(std::move(texture.texture));
   texture.state = kStateUndefined;
@@ -391,7 +405,11 @@ void CancelPendingResolve(HostTexture& texture) {
 
 HostFormat GetDefaultHostFormat(const HostTexture& texture) {
   bool bgra = false;
-  return GetHostFormat(texture.title_format, bgra);
+  const HostFormat format = GetHostFormat(texture.title_format, bgra);
+  if (format == HostFormat::kRGBA8 || format == HostFormat::kBGRA8) {
+    return texture.bgra ? HostFormat::kBGRA8 : HostFormat::kRGBA8;
+  }
+  return format;
 }
 
 HostFormat GetAllowedHostFormat(HostFormat requested, HostFormat base) {
@@ -1154,6 +1172,38 @@ bool TextureManager::Impl::CopyEDRAMContent(HostTexture& target) {
               .clamp_color = false});
 }
 
+void TextureManager::Impl::ReadHeaderFormat(HostTexture& texture,
+                                            const kernel::xd3d::TextureHeader& header) const {
+  constexpr u32 kViewFields =
+      (0xFFu << kSignShift) | (1u << kNumFormatShift) | (kSwizzleMask << kSwizzleShift);
+  const u32 format = TitleFormatOfFetch(ReadFetch(header));
+  if (rex::xenos::GetBaseFormat(GetTitleFormat(format)) !=
+      rex::xenos::GetBaseFormat(GetTitleFormat(texture.title_format))) {
+    REXGPU_WARN_FIRST(4, "The change of a texture of format {:08X} to format {:08X} is ignored",
+                      texture.title_format, format);
+    return;
+  }
+  if (((texture.title_format ^ format) & kViewFields) == 0) {
+    return;
+  }
+  auto& render = owner.GetRenderDevice().GetImpl();
+  for (HostTexture* changed : {&texture, texture.first_slice.get()}) {
+    if (changed == nullptr) {
+      continue;
+    }
+    changed->title_format = (changed->title_format & ~kViewFields) | (format & kViewFields);
+    if (changed->texture == nullptr) {
+      continue;
+    }
+    DestroySampledViews(render.frames, *changed);
+    if (!CreateSampledViews(render.host, *changed, "texture")) {
+      REXGPU_ERROR("Creating a view of a texture of {} by {} failed", changed->info.width,
+                   changed->info.height);
+    }
+  }
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
 void TextureManager::Impl::SetEDRAMSurface(HostTexture& target) const {
   if (target.surface && !IsDepth(target.info.format)) {
     textures->edram_surfaces[target.edram_base] = &target;
@@ -1241,6 +1291,7 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
   texture->title_width = info.width;
   texture->title_height = info.height;
   texture->title_format = title_format;
+  GetHostFormat(title_format, texture->bgra);
   texture->volume = IsVolume(info);
   texture->from_title_header = true;
   texture->fetch_hash = HashFetch(fetch);
@@ -1654,6 +1705,7 @@ u32 TextureManager::CreateTexture(u32 width, u32 height, u32 depth, u32 levels, 
   texture->title_width = width;
   texture->title_height = height;
   texture->title_format = format;
+  texture->bgra = bgra;
   texture->volume = IsVolume(info);
   if (!CreateHostResources(render.host, *texture, "texture")) {
     DestroyHostResources(render.frames, *texture);
@@ -1764,6 +1816,7 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
     texture->title_width = width;
     texture->title_height = height;
     texture->title_format = format;
+    texture->bgra = bgra;
     texture->scale_x = scale.x;
     texture->scale_y = scale.y;
     texture->surface = true;

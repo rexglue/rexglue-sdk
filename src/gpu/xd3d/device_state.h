@@ -81,6 +81,7 @@ struct HostTextureBase : NonCopyable {
   u32 title_width = 0;
   u32 title_height = 0;
   u32 title_format = 0;
+  bool bgra = false;  // the texture was created with the first component in the blue channel
   u32 title_sample_count = 1;
   u32 edram_base = 0;  // of a surface
   bool surface = false;
@@ -407,6 +408,9 @@ struct TextureManager::Impl {
   // False when no surface at the base has the same size, sample count and format.
   bool CopyEDRAMContent(HostTexture& target);
   void SetEDRAMSurface(HostTexture& target) const;
+  // Takes the sign modes, the number format and the swizzle that the title wrote to the header of a
+  // texture after it was created.
+  void ReadHeaderFormat(HostTexture& texture, const kernel::xd3d::TextureHeader& header) const;
   void CopyPendingResolve(HostTexture& destination);
   void QueueResolve(HostTexture& destination, u32 flags, u32 level, u32 layer);
 };

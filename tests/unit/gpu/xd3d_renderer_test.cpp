@@ -1009,6 +1009,24 @@ void ResolveTarget(xd3d::RenderDevice& device, rex::u32 texture,
       1.0, 0, 0);
 }
 
+constexpr rex::u32 kColorSwizzle = 0x688u << 18;
+
+// A texture of 32 bit texels whose bytes all have one value.
+rex::u32 CreateFilledTexture(xd3d::RenderDevice& device, rex::u32 format, rex::u8 value) {
+  constexpr rex::u32 kTextureType = 3;
+  const rex::u32 texture =
+      device.GetTextureManager().CreateTexture(kWidth, kHeight, 1, 1, 0, format, 0, kTextureType);
+  REQUIRE(texture != 0);
+  kernel_xd3d::LockedRect rect{};
+  device.GetTextureManager().LockRect(
+      texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
+  REQUIRE(rect.bits != 0);
+  std::memset(device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits), value,
+              static_cast<size_t>(rex::i32{rect.pitch}) * kHeight);
+  device.UnlockDeviceResource(texture, 0, 0);
+  return texture;
+}
+
 constexpr rex::u32 kLockCountStep = 0x100;
 constexpr rex::u32 kRingBufferOffset = 0x30;
 
@@ -3245,29 +3263,45 @@ REX_TEST_CASE("the XD3D renderer samples a texture with gamma components as line
   renderer.RequireAttach(library);
   PrepareDraws(device);
   SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
-  const rex::kernel::MemoryView view = device.GetMemory().GetView();
-  constexpr rex::u32 kTextureType = 3;
-  constexpr rex::u32 kColorSwizzle = 0x688u << 18;
   constexpr rex::u32 kGammaColors = 0x3Fu << 9;
   // The value 160 is 0.63 before the curve and 0.35 after it.
-  constexpr int kValue = 160;
+  constexpr rex::u8 kValue = 160;
   const auto count_pixels = [&](rex::u32 format) {
-    const rex::u32 texture =
-        device.GetTextureManager().CreateTexture(kWidth, kHeight, 1, 1, 0, format, 0, kTextureType);
-    REQUIRE(texture != 0);
-    kernel_xd3d::LockedRect rect{};
-    device.GetTextureManager().LockRect(
-        texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
-    REQUIRE(rect.bits != 0);
-    std::memset(view.TranslateVirtual<rex::u8*>(rect.bits), kValue,
-                static_cast<size_t>(rex::i32{rect.pitch}) * kHeight);
-    device.UnlockDeviceResource(texture, 0, 0);
-    device.GetStateManager().SetTexture(0, texture);
+    device.GetStateManager().SetTexture(0, CreateFilledTexture(device, format, kValue));
     return CountTargetPixels(device);
   };
 
   CHECK(count_pixels(kFormat | kColorSwizzle) == kTargetPixels);
   CHECK(count_pixels(kFormat | kColorSwizzle | kGammaColors) == 0);
+}
+
+REX_TEST_CASE("an XD3D texture takes the sign modes and the swizzle that the title sets later",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const rex::u32 texture = CreateFilledTexture(device, kFormat | kColorSwizzle, 160);
+  auto* header =
+      device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::TextureHeader*>(texture);
+  const auto count_pixels = [&] {
+    device.GetStateManager().SetTexture(0, texture);
+    return CountTargetPixels(device);
+  };
+  CHECK(count_pixels() == kTargetPixels);
+
+  constexpr rex::u32 kGammaColors = 0x3Fu << 2;
+  const rex::u32 signs = header->fetch[0];
+  header->fetch[0] = signs | kGammaColors;
+  CHECK(count_pixels() == 0);
+  header->fetch[0] = signs;
+  CHECK(count_pixels() == kTargetPixels);
+
+  constexpr rex::u32 kZeroBlueSwizzle = 4u << (1 + 2 * 3);
+  header->fetch[3] = header->fetch[3] | kZeroBlueSwizzle;
+  CHECK(count_pixels() == 0);
 }
 
 REX_TEST_CASE("an XD3D depth texture has its depth in every component that the swizzle selects",

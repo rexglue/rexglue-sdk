@@ -578,7 +578,11 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
   }
   const u32 sign_modes = (u32{header->fetch[0]} >> 2) & 0xFF;
   const i32 exponent_bias = static_cast<i32>(u32{header->fetch[3]} << 13) >> 26;
-  const HostTexture* host_texture = impl.title_textures[sampler];
+  HostTexture* host_texture = impl.title_textures[sampler];
+  if (host_texture != nullptr && host_texture->title_address == texture &&
+      !host_texture->from_title_header && !host_texture->surface) {
+    render_device.GetTextureManager().GetImpl().ReadHeaderFormat(*host_texture, *header);
+  }
   if (host_texture != nullptr &&
       (exponent_bias != 0 || !HasTitleValues(host_texture->title_format, host_texture->format))) {
     REXGPU_WARN_FIRST(

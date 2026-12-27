@@ -45,7 +45,8 @@ nri::Format GetSampledFormat(u32 title_format, nri::Format format);
 nri::Format GetLinearFormat(u32 title_format, nri::Format format);
 /** Returns true when a view of `format` gives the values that the title format selects. */
 bool HasTitleValues(u32 title_format, nri::Format format);
-nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format);
+/** With `bgra`, the first component of the title is in the blue channel of the host format. */
+nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format, bool bgra);
 nri::BlendFactor GetNRIBlendFactor(xenos::BlendFactor factor);
 nri::BlendOp GetNRIBlendOp(xenos::BlendOp op);
 nri::CompareOp GetNRICompareOp(xenos::CompareFunction function);

@@ -245,16 +245,13 @@ bool HasTitleValues(u32 title_format, nri::Format format) {
   return true;
 }
 
-nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format) {
+nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format, bool bgra) {
   using Swizzle = nri::ComponentSwizzle;
   if (title_format == 0) {
     return {};
   }
   constexpr std::array<Swizzle, 4> kRGBA{Swizzle::R, Swizzle::G, Swizzle::B, Swizzle::A};
   constexpr std::array<Swizzle, 4> kBGRA{Swizzle::B, Swizzle::G, Swizzle::R, Swizzle::A};
-  // The order of the title format, which another host format of the project does not change.
-  bool bgra = false;
-  GetHostFormat(title_format, bgra);
   const std::array<Swizzle, 4>& channels = bgra ? kBGRA : kRGBA;
   const auto base =
       rex::xenos::GetBaseFormat(static_cast<xenos::TextureFormat>(title_format & kFormatMask));
