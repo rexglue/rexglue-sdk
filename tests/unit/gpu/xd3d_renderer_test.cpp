@@ -2112,6 +2112,30 @@ REX_TEST_CASE("a synchronized XD3D swap does not wait for its interval again", "
   UnblockSwap(third, present);
 }
 
+REX_TEST_CASE("an XD3D swap without an interval ends the synchronization before it", "[gpu]") {
+  constexpr rex::u32 kEverySecondBlank = 2;
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::PresentManager& present = device.GetPresentManager();
+  present.SetPresentationInterval(kEverySecondBlank);
+  BindTarget(device);
+  NoInterrupts interrupts;
+
+  present.RaiseVBlank(interrupts);
+  ClearAndSwap(device);
+  present.RaiseVBlank(interrupts);
+  present.SynchronizeToPresentationInterval();
+  present.SetPresentationInterval(kImmediate);
+  ClearAndSwap(device);
+
+  present.SetPresentationInterval(kEverySecondBlank);
+  std::future<void> next = std::async(std::launch::async, [&device] { ClearAndSwap(device); });
+  CHECK(next.wait_for(50ms) == std::future_status::timeout);
+  UnblockSwap(next, present);
+}
+
 REX_TEST_CASE("a project swaps an extra XD3D frame without a wait", "[gpu]") {
   ExtraFrameRenderDevice device;
   XD3DRendererFixture renderer(device);

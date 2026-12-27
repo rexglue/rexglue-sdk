@@ -933,6 +933,7 @@ void PresentManager::WaitAfterSwap() {
       return;
     }
     PresentManagerData& manager_data = *GetImpl().present;
+    const bool synchronized = std::exchange(manager_data.synchronized, false);
     if (immediate) {
       std::lock_guard images(manager_data.image_mutex);
       interval = manager_data.has_window && !manager_data.takes_images ? 1 : 0;
@@ -950,7 +951,7 @@ void PresentManager::WaitAfterSwap() {
         next_swap_vblank = deferred ? now + 1 : now;
       }
       manager_data.next_swap_vblank = next_swap_vblank;
-      if (!std::exchange(manager_data.synchronized, false)) {
+      if (!synchronized) {
         target_blank = next_swap_vblank - 1;
       }
     } else if (interval != 0) {
