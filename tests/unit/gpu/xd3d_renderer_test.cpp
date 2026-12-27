@@ -1404,6 +1404,40 @@ REX_TEST_CASE("an XD3D draw is clipped by the user clip planes of the title", "[
   CHECK(top <= kTargetPixels / 4 + kWidth);
 }
 
+REX_TEST_CASE("the title viewport and scissor clip an XD3D draw without the viewport transform",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  device.GetRegisters()->vertex_transform_control = 0;
+  xd3d::StateManager& states = device.GetStateManager();
+  const auto draw = [&] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  };
+  CHECK(CountPixels(device, draw) == kTargetPixels);
+
+  kernel_xd3d::Viewport viewport{};
+  viewport.x = 8;
+  viewport.y = 4;
+  viewport.width = 20;
+  viewport.height = 10;
+  viewport.max_z = 1.0f;
+  states.SetViewport(rex::memory::MappedPtr<const kernel_xd3d::Viewport>::FromHost(&viewport));
+  CHECK(CountPixels(device, draw) == 200);
+
+  kernel_xd3d::Rect scissor{};
+  scissor.left = 0;
+  scissor.top = 6;
+  scissor.right = 18;
+  scissor.bottom = static_cast<rex::i32>(kHeight);
+  states.SetScissorRect(rex::memory::MappedPtr<const kernel_xd3d::Rect>::FromHost(&scissor));
+  CHECK(CountPixels(device, draw) == 200);
+  states.SetRenderState(kernel_xd3d::RenderStateType::kScissorTestEnable, 1);
+  CHECK(CountPixels(device, draw) == 80);
+}
+
 REX_TEST_CASE("an XD3D indexed draw adds the base vertex to its indices", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

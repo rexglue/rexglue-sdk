@@ -52,12 +52,16 @@ u32 ClampExtent(u32 start, u32 extent, u32 limit) {
 DrawCallState::HostViewport MakeHostViewport(const kernel::xd3d::Viewport& title,
                                              const kernel::xd3d::Rect* scissor, bool transform,
                                              const HostTexture& target) {
+  const f32 left = static_cast<f32>(u32{title.x}) * target.scale_x;
+  const f32 top = static_cast<f32>(u32{title.y}) * target.scale_y;
+  const f32 title_width = static_cast<f32>(u32{title.width}) * target.scale_x;
+  const f32 title_height = static_cast<f32>(u32{title.height}) * target.scale_y;
   DrawCallState::HostViewport viewport{};
   if (transform) {
-    viewport.x = static_cast<f32>(u32{title.x}) * target.scale_x;
-    viewport.y = static_cast<f32>(u32{title.y}) * target.scale_y;
-    viewport.width = static_cast<f32>(u32{title.width}) * target.scale_x;
-    viewport.height = static_cast<f32>(u32{title.height}) * target.scale_y;
+    viewport.x = left;
+    viewport.y = top;
+    viewport.width = title_width;
+    viewport.height = title_height;
     viewport.min_depth = title.min_z;
     viewport.max_depth = title.max_z;
   } else {
@@ -70,10 +74,10 @@ DrawCallState::HostViewport MakeHostViewport(const kernel::xd3d::Viewport& title
   const i32 width_limit = static_cast<i32>(width);
   const i32 height_limit = static_cast<i32>(height);
   const auto round = [](f32 value) { return static_cast<i32>(std::lround(value)); };
-  viewport.scissor_left = std::clamp(round(viewport.x), 0, width_limit);
-  viewport.scissor_top = std::clamp(round(viewport.y), 0, height_limit);
-  viewport.scissor_right = std::clamp(round(viewport.x + viewport.width), 0, width_limit);
-  viewport.scissor_bottom = std::clamp(round(viewport.y + viewport.height), 0, height_limit);
+  viewport.scissor_left = std::clamp(round(left), 0, width_limit);
+  viewport.scissor_top = std::clamp(round(top), 0, height_limit);
+  viewport.scissor_right = std::clamp(round(left + title_width), 0, width_limit);
+  viewport.scissor_bottom = std::clamp(round(top + title_height), 0, height_limit);
   if (scissor != nullptr) {
     viewport.scissor_left =
         std::max(viewport.scissor_left, ScaleCoordinate(scissor->left, target.scale_x, width));
