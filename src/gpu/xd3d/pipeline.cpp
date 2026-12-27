@@ -189,6 +189,7 @@ NRIPtr<nri::Pipeline> BuildPipeline(HostDevice& host, Shaders& shaders,
   desc.rasterization.fillMode = key.fill_mode;
   desc.rasterization.cullMode = key.cull_mode;
   desc.rasterization.frontCounterClockwise = key.front_counter_clockwise;
+  desc.rasterization.depthClamp = key.depth_clamp;
 
   nri::OutputMergerDesc& output = desc.outputMerger;
   if (color_count != 0) {
@@ -499,6 +500,7 @@ PipelineKey ShaderManager::Impl::MakePipelineKey(const DrawCallState& state,
   key.sample_count = draw_info.sample_count;
   key.alpha_test = state.alpha_test;
   key.alpha_to_coverage = state.alpha_to_coverage;
+  key.depth_clamp = state.depth_clamp;
   for (const nri::VertexAttributeDesc& attribute : declaration.attributes) {
     const u32 slot = attribute.streamIndex;
     if (slot < kernel::xd3d::kStreamCount) {

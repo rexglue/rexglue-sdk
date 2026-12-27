@@ -881,6 +881,16 @@ void PresentManager::Present() {
     }
   }
   Swap(back_buffer, 0);
+  std::lock_guard lock(device.GetImpl().mutex);
+  if (back_buffer == 0 || !device.GetImpl().IsRunning()) {
+    return;
+  }
+  StateManager& states = device.GetStateManager();
+  const kernel::xd3d::Viewport viewport = states.GetImpl().viewport;
+  const kernel::xd3d::Rect scissor = states.GetImpl().scissor;
+  states.SetRenderTarget(0, back_buffer);
+  states.SetViewport(MappedPtr<const kernel::xd3d::Viewport>::FromHost(&viewport));
+  states.SetScissorRect(MappedPtr<const kernel::xd3d::Rect>::FromHost(&scissor));
 }
 
 void PresentManager::SynchronizeToPresentationInterval() {

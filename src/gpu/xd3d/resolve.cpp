@@ -29,6 +29,7 @@ constexpr u32 kResolveTargetMask = 0x3;
 constexpr u32 kResolveDepthStencil = 0x4;
 constexpr u32 kResolveClearTarget = 0x100;
 constexpr u32 kResolveClearDepthStencil = 0x200;
+constexpr u32 kResolveSkipCopy = 0x2000;
 constexpr u32 kResolveExponentBiasShift = 26;
 
 u32 GetScaledSize(u32 size, f32 scale) {
@@ -199,12 +200,13 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
   draw.drew_since_swap = true;
 
   const bool depth = (flags & kResolveDepthStencil) != 0;
-  const bool clear_target = (flags & kResolveClearTarget) != 0;
+  const bool clear_target = !depth && (flags & kResolveClearTarget) != 0;
   const bool clear_depth = (flags & kResolveClearDepthStencil) != 0;
 
   HostTexture* from =
       GetHostTexture(depth ? states.depth : states.targets[flags & kResolveTargetMask]);
-  HostTexture* to = texture != 0 ? GetHostTexture(texture) : nullptr;
+  HostTexture* to =
+      texture != 0 && (flags & kResolveSkipCopy) == 0 ? GetHostTexture(texture) : nullptr;
   if (from != nullptr && to != nullptr && from != to && from->texture != nullptr &&
       to->texture != nullptr) {
     const i32 left = source ? std::max<i32>(source->left, 0) : 0;
@@ -268,23 +270,47 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
     if (!attachment || list == nullptr) {
       return;
     }
+    nri::ClearAttachmentDesc value{};
     if (is_depth) {
       list->SetTargets(Attachment{}, attachment);
-      list->ClearDepthStencil(static_cast<f32>(clear_z), static_cast<u8>(clear_stencil));
+      value.value.depthStencil = {static_cast<f32>(clear_z), static_cast<u8>(clear_stencil)};
+      value.planes = attachment.has_stencil ? nri::PlaneBits::DEPTH | nri::PlaneBits::STENCIL
+                                            : nri::PlaneBits::DEPTH;
     } else {
       list->SetTargets(attachment, Attachment{});
-      nri::Color32f color{};
       if (clear_color) {
         const be_f32* channels = clear_color;
-        color = {channels[0], channels[1], channels[2], channels[3]};
+        value.value.color.f = {channels[0], channels[1], channels[2], channels[3]};
       }
-      list->ClearColor(0, color);
+      value.planes = nri::PlaneBits::COLOR;
+    }
+    const i32 left =
+        source ? ScaleCoordinate(source->left, target->scale_x, target->info.width) : 0;
+    const i32 top = source ? ScaleCoordinate(source->top, target->scale_y, target->info.height) : 0;
+    const i32 right = source ? ScaleCoordinate(source->right, target->scale_x, target->info.width)
+                             : static_cast<i32>(target->info.width);
+    const i32 bottom = source
+                           ? ScaleCoordinate(source->bottom, target->scale_y, target->info.height)
+                           : static_cast<i32>(target->info.height);
+    if (left == 0 && top == 0 && right == static_cast<i32>(target->info.width) &&
+        bottom == static_cast<i32>(target->info.height)) {
+      if (is_depth) {
+        list->ClearDepthStencil(value.value.depthStencil.depth, value.value.depthStencil.stencil);
+      } else {
+        list->ClearColor(0, value.value.color.f);
+      }
+    } else if (right > left && bottom > top) {
+      const nri::Rect area{.x = static_cast<i16>(left),
+                           .y = static_cast<i16>(top),
+                           .width = static_cast<nri::Dim_t>(right - left),
+                           .height = static_cast<nri::Dim_t>(bottom - top)};
+      list->ClearRects({&value, 1}, {&area, 1});
     }
     list->UnbindTargets();
     target->content_undefined = false;
   };
   if (clear_target) {
-    clear(states.targets[depth ? 0 : flags & kResolveTargetMask], false);
+    clear(states.targets[flags & kResolveTargetMask], false);
   }
   if (clear_depth) {
     clear(states.depth, true);

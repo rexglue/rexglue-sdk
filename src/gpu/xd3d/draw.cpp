@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <unordered_map>
 #include <utility>
@@ -129,6 +130,7 @@ constexpr u32 kPatternVertices = 65536;
 constexpr u32 kClearColorFlags = 0x0F;
 constexpr u32 kClearDepthFlag = 0x10;
 constexpr u32 kClearStencilFlag = 0x20;
+constexpr u32 kSkipFirstTileClear = 1;
 constexpr u32 kIndexFormat32 = 6;
 constexpr u32 kStreamedDataAlignment = 32;
 constexpr i32 kOutOfMemoryResult = static_cast<i32>(0x8007000E);
@@ -251,6 +253,22 @@ nri::Color32f ToColor(u32 argb) {
     return static_cast<f32>((argb >> shift) & 0xFF) / 255.0f;
   };
   return {channel(16), channel(8), channel(0), channel(24)};
+}
+
+nri::Color32f ReadColor(MappedPtr<const be_f32> color) {
+  if (!color) {
+    return {};
+  }
+  const be_f32* channels = color;
+  return {channels[0].Get(), channels[1].Get(), channels[2].Get(), channels[3].Get()};
+}
+
+void SetWholeViewport(StateManager& states) {
+  kernel::xd3d::Viewport viewport{};
+  viewport.width = static_cast<u32>(std::numeric_limits<i32>::max());
+  viewport.height = static_cast<u32>(std::numeric_limits<i32>::max());
+  viewport.max_z = 1.0f;
+  states.SetViewport(MappedPtr<const kernel::xd3d::Viewport>::FromHost(&viewport));
 }
 
 void ByteSwapWords(std::span<std::byte> data) {
@@ -773,7 +791,7 @@ void DrawManager::SetVertexConstants(u32 first, std::span<const f32> values) {
 }
 
 void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, u32 flags,
-                                     const nri::Color32f& color, f64 z, u32 stencil) {
+                                     const nri::Color32f& color, f64 z, u32 stencil, bool clip) {
   RenderDevice& render_device = owner.GetRenderDevice();
   RenderDevice::Impl& device = render_device.GetImpl();
   std::lock_guard lock(device.mutex);
@@ -787,6 +805,23 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
   const u32 present_colors = (1u << targets.color_count) - 1;
   if ((color_flags & present_colors) == 0 && !clear_depth && !clear_stencil) {
     return;
+  }
+  const std::optional<kernel::xd3d::Rect> bounds =
+      clip ? render_device.GetStateManager().GetImpl().GetClearBounds() : std::nullopt;
+  std::vector<kernel::xd3d::Rect> clipped;
+  if (bounds) {
+    if (areas.empty()) {
+      clipped.push_back(*bounds);
+    } else {
+      clipped.assign(areas.begin(), areas.end());
+    }
+    for (kernel::xd3d::Rect& area : clipped) {
+      area.left = std::max<i32>(area.left, bounds->left);
+      area.top = std::max<i32>(area.top, bounds->top);
+      area.right = std::min<i32>(area.right, bounds->right);
+      area.bottom = std::min<i32>(area.bottom, bounds->bottom);
+    }
+    areas = clipped;
   }
   CommandList* list = device.GetCommandList();
   if (list == nullptr) {
@@ -871,24 +906,22 @@ i32 DrawManager::Clear(u32 rect_count, MappedPtr<const kernel::xd3d::Rect> rects
                        u32 color, f64 z, u32 stencil, [[maybe_unused]] u32 edram_clear) {
   std::span<const kernel::xd3d::Rect> areas;
   if (rects) {
+    if (rect_count == 0) {
+      return 0;
+    }
     areas = {static_cast<const kernel::xd3d::Rect*>(rects), rect_count};
   }
-  GetImpl().ClearTargets(areas, flags, ToColor(color), z, stencil);
+  GetImpl().ClearTargets(areas, flags, ToColor(color), z, stencil, true);
   return 0;
 }
 
 void DrawManager::ClearF(u32 flags, MappedPtr<const kernel::xd3d::Rect> rect,
                          MappedPtr<const be_f32> color, f64 z, u32 stencil) {
-  nri::Color32f value{};
-  if (color) {
-    const be_f32* channels = color;
-    value = {channels[0].Get(), channels[1].Get(), channels[2].Get(), channels[3].Get()};
-  }
   std::span<const kernel::xd3d::Rect> areas;
   if (rect) {
     areas = {static_cast<const kernel::xd3d::Rect*>(rect), 1};
   }
-  GetImpl().ClearTargets(areas, flags, value, z, stencil);
+  GetImpl().ClearTargets(areas, flags, ReadColor(color), z, stencil, true);
 }
 
 i32 DrawManager::DrawVertices(u32 primitive_type, u32 start_vertex, u32 vertex_count) {
@@ -1064,18 +1097,14 @@ void DrawManager::EndIndexedVertices() {
              .wide_indices = draws.pending_wide_indices});
 }
 
-i32 DrawManager::BeginTiling([[maybe_unused]] u32 flags, [[maybe_unused]] u32 count,
+i32 DrawManager::BeginTiling(u32 flags, [[maybe_unused]] u32 count,
                              [[maybe_unused]] MappedPtr<const kernel::xd3d::Rect> rects,
                              MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil) {
-  u32 argb = 0;
-  if (clear_color) {
-    const be_f32* channels = clear_color;
-    const auto channel = [channels](u32 index) {
-      return static_cast<u32>(std::lround(std::clamp<f32>(channels[index], 0.0f, 1.0f) * 255.0f));
-    };
-    argb = (channel(3) << 24) | (channel(0) << 16) | (channel(1) << 8) | channel(2);
+  if ((flags & kSkipFirstTileClear) == 0) {
+    GetImpl().ClearTargets({}, kClearColorFlags | kClearDepthFlag | kClearStencilFlag,
+                           ReadColor(clear_color), clear_z, clear_stencil, false);
   }
-  Clear(0, {}, 1u | kClearDepthFlag | kClearStencilFlag, argb, clear_z, clear_stencil, 0);
+  SetWholeViewport(GetRenderDevice().GetStateManager());
   return 0;
 }
 
@@ -1083,11 +1112,13 @@ i32 DrawManager::EndTiling(u32 resolve_flags,
                            [[maybe_unused]] MappedPtr<const kernel::xd3d::Rect> rects, u32 texture,
                            MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil,
                            u32 parameters) {
-  if (texture == 0) {
-    return 0;
+  i32 result = 0;
+  if (texture != 0) {
+    result = GetRenderDevice().GetTextureManager().Resolve(
+        resolve_flags, {}, texture, {}, 0, 0, clear_color, clear_z, clear_stencil, parameters);
   }
-  return GetRenderDevice().GetTextureManager().Resolve(
-      resolve_flags, {}, texture, {}, 0, 0, clear_color, clear_z, clear_stencil, parameters);
+  SetWholeViewport(GetRenderDevice().GetStateManager());
+  return result;
 }
 
 void DrawManager::BeginZPass([[maybe_unused]] u32 flags) {}

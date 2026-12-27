@@ -727,6 +727,31 @@ rex::u64 CountPixels(xd3d::RenderDevice& device, const Draws& draws) {
 constexpr auto kDepthFormat = static_cast<rex::u32>(rex::xenos::TextureFormat::k_24_8);
 constexpr rex::u32 kClearDepth = 0x10;
 
+// Draws at depth 0 pass the depth test where the depth is above 0.
+void PrepareDepthDraws(xd3d::RenderDevice& device) {
+  PrepareDraws(device);
+  const rex::u32 depth =
+      device.GetTextureManager().CreateSurface(kWidth, kHeight, kDepthFormat, 0, 0);
+  REQUIRE(depth != 0);
+  device.GetStateManager().SetDepthStencilSurface(depth);
+  rex::xenos::reg::RB_DEPTHCONTROL control{};
+  control.z_enable = 1;
+  control.zfunc = rex::xenos::CompareFunction::kLess;
+  device.GetRegisters()->depth_control = control.value;
+}
+
+void SetTitleViewport(xd3d::RenderDevice& device, rex::u32 x, rex::u32 y, rex::u32 width,
+                      rex::u32 height) {
+  kernel_xd3d::Viewport viewport{};
+  viewport.x = x;
+  viewport.y = y;
+  viewport.width = width;
+  viewport.height = height;
+  viewport.max_z = 1.0f;
+  device.GetStateManager().SetViewport(
+      rex::memory::MappedPtr<const kernel_xd3d::Viewport>::FromHost(&viewport));
+}
+
 xd3d::HostTextureInfo GetInfo(xd3d::RenderDevice& device, rex::u32 address) {
   xd3d::TextureManager& textures = device.GetTextureManager();
   const xd3d::HostTexture* texture = textures.GetHostTexture(address);
@@ -1438,6 +1463,205 @@ REX_TEST_CASE("the title viewport and scissor clip an XD3D draw without the view
   CHECK(CountPixels(device, draw) == 80);
 }
 
+REX_TEST_CASE("XD3D clears stay inside the viewport and the scissor rectangle", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  xd3d::DrawManager& draws = device.GetDrawManager();
+  const auto count_cleared = [&] {
+    SetTitleViewport(device, 0, 0, kWidth, kHeight);
+    states.SetRenderState(kernel_xd3d::RenderStateType::kScissorTestEnable, 0);
+    return CountPixels(device, [&] {
+      CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+    });
+  };
+  // The draws are at depth 0 and pass where the depth was cleared to 1.
+  draws.Clear(0, {}, kClearDepth, 0, 0.0, 0, 0);
+  SetTitleViewport(device, 8, 4, 20, 10);
+  draws.Clear(0, {}, kClearDepth, 0, 1.0, 0, 0);
+  CHECK(count_cleared() == 200);
+
+  draws.Clear(0, {}, kClearDepth, 0, 0.0, 0, 0);
+  const kernel_xd3d::Rect scissor{
+      .left = 0, .top = 6, .right = 18, .bottom = static_cast<rex::i32>(kHeight)};
+  SetTitleViewport(device, 8, 4, 20, 10);
+  states.SetScissorRect(rex::memory::MappedPtr<const kernel_xd3d::Rect>::FromHost(&scissor));
+  states.SetRenderState(kernel_xd3d::RenderStateType::kScissorTestEnable, 1);
+  draws.Clear(0, {}, kClearDepth, 0, 1.0, 0, 0);
+  CHECK(count_cleared() == 80);
+
+  draws.Clear(0, {}, kClearDepth, 0, 0.0, 0, 0);
+  draws.Clear(0, rex::memory::MappedPtr<const kernel_xd3d::Rect>::FromHost(&scissor), kClearDepth,
+              0, 1.0, 0, 0);
+  CHECK(count_cleared() == 0);
+}
+
+REX_TEST_CASE("XD3D tiling clears the whole target and resets the viewport", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  xd3d::DrawManager& draws = device.GetDrawManager();
+  const auto draw = [&] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  };
+  draws.Clear(0, {}, kClearDepth, 0, 0.0, 0, 0);
+
+  SetTitleViewport(device, 8, 4, 20, 10);
+  draws.BeginTiling(0, 1, {}, {}, 1.0, 0);
+  CHECK(CountPixels(device, draw) == kTargetPixels);
+
+  SetTitleViewport(device, 8, 4, 20, 10);
+  draws.EndTiling(0, {}, 0, {}, 1.0, 0, 0);
+  CHECK(CountPixels(device, draw) == kTargetPixels);
+
+  constexpr rex::u32 kSkipClear = 1;
+  draws.BeginTiling(kSkipClear, 1, {}, {}, 0.0, 0);
+  CHECK(CountPixels(device, draw) == kTargetPixels);
+}
+
+REX_TEST_CASE("the clear of an XD3D resolve covers the resolved rectangle", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  constexpr rex::u32 kDepthSource = 0x4;
+  constexpr rex::u32 kClearResolvedDepth = 0x200;
+  device.GetDrawManager().Clear(0, {}, kClearDepth, 0, 0.0, 0, 0);
+  const kernel_xd3d::Rect source{.left = 8, .top = 4, .right = 28, .bottom = 14};
+
+  device.GetTextureManager().Resolve(
+      kDepthSource | kClearResolvedDepth,
+      rex::memory::MappedPtr<const kernel_xd3d::Rect>::FromHost(&source), 0, {}, 0, 0, {}, 1.0, 0,
+      0);
+
+  CHECK(CountPixels(device, [&] {
+          CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+        }) == 200);
+}
+
+REX_TEST_CASE("the pixel center of the title selects the half pixel shift of an XD3D draw",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  // The right edge is a quarter pixel after the first eight columns.
+  constexpr rex::f32 kRight = -1.0f + 2.0f * 8.25f / static_cast<rex::f32>(kWidth);
+  const std::array<rex::f32, 8> columns{-2.0f, 2.0f, kRight, 2.0f, -2.0f, -2.0f, kRight, -2.0f};
+  const auto draw = [&] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, columns));
+  };
+  CHECK(CountPixels(device, draw) == 9 * kHeight);
+
+  rex::xenos::reg::PA_SU_VTX_CNTL control{};
+  control.pix_center = rex::xenos::PixelCenter::kOGLHalf;
+  device.GetRegisters()->vertex_control = control.value;
+  CHECK(CountPixels(device, draw) == 8 * kHeight);
+}
+
+REX_TEST_CASE("an XD3D draw without clipping clamps its depth", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  CHECK_FALSE(device.GetStateManager().GetDrawState().depth_clamp);
+
+  rex::xenos::reg::PA_CL_CLIP_CNTL clip{};
+  clip.clip_disable = 1;
+  device.GetRegisters()->clip_control = clip.value;
+  CHECK(device.GetStateManager().GetDrawState().depth_clamp);
+  CHECK(CountPixels(device, [&] {
+          CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+        }) == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D blend over a target with two alpha bits keeps the larger alpha", "[gpu]") {
+  using rex::xenos::BlendFactor;
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  rex::xenos::reg::RB_BLENDCONTROL control{};
+  control.color_srcblend = BlendFactor::kSrcAlpha;
+  control.color_destblend = BlendFactor::kOneMinusSrcAlpha;
+  control.alpha_srcblend = BlendFactor::kSrcAlpha;
+  control.alpha_destblend = BlendFactor::kOneMinusSrcAlpha;
+  device.GetRegisters()->blend_control0 = control.value;
+  xd3d::StateManager& states = device.GetStateManager();
+  CHECK(states.GetDrawState().blend[0].op_alpha == rex::xenos::BlendOp::kAdd);
+
+  const rex::u32 surface = device.GetTextureManager().CreateSurface(
+      kWidth, kHeight, static_cast<rex::u32>(rex::xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM),
+      0, 0);
+  REQUIRE(surface != 0);
+  states.SetRenderTarget(0, surface);
+  const xd3d::BlendState blend = states.GetDrawState().blend[0];
+  CHECK(blend.op_alpha == rex::xenos::BlendOp::kMax);
+  CHECK(blend.source_alpha == BlendFactor::kOne);
+  CHECK(blend.destination_alpha == BlendFactor::kOne);
+  CHECK(blend.op == rex::xenos::BlendOp::kAdd);
+  CHECK(blend.source == BlendFactor::kSrcAlpha);
+}
+
+REX_TEST_CASE("alpha to coverage replaces the alpha test of samples that the setting adds",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  kernel_xd3d::DeviceRegisters* registers = device.GetRegisters();
+  registers->color_mask = 0x7;
+  rex::xenos::reg::RB_DEPTHCONTROL depth{};
+  depth.z_enable = 1;
+  depth.z_write_enable = 1;
+  depth.zfunc = rex::xenos::CompareFunction::kGreaterEqual;
+  registers->depth_control = depth.value;
+  rex::xenos::reg::RB_COLORCONTROL color{};
+  color.alpha_test_enable = 1;
+  color.alpha_func = rex::xenos::CompareFunction::kGreater;
+  registers->color_control = color.value;
+  xd3d::StateManager& states = device.GetStateManager();
+
+  constexpr rex::u32 kFourSamples = 2;
+  const rex::u32 title_samples = CreateSurfaceOf(device, kWidth, kHeight, kFourSamples);
+  states.SetRenderTarget(0, title_samples);
+  REQUIRE(GetInfo(device, title_samples).sample_count == 4);
+  CHECK_FALSE(states.GetDrawState().alpha_to_coverage);
+
+  SetRuntimeSetting("gpu.xd3d.msaa", "4");
+  Swap(device);
+  const rex::u32 added_samples = CreateSurfaceOf(device, kWidth, kHeight);
+  states.SetRenderTarget(0, added_samples);
+  REQUIRE(GetInfo(device, added_samples).sample_count == 4);
+  CHECK(states.GetDrawState().alpha_to_coverage);
+}
+
+REX_TEST_CASE("an XD3D texture stage without a texture has no host texture", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  states.SetTexture(3, CreateColorTexture(device), 0);
+  REQUIRE(states.GetHostTexture(3));
+  CHECK((device.GetConstants()->texture_fetch[3][0] & 3) != 0);
+
+  states.SetTexture(3, 0, 0);
+  CHECK_FALSE(states.GetHostTexture(3));
+  CHECK((device.GetConstants()->texture_fetch[3][0] & 3) == 0);
+}
+
 REX_TEST_CASE("an XD3D indexed draw adds the base vertex to its indices", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
@@ -2026,6 +2250,7 @@ REX_TEST_CASE("XD3D Present shows the back buffer and counts one swap", "[gpu]")
   CHECK(present.GetSwapCount() == 1);
   CHECK(present.frames == 1);
   CHECK(present.given == device.GetTextureManager().GetHostTexture(back_buffer));
+  CHECK(device.GetStateManager().GetHostRenderTarget(0) == present.given);
 }
 
 REX_TEST_CASE("an XD3D command callback runs once with its context", "[gpu]") {

@@ -26,6 +26,7 @@ namespace {
 
 constexpr u32 kSamplerFetchBits[6] = {0x003FFC00, 0x00000800, 0,
                                       0x7FF80000, 0xFFFFFC03, 0x000001FF};
+constexpr u32 kFetchTypeMask = 3;
 constexpr u32 kStreamZeroFetchConstant = 17;
 
 u32 GetTitleWidth(const HostTexture& texture) {
@@ -117,6 +118,36 @@ void StateManager::Impl::SetDefaultViewport() {
   scissor.right = static_cast<i32>(width);
   scissor.bottom = static_cast<i32>(height);
   viewport_dirty = true;
+}
+
+std::optional<kernel::xd3d::Rect> StateManager::Impl::GetClearBounds() const {
+  const u32 address = targets[0] != 0 ? targets[0] : depth;
+  const HostTexture* target =
+      address != 0 ? owner.GetRenderDevice().GetTextureManager().GetHostTexture(address) : nullptr;
+  if (target == nullptr) {
+    return std::nullopt;
+  }
+  const i32 width = static_cast<i32>(GetTitleWidth(*target));
+  const i32 height = static_cast<i32>(GetTitleHeight(*target));
+  i32 left = static_cast<i32>(u32{viewport.x});
+  i32 top = static_cast<i32>(u32{viewport.y});
+  i32 right = left + static_cast<i32>(u32{viewport.width});
+  i32 bottom = top + static_cast<i32>(u32{viewport.height});
+  if (scissor_enable) {
+    left = std::max<i32>(left, scissor.left);
+    top = std::max<i32>(top, scissor.top);
+    right = std::min<i32>(right, scissor.right);
+    bottom = std::min<i32>(bottom, scissor.bottom);
+  }
+  if (left <= 0 && top <= 0 && right >= width && bottom >= height) {
+    return std::nullopt;
+  }
+  kernel::xd3d::Rect bounds{};
+  bounds.left = left;
+  bounds.top = top;
+  bounds.right = right;
+  bounds.bottom = bottom;
+  return bounds;
 }
 
 void StateManager::Impl::UnbindTexture(HostTexture& texture, bool keep_bindings) {
@@ -496,12 +527,14 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
   impl.textures[sampler] = texture;
   impl.project_textures[sampler] = nullptr;
   device.texture_generation.fetch_add(1, std::memory_order_relaxed);
-  if (texture == 0) {
-    return;
-  }
-  impl.title_textures[sampler] = render_device.GetTextureManager().GetHostTexture(texture);
+  impl.title_textures[sampler] =
+      texture != 0 ? render_device.GetTextureManager().GetHostTexture(texture) : nullptr;
   kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
   if (constants == nullptr) {
+    return;
+  }
+  if (texture == 0) {
+    constants->texture_fetch[sampler][0] = constants->texture_fetch[sampler][0] & ~kFetchTypeMask;
     return;
   }
   const auto* header =
@@ -512,6 +545,14 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
     const u32 fetch = header->fetch[i];
     constants->texture_fetch[sampler][i] =
         (old & kSamplerFetchBits[i]) | (fetch & ~kSamplerFetchBits[i]);
+  }
+  const u32 sign_modes = (u32{header->fetch[0]} >> 2) & 0xFF;
+  const i32 exponent_bias = static_cast<i32>(u32{header->fetch[3]} << 13) >> 26;
+  if (sign_modes != 0 || exponent_bias != 0) {
+    REXGPU_WARN_FIRST(8,
+                      "The texture 0x{:08X} has the sign modes 0x{:02X} and the exponent bias {}, "
+                      "and a fast texture fetch applies neither",
+                      texture, sign_modes, exponent_bias);
   }
 }
 
@@ -682,6 +723,19 @@ DrawCallState StateManager::GetDrawState() const {
                         blend.destination_alpha == xenos::BlendFactor::kZero &&
                         blend.op_alpha == xenos::BlendOp::kAdd;
     blend.enable = blend_shadow ? *blend_shadow != 0 : !opaque;
+    if (blend.enable && blend.op_alpha == xenos::BlendOp::kAdd &&
+        xenos::GetAlphaSlotFactor(blend.source_alpha) == xenos::BlendFactor::kSrcAlpha &&
+        xenos::GetAlphaSlotFactor(blend.destination_alpha) ==
+            xenos::BlendFactor::kOneMinusSrcAlpha) {
+      // The title format has two bits of alpha, which round a blend over an opaque pixel back up.
+      const HostTexture* color = GetHostRenderTarget(i);
+      if (color != nullptr &&
+          GetTitleFormat(color->title_format) == xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM) {
+        blend.source_alpha = xenos::BlendFactor::kOne;
+        blend.destination_alpha = xenos::BlendFactor::kOne;
+        blend.op_alpha = xenos::BlendOp::kMax;
+      }
+    }
     blend.write_mask =
         static_cast<u8>(shadow(kColorWrite[i]).value_or(color_mask >> (4 * i)) & 0xF);
   }
@@ -741,9 +795,9 @@ DrawCallState StateManager::GetDrawState() const {
   const bool cutout =
       draw.alpha_test && (draw.alpha_function == xenos::CompareFunction::kGreater ||
                           draw.alpha_function == xenos::CompareFunction::kGreaterEqual);
-  if (target != nullptr && target->info.sample_count > 1 && draw.depth_test &&
-      !draw.blend[0].enable && draw.depth_function == xenos::CompareFunction::kGreaterEqual &&
-      cutout) {
+  if (target != nullptr && target->info.sample_count > target->title_sample_count &&
+      draw.depth_test && !draw.blend[0].enable &&
+      draw.depth_function == xenos::CompareFunction::kGreaterEqual && cutout) {
     draw.alpha_to_coverage = draw.depth_write && (draw.blend[0].write_mask & 8) == 0;
     if (!draw.depth_write) {
       draw.depth_function = xenos::CompareFunction::kEqual;
@@ -753,6 +807,7 @@ DrawCallState StateManager::GetDrawState() const {
   xenos::reg::PA_CL_CLIP_CNTL clip{};
   clip.value = registers->clip_control;
   draw.clip_plane_mask = clip.clip_disable ? 0 : clip.ucp_ena;
+  draw.depth_clamp = clip.clip_disable != 0;
   draw.clip_planes = impl.clip_planes;
 
   if (target != nullptr) {

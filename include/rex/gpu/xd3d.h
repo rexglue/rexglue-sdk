@@ -168,6 +168,7 @@ struct DrawCallState {
   bool cull_back;
   bool front_clockwise;
   bool wireframe;
+  bool depth_clamp;     /**< True clamps the depth to the viewport range and clips nothing by it. */
   f32 depth_bias;       /**< In units of the depth range, as the register holds it. */
   f32 depth_bias_slope; /**< Times the larger scale of the depth target. */
   bool alpha_test;

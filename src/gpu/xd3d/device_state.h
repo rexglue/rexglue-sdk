@@ -81,6 +81,7 @@ struct HostTextureBase : NonCopyable {
   u32 title_width = 0;
   u32 title_height = 0;
   u32 title_format = 0;
+  u32 title_sample_count = 1;
   bool surface = false;
   bool volume = false;
   bool from_title_header = false;
@@ -142,7 +143,7 @@ struct VertexDeclarationResource {
   std::array<VertexInputLocation, kVertexInputCount> sources{};
 };
 
-inline constexpr u32 kPipelineKeyVersion = 2;
+inline constexpr u32 kPipelineKeyVersion = 3;
 
 struct BlendKey {
   bool enable = false;
@@ -165,6 +166,7 @@ REX_PACKED_STRUCT(PipelineKey, {
   bool clip_planes = false;
   bool alpha_test = false;
   bool alpha_to_coverage = false;
+  bool depth_clamp = false;
   bool depth_test = true;
   bool depth_write = true;
   bool stencil_test = false;
@@ -452,6 +454,8 @@ struct StateManager::Impl {
   std::array<std::optional<u32>, kernel::xd3d::kTextureCount> min_mip_levels{};
   std::array<std::optional<u32>, kernel::xd3d::kTextureCount> max_mip_levels{};
   void SetDefaultViewport();
+  /** The viewport within the enabled scissor rectangle, null when it covers the target. */
+  std::optional<kernel::xd3d::Rect> GetClearBounds() const;
   // keep_bindings keeps the addresses the title bound, for a texture that can be created again.
   void UnbindTexture(HostTexture& texture, bool keep_bindings = false);
   void UnbindBuffer(u32 address);
@@ -477,9 +481,12 @@ struct DrawManager::Impl {
   // The draw that DrawWithState records, null outside of it.
   PendingDraw* pending = nullptr;
   bool RecordDraw(const PendingDraw& draw, const DrawCallState& state);
-  /** Clears the bound targets that the flags select, the whole of them with no area. */
+  /**
+   * Clears the bound targets that the flags select, the whole of them with no area. With clip, only
+   * inside the viewport and the enabled scissor rectangle.
+   */
   void ClearTargets(std::span<const kernel::xd3d::Rect> areas, u32 flags,
-                    const nri::Color32f& color, f64 z, u32 stencil);
+                    const nri::Color32f& color, f64 z, u32 stencil, bool clip);
   void SetFloatConstants(u32 mask_index, u32 first, std::span<const f32> values) const;
   struct VertexInput {
     std::array<BufferManager::Impl::Binding, kernel::xd3d::kStreamCount> streams{};

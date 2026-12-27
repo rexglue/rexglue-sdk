@@ -1585,6 +1585,13 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
   if (values != nullptr) {
     edram_base = values[0] & kEdramBaseMask;
     exponent_bias = IsDepth(base_format) ? 0 : static_cast<i32>(u32{values[2]});
+    if (exponent_bias != 0) {
+      REXGPU_WARN_FIRST(
+          4,
+          "A {}x{} surface has the exponent bias {}, and draws to it do not apply the "
+          "bias",
+          width, height, exponent_bias);
+    }
   }
   const TitleSurfaceInfo surface{.is_texture = false,
                                  .address = 0,
@@ -1648,6 +1655,7 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
     }
   }
   texture->reuse_memory = reuse_memory;
+  texture->title_sample_count = surface.sample_count;
   texture->scale_decided = true;
   texture->title_address = address;
 
