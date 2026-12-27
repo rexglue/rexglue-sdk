@@ -2308,6 +2308,40 @@ REX_TEST_CASE("an XD3D resolve averages the depth samples that its flags select"
   CHECK(count_far_pixels(Format::k_24_8_FLOAT, 0) == 0);
 }
 
+REX_TEST_CASE("an XD3D resolve of a target with two alpha bits rounds the alpha", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 target = states.GetRenderTarget(0);
+  const rex::u32 surface = device.GetTextureManager().CreateSurface(
+      kWidth, kHeight, static_cast<rex::u32>(rex::xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM),
+      0, 0);
+  REQUIRE(surface != 0);
+  constexpr rex::u32 kTextureType = 3;
+  constexpr rex::u32 kAlphaInBlueSwizzle = 0x6C8u << 18;
+  const rex::u32 texture = device.GetTextureManager().CreateTexture(
+      kWidth, kHeight, 1, 1, 0,
+      static_cast<rex::u32>(rex::xenos::TextureFormat::k_16_16_16_16_FLOAT) | kAlphaInBlueSwizzle,
+      0, kTextureType);
+  REQUIRE(texture != 0);
+  const auto count_pixels = [&](rex::u32 color) {
+    states.SetRenderTarget(0, surface);
+    device.GetDrawManager().Clear(0, {}, kClearTarget, color, 1.0, 0, 0);
+    constexpr rex::u32 kDoubledColor = 1u << 26;
+    device.GetTextureManager().Resolve(kDoubledColor, {}, texture, {}, 0, 0, {}, 1.0, 0, 0);
+    states.SetRenderTarget(0, target);
+    states.SetTexture(0, texture, 0);
+    return CountTargetPixels(device);
+  };
+  // An alpha of 0.2 becomes 1 / 3, which the resolve doubles.
+  CHECK(count_pixels(0x33000000) == kTargetPixels);
+  CHECK(count_pixels(0x26000000) == 0);
+}
+
 REX_TEST_CASE("the pixel center of the title selects the half pixel shift of an XD3D draw",
               "[gpu]") {
   xd3d::RenderDevice device;

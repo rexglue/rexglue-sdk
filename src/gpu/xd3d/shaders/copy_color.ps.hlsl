@@ -8,10 +8,6 @@ layout(set = 3, binding = 0) uniform sampler xe_samplers[1024];
 
 layout(location = 0) out vec4 xe_out_color;
 
-vec4 XeClampColor(vec4 color) {
-  return xe_clamp_color != 0u ? vec4(clamp(color.rgb, 0.0, 31.875), color.a) : color;
-}
-
 void main() {
   vec2 offset = gl_FragCoord.xy - vec2(xe_dest_x, xe_dest_y);
   vec2 origin = vec2(xe_origin_x, xe_origin_y);
@@ -34,10 +30,6 @@ void main() {
 #else
 Texture2D<float4> xe_textures[65536] : register(t0, space0);
 SamplerState xe_samplers[1024] : register(s0, space3);
-
-float4 XeClampColor(float4 color) {
-  return xe_clamp_color != 0u ? float4(clamp(color.rgb, 0.0f, 31.875f), color.a) : color;
-}
 
 float4 main(float2 xe_texcoord : TEXCOORD0, float4 xe_position : SV_Position) : SV_Target {
   float2 offset = xe_position.xy - float2(xe_dest_x, xe_dest_y);

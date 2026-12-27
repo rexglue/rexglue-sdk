@@ -19,6 +19,13 @@ layout(push_constant) uniform XeCopyConstants {
   uint xe_sample_mask;
   uint xe_float_depth;
 };
+
+// The value that 2_10_10_10_FLOAT stores for a color, without the rounding of red, green and blue.
+vec4 XeClampColor(vec4 color) {
+  return xe_clamp_color != 0u ? vec4(clamp(color.rgb, 0.0, 31.875),
+                                     floor(clamp(color.a, 0.0, 1.0) * 3.0 + 0.5) / 3.0)
+                              : color;
+}
 #else
 cbuffer XeCopyConstants : register(b3, space10) {
   uint4 xe_texture_indices;
@@ -37,4 +44,11 @@ cbuffer XeCopyConstants : register(b3, space10) {
   uint xe_float_depth;
 };
 #define xe_texture_index xe_texture_indices.x
+
+// The value that 2_10_10_10_FLOAT stores for a color, without the rounding of red, green and blue.
+float4 XeClampColor(float4 color) {
+  return xe_clamp_color != 0u ? float4(clamp(color.rgb, 0.0f, 31.875f),
+                                       floor(saturate(color.a) * 3.0f + 0.5f) / 3.0f)
+                              : color;
+}
 #endif
