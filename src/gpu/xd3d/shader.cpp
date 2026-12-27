@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstring>
 #include <format>
 #include <unordered_set>
 
@@ -52,6 +53,9 @@ constexpr u32 kMaxElements = 64;
 constexpr u32 kMaxShaderBytes = 16 * 1024 * 1024;
 constexpr u8 kAbsentStream = 15;
 constexpr u32 kXD3DConstantSpace = 10;
+// The bytes of a shader of the title in front of the virtual part of its container.
+constexpr u32 kVertexShaderHeaderBytes = 872;
+constexpr u32 kPixelShaderHeaderBytes = 40;
 
 constexpr std::array<const char*, 14> kSemantics = {
     "POSITION", "BLENDWEIGHT", "BLENDINDICES", "NORMAL", "PSIZE", "TEXCOORD", "TANGENT",
@@ -173,15 +177,19 @@ void ShaderManager::SwapShader(u64 hash, const ShaderBytecode& shader) {
 namespace {
 
 template <typename Device>
-u32 AddShader(Device& device, u32 type, u64 hash) {
-  const u32 address = device.CreateResourceHeader(sizeof(kernel::xd3d::ResourceHeader), type);
-  if (address == 0) {
-    return 0;
-  }
+void SetShaderResource(Device& device, u32 address, u64 hash) {
   auto resource = std::make_unique<ShaderResource>();
   resource->hash = hash;
   std::unique_lock lock(device.registry_mutex);
   device.shaders.insert_or_assign(address, std::move(resource));
+}
+
+template <typename Device>
+u32 AddShader(Device& device, u32 type, u64 hash) {
+  const u32 address = device.CreateResourceHeader(sizeof(kernel::xd3d::ResourceHeader), type);
+  if (address != 0) {
+    SetShaderResource(device, address, hash);
+  }
   return address;
 }
 
@@ -219,20 +227,63 @@ u32 ShaderManager::Impl::CreateShader(xenos::ShaderType type, u32 function) cons
   const auto* words = render_device.GetMemory().GetView().TranslateVirtual<const be_u32*>(function);
   const u64 size = u64{u32{words[1]}} + u32{words[2]};
   const auto* bytes = reinterpret_cast<const u8*>(words);
-  const Result<u64> hash = size >= 12 && size <= kMaxShaderBytes
-                               ? xenos::GetShaderHash(std::span(bytes, size))
+  const std::optional<u64> hash =
+      FindHash(type, function, std::span(bytes, size <= kMaxShaderBytes ? size : 0));
+  return hash ? AddShader(device, vertex ? kTypeVertexShader : kTypePixelShader, *hash) : 0;
+}
+
+std::optional<u64> ShaderManager::Impl::FindHash(xenos::ShaderType type, u32 address,
+                                                 std::span<const u8> bytes) const {
+  const Result<u64> hash = bytes.size() >= 12
+                               ? xenos::GetShaderHash(bytes)
                                : Err<u64>(ErrorCategory::kFormat, "the shader size is wrong");
   if (!hash) {
-    REXGPU_ERROR("The {} shader at {:08X} cannot be read, {}", vertex ? "vertex" : "pixel",
-                 function, hash.error().message);
-    return 0;
+    REXGPU_ERROR("The {} shader at {:08X} cannot be read, {}",
+                 type == xenos::ShaderType::kVertex ? "vertex" : "pixel", address,
+                 hash.error().message);
+    return std::nullopt;
   }
   if (GetBytecode(*hash, true).empty() && shaders != nullptr &&
       shaders->missing_shaders.insert(*hash).second) {
     REXGPU_ERROR("shader {:016X} is not in the shader cache, add it to [shaders] and build again",
                  *hash);
   }
-  return AddShader(device, vertex ? kTypeVertexShader : kTypePixelShader, *hash);
+  return *hash;
+}
+
+void ShaderManager::Impl::RegisterShader(xenos::ShaderType type, u32 shader,
+                                         u32 physical_address) const {
+  RenderDevice& render_device = owner.GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsAttached() || shader == 0) {
+    return;
+  }
+  const u32 header_bytes =
+      type == xenos::ShaderType::kVertex ? kVertexShaderHeaderBytes : kPixelShaderHeaderBytes;
+  const kernel::GuestMemory& memory = render_device.GetMemory();
+  const u32 virtual_address = shader + header_bytes;
+  std::vector<u8> bytes;
+  if (const auto header = memory.GetReadOnlySpan(virtual_address, 3 * sizeof(be_u32))) {
+    const auto* words = reinterpret_cast<const be_u32*>(header->data());
+    const u64 virtual_size = u32{words[1]};
+    const u64 physical_size = u32{words[2]};
+    if (virtual_size + physical_size <= kMaxShaderBytes) {
+      const auto virtual_part =
+          memory.GetReadOnlySpan(virtual_address, static_cast<u32>(virtual_size));
+      const auto physical_part =
+          memory.GetReadOnlySpan(physical_address, static_cast<u32>(physical_size));
+      if (virtual_part && physical_part) {
+        bytes.resize(virtual_size + physical_size);
+        std::memcpy(bytes.data(), virtual_part->data(), virtual_part->size());
+        std::memcpy(bytes.data() + virtual_part->size(), physical_part->data(),
+                    physical_part->size());
+      }
+    }
+  }
+  if (const std::optional<u64> hash = FindHash(type, shader, bytes)) {
+    SetShaderResource(device, shader, *hash);
+  }
 }
 
 u32 ShaderManager::CreateVertexShader(u32 function) {
@@ -241,6 +292,16 @@ u32 ShaderManager::CreateVertexShader(u32 function) {
 
 u32 ShaderManager::CreatePixelShader(u32 function) {
   return GetImpl().CreateShader(xenos::ShaderType::kPixel, function);
+}
+
+void ShaderManager::RegisterVertexShader(u32 shader, u32 physical_address) {
+  kernel::xd3d::ShaderManager::RegisterVertexShader(shader, physical_address);
+  GetImpl().RegisterShader(xenos::ShaderType::kVertex, shader, physical_address);
+}
+
+void ShaderManager::RegisterPixelShader(u32 shader, u32 physical_address) {
+  kernel::xd3d::ShaderManager::RegisterPixelShader(shader, physical_address);
+  GetImpl().RegisterShader(xenos::ShaderType::kPixel, shader, physical_address);
 }
 
 u32 ShaderManager::CreateVertexDeclaration(MappedPtr<const kernel::xd3d::VertexElement> elements) {

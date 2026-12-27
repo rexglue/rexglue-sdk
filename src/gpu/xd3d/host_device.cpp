@@ -383,6 +383,15 @@ Result<void> HostDevice::CreateDevice(i32 adapter, bool validation) {
   const nri::GraphicsAPI graphics = IsVulkan() ? nri::GraphicsAPI::VK : nri::GraphicsAPI::D3D12;
   u32 count = 0;
   if (nri::nriEnumerateAdapters(nullptr, count, graphics) != nri::Result::SUCCESS || count == 0) {
+#if REX_PLATFORM_MAC
+    if (IsVulkan()) {
+      return Err(ErrorCategory::kRuntime,
+                 std::format("no graphics adapter supports Vulkan. NRI opens {} by name, so the "
+                             "runtime at {} must be in vulkan/lib beside rexgpu-xd3d or on the "
+                             "library search path of macOS",
+                             kVulkanLoader, vulkan_loader_path_.string()));
+    }
+#endif
     return Err(ErrorCategory::kRuntime,
                std::format("no graphics adapter supports {}", APIName(api_)));
   }

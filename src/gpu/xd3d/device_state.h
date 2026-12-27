@@ -476,6 +476,9 @@ struct DrawManager::Impl {
   bool BindTargets(CommandList& list) const;
   void MarkAllDirty();
   bool Draw(const DrawCall& call);
+  /** Clears the bound targets that the flags select, the whole of them with no area. */
+  void ClearTargets(std::span<const kernel::xd3d::Rect> areas, u32 flags,
+                    const nri::Color32f& color, f64 z, u32 stencil);
   void SetFloatConstants(u32 mask_index, u32 first, std::span<const f32> values) const;
   struct VertexInput {
     std::array<BufferManager::Impl::Binding, kernel::xd3d::kStreamCount> streams{};
@@ -504,6 +507,9 @@ struct ShaderManager::Impl {
   // Any thread. Empty for an unknown hash.
   std::span<const u8> GetBytecode(u64 hash, bool alpha_test) const;
   u32 CreateShader(xenos::ShaderType type, u32 function) const;  // 0 when the container is not read
+  void RegisterShader(xenos::ShaderType type, u32 shader, u32 physical_address) const;
+  // Nothing, with a logged error, for bytes that are no shader container.
+  std::optional<u64> FindHash(xenos::ShaderType type, u32 address, std::span<const u8> bytes) const;
   std::shared_ptr<const VertexDeclarationResource> GetDeclaration(u64 hash) const;
   void AddDeclaration(u64 hash, const std::array<u32, kVertexInputCount>& types,
                       const std::array<VertexInputLocation, kVertexInputCount>& sources) const;

@@ -51,6 +51,20 @@ set_target_properties(
 )
 rexglue_add_version_resource(rexgpu-xd3d DESCRIPTION "ReXGlue XD3D renderer")
 rex_target_headers(rexgpu-xd3d FILES gpu/xd3d.h)
+if (APPLE)
+  set_property(
+    TARGET rexgpu-xd3d
+    APPEND
+    PROPERTY BUILD_RPATH "@loader_path/vulkan/lib" "@executable_path/vulkan/lib"
+             "@executable_path/../Resources/vulkan/lib"
+  )
+  set_property(
+    TARGET rexgpu-xd3d
+    APPEND
+    PROPERTY INSTALL_RPATH "@loader_path/vulkan/lib" "@executable_path/vulkan/lib"
+             "@executable_path/../Resources/vulkan/lib"
+  )
+endif ()
 target_compile_definitions(rexgpu-xd3d PRIVATE REX_BUILDING_GPU_XD3D)
 target_include_directories(
   rexgpu-xd3d PRIVATE ${REXGLUE_ROOT}/src ${PROJECT_BINARY_DIR}/include ${REXGLUE_ROOT}

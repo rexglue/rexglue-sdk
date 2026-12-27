@@ -31,6 +31,11 @@
 
 REX_EXTERN(rexshim_D3DDevice_Swap);
 REX_EXTERN(rexshim_D3DDevice_SetVerticalBlankCallback);
+REX_EXTERN(rexshim_D3DDevice_BlockOnSecondaryPosition);
+REX_EXTERN(rexshim_D3DDevice_ClearF);
+REX_EXTERN(rexshim_D3DDevice_SetPWLGamma);
+REX_EXTERN(rexshim_XGRegisterPixelShader);
+REX_EXTERN(rexshim_XGRegisterVertexShader);
 
 namespace {
 
@@ -56,7 +61,24 @@ REX_FUNC(OriginalReturnZero) {
   ctx.r3.u64 = 0;
 }
 
+struct ForwardedCall {
+  std::array<u32, 6> arguments{};
+  f64 z = 0.0;
+};
+ForwardedCall g_forwarded;
+
+REX_FUNC(OriginalRecord) {
+  g_forwarded = {{ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32},
+                 ctx.f1.f64};
+  ctx.r3.u64 = 7;
+}
+
 const rex::ppc::PPCOriginalFunction kOriginals[] = {
+    {"D3DDevice_BlockOnSecondaryPosition", OriginalRecord},
+    {"D3DDevice_ClearF", OriginalRecord},
+    {"D3DDevice_SetPWLGamma", OriginalRecord},
+    {"XGRegisterPixelShader", OriginalRecord},
+    {"XGRegisterVertexShader", OriginalRecord},
     {"D3DDevice_Swap", OriginalSwap},
     {"D3DDevice_SetVerticalBlankCallback", OriginalReturnZero},
     {nullptr, nullptr},
@@ -161,6 +183,47 @@ REX_TEST_CASE("An XD3D shim calls the replaced manager and the base manager call
   CHECK(ctx.r3.u32 == 8);
   CHECK(device.GetDeviceAddress() == kDeviceAddress);
   CHECK(device.GetPresentManager().GetSwapCount() == 1);
+}
+
+REX_TEST_CASE("The XD3D base managers pass the arguments of the shims to the originals",
+              "[kernel][shim]") {
+  const rex::ppc::PPCImage image = MakeImage();
+  rex::test::LoadedTitle title(&image);
+  Attach(title);
+  u8* base = StateOf(title.runtime).GetAddressSpace()->GetVirtualMembase();
+
+  const auto call = [base](PPCFunc* shim) {
+    g_forwarded = {};
+    PPCContext ctx{};
+    ctx.r3.u64 = kDeviceAddress;
+    ctx.r4.u64 = 4;
+    ctx.r5.u64 = kTexture;
+    ctx.r6.u64 = kCallback;
+    ctx.r7.u64 = 7;
+    ctx.r8.u64 = 8;
+    ctx.f1.f64 = 0.5;
+    shim(ctx, base);
+    return ctx.r3.u32;
+  };
+
+  call(rexshim_D3DDevice_ClearF);
+  CHECK(g_forwarded.arguments[0] == kDeviceAddress);
+  CHECK(g_forwarded.arguments[1] == 4);
+  CHECK(g_forwarded.arguments[2] == kTexture);
+  CHECK(g_forwarded.arguments[3] == kCallback);
+  CHECK(g_forwarded.arguments[5] == 8);
+  CHECK(g_forwarded.z == 0.5);
+
+  call(rexshim_D3DDevice_SetPWLGamma);
+  CHECK(g_forwarded.arguments[2] == kTexture);
+  call(rexshim_D3DDevice_BlockOnSecondaryPosition);
+  CHECK(g_forwarded.arguments[2] == kTexture);
+
+  for (PPCFunc* shim : {rexshim_XGRegisterVertexShader, rexshim_XGRegisterPixelShader}) {
+    call(shim);
+    CHECK(g_forwarded.arguments[0] == kDeviceAddress);
+    CHECK(g_forwarded.arguments[1] == 4);
+  }
 }
 
 REX_TEST_CASE("A Direct3D call without an original or a title thread returns zero",

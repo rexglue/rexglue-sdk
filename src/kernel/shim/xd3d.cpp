@@ -482,6 +482,8 @@ REX_XD3D_FN(D3D__CDevice__AddCallsToPrimaryBuffer, Device, AddCallsToPrimaryBuff
 REX_XD3D_FN(D3D__CDevice__BlockOnFence, Device, BlockOnFence, u32,
             (u32 fence, u32 argument2, u32 argument3, u32 argument4),
             (fence, argument2, argument3, argument4))
+REX_XD3D_FN(D3DDevice_BlockOnSecondaryPosition, Device, BlockOnSecondaryPosition, void,
+            (u32 argument1, u32 argument2), (argument1, argument2))
 REX_XD3D_NO_DEVICE_FN(D3D__CBlocker__Check, Device, CheckBlocker, u32, (u32 blocker), (blocker))
 
 REX_XD3D_NO_DEVICE_FN(D3DResource_AddRef, Device, AddResourceReference, u32, (u32 resource),
@@ -593,6 +595,10 @@ REX_XD3D_FN(D3DDevice_Clear, DrawManager, Clear, i32,
             (u32 rect_count, MappedPtr<const Rect> rects, u32 flags, u32 color, f64 z, u32 stencil,
              u32 edram_clear),
             (rect_count, rects, flags, color, z, stencil, edram_clear))
+REX_XD3D_FN(D3DDevice_ClearF, DrawManager, ClearF, void,
+            (u32 flags, MappedPtr<const Rect> rect, MappedPtr<const be_f32> color, f64 z,
+             u32 stencil),
+            (flags, rect, color, z, stencil))
 REX_XD3D_FN(D3DDevice_DrawVertices, DrawManager, DrawVertices, i32,
             (u32 primitive_type, u32 start_vertex, u32 vertex_count),
             (primitive_type, start_vertex, vertex_count))
@@ -708,6 +714,10 @@ REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateVertexShader, ShaderManager, CreateVertexS
                       (u32 function), (function))
 REX_XD3D_NO_DEVICE_FN(D3DDevice_CreatePixelShader, ShaderManager, CreatePixelShader, u32,
                       (u32 function), (function))
+REX_XD3D_NO_DEVICE_FN(XGRegisterVertexShader, ShaderManager, RegisterVertexShader, void,
+                      (u32 shader, u32 physical_address), (shader, physical_address))
+REX_XD3D_NO_DEVICE_FN(XGRegisterPixelShader, ShaderManager, RegisterPixelShader, void,
+                      (u32 shader, u32 physical_address), (shader, physical_address))
 REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateVertexDeclaration, ShaderManager, CreateVertexDeclaration,
                       u32, (MappedPtr<const VertexElement> elements), (elements))
 REX_XD3D_FN(D3DDevice_SetShaderGPRAllocation, ShaderManager, SetShaderGPRAllocation, void,
@@ -746,6 +756,8 @@ REX_XD3D_SHIM_FN(D3DDevice_SetVerticalBlankCallback, PresentManager, SetVertical
 REX_XD3D_FN(D3DDevice_InsertCallback, PresentManager, InsertCallback, void,
             (u32 type, u32 callback, u32 context), (type, callback, context))
 REX_XD3D_FN(D3DDevice_SetGammaRamp, PresentManager, SetGammaRamp, void, (u32 flags, u32 ramp),
+            (flags, ramp))
+REX_XD3D_FN(D3DDevice_SetPWLGamma, PresentManager, SetPWLGamma, void, (u32 flags, u32 ramp),
             (flags, ramp))
 
 void PresentManager::RaiseVBlank(IGuestInterrupts& interrupts) {

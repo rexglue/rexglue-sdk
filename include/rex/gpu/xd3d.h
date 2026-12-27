@@ -506,6 +506,8 @@ class REX_GPU_XD3D_API ShaderManager : public kernel::xd3d::ShaderManager {
 
   u32 CreateVertexShader(u32 function) override;
   u32 CreatePixelShader(u32 function) override;
+  void RegisterVertexShader(u32 shader, u32 physical_address) override;
+  void RegisterPixelShader(u32 shader, u32 physical_address) override;
   u32 CreateVertexDeclaration(MappedPtr<const kernel::xd3d::VertexElement> elements) override;
   void SetShaderGPRAllocation(u32 flags, u32 vertex_count, u32 pixel_count) override;
 
@@ -624,6 +626,8 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
 
   i32 Clear(u32 rect_count, MappedPtr<const kernel::xd3d::Rect> rects, u32 flags, u32 color, f64 z,
             u32 stencil, u32 edram_clear) override;
+  void ClearF(u32 flags, MappedPtr<const kernel::xd3d::Rect> rect, MappedPtr<const be_f32> color,
+              f64 z, u32 stencil) override;
   i32 DrawVertices(u32 primitive_type, u32 start_vertex, u32 vertex_count) override;
   i32 DrawIndexedVertices(u32 primitive_type, i32 base_vertex, u32 start_index,
                           u32 index_count) override;
@@ -738,6 +742,7 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
   void SynchronizeToPresentationInterval() override;
   void InsertCallback(u32 type, u32 callback, u32 context) override;
   void SetGammaRamp(u32 flags, u32 ramp) override;
+  void SetPWLGamma(u32 flags, u32 ramp) override;
 
   Result<void> OnAttachTitle() override;
   void OnDetachTitle() override;
@@ -823,6 +828,7 @@ class REX_GPU_XD3D_API RenderDevice : public kernel::xd3d::Device {
   u32 KickOff() override;
   u32 AddCallsToPrimaryBuffer(u32 argument1, u32 argument2) override;
   u32 BlockOnFence(u32 fence, u32 argument2, u32 argument3, u32 argument4) override;
+  void BlockOnSecondaryPosition(u32 argument1, u32 argument2) override;
   u32 CheckBlocker(u32 blocker) override;
   u32 AddResourceReference(u32 resource) override;
   u32 ReleaseResource(u32 resource) override;

@@ -469,6 +469,9 @@ u32 RenderDevice::BlockOnFence([[maybe_unused]] u32 fence, [[maybe_unused]] u32 
   return 0;
 }
 
+void RenderDevice::BlockOnSecondaryPosition([[maybe_unused]] u32 argument1,
+                                            [[maybe_unused]] u32 argument2) {}
+
 u32 RenderDevice::CheckBlocker([[maybe_unused]] u32 blocker) {
   return 1;
 }

@@ -762,13 +762,13 @@ void DrawManager::SetVertexConstants(u32 first, std::span<const f32> values) {
   GetImpl().SetFloatConstants(0, first, values);
 }
 
-i32 DrawManager::Clear(u32 rect_count, MappedPtr<const kernel::xd3d::Rect> rects, u32 flags,
-                       u32 color, f64 z, u32 stencil, [[maybe_unused]] u32 edram_clear) {
-  RenderDevice& render_device = GetRenderDevice();
+void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, u32 flags,
+                                     const nri::Color32f& color, f64 z, u32 stencil) {
+  RenderDevice& render_device = owner.GetRenderDevice();
   RenderDevice::Impl& device = render_device.GetImpl();
   std::lock_guard lock(device.mutex);
   if (!device.IsRunning()) {
-    return 0;
+    return;
   }
   const RenderTargets targets = FindTargets(render_device.GetStateManager());
   const u32 color_flags = flags & kClearColorFlags;
@@ -776,11 +776,11 @@ i32 DrawManager::Clear(u32 rect_count, MappedPtr<const kernel::xd3d::Rect> rects
   const bool clear_stencil = (flags & kClearStencilFlag) != 0 && targets.depth != nullptr;
   const u32 present_colors = (1u << targets.color_count) - 1;
   if ((color_flags & present_colors) == 0 && !clear_depth && !clear_stencil) {
-    return 0;
+    return;
   }
   CommandList* list = device.GetCommandList();
   if (list == nullptr) {
-    return 0;
+    return;
   }
   TextureManager::Impl& textures = render_device.GetTextureManager().GetImpl();
   std::array<Attachment, kernel::xd3d::kRenderTargetCount> colors{};
@@ -793,7 +793,7 @@ i32 DrawManager::Clear(u32 rect_count, MappedPtr<const kernel::xd3d::Rect> rects
   }
   list = device.GetCommandList();
   if (list == nullptr) {
-    return 0;
+    return;
   }
   for (u32 i = 0; i < targets.color_count; ++i) {
     colors[i] = textures.GetAttachment(*targets.colors[i]);
@@ -807,10 +807,10 @@ i32 DrawManager::Clear(u32 rect_count, MappedPtr<const kernel::xd3d::Rect> rects
       clear_depth ? std::optional<f32>(static_cast<f32>(z)) : std::nullopt;
   const std::optional<u8> stencil_value =
       clear_stencil ? std::optional<u8>(static_cast<u8>(stencil)) : std::nullopt;
-  if (rect_count == 0 || !rects) {
+  if (areas.empty()) {
     for (u32 i = 0; i < targets.color_count; ++i) {
       if ((color_flags & (1u << i)) != 0) {
-        list->ClearColor(i, ToColor(color));
+        list->ClearColor(i, color);
       }
     }
     if (clear_depth || clear_stencil) {
@@ -824,7 +824,7 @@ i32 DrawManager::Clear(u32 rect_count, MappedPtr<const kernel::xd3d::Rect> rects
         continue;
       }
       nri::ClearAttachmentDesc& clear = clears[clear_count++];
-      clear.value.color.f = ToColor(color);
+      clear.value.color.f = color;
       clear.planes = nri::PlaneBits::COLOR;
       clear.colorAttachmentIndex = static_cast<u8>(i);
     }
@@ -838,13 +838,12 @@ i32 DrawManager::Clear(u32 rect_count, MappedPtr<const kernel::xd3d::Rect> rects
     }
     const HostTexture& target = *targets.GetFirstTarget();
     std::vector<nri::Rect> host;
-    host.reserve(rect_count);
-    const kernel::xd3d::Rect* source = rects;
-    for (u32 i = 0; i < rect_count; ++i) {
-      const i32 left = ScaleCoordinate(source[i].left, target.scale_x, target.info.width);
-      const i32 top = ScaleCoordinate(source[i].top, target.scale_y, target.info.height);
-      const i32 right = ScaleCoordinate(source[i].right, target.scale_x, target.info.width);
-      const i32 bottom = ScaleCoordinate(source[i].bottom, target.scale_y, target.info.height);
+    host.reserve(areas.size());
+    for (const kernel::xd3d::Rect& area : areas) {
+      const i32 left = ScaleCoordinate(area.left, target.scale_x, target.info.width);
+      const i32 top = ScaleCoordinate(area.top, target.scale_y, target.info.height);
+      const i32 right = ScaleCoordinate(area.right, target.scale_x, target.info.width);
+      const i32 bottom = ScaleCoordinate(area.bottom, target.scale_y, target.info.height);
       if (right > left && bottom > top) {
         host.push_back({.x = static_cast<i16>(left),
                         .y = static_cast<i16>(top),
@@ -854,10 +853,32 @@ i32 DrawManager::Clear(u32 rect_count, MappedPtr<const kernel::xd3d::Rect> rects
     }
     list->ClearRects(std::span<const nri::ClearAttachmentDesc>(clears.data(), clear_count), host);
   }
-  Impl& impl = GetImpl();
-  impl.drew_since_swap = true;
-  impl.last_target = targets.color_count != 0 ? targets.colors[0] : impl.last_target;
+  drew_since_swap = true;
+  last_target = targets.color_count != 0 ? targets.colors[0] : last_target;
+}
+
+i32 DrawManager::Clear(u32 rect_count, MappedPtr<const kernel::xd3d::Rect> rects, u32 flags,
+                       u32 color, f64 z, u32 stencil, [[maybe_unused]] u32 edram_clear) {
+  std::span<const kernel::xd3d::Rect> areas;
+  if (rects) {
+    areas = {static_cast<const kernel::xd3d::Rect*>(rects), rect_count};
+  }
+  GetImpl().ClearTargets(areas, flags, ToColor(color), z, stencil);
   return 0;
+}
+
+void DrawManager::ClearF(u32 flags, MappedPtr<const kernel::xd3d::Rect> rect,
+                         MappedPtr<const be_f32> color, f64 z, u32 stencil) {
+  nri::Color32f value{};
+  if (color) {
+    const be_f32* channels = color;
+    value = {channels[0].Get(), channels[1].Get(), channels[2].Get(), channels[3].Get()};
+  }
+  std::span<const kernel::xd3d::Rect> areas;
+  if (rect) {
+    areas = {static_cast<const kernel::xd3d::Rect*>(rect), 1};
+  }
+  GetImpl().ClearTargets(areas, flags, value, z, stencil);
 }
 
 i32 DrawManager::DrawVertices(u32 primitive_type, u32 start_vertex, u32 vertex_count) {

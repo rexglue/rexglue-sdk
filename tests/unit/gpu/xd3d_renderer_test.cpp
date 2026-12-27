@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstring>
 #include <future>
 #include <memory>
 #include <optional>
@@ -825,6 +826,49 @@ REX_TEST_CASE("the XD3D renderer returns the targets and shaders that were set",
   REQUIRE(shader != 0);
   device.GetStateManager().SetVertexShader(shader);
   CHECK(device.GetStateManager().GetVertexShader() == shader);
+}
+
+REX_TEST_CASE("an XD3D shader that the title registers draws with the hash of its container",
+              "[gpu]") {
+  DrawStateRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  constexpr rex::u32 kVirtualSize = 0x30;
+  constexpr rex::u32 kPhysicalSize = 0x10;
+  constexpr rex::u32 kPhysical = 0x800;
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  auto& states = static_cast<DrawStateManager&>(device.GetStateManager());
+
+  const auto register_shader = [&](rex::u32 header_bytes, rex::u32 flags) {
+    const rex::Result<rex::u32> shader =
+        device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+    REQUIRE(shader);
+    std::array<rex::u8, kVirtualSize + kPhysicalSize> container{};
+    const std::array<rex::be_u32, 3> words{flags, kVirtualSize, kPhysicalSize};
+    std::memcpy(container.data(), words.data(), sizeof(words));
+    std::ranges::fill(std::span(container).subspan(kVirtualSize), rex::u8{0x5A});
+    std::memcpy(view.TranslateVirtual(*shader + header_bytes), container.data(), kVirtualSize);
+    std::memcpy(view.TranslateVirtual(*shader + kPhysical), container.data() + kVirtualSize,
+                kPhysicalSize);
+    const rex::Result<rex::u64> hash = rex::xenos::GetShaderHash(container);
+    REQUIRE(hash);
+    if (flags & 1) {
+      device.GetShaderManager().RegisterVertexShader(*shader, *shader + kPhysical);
+      states.SetVertexShader(*shader);
+    } else {
+      device.GetShaderManager().RegisterPixelShader(*shader, *shader + kPhysical);
+      states.SetPixelShader(*shader);
+    }
+    return *hash;
+  };
+
+  const rex::u64 vertex = register_shader(872, 0x102A1101);
+  const rex::u64 pixel = register_shader(40, 0x102A1100);
+  const xd3d::DrawCallState draw = states.GetDrawState();
+  CHECK(draw.vertex_shader == vertex);
+  CHECK(draw.pixel_shader == pixel);
 }
 
 REX_TEST_CASE("XD3D swaps without a present thread do not block without an interval", "[gpu]") {

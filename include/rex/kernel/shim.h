@@ -268,6 +268,8 @@ inline constexpr auto kRegistry = std::to_array<Entry>(
      {"D3D__CDevice__AddCallsToPrimaryBuffer", Group::kXD3D, Flag::kNone,
       "Adds command buffers to the ring", "", 0x07},
      {"D3D__CDevice__BlockOnFence", Group::kXD3D, Flag::kNone, "Waits for a fence", "", 0x1F},
+     {"D3DDevice_BlockOnSecondaryPosition", Group::kXD3D, Flag::kNone,
+      "Waits for a position in a command buffer", "", 0x07},
      {"D3D__CBlocker__Check", Group::kXD3D, Flag::kNone, "Checks a blocked wait", "", 0x01},
      {"D3DResource_AddRef", Group::kXD3D, Flag::kNone, "Adds a reference to a resource",
       "ResourceReference", 0x01},
@@ -322,6 +324,8 @@ inline constexpr auto kRegistry = std::to_array<Entry>(
      {"D3DDevice_GetStreamSource", Group::kXD3D, Flag::kNone,
       "Returns the buffer of a vertex stream", "StreamSource", 0x0F},
      {"D3DDevice_Clear", Group::kXD3D, Flag::kNone, "Clears the targets", "", 0xFF, 0x1},
+     {"D3DDevice_ClearF", Group::kXD3D, Flag::kNone, "Clears the targets to a float color", "",
+      0x3F, 0x1},
      {"D3DDevice_DrawVertices", Group::kXD3D, Flag::kNone, "Draws vertices", "", 0x0F},
      {"D3DDevice_DrawIndexedVertices", Group::kXD3D, Flag::kNone, "Draws indexed vertices", "",
       0x1F},
@@ -376,6 +380,10 @@ inline constexpr auto kRegistry = std::to_array<Entry>(
      {"D3DDevice_CreateVertexShader", Group::kXD3D, Flag::kNone, "Creates a vertex shader", "",
       0x01},
      {"D3DDevice_CreatePixelShader", Group::kXD3D, Flag::kNone, "Creates a pixel shader", "", 0x01},
+     {"XGRegisterVertexShader", Group::kXD3D, Flag::kNone,
+      "Fills the header of a loaded vertex shader", "", 0x03},
+     {"XGRegisterPixelShader", Group::kXD3D, Flag::kNone,
+      "Fills the header of a loaded pixel shader", "", 0x03},
      {"D3DDevice_CreateVertexDeclaration", Group::kXD3D, Flag::kNone,
       "Creates a vertex declaration", "", 0x01},
      {"D3DDevice_SetShaderGPRAllocation", Group::kXD3D, Flag::kNone,
@@ -394,6 +402,8 @@ inline constexpr auto kRegistry = std::to_array<Entry>(
      {"D3DDevice_InsertCallback", Group::kXD3D, Flag::kNone,
       "Inserts a callback into the command buffer", "", 0x0F},
      {"D3DDevice_SetGammaRamp", Group::kXD3D, Flag::kNone, "Sets the gamma ramp", "", 0x07},
+     {"D3DDevice_SetPWLGamma", Group::kXD3D, Flag::kNone, "Sets the gamma ramp of linear segments",
+      "", 0x07},
      REX_DETAIL_XD3D_RENDER_STATES(REX_DETAIL_XD3D_RENDER_STATE_ENTRIES)
          REX_DETAIL_XD3D_SAMPLER_STATES(REX_DETAIL_XD3D_SAMPLER_STATE_ENTRIES)});
 

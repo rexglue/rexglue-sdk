@@ -57,6 +57,7 @@ namespace {
 
 constexpr u32 kPresentImageCount = 3;
 constexpr u32 kRampEntries = 256;
+constexpr u32 kPWLSegments = 128;
 constexpr u32 kRampBytes = sizeof(u16) * kRampEntries * 4;
 constexpr u32 kUploadPlacementAlignment = 512;
 constexpr u32 kAcquireAttempts = 2;
@@ -127,6 +128,16 @@ GammaRamp IdentityRamp() {
     ramp[i * 4 + 3] = 0xFFFF;
   }
   return ramp;
+}
+
+const be_u16* FindGammaRamp(const kernel::GuestMemory& memory, u32 address) {
+  const be_u16* values = memory.GetView().TryTranslateVirtual<const be_u16*>(address);
+  if (values == nullptr) {
+    REXGPU_ERROR(
+        "The gamma ramp address {:08X} is not title memory, the gamma ramp does not change",
+        address);
+  }
+  return values;
 }
 
 enum class PresentImageState : u8 { kFree, kFilling, kReady, kPresenting };
@@ -862,16 +873,41 @@ void PresentManager::SetGammaRamp([[maybe_unused]] u32 flags, u32 ramp) {
   if (!impl.IsRunning()) {
     return;
   }
-  const be_u16* values = GetDevice().GetMemory().GetView().TryTranslateVirtual<const be_u16*>(ramp);
+  const be_u16* values = FindGammaRamp(GetDevice().GetMemory(), ramp);
   if (values == nullptr) {
-    REXGPU_ERROR(
-        "The gamma ramp address {:08X} is not title memory, the gamma ramp does not change", ramp);
     return;
   }
   PresentManagerData& manager_data = *GetImpl().present;
   for (u32 i = 0; i < kRampEntries; ++i) {
     for (u32 channel = 0; channel < 3; ++channel) {
       manager_data.next_ramp[i * 4 + channel] = values[channel * kRampEntries + i];
+    }
+  }
+  manager_data.ramp_changed = true;
+}
+
+void PresentManager::SetPWLGamma([[maybe_unused]] u32 flags, u32 ramp) {
+  RenderDevice::Impl& impl = GetRenderDevice().GetImpl();
+  std::lock_guard lock(impl.mutex);
+  if (!impl.IsRunning()) {
+    return;
+  }
+  const be_u16* values = FindGammaRamp(GetDevice().GetMemory(), ramp);
+  if (values == nullptr) {
+    return;
+  }
+  PresentManagerData& manager_data = *GetImpl().present;
+  for (u32 i = 0; i < kRampEntries; ++i) {
+    // The segments cover the 10 bit inputs in steps of 8, and the low 6 bits of a value are unused.
+    const u32 input = (i * 1023 + 127) / 255;
+    for (u32 channel = 0; channel < 3; ++channel) {
+      const be_u16* segment = values + (channel * kPWLSegments + input / 8) * 2;
+      const u32 base = u16{segment[0]} & ~0x3Fu;
+      const u32 delta = u16{segment[1]} & ~0x3Fu;
+      const f32 level = (static_cast<f32>(base) + static_cast<f32>((input % 8) * delta) / 8.0f) /
+                        (64.0f * 1023.0f);
+      manager_data.next_ramp[i * 4 + channel] =
+          static_cast<u16>(std::lround(std::min(level, 1.0f) * 65535.0f));
     }
   }
   manager_data.ramp_changed = true;

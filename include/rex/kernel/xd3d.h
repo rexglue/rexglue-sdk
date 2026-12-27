@@ -408,6 +408,15 @@ class REX_KERNEL_API DrawManager : public ManagerBase {
 
   virtual i32 Clear(u32 rect_count, MappedPtr<const Rect> rects, u32 flags, u32 color, f64 z,
                     u32 stencil, u32 edram_clear);
+  /**
+   * Clears the targets to a color of 4 floats.
+   *
+   * @param flags The targets, as for Clear.
+   * @param rect The area to clear, null for the whole target.
+   * @param color Red, green, blue and alpha.
+   */
+  virtual void ClearF(u32 flags, MappedPtr<const Rect> rect, MappedPtr<const be_f32> color, f64 z,
+                      u32 stencil);
   virtual i32 DrawVertices(u32 primitive_type, u32 start_vertex, u32 vertex_count);
   virtual i32 DrawIndexedVertices(u32 primitive_type, i32 base_vertex, u32 start_index,
                                   u32 index_count);
@@ -483,6 +492,15 @@ class REX_KERNEL_API ShaderManager : public ManagerBase {
 
   virtual u32 CreateVertexShader(u32 function);
   virtual u32 CreatePixelShader(u32 function);
+  /**
+   * Fills the header of a vertex shader that the title loaded in 2 parts.
+   *
+   * @param shader The address of the header and the data that follows it.
+   * @param physical_address The address of the microcode.
+   */
+  virtual void RegisterVertexShader(u32 shader, u32 physical_address);
+  /** Like RegisterVertexShader, for a pixel shader. */
+  virtual void RegisterPixelShader(u32 shader, u32 physical_address);
   virtual u32 CreateVertexDeclaration(MappedPtr<const VertexElement> elements);
   virtual void SetShaderGPRAllocation(u32 flags, u32 vertex_count, u32 pixel_count);
 };
@@ -509,6 +527,12 @@ class REX_KERNEL_API PresentManager : public ManagerBase {
   virtual void SetVerticalBlankCallback(u32 callback);
   virtual void InsertCallback(u32 type, u32 callback, u32 context);
   virtual void SetGammaRamp(u32 flags, u32 ramp);
+  /**
+   * Sets the gamma ramp of 128 linear segments for each color.
+   *
+   * @param ramp The address of the base and delta of each segment of red, green and then blue.
+   */
+  virtual void SetPWLGamma(u32 flags, u32 ramp);
 
   /**
    * Counts one vertical blank and runs the callback of the title. A driver that has the device
@@ -601,6 +625,7 @@ class REX_KERNEL_API Device : public IInterface {
   virtual u32 KickOff();
   virtual u32 AddCallsToPrimaryBuffer(u32 argument1, u32 argument2);
   virtual u32 BlockOnFence(u32 fence, u32 argument2, u32 argument3, u32 argument4);
+  virtual void BlockOnSecondaryPosition(u32 argument1, u32 argument2);
   /** @param blocker The address of the blocker object, not of the device. */
   virtual u32 CheckBlocker(u32 blocker);
 
