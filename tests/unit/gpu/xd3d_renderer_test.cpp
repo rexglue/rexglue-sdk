@@ -35,6 +35,7 @@
 #include <rex/kernel/shim.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/module.h>
+#include <rex/platform/thread.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/image.h>
 #include <rex/settings_registry.h>
@@ -444,8 +445,10 @@ class ExtraFramePresentManager final : public xd3d::PresentManager {
   bool swaps_extra_frame = false;
 
  protected:
-  rex::u32 GetVBlanksPerSwap() const override {
-    return swaps_extra_frame ? 0 : xd3d::PresentManager::GetVBlanksPerSwap();
+  void WaitAfterSwap() override {
+    if (!swaps_extra_frame) {
+      xd3d::PresentManager::WaitAfterSwap();
+    }
   }
 };
 
@@ -458,6 +461,38 @@ class ExtraFrameRenderDevice final : public xd3d::RenderDevice {
   }
 
   ExtraFramePresentManager* present_manager = nullptr;
+};
+
+// Waits for a test to release it and then for a time of its own.
+class TimedPresentManager final : public xd3d::PresentManager {
+ public:
+  using xd3d::PresentManager::PresentManager;
+
+  std::promise<void> entered;
+  std::promise<void> release;
+  std::chrono::steady_clock::time_point time{};
+  std::chrono::steady_clock::time_point returned{};
+  rex::u32 title_width = 0;
+
+ protected:
+  void WaitAfterSwap() override {
+    title_width = GetFrameSize().title_width;
+    entered.set_value();
+    release.get_future().wait();
+    rex::platform::SleepUntil(time);
+    returned = std::chrono::steady_clock::now();
+  }
+};
+
+class TimedRenderDevice final : public xd3d::RenderDevice {
+ public:
+  TimedRenderDevice() {
+    auto manager = std::make_unique<TimedPresentManager>(*this);
+    present_manager = manager.get();
+    SetPresentManager(std::move(manager));
+  }
+
+  TimedPresentManager* present_manager = nullptr;
 };
 
 // Changes the frame size to the values a test gives, and keeps what the renderer presents.
@@ -866,6 +901,29 @@ REX_TEST_CASE("a project swaps an extra XD3D frame without a wait", "[gpu]") {
   present.RaiseVBlank(interrupts);
   CHECK(next.wait_for(5s) == std::future_status::ready);
   UnblockSwap(next, present);
+}
+
+REX_TEST_CASE("a project waits after an XD3D swap without the renderer lock", "[gpu]") {
+  TimedRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  Reset(device, kWidth, kHeight);
+  BindTarget(device);
+  TimedPresentManager& present = *device.present_manager;
+  present.time = std::chrono::steady_clock::now() + 100ms;
+
+  std::future<void> entered = present.entered.get_future();
+  std::future<void> swap = std::async(std::launch::async, [&device] { ClearAndSwap(device); });
+  CHECK(entered.wait_for(5s) == std::future_status::ready);
+  std::future<void> other = std::async(std::launch::async, [&device] {
+    device.GetPresentManager().SynchronizeToPresentationInterval();
+  });
+  CHECK(other.wait_for(5s) == std::future_status::ready);
+  present.release.set_value();
+  swap.get();
+  CHECK(present.title_width == kWidth);
+  CHECK(present.returned >= present.time);
 }
 
 REX_TEST_CASE("an XD3D draw over the whole target covers every pixel", "[gpu]") {

@@ -749,6 +749,12 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
    * setting of the frame size or ApplyFrameSizeOptions changed it.
    */
   virtual void OverrideFrameSize(FrameSizeOptions& size);
+  /**
+   * Waits until the title may continue after a swap. The base waits for the vertical blanks of the
+   * presentation interval. Called on the thread that swaps, for each swap that shows a frame and
+   * for each swap on a lost device.
+   */
+  virtual void WaitAfterSwap();
 
  private:
   friend class BufferManager;

@@ -676,8 +676,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
   RenderDevice::Impl& impl = device.GetImpl();
   PresentManagerData& manager_data = *GetImpl().present;
   bool published = false;
-  bool paced = false;
-  u32 target_blank = 0;
+  bool lost = false;
   {
     std::lock_guard lock(impl.mutex);
     if (impl.IsRunning()) {
@@ -789,22 +788,8 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
       GetImpl().UpdateFrameSize(true);
       draws.drew_since_swap = false;
       draws.MarkAllDirty();
-
-      const u32 interval = GetVBlanksPerSwap();
-      if (published && interval != 0) {
-        const u32 now = GetVBlankCount();
-        u32 next_swap_vblank = manager_data.next_swap_vblank + interval;
-        if (static_cast<i32>(next_swap_vblank - now) < 0) {
-          next_swap_vblank = now;
-        }
-        manager_data.next_swap_vblank = next_swap_vblank;
-        target_blank = next_swap_vblank - 1;
-        paced = true;
-      }
-    } else if (impl.host.IsLost() && GetVBlanksPerSwap() != 0) {
-      target_blank = GetVBlankCount() + GetVBlanksPerSwap();
-      paced = true;
     }
+    lost = impl.host.IsLost();
   }
 
   CountSwap();
@@ -812,10 +797,37 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
     graphics->EndTitleFrame();
   }
   rex::log::AdvanceFrameNumber();
-  if (paced) {
-    WaitForVBlank(target_blank);
+  if (published || lost) {
+    WaitAfterSwap();
   }
   return 0;
+}
+
+void PresentManager::WaitAfterSwap() {
+  const u32 interval = GetVBlanksPerSwap();
+  if (interval == 0) {
+    return;
+  }
+  RenderDevice::Impl& impl = GetRenderDevice().GetImpl();
+  u32 target_blank = 0;
+  {
+    std::lock_guard lock(impl.mutex);
+    if (impl.IsRunning()) {
+      PresentManagerData& manager_data = *GetImpl().present;
+      const u32 now = GetVBlankCount();
+      u32 next_swap_vblank = manager_data.next_swap_vblank + interval;
+      if (static_cast<i32>(next_swap_vblank - now) < 0) {
+        next_swap_vblank = now;
+      }
+      manager_data.next_swap_vblank = next_swap_vblank;
+      target_blank = next_swap_vblank - 1;
+    } else if (impl.host.IsLost()) {
+      target_blank = GetVBlankCount() + interval;
+    } else {
+      return;
+    }
+  }
+  WaitForVBlank(target_blank);
 }
 
 void PresentManager::Present() {}
