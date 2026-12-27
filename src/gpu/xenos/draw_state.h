@@ -25,6 +25,7 @@
 #include <rex/types.h>
 #include <rex/assert.h>
 #include "gpu/xenos/xenos_export.h"
+#include "xenos/raster_state.h"
 #include "xenos/shader/shader.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/register.h>
@@ -39,6 +40,9 @@ class TextureCache;
 }  // namespace rex::gpu
 
 namespace rex::gpu::draw_state {
+
+using xenos::GetAlphaSlotFactor;
+using xenos::IsBlendMinMax;
 
 /**
  * Reports whether the primitive type is a line.
@@ -66,28 +70,6 @@ inline bool IsPrimitiveLine(const xenos::RegisterFile& regs) {
   return IsPrimitiveLine(regs.Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
                              xenos::VGTOutputPath::kTessellationEnable,
                          regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type);
-}
-
-/** Reports whether the primitive type is polygonal. */
-constexpr bool IsPrimitivePolygonal(bool vgt_output_path_is_tessellation_enable,
-                                    xenos::PrimitiveType type) {
-  if (vgt_output_path_is_tessellation_enable &&
-      (type == xenos::PrimitiveType::kTrianglePatch || type == xenos::PrimitiveType::kQuadPatch)) {
-    return true;
-  }
-  switch (type) {
-    case xenos::PrimitiveType::kTriangleList:
-    case xenos::PrimitiveType::kTriangleFan:
-    case xenos::PrimitiveType::kTriangleStrip:
-    case xenos::PrimitiveType::kTriangleWithWFlags:
-    case xenos::PrimitiveType::kQuadList:
-    case xenos::PrimitiveType::kQuadStrip:
-    case xenos::PrimitiveType::kPolygon:
-      return true;
-    default:
-      break;
-  }
-  return false;
 }
 
 inline bool IsPrimitivePolygonal(const xenos::RegisterFile& regs) {
@@ -205,17 +187,6 @@ REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions2x[2][2];
 /** Direct3D 10.1 standard 4x sample positions in 1/16th of a pixel, also used by Vulkan. */
 REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions4x[4][2];
 
-/** Face culling, front face and polygon mode of a draw, from PA_SU_SC_MODE_CNTL. */
-struct RasterizerState {
-  /** cull_front, cull_back and front_face_clockwise are false for draws that are not polygonal. */
-  bool cull_front;
-  bool cull_back;
-  bool front_face_clockwise;
-  /** kTriangles for a culled face, without dual mode and for draws that are not polygonal. */
-  xenos::PolygonType front_polygon_type;
-  xenos::PolygonType back_polygon_type;
-};
-
 /**
  * Returns the rasterizer state of a draw.
  *
@@ -258,12 +229,6 @@ struct DepthStencilState {
 REX_GPU_XENOS_API DepthStencilState GetDepthStencilState(
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool primitive_polygonal);
 
-/** Stencil reference value and masks of each face. */
-struct StencilReferenceMasks {
-  xenos::reg::RB_STENCILREFMASK front;
-  xenos::reg::RB_STENCILREFMASK back;
-};
-
 /**
  * Returns the stencil reference and masks of each face. A polygonal draw with a back face takes
  * RB_STENCILREFMASK_BF for it. With one face culled, the values of the drawn face go to both.
@@ -277,58 +242,6 @@ struct StencilReferenceMasks {
 REX_GPU_XENOS_API StencilReferenceMasks GetStencilReferenceMasks(
     const xenos::RegisterFile& regs, bool primitive_polygonal,
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool separate_back_face);
-
-/**
- * Factor converting the guest absolute polygon offset to the host relative constant factor for
- * unorm24, including unorm24 emulated as host float32.
- */
-constexpr f32 kD3D10PolygonOffsetFactorUnorm24 = static_cast<f32>((UINT32_C(1) << 24) - 1);
-
-/**
- * Factor converting the guest absolute polygon offset to the host relative constant factor for
- * a host floating point depth buffer.
- */
-constexpr f32 kD3D10PolygonOffsetFactorFloat24 = static_cast<f32>(UINT32_C(1) << (21 + 3));
-
-/**
- * Returns the factor converting the guest absolute polygon offset to the host constant factor.
- *
- * The float24 factor assumes the float32 bias unit of [0.5, 1), which shrinks at lower depths, and
- * there the [0, 0.5] host range for guest [0, 1] lowers the exponent by itself. With a constant
- * 2^-24 unit (VK_EXT_depth_bias_control force UNORM, exact), that halving must be applied here.
- *
- * @param constant_unit True when the host bias unit is 2^-24 at every depth.
- * @param full_float24_in_0_to_1 True when host depth stores guest float24 [0, 1] as [0, 0.5].
- */
-constexpr f32 GetD3D10PolygonOffsetFactor(xenos::DepthRenderTargetFormat depth_format,
-                                          bool constant_unit, bool full_float24_in_0_to_1) {
-  if (depth_format != xenos::DepthRenderTargetFormat::kD24FS8) {
-    return kD3D10PolygonOffsetFactorUnorm24;
-  }
-  return constant_unit && full_float24_in_0_to_1 ? kD3D10PolygonOffsetFactorFloat24 * 0.5f
-                                                 : kD3D10PolygonOffsetFactorFloat24;
-}
-
-/**
- * Converts the guest absolute polygon offset to the host integer polygon offset.
- *
- * The result rounds up, since any used offset must separate primitives in the depth buffer. For
- * float24 the result is a multiple of 8, as the conversion may truncate in translated pixel
- * shaders, and the rounding happens before converting float24 ULPs to float32 ULPs.
- *
- * @param polygon_offset Guest absolute polygon offset.
- */
-inline i32 GetD3D10IntegerPolygonOffset(xenos::DepthRenderTargetFormat depth_format,
-                                        f32 polygon_offset) {
-  bool is_float24 = depth_format == xenos::DepthRenderTargetFormat::kD24FS8;
-  i32 polygon_offset_int = static_cast<i32>(std::ceil(
-      std::abs(polygon_offset) * (is_float24 ? kD3D10PolygonOffsetFactorFloat24 * (1.0f / 8.0f)
-                                             : kD3D10PolygonOffsetFactorUnorm24)));
-  if (is_float24) {
-    polygon_offset_int <<= 3;
-  }
-  return polygon_offset < 0 ? -polygon_offset_int : polygon_offset_int;
-}
 
 /**
  * Returns the polygon offset for hosts without separate front and back polygon offsets.
@@ -610,34 +523,6 @@ constexpr bool IsSourceBlendFactor(xenos::BlendFactor factor) {
   return factor == xenos::BlendFactor::kSrcColor ||
          factor == xenos::BlendFactor::kOneMinusSrcColor ||
          factor == xenos::BlendFactor::kSrcAlpha || factor == xenos::BlendFactor::kOneMinusSrcAlpha;
-}
-
-/** Whether a blend operation ignores its factors on the host. */
-constexpr bool IsBlendMinMax(xenos::BlendOp op) {
-  return op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax;
-}
-
-/**
- * Returns the factor as the alpha slot reads it. The color factors read the alpha, and the constant
- * alpha is the constant color. Undefined values are returned unchanged.
- */
-constexpr xenos::BlendFactor GetAlphaSlotFactor(xenos::BlendFactor factor) {
-  switch (factor) {
-    case xenos::BlendFactor::kSrcColor:
-      return xenos::BlendFactor::kSrcAlpha;
-    case xenos::BlendFactor::kOneMinusSrcColor:
-      return xenos::BlendFactor::kOneMinusSrcAlpha;
-    case xenos::BlendFactor::kDstColor:
-      return xenos::BlendFactor::kDstAlpha;
-    case xenos::BlendFactor::kOneMinusDstColor:
-      return xenos::BlendFactor::kOneMinusDstAlpha;
-    case xenos::BlendFactor::kConstantAlpha:
-      return xenos::BlendFactor::kConstantColor;
-    case xenos::BlendFactor::kOneMinusConstantAlpha:
-      return xenos::BlendFactor::kOneMinusConstantColor;
-    default:
-      return factor;
-  }
 }
 
 /**

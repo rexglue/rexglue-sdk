@@ -20,7 +20,7 @@
 #include <rex/xenos/format.h>
 #include <rex/xenos/texture.h>
 
-#include "gpu/xenos/texture_lacking_components.h"
+#include "xenos/texture_lacking_components.h"
 #include "xenos/shader/texture_border_code.h"
 
 namespace rex::gpu {

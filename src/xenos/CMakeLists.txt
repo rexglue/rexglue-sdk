@@ -2,6 +2,7 @@
 add_library(
   rexxenos STATIC
   format.cpp
+  index_conversion.cpp
   register.cpp
   register_file.cpp
   shader_cache.cpp

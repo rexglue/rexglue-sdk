@@ -27,7 +27,7 @@
 
 #include "cpu_code_emitter.h"
 #include "gpu/xenos/pipeline/texture/cache.h"
-#include "gpu/xenos/texture_lacking_components.h"
+#include "xenos/texture_lacking_components.h"
 #include "hlsl_device_run.h"
 #include "shadergen/shader_binding_layout.h"
 #include "shadergen/texture_block_code.h"
