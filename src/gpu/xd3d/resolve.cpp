@@ -74,8 +74,7 @@ void ClearUndefinedContent(HostDevice& host, FrameRing& frames, CommandList& lis
   const f32 depth =
       GetTitleFormat(texture.title_format) == xenos::TextureFormat::k_24_8_FLOAT ? 0.0f : 1.0f;
   for (u32 level = 0; level < texture.info.levels; ++level) {
-    const u32 layers =
-        texture.volume ? GetLevelSize(texture.info.depth, level) : GetLayerCount(texture.info);
+    const u32 layers = GetSliceCount(texture.info, level);
     for (u32 layer = 0; layer < layers; ++layer) {
       PassTarget target = GetPassTarget(host, texture, level, layer);
       if (!target.attachment) {
@@ -297,7 +296,7 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
     const bool whole = left == 0 && top == 0 && x == 0 && y == 0 &&
                        right == static_cast<i32>(from->title_width) &&
                        bottom == static_cast<i32>(from->title_height);
-    if (whole) {
+    if (whole && !to->volume) {
       impl.QueueResolve(*to, flags, level, slice);
       if (clear_target || clear_depth) {
         impl.CopyPendingResolve(*to);
@@ -316,7 +315,7 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
             1.0f, static_cast<i32>(flags) >> static_cast<i32>(kResolveExponentBiasShift));
         CopyResolve({.destination = to,
                      .level = mip,
-                     .layer = std::min(slice, GetLayerCount(to->info) - 1),
+                     .layer = std::min(slice, GetSliceCount(to->info, mip) - 1),
                      .destination_x = GetScaledSize(static_cast<u32>(x), to->scale_x),
                      .destination_y = GetScaledSize(static_cast<u32>(y), to->scale_y),
                      .source = from,
@@ -408,8 +407,8 @@ void TextureManager::CopyResolve(const ResolveCopy& copy) {
   if (from.texture == nullptr || to.texture == nullptr) {
     return;
   }
-  if (to.info.sample_count != 1 || to.info.dimension == TextureDimension::k3D) {
-    REXGPU_WARN_FIRST(4, "A resolve to a multisample or volume texture is not supported");
+  if (to.info.sample_count != 1) {
+    REXGPU_WARN_FIRST(4, "A resolve to a multisample texture is not supported");
     return;
   }
   const bool depth = IsDepth(from.info.format);
@@ -430,7 +429,11 @@ void TextureManager::CopyResolve(const ResolveCopy& copy) {
   // The copy leaves the other levels and layers and the pixels outside its rectangle undefined.
   if (to.content_undefined &&
       (!covers_level || to.volume || to.info.levels > 1 || GetLayerCount(to.info) > 1)) {
-    ClearUndefinedContent(render.host, render.frames, *list, to);
+    if (to.volume) {
+      GetImpl().ClearUndefinedVolume(to);
+    } else {
+      ClearUndefinedContent(render.host, render.frames, *list, to);
+    }
     GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
   }
   REX_PROFILE_GPU_SCOPE(render.profile_zones, "Resolve copy");
@@ -460,22 +463,32 @@ void TextureManager::CopyResolve(const ResolveCopy& copy) {
                                              .mipOffset = {},
                                              .layerOffset = {},
                                              .planes = {}};
-    const nri::TextureRegionDesc to_region{.x = static_cast<nri::Dim_t>(copy.destination_x),
-                                           .y = static_cast<nri::Dim_t>(copy.destination_y),
-                                           .z = {},
-                                           .width = static_cast<nri::Dim_t>(copy.source_width),
-                                           .height = static_cast<nri::Dim_t>(copy.source_height),
-                                           .depth = 1,
-                                           .mipOffset = static_cast<nri::Dim_t>(copy.level),
-                                           .layerOffset = static_cast<nri::Dim_t>(copy.layer),
-                                           .planes = {}};
+    const nri::TextureRegionDesc to_region{
+        .x = static_cast<nri::Dim_t>(copy.destination_x),
+        .y = static_cast<nri::Dim_t>(copy.destination_y),
+        .z = static_cast<nri::Dim_t>(to.volume ? copy.layer : 0),
+        .width = static_cast<nri::Dim_t>(copy.source_width),
+        .height = static_cast<nri::Dim_t>(copy.source_height),
+        .depth = 1,
+        .mipOffset = static_cast<nri::Dim_t>(copy.level),
+        .layerOffset = static_cast<nri::Dim_t>(to.volume ? 0 : copy.layer),
+        .planes = {}};
     // A copy of whole textures copies both planes of a depth texture.
-    if (whole && to.info.levels == 1 && from.info.levels == 1 && GetLayerCount(to.info) == 1 &&
-        GetLayerCount(from.info) == 1) {
+    if (whole && !to.volume && to.info.levels == 1 && from.info.levels == 1 &&
+        GetLayerCount(to.info) == 1 && GetLayerCount(from.info) == 1) {
       list->CopyTexture(to.texture.get(), from.texture.get());
     } else {
       list->CopyTexture(to.texture.get(), from.texture.get(), &to_region, &from_region);
     }
+    if (HostTexture* slice = to.first_slice.get();
+        slice != nullptr && copy.layer == 0 && copy.level < slice->info.levels) {
+      list->Transition(*slice, kStateCopyDestination);
+      list->CopyTexture(slice->texture.get(), from.texture.get(), &to_region, &from_region);
+      list->Transition(*slice, kStateShaderRead);
+    }
+  } else if (to.volume && !IsDepth(to.info.format)) {
+    GetImpl().CopyResolveToVolume(copy);
+    return;
   } else {
     if (to.attachment == nullptr) {
       REXGPU_WARN_FIRST(

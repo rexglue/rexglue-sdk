@@ -30,6 +30,8 @@ inline constexpr u32 kCubeFaces = 6;
 xenos::TextureFormat GetTitleFormat(u32 format_word);
 u32 GetLevelSize(u32 size, u32 level);
 u32 GetLayerCount(const HostTextureInfo& info);
+/** Returns the number of layers of a texture, or of slices in a level of a volume. */
+u32 GetSliceCount(const HostTextureInfo& info, u32 level);
 bool HasStencil(HostFormat format);
 nri::Format GetNRIFormat(HostFormat format);
 HostFormat GetHostFormat(u32 title_format, bool& bgra);

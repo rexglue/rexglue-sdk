@@ -2308,6 +2308,39 @@ REX_TEST_CASE("an XD3D resolve averages the depth samples that its flags select"
   CHECK(count_far_pixels(Format::k_24_8_FLOAT, 0) == 0);
 }
 
+REX_TEST_CASE("an XD3D resolve writes one slice of a volume texture", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 target = states.GetRenderTarget(0);
+  constexpr rex::u32 kVolumeTextureType = 17;
+  constexpr rex::u32 kFourSamples = 2;
+  for (const rex::u32 multisample : {0u, kFourSamples}) {
+    CAPTURE(multisample);
+    const rex::u32 surface = CreateSurfaceOf(device, kWidth, kHeight, multisample);
+    const rex::u32 volume = device.GetTextureManager().CreateTexture(
+        kWidth, kHeight, 4, 1, 0, kFormat, 0, kVolumeTextureType);
+    REQUIRE(volume != 0);
+    // A 2D fetch of the volume reads its first slice.
+    const auto count_after_resolve = [&](rex::u32 color, rex::u32 slice) {
+      states.SetRenderTarget(0, surface);
+      device.GetDrawManager().Clear(0, {}, kClearTarget, color, 1.0, 0, 0);
+      device.GetTextureManager().Resolve(0, {}, volume, {}, 0, slice, {}, 1.0, 0, 0);
+      states.SetRenderTarget(0, target);
+      states.SetTexture(0, volume, 0);
+      return CountTargetPixels(device);
+    };
+    CHECK(count_after_resolve(0xFFFFFFFF, 1) == 0);
+    CHECK(count_after_resolve(0xFFFFFFFF, 0) == kTargetPixels);
+    CHECK(count_after_resolve(0xFF000000, 3) == kTargetPixels);
+    CHECK(count_after_resolve(0xFF000000, 0) == 0);
+  }
+}
+
 REX_TEST_CASE("an XD3D resolve of a target with two alpha bits rounds the alpha", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

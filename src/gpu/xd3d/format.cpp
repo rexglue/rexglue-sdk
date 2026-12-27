@@ -40,6 +40,11 @@ u32 GetLayerCount(const HostTextureInfo& info) {
   return info.dimension == TextureDimension::k2DArray ? std::max(info.depth, 1u) : 1u;
 }
 
+u32 GetSliceCount(const HostTextureInfo& info, u32 level) {
+  return info.dimension == TextureDimension::k3D ? GetLevelSize(info.depth, level)
+                                                 : GetLayerCount(info);
+}
+
 bool HasStencil(HostFormat format) {
   return format == HostFormat::kD24S8 || format == HostFormat::kD32FS8;
 }

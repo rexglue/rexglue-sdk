@@ -441,6 +441,10 @@ struct TextureManager::Impl {
   void ReadHeaderFormat(HostTexture& texture, const kernel::xd3d::TextureHeader& header) const;
   void CopyPendingResolve(HostTexture& destination);
   void QueueResolve(HostTexture& destination, u32 flags, u32 level, u32 layer);
+  // Copies to a slice of a volume through a 2D texture, for a source that needs a copy pass.
+  void CopyResolveToVolume(const ResolveCopy& copy) const;
+  // Clears every level of a volume that has no content.
+  void ClearUndefinedVolume(HostTexture& volume) const;
 };
 
 struct BufferManager::Impl {

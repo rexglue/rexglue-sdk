@@ -1328,6 +1328,71 @@ void TextureManager::Impl::RecreateWithContents(HostTexture& texture, f32 scale_
   DestroyHostResources(render.frames, previous);
 }
 
+void TextureManager::Impl::CopyResolveToVolume(const ResolveCopy& copy) const {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  HostTexture& volume = *copy.destination;
+  const u32 width = GetLevelSize(volume.info.width, copy.level);
+  const u32 height = GetLevelSize(volume.info.height, copy.level);
+  if (copy.destination_x >= width || copy.destination_y >= height) {
+    return;
+  }
+  const u32 copied_width =
+      std::max(GetScaledSize(copy.source_width, volume.scale_x / copy.source->scale_x), 1u);
+  const u32 copied_height =
+      std::max(GetScaledSize(copy.source_height, volume.scale_y / copy.source->scale_y), 1u);
+  HostTexture slice;
+  slice.info = {.width = width,
+                .height = height,
+                .format = volume.info.format,
+                .render_target = true,
+                .title_width = width,
+                .title_height = height};
+  slice.format = volume.format;
+  slice.title_width = width;
+  slice.title_height = height;
+  slice.title_format = volume.title_format;
+  slice.bgra = volume.bgra;
+  slice.scale_x = volume.scale_x;
+  slice.scale_y = volume.scale_y;
+  if (CreateHostResources(render.host, slice, "volume slice")) {
+    ResolveCopy to_slice = copy;
+    to_slice.destination = &slice;
+    to_slice.level = 0;
+    to_slice.layer = 0;
+    owner.TextureManager::CopyResolve(to_slice);
+    if (!slice.content_undefined) {
+      owner.TextureManager::CopyResolve(
+          {.destination = &volume,
+           .level = copy.level,
+           .layer = copy.layer,
+           .destination_x = copy.destination_x,
+           .destination_y = copy.destination_y,
+           .source = &slice,
+           .source_x = copy.destination_x,
+           .source_y = copy.destination_y,
+           .source_width = std::min(copied_width, width - copy.destination_x),
+           .source_height = std::min(copied_height, height - copy.destination_y),
+           .color_scale = 1.0f,
+           .clamp_color = false});
+    }
+  }
+  DestroyHostResources(render.frames, slice);
+}
+
+void TextureManager::Impl::ClearUndefinedVolume(HostTexture& volume) const {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  CommandList* list = render.GetCommandList();
+  if (list == nullptr) {
+    return;
+  }
+  const nri::FormatProps* props = nri::nriGetFormatProps(volume.format);
+  const std::vector<u8> zeros(size_t{volume.info.width} * props->stride);
+  for (u32 level = 0; level < volume.info.levels; ++level) {
+    UploadSubresource(*list, render.frames, volume, level, 0, zeros.data(), 0, 0,
+                      xenos::Endian::kNone, false);
+  }
+}
+
 bool TextureManager::Impl::CopyEDRAMContent(HostTexture& target) {
   if (target.edram_tile_count == 0 || target.edram_allocated || IsDepth(target.info.format)) {
     return false;
