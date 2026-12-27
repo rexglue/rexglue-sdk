@@ -14,8 +14,7 @@ void main(point rexGeometryInput input[1], inout TriangleStream<rexGeometryOutpu
     float size = clamp(input[0].pointSize, (float)g_PointSizeMin * 0.125,
                        (float)g_PointSizeMax * 0.125);
     float4 center = input[0].position;
-    // Half a pixel in clip space is 1 divided by the viewport size.
-    float2 extent = size * abs(g_HalfPixelOffset) * center.w;
+    float2 extent = size * g_HalfPixelSize * center.w;
 #ifdef __spirv__
     // The vertex shaders negate y.
     const float top = -1.0;

@@ -1252,6 +1252,7 @@ trim_output = false
   CHECK(offset_of("g_VertexElements") == 2080);
   CHECK(offset_of("g_AlphaToCoverage") == 2408);
   CHECK(offset_of("g_ClipPlanes") == 2416);
+  CHECK(offset_of("g_HalfPixelSize") == 2512);
   const rex::xenos::VertexInputBinding* color = layout->FindVertexInput(0, ShaderUsage::kColor, 0);
   REQUIRE(color != nullptr);
   CHECK(color->location == 13);

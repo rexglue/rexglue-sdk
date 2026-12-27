@@ -17,6 +17,7 @@
 
 #include <rex/logging/log_category.h>
 #include <rex/xenos/fetch.h>
+#include <rex/xenos/register.h>
 
 #include "gpu/xd3d/device_state.h"
 
@@ -37,6 +38,7 @@ constexpr u32 kTableSampler = 3;
 struct ConstantOffsets {
   u32 booleans = kernel::xd3d::kNoOffset;
   u32 half_pixel = kernel::xd3d::kNoOffset;
+  u32 half_pixel_size = kernel::xd3d::kNoOffset;
   u32 alpha_reference = kernel::xd3d::kNoOffset;
   u32 alpha_function = kernel::xd3d::kNoOffset;
   u32 vertex_index_offset = kernel::xd3d::kNoOffset;
@@ -122,6 +124,7 @@ ConstantOffsets FindOffsets(const xenos::ShaderLayout& layout) {
       {"g_PixelScaleInv", &ConstantOffsets::pixel_scale_inv},
       {"g_AlphaToCoverage", &ConstantOffsets::alpha_to_coverage},
       {"g_ClipPlanes", &ConstantOffsets::clip_planes},
+      {"g_HalfPixelSize", &ConstantOffsets::half_pixel_size},
   };
   for (const xenos::ShaderLayoutConstant& constant : layout.constants) {
     for (const auto& [name, member] : names) {
@@ -165,9 +168,11 @@ xenos::TextureFetch BuildTextureFetch(const HostTexture& texture, xenos::Texture
   fetch.type = xenos::FetchConstantType::kTexture;
   if (texture.title_format != 0) {
     const TitleFormat format{texture.title_format};
-    fetch.dword_0 = (fetch.dword_0 & ~(0xFFu << 2)) | (u32{format.signs} << 2);
     fetch.format = static_cast<xenos::TextureFormat>(u32{format.format});
-    fetch.num_format = format.num_format;
+    if (!texture.from_title_header) {
+      fetch.dword_0 = (fetch.dword_0 & ~(0xFFu << 2)) | (u32{format.signs} << 2);
+      fetch.num_format = format.num_format;
+    }
     fetch.swizzle = format.swizzle;
   }
   const u32 width = texture.title_width != 0 ? texture.title_width : texture.info.width;
@@ -338,11 +343,18 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
   const f32 height = state.viewport.height / scale_y;
   const bool sized = width > 0.0f && height > 0.0f;
   const bool scale = !apply_transform && sized;
-  const std::array<f32, 2> half_pixel{sized ? 1.0f / width : 0.0f, sized ? -1.0f / height : 0.0f};
+  const std::array<f32, 2> half_pixel_size{sized ? 1.0f / width : 0.0f,
+                                           sized ? 1.0f / height : 0.0f};
+  xenos::reg::PA_SU_VTX_CNTL vertex_control{};
+  vertex_control.value = registers->vertex_control;
+  const bool shifted = vertex_control.pix_center == xenos::PixelCenter::kD3DZero;
+  const std::array<f32, 2> half_pixel{shifted ? half_pixel_size[0] : 0.0f,
+                                      shifted ? -half_pixel_size[1] : 0.0f};
   const std::array<f32, 2> position_scale{scale ? 2.0f / width : 1.0f,
                                           scale ? -2.0f / height : 1.0f};
   const std::array<f32, 2> position_offset{scale ? -1.0f : 0.0f, scale ? 1.0f : 0.0f};
   WriteConstant(block, offsets.half_pixel, half_pixel);
+  WriteConstant(block, offsets.half_pixel_size, half_pixel_size);
   WriteConstant(block, offsets.position_scale, position_scale);
   WriteConstant(block, offsets.position_offset, position_offset);
   if (state.clip_plane_mask != 0) {

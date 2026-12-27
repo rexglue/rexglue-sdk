@@ -660,6 +660,7 @@ ShaderBindingLayout MakeXD3DLayout() {
       {"g_PixelScaleInv", SharedConstantType::kFloat2, 2400, 0},
       {"g_AlphaToCoverage", SharedConstantType::kUint, 2408, 0},
       {"g_ClipPlanes", SharedConstantType::kFloat4, 2416, 6},
+      {"g_HalfPixelSize", SharedConstantType::kFloat2, 2512, 0},
   };
 
   const auto add = [&layout](ShaderUsage usage, u8 index) {
