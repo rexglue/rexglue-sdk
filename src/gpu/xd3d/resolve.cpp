@@ -15,9 +15,11 @@
 #include <array>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <rex/logging/log_category.h>
+#include <rex/math.h>
 #include <rex/xenos/format.h>
 
 #include "gpu/xd3d/device_state.h"
@@ -34,6 +36,7 @@ constexpr u32 kResolveClearTarget = 0x100;
 constexpr u32 kResolveClearDepthStencil = 0x200;
 constexpr u32 kResolveSkipCopy = 0x2000;
 constexpr u32 kResolveExponentBiasShift = 26;
+constexpr i32 kResolveAlignment = 8;
 
 u32 GetScaledSize(u32 size, f32 scale) {
   return static_cast<u32>(std::lround(static_cast<f32>(size) * scale));
@@ -263,6 +266,19 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
   const bool depth = (flags & kResolveDepthStencil) != 0;
   const bool clear_target = !depth && (flags & kResolveClearTarget) != 0;
   const bool clear_depth = (flags & kResolveClearDepthStencil) != 0;
+  std::optional<kernel::xd3d::Rect> area;
+  if (source) {
+    area = *source;
+  } else if (const HostTexture* sized = texture != 0 ? GetHostTexture(texture) : nullptr) {
+    area = kernel::xd3d::Rect{.left = 0,
+                              .top = 0,
+                              .right = static_cast<i32>(GetLevelSize(sized->title_width, level)),
+                              .bottom = static_cast<i32>(GetLevelSize(sized->title_height, level))};
+  }
+  if (area) {
+    area->right = RoundUpPow2(i32{area->right}, kResolveAlignment);
+    area->bottom = RoundUpPow2(i32{area->bottom}, kResolveAlignment);
+  }
 
   HostTexture* from =
       GetHostTexture(depth ? states.depth : states.targets[flags & kResolveTargetMask]);
@@ -270,11 +286,11 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
       texture != 0 && (flags & kResolveSkipCopy) == 0 ? GetHostTexture(texture) : nullptr;
   if (from != nullptr && to != nullptr && from != to && from->texture != nullptr &&
       to->texture != nullptr) {
-    const i32 left = source ? std::max<i32>(source->left, 0) : 0;
-    const i32 top = source ? std::max<i32>(source->top, 0) : 0;
-    const i32 right = source ? std::min<i32>(source->right, static_cast<i32>(from->title_width))
+    const i32 left = source ? std::max<i32>(area->left, 0) : 0;
+    const i32 top = source ? std::max<i32>(area->top, 0) : 0;
+    const i32 right = source ? std::min<i32>(area->right, static_cast<i32>(from->title_width))
                              : static_cast<i32>(from->title_width);
-    const i32 bottom = source ? std::min<i32>(source->bottom, static_cast<i32>(from->title_height))
+    const i32 bottom = source ? std::min<i32>(area->bottom, static_cast<i32>(from->title_height))
                               : static_cast<i32>(from->title_height);
     const i32 x = destination ? std::max<i32>(destination->x, 0) : 0;
     const i32 y = destination ? std::max<i32>(destination->y, 0) : 0;
@@ -327,14 +343,12 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
     }
     // Can give the target its resolution scale, which the clear rectangle uses.
     impl.GetAttachment(*target);
-    const i32 left =
-        source ? ScaleCoordinate(source->left, target->scale_x, target->info.width) : 0;
-    const i32 top = source ? ScaleCoordinate(source->top, target->scale_y, target->info.height) : 0;
-    const i32 right = source ? ScaleCoordinate(source->right, target->scale_x, target->info.width)
-                             : static_cast<i32>(target->info.width);
-    const i32 bottom = source
-                           ? ScaleCoordinate(source->bottom, target->scale_y, target->info.height)
-                           : static_cast<i32>(target->info.height);
+    const i32 left = area ? ScaleCoordinate(area->left, target->scale_x, target->info.width) : 0;
+    const i32 top = area ? ScaleCoordinate(area->top, target->scale_y, target->info.height) : 0;
+    const i32 right = area ? ScaleCoordinate(area->right, target->scale_x, target->info.width)
+                           : static_cast<i32>(target->info.width);
+    const i32 bottom = area ? ScaleCoordinate(area->bottom, target->scale_y, target->info.height)
+                            : static_cast<i32>(target->info.height);
     const bool whole = left == 0 && top == 0 && right == static_cast<i32>(target->info.width) &&
                        bottom == static_cast<i32>(target->info.height);
     impl.PrepareForRendering(*target, whole);

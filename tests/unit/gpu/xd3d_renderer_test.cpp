@@ -2150,18 +2150,29 @@ REX_TEST_CASE("the clear of an XD3D resolve covers the resolved rectangle", "[gp
   PrepareDepthDraws(device);
   constexpr rex::u32 kDepthSource = 0x4;
   constexpr rex::u32 kClearResolvedDepth = 0x200;
-  device.GetDrawManager().Clear(0, {}, kClearDepth, 0, 0.0, 0, 0);
-  const kernel_xd3d::Rect source{.left = 8, .top = 4, .right = 28, .bottom = 14};
-
-  device.GetTextureManager().Resolve(
-      kDepthSource | kClearResolvedDepth,
-      rex::memory::MappedPtr<const kernel_xd3d::Rect>::FromHost(&source), 0, {}, 0, 0, {}, 1.0, 0,
-      0);
-
-  const auto draw = [&] {
-    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  const auto count_cleared = [&](const kernel_xd3d::Rect* source, rex::u32 texture,
+                                 rex::u32 level) {
+    device.GetDrawManager().Clear(0, {}, kClearDepth, 0, 0.0, 0, 0);
+    device.GetTextureManager().Resolve(
+        kDepthSource | kClearResolvedDepth,
+        rex::memory::MappedPtr<const kernel_xd3d::Rect>::FromHost(source), texture, {}, level, 0,
+        {}, 1.0, 0, 0);
+    return CountPixels(device, [&] {
+      CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+    });
   };
-  CHECK(CountPixels(device, draw) == 200);
+
+  // The right and the bottom edge round up to a multiple of 8.
+  const kernel_xd3d::Rect source{.left = 8, .top = 4, .right = 28, .bottom = 14};
+  CHECK(count_cleared(&source, 0, 0) == rex::u64{24} * 12);
+  CHECK(count_cleared(nullptr, 0, 0) == kTargetPixels);
+
+  constexpr rex::u32 kTextureType = 3;
+  const rex::u32 texture = device.GetTextureManager().CreateTexture(kWidth, kHeight, 1, 2, 0,
+                                                                    kDepthFormat, 0, kTextureType);
+  REQUIRE(texture != 0);
+  CHECK(count_cleared(nullptr, texture, 0) == kTargetPixels);
+  CHECK(count_cleared(nullptr, texture, 1) == kTargetPixels / 4);
 }
 
 REX_TEST_CASE("an occlusion query counts each sample of an XD3D surface", "[gpu]") {
