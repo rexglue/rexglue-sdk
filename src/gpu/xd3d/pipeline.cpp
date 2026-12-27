@@ -48,6 +48,8 @@ namespace {
 
 constexpr u32 kPipelineListMagic = 0x4C504452;
 constexpr auto kSaveInterval = std::chrono::seconds(10);
+constexpr std::chrono::seconds kFirstRetryDelay{1};
+constexpr std::chrono::seconds kLastRetryDelay{64};
 constexpr const char* kVulkanCacheFile = "vulkan_pipeline_cache.bin";
 
 struct KeyEqual {
@@ -81,7 +83,8 @@ struct PipelineEntry {
   bool listed = false;     // in the pipeline list file
   bool awaited = false;
   u32 worker = 0;
-  bool failed = false;
+  std::chrono::seconds retry_delay{0};
+  std::chrono::steady_clock::time_point retry_time;
   NRIPtr<nri::Pipeline> pipeline;
 };
 
@@ -262,6 +265,7 @@ void BuildEntry(HostDevice& host, Shaders& shaders, PipelineData& manager_data,
   lock.lock();
   if (pipeline != nullptr) {
     entry.state = BuildState::kBuilt;
+    entry.retry_delay = {};
     if (!entry.listed) {
       manager_data.list_dirty = true;
     }
@@ -544,7 +548,7 @@ const nri::Pipeline* ShaderManager::Impl::GetPipeline(const PipelineKey& key) {
   if (entry.state == BuildState::kBuilt) {
     return entry.pipeline.get();
   }
-  if (entry.state == BuildState::kUnbuilt && entry.failed) {
+  if (entry.state == BuildState::kUnbuilt && std::chrono::steady_clock::now() < entry.retry_time) {
     return nullptr;
   }
   if (entry.state == BuildState::kBuilding) {
@@ -559,12 +563,16 @@ const nri::Pipeline* ShaderManager::Impl::GetPipeline(const PipelineKey& key) {
   }
   BuildEntry(owner.GetRenderDevice().GetImpl().host, *this, manager_data, key, entry, lock);
   const nri::Pipeline* const pipeline = entry.pipeline.get();
-  entry.failed = pipeline == nullptr;
-  lock.unlock();
+  const bool first_failure = pipeline == nullptr && entry.retry_delay == std::chrono::seconds(0);
   if (pipeline == nullptr) {
+    entry.retry_delay = std::clamp(entry.retry_delay * 2, kFirstRetryDelay, kLastRetryDelay);
+    entry.retry_time = std::chrono::steady_clock::now() + entry.retry_delay;
+  }
+  lock.unlock();
+  if (first_failure) {
     REXGPU_ERROR(
         "Creating the pipeline of vertex shader {:016X} and pixel shader {:016X} failed, "
-        "draws with it are skipped",
+        "draws with it are skipped until a later attempt succeeds",
         u64{key.vertex_shader}, u64{key.pixel_shader});
   }
   return pipeline;
@@ -737,7 +745,8 @@ void ShaderManager::PreparePipeline(const PipelineRequest& request) {
       return;
     }
     PipelineEntry& entry = manager_data.entries.try_emplace(key).first->second;
-    if (entry.state == BuildState::kBuilding || entry.state == BuildState::kBuilt || entry.failed) {
+    if (entry.state == BuildState::kBuilding || entry.state == BuildState::kBuilt ||
+        std::chrono::steady_clock::now() < entry.retry_time) {
       return;
     }
     QueueRequestedKey(manager_data, key, entry);
