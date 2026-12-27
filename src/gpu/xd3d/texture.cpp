@@ -145,6 +145,67 @@ bool IsEDRAMFixedPoint(u32 word) {
          format == xenos::TextureFormat::k_16_16_16_16_EDRAM;
 }
 
+// Expands a component of 4 to 11 bits to a host component of 8 or 16 bits.
+u32 ExpandComponent(u32 value, u32 bits, u32 host_bits) {
+  value &= (1u << bits) - 1;
+  return (value << (host_bits - bits)) | (value >> (2 * bits - host_bits));
+}
+
+// Expands texels of a packed format, in the byte order of the host, to RGBA8 or RGBA16.
+void ExpandTexels(xenos::TextureFormat format, const u8* source, u8* output, u32 count) {
+  // The bits of each component, from the lowest one. A format of three components repeats the last.
+  std::array<u8, 4> bits{};
+  switch (rex::xenos::GetBaseFormat(format)) {
+    case xenos::TextureFormat::k_1_5_5_5:
+      bits = {5, 5, 5, 1};
+      break;
+    case xenos::TextureFormat::k_5_6_5:
+      bits = {5, 6, 5, 0};
+      break;
+    case xenos::TextureFormat::k_6_5_5:
+      bits = {5, 5, 6, 0};
+      break;
+    case xenos::TextureFormat::k_4_4_4_4:
+      bits = {4, 4, 4, 4};
+      break;
+    case xenos::TextureFormat::k_10_11_11:
+      bits = {11, 11, 10, 0};
+      break;
+    default:
+      bits = {10, 11, 11, 0};
+      break;
+  }
+  const bool words = bits[0] > 8;
+  const size_t texel_size = words ? sizeof(u32) : sizeof(u16);
+  for (u32 i = 0; i < count; ++i) {
+    u32 texel = 0;
+    std::memcpy(&texel, source + i * texel_size, texel_size);
+    std::array<u16, 4> components{};
+    for (size_t component = 0; component < bits.size(); ++component) {
+      components[component] =
+          bits[component] == 0 ? components[component - 1]
+          : bits[component] == 1
+              ? static_cast<u16>((texel & 1) * 0xFF)
+              : static_cast<u16>(ExpandComponent(texel, bits[component], words ? 16 : 8));
+      texel >>= bits[component];
+    }
+    if (words) {
+      std::memcpy(output + i * sizeof(components), components.data(), sizeof(components));
+    } else {
+      const std::array<u8, 4> bytes{static_cast<u8>(components[0]), static_cast<u8>(components[1]),
+                                    static_cast<u8>(components[2]), static_cast<u8>(components[3])};
+      std::memcpy(output + i * sizeof(bytes), bytes.data(), sizeof(bytes));
+    }
+  }
+}
+
+// True when the memory of the title can be written to a texture of the host format.
+bool CanUploadTitleData(u32 word, nri::Format format) {
+  return IsPackedFormat(word) ||
+         (GetBlockInfo(word).bytes == nri::nriGetFormatProps(format)->stride &&
+          !IsEDRAMFixedPoint(word));
+}
+
 bool IsVolume(const HostTextureInfo& info) {
   return info.dimension == TextureDimension::k3D;
 }
@@ -190,7 +251,7 @@ u32 GetLockSize(const HostTexture& texture) {
 
 bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& texture, u32 level,
                        u32 layer, const u8* data, u32 row_pitch, u32 slice_pitch,
-                       xenos::Endian endian) {
+                       xenos::Endian endian, bool packed) {
   const nri::FormatProps* props = nri::nriGetFormatProps(texture.format);
   const u32 width = GetLevelSize(texture.info.width, level);
   const u32 height = GetLevelSize(texture.info.height, level);
@@ -205,11 +266,18 @@ bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& textur
     REXGPU_WARN_FIRST(8, "No upload memory for a texture of {} by {}", width, height);
     return false;
   }
+  std::vector<u8> packed_row(packed ? size_t{columns} * GetBlockInfo(texture.title_format).bytes
+                                    : size_t{0});
   for (u32 z = 0; z < slices; ++z) {
     for (u32 y = 0; y < rows; ++y) {
-      rex::xenos::CopySwapBlock(endian,
-                                upload.memory + size_t{z} * staged_slice + size_t{y} * staged_row,
-                                data + size_t{z} * slice_pitch + size_t{y} * row_pitch, row_bytes);
+      u8* output = upload.memory + size_t{z} * staged_slice + size_t{y} * staged_row;
+      const u8* source = data + size_t{z} * slice_pitch + size_t{y} * row_pitch;
+      if (packed) {
+        rex::xenos::CopySwapBlock(endian, packed_row.data(), source, packed_row.size());
+        ExpandTexels(GetTitleFormat(texture.title_format), packed_row.data(), output, columns);
+      } else {
+        rex::xenos::CopySwapBlock(endian, output, source, row_bytes);
+      }
     }
   }
   list.Transition(texture, kStateCopyDestination);
@@ -551,8 +619,7 @@ void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestM
     return;
   }
   const TextureBlockInfo blocks = GetBlockInfo(texture.title_format);
-  if (blocks.bytes != nri::nriGetFormatProps(texture.format)->stride ||
-      IsEDRAMFixedPoint(texture.title_format)) {
+  if (!CanUploadTitleData(texture.title_format, texture.format)) {
     REXGPU_WARN_FIRST(4, "Reading texture format {} from memory is not supported",
                       static_cast<u32>(fetch.format));
     return;
@@ -627,7 +694,8 @@ void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestM
         }
       }
       UploadSubresource(list, frames, texture, level, layer, linear.data(), columns * blocks.bytes,
-                        columns * blocks.bytes * rows, fetch.endianness);
+                        columns * blocks.bytes * rows, fetch.endianness,
+                        IsPackedFormat(texture.title_format));
     }
   }
   if (!texture.content_undefined) {
@@ -842,8 +910,7 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
   if (texture.locked_address == 0) {
     return;
   }
-  if (IsDepth(texture.info.format) || IsEDRAMFixedPoint(texture.title_format) ||
-      GetBlockInfo(texture.title_format).bytes != nri::nriGetFormatProps(texture.format)->stride) {
+  if (IsDepth(texture.info.format) || !CanUploadTitleData(texture.title_format, texture.format)) {
     REXGPU_WARN_FIRST(4, "Writing a locked texture of format {:08X} is not supported",
                       texture.title_format);
     return;
@@ -861,7 +928,8 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
     for (u32 layer = 0; layer < GetLayerCount(texture.info); ++layer) {
       const LevelLayout layout = GetLevelLayout(texture, level, layer);
       UploadSubresource(*list, render.frames, texture, level, layer, memory + layout.offset,
-                        layout.row_pitch, layout.slice_pitch, endian);
+                        layout.row_pitch, layout.slice_pitch, endian,
+                        IsPackedFormat(texture.title_format));
     }
   }
   list->Transition(texture, kStateShaderRead);
@@ -1387,7 +1455,7 @@ void TextureManager::WriteHostTexture(HostTexture& texture, u32 level, u32 layer
   REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
   if (UploadSubresource(*list, render.frames, texture, level, layer,
                         reinterpret_cast<const u8*>(data.data()), row_pitch, row_pitch * rows,
-                        xenos::Endian::kNone)) {
+                        xenos::Endian::kNone, false)) {
     list->Transition(texture, kStateShaderRead);
     render.texture_generation.fetch_add(1, std::memory_order_relaxed);
   }

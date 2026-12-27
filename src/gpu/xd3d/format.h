@@ -33,6 +33,8 @@ u32 GetLayerCount(const HostTextureInfo& info);
 bool HasStencil(HostFormat format);
 nri::Format GetNRIFormat(HostFormat format);
 HostFormat GetHostFormat(u32 title_format, bool& bgra);
+/** True for a color format of 16 or 32 bits that is expanded for the host, which has no equal. */
+bool IsPackedFormat(u32 title_format);
 /**
  * Returns the signed format for a sampled view when every component that the title format selects
  * is signed, or `format` without such a format.

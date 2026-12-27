@@ -3305,6 +3305,31 @@ REX_TEST_CASE("the XD3D renderer samples a texture with gamma components as line
   CHECK(count_pixels(kFormat | kColorSwizzle | kGammaColors) == 0);
 }
 
+REX_TEST_CASE("an XD3D texture of a packed color format has the components of its texels",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const auto count_pixels = [&](rex::xenos::TextureFormat format, rex::u8 value) {
+    device.GetStateManager().SetTexture(
+        0, CreateFilledTexture(device, static_cast<rex::u32>(format) | kColorSwizzle, value));
+    return CountTargetPixels(device);
+  };
+  using Format = rex::xenos::TextureFormat;
+  for (const Format format : {Format::k_5_6_5, Format::k_1_5_5_5, Format::k_4_4_4_4,
+                              Format::k_10_11_11, Format::k_11_11_10}) {
+    CAPTURE(static_cast<rex::u32>(format));
+    CHECK(count_pixels(format, 0xFF) == kTargetPixels);
+    CHECK(count_pixels(format, 0) == 0);
+  }
+  // The third component has the high bits.
+  CHECK(count_pixels(Format::k_5_6_5, 0xF8) == kTargetPixels);
+  CHECK(count_pixels(Format::k_5_6_5, 0x1F) == 0);
+}
+
 REX_TEST_CASE("an XD3D texture takes the sign modes and the swizzle that the title sets later",
               "[gpu]") {
   xd3d::RenderDevice device;

@@ -108,6 +108,14 @@ HostFormat GetHostFormat(u32 title_format, bool& bgra) {
       // The first component of a title format is the low byte of the word.
       bgra = ((title_format >> kSwizzleShift) & 7) != 0;
       return bgra ? HostFormat::kBGRA8 : HostFormat::kRGBA8;
+    case Format::k_1_5_5_5:
+    case Format::k_5_6_5:
+    case Format::k_6_5_5:
+    case Format::k_4_4_4_4:
+      return HostFormat::kRGBA8;
+    case Format::k_10_11_11:
+    case Format::k_11_11_10:
+      return HostFormat::kRGBA16;
     case Format::k_2_10_10_10:
       return HostFormat::kRGB10A2;
     case Format::k_16:
@@ -152,7 +160,25 @@ HostFormat GetHostFormat(u32 title_format, bool& bgra) {
   }
 }
 
+bool IsPackedFormat(u32 title_format) {
+  using Format = xenos::TextureFormat;
+  switch (rex::xenos::GetBaseFormat(GetTitleFormat(title_format))) {
+    case Format::k_1_5_5_5:
+    case Format::k_5_6_5:
+    case Format::k_6_5_5:
+    case Format::k_4_4_4_4:
+    case Format::k_10_11_11:
+    case Format::k_11_11_10:
+      return true;
+    default:
+      return false;
+  }
+}
+
 nri::Format GetSampledFormat(u32 title_format, nri::Format format) {
+  if (IsPackedFormat(title_format)) {
+    return format;
+  }
   bool has_signed = false;
   for (u32 component = 0; component < 4; ++component) {
     const u32 source = GetSwizzleSource(title_format, component);
