@@ -749,7 +749,8 @@ PipelineKey ShaderManager::Impl::MakePipelineKey(const DrawCallState& state,
   key.sample_mask = draw_info.sample_mask;
   key.alpha_test = state.alpha_test;
   key.alpha_to_coverage = state.alpha_to_coverage;
-  key.depth_clamp = state.depth_clamp;
+  // The console clips no rectangle at the near and far planes.
+  key.depth_clamp = state.depth_clamp || draw_info.rectangle_list;
   for (const nri::VertexAttributeDesc& attribute : declaration.attributes) {
     const u32 slot = attribute.streamIndex;
     if (slot < kernel::xd3d::kStreamCount) {

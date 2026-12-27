@@ -236,6 +236,7 @@ class DrawShaders {
     constexpr rex::u64 kNegativeTexelHash = 3;
     constexpr rex::u64 kBlueTexelHash = 4;
     constexpr rex::u64 kSecondRowTexelHash = 5;
+    constexpr rex::u64 kFarVertexHash = 6;
     constexpr rex::u64 kEqualTexelHash = 8;
     const rex::test::TempFolder work{"rex_xd3d_shaders_"};
     rexglue::cli::BuildInput input;
@@ -251,7 +252,7 @@ class DrawShaders {
 rexGeometryInput main([[vk::location(0)]] uint2 position : POSITION0)
 {
     rexGeometryInput output = (rexGeometryInput)0;
-    output.position = float4(asfloat(position), 0.0, 1.0);
+    output.position = float4(asfloat(position), VERTEX_DEPTH, 1.0);
     output.position.xy += g_HalfPixelOffset * output.position.w;
     return output;
 }
@@ -301,7 +302,11 @@ float4 main(float4 position : SV_Position) : SV_Target0
         {.hash = kVertexHash,
          .name = "vertex",
          .type = ShaderContainerType::kVertex,
-         .text = vertex_text},
+         .text = "#define VERTEX_DEPTH 0.0\n" + vertex_text},
+        {.hash = kFarVertexHash,
+         .name = "far_vertex",
+         .type = ShaderContainerType::kVertex,
+         .text = "#define VERTEX_DEPTH 2.0\n" + vertex_text},
         {.hash = kPixelHash,
          .name = "pixel",
          .type = ShaderContainerType::kPixel,
@@ -344,6 +349,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
         geometry.push_back(std::move(shader));
       } else {
         (shader.hash == kVertexHash           ? vertex_
+         : shader.hash == kFarVertexHash      ? far_vertex_
          : shader.hash == kPixelHash          ? pixel_
          : shader.hash == kBlueTexelHash      ? blue_texel_
          : shader.hash == kSecondRowTexelHash ? second_row_texel_
@@ -389,6 +395,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
   xd3d::ShaderBytecode GetVertexShader() const {
     return {.d3d12 = vertex_.dxil, .vulkan = vertex_.spirv};
   }
+  /** Places every vertex behind the far plane. */
+  xd3d::ShaderBytecode GetFarVertexShader() const {
+    return {.d3d12 = far_vertex_.dxil, .vulkan = far_vertex_.spirv};
+  }
   xd3d::ShaderBytecode GetPixelShader() const {
     return {.d3d12 = pixel_.dxil, .vulkan = pixel_.spirv};
   }
@@ -417,6 +427,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
   rexglue::cli::ShaderCacheFiles files_;
   std::unique_ptr<const rex::xenos::ShaderCache> cache_;
   rexglue::cli::CompiledShader vertex_;
+  rexglue::cli::CompiledShader far_vertex_;
   rexglue::cli::CompiledShader pixel_;
   rexglue::cli::CompiledShader negative_texel_;
   rexglue::cli::CompiledShader blue_texel_;
@@ -2738,6 +2749,26 @@ REX_TEST_CASE("an XD3D rectangle list covers the whole rectangle", "[gpu]") {
     CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kRectangleList, corners));
   });
   CHECK(covered == kTargetPixels);
+}
+
+REX_TEST_CASE("the far plane clips an XD3D triangle and no rectangle", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const rex::u32 vertex = device.GetShaderManager().CreateHostShader(
+      rex::xenos::ShaderType::kVertex, GetDrawShaders().GetFarVertexShader());
+  REQUIRE(vertex != 0);
+  device.GetStateManager().SetVertexShader(vertex);
+  const std::array<rex::f32, 6> corners{-2.0f, 2.0f, 2.0f, 2.0f, -2.0f, -2.0f};
+
+  CHECK(CountPixels(device, [&] {
+          CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleList, corners));
+        }) == 0);
+  CHECK(CountPixels(device, [&] {
+          CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kRectangleList, corners));
+        }) == kTargetPixels);
 }
 
 REX_TEST_CASE("XD3D render targets keep their contents when their scale changes", "[gpu]") {
