@@ -973,11 +973,14 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
   std::array<Attachment, kernel::xd3d::kRenderTargetCount> colors{};
   Attachment depth;
   // On Vulkan, the pass ends at the smallest bound target.
-  const HostTexture& first = *targets.GetMainTarget();
-  Size pass_size{first.title_width, first.title_height};
-  const auto limit_pass = [&pass_size](const HostTexture& target) {
-    pass_size.width = std::min(pass_size.width, target.title_width);
-    pass_size.height = std::min(pass_size.height, target.title_height);
+  Size pass_size{UINT32_MAX, UINT32_MAX};
+  const auto limit_pass = [&device, &textures, &pass_size](HostTexture& target) {
+    // This can create the target again at the resolution scale.
+    textures.GetAttachment(target);
+    if (device.host.IsVulkan()) {
+      pass_size.width = std::min(pass_size.width, target.info.width);
+      pass_size.height = std::min(pass_size.height, target.info.height);
+    }
   };
   for (u32 i = 0; i < color_count; ++i) {
     limit_pass(*present_colors[i]);
@@ -985,31 +988,39 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
   if (targets.depth != nullptr) {
     limit_pass(*targets.depth);
   }
-  const auto covers = [&areas, &pass_size](const HostTexture& target) {
-    if (target.title_width > pass_size.width || target.title_height > pass_size.height) {
-      return false;
-    }
+  const auto covers = [&areas](const HostTexture& target) {
     return areas.empty() || (areas.size() == 1 && areas[0].left <= 0 && areas[0].top <= 0 &&
                              areas[0].right >= static_cast<i32>(target.title_width) &&
                              areas[0].bottom >= static_cast<i32>(target.title_height));
   };
-  bool covers_all = true;
+  bool covers_all = (!clear_depth && !clear_stencil) || covers(*targets.depth);
   for (u32 i = 0; i < color_count; ++i) {
-    const bool selected = (cleared_colors & (1u << i)) != 0;
-    const bool covered = selected && covers(*present_colors[i]);
-    covers_all = covers_all && covered == selected;
-    textures.PrepareForRendering(*present_colors[i], covered);
-  }
-  if (targets.depth != nullptr) {
-    const bool selected = clear_depth || clear_stencil;
-    const bool covered = selected && covers(*targets.depth);
-    covers_all = covers_all && covered == selected;
-    textures.PrepareForRendering(
-        *targets.depth,
-        covered && clear_depth && (clear_stencil || !HasStencil(targets.depth->info.format)));
+    covers_all = covers_all && ((cleared_colors & (1u << i)) == 0 || covers(*present_colors[i]));
   }
   if (covers_all) {
     areas = {};
+  }
+  const HostTexture& main_target = *targets.GetMainTarget();
+  const auto replaces = [&areas, &pass_size, &covers, &main_target](const HostTexture& target) {
+    // The areas have the scale of the main target.
+    const bool scaled = areas.empty() || (target.scale_x == main_target.scale_x &&
+                                          target.scale_y == main_target.scale_y);
+    return scaled && covers(target) && target.info.width <= pass_size.width &&
+           target.info.height <= pass_size.height;
+  };
+  // A new target can take the content of a target that the clear replaces.
+  for (const bool replaced : {false, true}) {
+    for (u32 i = 0; i < color_count; ++i) {
+      const bool selected = (cleared_colors & (1u << i)) != 0;
+      if ((selected && replaces(*present_colors[i])) == replaced) {
+        textures.PrepareForRendering(*present_colors[i], replaced);
+      }
+    }
+  }
+  if (targets.depth != nullptr) {
+    textures.PrepareForRendering(
+        *targets.depth, clear_depth && (clear_stencil || !HasStencil(targets.depth->info.format)) &&
+                            replaces(*targets.depth));
   }
   list = device.GetCommandList();
   if (list == nullptr) {
@@ -1056,14 +1067,13 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
                      : clear_depth              ? nri::PlaneBits::DEPTH
                                                 : nri::PlaneBits::STENCIL;
     }
-    const HostTexture& target = *targets.GetMainTarget();
     std::vector<nri::Rect> host;
     host.reserve(areas.size());
     for (const kernel::xd3d::Rect& area : areas) {
-      const i32 left = ScaleCoordinate(area.left, target.scale_x, target.info.width);
-      const i32 top = ScaleCoordinate(area.top, target.scale_y, target.info.height);
-      const i32 right = ScaleCoordinate(area.right, target.scale_x, target.info.width);
-      const i32 bottom = ScaleCoordinate(area.bottom, target.scale_y, target.info.height);
+      const i32 left = ScaleCoordinate(area.left, main_target.scale_x, main_target.info.width);
+      const i32 top = ScaleCoordinate(area.top, main_target.scale_y, main_target.info.height);
+      const i32 right = ScaleCoordinate(area.right, main_target.scale_x, main_target.info.width);
+      const i32 bottom = ScaleCoordinate(area.bottom, main_target.scale_y, main_target.info.height);
       if (right > left && bottom > top) {
         host.push_back({.x = static_cast<i16>(left),
                         .y = static_cast<i16>(top),
