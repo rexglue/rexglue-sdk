@@ -349,7 +349,9 @@ bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& textur
     REXGPU_WARN_FIRST(8, "No upload memory for a texture of {} by {}", width, height);
     return false;
   }
-  const bool half_floats = IsHalfFloatFormat(texture.title_format);
+  // The project can select another host format for a texture of the title.
+  const bool half_floats =
+      props->isFloat && props->redBits == 16 && IsHalfFloatFormat(texture.title_format);
   std::vector<u8> title_row(packed ? size_t{columns} * GetBlockInfo(texture.title_format).bytes
                             : half_floats ? size_t{row_bytes}
                                           : size_t{0});
