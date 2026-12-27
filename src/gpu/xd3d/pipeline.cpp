@@ -28,6 +28,7 @@
 #include <rex/platform/file.h>
 #include <rex/platform/perf.h>
 #include <rex/platform/thread.h>
+#include <rex/xenos/register.h>
 
 #if REX_PLATFORM_WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -248,7 +249,7 @@ NRIPtr<nri::Pipeline> BuildPipeline(HostDevice& host, Shaders& shaders,
   desc.shaderNum = stage_count;
   desc.cache = manager_data.cache.get();
   desc.inputAssembly.topology = key.topology;
-  if (key.topology == nri::Topology::LINE_STRIP || key.topology == nri::Topology::TRIANGLE_STRIP) {
+  if (key.primitive_restart) {
     desc.inputAssembly.primitiveRestart = nri::PrimitiveRestart::INDICES_UINT16;
   }
   desc.rasterization.depthBias.constant = static_cast<f32>(key.depth_bias);
@@ -741,6 +742,9 @@ PipelineKey ShaderManager::Impl::MakePipelineKey(const DrawCallState& state,
   key.rectangle_list = draw_info.rectangle_list;
   key.clip_planes = draw_info.clip_planes;
   key.topology = draw_info.topology;
+  key.primitive_restart =
+      draw_info.primitive_restart && (draw_info.topology == nri::Topology::LINE_STRIP ||
+                                      draw_info.topology == nri::Topology::TRIANGLE_STRIP);
   key.sample_count = draw_info.sample_count;
   key.sample_mask = draw_info.sample_mask;
   key.alpha_test = state.alpha_test;
@@ -849,6 +853,11 @@ void ShaderManager::PreparePipeline(const PipelineRequest& request) {
     draw_info.topology = GetListTopology(request.primitive);
   }
   draw_info.rectangle_list = request.primitive == xenos::PrimitiveType::kRectangleList;
+  if (const kernel::xd3d::DeviceRegisters* registers = GetRenderDevice().GetRegisters()) {
+    xenos::reg::PA_SU_SC_MODE_CNTL mode{};
+    mode.value = registers->mode_control;
+    draw_info.primitive_restart = mode.multi_prim_ib_ena != 0;
+  }
   draw_info.strides = request.strides;
   for (u32 i = 0; i < kernel::xd3d::kRenderTargetCount; ++i) {
     if (request.render_target_formats[i] != HostFormat::kUnknown) {

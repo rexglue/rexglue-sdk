@@ -2659,6 +2659,41 @@ REX_TEST_CASE("an XD3D draw ignores the high byte of a 32 bit index", "[gpu]") {
         }) == kTargetPixels);
 }
 
+REX_TEST_CASE("an XD3D strip ends at index 0xFFFF only with primitive reset enabled", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+
+  constexpr rex::u32 kVertexCount = 0x10000;
+  constexpr rex::u32 kStride = 2 * sizeof(rex::be_f32);
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  const rex::u32 vertices = buffers.CreateVertexBuffer(kVertexCount * kStride, 0, 0);
+  REQUIRE(vertices != 0);
+  auto* positions = device.GetMemory().GetView().TranslateVirtual<rex::be_f32*>(
+      buffers.LockVertexBuffer(vertices, 0, 0, 0));
+  std::ranges::fill(std::span(positions, size_t{kVertexCount} * 2), rex::be_f32(0.0f));
+  std::ranges::copy(kTargetStrip, positions);
+  buffers.UnlockVertexBuffer(vertices);
+  device.GetStateManager().SetStreamSource(0, vertices, 0, kStride, 0);
+  constexpr rex::u32 kIndex16 = 1;
+  device.GetStateManager().SetIndices(
+      CreateIndices(device, kIndex16, std::array<rex::be_u16, 5>{0, 1, 0xFFFF, 2, 3}));
+
+  const auto draw = [&] {
+    device.GetDrawManager().DrawIndexedVertices(
+        static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleStrip), 0, 0, 5);
+  };
+  rex::xenos::reg::PA_SU_SC_MODE_CNTL mode{};
+  device.GetRegisters()->mode_control = mode.value;
+  device.GetRegisters()->primitive_reset_index = 0xFFFF;
+  CHECK(CountPixels(device, draw) != 0);
+  mode.multi_prim_ib_ena = 1;
+  device.GetRegisters()->mode_control = mode.value;
+  CHECK(CountPixels(device, draw) == 0);
+}
+
 REX_TEST_CASE("an XD3D rectangle list covers the whole rectangle", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

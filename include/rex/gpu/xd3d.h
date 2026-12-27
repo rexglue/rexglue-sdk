@@ -503,7 +503,7 @@ class REX_GPU_XD3D_API ShaderManager : public kernel::xd3d::ShaderManager {
 
   /**
    * Builds a pipeline in the background. Unknown shader hashes are ignored. A strip that a draw
-   * converts to a list is not covered.
+   * converts to a list is not covered. The primitive reset of a strip is that of the registers.
    */
   void PreparePipeline(const PipelineRequest& request);
 

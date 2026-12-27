@@ -58,6 +58,7 @@ struct PendingDraw {
   nri::IndexType index_type = nri::IndexType::UINT32;
   u32 index_count = 0;
   u32 first_index = 0;
+  bool primitive_restart = false;
   bool apply_transform = false;
   bool drawn = false;
 };
@@ -417,10 +418,8 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     const u32 all_ones = wide ? kIndexMask : 0xFFFFu;
     reset_enabled = mode.multi_prim_ib_ena != 0;
     reset_index = registers->primitive_reset_index & all_ones;
-    // Direct3D 12 has one cut value for each pipeline, that of 16 bit indices.
-    const bool wide_strip =
-        IsStripType(primitive) && wide && (reset_enabled || !rs.host.IsVulkan());
-    if (wide_strip || (reset_enabled && reset_index != all_ones)) {
+    // The cut value of the pipelines is that of 16 bit indices.
+    if (reset_enabled && (reset_index != all_ones || (wide && IsStripType(primitive)))) {
       convert = true;
     }
   }
@@ -502,7 +501,8 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
                    .count = call.count,
                    .start = call.start,
                    .base_vertex = call.base_vertex,
-                   .stride = call.stride};
+                   .stride = call.stride,
+                   .primitive_restart = mode.multi_prim_ib_ena != 0};
   if (!call.vertices.empty()) {
     draw.vertices = rs.frames.Allocate(static_cast<u32>(call.vertices.size()), 4);
     if (draw.vertices.memory == nullptr) {
@@ -713,6 +713,7 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
     ShaderManager::Impl::PipelineDrawInfo draw_info;
     draw_info.topology = draw.topology;
     draw_info.rectangle_list = primitive == xenos::PrimitiveType::kRectangleList;
+    draw_info.primitive_restart = draw.primitive_restart;
     draw_info.clip_planes = clip;
     draw_info.strides = input.strides;
     for (u32 i = 0; i < targets.color_count; ++i) {

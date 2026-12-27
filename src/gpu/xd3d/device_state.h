@@ -171,7 +171,7 @@ struct VertexDeclarationResource {
   std::array<VertexInputLocation, kVertexInputCount> sources{};
 };
 
-inline constexpr u32 kPipelineKeyVersion = 5;
+inline constexpr u32 kPipelineKeyVersion = 6;
 
 struct BlendKey {
   bool enable = false;
@@ -191,6 +191,7 @@ REX_PACKED_STRUCT(PipelineKey, {
   u64 declaration = 0;
   bool instancing = false;
   bool rectangle_list = false;
+  bool primitive_restart = false;
   bool clip_planes = false;
   bool alpha_test = false;
   bool alpha_to_coverage = false;
@@ -607,6 +608,7 @@ struct ShaderManager::Impl {
   struct PipelineDrawInfo {
     nri::Topology topology = nri::Topology::TRIANGLE_LIST;
     bool rectangle_list = false;
+    bool primitive_restart = false;
     bool clip_planes = false;
     std::array<u32, kernel::xd3d::kStreamCount> strides{};
     std::array<nri::Format, kernel::xd3d::kRenderTargetCount> colors{};
