@@ -438,8 +438,8 @@ void EndHostQuery(QueryManagerData& manager_data, CommandList& list) {
   manager_data.open_query.reset();
 }
 
-template <typename Device>
-void BeginHostQuery(QueryManagerData& manager_data, Device& device, const StateManager& states,
+template <typename Device, typename States>
+void BeginHostQuery(QueryManagerData& manager_data, Device& device, const States& states,
                     CommandList& list) {
   if (manager_data.open_query || manager_data.running_queries.empty() ||
       manager_data.mapped == nullptr) {
@@ -453,7 +453,7 @@ void BeginHostQuery(QueryManagerData& manager_data, Device& device, const StateM
   HostQuery host_query;
   host_query.index = manager_data.next;
   manager_data.next = (manager_data.next + 1) % kQueryCount;
-  const HostTexture* target = states.GetImpl().FindMainTarget();
+  const HostTexture* target = states.FindMainTarget();
   if (target != nullptr) {
     const f64 host_samples = static_cast<f64>(target->scale_x) * target->scale_y *
                              std::max(target->info.sample_count, 1u);
@@ -468,8 +468,8 @@ void BeginHostQuery(QueryManagerData& manager_data, Device& device, const StateM
   manager_data.open_query = std::move(host_query);
 }
 
-template <typename Device>
-void IssueQuery(QueryManagerData& manager_data, Device& device, const StateManager& states,
+template <typename Device, typename States>
+void IssueQuery(QueryManagerData& manager_data, Device& device, const States& states,
                 const std::shared_ptr<Query>& query, bool begin) {
   if (!begin && !query->running) {
     return;
@@ -516,8 +516,7 @@ bool PollQuery(const Query& query, Device& device, bool event) {
 }
 
 // The host does not report the bounds of the draws. The extent is the target of the query.
-void ExtendToTarget(Query& query, const StateManager& states) {
-  const HostTexture* target = states.GetImpl().FindMainTarget();
+void ExtendToTarget(Query& query, const HostTexture* target) {
   if (target != nullptr) {
     query.extent_width = std::max(query.extent_width, target->title_width);
     query.extent_height = std::max(query.extent_height, target->title_height);
@@ -531,7 +530,7 @@ void QueryManager::Impl::ResumeQueries(CommandList& list) const {
     return;
   }
   RenderDevice& device = owner.GetRenderDevice();
-  BeginHostQuery(*queries, device.GetImpl(), device.GetStateManager(), list);
+  BeginHostQuery(*queries, device.GetImpl(), device.GetStateManager().GetImpl(), list);
 }
 
 void QueryManager::Impl::SuspendQueries(CommandList& list) const {
@@ -601,7 +600,7 @@ std::unique_ptr<OcclusionQuery> QueryManager::CreateOcclusionQuery() {
     std::lock_guard lock(device.mutex);
     Impl& self = GetImpl();
     if (device.IsRunning() && self.queries != nullptr) {
-      IssueQuery(*self.queries, device, render_device.GetStateManager(), query, begin);
+      IssueQuery(*self.queries, device, render_device.GetStateManager().GetImpl(), query, begin);
     }
   };
   state->result = [this, query]() -> std::optional<u64> {
@@ -628,6 +627,7 @@ i32 QueryManager::Issue(u32 query, u32 flags) {
   if (!device.IsRunning() || impl.queries == nullptr || query == 0) {
     return 0;
   }
+  const auto& states = render_device.GetStateManager().GetImpl();
   const u32 type = GetQueryType(render_device.GetMemory().GetView(), query);
   std::shared_ptr<Query>& entry = impl.queries->queries[query];
   if (entry == nullptr) {
@@ -647,12 +647,12 @@ i32 QueryManager::Issue(u32 query, u32 flags) {
   }
   if (entry->screen_extent) {
     REXGPU_WARN_FIRST(1, "A screen extent query returns the size of the render target");
-    ExtendToTarget(*entry, render_device.GetStateManager());
+    ExtendToTarget(*entry, states.FindMainTarget());
   }
   if ((flags & kIssueBegin) != 0) {
-    IssueQuery(*impl.queries, device, render_device.GetStateManager(), entry, true);
+    IssueQuery(*impl.queries, device, states, entry, true);
   } else if ((flags & kIssueEnd) != 0) {
-    IssueQuery(*impl.queries, device, render_device.GetStateManager(), entry, false);
+    IssueQuery(*impl.queries, device, states, entry, false);
     SetEndValue(*entry, device);
   }
   return 0;
