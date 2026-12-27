@@ -87,18 +87,37 @@ nri::Format GetElementFormat(u32 type) {
 }
 
 // Returns the type word with the components in the order of the uploaded words. The upload swaps by
-// 32 bits, which exchanges the two components of an element that is declared as 8 in 16.
+// 32 bits, which exchanges the two halves of a word that is declared as 8 in 16.
 u32 GetUploadedElementType(u32 type) {
   constexpr u32 kEndianShift = 6;
   constexpr u32 kFirstSelectorShift = 10;
   constexpr u32 kSelectorBits = 3;
-  if (static_cast<xenos::Endian>((type >> kEndianShift) & 3) != xenos::Endian::k8in16) {
+  const auto endian = static_cast<xenos::Endian>((type >> kEndianShift) & 3);
+  if (endian == xenos::Endian::k8in32) {
+    return type;
+  }
+  u32 half = 0;  // the components in a half of a word
+  switch (static_cast<xenos::VertexFormat>(type & 0x3F)) {
+    case xenos::VertexFormat::k_8_8_8_8:
+      half = 2;
+      break;
+    case xenos::VertexFormat::k_16_16:
+    case xenos::VertexFormat::k_16_16_16_16:
+    case xenos::VertexFormat::k_16_16_FLOAT:
+    case xenos::VertexFormat::k_16_16_16_16_FLOAT:
+      half = 1;
+      break;
+    default:
+      break;
+  }
+  if (endian != xenos::Endian::k8in16 || half == 0) {
+    REXGPU_WARN_FIRST(8, "The byte order of vertex element type {:08X} is read as 8 in 32", type);
     return type;
   }
   for (u32 i = 0; i < 4; ++i) {
     const u32 shift = kFirstSelectorShift + i * kSelectorBits;
     if (((type >> shift) & 7) < 4) {
-      type ^= 1u << shift;
+      type ^= half << shift;
     }
   }
   return type;
