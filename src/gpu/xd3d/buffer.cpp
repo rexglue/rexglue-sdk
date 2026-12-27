@@ -78,7 +78,7 @@ struct BufferManagerData {
   std::unordered_map<u32, DynamicBuffer> dynamic_buffers;
   // Changes when a header can have another host buffer without a change of its words.
   u64 generation = 1;
-  std::array<RecentRange, 64> recent_ranges;
+  std::array<RecentRange, 512> recent_ranges;
 };
 
 void DataDeleter::operator()(BufferManagerData* manager_data) const {
