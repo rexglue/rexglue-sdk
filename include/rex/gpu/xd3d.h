@@ -771,10 +771,12 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
   /**
    * Waits until the title may continue after a swap. The base waits for the vertical blanks of the
    * presentation interval and for the time of the next frame at gpu.frame_limit, whichever is
-   * later. After an override that does not call the base, gpu.frame_limit applies only to the
-   * presents. Called on the thread that swaps, for each swap that shows a frame and for each swap
-   * on a lost device. SynchronizeToPresentationInterval waits on the vertical blank of the base
-   * method.
+   * later. With the interval 0x80000000, the base waits until the present thread takes the frame
+   * in place of the vertical blanks. While the window shows no frames, as when it is minimized,
+   * that interval counts as one vertical blank. Without a window it has no wait. After an override
+   * that does not call the base, gpu.frame_limit applies only to the presents. Called on the thread
+   * that swaps, for each swap that shows a frame and for each swap on a lost device.
+   * SynchronizeToPresentationInterval waits on the vertical blank of the base method.
    */
   virtual void WaitAfterSwap();
 

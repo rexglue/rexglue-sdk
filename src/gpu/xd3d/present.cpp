@@ -35,6 +35,7 @@
 #include <rex/platform.h>
 #include <rex/platform/perf.h>
 #include <rex/ppc/call.h>
+#include <rex/utility.h>
 
 #include "gpu/xd3d/device_state.h"
 #include "gpu/xenos/host/present_policy.h"
@@ -67,6 +68,8 @@ constexpr u32 kRampBytes = sizeof(u16) * kRampEntries * 4;
 constexpr u32 kUploadPlacementAlignment = 512;
 constexpr u32 kAcquireAttempts = 2;
 constexpr std::chrono::milliseconds kWindowSizeSettleTime{250};
+constexpr std::chrono::milliseconds kImageTakeTimeout{1000};
+constexpr std::chrono::milliseconds kStopCheckInterval{10};
 constexpr u32 kMaxRenderSize = 16384;
 
 // Reduces one side of an area to the largest size with the ratio inside it. 0 keeps the area.
@@ -287,6 +290,7 @@ struct PresentManagerData {
   // A leaf lock.
   std::mutex image_mutex;
   std::condition_variable image_ready;
+  std::condition_variable image_taken;
   std::array<PresentImage, kPresentImageCount> images;
   u64 publish_count = 0;
   u64 last_publish_count = 0;
@@ -294,6 +298,8 @@ struct PresentManagerData {
   u64 ramp_version = 1;
   bool release_shown_image = false;
   bool title_paced = false;
+  bool has_window = false;
+  bool takes_images = false;  // false after a failed present and after a wait that ran out of time
 
   // Under the renderer mutex.
   GammaRamp next_ramp = IdentityRamp();
@@ -341,12 +347,51 @@ struct PresentManagerData {
   u32 target_index = 0;
   bool frame_open = false;
 
+  void SetWindow(const std::optional<nri::Window>& new_window);
+  void StopTakingImages();
+  // Holds no lock of the renderer while it waits.
+  void WaitForImageTaken();
   void SetOutputSize(u32 new_width, u32 new_height);
   void DestroySwapChain();
   bool CreateSwapChain(bool vsync);
   bool UploadRamp(CommandList& list);
   const nri::Pipeline* GetPipeline();
 };
+
+void PresentManagerData::SetWindow(const std::optional<nri::Window>& new_window) {
+  window = new_window;
+  {
+    std::lock_guard images_lock(image_mutex);
+    has_window = window.has_value();
+    takes_images = false;
+  }
+  image_taken.notify_all();
+}
+
+void PresentManagerData::StopTakingImages() {
+  {
+    std::lock_guard images_lock(image_mutex);
+    takes_images = false;
+  }
+  image_taken.notify_all();
+}
+
+void PresentManagerData::WaitForImageTaken() {
+  const auto deadline = std::chrono::steady_clock::now() + kImageTakeTimeout;
+  std::unique_lock lock(image_mutex);
+  while (!image_taken.wait_for(lock, kStopCheckInterval, [this] {
+    return !takes_images ||
+           std::ranges::find(images, PresentImageState::kReady, &PresentImage::use) == images.end();
+  })) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      takes_images = false;
+      return;
+    }
+    lock.unlock();
+    kernel::KernelThread::CheckStop();
+    lock.lock();
+  }
+}
 
 void PresentManagerData::SetOutputSize(u32 new_width, u32 new_height) {
   output_size.store(u64{new_width} | u64{new_height} << 32, std::memory_order_relaxed);
@@ -851,7 +896,8 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
 
 void PresentManager::WaitAfterSwap() {
   using Clock = std::chrono::steady_clock;
-  const u32 interval = GetVBlanksPerSwap();
+  u32 interval = GetVBlanksPerSwap();
+  const bool immediate = interval == 0;
   RenderDevice::Impl& impl = GetRenderDevice().GetImpl();
   std::optional<u32> target_blank;
   Clock::time_point frame_time;
@@ -862,6 +908,10 @@ void PresentManager::WaitAfterSwap() {
       return;
     }
     PresentManagerData& manager_data = *GetImpl().present;
+    if (immediate) {
+      std::lock_guard images(manager_data.image_mutex);
+      interval = manager_data.has_window && !manager_data.takes_images ? 1 : 0;
+    }
     if (interval != 0 && running) {
       const u32 now = GetVBlankCount();
       u32 next_swap_vblank = manager_data.next_swap_vblank + interval;
@@ -884,6 +934,9 @@ void PresentManager::WaitAfterSwap() {
   }
   if (target_blank) {
     WaitForVBlank(*target_blank);
+  }
+  if (immediate) {
+    GetImpl().present->WaitForImageTaken();
   }
   const auto remaining = std::chrono::ceil<std::chrono::microseconds>(frame_time - Clock::now());
   if (remaining.count() > 0) {
@@ -1016,6 +1069,7 @@ void PresentManager::OnDetachTitle() {
     manager_data.ramp = IdentityRamp();
     ++manager_data.ramp_version;
   }
+  manager_data.image_taken.notify_all();
   manager_data.next_ramp = IdentityRamp();
   manager_data.ramp_changed = false;
   manager_data.next_swap_vblank = 0;
@@ -1034,21 +1088,21 @@ Result<void> PresentManager::Impl::SetSurface(const NativeWindow& window) {
   manager_data.host = &impl.host;
   manager_data.DestroySwapChain();
   manager_data.chain_failed = false;
-  manager_data.window = ToNRIWindow(window);
+  manager_data.SetWindow(ToNRIWindow(window));
   if (!manager_data.window) {
     manager_data.SetOutputSize(0, 0);
   }
   if (manager_data.window && !HasHandle(window)) {
-    manager_data.window.reset();
+    manager_data.SetWindow(std::nullopt);
     manager_data.SetOutputSize(0, 0);
     return Err(ErrorCategory::kRuntime, "the window has no handle to present to");
   }
   if (manager_data.window && !impl.host.IsVulkan() && window.type != NativeWindow::Type::kWin32) {
-    manager_data.window.reset();
+    manager_data.SetWindow(std::nullopt);
     return Err(ErrorCategory::kRuntime, "Direct3D 12 presents to a Win32 window only");
   }
   if (manager_data.window && impl.host.IsCreated() && GetNRI().CreateSwapChain == nullptr) {
-    manager_data.window.reset();
+    manager_data.SetWindow(std::nullopt);
     return Err(ErrorCategory::kRuntime,
                "the graphics adapter cannot present to a window. Connect a display and restart the "
                "program");
@@ -1090,6 +1144,12 @@ bool PresentManager::Impl::BeginPresent() const {
   PresentManagerData& manager_data = *present;
   RenderDevice::Impl& impl = owner.GetRenderDevice().GetImpl();
   std::lock_guard lock(manager_data.present_mutex);
+  bool began = false;
+  const ScopeGuard stop_taking([&manager_data, &began] {
+    if (!began) {
+      manager_data.StopTakingImages();
+    }
+  });
   if (!impl.host.IsCreated() || impl.host.IsLost() || !manager_data.window ||
       manager_data.width == 0 || manager_data.height == 0) {
     return false;
@@ -1156,6 +1216,7 @@ bool PresentManager::Impl::BeginPresent() const {
     if (replaced) {
       newest->use = PresentImageState::kPresenting;
     }
+    manager_data.takes_images = true;
     const auto shown =
         std::ranges::find(manager_data.images, PresentImageState::kPresenting, &PresentImage::use);
     if (shown != manager_data.images.end()) {
@@ -1165,6 +1226,8 @@ bool PresentManager::Impl::BeginPresent() const {
       gamma = shown->gamma;
     }
   }
+  began = true;
+  manager_data.image_taken.notify_all();
 
   const bool ramp_ready = image != nullptr && manager_data.UploadRamp(*list);
   const nri::Pipeline* pipeline = ramp_ready ? manager_data.GetPipeline() : nullptr;
@@ -1278,7 +1341,7 @@ void PresentManager::Impl::Shutdown() const {
       manager_data.ring_created = false;
     }
   }
-  manager_data.window.reset();
+  manager_data.SetWindow(std::nullopt);
   manager_data.SetOutputSize(0, 0);
 }
 

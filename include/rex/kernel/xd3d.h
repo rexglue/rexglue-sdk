@@ -570,7 +570,8 @@ class REX_KERNEL_API PresentManager : public ManagerBase {
    * Changes the interval between two swaps.
    *
    * @param interval The value of the render state PresentInterval. With 0x80000000, a swap does not
-   *                 wait for a vertical blank.
+   *                 wait for a vertical blank. The renderer of the SDK then runs the title as fast
+   *                 as the window shows its frames.
    */
   void SetPresentationInterval(u32 interval) {
     interval_.store(interval, std::memory_order_relaxed);

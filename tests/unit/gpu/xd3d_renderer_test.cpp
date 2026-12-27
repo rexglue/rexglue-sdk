@@ -40,6 +40,7 @@
 #include <rex/kernel/thread_state.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/module.h>
+#include <rex/platform/native_window.h>
 #include <rex/platform/thread.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/image.h>
@@ -62,6 +63,10 @@
 #include "shadergen/shadergen_cache.h"
 #include "temp_folder.h"
 #include "test_memory.h"
+
+#if REX_PLATFORM_WIN32
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -116,9 +121,13 @@ class NoInterrupts final : public rex::IGuestInterrupts {
   }
 };
 
+// The thread that presents, a test in place of the SDK for kTest.
+enum class Presenter : rex::u8 { kSDK, kTest };
+
 class DeviceProvider final : public rex::Module {
  public:
-  explicit DeviceProvider(xd3d::RenderDevice& device) : device_(device) {}
+  DeviceProvider(xd3d::RenderDevice& device, Presenter presenter)
+      : device_(device), presenter_(presenter) {}
 
   REX_MODULE_NAME(rex::ModuleName("test_xd3d_device"))
   REX_SERVES_FROM(device_, xd3d::RenderDevice)
@@ -128,19 +137,25 @@ class DeviceProvider final : public rex::Module {
     return {};
   }
 
+  rex::Result<void> PreInit(rex::IModuleManager& modules) override {
+    return presenter_ == Presenter::kTest ? modules.Load(rex::modules::kGraphicsXD3D)
+                                          : rex::Result<void>{};
+  }
+
   rex::gpu::IGraphicsDriver* GetDriver() const {
     return modules_->GetInterface<rex::gpu::IGraphicsDriver>(rex::modules::kGraphicsXD3D);
   }
 
  private:
   xd3d::RenderDevice& device_;
+  Presenter presenter_;
   rex::IModuleManager* modules_ = nullptr;
 };
 
 class RendererApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
  public:
-  explicit RendererApp(xd3d::RenderDevice& device)
-      : ObjectApp("xd3d_renderer_test"), provider_(device) {
+  RendererApp(xd3d::RenderDevice& device, Presenter presenter)
+      : ObjectApp("xd3d_renderer_test"), presenter_(presenter), provider_(device, presenter) {
     rex::test::ReleaseTestMemory();
     rex::test::ResetTitlePaths();
   }
@@ -166,10 +181,12 @@ class RendererApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
     if (kD3D12) {
       REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "gpu.d3d12.adapter", "-2"));
     }
-    return GetGraphics().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "xd3d");
+    return GetGraphics().GetSettings().driver.SetText(
+        rex::SettingLayer::kTitle, presenter_ == Presenter::kTest ? "none" : "xd3d");
   }
 
  private:
+  Presenter presenter_;
   rex::test::TempFolder folder_{"rex_xd3d_"};
   DeviceProvider provider_;
 };
@@ -363,7 +380,8 @@ struct VulkanRequirement : rex::test::VulkanTestDevice {};
 
 class XD3DRendererFixture {
  public:
-  explicit XD3DRendererFixture(xd3d::RenderDevice& device) : device_(device), app_(device) {
+  explicit XD3DRendererFixture(xd3d::RenderDevice& device, Presenter presenter = Presenter::kSDK)
+      : device_(device), app_(device, presenter) {
     if constexpr (!kD3D12) {
       const VulkanRequirement vulkan;
     }
@@ -417,6 +435,44 @@ rex::u32 BindTarget(xd3d::RenderDevice& device) {
 void ClearAndSwap(xd3d::RenderDevice& device) {
   device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFF00FF00, 1.0, 0, 0);
   device.GetPresentManager().Swap(0, 0);
+}
+
+// A window of the platform. Windows only, the type is kNone on another platform.
+class TestWindow {
+ public:
+  static constexpr rex::u32 kSize = 128;
+
+#if REX_PLATFORM_WIN32
+  TestWindow()
+      : handle_(CreateWindowExW(0, L"STATIC", L"xd3d_renderer_test", WS_POPUP, 0, 0, kSize, kSize,
+                                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr)) {}
+  ~TestWindow() {
+    if (handle_ != nullptr) {
+      DestroyWindow(handle_);
+    }
+  }
+  TestWindow(const TestWindow&) = delete;
+  TestWindow& operator=(const TestWindow&) = delete;
+
+  rex::NativeWindow Get() const {
+    using Type = rex::NativeWindow::Type;
+    return {.type = handle_ != nullptr ? Type::kWin32 : Type::kNone, .window = handle_};
+  }
+
+ private:
+  HWND handle_;
+#else
+  static rex::NativeWindow Get() { return {}; }
+#endif
+};
+
+// Starts a swap that shows a frame, and returns when the title counted it.
+std::future<void> StartSwap(xd3d::RenderDevice& device) {
+  const kernel_xd3d::PresentManager& present = device.GetPresentManager();
+  const rex::u32 swaps = present.GetSwapCount();
+  std::future<void> swap = std::async(std::launch::async, [&device] { ClearAndSwap(device); });
+  while (present.GetSwapCount() == swaps && swap.wait_for(1ms) != std::future_status::ready) {}
+  return swap;
 }
 
 // Releases a blocked swap, to prevent a hang after a failed check.
@@ -1248,6 +1304,86 @@ REX_TEST_CASE("XD3D swaps without a present thread do not block without an inter
   CHECK(swaps.wait_for(5s) == std::future_status::ready);
   UnblockSwap(swaps, present);
   CHECK(present.GetSwapCount() == 2);
+}
+
+REX_TEST_CASE("an XD3D swap without an interval waits until the window takes its frame", "[gpu]") {
+  const TestWindow window;
+  if (window.Get().type == rex::NativeWindow::Type::kNone) {
+    SKIP("no window is available");
+  }
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device, Presenter::kTest);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::PresentManager& present = device.GetPresentManager();
+  present.SetPresentationInterval(kImmediate);
+  BindTarget(device);
+  rex::gpu::IGraphicsDriver* driver = renderer.GetDriver();
+  REQUIRE(driver->SetSurface(window.Get()));
+  driver->ResizeSurface(TestWindow::kSize, TestWindow::kSize);
+  REQUIRE(driver->BeginPresent());
+  driver->EndPresent();
+
+  std::future<void> taken = StartSwap(device);
+  CHECK(taken.wait_for(50ms) == std::future_status::timeout);
+  CHECK(driver->BeginPresent());
+  driver->EndPresent();
+  CHECK(taken.wait_for(5s) == std::future_status::ready);
+  UnblockSwap(taken, present);
+
+  std::future<void> minimized = StartSwap(device);
+  CHECK(minimized.wait_for(50ms) == std::future_status::timeout);
+  driver->ResizeSurface(0, 0);
+  CHECK_FALSE(driver->BeginPresent());
+  CHECK(minimized.wait_for(5s) == std::future_status::ready);
+  UnblockSwap(minimized, present);
+
+  driver->ResizeSurface(TestWindow::kSize, TestWindow::kSize);
+  REQUIRE(driver->BeginPresent());
+  driver->EndPresent();
+  std::future<void> closed = StartSwap(device);
+  CHECK(closed.wait_for(50ms) == std::future_status::timeout);
+  CHECK(driver->SetSurface({}));
+  CHECK(closed.wait_for(5s) == std::future_status::ready);
+  UnblockSwap(closed, present);
+}
+
+REX_TEST_CASE("an XD3D title without an interval swaps once for each blank in a minimized window",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device, Presenter::kTest);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::PresentManager& present = device.GetPresentManager();
+  present.SetPresentationInterval(kImmediate);
+  BindTarget(device);
+  rex::gpu::IGraphicsDriver* driver = renderer.GetDriver();
+  using WindowType = rex::NativeWindow::Type;
+  // A window without an area gets no swap chain, and the renderer does not read the handles.
+  int handle = 0;
+  if (!driver->SetSurface({.type = kD3D12 ? WindowType::kWin32 : WindowType::kX11,
+                           .window = &handle,
+                           .display = &handle})) {
+    SKIP("the graphics adapter cannot present to a window");
+  }
+  driver->ResizeSurface(0, 0);
+  CHECK_FALSE(driver->BeginPresent());
+
+  ClearAndSwap(device);
+  std::future<void> second = StartSwap(device);
+  CHECK(second.wait_for(50ms) == std::future_status::timeout);
+  NoInterrupts interrupts;
+  present.RaiseVBlank(interrupts);
+  CHECK(second.wait_for(5s) == std::future_status::ready);
+  UnblockSwap(second, present);
+
+  CHECK(driver->SetSurface({}));
+  std::future<void> without_window = std::async(std::launch::async, [&device] {
+    ClearAndSwap(device);
+    ClearAndSwap(device);
+  });
+  CHECK(without_window.wait_for(5s) == std::future_status::ready);
+  UnblockSwap(without_window, present);
 }
 
 REX_TEST_CASE("the frame limit paces an XD3D title without an interval", "[gpu]") {
