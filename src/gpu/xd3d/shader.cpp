@@ -170,8 +170,11 @@ void ShaderManager::ReplaceShader(u64 hash, const ShaderBytecode& shader) {
   if (impl.shaders == nullptr) {
     return;
   }
-  std::lock_guard lock(impl.shaders->mutex);
-  impl.shaders->replaced_shaders.insert_or_assign(hash, shader);
+  {
+    std::lock_guard lock(impl.shaders->mutex);
+    impl.shaders->replaced_shaders.insert_or_assign(hash, shader);
+  }
+  impl.RebuildPipelines(hash);
 }
 
 namespace {
@@ -208,9 +211,13 @@ u32 ShaderManager::CreateHostShader(xenos::ShaderType type, const ShaderBytecode
     return 0;
   }
   const u64 hash = HashXXH3(bytes);
+  bool added = false;
   {
     std::lock_guard shader_lock(impl.shaders->mutex);
-    impl.shaders->project_shaders.insert_or_assign(hash, shader);
+    added = impl.shaders->project_shaders.insert_or_assign(hash, shader).second;
+  }
+  if (added) {
+    impl.RebuildPipelines(hash);
   }
   return AddShader(device,
                    type == xenos::ShaderType::kVertex ? kTypeVertexShader : kTypePixelShader, hash);

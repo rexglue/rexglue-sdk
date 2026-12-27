@@ -560,6 +560,7 @@ struct ShaderManager::Impl {
                                      const PipelineDrawInfo& draw_info);
   [[nodiscard]] Result<void> StartPipelineThreads();
   const nri::Pipeline* GetPipeline(const PipelineKey& key);
+  void RebuildPipelines(u64 shader);
   void SavePipelines();
   void StopPipelineThreads();
 };

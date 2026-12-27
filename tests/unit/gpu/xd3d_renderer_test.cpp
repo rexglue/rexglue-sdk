@@ -33,6 +33,7 @@
 #include <rex/gpu/graphics_driver.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/guest.h>
+#include <rex/hash.h>
 #include <rex/kernel/xd3d.h>
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/guest_memory.h>
@@ -3192,6 +3193,50 @@ REX_TEST_CASE("the XD3D renderer writes its pipeline list only for a new pipelin
   CHECK(CountTargetPixels(device) == 0);
   renderer.Detach();
   CHECK(ReadPipelineList().size() > list.size());
+}
+
+REX_TEST_CASE("an XD3D draw uses the new bytecode of a replaced shader", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+
+  const xd3d::ShaderBytecode pixel = GetDrawShaders().GetPixelShader();
+  const rex::u64 hash = rex::HashXXH3(kD3D12 ? pixel.d3d12 : pixel.vulkan);
+  device.GetShaderManager().ReplaceShader(hash, GetDrawShaders().GetNegativeTexelShader());
+  CHECK(CountTargetPixels(device) == 0);
+  device.GetShaderManager().ReplaceShader(hash, pixel);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D draw covers the target after its missing shader is added", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+
+  constexpr rex::u32 kVirtualSize = 0x30;
+  constexpr rex::u32 kPhysicalSize = 0x10;
+  std::array<rex::u8, kVirtualSize + kPhysicalSize> container{};
+  const std::array<rex::be_u32, 3> words{0x102A1100, kVirtualSize, kPhysicalSize};
+  std::memcpy(container.data(), words.data(), sizeof(words));
+  const rex::Result<rex::u64> hash = rex::xenos::GetShaderHash(container);
+  REQUIRE(hash);
+  const rex::Result<rex::u32> function =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(function);
+  std::memcpy(device.GetMemory().GetView().TranslateVirtual(*function), container.data(),
+              container.size());
+  const rex::u32 pixel = device.GetShaderManager().CreatePixelShader(*function);
+  REQUIRE(pixel != 0);
+  device.GetStateManager().SetPixelShader(pixel);
+  CHECK_FALSE(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+
+  device.GetShaderManager().ReplaceShader(*hash, GetDrawShaders().GetPixelShader());
+  CHECK(CountTargetPixels(device) == kTargetPixels);
 }
 
 REX_TEST_CASE("an XD3D draw uses the pipeline that the project prepared for it", "[gpu]") {

@@ -81,6 +81,7 @@ struct PipelineEntry {
   BuildState state = BuildState::kUnbuilt;
   bool requested = false;  // in requested_keys
   bool listed = false;     // in the pipeline list file
+  bool shader_changed = false;
   bool awaited = false;
   u32 worker = 0;
   std::chrono::seconds retry_delay{0};
@@ -99,6 +100,7 @@ struct PipelineData {
   std::unordered_map<PipelineKey, PipelineEntry, rex::XXHasher<PipelineKey>, KeyEqual> entries;
   std::deque<PipelineKey> saved_keys;
   std::deque<PipelineKey> requested_keys;
+  std::vector<NRIPtr<nri::Pipeline>> replaced_pipelines;
   bool running = false;
   bool list_dirty = false;
   bool cache_dirty = false;
@@ -260,9 +262,13 @@ template <typename Shaders>
 void BuildEntry(HostDevice& host, Shaders& shaders, PipelineData& manager_data,
                 const PipelineKey& key, PipelineEntry& entry, std::unique_lock<std::mutex>& lock) {
   entry.state = BuildState::kBuilding;
-  lock.unlock();
-  NRIPtr<nri::Pipeline> pipeline = BuildPipeline(host, shaders, manager_data, key);
-  lock.lock();
+  NRIPtr<nri::Pipeline> pipeline;
+  do {
+    entry.shader_changed = false;
+    lock.unlock();
+    pipeline = BuildPipeline(host, shaders, manager_data, key);
+    lock.lock();
+  } while (entry.shader_changed);
   if (pipeline != nullptr) {
     entry.state = BuildState::kBuilt;
     entry.retry_delay = {};
@@ -578,6 +584,35 @@ const nri::Pipeline* ShaderManager::Impl::GetPipeline(const PipelineKey& key) {
   return pipeline;
 }
 
+void ShaderManager::Impl::RebuildPipelines(u64 shader) {
+  if (pipelines == nullptr) {
+    return;
+  }
+  PipelineData& manager_data = *pipelines;
+  {
+    std::lock_guard lock(manager_data.mutex);
+    if (!manager_data.running) {
+      return;
+    }
+    for (auto& [key, entry] : manager_data.entries) {
+      if (key.vertex_shader != shader && key.pixel_shader != shader) {
+        continue;
+      }
+      if (entry.state == BuildState::kBuilding) {
+        entry.shader_changed = true;
+        continue;
+      }
+      if (entry.pipeline != nullptr) {
+        manager_data.replaced_pipelines.push_back(std::move(entry.pipeline));
+      }
+      entry.retry_delay = {};
+      entry.retry_time = {};
+      QueueRequestedKey(manager_data, key, entry);
+    }
+  }
+  manager_data.wake.notify_all();
+}
+
 void ShaderManager::Impl::SavePipelines() {
   if (pipelines == nullptr) {
     return;
@@ -615,6 +650,7 @@ void ShaderManager::Impl::StopPipelineThreads() {
   manager_data.saved_keys.clear();
   manager_data.requested_keys.clear();
   manager_data.entries.clear();
+  manager_data.replaced_pipelines.clear();
   manager_data.cache.reset();
 }
 
