@@ -270,6 +270,15 @@ u32 GetStencilSample(const HostTexture& source, u32 sample_mask) {
   return static_cast<u32>(std::countr_zero(GetHostSamples(title_count, title_sample, host_count)));
 }
 
+// True when a view of the texture exchanges or replaces its components.
+bool HasSwizzle(const HostTexture& texture) {
+  using Swizzle = nri::ComponentSwizzle;
+  const nri::ComponentMapping mapping =
+      GetSwizzle(texture.title_format, texture.info.format, texture.bgra);
+  return texture.title_format != 0 && (mapping.r != Swizzle::R || mapping.g != Swizzle::G ||
+                                       mapping.b != Swizzle::B || mapping.a != Swizzle::A);
+}
+
 bool RecordCopy(CommandList& list, HostDevice& host, FrameRing& frames, FullscreenData& passes,
                 const ResolveCopy& copy, u32 source_slot, u32 stencil_slot) {
   HostTexture& source = *copy.source;
@@ -456,9 +465,30 @@ bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy) 
       stencil_slot = device.host.AllocateTextureSlot(*stencil_view, false);
     }
   }
+  u32 source_slot = textures.GetTextureSlot(*copy.source, TextureDimension::k2D);
+  // A surface stores its components without the swizzle of its format.
+  NRIPtr<nri::Descriptor> stored_view;
+  u32 stored_slot = 0;
+  if (source.surface && !IsDepth(source.info.format) && HasSwizzle(source)) {
+    nri::TextureViewDesc view{};
+    view.texture = source.texture.get();
+    view.type = nri::TextureView::TEXTURE;
+    view.format = source.format;
+    view.mipNum = nri::REMAINING;
+    view.layerNum = 1;
+    view.sliceNum = nri::REMAINING;
+    stored_view = device.host.CreateTextureView(view, "resolved color");
+    if (stored_view != nullptr) {
+      stored_slot = device.host.AllocateTextureSlot(*stored_view, false);
+      source_slot = stored_slot != 0 ? stored_slot : source_slot;
+    }
+  }
   const bool drawn =
-      RecordCopy(list, device.host, device.frames, *fullscreen, copy,
-                 textures.GetTextureSlot(*copy.source, TextureDimension::k2D), stencil_slot);
+      RecordCopy(list, device.host, device.frames, *fullscreen, copy, source_slot, stencil_slot);
+  if (stored_slot != 0) {
+    device.frames.FreeTextureSlotDeferred(stored_slot);
+  }
+  device.frames.DestroyDeferred(std::move(stored_view));
   if (stencil_slot != 0) {
     device.frames.FreeTextureSlotDeferred(stencil_slot);
   }
