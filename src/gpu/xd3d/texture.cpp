@@ -654,6 +654,14 @@ u32 GetLockAddress(Render& render, HostTexture& texture, u32 level, u32 layer,
   return texture.locked_address + layout.offset;
 }
 
+// The offset from the start of a level, by the formula of the title library. For a block format,
+// the pitch is that of a row of blocks, `top` counts these rows and `left` counts texels.
+u32 GetLockOffset(u32 title_format, const LevelLayout& layout, u32 left, u32 top, u32 front) {
+  const TextureBlockInfo blocks = GetBlockInfo(title_format);
+  const u32 texel_bits = blocks.bytes * 8 / (blocks.width * blocks.height);
+  return front * layout.slice_pitch + top * layout.row_pitch + ((left * texel_bits) >> 3);
+}
+
 void FillSurfaceHeader(kernel::xd3d::SurfaceHeader& header, u32 width, u32 height, u32 format) {
   header.size_bits = ((width - 1) << kSizeWidthShift) | ((height - 1) << kSizeHeightShift);
   header.format = format;
@@ -1896,9 +1904,9 @@ void TextureManager::LockSurface(u32 surface, MappedPtr<kernel::xd3d::LockedRect
     return;
   }
   if (rect) {
-    const TextureBlockInfo blocks = GetBlockInfo(texture->title_format);
-    address += static_cast<u32>(std::max<i32>(rect->top, 0)) / blocks.height * layout.row_pitch +
-               static_cast<u32>(std::max<i32>(rect->left, 0)) / blocks.width * blocks.bytes;
+    address +=
+        GetLockOffset(texture->title_format, layout, static_cast<u32>(std::max<i32>(rect->left, 0)),
+                      static_cast<u32>(std::max<i32>(rect->top, 0)), 0);
   }
   locked->pitch = static_cast<i32>(layout.row_pitch);
   locked->bits = address;
@@ -1926,9 +1934,9 @@ void TextureManager::LockRect(u32 texture, u32 level, MappedPtr<kernel::xd3d::Lo
     return;
   }
   if (rect) {
-    const TextureBlockInfo blocks = GetBlockInfo(entry->title_format);
-    address += static_cast<u32>(std::max<i32>(rect->top, 0)) / blocks.height * layout.row_pitch +
-               static_cast<u32>(std::max<i32>(rect->left, 0)) / blocks.width * blocks.bytes;
+    address +=
+        GetLockOffset(entry->title_format, layout, static_cast<u32>(std::max<i32>(rect->left, 0)),
+                      static_cast<u32>(std::max<i32>(rect->top, 0)), 0);
   }
   locked->pitch = static_cast<i32>(layout.row_pitch);
   locked->bits = address;
@@ -1957,9 +1965,7 @@ void TextureManager::LockBox(u32 texture, u32 level, MappedPtr<kernel::xd3d::Loc
     return;
   }
   if (box) {
-    const TextureBlockInfo blocks = GetBlockInfo(entry->title_format);
-    address += box->front * layout.slice_pitch + box->top / blocks.height * layout.row_pitch +
-               box->left / blocks.width * blocks.bytes;
+    address += GetLockOffset(entry->title_format, layout, box->left, box->top, box->front);
   }
   locked->row_pitch = static_cast<i32>(layout.row_pitch);
   locked->slice_pitch = static_cast<i32>(layout.slice_pitch);

@@ -3327,6 +3327,30 @@ REX_TEST_CASE("an XD3D depth texture has its depth in every component that the s
   CHECK(count_pixels(kDepthFormat | kZeroBlueSwizzle) == 0);
 }
 
+REX_TEST_CASE("an XD3D lock of a rectangle of a block format counts rows of blocks", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  constexpr rex::u32 kTextureType = 3;
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const rex::u32 texture = textures.CreateTexture(
+      kWidth, kHeight, 1, 1, 0, static_cast<rex::u32>(rex::xenos::TextureFormat::k_DXT1), 0,
+      kTextureType);
+  REQUIRE(texture != 0);
+  kernel_xd3d::LockedRect level{};
+  textures.LockRect(texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&level),
+                    {}, 0);
+  REQUIRE(level.bits != 0);
+  const kernel_xd3d::Rect area{.left = 8, .top = 2, .right = 16, .bottom = 4};
+  kernel_xd3d::LockedRect rect{};
+  textures.LockRect(texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect),
+                    rex::memory::MappedPtr<const kernel_xd3d::Rect>::FromHost(&area), 0);
+  constexpr rex::u32 kTexelsPerByte = 2;
+  CHECK(rect.bits - level.bits ==
+        2 * static_cast<rex::u32>(rex::i32{level.pitch}) + 8 / kTexelsPerByte);
+}
+
 REX_TEST_CASE("an XD3D unlock of a texture with a header of the title ends its lock", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
