@@ -43,23 +43,21 @@ u32 GetScaledSize(u32 size, f32 scale) {
 u32 GetResolveSampleMask(u32 flags, const HostTexture& source) {
   const u32 title_count = source.title_sample_count;
   const u32 host_count = source.info.sample_count;
+  // One host sample stands for a depth sample of the title, to keep the depths of two surfaces
+  // apart at an edge.
+  const bool depth = IsDepth(source.info.format);
   if (host_count <= 1 || title_count <= 1) {
-    return 0;
+    return depth ? 1 : 0;
   }
   const u32 fragments = (flags >> kResolveFragmentShift) & kResolveFragmentMask;
-  static constexpr std::array<u8, 8> kOneOfTwo{0, 0, 1, 0, 1, 0, 0, 0};
-  static constexpr std::array<u8, 8> kOneOfFour{0, 0, 1, 2, 3, 0, 2, 0};
-  if (IsDepth(source.info.format)) {
-    return GetHostSamples(
-        title_count, title_count == 2 ? kOneOfTwo[fragments] : kOneOfFour[fragments], host_count);
-  }
   static constexpr std::array<u8, 8> kSomeOfTwo{0x3, 0x1, 0x2, 0x3, 0x3, 0x3, 0x3, 0x3};
   static constexpr std::array<u8, 8> kSomeOfFour{0xF, 0x1, 0x2, 0x4, 0x8, 0x3, 0xC, 0xF};
   const u32 selected = title_count == 2 ? kSomeOfTwo[fragments] : kSomeOfFour[fragments];
   u32 mask = 0;
   for (u32 sample = 0; sample < title_count; ++sample) {
     if ((selected & (1u << sample)) != 0) {
-      mask |= GetHostSamples(title_count, sample, host_count);
+      const u32 samples = GetHostSamples(title_count, sample, host_count);
+      mask |= depth ? samples & (0u - samples) : samples;
     }
   }
   return mask;

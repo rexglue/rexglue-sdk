@@ -75,6 +75,7 @@ struct CopyConstants {
   u32 count;
   u32 clamp;
   u32 sample_mask;
+  u32 float_depth;
 };
 static_assert(sizeof(CopyConstants) <= kMaxPassConstantBytes);
 
@@ -284,9 +285,9 @@ bool RecordCopy(CommandList& list, HostDevice& host, FrameRing& frames, Fullscre
   constants.count = 1;
   if (resolve) {
     const u32 all_samples = (1u << source.info.sample_count) - 1;
-    constants.sample_mask = copy.sample_mask != 0 ? copy.sample_mask & all_samples
-                            : depth               ? 1u
-                                                  : all_samples;
+    constants.sample_mask = copy.sample_mask != 0 ? copy.sample_mask & all_samples : all_samples;
+    constants.float_depth =
+        GetTitleFormat(source.title_format) == xenos::TextureFormat::k_24_8_FLOAT ? 1 : 0;
   } else if (const u32 ratio = copy.source_width / width; ratio >= 2 && ratio <= kMaxBoxRatio &&
                                                           ratio * width == copy.source_width &&
                                                           ratio * height == copy.source_height) {

@@ -2233,6 +2233,70 @@ REX_TEST_CASE("an XD3D resolve reads the samples that its flags select", "[gpu]"
   CHECK(count_white_pixels(6) == 0);
 }
 
+REX_TEST_CASE("an XD3D resolve averages the depth samples that its flags select", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  kernel_xd3d::DeviceRegisters* registers = device.GetRegisters();
+  rex::xenos::reg::PA_SU_VTX_CNTL vertex_control{};
+  vertex_control.pix_center = rex::xenos::PixelCenter::kOGLHalf;
+  registers->vertex_control = vertex_control.value;
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 target = states.GetRenderTarget(0);
+  constexpr rex::u32 kFourSamples = 2;
+  constexpr rex::u32 kDepthSource = 0x4;
+  const rex::u32 color = CreateSurfaceOf(device, kWidth, kHeight, kFourSamples);
+
+  // Two samples of each pixel of the first column have the depth 0.25 and the others have 1.
+  constexpr rex::f32 kRight = -1.0f + 2.0f * 0.5f / static_cast<rex::f32>(kWidth);
+  const auto count_far_pixels = [&](rex::xenos::TextureFormat format, rex::u32 fragments) {
+    const rex::u32 title_format = static_cast<rex::u32>(format);
+    const rex::u32 depth =
+        device.GetTextureManager().CreateSurface(kWidth, kHeight, title_format, kFourSamples, 0);
+    REQUIRE(depth != 0);
+    constexpr rex::u32 kTextureType = 3;
+    const rex::u32 texture = device.GetTextureManager().CreateTexture(
+        kWidth, kHeight, 1, 1, 0, title_format, 0, kTextureType);
+    REQUIRE(texture != 0);
+    states.SetRenderTarget(0, color);
+    states.SetDepthStencilSurface(depth);
+    SetHostPixelShader(device, GetDrawShaders().GetPixelShader());
+    device.GetDrawManager().Clear(0, {}, kClearDepth, 0, 1.0, 0, 0);
+    kernel_xd3d::Viewport viewport{};
+    viewport.width = kWidth;
+    viewport.height = kHeight;
+    viewport.min_z = 0.25f;
+    viewport.max_z = 1.0f;
+    states.SetViewport(rex::memory::MappedPtr<const kernel_xd3d::Viewport>::FromHost(&viewport));
+    rex::xenos::reg::RB_DEPTHCONTROL control{};
+    control.z_enable = 1;
+    control.z_write_enable = 1;
+    control.zfunc = rex::xenos::CompareFunction::kAlways;
+    registers->depth_control = control.value;
+    CHECK(DrawPositions(
+        device, rex::xenos::PrimitiveType::kTriangleStrip,
+        std::to_array<rex::f32>({-2.0f, 2.0f, kRight, 2.0f, -2.0f, -2.0f, kRight, -2.0f})));
+    device.GetTextureManager().Resolve(kDepthSource | (fragments << 4), {}, texture, {}, 0, 0, {},
+                                       1.0, 0, 0);
+    registers->depth_control = 0;
+    states.SetDepthStencilSurface(0);
+    states.SetRenderTarget(0, target);
+    SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+    states.SetTexture(0, texture, 0);
+    return CountTargetPixels(device);
+  };
+  using Format = rex::xenos::TextureFormat;
+  CHECK(count_far_pixels(Format::k_24_8, 1) == 0);
+  CHECK(count_far_pixels(Format::k_24_8, 3) == kTargetPixels);
+  CHECK(count_far_pixels(Format::k_24_8, 5) == 0);
+  CHECK(count_far_pixels(Format::k_24_8, 0) == kTargetPixels);
+  // The average of the codes of 0.25 and 1 is the code of 0.5.
+  CHECK(count_far_pixels(Format::k_24_8_FLOAT, 3) == kTargetPixels);
+  CHECK(count_far_pixels(Format::k_24_8_FLOAT, 0) == 0);
+}
+
 REX_TEST_CASE("the pixel center of the title selects the half pixel shift of an XD3D draw",
               "[gpu]") {
   xd3d::RenderDevice device;
