@@ -127,6 +127,12 @@ DataPtr<PipelineData> CreatePipelineData() {
 
 namespace {
 
+u32 GetWorkerCount() {
+  const u32 processors = rex::platform::GetLogicalProcessorCount();
+  const u32 count = processors * 2 / 3;
+  return std::max(processors > 5 ? std::min(count, processors - 3) : count, 2u);
+}
+
 std::filesystem::path GetPipelineListPath(const PipelineData& manager_data) {
   return manager_data.folder / std::format("{:08X}_pipelines.bin", manager_data.title_id);
 }
@@ -496,7 +502,7 @@ Result<void> ShaderManager::Impl::StartPipelineThreads() {
     }
   }
 
-  const u32 count = std::max(rex::platform::GetLogicalProcessorCount() * 2 / 3, 1u);
+  const u32 count = GetWorkerCount();
   for (u32 i = 0; i < count; ++i) {
     manager_data.workers.push_back(rex::platform::Spawn(
         "xd3d pipelines", [this, i, &manager_data, &host](const std::stop_token& stop) {
