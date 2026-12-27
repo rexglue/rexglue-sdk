@@ -777,7 +777,7 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
   /**
    * Shows a frame in the window. The base copies the whole texture. An override calls the base
    * with another texture, or returns without the call to keep the last picture. The base can be
-   * called once in each swap. Called for each swap of a title that drew.
+   * called once in each swap. Called for each swap of a color texture.
    */
   virtual void ShowFrame(HostTexture& frame);
   /**
@@ -787,8 +787,8 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
    * in place of the vertical blanks. While the window shows no frames, as when it is minimized,
    * that interval counts as one vertical blank. Without a window it has no wait. After an override
    * that does not call the base, gpu.frame_limit applies only to the presents. Called on the thread
-   * that swaps, for each swap that shows a frame and for each swap on a lost device.
-   * SynchronizeToPresentationInterval waits on the vertical blank of the base method.
+   * that swaps, for each swap of a running or lost device. SynchronizeToPresentationInterval waits
+   * on the vertical blank of the base method.
    */
   virtual void WaitAfterSwap();
 

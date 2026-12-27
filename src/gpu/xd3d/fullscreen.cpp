@@ -336,11 +336,7 @@ bool DrawManager::DrawFullscreenPass(const FullscreenPass& pass) {
     return false;
   }
   CommandList* list = device.GetCommandList();
-  if (list == nullptr || !GetImpl().RunFullscreenPass(*list, pass)) {
-    return false;
-  }
-  GetImpl().drew_since_swap = true;
-  return true;
+  return list != nullptr && GetImpl().RunFullscreenPass(*list, pass);
 }
 
 bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPass& pass) {

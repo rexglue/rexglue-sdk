@@ -1790,7 +1790,7 @@ REX_TEST_CASE("the XD3D renderer measures the GPU time of its frames", "[gpu]") 
   CHECK(device.GetGPUFrameTime().value_or(0.0) > 0.0);
 }
 
-REX_TEST_CASE("each XD3D swap of a drawn frame waits for its own vertical blank", "[gpu]") {
+REX_TEST_CASE("each XD3D swap waits for its own vertical blank", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
   const XD3DTitleImage library;
@@ -1806,9 +1806,12 @@ REX_TEST_CASE("each XD3D swap of a drawn frame waits for its own vertical blank"
   CHECK(second.wait_for(5s) == std::future_status::ready);
   UnblockSwap(second, present);
 
-  std::future<void> empty = std::async(std::launch::async, [&present] { present.Swap(0, 0); });
-  CHECK(empty.wait_for(5s) == std::future_status::ready);
-  UnblockSwap(empty, present);
+  std::future<void> without_draw =
+      std::async(std::launch::async, [&device] { SwapTarget(device); });
+  CHECK(without_draw.wait_for(50ms) == std::future_status::timeout);
+  present.RaiseVBlank(interrupts);
+  CHECK(without_draw.wait_for(5s) == std::future_status::ready);
+  UnblockSwap(without_draw, present);
 
   const rex::u32 blanks = present.GetVBlankCount();
   std::future<void> third = std::async(std::launch::async, [&device] { ClearAndSwap(device); });
@@ -3147,6 +3150,7 @@ REX_TEST_CASE("a project keeps XD3D surface memory from later surfaces", "[gpu]"
   XD3DRendererFixture renderer(device);
   const XD3DTitleImage library;
   renderer.RequireAttach(library);
+  device.GetPresentManager().SetPresentationInterval(kImmediate);
   xd3d::TextureManager& textures = device.GetTextureManager();
   // A surface that takes over released memory keeps its index in the texture table.
   const auto create_after_release = [&](bool reuses_memory) {
@@ -3239,6 +3243,8 @@ REX_TEST_CASE("a project selects the XD3D frame that the window shows", "[gpu]")
   ClearAndSwap(device);
   present.show = FramePresentManager::Show::kNothing;
   std::future<void> kept = std::async(std::launch::async, [&device] { ClearAndSwap(device); });
+  CHECK(kept.wait_for(50ms) == std::future_status::timeout);
+  present.RaiseVBlank(interrupts);
   CHECK(kept.wait_for(5s) == std::future_status::ready);
   UnblockSwap(kept, present);
 
@@ -3250,10 +3256,13 @@ REX_TEST_CASE("a project selects the XD3D frame that the window shows", "[gpu]")
   UnblockSwap(shown, present);
   CHECK(present.frames == 3);
 
+  present.SetPresentationInterval(kImmediate);
+  SwapTarget(device);
+  CHECK(present.frames == 4);
   // A swap without a front texture shows no frame.
   Swap(device);
-  CHECK(present.frames == 3);
-  CHECK(present.gamma_calls == 4);
+  CHECK(present.frames == 4);
+  CHECK(present.gamma_calls == 5);
 }
 
 REX_TEST_CASE("an XD3D surface keeps the EDRAM base and the exponent bias of the title", "[gpu]") {
@@ -3397,6 +3406,7 @@ REX_TEST_CASE("an XD3D surface with other samples does not take the memory of a 
   XD3DRendererFixture renderer(device);
   const XD3DTitleImage library;
   renderer.RequireAttach(library);
+  device.GetPresentManager().SetPresentationInterval(kImmediate);
   SetRuntimeSetting("gpu.xd3d.msaa", "4");
   Swap(device);
   const rex::u32 first = CreateSurfaceOf(device, kWidth, kHeight);

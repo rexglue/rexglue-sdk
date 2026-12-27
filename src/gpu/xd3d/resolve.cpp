@@ -258,7 +258,6 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
   Impl& impl = GetImpl();
   auto& states = GetRenderDevice().GetStateManager().GetImpl();
   auto& draw = GetRenderDevice().GetDrawManager().GetImpl();
-  draw.drew_since_swap = true;
   if (parameters != 0) {
     REXGPU_WARN_FIRST(1, "The clear of a resolve does not use the formats of its parameters");
   }

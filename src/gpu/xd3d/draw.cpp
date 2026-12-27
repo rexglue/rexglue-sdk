@@ -780,7 +780,6 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
     }
     break;
   }
-  drew_since_swap = true;
   return true;
 }
 
@@ -982,7 +981,6 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
   }
   // The clear changes the layout of its targets when the next pass begins.
   ResetPreparedTextures();
-  drew_since_swap = true;
 }
 
 i32 DrawManager::Clear(u32 rect_count, MappedPtr<const kernel::xd3d::Rect> rects, u32 flags,
@@ -1222,7 +1220,6 @@ Result<void> DrawManager::OnAttachTitle() {
   }
   impl.draws->pipeline = nullptr;
   impl.input = {};
-  impl.drew_since_swap = false;
   impl.MarkAllDirty();
   return Ok();
 }

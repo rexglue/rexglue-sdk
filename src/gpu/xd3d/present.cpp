@@ -815,13 +815,12 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
   RenderDevice& device = GetRenderDevice();
   RenderDevice::Impl& impl = device.GetImpl();
   PresentManagerData& manager_data = *GetImpl().present;
-  bool published = false;
-  bool lost = false;
+  bool waits = false;
   {
     std::lock_guard lock(impl.mutex);
-    if (impl.IsRunning()) {
+    waits = impl.IsRunning();
+    if (waits) {
       auto& textures = device.GetTextureManager().GetImpl();
-      auto& draws = device.GetDrawManager().GetImpl();
       CommandList* list = impl.GetCommandList();
       GetImpl().EnsureFrameSize();
       const std::optional<f32> aspect = GetPictureAspect();
@@ -842,7 +841,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
         } else {
           uses_pwl_ramp = UsesPWLRamp(*source);
           textures.PrepareForSampling(*textures.GetSampleSource(*source));
-          if (!IsDepth(source->info.format) && draws.drew_since_swap) {
+          if (!IsDepth(source->info.format)) {
             manager_data.takes_frame = true;
             ShowFrame(*source);
             manager_data.takes_frame = false;
@@ -850,8 +849,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
         }
       }
       PresentImage* filled = std::exchange(manager_data.filled, nullptr);
-      published = manager_data.frame_copied;
-      published = impl.SubmitList() != 0 && published;
+      const bool published = impl.SubmitList() != 0 && manager_data.frame_copied;
       {
         std::lock_guard images(manager_data.image_mutex);
         if (manager_data.ramp_changed || uses_pwl_ramp != manager_data.uses_pwl_ramp) {
@@ -889,10 +887,9 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
       textures.DestroyIdleSurfaces();
       GetRenderDevice().GetShaderManager().GetImpl().SavePipelines();
       GetImpl().UpdateFrameSize(true);
-      draws.drew_since_swap = false;
-      draws.MarkAllDirty();
+      device.GetDrawManager().GetImpl().MarkAllDirty();
     }
-    lost = impl.host.IsLost();
+    waits = waits || impl.host.IsLost();
   }
 
   CountSwap();
@@ -900,7 +897,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
     graphics->EndTitleFrame();
   }
   rex::log::AdvanceFrameNumber();
-  if (published || lost) {
+  if (waits) {
     WaitAfterSwap();
   }
   return 0;
