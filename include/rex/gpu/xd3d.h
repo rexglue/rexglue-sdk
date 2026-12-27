@@ -302,7 +302,8 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    *
    * @param other The texture for the dimension, null to remove it.
    */
-  void SetTextureForDimension(HostTexture& texture, TextureDimension dimension, HostTexture* other);
+  void SetTextureForDimension(HostTexture& texture, TextureDimension dimension,
+                              HostTexture* other) const;
 
   /**
    * Returns the index of a texture in the texture table of the shaders, for a constant of the
@@ -312,7 +313,7 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
   u32 GetTextureIndex(HostTexture& texture, TextureDimension dimension);
 
   /** Cancels a pending resolve to a texture of the title. */
-  void DiscardResolve(u32 address);
+  void DiscardResolve(u32 address) const;
 
   /** Reads the texture memory of the title again before the next use. */
   void RefreshTexture(u32 address);
@@ -334,7 +335,7 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * scale after the source was released. The contents are copied to the new size. Depth contents
    * are kept with one sample, stencil contents are not kept.
    */
-  void RefreshSurfaces();
+  void RefreshSurfaces() const;
 
   u32 CreateTexture(u32 width, u32 height, u32 depth, u32 levels, u32 usage, u32 format, u32 pool,
                     u32 type) override;

@@ -347,7 +347,7 @@ struct GuestGlobalAccess {
    * and no title is loaded, or when the title could not read the value.
    */
   template <BigEndianGuestScalar Value = T>
-  typename Value::value_type TryLoad(typename Value::value_type fallback) const {
+  Value::value_type TryLoad(Value::value_type fallback) const {
     const std::optional<MemoryView> view = GetCallingView();
     return view
                ? view->TryLoad<typename Value::value_type>(Derived::GetAddress()).value_or(fallback)
@@ -362,7 +362,7 @@ struct GuestGlobalAccess {
    * @return True when the value was written.
    */
   template <BigEndianGuestScalar Value = T>
-  bool TryStore(typename Value::value_type value) const {
+  bool TryStore(Value::value_type value) const {
     const std::optional<MemoryView> view = GetCallingView();
     return view && view->TryStore<typename Value::value_type>(Derived::GetAddress(), value);
   }

@@ -36,8 +36,8 @@ struct DrawCall {
   bool indexed = false;
   std::span<const std::byte> vertices;  // stream 0 in host byte order, else empty
   u32 stride = 0;
-  std::span<const std::byte> indices{};  // in the byte order of the title, else empty
-  bool wide_indices = false;             // the element size of indices
+  std::span<const std::byte> indices;  // in the byte order of the title, else empty
+  bool wide_indices = false;           // the element size of indices
 };
 
 struct PendingDraw {

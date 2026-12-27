@@ -495,8 +495,8 @@ class TimedPresentManager final : public xd3d::PresentManager {
 
   std::promise<void> entered;
   std::promise<void> release;
-  std::chrono::steady_clock::time_point time{};
-  std::chrono::steady_clock::time_point returned{};
+  std::chrono::steady_clock::time_point time;
+  std::chrono::steady_clock::time_point returned;
   rex::u32 render_width = 0;
 
  protected:
@@ -525,7 +525,7 @@ class FramePresentManager final : public xd3d::PresentManager {
  public:
   using xd3d::PresentManager::PresentManager;
 
-  enum class Show { kFrame, kNothing, kOther };
+  enum class Show : rex::u8 { kFrame, kNothing, kOther };
 
   std::optional<rex::f32> aspect_override;
   rex::f32 presented_aspect = -1.0f;
@@ -1113,7 +1113,7 @@ REX_TEST_CASE("an XD3D draw of streamed indices and vertices covers the target",
     auto* positions = view.TranslateVirtual<rex::be_f32*>(vertex_address);
     std::ranges::fill(std::span(positions, 8), rex::be_f32(0.0f));
     std::ranges::copy(kTargetStrip, positions + 8);
-    using Index = typename std::remove_cvref_t<decltype(order)>::value_type;
+    using Index = std::remove_cvref_t<decltype(order)>::value_type;
     std::ranges::copy(order, view.TranslateVirtual<Index*>(index_address));
     draws.EndIndexedVertices();
   };
@@ -1350,13 +1350,13 @@ REX_TEST_CASE("a draw manager of the project moves a viewport by half a host pix
     CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, strip));
   };
 
-  CHECK(CountPixels(device, draw) == 15 * kHeight);
+  CHECK(CountPixels(device, draw) == rex::u64{15} * kHeight);
   device.draw_manager->override_draw = [&](const xd3d::DrawCallState& state) {
     xd3d::DrawCallState moved = state;
     moved.viewport.x += 0.5f;
     device.draw_manager->DrawBase(moved);
   };
-  CHECK(CountPixels(device, draw) == 16 * kHeight);
+  CHECK(CountPixels(device, draw) == rex::u64{16} * kHeight);
 }
 
 REX_TEST_CASE("a draw manager of the project surrounds one XD3D draw", "[gpu]") {

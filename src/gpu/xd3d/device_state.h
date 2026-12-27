@@ -387,9 +387,9 @@ struct TextureManager::Impl {
   // The source is the render target of the resolve that decides the scale, null for a draw.
   Attachment GetAttachment(HostTexture& texture, const HostTexture* source = nullptr);
   // False when the resolve of the whole source does not cover the whole destination.
-  bool FollowSourceScale(HostTexture& destination, const HostTexture& source);
+  bool FollowSourceScale(HostTexture& destination, const HostTexture& source) const;
   void RecreateWithContents(HostTexture& texture, f32 scale_x, f32 scale_y, HostFormat format,
-                            u32 sample_count);
+                            u32 sample_count) const;
   void RecreateSurfaces();
   void DestroyIdleSurfaces() const;
   void PrepareForSampling(HostTexture& texture);

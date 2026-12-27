@@ -81,10 +81,11 @@ void FitAspect(u32& width, u32& height, f32 aspect) {
 }
 
 bool ParseRenderSize(std::string_view text, u32& width_out, u32& height_out) {
-  const char* end = text.data() + text.size();
+  const char* begin = text.data();
+  const char* end = begin + text.size();
   u32 width = 0;
   u32 height = 0;
-  const auto first = std::from_chars(text.data(), end, width);
+  const auto first = std::from_chars(begin, end, width);
   if (first.ec != std::errc() || first.ptr == end || *first.ptr != 'x') {
     return false;
   }
@@ -940,7 +941,7 @@ void PresentManager::SetPWLGamma([[maybe_unused]] u32 flags, u32 ramp) {
     // The segments cover the 10 bit inputs in steps of 8, and the low 6 bits of a value are unused.
     const u32 input = (i * 1023 + 127) / 255;
     for (u32 channel = 0; channel < 3; ++channel) {
-      const be_u16* segment = values + (channel * kPWLSegments + input / 8) * 2;
+      const be_u16* segment = values + size_t{2} * (channel * kPWLSegments + input / 8);
       const u32 base = u16{segment[0]} & ~0x3Fu;
       const u32 delta = u16{segment[1]} & ~0x3Fu;
       const f32 level = (static_cast<f32>(base) + static_cast<f32>((input % 8) * delta) / 8.0f) /

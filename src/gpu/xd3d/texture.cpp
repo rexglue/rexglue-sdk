@@ -945,7 +945,8 @@ Attachment TextureManager::Impl::GetAttachment(HostTexture& texture, const HostT
   return GetExistingAttachment(texture);
 }
 
-bool TextureManager::Impl::FollowSourceScale(HostTexture& destination, const HostTexture& source) {
+bool TextureManager::Impl::FollowSourceScale(HostTexture& destination,
+                                             const HostTexture& source) const {
   auto& render = owner.GetRenderDevice().GetImpl();
   const HostTextureInfo& info = destination.info;
   const bool covers =
@@ -981,7 +982,7 @@ bool TextureManager::Impl::FollowSourceScale(HostTexture& destination, const Hos
 }
 
 void TextureManager::Impl::RecreateWithContents(HostTexture& texture, f32 scale_x, f32 scale_y,
-                                                HostFormat format, u32 sample_count) {
+                                                HostFormat format, u32 sample_count) const {
   auto& render = owner.GetRenderDevice().GetImpl();
   CommandList* list = render.GetCommandList();
   if (list != nullptr) {
@@ -1267,7 +1268,7 @@ void TextureManager::ClearTexture(HostTexture& texture, const f32 (&color)[4]) {
 }
 
 void TextureManager::SetTextureForDimension(HostTexture& texture, TextureDimension dimension,
-                                            HostTexture* other) {
+                                            HostTexture* other) const {
   auto& render = GetRenderDevice().GetImpl();
   std::lock_guard lock(render.mutex);
   texture.dimension_textures[static_cast<size_t>(dimension) % kViewCount] =
@@ -1281,7 +1282,7 @@ u32 TextureManager::GetTextureIndex(HostTexture& texture, TextureDimension dimen
   return render.IsRunning() ? GetImpl().GetTextureSlot(texture, dimension) : 0;
 }
 
-void TextureManager::DiscardResolve(u32 address) {
+void TextureManager::DiscardResolve(u32 address) const {
   auto& render = GetRenderDevice().GetImpl();
   std::lock_guard lock(render.mutex);
   if (!render.IsRunning()) {
@@ -1317,7 +1318,7 @@ void TextureManager::EvictTexture(u32 address) {
   }
 }
 
-void TextureManager::RefreshSurfaces() {
+void TextureManager::RefreshSurfaces() const {
   GetRenderDevice().GetPresentManager().GetImpl().surfaces_requested.store(
       true, std::memory_order_release);
 }
