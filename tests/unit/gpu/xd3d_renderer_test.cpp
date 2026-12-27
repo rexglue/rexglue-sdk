@@ -2389,7 +2389,7 @@ REX_TEST_CASE("each XD3D draw of a list samples the texture that the title bound
     CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
   };
   const auto draw_with = [&](rex::u32 texture) {
-    states.SetTexture(0, texture);
+    states.SetTexture(0, texture, 0);
     draw();
   };
 
@@ -2546,7 +2546,7 @@ REX_TEST_CASE("an XD3D draw keeps its state after a full screen pass and a resol
 
   CHECK(CountPixels(device, [&] {
           DrawStrip(device);
-          states.SetTexture(1, resolved);
+          states.SetTexture(1, resolved, 0);
           ResolveTarget(device, resolved);
           DrawStrip(device);
         }) == kTargetPixels);
@@ -3044,7 +3044,7 @@ REX_TEST_CASE("the XD3D renderer samples a texture with signed components as sig
     *header = *view.TranslateVirtual<const kernel_xd3d::TextureHeader*>(source);
     header->fetch[0] = header->fetch[0] | sign_modes;
     header->fetch[1] = header->fetch[1] | (*address + 0x1000);
-    device.GetStateManager().SetTexture(0, *address);
+    device.GetStateManager().SetTexture(0, *address, 0);
     return CountPixels(device, [&] {
       CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
     });
