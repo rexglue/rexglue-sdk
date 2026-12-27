@@ -1271,6 +1271,22 @@ REX_TEST_CASE("a texture manager of the project selects the host format of color
   CHECK(get_format(depth) == xd3d::HostFormat::kD32FS8);
 }
 
+REX_TEST_CASE("an XD3D surface with 16 bit fixed point components has a floating point format",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  const auto get_format = [&](rex::xenos::TextureFormat format) {
+    const rex::u32 surface = device.GetTextureManager().CreateSurface(
+        kWidth, kHeight, static_cast<rex::u32>(format), 0, 0);
+    REQUIRE(surface != 0);
+    return GetInfo(device, surface).format;
+  };
+  CHECK(get_format(rex::xenos::TextureFormat::k_16_16_EDRAM) == xd3d::HostFormat::kRG16F);
+  CHECK(get_format(rex::xenos::TextureFormat::k_16_16_16_16_EDRAM) == xd3d::HostFormat::kRGBA16F);
+}
+
 REX_TEST_CASE("a draw takes the user clip planes that the title enabled", "[gpu]") {
   xd3d::RenderDevice device;
   xd3d::StateManager& states = device.GetStateManager();

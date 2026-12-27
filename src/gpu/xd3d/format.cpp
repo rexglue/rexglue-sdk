@@ -113,9 +113,11 @@ HostFormat GetHostFormat(u32 title_format, bool& bgra) {
       return HostFormat::kR16F;
     case Format::k_16_16_FLOAT:
     case Format::k_16_16_EXPAND:
+    case Format::k_16_16_EDRAM:
       return HostFormat::kRG16F;
     case Format::k_16_16_16_16_FLOAT:
     case Format::k_16_16_16_16_EXPAND:
+    case Format::k_16_16_16_16_EDRAM:
     case Format::k_2_10_10_10_FLOAT_EDRAM:
       return HostFormat::kRGBA16F;
     case Format::k_32_FLOAT:

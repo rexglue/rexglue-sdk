@@ -122,6 +122,13 @@ TextureBlockInfo GetBlockInfo(u32 word) {
   return {info->block_width, info->block_height, info->GetBytesPerBlock()};
 }
 
+// Fixed point with the range of a render target, which the host format holds as floating point.
+bool IsEDRAMFixedPoint(u32 word) {
+  const xenos::TextureFormat format = GetTitleFormat(word);
+  return format == xenos::TextureFormat::k_16_16_EDRAM ||
+         format == xenos::TextureFormat::k_16_16_16_16_EDRAM;
+}
+
 bool IsVolume(const HostTextureInfo& info) {
   return info.dimension == TextureDimension::k3D;
 }
@@ -492,7 +499,8 @@ void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestM
     return;
   }
   const TextureBlockInfo blocks = GetBlockInfo(texture.title_format);
-  if (blocks.bytes != nri::nriGetFormatProps(texture.format)->stride) {
+  if (blocks.bytes != nri::nriGetFormatProps(texture.format)->stride ||
+      IsEDRAMFixedPoint(texture.title_format)) {
     REXGPU_WARN_FIRST(4, "Reading texture format {} from memory is not supported",
                       static_cast<u32>(fetch.format));
     return;
@@ -763,7 +771,7 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
   if (texture.locked_address == 0) {
     return;
   }
-  if (IsDepth(texture.info.format) ||
+  if (IsDepth(texture.info.format) || IsEDRAMFixedPoint(texture.title_format) ||
       GetBlockInfo(texture.title_format).bytes != nri::nriGetFormatProps(texture.format)->stride) {
     REXGPU_WARN_FIRST(4, "Writing a locked texture of format {:08X} is not supported",
                       texture.title_format);
