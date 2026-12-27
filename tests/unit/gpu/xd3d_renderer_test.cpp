@@ -4421,6 +4421,22 @@ REX_TEST_CASE("a draw reads an unchanged XD3D resolve without a copy", "[gpu]") 
   CHECK(copies == 1);
 }
 
+REX_TEST_CASE("an XD3D resolve of a smaller surface keeps the rest of the last resolve", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  const rex::u32 texture = texels.CreateTexture(kWidth, 2 * kHeight);
+  ClearSurface(device, CreateSurfaceAt(device, 0, kWidth, 2 * kHeight), kGreenClear);
+  ResolveTarget(device, texture);
+  ClearSurface(device, CreateSurfaceAt(device, 100, kWidth, kHeight), kRedClear);
+  ResolveTarget(device, texture);
+
+  CHECK(texels.Count(texture, kRed, kWidth, 2 * kHeight) == kTargetPixels);
+  CHECK(texels.Count(texture, kGreen, kWidth, 2 * kHeight) == kTargetPixels);
+}
+
 REX_TEST_CASE("an XD3D resolve to a texture with another view of its texels is copied", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);

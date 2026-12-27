@@ -226,8 +226,11 @@ void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32
   if (source == nullptr || source == &destination || source->texture == nullptr) {
     return;
   }
+  const bool smaller = source->title_width < GetLevelSize(destination.title_width, level) ||
+                       source->title_height < GetLevelSize(destination.title_height, level);
   if (destination.resolve_source != nullptr &&
-      (destination.resolve_level != level || destination.resolve_layer != layer)) {
+      (destination.resolve_level != level || destination.resolve_layer != layer ||
+       (smaller && destination.resolve_source != source))) {
     CopyPendingResolve(destination);
   }
   CopyPendingResolvesFrom(destination);
