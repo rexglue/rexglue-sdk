@@ -54,6 +54,7 @@ namespace {
 constexpr u32 kMaxPassTextures = 4;
 constexpr u32 kMaxPassConstantBytes = kHostConstantBytes - kMaxPassTextures * sizeof(u32);
 constexpr u32 kMaxBoxRatio = 4;
+constexpr u32 kBuiltInShaderCount = 5;
 
 struct PassConstants {
   std::array<u32, kMaxPassTextures> textures{};
@@ -132,11 +133,30 @@ PassTarget GetPassTarget(HostDevice& host, HostTexture& texture, u32 level, u32 
 
 struct FullscreenData {
   std::map<std::array<u64, 4>, NRIPtr<nri::Pipeline>> pipelines;
+  std::array<u64, kBuiltInShaderCount> built_in_hashes{};  // 0 for not computed
 
+  u64 GetShaderHash(std::span<const u8> code);
   const nri::Pipeline* GetPipeline(HostDevice& host, const ShaderBytecode& vertex,
                                    const ShaderBytecode& pixel, nri::Format format, bool depth,
                                    u32 sample_count, const std::optional<BlendState>& blend);
 };
+
+u64 FullscreenData::GetShaderHash(std::span<const u8> code) {
+  static const std::array<ShaderBytecode, kBuiltInShaderCount> kShaders{
+      REX_XD3D_SHADER(kFullscreenVS), REX_XD3D_SHADER(kCopyColorPS), REX_XD3D_SHADER(kCopyDepthPS),
+      REX_XD3D_SHADER(kResolveColorPS), REX_XD3D_SHADER(kResolveDepthPS)};
+  for (u32 i = 0; i < kBuiltInShaderCount; ++i) {
+    for (const std::span<const u8> shader : {kShaders[i].d3d12, kShaders[i].vulkan}) {
+      if (shader.data() == code.data() && shader.size() == code.size()) {
+        if (built_in_hashes[i] == 0) {
+          built_in_hashes[i] = XXH3_64bits(code.data(), code.size());
+        }
+        return built_in_hashes[i];
+      }
+    }
+  }
+  return XXH3_64bits(code.data(), code.size());
+}
 
 const nri::Pipeline* FullscreenData::GetPipeline(HostDevice& host, const ShaderBytecode& vertex,
                                                  const ShaderBytecode& pixel, nri::Format format,
@@ -160,8 +180,7 @@ const nri::Pipeline* FullscreenData::GetPipeline(HostDevice& host, const ShaderB
     std::memcpy(&blend_bits, bytes.data(), sizeof(blend_bits));
   }
   const std::array<u64, 4> key{
-      XXH3_64bits(vertex_code.data(), vertex_code.size()),
-      XXH3_64bits(pixel_code.data(), pixel_code.size()),
+      GetShaderHash(vertex_code), GetShaderHash(pixel_code),
       static_cast<u64>(format) | (u64{sample_count} << 32) | (u64{depth} << 48), blend_bits};
   if (const auto found = pipelines.find(key); found != pipelines.end()) {
     return found->second.get();
