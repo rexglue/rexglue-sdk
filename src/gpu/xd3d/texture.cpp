@@ -1128,6 +1128,11 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
   HostTextureInfo info;
   u32 title_format = 0;
   if (!GetTextureInfoFromFetch(fetch, info, title_format)) {
+    if (title_format != 0) {
+      REXGPU_WARN_ONCE(impl.textures->unsupported_formats, title_format & kFormatMask,
+                       "texture format {} (0x{:08X}) is not supported", title_format & kFormatMask,
+                       title_format);
+    }
     return nullptr;
   }
   CommandList* list = render.GetCommandList();
