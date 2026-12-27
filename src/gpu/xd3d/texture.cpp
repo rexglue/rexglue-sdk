@@ -19,6 +19,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -311,6 +312,68 @@ bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& textur
     list.Transition(*slice, kStateShaderRead);
   }
   return true;
+}
+
+// The bits of the address of a byte that the swap inverts inside each 32 bit word.
+u32 GetSwapMask(xenos::Endian endian) {
+  constexpr std::array<u32, 4> kMasks{0, 1, 3, 2};
+  return kMasks[static_cast<u32>(endian) & 3];
+}
+
+// True when the swap moves bytes from one texel to another.
+bool SwapsAcrossTexels(u32 texel_bytes, xenos::Endian endian) {
+  return GetSwapMask(endian) >= texel_bytes;
+}
+
+// Where the title stores the blocks of one level.
+struct TexelLayout {
+  u32 row_pitch = 0;
+  u32 slice_rows = 0;
+  bool tiled = false;
+  bool volume = false;
+  u32 packed_x = 0;
+  u32 packed_y = 0;
+  u32 packed_z = 0;
+};
+
+// Copies the blocks of a level to rows without padding. Bytes that a swap moves from one texel to
+// another are swapped here, and the caller swaps all others.
+void CopyTexels(std::span<const std::byte> memory, const TexelLayout& layout, u32 columns, u32 rows,
+                u32 slices, u32 texel_bytes, xenos::Endian endian, std::vector<u8>& output) {
+  const u32 log2 = rex::log2_floor(texel_bytes);
+  const u32 pitch = layout.row_pitch / texel_bytes;
+  const bool swaps = SwapsAcrossTexels(texel_bytes, endian);
+  const u32 swap_mask = GetSwapMask(endian);
+  output.assign(size_t{columns} * rows * slices * texel_bytes, 0);
+  u8* out = output.data();
+  for (u32 z = 0; z < slices; ++z) {
+    for (u32 y = 0; y < rows; ++y) {
+      for (u32 x = 0; x < columns; ++x, out += texel_bytes) {
+        const i32 bx = static_cast<i32>(x + layout.packed_x);
+        const i32 by = static_cast<i32>(y + layout.packed_y);
+        const i32 bz = static_cast<i32>(z + layout.packed_z);
+        i64 offset = 0;
+        if (!layout.tiled) {
+          offset = (i64{bz} * layout.slice_rows + by) * layout.row_pitch + i64{bx} * texel_bytes;
+        } else if (layout.volume) {
+          offset = rex::xenos::GetTiledOffset3D(bx, by, bz, pitch, layout.slice_rows, log2);
+        } else {
+          offset = rex::xenos::GetTiledOffset2D(bx, by, pitch, log2);
+        }
+        if (offset < 0 || static_cast<u64>(offset) + texel_bytes > memory.size()) {
+          continue;
+        }
+        if (!swaps) {
+          std::memcpy(out, memory.data() + offset, texel_bytes);
+          continue;
+        }
+        for (u32 i = 0; i < texel_bytes; ++i) {
+          const size_t source = (static_cast<size_t>(offset) + i) ^ swap_mask;
+          out[i] = source < memory.size() ? std::to_integer<u8>(memory[source]) : u8{0};
+        }
+      }
+    }
+  }
 }
 
 bool CreateSampledViews(HostDevice& host, HostTexture& texture, const std::string& name) {
@@ -645,7 +708,8 @@ void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestM
       fetch.dimension, fetch.pitch, info.width, info.height, volume ? info.depth : layers,
       fetch.stacked != 0, fetch.tiled != 0, fetch.format, fetch.packed_mips != 0, base_page != 0,
       info.levels - 1);
-  const u32 log2 = rex::log2_floor(blocks.bytes);
+  const xenos::Endian upload_endian =
+      SwapsAcrossTexels(blocks.bytes, fetch.endianness) ? xenos::Endian::kNone : fetch.endianness;
   std::vector<u8> linear;
   for (u32 level = 0; level < info.levels; ++level) {
     const u32 stored = std::min(level, layout.packed_level);
@@ -656,17 +720,17 @@ void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestM
     }
     const u32 title_page = page == base_page ? fetch.base_address : fetch.mip_address;
     const u32 address = (title_page << 12) + (level == 0 ? 0 : layout.mip_offsets_bytes[stored]);
-    u32 packed_x = 0;
-    u32 packed_y = 0;
-    u32 packed_z = 0;
+    TexelLayout texels{.row_pitch = source.row_pitch_bytes,
+                       .slice_rows = source.z_layer_stride_block_rows,
+                       .tiled = fetch.tiled != 0,
+                       .volume = volume};
     if (level >= layout.packed_level) {
       rex::xenos::GetPackedMipOffset(info.width, info.height, volume ? info.depth : 1, fetch.format,
-                                     level, packed_x, packed_y, packed_z);
+                                     level, texels.packed_x, texels.packed_y, texels.packed_z);
     }
     const u32 columns = (GetLevelSize(info.width, level) + blocks.width - 1) / blocks.width;
     const u32 rows = (GetLevelSize(info.height, level) + blocks.height - 1) / blocks.height;
     const u32 slices = volume ? GetLevelSize(info.depth, level) : 1;
-    const u32 pitch = source.row_pitch_bytes / blocks.bytes;
     for (u32 layer = 0; layer < layers; ++layer) {
       const auto span = memory.GetReadOnlySpan(address + layer * source.array_layer_stride_bytes,
                                                source.array_layer_data_extent_bytes);
@@ -674,32 +738,9 @@ void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestM
         REXGPU_WARN_FIRST(8, "The memory of a texture at {:08X} is not readable", address);
         continue;
       }
-      linear.assign(static_cast<size_t>(columns) * rows * slices * blocks.bytes, 0);
-      u8* out = linear.data();
-      for (u32 z = 0; z < slices; ++z) {
-        for (u32 y = 0; y < rows; ++y) {
-          for (u32 x = 0; x < columns; ++x, out += blocks.bytes) {
-            const i32 bx = static_cast<i32>(x + packed_x);
-            const i32 by = static_cast<i32>(y + packed_y);
-            const i32 bz = static_cast<i32>(z + packed_z);
-            i64 offset = 0;
-            if (!fetch.tiled) {
-              offset = (i64{bz} * source.z_layer_stride_block_rows + by) * source.row_pitch_bytes +
-                       i64{bx} * blocks.bytes;
-            } else if (volume) {
-              offset = rex::xenos::GetTiledOffset3D(bx, by, bz, pitch,
-                                                    source.z_layer_stride_block_rows, log2);
-            } else {
-              offset = rex::xenos::GetTiledOffset2D(bx, by, pitch, log2);
-            }
-            if (offset >= 0 && static_cast<u64>(offset) + blocks.bytes <= span->size()) {
-              std::memcpy(out, span->data() + offset, blocks.bytes);
-            }
-          }
-        }
-      }
+      CopyTexels(*span, texels, columns, rows, slices, blocks.bytes, fetch.endianness, linear);
       UploadSubresource(list, frames, texture, level, layer, linear.data(), columns * blocks.bytes,
-                        columns * blocks.bytes * rows, fetch.endianness,
+                        columns * blocks.bytes * rows, upload_endian,
                         IsPackedFormat(texture.title_format));
     }
   }
@@ -1026,13 +1067,35 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
   if (texture.texture == nullptr) {
     return;
   }
-  const u8* memory =
-      render.owner.GetMemory().GetView().TranslateVirtual<const u8*>(texture.locked_address);
+  const kernel::MemoryView view = render.owner.GetMemory().GetView();
+  const u8* memory = view.TranslateVirtual<const u8*>(texture.locked_address);
   const xenos::Endian endian = GetTitleEndian(texture.title_format);
+  const TextureBlockInfo blocks = GetBlockInfo(texture.title_format);
+  const bool copies_texels = SwapsAcrossTexels(blocks.bytes, endian);
+  const xenos::Endian copied_endian =
+      SwapsAcrossTexels(blocks.bytes, endian) ? xenos::Endian::kNone : endian;
+  const HostTextureInfo& info = texture.info;
+  const bool volume = IsVolume(info);
+  const u32 lock_size = GetLockSize(texture);
+  std::vector<u8> texels;
   REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
   for (u32 level = 0; level < texture.info.levels; ++level) {
     for (u32 layer = 0; layer < GetLayerCount(texture.info); ++layer) {
       const LevelLayout layout = GetLevelLayout(texture, level, layer);
+      if (copies_texels) {
+        TexelLayout source{.row_pitch = layout.row_pitch,
+                           .slice_rows = layout.slice_pitch / layout.row_pitch,
+                           .volume = volume};
+        const u32 columns = (GetLevelSize(info.width, level) + blocks.width - 1) / blocks.width;
+        const u32 rows = (GetLevelSize(info.height, level) + blocks.height - 1) / blocks.height;
+        const u32 slices = volume ? GetLevelSize(info.depth, level) : 1;
+        CopyTexels(std::as_bytes(std::span(memory + layout.offset, lock_size - layout.offset)),
+                   source, columns, rows, slices, blocks.bytes, endian, texels);
+        UploadSubresource(*list, render.frames, texture, level, layer, texels.data(),
+                          columns * blocks.bytes, columns * blocks.bytes * rows, copied_endian,
+                          IsPackedFormat(texture.title_format));
+        continue;
+      }
       UploadSubresource(*list, render.frames, texture, level, layer, memory + layout.offset,
                         layout.row_pitch, layout.slice_pitch, endian,
                         IsPackedFormat(texture.title_format));

@@ -3997,6 +3997,42 @@ REX_TEST_CASE("an XD3D texture of a packed color format has the components of it
   CHECK(count_pixels(Format::k_5_6_5, 0x1F) == 0);
 }
 
+REX_TEST_CASE("an XD3D texture swaps the bytes of whole words at the end of a row", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  constexpr rex::u32 kEndianShift = 6;
+  constexpr rex::u32 kTextureType = 3;
+  // The first texel of a row of one texel is the byte that the swap moves to address 0.
+  const auto count_pixels = [&](rex::xenos::Endian endian, rex::u32 written_byte) {
+    const rex::u32 texture = device.GetTextureManager().CreateTexture(
+        1, 1, 1, 1, 0,
+        static_cast<rex::u32>(rex::xenos::TextureFormat::k_8) |
+            (static_cast<rex::u32>(endian) << kEndianShift),
+        0, kTextureType);
+    REQUIRE(texture != 0);
+    kernel_xd3d::LockedRect rect{};
+    device.GetTextureManager().LockRect(
+        texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
+    REQUIRE(rect.bits != 0);
+    device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits)[written_byte] = 0xFF;
+    device.UnlockDeviceResource(texture, 0, 0);
+    device.GetStateManager().SetTexture(0, texture, 0);
+    return CountTargetPixels(device);
+  };
+  using rex::xenos::Endian;
+  for (const auto& [endian, byte] :
+       {std::pair{Endian::kNone, 0u}, std::pair{Endian::k8in16, 1u}, std::pair{Endian::k8in32, 3u},
+        std::pair{Endian::k16in32, 2u}}) {
+    CAPTURE(static_cast<rex::u32>(endian));
+    CHECK(count_pixels(endian, byte) == kTargetPixels);
+    CHECK(count_pixels(endian, byte ^ 1) == 0);
+  }
+}
+
 REX_TEST_CASE("an XD3D texture takes the sign modes and the swizzle that the title sets later",
               "[gpu]") {
   xd3d::RenderDevice device;
