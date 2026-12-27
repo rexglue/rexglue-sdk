@@ -16,6 +16,7 @@ layout(push_constant) uniform XeCopyConstants {
   float xe_source_height;
   uint xe_sample_count;
   uint xe_clamp_color;
+  uint xe_sample_mask;
 };
 #else
 cbuffer XeCopyConstants : register(b3, space10) {
@@ -31,6 +32,7 @@ cbuffer XeCopyConstants : register(b3, space10) {
   float xe_source_height;
   uint xe_sample_count;
   uint xe_clamp_color;
+  uint xe_sample_mask;
 };
 #define xe_texture_index xe_texture_indices.x
 #endif

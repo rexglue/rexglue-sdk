@@ -1924,6 +1924,45 @@ REX_TEST_CASE("the clear of an XD3D resolve covers the resolved rectangle", "[gp
   CHECK(CountPixels(device, draw) == 200);
 }
 
+REX_TEST_CASE("an XD3D resolve reads the samples that its flags select", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  rex::xenos::reg::PA_SU_VTX_CNTL control{};
+  control.pix_center = rex::xenos::PixelCenter::kOGLHalf;
+  device.GetRegisters()->vertex_control = control.value;
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 target = states.GetRenderTarget(0);
+  constexpr rex::u32 kFourSamples = 2;
+  const rex::u32 surface = CreateSurfaceOf(device, kWidth, kHeight, kFourSamples);
+  REQUIRE(GetInfo(device, surface).sample_count == 4);
+  states.SetRenderTarget(0, surface);
+  device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFF000000, 1.0, 0, 0);
+  // The left half of the first column, which holds two samples of each pixel.
+  constexpr rex::f32 kRight = -1.0f + 2.0f * 0.5f / static_cast<rex::f32>(kWidth);
+  CHECK(DrawPositions(
+      device, rex::xenos::PrimitiveType::kTriangleStrip,
+      std::to_array<rex::f32>({-2.0f, 2.0f, kRight, 2.0f, -2.0f, -2.0f, kRight, -2.0f})));
+
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const auto count_white_pixels = [&](rex::u32 fragments) {
+    const rex::u32 texture = CreateColorTexture(device);
+    states.SetRenderTarget(0, surface);
+    device.GetTextureManager().Resolve(fragments << 4, {}, texture, {}, 0, 0, {}, 1.0, 0, 0);
+    states.SetRenderTarget(0, target);
+    states.SetTexture(0, texture);
+    return CountTargetPixels(device);
+  };
+  CHECK(count_white_pixels(1) == kTargetPixels);
+  CHECK(count_white_pixels(2) == kTargetPixels);
+  CHECK(count_white_pixels(3) == 0);
+  CHECK(count_white_pixels(4) == 0);
+  CHECK(count_white_pixels(5) == kTargetPixels);
+  CHECK(count_white_pixels(6) == 0);
+}
+
 REX_TEST_CASE("the pixel center of the title selects the half pixel shift of an XD3D draw",
               "[gpu]") {
   xd3d::RenderDevice device;

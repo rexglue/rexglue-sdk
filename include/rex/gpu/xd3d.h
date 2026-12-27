@@ -209,6 +209,11 @@ struct ResolveCopy {
   u32 source_height;
   f32 color_scale;  /**< The factor of the exponent bias. */
   bool clamp_color; /**< True clamps the color to the range of the title format. */
+  /**
+   * The samples of the source that the copy reads, bit n for sample n. The copy averages the
+   * samples of a color source and reads the first one of a depth source. 0 selects all samples.
+   */
+  u32 sample_mask = 0;
 };
 
 /** A pipeline that the project expects. */

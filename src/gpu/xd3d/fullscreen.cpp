@@ -74,6 +74,7 @@ struct CopyConstants {
   f32 source_height;
   u32 count;
   u32 clamp;
+  u32 sample_mask;
 };
 static_assert(sizeof(CopyConstants) <= kMaxPassConstantBytes);
 
@@ -282,7 +283,10 @@ bool RecordCopy(CommandList& list, HostDevice& host, FrameRing& frames, Fullscre
   constants.clamp = copy.clamp_color ? 1 : 0;
   constants.count = 1;
   if (resolve) {
-    constants.count = source.info.sample_count;
+    const u32 all_samples = (1u << source.info.sample_count) - 1;
+    constants.sample_mask = copy.sample_mask != 0 ? copy.sample_mask & all_samples
+                            : depth               ? 1u
+                                                  : all_samples;
   } else if (const u32 ratio = copy.source_width / width; ratio >= 2 && ratio <= kMaxBoxRatio &&
                                                           ratio * width == copy.source_width &&
                                                           ratio * height == copy.source_height) {

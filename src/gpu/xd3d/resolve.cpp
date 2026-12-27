@@ -12,6 +12,7 @@
 #include <rex/gpu/xd3d.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <vector>
@@ -27,6 +28,8 @@ namespace {
 
 constexpr u32 kResolveTargetMask = 0x3;
 constexpr u32 kResolveDepthStencil = 0x4;
+constexpr u32 kResolveFragmentShift = 4;
+constexpr u32 kResolveFragmentMask = 0x7;
 constexpr u32 kResolveClearTarget = 0x100;
 constexpr u32 kResolveClearDepthStencil = 0x200;
 constexpr u32 kResolveSkipCopy = 0x2000;
@@ -34,6 +37,43 @@ constexpr u32 kResolveExponentBiasShift = 26;
 
 u32 GetScaledSize(u32 size, f32 scale) {
   return static_cast<u32>(std::lround(static_cast<f32>(size) * scale));
+}
+
+// The host samples in the area of each sample of the title, at the standard sample positions.
+u32 GetHostSamples(u32 title_count, u32 title_sample, u32 host_count) {
+  // The samples of the title are top and bottom.
+  static constexpr std::array<std::array<u8, 2>, 3> kOfTwo{{{0x2, 0x1}, {0x3, 0xC}, {0xA9, 0x56}}};
+  // The samples of the title are top left, bottom left, top right and bottom right.
+  static constexpr std::array<std::array<u8, 4>, 3> kOfFour{
+      {{0x2, 0x1, 0x2, 0x1}, {0x1, 0x4, 0x2, 0x8}, {0x28, 0x12, 0x81, 0x44}}};
+  const size_t row = host_count == 2 ? 0 : host_count == 4 ? 1 : 2;
+  return title_count == 2 ? kOfTwo[row][title_sample & 1] : kOfFour[row][title_sample & 3];
+}
+
+// The value of ResolveCopy::sample_mask for the fragment selection in the flags of a resolve.
+u32 GetResolveSampleMask(u32 flags, const HostTexture& source) {
+  const u32 title_count = source.title_sample_count;
+  const u32 host_count = source.info.sample_count;
+  if (host_count <= 1 || title_count <= 1) {
+    return 0;
+  }
+  const u32 fragments = (flags >> kResolveFragmentShift) & kResolveFragmentMask;
+  static constexpr std::array<u8, 8> kOneOfTwo{0, 0, 1, 0, 1, 0, 0, 0};
+  static constexpr std::array<u8, 8> kOneOfFour{0, 0, 1, 2, 3, 0, 2, 0};
+  if (IsDepth(source.info.format)) {
+    return GetHostSamples(
+        title_count, title_count == 2 ? kOneOfTwo[fragments] : kOneOfFour[fragments], host_count);
+  }
+  static constexpr std::array<u8, 8> kSomeOfTwo{0x3, 0x1, 0x2, 0x3, 0x3, 0x3, 0x3, 0x3};
+  static constexpr std::array<u8, 8> kSomeOfFour{0xF, 0x1, 0x2, 0x4, 0x8, 0x3, 0xC, 0xF};
+  const u32 selected = title_count == 2 ? kSomeOfTwo[fragments] : kSomeOfFour[fragments];
+  u32 mask = 0;
+  for (u32 sample = 0; sample < title_count; ++sample) {
+    if ((selected & (1u << sample)) != 0) {
+      mask |= GetHostSamples(title_count, sample, host_count);
+    }
+  }
+  return mask;
 }
 
 void ClearUndefinedContent(HostDevice& host, FrameRing& frames, CommandList& list,
@@ -156,7 +196,8 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
                      .source_height = GetScaledSize(height, source->scale_y),
                      .color_scale = destination.resolve_exponent_scale,
                      .clamp_color = GetTitleFormat(source->title_format) ==
-                                    xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM});
+                                    xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM,
+                     .sample_mask = destination.resolve_sample_mask});
   render.texture_generation.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -189,6 +230,7 @@ void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32
   source->resolve_destinations.push_back(&destination);
   destination.resolve_level = level;
   destination.resolve_layer = layer;
+  destination.resolve_sample_mask = GetResolveSampleMask(flags, *source);
   destination.resolve_exponent_scale =
       std::ldexp(1.0f, static_cast<i32>(flags) >> static_cast<i32>(kResolveExponentBiasShift));
   draw.last_resolved = &destination;
@@ -259,7 +301,8 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
                      .source_height = GetScaledSize(static_cast<u32>(height), from->scale_y),
                      .color_scale = exponent,
                      .clamp_color = GetTitleFormat(from->title_format) ==
-                                    xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM});
+                                    xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM,
+                     .sample_mask = GetResolveSampleMask(flags, *from)});
         draw.last_resolved = to;
         render.texture_generation.fetch_add(1, std::memory_order_relaxed);
       }
