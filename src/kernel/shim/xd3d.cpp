@@ -551,6 +551,7 @@ REX_XD3D_FN(D3DDevice_SetStreamSource, StateManager, SetStreamSource, void,
 REX_XD3D_FN(D3DDevice_GetStreamSource, StateManager, GetStreamSource, u32,
             (u32 stream, MappedPtr<be_u32> offset, MappedPtr<be_u32> stride),
             (stream, offset, stride))
+REX_XD3D_FN(D3DDevice_UnsetAll, StateManager, UnsetAll, void, (), ())
 
 u32 StateManager::GetRenderState(RenderStateType state) {
   const FunctionID get(shim::kFirstRenderStateEntry + 2 * static_cast<size_t>(state));

@@ -138,6 +138,10 @@ void StateManager::Impl::UnbindTexture(HostTexture& texture, bool keep_bindings)
       depth = keep_bindings ? depth : 0;
       targets_dirty = true;
     }
+    if (!keep_bindings) {
+      auto_back_buffer = auto_back_buffer == texture.title_address ? 0 : auto_back_buffer;
+      auto_depth = auto_depth == texture.title_address ? 0 : auto_depth;
+    }
   }
   DrawManager::Impl& draw = owner.GetRenderDevice().GetDrawManager().GetImpl();
   if (draw.last_target == &texture) {
@@ -545,17 +549,23 @@ void StateManager::SetStreamSource(u32 stream, u32 buffer, u32 offset, u32 strid
 }
 
 u32 StateManager::GetStreamSource(u32 stream, MappedPtr<be_u32> offset, MappedPtr<be_u32> stride) {
-  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
-  std::lock_guard lock(device.mutex);
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::unique_lock lock(device.mutex);
   if (!device.IsRunning() || stream >= kernel::xd3d::kStreamCount) {
     return 0;
   }
-  const Impl::Stream& source = GetImpl().streams[stream];
+  const Impl::Stream source = GetImpl().streams[stream];
   if (offset) {
     *offset = source.offset;
   }
   if (stride) {
     *stride = source.stride;
+  }
+  // AddResourceReference can call a function of the title, which must not run under the lock.
+  lock.unlock();
+  if (source.buffer != 0) {
+    render_device.AddResourceReference(source.buffer);
   }
   return source.buffer;
 }
@@ -572,6 +582,35 @@ u32 StateManager::GetIndices() {
   RenderDevice::Impl& device = GetRenderDevice().GetImpl();
   std::lock_guard lock(device.mutex);
   return device.IsRunning() ? GetImpl().indices : 0;
+}
+
+void StateManager::UnsetAll() {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  u32 back_buffer = 0;
+  u32 depth = 0;
+  {
+    std::lock_guard lock(device.mutex);
+    if (!device.IsRunning()) {
+      return;
+    }
+    back_buffer = GetImpl().auto_back_buffer;
+    depth = GetImpl().auto_depth;
+  }
+  for (u32 sampler = 0; sampler < kernel::xd3d::kTextureCount; ++sampler) {
+    SetTexture(sampler, 0, 0);
+  }
+  for (u32 stream = 0; stream < kernel::xd3d::kStreamCount; ++stream) {
+    SetStreamSource(stream, 0, 0, 0, 0);
+  }
+  SetIndices(0);
+  SetVertexShader(0);
+  SetPixelShader(0);
+  SetVertexDeclaration(0);
+  for (u32 index = 1; index < kernel::xd3d::kRenderTargetCount; ++index) {
+    SetRenderTarget(index, 0);
+  }
+  SetRenderTarget(0, back_buffer);
+  SetDepthStencilSurface(depth);
 }
 
 DrawCallState StateManager::GetDrawState() const {
@@ -737,6 +776,8 @@ Result<void> StateManager::OnAttachTitle() {
   Impl& impl = GetImpl();
   impl.targets = {};
   impl.depth = 0;
+  impl.auto_back_buffer = 0;
+  impl.auto_depth = 0;
   impl.vertex_shader = 0;
   impl.pixel_shader = 0;
   impl.declaration = 0;

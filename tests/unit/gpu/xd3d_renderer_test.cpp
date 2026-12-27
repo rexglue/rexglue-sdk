@@ -749,19 +749,116 @@ void ResolveTarget(xd3d::RenderDevice& device, rex::u32 texture,
       1.0, 0, 0);
 }
 
+constexpr rex::u32 kLockCountStep = 0x100;
+constexpr rex::u32 kRingBufferOffset = 0x30;
+
+struct LockFlags {
+  rex::u32 surface = 0;
+  rex::u32 texture = 0;
+  rex::u32 box = 0;
+  rex::u32 vertex = 0;
+  rex::u32 index = 0;
+};
+LockFlags g_lock_flags;
+
+struct TitleDevice {
+  xd3d::RenderDevice* device = nullptr;
+  rex::u32 back_buffer = 0;
+  rex::u32 depth = 0;
+};
+TitleDevice g_title_device;
+
+void AddLockCount(PPCContext& ctx, rex::u8* base, rex::u32 step) {
+  auto* common = rex::memory::GuestPtr<rex::be_u32*>(base, ctx.r3.u32);
+  *common = *common + step;
+}
+
+REX_FUNC(OriginalSurfaceLock) {
+  g_lock_flags.surface = ctx.r6.u32;
+}
+
+REX_FUNC(OriginalTextureLock) {
+  g_lock_flags.texture = ctx.r7.u32;
+  AddLockCount(ctx, base, kLockCountStep);
+}
+
+REX_FUNC(OriginalBoxLock) {
+  g_lock_flags.box = ctx.r7.u32;
+}
+
+REX_FUNC(OriginalVertexLock) {
+  g_lock_flags.vertex = ctx.r6.u32;
+  ctx.r3.u64 = 0;
+}
+
+REX_FUNC(OriginalIndexLock) {
+  g_lock_flags.index = ctx.r6.u32;
+  ctx.r3.u64 = 0;
+}
+
+REX_FUNC(OriginalResourceUnlock) {
+  AddLockCount(ctx, base, 0u - kLockCountStep);
+}
+
+REX_FUNC(OriginalGpuInitialize) {
+  ctx.r3.u64 = 0;
+}
+
+// Creates the automatic surfaces and binds them, as the function of a title does.
+REX_FUNC(OriginalInitializePresentation) {
+  xd3d::RenderDevice& device = *g_title_device.device;
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  g_title_device.back_buffer = textures.CreateSurface(kWidth, kHeight, kFormat, 0, 0);
+  g_title_device.depth = textures.CreateSurface(kWidth, kHeight, kDepthFormat, 0, 0);
+  device.GetStateManager().SetRenderTarget(0, g_title_device.back_buffer);
+  device.GetStateManager().SetDepthStencilSurface(g_title_device.depth);
+  ctx.r3.u64 = 1;
+}
+
+REX_FUNC(OriginalInitializeApiState) {
+  ctx.r3.u64 = 0;
+}
+
+const rex::ppc::PPCOriginalFunction kTitleOriginals[] = {
+    {"D3DSurface_LockRect", OriginalSurfaceLock},
+    {"D3DTexture_LockRect", OriginalTextureLock},
+    {"D3D__Lock3DSurface", OriginalBoxLock},
+    {"D3DVertexBuffer_Lock", OriginalVertexLock},
+    {"D3DIndexBuffer_Lock", OriginalIndexLock},
+    {"D3DResource_Unlock", OriginalResourceUnlock},
+    {"D3D__XenonGpu_Initialize", OriginalGpuInitialize},
+    {"D3D__InitializePresentationParameters", OriginalInitializePresentation},
+    {"D3D__InitializeApiState", OriginalInitializeApiState},
+    {nullptr, nullptr},
+};
+
+struct OriginalsTitleImage : XD3DTitleImage {
+  OriginalsTitleImage() {
+    values.back() = {"xd3d.ring_buffer_offset", kRingBufferOffset};
+    values.push_back({nullptr, 0});
+    image.shim_values = values.data();
+    image.shim_originals = kTitleOriginals;
+  }
+};
+
 bool Contains(const rex::Result<void>& result, std::string_view text) {
   return !result && result.error().message.find(text) != std::string::npos;
 }
 
-int g_ownership_calls = 0;
+int g_ownership_acquired = 0;
+int g_ownership_released = 0;
 std::vector<rex::u32> g_callback_contexts;
 
 REX_FUNC(OriginalSetup) {
   ctx.r3.u64 = 1;
 }
 
-REX_FUNC(OriginalOwnership) {
-  ++g_ownership_calls;
+REX_FUNC(OriginalAcquireOwnership) {
+  ++g_ownership_acquired;
+}
+
+REX_FUNC(OriginalReleaseOwnership) {
+  ++g_ownership_released;
 }
 
 REX_FUNC(RecordCallbackContext) {
@@ -772,8 +869,8 @@ const rex::ppc::PPCOriginalFunction kSetupOriginals[] = {
     {"D3D__XenonGpu_Initialize", OriginalSetup},
     {"D3D__InitializePresentationParameters", OriginalSetup},
     {"D3D__InitializeApiState", OriginalSetup},
-    {"D3DDevice_AcquireThreadOwnership", OriginalOwnership},
-    {"D3DDevice_ReleaseThreadOwnership", OriginalOwnership},
+    {"D3DDevice_AcquireThreadOwnership", OriginalAcquireOwnership},
+    {"D3DDevice_ReleaseThreadOwnership", OriginalReleaseOwnership},
     {nullptr, nullptr},
 };
 
@@ -1852,18 +1949,23 @@ REX_TEST_CASE("a failed XD3D hardware initialization leaves one reference to rel
   CHECK(device.uninitialized == 1);
 }
 
-REX_TEST_CASE("the XD3D renderer does not call the thread ownership functions", "[gpu]") {
+REX_TEST_CASE("the XD3D renderer leaves the device without an owner thread", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
   const SetupTitleImage library;
   renderer.RequireAttach(library);
+  AllocateDevice(device);
   const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
-  g_ownership_calls = 0;
+  g_ownership_acquired = 0;
+  g_ownership_released = 0;
 
+  REQUIRE(device.InitializeHardwareDevice(nullptr) == 1);
+  CHECK(g_ownership_released == 1);
   device.AcquireThreadOwnership();
   device.ReleaseThreadOwnership();
 
-  CHECK(g_ownership_calls == 0);
+  CHECK(g_ownership_acquired == 0);
+  CHECK(g_ownership_released == 1);
 }
 
 REX_TEST_CASE("XD3D Present shows the back buffer and counts one swap", "[gpu]") {
@@ -1906,4 +2008,108 @@ REX_TEST_CASE("an XD3D command callback runs once with its context", "[gpu]") {
   device.GetPresentManager().InsertCallback(1, 0, 0x5678);
 
   CHECK(g_callback_contexts == std::vector<rex::u32>{0x1234});
+}
+
+REX_TEST_CASE("an XD3D lock that reaches the title skips the cache invalidation", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const OriginalsTitleImage library;
+  renderer.RequireAttach(library);
+  const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
+  const rex::Result<rex::u32> address =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(address);
+  constexpr rex::u32 kReadOnly = 0x10;
+  constexpr rex::u32 kNoInvalidation = 0x2;
+  kernel_xd3d::LockedRect rect{};
+  kernel_xd3d::LockedBox box{};
+  const auto locked_rect = rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect);
+  g_lock_flags = {};
+
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  textures.LockSurface(*address, locked_rect, {}, kReadOnly);
+  textures.LockRect(*address, 0, locked_rect, {}, kReadOnly);
+  textures.LockBox(*address, 0, rex::memory::MappedPtr<kernel_xd3d::LockedBox>::FromHost(&box), {},
+                   kReadOnly);
+  device.GetBufferManager().LockVertexBuffer(*address, 0, 0, kReadOnly);
+  device.GetBufferManager().LockIndexBuffer(*address, 0, 0, kReadOnly);
+
+  CHECK(g_lock_flags.surface == (kReadOnly | kNoInvalidation));
+  CHECK(g_lock_flags.texture == (kReadOnly | kNoInvalidation));
+  CHECK(g_lock_flags.box == (kReadOnly | kNoInvalidation));
+  CHECK(g_lock_flags.vertex == (kReadOnly | kNoInvalidation));
+  CHECK(g_lock_flags.index == (kReadOnly | kNoInvalidation));
+}
+
+REX_TEST_CASE("an XD3D unlock of a texture with a header of the title ends its lock", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const OriginalsTitleImage library;
+  renderer.RequireAttach(library);
+  const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
+  const rex::u32 source = CreateColorTexture(device);
+  const rex::Result<rex::u32> address =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(address);
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  auto* header = view.TranslateVirtual<kernel_xd3d::TextureHeader*>(*address);
+  *header = *view.TranslateVirtual<const kernel_xd3d::TextureHeader*>(source);
+  REQUIRE(device.GetTextureManager().GetHostTexture(*address));
+  const rex::u32 common = header->resource.common;
+  kernel_xd3d::LockedRect rect{};
+
+  for (int i = 0; i < 3; ++i) {
+    device.GetTextureManager().LockRect(
+        *address, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
+    CHECK(header->resource.common == common + kLockCountStep);
+    device.UnlockDeviceResource(*address, 0, 0);
+    CHECK(header->resource.common == common);
+  }
+}
+
+REX_TEST_CASE("the XD3D renderer adds a reference to the stream source it returns", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  const rex::u32 buffer = device.GetBufferManager().CreateVertexBuffer(64, 0, 0);
+  REQUIRE(buffer != 0);
+  const auto* header =
+      device.GetMemory().GetView().TranslateVirtual<const kernel_xd3d::BufferHeader*>(buffer);
+  device.GetStateManager().SetStreamSource(0, buffer, 0, 8, 0);
+  const rex::u32 references = header->resource.reference_count;
+
+  CHECK(device.GetStateManager().GetStreamSource(0, {}, {}) == buffer);
+  CHECK(header->resource.reference_count == references + 1);
+}
+
+REX_TEST_CASE("XD3D UnsetAll binds the automatic surfaces again", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const OriginalsTitleImage library;
+  renderer.RequireAttach(library);
+  const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
+  const rex::Result<rex::u32> address =
+      device.GetMemory().Allocate(0x4000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(address);
+  device.SetDeviceAddress(*address);
+  g_title_device = {.device = &device};
+  kernel_xd3d::PresentParameters parameters = MakeParameters(kWidth, kHeight);
+  parameters.auto_depth_stencil = 1;
+  REQUIRE(device.InitializeHardwareDevice(
+              rex::memory::MappedPtr<const kernel_xd3d::PresentParameters>::FromHost(
+                  &parameters)) == 1);
+  xd3d::StateManager& states = device.GetStateManager();
+  states.SetRenderTarget(0, CreateSurfaceOf(device, kWidth, kHeight));
+  states.SetDepthStencilSurface(0);
+  states.SetIndices(*address);
+
+  states.UnsetAll();
+
+  CHECK(states.GetIndices() == 0);
+  CHECK(states.GetHostDepthTarget() ==
+        device.GetTextureManager().GetHostTexture(g_title_device.depth));
+  CHECK_FALSE(GetInfo(device, g_title_device.back_buffer).has_content);
+  device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFF00FF00, 1.0, 0, 0);
+  CHECK(GetInfo(device, g_title_device.back_buffer).has_content);
 }

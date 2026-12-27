@@ -401,6 +401,8 @@ class REX_KERNEL_API StateManager : public ManagerBase {
   virtual u32 GetStreamSource(u32 stream, MappedPtr<be_u32> offset, MappedPtr<be_u32> stride);
   virtual void SetIndices(u32 buffer);
   virtual u32 GetIndices();
+  /** Unbinds the textures, buffers, shaders, vertex declaration and targets. */
+  virtual void UnsetAll();
 };
 
 /** Clears and draws. */

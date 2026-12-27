@@ -426,11 +426,16 @@ i32 RenderDevice::InitializeHardwareDevice(
     REXGPU_ERROR("{}", result.error().message);
     return 0;
   }
+  if (HasOriginal("D3DDevice_ReleaseThreadOwnership")) {
+    kernel::xd3d::Device::ReleaseThreadOwnership();
+  }
   Impl& impl = GetImpl();
-  {
-    // The setup of the title binds its back buffer as the first render target.
-    std::lock_guard lock(impl.mutex);
-    impl.back_buffer = GetStateManager().GetImpl().targets[0];
+  std::lock_guard lock(impl.mutex);
+  if (impl.IsRunning()) {
+    // The setup of the title binds its back buffer and depth surface.
+    StateManager::Impl& states = GetStateManager().GetImpl();
+    states.auto_back_buffer = states.targets[0];
+    states.auto_depth = states.depth;
   }
   return 1;
 }
@@ -441,7 +446,6 @@ void RenderDevice::UninitializeDevice() {
   if (const Result<void> result = SetGlobalDevice(0); !result) {
     REXGPU_ERROR("{}", result.error().message);
   }
-  GetImpl().back_buffer = 0;
   SetDeviceAddress(0);
 }
 
@@ -578,8 +582,13 @@ void RenderDevice::UnlockDeviceResource(u32 resource, u32 base_address, u32 mips
   Impl& impl = GetImpl();
   std::unique_lock lock(impl.mutex);
   if (HostTexture* texture = impl.FindTexture(resource)) {
+    const bool from_title_header = texture->from_title_header;
     if (impl.IsRunning()) {
       GetTextureManager().GetImpl().Unlock(*texture, base_address, mips);
+    }
+    if (from_title_header) {
+      lock.unlock();
+      kernel::xd3d::Device::UnlockDeviceResource(resource, base_address, mips);
     }
     return;
   }
@@ -679,7 +688,6 @@ void RenderDevice::OnDetachTitle() {
   impl.aligned_allocations.clear();
   impl.open_events.clear();
   impl.references = 0;
-  impl.back_buffer = 0;
 #ifdef REXGLUE_ENABLE_PROFILING
   if (!impl.frames.IsOpen() && impl.frames.IsComplete(impl.frames.GetSubmitValue() - 1)) {
     impl.profile_zones.CompleteSubmissions(impl.open_list_number);

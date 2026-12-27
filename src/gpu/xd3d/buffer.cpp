@@ -536,7 +536,8 @@ u32 BufferManager::LockVertexBuffer(u32 buffer, u32 offset, u32 size, u32 flags)
     return offset < resource->size ? resource->data_address + offset : 0;
   }
   lock.unlock();
-  return kernel::xd3d::BufferManager::LockVertexBuffer(buffer, offset, size, flags);
+  return kernel::xd3d::BufferManager::LockVertexBuffer(buffer, offset, size,
+                                                       flags | kLockNoGPUCacheInvalidation);
 }
 
 u32 BufferManager::LockIndexBuffer(u32 buffer, u32 offset, u32 size, u32 flags) {
@@ -549,7 +550,8 @@ u32 BufferManager::LockIndexBuffer(u32 buffer, u32 offset, u32 size, u32 flags) 
     return offset < resource->size ? resource->data_address + offset : 0;
   }
   lock.unlock();
-  return kernel::xd3d::BufferManager::LockIndexBuffer(buffer, offset, size, flags);
+  return kernel::xd3d::BufferManager::LockIndexBuffer(buffer, offset, size,
+                                                      flags | kLockNoGPUCacheInvalidation);
 }
 
 void BufferManager::UnlockVertexBuffer(u32 buffer) {

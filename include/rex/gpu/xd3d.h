@@ -579,6 +579,7 @@ class REX_GPU_XD3D_API StateManager : public kernel::xd3d::StateManager {
   u32 GetStreamSource(u32 stream, MappedPtr<be_u32> offset, MappedPtr<be_u32> stride) override;
   void SetIndices(u32 buffer) override;
   u32 GetIndices() override;
+  void UnsetAll() override;
 
   Result<void> OnAttachTitle() override;
   void OnDetachTitle() override;

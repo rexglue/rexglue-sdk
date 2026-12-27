@@ -856,7 +856,15 @@ void PresentManager::WaitAfterSwap() {
 }
 
 void PresentManager::Present() {
-  Swap(GetRenderDevice().GetImpl().back_buffer, 0);
+  RenderDevice& device = GetRenderDevice();
+  u32 back_buffer = 0;
+  {
+    std::lock_guard lock(device.GetImpl().mutex);
+    if (device.GetImpl().IsRunning()) {
+      back_buffer = device.GetStateManager().GetImpl().auto_back_buffer;
+    }
+  }
+  Swap(back_buffer, 0);
 }
 
 void PresentManager::SynchronizeToPresentationInterval() {

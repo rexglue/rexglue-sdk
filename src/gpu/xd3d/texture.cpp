@@ -1685,7 +1685,8 @@ void TextureManager::LockSurface(u32 surface, MappedPtr<kernel::xd3d::LockedRect
   HostTexture* entry = render.FindTexture(surface);
   if (entry == nullptr) {
     lock.unlock();
-    kernel::xd3d::TextureManager::LockSurface(surface, locked, rect, flags);
+    kernel::xd3d::TextureManager::LockSurface(surface, locked, rect,
+                                              flags | kLockNoGPUCacheInvalidation);
     return;
   }
   locked->pitch = 0;
@@ -1726,7 +1727,8 @@ void TextureManager::LockRect(u32 texture, u32 level, MappedPtr<kernel::xd3d::Lo
   HostTexture* entry = render.FindTexture(texture);
   if (entry == nullptr || entry->from_title_header) {
     lock.unlock();
-    kernel::xd3d::TextureManager::LockRect(texture, level, locked, rect, flags);
+    kernel::xd3d::TextureManager::LockRect(texture, level, locked, rect,
+                                           flags | kLockNoGPUCacheInvalidation);
     return;
   }
   locked->pitch = 0;
@@ -1755,7 +1757,8 @@ void TextureManager::LockBox(u32 texture, u32 level, MappedPtr<kernel::xd3d::Loc
   HostTexture* entry = render.FindTexture(texture);
   if (entry == nullptr || entry->from_title_header) {
     lock.unlock();
-    kernel::xd3d::TextureManager::LockBox(texture, level, locked, box, flags);
+    kernel::xd3d::TextureManager::LockBox(texture, level, locked, box,
+                                          flags | kLockNoGPUCacheInvalidation);
     return;
   }
   locked->row_pitch = 0;

@@ -51,6 +51,8 @@ namespace rex::gpu::xd3d {
 
 inline constexpr u32 kVertexInputCount = 16;
 
+inline constexpr u32 kLockNoGPUCacheInvalidation = 0x2;
+
 class XD3DSettings : public SettingOwner {
  public:
   XD3DSettings() : SettingOwner("gpu.xd3d") {}
@@ -330,7 +332,6 @@ struct RenderDevice::Impl {
   const XD3DSettings* settings = nullptr;
   std::atomic<bool> stopped{true};
   std::atomic<u32> references{0};
-  std::atomic<u32> back_buffer{0};
   bool abandoned = false;  // a stopped thread held the mutex, nothing is destroyed
   std::unique_ptr<kernel::GuestAllocator> heap;
   std::shared_mutex registry_mutex;
@@ -420,6 +421,8 @@ struct StateManager::Impl {
   StateManager& owner;
   std::array<u32, kernel::xd3d::kRenderTargetCount> targets{};
   u32 depth = 0;
+  u32 auto_back_buffer = 0;
+  u32 auto_depth = 0;
   u32 vertex_shader = 0;
   u32 pixel_shader = 0;
   u32 declaration = 0;

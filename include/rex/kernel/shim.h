@@ -332,6 +332,7 @@ inline constexpr auto kRegistry = std::to_array<Entry>(
       "StreamSource", 0x3F},
      {"D3DDevice_GetStreamSource", Group::kXD3D, Flag::kNone,
       "Returns the buffer of a vertex stream", "StreamSource", 0x0F},
+     {"D3DDevice_UnsetAll", Group::kXD3D, Flag::kNone, "Unbinds every resource", "", 0x01},
      {"D3DDevice_Clear", Group::kXD3D, Flag::kNone, "Clears the targets", "", 0xFF, 0x1},
      {"D3DDevice_ClearF", Group::kXD3D, Flag::kNone, "Clears the targets to a float color", "",
       0x3F, 0x1},

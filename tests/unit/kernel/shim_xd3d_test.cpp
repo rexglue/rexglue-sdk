@@ -45,6 +45,7 @@ REX_EXTERN(rexshim_D3DDevice_IsFencePending);
 REX_EXTERN(rexshim_D3DDevice_SetRingBufferParameters);
 REX_EXTERN(rexshim_D3DDevice_ClearF);
 REX_EXTERN(rexshim_D3DDevice_SetPWLGamma);
+REX_EXTERN(rexshim_D3DDevice_UnsetAll);
 REX_EXTERN(rexshim_XGRegisterPixelShader);
 REX_EXTERN(rexshim_XGRegisterVertexShader);
 
@@ -123,6 +124,7 @@ const rex::ppc::PPCOriginalFunction kOriginals[] = {
     {"D3DDevice_SetRingBufferParameters", OriginalRecord},
     {"D3DDevice_ClearF", OriginalRecord},
     {"D3DDevice_SetPWLGamma", OriginalRecord},
+    {"D3DDevice_UnsetAll", OriginalRecord},
     {"XGRegisterPixelShader", OriginalRecord},
     {"XGRegisterVertexShader", OriginalRecord},
     {"D3DDevice_Swap", OriginalSwap},
@@ -264,6 +266,9 @@ REX_TEST_CASE("The XD3D base managers pass the arguments of the shims to the ori
     CHECK(call(shim) == 7);
     CHECK(g_forwarded.arguments[0] == kDeviceAddress);
   }
+
+  call(rexshim_D3DDevice_UnsetAll);
+  CHECK(g_forwarded.arguments[0] == kDeviceAddress);
 
   call(rexshim_D3DDevice_SetPWLGamma);
   CHECK(g_forwarded.arguments[2] == kTexture);
