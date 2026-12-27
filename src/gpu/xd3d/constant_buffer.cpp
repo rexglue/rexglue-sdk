@@ -13,6 +13,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 
 #include <rex/logging/log_category.h>
@@ -78,12 +79,29 @@ struct CachedSampler {
   u32 index = 0;
 };
 
+struct EmptyTextureSlot {
+  bool written = false;
+  std::array<u32, 6> fetch{};
+};
+
+constexpr u32 kBooleanCount = 8;
+constexpr u32 kLoopCount = 32;
+static_assert(sizeof(kernel::xd3d::DeviceConstants) -
+                  offsetof(kernel::xd3d::DeviceConstants, vertex_bools) ==
+              (kBooleanCount + kLoopCount) * sizeof(u32));
+
 }  // namespace
 
 struct ConstantBufferData {
   const xenos::ShaderLayoutConstant* layout = nullptr;
   ConstantOffsets offsets;
+  // The constants of the renderer, kept between draws. A draw changes them in place.
   std::vector<std::byte> shared;
+  std::array<EmptyTextureSlot, kernel::xd3d::kTextureCount> empty_slots;
+  // The booleans and loops that shared holds, in the byte order of the title.
+  std::array<u32, kBooleanCount + kLoopCount> integers{};
+  bool integers_written = false;
+  std::vector<std::byte> project_constants;  // shared with the constants of the project
   std::vector<std::byte> uploaded_constants;
   UploadAllocation shared_upload;
   u64 shared_list_number = 0;
@@ -229,16 +247,28 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
   }
   const ConstantOffsets& offsets = manager_data.offsets;
   std::vector<std::byte>& block = manager_data.shared;
-  block.assign(layout.shared_constants_size, std::byte{0});
+  const bool rebuild = constants_dirty || manager_data.shared_upload.memory == nullptr ||
+                       block.size() != layout.shared_constants_size;
+  if (rebuild) {
+    block.assign(layout.shared_constants_size, std::byte{0});
+    manager_data.empty_slots = {};
+    manager_data.integers_written = false;
+  }
 
   const u32 table_slots = layout.texture_slots;
   const auto put_index = [&block, table_slots](u32 table, u32 slot, u32 index) {
     WriteConstant(block, (table * table_slots + slot) * static_cast<u32>(sizeof(u32)), index);
   };
-  for (u32 i = 0; i < table_slots; ++i) {
-    put_index(kTable2D, i, kNull2DSlot);
-    put_index(kTable3D, i, kNull3DSlot);
-    put_index(kTableCube, i, kNullCubeSlot);
+  const auto put_null = [&put_index](u32 slot) {
+    put_index(kTable2D, slot, kNull2DSlot);
+    put_index(kTable3D, slot, kNull3DSlot);
+    put_index(kTableCube, slot, kNullCubeSlot);
+    put_index(kTableSampler, slot, 0);
+  };
+  if (rebuild) {
+    for (u32 i = 0; i < table_slots; ++i) {
+      put_null(i);
+    }
   }
 
   const i32 anisotropy = rs.graphics != nullptr ? rs.graphics->anisotropic_override.Get() : -1;
@@ -253,6 +283,16 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
       words[i] = guest->texture_fetch[slot][i];
     }
     HostTexture* texture = states.GetTexture(slot);
+    EmptyTextureSlot& empty = manager_data.empty_slots[slot];
+    std::array<u32, 6> title_fetch{};
+    for (u32 i = 0; i < 6; ++i) {
+      title_fetch[i] = words[i];
+    }
+    if (texture == nullptr && empty.written && empty.fetch == title_fetch) {
+      continue;
+    }
+    empty = {.written = texture == nullptr, .fetch = title_fetch};
+    put_null(slot);
     if (texture != nullptr) {
       const auto has_dimension = [texture](TextureDimension dimension) {
         return texture->info.dimension == dimension ||
@@ -320,19 +360,23 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
     }
   }
 
-  if (offsets.booleans != kernel::xd3d::kNoOffset) {
-    std::array<u32, 8> booleans{};
-    for (u32 i = 0; i < 4; ++i) {
-      booleans[i] = guest->vertex_bools[i];
-      booleans[4 + i] = guest->pixel_bools[i];
+  std::array<u32, kBooleanCount + kLoopCount> integers{};
+  std::memcpy(integers.data(),
+              reinterpret_cast<const std::byte*>(guest) +
+                  offsetof(kernel::xd3d::DeviceConstants, vertex_bools),
+              sizeof(integers));
+  if (!manager_data.integers_written || manager_data.integers != integers) {
+    manager_data.integers = integers;
+    manager_data.integers_written = true;
+    std::array<u32, kBooleanCount> booleans{};
+    for (u32 i = 0; i < kBooleanCount; ++i) {
+      booleans[i] = rex::byte_swap(integers[i]);
     }
     WriteConstant(block, offsets.booleans, booleans);
-  }
-  if (offsets.loop_constants != kernel::xd3d::kNoOffset) {
-    std::array<std::array<i32, 4>, 32> loops{};
-    for (u32 i = 0; i < 32; ++i) {
+    std::array<std::array<i32, 4>, kLoopCount> loops{};
+    for (u32 i = 0; i < kLoopCount; ++i) {
       xenos::LoopConstant loop{};
-      loop.value = i < 16 ? u32{guest->vertex_loops[i]} : u32{guest->pixel_loops[i - 16]};
+      loop.value = rex::byte_swap(integers[kBooleanCount + i]);
       loops[i] = {static_cast<i32>(loop.count), static_cast<i32>(loop.start), loop.step, 0};
     }
     WriteConstant(block, offsets.loop_constants, loops);
@@ -356,10 +400,10 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
   WriteConstant(block, offsets.half_pixel_size, half_pixel_size);
   WriteConstant(block, offsets.position_scale, position_scale);
   WriteConstant(block, offsets.position_offset, position_offset);
+  std::array<std::array<f32, 4>, kernel::xd3d::kClipPlaneCount> planes{};
   if (state.clip_plane_mask != 0) {
     // The geometry shader reads the position after the vertex shader has scaled and moved it, and
     // the vertex shaders of Vulkan negate y last.
-    std::array<std::array<f32, 4>, kernel::xd3d::kClipPlaneCount> planes{};
     for (u32 i = 0; i < kernel::xd3d::kClipPlaneCount; ++i) {
       if ((state.clip_plane_mask & (1u << i)) == 0) {
         continue;
@@ -374,8 +418,8 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
       }
       planes[i] = plane;
     }
-    WriteConstant(block, offsets.clip_planes, planes);
   }
+  WriteConstant(block, offsets.clip_planes, planes);
   WriteConstant(block, offsets.pixel_scale_inv, std::array<f32, 2>{1.0f / scale_x, 1.0f / scale_y});
 
   WriteConstant(block, offsets.alpha_reference, state.alpha_reference);
@@ -392,6 +436,8 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
   WriteConstant(block, offsets.point_size_min, point_range & 0xFFFF);
   WriteConstant(block, offsets.point_size_max, point_range >> 16);
 
+  WriteConstant(block, offsets.vertex_elements,
+                std::array<std::array<u32, 4>, kVertexInputCount>{});
   if (input.declaration != nullptr) {
     WriteConstant(block, offsets.vertex_input_types, input.declaration->types);
     const xenos::ShaderCache* cache = device.GetShaderCache();
@@ -448,24 +494,25 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
     }
   }
 
-  const std::span<std::byte> project(block);
-  owner.FillSharedConstants(project);
+  std::vector<std::byte>& filled = manager_data.project_constants;
+  filled = block;
+  owner.FillSharedConstants(filled);
 
   const u64 list_number = rs.frames.GetListNumber();
   if (!rs.frames.IsOpen()) {
     return true;
   }
   if (manager_data.shared_upload.memory == nullptr ||
-      manager_data.shared_list_number != list_number || manager_data.uploaded_constants != block) {
+      manager_data.shared_list_number != list_number || manager_data.uploaded_constants != filled) {
     const UploadAllocation upload = rs.frames.Allocate(
-        std::max(static_cast<u32>(block.size()), kConstantAlignment), kConstantAlignment);
+        std::max(static_cast<u32>(filled.size()), kConstantAlignment), kConstantAlignment);
     if (upload.memory == nullptr) {
       return false;
     }
-    std::memcpy(upload.memory, block.data(), block.size());
+    std::memcpy(upload.memory, filled.data(), filled.size());
     manager_data.shared_upload = upload;
     manager_data.shared_list_number = list_number;
-    manager_data.uploaded_constants = block;
+    manager_data.uploaded_constants = filled;
   }
   return true;
 }

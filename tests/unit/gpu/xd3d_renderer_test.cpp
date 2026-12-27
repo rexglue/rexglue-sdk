@@ -531,6 +531,7 @@ class OverrideDrawManager final : public xd3d::DrawManager {
   using xd3d::DrawManager::DrawManager;
 
   std::function<void(const xd3d::DrawCallState&)> override_draw;
+  std::function<void(std::span<std::byte>)> fill_constants;
 
   void DrawBase(const xd3d::DrawCallState& state) { xd3d::DrawManager::DrawWithState(state); }
 
@@ -540,6 +541,12 @@ class OverrideDrawManager final : public xd3d::DrawManager {
       override_draw(state);
     } else {
       DrawBase(state);
+    }
+  }
+
+  void FillSharedConstants(std::span<std::byte> constants) override {
+    if (fill_constants) {
+      fill_constants(constants);
     }
   }
 };
@@ -2424,6 +2431,93 @@ REX_TEST_CASE("an XD3D draw follows a buffer header that the title changes in me
         }) == kTargetPixels);
   device.GetBufferManager().UntrackPhysicalMemory(vertices.data);
   CHECK(CountPixels(device, [&] { draw(full); }) == kTargetPixels);
+}
+
+REX_TEST_CASE(
+    "the shared constants of an XD3D draw follow the title and not the last project values",
+    "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const auto find_offset = [](std::string_view name) {
+    const auto& constants = GetDrawShaderCache().GetLayout().constants;
+    const auto found = std::ranges::find(constants, name, &rex::xenos::ShaderLayoutConstant::name);
+    REQUIRE(found != constants.end());
+    return found->offset;
+  };
+  const rex::u32 boolean_offset = find_offset("g_BooleansArray");
+  const rex::u32 loop_offset = find_offset("g_LoopConstants");
+  const rex::u32 fetch_offset = find_offset("g_TextureFetchConstants");
+  const rex::u32 plane_offset = find_offset("g_ClipPlanes");
+  constexpr rex::u32 kSlot = 5;
+  struct Values {
+    rex::u32 boolean = 0;
+    rex::u32 loop_count = 0;
+    rex::u32 fetch = 0;
+    rex::f32 plane = 0.0f;
+
+    bool operator==(const Values&) const = default;
+  };
+  Values values;
+  bool overwrite = false;
+  device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
+    const auto read = [&]<typename T>(rex::u32 offset, T& value) {
+      REQUIRE(offset + sizeof(T) <= constants.size());
+      std::memcpy(&value, constants.data() + offset, sizeof(T));
+    };
+    read(boolean_offset, values.boolean);
+    read(loop_offset, values.loop_count);
+    read(fetch_offset + kSlot * 6 * 4, values.fetch);
+    read(plane_offset, values.plane);
+    if (overwrite) {
+      std::ranges::fill(constants, std::byte{0x5A});
+    }
+  };
+  const auto draw = [&] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+    return values;
+  };
+  kernel_xd3d::DeviceConstants* constants = device.GetConstants();
+
+  CHECK(draw() == Values{});
+  constants->vertex_bools[0] = 0x10;
+  CHECK(draw() == Values{.boolean = 0x10});
+  constants->vertex_loops[0] = 7;
+  constants->texture_fetch[kSlot][0] = 0x20;
+  overwrite = true;
+  CHECK(draw() == Values{.boolean = 0x10, .loop_count = 7, .fetch = 0x20});
+  overwrite = false;
+  CHECK(draw() == Values{.boolean = 0x10, .loop_count = 7, .fetch = 0x20});
+  SetOnlyClipPlane(device, 0, {1.0f, 0.0f, 0.0f, 0.0f});
+  CHECK(draw().plane == 1.0f);
+  device.GetRegisters()->clip_control = 0;
+  constants->vertex_bools[0] = 0;
+  constants->texture_fetch[kSlot][0] = 0;
+  CHECK(draw() == Values{.loop_count = 7});
+}
+
+REX_TEST_CASE("each XD3D draw of a list uses the registers that the title wrote last", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  constexpr rex::f32 kRight = -1.0f + 2.0f * 8.25f / static_cast<rex::f32>(kWidth);
+  const std::array<rex::f32, 8> columns{-2.0f, 2.0f, kRight, 2.0f, -2.0f, -2.0f, kRight, -2.0f};
+  const auto draw = [&](rex::xenos::PixelCenter center) {
+    rex::xenos::reg::PA_SU_VTX_CNTL control{};
+    control.pix_center = center;
+    device.GetRegisters()->vertex_control = control.value;
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, columns));
+  };
+
+  CHECK(CountPixels(device, [&] {
+          draw(rex::xenos::PixelCenter::kD3DZero);
+          draw(rex::xenos::PixelCenter::kOGLHalf);
+          draw(rex::xenos::PixelCenter::kD3DZero);
+        }) == rex::u64{9 + 8 + 9} * kHeight);
 }
 
 REX_TEST_CASE("the XD3D title size comes from the back buffer or the video mode", "[gpu]") {
