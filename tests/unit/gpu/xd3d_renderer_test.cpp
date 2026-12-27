@@ -1575,9 +1575,10 @@ REX_TEST_CASE("the clear of an XD3D resolve covers the resolved rectangle", "[gp
       rex::memory::MappedPtr<const kernel_xd3d::Rect>::FromHost(&source), 0, {}, 0, 0, {}, 1.0, 0,
       0);
 
-  CHECK(CountPixels(device, [&] {
-          CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
-        }) == 200);
+  const auto draw = [&] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  };
+  CHECK(CountPixels(device, draw) == 200);
 }
 
 REX_TEST_CASE("the pixel center of the title selects the half pixel shift of an XD3D draw",
@@ -1593,12 +1594,12 @@ REX_TEST_CASE("the pixel center of the title selects the half pixel shift of an 
   const auto draw = [&] {
     CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, columns));
   };
-  CHECK(CountPixels(device, draw) == 9 * kHeight);
+  CHECK(CountPixels(device, draw) == rex::u64{9} * kHeight);
 
   rex::xenos::reg::PA_SU_VTX_CNTL control{};
   control.pix_center = rex::xenos::PixelCenter::kOGLHalf;
   device.GetRegisters()->vertex_control = control.value;
-  CHECK(CountPixels(device, draw) == 8 * kHeight);
+  CHECK(CountPixels(device, draw) == rex::u64{8} * kHeight);
 }
 
 REX_TEST_CASE("an XD3D draw without clipping clamps its depth", "[gpu]") {
@@ -1613,9 +1614,10 @@ REX_TEST_CASE("an XD3D draw without clipping clamps its depth", "[gpu]") {
   clip.clip_disable = 1;
   device.GetRegisters()->clip_control = clip.value;
   CHECK(device.GetStateManager().GetDrawState().depth_clamp);
-  CHECK(CountPixels(device, [&] {
-          CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
-        }) == kTargetPixels);
+  const auto draw = [&] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  };
+  CHECK(CountPixels(device, draw) == kTargetPixels);
 }
 
 REX_TEST_CASE("an XD3D blend over a target with two alpha bits keeps the larger alpha", "[gpu]") {
