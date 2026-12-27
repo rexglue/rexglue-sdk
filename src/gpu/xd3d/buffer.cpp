@@ -321,6 +321,30 @@ void WriteBlock(BufferManagerData::MemoryBlock& block, u32 offset, std::span<con
   });
 }
 
+// Uploads the ranges that overlap the title memory from address to end again.
+void UpdateBlock(FrameRing& frames, const kernel::GuestMemory& memory, u32 base,
+                 BufferManagerData::MemoryBlock& block, u32 address, u64 end) {
+  for (auto& [offset, range] : block.ranges) {
+    const u64 start = u64{base} + offset;
+    const u32 range_size =
+        range.separate != nullptr ? std::max(range.size, range.separate->size) : range.size;
+    if (start >= end || start + range_size <= address || block.buffer == nullptr) {
+      continue;
+    }
+    range.changed = true;
+    if (range.separate != nullptr &&
+        range.separate->last_use + kMaxIdleSubmits < frames.GetSubmitValue()) {
+      DestroySeparateBuffer(frames, range);
+    }
+    if (range.separate != nullptr || IsInUse(frames, block, offset, range.size)) {
+      continue;
+    }
+    if (const auto data = memory.GetReadOnlySpan(base + offset, range.size)) {
+      WriteBlock(block, offset, *data, range);
+    }
+  }
+}
+
 BufferRange UseSeparateBuffer(HostDevice& host, FrameRing& frames, BufferManagerData& manager_data,
                               const kernel::GuestMemory& memory,
                               BufferManagerData::UploadedRange& range,
@@ -562,15 +586,24 @@ bool BufferManager::Impl::UploadRendererBuffer(u32 buffer) const {
   if (!render.IsRunning()) {
     return true;
   }
+  const kernel::GuestMemory& memory = owner.GetDevice().GetMemory();
   BufferResource* resource = render.FindBuffer(buffer);
   const bool own = resource != nullptr;
   if (!own) {
+    BufferResource current;
+    if (ReadHeader(memory, buffer, current) && current.size != 0) {
+      if (const auto block = FindBlock(*buffers, current.data_address);
+          block != buffers->blocks.end()) {
+        UpdateBlock(render.frames, memory, block->first, block->second, current.data_address,
+                    u64{current.data_address} + current.size);
+        ResetRecentRanges();
+      }
+    }
     const auto found = buffers->title_buffers.find(buffer);
     resource = found != buffers->title_buffers.end() ? found->second.get() : nullptr;
   }
   if (resource != nullptr) {
-    UploadBuffer(render.host, render.frames, owner.GetDevice().GetMemory(), *resource,
-                 buffers->dynamic_buffers[buffer]);
+    UploadBuffer(render.host, render.frames, memory, *resource, buffers->dynamic_buffers[buffer]);
     ResetRecentRanges();
   }
   return own;
@@ -631,25 +664,7 @@ void BufferManager::SyncPhysicalMemory(u32 address, u32 size) {
   const kernel::GuestMemory& memory = GetDevice().GetMemory();
   const u64 end = u64{address} + size;
   for (auto& [base, block] : manager_data.blocks) {
-    for (auto& [offset, range] : block.ranges) {
-      const u64 start = u64{base} + offset;
-      const u32 range_size =
-          range.separate != nullptr ? std::max(range.size, range.separate->size) : range.size;
-      if (start >= end || start + range_size <= address || block.buffer == nullptr) {
-        continue;
-      }
-      range.changed = true;
-      if (range.separate != nullptr &&
-          range.separate->last_use + kMaxIdleSubmits < render.frames.GetSubmitValue()) {
-        DestroySeparateBuffer(render.frames, range);
-      }
-      if (range.separate != nullptr || IsInUse(render.frames, block, offset, range.size)) {
-        continue;
-      }
-      if (const auto data = memory.GetReadOnlySpan(base + offset, range.size)) {
-        WriteBlock(block, offset, *data, range);
-      }
-    }
+    UpdateBlock(render.frames, memory, base, block, address, end);
   }
   for (const auto& [header, buffer] : manager_data.title_buffers) {
     if (buffer->data_address < end && u64{buffer->data_address} + buffer->size > address) {

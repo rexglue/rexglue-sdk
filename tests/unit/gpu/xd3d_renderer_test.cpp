@@ -3345,6 +3345,34 @@ REX_TEST_CASE("an XD3D draw keeps the vertices it had when the title syncs its m
   CHECK(CountPixels(device, [&] { DrawStrip(device); }) == 0);
 }
 
+REX_TEST_CASE("an XD3D unlock uploads a buffer in tracked memory again", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const TitleVertices vertices = BindTitleVertices(device);
+  REQUIRE(device.GetBufferManager().TrackPhysicalMemory(vertices.data, 0x1000));
+  const auto write = [&](const auto& positions) {
+    std::ranges::copy(positions, vertices.positions.begin());
+    device.UnlockDeviceResource(vertices.header, 0, 0);
+  };
+  constexpr std::array<rex::f32, 8> kNothing{};
+
+  for (int frame = 0; frame < 4; ++frame) {
+    CHECK(CountPixels(device, [&] {
+            write(kTargetStrip);
+            DrawStrip(device);
+            write(kNothing);
+            DrawStrip(device);
+            write(kTargetStrip);
+            DrawStrip(device);
+          }) == 2 * kTargetPixels);
+  }
+  write(kNothing);
+  CHECK(CountPixels(device, [&] { DrawStrip(device); }) == 0);
+}
+
 REX_TEST_CASE("an XD3D draw keeps its vertices when a larger buffer overlaps them", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
