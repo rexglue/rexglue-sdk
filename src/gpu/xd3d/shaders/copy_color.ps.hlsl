@@ -29,7 +29,7 @@ void main() {
               vec2(xe_source_width, xe_source_height);
     color = XeClampColor(textureLod(sampler2D(xe_textures[xe_texture_index], xe_samplers[0]), uv, 0.0));
   }
-  xe_out_color = vec4(color.rgb * xe_color_scale, color.a);
+  xe_out_color = color * xe_color_scale;
 }
 #else
 Texture2D<float4> xe_textures[65536] : register(t0, space0);
@@ -56,6 +56,6 @@ float4 main(float2 xe_texcoord : TEXCOORD0, float4 xe_position : SV_Position) : 
                 float2(xe_source_width, xe_source_height);
     color = XeClampColor(xe_textures[xe_texture_index].SampleLevel(xe_samplers[0], uv, 0.0f));
   }
-  return float4(color.rgb * xe_color_scale, color.a);
+  return color * xe_color_scale;
 }
 #endif

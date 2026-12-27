@@ -16,7 +16,7 @@ void main() {
     color += xe_clamp_color != 0u ? vec4(clamp(value.rgb, 0.0, 31.875), value.a) : value;
   }
   color /= float(xe_sample_count);
-  xe_out_color = vec4(color.rgb * xe_color_scale, color.a);
+  xe_out_color = color * xe_color_scale;
 }
 #else
 Texture2DMS<float4> xe_textures[65536] : register(t0, space0);
@@ -30,6 +30,6 @@ float4 main(float2 xe_texcoord : TEXCOORD0, float4 xe_position : SV_Position) : 
     color += xe_clamp_color != 0u ? float4(clamp(value.rgb, 0.0f, 31.875f), value.a) : value;
   }
   color /= float(xe_sample_count);
-  return float4(color.rgb * xe_color_scale, color.a);
+  return color * xe_color_scale;
 }
 #endif
