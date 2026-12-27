@@ -4557,6 +4557,69 @@ REX_TEST_CASE("an XD3D resolve to a texture with another view of its texels is c
   }
 }
 
+REX_TEST_CASE("an XD3D texture keeps red and blue for each component order", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  using Format = rex::xenos::TextureFormat;
+  // The alpha is 1 in both orders.
+  constexpr rex::u32 kForwardOrder = 0xA88u << 18;
+  constexpr rex::u32 kReversedOrder = 0xA0Au << 18;
+  const auto word = [](Format format) { return static_cast<rex::u32>(format); };
+
+  SECTION("a resolve") {
+    constexpr rex::u32 kFourSamples = 2;
+    for (const rex::u32 multisample : {0u, kFourSamples}) {
+      for (const rex::u32 surface_format :
+           {kFormat | kForwardOrder, word(Format::k_2_10_10_10_FLOAT_EDRAM) | kForwardOrder,
+            word(Format::k_2_10_10_10_AS_16_16_16_16) | kReversedOrder}) {
+        const rex::u32 surface =
+            CreateSurfaceAt(device, 0, kWidth, kHeight, surface_format, multisample);
+        ClearSurface(device, surface, kRedClear);
+        for (const Format format :
+             {Format::k_2_10_10_10, Format::k_2_10_10_10_AS_16_16_16_16, Format::k_5_6_5,
+              Format::k_10_11_11, Format::k_16_16_16_16_FLOAT}) {
+          for (const rex::u32 order : {kForwardOrder, kReversedOrder}) {
+            CAPTURE(multisample, surface_format, word(format), order);
+            CHECK(texels.CountResolved(surface, kRed, kWidth, kHeight, word(format) | order) ==
+                  kTargetPixels);
+          }
+        }
+        device.ReleaseResource(surface);
+      }
+    }
+  }
+  SECTION("texels of the title") {
+    struct RedTexel {
+      Format format;
+      rex::u32 order;
+      rex::u32 texel;
+    };
+    for (const RedTexel& red : {RedTexel{Format::k_2_10_10_10, kForwardOrder, 0x3FF},
+                                RedTexel{Format::k_2_10_10_10, kReversedOrder, 0x3FFu << 20},
+                                RedTexel{Format::k_5_6_5, kForwardOrder, 0x001F001F},
+                                RedTexel{Format::k_5_6_5, kReversedOrder, 0xF800F800},
+                                RedTexel{Format::k_10_11_11, kForwardOrder, 0x7FF},
+                                RedTexel{Format::k_10_11_11, kReversedOrder, 0x3FFu << 22}}) {
+      CAPTURE(word(red.format), red.order);
+      constexpr rex::u32 kEndian8In32 = 2u << 6;
+      const rex::u32 texture =
+          texels.CreateTexture(kWidth, kHeight, word(red.format) | red.order | kEndian8In32);
+      kernel_xd3d::LockedRect rect{};
+      device.GetTextureManager().LockRect(
+          texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
+      REQUIRE(rect.bits != 0);
+      const std::span words(device.GetMemory().GetView().TranslateVirtual<rex::be_u32*>(rect.bits),
+                            static_cast<size_t>(rex::i32{rect.pitch}) / 4 * kHeight);
+      std::ranges::fill(words, rex::be_u32(red.texel));
+      device.UnlockDeviceResource(texture, 0, 0);
+      CHECK(texels.Count(texture, kRed, kWidth, kHeight) == kTargetPixels);
+    }
+  }
+}
+
 REX_TEST_CASE("XD3D surfaces at one EDRAM base keep the picture that was drawn to them", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

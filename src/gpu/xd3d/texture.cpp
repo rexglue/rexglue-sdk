@@ -326,9 +326,27 @@ void ClampHalfFloats(std::span<u8> row) {
   }
 }
 
+// Exchanges the first and the third component of each texel of a format with four components.
+void ExchangeRedAndBlue(std::span<u8> row, const nri::FormatProps& props) {
+  if (props.redBits == 10) {
+    for (size_t i = 0; i + sizeof(u32) <= row.size(); i += sizeof(u32)) {
+      u32 texel = 0;
+      std::memcpy(&texel, &row[i], sizeof(texel));
+      texel = (texel & 0xC00FFC00) | ((texel & 0x3FF) << 20) | ((texel >> 20) & 0x3FF);
+      std::memcpy(&row[i], &texel, sizeof(texel));
+    }
+    return;
+  }
+  const size_t component = props.stride / 4;
+  for (size_t i = 0; i + props.stride <= row.size(); i += props.stride) {
+    const auto first = row.subspan(i, component);
+    std::ranges::swap_ranges(first, row.subspan(i + 2 * component, component));
+  }
+}
+
 bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& texture, u32 level,
                        u32 layer, const u8* data, u32 row_pitch, u32 slice_pitch,
-                       xenos::Endian endian, bool packed) {
+                       xenos::Endian endian, bool title_data) {
   const nri::FormatProps* props = nri::nriGetFormatProps(texture.format);
   const u32 width = GetLevelSize(texture.info.width, level);
   const u32 height = GetLevelSize(texture.info.height, level);
@@ -343,15 +361,20 @@ bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& textur
     REXGPU_WARN_FIRST(8, "No upload memory for a texture of {} by {}", width, height);
     return false;
   }
+  const bool packed = title_data && IsPackedFormat(texture.title_format);
+  // BGRA8 has the component order of the title.
+  const bool reversed = title_data && texture.bgra && texture.info.format != HostFormat::kBGRA8;
   // The project can select another host format for a texture of the title.
   const bool half_floats =
       props->isFloat && props->redBits == 16 && IsHalfFloatFormat(texture.title_format);
   std::vector<u8> title_row(packed ? size_t{columns} * GetBlockInfo(texture.title_format).bytes
                             : half_floats ? size_t{row_bytes}
                                           : size_t{0});
+  std::vector<u8> host_row(reversed ? size_t{row_bytes} : size_t{0});
   for (u32 z = 0; z < slices; ++z) {
     for (u32 y = 0; y < rows; ++y) {
-      u8* output = upload.memory + size_t{z} * staged_slice + size_t{y} * staged_row;
+      u8* staged = upload.memory + size_t{z} * staged_slice + size_t{y} * staged_row;
+      u8* output = reversed ? host_row.data() : staged;
       const u8* source = data + size_t{z} * slice_pitch + size_t{y} * row_pitch;
       if (packed) {
         rex::xenos::CopySwapBlock(endian, title_row.data(), source, title_row.size());
@@ -362,6 +385,10 @@ bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& textur
         std::memcpy(output, title_row.data(), title_row.size());
       } else {
         rex::xenos::CopySwapBlock(endian, output, source, row_bytes);
+      }
+      if (reversed) {
+        ExchangeRedAndBlue(host_row, *props);
+        std::memcpy(staged, host_row.data(), host_row.size());
       }
     }
   }
@@ -822,8 +849,7 @@ void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestM
       }
       CopyTexels(*span, texels, columns, rows, slices, blocks.bytes, fetch.endianness, linear);
       UploadSubresource(list, frames, texture, level, layer, linear.data(), columns * blocks.bytes,
-                        columns * blocks.bytes * rows, upload_endian,
-                        IsPackedFormat(texture.title_format));
+                        columns * blocks.bytes * rows, upload_endian, true);
     }
   }
   if (!texture.content_undefined) {
@@ -1182,12 +1208,11 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
             source, columns, rows, slices, blocks.bytes, endian, texels);
         UploadSubresource(*list, render.frames, texture, level, layer, texels.data(),
                           columns * blocks.bytes, columns * blocks.bytes * rows, copied_endian,
-                          IsPackedFormat(texture.title_format));
+                          true);
         continue;
       }
       UploadSubresource(*list, render.frames, texture, level, layer, memory + layout.offset,
-                        layout.row_pitch, layout.slice_pitch, endian,
-                        IsPackedFormat(texture.title_format));
+                        layout.row_pitch, layout.slice_pitch, endian, true);
     }
   }
   list->Transition(texture, kStateShaderRead);

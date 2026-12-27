@@ -34,6 +34,7 @@ u32 GetLayerCount(const HostTextureInfo& info);
 u32 GetSliceCount(const HostTextureInfo& info, u32 level);
 bool HasStencil(HostFormat format);
 nri::Format GetNRIFormat(HostFormat format);
+/** Sets `bgra` when the first component of the title is in the blue channel. */
 HostFormat GetHostFormat(u32 title_format, bool& bgra);
 /** True for a color format of 16 or 32 bits that is expanded for the host, which has no equal. */
 bool IsPackedFormat(u32 title_format);

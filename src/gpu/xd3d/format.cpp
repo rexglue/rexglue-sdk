@@ -103,6 +103,8 @@ nri::Format GetNRIFormat(HostFormat format) {
 
 HostFormat GetHostFormat(u32 title_format, bool& bgra) {
   using Format = xenos::TextureFormat;
+  // The first component of a title format is in its low bits.
+  const bool reversed = ((title_format >> kSwizzleShift) & 7) != 0;
   bgra = false;
   switch (rex::xenos::GetBaseFormat(static_cast<Format>(title_format & kFormatMask))) {
     case Format::k_8:
@@ -110,25 +112,24 @@ HostFormat GetHostFormat(u32 title_format, bool& bgra) {
     case Format::k_8_8:
       return HostFormat::kRG8;
     case Format::k_8_8_8_8:
-      // The first component of a title format is the low byte of the word.
-      bgra = ((title_format >> kSwizzleShift) & 7) != 0;
-      return bgra ? HostFormat::kBGRA8 : HostFormat::kRGBA8;
     case Format::k_1_5_5_5:
     case Format::k_5_6_5:
     case Format::k_6_5_5:
     case Format::k_4_4_4_4:
-      return HostFormat::kRGBA8;
+      bgra = reversed;
+      return bgra ? HostFormat::kBGRA8 : HostFormat::kRGBA8;
     case Format::k_10_11_11:
     case Format::k_11_11_10:
+    case Format::k_16_16_16_16:
+      bgra = reversed;
       return HostFormat::kRGBA16;
     case Format::k_2_10_10_10:
+      bgra = reversed;
       return HostFormat::kRGB10A2;
     case Format::k_16:
       return HostFormat::kR16;
     case Format::k_16_16:
       return HostFormat::kRG16;
-    case Format::k_16_16_16_16:
-      return HostFormat::kRGBA16;
     case Format::k_16_FLOAT:
     case Format::k_16_EXPAND:
       return HostFormat::kR16F;
@@ -140,12 +141,14 @@ HostFormat GetHostFormat(u32 title_format, bool& bgra) {
     case Format::k_16_16_16_16_EXPAND:
     case Format::k_16_16_16_16_EDRAM:
     case Format::k_2_10_10_10_FLOAT_EDRAM:
+      bgra = reversed;
       return HostFormat::kRGBA16F;
     case Format::k_32_FLOAT:
       return HostFormat::kR32F;
     case Format::k_32_32_FLOAT:
       return HostFormat::kRG32F;
     case Format::k_32_32_32_32_FLOAT:
+      bgra = reversed;
       return HostFormat::kRGBA32F;
     case Format::k_DXT1:
       return HostFormat::kBC1;
