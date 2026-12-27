@@ -89,7 +89,7 @@ void ReportStaleIncludes(const fs::path& manifest_path,
       .threads = threads,
       .depfile = depfile,
       .extra_inputs = extra_inputs,
-      .sdk_version = REXGLUE_VERSION_FLOOR "-" REXGLUE_VERSION_CHANNEL,
+      .sdk_version = REXGLUE_VERSION_STRING,
       .tools = ctx.tools,
   };
   auto result = recompiler.Run(opts);
@@ -264,9 +264,8 @@ Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext&
       return BuildShaderCache(job, report);
     };
     auto shaders = BuildManifestShaders(
-        *summary.shaders, manifest_dir, REXGLUE_VERSION_FLOOR "-" REXGLUE_VERSION_CHANNEL,
-        rex::xenos::kShaderCacheFormat, rex::gpu::kHLSLTranslatorRevision, hooks,
-        ignore_stamp || ctx.generate_despite_errors);
+        *summary.shaders, manifest_dir, REXGLUE_VERSION_STRING, rex::xenos::kShaderCacheFormat,
+        rex::gpu::kHLSLTranslatorRevision, hooks, ignore_stamp || ctx.generate_despite_errors);
     if (!shaders) {
       return Err<void>(shaders.error());
     }

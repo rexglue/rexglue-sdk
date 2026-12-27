@@ -30,8 +30,8 @@ endfunction ()
 #                     [BYPRODUCTS <files...>]
 #                     [LISTS_RECORD <file>])
 # Runs the codegen tool as a build step. The tool writes the depfile into the build folder, and the
-# step reruns when a listed input of the depfile changes or when MAX_FILE_SIZE changes. SOURCES are
-# the generated files the step is ordered before. BYPRODUCTS are files the step writes that no
+# step reruns when a listed input of the depfile, MAX_FILE_SIZE or the SDK version changes. SOURCES
+# are the generated files the step is ordered before. BYPRODUCTS are files the step writes that no
 # target compiles, such as the shader cache objects, so that a deleted file reruns the step. The
 # step writes sources.cmake and shaders.cmake, which rexglue_project creates empty at configure when
 # they are missing. The files are configure dependencies, so a run that changes the list of sources
@@ -91,9 +91,16 @@ function (rexglue_add_codegen target_name)
   if (ARG_BYPRODUCTS)
     set(byproducts_option BYPRODUCTS ${ARG_BYPRODUCTS})
   endif ()
+  set(version_file "${CMAKE_CURRENT_BINARY_DIR}/${target_name}.version")
+  file(
+    GENERATE
+    OUTPUT "${version_file}"
+    CONTENT "${REXGLUE_VERSION_STRING}"
+  )
   add_custom_command(
     OUTPUT "${stamp}" "${source_list}" "${shader_list}" ${ARG_SOURCES} ${byproducts_option}
     COMMAND ${ARG_TOOL} codegen "${ARG_MANIFEST}" --depfile "${depfile}" ${size_option}
+    DEPENDS "${version_file}"
     DEPFILE "${depfile}"
     WORKING_DIRECTORY "${ARG_WORKING_DIRECTORY}"
     COMMENT "Generating recompiled code for ${target_name}"

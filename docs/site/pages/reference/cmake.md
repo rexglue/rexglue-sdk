@@ -54,7 +54,7 @@ rexglue_setup_target(
 target_link_libraries(foobar PRIVATE foobar_common)
 ```
 
-The first build runs `rexglue codegen`, which generates the C++ code and the list of generated files. CMake then configures the project again and compiles the code. Later builds run codegen only when one of its inputs changes.
+The first build runs `rexglue codegen`, which generates the C++ code and the list of generated files. CMake then configures the project again and compiles the code. Later builds run codegen only when one of its inputs or the SDK version changes.
 
 A project links one SDK target, `rex::sdk`, which includes all SDK libraries. The project functions link it for you.
 
