@@ -293,7 +293,7 @@ void BuildEntry(HostDevice& host, Shaders& shaders, PipelineData& manager_data,
       manager_data.cache_dirty = true;
     }
   } else {
-    entry.state = BuildState::kUnbuilt;
+    entry.state = host.IsLost() ? BuildState::kQueued : BuildState::kUnbuilt;
   }
   entry.pipeline = std::move(pipeline);
   manager_data.built.notify_all();
