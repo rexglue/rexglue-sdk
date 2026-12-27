@@ -11,6 +11,7 @@ set(REXGLUE_INSTALL_TARGETS
     rexppc
     rexxenos
     rexkernel
+    rexgpu-xd3d
     rexxam
     rexxbdm
     rexapp

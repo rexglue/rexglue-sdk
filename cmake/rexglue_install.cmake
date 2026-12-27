@@ -291,11 +291,16 @@ endif ()
 install(FILES thirdparty/inja/LICENSE DESTINATION ${_licenses}/inja)
 install(FILES thirdparty/excrypt/LICENSE DESTINATION ${_licenses}/excrypt)
 install(FILES thirdparty/spdlog/LICENSE DESTINATION ${_licenses}/spdlog)
+install(FILES thirdparty/NRI/LICENSE.txt DESTINATION ${_licenses}/NRI)
 install(FILES thirdparty/VulkanMemoryAllocator/LICENSE.txt
         DESTINATION ${_licenses}/VulkanMemoryAllocator
 )
 install(FILES thirdparty/Vulkan-Headers/LICENSE.md thirdparty/Vulkan-Headers/LICENSES/Apache-2.0.txt
               thirdparty/Vulkan-Headers/LICENSES/MIT.txt DESTINATION ${_licenses}/Vulkan-Headers
+)
+install(FILES thirdparty/D3D12MemoryAllocator/LICENSE.txt
+              thirdparty/D3D12MemoryAllocator/NOTICES.txt
+        DESTINATION ${_licenses}/D3D12MemoryAllocator
 )
 install(
   FILES docs/licenses/disasm/COPYING
@@ -304,6 +309,9 @@ install(
 )
 if (REXGLUE_ENABLE_TRACY)
   install(FILES thirdparty/tracy/LICENSE DESTINATION ${_licenses}/tracy)
+endif ()
+if (WIN32 AND REXGLUE_AGILITY_DIR)
+  install(FILES ${REXGLUE_AGILITY_LICENSE} DESTINATION ${_licenses}/AgilitySDK)
 endif ()
 install(FILES LICENSE DESTINATION ${_licenses})
 install(FILES thirdparty/inja/third_party/include/nlohmann/LICENSE.MIT
@@ -330,6 +338,26 @@ if (APPLE)
     FILES docs/licenses/MoltenVK/LICENSE
     DESTINATION ${_licenses}/MoltenVK
     CONFIGURATIONS Release
+  )
+endif ()
+
+# Install the NRI public headers. A project includes them as <NRI/NRI.h>, and NRI's own relative
+# includes work unchanged under that folder.
+install(
+  DIRECTORY thirdparty/NRI/Include/
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/NRI
+  FILES_MATCHING
+  PATTERN "*.h"
+  PATTERN "NRI.hlsl"
+  PATTERN "NRIAgilitySDK.h" EXCLUDE
+)
+
+# The Agility SDK runtime files and their license. A Windows project copies the runtime
+# files into the D3D12 folder beside its executable, which rexglue_configure_target does.
+set(REXGLUE_AGILITY_INSTALL_DIR ${CMAKE_INSTALL_DATADIR}/rexglue/agility)
+if (WIN32 AND REXGLUE_AGILITY_DIR)
+  install(FILES ${REXGLUE_AGILITY_DIR}/D3D12Core.dll ${REXGLUE_AGILITY_DIR}/d3d12SDKLayers.dll
+                ${REXGLUE_AGILITY_LICENSE} DESTINATION ${REXGLUE_AGILITY_INSTALL_DIR}
   )
 endif ()
 
@@ -432,6 +460,7 @@ install(
         ${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_library_folder_manifest.cmake
         ${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_stage_pdbs.cmake
         ${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_optimus.cpp.in
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_agility.cpp.in
         ${CMAKE_CURRENT_SOURCE_DIR}/cmake/rexglue_host_alloc_stub.cpp
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/rexglue
 )

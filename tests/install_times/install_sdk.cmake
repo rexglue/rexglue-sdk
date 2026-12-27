@@ -3,7 +3,7 @@
 # files with the same content. It needs every target built.
 # Run with cmake -DBUILD_DIR=<folder> -DCONFIG=<name> -DWORK_DIR=<folder> -P install_sdk.cmake
 
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.30)
 
 set(_twice "${WORK_DIR}/twice")
 set(_once "${WORK_DIR}/once")

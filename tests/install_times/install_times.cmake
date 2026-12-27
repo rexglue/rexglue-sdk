@@ -4,7 +4,7 @@
 # Run with cmake -DREXGLUE_ROOT=<root> -DWORK_DIR=<folder> -DGENERATOR=<name>
 # -DMAKE_PROGRAM=<path> -P install_times.cmake
 
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.30)
 
 set(_source "${WORK_DIR}/source")
 set(_staged "${WORK_DIR}/staged")

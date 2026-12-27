@@ -668,10 +668,50 @@ function (_rexglue_add_stage_step target_name dll_excludes)
   endif ()
 endfunction ()
 
-# Stages the listed module libraries of the executable. The modules load at runtime and are never
-# linked, so TARGET_RUNTIME_DLLS misses them. A module that is a linked SDK library, such as
-# rexkernel, is staged with those libraries and not here. On Linux and macOS, rexxam and rexxbdm are
-# staged without an entry in the list too, since a program that links rex::sdk links them.
+# Sets the two variables to the provider module targets and the installed import of each, in the
+# same order.
+function (_rexglue_get_staged_modules out_targets out_aliases)
+  set(${out_targets}
+      rexfilesystem
+      rexapu
+      rexhid
+      rexui
+      rexgpu
+      rexxam
+      rexxbdm
+      rexgpu-xenos-null
+      rexgpu-xenos-vulkan
+      rexgpu-xenos-d3d12
+      rexgpu-xd3d
+      rexapu-sdl3
+      rexhid-sdl3
+      rexui-sdl3
+      rexhid-xinput
+      PARENT_SCOPE
+  )
+  set(${out_aliases}
+      rex::filesystem
+      rex::apu
+      rex::hid
+      rex::ui
+      rex::gpu
+      rex::xam
+      rex::xbdm
+      rex::gpu-xenos-null
+      rex::gpu-xenos-vulkan
+      rex::gpu-xenos-d3d12
+      rex::gpu-xd3d
+      rex::apu-sdl3
+      rex::hid-sdl3
+      rex::ui-sdl3
+      rex::hid-xinput
+      PARENT_SCOPE
+  )
+endfunction ()
+
+# Stages every built provider module for the executable, from the in-tree
+# target when it exists and from the installed import otherwise. The modules load
+# at runtime and are never linked, so TARGET_RUNTIME_DLLS misses them.
 function (_rexglue_stage_modules out_var target_name)
   set(commands ${${out_var}})
   set(linked_names "")
@@ -758,12 +798,8 @@ endfunction ()
 function (_rexglue_check_copy_args unparsed missing no_copy library_folder excluded)
   if (unparsed)
     list(GET unparsed 0 rejected)
-    message(
-      FATAL_ERROR
-        "rexglue_configure_target: '${rejected}' is not accepted. The keywords "
-        "are NO_COPY, LIBRARY_FOLDER <name>, EXCLUDE <name>..., "
-        "REQUIRED_MODULES <module>..., SUPPORTED_DRIVERS <module>... and "
-        "ON_DEMAND_MODULES <module>..."
+    message(FATAL_ERROR "rexglue_configure_target: '${rejected}' is not accepted. The keywords "
+                        "are NO_COPY, NO_AGILITY_SDK, LIBRARY_FOLDER <name> and EXCLUDE <name>..."
     )
   endif ()
   if ("LIBRARY_FOLDER" IN_LIST missing)
@@ -847,10 +883,54 @@ function (_rexglue_link_library_folder target_name library_folder)
   _rexglue_add_runtime_file(${target_name} "${library_folder}.manifest")
 endfunction ()
 
-# rexglue_configure_target(<target> [NO_COPY] [LIBRARY_FOLDER <name>] [EXCLUDE <name>...]
-#                          REQUIRED_MODULES <module>... [SUPPORTED_DRIVERS <module>...]
-#                          [ON_DEMAND_MODULES <module>...])
-#   - Host application
+# Gives a Windows host the Agility SDK: the D3D12SDKVersion and D3D12SDKPath exports, which make the
+# Direct3D 12 runtime load D3D12Core.dll from the D3D12 folder in the folder of the runtime files,
+# and that folder with D3D12Core.dll, plus d3d12SDKLayers.dll for Debug. It applies when the
+# Direct3D 12 driver module or the XD3D renderer exists and is not excluded. With no_copy the
+# exports apply, and the host must put the files in the folder itself.
+function (_rexglue_add_agility_sdk target_name no_copy excluded)
+  set(agility_subdir D3D12)
+  get_target_property(library_folder ${target_name} REXGLUE_LIBRARY_FOLDER)
+  if (library_folder)
+    set(agility_subdir "${library_folder}/D3D12")
+  endif ()
+  string(REPLACE "/" "\\\\" agility_path "${agility_subdir}")
+  if (NOT WIN32 OR NOT REXGLUE_AGILITY_DIR)
+    return()
+  endif ()
+  set(uses_d3d12 FALSE)
+  foreach (name IN ITEMS gpu-xenos-d3d12 gpu-xd3d)
+    if (NOT "rex${name}" IN_LIST excluded AND (TARGET rex${name} OR TARGET rex::${name}))
+      set(uses_d3d12 TRUE)
+    endif ()
+  endforeach ()
+  if (NOT uses_d3d12)
+    return()
+  endif ()
+
+  set(agility_source "${CMAKE_CURRENT_BINARY_DIR}/${target_name}_agility.cpp")
+  configure_file(
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rexglue_agility.cpp.in" "${agility_source}" @ONLY
+  )
+  target_sources(${target_name} PRIVATE "${agility_source}")
+  if (no_copy)
+    return()
+  endif ()
+
+  set(agility_destination "$<TARGET_FILE_DIR:${target_name}>/${agility_subdir}")
+  add_custom_command(
+    TARGET ${target_name}
+    POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${agility_destination}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REXGLUE_AGILITY_DIR}/D3D12Core.dll"
+            "$<$<CONFIG:Debug>:${REXGLUE_AGILITY_DIR}/d3d12SDKLayers.dll>" "${agility_destination}"
+    COMMENT "Copying the Agility SDK for ${target_name}"
+    COMMAND_EXPAND_LISTS VERBATIM
+  )
+endfunction ()
+
+# rexglue_configure_target(<target> [NO_COPY] [NO_AGILITY_SDK] [LIBRARY_FOLDER <name>]
+#                          [EXCLUDE <name>...]) - Host application
 # It adds
 #   - Build-config define for the version stamp
 #   - $ORIGIN RPATH on UNIX so the host finds librexkernel.so next to itself, and in the install
@@ -861,36 +941,26 @@ endfunction ()
 #     colocate with the host (see rexglue_configure_module_target), so this single copy handles
 #     them transitively. A build of the host builds the listed modules.
 # Keywords:
-#   NO_COPY           Copies nothing. The RPATH, the defines, the allocator and the optimus source
-#                     still apply, and a build of the host still builds the listed modules.
+#   NO_COPY           Copies nothing. The RPATH, the defines, the allocator, the optimus source
+#                     and the Agility SDK exports apply, and a build of the host still builds the
+#                     modules. On Windows the host then puts D3D12Core.dll in its D3D12 folder
+#                     itself.
+#   NO_AGILITY_SDK    Leaves out the Agility SDK exports and the D3D12 folder, for a host that
+#                     manages the Agility SDK itself. The host then uses the system runtime of
+#                     Direct3D 12 unless it exports D3D12SDKVersion and D3D12SDKPath on its own.
 #   LIBRARY_FOLDER <name>
 #                     Copies to the folder <name> in the executable folder, and makes the executable
 #                     load its libraries from there. The DLL modules of the title go there too. An
 #                     APK has one library folder, so Android ignores it. NO_COPY with LIBRARY_FOLDER
 #                     is an error.
-#   EXCLUDE <name>... Skips the named items. A name is a linked SDK library (rexbase, rexppc,
-#                     rexkernel, rexapp, TracyClient) or SDL3. A module is left out of the module
-#                     list instead. NO_COPY with EXCLUDE is an error.
-#   REQUIRED_MODULES <module>...
-#                     Modules that start with the program. A missing one fails the start. The list
-#                     is required.
-#   SUPPORTED_DRIVERS <module>...
-#                     Modules that a system starts when they serve its driver interface, in list
-#                     order.
-#   ON_DEMAND_MODULES <module>...
-#                     Modules that are copied and start only by name.
-# A <module> is a module target, such as rex::gpu, or a name that rexglue_add_module added before
-# this call. A driver or a module on demand that does not support the platform is left out.
+#   EXCLUDE <name>... Skips the named items. A name is a provider module target (rexfilesystem,
+#                     rexapu, rexhid, rexui, rexgpu, rexxam, rexxbdm, rexgpu-xenos-null,
+#                     rexgpu-xenos-vulkan, rexgpu-xenos-d3d12, rexgpu-xd3d, rexapu-sdl3,
+#                     rexhid-sdl3, rexui-sdl3, rexhid-xinput), a linked SDK library (rexbase,
+#                     rexppc, rexkernel, rexapp, TracyClient) or SDL3. A name of another platform
+#                     is accepted and ignored. NO_COPY with EXCLUDE is an error.
 function (rexglue_configure_target target_name)
-  _rexglue_configure_target(rexglue_configure_target ${target_name} ${ARGN})
-endfunction ()
-
-# The body of rexglue_configure_target. caller is the command the project called.
-function (_rexglue_configure_target caller target_name)
-  cmake_parse_arguments(
-    PARSE_ARGV 2 ARG "NO_COPY" "LIBRARY_FOLDER"
-    "EXCLUDE;REQUIRED_MODULES;SUPPORTED_DRIVERS;ON_DEMAND_MODULES"
-  )
+  cmake_parse_arguments(PARSE_ARGV 1 ARG "NO_COPY;NO_AGILITY_SDK" "LIBRARY_FOLDER" "EXCLUDE")
   rexglue_check_stdlib()
   _rexglue_check_copy_args(
     "${ARG_UNPARSED_ARGUMENTS}" "${ARG_KEYWORDS_MISSING_VALUES}" "${ARG_NO_COPY}"
@@ -942,6 +1012,11 @@ function (_rexglue_configure_target caller target_name)
     if (library_folder)
       _rexglue_link_library_folder(${target_name} ${library_folder})
     endif ()
+  endif ()
+
+  _rexglue_register_host(${target_name} ${ARG_NO_COPY})
+  if (NOT ARG_NO_AGILITY_SDK)
+    _rexglue_add_agility_sdk(${target_name} "${ARG_NO_COPY}" "${ARG_EXCLUDE}")
   endif ()
 
   if (NOT ARG_NO_COPY)
