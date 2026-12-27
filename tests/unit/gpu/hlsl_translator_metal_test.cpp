@@ -64,6 +64,12 @@ REX_TEST_CASE("A vertex shader ends with the struct end and the vertex function 
                                "float4 oPos [[position, invariant]];",
                                "float4 oTexCoord0 [[user(TEXCOORD0)]];",
                                "float4 oColor1 [[user(COLOR1)]];",
+                               "};",
+                               "struct rexVertexPointOutput",
+                               "{",
+                               "float4 oPos [[position, invariant]];",
+                               "float4 oTexCoord0 [[user(TEXCOORD0)]];",
+                               "float4 oColor1 [[user(COLOR1)]];",
                                "float oPointSize [[point_size]];",
                                "};",
                                "vertex rexVertexOutput shaderMain(",
@@ -75,12 +81,27 @@ REX_TEST_CASE("A vertex shader ends with the struct end and the vertex function 
                                "program.g_PushConstants = pushConstants;",
                                "rexVertexOutput output;",
                                "rexProgram::rexPointSizeOutput pointSize;",
+                               "return output;",
+                               "}",
+                               "vertex rexVertexPointOutput shaderMainPoints(",
+                               "uint iVertexIndex [[vertex_id]],",
+                               "constant PushConstants& pushConstants [[buffer(0)]]",
+                               ")",
+                               "{",
+                               "rexProgram program;",
+                               "program.g_PushConstants = pushConstants;",
+                               "rexVertexPointOutput output;",
+                               "rexProgram::rexPointSizeOutput pointSize;",
                                "output.oPointSize = pointSize.size;",
                                "return output;",
                                "}",
                                "#endif"}));
-  CHECK_HAS(emitted.text, "\tprogram.main(iVertexIndex, output.oPos, output.oTexCoord0, ");
-  CHECK_HAS(emitted.text, ", output.oColor1, pointSize);\n");
+  CHECK(CountText(emitted.text, "\tprogram.main(iVertexIndex, output.oPos, output.oTexCoord0, ") ==
+        2);
+  CHECK(CountText(emitted.text, ", output.oColor1, pointSize);\n") == 2);
+  // Only the function for points has the point size among its outputs.
+  CHECK(CountText(emitted.text, "[[point_size]]") == 1);
+  CHECK(CountText(emitted.text, "output.oPointSize = pointSize.size;") == 1);
   // A shader without a texture instruction takes no heap.
   CHECK_LACKS(emitted.text, "HeapBuffer");
   CHECK_LACKS(emitted.text, "rexVertexInput");
@@ -150,6 +171,36 @@ REX_TEST_CASE("The Metal function takes its name and its buffers from the layout
        "const device rexSamplerHeapBuffer& samplerHeap [[buffer(12)]],",
        "const device rexExactTexture2DArrayHeapBuffer& exactTexture2DArrayHeap [[buffer(20)]]"}));
   CHECK_LACKS(emitted.text, "shaderMain");
+}
+
+REX_TEST_CASE("The point function of a Metal vertex shader takes its name from the layout",
+              "[gpu][shader][hlsl]") {
+  ShaderBindingLayout layout = MakeTestLayout();
+  layout.metal.entry = "titleMain";
+  layout.metal.point_entry = "titlePoints";
+  const Emitted named = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+  REQUIRE(named.ok);
+  CHECK(InOrder(named.text,
+                {"struct rexVertexOutput", "struct rexVertexPointOutput",
+                 "vertex rexVertexOutput titleMain(", "vertex rexVertexPointOutput titlePoints("}));
+  CHECK_LACKS(named.text, "shaderMain");
+
+  // An empty name leaves the function and its outputs out.
+  layout.metal.point_entry.clear();
+  const Emitted single = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+  REQUIRE(single.ok);
+  CHECK_HAS(single.text, "vertex rexVertexOutput titleMain(");
+  CHECK(CountText(single.text, "\nvertex ") == 1);
+  CHECK_LACKS(single.text, "rexVertexPointOutput");
+  CHECK_LACKS(single.text, "[[point_size]]");
+  CHECK_HAS(single.text, "\trexProgram::rexPointSizeOutput pointSize;\n");
+
+  // A pixel shader has one function.
+  const Emitted pixel = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Pixel(), MakeTestLayout());
+  REQUIRE(pixel.ok);
+  CHECK(CountText(pixel.text, "\nfragment ") == 1);
+  CHECK_LACKS(pixel.text, "shaderMainPoints");
+  CHECK_LACKS(pixel.text, "pointSize");
 }
 
 REX_TEST_CASE("The reference header opens the struct of the Metal dialect before its first name",

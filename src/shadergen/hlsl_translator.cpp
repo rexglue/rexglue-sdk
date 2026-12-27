@@ -1484,30 +1484,45 @@ std::string HLSLShaderTranslator::RenderMetalEntry(
   };
   const std::string_view input_struct = is_pixel_ ? "rexPixelInput" : "rexVertexInput";
   const std::string_view output_struct = is_pixel_ ? "rexPixelOutput" : "rexVertexOutput";
+  const std::string_view point_output_struct = "rexVertexPointOutput";
+  const std::string_view point_size_name = "oPointSize";
   bool has_inputs = false;
   bool has_outputs = false;
+  bool has_point_size = false;
   for (const MetalStageValue& value : values) {
+    if (value.name == point_size_name) {
+      has_point_size = true;
+      continue;
+    }
     has_inputs |= value.is_member && !value.is_output;
     has_outputs |= value.is_member && value.is_output;
   }
+  const bool has_point_entry = has_point_size && !metal.point_entry.empty();
 
   add("");
   add("#ifdef __METAL_VERSION__");
   // The end of the struct rexProgram, which the header opens.
   add("};");
-  for (const bool is_output : {false, true}) {
-    if (!(is_output ? has_outputs : has_inputs)) {
-      continue;
-    }
+  const auto add_struct = [&](std::string_view name, bool is_output, bool with_point_size) {
     add("");
-    add(std::format("struct {}", is_output ? output_struct : input_struct));
+    add(std::format("struct {}", name));
     add("{");
     for (const MetalStageValue& value : values) {
-      if (value.is_member && value.is_output == is_output) {
+      if (value.is_member && value.is_output == is_output &&
+          (with_point_size || value.name != point_size_name)) {
         add(std::format("\t{} {} [[{}]];", value.type, value.name, value.attribute));
       }
     }
     add("};");
+  };
+  if (has_inputs) {
+    add_struct(input_struct, false, false);
+  }
+  if (has_outputs) {
+    add_struct(output_struct, true, false);
+  }
+  if (has_point_entry) {
+    add_struct(point_output_struct, true, true);
   }
 
   std::vector<std::string> parameters;
@@ -1550,27 +1565,10 @@ std::string HLSLShaderTranslator::RenderMetalEntry(
              "g_ExactTexture2DArrayDescriptorHeap", metal.exact_texture_2d_array_heap);
   }
 
-  add("");
-  add(std::format("{} {} {}(", is_pixel_ ? "fragment" : "vertex",
-                  has_outputs ? output_struct : std::string_view("void"), metal.entry));
-  for (size_t i = 0; i < parameters.size(); ++i) {
-    add(std::format("\t{}{}", parameters[i], i + 1 == parameters.size() ? "" : ","));
-  }
-  add(")");
-  add("{");
-  add("\trexProgram program;");
-  for (const std::string& assignment : assignments) {
-    add("\t" + assignment);
-  }
-  if (has_outputs) {
-    add(std::format("\t{} output;", output_struct));
-  }
   std::string arguments;
-  bool has_point_size = false;
   for (const MetalStageValue& value : values) {
     arguments += arguments.empty() ? "" : ", ";
-    if (value.name == "oPointSize") {
-      has_point_size = true;
+    if (value.name == point_size_name) {
       arguments += "pointSize";
     } else if (value.is_member) {
       arguments += std::format("{}.{}", value.is_output ? "output" : "input", value.name);
@@ -1578,17 +1576,39 @@ std::string HLSLShaderTranslator::RenderMetalEntry(
       arguments += value.name;
     }
   }
-  if (has_point_size) {
-    add("\trexProgram::rexPointSizeOutput pointSize;");
+  const auto add_function = [&](std::string_view name, std::string_view result,
+                                bool with_point_size) {
+    add("");
+    add(std::format("{} {} {}(", is_pixel_ ? "fragment" : "vertex",
+                    result.empty() ? std::string_view("void") : result, name));
+    for (size_t i = 0; i < parameters.size(); ++i) {
+      add(std::format("\t{}{}", parameters[i], i + 1 == parameters.size() ? "" : ","));
+    }
+    add(")");
+    add("{");
+    add("\trexProgram program;");
+    for (const std::string& assignment : assignments) {
+      add("\t" + assignment);
+    }
+    if (!result.empty()) {
+      add(std::format("\t{} output;", result));
+    }
+    if (has_point_size) {
+      add("\trexProgram::rexPointSizeOutput pointSize;");
+    }
+    add(std::format("\tprogram.main({});", arguments));
+    if (with_point_size) {
+      add(std::format("\toutput.{} = pointSize.size;", point_size_name));
+    }
+    if (!result.empty()) {
+      add("\treturn output;");
+    }
+    add("}");
+  };
+  add_function(metal.entry, has_outputs ? output_struct : std::string_view(), false);
+  if (has_point_entry) {
+    add_function(metal.point_entry, point_output_struct, true);
   }
-  add(std::format("\tprogram.main({});", arguments));
-  if (has_point_size) {
-    add("\toutput.oPointSize = pointSize.size;");
-  }
-  if (has_outputs) {
-    add("\treturn output;");
-  }
-  add("}");
   add("#endif");
   return out;
 }

@@ -104,7 +104,9 @@ const SubKeys& GetConstantBlockKeys() {
 
 const SubKeys& GetMetalKeys() {
   static const SubKeys kKeys = {
-      {"entry", "The name of the vertex or fragment function of a shader."},
+      {"entry",
+       "The name of the vertex or fragment function of a shader. The vertex function writes no "
+       "point size, so a pipeline of any primitive topology class takes it."},
       {"address_buffer",
        "The buffer index of the three 64 bit addresses of the constant blocks, in the order "
        "vertex, pixel, shared."},
@@ -121,6 +123,9 @@ const SubKeys& GetMetalKeys() {
       {"exact_texture_cube_heap",
        "The buffer index of the heap of cube integer views, each a 2D array of six faces."},
       {"exact_texture_2d_array_heap", "The buffer index of the heap of 2D array integer views."},
+      {"point_entry",
+       "The name of the second function of a vertex shader, which also writes the point size. A "
+       "pipeline that draws points takes it. Empty leaves the function out."},
   };
   return kKeys;
 }
@@ -620,13 +625,25 @@ Result<void> ReadMetal(const toml::table& root, ShaderBindingLayout& layout) {
   REX_TRY_VOID(CheckKeys(*table, context, keys));
   rex::xenos::MetalBindings& metal = layout.metal;
   REX_TRY_VOID(ReadString(*table, "entry", context, metal.entry));
-  const bool is_identifier =
-      !metal.entry.empty() && !std::isdigit(static_cast<unsigned char>(metal.entry[0])) &&
-      std::all_of(metal.entry.begin(), metal.entry.end(),
-                  [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; });
-  if (!is_identifier || metal.entry == "main") {
+  REX_TRY_VOID(ReadString(*table, "point_entry", context, metal.point_entry));
+  const auto is_function_name = [](const std::string& name) {
+    return !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0])) && name != "main" &&
+           std::all_of(name.begin(), name.end(), [](char c) {
+             return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+           });
+  };
+  if (!is_function_name(metal.entry)) {
     return Fail(std::format("{}'entry' must be an identifier other than main, not '{}'", context,
                             metal.entry));
+  }
+  if (!metal.point_entry.empty() && !is_function_name(metal.point_entry)) {
+    return Fail(
+        std::format("{}'point_entry' must be empty or an identifier other than main, not "
+                    "'{}'",
+                    context, metal.point_entry));
+  }
+  if (metal.point_entry == metal.entry) {
+    return Fail(std::format("{}'entry' and 'point_entry' are both '{}'", context, metal.entry));
   }
   for (size_t i = 0; i < kMetalBufferMembers.size(); ++i) {
     const std::string_view key = keys[i + 1].name;
@@ -1679,6 +1696,7 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
       for (const auto member : kMetalBufferMembers) {
         values.push_back(std::to_string(reference.metal.*member));
       }
+      values.push_back(Quote(reference.metal.point_entry));
       AddEntry(out, "[metal]", GetMetalKeys(), values, true);
       out += '\n';
     };

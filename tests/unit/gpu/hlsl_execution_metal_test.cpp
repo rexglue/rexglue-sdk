@@ -213,7 +213,118 @@ class MetalStageRunner {
   std::vector<rex::u8> position_library_;
 };
 
+/** One primitive of DrawCoverage and the point sizes of its draw, the shared ones in 1/8 pixel. */
+struct CoverageDraw {
+  rex::test::HLSLTopology topology = rex::test::HLSLTopology::kPointList;
+  std::vector<Float4> positions;
+  u32 default_size = rex::test::kOnePixelPointSize;
+  u32 minimum_size = 0;
+  u32 maximum_size = 0;
+  /** The size in pixels that the vertex shader writes, when it writes one. */
+  rex::f32 written_size = 0.0f;
+};
+
+constexpr u32 kCoverageTargetSize = 32;
+
+/**
+ * Draws one primitive into a square target with a translated vertex shader, which moves vertex
+ * element 0 to the position, and a fragment function of the test.
+ *
+ * @param writes_size The vertex shader writes component x of float constant 0 as its point size.
+ * @return The count of the pixels the primitive covers.
+ */
+u32 DrawCoverage(bool writes_size, const CoverageDraw& draw) {
+  const rex::xenos::ShaderBindingLayout layout = shader_test::MakeTestLayout();
+  rex::test::HLSLMetalDevice device(layout);
+  rex::test::HLSLMetalCompiler compiler(layout);
+  shader_test::Fixture vertex_fixture;
+  vertex_fixture.elements = {{rex::xenos::ShaderUsage::kPosition, 0, 1}};
+  shader_test::VtxFetchFields fetch;
+  fetch.destination = 1;
+  Program vertex_program;
+  vertex_program.AddBody(fetch);
+  vertex_program.AddBody(rex::test::MakeMove(62, true, 1, true));
+  if (writes_size) {
+    // Export register 63 is the point size.
+    vertex_program.AddBody(rex::test::MakeMove(63, true, 0, false, 0b0001));
+    vertex_program.Add(shader_test::Exec(0, 3, shader_test::Sequence({true, false, false}), true));
+  } else {
+    vertex_program.Add(shader_test::Exec(0, 2, shader_test::Sequence({true, false}), true));
+  }
+  const std::vector<rex::u8> vertex_library =
+      compiler.Compile(rex::test::TranslateHLSL(vertex_program, vertex_fixture, layout),
+                       ShaderContainerType::kVertex);
+  const std::vector<rex::u8> pixel_library =
+      compiler.Compile(std::format("#include <metal_stdlib>\nusing namespace metal;\n"
+                                   "fragment float4 {}()\n{{\n\treturn float4(1.0);\n}}\n",
+                                   layout.metal.entry),
+                       ShaderContainerType::kPixel);
+
+  rex::test::HLSLVertexInput input;
+  input.bytes.resize(sizeof(Float4) * draw.positions.size());
+  std::memcpy(input.bytes.data(), draw.positions.data(), input.bytes.size());
+  rex::test::HLSLSharedConstants shared(layout);
+  shared.Set("g_VertexIndexMax", u32{0xFFFFFF});
+  shared.Set("g_PointSize", draw.default_size);
+  shared.Set("g_PointSizeMin", draw.minimum_size);
+  shared.Set("g_PointSizeMax", draw.maximum_size);
+
+  rex::test::HLSLRun run;
+  run.vertex_shader = vertex_library;
+  run.pixel_shader = pixel_library;
+  run.topology = draw.topology;
+  run.vertex_inputs.push_back(std::move(input));
+  rex::test::HLSLDraw& entry = run.draws.emplace_back();
+  entry.vertex_constants = {{draw.written_size, 0.0f, 0.0f, 0.0f}};
+  entry.shared_constants = shared.GetBytes();
+  entry.vertex_count = static_cast<u32>(draw.positions.size());
+  const std::vector<Float4> pixels =
+      device.RunPixels(run, kCoverageTargetSize, kCoverageTargetSize);
+  constexpr Float4 kNotWritten = {rex::test::kHLSLClearValue, rex::test::kHLSLClearValue,
+                                  rex::test::kHLSLClearValue, rex::test::kHLSLClearValue};
+  u32 covered = 0;
+  for (const Float4& pixel : pixels) {
+    covered += GetBits(pixel) != GetBits(kNotWritten);
+  }
+  return covered;
+}
+
 }  // namespace
+
+REX_TEST_CASE("The point function of a Metal vertex shader gives a point its size",
+              "[gpu][hlsl][metal]") {
+  // A point at the middle of the target, where four pixels meet, covers its size squared.
+  CoverageDraw draw;
+  draw.positions = {{0.0f, 0.0f, 0.0f, 1.0f}};
+  for (const u32 size : {2u, 6u, 20u}) {
+    CAPTURE(size);
+    draw.default_size = 8 * size;
+    CHECK(DrawCoverage(false, draw) == size * size);
+  }
+  // A size the shader writes replaces the one of the draw, within the limits of the draw.
+  draw.default_size = 8 * 2;
+  draw.written_size = 10.0f;
+  draw.maximum_size = 8 * 16;
+  CHECK(DrawCoverage(true, draw) == 10 * 10);
+  draw.maximum_size = 8 * 4;
+  CHECK(DrawCoverage(true, draw) == 4 * 4);
+  draw.minimum_size = 8 * 12;
+  draw.maximum_size = 8 * 16;
+  CHECK(DrawCoverage(true, draw) == 12 * 12);
+}
+
+REX_TEST_CASE("The first function of a Metal vertex shader draws in a triangle pipeline",
+              "[gpu][hlsl][metal]") {
+  // One triangle over the whole target, in a pipeline of the triangle topology class.
+  CoverageDraw draw;
+  draw.topology = rex::test::HLSLTopology::kTriangleList;
+  draw.positions = {
+      {-1.0f, -1.0f, 0.0f, 1.0f}, {3.0f, -1.0f, 0.0f, 1.0f}, {-1.0f, 3.0f, 0.0f, 1.0f}};
+  for (const bool writes_size : {false, true}) {
+    CAPTURE(writes_size);
+    CHECK(DrawCoverage(writes_size, draw) == kCoverageTargetSize * kCoverageTargetSize);
+  }
+}
 
 REX_TEST_CASE("A fast mad of a Metal library gives the product and the sum in both stages",
               "[gpu][hlsl][metal]") {

@@ -39,7 +39,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 29;
+inline constexpr u32 kHLSLTranslatorRevision = 30;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -53,7 +53,10 @@ inline constexpr u32 kHLSLTranslatorRevision = 29;
  * `main` and adds the vertex or fragment function named by `metal.entry` of the layout. The
  * function takes `PushConstants` as a constant buffer and each heap the shader reads as an
  * argument buffer, at the buffer indexes of the layout, fills the members and calls `main`. A
- * vertex input is the attribute at its location. For Metal the header provides the macros
+ * vertex input is the attribute at its location. A vertex shader has a second function, named by
+ * `metal.point_entry`, with the same parameters and the point size as one more output. The first
+ * function has no point size output, which only a pipeline that draws points accepts once it
+ * names its primitive topology class. For Metal the header provides the macros
  * `REX_OUT(type)`, `REX_LOOP`, `REX_NOINLINE` and `REX_TABLE`, which the file uses in place of the
  * HLSL spellings, the heap types `rexTexture2DHeapBuffer`, `rexTexture3DHeapBuffer`,
  * `rexTextureCubeHeapBuffer`, `rexTexture2DArrayHeapBuffer`, `rexSamplerHeapBuffer` and the ones
@@ -155,7 +158,8 @@ inline constexpr u32 kHLSLTranslatorRevision = 29;
  * output PSIZE on Direct3D 12. It is the member of the struct `rexPointSizeOutput`, the parameter
  * after the interpolators. It starts as `g_PointSize`. A size
  * the shader writes replaces it within `g_PointSizeMin` and `g_PointSizeMax`, by the steps of
- * point_size_code.h.
+ * point_size_code.h. On Metal it is the output `[[point_size]]` of the function named by
+ * `metal.point_entry`.
  *
  * Control flow is emitted as `if`, `else` and `for` when the jumps and loops of the shader nest.
  * Any other shape runs in a loop over a switch on a program counter, with the same results. A
@@ -740,7 +744,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   [[nodiscard]] std::string BuildFile();
   /**
    * The text that ends the struct of the Metal dialect and the vertex or fragment function, which
-   * fills the struct from its parameters and calls main.
+   * fills the struct from its parameters and calls main. A vertex shader gets the function with
+   * the point size output after it.
    */
   [[nodiscard]] std::string RenderMetalEntry(const std::vector<MetalStageValue>& values) const;
 

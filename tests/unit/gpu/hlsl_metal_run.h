@@ -112,8 +112,9 @@ struct MetalDraw {
 struct MetalDrawRun {
   std::span<const rex::u8> vertex_library;
   std::span<const rex::u8> pixel_library;
-  /** The name of the function in both libraries. */
-  std::string entry;
+  /** The name of the function in each library. */
+  std::string vertex_entry;
+  std::string pixel_entry;
   /** The buffer index of the three addresses in both stages. */
   rex::u32 address_buffer = 0;
   bool is_triangle_list = false;
@@ -144,8 +145,8 @@ struct MetalDrawResult {
 
 /**
  * Draws every draw of a run into one RGBA32Float target on the default Metal device and reads the
- * target back. Vertex buffers take the buffer indexes from 30 down. On a host other than an Apple
- * one the result is unsupported.
+ * target back. The pipeline names the primitive topology class of its draws. Vertex buffers take
+ * the buffer indexes from 30 down. On a host other than an Apple one the result is unsupported.
  */
 #ifdef __APPLE__
 MetalDrawResult RunMetalDraws(const MetalDrawRun& run);
@@ -183,9 +184,12 @@ class HLSLMetalDevice {
     MetalDrawRun metal;
     metal.vertex_library = run.vertex_shader;
     metal.pixel_library = run.pixel_shader;
-    metal.entry = layout_.metal.entry;
-    metal.address_buffer = layout_.metal.address_buffer;
     metal.is_triangle_list = run.topology == HLSLTopology::kTriangleList;
+    // Only the point function of a vertex shader writes the point size.
+    metal.vertex_entry = metal.is_triangle_list ? layout_.metal.entry : layout_.metal.point_entry;
+    REQUIRE(!metal.vertex_entry.empty());
+    metal.pixel_entry = layout_.metal.entry;
+    metal.address_buffer = layout_.metal.address_buffer;
     for (const HLSLVertexInput& input : run.vertex_inputs) {
       const rex::xenos::VertexInputBinding* binding =
           layout_.FindVertexInput(0, input.usage, input.usage_index);

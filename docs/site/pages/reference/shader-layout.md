@@ -445,6 +445,17 @@ Every vertex shader outputs a point size in pixels after the interpolators. The 
 
 Direct3D 12 draws every point as one pixel. If a draw needs larger points, your renderer expands them.
 
+On Metal, the library of each vertex shader holds two functions. Both run the same shader and take the same arguments. Only the second one has the point size among its outputs, as `[[point_size]]`.
+
+| Function | Key of `[metal]` | Point size | Use it for |
+|---|---|---|---|
+| `shaderMain` | `entry` | Not written | Triangles and lines |
+| `shaderMainPoints` | `point_entry` | Written | Point lists |
+
+Metal refuses a pipeline whose `inputPrimitiveTopology` is the triangle or line class if its vertex function writes a point size. The first function fits a pipeline of every topology class, and one that names no class. A point drawn with the first function has no defined size.
+
+If your renderer draws no points with Metal, set `point_entry = ""`. The libraries then hold the first function only, which makes each vertex shader library about half as large.
+
 ## Alpha Test
 
 The Xbox 360 GPU has an alpha test, which discards pixels by their alpha value. Direct3D 12 and Vulkan have no such test. With `alpha_test`, each pixel shader that writes the first color output does the test at its end. It compares the alpha of that output with `g_AlphaTestReference` and discards the pixel when the test fails.

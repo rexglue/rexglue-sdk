@@ -464,7 +464,7 @@ struct MetalCompileArguments {
  * constant struct. Each heap is an argument buffer that holds one array of textures or samplers.
  */
 struct MetalBindings {
-  /** The name of the vertex or fragment function. */
+  /** The name of the vertex or fragment function. The vertex function writes no point size. */
   std::string entry = "shaderMain";
   /** The buffer index of the addresses of the constant blocks. */
   u32 address_buffer = 0;
@@ -480,6 +480,11 @@ struct MetalBindings {
   u32 exact_texture_3d_heap = 7;
   u32 exact_texture_cube_heap = 8;
   u32 exact_texture_2d_array_heap = 9;
+  /**
+   * The name of the second function of a vertex shader, which also writes the point size. Empty
+   * leaves the function out.
+   */
+  std::string point_entry = "shaderMainPoints";
 
   bool operator==(const MetalBindings&) const = default;
 };

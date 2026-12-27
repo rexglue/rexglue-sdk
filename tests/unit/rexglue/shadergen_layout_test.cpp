@@ -551,20 +551,35 @@ REX_TEST_CASE("The metal table names the function and the buffers of a Metal sha
   CHECK(reference.exact_texture_3d_heap == 7);
   CHECK(reference.exact_texture_cube_heap == 8);
   CHECK(reference.exact_texture_2d_array_heap == 9);
+  CHECK(reference.point_entry == "shaderMainPoints");
 
   auto layout = rexglue::cli::ParseShaderBindingLayout(
-      "[metal]\nentry = \"titleMain\"\naddress_buffer = 12\nsampler_heap = 30\n");
+      "[metal]\nentry = \"titleMain\"\naddress_buffer = 12\nsampler_heap = 30\n"
+      "point_entry = \"titlePoints\"\n");
   REQUIRE(layout);
   rex::xenos::MetalBindings expected = reference;
   expected.entry = "titleMain";
   expected.address_buffer = 12;
   expected.sampler_heap = 30;
+  expected.point_entry = "titlePoints";
   CHECK(layout->metal == expected);
+
+  auto no_points = rexglue::cli::ParseShaderBindingLayout("[metal]\npoint_entry = \"\"\n");
+  REQUIRE(no_points);
+  CHECK(no_points->metal.point_entry.empty());
+  CHECK(no_points->metal.entry == "shaderMain");
 
   const std::pair<const char*, const char*> errors[] = {
       {"[metal]\nentry = \"main\"\n", "[metal] 'entry' must be an identifier other than main"},
       {"[metal]\nentry = \"9lives\"\n", "not '9lives'"},
       {"[metal]\nentry = \"\"\n", "[metal] 'entry' must be an identifier"},
+      {"[metal]\npoint_entry = \"main\"\n",
+       "[metal] 'point_entry' must be empty or an identifier other than main"},
+      {"[metal]\npoint_entry = \"two words\"\n", "not 'two words'"},
+      {"[metal]\npoint_entry = \"shaderMain\"\n",
+       "[metal] 'entry' and 'point_entry' are both 'shaderMain'"},
+      {"[metal]\nentry = \"shaderMainPoints\"\n",
+       "[metal] 'entry' and 'point_entry' are both 'shaderMainPoints'"},
       {"[metal]\naddress_buffer = 31\n", "[metal] 'address_buffer' must be at most 30, not 31"},
       {"[metal]\ntexture_3d_heap = 0\n",
        "[metal] 'address_buffer' and 'texture_3d_heap' are both buffer 0"},

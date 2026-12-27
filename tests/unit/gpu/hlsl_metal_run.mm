@@ -97,12 +97,12 @@ MetalDrawResult RunMetalDraws(const MetalDrawRun& run) {
     }
 
     id<MTLFunction> vertex_function =
-        LoadFunction(device, run.vertex_library, run.entry, result.error);
+        LoadFunction(device, run.vertex_library, run.vertex_entry, result.error);
     if (!vertex_function) {
       return result;
     }
     id<MTLFunction> pixel_function =
-        LoadFunction(device, run.pixel_library, run.entry, result.error);
+        LoadFunction(device, run.pixel_library, run.pixel_entry, result.error);
     if (!pixel_function) {
       return result;
     }
