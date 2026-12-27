@@ -38,6 +38,13 @@ HostFormat GetHostFormat(u32 title_format, bool& bgra);
  * is signed, or `format` without such a format.
  */
 nri::Format GetSampledFormat(u32 title_format, nri::Format format);
+/**
+ * Returns the sRGB format for a sampled view when every color component that the title format
+ * selects has the gamma sign mode, or `format` without such a format.
+ */
+nri::Format GetLinearFormat(u32 title_format, nri::Format format);
+/** Returns true when a view of `format` gives the values that the title format selects. */
+bool HasTitleValues(u32 title_format, nri::Format format);
 nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format);
 nri::BlendFactor GetNRIBlendFactor(xenos::BlendFactor factor);
 nri::BlendOp GetNRIBlendOp(xenos::BlendOp op);

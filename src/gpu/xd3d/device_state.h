@@ -88,9 +88,11 @@ struct HostTextureBase : NonCopyable {
   bool reuse_memory = false;
   NRIPtr<nri::Texture> texture;
   NRIPtr<nri::Descriptor> view;
+  NRIPtr<nri::Descriptor> linear_view;  // the values after the gamma curve, null without one
   NRIPtr<nri::Descriptor> attachment;
   nri::Format format = nri::Format::UNKNOWN;
   u32 slot = 0;
+  u32 linear_slot = 0;
   nri::AccessLayoutStage state = kStateUndefined;
   f32 scale_x = 1.0f;
   f32 scale_y = 1.0f;
@@ -385,7 +387,8 @@ struct TextureManager::Impl {
   void Destroy(HostTexture& texture);
   void Unlock(HostTexture& texture, u32 base_address, u32 mips);
   HostTexture* GetSampleSource(HostTexture& texture);
-  u32 GetTextureSlot(HostTexture& texture, TextureDimension dimension);
+  // `linear` selects the values after the gamma curve of a texture with the gamma sign mode.
+  u32 GetTextureSlot(HostTexture& texture, TextureDimension dimension, bool linear = false);
   u32 GetSamplerSlot(const SamplerState& sampler) const;
   // The source is the render target of the resolve that decides the scale, null for a draw.
   Attachment GetAttachment(HostTexture& texture, const HostTexture* source = nullptr);

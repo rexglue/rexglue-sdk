@@ -268,6 +268,15 @@ bool CreateHostResources(HostDevice& host, HostTexture& texture, const std::stri
   if (texture.view == nullptr) {
     return false;
   }
+  const nri::Format linear_format =
+      texture.surface ? texture.format : GetLinearFormat(texture.title_format, texture.format);
+  if (linear_format != texture.format) {
+    view.format = linear_format;
+    texture.linear_view = host.CreateTextureView(view, name.c_str());
+    if (texture.linear_view == nullptr) {
+      return false;
+    }
+  }
 
   if (attachment) {
     nri::TextureViewDesc target{};
@@ -285,6 +294,10 @@ bool CreateHostResources(HostDevice& host, HostTexture& texture, const std::stri
 
   texture.slot =
       host.AllocateTextureSlot(*texture.view, info.dimension == TextureDimension::k2DArray);
+  if (texture.linear_view != nullptr) {
+    texture.linear_slot = host.AllocateTextureSlot(*texture.linear_view,
+                                                   info.dimension == TextureDimension::k2DArray);
+  }
   texture.state = kStateUndefined;
   texture.content_undefined = true;
 
@@ -322,7 +335,12 @@ void DestroyHostResources(FrameRing& frames, HostTexture& texture) {
     frames.FreeTextureSlotDeferred(texture.slot);
     texture.slot = 0;
   }
+  if (texture.linear_slot != 0) {
+    frames.FreeTextureSlotDeferred(texture.linear_slot);
+    texture.linear_slot = 0;
+  }
   frames.DestroyDeferred(std::move(texture.view));
+  frames.DestroyDeferred(std::move(texture.linear_view));
   frames.DestroyDeferred(std::move(texture.attachment));
   frames.DestroyDeferred(std::move(texture.texture));
   texture.state = kStateUndefined;
@@ -807,7 +825,7 @@ HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture) {
       source->title_height == texture.title_height && source->info.format == texture.info.format &&
       (source->title_format >> kSwizzleShift) == (texture.title_format >> kSwizzleShift) &&
       GetSampledFormat(texture.title_format, texture.format) == texture.format &&
-      texture.resolve_exponent_scale == 1.0f &&
+      texture.linear_view == nullptr && texture.resolve_exponent_scale == 1.0f &&
       GetTitleFormat(source->title_format) != xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM;
   if (same) {
     return source;
@@ -816,7 +834,8 @@ HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture) {
   return &texture;
 }
 
-u32 TextureManager::Impl::GetTextureSlot(HostTexture& texture, TextureDimension dimension) {
+u32 TextureManager::Impl::GetTextureSlot(HostTexture& texture, TextureDimension dimension,
+                                         bool linear) {
   HostTexture* used = &texture;
   if (HostTexture* other =
           texture.dimension_textures[static_cast<size_t>(dimension) % kViewCount]) {
@@ -826,7 +845,7 @@ u32 TextureManager::Impl::GetTextureSlot(HostTexture& texture, TextureDimension 
   if (used->slot != 0 &&
       (used->info.dimension == dimension || (dimension == TextureDimension::k3D &&
                                              used->info.dimension == TextureDimension::k2DArray))) {
-    return used->slot;
+    return linear && used->linear_slot != 0 ? used->linear_slot : used->slot;
   }
   switch (dimension) {
     case TextureDimension::k2D:

@@ -15,6 +15,14 @@ namespace {
 
 constexpr u32 kSwizzleOne = 5;
 
+u32 GetSwizzleSource(u32 title_format, u32 component) {
+  return (title_format >> (kSwizzleShift + component * 3)) & 7;
+}
+
+xenos::TextureSign GetSign(u32 title_format, u32 source) {
+  return static_cast<xenos::TextureSign>((title_format >> (kSignShift + source * 2)) & 3);
+}
+
 }  // namespace
 
 xenos::TextureFormat GetTitleFormat(u32 format_word) {
@@ -147,12 +155,11 @@ HostFormat GetHostFormat(u32 title_format, bool& bgra) {
 nri::Format GetSampledFormat(u32 title_format, nri::Format format) {
   bool has_signed = false;
   for (u32 component = 0; component < 4; ++component) {
-    const u32 source = (title_format >> (kSwizzleShift + component * 3)) & 7;
+    const u32 source = GetSwizzleSource(title_format, component);
     if (source >= 4) {
       continue;
     }
-    const u32 sign = (title_format >> (kSignShift + source * 2)) & 3;
-    if (static_cast<xenos::TextureSign>(sign) != xenos::TextureSign::kSigned) {
+    if (GetSign(title_format, source) != xenos::TextureSign::kSigned) {
       return format;
     }
     has_signed = true;
@@ -182,6 +189,62 @@ nri::Format GetSampledFormat(u32 title_format, nri::Format format) {
   }
 }
 
+nri::Format GetLinearFormat(u32 title_format, nri::Format format) {
+  bool has_gamma = false;
+  for (u32 component = 0; component < 4; ++component) {
+    const u32 source = GetSwizzleSource(title_format, component);
+    if (source >= 4) {
+      continue;
+    }
+    // The curve of an sRGB format does not apply to the fourth component.
+    const bool is_color = source < 3;
+    if (GetSign(title_format, source) !=
+        (is_color ? xenos::TextureSign::kGamma : xenos::TextureSign::kUnsigned)) {
+      return format;
+    }
+    has_gamma |= is_color;
+  }
+  if (!has_gamma || ((title_format >> kNumFormatShift) & 1) != 0) {
+    return format;
+  }
+  switch (format) {
+    case nri::Format::RGBA8_UNORM:
+      return nri::Format::RGBA8_SRGB;
+    case nri::Format::BGRA8_UNORM:
+      return nri::Format::BGRA8_SRGB;
+    case nri::Format::BC1_RGBA_UNORM:
+      return nri::Format::BC1_RGBA_SRGB;
+    case nri::Format::BC2_RGBA_UNORM:
+      return nri::Format::BC2_RGBA_SRGB;
+    case nri::Format::BC3_RGBA_UNORM:
+      return nri::Format::BC3_RGBA_SRGB;
+    default:
+      return format;
+  }
+}
+
+bool HasTitleValues(u32 title_format, nri::Format format) {
+  bool bgra = false;
+  const HostFormat stored = GetHostFormat(title_format, bgra);
+  if (IsDepth(stored) || nri::nriGetFormatProps(GetNRIFormat(stored))->isFloat) {
+    return true;
+  }
+  if (((title_format >> kNumFormatShift) & 1) != 0) {
+    return false;
+  }
+  if (GetSampledFormat(title_format, format) != format ||
+      GetLinearFormat(title_format, format) != format) {
+    return true;
+  }
+  for (u32 component = 0; component < 4; ++component) {
+    const u32 source = GetSwizzleSource(title_format, component);
+    if (source < 4 && GetSign(title_format, source) != xenos::TextureSign::kUnsigned) {
+      return false;
+    }
+  }
+  return true;
+}
+
 nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format) {
   using Swizzle = nri::ComponentSwizzle;
   if (title_format == 0) {
@@ -196,7 +259,7 @@ nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format) {
   const auto base =
       rex::xenos::GetBaseFormat(static_cast<xenos::TextureFormat>(title_format & kFormatMask));
   const auto select = [&](u32 component) {
-    const u32 source = (title_format >> (kSwizzleShift + component * 3)) & 7;
+    const u32 source = GetSwizzleSource(title_format, component);
     if (source < 4) {
       return IsDepth(format) ? Swizzle::R : channels[GetStoredTextureComponent(base, source)];
     }

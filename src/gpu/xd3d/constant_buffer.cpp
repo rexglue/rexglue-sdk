@@ -322,20 +322,25 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
     empty = {.written = texture == nullptr, .fetch = title_fetch};
     put_null(slot);
     if (texture != nullptr) {
+      const bool fetch_constant_slot = ((texture_slots.fetch_constant >> slot) & 1) != 0;
+      // The shader applies the gamma curve to a fetch constant slot.
+      const bool linear = !fetch_constant_slot;
       const auto has_dimension = [texture](TextureDimension dimension) {
         return texture->info.dimension == dimension ||
                texture->dimension_textures[static_cast<size_t>(dimension)] != nullptr;
       };
       if (has_dimension(TextureDimension::k2D)) {
-        put_index(kTable2D, slot, textures.GetTextureSlot(*texture, TextureDimension::k2D));
+        put_index(kTable2D, slot, textures.GetTextureSlot(*texture, TextureDimension::k2D, linear));
       }
       if (has_dimension(TextureDimension::k3D)) {
-        put_index(kTable3D, slot, textures.GetTextureSlot(*texture, TextureDimension::k3D));
+        put_index(kTable3D, slot, textures.GetTextureSlot(*texture, TextureDimension::k3D, linear));
       } else if (has_dimension(TextureDimension::k2DArray)) {
-        put_index(kTable3D, slot, textures.GetTextureSlot(*texture, TextureDimension::k2DArray));
+        put_index(kTable3D, slot,
+                  textures.GetTextureSlot(*texture, TextureDimension::k2DArray, linear));
       }
       if (has_dimension(TextureDimension::kCube)) {
-        put_index(kTableCube, slot, textures.GetTextureSlot(*texture, TextureDimension::kCube));
+        put_index(kTableCube, slot,
+                  textures.GetTextureSlot(*texture, TextureDimension::kCube, linear));
       }
 
       const u32 last_level = std::max(texture->info.levels, 1u) - 1;
@@ -349,7 +354,6 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
       fetch.mip_min_level = min_level;
       fetch.mip_max_level = max_level;
 
-      const bool fetch_constant_slot = ((texture_slots.fetch_constant >> slot) & 1) != 0;
       CachedSampler& cached = manager_data.samplers[slot];
       const std::array<u32, 6> source = {fetch.dword_0, fetch.dword_1, fetch.dword_2,
                                          fetch.dword_3, fetch.dword_4, fetch.dword_5};
@@ -371,10 +375,10 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
         sampler.mip_filter = fetch.mip_filter;
         sampler.border_color = fetch.border_color;
         sampler.max_anisotropy = GetAnisotropy(fetch.aniso_filter);
-        const bool linear = sampler.mag_filter == xenos::TextureFilter::kLinear &&
-                            sampler.min_filter == xenos::TextureFilter::kLinear &&
-                            sampler.mip_filter == xenos::TextureFilter::kLinear;
-        if (!linear) {
+        const bool linear_filters = sampler.mag_filter == xenos::TextureFilter::kLinear &&
+                                    sampler.min_filter == xenos::TextureFilter::kLinear &&
+                                    sampler.mip_filter == xenos::TextureFilter::kLinear;
+        if (!linear_filters) {
           sampler.max_anisotropy = 1;
         } else if (anisotropy >= 0) {
           sampler.max_anisotropy = anisotropy == 0 ? 1u : 1u << (anisotropy - 1);
