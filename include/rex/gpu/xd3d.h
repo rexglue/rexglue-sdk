@@ -277,8 +277,8 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * target setters call it. The base creates one for a texture that the title made without a create
    * function. A project overrides it to return another texture.
    *
-   * The memory of a texture without a create function is read again after UnlockDeviceResource and
-   * RefreshTexture. A write that the title makes without any call is not seen.
+   * The memory of a texture without a create function is read again when the title unlocks the
+   * texture and after RefreshTexture. A write that the title makes without any call is not seen.
    *
    * @param address The address of the header.
    * @return The texture, or null for no texture.
