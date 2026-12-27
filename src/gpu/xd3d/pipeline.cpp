@@ -90,6 +90,9 @@ struct PipelineEntry {
   NRIPtr<nri::Pipeline> pipeline;
 };
 
+using PipelineMap =
+    std::unordered_map<PipelineKey, PipelineEntry, rex::XXHasher<PipelineKey>, KeyEqual>;
+
 }  // namespace
 
 struct PipelineData {
@@ -98,7 +101,8 @@ struct PipelineData {
   std::condition_variable_any wake;
   std::condition_variable_any save_wake;
   std::condition_variable built;
-  std::unordered_map<PipelineKey, PipelineEntry, rex::XXHasher<PipelineKey>, KeyEqual> entries;
+  PipelineMap entries;
+  std::vector<PipelineMap::value_type*> ordered_entries;  // in the order of first use
   std::deque<PipelineKey> saved_keys;
   std::deque<PipelineKey> requested_keys;
   std::vector<NRIPtr<nri::Pipeline>> replaced_pipelines;
@@ -308,6 +312,15 @@ void BuildEntry(HostDevice& host, Shaders& shaders, PipelineData& manager_data,
 }
 
 // Needs the pipeline mutex.
+PipelineEntry& GetEntry(PipelineData& manager_data, const PipelineKey& key) {
+  const auto [found, inserted] = manager_data.entries.try_emplace(key);
+  if (inserted) {
+    manager_data.ordered_entries.push_back(&*found);
+  }
+  return found->second;
+}
+
+// Needs the pipeline mutex.
 void QueueRequestedKey(PipelineData& manager_data, const PipelineKey& key, PipelineEntry& entry) {
   entry.state = BuildState::kQueued;
   if (!entry.requested) {
@@ -318,7 +331,7 @@ void QueueRequestedKey(PipelineData& manager_data, const PipelineKey& key, Pipel
 
 template <typename Shaders>
 Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
-                              std::span<const std::byte> list, bool listed) {
+                              std::span<const std::byte> list, bool saved) {
   PipelineListHeader header;
   if (list.size() < sizeof(header)) {
     return Err(ErrorCategory::kFormat, "the pipeline list is too short");
@@ -354,10 +367,9 @@ Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
   {
     std::lock_guard lock(manager_data.mutex);
     for (const PipelineKey& key : keys) {
-      const auto [found, inserted] = manager_data.entries.try_emplace(key);
-      PipelineEntry& entry = found->second;
-      if (inserted) {
-        entry.listed = listed;
+      PipelineEntry& entry = GetEntry(manager_data, key);
+      if (saved) {
+        entry.listed = true;
       }
       if (entry.state == BuildState::kUnbuilt) {
         entry.state = BuildState::kQueued;
@@ -377,8 +389,9 @@ void WritePipelineList(PipelineData& manager_data, Shaders& shaders) {
     if (!std::exchange(manager_data.list_dirty, false) || manager_data.folder.empty()) {
       return;
     }
-    keys.reserve(manager_data.entries.size());
-    for (auto& [key, entry] : manager_data.entries) {
+    keys.reserve(manager_data.ordered_entries.size());
+    for (PipelineMap::value_type* const ordered : manager_data.ordered_entries) {
+      auto& [key, entry] = *ordered;
       entry.listed = entry.state != BuildState::kUnbuilt;
       if (entry.listed) {
         keys.push_back(key);
@@ -575,7 +588,7 @@ const nri::Pipeline* ShaderManager::Impl::GetPipeline(const PipelineKey& key) {
   }
   PipelineData& manager_data = *pipelines;
   std::unique_lock lock(manager_data.mutex);
-  PipelineEntry& entry = manager_data.entries.try_emplace(key).first->second;
+  PipelineEntry& entry = GetEntry(manager_data, key);
   if (entry.state == BuildState::kBuilt) {
     return entry.pipeline.get();
   }
@@ -695,6 +708,7 @@ void ShaderManager::Impl::StopPipelineThreads() {
   std::lock_guard lock(manager_data.mutex);
   manager_data.saved_keys.clear();
   manager_data.requested_keys.clear();
+  manager_data.ordered_entries.clear();
   manager_data.entries.clear();
   manager_data.replaced_pipelines.clear();
   manager_data.list_dirty = false;
@@ -837,7 +851,7 @@ void ShaderManager::PreparePipeline(const PipelineRequest& request) {
     if (!manager_data.running) {
       return;
     }
-    PipelineEntry& entry = manager_data.entries.try_emplace(key).first->second;
+    PipelineEntry& entry = GetEntry(manager_data, key);
     if (entry.state == BuildState::kBuilding || entry.state == BuildState::kBuilt ||
         std::chrono::steady_clock::now() < entry.retry_time) {
       return;

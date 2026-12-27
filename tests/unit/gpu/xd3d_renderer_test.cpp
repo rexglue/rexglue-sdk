@@ -958,6 +958,25 @@ std::vector<rex::u8> ReadPipelineList() {
   return *list;
 }
 
+// The bytes of each pipeline key at the end of a pipeline list, in the order of the list.
+std::vector<std::vector<rex::u8>> GetListedKeys(const std::vector<rex::u8>& list) {
+  constexpr size_t kKeySizeOffset = 8;
+  constexpr size_t kKeyCountOffset = 24;
+  REQUIRE(list.size() >= kKeyCountOffset + sizeof(rex::u32));
+  rex::u32 key_size = 0;
+  rex::u32 key_count = 0;
+  std::memcpy(&key_size, list.data() + kKeySizeOffset, sizeof(key_size));
+  std::memcpy(&key_count, list.data() + kKeyCountOffset, sizeof(key_count));
+  const size_t keys_size = size_t{key_size} * key_count;
+  REQUIRE(list.size() >= keys_size);
+  std::vector<std::vector<rex::u8>> keys;
+  auto at = list.end() - static_cast<std::ptrdiff_t>(keys_size);
+  for (rex::u32 i = 0; i < key_count; ++i, at += key_size) {
+    keys.emplace_back(at, at + key_size);
+  }
+  return keys;
+}
+
 constexpr auto kDepthFormat = static_cast<rex::u32>(rex::xenos::TextureFormat::k_24_8);
 constexpr rex::u32 kClearDepth = 0x10;
 
@@ -3602,6 +3621,44 @@ REX_TEST_CASE("the XD3D renderer writes its pipeline list only for a new pipelin
   CHECK(CountTargetPixels(device) == 0);
   renderer.Detach();
   CHECK(ReadPipelineList().size() > list.size());
+}
+
+REX_TEST_CASE("the XD3D pipeline list keeps the order in which the pipelines were first used",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  const auto draw_masks = [&device](std::span<const rex::u32> masks) {
+    PrepareDraws(device);
+    for (const rex::u32 mask : masks) {
+      device.GetRegisters()->color_mask = mask;
+      CHECK(CountTargetPixels(device) == kTargetPixels);
+    }
+  };
+  std::array<rex::u32, 8> masks{1, 2, 3, 4, 5, 6, 7, 8};
+  renderer.RequireAttach(library);
+  draw_masks(masks);
+  renderer.Detach();
+  const std::vector<rex::u8> list = ReadPipelineList();
+  std::vector<std::vector<rex::u8>> keys = GetListedKeys(list);
+  REQUIRE(keys.size() == masks.size());
+  std::filesystem::remove(FindPipelineList());
+
+  std::ranges::reverse(masks);
+  std::ranges::reverse(keys);
+  renderer.RequireAttach(library);
+  draw_masks(masks);
+  renderer.Detach();
+  CHECK(GetListedKeys(ReadPipelineList()) == keys);
+
+  renderer.RequireAttach(library);
+  REQUIRE(device.GetShaderManager().PreparePipelines(std::as_bytes(std::span(list))));
+  draw_masks(std::array<rex::u32, 9>{9, 1, 2, 3, 4, 5, 6, 7, 8});
+  renderer.Detach();
+  std::vector<std::vector<rex::u8>> extended = GetListedKeys(ReadPipelineList());
+  REQUIRE(extended.size() == keys.size() + 1);
+  extended.pop_back();
+  CHECK(extended == keys);
 }
 
 REX_TEST_CASE("the XD3D renderer keeps its pipeline list when the shader cache changes", "[gpu]") {
