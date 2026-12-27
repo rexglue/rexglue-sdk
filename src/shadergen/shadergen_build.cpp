@@ -18,8 +18,11 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <thread>
+
+#include <rex/hash.h>
 
 #include "codegen/file_io.h"
 #include "dxc_tool.h"
@@ -184,11 +187,13 @@ bool IsInside(const fs::path& path, const fs::path& folder) {
 
 rex::Result<bool> ShaderInputs::Add(rex::u64 hash, const std::string& file,
                                     const std::string& text) {
-  const auto [at, inserted] = entries_.try_emplace(hash, Entry{file, text});
+  const rex::u64 text_hash = rex::HashXXH3(
+      std::span<const rex::u8>(reinterpret_cast<const rex::u8*>(text.data()), text.size()));
+  const auto [at, inserted] = entries_.try_emplace(hash, Entry{file, text.size(), text_hash});
   if (inserted) {
     return true;
   }
-  if (at->second.text != text) {
+  if (at->second.text_size != text.size() || at->second.text_hash != text_hash) {
     return rex::Err<bool>(
         rex::ErrorCategory::kFormat,
         std::format("the files {} and {} have the hash {:016x} and different content",

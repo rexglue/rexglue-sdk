@@ -162,7 +162,9 @@ class ShaderInputs {
  private:
   struct Entry {
     std::string file;
-    std::string text;
+    /** The length and the XXH3 hash of the text, which stand for it in the comparison. */
+    size_t text_size = 0;
+    rex::u64 text_hash = 0;
   };
   std::map<rex::u64, Entry> entries_;
 };
