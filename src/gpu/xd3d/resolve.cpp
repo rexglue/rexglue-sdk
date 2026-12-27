@@ -239,7 +239,7 @@ void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32
 i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> source, u32 texture,
                             MappedPtr<const kernel::xd3d::Point> destination, u32 level, u32 slice,
                             MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil,
-                            [[maybe_unused]] u32 parameters) {
+                            u32 parameters) {
   auto& render = GetRenderDevice().GetImpl();
   std::lock_guard lock(render.mutex);
   if (!render.IsRunning()) {
@@ -249,6 +249,9 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
   auto& states = GetRenderDevice().GetStateManager().GetImpl();
   auto& draw = GetRenderDevice().GetDrawManager().GetImpl();
   draw.drew_since_swap = true;
+  if (parameters != 0) {
+    REXGPU_WARN_FIRST(1, "The clear of a resolve does not use the formats of its parameters");
+  }
 
   const bool depth = (flags & kResolveDepthStencil) != 0;
   const bool clear_target = !depth && (flags & kResolveClearTarget) != 0;
