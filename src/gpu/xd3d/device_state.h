@@ -645,6 +645,10 @@ struct PresentManager::Impl {
   Size title_size;
   Size render_size;
 
+  std::atomic<u64> vblank_ticks{0};  // the guest ticks of the last vertical blank
+  // Returns the part of the picture that the display scanned since the last blank, 1 to 100.
+  u32 GetScannedPercent() const;
+
   // Both need the renderer mutex.
   void UpdateFrameSize(bool at_swap);
   // Computes the frame size when nothing computed it yet.

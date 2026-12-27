@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/chrono.h>
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
 #include <rex/kernel/object/kernel_thread.h>
@@ -37,6 +38,7 @@
 #include <rex/ppc/call.h>
 #include <rex/utility.h>
 
+#include "gpu/vblank_pacing.h"
 #include "gpu/xd3d/device_state.h"
 #include "gpu/xenos/host/present_policy.h"
 
@@ -903,6 +905,19 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
   return 0;
 }
 
+u32 PresentManager::Impl::GetScannedPercent() const {
+  const RenderDevice& device = owner.GetRenderDevice();
+  const GraphicsSettings* graphics = device.GetImpl().graphics;
+  const u32 title_rate = owner.GetRefreshRate();
+  const u64 period = GetVblankIntervalTicks(
+      graphics != nullptr ? graphics->vblank_rate.Get() : 0.0,
+      title_rate != 0 ? static_cast<f64>(title_rate) : device.GetVideoMode().refresh_rate,
+      Clock::GetGuestTickFrequency());
+  const u64 last_vblank = vblank_ticks.load(std::memory_order_relaxed);
+  const u64 elapsed = Clock::QueryGuestTickCount() - last_vblank;
+  return static_cast<u32>(std::min<u64>(elapsed * 100 / period + 1, 100));
+}
+
 void PresentManager::WaitAfterSwap() {
   using Clock = std::chrono::steady_clock;
   u32 interval = GetVBlanksPerSwap();
@@ -924,8 +939,14 @@ void PresentManager::WaitAfterSwap() {
     if (interval != 0 && running) {
       const u32 now = GetVBlankCount();
       u32 next_swap_vblank = manager_data.next_swap_vblank + interval;
-      if (static_cast<i32>(next_swap_vblank - now) < 0) {
-        next_swap_vblank = now;
+      if (static_cast<i32>(next_swap_vblank - now) <= 0) {
+        const auto& render_states = GetRenderDevice().GetStateManager().GetImpl().render_states;
+        const u32 threshold =
+            render_states[static_cast<size_t>(
+                              kernel::xd3d::RenderStateType::kPresentImmediateThreshold)]
+                .value_or(0);
+        const bool deferred = !immediate && GetImpl().GetScannedPercent() > threshold;
+        next_swap_vblank = deferred ? now + 1 : now;
       }
       manager_data.next_swap_vblank = next_swap_vblank;
       target_blank = next_swap_vblank - 1;

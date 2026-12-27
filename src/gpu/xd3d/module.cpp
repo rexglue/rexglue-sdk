@@ -9,12 +9,14 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <atomic>
 #include <chrono>
 #include <format>
 #include <memory>
 #include <string>
 #include <thread>
 
+#include <rex/chrono.h>
 #include <rex/gpu/graphics_driver.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/logging/log_category.h>
@@ -234,7 +236,9 @@ void XD3DGraphicsDriver::DetachTitle() {
 
 void XD3DGraphicsDriver::OnVBlank(IGuestInterrupts& interrupts) {
   if (device_ != nullptr) {
-    device_->GetPresentManager().RaiseVBlank(interrupts);
+    PresentManager& present = device_->GetPresentManager();
+    present.GetImpl().vblank_ticks.store(Clock::QueryGuestTickCount(), std::memory_order_relaxed);
+    present.RaiseVBlank(interrupts);
   }
 }
 

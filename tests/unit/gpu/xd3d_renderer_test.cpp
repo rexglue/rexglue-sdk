@@ -1766,10 +1766,9 @@ REX_TEST_CASE("an XD3D swap waits for the slower of the interval and the frame l
     present.RaiseVBlank(interrupts);
   }
   const auto start = std::chrono::steady_clock::now();
-  std::future<void> limited = std::async(std::launch::async, [&device] {
-    ClearAndSwap(device);
-    ClearAndSwap(device);
-  });
+  ClearAndSwap(device);
+  present.RaiseVBlank(interrupts);
+  std::future<void> limited = std::async(std::launch::async, [&device] { ClearAndSwap(device); });
   CHECK(limited.wait_for(5s) == std::future_status::ready);
   UnblockSwap(limited, present);
   CHECK(rex::test::MillisSince(start) >= 99);
@@ -1820,6 +1819,33 @@ REX_TEST_CASE("each XD3D swap waits for its own vertical blank", "[gpu]") {
   CHECK(third.wait_for(5s) == std::future_status::ready);
   UnblockSwap(third, present);
   CHECK(present.GetVBlankCount() == blanks + 1);
+}
+
+REX_TEST_CASE("a late XD3D swap takes the current vertical blank below its threshold", "[gpu]") {
+  constexpr rex::u32 kNever = 0;
+  constexpr rex::u32 kAlways = 100;
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::PresentManager& present = device.GetPresentManager();
+  BindTarget(device);
+  NoInterrupts interrupts;
+
+  for (const rex::u32 threshold : {kNever, kAlways}) {
+    device.GetStateManager().SetRenderState(
+        kernel_xd3d::RenderStateType::kPresentImmediateThreshold, threshold);
+    for (int i = 0; i < 4; ++i) {
+      present.RaiseVBlank(interrupts);
+    }
+    ClearAndSwap(device);
+    std::future<void> next = std::async(std::launch::async, [&device] { ClearAndSwap(device); });
+    CHECK(next.wait_for(threshold == kAlways ? 5s : 50ms) ==
+          (threshold == kAlways ? std::future_status::ready : std::future_status::timeout));
+    present.RaiseVBlank(interrupts);
+    CHECK(next.wait_for(5s) == std::future_status::ready);
+    UnblockSwap(next, present);
+  }
 }
 
 REX_TEST_CASE("a project swaps an extra XD3D frame without a wait", "[gpu]") {
