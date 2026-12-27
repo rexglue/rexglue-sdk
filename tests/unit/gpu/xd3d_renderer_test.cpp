@@ -572,13 +572,14 @@ class FrameTextureManager final : public xd3d::TextureManager {
   rex::u32 edram_base = 0;
   rex::i32 exponent_bias = 0;
 
- protected:
   xd3d::Size ComputeRenderSize(xd3d::Size title_size, xd3d::Size window_size) override {
     title = title_size;
     window = window_size;
     return render_override ? *render_override
                            : TextureManager::ComputeRenderSize(title_size, window_size);
   }
+
+ protected:
   rex::Vec2 GetSurfaceScale(const xd3d::TitleSurfaceInfo& surface) override {
     edram_base = surface.edram_base;
     exponent_bias = surface.exponent_bias;
@@ -1730,30 +1731,34 @@ REX_TEST_CASE("the XD3D frame size follows its settings while the title runs", "
   CHECK(GetInfo(device, frame).width == 1280);
 }
 
-REX_TEST_CASE("the XD3D render size follows a window size that stays", "[gpu]") {
+REX_TEST_CASE("the XD3D render size fits the picture into the window", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);
   const XD3DTitleImage library;
   renderer.RequireAttach(library);
-  xd3d::PresentManager& present = device.GetPresentManager();
-  const FrameTextureManager& textures = *device.texture_manager;
   SetRuntimeSetting("gpu.xd3d.render_size", "window");
   Reset(device, 1280, 720);
-  const rex::Result<void> window = renderer.GetDriver()->SetSurface(
-      {.type = kD3D12 ? rex::NativeWindow::Type::kWin32 : rex::NativeWindow::Type::kX11});
-  if (!window) {
-    SKIP(window.error().message);
+  FrameTextureManager& textures = *device.texture_manager;
+  constexpr xd3d::Size kTitle{1280, 720};
+  CHECK(textures.ComputeRenderSize(kTitle, {}) == kTitle);
+  CHECK(textures.ComputeRenderSize(kTitle, {1920, 1200}) == xd3d::Size{1920, 1080});
+  SetRuntimeSetting("gpu.xd3d.present_aspect", "stretch");
+  CHECK(textures.ComputeRenderSize(kTitle, {1920, 1200}) == xd3d::Size{1920, 1200});
+}
+
+REX_TEST_CASE("the XD3D driver refuses a window without a handle", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  using WindowType = rex::NativeWindow::Type;
+  for (const WindowType type : {WindowType::kWin32, WindowType::kCocoa, WindowType::kWayland,
+                                WindowType::kX11, WindowType::kAndroid}) {
+    CHECK(Contains(renderer.GetDriver()->SetSurface({.type = type}), "no handle"));
   }
   renderer.GetDriver()->ResizeSurface(1920, 1200);
-  CHECK(present.GetOutputSize() == xd3d::Size{1920, 1200});
-
-  Swap(device);
-  CHECK(textures.window == xd3d::Size{});
-  CHECK(textures.GetRenderSize().width == 1280);
-  std::this_thread::sleep_for(300ms);
-  Swap(device);
-  CHECK(textures.window == xd3d::Size{1920, 1200});
-  CHECK(textures.GetRenderSize() == xd3d::Size{1920, 1080});
+  CHECK(device.GetPresentManager().GetOutputSize() == xd3d::Size{});
+  CHECK(renderer.GetDriver()->SetSurface({}));
 }
 
 REX_TEST_CASE("a project changes the XD3D render size, aspect ratio and sample count", "[gpu]") {
@@ -2049,11 +2054,12 @@ REX_TEST_CASE("an XD3D unlock of a texture with a header of the title ends its l
   const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
   const rex::u32 source = CreateColorTexture(device);
   const rex::Result<rex::u32> address =
-      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+      device.GetMemory().Allocate(0x10000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
   REQUIRE(address);
   const rex::kernel::MemoryView view = device.GetMemory().GetView();
   auto* header = view.TranslateVirtual<kernel_xd3d::TextureHeader*>(*address);
   *header = *view.TranslateVirtual<const kernel_xd3d::TextureHeader*>(source);
+  header->fetch[1] = header->fetch[1] | (*address + 0x1000);
   REQUIRE(device.GetTextureManager().GetHostTexture(*address));
   const rex::u32 common = header->resource.common;
   kernel_xd3d::LockedRect rect{};

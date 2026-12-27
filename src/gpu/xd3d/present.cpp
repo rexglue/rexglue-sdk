@@ -257,6 +257,18 @@ std::optional<nri::Window> ToNRIWindow(const NativeWindow& window) {
   return converted;
 }
 
+bool HasHandle(const NativeWindow& window) {
+  switch (window.type) {
+    case NativeWindow::Type::kX11:
+    case NativeWindow::Type::kWayland:
+      return window.window != nullptr && window.display != nullptr;
+    case NativeWindow::Type::kCocoa:
+      return window.layer != nullptr;
+    default:
+      return window.window != nullptr;
+  }
+}
+
 nri::Format WithoutSRGB(nri::Format format) {
   if (format == nri::Format::RGBA8_SRGB) {
     return nri::Format::RGBA8_UNORM;
@@ -989,6 +1001,11 @@ Result<void> PresentManager::Impl::SetSurface(const NativeWindow& window) {
   manager_data.window = ToNRIWindow(window);
   if (!manager_data.window) {
     manager_data.SetOutputSize(0, 0);
+  }
+  if (manager_data.window && !HasHandle(window)) {
+    manager_data.window.reset();
+    manager_data.SetOutputSize(0, 0);
+    return Err(ErrorCategory::kRuntime, "the window has no handle to present to");
   }
   if (manager_data.window && !impl.host.IsVulkan() && window.type != NativeWindow::Type::kWin32) {
     manager_data.window.reset();
