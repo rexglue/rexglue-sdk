@@ -2080,6 +2080,25 @@ REX_TEST_CASE("an XD3D lock that reaches the title skips the cache invalidation"
   CHECK(g_lock_flags.index == (kReadOnly | kNoInvalidation));
 }
 
+REX_TEST_CASE("the XD3D renderer loads a texture at the physical address in the title header",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  const rex::u32 source = CreateColorTexture(device);
+  const rex::Result<rex::u32> address = device.GetMemory().Allocate(
+      0x10000, 0x10000, rex::kernel::GuestProtect::kReadWrite, rex::kernel::GuestHeap::kPhysical);
+  REQUIRE(address);
+  REQUIRE(*address >= 0xA0000000);
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  auto* header = view.TranslateVirtual<kernel_xd3d::TextureHeader*>(*address);
+  *header = *view.TranslateVirtual<const kernel_xd3d::TextureHeader*>(source);
+  header->fetch[1] = header->fetch[1] | (*address + 0x1000);
+
+  CHECK(GetInfo(device, *address).has_content);
+}
+
 REX_TEST_CASE("an XD3D unlock of a texture with a header of the title ends its lock", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

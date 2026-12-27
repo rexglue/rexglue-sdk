@@ -521,7 +521,8 @@ void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestM
     if (page == 0 || source.row_pitch_bytes == 0) {
       continue;
     }
-    const u32 address = (page << 12) + (level == 0 ? 0 : layout.mip_offsets_bytes[stored]);
+    const u32 title_page = page == base_page ? fetch.base_address : fetch.mip_address;
+    const u32 address = (title_page << 12) + (level == 0 ? 0 : layout.mip_offsets_bytes[stored]);
     u32 packed_x = 0;
     u32 packed_y = 0;
     u32 packed_z = 0;
@@ -568,7 +569,9 @@ void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestM
                         columns * blocks.bytes * rows, fetch.endianness);
     }
   }
-  list.Transition(texture, kStateShaderRead);
+  if (!texture.content_undefined) {
+    list.Transition(texture, kStateShaderRead);
+  }
 }
 
 template <typename Render>
