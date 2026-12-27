@@ -73,6 +73,7 @@ struct FloatBlock {
 
 struct CachedSampler {
   const HostTexture* texture = nullptr;
+  u32 texture_slot = 0;
   std::array<u32, 6> fetch{};
   u64 pixel_shader = 0;
   i32 anisotropy = 0;
@@ -324,8 +325,9 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
       CachedSampler& cached = manager_data.samplers[slot];
       const std::array<u32, 6> source = {fetch.dword_0, fetch.dword_1, fetch.dword_2,
                                          fetch.dword_3, fetch.dword_4, fetch.dword_5};
-      if (cached.texture != texture || cached.fetch != source ||
-          cached.pixel_shader != state.pixel_shader || cached.anisotropy != anisotropy) {
+      if (cached.texture != texture || cached.texture_slot != texture->slot ||
+          cached.fetch != source || cached.pixel_shader != state.pixel_shader ||
+          cached.anisotropy != anisotropy) {
         SamplerState sampler{};
         sampler.clamp_x = fetch.clamp_x;
         sampler.clamp_y = fetch.clamp_y;
@@ -347,8 +349,9 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
         sampler.min_lod = static_cast<f32>(min_level);
         sampler.max_lod = static_cast<f32>(max_level);
         owner.OverrideSamplerState(slot, sampler);
-        cached = {texture, source, state.pixel_shader, anisotropy,
-                  textures.GetSamplerSlot(sampler)};
+        cached = {texture,    texture->slot,
+                  source,     state.pixel_shader,
+                  anisotropy, textures.GetSamplerSlot(sampler)};
       }
       put_index(kTableSampler, slot, cached.index);
       fetch = BuildTextureFetch(*texture, fetch);
