@@ -319,11 +319,10 @@ float4 main() : SV_Target0
     REQUIRE(files);
     files_ = std::move(*files);
 
-    rex::u32 shared_constants_size = 0;
     for (const rex::xenos::SharedConstant& constant : layout_.shared_constants) {
       const rex::u32 size = rex::xenos::GetSharedConstantSize(constant);
-      shared_constants_size =
-          std::max(shared_constants_size, (constant.offset + size + 15) / 16 * 16);
+      shared_constants_size_ =
+          std::max(shared_constants_size_, (constant.offset + size + 15) / 16 * 16);
       constants_.push_back({.name = constant.name, .offset = constant.offset, .size = size});
     }
     for (const rex::xenos::VertexInputBinding& binding : layout_.vertex_inputs) {
@@ -332,13 +331,19 @@ float4 main() : SV_Target0
                          .location = static_cast<rex::u8>(binding.location),
                          .decode_in_shader = true});
     }
-    cache_ = std::make_unique<const rex::xenos::ShaderCache>(
-        files_.entries, rex::xenos::ShaderBlock{.bytes = files_.dxil, .size = files_.dxil_size},
+    cache_ = CreateCache(files_.entries, inputs_);
+  }
+
+  std::unique_ptr<const rex::xenos::ShaderCache> CreateCache(
+      std::span<const rex::xenos::ShaderCacheEntry> entries,
+      std::span<const rex::xenos::ShaderVertexInput> inputs) const {
+    return std::make_unique<const rex::xenos::ShaderCache>(
+        entries, rex::xenos::ShaderBlock{.bytes = files_.dxil, .size = files_.dxil_size},
         rex::xenos::ShaderBlock{.bytes = files_.spirv, .size = files_.spirv_size},
         rex::xenos::ShaderBlock{},
         rex::xenos::ShaderLayout{.constants = constants_,
-                                 .inputs = inputs_,
-                                 .shared_constants_size = shared_constants_size,
+                                 .inputs = inputs,
+                                 .shared_constants_size = shared_constants_size_,
                                  .texture_slots = layout_.descriptor_table_bytes / 4,
                                  .constant_space = 10});
   }
@@ -359,6 +364,7 @@ float4 main() : SV_Target0
   const rex::xenos::ShaderBindingLayout layout_ = rex::xenos::MakeXD3DLayout();
   std::vector<rex::xenos::ShaderLayoutConstant> constants_;
   std::vector<rex::xenos::ShaderVertexInput> inputs_;
+  rex::u32 shared_constants_size_ = 0;
   rexglue::cli::ShaderCacheFiles files_;
   std::unique_ptr<const rex::xenos::ShaderCache> cache_;
   rexglue::cli::CompiledShader vertex_;
@@ -373,6 +379,35 @@ const DrawShaders& GetDrawShaders() {
 
 const rex::xenos::ShaderCache& GetDrawShaderCache() {
   return GetDrawShaders().GetCache();
+}
+
+// The cache of the draw shaders without the clip plane shader.
+const rex::xenos::ShaderCache& GetOtherShaderCache() {
+  static const std::vector<rex::xenos::ShaderCacheEntry> kEntries = [] {
+    const auto source = GetDrawShaderCache().GetEntries();
+    std::vector<rex::xenos::ShaderCacheEntry> entries(source.begin(), source.end());
+    const auto clip = std::ranges::find(entries, rex::xenos::kClipPlaneGeometryShaderHash,
+                                        &rex::xenos::ShaderCacheEntry::hash);
+    if (clip != entries.end()) {
+      --clip->hash;
+    }
+    return entries;
+  }();
+  static const auto kCache =
+      GetDrawShaders().CreateCache(kEntries, GetDrawShaderCache().GetLayout().inputs);
+  return *kCache;
+}
+
+const rex::xenos::ShaderCache& GetOtherLayoutCache() {
+  static const std::vector<rex::xenos::ShaderVertexInput> kInputs = [] {
+    const auto source = GetDrawShaderCache().GetLayout().inputs;
+    std::vector<rex::xenos::ShaderVertexInput> inputs(source.begin(), source.end());
+    std::swap(inputs.front().location, inputs.back().location);
+    return inputs;
+  }();
+  static const auto kCache =
+      GetDrawShaders().CreateCache(GetDrawShaderCache().GetEntries(), kInputs);
+  return *kCache;
 }
 
 struct DrawTitleImage : XD3DTitleImage {
@@ -3193,6 +3228,31 @@ REX_TEST_CASE("the XD3D renderer writes its pipeline list only for a new pipelin
   CHECK(CountTargetPixels(device) == 0);
   renderer.Detach();
   CHECK(ReadPipelineList().size() > list.size());
+}
+
+REX_TEST_CASE("the XD3D renderer keeps its pipeline list when the shader cache changes", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+  renderer.Detach();
+  const std::vector<rex::u8> list = ReadPipelineList();
+
+  DrawTitleImage other;
+  other.image.shader_cache = &GetOtherShaderCache;
+  renderer.RequireAttach(other);
+  std::filesystem::remove(FindPipelineList());
+  PrepareDraws(device);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+  renderer.Detach();
+  CHECK(FindPipelineList().empty());
+
+  other.image.shader_cache = &GetOtherLayoutCache;
+  renderer.RequireAttach(other);
+  CHECK(Contains(device.GetShaderManager().PreparePipelines(std::as_bytes(std::span(list))),
+                 "shader layout"));
 }
 
 REX_TEST_CASE("an XD3D draw uses the new bytecode of a replaced shader", "[gpu]") {

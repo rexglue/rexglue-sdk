@@ -144,7 +144,7 @@ struct VertexDeclarationResource {
   std::array<VertexInputLocation, kVertexInputCount> sources{};
 };
 
-inline constexpr u32 kPipelineKeyVersion = 3;
+inline constexpr u32 kPipelineKeyVersion = 4;
 
 struct BlendKey {
   bool enable = false;

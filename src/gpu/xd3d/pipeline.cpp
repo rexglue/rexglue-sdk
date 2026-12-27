@@ -63,7 +63,7 @@ struct PipelineListHeader {
   u32 version;
   u32 key_size;
   u32 declaration_count;
-  u64 shader_cache_hash;
+  u64 layout_hash;
   u32 key_count;
   u32 reserved;
 };
@@ -111,7 +111,7 @@ struct PipelineData {
   u64 cache_size = 0;  // the size of the cache data in the file
   std::filesystem::path folder;
   u32 title_id = 0;
-  u64 shader_cache_hash = 0;
+  u64 layout_hash = 0;
   // The last members, to join the threads before the members they read are destroyed.
   std::vector<std::jthread> workers;
   std::jthread file_thread;
@@ -303,11 +303,10 @@ Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
   }
   std::memcpy(&header, list.data(), sizeof(header));
   if (header.magic != kPipelineListMagic || header.version != kPipelineKeyVersion ||
-      header.key_size != sizeof(PipelineKey) ||
-      header.shader_cache_hash != manager_data.shader_cache_hash) {
+      header.key_size != sizeof(PipelineKey) || header.layout_hash != manager_data.layout_hash) {
     return Err(ErrorCategory::kFormat,
                "the pipeline list was saved by another version of the renderer or for another "
-               "shader cache");
+               "shader layout");
   }
   const u64 size = sizeof(header) +
                    u64{header.declaration_count} * sizeof(PipelineListDeclaration) +
@@ -326,7 +325,9 @@ Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
   for (u32 i = 0; i < header.key_count; ++i, at += sizeof(PipelineKey)) {
     PipelineKey key;
     std::memcpy(&key, at, sizeof(key));
-    keys.push_back(key);
+    if (shaders.GetDeclaration(key.declaration) != nullptr) {
+      keys.push_back(key);
+    }
   }
   {
     std::lock_guard lock(manager_data.mutex);
@@ -374,7 +375,7 @@ void WritePipelineList(PipelineData& manager_data, Shaders& shaders) {
                                   .version = kPipelineKeyVersion,
                                   .key_size = sizeof(PipelineKey),
                                   .declaration_count = static_cast<u32>(declarations.size()),
-                                  .shader_cache_hash = manager_data.shader_cache_hash,
+                                  .layout_hash = manager_data.layout_hash,
                                   .key_count = static_cast<u32>(keys.size()),
                                   .reserved = 0};
   std::vector<u8> data;
@@ -446,15 +447,10 @@ Result<void> ShaderManager::Impl::StartPipelineThreads() {
   HostDevice& host = device.GetImpl().host;
   PipelineData& manager_data = *pipelines;
 
-  const xenos::ShaderCache* cache = device.GetShaderCache();
-  std::vector<u64> hashes;
-  if (cache != nullptr) {
-    for (const xenos::ShaderCacheEntry& entry : cache->GetEntries()) {
-      hashes.push_back(entry.hash);
-    }
-  }
-  manager_data.shader_cache_hash = HashXXH3(
-      std::span<const u8>(reinterpret_cast<const u8*>(hashes.data()), hashes.size() * sizeof(u64)));
+  const std::span<const xenos::ShaderVertexInput> inputs = GetLayout().inputs;
+  static_assert(sizeof(xenos::ShaderVertexInput) == 4);
+  manager_data.layout_hash = HashXXH3(
+      std::span<const u8>(reinterpret_cast<const u8*>(inputs.data()), inputs.size_bytes()));
   const std::filesystem::path& root = REX_PATHS().cache_root.Get();
   manager_data.folder = root.empty() ? std::filesystem::path() : root / "xd3d";
   const kernel::TitleRuntime* runtime = kernel::GetProcessRuntime();
