@@ -122,17 +122,22 @@ const std::vector<std::string>& GetMetalFixedArguments() {
 rex::Result<MetalTool> FindMetal(const std::string& sdk) {
 #ifdef __APPLE__
   MetalTool tool;
-  tool.xcrun = kXcrun;
   tool.sdk = sdk;
   auto compiler = Query(sdk, {"--find", "metal"});
   if (!compiler) {
     return rex::Err<MetalTool>(compiler.error());
   }
   tool.compiler = rex::string::to_path(*compiler);
-  // metallib is searched for now, so a toolchain without it fails before the first shader.
-  if (auto linker = Query(sdk, {"--find", "metallib"}); !linker) {
+  auto linker = Query(sdk, {"--find", "metallib"});
+  if (!linker) {
     return rex::Err<MetalTool>(linker.error());
   }
+  tool.linker = rex::string::to_path(*linker);
+  auto sdk_path = Query(sdk, {"--show-sdk-path"});
+  if (!sdk_path) {
+    return rex::Err<MetalTool>(sdk_path.error());
+  }
+  tool.sdk_path = rex::string::to_path(*sdk_path);
   auto version = Query(sdk, {"metal", "--version"});
   if (!version) {
     return rex::Err<MetalTool>(version.error());
@@ -156,7 +161,8 @@ rex::Result<MetalTool> FindMetal(const std::string& sdk) {
 MetalOutput RunMetal(const MetalTool& tool, const MetalRequest& request,
                      std::chrono::milliseconds timeout) {
   MetalOutput output;
-  std::vector<std::string> compile = {"-sdk", tool.sdk, "metal"};
+  // The SDK folder, which xcrun gives the compiler in SDKROOT.
+  std::vector<std::string> compile = {"-isysroot", PathToGenericUTF8(tool.sdk_path)};
   compile.insert(compile.end(), request.arguments.begin(), request.arguments.end());
   compile.push_back(
       std::format("-ffile-prefix-map={}=.", PathToGenericUTF8(request.source.parent_path())));
@@ -166,17 +172,15 @@ MetalOutput RunMetal(const MetalTool& tool, const MetalRequest& request,
         PathToGenericUTF8(request.dependencies)}) {
     compile.push_back(argument);
   }
-  const ProcessResult compiled = RunProcess(tool.xcrun, compile, timeout);
+  const ProcessResult compiled = RunProcess(tool.compiler, compile, timeout);
   output.diagnostics = DescribeFailure("the Metal compiler", compiled, timeout);
   if (!output.diagnostics.empty()) {
     return output;
   }
 
-  const ProcessResult linked =
-      RunProcess(tool.xcrun,
-                 {"-sdk", tool.sdk, "metallib", PathToGenericUTF8(request.object), "-o",
-                  PathToGenericUTF8(request.library)},
-                 timeout);
+  const ProcessResult linked = RunProcess(
+      tool.linker, {PathToGenericUTF8(request.object), "-o", PathToGenericUTF8(request.library)},
+      timeout);
   output.diagnostics = DescribeFailure("metallib", linked, timeout);
   if (!output.diagnostics.empty()) {
     return output;

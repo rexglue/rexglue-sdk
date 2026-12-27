@@ -270,6 +270,8 @@ REX_TEST_CASE("A build for Metal alone compiles a library for each shader withou
       Mentions(tool->version, "(-fmetal-math-mode=safe -ffp-contract=off -fpreserve-invariance)"));
   CHECK(tool->version.find('\n') == std::string::npos);
   CHECK(fs::is_regular_file(tool->compiler));
+  CHECK(fs::is_regular_file(tool->linker));
+  CHECK(fs::is_directory(tool->sdk_path));
 
   rex::test::TempFolder work;
   rex::test::TempFolder includes;
@@ -386,6 +388,52 @@ REX_TEST_CASE("The arguments of the compile.metal table reach the Metal compiler
   REQUIRE(output.failures.size() == 1);
   CHECK(Mentions(output.failures[0], "0000000000000007 metal:"));
   CHECK(Mentions(output.failures[0], "metal0.5"));
+}
+
+REX_TEST_CASE("A Metal library equals the one the compiler and metallib make through xcrun",
+              "[rexglue][shadergen][metal]") {
+  auto tool = rexglue::cli::FindMetal("macosx");
+  if (!tool) {
+    SKIP(tool.error().message);
+  }
+  rex::test::TempFolder work;
+  const fs::path source = work.path / "shader.metal";
+  rex::test::WriteText(source,
+                       "#include <metal_stdlib>\nusing namespace metal;\n"
+                       "fragment float4 shaderMain(float4 position [[position]]) {\n"
+                       "  return float4(position.x * 0.5, 0.25, 0.0, 1.0);\n}\n");
+  rexglue::cli::MetalRequest request;
+  request.source = source;
+  request.arguments = rexglue::cli::MakeCompileArguments(
+      rex::xenos::MakeReferenceLayout(), ShaderTarget::kMetal, ShaderContainerType::kPixel, {});
+  request.object = work.path / "direct.air";
+  request.library = work.path / "direct.metallib";
+  request.dependencies = work.path / "direct.d";
+  const rexglue::cli::MetalOutput direct =
+      rexglue::cli::RunMetal(*tool, request, std::chrono::minutes(5));
+  INFO(direct.diagnostics);
+  REQUIRE(direct.ok);
+
+  const auto run = [](std::vector<std::string> arguments) {
+    arguments.insert(arguments.begin(), {"-sdk", "macosx"});
+    const rexglue::cli::ProcessResult result =
+        rexglue::cli::RunProcess("/usr/bin/xcrun", arguments, std::chrono::minutes(5));
+    INFO(result.output);
+    REQUIRE(result.started);
+    REQUIRE(result.status == 0);
+  };
+  const std::string object = rex::codegen::PathToGenericUTF8(work.path / "xcrun.air");
+  const fs::path library = work.path / "xcrun.metallib";
+  std::vector<std::string> compile = {"metal"};
+  compile.insert(compile.end(), request.arguments.begin(), request.arguments.end());
+  compile.push_back(
+      std::format("-ffile-prefix-map={}=.", rex::codegen::PathToGenericUTF8(work.path)));
+  compile.insert(compile.end(), {"-c", rex::codegen::PathToGenericUTF8(source), "-o", object});
+  run(compile);
+  run({"metallib", object, "-o", rex::codegen::PathToGenericUTF8(library)});
+  const std::vector<rex::u8> through_xcrun = rex::test::ReadBytes(library);
+  REQUIRE_FALSE(through_xcrun.empty());
+  CHECK(direct.library == through_xcrun);
 }
 
 #endif  // __APPLE__

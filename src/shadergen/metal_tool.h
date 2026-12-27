@@ -23,12 +23,14 @@ namespace rexglue::cli {
 
 /** The Metal compiler a build uses. */
 struct MetalTool {
-  /** The xcrun executable, which starts the compiler and metallib. */
-  std::filesystem::path xcrun;
   /** The SDK that xcrun selects, such as macosx. */
   std::string sdk;
+  /** The folder of the SDK, which `xcrun --show-sdk-path` names. */
+  std::filesystem::path sdk_path;
   /** The compiler that `xcrun --find metal` names. */
   std::filesystem::path compiler;
+  /** The library tool that `xcrun --find metallib` names. */
+  std::filesystem::path linker;
   /**
    * The first line that `xcrun metal --version` prints, then the arguments of
    * GetMetalFixedArguments in brackets.
@@ -41,7 +43,8 @@ struct MetalTool {
 [[nodiscard]] const std::vector<std::string>& GetMetalFixedArguments();
 
 /**
- * Finds the Metal compiler through xcrun and asks it for its version.
+ * Finds the Metal compiler, metallib and the SDK through xcrun and asks the compiler for its
+ * version.
  *
  * @param sdk The SDK that xcrun selects.
  * @return The tool, or an error that says what xcrun printed. On a host other than macOS it is an
@@ -75,7 +78,8 @@ struct MetalOutput {
 };
 
 /**
- * Compiles one file to AIR and puts the AIR file in a Metal library, one process each.
+ * Compiles one file to AIR and puts the AIR file in a Metal library, one process each. The compiler
+ * and metallib are started by their paths, without xcrun.
  *
  * The folder of the source file is replaced in the names the compiler stores, so the same source
  * gives the same library in any folder. A process that crashes, times out or exits with a status
