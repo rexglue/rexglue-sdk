@@ -178,7 +178,7 @@ struct VertexDeclarationResource {
   std::array<VertexInputLocation, kVertexInputCount> sources{};
 };
 
-inline constexpr u32 kPipelineKeyVersion = 7;
+inline constexpr u32 kPipelineKeyVersion = 8;
 
 struct BlendKey {
   bool enable = false;
@@ -196,7 +196,6 @@ REX_PACKED_STRUCT(PipelineKey, {
   u64 vertex_shader = 0;
   u64 pixel_shader = 0;
   u64 declaration = 0;
-  bool instancing = false;
   bool rectangle_list = false;
   bool primitive_restart = false;
   bool clip_planes = false;
