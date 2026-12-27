@@ -1886,8 +1886,14 @@ u32 TextureManager::GetTextureIndex(HostTexture& texture, TextureDimension dimen
   }
   Impl& impl = GetImpl();
   HostTexture* other = texture.dimension_textures[static_cast<size_t>(dimension) % kViewCount];
-  impl.CopyPendingResolve(other != nullptr ? *other : texture);
-  return impl.GetTextureSlot(texture, dimension);
+  HostTexture& used = other != nullptr ? *other : texture;
+  impl.CopyPendingResolve(used);
+  const u32 index = impl.GetTextureSlot(texture, dimension);
+  // A clear that waits for its pass leaves the texture in the layout of a target.
+  if (CommandList* list = render.GetCommandList()) {
+    list->Transition(used.texture.get(), used.state, kStateShaderRead);
+  }
+  return index;
 }
 
 void TextureManager::DiscardResolve(u32 address) const {
