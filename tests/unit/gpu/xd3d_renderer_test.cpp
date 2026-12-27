@@ -2100,6 +2100,27 @@ REX_TEST_CASE("an XD3D clear of absent color targets keeps the depth", "[gpu]") 
   CHECK(CountTargetPixels(device) == 0);
 }
 
+REX_TEST_CASE("XD3D draws and clears use a color target after an empty slot", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 color = states.GetRenderTarget(0);
+  states.SetRenderTarget(0, 0);
+  states.SetRenderTarget(1, color);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+
+  PrepareDepthDraws(device);
+  states.SetRenderTarget(0, 0);
+  constexpr rex::u32 kClearTarget1 = 2;
+  device.GetDrawManager().Clear(0, {}, kClearTarget1 | kClearDepth, 0, 0.0, 0, 0);
+  CHECK(CountTargetPixels(device) == 0);
+  device.GetDrawManager().Clear(0, {}, kClearTarget1 | kClearDepth, 0, 1.0, 0, 0);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+}
+
 REX_TEST_CASE("an XD3D draw is clipped by the user clip planes of the title", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

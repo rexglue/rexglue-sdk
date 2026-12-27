@@ -106,18 +106,18 @@ RenderTargets StateManager::Impl::FindTargets() const {
   found.color_addresses = targets;
   found.depth_address = depth;
   found.texture_generation = device.texture_generation.load(std::memory_order_relaxed);
-  while (found.color_count < kernel::xd3d::kRenderTargetCount) {
-    const u32 address = targets[found.color_count];
-    HostTexture* target = address != 0 ? manager.GetHostTexture(address) : nullptr;
-    if (target == nullptr) {
-      break;
+  for (u32 i = 0; i < kernel::xd3d::kRenderTargetCount; ++i) {
+    HostTexture* const target = targets[i] != 0 ? manager.GetHostTexture(targets[i]) : nullptr;
+    if (target != nullptr) {
+      found.colors[i] = target;
+      found.color_count = i + 1;
+      found.first_color = found.first_color != nullptr ? found.first_color : target;
     }
-    found.colors[found.color_count++] = target;
   }
   found.bound_depth = depth != 0 ? manager.GetHostTexture(depth) : nullptr;
   found.depth = found.bound_depth;
-  if (found.depth != nullptr && found.color_count != 0 &&
-      found.depth->info.sample_count != found.colors[0]->info.sample_count) {
+  if (found.depth != nullptr && found.first_color != nullptr &&
+      found.depth->info.sample_count != found.first_color->info.sample_count) {
     REXGPU_WARN_FIRST(1,
                       "a depth target with another sample count than the color target is "
                       "left out");
@@ -156,10 +156,15 @@ void StateManager::Impl::SetDefaultViewport() {
   viewport_dirty = true;
 }
 
+HostTexture* StateManager::Impl::FindMainTarget() const {
+  HostTexture* const first =
+      targets[0] != 0 ? owner.GetRenderDevice().GetTextureManager().GetHostTexture(targets[0])
+                      : nullptr;
+  return first != nullptr ? first : FindTargets().GetMainTarget();
+}
+
 std::optional<kernel::xd3d::Rect> StateManager::Impl::GetClearBounds() const {
-  const u32 address = targets[0] != 0 ? targets[0] : depth;
-  const HostTexture* target =
-      address != 0 ? owner.GetRenderDevice().GetTextureManager().GetHostTexture(address) : nullptr;
+  const HostTexture* target = FindMainTarget();
   if (target == nullptr) {
     return std::nullopt;
   }
@@ -704,7 +709,7 @@ DrawCallState StateManager::Impl::GetDrawState(const RenderTargets& found) {
   if (registers == nullptr) {
     return draw;
   }
-  HostTexture* target = found.color_count != 0 ? found.colors[0] : found.bound_depth;
+  HostTexture* target = found.GetMainTarget();
   if (target != nullptr && !target->scale_decided && !target->surface &&
       !target->from_title_header) {
     render_device.GetTextureManager().GetImpl().GetAttachment(*target);
@@ -760,8 +765,7 @@ DrawCallState StateManager::Impl::GetDrawState(const RenderTargets& found) {
         xenos::GetAlphaSlotFactor(blend.destination_alpha) ==
             xenos::BlendFactor::kOneMinusSrcAlpha) {
       // The title format has two bits of alpha, which round a blend over an opaque pixel back up.
-      const HostTexture* color =
-          i < found.color_count ? found.colors[i] : owner.GetHostRenderTarget(i);
+      const HostTexture* color = found.colors[i];
       if (color != nullptr &&
           GetTitleFormat(color->title_format) == xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM) {
         blend.source_alpha = xenos::BlendFactor::kOne;

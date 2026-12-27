@@ -488,19 +488,26 @@ struct BufferManager::Impl {
 
 struct RenderTargets {
   std::array<HostTexture*, kernel::xd3d::kRenderTargetCount> colors{};
-  u32 color_count = 0;
+  u32 color_count = 0;  // up to the last present color target
+  HostTexture* first_color = nullptr;
   HostTexture* depth = nullptr;
   HostTexture* bound_depth = nullptr;  // also a depth target that the color target excludes
   std::array<u32, kernel::xd3d::kRenderTargetCount> color_addresses{};
   u32 depth_address = 0;
   u64 texture_generation = 0;
 
-  HostTexture* GetFirstTarget() const { return color_count != 0 ? colors[0] : depth; }
+  // Returns color target 0, else the depth target, else the first other color target.
+  HostTexture* GetMainTarget() const {
+    return first_color != nullptr && (first_color == colors[0] || depth == nullptr) ? first_color
+                                                                                    : depth;
+  }
 };
 
 struct StateManager::Impl {
   explicit Impl(StateManager& owner);
   StateManager& owner;
+  // Returns RenderTargets::GetMainTarget of the bound targets.
+  HostTexture* FindMainTarget() const;
   std::array<u32, kernel::xd3d::kRenderTargetCount> targets{};
   u32 depth = 0;
   u32 auto_back_buffer = 0;
@@ -562,6 +569,8 @@ struct DrawManager::Impl {
   DataPtr<DrawManagerData> draws;
   DataPtr<ConstantBufferData> constants;
   DataPtr<FullscreenData> fullscreen;
+  // Returns the bound targets with a texture in each empty slot in front of a color target.
+  RenderTargets FindDrawTargets() const;
   bool BindTargets(CommandList& list, const RenderTargets& targets) const;
   void MarkAllDirty();
   // The next draw prepares its textures again.

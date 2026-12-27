@@ -73,6 +73,8 @@ struct DrawManagerData {
   const nri::Pipeline* pipeline = nullptr;
   u64 pipeline_generation = 0;
   std::unordered_map<u32, NRIPtr<nri::Buffer>> patterns;
+  // Bound in place of an absent color target in front of a present one.
+  std::array<HostTexture*, kernel::xd3d::kRenderTargetCount> unread_targets{};
   std::vector<std::byte> vertices;
   std::vector<u16> short_indices;
   std::vector<u32> indices;
@@ -333,6 +335,40 @@ void DrawManager::Impl::ResetPreparedTextures() const {
   }
 }
 
+// A host pass takes no gap between its color targets.
+RenderTargets DrawManager::Impl::FindDrawTargets() const {
+  RenderDevice& device = owner.GetRenderDevice();
+  RenderTargets targets = device.GetStateManager().GetImpl().FindTargets();
+  for (u32 i = 0; i < targets.color_count; ++i) {
+    if (targets.colors[i] != nullptr) {
+      continue;
+    }
+    TextureManager::Impl& textures = device.GetTextureManager().GetImpl();
+    const HostTextureInfo& info = targets.GetMainTarget()->info;
+    HostTexture*& unread = draws->unread_targets[i];
+    if (unread != nullptr &&
+        (unread->info.width != info.width || unread->info.height != info.height ||
+         unread->info.sample_count != info.sample_count)) {
+      textures.Destroy(*std::exchange(unread, nullptr));
+    }
+    if (unread == nullptr) {
+      unread = textures.CreateTexture("unread target",
+                                      {.width = info.width,
+                                       .height = info.height,
+                                       .sample_count = info.sample_count,
+                                       .format = HostFormat::kR8,
+                                       .render_target = true},
+                                      nri::Format::R8_UNORM);
+    }
+    if (unread == nullptr) {
+      targets.color_count = i;
+      break;
+    }
+    targets.colors[i] = unread;
+  }
+  return targets;
+}
+
 bool DrawManager::Impl::BindTargets(CommandList& list, const RenderTargets& targets) const {
   TextureManager::Impl& textures = owner.GetRenderDevice().GetTextureManager().GetImpl();
   std::array<Attachment, kernel::xd3d::kRenderTargetCount> colors{};
@@ -489,7 +525,7 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     return true;
   }
 
-  PendingDraw draw{.targets = states.FindTargets(),
+  PendingDraw draw{.targets = FindDrawTargets(),
                    .declaration = declaration,
                    .primitive = primitive,
                    .topology = topology,
@@ -582,9 +618,9 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
     }
 
     if (!states.IsCurrent(targets)) {
-      targets = states.FindTargets();
+      targets = FindDrawTargets();
     }
-    if (targets.GetFirstTarget() == nullptr) {
+    if (targets.GetMainTarget() == nullptr) {
       REXGPU_WARN_FIRST(1, "a draw with no color target and no depth target is skipped");
       return false;
     }
@@ -670,7 +706,7 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
       input.vertex_index_offset = 0;
     }
 
-    const HostTexture& first_target = *targets.GetFirstTarget();
+    const HostTexture& first_target = *targets.GetMainTarget();
     if (!UpdateSharedConstants(state, first_target.scale_x, first_target.scale_y,
                                draw.apply_transform)) {
       return false;
@@ -680,9 +716,9 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
     }
     list = rs.GetCommandList();
     if (!states.IsCurrent(targets)) {
-      targets = states.FindTargets();
+      targets = FindDrawTargets();
     }
-    if (list == nullptr || targets.GetFirstTarget() == nullptr || !BindTargets(*list, targets)) {
+    if (list == nullptr || targets.GetMainTarget() == nullptr || !BindTargets(*list, targets)) {
       return false;
     }
     if (reopened()) {
@@ -727,9 +763,9 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
     if (targets.depth != nullptr) {
       draw_info.depth = targets.depth->format;
     }
-    draw_info.sample_count = static_cast<u8>(targets.GetFirstTarget()->info.sample_count);
+    draw_info.sample_count = static_cast<u8>(targets.GetMainTarget()->info.sample_count);
     draw_info.sample_mask =
-        GetSampleMask(*targets.GetFirstTarget(), device.GetRegisters()->multisample_mask);
+        GetSampleMask(*targets.GetMainTarget(), device.GetRegisters()->multisample_mask);
     const PipelineKey key =
         ShaderManager::Impl::MakePipelineKey(state, *draw.declaration, draw_info);
     const u64 pipeline_generation = shaders.pipeline_generation.load(std::memory_order_acquire);
@@ -864,10 +900,17 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
   const u32 color_flags = flags & kClearColorFlags;
   const bool clear_depth = (flags & kClearDepthFlag) != 0 && targets.depth != nullptr;
   const bool clear_stencil = (flags & kClearStencilFlag) != 0 && targets.depth != nullptr;
-  const u32 present_colors = (1u << targets.color_count) - 1;
-  const bool clear_color = (color_flags & present_colors) != 0;
+  std::array<HostTexture*, kernel::xd3d::kRenderTargetCount> present_colors{};
+  u32 color_count = 0;
+  u32 cleared_colors = 0;
+  for (u32 i = 0; i < targets.color_count; ++i) {
+    if (targets.colors[i] != nullptr) {
+      cleared_colors |= ((color_flags >> i) & 1) << color_count;
+      present_colors[color_count++] = targets.colors[i];
+    }
+  }
   // The title library clears the depth together with the first color target of the flags.
-  if (color_flags != 0 ? !clear_color : !clear_depth && !clear_stencil) {
+  if (color_flags != 0 ? cleared_colors == 0 : !clear_depth && !clear_stencil) {
     return;
   }
   const std::optional<kernel::xd3d::Rect> bounds =
@@ -895,14 +938,14 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
   std::array<Attachment, kernel::xd3d::kRenderTargetCount> colors{};
   Attachment depth;
   // On Vulkan, the pass ends at the smallest bound target.
-  const HostTexture& first = *targets.GetFirstTarget();
+  const HostTexture& first = *targets.GetMainTarget();
   Size pass_size{first.title_width, first.title_height};
   const auto limit_pass = [&pass_size](const HostTexture& target) {
     pass_size.width = std::min(pass_size.width, target.title_width);
     pass_size.height = std::min(pass_size.height, target.title_height);
   };
-  for (u32 i = 0; i < targets.color_count; ++i) {
-    limit_pass(*targets.colors[i]);
+  for (u32 i = 0; i < color_count; ++i) {
+    limit_pass(*present_colors[i]);
   }
   if (targets.depth != nullptr) {
     limit_pass(*targets.depth);
@@ -916,11 +959,11 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
                              areas[0].bottom >= static_cast<i32>(target.title_height));
   };
   bool covers_all = true;
-  for (u32 i = 0; i < targets.color_count; ++i) {
-    const bool selected = (color_flags & (1u << i)) != 0;
-    const bool covered = selected && covers(*targets.colors[i]);
+  for (u32 i = 0; i < color_count; ++i) {
+    const bool selected = (cleared_colors & (1u << i)) != 0;
+    const bool covered = selected && covers(*present_colors[i]);
     covers_all = covers_all && covered == selected;
-    textures.PrepareForRendering(*targets.colors[i], covered);
+    textures.PrepareForRendering(*present_colors[i], covered);
   }
   if (targets.depth != nullptr) {
     const bool selected = clear_depth || clear_stencil;
@@ -937,21 +980,21 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
   if (list == nullptr) {
     return;
   }
-  for (u32 i = 0; i < targets.color_count; ++i) {
-    colors[i] = textures.GetAttachment(*targets.colors[i]);
+  for (u32 i = 0; i < color_count; ++i) {
+    colors[i] = textures.GetAttachment(*present_colors[i]);
   }
   if (targets.depth != nullptr) {
     depth = textures.GetAttachment(*targets.depth);
   }
-  list->SetTargets(std::span<const Attachment>(colors.data(), targets.color_count), depth);
+  list->SetTargets(std::span<const Attachment>(colors.data(), color_count), depth);
 
   const std::optional<f32> depth_value =
       clear_depth ? std::optional<f32>(static_cast<f32>(z)) : std::nullopt;
   const std::optional<u8> stencil_value =
       clear_stencil ? std::optional<u8>(static_cast<u8>(stencil)) : std::nullopt;
   if (areas.empty()) {
-    for (u32 i = 0; i < targets.color_count; ++i) {
-      if ((color_flags & (1u << i)) != 0) {
+    for (u32 i = 0; i < color_count; ++i) {
+      if ((cleared_colors & (1u << i)) != 0) {
         list->ClearColor(i, color);
       }
     }
@@ -961,8 +1004,8 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
   } else {
     std::array<nri::ClearAttachmentDesc, kernel::xd3d::kRenderTargetCount + 1> clears{};
     u32 clear_count = 0;
-    for (u32 i = 0; i < targets.color_count; ++i) {
-      if ((color_flags & (1u << i)) == 0) {
+    for (u32 i = 0; i < color_count; ++i) {
+      if ((cleared_colors & (1u << i)) == 0) {
         continue;
       }
       nri::ClearAttachmentDesc& clear = clears[clear_count++];
@@ -978,7 +1021,7 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
                      : clear_depth              ? nri::PlaneBits::DEPTH
                                                 : nri::PlaneBits::STENCIL;
     }
-    const HostTexture& target = *targets.GetFirstTarget();
+    const HostTexture& target = *targets.GetMainTarget();
     std::vector<nri::Rect> host;
     host.reserve(areas.size());
     for (const kernel::xd3d::Rect& area : areas) {
@@ -1257,6 +1300,7 @@ void DrawManager::OnDetachTitle() {
       device.frames.DestroyDeferred(std::move(buffer));
     }
     impl.draws->patterns.clear();
+    impl.draws->unread_targets = {};
   }
 }
 
