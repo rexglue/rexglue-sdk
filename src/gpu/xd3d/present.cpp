@@ -318,6 +318,7 @@ struct PresentManagerData {
   bool ramp_changed = false;
   bool uses_pwl_ramp = false;
   u32 next_swap_vblank = 0;
+  bool synchronized = false;  // the title waited for next_swap_vblank before its next swap
   std::chrono::steady_clock::time_point next_frame_time;
   bool limit_applied = false;
 
@@ -949,7 +950,9 @@ void PresentManager::WaitAfterSwap() {
         next_swap_vblank = deferred ? now + 1 : now;
       }
       manager_data.next_swap_vblank = next_swap_vblank;
-      target_blank = next_swap_vblank - 1;
+      if (!std::exchange(manager_data.synchronized, false)) {
+        target_blank = next_swap_vblank - 1;
+      }
     } else if (interval != 0) {
       target_blank = GetVBlankCount() + interval;
     }
@@ -1001,14 +1004,14 @@ void PresentManager::SynchronizeToPresentationInterval() {
   u32 next_swap_vblank = 0;
   {
     std::lock_guard lock(impl.mutex);
-    if (!impl.IsRunning()) {
+    if (!impl.IsRunning() || GetVBlanksPerSwap() == 0) {
       return;
     }
-    next_swap_vblank = GetImpl().present->next_swap_vblank;
+    PresentManagerData& manager_data = *GetImpl().present;
+    next_swap_vblank = manager_data.next_swap_vblank;
+    manager_data.synchronized = true;
   }
-  if (GetVBlanksPerSwap() != 0) {
-    WaitForVBlank(next_swap_vblank);
-  }
+  WaitForVBlank(next_swap_vblank);
 }
 
 void PresentManager::InsertCallback([[maybe_unused]] u32 type, u32 callback, u32 context) {
@@ -1105,6 +1108,7 @@ void PresentManager::OnDetachTitle() {
   manager_data.ramp_changed = false;
   manager_data.uses_pwl_ramp = false;
   manager_data.next_swap_vblank = 0;
+  manager_data.synchronized = false;
   manager_data.next_frame_time = {};
   manager_data.limit_applied = false;
   kernel::xd3d::PresentManager::OnDetachTitle();
