@@ -1,0 +1,810 @@
+/**
+ * @file        rex/gpu/xd3d.h
+ * @brief       The device of the XD3D renderer and its managers
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
+
+#include <rex/assert.h>
+#include <rex/kernel/xd3d.h>
+#include <rex/memory/mapped_ptr.h>
+#include <rex/platform.h>
+#include <rex/result.h>
+#include <rex/types.h>
+#include <rex/utility.h>
+#include <rex/xenos/fetch.h>
+#include <rex/xenos/state.h>
+
+namespace rex::gpu::xd3d {
+
+using memory::MappedPtr;
+
+class BufferManager;
+class DrawManager;
+class PresentManager;
+class QueryManager;
+class RenderDevice;
+class XD3DGraphicsDriver;
+class ShaderManager;
+class StateManager;
+class TextureManager;
+
+/** A texture or render target of the host. The TextureManager holds it. */
+class HostTexture;
+
+enum class HostFormat : u8 {
+  kUnknown,
+  kR8,
+  kRG8,
+  kRGBA8,
+  kBGRA8,
+  kRGB10A2,
+  kR16F,
+  kRG16F,
+  kRGBA16F,
+  kR32F,
+  kRG32F,
+  kRGBA32F,
+  kR16,
+  kRG16,
+  kRGBA16,
+  kBC1,
+  kBC2,
+  kBC3,
+  kBC4,
+  kBC5,
+  kD24S8,
+  kD32F,
+  kD32FS8,
+};
+
+enum class TextureDimension : u8 { k2D, k2DArray, k3D, kCube };
+
+struct HostTextureInfo {
+  u32 width = 0;
+  u32 height = 0;
+  u32 depth = 1; /**< Slices of a volume or layers of an array. */
+  u32 levels = 1;
+  u32 sample_count = 1;
+  HostFormat format = HostFormat::kUnknown;
+  TextureDimension dimension = TextureDimension::k2D;
+  bool render_target = false;
+  u32 title_width = 0; /**< The size the title reads, 0 for a texture of the project. */
+  u32 title_height = 0;
+  bool has_content = false; /**< True after the first write. CreateHostTexture ignores it. */
+};
+
+/** The host properties of a new surface or of a texture that is a render target. */
+struct SurfaceOptions {
+  bool is_texture; /**< True for a texture, which uses only the scale and the host format. */
+  u32 address;     /**< The address of the header, 0 for a surface that is being created. */
+  u32 width;       /**< The size the title requested. */
+  u32 height;
+  u32 depth;       /**< Slices of a volume or layers of an array, else 1. */
+  u32 format;      /**< The format the title requested. */
+  u32 multisample; /**< The multisample type the title requested. */
+  f32 scale_x;
+  f32 scale_y;
+  u32 sample_count;  /**< 1, 2, 4 or 8, reduced to what the host supports. */
+  bool reuse_memory; /**< False gives the surface memory that no later surface uses. */
+  /** Another uncompressed color format can replace a color format. A depth format is fixed. */
+  HostFormat host_format;
+};
+
+/** The viewport and scissor of a draw in host pixels. */
+struct ViewportState {
+  f32 x;
+  f32 y;
+  f32 width;
+  f32 height;
+  f32 min_depth;
+  f32 max_depth;
+  i32 scissor_left;
+  i32 scissor_top;
+  i32 scissor_right;
+  i32 scissor_bottom;
+  bool apply_transform; /**< False when the vertex shader writes pixel positions. */
+  u32 target_width;
+  u32 target_height;
+  f32 scale_x; /**< Host pixels for each pixel of the title. */
+  f32 scale_y;
+};
+
+struct BlendState {
+  bool enable;
+  xenos::BlendFactor source;
+  xenos::BlendFactor destination;
+  xenos::BlendOp op;
+  xenos::BlendFactor source_alpha;
+  xenos::BlendFactor destination_alpha;
+  xenos::BlendOp op_alpha;
+  u8 write_mask; /**< Red is bit 0 and alpha is bit 3. */
+};
+
+struct StencilFace {
+  xenos::CompareFunction function;
+  xenos::StencilOp fail;
+  xenos::StencilOp depth_fail;
+  xenos::StencilOp pass;
+};
+
+/** The state of one draw, read from the registers of the title. */
+struct DrawCallState {
+  u64 vertex_shader; /**< The hash. Not changed by OverrideDrawState. */
+  u64 pixel_shader;  /**< The hash, 0 without a pixel shader. Not changed by OverrideDrawState. */
+  BlendState blend[kernel::xd3d::kRenderTargetCount];
+  f32 blend_factor[4];
+  bool depth_test;
+  bool depth_write;
+  xenos::CompareFunction depth_function;
+  bool stencil_test;
+  StencilFace stencil_front;
+  StencilFace stencil_back;
+  u8 stencil_read_mask;
+  u8 stencil_write_mask;
+  u8 stencil_reference;
+  bool cull_front;
+  bool cull_back;
+  bool front_clockwise;
+  bool wireframe;
+  f32 depth_bias; /**< In units of the depth range, as the register holds it. */
+  f32 depth_bias_slope;
+  bool alpha_test;
+  xenos::CompareFunction alpha_function;
+  f32 alpha_reference;
+  bool alpha_to_coverage;
+  u32 clip_plane_mask; /**< Bit n enables clip_planes[n]. Planes clip only triangles. */
+  std::array<std::array<f32, 4>, kernel::xd3d::kClipPlaneCount> clip_planes; /**< In clip space. */
+  bool skip_draw; /**< True skips the draw. */
+};
+
+/** The sampler of one texture slot of a draw. */
+struct SamplerState {
+  u32 slot;         /**< The slot. Not changed by OverrideSamplerState. */
+  u64 pixel_shader; /**< The hash, 0 without a pixel shader. Not changed by OverrideSamplerState. */
+  HostTexture* texture; /**< The texture in the slot. Not changed by OverrideSamplerState. */
+  xenos::ClampMode clamp_x;
+  xenos::ClampMode clamp_y;
+  xenos::ClampMode clamp_z;
+  xenos::TextureFilter mag_filter;
+  xenos::TextureFilter min_filter;
+  xenos::TextureFilter mip_filter;
+  xenos::BorderColor border_color;
+  u32 max_anisotropy; /**< 1 for none. */
+  f32 lod_bias;
+  f32 min_lod;
+  f32 max_lod;
+};
+
+/** One copy of a resolve, in host pixels. */
+struct ResolveCopy {
+  HostTexture* destination;
+  u32 level;
+  u32 layer;
+  u32 destination_x;
+  u32 destination_y;
+  HostTexture* source; /**< It can have more samples and another scale than the destination. */
+  u32 source_x;
+  u32 source_y;
+  u32 source_width;
+  u32 source_height;
+  f32 color_scale;  /**< The factor of the exponent bias. */
+  bool clamp_color; /**< True clamps the color to the range of the title format. */
+};
+
+/** A pipeline that the project expects. */
+struct PipelineRequest {
+  DrawCallState state{};
+  u32 declaration = 0; /**< The address of the vertex declaration. */
+  std::array<u32, kernel::xd3d::kStreamCount> strides{};
+  std::array<HostFormat, kernel::xd3d::kRenderTargetCount> render_target_formats{};
+  HostFormat depth_format = HostFormat::kUnknown;
+  u32 sample_count = 1;
+  xenos::PrimitiveType primitive = xenos::PrimitiveType::kTriangleList;
+};
+
+/** How a frame of the title reaches the window. */
+struct PresentState {
+  HostTexture* source; /**< Null presents no new frame. */
+  f32 left;            /**< The left edge of the source rectangle, from 0 to 1. */
+  f32 top;             /**< The top edge, from 0 to 1. */
+  f32 right;           /**< The right edge, from 0 to 1. */
+  f32 bottom;          /**< The bottom edge, from 0 to 1. */
+  f32 aspect;          /**< Width divided by height, 0 fills the window. */
+  f32 gamma;           /**< Exponent after the gamma ramp of the title. */
+};
+
+/** Bytecode of one shader stage for each host API. */
+struct ShaderBytecode {
+  std::span<const u8> d3d12; /**< DXBC or DXIL. One pipeline holds only one of the two. */
+  std::span<const u8> vulkan;
+};
+
+/**
+ * One full screen pass.
+ *
+ * The shaders read 96 bytes of root constants, at b3 of space10 on Direct3D 12 and at push constant
+ * offset 24 on Vulkan. They are the indices of the four textures, then the constants of the pass.
+ * The textures are in the table at t0 of space0, or binding 0 of set 0, and the samplers in the
+ * table at s0 of space3, or binding 0 of set 3. The built-in vertex shader writes TEXCOORD0
+ * and then SV_Position, and a pixel shader declares its inputs in this order.
+ */
+struct FullscreenPass {
+  ShaderBytecode pixel;
+  ShaderBytecode vertex; /**< Empty for the built-in vertex shader, which is DXBC and SPIR-V. */
+  HostTexture* target = nullptr;
+  u32 target_level = 0;
+  u32 target_layer = 0;
+  std::span<HostTexture* const> textures; /**< At most 4. */
+  std::span<const std::byte> constants;   /**< At most 80 bytes. */
+  std::optional<BlendState> blend;
+};
+
+/** An occlusion query of the project. */
+class REX_GPU_XD3D_API OcclusionQuery : public NonCopyable {
+ public:
+  ~OcclusionQuery();
+
+  void Begin();
+  void End();
+  /** Returns the samples in pixels of the title, empty until the host finished the query. */
+  std::optional<u64> GetResult() const;
+
+ private:
+  friend class QueryManager;
+  struct Impl;
+  explicit OcclusionQuery(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
+
+/** Textures, surfaces, uploads and resolves. */
+class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
+ public:
+  explicit TextureManager(RenderDevice& device);
+  ~TextureManager() override;
+
+  RenderDevice& GetRenderDevice() const;
+
+  /**
+   * Returns the host texture of a texture or surface address of the title. SetTexture and the
+   * target setters call it. The base creates one for a texture that the title made without a create
+   * function. A project overrides it to return another texture.
+   *
+   * The memory of a texture without a create function is read again after UnlockDeviceResource and
+   * RefreshTexture. A write that the title makes without any call is not seen.
+   *
+   * @param address The address of the header.
+   * @return The texture, or null for no texture.
+   */
+  virtual HostTexture* GetHostTexture(u32 address);
+
+  /** Creates a texture that stays until DestroyHostTexture or the end of the title. */
+  HostTexture* CreateHostTexture(std::string_view name, const HostTextureInfo& info);
+  /** Destroys a texture after the last frame that uses it. */
+  void DestroyHostTexture(HostTexture* texture);
+  /** Writes one level. The rows are in the format of the texture, in host byte order. */
+  void WriteHostTexture(HostTexture& texture, u32 level, u32 layer, std::span<const std::byte> data,
+                        u32 row_pitch);
+  HostTextureInfo GetTextureInfo(const HostTexture& texture) const;
+  void CopyTexture(HostTexture& destination, HostTexture& source);
+  void ClearTexture(HostTexture& texture, const f32 (&color)[4]);
+
+  /**
+   * Gives a texture a second texture that shaders read when they fetch another dimension from it,
+   * such as the cube of an atlas.
+   *
+   * @param other The texture for the dimension, null to remove it.
+   */
+  void SetTextureForDimension(HostTexture& texture, TextureDimension dimension,
+                              HostTexture* other) const;
+
+  /**
+   * Returns the index of a texture in the texture table of the shaders, for a constant of the
+   * project. It finishes a pending resolve to the texture. Valid for the draw or pass in progress,
+   * in FillSharedConstants and before DrawFullscreenPass.
+   */
+  u32 GetTextureIndex(HostTexture& texture, TextureDimension dimension);
+
+  /** Cancels a pending resolve to a texture of the title. */
+  void DiscardResolve(u32 address) const;
+
+  /** Reads the texture memory of the title again before the next use. */
+  void RefreshTexture(u32 address);
+  /** Destroys the host texture of a texture that the title made without a create function. */
+  void EvictTexture(u32 address);
+
+  /**
+   * Applies OverrideSurface again to every surface and every texture that is drawn to, after a
+   * setting that it reads changed.
+   */
+  void ApplySurfaceOptions();
+
+  u32 CreateTexture(u32 width, u32 height, u32 depth, u32 levels, u32 usage, u32 format, u32 pool,
+                    u32 type) override;
+  u32 CreateSurface(u32 width, u32 height, u32 format, u32 multisample, u32 parameters) override;
+  u32 GetSurfaceSize(u32 width, u32 height, u32 format, u32 multisample) override;
+  void LockSurface(u32 surface, MappedPtr<kernel::xd3d::LockedRect> locked,
+                   MappedPtr<const kernel::xd3d::Rect> rect, u32 flags) override;
+  void LockRect(u32 texture, u32 level, MappedPtr<kernel::xd3d::LockedRect> locked,
+                MappedPtr<const kernel::xd3d::Rect> rect, u32 flags) override;
+  void LockBox(u32 texture, u32 level, MappedPtr<kernel::xd3d::LockedBox> locked,
+               MappedPtr<const kernel::xd3d::Box> box, u32 flags) override;
+  u32 GetSurfaceLevel(u32 texture, u32 level) override;
+  void GetSurfaceDesc(u32 surface, MappedPtr<kernel::xd3d::SurfaceDesc> info) override;
+  void GetLevelDesc(u32 texture, u32 level, MappedPtr<kernel::xd3d::SurfaceDesc> info) override;
+  void GetVolumeLevelDesc(u32 texture, u32 level,
+                          MappedPtr<kernel::xd3d::VolumeDesc> info) override;
+  i32 Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> source, u32 texture,
+              MappedPtr<const kernel::xd3d::Point> destination, u32 level, u32 slice,
+              MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil,
+              u32 parameters) override;
+  i32 CreateTextureFromFile(u32 data, u32 size, u32 width, u32 height, u32 levels, u32 usage,
+                            u32 format, u32 pool, u32 filter, u32 mip_filter, u32 color_key,
+                            u32 source_info, u32 palette, MappedPtr<be_u32> texture) override;
+  i32 CreateCubeTextureFromFile(u32 data, u32 size, u32 edge, u32 levels, u32 usage, u32 format,
+                                u32 pool, u32 filter, u32 mip_filter, u32 color_key,
+                                u32 source_info, u32 palette, MappedPtr<be_u32> texture) override;
+  i32 FillTexture(u32 texture, u32 callback, u32 data) override;
+
+  void OnDetachTitle() override;
+
+ protected:
+  /**
+   * Changes the scale, the samples, the memory reuse and the host format of a surface before it is
+   * created, and the scale and the host format of a texture before the first resolve or draw to it.
+   * The base sets the scale of gpu.resolution_scale_x and y.
+   */
+  virtual void OverrideSurface(SurfaceOptions& surface);
+  /**
+   * Copies a resolved surface to its texture. A project overrides it to use a pass of its own.
+   *
+   * @return False when nothing was copied.
+   */
+  virtual bool CopyResolve(const ResolveCopy& copy);
+
+ private:
+  friend class BufferManager;
+  friend class DrawManager;
+  friend class PresentManager;
+  friend class QueryManager;
+  friend class RenderDevice;
+  friend class XD3DGraphicsDriver;
+  friend class ShaderManager;
+  friend class StateManager;
+
+  struct Impl;
+  Impl& GetImpl() const { return *impl_; }
+
+  std::unique_ptr<Impl> impl_;
+};
+
+/** Vertex and index buffers. */
+class REX_GPU_XD3D_API BufferManager : public kernel::xd3d::BufferManager {
+ public:
+  explicit BufferManager(RenderDevice& device);
+  ~BufferManager() override;
+
+  RenderDevice& GetRenderDevice() const;
+
+  /**
+   * Creates a host copy of physical memory that the title allocated for vertex or index data and
+   * writes without a buffer lock. Buffers whose data is inside the memory use this copy.
+   *
+   * @return False when the range is not memory of the title.
+   */
+  bool TrackPhysicalMemory(u32 address, u32 size);
+  /** Destroys the host copy. The memory of the title is not changed. */
+  void UntrackPhysicalMemory(u32 address);
+  /** Uploads a range of the memory again after the title changed it. */
+  void SyncPhysicalMemory(u32 address, u32 size);
+
+  u32 CreateVertexBuffer(u32 size, u32 usage, u32 argument2, u32 argument3) override;
+  u32 CreateIndexBuffer(u32 size, u32 usage, u32 format, u32 pool) override;
+  u32 LockVertexBuffer(u32 buffer, u32 offset, u32 size, u32 flags) override;
+  u32 LockIndexBuffer(u32 buffer, u32 offset, u32 size, u32 flags) override;
+  void UnlockVertexBuffer(u32 buffer) override;
+  void UnlockIndexBuffer(u32 buffer) override;
+  void OffsetResourceAddress(u32 resource, u32 base_address) override;
+
+  void OnDetachTitle() override;
+
+ private:
+  friend class DrawManager;
+  friend class PresentManager;
+  friend class QueryManager;
+  friend class RenderDevice;
+  friend class XD3DGraphicsDriver;
+  friend class ShaderManager;
+  friend class StateManager;
+  friend class TextureManager;
+
+  struct Impl;
+  Impl& GetImpl() const { return *impl_; }
+
+  std::unique_ptr<Impl> impl_;
+};
+
+/** Shaders, vertex declarations and pipelines. */
+class REX_GPU_XD3D_API ShaderManager : public kernel::xd3d::ShaderManager {
+ public:
+  explicit ShaderManager(RenderDevice& device);
+  ~ShaderManager() override;
+
+  RenderDevice& GetRenderDevice() const;
+
+  /**
+   * Uses other bytecode for a vertex or pixel shader of the title. The bytes stay valid until the
+   * title ends. Call before the title creates the shader.
+   */
+  void SwapShader(u64 hash, const ShaderBytecode& shader);
+
+  /**
+   * Creates a shader of the project that the title can set.
+   *
+   * @param shader The bytecode, which stays valid until the title ends.
+   * @return The address of the shader for SetVertexShader or SetPixelShader, 0 on failure.
+   */
+  u32 CreateHostShader(xenos::ShaderType type, const ShaderBytecode& shader);
+
+  /**
+   * Builds a pipeline in the background. Unknown shader hashes are ignored. A strip that a draw
+   * converts to a list is not covered.
+   */
+  void PreparePipeline(const PipelineRequest& request);
+
+  /**
+   * Builds pipelines in the background from a list that an earlier run of the renderer saved.
+   *
+   * @param list The bytes of a pipeline list file.
+   */
+  Result<void> PreparePipelines(std::span<const std::byte> list);
+
+  u32 CreateVertexShader(u32 function) override;
+  u32 CreatePixelShader(u32 function) override;
+  u32 CreateVertexDeclaration(MappedPtr<const kernel::xd3d::VertexElement> elements) override;
+  void SetShaderGPRAllocation(u32 flags, u32 vertex_count, u32 pixel_count) override;
+
+  Result<void> OnAttachTitle() override;
+  void OnDetachTitle() override;
+
+ private:
+  friend class BufferManager;
+  friend class DrawManager;
+  friend class PresentManager;
+  friend class QueryManager;
+  friend class RenderDevice;
+  friend class XD3DGraphicsDriver;
+  friend class StateManager;
+  friend class TextureManager;
+
+  struct Impl;
+  Impl& GetImpl() const { return *impl_; }
+
+  std::unique_ptr<Impl> impl_;
+};
+
+/** Render states, sampler states, render targets and the bound shaders, textures and buffers. */
+class REX_GPU_XD3D_API StateManager : public kernel::xd3d::StateManager {
+ public:
+  explicit StateManager(RenderDevice& device);
+  ~StateManager() override;
+
+  RenderDevice& GetRenderDevice() const;
+
+  /**
+   * Uses a host texture in place of the texture the title set in a slot. It applies until the
+   * title sets the slot again or a call with null.
+   */
+  void SetHostTexture(u32 sampler, HostTexture* texture);
+  /** Returns the texture that a draw reads in a slot, null for none. */
+  HostTexture* GetHostTexture(u32 sampler) const;
+  /** Returns the bound render target, null for none. */
+  HostTexture* GetHostRenderTarget(u32 index) const;
+  /** Returns the bound depth target, null for none. */
+  HostTexture* GetHostDepthTarget() const;
+
+  u32 GetRenderState(kernel::xd3d::RenderStateType state) override;
+  void SetRenderState(kernel::xd3d::RenderStateType state, u32 value) override;
+  void SetSamplerState(u32 sampler, kernel::xd3d::SamplerStateType state, u32 value) override;
+  void ResetAllState(u32 argument) override;
+  void SetSurfaceInfo(u32 argument) override;
+  void SetViewport(MappedPtr<const kernel::xd3d::Viewport> viewport) override;
+  void GetViewport(MappedPtr<kernel::xd3d::Viewport> viewport) override;
+  void SetScissorRect(MappedPtr<const kernel::xd3d::Rect> rect) override;
+  void GetScissorRect(MappedPtr<kernel::xd3d::Rect> rect) override;
+  void SetClipPlane(u32 index, MappedPtr<const be_f32> plane) override;
+  void GetClipPlane(u32 index, MappedPtr<be_f32> plane) override;
+  void SetRenderTarget(u32 index, u32 surface) override;
+  u32 GetRenderTarget(u32 index) override;
+  void SetDepthStencilSurface(u32 surface) override;
+  u32 GetDepthStencilSurface() override;
+  void SetVertexShader(u32 shader) override;
+  u32 GetVertexShader() override;
+  void SetPixelShader(u32 shader) override;
+  u32 GetPixelShader() override;
+  void SetVertexDeclaration(u32 declaration) override;
+  u32 GetVertexDeclaration() override;
+  void SetTexture(u32 sampler, u32 texture, u64 pending) override;
+  u32 GetTexture(u32 sampler) override;
+  void SetStreamSource(u32 stream, u32 buffer, u32 offset, u32 stride, u64 pending) override;
+  u32 GetStreamSource(u32 stream, MappedPtr<be_u32> offset, MappedPtr<be_u32> stride) override;
+  void SetIndices(u32 buffer) override;
+  u32 GetIndices() override;
+
+  Result<void> OnAttachTitle() override;
+  void OnDetachTitle() override;
+
+ protected:
+  /** Reads the state of a draw from the registers of the title. Called for each draw. */
+  virtual DrawCallState GetDrawState();
+
+ private:
+  friend class BufferManager;
+  friend class DrawManager;
+  friend class PresentManager;
+  friend class QueryManager;
+  friend class RenderDevice;
+  friend class XD3DGraphicsDriver;
+  friend class ShaderManager;
+  friend class TextureManager;
+
+  struct Impl;
+  Impl& GetImpl() const { return *impl_; }
+
+  std::unique_ptr<Impl> impl_;
+};
+
+/** Clears, draws, constants and full screen passes. */
+class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
+ public:
+  explicit DrawManager(RenderDevice& device);
+  ~DrawManager() override;
+
+  RenderDevice& GetRenderDevice() const;
+
+  /** Runs one full screen pass and restores the state of the title before its next draw. */
+  bool DrawFullscreenPass(const FullscreenPass& pass);
+
+  /**
+   * Draws vertices from host memory with the state of the title.
+   *
+   * @param vertices The vertices in the declaration of the title and its byte order.
+   */
+  bool DrawHostVertices(xenos::PrimitiveType type, std::span<const std::byte> vertices, u32 stride);
+
+  /** Writes pixel shader float constants to the device of the title and marks them dirty. */
+  void SetPixelConstants(u32 first, std::span<const f32> values);
+  /** Writes vertex shader float constants to the device of the title and marks them dirty. */
+  void SetVertexConstants(u32 first, std::span<const f32> values);
+
+  i32 Clear(u32 rect_count, MappedPtr<const kernel::xd3d::Rect> rects, u32 flags, u32 color, f64 z,
+            u32 stencil, u32 edram_clear) override;
+  i32 DrawVertices(u32 primitive_type, u32 start_vertex, u32 vertex_count) override;
+  i32 DrawIndexedVertices(u32 primitive_type, i32 base_vertex, u32 start_index,
+                          u32 index_count) override;
+  i32 DrawVerticesUP(u32 primitive_type, u32 vertex_count, u32 data, u32 stride) override;
+  u32 BeginVertices(u32 primitive_type, u32 vertex_count, u32 stride) override;
+  i32 EndVertices() override;
+  i32 BeginTiling(u32 flags, u32 count, MappedPtr<const kernel::xd3d::Rect> rects,
+                  MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil) override;
+  i32 EndTiling(u32 resolve_flags, MappedPtr<const kernel::xd3d::Rect> rects, u32 texture,
+                MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil,
+                u32 parameters) override;
+  void BeginZPass(u32 flags) override;
+  void EndZPass() override;
+
+  Result<void> OnAttachTitle() override;
+  void OnDetachTitle() override;
+
+ protected:
+  /** Changes the viewport of the next draws. Called after the viewport or a target changed. */
+  virtual void OverrideViewport(ViewportState& viewport);
+  /** Changes the state of a draw. Called for each draw. */
+  virtual void OverrideDrawState(DrawCallState& state);
+  /** Changes the sampler of a slot. Called after its texture, state or the pixel shader changed. */
+  virtual void OverrideSamplerState(SamplerState& sampler);
+  /**
+   * Fills the constants that the project added to its shader layout. Called for each draw. The
+   * renderer filled its own constants before the call. The targets are not bound yet, so the
+   * function can call GetTextureIndex and DrawFullscreenPass.
+   *
+   * @param constants The shared constant block in the layout of the build.
+   */
+  virtual void FillSharedConstants(std::span<std::byte> constants);
+  /**
+   * Changes the vertices of a DrawVerticesUP or EndVertices call before the upload.
+   *
+   * @param source_address The address of the vertices in title memory, 0 for EndVertices.
+   * @param vertices The vertices in the byte order of the title.
+   */
+  virtual void OverrideVertices(xenos::PrimitiveType type, u32 source_address,
+                                std::span<std::byte> vertices, u32 stride);
+
+ private:
+  friend class BufferManager;
+  friend class PresentManager;
+  friend class QueryManager;
+  friend class RenderDevice;
+  friend class XD3DGraphicsDriver;
+  friend class ShaderManager;
+  friend class StateManager;
+  friend class TextureManager;
+
+  struct Impl;
+  Impl& GetImpl() const { return *impl_; }
+
+  std::unique_ptr<Impl> impl_;
+};
+
+/** Occlusion queries of the title and of the project. */
+class REX_GPU_XD3D_API QueryManager : public kernel::xd3d::QueryManager {
+ public:
+  explicit QueryManager(RenderDevice& device);
+  ~QueryManager() override;
+
+  RenderDevice& GetRenderDevice() const;
+
+  std::unique_ptr<OcclusionQuery> CreateOcclusionQuery();
+
+  i32 Issue(u32 query, u32 flags) override;
+  i32 GetData(u32 query, u32 data, u32 size, u32 flags) override;
+  void SetScreenExtentMode(u32 mode) override;
+
+  Result<void> OnAttachTitle() override;
+  void OnDetachTitle() override;
+
+ private:
+  friend class BufferManager;
+  friend class DrawManager;
+  friend class PresentManager;
+  friend class RenderDevice;
+  friend class XD3DGraphicsDriver;
+  friend class ShaderManager;
+  friend class StateManager;
+  friend class TextureManager;
+
+  struct Impl;
+  Impl& GetImpl() const { return *impl_; }
+
+  std::unique_ptr<Impl> impl_;
+};
+
+/** Frames, the window and gamma. */
+class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
+ public:
+  explicit PresentManager(RenderDevice& device);
+  ~PresentManager() override;
+
+  RenderDevice& GetRenderDevice() const;
+
+  /** Returns the size of the window image, 0 while the window has none. Any thread. */
+  u32 GetOutputWidth() const;
+  u32 GetOutputHeight() const;
+
+  i32 Swap(u32 texture, u32 scaler) override;
+  void Present() override;
+  void SynchronizeToPresentationInterval() override;
+  void InsertCallback(u32 type, u32 callback, u32 context) override;
+  void SetGammaRamp(u32 flags, u32 ramp) override;
+
+  Result<void> OnAttachTitle() override;
+  void OnDetachTitle() override;
+
+ protected:
+  /** Changes how a frame is presented. Called for each swap on the thread that swaps. */
+  virtual void OverridePresentState(PresentState& present);
+
+ private:
+  friend class BufferManager;
+  friend class DrawManager;
+  friend class QueryManager;
+  friend class RenderDevice;
+  friend class XD3DGraphicsDriver;
+  friend class ShaderManager;
+  friend class StateManager;
+  friend class TextureManager;
+
+  struct Impl;
+  Impl& GetImpl() const { return *impl_; }
+
+  std::unique_ptr<Impl> impl_;
+};
+
+/**
+ * The device that draws the Direct3D calls of a title. The driver xd3d uses the device that a
+ * module of the project provides, or creates one.
+ */
+class REX_GPU_XD3D_API RenderDevice : public kernel::xd3d::Device {
+ public:
+  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<RenderDevice>, 1};
+
+  RenderDevice();
+  ~RenderDevice() override;
+
+  StateManager& GetStateManager() const override;
+  DrawManager& GetDrawManager() const override;
+  TextureManager& GetTextureManager() const override;
+  BufferManager& GetBufferManager() const override;
+  ShaderManager& GetShaderManager() const override;
+  QueryManager& GetQueryManager() const override;
+  PresentManager& GetPresentManager() const override;
+
+  /**
+   * Starts a named group of commands in a GPU capture and a GPU zone of that name in a Tracy
+   * capture. EndGPUEvent ends both.
+   */
+  void BeginGPUEvent(std::string_view name);
+  void EndGPUEvent();
+
+  /**
+   * Returns the milliseconds the GPU worked on the commands of the last completed title frame,
+   * without the present to the window. The first call starts the measurement. Any thread.
+   *
+   * @return The time, 0 until a frame was measured or when the device has no timestamps.
+   */
+  f64 GetGPUFrameTime() const;
+
+  /** True when the host API is Vulkan. Valid after the driver started. */
+  bool IsVulkan() const;
+  /** True when shaders can use the comparison sampler of the pipeline layout. */
+  bool HasComparisonSampler() const;
+
+  i32 InitializeHardwareDevice(
+      MappedPtr<const kernel::xd3d::PresentParameters> parameters) override;
+  void UninitializeDevice() override;
+  i32 Reset(MappedPtr<const kernel::xd3d::PresentParameters> parameters) override;
+  void BlockUntilIdle() override;
+  void SetRingBufferParameters(u32 parameters) override;
+  u32 AllocateRingBuffer(u32 argument1, u32 argument2, u32 argument3) override;
+  u32 KickOff() override;
+  u32 AddCallsToPrimaryBuffer(u32 argument1, u32 argument2) override;
+  u32 BlockOnFence(u32 fence, u32 argument2, u32 argument3, u32 argument4) override;
+  u32 CheckBlocker(u32 blocker) override;
+  u32 AddResourceReference(u32 resource) override;
+  u32 ReleaseResource(u32 resource) override;
+  void DestroyResource(u32 resource) override;
+  void UnlockDeviceResource(u32 resource, u32 base_address, u32 mips) override;
+  u32 GetResourceType(u32 resource) override;
+
+ protected:
+  void SetStateManager(std::unique_ptr<StateManager> manager);
+  void SetDrawManager(std::unique_ptr<DrawManager> manager);
+  void SetTextureManager(std::unique_ptr<TextureManager> manager);
+  void SetBufferManager(std::unique_ptr<BufferManager> manager);
+  void SetShaderManager(std::unique_ptr<ShaderManager> manager);
+  void SetQueryManager(std::unique_ptr<QueryManager> manager);
+  void SetPresentManager(std::unique_ptr<PresentManager> manager);
+
+  Result<void> OnAttachTitle() override;
+  void OnDetachTitle() override;
+
+ private:
+  friend class BufferManager;
+  friend class DrawManager;
+  friend class PresentManager;
+  friend class QueryManager;
+  friend class XD3DGraphicsDriver;
+  friend class ShaderManager;
+  friend class StateManager;
+  friend class TextureManager;
+
+  struct Impl;
+  Impl& GetImpl() const { return *impl_; }
+
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace rex::gpu::xd3d

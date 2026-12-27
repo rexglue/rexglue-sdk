@@ -14,11 +14,12 @@ mygame --gpu.driver=rexgpu-xenos-vulkan
 
 | Goal | Value |
 |---|---|
-| Draw with Direct3D 12 on Windows | `rexgpu-xenos-d3d12` |
-| Draw with Vulkan | `rexgpu-xenos-vulkan` |
-| Try Vulkan first and use Direct3D 12 if it fails | `rexgpu-xenos-vulkan,rexgpu-xenos-d3d12` |
-| Run the game without a usable GPU | `rexgpu-xenos-null` |
-| Use a module that you write | The name of the module |
+| Draw with Direct3D 12 on Windows | `xenos-d3d12` |
+| Draw with Vulkan | `xenos-vulkan` |
+| Try Direct3D 12 first and use Vulkan if it fails | `xenos-d3d12,xenos-vulkan` |
+| Run the game without a usable GPU | `xenos-null` |
+| Draw the Direct3D calls of the game without GPU emulation | `xd3d`, the [XD3D renderer](xd3d.md) |
+| Use a module that you write | The name of the module without the prefix `rexgpu-` |
 | Run without a graphics module | `none` |
 
 See [Host Modules](../modules/index.md#host-modules) for the rules of the setting.
@@ -45,11 +46,11 @@ The following settings change the image and the frame rate. See [Settings](../ap
 | Smooth jagged edges | `gpu.xenos.swap_post_effect` |
 | Fill the window instead of adding black bars | `gpu.xenos.present_letterbox` |
 | Change the aspect ratio of the image | `gpu.xenos.present_aspect` |
-| Follow the calculations of the console more closely | `gpu.xenos.vertex_math` and `gpu.xenos.texture_fetch` |
+| Follow the calculations of the console more closely | `gpu.xenos.vertex_math`, `gpu.xenos.pixel_math` and `gpu.xenos.texture_fetch` |
 
 The `gpu.xenos` settings apply only to the Xenos graphics modules of the SDK.
 
-Many games wait for the vertical blank, the signal that a display sends after each refresh. The SDK sends this signal to the game at the rate of `gpu.vblank_rate`. When `gpu.vsync` is off, the SDK ignores this rate and sends the signal every millisecond.
+Many games wait for the vertical blank, the signal that a display sends after each refresh. The SDK sends this signal to the game at the rate of `gpu.vblank_rate`. `gpu.vsync` does not change this rate. To run such a game faster than its display rate, increase `gpu.vblank_rate`.
 
 ### Changing the Aspect Ratio
 
@@ -97,7 +98,7 @@ if (auto* graphics = REX_GRAPHICS()) {
 
 ## Using Your Own Renderer
 
-A project can replace the rendering functions of a game with [hooks](../codegen/hooks.md) and draw the game itself. You can build such a renderer in two ways:
+If the game draws with [XD3D](../reference/glossary.md#xd3d), the Direct3D library of the Xbox 360, start with the [XD3D renderer](xd3d.md) and override the functions that you want to change. For other games, or to write everything yourself, replace the rendering functions of the game with [hooks](../codegen/hooks.md). You can build such a renderer in two ways:
 
 - As a graphics module. The SDK then handles the present loop, the overlays and changes of the window. See [Writing a Graphics Module](#writing-a-graphics-module).
 - As part of your program, without a graphics module. Your code then presents the frames.

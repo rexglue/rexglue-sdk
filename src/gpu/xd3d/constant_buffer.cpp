@@ -1,0 +1,525 @@
+/**
+ * @file        gpu/xd3d/constant_buffer.cpp
+ * @brief       The float constant blocks and the shared constant block of a draw
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstring>
+
+#include <rex/logging/log_category.h>
+#include <rex/xenos/fetch.h>
+
+#include "gpu/xd3d/device_state.h"
+
+namespace rex::gpu::xd3d {
+
+namespace {
+
+constexpr u32 kFloatCount = 256 * 4;
+constexpr u32 kFloatBlockBytes = kFloatCount * sizeof(f32);
+constexpr u32 kConstantAlignment = 256;
+constexpr u32 kDirtyGroupWords = 16;
+constexpr u32 kSharedTableSlots = 32;
+constexpr u32 kTable2D = 0;
+constexpr u32 kTable3D = 1;
+constexpr u32 kTableCube = 2;
+constexpr u32 kTableSampler = 3;
+
+struct ConstantOffsets {
+  u32 booleans = kernel::xd3d::kNoOffset;
+  u32 half_pixel = kernel::xd3d::kNoOffset;
+  u32 alpha_reference = kernel::xd3d::kNoOffset;
+  u32 alpha_function = kernel::xd3d::kNoOffset;
+  u32 vertex_index_offset = kernel::xd3d::kNoOffset;
+  u32 vertex_index_min = kernel::xd3d::kNoOffset;
+  u32 vertex_index_max = kernel::xd3d::kNoOffset;
+  u32 texture_fetch = kernel::xd3d::kNoOffset;
+  u32 point_size = kernel::xd3d::kNoOffset;
+  u32 point_size_min = kernel::xd3d::kNoOffset;
+  u32 point_size_max = kernel::xd3d::kNoOffset;
+  u32 loop_constants = kernel::xd3d::kNoOffset;
+  u32 position_scale = kernel::xd3d::kNoOffset;
+  u32 position_offset = kernel::xd3d::kNoOffset;
+  u32 vertex_elements = kernel::xd3d::kNoOffset;
+  u32 vertex_input_types = kernel::xd3d::kNoOffset;
+  u32 pixel_scale_inv = kernel::xd3d::kNoOffset;
+  u32 alpha_to_coverage = kernel::xd3d::kNoOffset;
+  u32 clip_planes = kernel::xd3d::kNoOffset;
+};
+
+struct RawBufferView {
+  const nri::Buffer* buffer = nullptr;
+  u64 list_number = 0;
+  u32 slot = 0;
+};
+
+struct FloatBlock {
+  std::array<u32, kFloatCount> words{};
+  UploadAllocation upload;
+  u64 list_number = 0;
+};
+
+struct CachedSampler {
+  const HostTexture* texture = nullptr;
+  std::array<u32, 6> fetch{};
+  u64 pixel_shader = 0;
+  i32 anisotropy = 0;
+  u32 index = 0;
+};
+
+}  // namespace
+
+struct ConstantBufferData {
+  const xenos::ShaderLayoutConstant* layout = nullptr;
+  ConstantOffsets offsets;
+  std::vector<std::byte> shared;
+  std::vector<std::byte> uploaded_constants;
+  UploadAllocation shared_upload;
+  u64 shared_list_number = 0;
+  std::array<FloatBlock, 2> floats;
+  RawBufferView raw_view;
+  std::array<CachedSampler, kernel::xd3d::kTextureCount> samplers;
+};
+
+void DataDeleter::operator()(ConstantBufferData* manager_data) const {
+  delete manager_data;
+}
+
+DataPtr<ConstantBufferData> CreateConstantBufferData() {
+  return DataPtr<ConstantBufferData>(new ConstantBufferData());
+}
+
+namespace {
+
+ConstantOffsets FindOffsets(const xenos::ShaderLayout& layout) {
+  ConstantOffsets offsets;
+  const std::pair<std::string_view, u32 ConstantOffsets::*> names[] = {
+      {"g_BooleansArray", &ConstantOffsets::booleans},
+      {"g_HalfPixelOffset", &ConstantOffsets::half_pixel},
+      {"g_AlphaTestReference", &ConstantOffsets::alpha_reference},
+      {"g_AlphaTestFunction", &ConstantOffsets::alpha_function},
+      {"g_VertexIndexOffset", &ConstantOffsets::vertex_index_offset},
+      {"g_VertexIndexMin", &ConstantOffsets::vertex_index_min},
+      {"g_VertexIndexMax", &ConstantOffsets::vertex_index_max},
+      {"g_TextureFetchConstants", &ConstantOffsets::texture_fetch},
+      {"g_PointSize", &ConstantOffsets::point_size},
+      {"g_PointSizeMin", &ConstantOffsets::point_size_min},
+      {"g_PointSizeMax", &ConstantOffsets::point_size_max},
+      {"g_LoopConstants", &ConstantOffsets::loop_constants},
+      {"g_PositionScale", &ConstantOffsets::position_scale},
+      {"g_PositionOffset", &ConstantOffsets::position_offset},
+      {"g_VertexElements", &ConstantOffsets::vertex_elements},
+      {"g_VertexInputTypes", &ConstantOffsets::vertex_input_types},
+      {"g_PixelScaleInv", &ConstantOffsets::pixel_scale_inv},
+      {"g_AlphaToCoverage", &ConstantOffsets::alpha_to_coverage},
+      {"g_ClipPlanes", &ConstantOffsets::clip_planes},
+  };
+  for (const xenos::ShaderLayoutConstant& constant : layout.constants) {
+    for (const auto& [name, member] : names) {
+      if (constant.name == name &&
+          u64{constant.offset} + constant.size <= layout.shared_constants_size) {
+        offsets.*member = constant.offset;
+      }
+    }
+  }
+  return offsets;
+}
+
+template <typename T>
+void WriteConstant(std::vector<std::byte>& block, u32 offset, const T& value) {
+  if (offset != kernel::xd3d::kNoOffset && u64{offset} + sizeof(T) <= block.size()) {
+    std::memcpy(block.data() + offset, &value, sizeof(T));
+  }
+}
+
+void CopyFloats(u32* destination, const be_f32* source, u32 count) {
+  const auto* words = reinterpret_cast<const u32*>(source);
+  for (u32 i = 0; i < count; ++i) {
+    const u32 value = rex::byte_swap(words[i]);
+    destination[i] = (value & 0x7FFFFFFFu) > 0x7F800000u ? 0u : value;
+  }
+}
+
+union TitleFormat {
+  u32 value;
+  struct {
+    u32 format : 6;
+    u32 endian : 2;
+    u32 tiled : 1;
+    u32 signs : 8;
+    u32 num_format : 1;
+    u32 swizzle : 12;
+  };
+};
+
+xenos::TextureFetch BuildTextureFetch(const HostTexture& texture, xenos::TextureFetch fetch) {
+  fetch.type = xenos::FetchConstantType::kTexture;
+  if (texture.title_format != 0) {
+    const TitleFormat format{texture.title_format};
+    fetch.dword_0 = (fetch.dword_0 & ~(0xFFu << 2)) | (u32{format.signs} << 2);
+    fetch.format = static_cast<xenos::TextureFormat>(u32{format.format});
+    fetch.num_format = format.num_format;
+    fetch.swizzle = format.swizzle;
+  }
+  const u32 width = texture.title_width != 0 ? texture.title_width : texture.info.width;
+  const u32 height = texture.title_height != 0 ? texture.title_height : texture.info.height;
+  const u32 last_layer = std::max(texture.info.depth, 1u) - 1;
+  if (texture.info.dimension == TextureDimension::k3D) {
+    fetch.dimension = xenos::DataDimension::k3D;
+    fetch.size_3d.width = width - 1;
+    fetch.size_3d.height = height - 1;
+    fetch.size_3d.depth = last_layer;
+    return fetch;
+  }
+  fetch.dimension = xenos::DataDimension::k2DOrStacked;
+  fetch.stacked = 0;
+  fetch.size_2d.width = width - 1;
+  fetch.size_2d.height = height - 1;
+  fetch.size_2d.stack_depth = 0;
+  if (texture.info.dimension == TextureDimension::kCube) {
+    fetch.dimension = xenos::DataDimension::kCube;
+    fetch.size_2d.stack_depth = 5;
+  } else if (texture.info.dimension == TextureDimension::k2DArray) {
+    fetch.stacked = 1;
+    fetch.size_2d.stack_depth = last_layer;
+  }
+  return fetch;
+}
+
+u32 GetAnisotropy(xenos::AnisoFilter filter) {
+  const u32 value = static_cast<u32>(filter);
+  return value >= 1 && value <= 5 ? 1u << (value - 1) : 1u;
+}
+
+}  // namespace
+
+bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
+                                              const ViewportState& viewport) {
+  RenderDevice& device = owner.GetRenderDevice();
+  RenderDevice::Impl& rs = device.GetImpl();
+  StateManager& state_manager = device.GetStateManager();
+  const StateManager::Impl& states = state_manager.GetImpl();
+  TextureManager::Impl& textures = device.GetTextureManager().GetImpl();
+  ShaderManager::Impl& shaders = device.GetShaderManager().GetImpl();
+  const kernel::xd3d::DeviceConstants* guest = device.GetConstants();
+  const kernel::xd3d::DeviceRegisters* registers = device.GetRegisters();
+  if (constants == nullptr || guest == nullptr || registers == nullptr) {
+    return false;
+  }
+  ConstantBufferData& manager_data = *constants;
+
+  const xenos::ShaderLayout& layout = shaders.GetLayout();
+  if (manager_data.layout != layout.constants.data()) {
+    manager_data.layout = layout.constants.data();
+    manager_data.offsets = FindOffsets(layout);
+    manager_data.shared_upload = {};
+  }
+  const ConstantOffsets& offsets = manager_data.offsets;
+  std::vector<std::byte>& block = manager_data.shared;
+  block.assign(layout.shared_constants_size, std::byte{0});
+
+  const u32 table_slots = layout.texture_slots;
+  const auto put_index = [&block, table_slots](u32 table, u32 slot, u32 index) {
+    WriteConstant(block, (table * table_slots + slot) * static_cast<u32>(sizeof(u32)), index);
+  };
+  for (u32 i = 0; i < table_slots; ++i) {
+    put_index(kTable2D, i, kNull2DSlot);
+    put_index(kTable3D, i, kNull3DSlot);
+    put_index(kTableCube, i, kNullCubeSlot);
+  }
+
+  const i32 anisotropy = rs.graphics != nullptr ? rs.graphics->anisotropic_override.Get() : -1;
+  if (constants_dirty) {
+    manager_data.samplers = {};
+  }
+  const u32 fetch_slots = std::min(table_slots, kSharedTableSlots);
+  for (u32 slot = 0; slot < std::min(fetch_slots, kernel::xd3d::kTextureCount); ++slot) {
+    xenos::TextureFetch fetch{};
+    u32* const words = &fetch.dword_0;
+    for (u32 i = 0; i < 6; ++i) {
+      words[i] = guest->texture_fetch[slot][i];
+    }
+    HostTexture* texture = state_manager.GetHostTexture(slot);
+    if (texture != nullptr) {
+      const auto has_dimension = [texture](TextureDimension dimension) {
+        return texture->info.dimension == dimension ||
+               texture->dimension_textures[static_cast<size_t>(dimension)] != nullptr;
+      };
+      if (has_dimension(TextureDimension::k2D)) {
+        put_index(kTable2D, slot, textures.GetTextureSlot(*texture, TextureDimension::k2D));
+      }
+      if (has_dimension(TextureDimension::k3D)) {
+        put_index(kTable3D, slot, textures.GetTextureSlot(*texture, TextureDimension::k3D));
+      } else if (has_dimension(TextureDimension::k2DArray)) {
+        put_index(kTable3D, slot, textures.GetTextureSlot(*texture, TextureDimension::k2DArray));
+      }
+      if (has_dimension(TextureDimension::kCube)) {
+        put_index(kTableCube, slot, textures.GetTextureSlot(*texture, TextureDimension::kCube));
+      }
+
+      const u32 last_level = std::max(texture->info.levels, 1u) - 1;
+      u32 min_level = std::max<u32>(fetch.mip_min_level, states.max_mip_levels[slot].value_or(0));
+      u32 max_level = fetch.mip_max_level;
+      if (const std::optional<u32> limit = states.min_mip_levels[slot]) {
+        max_level = std::min(max_level, std::max(*limit, min_level));
+      }
+      max_level = std::min(max_level, last_level);
+      min_level = std::min(min_level, max_level);
+      fetch.mip_min_level = min_level;
+      fetch.mip_max_level = max_level;
+
+      CachedSampler& cached = manager_data.samplers[slot];
+      const std::array<u32, 6> source = {fetch.dword_0, fetch.dword_1, fetch.dword_2,
+                                         fetch.dword_3, fetch.dword_4, fetch.dword_5};
+      if (cached.texture != texture || cached.fetch != source ||
+          cached.pixel_shader != state.pixel_shader || cached.anisotropy != anisotropy) {
+        SamplerState sampler{};
+        sampler.slot = slot;
+        sampler.pixel_shader = state.pixel_shader;
+        sampler.texture = texture;
+        sampler.clamp_x = fetch.clamp_x;
+        sampler.clamp_y = fetch.clamp_y;
+        sampler.clamp_z = fetch.clamp_z;
+        sampler.mag_filter = fetch.mag_filter;
+        sampler.min_filter = fetch.min_filter;
+        sampler.mip_filter = fetch.mip_filter;
+        sampler.border_color = fetch.border_color;
+        sampler.max_anisotropy = GetAnisotropy(fetch.aniso_filter);
+        const bool linear = sampler.mag_filter == xenos::TextureFilter::kLinear &&
+                            sampler.min_filter == xenos::TextureFilter::kLinear &&
+                            sampler.mip_filter == xenos::TextureFilter::kLinear;
+        if (!linear) {
+          sampler.max_anisotropy = 1;
+        } else if (anisotropy >= 0) {
+          sampler.max_anisotropy = anisotropy == 0 ? 1u : 1u << (anisotropy - 1);
+        }
+        sampler.lod_bias = static_cast<f32>(fetch.lod_bias) / 32.0f;
+        sampler.min_lod = static_cast<f32>(min_level);
+        sampler.max_lod = static_cast<f32>(max_level);
+        owner.OverrideSamplerState(sampler);
+        cached = {texture, source, state.pixel_shader, anisotropy,
+                  textures.GetSamplerSlot(sampler)};
+      }
+      put_index(kTableSampler, slot, cached.index);
+      fetch = BuildTextureFetch(*texture, fetch);
+    }
+    if (offsets.texture_fetch != kernel::xd3d::kNoOffset) {
+      WriteConstant(block, offsets.texture_fetch + slot * 6 * static_cast<u32>(sizeof(u32)),
+                    std::to_array<u32>({fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3,
+                                        fetch.dword_4, fetch.dword_5}));
+    }
+  }
+
+  if (offsets.booleans != kernel::xd3d::kNoOffset) {
+    std::array<u32, 8> booleans{};
+    for (u32 i = 0; i < 4; ++i) {
+      booleans[i] = guest->vertex_bools[i];
+      booleans[4 + i] = guest->pixel_bools[i];
+    }
+    WriteConstant(block, offsets.booleans, booleans);
+  }
+  if (offsets.loop_constants != kernel::xd3d::kNoOffset) {
+    std::array<std::array<i32, 4>, 32> loops{};
+    for (u32 i = 0; i < 32; ++i) {
+      xenos::LoopConstant loop{};
+      loop.value = i < 16 ? u32{guest->vertex_loops[i]} : u32{guest->pixel_loops[i - 16]};
+      loops[i] = {static_cast<i32>(loop.count), static_cast<i32>(loop.start), loop.step, 0};
+    }
+    WriteConstant(block, offsets.loop_constants, loops);
+  }
+
+  const f32 width = viewport.width / viewport.scale_x;
+  const f32 height = viewport.height / viewport.scale_y;
+  const bool sized = width > 0.0f && height > 0.0f;
+  const bool scale = !viewport.apply_transform && sized;
+  const std::array<f32, 2> half_pixel{sized ? 1.0f / width : 0.0f, sized ? -1.0f / height : 0.0f};
+  const std::array<f32, 2> position_scale{scale ? 2.0f / width : 1.0f,
+                                          scale ? -2.0f / height : 1.0f};
+  const std::array<f32, 2> position_offset{scale ? -1.0f : 0.0f, scale ? 1.0f : 0.0f};
+  WriteConstant(block, offsets.half_pixel, half_pixel);
+  WriteConstant(block, offsets.position_scale, position_scale);
+  WriteConstant(block, offsets.position_offset, position_offset);
+  if (state.clip_plane_mask != 0) {
+    // The geometry shader reads the position after the vertex shader has scaled and moved it, and
+    // the vertex shaders of Vulkan negate y last.
+    std::array<std::array<f32, 4>, kernel::xd3d::kClipPlaneCount> planes{};
+    for (u32 i = 0; i < kernel::xd3d::kClipPlaneCount; ++i) {
+      if ((state.clip_plane_mask & (1u << i)) == 0) {
+        continue;
+      }
+      std::array<f32, 4> plane = state.clip_planes[i];
+      for (u32 axis = 0; axis < 2; ++axis) {
+        plane[axis] /= position_scale[axis];
+        plane[3] -= plane[axis] * (position_offset[axis] + half_pixel[axis]);
+      }
+      if (rs.host.IsVulkan()) {
+        plane[1] = -plane[1];
+      }
+      planes[i] = plane;
+    }
+    WriteConstant(block, offsets.clip_planes, planes);
+  }
+  WriteConstant(block, offsets.pixel_scale_inv,
+                std::array<f32, 2>{1.0f / viewport.scale_x, 1.0f / viewport.scale_y});
+
+  WriteConstant(block, offsets.alpha_reference, state.alpha_reference);
+  WriteConstant(
+      block, offsets.alpha_function,
+      static_cast<u32>(state.alpha_test ? state.alpha_function : xenos::CompareFunction::kAlways));
+  WriteConstant(block, offsets.alpha_to_coverage, u32{state.alpha_to_coverage ? 1u : 0u});
+  WriteConstant(block, offsets.vertex_index_offset, input.vertex_index_offset);
+  WriteConstant(block, offsets.vertex_index_min, u32{0});
+  WriteConstant(block, offsets.vertex_index_max, u32{0xFFFFFF});
+  const u32 point_size = registers->point_size;
+  const u32 point_range = registers->point_size_range;
+  WriteConstant(block, offsets.point_size, point_size & 0xFFFF);
+  WriteConstant(block, offsets.point_size_min, point_range & 0xFFFF);
+  WriteConstant(block, offsets.point_size_max, point_range >> 16);
+
+  if (input.declaration != nullptr) {
+    WriteConstant(block, offsets.vertex_input_types, input.declaration->types);
+    const xenos::ShaderCache* cache = device.GetShaderCache();
+    const xenos::ShaderCacheEntry* entry =
+        cache != nullptr ? cache->FindEntry(state.vertex_shader) : nullptr;
+    u32 left = entry != nullptr ? entry->vertex_buffer_inputs : 0;
+    for (; left != 0 && offsets.vertex_elements != kernel::xd3d::kNoOffset; left &= left - 1) {
+      const u32 location = static_cast<u32>(std::countr_zero(left));
+      if (location >= kVertexInputCount) {
+        break;
+      }
+      const VertexInputLocation& source = input.declaration->sources[location];
+      if (!source.declared || source.stream >= kernel::xd3d::kStreamCount) {
+        continue;
+      }
+      const BufferManager::Impl::Binding& binding = input.streams[source.stream];
+      if (binding.buffer.buffer == nullptr) {
+        continue;
+      }
+      xenos::VertexFetch fetch{};
+      fetch.endian = xenos::Endian::k8in32;
+      fetch.size = binding.size / 4;
+      const u32 element = (input.strides[source.stream] / 4) | ((u32{source.offset} / 4) << 16);
+      std::array<u32, 4> row{};
+      if (rs.host.IsVulkan()) {
+        row = {static_cast<u32>(binding.address), static_cast<u32>(binding.address >> 32),
+               fetch.dword_1, element};
+      } else {
+        u32 raw_slot = binding.vertex_buffer_slot;
+        if (raw_slot == 0) {
+          RawBufferView& raw = manager_data.raw_view;
+          if (raw.buffer != binding.buffer.buffer || raw.list_number != rs.frames.GetListNumber()) {
+            NRIPtr<nri::Descriptor> view =
+                rs.host.CreateBufferView({.buffer = binding.buffer.buffer,
+                                          .type = nri::BufferView::BYTE_ADDRESS_BUFFER,
+                                          .offset = {},
+                                          .size = nri::WHOLE_SIZE,
+                                          .format = {},
+                                          .structureStride = {}},
+                                         "upload vertex data");
+            const u32 allocated = view != nullptr ? rs.host.AllocateVertexBufferSlot(*view) : 0;
+            if (allocated == 0) {
+              continue;
+            }
+            rs.frames.DestroyDeferred(std::move(view));
+            rs.frames.FreeVertexBufferSlotDeferred(allocated);
+            raw = {binding.buffer.buffer, rs.frames.GetListNumber(), allocated};
+          }
+          raw_slot = raw.slot;
+        }
+        row = {raw_slot, static_cast<u32>(binding.buffer.offset), fetch.dword_1, element};
+      }
+      WriteConstant(block, offsets.vertex_elements + location * static_cast<u32>(sizeof(row)), row);
+    }
+  }
+
+  const std::span<std::byte> project(block);
+  owner.FillSharedConstants(project);
+
+  const u64 list_number = rs.frames.GetListNumber();
+  if (!rs.frames.IsOpen()) {
+    return true;
+  }
+  if (manager_data.shared_upload.memory == nullptr ||
+      manager_data.shared_list_number != list_number || manager_data.uploaded_constants != block) {
+    const UploadAllocation upload = rs.frames.Allocate(
+        std::max(static_cast<u32>(block.size()), kConstantAlignment), kConstantAlignment);
+    if (upload.memory == nullptr) {
+      return false;
+    }
+    std::memcpy(upload.memory, block.data(), block.size());
+    manager_data.shared_upload = upload;
+    manager_data.shared_list_number = list_number;
+    manager_data.uploaded_constants = block;
+  }
+  return true;
+}
+
+bool DrawManager::Impl::BindConstants(CommandList& list) {
+  RenderDevice& device = owner.GetRenderDevice();
+  RenderDevice::Impl& rs = device.GetImpl();
+  const kernel::xd3d::DeviceConstants* guest = device.GetConstants();
+  be_u64* masks = device.GetDirtyMasks();
+  if (constants == nullptr || guest == nullptr || masks == nullptr ||
+      constants->shared_upload.memory == nullptr) {
+    return false;
+  }
+  ConstantBufferData& manager_data = *constants;
+  const u64 list_number = rs.frames.GetListNumber();
+  const be_f32* const sources[2] = {&guest->vertex_floats[0][0], &guest->pixel_floats[0][0]};
+  for (u32 stage = 0; stage < 2; ++stage) {
+    FloatBlock& block = manager_data.floats[stage];
+    u64 groups = masks[stage];
+    masks[stage] = 0;
+    bool changed = false;
+    if (constants_dirty) {
+      CopyFloats(block.words.data(), sources[stage], kFloatCount);
+      changed = true;
+    } else {
+      while (groups != 0) {
+        const u32 group = static_cast<u32>(std::countl_zero(groups));
+        std::array<u32, kDirtyGroupWords> words;
+        CopyFloats(words.data(), sources[stage] + size_t{group} * kDirtyGroupWords,
+                   kDirtyGroupWords);
+        u32* const shadow = block.words.data() + size_t{group} * kDirtyGroupWords;
+        if (std::memcmp(shadow, words.data(), sizeof(words)) != 0) {
+          std::memcpy(shadow, words.data(), sizeof(words));
+          changed = true;
+        }
+        groups &= ~(u64{1} << (63 - group));
+      }
+    }
+    if (changed || block.upload.memory == nullptr || block.list_number != list_number) {
+      block.upload = rs.frames.Allocate(kFloatBlockBytes, kConstantAlignment);
+      if (block.upload.memory == nullptr) {
+        return false;
+      }
+      std::memcpy(block.upload.memory, block.words.data(), kFloatBlockBytes);
+      block.list_number = list_number;
+    }
+  }
+  constants_dirty = false;
+
+  const UploadAllocation* const blocks[kConstantRootCount] = {
+      &manager_data.floats[0].upload, &manager_data.floats[1].upload, &manager_data.shared_upload};
+  for (u32 root = 0; root < kConstantRootCount; ++root) {
+    if (rs.host.IsVulkan()) {
+      list.SetRootConstants(0, &blocks[root]->address, sizeof(u64),
+                            root * static_cast<u32>(sizeof(u64)));
+    } else {
+      list.SetRootDescriptor(root, blocks[root]->view,
+                             static_cast<u32>(blocks[root]->buffer.offset));
+    }
+  }
+  return true;
+}
+
+}  // namespace rex::gpu::xd3d

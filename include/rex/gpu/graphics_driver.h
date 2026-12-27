@@ -21,6 +21,10 @@
 #include <rex/title.h>
 #include <rex/types.h>
 
+namespace rex::kernel::xd3d {
+class Device;
+}  // namespace rex::kernel::xd3d
+
 namespace rex::gpu {
 
 /** The memory tag of graphics emulation, named "GPU". */
@@ -38,7 +42,9 @@ class IXenosGraphicsDriver;
  */
 class IGraphicsDriver : public IInterface, public IOverlayRenderer {
  public:
-  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<IGraphicsDriver>, 1};
+  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<IGraphicsDriver>, 3};
+  REX_MODULE_PREFIX(modules::kGraphics)
+
   /**
    * Returns what the window needs to have for this driver, called before the window opens.
    *
@@ -52,6 +58,22 @@ class IGraphicsDriver : public IInterface, public IOverlayRenderer {
    * @return The Xenos driver, or nullptr for a native driver.
    */
   virtual IXenosGraphicsDriver* AsXenos() { return nullptr; }
+
+  /**
+   * Returns the XD3D device of a driver that draws from the Direct3D calls of the title. The
+   * runtime uses it for the shims of the group xd3d. The driver holds the object.
+   *
+   * @return The device, or nullptr for a driver that draws from the commands of the GPU.
+   */
+  virtual kernel::xd3d::Device* GetXD3DDevice() { return nullptr; }
+
+  /**
+   * Reports whether the host graphics device is lost. Any thread.
+   *
+   * @return True from the loss of the device until the driver creates a new one. The default is
+   *         false.
+   */
+  virtual bool IsDeviceLost() const { return false; }
 
   /**
    * Gives the driver the window to present to. Called after Initialize, before AttachTitle and the

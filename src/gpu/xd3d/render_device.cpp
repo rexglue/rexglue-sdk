@@ -1,0 +1,637 @@
+/**
+ * @file        gpu/xd3d/render_device.cpp
+ * @brief       RenderDevice, the resource registry and the guest heap
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include <cstring>
+#include <format>
+#include <utility>
+
+#include <rex/kernel/guest_memory.h>
+#include <rex/kernel/memory_view.h>
+#include <rex/logging/log_category.h>
+
+#include "gpu/xd3d/device_state.h"
+
+namespace rex::gpu::xd3d {
+
+namespace {
+
+constexpr u32 kGuestHeapSize = 64 * 1024 * 1024;
+constexpr u32 kGuestHeapPageSize = 64 * 1024;
+constexpr u32 kResourceTypeMask = 0xF;
+#ifdef REXGLUE_ENABLE_PROFILING
+constexpr u32 kZonesPerList = 256;
+#endif
+
+constexpr kernel::xd3d::FunctionID kRequiredFunctions[] = {
+    "D3DDevice_Swap",
+    "D3DDevice_CreateTexture",
+    "D3DDevice_CreateSurface",
+    "D3DDevice_CreateVertexBuffer",
+    "D3DDevice_CreateIndexBuffer",
+    "D3DDevice_CreateVertexShader",
+    "D3DDevice_CreatePixelShader",
+    "D3DDevice_CreateVertexDeclaration",
+    "D3DDevice_SetTexture",
+    "D3DDevice_SetStreamSource",
+    "D3DDevice_SetIndices",
+    "D3DDevice_SetVertexShader",
+    "D3DDevice_SetPixelShader",
+    "D3DDevice_SetVertexDeclaration",
+    "D3DDevice_SetRenderTarget",
+    "D3DDevice_SetDepthStencilSurface",
+    "D3DDevice_SetViewport",
+    "D3DDevice_Clear",
+    "D3DDevice_DrawVertices",
+    "D3DDevice_DrawIndexedVertices",
+    "D3DDevice_Resolve",
+    "D3DDevice_SetRenderState_ZEnable",
+    "D3DDevice_SetRenderState_StencilEnable",
+    "D3DDevice_SetRenderState_ColorWriteEnable",
+    "D3DDevice_SetRenderState_ColorWriteEnable1",
+    "D3DDevice_SetRenderState_ColorWriteEnable2",
+    "D3DDevice_SetRenderState_ColorWriteEnable3",
+    "D3DDevice_SetRenderState_AlphaBlendEnable",
+};
+
+kernel::xd3d::ResourceHeader* HeaderAt(const kernel::xd3d::Device& device, u32 address) {
+  return device.GetMemory().GetView().TranslateVirtual<kernel::xd3d::ResourceHeader*>(address);
+}
+
+template <typename Resource>
+Resource* FindResource(std::shared_mutex& mutex,
+                       const std::unordered_map<u32, std::unique_ptr<Resource>>& registry,
+                       u32 address) {
+  std::shared_lock lock(mutex);
+  const auto found = registry.find(address);
+  return found != registry.end() ? found->second.get() : nullptr;
+}
+
+}  // namespace
+
+RenderDevice::Impl::Impl(RenderDevice& owner) : owner(owner) {}
+
+HostTexture* RenderDevice::Impl::FindTexture(u32 address) {
+  return FindResource(registry_mutex, textures, address);
+}
+
+BufferResource* RenderDevice::Impl::FindBuffer(u32 address) {
+  return FindResource(registry_mutex, buffers, address);
+}
+
+ShaderResource* RenderDevice::Impl::FindShader(u32 address) {
+  return FindResource(registry_mutex, shaders, address);
+}
+
+VertexDeclarationResource* RenderDevice::Impl::FindDeclaration(u32 address) {
+  return FindResource(registry_mutex, declarations, address);
+}
+
+u32 RenderDevice::Impl::AllocateGuestMemory(u32 size, u32 alignment) {
+  std::lock_guard lock(heap_mutex);
+  if (heap == nullptr) {
+    return 0;
+  }
+  const bool aligned = alignment > kernel::GuestAllocator::kBlockAlignment;
+  void* block = heap->Allocate(aligned ? size + alignment : size);
+  if (block == nullptr) {
+    REXGPU_ERROR("The guest heap of the renderer has no room for {} bytes", size);
+    return 0;
+  }
+  const Result<u32> address = owner.GetMemory().HostToGuest(block);
+  if (!address) {
+    heap->Free(block);
+    return 0;
+  }
+  if (!aligned) {
+    return *address;
+  }
+  const u32 result = (*address + alignment - 1) & ~(alignment - 1);
+  aligned_allocations.emplace(result, *address);
+  return result;
+}
+
+void RenderDevice::Impl::FreeGuestMemory(u32 address) {
+  std::lock_guard lock(heap_mutex);
+  if (heap == nullptr || address == 0) {
+    return;
+  }
+  if (const auto found = aligned_allocations.find(address); found != aligned_allocations.end()) {
+    address = found->second;
+    aligned_allocations.erase(found);
+  }
+  if (heap->Contains(address)) {
+    heap->Free(owner.GetMemory().GetView().TranslateVirtual<u8*>(address));
+  }
+}
+
+u32 RenderDevice::Impl::CreateResourceHeader(u32 size, u32 type) {
+  const u32 address = AllocateGuestMemory(size, kernel::GuestAllocator::kBlockAlignment);
+  if (address == 0) {
+    return 0;
+  }
+  std::memset(owner.GetMemory().GetView().TranslateVirtual<u8*>(address), 0, size);
+  kernel::xd3d::ResourceHeader* header = HeaderAt(owner, address);
+  header->common = type;
+  header->reference_count = 1;
+  return address;
+}
+
+void RenderDevice::Impl::QueueDestroy(u32 address) {
+  std::lock_guard lock(destroy_mutex);
+  destroy_queue.push_back(address);
+}
+
+void RenderDevice::Impl::DrainDestroyQueue() {
+  std::vector<u32> queue;
+  {
+    std::lock_guard lock(destroy_mutex);
+    queue.swap(destroy_queue);
+  }
+  for (const u32 address : queue) {
+    if (HostTexture* texture = FindTexture(address)) {
+      owner.GetStateManager().GetImpl().UnbindTexture(*texture);
+      owner.GetTextureManager().GetImpl().Destroy(*texture);
+    } else if (BufferResource* buffer = FindBuffer(address)) {
+      owner.GetStateManager().GetImpl().UnbindBuffer(address);
+      frames.DestroyDeferred(std::move(buffer->buffer));
+      if (buffer->vertex_buffer_slot != 0) {
+        frames.FreeVertexBufferSlotDeferred(buffer->vertex_buffer_slot);
+      }
+      FreeGuestMemory(buffer->data_address);
+      std::unique_lock lock(registry_mutex);
+      buffers.erase(address);
+    } else {
+      std::unique_lock lock(registry_mutex);
+      if (shaders.erase(address) == 0 && declarations.erase(address) == 0) {
+        continue;
+      }
+    }
+    FreeGuestMemory(address);
+    texture_generation.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
+bool RenderDevice::Impl::IsRunning() const {
+  return !stopped.load(std::memory_order_acquire) && !host.IsLost();
+}
+
+CommandList* RenderDevice::Impl::GetCommandList() {
+  CommandList* list = frames.GetList();
+  if (list != nullptr && frames.GetListNumber() != open_list_number) {
+    open_list_number = frames.GetListNumber();
+    frame_timer.BeginList(host, *list, open_list_number);
+#ifdef REXGLUE_ENABLE_PROFILING
+    static constexpr tracy::SourceLocationData kListLocation{
+        "Command list", TracyFunction, TracyFile, static_cast<uint32_t>(TracyLine), 0};
+    profile_zones.BeginSubmission(list, open_list_number, kZonesPerList, &kListLocation);
+#endif
+    for (OpenEvent& event : open_events) {
+      list->BeginEvent(event.name.c_str());
+#ifdef REXGLUE_ENABLE_PROFILING
+      event.zone = profile_zones.Begin(std::string_view(event.name));
+#endif
+    }
+    owner.GetQueryManager().GetImpl().ResumeQueries(*list);
+  }
+  return list;
+}
+
+u64 RenderDevice::Impl::SubmitList() {
+  if (!frames.IsOpen()) {
+    return 0;
+  }
+  const u64 list_number = frames.GetListNumber();
+  if (CommandList* list = frames.GetList()) {
+    owner.GetQueryManager().GetImpl().OnListClosing(*list);
+    for (auto event = open_events.rbegin(); event != open_events.rend(); ++event) {
+      list->EndEvent();
+#ifdef REXGLUE_ENABLE_PROFILING
+      profile_zones.End(event->zone);
+      event->zone = 0;
+#endif
+    }
+    frame_timer.EndList(*list, list_number);
+#ifdef REXGLUE_ENABLE_PROFILING
+    profile_zones.EndSubmission();
+#endif
+  }
+  const u64 value = frames.Submit();
+  if (value == 0) {
+    frame_timer.Drop(list_number);
+#ifdef REXGLUE_ENABLE_PROFILING
+    profile_zones.Stop();
+#endif
+  }
+  owner.GetQueryManager().GetImpl().OnSubmitted(value);
+  return value;
+}
+
+void RenderDevice::Impl::AdvanceFrame() {
+  SubmitList();
+  frames.AdvanceFrame();
+  frame_timer.AdvanceFrame();
+#ifdef REXGLUE_ENABLE_PROFILING
+  frame_last_lists[frame_index] = open_list_number;
+  frame_index = (frame_index + 1) % kFrameCount;
+  profile_zones.CompleteSubmissions(host.IsLost() ? UINT64_MAX : frame_last_lists[frame_index]);
+#endif
+}
+
+RenderDevice::RenderDevice() : impl_(std::make_unique<Impl>(*this)) {
+  SetStateManager(std::make_unique<StateManager>(*this));
+  SetDrawManager(std::make_unique<DrawManager>(*this));
+  SetTextureManager(std::make_unique<TextureManager>(*this));
+  SetBufferManager(std::make_unique<BufferManager>(*this));
+  SetShaderManager(std::make_unique<ShaderManager>(*this));
+  SetQueryManager(std::make_unique<QueryManager>(*this));
+  SetPresentManager(std::make_unique<PresentManager>(*this));
+}
+
+RenderDevice::~RenderDevice() {
+  if (!impl_->abandoned && !impl_->host.IsLost()) {
+    return;
+  }
+  // A stopped thread can hold the host objects, and no wait ends on a lost device.
+  Abandon(GetPresentManager().GetImpl().overlay);
+  Abandon(GetPresentManager().GetImpl().present);
+  Abandon(GetQueryManager().GetImpl().queries);
+  Abandon(GetDrawManager().GetImpl().fullscreen);
+  Abandon(GetDrawManager().GetImpl().constants);
+  Abandon(GetDrawManager().GetImpl().draws);
+  Abandon(GetShaderManager().GetImpl().pipelines);
+  Abandon(GetShaderManager().GetImpl().shaders);
+  Abandon(GetBufferManager().GetImpl().buffers);
+  Abandon(GetTextureManager().GetImpl().textures);
+  Abandon(impl_);
+}
+
+RenderDevice& StateManager::GetRenderDevice() const {
+  return static_cast<RenderDevice&>(GetDevice());
+}
+
+RenderDevice& DrawManager::GetRenderDevice() const {
+  return static_cast<RenderDevice&>(GetDevice());
+}
+
+RenderDevice& TextureManager::GetRenderDevice() const {
+  return static_cast<RenderDevice&>(GetDevice());
+}
+
+RenderDevice& BufferManager::GetRenderDevice() const {
+  return static_cast<RenderDevice&>(GetDevice());
+}
+
+RenderDevice& ShaderManager::GetRenderDevice() const {
+  return static_cast<RenderDevice&>(GetDevice());
+}
+
+RenderDevice& QueryManager::GetRenderDevice() const {
+  return static_cast<RenderDevice&>(GetDevice());
+}
+
+RenderDevice& PresentManager::GetRenderDevice() const {
+  return static_cast<RenderDevice&>(GetDevice());
+}
+
+StateManager& RenderDevice::GetStateManager() const {
+  return static_cast<StateManager&>(kernel::xd3d::Device::GetStateManager());
+}
+
+DrawManager& RenderDevice::GetDrawManager() const {
+  return static_cast<DrawManager&>(kernel::xd3d::Device::GetDrawManager());
+}
+
+TextureManager& RenderDevice::GetTextureManager() const {
+  return static_cast<TextureManager&>(kernel::xd3d::Device::GetTextureManager());
+}
+
+BufferManager& RenderDevice::GetBufferManager() const {
+  return static_cast<BufferManager&>(kernel::xd3d::Device::GetBufferManager());
+}
+
+ShaderManager& RenderDevice::GetShaderManager() const {
+  return static_cast<ShaderManager&>(kernel::xd3d::Device::GetShaderManager());
+}
+
+QueryManager& RenderDevice::GetQueryManager() const {
+  return static_cast<QueryManager&>(kernel::xd3d::Device::GetQueryManager());
+}
+
+PresentManager& RenderDevice::GetPresentManager() const {
+  return static_cast<PresentManager&>(kernel::xd3d::Device::GetPresentManager());
+}
+
+void RenderDevice::SetStateManager(std::unique_ptr<StateManager> manager) {
+  kernel::xd3d::Device::SetStateManager(std::move(manager));
+}
+
+void RenderDevice::SetDrawManager(std::unique_ptr<DrawManager> manager) {
+  kernel::xd3d::Device::SetDrawManager(std::move(manager));
+}
+
+void RenderDevice::SetTextureManager(std::unique_ptr<TextureManager> manager) {
+  kernel::xd3d::Device::SetTextureManager(std::move(manager));
+}
+
+void RenderDevice::SetBufferManager(std::unique_ptr<BufferManager> manager) {
+  kernel::xd3d::Device::SetBufferManager(std::move(manager));
+}
+
+void RenderDevice::SetShaderManager(std::unique_ptr<ShaderManager> manager) {
+  kernel::xd3d::Device::SetShaderManager(std::move(manager));
+}
+
+void RenderDevice::SetQueryManager(std::unique_ptr<QueryManager> manager) {
+  kernel::xd3d::Device::SetQueryManager(std::move(manager));
+}
+
+void RenderDevice::SetPresentManager(std::unique_ptr<PresentManager> manager) {
+  kernel::xd3d::Device::SetPresentManager(std::move(manager));
+}
+
+void RenderDevice::BeginGPUEvent(std::string_view name) {
+  Impl& impl = GetImpl();
+  std::lock_guard lock(impl.mutex);
+  if (!impl.IsRunning()) {
+    return;
+  }
+  impl.open_events.push_back({.name = std::string(name), .zone = 0});
+  Impl::OpenEvent& event = impl.open_events.back();
+  if (impl.frames.IsOpen()) {
+    if (CommandList* list = impl.frames.GetList()) {
+      list->BeginEvent(event.name.c_str());
+#ifdef REXGLUE_ENABLE_PROFILING
+      event.zone = impl.profile_zones.Begin(std::string_view(event.name));
+#endif
+    }
+  }
+}
+
+void RenderDevice::EndGPUEvent() {
+  Impl& impl = GetImpl();
+  std::lock_guard lock(impl.mutex);
+  if (!impl.IsRunning() || impl.open_events.empty()) {
+    return;
+  }
+  if (impl.frames.IsOpen()) {
+    if (CommandList* list = impl.frames.GetList()) {
+      list->EndEvent();
+#ifdef REXGLUE_ENABLE_PROFILING
+      impl.profile_zones.End(impl.open_events.back().zone);
+#endif
+    }
+  }
+  impl.open_events.pop_back();
+}
+
+f64 RenderDevice::GetGPUFrameTime() const {
+  return GetImpl().frame_timer.GetMilliseconds();
+}
+
+bool RenderDevice::IsVulkan() const {
+  return GetImpl().host.IsVulkan();
+}
+
+bool RenderDevice::HasComparisonSampler() const {
+  return GetImpl().host.HasComparisonSampler();
+}
+
+i32 RenderDevice::InitializeHardwareDevice(
+    MappedPtr<const kernel::xd3d::PresentParameters> parameters) {
+  if (parameters) {
+    GetPresentManager().SetPresentParameters(*parameters);
+  }
+  if (const Result<void> result = InitializeWithoutRing(parameters); !result) {
+    REXGPU_ERROR("{}", result.error().message);
+    return 0;
+  }
+  return 1;
+}
+
+void RenderDevice::UninitializeDevice() {
+  // Clears the callback before the device address, which the function of the title reads.
+  GetPresentManager().SetVerticalBlankCallback(0);
+  if (const Result<void> result = SetGlobalDevice(0); !result) {
+    REXGPU_ERROR("{}", result.error().message);
+  }
+  SetDeviceAddress(0);
+}
+
+i32 RenderDevice::Reset(MappedPtr<const kernel::xd3d::PresentParameters> parameters) {
+  if (parameters) {
+    GetPresentManager().SetPresentParameters(*parameters);
+  }
+  Impl& impl = GetImpl();
+  std::lock_guard lock(impl.mutex);
+  if (impl.IsRunning()) {
+    GetStateManager().GetImpl().SetDefaultViewport();
+  }
+  return 0;
+}
+
+void RenderDevice::BlockUntilIdle() {}
+
+void RenderDevice::SetRingBufferParameters([[maybe_unused]] u32 parameters) {}
+
+u32 RenderDevice::AllocateRingBuffer([[maybe_unused]] u32 argument1, [[maybe_unused]] u32 argument2,
+                                     [[maybe_unused]] u32 argument3) {
+  return 0;
+}
+
+u32 RenderDevice::KickOff() {
+  return 0;
+}
+
+u32 RenderDevice::AddCallsToPrimaryBuffer([[maybe_unused]] u32 argument1,
+                                          [[maybe_unused]] u32 argument2) {
+  return 0;
+}
+
+u32 RenderDevice::BlockOnFence([[maybe_unused]] u32 fence, [[maybe_unused]] u32 argument2,
+                               [[maybe_unused]] u32 argument3, [[maybe_unused]] u32 argument4) {
+  return 0;
+}
+
+u32 RenderDevice::CheckBlocker([[maybe_unused]] u32 blocker) {
+  return 1;
+}
+
+u32 RenderDevice::AddResourceReference(u32 resource) {
+  Impl& impl = GetImpl();
+  std::unique_lock lock(impl.mutex);
+  const HostTexture* texture = impl.FindTexture(resource);
+  const bool known = (texture != nullptr && !texture->from_title_header) ||
+                     impl.FindBuffer(resource) || impl.FindShader(resource) ||
+                     impl.FindDeclaration(resource);
+  if (!known) {
+    lock.unlock();
+    return kernel::xd3d::Device::AddResourceReference(resource);
+  }
+  kernel::xd3d::ResourceHeader* header = HeaderAt(*this, resource);
+  const u32 count = header->reference_count + 1;
+  header->reference_count = count;
+  return count;
+}
+
+u32 RenderDevice::ReleaseResource(u32 resource) {
+  Impl& impl = GetImpl();
+  std::unique_lock lock(impl.mutex);
+  const HostTexture* texture = impl.FindTexture(resource);
+  const bool known = (texture != nullptr && !texture->from_title_header) ||
+                     impl.FindBuffer(resource) || impl.FindShader(resource) ||
+                     impl.FindDeclaration(resource);
+  if (!known) {
+    lock.unlock();
+    return kernel::xd3d::Device::ReleaseResource(resource);
+  }
+  kernel::xd3d::ResourceHeader* header = HeaderAt(*this, resource);
+  const u32 count = header->reference_count;
+  if (count == 0) {
+    return 0;
+  }
+  header->reference_count = count - 1;
+  if (count == 1) {
+    impl.QueueDestroy(resource);
+  }
+  return count - 1;
+}
+
+void RenderDevice::DestroyResource(u32 resource) {
+  Impl& impl = GetImpl();
+  std::unique_lock lock(impl.mutex);
+  const HostTexture* texture = impl.FindTexture(resource);
+  const bool mirror = texture != nullptr && texture->from_title_header;
+  const bool known = texture != nullptr || impl.FindBuffer(resource) || impl.FindShader(resource) ||
+                     impl.FindDeclaration(resource);
+  if (known) {
+    impl.QueueDestroy(resource);
+  }
+  lock.unlock();
+  if (!known || mirror) {
+    kernel::xd3d::Device::DestroyResource(resource);
+  }
+}
+
+void RenderDevice::UnlockDeviceResource(u32 resource, u32 base_address, u32 mips) {
+  Impl& impl = GetImpl();
+  std::unique_lock lock(impl.mutex);
+  if (HostTexture* texture = impl.FindTexture(resource)) {
+    if (impl.IsRunning()) {
+      GetTextureManager().GetImpl().Unlock(*texture, base_address, mips);
+    }
+    return;
+  }
+  if (const BufferResource* buffer = impl.FindBuffer(resource)) {
+    const bool index = buffer->is_index_buffer;
+    lock.unlock();
+    if (index) {
+      GetBufferManager().UnlockIndexBuffer(resource);
+    } else {
+      GetBufferManager().UnlockVertexBuffer(resource);
+    }
+    return;
+  }
+  lock.unlock();
+  kernel::xd3d::Device::UnlockDeviceResource(resource, base_address, mips);
+}
+
+u32 RenderDevice::GetResourceType(u32 resource) {
+  if (HasOriginal("D3DResource_GetType")) {
+    return kernel::xd3d::Device::GetResourceType(resource);
+  }
+  Impl& impl = GetImpl();
+  if (impl.FindTexture(resource) || impl.FindBuffer(resource) || impl.FindShader(resource) ||
+      impl.FindDeclaration(resource)) {
+    return HeaderAt(*this, resource)->common & kResourceTypeMask;
+  }
+  return kernel::xd3d::Device::GetResourceType(resource);
+}
+
+Result<void> RenderDevice::OnAttachTitle() {
+  Impl& impl = GetImpl();
+  if (impl.host.IsLost()) {
+    return Err(ErrorCategory::kRuntime, "the graphics device was lost. Restart the program");
+  }
+  if (!impl.host.IsCreated()) {
+    return Err(ErrorCategory::kRuntime, "set gpu.driver to xd3d to use the XD3D renderer");
+  }
+  for (const kernel::xd3d::FunctionID function : kRequiredFunctions) {
+    if (!HasOriginal(function) && !IsMissingFromTitle(function)) {
+      return Err(ErrorCategory::kRuntime,
+                 std::format("the XD3D renderer needs the address of {} in [shim]",
+                             kernel::shim::kRegistry[function.index].name));
+    }
+  }
+  const kernel::xd3d::DeviceLayout& layout = GetLayout();
+  const std::pair<const char*, u32> values[] = {{"constants_offset", layout.constants_offset},
+                                                {"registers_offset", layout.registers_offset},
+                                                {"dirty_masks_offset", layout.dirty_masks_offset}};
+  for (const auto& [name, value] : values) {
+    if (value == kernel::xd3d::kNoOffset) {
+      return Err(ErrorCategory::kRuntime,
+                 std::format("the XD3D renderer needs {} in [xd3d]", name));
+    }
+  }
+  if (impl.abandoned) {
+    return Err(
+        ErrorCategory::kRuntime,
+        "the XD3D renderer did not stop when the last title was unloaded. Restart the program");
+  }
+  REX_TRY(auto heap, kernel::GuestAllocator::Create(GetMemory(), kGuestHeapSize, kGuestHeapPageSize,
+                                                    /*physical=*/true, kGuestHeapPageSize, 0,
+                                                    kernel::GuestPool::kTitle));
+  {
+    std::lock_guard lock(impl.mutex);
+    impl.heap = std::move(heap);
+    impl.aligned_allocations.clear();
+    impl.textures.clear();
+    impl.buffers.clear();
+    impl.shaders.clear();
+    impl.declarations.clear();
+    impl.destroy_queue.clear();
+    impl.open_events.clear();
+    impl.texture_generation.fetch_add(1, std::memory_order_relaxed);
+    impl.frames.EnableLists();
+#ifdef REXGLUE_ENABLE_PROFILING
+    impl.frame_last_lists = {};
+    impl.profile_zones.Initialize("XD3D renderer", impl.host);
+#endif
+    impl.stopped.store(false, std::memory_order_release);
+  }
+  return Ok();
+}
+
+void RenderDevice::OnDetachTitle() {
+  Impl& impl = GetImpl();
+  impl.stopped.store(true, std::memory_order_release);
+  if (impl.abandoned) {
+    return;
+  }
+  std::lock_guard lock(impl.mutex);
+  impl.textures.clear();
+  impl.buffers.clear();
+  impl.shaders.clear();
+  impl.declarations.clear();
+  impl.destroy_queue.clear();
+  impl.aligned_allocations.clear();
+  impl.open_events.clear();
+#ifdef REXGLUE_ENABLE_PROFILING
+  if (!impl.frames.IsOpen() && impl.frames.IsComplete(impl.frames.GetSubmitValue() - 1)) {
+    impl.profile_zones.CompleteSubmissions(impl.open_list_number);
+  }
+  impl.profile_zones.Shutdown();
+#endif
+  impl.frame_timer.Reset();
+  impl.heap.reset();
+  impl.frames.DestroyCompleted();
+}
+
+}  // namespace rex::gpu::xd3d

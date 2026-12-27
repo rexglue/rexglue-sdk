@@ -520,7 +520,7 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   /** The vertex fetch and memexport ranges of a draw, requested in one call. */
   std::vector<std::pair<u32, u32>> draw_request_ranges_;
   /** The backend's texture cache, null when it has none. */
-  TextureCache* base_texture_cache_ = nullptr;
+  TextureCache* common_texture_cache_ = nullptr;
 
  private:
   /** Stores the ring read pointer to the write-back address, when write-back is enabled. */

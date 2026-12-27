@@ -525,10 +525,10 @@ Graphics output. See [Graphics](../devices/graphics.md).
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `gpu.driver` | `string` | `""` | requires restart | Graphics modules to try, as module names separated by commas, such as `rexgpu-xenos-vulkan`. The program uses the first one that starts. When the value is empty, it tries the graphics modules in `SUPPORTED_DRIVERS` of its [module list](../reference/cmake.md#module-list) in order. With `none`, it loads no graphics module. |
+| `gpu.driver` | `string` | `"any"` | requires restart | Graphics module, which is `xenos-d3d12`, `xenos-vulkan`, `xenos-null`, `xd3d` or the name of a module that the program provides. When the value is a list separated by commas, the program uses the first module that loads. `any` is `xenos-d3d12,xenos-vulkan` on Windows and `xenos-vulkan` elsewhere. `xenos-null` runs the graphics commands of the game with no video output. `xd3d` is the [XD3D renderer](../devices/xd3d.md), which needs a project that is set up for it. With `none`, the program loads no graphics module. |
 | `gpu.vsync` | `bool` | `true` |  | Wait for vblank when presenting. Vulkan then presents with mailbox, else immediate, and uses FIFO only when neither is allowed and available. D3D12 waits for vblank. |
 | `gpu.frame_limit` | `f64` | `0.0` |  | Most presents per second. When 0, there is no limit. 0.0 to 1000.0. |
-| `gpu.vblank_rate` | `f64` | `0.0` |  | Guest vblank rate in Hz. When 0, it is the refresh rate of the video mode. A game that presents on vblank is capped to this rate, and the refresh rate the game reads does not change. Ignored when `gpu.vsync` is off. 0.0 to 1000.0, and a value above 0 and below 1.0 counts as 1.0. |
+| `gpu.vblank_rate` | `f64` | `0.0` |  | Guest vblank rate in Hz. When 0, it is the refresh rate that the game requests, or else the refresh rate of the video mode. A game that presents on vblank is capped to this rate, and the refresh rate the game reads does not change. 0.0 to 1000.0, and a value above 0 and below 1.0 counts as 1.0. |
 | `gpu.resolution_scale_x` | `i32` | `1` | requires restart | Horizontal draw resolution scale. 1 to 8. |
 | `gpu.resolution_scale_y` | `i32` | `1` | requires restart | Vertical draw resolution scale. 1 to 8. |
 | `gpu.anisotropic_override` | `i32` | `3` |  | Anisotropic filter. When -1, the game chooses the filter. When 0, the filter is off. Values 1 to 5 select 1x to 16x. |
@@ -597,7 +597,8 @@ Leave these settings at the default. Change one only to test whether it removes 
 | `gpu.xenos.exact_write_invalidation` | `bool` | `false` | requires restart | Invalidate only the pages a CPU write touches, which gives fewer texture reloads and uploads but more write faults. When off, a write invalidates the pages around it too, within a block of 64 pages, up to the nearest page the GPU wrote or the nearest loaded texture of 16 pages or more. |
 | `gpu.xenos.occlusion_query_enable` | `bool` | `true` |  | Handle occlusion queries on the host. |
 | `gpu.xenos.native_2x_msaa` | `bool` | `true` |  | Use native 2x MSAA. |
-| `gpu.xenos.vertex_math` | `string` | `"fast"` | requires restart | How vertex shaders calculate sums, products and compares, `fast` or `exact`. With `fast`, results differ from the console in rounding. With `exact`, they match the console, and vertex shaders have many more instructions. Applies to Direct3D 12 and Vulkan. |
+| `gpu.xenos.vertex_math` | `string` | `"fast"` | requires restart | How vertex shaders calculate sums, products, compares, reciprocals, square roots, logarithms and powers of two, `fast` or `exact`. With `fast`, the float math of the host GPU sets the rounding. With `exact`, sums, products and compares match the console, and the shaders have many more instructions. Applies to Direct3D 12 and Vulkan. |
+| `gpu.xenos.pixel_math` | `string` | `"fast"` | requires restart | How pixel shaders calculate sums, products, compares, reciprocals, square roots, logarithms and powers of two, `fast` or `exact`. With `fast`, the float math of the host GPU sets the rounding. With `exact`, sums, products and compares match the console, and the shaders have many more instructions. Applies to Direct3D 12 and Vulkan. |
 | `gpu.xenos.texture_fetch` | `string` | `"fast"` | requires restart | How shaders place the coordinates of a texture fetch and round its result, and how DXT1, DXT2_3, DXT4_5, DXN and DXT5A textures are decoded, `fast` or `exact`. With `fast`, the GPU of the host does this at its own precision. With `exact`, the results follow the console, and each fetch has more instructions. Signed or gamma textures of these formats, and those with a width or height that is not a multiple of 4, are decoded as on the console with either value. When a shader calls `getWeights` on a texture, its fetches of that texture use the console coordinates with either value. Applies to Direct3D 12 and Vulkan. |
 | `gpu.xenos.depth_float24_round` | `bool` | `false` |  | Round float24 depth values. |
 | `gpu.xenos.depth_float24_convert_in_pixel_shader` | `bool` | `false` |  | Convert float24 depth in the pixel shader. |
@@ -607,6 +608,14 @@ Leave these settings at the default. Change one only to test whether it removes 
 | `gpu.xenos.direct_host_resolve` | `bool` | `true` |  | Resolve from host render targets to shared memory when possible. |
 | `gpu.xenos.texture_3d_to_2d` | `bool` | `true` |  | Sample 3D textures as 2D textures. |
 | `gpu.xenos.draw_resolution_scaled_texture_offsets` | `bool` | `true` | requires restart | With draw resolution scaling, fetches of a texture loaded from resolution scaled resolves take their instruction offsets (`OffsetX`, `OffsetY`) in host texels, and `getWeights` returns the weights between host texels. Blur and shadow filters then sample neighboring host texels. When off, both are in guest texels. Applies to Direct3D 12 and Vulkan. |
+
+### gpu.xd3d {#gpu-xd3d}
+
+The [XD3D renderer](../devices/xd3d.md). It uses the settings `gpu.d3d12.adapter`, `gpu.d3d12.debug`, `gpu.vulkan.device` and `gpu.vulkan.validation` too.
+
+| Name | Type | Default | Restriction | Meaning |
+|---|---|---|---|---|
+| `gpu.xd3d.host_api` | `string` | `"any"` | init only | Host graphics API of the XD3D renderer, which is `any`, `d3d12` or `vulkan`. `any` is Direct3D 12 on Windows and Vulkan on other systems. |
 
 ### gpu.vulkan
 

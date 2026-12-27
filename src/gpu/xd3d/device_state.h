@@ -1,0 +1,514 @@
+/**
+ * @file        gpu/xd3d/device_state.h
+ * @brief       The private state of the device and its managers, and the resources they hold
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <shared_mutex>
+#include <span>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <unordered_map>
+#include <vector>
+
+#include <rex/gpu/xd3d.h>
+#include <rex/gpu/graphics_driver.h>
+#include <rex/gpu/graphics_system.h>
+#include <rex/kernel/guest_allocator.h>
+#include <rex/platform.h>
+#include <rex/types.h>
+#include <rex/utility.h>
+#include <rex/xenos/shader_cache.h>
+#include <rex/xenos/state.h>
+
+#include "gpu/xd3d/command_list.h"
+#include "gpu/xd3d/format.h"
+#include "gpu/xd3d/frame_ring.h"
+#include "gpu/xd3d/host_device.h"
+#include "gpu/xd3d/nri.h"
+#include "gpu/xenos/gpu_timestamp_ring.h"
+#include "gpu/xenos/host/gpu_profile_zones.h"
+
+struct ImDrawData;
+
+namespace rex::gpu::xd3d {
+
+inline constexpr u32 kVertexInputCount = 16;
+
+struct HostTextureBase : NonCopyable {
+  HostTextureInfo info;
+  u32 title_address = 0;  // 0 for a texture of the project or a scratch texture
+  u32 title_width = 0;
+  u32 title_height = 0;
+  u32 title_format = 0;
+  bool surface = false;
+  bool volume = false;
+  bool from_title_header = false;
+  bool reuse_memory = false;
+  NRIPtr<nri::Texture> texture;
+  NRIPtr<nri::Descriptor> view;
+  NRIPtr<nri::Descriptor> attachment;
+  nri::Format format = nri::Format::UNKNOWN;
+  u32 slot = 0;
+  nri::AccessLayoutStage state = kStateUndefined;
+  f32 scale_x = 1.0f;
+  f32 scale_y = 1.0f;
+  bool content_undefined = true;
+  bool cpu_written = false;
+  bool scale_decided = false;
+  HostTexture* resolve_source = nullptr;
+  std::vector<HostTexture*> resolve_destinations;
+  f32 resolve_exponent_scale = 1.0f;
+  u32 resolve_level = 0;
+  u32 resolve_layer = 0;
+  HostTexture* dimension_textures[4] = {};
+  u32 locked_address = 0;  // the guest memory that LockRect returned
+  u64 fetch_hash = 0;
+};
+
+class HostTexture : public HostTextureBase {
+ public:
+  std::unique_ptr<HostTexture> first_slice;  // the first slice of a volume, for a 2D fetch
+};
+
+struct BufferResource : NonCopyable {
+  u32 title_address = 0;
+  u32 data_address = 0;
+  u32 size = 0;
+  bool is_index_buffer = false;
+  bool index_32bit = false;
+  bool rewritten = false;
+  NRIPtr<nri::Buffer> buffer;
+  u32 vertex_buffer_slot = 0;  // Direct3D 12 raw view, 0 for none
+};
+
+struct ShaderResource {
+  u64 hash = 0;
+};
+
+struct VertexInputLocation {
+  bool declared = false;
+  u8 stream = 0;
+  u16 offset = 0;
+};
+
+struct VertexDeclarationResource {
+  u64 hash = 0;
+  std::vector<nri::VertexAttributeDesc> attributes;
+  std::array<u32, kVertexInputCount> types{};
+  std::array<VertexInputLocation, kVertexInputCount> sources{};
+};
+
+inline constexpr u32 kPipelineKeyVersion = 2;
+
+struct BlendKey {
+  bool enable = false;
+  nri::BlendFactor source = nri::BlendFactor::ONE;
+  nri::BlendFactor destination = nri::BlendFactor::ZERO;
+  nri::BlendOp op = nri::BlendOp::ADD;
+  nri::BlendFactor source_alpha = nri::BlendFactor::ONE;
+  nri::BlendFactor destination_alpha = nri::BlendFactor::ZERO;
+  nri::BlendOp op_alpha = nri::BlendOp::ADD;
+  u8 write_mask = 0xF;
+};
+
+// Hashed and written by its bytes, without padding. A layout change raises kPipelineKeyVersion.
+REX_PACKED_STRUCT(PipelineKey, {
+  u64 vertex_shader = 0;
+  u64 pixel_shader = 0;
+  u64 declaration = 0;
+  bool instancing = false;
+  bool rectangle_list = false;
+  bool clip_planes = false;
+  bool alpha_test = false;
+  bool alpha_to_coverage = false;
+  bool depth_test = true;
+  bool depth_write = true;
+  bool stencil_test = false;
+  bool stencil_two_sided = false;
+  bool front_counter_clockwise = false;
+  nri::CullMode cull_mode = nri::CullMode::NONE;
+  nri::FillMode fill_mode = nri::FillMode::SOLID;
+  nri::CompareOp depth_function = nri::CompareOp::LESS;
+  nri::CompareOp stencil_function = nri::CompareOp::ALWAYS;
+  nri::StencilOp stencil_fail = nri::StencilOp::KEEP;
+  nri::StencilOp stencil_depth_fail = nri::StencilOp::KEEP;
+  nri::StencilOp stencil_pass = nri::StencilOp::KEEP;
+  nri::CompareOp back_stencil_function = nri::CompareOp::ALWAYS;
+  nri::StencilOp back_stencil_fail = nri::StencilOp::KEEP;
+  nri::StencilOp back_stencil_depth_fail = nri::StencilOp::KEEP;
+  nri::StencilOp back_stencil_pass = nri::StencilOp::KEEP;
+  u8 stencil_read_mask = 0xFF;
+  u8 stencil_write_mask = 0xFF;
+  u8 stencil_reference = 0;
+  f32 depth_bias_slope = 0.0f;
+  i32 depth_bias = 0;
+  BlendKey blend[kernel::xd3d::kRenderTargetCount];
+  nri::Topology topology = nri::Topology::TRIANGLE_LIST;
+  u16 vertex_strides[kernel::xd3d::kStreamCount] = {};
+  nri::Format color_formats[kernel::xd3d::kRenderTargetCount] = {};
+  nri::Format depth_format = nri::Format::UNKNOWN;
+  u8 sample_count = 1;
+});
+static_assert(std::is_trivially_copyable_v<PipelineKey>);
+
+struct TextureManagerData;
+struct BufferManagerData;
+struct DrawManagerData;
+struct ConstantBufferData;
+struct FullscreenData;
+struct ShaderManagerData;
+struct PipelineData;
+struct QueryManagerData;
+struct PresentManagerData;
+struct OverlayData;
+
+struct DataDeleter {
+  void operator()(TextureManagerData* data) const;
+  void operator()(BufferManagerData* data) const;
+  void operator()(DrawManagerData* data) const;
+  void operator()(ConstantBufferData* data) const;
+  void operator()(FullscreenData* data) const;
+  void operator()(ShaderManagerData* data) const;
+  void operator()(PipelineData* data) const;
+  void operator()(QueryManagerData* data) const;
+  void operator()(PresentManagerData* data) const;
+  void operator()(OverlayData* data) const;
+};
+template <typename T>
+using DataPtr = std::unique_ptr<T, DataDeleter>;
+
+DataPtr<TextureManagerData> CreateTextureManagerData();
+DataPtr<BufferManagerData> CreateBufferManagerData();
+DataPtr<DrawManagerData> CreateDrawManagerData();
+DataPtr<ConstantBufferData> CreateConstantBufferData();
+DataPtr<FullscreenData> CreateFullscreenData();
+DataPtr<ShaderManagerData> CreateShaderManagerData();
+DataPtr<PipelineData> CreatePipelineData();
+DataPtr<QueryManagerData> CreateQueryManagerData();
+DataPtr<PresentManagerData> CreatePresentManagerData();
+DataPtr<OverlayData> CreateOverlayData();
+
+struct PassTarget {
+  Attachment attachment;
+  u32 width = 0;
+  u32 height = 0;
+  bool depth = false;
+  NRIPtr<nri::Descriptor> view;
+};
+
+// No attachment for a level or layer that cannot be drawn to.
+PassTarget GetPassTarget(HostDevice& host, HostTexture& texture, u32 level, u32 layer);
+// No attachment for a texture that cannot be drawn to.
+Attachment GetExistingAttachment(HostTexture& texture);
+
+// The functions below need the renderer mutex, unless stated otherwise.
+
+class TimestampQueries {
+ public:
+  [[nodiscard]] bool Init(HostDevice& host, u32 query_count, const char* name);
+  // Only when the GPU has completed every list that uses the queries, or the device is lost.
+  void Shutdown();
+  bool IsCreated() const { return mapped_ != nullptr; }
+  f64 GetNsPerTick() const { return ns_per_tick_; }
+  // Outside a render pass.
+  void Reset(CommandList& list, u32 first, u32 count) const;
+  void Write(CommandList& list, u32 query) const;
+  // Outside a render pass, only for queries that were written.
+  void Copy(CommandList& list, u32 first, u32 count) const;
+  // After the list of Copy completed. False on a lost device.
+  bool Read(u32 first, std::span<u64> ticks) const;
+
+ private:
+  HostDevice* host_ = nullptr;
+  NRIPtr<nri::QueryPool> pool_;
+  NRIPtr<nri::Buffer> readback_;
+  const u8* mapped_ = nullptr;
+  f64 ns_per_tick_ = 1.0;
+};
+
+class GPUFrameTimer {
+ public:
+  // Any thread, no lock.
+  f64 GetMilliseconds();
+  void BeginList(HostDevice& host, CommandList& list, u64 list_number);
+  void EndList(CommandList& list, u64 list_number);
+  // For a list that was not submitted.
+  void Drop(u64 list_number);
+  // After FrameRing::AdvanceFrame.
+  void AdvanceFrame();
+  void Reset();
+
+ private:
+  struct Frame {
+    std::vector<u64> lists;
+    bool incomplete = false;
+  };
+
+  TimestampQueries queries_;
+  GPUTimestampRing ring_;
+  std::array<Frame, kFrameCount> frames_;
+  u32 frame_index_ = 0;
+  bool unavailable_ = false;
+  std::atomic<bool> requested_{false};
+  std::atomic<f64> milliseconds_{0.0};
+};
+
+#ifdef REXGLUE_ENABLE_PROFILING
+class ProfileTimestamps {
+ public:
+  using CommandList = rex::gpu::xd3d::CommandList*;
+
+  bool Initialize(u32 query_count, HostDevice& host);
+  void Shutdown() { queries_.Shutdown(); }
+  static constexpr u32 GetValidBits() { return 64; }
+  f64 GetNsPerTick() const { return queries_.GetNsPerTick(); }
+  tracy::GpuContextType GetContextType() const;
+  std::optional<u64> ReadClock() const;
+  void Reset(CommandList list, u32 first, u32 count) const { queries_.Reset(*list, first, count); }
+  void Write(CommandList list, u32 query) const { queries_.Write(*list, query); }
+  void Resolve(CommandList list, u32 first, u32 count) const { queries_.Copy(*list, first, count); }
+  bool Read(u32 first, std::span<u64> ticks) const { return queries_.Read(first, ticks); }
+
+ private:
+  HostDevice* host_ = nullptr;
+  TimestampQueries queries_;
+};
+#endif
+
+struct RenderDevice::Impl {
+  explicit Impl(RenderDevice& owner);
+
+  RenderDevice& owner;
+  HostDevice host;
+  FrameRing frames;
+  std::recursive_mutex mutex;
+  std::mutex heap_mutex;
+  std::unordered_map<u32, u32> aligned_allocations;
+  const GraphicsSettings* graphics = nullptr;
+  std::atomic<bool> stopped{true};
+  bool abandoned = false;  // a stopped thread held the mutex, nothing is destroyed
+  std::unique_ptr<kernel::GuestAllocator> heap;
+  std::shared_mutex registry_mutex;
+  std::unordered_map<u32, std::unique_ptr<HostTexture>> textures;
+  std::unordered_map<u32, std::unique_ptr<BufferResource>> buffers;
+  std::unordered_map<u32, std::unique_ptr<ShaderResource>> shaders;
+  std::unordered_map<u32, std::unique_ptr<VertexDeclarationResource>> declarations;
+  std::mutex destroy_mutex;
+  std::vector<u32> destroy_queue;
+  std::atomic<u64> texture_generation{1};
+  struct OpenEvent {
+    std::string name;
+    u32 zone = 0;
+  };
+  std::vector<OpenEvent> open_events;
+  u64 open_list_number = 0;
+  GPUFrameTimer frame_timer;
+#ifdef REXGLUE_ENABLE_PROFILING
+  GPUProfileZones<ProfileTimestamps> profile_zones;
+  // The last list of each frame slot.
+  std::array<u64, kFrameCount> frame_last_lists{};
+  u32 frame_index = 0;
+#endif
+
+  HostTexture* FindTexture(u32 address);
+  BufferResource* FindBuffer(u32 address);
+  ShaderResource* FindShader(u32 address);
+  VertexDeclarationResource* FindDeclaration(u32 address);
+  u32 AllocateGuestMemory(u32 size, u32 alignment);  // 0 when the heap is full
+  void FreeGuestMemory(u32 address);
+  u32 CreateResourceHeader(u32 size, u32 type);
+  void QueueDestroy(u32 address);  // any thread
+  void DrainDestroyQueue();
+  bool IsRunning() const;
+  bool IsAttached() const { return !stopped.load(std::memory_order_acquire); }
+  CommandList* GetCommandList();
+  u64 SubmitList();
+  void AdvanceFrame();
+};
+
+struct TextureManager::Impl {
+  explicit Impl(TextureManager& owner);
+  TextureManager& owner;
+  DataPtr<TextureManagerData> textures;
+  HostTexture* CreateTexture(std::string_view name, const HostTextureInfo& info,
+                             nri::Format format) const;
+  void Destroy(HostTexture& texture);
+  void Unlock(HostTexture& texture, u32 base_address, u32 mips);
+  HostTexture* GetSampleSource(HostTexture& texture);
+  u32 GetTextureSlot(HostTexture& texture, TextureDimension dimension);
+  u32 GetSamplerSlot(const SamplerState& sampler) const;
+  Attachment GetAttachment(HostTexture& texture);
+  void DestroyIdleSurfaces() const;
+  void PrepareForSampling(HostTexture& texture);
+  void PrepareForRendering(HostTexture& target);
+  void CopyPendingResolve(HostTexture& destination);
+  void QueueResolve(HostTexture& destination, u32 flags, u32 level, u32 layer);
+};
+
+struct BufferManager::Impl {
+  explicit Impl(BufferManager& owner);
+  BufferManager& owner;
+  DataPtr<BufferManagerData> buffers;
+  struct Binding {
+    BufferRef buffer;
+    u32 size = 0;
+    u32 vertex_buffer_slot = 0;
+    u64 address = 0;
+  };
+  Binding GetVertexBinding(u32 header, u32 offset) const;
+  Binding GetIndexBinding(u32 header, bool& index_32bit) const;
+  std::span<const std::byte> GetIndexMemory(u32 header) const;
+  // Returns true when the renderer created the buffer. The unlock function of the title does not
+  // run then.
+  bool UploadRendererBuffer(u32 buffer) const;
+};
+
+struct StateManager::Impl {
+  explicit Impl(StateManager& owner);
+  StateManager& owner;
+  std::array<u32, kernel::xd3d::kRenderTargetCount> targets{};
+  u32 depth = 0;
+  u32 vertex_shader = 0;
+  u32 pixel_shader = 0;
+  u32 declaration = 0;
+  u32 indices = 0;
+  std::array<u32, kernel::xd3d::kTextureCount> textures{};
+  std::array<HostTexture*, kernel::xd3d::kTextureCount> title_textures{};
+  std::array<HostTexture*, kernel::xd3d::kTextureCount> project_textures{};
+  struct Stream {
+    u32 buffer = 0;
+    u32 offset = 0;
+    u32 stride = 0;
+  };
+  std::array<Stream, kernel::xd3d::kStreamCount> streams{};
+  kernel::xd3d::Viewport viewport{};
+  kernel::xd3d::Rect scissor{};
+  std::array<std::array<f32, 4>, kernel::xd3d::kClipPlaneCount> clip_planes{};
+  std::array<std::optional<u32>, static_cast<size_t>(kernel::xd3d::RenderStateType::kCount)>
+      render_states{};
+  bool targets_dirty = true;
+  bool viewport_dirty = true;
+  bool streams_dirty = true;
+  bool scissor_enable = false;
+  std::array<std::optional<u32>, kernel::xd3d::kTextureCount> min_mip_levels{};
+  std::array<std::optional<u32>, kernel::xd3d::kTextureCount> max_mip_levels{};
+  void SetDefaultViewport();
+  // keep_bindings keeps the addresses the title bound, for a texture that can be created again.
+  void UnbindTexture(HostTexture& texture, bool keep_bindings = false);
+  void UnbindBuffer(u32 address);
+};
+
+struct DrawCall;
+
+// False for a primitive type that is drawn as a list of converted indices.
+bool GetDirectTopology(xenos::PrimitiveType type, nri::Topology& topology);
+nri::Topology GetListTopology(xenos::PrimitiveType type);
+
+struct DrawManager::Impl {
+  explicit Impl(DrawManager& owner);
+  DrawManager& owner;
+  DataPtr<DrawManagerData> draws;
+  DataPtr<ConstantBufferData> constants;
+  DataPtr<FullscreenData> fullscreen;
+  bool BindTargets(CommandList& list) const;
+  void MarkAllDirty();
+  bool Draw(const DrawCall& call);
+  void SetFloatConstants(u32 mask_index, u32 first, std::span<const f32> values) const;
+  struct VertexInput {
+    std::array<BufferManager::Impl::Binding, kernel::xd3d::kStreamCount> streams{};
+    std::array<u32, kernel::xd3d::kStreamCount> strides{};
+    const VertexDeclarationResource* declaration = nullptr;
+    i32 vertex_index_offset = 0;
+  };
+  VertexInput input;
+  xenos::PrimitiveType primitive = xenos::PrimitiveType::kTriangleList;
+  bool constants_dirty = true;
+  HostTexture* last_target = nullptr;
+  HostTexture* last_resolved = nullptr;
+  bool drew_since_swap = false;
+  bool UpdateSharedConstants(const DrawCallState& state, const ViewportState& viewport);
+  bool BindConstants(CommandList& list);
+  bool RunFullscreenPass(CommandList& list, const FullscreenPass& pass);
+  bool RunCopyPass(CommandList& list, const ResolveCopy& copy);
+};
+
+struct ShaderManager::Impl {
+  explicit Impl(ShaderManager& owner);
+  ShaderManager& owner;
+  DataPtr<ShaderManagerData> shaders;
+  DataPtr<PipelineData> pipelines;
+  const xenos::ShaderLayout& GetLayout() const;
+  // Any thread. Empty for an unknown hash.
+  std::span<const u8> GetBytecode(u64 hash, bool alpha_test) const;
+  u32 CreateShader(xenos::ShaderType type, u32 function) const;  // 0 when the container is not read
+  std::shared_ptr<const VertexDeclarationResource> GetDeclaration(u64 hash) const;
+  void AddDeclaration(u64 hash, const std::array<u32, kVertexInputCount>& types,
+                      const std::array<VertexInputLocation, kVertexInputCount>& sources) const;
+  struct PipelineDrawInfo {
+    nri::Topology topology = nri::Topology::TRIANGLE_LIST;
+    bool rectangle_list = false;
+    bool clip_planes = false;
+    std::array<u32, kernel::xd3d::kStreamCount> strides{};
+    std::array<nri::Format, kernel::xd3d::kRenderTargetCount> colors{};
+    nri::Format depth = nri::Format::UNKNOWN;
+    u8 sample_count = 1;
+  };
+  static PipelineKey MakePipelineKey(const DrawCallState& state,
+                                     const VertexDeclarationResource& declaration,
+                                     const PipelineDrawInfo& draw_info);
+  [[nodiscard]] Result<void> StartPipelineThreads();
+  const nri::Pipeline* GetPipeline(const PipelineKey& key);
+  void SavePipelines();
+  void StopPipelineThreads();
+};
+
+struct QueryManager::Impl {
+  explicit Impl(QueryManager& owner);
+  QueryManager& owner;
+  DataPtr<QueryManagerData> queries;
+  void ResumeQueries(CommandList& list) const;
+  void SuspendQueries(CommandList& list) const;
+  void OnListClosing(CommandList& list) const;
+  void OnSubmitted(u64 value) const;
+};
+
+struct OverlayTarget {
+  CommandList* list = nullptr;
+  FrameRing* frames = nullptr;
+  nri::Format format = nri::Format::UNKNOWN;
+  u32 width = 0;
+  u32 height = 0;
+};
+
+struct PresentManager::Impl {
+  explicit Impl(PresentManager& owner);
+  PresentManager& owner;
+  DataPtr<PresentManagerData> present;
+  DataPtr<OverlayData> overlay;
+  [[nodiscard]] Result<void> SetSurface(const NativeWindow& window);
+  void ResizeSurface(u32 width, u32 height) const;
+  FrameStatus WaitForFrame(u32 timeout_ms) const;
+  bool BeginPresent() const;
+  void RenderOverlays(ImDrawData& data);
+  void RecordOverlay(const OverlayTarget& target,
+                     ImDrawData& data);  // overlay.cpp, the present mutex is held
+  void EndPresent() const;
+  void Shutdown() const;
+};
+
+}  // namespace rex::gpu::xd3d

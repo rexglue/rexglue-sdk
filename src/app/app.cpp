@@ -185,6 +185,7 @@ struct App::State final : IAppInfo {
   bool init_done = false;
   bool headless = false;
   bool on_init_done = false;
+  bool device_lost = false;
   std::set<std::string> reported_unknown;
   bool ended_early = false;
   i32 final_code = 0;
@@ -339,6 +340,12 @@ void App::OnRun() {
   }
 }
 
+void App::OnGraphicsDeviceLost() {
+  rex::app::RequestShutdown(static_cast<i32>(ExitCode::kFailure));
+  ReportError(
+      "The graphics device was lost and the program has to close. The log file has the details.");
+}
+
 void App::OnShutdown() {}
 
 void App::OnShutdownBegin() {}
@@ -369,10 +376,17 @@ Result<void> App::ReportStepFailure(std::string_view step, Error error) {
 }
 
 bool App::RunFrame() {
-  if (!state_->ui_system_impl) {
-    return state_->private_host && !IsShutdownRequested();
+  State& state = *state_;
+  if (!state.ui_control) {
+    return false;
   }
-  return state_->ui_system_impl->RunFrame(kFrameWaitMs) && !IsShutdownRequested();
+  const bool running = state.ui_control->RunFrame(kFrameWaitMs);
+  const bool lost = state.graphics != nullptr && state.graphics->IsDeviceLost();
+  const bool was_lost = std::exchange(state.device_lost, lost);
+  if (lost && !was_lost) {
+    OnGraphicsDeviceLost();
+  }
+  return running && !IsShutdownRequested();
 }
 
 Result<void> App::Init(const CLIArgList& args) {

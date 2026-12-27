@@ -1,0 +1,665 @@
+/**
+ * @file        gpu/xd3d/query.cpp
+ * @brief       Occlusion, event and timestamp queries
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <deque>
+#include <functional>
+
+#include <NRI.h>
+
+#include <Extensions/NRIWrapperVK.h>
+
+#include <rex/kernel/guest_memory.h>
+#include <rex/kernel/memory_view.h>
+#include <rex/logging/log_category.h>
+
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
+
+#include "gpu/xd3d/device_state.h"
+
+namespace rex::gpu::xd3d {
+
+namespace {
+
+constexpr u32 kQueryCount = 1024;
+constexpr u64 kQueryBytes = sizeof(u64);
+constexpr u32 kIssueEnd = 1;
+constexpr u32 kIssueBegin = 2;
+constexpr u32 kGetDataFlush = 1;
+constexpr u32 kFrameQueryCount = 2 * GPUTimestampRing::kSlotCount;
+
+struct QueryResult {
+  u64 samples = 0;
+  u32 pending = 0;
+};
+
+struct Query {
+  std::shared_ptr<QueryResult> result = std::make_shared<QueryResult>();
+  bool running = false;
+  bool issued = false;
+  bool event = false;
+  u64 event_value = 0;
+};
+
+struct HostQuery {
+  u32 index = 0;
+  u32 host_samples_per_sample = 1;
+  std::vector<std::shared_ptr<QueryResult>> results;
+  u64 value = 0;
+  bool copied = false;
+};
+
+}  // namespace
+
+bool TimestampQueries::Init([[maybe_unused]] HostDevice& host, [[maybe_unused]] u32 query_count,
+                            [[maybe_unused]] const char* name) {
+#if REX_PLATFORM_MAC
+  return false;
+#else
+  const NRIFunctions& nri = GetNRI();
+  const nri::DeviceDesc& info = nri.GetDeviceDesc(host.Get());
+  if (!info.features.timestamp || info.other.timestampFrequencyHz == 0) {
+    return false;
+  }
+  nri::QueryPool* pool = nullptr;
+  if (nri.CreateQueryPool(host.Get(),
+                          {.queryType = nri::QueryType::TIMESTAMP, .capacity = query_count},
+                          pool) != nri::Result::SUCCESS) {
+    return false;
+  }
+  host_ = &host;
+  pool_.reset(pool);
+  nri.SetDebugName(pool, name);
+  readback_ = host.CreateBuffer({.size = query_count * sizeof(u64),
+                                 .structureStride = {},
+                                 .usage = {},
+                                 .byteAddress = {},
+                                 .shared = {}},
+                                nri::MemoryLocation::HOST_READBACK, name);
+  if (readback_ != nullptr) {
+    mapped_ = static_cast<const u8*>(nri.MapBuffer(*readback_, 0, nri::WHOLE_SIZE));
+  }
+  if (mapped_ == nullptr) {
+    Shutdown();
+    return false;
+  }
+  ns_per_tick_ = 1.0e9 / static_cast<f64>(info.other.timestampFrequencyHz);
+  return true;
+#endif
+}
+
+void TimestampQueries::Shutdown() {
+  if (host_ != nullptr && host_->IsLost()) {
+    Abandon(readback_);
+    Abandon(pool_);
+  }
+  readback_.reset();
+  pool_.reset();
+  mapped_ = nullptr;
+  host_ = nullptr;
+}
+
+void TimestampQueries::Reset(CommandList& list, u32 first, u32 count) const {
+  list.ResetQueries(*pool_, first, count);
+}
+
+void TimestampQueries::Write(CommandList& list, u32 query) const {
+  list.EndQuery(*pool_, query);
+}
+
+void TimestampQueries::Copy(CommandList& list, u32 first, u32 count) const {
+  list.CopyQueries(*pool_, first, count, {readback_.get(), first * sizeof(u64)});
+}
+
+bool TimestampQueries::Read(u32 first, std::span<u64> ticks) const {
+  if (mapped_ == nullptr || host_->IsLost()) {
+    return false;
+  }
+  std::memcpy(ticks.data(), mapped_ + first * sizeof(u64), ticks.size_bytes());
+  return true;
+}
+
+f64 GPUFrameTimer::GetMilliseconds() {
+  requested_.store(true, std::memory_order_relaxed);
+  return milliseconds_.load(std::memory_order_relaxed);
+}
+
+void GPUFrameTimer::BeginList(HostDevice& host, CommandList& list, u64 list_number) {
+  if (!requested_.load(std::memory_order_relaxed) || unavailable_) {
+    return;
+  }
+  if (!queries_.IsCreated()) {
+    if (!queries_.Init(host, kFrameQueryCount, "frame timestamps")) {
+      unavailable_ = true;
+      REXGPU_WARN("GPU timestamps are not available, the GPU frame time stays at 0");
+      return;
+    }
+    ring_.Configure(64, queries_.GetNsPerTick());
+    frames_[frame_index_].incomplete = true;
+  }
+  const u32 slot = ring_.BeginSubmission(list_number);
+  if (slot == GPUTimestampRing::kNoSlot) {
+    frames_[frame_index_].incomplete = true;
+    return;
+  }
+  queries_.Reset(list, 2 * slot, 2);
+  queries_.Write(list, 2 * slot);
+  frames_[frame_index_].lists.push_back(list_number);
+}
+
+void GPUFrameTimer::EndList(CommandList& list, u64 list_number) {
+  const u32 slot = ring_.SlotOf(list_number);
+  if (slot == GPUTimestampRing::kNoSlot) {
+    return;
+  }
+  list.UnbindTargets();
+  list.ClosePassAndFlushBarriers();
+  queries_.Write(list, 2 * slot + 1);
+  queries_.Copy(list, 2 * slot, 2);
+}
+
+void GPUFrameTimer::Drop(u64 list_number) {
+  if (ring_.SlotOf(list_number) == GPUTimestampRing::kNoSlot) {
+    return;
+  }
+  ring_.Drop(list_number);
+  Frame& frame = frames_[frame_index_];
+  std::erase(frame.lists, list_number);
+  frame.incomplete = true;
+}
+
+void GPUFrameTimer::AdvanceFrame() {
+  frame_index_ = (frame_index_ + 1) % kFrameCount;
+  Frame& frame = frames_[frame_index_];
+  for (const u64 list_number : frame.lists) {
+    const u32 slot = ring_.SlotOf(list_number);
+    std::array<u64, 2> ticks{};
+    if (slot != GPUTimestampRing::kNoSlot && queries_.Read(2 * slot, ticks)) {
+      ring_.Complete(list_number, ticks[0], ticks[1]);
+    } else {
+      ring_.Drop(list_number);
+    }
+  }
+  const GPUTimestampRing::Totals totals = ring_.TakeTotals();
+  if (!frame.incomplete && !frame.lists.empty() && totals.timed == frame.lists.size()) {
+    milliseconds_.store(totals.busy_ns / 1.0e6, std::memory_order_relaxed);
+  }
+  frame = {};
+}
+
+void GPUFrameTimer::Reset() {
+  queries_.Shutdown();
+  ring_ = {};
+  frames_ = {};
+  frame_index_ = 0;
+  unavailable_ = false;
+  milliseconds_.store(0.0, std::memory_order_relaxed);
+}
+
+#ifdef REXGLUE_ENABLE_PROFILING
+bool ProfileTimestamps::Initialize(u32 query_count, HostDevice& host) {
+  host_ = &host;
+  return queries_.Init(host, query_count, "profiler timestamps");
+}
+
+tracy::GpuContextType ProfileTimestamps::GetContextType() const {
+  return host_->IsVulkan() ? tracy::GpuContextType::Vulkan : tracy::GpuContextType::Direct3D12;
+}
+
+std::optional<u64> ProfileTimestamps::ReadClock() const {
+  const NRIFunctions& nri = GetNRI();
+  if (!nri.GetDeviceDesc(host_->Get()).features.calibratedTimestamps) {
+    return std::nullopt;
+  }
+  u64 gpu_ticks = 0;
+  u64 cpu_ticks = 0;
+  nri.GetCalibratedTimestamps(host_->GetQueue(), gpu_ticks, cpu_ticks);
+  if (gpu_ticks == 0) {
+    return std::nullopt;
+  }
+  return gpu_ticks;
+}
+#endif
+
+namespace {
+
+/** The occlusion queries of the host. NRI starts Vulkan queries without an exact sample count. */
+class OcclusionQueries : public NonCopyable {
+ public:
+  OcclusionQueries() = default;
+  ~OcclusionQueries() {
+    if (vulkan_pool_ != VK_NULL_HANDLE) {
+      destroy_pool_(vulkan_device_, vulkan_pool_, nullptr);
+    }
+  }
+
+  bool Init(HostDevice& host) {
+    if (host.IsVulkan()) {
+      return InitVulkan(host);
+    }
+    pool_ = host.CreateQueryPool({.queryType = nri::QueryType::OCCLUSION, .capacity = kQueryCount},
+                                 kName);
+    return pool_ != nullptr;
+  }
+
+  void Begin(CommandList& list, u32 index) const {
+    list.ResetQueries(*pool_, index, 1);
+    if (vulkan_pool_ == VK_NULL_HANDLE) {
+      GetNRI().CmdBeginQuery(*list.Buffer(), *pool_, index);
+      return;
+    }
+    begin_query_(static_cast<VkCommandBuffer>(GetNRI().GetCommandBufferNativeObject(list.Buffer())),
+                 vulkan_pool_, index, control_);
+  }
+
+  void End(CommandList& list, u32 index) const { list.EndQuery(*pool_, index); }
+
+  void Copy(CommandList& list, u32 first, u32 count, const BufferRef& destination) const {
+    list.CopyQueries(*pool_, first, count, destination);
+  }
+
+ private:
+  static constexpr const char* kName = "occlusion queries";
+
+  bool InitVulkan(HostDevice& host) {
+    const NRIFunctions& nri = GetNRI();
+    nri::Device& device = host.Get();
+    nri::WrapperVKInterface wrapper{};
+    if (nri::nriGetInterface(device, NRI_INTERFACE(nri::WrapperVKInterface), &wrapper) !=
+        nri::Result::SUCCESS) {
+      return false;
+    }
+    const auto instance_proc =
+        reinterpret_cast<PFN_vkGetInstanceProcAddr>(wrapper.GetInstanceProcAddrVK(device));
+    const auto device_proc =
+        reinterpret_cast<PFN_vkGetDeviceProcAddr>(wrapper.GetDeviceProcAddrVK(device));
+    vulkan_device_ = static_cast<VkDevice>(nri.GetDeviceNativeObject(&device));
+    const auto get_features = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures>(instance_proc(
+        static_cast<VkInstance>(wrapper.GetInstanceVK(device)), "vkGetPhysicalDeviceFeatures"));
+    const auto create_pool =
+        reinterpret_cast<PFN_vkCreateQueryPool>(device_proc(vulkan_device_, "vkCreateQueryPool"));
+    destroy_pool_ =
+        reinterpret_cast<PFN_vkDestroyQueryPool>(device_proc(vulkan_device_, "vkDestroyQueryPool"));
+    begin_query_ =
+        reinterpret_cast<PFN_vkCmdBeginQuery>(device_proc(vulkan_device_, "vkCmdBeginQuery"));
+    if (get_features == nullptr || create_pool == nullptr || destroy_pool_ == nullptr ||
+        begin_query_ == nullptr) {
+      return false;
+    }
+
+    VkPhysicalDeviceFeatures features{};
+    get_features(static_cast<VkPhysicalDevice>(wrapper.GetPhysicalDeviceVK(device)), &features);
+    if (features.occlusionQueryPrecise != VK_FALSE) {
+      control_ = VK_QUERY_CONTROL_PRECISE_BIT;
+    } else {
+      REXGPU_WARN(
+          "The Vulkan device has no exact occlusion counts, a visible query can return any "
+          "count above 0");
+    }
+
+    VkQueryPoolCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+    info.queryType = VK_QUERY_TYPE_OCCLUSION;
+    info.queryCount = kQueryCount;
+    if (create_pool(vulkan_device_, &info, nullptr, &vulkan_pool_) != VK_SUCCESS) {
+      vulkan_pool_ = VK_NULL_HANDLE;
+      return false;
+    }
+    nri::QueryPoolVKDesc desc{};
+    desc.vkQueryPool = reinterpret_cast<VKNonDispatchableHandle>(vulkan_pool_);
+    desc.vkQueryType = VK_QUERY_TYPE_OCCLUSION;
+    nri::QueryPool* pool = nullptr;
+    if (wrapper.CreateQueryPoolVK(device, desc, pool) != nri::Result::SUCCESS) {
+      return false;
+    }
+    pool_.reset(pool);
+    nri.SetDebugName(pool, kName);
+    return true;
+  }
+
+  VkDevice vulkan_device_ = VK_NULL_HANDLE;
+  VkQueryPool vulkan_pool_ = VK_NULL_HANDLE;
+  VkQueryControlFlags control_ = 0;
+  PFN_vkDestroyQueryPool destroy_pool_ = nullptr;
+  PFN_vkCmdBeginQuery begin_query_ = nullptr;
+  NRIPtr<nri::QueryPool> pool_;
+};
+
+}  // namespace
+
+struct QueryManagerData {
+  OcclusionQueries host_queries;
+  NRIPtr<nri::Buffer> readback;
+  const u8* mapped = nullptr;
+  std::unordered_map<u32, std::shared_ptr<Query>> queries;
+  std::vector<std::shared_ptr<Query>> running_queries;
+  std::optional<HostQuery> open_query;
+  std::deque<HostQuery> closed_queries;
+  u32 next = 0;
+};
+
+void DataDeleter::operator()(QueryManagerData* manager_data) const {
+  delete manager_data;
+}
+
+DataPtr<QueryManagerData> CreateQueryManagerData() {
+  return DataPtr<QueryManagerData>(new QueryManagerData());
+}
+
+struct OcclusionQuery::Impl {
+  std::function<void(bool begin)> issue;
+  std::function<std::optional<u64>()> result;
+};
+
+OcclusionQuery::OcclusionQuery(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+
+OcclusionQuery::~OcclusionQuery() {
+  impl_->issue(false);
+}
+
+void OcclusionQuery::Begin() {
+  impl_->issue(true);
+}
+
+void OcclusionQuery::End() {
+  impl_->issue(false);
+}
+
+std::optional<u64> OcclusionQuery::GetResult() const {
+  return impl_->result();
+}
+
+namespace {
+
+template <typename Device>
+void CollectResults(QueryManagerData& manager_data, Device& device) {
+  while (!manager_data.closed_queries.empty()) {
+    const HostQuery& host_query = manager_data.closed_queries.front();
+    if (host_query.value == 0 || !device.frames.IsComplete(host_query.value)) {
+      return;
+    }
+    u64 samples = 0;
+    std::memcpy(&samples, manager_data.mapped + host_query.index * kQueryBytes, sizeof(samples));
+    for (const auto& result : host_query.results) {
+      result->samples += samples / host_query.host_samples_per_sample;
+      --result->pending;
+    }
+    manager_data.closed_queries.pop_front();
+  }
+}
+
+void EndHostQuery(QueryManagerData& manager_data, CommandList& list) {
+  if (!manager_data.open_query) {
+    return;
+  }
+  list.ClosePassAndFlushBarriers();
+  manager_data.host_queries.End(list, manager_data.open_query->index);
+  manager_data.closed_queries.push_back(std::move(*manager_data.open_query));
+  manager_data.open_query.reset();
+}
+
+template <typename Device>
+void BeginHostQuery(QueryManagerData& manager_data, Device& device, const StateManager& states,
+                    CommandList& list) {
+  if (manager_data.open_query || manager_data.running_queries.empty() ||
+      manager_data.mapped == nullptr) {
+    return;
+  }
+  CollectResults(manager_data, device);
+  if (manager_data.closed_queries.size() >= kQueryCount) {
+    REXGPU_WARN_FIRST(1, "all occlusion queries of the host are in flight, samples are lost");
+    return;
+  }
+  HostQuery host_query;
+  host_query.index = manager_data.next;
+  manager_data.next = (manager_data.next + 1) % kQueryCount;
+  const HostTexture* target = states.GetHostRenderTarget(0);
+  if (target == nullptr) {
+    target = states.GetHostDepthTarget();
+  }
+  if (target != nullptr) {
+    const f32 scale =
+        target->scale_x * target->scale_y * static_cast<f32>(target->info.sample_count);
+    host_query.host_samples_per_sample = std::max(static_cast<u32>(std::lround(scale)), 1u);
+  }
+  for (const auto& query : manager_data.running_queries) {
+    ++query->result->pending;
+    host_query.results.push_back(query->result);
+  }
+  manager_data.host_queries.Begin(list, host_query.index);
+  manager_data.open_query = std::move(host_query);
+}
+
+template <typename Device>
+void IssueQuery(QueryManagerData& manager_data, Device& device, const StateManager& states,
+                const std::shared_ptr<Query>& query, bool begin) {
+  if (!begin && !query->running) {
+    return;
+  }
+  CommandList* list = device.GetCommandList();
+  if (list == nullptr) {
+    return;
+  }
+  EndHostQuery(manager_data, *list);
+  if (query->running) {
+    std::erase(manager_data.running_queries, query);
+    query->running = false;
+  }
+  if (begin) {
+    query->result = std::make_shared<QueryResult>();
+    query->running = true;
+    query->issued = true;
+    query->event = false;
+    manager_data.running_queries.push_back(query);
+  }
+  BeginHostQuery(manager_data, device, states, *list);
+}
+
+}  // namespace
+
+void QueryManager::Impl::ResumeQueries(CommandList& list) const {
+  if (queries == nullptr) {
+    return;
+  }
+  RenderDevice& device = owner.GetRenderDevice();
+  BeginHostQuery(*queries, device.GetImpl(), device.GetStateManager(), list);
+}
+
+void QueryManager::Impl::SuspendQueries(CommandList& list) const {
+  if (queries != nullptr) {
+    EndHostQuery(*queries, list);
+  }
+}
+
+void QueryManager::Impl::OnListClosing(CommandList& list) const {
+  if (queries == nullptr) {
+    return;
+  }
+  EndHostQuery(*queries, list);
+  for (HostQuery& host_query : queries->closed_queries) {
+    if (!host_query.copied) {
+      queries->host_queries.Copy(list, host_query.index, 1,
+                                 {queries->readback.get(), host_query.index * kQueryBytes});
+      host_query.copied = true;
+    }
+  }
+}
+
+void QueryManager::Impl::OnSubmitted(u64 value) const {
+  if (queries == nullptr) {
+    return;
+  }
+  for (HostQuery& host_query : queries->closed_queries) {
+    if (host_query.value != 0) {
+      continue;
+    }
+    if (value != 0) {
+      host_query.value = value;
+      continue;
+    }
+    for (const auto& result : host_query.results) {
+      --result->pending;
+    }
+    host_query.results.clear();
+    host_query.value = 1;
+  }
+}
+
+QueryManager::Impl::Impl(QueryManager& owner) : owner(owner), queries(CreateQueryManagerData()) {}
+
+QueryManager::QueryManager(RenderDevice& device)
+    : kernel::xd3d::QueryManager(device), impl_(std::make_unique<Impl>(*this)) {}
+
+QueryManager::~QueryManager() = default;
+
+std::unique_ptr<OcclusionQuery> QueryManager::CreateOcclusionQuery() {
+  {
+    RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+    std::lock_guard lock(device.mutex);
+    if (!device.IsRunning()) {
+      return nullptr;
+    }
+  }
+  auto query = std::make_shared<Query>();
+  auto state = std::make_unique<OcclusionQuery::Impl>();
+  state->issue = [this, query](bool begin) {
+    RenderDevice& render_device = GetRenderDevice();
+    RenderDevice::Impl& device = render_device.GetImpl();
+    std::lock_guard lock(device.mutex);
+    Impl& self = GetImpl();
+    if (device.IsRunning() && self.queries != nullptr) {
+      IssueQuery(*self.queries, device, render_device.GetStateManager(), query, begin);
+    }
+  };
+  state->result = [this, query]() -> std::optional<u64> {
+    RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+    std::lock_guard lock(device.mutex);
+    Impl& self = GetImpl();
+    if (!device.IsRunning() || self.queries == nullptr) {
+      return std::nullopt;
+    }
+    CollectResults(*self.queries, device);
+    if (!query->issued || query->running || query->result->pending != 0) {
+      return std::nullopt;
+    }
+    return query->result->samples;
+  };
+  return std::unique_ptr<OcclusionQuery>(new OcclusionQuery(std::move(state)));
+}
+
+i32 QueryManager::Issue(u32 query, u32 flags) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  if (!device.IsRunning() || impl.queries == nullptr || query == 0) {
+    return 0;
+  }
+  std::shared_ptr<Query>& entry = impl.queries->queries[query];
+  if (entry == nullptr) {
+    entry = std::make_shared<Query>();
+  }
+  if ((flags & kIssueBegin) != 0) {
+    IssueQuery(*impl.queries, device, render_device.GetStateManager(), entry, true);
+  } else if ((flags & kIssueEnd) != 0) {
+    if (entry->running) {
+      IssueQuery(*impl.queries, device, render_device.GetStateManager(), entry, false);
+    } else {
+      entry->event = true;
+      entry->issued = true;
+      entry->event_value = device.frames.IsOpen() ? device.frames.GetSubmitValue()
+                                                  : device.frames.GetSubmitValue() - 1;
+    }
+  }
+  return 0;
+}
+
+i32 QueryManager::GetData(u32 query, u32 data, u32 size, u32 flags) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  if (!device.IsAttached() || impl.queries == nullptr) {
+    return 0;
+  }
+  QueryManagerData& manager_data = *impl.queries;
+  u32 count = 0;
+  const auto found = manager_data.queries.find(query);
+  if (!device.host.IsLost() && found != manager_data.queries.end() && found->second->issued) {
+    const Query& entry = *found->second;
+    CollectResults(manager_data, device);
+    const bool finished = entry.event ? device.frames.IsComplete(entry.event_value)
+                                      : !entry.running && entry.result->pending == 0;
+    if (!finished) {
+      if ((flags & kGetDataFlush) != 0) {
+        device.SubmitList();
+      }
+      return 1;
+    }
+    count = entry.event ? 1 : static_cast<u32>(std::min<u64>(entry.result->samples, UINT32_MAX));
+  }
+  if (data != 0 && size >= sizeof(be_u32)) {
+    u8* destination = render_device.GetMemory().GetView().TranslateVirtual<u8*>(data);
+    std::memset(destination, 0, size);
+    const be_u32 value = count;
+    std::memcpy(destination, &value, sizeof(value));
+  }
+  return 0;
+}
+
+void QueryManager::SetScreenExtentMode([[maybe_unused]] u32 mode) {}
+
+Result<void> QueryManager::OnAttachTitle() {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  impl.queries = CreateQueryManagerData();
+  QueryManagerData& manager_data = *impl.queries;
+  const bool created = manager_data.host_queries.Init(device.host);
+  manager_data.readback =
+      device.host.CreateBuffer({.size = kQueryCount * kQueryBytes,
+                                .structureStride = {},
+                                .usage = {},
+                                .byteAddress = {},
+                                .shared = {}},
+                               nri::MemoryLocation::HOST_READBACK, "occlusion results");
+  if (!created || manager_data.readback == nullptr) {
+    return Err(ErrorCategory::kRuntime, "creating the occlusion queries failed");
+  }
+  manager_data.mapped =
+      static_cast<const u8*>(GetNRI().MapBuffer(*manager_data.readback, 0, nri::WHOLE_SIZE));
+  if (manager_data.mapped == nullptr) {
+    return Err(ErrorCategory::kRuntime, "mapping the occlusion results failed");
+  }
+  return Ok();
+}
+
+void QueryManager::OnDetachTitle() {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  if (device.abandoned) {
+    return;
+  }
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  if (impl.queries == nullptr) {
+    return;
+  }
+  QueryManagerData& manager_data = *impl.queries;
+  manager_data.queries.clear();
+  manager_data.running_queries.clear();
+  manager_data.open_query.reset();
+  manager_data.closed_queries.clear();
+}
+
+}  // namespace rex::gpu::xd3d

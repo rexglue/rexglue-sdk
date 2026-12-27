@@ -24,10 +24,11 @@ With a shim, the game calls a native version of the routine instead. This makes 
 
 4. Build the project. All calls to these addresses now run the shims.
 
-You can add most shims one at a time. In two groups, the routines depend on each other:
+You can add most shims one at a time. In three groups, the routines depend on each other:
 
 - Add all four routines of the `heap` group. Codegen reports an error if one is missing.
 - Add every fiber routine of the `threading` group that the game contains. The `SwitchToFiber` shim cannot switch to a fiber that the original `CreateFiber` made. Codegen does not check this group.
+- Add the functions of the `xd3d` group in [sets](#xd3d).
 
 To replace a routine that has no shim, write a [hook](../codegen/hooks.md).
 
@@ -41,6 +42,7 @@ To replace a routine that has no shim, write a [hook](../codegen/hooks.md).
 | [`memory`](#memory) | Copies and fills memory on the host. |
 | [`string`](#string) | Compares, copies and searches strings on the host. |
 | [`threading`](#threading) | Switches between the fibers of the game. |
+| [`xd3d`](#xd3d) | Connects the Direct3D calls of the game to a renderer. |
 
 ## Shim Heap
 
@@ -55,12 +57,15 @@ You can change the initial size of the heap with the setting [`runtime.shim_heap
 | `shim function '...' is not in the shim registry` | Correct the name. The message suggests a similar name if there is one. |
 | `shim function '...' address 0x... is not 4-byte aligned` | Correct the address. It must be the first instruction of the routine. |
 | `Manifest entries are in no binary image: ...` | Correct the address. It is outside every XEX of the project. |
+| `[shim] set '...' is incomplete ...` | Add the listed functions, with 0 for each function that the game does not contain. |
+| `[shim] '...' and '...' have the same address ...` | Set one of the two functions to 0. |
+| `[shim] ... reads ..., which the shim does not take` | Check that the address belongs to this function. |
 | `[shim] heap group is incomplete ...` | Add the missing routines of the `heap` group. The message lists them. |
 | `SwitchToFiber: no valid fiber for 0x..., skipping` in the log | Add the missing fiber routines of the `threading` group, such as `CreateFiber` and `ConvertThreadToFiber`. |
 
 ## Shim List
 
-The following tables list the shims of each group.
+The following sections list the shims of each group.
 
 ### `file`
 
@@ -163,3 +168,16 @@ Add all of these routines that the game contains.
 | `CreateFiber` | Creates a fiber. |
 | `DeleteFiber` | Deletes a fiber. |
 | `SwitchToFiber` | Switches to another fiber. |
+
+### `xd3d`
+
+These shims pass the Direct3D calls of the game to the device object of the SDK. With a Xenos graphics module, this object calls the original functions of the game. The [XD3D renderer](../devices/xd3d.md) draws the calls itself. To change a function, override it in the device object.
+
+The group is large, so this page does not list it. Run `rexglue list shim --group xd3d` for the names.
+
+The following rules apply only to this group:
+
+- Functions that work together form a set, such as `D3DDevice_SetViewport` and `D3DDevice_GetViewport`. Add every function of a set. Set a function to 0 when the game does not contain it.
+- Two names cannot have the same address. Set one of them to 0.
+- The functions must be in the executable of the game, not in a DLL module.
+- The functions do not need an entry in [`[functions]`](../reference/manifest.md#functions). Codegen starts a function at each address.

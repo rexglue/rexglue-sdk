@@ -1,0 +1,1036 @@
+/**
+ * @file        gpu/xd3d/draw.cpp
+ * @brief       Draws, clears, tiling and primitive conversion
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <numeric>
+#include <unordered_map>
+#include <utility>
+
+#include <rex/kernel/guest_memory.h>
+#include <rex/kernel/memory_view.h>
+#include <rex/logging/log_category.h>
+#include <rex/xenos/register.h>
+
+#include "gpu/xd3d/device_state.h"
+#include "xenos/raster_state.h"
+#include "xenos/index_conversion.h"
+
+namespace rex::gpu::xd3d {
+
+struct DrawCall {
+  xenos::PrimitiveType primitive = xenos::PrimitiveType::kTriangleList;
+  u32 count = 0;
+  u32 start = 0;
+  i32 base_vertex = 0;
+  bool indexed = false;
+  std::span<const std::byte> vertices;  // stream 0 in host byte order, else empty
+  u32 stride = 0;
+};
+
+struct DrawManagerData {
+  u64 list_number = 0;
+  bool viewport_valid = false;
+  bool apply_transform = false;
+  ViewportState viewport{};
+  u64 texture_generation = 0;
+  u64 transition_count = 0;
+  std::array<HostTexture*, kernel::xd3d::kTextureCount> prepared_textures{};
+  std::unordered_map<u32, NRIPtr<nri::Buffer>> patterns;
+  std::vector<std::byte> vertices;
+  std::vector<u32> indices;
+  std::vector<u32> converted_indices;
+  u32 begin_vertices_address = 0;
+  u32 begin_vertices_size = 0;
+  xenos::PrimitiveType pending_primitive = xenos::PrimitiveType::kNone;
+  u32 pending_count = 0;
+  u32 pending_stride = 0;
+};
+
+void DataDeleter::operator()(DrawManagerData* manager_data) const {
+  delete manager_data;
+}
+
+DataPtr<DrawManagerData> CreateDrawManagerData() {
+  return DataPtr<DrawManagerData>(new DrawManagerData());
+}
+
+bool GetDirectTopology(xenos::PrimitiveType type, nri::Topology& topology) {
+  switch (type) {
+    case xenos::PrimitiveType::kPointList:
+      topology = nri::Topology::POINT_LIST;
+      return true;
+    case xenos::PrimitiveType::kLineList:
+      topology = nri::Topology::LINE_LIST;
+      return true;
+    case xenos::PrimitiveType::kLineStrip:
+      topology = nri::Topology::LINE_STRIP;
+      return true;
+    case xenos::PrimitiveType::kTriangleList:
+    case xenos::PrimitiveType::kRectangleList:
+      topology = nri::Topology::TRIANGLE_LIST;
+      return true;
+    case xenos::PrimitiveType::kTriangleStrip:
+      topology = nri::Topology::TRIANGLE_STRIP;
+      return true;
+    default:
+      return false;
+  }
+}
+
+nri::Topology GetListTopology(xenos::PrimitiveType type) {
+  switch (type) {
+    case xenos::PrimitiveType::kPointList:
+      return nri::Topology::POINT_LIST;
+    case xenos::PrimitiveType::kLineList:
+    case xenos::PrimitiveType::kLineStrip:
+    case xenos::PrimitiveType::kLineLoop:
+      return nri::Topology::LINE_LIST;
+    default:
+      return nri::Topology::TRIANGLE_LIST;
+  }
+}
+
+namespace {
+
+constexpr u32 kPatternVertices = 65536;
+constexpr u32 kClearColorFlags = 0x0F;
+constexpr u32 kClearDepthFlag = 0x10;
+constexpr u32 kClearStencilFlag = 0x20;
+
+struct RenderTargets {
+  std::array<HostTexture*, kernel::xd3d::kRenderTargetCount> colors{};
+  u32 color_count = 0;
+  HostTexture* depth = nullptr;
+
+  HostTexture* GetFirstTarget() const { return color_count != 0 ? colors[0] : depth; }
+};
+
+RenderTargets FindTargets(const StateManager& states) {
+  RenderTargets targets;
+  while (targets.color_count < kernel::xd3d::kRenderTargetCount) {
+    HostTexture* target = states.GetHostRenderTarget(targets.color_count);
+    if (target == nullptr) {
+      break;
+    }
+    targets.colors[targets.color_count++] = target;
+  }
+  targets.depth = states.GetHostDepthTarget();
+  if (targets.depth != nullptr && targets.color_count != 0 &&
+      targets.depth->info.sample_count != targets.colors[0]->info.sample_count) {
+    REXGPU_WARN_FIRST(1,
+                      "a depth target with another sample count than the color target is "
+                      "left out");
+    targets.depth = nullptr;
+  }
+  return targets;
+}
+
+bool IsStripType(xenos::PrimitiveType type) {
+  return type == xenos::PrimitiveType::kTriangleStrip || type == xenos::PrimitiveType::kLineStrip;
+}
+
+bool NeedsConversion(xenos::PrimitiveType type) {
+  switch (type) {
+    case xenos::PrimitiveType::kTriangleFan:
+    case xenos::PrimitiveType::kPolygon:
+    case xenos::PrimitiveType::kQuadList:
+    case xenos::PrimitiveType::kQuadStrip:
+    case xenos::PrimitiveType::kLineLoop:
+      return true;
+    default:
+      return false;
+  }
+}
+
+void ConvertRange(xenos::PrimitiveType type, std::span<const u32> source, bool provoking_last,
+                  std::vector<u32>& out) {
+  const u32 count = static_cast<u32>(source.size());
+  const PassthroughIndexTransform keep;
+  const size_t at = out.size();
+  const auto grow = [&](u32 added) {
+    out.resize(at + added);
+    return out.data() + at;
+  };
+  const auto append = [&](u32 used) {
+    out.insert(out.end(), source.begin(), source.begin() + used);
+  };
+  switch (type) {
+    case xenos::PrimitiveType::kPointList:
+      append(count);
+      break;
+    case xenos::PrimitiveType::kLineList:
+      append(count - count % 2);
+      break;
+    case xenos::PrimitiveType::kTriangleList:
+    case xenos::PrimitiveType::kRectangleList:
+      append(count - count % 3);
+      break;
+    case xenos::PrimitiveType::kTriangleStrip:
+      TriangleStripToList(grow(GetTriangleStripListIndexCount(count)), source.data(), count, keep);
+      break;
+    case xenos::PrimitiveType::kTriangleFan:
+    case xenos::PrimitiveType::kPolygon:
+      TriangleFanToList(grow(GetTriangleFanListIndexCount(count)), source.data(), count, keep,
+                        GetFanFirstVertex(type, provoking_last));
+      break;
+    case xenos::PrimitiveType::kLineStrip:
+      LineStripToList(grow(GetLineStripListIndexCount(count)), source.data(), count, keep);
+      break;
+    case xenos::PrimitiveType::kLineLoop:
+      if (count > 1) {
+        LineStripToList(grow(GetLineStripListIndexCount(count)), source.data(), count, keep);
+        out.push_back(source[count - 1]);
+        out.push_back(source[0]);
+      }
+      break;
+    case xenos::PrimitiveType::kQuadList:
+      QuadListToTriangleList(grow(GetQuadListTriangleListIndexCount(count)), source.data(), count,
+                             keep, provoking_last);
+      break;
+    case xenos::PrimitiveType::kQuadStrip:
+      QuadStripToTriangleList(grow(GetQuadStripTriangleListIndexCount(count)), source.data(), count,
+                              keep, provoking_last);
+      break;
+    default:
+      break;
+  }
+}
+
+u32 GetPatternIndexCount(xenos::PrimitiveType type, u32 vertex_count) {
+  switch (type) {
+    case xenos::PrimitiveType::kTriangleFan:
+    case xenos::PrimitiveType::kPolygon:
+      return GetTriangleFanListIndexCount(vertex_count);
+    case xenos::PrimitiveType::kQuadList:
+      return GetQuadListTriangleListIndexCount(vertex_count);
+    case xenos::PrimitiveType::kQuadStrip:
+      return GetQuadStripTriangleListIndexCount(vertex_count);
+    default:
+      return 0;
+  }
+}
+
+i32 ScaleCoordinate(i32 value, f32 scale, u32 limit) {
+  const i64 scaled = std::lround(static_cast<f32>(value) * scale);
+  return static_cast<i32>(std::clamp<i64>(scaled, 0, limit));
+}
+
+nri::Color32f ToColor(u32 argb) {
+  const auto channel = [argb](u32 shift) {
+    return static_cast<f32>((argb >> shift) & 0xFF) / 255.0f;
+  };
+  return {channel(16), channel(8), channel(0), channel(24)};
+}
+
+void ByteSwapWords(std::span<std::byte> data) {
+  for (size_t i = 0; i + 4 <= data.size(); i += 4) {
+    u32 word;
+    std::memcpy(&word, data.data() + i, sizeof(word));
+    word = rex::byte_swap(word);
+    std::memcpy(data.data() + i, &word, sizeof(word));
+  }
+}
+
+u32 GetIndexCapacity(std::span<const std::byte> memory, bool wide) {
+  return static_cast<u32>(memory.size() / (wide ? 4u : 2u));
+}
+
+}  // namespace
+
+DrawManager::Impl::Impl(DrawManager& owner)
+    : owner(owner),
+      draws(CreateDrawManagerData()),
+      constants(CreateConstantBufferData()),
+      fullscreen(CreateFullscreenData()) {}
+
+void DrawManager::Impl::MarkAllDirty() {
+  constants_dirty = true;
+  if (draws != nullptr) {
+    draws->viewport_valid = false;
+    draws->texture_generation = 0;
+    draws->prepared_textures = {};
+  }
+}
+
+bool DrawManager::Impl::BindTargets(CommandList& list) const {
+  RenderDevice& device = owner.GetRenderDevice();
+  const RenderTargets targets = FindTargets(device.GetStateManager());
+  TextureManager::Impl& textures = device.GetTextureManager().GetImpl();
+  std::array<Attachment, kernel::xd3d::kRenderTargetCount> colors{};
+  for (u32 i = 0; i < targets.color_count; ++i) {
+    colors[i] = textures.GetAttachment(*targets.colors[i]);
+  }
+  Attachment depth;
+  if (targets.depth != nullptr) {
+    depth = textures.GetAttachment(*targets.depth);
+  }
+  list.SetTargets(std::span<const Attachment>(colors.data(), targets.color_count), depth);
+  return list.BeginPass();
+}
+
+bool DrawManager::Impl::Draw(const DrawCall& call) {
+  RenderDevice& device = owner.GetRenderDevice();
+  RenderDevice::Impl& rs = device.GetImpl();
+  std::lock_guard lock(rs.mutex);
+  if (!rs.IsRunning() || draws == nullptr || call.count == 0) {
+    return false;
+  }
+  CommandList* list = rs.GetCommandList();
+  if (list == nullptr) {
+    return false;
+  }
+  StateManager& state_manager = device.GetStateManager();
+  StateManager::Impl& states = state_manager.GetImpl();
+  TextureManager::Impl& textures = device.GetTextureManager().GetImpl();
+  BufferManager::Impl& buffers = device.GetBufferManager().GetImpl();
+  ShaderManager::Impl& shaders = device.GetShaderManager().GetImpl();
+
+  const VertexDeclarationResource* declaration = rs.FindDeclaration(states.declaration);
+  if (declaration == nullptr) {
+    REXGPU_WARN_FIRST(1, "a draw without a vertex declaration is skipped");
+    return false;
+  }
+  const kernel::xd3d::DeviceRegisters* registers = device.GetRegisters();
+  if (registers == nullptr) {
+    return false;
+  }
+  xenos::reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.value = registers->mode_control;
+
+  primitive = call.primitive;
+  if (primitive == xenos::PrimitiveType::kRectangleList &&
+      (!rs.host.HasGeometryShader() ||
+       shaders.GetBytecode(xenos::kRectangleGeometryShaderHash, true).empty())) {
+    REXGPU_WARN_FIRST(1, "rectangle lists need geometry shaders, the draws are skipped");
+    return false;
+  }
+
+  nri::Topology topology{};
+  const bool direct_type = GetDirectTopology(primitive, topology);
+  if (!direct_type && !NeedsConversion(primitive)) {
+    REXGPU_WARN_FIRST(1, "primitive type {} is not supported", static_cast<u32>(primitive));
+    return false;
+  }
+  bool convert = NeedsConversion(primitive);
+  bool wide = false;
+  bool reset_enabled = false;
+  u32 reset_index = 0;
+  BufferManager::Impl::Binding index_data;
+  std::span<const std::byte> index_memory;
+  if (call.indexed) {
+    index_data = buffers.GetIndexBinding(states.indices, wide);
+    index_memory = buffers.GetIndexMemory(states.indices);
+    if (index_data.buffer.buffer == nullptr ||
+        u64{call.start} + call.count > GetIndexCapacity(index_memory, wide)) {
+      REXGPU_WARN_FIRST(1, "a draw reads past its index buffer and is skipped");
+      return false;
+    }
+    const u32 all_ones = wide ? 0xFFFFFFu : 0xFFFFu;
+    reset_enabled = mode.multi_prim_ib_ena != 0;
+    reset_index = registers->primitive_reset_index & all_ones;
+    // Direct3D 12 has one cut value for each pipeline, that of 16 bit indices.
+    const bool wide_strip =
+        IsStripType(primitive) && wide && (reset_enabled || !rs.host.IsVulkan());
+    if (wide_strip || (reset_enabled && reset_index != all_ones)) {
+      convert = true;
+    }
+  }
+  if (convert) {
+    topology = GetListTopology(primitive);
+  }
+
+  draws->converted_indices.clear();
+  nri::Buffer* pattern = nullptr;
+  u32 pattern_count = 0;
+  bool wide_converted = true;
+  const bool provoking_last = mode.provoking_vtx_last != 0;
+  if (convert && call.indexed) {
+    draws->indices.resize(call.count);
+    for (u32 i = 0; i < call.count; ++i) {
+      if (wide) {
+        u32 value;
+        std::memcpy(&value, index_memory.data() + (u64{call.start} + i) * 4, sizeof(value));
+        draws->indices[i] = rex::byte_swap(value) & 0xFFFFFFu;
+      } else {
+        u16 value;
+        std::memcpy(&value, index_memory.data() + (u64{call.start} + i) * 2, sizeof(value));
+        draws->indices[i] = rex::byte_swap(value);
+      }
+    }
+    const std::span<const u32> source(draws->indices);
+    u32 first = 0;
+    for (u32 i = 0; i <= call.count; ++i) {
+      if (i == call.count || (reset_enabled && source[i] == reset_index)) {
+        ConvertRange(primitive, source.subspan(first, i - first), provoking_last,
+                     draws->converted_indices);
+        first = i + 1;
+      }
+    }
+  } else if (convert) {
+    pattern_count = GetPatternIndexCount(primitive, call.count);
+    if (pattern_count != 0 && call.count <= kPatternVertices) {
+      const u32 key = static_cast<u32>(primitive) | (provoking_last ? 0x100u : 0u);
+      NRIPtr<nri::Buffer>& cached = draws->patterns[key];
+      if (cached == nullptr) {
+        draws->indices.resize(kPatternVertices);
+        std::iota(draws->indices.begin(), draws->indices.end(), 0u);
+        std::vector<u32> list_indices;
+        ConvertRange(primitive, draws->indices, provoking_last, list_indices);
+        const u64 size = list_indices.size() * sizeof(u16);
+        NRIPtr<nri::Buffer> buffer =
+            rs.host.CreateBuffer({.size = size,
+                                  .structureStride = {},
+                                  .usage = nri::BufferUsageBits::INDEX,
+                                  .byteAddress = {},
+                                  .shared = {}},
+                                 nri::MemoryLocation::HOST_UPLOAD, "index pattern");
+        if (buffer == nullptr) {
+          return false;
+        }
+        auto* memory = static_cast<u16*>(GetNRI().MapBuffer(*buffer, 0, nri::WHOLE_SIZE));
+        if (memory == nullptr) {
+          return false;
+        }
+        for (size_t i = 0; i < list_indices.size(); ++i) {
+          memory[i] = static_cast<u16>(list_indices[i]);
+        }
+        GetNRI().UnmapBuffer(*buffer);
+        cached = std::move(buffer);
+      }
+      pattern = cached.get();
+      wide_converted = false;
+    } else {
+      draws->indices.resize(call.count);
+      std::iota(draws->indices.begin(), draws->indices.end(), 0u);
+      ConvertRange(primitive, draws->indices, provoking_last, draws->converted_indices);
+    }
+  }
+  if (convert && pattern == nullptr && draws->converted_indices.empty()) {
+    return true;
+  }
+
+  UploadAllocation upload;
+  if (!call.vertices.empty()) {
+    upload = rs.frames.Allocate(static_cast<u32>(call.vertices.size()), 4);
+    if (upload.memory == nullptr) {
+      return false;
+    }
+    std::memcpy(upload.memory, call.vertices.data(), call.vertices.size());
+  }
+
+  DrawCallState draw = state_manager.GetDrawState();
+  owner.OverrideDrawState(draw);
+  if (draw.skip_draw) {
+    return false;
+  }
+  if (draw_state::IsPrimitivePolygonal(false, primitive) && draw.cull_front && draw.cull_back) {
+    return true;
+  }
+
+  RenderTargets targets;
+  u64 list_number = 0;
+  const auto reopened = [&] {
+    return !rs.frames.IsOpen() || rs.frames.GetListNumber() != list_number;
+  };
+  for (u32 attempt = 0;; ++attempt) {
+    list = rs.GetCommandList();
+    if (list == nullptr) {
+      return false;
+    }
+    list_number = rs.frames.GetListNumber();
+    if (list_number != draws->list_number) {
+      draws->list_number = list_number;
+      draws->viewport_valid = false;
+      draws->texture_generation = 0;
+    }
+
+    targets = FindTargets(state_manager);
+    if (targets.GetFirstTarget() == nullptr) {
+      REXGPU_WARN_FIRST(1, "a draw with no color target and no depth target is skipped");
+      return false;
+    }
+    for (u32 i = 0; i < targets.color_count; ++i) {
+      textures.PrepareForRendering(*targets.colors[i]);
+    }
+    if (targets.depth != nullptr) {
+      textures.PrepareForRendering(*targets.depth);
+    }
+
+    std::array<HostTexture*, kernel::xd3d::kTextureCount> sampled{};
+    for (u32 i = 0; i < kernel::xd3d::kTextureCount; ++i) {
+      sampled[i] = state_manager.GetHostTexture(i);
+    }
+    if (draws->texture_generation != rs.texture_generation.load(std::memory_order_relaxed) ||
+        draws->transition_count != list->GetTransitionCount() ||
+        draws->prepared_textures != sampled) {
+      for (HostTexture* texture : sampled) {
+        if (texture != nullptr) {
+          textures.PrepareForSampling(*texture);
+        }
+      }
+      draws->prepared_textures = sampled;
+      draws->texture_generation = rs.texture_generation.load(std::memory_order_relaxed);
+      draws->transition_count = list->GetTransitionCount();
+    }
+
+    bool clip = draw.clip_plane_mask != 0;
+    if (clip &&
+        (primitive == xenos::PrimitiveType::kRectangleList ||
+         (topology != nri::Topology::TRIANGLE_LIST && topology != nri::Topology::TRIANGLE_STRIP))) {
+      REXGPU_WARN_FIRST(1, "user clip planes do not clip rectangles, lines and points");
+      clip = false;
+    }
+    if (clip && (!rs.host.HasGeometryShader() ||
+                 shaders.GetBytecode(xenos::kClipPlaneGeometryShaderHash, true).empty())) {
+      REXGPU_WARN_FIRST(1, "user clip planes need geometry shaders and are ignored");
+      clip = false;
+    }
+
+    const bool transform = [registers] {
+      xenos::reg::PA_CL_VTE_CNTL vte{};
+      vte.value = registers->vertex_transform_control;
+      return vte.vport_x_scale_ena != 0;
+    }();
+    if (!draws->viewport_valid || draws->apply_transform != transform || states.viewport_dirty ||
+        states.targets_dirty) {
+      const HostTexture& target = *targets.GetFirstTarget();
+      ViewportState viewport{};
+      viewport.apply_transform = transform;
+      viewport.target_width = target.info.width;
+      viewport.target_height = target.info.height;
+      viewport.scale_x = target.scale_x;
+      viewport.scale_y = target.scale_y;
+      if (transform) {
+        viewport.x = static_cast<f32>(u32{states.viewport.x}) * target.scale_x;
+        viewport.y = static_cast<f32>(u32{states.viewport.y}) * target.scale_y;
+        viewport.width = static_cast<f32>(u32{states.viewport.width}) * target.scale_x;
+        viewport.height = static_cast<f32>(u32{states.viewport.height}) * target.scale_y;
+        viewport.min_depth = states.viewport.min_z;
+        viewport.max_depth = states.viewport.max_z;
+      } else {
+        viewport.width = static_cast<f32>(target.info.width);
+        viewport.height = static_cast<f32>(target.info.height);
+        viewport.max_depth = 1.0f;
+      }
+      const u32 width = target.info.width;
+      const u32 height = target.info.height;
+      const i32 width_limit = static_cast<i32>(width);
+      const i32 height_limit = static_cast<i32>(height);
+      const auto round = [](f32 value) { return static_cast<i32>(std::lround(value)); };
+      viewport.scissor_left = std::clamp(round(viewport.x), 0, width_limit);
+      viewport.scissor_top = std::clamp(round(viewport.y), 0, height_limit);
+      viewport.scissor_right = std::clamp(round(viewport.x + viewport.width), 0, width_limit);
+      viewport.scissor_bottom = std::clamp(round(viewport.y + viewport.height), 0, height_limit);
+      if (states.scissor_enable) {
+        viewport.scissor_left = std::max(
+            viewport.scissor_left, ScaleCoordinate(states.scissor.left, target.scale_x, width));
+        viewport.scissor_top = std::max(
+            viewport.scissor_top, ScaleCoordinate(states.scissor.top, target.scale_y, height));
+        viewport.scissor_right = std::min(
+            viewport.scissor_right, ScaleCoordinate(states.scissor.right, target.scale_x, width));
+        viewport.scissor_bottom =
+            std::min(viewport.scissor_bottom,
+                     ScaleCoordinate(states.scissor.bottom, target.scale_y, height));
+      }
+      owner.OverrideViewport(viewport);
+      draws->viewport = viewport;
+      draws->apply_transform = transform;
+      draws->viewport_valid = true;
+      states.viewport_dirty = false;
+      states.targets_dirty = false;
+    }
+    if (reopened() && attempt == 0) {
+      continue;
+    }
+
+    input = {};
+    input.declaration = declaration;
+    for (const nri::VertexAttributeDesc& attribute : declaration->attributes) {
+      const u32 slot = attribute.streamIndex;
+      if (slot >= kernel::xd3d::kStreamCount || input.streams[slot].buffer.buffer != nullptr) {
+        continue;
+      }
+      const StateManager::Impl::Stream& stream = states.streams[slot];
+      if (slot == 0 && upload.memory != nullptr) {
+        input.streams[0] = {.buffer = upload.buffer,
+                            .size = upload.size,
+                            .vertex_buffer_slot = 0,
+                            .address = upload.address};
+        input.strides[0] = call.stride;
+      } else if (stream.buffer != 0) {
+        input.streams[slot] = buffers.GetVertexBinding(stream.buffer, stream.offset);
+        input.strides[slot] = stream.stride;
+      }
+    }
+    input.vertex_index_offset = call.indexed ? call.base_vertex : static_cast<i32>(call.start);
+    bool offset_bindings = true;
+    for (u32 slot = 0; slot < kernel::xd3d::kStreamCount; ++slot) {
+      if (input.streams[slot].buffer.buffer != nullptr &&
+          static_cast<i64>(input.streams[slot].buffer.offset) +
+                  i64{input.vertex_index_offset} * input.strides[slot] <
+              0) {
+        offset_bindings = false;
+      }
+    }
+    const i32 base = input.vertex_index_offset;
+    if (!offset_bindings && rs.host.IsVulkan()) {
+      input.vertex_index_offset = 0;
+    }
+
+    if (!UpdateSharedConstants(draw, draws->viewport)) {
+      return false;
+    }
+    if (reopened() && attempt == 0) {
+      continue;
+    }
+    list = rs.GetCommandList();
+    if (list == nullptr || !BindTargets(*list)) {
+      return false;
+    }
+
+    const ViewportState& viewport = draws->viewport;
+    const i32 scissor_width = std::max(viewport.scissor_right - viewport.scissor_left, 0);
+    const i32 scissor_height = std::max(viewport.scissor_bottom - viewport.scissor_top, 0);
+    // Vulkan has no empty viewport.
+    if (!(viewport.width > 0.0f) || !(viewport.height > 0.0f) || scissor_width == 0 ||
+        scissor_height == 0) {
+      return true;
+    }
+    list->SetViewport({.x = viewport.x,
+                       .y = viewport.y,
+                       .width = viewport.width,
+                       .height = viewport.height,
+                       .depthMin = viewport.min_depth,
+                       .depthMax = viewport.max_depth,
+                       .originBottomLeft = {}});
+    list->SetScissor({.x = static_cast<i16>(viewport.scissor_left),
+                      .y = static_cast<i16>(viewport.scissor_top),
+                      .width = static_cast<nri::Dim_t>(scissor_width),
+                      .height = static_cast<nri::Dim_t>(scissor_height)});
+
+    ShaderManager::Impl::PipelineDrawInfo draw_info;
+    draw_info.topology = topology;
+    draw_info.rectangle_list = primitive == xenos::PrimitiveType::kRectangleList;
+    draw_info.clip_planes = clip;
+    draw_info.strides = input.strides;
+    for (u32 i = 0; i < targets.color_count; ++i) {
+      draw_info.colors[i] = targets.colors[i]->format;
+    }
+    if (targets.depth != nullptr) {
+      draw_info.depth = targets.depth->format;
+    }
+    draw_info.sample_count = static_cast<u8>(targets.GetFirstTarget()->info.sample_count);
+    const PipelineKey key = ShaderManager::Impl::MakePipelineKey(draw, *declaration, draw_info);
+    const nri::Pipeline* pipeline = shaders.GetPipeline(key);
+    if (pipeline == nullptr) {
+      return false;
+    }
+    list->SetPipeline(*pipeline);
+    list->SetStencilReference(draw.stencil_reference);
+    list->SetBlendConstants(
+        {draw.blend_factor[0], draw.blend_factor[1], draw.blend_factor[2], draw.blend_factor[3]});
+    if (!BindConstants(*list)) {
+      return false;
+    }
+
+    u32 bound = 0;
+    for (const nri::VertexAttributeDesc& attribute : declaration->attributes) {
+      const u32 slot = attribute.streamIndex;
+      if (slot >= kernel::xd3d::kStreamCount || (bound & (1u << slot)) != 0) {
+        continue;
+      }
+      bound |= 1u << slot;
+      const BufferRef& data = input.streams[slot].buffer;
+      nri::VertexBufferDesc view{
+          .buffer = &rs.frames.GetZeroBuffer(), .offset = 0, .stride = input.strides[slot]};
+      if (data.buffer != nullptr) {
+        const i64 offset =
+            static_cast<i64>(data.offset) + (offset_bindings ? i64{base} * input.strides[slot] : 0);
+        view = {.buffer = data.buffer,
+                .offset = static_cast<u64>(offset),
+                .stride = input.strides[slot]};
+      }
+      list->SetVertexBuffers(slot, std::span<const nri::VertexBufferDesc>(&view, 1));
+    }
+
+    const i32 host_base = offset_bindings ? 0 : base;
+    if (convert) {
+      u32 count = pattern_count;
+      BufferRef indices{pattern, 0};
+      if (pattern == nullptr) {
+        count = static_cast<u32>(draws->converted_indices.size());
+        const UploadAllocation allocation =
+            rs.frames.Allocate(count * static_cast<u32>(sizeof(u32)), sizeof(u32));
+        if (allocation.memory == nullptr) {
+          return false;
+        }
+        std::memcpy(allocation.memory, draws->converted_indices.data(), count * sizeof(u32));
+        indices = allocation.buffer;
+      }
+      list->SetIndexBuffer(indices,
+                           wide_converted ? nri::IndexType::UINT32 : nri::IndexType::UINT16);
+      list->DrawIndexed({.indexNum = count,
+                         .instanceNum = 1,
+                         .baseIndex = 0,
+                         .baseVertex = host_base,
+                         .baseInstance = {}});
+    } else if (call.indexed) {
+      list->SetIndexBuffer(index_data.buffer,
+                           wide ? nri::IndexType::UINT32 : nri::IndexType::UINT16);
+      list->DrawIndexed({.indexNum = call.count,
+                         .instanceNum = 1,
+                         .baseIndex = call.start,
+                         .baseVertex = host_base,
+                         .baseInstance = {}});
+    } else {
+      list->Draw({.vertexNum = call.count,
+                  .instanceNum = 1,
+                  .baseVertex = static_cast<u32>(host_base),
+                  .baseInstance = {}});
+    }
+    break;
+  }
+  drew_since_swap = true;
+  last_target = targets.colors[0] != nullptr ? targets.colors[0] : last_target;
+  return true;
+}
+
+DrawManager::DrawManager(RenderDevice& device)
+    : kernel::xd3d::DrawManager(device), impl_(std::make_unique<Impl>(*this)) {}
+
+DrawManager::~DrawManager() = default;
+
+bool DrawManager::DrawHostVertices(xenos::PrimitiveType type, std::span<const std::byte> vertices,
+                                   u32 stride) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  if (!device.IsRunning() || impl.draws == nullptr || stride == 0 || vertices.size() < stride) {
+    return false;
+  }
+  std::vector<std::byte>& host = impl.draws->vertices;
+  host.assign(vertices.begin(), vertices.end());
+  ByteSwapWords(host);
+  return impl.Draw({.primitive = type,
+                    .count = static_cast<u32>(host.size() / stride),
+                    .vertices = host,
+                    .stride = stride});
+}
+
+// Mask index 0 is the vertex constants, 1 the pixel constants.
+void DrawManager::Impl::SetFloatConstants(u32 mask_index, u32 first,
+                                          std::span<const f32> values) const {
+  RenderDevice& render_device = owner.GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning()) {
+    return;
+  }
+  kernel::xd3d::DeviceConstants* device_constants = render_device.GetConstants();
+  be_u64* masks = render_device.GetDirtyMasks();
+  const u32 count = static_cast<u32>(values.size() / 4);
+  if (device_constants == nullptr || masks == nullptr || first >= 256 || count > 256 - first) {
+    return;
+  }
+  be_f32(*floats)[4] =
+      mask_index == 0 ? device_constants->vertex_floats : device_constants->pixel_floats;
+  u64 groups = 0;
+  for (u32 i = 0; i < count; ++i) {
+    for (u32 j = 0; j < 4; ++j) {
+      floats[first + i][j] = values[i * 4 + j];
+    }
+    groups |= u64{1} << (63 - (first + i) / 4);
+  }
+  masks[mask_index] = masks[mask_index] | groups;
+}
+
+void DrawManager::SetPixelConstants(u32 first, std::span<const f32> values) {
+  GetImpl().SetFloatConstants(1, first, values);
+}
+
+void DrawManager::SetVertexConstants(u32 first, std::span<const f32> values) {
+  GetImpl().SetFloatConstants(0, first, values);
+}
+
+i32 DrawManager::Clear(u32 rect_count, MappedPtr<const kernel::xd3d::Rect> rects, u32 flags,
+                       u32 color, f64 z, u32 stencil, [[maybe_unused]] u32 edram_clear) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning()) {
+    return 0;
+  }
+  const RenderTargets targets = FindTargets(render_device.GetStateManager());
+  const u32 color_flags = flags & kClearColorFlags;
+  const bool clear_depth = (flags & kClearDepthFlag) != 0 && targets.depth != nullptr;
+  const bool clear_stencil = (flags & kClearStencilFlag) != 0 && targets.depth != nullptr;
+  const u32 present_colors = (1u << targets.color_count) - 1;
+  if ((color_flags & present_colors) == 0 && !clear_depth && !clear_stencil) {
+    return 0;
+  }
+  CommandList* list = device.GetCommandList();
+  if (list == nullptr) {
+    return 0;
+  }
+  TextureManager::Impl& textures = render_device.GetTextureManager().GetImpl();
+  std::array<Attachment, kernel::xd3d::kRenderTargetCount> colors{};
+  Attachment depth;
+  for (u32 i = 0; i < targets.color_count; ++i) {
+    textures.PrepareForRendering(*targets.colors[i]);
+  }
+  if (targets.depth != nullptr) {
+    textures.PrepareForRendering(*targets.depth);
+  }
+  list = device.GetCommandList();
+  if (list == nullptr) {
+    return 0;
+  }
+  for (u32 i = 0; i < targets.color_count; ++i) {
+    colors[i] = textures.GetAttachment(*targets.colors[i]);
+  }
+  if (targets.depth != nullptr) {
+    depth = textures.GetAttachment(*targets.depth);
+  }
+  list->SetTargets(std::span<const Attachment>(colors.data(), targets.color_count), depth);
+
+  const std::optional<f32> depth_value =
+      clear_depth ? std::optional<f32>(static_cast<f32>(z)) : std::nullopt;
+  const std::optional<u8> stencil_value =
+      clear_stencil ? std::optional<u8>(static_cast<u8>(stencil)) : std::nullopt;
+  if (rect_count == 0 || !rects) {
+    for (u32 i = 0; i < targets.color_count; ++i) {
+      if ((color_flags & (1u << i)) != 0) {
+        list->ClearColor(i, ToColor(color));
+      }
+    }
+    if (clear_depth || clear_stencil) {
+      list->ClearDepthStencil(depth_value, stencil_value);
+    }
+  } else {
+    std::array<nri::ClearAttachmentDesc, kernel::xd3d::kRenderTargetCount + 1> clears{};
+    u32 clear_count = 0;
+    for (u32 i = 0; i < targets.color_count; ++i) {
+      if ((color_flags & (1u << i)) == 0) {
+        continue;
+      }
+      nri::ClearAttachmentDesc& clear = clears[clear_count++];
+      clear.value.color.f = ToColor(color);
+      clear.planes = nri::PlaneBits::COLOR;
+      clear.colorAttachmentIndex = static_cast<u8>(i);
+    }
+    const bool has_stencil = depth.has_stencil && clear_stencil;
+    if (clear_depth || has_stencil) {
+      nri::ClearAttachmentDesc& clear = clears[clear_count++];
+      clear.value.depthStencil = {depth_value.value_or(0.0f), stencil_value.value_or(u8{0})};
+      clear.planes = clear_depth && has_stencil ? nri::PlaneBits::DEPTH | nri::PlaneBits::STENCIL
+                     : clear_depth              ? nri::PlaneBits::DEPTH
+                                                : nri::PlaneBits::STENCIL;
+    }
+    const HostTexture& target = *targets.GetFirstTarget();
+    std::vector<nri::Rect> host;
+    host.reserve(rect_count);
+    const kernel::xd3d::Rect* source = rects;
+    for (u32 i = 0; i < rect_count; ++i) {
+      const i32 left = ScaleCoordinate(source[i].left, target.scale_x, target.info.width);
+      const i32 top = ScaleCoordinate(source[i].top, target.scale_y, target.info.height);
+      const i32 right = ScaleCoordinate(source[i].right, target.scale_x, target.info.width);
+      const i32 bottom = ScaleCoordinate(source[i].bottom, target.scale_y, target.info.height);
+      if (right > left && bottom > top) {
+        host.push_back({.x = static_cast<i16>(left),
+                        .y = static_cast<i16>(top),
+                        .width = static_cast<nri::Dim_t>(right - left),
+                        .height = static_cast<nri::Dim_t>(bottom - top)});
+      }
+    }
+    list->ClearRects(std::span<const nri::ClearAttachmentDesc>(clears.data(), clear_count), host);
+  }
+  Impl& impl = GetImpl();
+  impl.drew_since_swap = true;
+  impl.last_target = targets.color_count != 0 ? targets.colors[0] : impl.last_target;
+  return 0;
+}
+
+i32 DrawManager::DrawVertices(u32 primitive_type, u32 start_vertex, u32 vertex_count) {
+  GetImpl().Draw({.primitive = static_cast<xenos::PrimitiveType>(primitive_type),
+                  .count = vertex_count,
+                  .start = start_vertex,
+                  .vertices = {}});
+  return 0;
+}
+
+i32 DrawManager::DrawIndexedVertices(u32 primitive_type, i32 base_vertex, u32 start_index,
+                                     u32 index_count) {
+  GetImpl().Draw({.primitive = static_cast<xenos::PrimitiveType>(primitive_type),
+                  .count = index_count,
+                  .start = start_index,
+                  .base_vertex = base_vertex,
+                  .indexed = true,
+                  .vertices = {}});
+  return 0;
+}
+
+i32 DrawManager::DrawVerticesUP(u32 primitive_type, u32 vertex_count, u32 data, u32 stride) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  const u64 size = u64{vertex_count} * stride;
+  if (!device.IsRunning() || impl.draws == nullptr || data == 0 || size == 0 || size > UINT32_MAX) {
+    return 0;
+  }
+  const auto type = static_cast<xenos::PrimitiveType>(primitive_type);
+  const auto* source = render_device.GetMemory().GetView().TranslateVirtual<const std::byte*>(data);
+  std::vector<std::byte>& host = impl.draws->vertices;
+  host.assign(source, source + size);
+  OverrideVertices(type, data, host, stride);
+  ByteSwapWords(host);
+  impl.Draw({.primitive = type, .count = vertex_count, .vertices = host, .stride = stride});
+  return 0;
+}
+
+u32 DrawManager::BeginVertices(u32 primitive_type, u32 vertex_count, u32 stride) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  if (!device.IsRunning() || impl.draws == nullptr) {
+    return 0;
+  }
+  DrawManagerData& draws = *impl.draws;
+  draws.pending_count = 0;
+  const u64 size = u64{vertex_count} * stride;
+  if (size == 0 || size > UINT32_MAX) {
+    return 0;
+  }
+  if (draws.begin_vertices_size < size) {
+    const u32 address = device.AllocateGuestMemory(static_cast<u32>(size), 32);
+    if (address == 0) {
+      return 0;
+    }
+    device.FreeGuestMemory(draws.begin_vertices_address);
+    draws.begin_vertices_address = address;
+    draws.begin_vertices_size = static_cast<u32>(size);
+  }
+  draws.pending_primitive = static_cast<xenos::PrimitiveType>(primitive_type);
+  draws.pending_count = vertex_count;
+  draws.pending_stride = stride;
+  return draws.begin_vertices_address;
+}
+
+i32 DrawManager::EndVertices() {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  if (!device.IsRunning() || impl.draws == nullptr || impl.draws->pending_count == 0) {
+    return 0;
+  }
+  DrawManagerData& draws = *impl.draws;
+  const u32 count = std::exchange(draws.pending_count, 0);
+  const u32 stride = draws.pending_stride;
+  const auto* source = render_device.GetMemory().GetView().TranslateVirtual<const std::byte*>(
+      draws.begin_vertices_address);
+  draws.vertices.assign(source, source + u64{count} * stride);
+  OverrideVertices(draws.pending_primitive, 0, draws.vertices, stride);
+  ByteSwapWords(draws.vertices);
+  impl.Draw({.primitive = draws.pending_primitive,
+             .count = count,
+             .vertices = draws.vertices,
+             .stride = stride});
+  return 0;
+}
+
+i32 DrawManager::BeginTiling([[maybe_unused]] u32 flags, [[maybe_unused]] u32 count,
+                             [[maybe_unused]] MappedPtr<const kernel::xd3d::Rect> rects,
+                             MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil) {
+  u32 argb = 0;
+  if (clear_color) {
+    const be_f32* channels = clear_color;
+    const auto channel = [channels](u32 index) {
+      return static_cast<u32>(std::lround(std::clamp<f32>(channels[index], 0.0f, 1.0f) * 255.0f));
+    };
+    argb = (channel(3) << 24) | (channel(0) << 16) | (channel(1) << 8) | channel(2);
+  }
+  Clear(0, {}, 1u | kClearDepthFlag | kClearStencilFlag, argb, clear_z, clear_stencil, 0);
+  return 0;
+}
+
+i32 DrawManager::EndTiling(u32 resolve_flags,
+                           [[maybe_unused]] MappedPtr<const kernel::xd3d::Rect> rects, u32 texture,
+                           MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil,
+                           u32 parameters) {
+  if (texture == 0) {
+    return 0;
+  }
+  return GetRenderDevice().GetTextureManager().Resolve(
+      resolve_flags, {}, texture, {}, 0, 0, clear_color, clear_z, clear_stencil, parameters);
+}
+
+void DrawManager::BeginZPass([[maybe_unused]] u32 flags) {}
+
+void DrawManager::EndZPass() {}
+
+Result<void> DrawManager::OnAttachTitle() {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  if (impl.draws == nullptr) {
+    impl.draws = CreateDrawManagerData();
+  }
+  if (impl.constants == nullptr) {
+    impl.constants = CreateConstantBufferData();
+  }
+  if (impl.fullscreen == nullptr) {
+    impl.fullscreen = CreateFullscreenData();
+  }
+  impl.input = {};
+  impl.last_target = nullptr;
+  impl.last_resolved = nullptr;
+  impl.drew_since_swap = false;
+  impl.MarkAllDirty();
+  return Ok();
+}
+
+void DrawManager::OnDetachTitle() {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  if (device.abandoned) {
+    return;
+  }
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  impl.last_target = nullptr;
+  impl.last_resolved = nullptr;
+  if (impl.draws != nullptr) {
+    impl.draws->begin_vertices_address = 0;
+    impl.draws->begin_vertices_size = 0;
+    impl.draws->pending_count = 0;
+    for (auto& [key, buffer] : impl.draws->patterns) {
+      device.frames.DestroyDeferred(std::move(buffer));
+    }
+    impl.draws->patterns.clear();
+  }
+}
+
+void DrawManager::OverrideViewport([[maybe_unused]] ViewportState& viewport) {}
+
+void DrawManager::OverrideDrawState([[maybe_unused]] DrawCallState& state) {}
+
+void DrawManager::OverrideSamplerState([[maybe_unused]] SamplerState& sampler) {}
+
+void DrawManager::FillSharedConstants([[maybe_unused]] std::span<std::byte> constants) {}
+
+void DrawManager::OverrideVertices([[maybe_unused]] xenos::PrimitiveType type,
+                                   [[maybe_unused]] u32 source_address,
+                                   [[maybe_unused]] std::span<std::byte> vertices,
+                                   [[maybe_unused]] u32 stride) {}
+
+}  // namespace rex::gpu::xd3d

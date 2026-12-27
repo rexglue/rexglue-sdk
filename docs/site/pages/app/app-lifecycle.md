@@ -116,7 +116,8 @@ void MygameApp::OnShutdownBegin() {
 ### Other Hooks
 
 - `OnRun` runs the program until it ends. Override it to replace the frame loop. Call `RunFrame` in your loop until it returns false.
-- `ReportError` receives the text of an error in a startup or launch step. The default writes it to the log, and `TitleApp` shows it in a message box.
+- `OnGraphicsDeviceLost` runs on the UI thread when the graphics device is lost, for example after a crash of the graphics driver. The default calls `ReportError` and ends the program with exit code 1. The game draws nothing more until the program restarts.
+- `ReportError` receives the text of an error in a startup or launch step, or of a lost graphics device. The default writes it to the log, and `TitleApp` shows it in a message box.
 
 ## Using the Systems
 

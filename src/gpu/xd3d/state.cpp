@@ -1,0 +1,685 @@
+/**
+ * @file        gpu/xd3d/state.cpp
+ * @brief       The state the title sets and the state of a draw read from its registers
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include <algorithm>
+#include <cmath>
+
+#include <rex/kernel/guest_memory.h>
+#include <rex/kernel/memory_view.h>
+#include <rex/logging/log_category.h>
+#include <rex/xenos/register.h>
+
+#include "gpu/xd3d/device_state.h"
+#include "xenos/raster_state.h"
+
+namespace rex::gpu::xd3d {
+
+namespace {
+
+constexpr u32 kSamplerFetchBits[6] = {0x003FFC00, 0x00000800, 0,
+                                      0x7FF80000, 0xFFFFFC03, 0x000001FF};
+constexpr u32 kStreamZeroFetchConstant = 17;
+
+u32 GetTitleWidth(const HostTexture& texture) {
+  if (texture.title_width != 0) {
+    return texture.title_width;
+  }
+  return static_cast<u32>(std::lround(static_cast<f32>(texture.info.width) / texture.scale_x));
+}
+
+u32 GetTitleHeight(const HostTexture& texture) {
+  if (texture.title_height != 0) {
+    return texture.title_height;
+  }
+  return static_cast<u32>(std::lround(static_cast<f32>(texture.info.height) / texture.scale_y));
+}
+
+u32 ClampExtent(u32 start, u32 extent, u32 limit) {
+  if (static_cast<i32>(extent) <= 0 || start >= limit) {
+    return 0;
+  }
+  return std::min(extent, limit - start);
+}
+
+}  // namespace
+
+StateManager::Impl::Impl(StateManager& owner) : owner(owner) {}
+
+void StateManager::Impl::SetDefaultViewport() {
+  const u32 address = targets[0] != 0 ? targets[0] : depth;
+  if (address == 0) {
+    return;
+  }
+  const HostTexture* target = owner.GetRenderDevice().GetTextureManager().GetHostTexture(address);
+  if (target == nullptr) {
+    return;
+  }
+  const u32 width = GetTitleWidth(*target);
+  const u32 height = GetTitleHeight(*target);
+  viewport.x = 0u;
+  viewport.y = 0u;
+  viewport.width = width;
+  viewport.height = height;
+  viewport.min_z = 0.0f;
+  viewport.max_z = 1.0f;
+  scissor.left = 0;
+  scissor.top = 0;
+  scissor.right = static_cast<i32>(width);
+  scissor.bottom = static_cast<i32>(height);
+  viewport_dirty = true;
+}
+
+void StateManager::Impl::UnbindTexture(HostTexture& texture, bool keep_bindings) {
+  for (u32 i = 0; i < kernel::xd3d::kTextureCount; ++i) {
+    if (title_textures[i] == &texture) {
+      title_textures[i] = nullptr;
+    }
+    if (project_textures[i] == &texture) {
+      project_textures[i] = nullptr;
+    }
+    if (!keep_bindings && texture.title_address != 0 && textures[i] == texture.title_address) {
+      textures[i] = 0;
+    }
+  }
+  if (texture.title_address != 0) {
+    for (u32& target : targets) {
+      if (target == texture.title_address) {
+        target = keep_bindings ? target : 0;
+        targets_dirty = true;
+      }
+    }
+    if (depth == texture.title_address) {
+      depth = keep_bindings ? depth : 0;
+      targets_dirty = true;
+    }
+  }
+  DrawManager::Impl& draw = owner.GetRenderDevice().GetDrawManager().GetImpl();
+  if (draw.last_target == &texture) {
+    draw.last_target = nullptr;
+  }
+  if (draw.last_resolved == &texture) {
+    draw.last_resolved = nullptr;
+  }
+}
+
+void StateManager::Impl::UnbindBuffer(u32 address) {
+  for (Stream& stream : streams) {
+    if (stream.buffer == address) {
+      stream = {};
+      streams_dirty = true;
+    }
+  }
+  if (indices == address) {
+    indices = 0;
+  }
+}
+
+StateManager::StateManager(RenderDevice& device)
+    : kernel::xd3d::StateManager(device), impl_(std::make_unique<Impl>(*this)) {}
+
+StateManager::~StateManager() = default;
+
+void StateManager::SetHostTexture(u32 sampler, HostTexture* texture) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning() || sampler >= kernel::xd3d::kTextureCount) {
+    return;
+  }
+  GetImpl().project_textures[sampler] = texture;
+  device.texture_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
+HostTexture* StateManager::GetHostTexture(u32 sampler) const {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning() || sampler >= kernel::xd3d::kTextureCount) {
+    return nullptr;
+  }
+  const Impl& impl = GetImpl();
+  return impl.project_textures[sampler] != nullptr ? impl.project_textures[sampler]
+                                                   : impl.title_textures[sampler];
+}
+
+HostTexture* StateManager::GetHostRenderTarget(u32 index) const {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning() || index >= kernel::xd3d::kRenderTargetCount) {
+    return nullptr;
+  }
+  const u32 address = GetImpl().targets[index];
+  return address != 0 ? render_device.GetTextureManager().GetHostTexture(address) : nullptr;
+}
+
+HostTexture* StateManager::GetHostDepthTarget() const {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning()) {
+    return nullptr;
+  }
+  const u32 address = GetImpl().depth;
+  return address != 0 ? render_device.GetTextureManager().GetHostTexture(address) : nullptr;
+}
+
+u32 StateManager::GetRenderState(kernel::xd3d::RenderStateType state) {
+  if (state != kernel::xd3d::RenderStateType::kScissorTestEnable) {
+    return kernel::xd3d::StateManager::GetRenderState(state);
+  }
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  return device.IsRunning() && GetImpl().scissor_enable ? 1 : 0;
+}
+
+void StateManager::SetRenderState(kernel::xd3d::RenderStateType state, u32 value) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  {
+    std::lock_guard lock(device.mutex);
+    if (!device.IsRunning() || state >= kernel::xd3d::RenderStateType::kCount) {
+      return;
+    }
+    Impl& self = GetImpl();
+    self.render_states[static_cast<size_t>(state)] = value;
+    if (state == kernel::xd3d::RenderStateType::kScissorTestEnable) {
+      self.scissor_enable = value != 0;
+      self.viewport_dirty = true;
+      return;
+    }
+    if (state == kernel::xd3d::RenderStateType::kPresentInterval) {
+      render_device.GetPresentManager().SetPresentationInterval(value);
+    }
+  }
+  kernel::xd3d::StateManager::SetRenderState(state, value);
+}
+
+void StateManager::SetSamplerState(u32 sampler, kernel::xd3d::SamplerStateType state, u32 value) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  {
+    std::lock_guard lock(device.mutex);
+    if (!device.IsRunning()) {
+      return;
+    }
+    if (sampler < kernel::xd3d::kTextureCount) {
+      Impl& self = GetImpl();
+      if (state == kernel::xd3d::SamplerStateType::kMinMipLevel) {
+        self.min_mip_levels[sampler] = value;
+      } else if (state == kernel::xd3d::SamplerStateType::kMaxMipLevel) {
+        self.max_mip_levels[sampler] = value;
+      }
+    }
+  }
+  kernel::xd3d::StateManager::SetSamplerState(sampler, state, value);
+}
+
+void StateManager::ResetAllState([[maybe_unused]] u32 argument) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning()) {
+    return;
+  }
+  Impl& impl = GetImpl();
+  impl.targets_dirty = true;
+  impl.viewport_dirty = true;
+  impl.streams_dirty = true;
+  device.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  render_device.GetDrawManager().GetImpl().MarkAllDirty();
+}
+
+void StateManager::SetSurfaceInfo([[maybe_unused]] u32 argument) {}
+
+void StateManager::SetViewport(MappedPtr<const kernel::xd3d::Viewport> viewport) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning() || !viewport) {
+    return;
+  }
+  Impl& impl = GetImpl();
+  impl.viewport = *viewport;
+  const u32 address = impl.targets[0] != 0 ? impl.targets[0] : impl.depth;
+  const HostTexture* target =
+      address != 0 ? render_device.GetTextureManager().GetHostTexture(address) : nullptr;
+  if (target != nullptr) {
+    impl.viewport.width = ClampExtent(impl.viewport.x, impl.viewport.width, GetTitleWidth(*target));
+    impl.viewport.height =
+        ClampExtent(impl.viewport.y, impl.viewport.height, GetTitleHeight(*target));
+  }
+  impl.viewport_dirty = true;
+}
+
+void StateManager::GetViewport(MappedPtr<kernel::xd3d::Viewport> viewport) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (device.IsRunning() && viewport) {
+    *viewport = GetImpl().viewport;
+  }
+}
+
+void StateManager::SetScissorRect(MappedPtr<const kernel::xd3d::Rect> rect) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning() || !rect) {
+    return;
+  }
+  Impl& impl = GetImpl();
+  impl.scissor = *rect;
+  impl.viewport_dirty = true;
+}
+
+void StateManager::GetScissorRect(MappedPtr<kernel::xd3d::Rect> rect) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (device.IsRunning() && rect) {
+    *rect = GetImpl().scissor;
+  }
+}
+
+void StateManager::SetClipPlane(u32 index, MappedPtr<const be_f32> plane) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning() || !plane || index >= kernel::xd3d::kClipPlaneCount) {
+    return;
+  }
+  const be_f32* const source = plane.GetHostPtr();
+  for (u32 i = 0; i < 4; ++i) {
+    GetImpl().clip_planes[index][i] = source[i];
+  }
+}
+
+void StateManager::GetClipPlane(u32 index, MappedPtr<be_f32> plane) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (device.IsRunning() && plane && index < kernel::xd3d::kClipPlaneCount) {
+    be_f32* const destination = plane.GetHostPtr();
+    for (u32 i = 0; i < 4; ++i) {
+      destination[i] = GetImpl().clip_planes[index][i];
+    }
+  }
+}
+
+void StateManager::SetRenderTarget(u32 index, u32 surface) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning() || index >= kernel::xd3d::kRenderTargetCount) {
+    return;
+  }
+  Impl& impl = GetImpl();
+  impl.targets[index] = surface;
+  impl.targets_dirty = true;
+  if (index == 0) {
+    impl.SetDefaultViewport();
+  }
+}
+
+u32 StateManager::GetRenderTarget(u32 index) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  u32 surface = 0;
+  {
+    std::lock_guard lock(device.mutex);
+    if (!device.IsRunning() || index >= kernel::xd3d::kRenderTargetCount) {
+      return 0;
+    }
+    surface = GetImpl().targets[index];
+  }
+  // AddResourceReference can call a function of the title, which must not run under the lock.
+  if (surface != 0) {
+    render_device.AddResourceReference(surface);
+  }
+  return surface;
+}
+
+void StateManager::SetDepthStencilSurface(u32 surface) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning()) {
+    return;
+  }
+  Impl& impl = GetImpl();
+  impl.depth = surface;
+  impl.targets_dirty = true;
+  if (impl.targets[0] == 0) {
+    impl.SetDefaultViewport();
+  }
+}
+
+u32 StateManager::GetDepthStencilSurface() {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  u32 surface = 0;
+  {
+    std::lock_guard lock(device.mutex);
+    if (!device.IsRunning()) {
+      return 0;
+    }
+    surface = GetImpl().depth;
+  }
+  // AddResourceReference can call a function of the title, which must not run under the lock.
+  if (surface != 0) {
+    render_device.AddResourceReference(surface);
+  }
+  return surface;
+}
+
+void StateManager::SetVertexShader(u32 shader) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (device.IsRunning()) {
+    GetImpl().vertex_shader = shader;
+  }
+}
+
+u32 StateManager::GetVertexShader() {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  return device.IsRunning() ? GetImpl().vertex_shader : 0;
+}
+
+void StateManager::SetPixelShader(u32 shader) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (device.IsRunning()) {
+    GetImpl().pixel_shader = shader;
+  }
+}
+
+u32 StateManager::GetPixelShader() {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  return device.IsRunning() ? GetImpl().pixel_shader : 0;
+}
+
+void StateManager::SetVertexDeclaration(u32 declaration) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (device.IsRunning()) {
+    GetImpl().declaration = declaration;
+  }
+}
+
+u32 StateManager::GetVertexDeclaration() {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  return device.IsRunning() ? GetImpl().declaration : 0;
+}
+
+void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pending) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning() || sampler >= kernel::xd3d::kTextureCount) {
+    return;
+  }
+  Impl& impl = GetImpl();
+  impl.textures[sampler] = texture;
+  impl.project_textures[sampler] = nullptr;
+  device.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  if (texture == 0) {
+    return;
+  }
+  impl.title_textures[sampler] = render_device.GetTextureManager().GetHostTexture(texture);
+  kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
+  if (constants == nullptr) {
+    return;
+  }
+  const auto* header =
+      render_device.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::TextureHeader*>(
+          texture);
+  for (u32 i = 0; i < 6; ++i) {
+    const u32 old = constants->texture_fetch[sampler][i];
+    const u32 fetch = header->fetch[i];
+    constants->texture_fetch[sampler][i] =
+        (old & kSamplerFetchBits[i]) | (fetch & ~kSamplerFetchBits[i]);
+  }
+}
+
+u32 StateManager::GetTexture(u32 sampler) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning() || sampler >= kernel::xd3d::kTextureCount) {
+    return 0;
+  }
+  return GetImpl().textures[sampler];
+}
+
+void StateManager::SetStreamSource(u32 stream, u32 buffer, u32 offset, u32 stride,
+                                   [[maybe_unused]] u64 pending) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning() || stream >= kernel::xd3d::kStreamCount) {
+    return;
+  }
+  Impl& impl = GetImpl();
+  impl.streams[stream] = {.buffer = buffer, .offset = offset, .stride = stride};
+  impl.streams_dirty = true;
+  kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
+  if (constants == nullptr) {
+    return;
+  }
+  u32 address = 0;
+  u32 size = 0;
+  if (buffer != 0) {
+    const auto* header =
+        render_device.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::BufferHeader*>(
+            buffer);
+    address = header->address + offset;
+    size = header->size - offset;
+  }
+  constants->vertex_fetch[kStreamZeroFetchConstant - stream][0] = address;
+  constants->vertex_fetch[kStreamZeroFetchConstant - stream][1] = size;
+}
+
+u32 StateManager::GetStreamSource(u32 stream, MappedPtr<be_u32> offset, MappedPtr<be_u32> stride) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsRunning() || stream >= kernel::xd3d::kStreamCount) {
+    return 0;
+  }
+  const Impl::Stream& source = GetImpl().streams[stream];
+  if (offset) {
+    *offset = source.offset;
+  }
+  if (stride) {
+    *stride = source.stride;
+  }
+  return source.buffer;
+}
+
+void StateManager::SetIndices(u32 buffer) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (device.IsRunning()) {
+    GetImpl().indices = buffer;
+  }
+}
+
+u32 StateManager::GetIndices() {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  return device.IsRunning() ? GetImpl().indices : 0;
+}
+
+DrawCallState StateManager::GetDrawState() {
+  DrawCallState draw{};
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  const kernel::xd3d::DeviceRegisters* registers =
+      device.IsRunning() ? render_device.GetRegisters() : nullptr;
+  if (registers == nullptr) {
+    draw.skip_draw = true;
+    return draw;
+  }
+  const Impl& impl = GetImpl();
+  const auto shadow = [&impl](kernel::xd3d::RenderStateType type) {
+    return impl.render_states[static_cast<size_t>(type)];
+  };
+  if (const ShaderResource* shader = device.FindShader(impl.vertex_shader)) {
+    draw.vertex_shader = shader->hash;
+  }
+  if (const ShaderResource* shader = device.FindShader(impl.pixel_shader)) {
+    draw.pixel_shader = shader->hash;
+  }
+
+  xenos::reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.value = registers->mode_control;
+  xenos::reg::RB_DEPTHCONTROL depth{};
+  depth.value = registers->depth_control;
+  xenos::reg::RB_COLORCONTROL color_control{};
+  color_control.value = registers->color_control;
+  const bool polygonal =
+      draw_state::IsPrimitivePolygonal(false, render_device.GetDrawManager().GetImpl().primitive);
+
+  const u32 blend_controls[kernel::xd3d::kRenderTargetCount] = {
+      registers->blend_control0, registers->blend_control1, registers->blend_control2,
+      registers->blend_control3};
+  constexpr kernel::xd3d::RenderStateType kColorWrite[kernel::xd3d::kRenderTargetCount] = {
+      kernel::xd3d::RenderStateType::kColorWriteEnable,
+      kernel::xd3d::RenderStateType::kColorWriteEnable1,
+      kernel::xd3d::RenderStateType::kColorWriteEnable2,
+      kernel::xd3d::RenderStateType::kColorWriteEnable3};
+  const u32 color_mask = registers->color_mask;
+  const auto blend_shadow = shadow(kernel::xd3d::RenderStateType::kAlphaBlendEnable);
+  for (u32 i = 0; i < kernel::xd3d::kRenderTargetCount; ++i) {
+    xenos::reg::RB_BLENDCONTROL control{};
+    control.value = blend_controls[i];
+    BlendState& blend = draw.blend[i];
+    blend.source = control.color_srcblend;
+    blend.destination = control.color_destblend;
+    blend.op = control.color_comb_fcn;
+    blend.source_alpha = control.alpha_srcblend;
+    blend.destination_alpha = control.alpha_destblend;
+    blend.op_alpha = control.alpha_comb_fcn;
+    const bool opaque = blend.source == xenos::BlendFactor::kOne &&
+                        blend.destination == xenos::BlendFactor::kZero &&
+                        blend.op == xenos::BlendOp::kAdd &&
+                        blend.source_alpha == xenos::BlendFactor::kOne &&
+                        blend.destination_alpha == xenos::BlendFactor::kZero &&
+                        blend.op_alpha == xenos::BlendOp::kAdd;
+    blend.enable = blend_shadow ? *blend_shadow != 0 : !opaque;
+    blend.write_mask =
+        static_cast<u8>(shadow(kColorWrite[i]).value_or(color_mask >> (4 * i)) & 0xF);
+  }
+  for (u32 i = 0; i < 4; ++i) {
+    draw.blend_factor[i] = registers->blend_factor[i];
+  }
+
+  const auto z_shadow = shadow(kernel::xd3d::RenderStateType::kZEnable);
+  draw.depth_test = z_shadow ? *z_shadow != 0 : depth.z_enable != 0;
+  draw.depth_write = draw.depth_test && depth.z_write_enable != 0;
+  draw.depth_function = depth.zfunc;
+  const auto stencil_shadow = shadow(kernel::xd3d::RenderStateType::kStencilEnable);
+  draw.stencil_test = stencil_shadow ? *stencil_shadow != 0 : depth.stencil_enable != 0;
+  draw.stencil_front = {.function = depth.stencilfunc,
+                        .fail = depth.stencilfail,
+                        .depth_fail = depth.stencilzfail,
+                        .pass = depth.stencilzpass};
+  draw.stencil_back = draw.stencil_front;
+  if (polygonal && depth.backface_enable) {
+    draw.stencil_back = {.function = depth.stencilfunc_bf,
+                         .fail = depth.stencilfail_bf,
+                         .depth_fail = depth.stencilzfail_bf,
+                         .pass = depth.stencilzpass_bf};
+  }
+  xenos::reg::RB_STENCILREFMASK front_masks{};
+  front_masks.value = registers->stencil_ref_mask;
+  xenos::reg::RB_STENCILREFMASK back_masks{};
+  back_masks.value = registers->stencil_ref_mask_back;
+  const draw_state::StencilReferenceMasks masks =
+      draw_state::GetStencilReferenceMasks(front_masks, back_masks, mode, polygonal, depth, false);
+  draw.stencil_read_mask = static_cast<u8>(masks.front.stencilmask);
+  draw.stencil_write_mask = static_cast<u8>(masks.front.stencilwritemask);
+  draw.stencil_reference = static_cast<u8>(masks.front.stencilref);
+
+  const draw_state::RasterizerState raster = draw_state::GetRasterizerState(mode, polygonal);
+  draw.cull_front = raster.cull_front;
+  draw.cull_back = raster.cull_back;
+  draw.front_clockwise = raster.front_face_clockwise;
+  draw.wireframe = raster.front_polygon_type == xenos::PolygonType::kLines ||
+                   (raster.cull_front && raster.back_polygon_type == xenos::PolygonType::kLines);
+  const draw_state::PolygonOffset offset =
+      draw_state::GetPreferredFacePolygonOffset(mode, polygonal,
+                                                {.scale = registers->polygon_offset_front_scale,
+                                                 .offset = registers->polygon_offset_front_offset},
+                                                {.scale = registers->polygon_offset_back_scale,
+                                                 .offset = registers->polygon_offset_back_offset});
+  draw.depth_bias = offset.offset;
+  draw.depth_bias_slope = offset.scale * xenos::kPolygonOffsetScaleSubpixelUnit;
+
+  draw.alpha_test = color_control.alpha_test_enable != 0;
+  draw.alpha_function = color_control.alpha_func;
+  draw.alpha_reference = registers->alpha_ref;
+
+  const HostTexture* target = GetHostRenderTarget(0);
+  if (target == nullptr) {
+    target = GetHostDepthTarget();
+  }
+  const bool cutout =
+      draw.alpha_test && (draw.alpha_function == xenos::CompareFunction::kGreater ||
+                          draw.alpha_function == xenos::CompareFunction::kGreaterEqual);
+  if (target != nullptr && target->info.sample_count > 1 && draw.depth_test &&
+      !draw.blend[0].enable && draw.depth_function == xenos::CompareFunction::kGreaterEqual &&
+      cutout) {
+    draw.alpha_to_coverage = draw.depth_write && (draw.blend[0].write_mask & 8) == 0;
+    if (!draw.depth_write) {
+      draw.depth_function = xenos::CompareFunction::kEqual;
+    }
+  }
+
+  xenos::reg::PA_CL_CLIP_CNTL clip{};
+  clip.value = registers->clip_control;
+  draw.clip_plane_mask = clip.clip_disable ? 0 : clip.ucp_ena;
+  draw.clip_planes = impl.clip_planes;
+  return draw;
+}
+
+Result<void> StateManager::OnAttachTitle() {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  impl.targets = {};
+  impl.depth = 0;
+  impl.vertex_shader = 0;
+  impl.pixel_shader = 0;
+  impl.declaration = 0;
+  impl.indices = 0;
+  impl.textures = {};
+  impl.title_textures = {};
+  impl.project_textures = {};
+  impl.streams = {};
+  impl.viewport = {};
+  impl.scissor = {};
+  impl.clip_planes = {};
+  impl.render_states = {};
+  impl.min_mip_levels = {};
+  impl.max_mip_levels = {};
+  impl.targets_dirty = true;
+  impl.viewport_dirty = true;
+  impl.streams_dirty = true;
+  impl.scissor_enable = false;
+  return Ok();
+}
+
+void StateManager::OnDetachTitle() {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  if (device.abandoned) {
+    return;
+  }
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  impl.title_textures = {};
+  impl.project_textures = {};
+}
+
+}  // namespace rex::gpu::xd3d

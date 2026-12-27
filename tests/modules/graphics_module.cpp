@@ -41,7 +41,8 @@ class GraphicsModule final : public rex::Module,
   rex::gpu::GraphicsSettings& GetSettings() override { return settings_; }
   bool HasDriver() const override { return true; }
   std::string GetDriverName() const override { return "test"; }
-  void CountTitleFrame() override {}
+  bool IsDeviceLost() const override { return false; }
+  void ReportFrame() override {}
   void EndTitleFrame() override {}
   rex::gpu::FrameStats GetFrameStats() const override { return {}; }
   bool RequiresVulkanSurface() const override { return false; }
@@ -57,7 +58,9 @@ class GraphicsModule final : public rex::Module,
   void WriteRegister(rex::u32, rex::u32) override {}
   void OnSurfaceResized(rex::u32, rex::u32) override {}
   void OnNativeWindowChanged(const rex::NativeWindow&) override {}
-  void SetTaskRunner(rex::MoveOnlyFunction<bool(std::chrono::milliseconds)>) override {}
+  void SetUIPump(rex::MoveOnlyFunction<bool(std::chrono::milliseconds)>) override {}
+  rex::kernel::xd3d::Device* GetXD3DDevice() override { return nullptr; }
+  void SetRefreshRate(rex::u32) override {}
 
  private:
   rex::gpu::GraphicsSettings settings_;

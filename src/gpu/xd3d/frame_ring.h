@@ -1,0 +1,116 @@
+/**
+ * @file        gpu/xd3d/frame_ring.h
+ * @brief       The frames in flight, their command lists, fence, upload memory and deferred destroy
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+#include <rex/result.h>
+#include <rex/types.h>
+#include <rex/utility.h>
+
+#include "gpu/xd3d/command_list.h"
+#include "gpu/xd3d/nri.h"
+
+namespace rex::gpu::xd3d {
+
+class HostDevice;
+
+inline constexpr u32 kFrameCount = 2;
+
+struct UploadAllocation {
+  u8* memory = nullptr;
+  BufferRef buffer;
+  nri::Descriptor* view = nullptr;
+  u64 address = 0;
+  u32 size = 0;
+};
+
+class FrameRing : public NonCopyable {
+ public:
+  FrameRing() = default;
+  ~FrameRing();
+
+  [[nodiscard]] Result<void> Create(HostDevice& device);
+  // Only after WaitIdle. A lost device leaks its objects.
+  void Destroy();
+
+  CommandList* GetList();
+  bool IsOpen() const { return open_ != nullptr; }
+  u64 GetListNumber() const { return list_number_; }
+  u64 Submit(const nri::FenceSubmitDesc* wait = nullptr,
+             const nri::FenceSubmitDesc* signal = nullptr);
+  void AdvanceFrame();
+  void WaitIdle();
+  // Only after WaitIdle and with no open list.
+  void DestroyCompleted();
+  bool IsComplete(u64 value) const;
+  u64 GetSubmitValue() const { return submitted_value_ + 1; }
+  nri::Buffer& GetZeroBuffer() const { return *zero_buffer_; }
+
+  UploadAllocation Allocate(u32 size, u32 alignment);
+
+  // Any thread.
+  void DestroyDeferred(NRIPtr<nri::Texture> texture);
+  void DestroyDeferred(NRIPtr<nri::Descriptor> view);
+  void DestroyDeferred(NRIPtr<nri::Buffer> buffer);
+  void FreeTextureSlotDeferred(u32 slot);
+  void FreeVertexBufferSlotDeferred(u32 slot);
+
+  // Any thread, no lock.
+  void DisableLists() { stopped_.store(true, std::memory_order_release); }
+  void EnableLists() { stopped_.store(false, std::memory_order_release); }
+
+ private:
+  struct UploadChunk {
+    NRIPtr<nri::Buffer> buffer;
+    NRIPtr<nri::Descriptor> view;
+    u8* memory = nullptr;
+    u64 address = 0;
+  };
+  struct DeferredResources {
+    std::vector<NRIPtr<nri::Descriptor>> views;
+    std::vector<NRIPtr<nri::Texture>> textures;
+    std::vector<NRIPtr<nri::Buffer>> buffers;
+    std::vector<u32> texture_slots;
+    std::vector<u32> vertex_buffer_slots;
+  };
+  struct Frame {
+    std::vector<std::unique_ptr<CommandList>> lists;
+    u32 used = 0;
+    u64 value = 0;
+    std::vector<UploadChunk> chunks;
+    u32 chunk = 0;
+    u32 offset = 0;
+    DeferredResources deferred;
+  };
+
+  [[nodiscard]] bool CreateChunk(UploadChunk& chunk, u64 size);
+  void WaitForValue(u64 value);
+  void Free(DeferredResources& deferred);
+
+  HostDevice* device_ = nullptr;
+  NRIPtr<nri::Fence> fence_;
+  NRIPtr<nri::Buffer> zero_buffer_;
+  std::array<Frame, kFrameCount> frames_;
+  u32 frame_index_ = 0;
+  CommandList* open_ = nullptr;
+  u64 list_number_ = 0;
+  u64 submitted_value_ = 0;
+  std::atomic<bool> stopped_{false};
+  std::mutex deferred_mutex_;
+};
+
+}  // namespace rex::gpu::xd3d

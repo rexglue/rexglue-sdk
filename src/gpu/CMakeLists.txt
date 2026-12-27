@@ -1,7 +1,7 @@
 add_library(rexgpu SHARED graphics_module.cpp graphics_system.cpp present_thread.cpp)
 set(REX_GPU_SCOPE PUBLIC)
 add_library(rex::gpu ALIAS rexgpu)
-rex_target_headers(rexgpu DIRS gpu)
+rex_target_headers(rexgpu DIRS gpu EXCLUDE gpu/xd3d.h)
 rexglue_link_host_allocator(rexgpu)
 set_target_properties(
   rexgpu

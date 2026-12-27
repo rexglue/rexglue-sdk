@@ -1,0 +1,41 @@
+/**
+ * @file        gpu/xd3d/format.h
+ * @brief       Conversions from the values of a title to host formats and states
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#pragma once
+
+#include <rex/gpu/xd3d.h>
+#include <rex/types.h>
+#include <rex/xenos/format.h>
+#include <rex/xenos/state.h>
+
+#include "gpu/xd3d/nri.h"
+
+namespace rex::gpu::xd3d {
+
+inline constexpr u32 kFormatMask = 0x3F;
+inline constexpr u32 kSwizzleShift = 18;
+
+inline constexpr u32 kCubeFaces = 6;
+
+xenos::TextureFormat GetTitleFormat(u32 format_word);
+u32 GetLevelSize(u32 size, u32 level);
+u32 GetLayerCount(const HostTextureInfo& info);
+bool HasStencil(HostFormat format);
+nri::Format GetNRIFormat(HostFormat format);
+HostFormat GetHostFormat(u32 title_format, bool& bgra);
+nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format);
+nri::BlendFactor GetNRIBlendFactor(xenos::BlendFactor factor);
+nri::BlendOp GetNRIBlendOp(xenos::BlendOp op);
+nri::CompareOp GetNRICompareOp(xenos::CompareFunction function);
+nri::StencilOp GetNRIStencilOp(xenos::StencilOp op);
+bool IsDepth(HostFormat format);
+
+}  // namespace rex::gpu::xd3d

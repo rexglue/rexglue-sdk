@@ -235,6 +235,12 @@ class REX_APP_API App : public SettingOwner {
   /** The default calls RunFrame until a shutdown is requested. */
   virtual void OnRun();
 
+  /**
+   * RunFrame, on its thread, once for each loss of the graphics device. The default reports the
+   * loss with ReportError and requests shutdown with rex::ExitCode::kFailure.
+   */
+  virtual void OnGraphicsDeviceLost();
+
   /** Shutdown, before the modules shut down. Logging and settings work. */
   virtual void OnShutdown();
 

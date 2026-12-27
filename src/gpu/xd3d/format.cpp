@@ -1,0 +1,273 @@
+#include "gpu/xd3d/format.h"
+
+#include <algorithm>
+#include <array>
+
+#include <rex/logging/log_category.h>
+#include <rex/xenos/format.h>
+#include <rex/xenos/texture.h>
+
+#include "xenos/texture_lacking_components.h"
+
+namespace rex::gpu::xd3d {
+
+namespace {
+
+constexpr u32 kSwizzleOne = 5;
+
+}  // namespace
+
+xenos::TextureFormat GetTitleFormat(u32 format_word) {
+  return static_cast<xenos::TextureFormat>(format_word & kFormatMask);
+}
+
+u32 GetLevelSize(u32 size, u32 level) {
+  return std::max(size >> level, 1u);
+}
+
+u32 GetLayerCount(const HostTextureInfo& info) {
+  if (info.dimension == TextureDimension::kCube) {
+    return kCubeFaces;
+  }
+  return info.dimension == TextureDimension::k2DArray ? std::max(info.depth, 1u) : 1u;
+}
+
+bool HasStencil(HostFormat format) {
+  return format == HostFormat::kD24S8 || format == HostFormat::kD32FS8;
+}
+
+nri::Format GetNRIFormat(HostFormat format) {
+  switch (format) {
+    case HostFormat::kR8:
+      return nri::Format::R8_UNORM;
+    case HostFormat::kRG8:
+      return nri::Format::RG8_UNORM;
+    case HostFormat::kRGBA8:
+      return nri::Format::RGBA8_UNORM;
+    case HostFormat::kBGRA8:
+      return nri::Format::BGRA8_UNORM;
+    case HostFormat::kRGB10A2:
+      return nri::Format::R10_G10_B10_A2_UNORM;
+    case HostFormat::kR16F:
+      return nri::Format::R16_SFLOAT;
+    case HostFormat::kRG16F:
+      return nri::Format::RG16_SFLOAT;
+    case HostFormat::kRGBA16F:
+      return nri::Format::RGBA16_SFLOAT;
+    case HostFormat::kR32F:
+      return nri::Format::R32_SFLOAT;
+    case HostFormat::kRG32F:
+      return nri::Format::RG32_SFLOAT;
+    case HostFormat::kRGBA32F:
+      return nri::Format::RGBA32_SFLOAT;
+    case HostFormat::kR16:
+      return nri::Format::R16_UNORM;
+    case HostFormat::kRG16:
+      return nri::Format::RG16_UNORM;
+    case HostFormat::kRGBA16:
+      return nri::Format::RGBA16_UNORM;
+    case HostFormat::kBC1:
+      return nri::Format::BC1_RGBA_UNORM;
+    case HostFormat::kBC2:
+      return nri::Format::BC2_RGBA_UNORM;
+    case HostFormat::kBC3:
+      return nri::Format::BC3_RGBA_UNORM;
+    case HostFormat::kBC4:
+      return nri::Format::BC4_R_UNORM;
+    case HostFormat::kBC5:
+      return nri::Format::BC5_RG_UNORM;
+    case HostFormat::kD24S8:
+      return nri::Format::D24_UNORM_S8_UINT;
+    case HostFormat::kD32F:
+      return nri::Format::D32_SFLOAT;
+    case HostFormat::kD32FS8:
+      return nri::Format::D32_SFLOAT_S8_UINT;
+    case HostFormat::kUnknown:
+      break;
+  }
+  return nri::Format::UNKNOWN;
+}
+
+HostFormat GetHostFormat(u32 title_format, bool& bgra) {
+  using Format = xenos::TextureFormat;
+  bgra = false;
+  switch (rex::xenos::GetBaseFormat(static_cast<Format>(title_format & kFormatMask))) {
+    case Format::k_8:
+      return HostFormat::kR8;
+    case Format::k_8_8:
+      return HostFormat::kRG8;
+    case Format::k_8_8_8_8:
+      // The first component of a title format is the low byte of the word.
+      bgra = ((title_format >> kSwizzleShift) & 7) != 0;
+      return bgra ? HostFormat::kBGRA8 : HostFormat::kRGBA8;
+    case Format::k_2_10_10_10:
+      return HostFormat::kRGB10A2;
+    case Format::k_16:
+      return HostFormat::kR16;
+    case Format::k_16_16:
+      return HostFormat::kRG16;
+    case Format::k_16_16_16_16:
+      return HostFormat::kRGBA16;
+    case Format::k_16_FLOAT:
+    case Format::k_16_EXPAND:
+      return HostFormat::kR16F;
+    case Format::k_16_16_FLOAT:
+    case Format::k_16_16_EXPAND:
+      return HostFormat::kRG16F;
+    case Format::k_16_16_16_16_FLOAT:
+    case Format::k_16_16_16_16_EXPAND:
+    case Format::k_2_10_10_10_FLOAT_EDRAM:
+      return HostFormat::kRGBA16F;
+    case Format::k_32_FLOAT:
+      return HostFormat::kR32F;
+    case Format::k_32_32_FLOAT:
+      return HostFormat::kRG32F;
+    case Format::k_32_32_32_32_FLOAT:
+      return HostFormat::kRGBA32F;
+    case Format::k_DXT1:
+      return HostFormat::kBC1;
+    case Format::k_DXT2_3:
+      return HostFormat::kBC2;
+    case Format::k_DXT4_5:
+      return HostFormat::kBC3;
+    case Format::k_DXT5A:
+      return HostFormat::kBC4;
+    case Format::k_DXN:
+      return HostFormat::kBC5;
+    case Format::k_24_8:
+    case Format::k_24_8_FLOAT:
+      return HostFormat::kD32FS8;
+    default:
+      return HostFormat::kUnknown;
+  }
+}
+
+nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format) {
+  using Swizzle = nri::ComponentSwizzle;
+  if (title_format == 0 || IsDepth(format)) {
+    return {};
+  }
+  constexpr std::array<Swizzle, 4> kRGBA{Swizzle::R, Swizzle::G, Swizzle::B, Swizzle::A};
+  constexpr std::array<Swizzle, 4> kBGRA{Swizzle::B, Swizzle::G, Swizzle::R, Swizzle::A};
+  // The order of the title format, which another host format of the project does not change.
+  bool bgra = false;
+  GetHostFormat(title_format, bgra);
+  const std::array<Swizzle, 4>& channels = bgra ? kBGRA : kRGBA;
+  const auto base =
+      rex::xenos::GetBaseFormat(static_cast<xenos::TextureFormat>(title_format & kFormatMask));
+  const auto select = [&](u32 component) {
+    const u32 source = (title_format >> (kSwizzleShift + component * 3)) & 7;
+    if (source < 4) {
+      return channels[GetStoredTextureComponent(base, source)];
+    }
+    return source == kSwizzleOne ? Swizzle::ONE : Swizzle::ZERO;
+  };
+  return {select(0), select(1), select(2), select(3)};
+}
+
+nri::BlendFactor GetNRIBlendFactor(xenos::BlendFactor factor) {
+  using Source = xenos::BlendFactor;
+  using Factor = nri::BlendFactor;
+  switch (factor) {
+    case Source::kZero:
+      return Factor::ZERO;
+    case Source::kOne:
+      return Factor::ONE;
+    case Source::kSrcColor:
+      return Factor::SRC_COLOR;
+    case Source::kOneMinusSrcColor:
+      return Factor::ONE_MINUS_SRC_COLOR;
+    case Source::kSrcAlpha:
+      return Factor::SRC_ALPHA;
+    case Source::kOneMinusSrcAlpha:
+      return Factor::ONE_MINUS_SRC_ALPHA;
+    case Source::kDstColor:
+      return Factor::DST_COLOR;
+    case Source::kOneMinusDstColor:
+      return Factor::ONE_MINUS_DST_COLOR;
+    case Source::kDstAlpha:
+      return Factor::DST_ALPHA;
+    case Source::kOneMinusDstAlpha:
+      return Factor::ONE_MINUS_DST_ALPHA;
+    case Source::kConstantColor:
+      return Factor::CONSTANT_COLOR;
+    case Source::kOneMinusConstantColor:
+      return Factor::ONE_MINUS_CONSTANT_COLOR;
+    case Source::kConstantAlpha:
+      return Factor::CONSTANT_ALPHA;
+    case Source::kOneMinusConstantAlpha:
+      return Factor::ONE_MINUS_CONSTANT_ALPHA;
+    case Source::kSrcAlphaSaturate:
+      return Factor::SRC_ALPHA_SATURATE;
+  }
+  REXGPU_WARN_FIRST(8, "blend factor {} is not supported", static_cast<u32>(factor));
+  return Factor::ZERO;
+}
+
+nri::BlendOp GetNRIBlendOp(xenos::BlendOp op) {
+  switch (op) {
+    case xenos::BlendOp::kAdd:
+      return nri::BlendOp::ADD;
+    case xenos::BlendOp::kSubtract:
+      return nri::BlendOp::SUBTRACT;
+    case xenos::BlendOp::kMin:
+      return nri::BlendOp::MIN;
+    case xenos::BlendOp::kMax:
+      return nri::BlendOp::MAX;
+    case xenos::BlendOp::kRevSubtract:
+      return nri::BlendOp::REVERSE_SUBTRACT;
+  }
+  REXGPU_WARN_FIRST(8, "blend operation {} is not supported", static_cast<u32>(op));
+  return nri::BlendOp::ADD;
+}
+
+nri::CompareOp GetNRICompareOp(xenos::CompareFunction function) {
+  switch (function) {
+    case xenos::CompareFunction::kNever:
+      return nri::CompareOp::NEVER;
+    case xenos::CompareFunction::kLess:
+      return nri::CompareOp::LESS;
+    case xenos::CompareFunction::kEqual:
+      return nri::CompareOp::EQUAL;
+    case xenos::CompareFunction::kLessEqual:
+      return nri::CompareOp::LESS_EQUAL;
+    case xenos::CompareFunction::kGreater:
+      return nri::CompareOp::GREATER;
+    case xenos::CompareFunction::kNotEqual:
+      return nri::CompareOp::NOT_EQUAL;
+    case xenos::CompareFunction::kGreaterEqual:
+      return nri::CompareOp::GREATER_EQUAL;
+    case xenos::CompareFunction::kAlways:
+      return nri::CompareOp::ALWAYS;
+  }
+  return nri::CompareOp::ALWAYS;
+}
+
+nri::StencilOp GetNRIStencilOp(xenos::StencilOp op) {
+  switch (op) {
+    case xenos::StencilOp::kKeep:
+      return nri::StencilOp::KEEP;
+    case xenos::StencilOp::kZero:
+      return nri::StencilOp::ZERO;
+    case xenos::StencilOp::kReplace:
+      return nri::StencilOp::REPLACE;
+    case xenos::StencilOp::kIncrementClamp:
+      return nri::StencilOp::INCREMENT_AND_CLAMP;
+    case xenos::StencilOp::kDecrementClamp:
+      return nri::StencilOp::DECREMENT_AND_CLAMP;
+    case xenos::StencilOp::kInvert:
+      return nri::StencilOp::INVERT;
+    case xenos::StencilOp::kIncrementWrap:
+      return nri::StencilOp::INCREMENT_AND_WRAP;
+    case xenos::StencilOp::kDecrementWrap:
+      return nri::StencilOp::DECREMENT_AND_WRAP;
+  }
+  return nri::StencilOp::KEEP;
+}
+
+bool IsDepth(HostFormat format) {
+  return format == HostFormat::kD24S8 || format == HostFormat::kD32F ||
+         format == HostFormat::kD32FS8;
+}
+
+}  // namespace rex::gpu::xd3d

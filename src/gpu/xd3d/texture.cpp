@@ -1,0 +1,1734 @@
+/**
+ * @file        gpu/xd3d/texture.cpp
+ * @brief       Textures, surfaces, locks, uploads and samplers
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include <rex/gpu/xd3d.h>
+
+#include <algorithm>
+#include <cmath>
+#include <array>
+#include <bit>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <xxhash.h>
+
+#include <rex/kernel/guest_memory.h>
+#include <rex/kernel/memory_view.h>
+#include <rex/logging/log_category.h>
+#include <rex/math.h>
+#include <rex/xenos/fetch.h>
+#include <rex/xenos/format.h>
+#include <rex/xenos/texture.h>
+
+#include "gpu/xd3d/device_state.h"
+#include "xenos/shader/texture_border_code.h"
+
+namespace rex::gpu::xd3d {
+
+struct TextureManagerData {
+  struct PooledTexture {
+    std::unique_ptr<HostTexture> texture;
+    u32 idle_swap_count = 0;
+  };
+  std::vector<std::unique_ptr<HostTexture>> project_textures;
+  std::vector<PooledTexture> pool;
+  std::unordered_map<u64, u32> sampler_slots;
+  std::vector<NRIPtr<nri::Descriptor>> samplers;
+  rex::log::OncePerKey<64> unsupported_formats;
+};
+
+void DataDeleter::operator()(TextureManagerData* manager_data) const {
+  delete manager_data;
+}
+
+DataPtr<TextureManagerData> CreateTextureManagerData() {
+  return DataPtr<TextureManagerData>(std::make_unique<TextureManagerData>().release());
+}
+
+namespace {
+
+constexpr u32 kResourceTypeMask = 0xF;
+constexpr u32 kTypeTexture = 3;
+constexpr u32 kTypeSurface = 4;
+constexpr u32 kLevelSurfaceFlag = 0x40000000;
+constexpr u32 kTypeVolumeTexture = 0x11;
+constexpr u32 kTypeCubeTexture = 0x12;
+constexpr u32 kTypeArrayTexture = 0x13;
+constexpr u32 kDefaultMipPacking = 2;
+
+constexpr u32 kSizeWidthShift = 18;
+constexpr u32 kSizeHeightShift = 3;
+constexpr u32 kLevelShift = 28;
+constexpr u32 kLayerShift = 22;
+constexpr u32 kLayerMask = 0x3F;
+constexpr u32 kMultisampleShift = 16;
+
+constexpr u32 kEndianShift = 6;
+constexpr u32 kTiledShift = 8;
+constexpr u32 kSignShift = 9;
+constexpr u32 kNumFormatShift = 17;
+constexpr u32 kSwizzleMask = 0xFFF;
+
+constexpr u32 kUploadRowAlignment = 256;
+constexpr u32 kUploadPlacementAlignment = 512;
+constexpr u32 kLockAlignment = 16;
+constexpr u32 kMaxIdleSwaps = 900;
+
+constexpr u32 kEdramTileWidth = 80;
+constexpr u32 kEdramTileHeight = 16;
+constexpr u32 kEdramTileBytes = 5120;
+
+constexpr u32 kViewCount = 4;
+
+struct TextureBlockInfo {
+  u32 width = 1;
+  u32 height = 1;
+  u32 bytes = 0;
+};
+
+struct LevelLayout {
+  u32 row_pitch = 0;
+  u32 slice_pitch = 0;
+  u32 slices = 1;
+  u32 offset = 0;
+};
+
+xenos::Endian GetTitleEndian(u32 word) {
+  return static_cast<xenos::Endian>((word >> kEndianShift) & 3);
+}
+
+bool IsTitleTiled(u32 word) {
+  return ((word >> kTiledShift) & 1) != 0;
+}
+
+TextureBlockInfo GetBlockInfo(u32 word) {
+  const rex::xenos::FormatInfo* info = rex::xenos::FormatInfo::Get(GetTitleFormat(word));
+  return {info->block_width, info->block_height, info->GetBytesPerBlock()};
+}
+
+bool IsVolume(const HostTextureInfo& info) {
+  return info.dimension == TextureDimension::k3D;
+}
+
+bool IsBlockCompressed(HostFormat format) {
+  return format == HostFormat::kBC1 || format == HostFormat::kBC2 || format == HostFormat::kBC3 ||
+         format == HostFormat::kBC4 || format == HostFormat::kBC5;
+}
+
+u32 FullLevelCount(u32 width, u32 height, u32 depth) {
+  return static_cast<u32>(std::bit_width(std::max({width, height, depth})));
+}
+
+bool IsLevelSurface(const HostTexture& texture) {
+  return texture.surface && texture.texture == nullptr;
+}
+
+LevelLayout GetLevelLayout(const HostTexture& texture, u32 level, u32 layer) {
+  const TextureBlockInfo blocks = GetBlockInfo(texture.title_format);
+  const bool tiled = IsTitleTiled(texture.title_format);
+  const u32 layers = GetLayerCount(texture.info);
+  LevelLayout result;
+  for (u32 i = 0; i <= level; ++i) {
+    const u32 columns = (GetLevelSize(texture.title_width, i) + blocks.width - 1) / blocks.width;
+    const u32 rows = (GetLevelSize(texture.title_height, i) + blocks.height - 1) / blocks.height;
+    result.row_pitch = tiled ? rex::RoundUpPow2(columns, 32u) * blocks.bytes
+                             : rex::RoundUpPow2(columns * blocks.bytes, kUploadRowAlignment);
+    result.slice_pitch = result.row_pitch * rex::RoundUpPow2(rows, 32u);
+    result.slices = IsVolume(texture.info) ? GetLevelSize(texture.info.depth, i) : 1;
+    if (i < level) {
+      result.offset += result.slice_pitch * result.slices * layers;
+    }
+  }
+  result.offset += result.slice_pitch * result.slices * layer;
+  return result;
+}
+
+u32 GetLockSize(const HostTexture& texture) {
+  const u32 last = std::max(texture.info.levels, 1u) - 1;
+  const LevelLayout layout = GetLevelLayout(texture, last, 0);
+  return layout.offset + layout.slice_pitch * layout.slices * GetLayerCount(texture.info);
+}
+
+bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& texture, u32 level,
+                       u32 layer, const u8* data, u32 row_pitch, u32 slice_pitch,
+                       xenos::Endian endian) {
+  const nri::FormatProps* props = nri::nriGetFormatProps(texture.format);
+  const u32 width = GetLevelSize(texture.info.width, level);
+  const u32 height = GetLevelSize(texture.info.height, level);
+  const u32 slices = IsVolume(texture.info) ? GetLevelSize(texture.info.depth, level) : 1;
+  const u32 columns = (width + props->blockWidth - 1) / props->blockWidth;
+  const u32 rows = (height + props->blockHeight - 1) / props->blockHeight;
+  const u32 row_bytes = columns * props->stride;
+  const u32 staged_row = rex::RoundUpPow2(row_bytes, kUploadRowAlignment);
+  const u32 staged_slice = rex::RoundUpPow2(staged_row * rows, kUploadPlacementAlignment);
+  const UploadAllocation upload = frames.Allocate(staged_slice * slices, kUploadPlacementAlignment);
+  if (upload.memory == nullptr) {
+    REXGPU_WARN_FIRST(8, "No upload memory for a texture of {} by {}", width, height);
+    return false;
+  }
+  for (u32 z = 0; z < slices; ++z) {
+    for (u32 y = 0; y < rows; ++y) {
+      rex::xenos::CopySwapBlock(endian,
+                                upload.memory + size_t{z} * staged_slice + size_t{y} * staged_row,
+                                data + size_t{z} * slice_pitch + size_t{y} * row_pitch, row_bytes);
+    }
+  }
+  list.Transition(texture, kStateCopyDestination);
+  for (u32 z = 0; z < slices; ++z) {
+    nri::TextureRegionDesc region{};
+    region.z = static_cast<nri::Dim_t>(z);
+    region.width = nri::WHOLE_SIZE;
+    region.height = nri::WHOLE_SIZE;
+    region.depth = 1;
+    region.mipOffset = static_cast<nri::Dim_t>(level);
+    region.layerOffset = static_cast<nri::Dim_t>(layer);
+    const nri::TextureDataLayoutDesc layout{.offset = upload.buffer.offset + u64{z} * staged_slice,
+                                            .rowPitch = staged_row,
+                                            .slicePitch = staged_slice};
+    list.UploadTexture(texture.texture.get(), region, upload.buffer.buffer, layout);
+  }
+  HostTexture* slice = texture.first_slice.get();
+  if (slice != nullptr && slice->texture != nullptr && level < slice->info.levels) {
+    nri::TextureRegionDesc region{};
+    region.width = nri::WHOLE_SIZE;
+    region.height = nri::WHOLE_SIZE;
+    region.depth = 1;
+    region.mipOffset = static_cast<nri::Dim_t>(level);
+    const nri::TextureDataLayoutDesc layout{
+        .offset = upload.buffer.offset, .rowPitch = staged_row, .slicePitch = staged_slice};
+    list.Transition(*slice, kStateCopyDestination);
+    list.UploadTexture(slice->texture.get(), region, upload.buffer.buffer, layout);
+    list.Transition(*slice, kStateShaderRead);
+  }
+  return true;
+}
+
+bool CreateHostResources(HostDevice& host, HostTexture& texture, const std::string& name) {
+  const HostTextureInfo& info = texture.info;
+  const bool depth = IsDepth(info.format);
+  const bool volume = IsVolume(info);
+  const bool attachment =
+      !volume && !IsBlockCompressed(info.format) && (depth || info.render_target);
+
+  nri::TextureDesc desc{};
+  desc.type = volume ? nri::TextureType::TEXTURE_3D : nri::TextureType::TEXTURE_2D;
+  desc.usage = nri::TextureUsageBits::SHADER_RESOURCE;
+  if (attachment) {
+    desc.usage |= depth ? nri::TextureUsageBits::DEPTH_STENCIL_ATTACHMENT
+                        : nri::TextureUsageBits::COLOR_ATTACHMENT;
+  }
+  desc.format = texture.format;
+  desc.width = static_cast<nri::Dim_t>(info.width);
+  desc.height = static_cast<nri::Dim_t>(info.height);
+  desc.depth = static_cast<nri::Dim_t>(volume ? info.depth : 1);
+  desc.mipNum = static_cast<nri::Dim_t>(std::max(info.levels, 1u));
+  desc.layerNum = static_cast<nri::Dim_t>(GetLayerCount(info));
+  desc.sampleNum = static_cast<nri::Sample_t>(std::max(info.sample_count, 1u));
+  texture.texture = host.CreateTexture(desc, name);
+  if (texture.texture == nullptr) {
+    return false;
+  }
+
+  nri::TextureViewDesc view{};
+  view.texture = texture.texture.get();
+  view.type = info.dimension == TextureDimension::k2DArray ? nri::TextureView::TEXTURE_ARRAY
+              : info.dimension == TextureDimension::kCube  ? nri::TextureView::TEXTURE_CUBE
+                                                           : nri::TextureView::TEXTURE;
+  view.format = texture.format;
+  view.mipNum = nri::REMAINING;
+  view.layerNum = static_cast<nri::Dim_t>(GetLayerCount(info));
+  view.sliceNum = nri::REMAINING;
+  view.planes = depth ? nri::PlaneBits::DEPTH : nri::PlaneBits::ALL;
+  view.components = GetSwizzle(texture.title_format, info.format);
+  texture.view = host.CreateTextureView(view, name.c_str());
+  if (texture.view == nullptr) {
+    return false;
+  }
+
+  if (attachment) {
+    nri::TextureViewDesc target{};
+    target.texture = texture.texture.get();
+    target.type =
+        depth ? nri::TextureView::DEPTH_STENCIL_ATTACHMENT : nri::TextureView::COLOR_ATTACHMENT;
+    target.format = texture.format;
+    target.mipNum = 1;
+    target.layerNum = 1;
+    texture.attachment = host.CreateTextureView(target, name.c_str());
+    if (texture.attachment == nullptr) {
+      return false;
+    }
+  }
+
+  texture.slot =
+      host.AllocateTextureSlot(*texture.view, info.dimension == TextureDimension::k2DArray);
+  texture.state = kStateUndefined;
+  texture.content_undefined = true;
+
+  if (volume && !depth) {
+    texture.first_slice = std::make_unique<HostTexture>();
+    HostTexture& slice = *texture.first_slice;
+    slice.info = info;
+    slice.info.dimension = TextureDimension::k2D;
+    slice.info.depth = 1;
+    slice.info.levels =
+        std::min(std::max(info.levels, 1u), FullLevelCount(info.width, info.height, 1));
+    slice.info.render_target = false;
+    slice.format = texture.format;
+    slice.title_width = texture.title_width;
+    slice.title_height = texture.title_height;
+    slice.title_format = texture.title_format;
+    if (!CreateHostResources(host, slice, name)) {
+      return false;
+    }
+    HostTexture*& view_2d = texture.dimension_textures[static_cast<size_t>(TextureDimension::k2D)];
+    if (view_2d == nullptr) {
+      view_2d = &slice;
+    }
+  }
+  return true;
+}
+
+void DestroyHostResources(FrameRing& frames, HostTexture& texture) {
+  if (frames.IsOpen() && texture.texture != nullptr) {
+    if (CommandList* list = frames.GetList()) {
+      list->UnbindTarget(texture.texture.get());
+    }
+  }
+  if (texture.slot != 0) {
+    frames.FreeTextureSlotDeferred(texture.slot);
+    texture.slot = 0;
+  }
+  frames.DestroyDeferred(std::move(texture.view));
+  frames.DestroyDeferred(std::move(texture.attachment));
+  frames.DestroyDeferred(std::move(texture.texture));
+  texture.state = kStateUndefined;
+  texture.content_undefined = true;
+  if (texture.first_slice != nullptr) {
+    HostTexture*& view_2d = texture.dimension_textures[static_cast<size_t>(TextureDimension::k2D)];
+    if (view_2d == texture.first_slice.get()) {
+      view_2d = nullptr;
+    }
+    DestroyHostResources(frames, *texture.first_slice);
+    texture.first_slice.reset();
+  }
+}
+
+std::unique_ptr<HostTexture> ExtractTexture(std::vector<std::unique_ptr<HostTexture>>& list,
+                                            const HostTexture& texture) {
+  const auto found =
+      std::ranges::find_if(list, [&texture](const auto& entry) { return entry.get() == &texture; });
+  if (found == list.end()) {
+    return nullptr;
+  }
+  std::unique_ptr<HostTexture> result = std::move(*found);
+  list.erase(found);
+  return result;
+}
+
+void CancelPendingResolve(HostTexture& texture) {
+  if (texture.resolve_source != nullptr) {
+    std::erase(texture.resolve_source->resolve_destinations, &texture);
+    texture.resolve_source = nullptr;
+  }
+}
+
+HostFormat GetDefaultHostFormat(const HostTexture& texture) {
+  bool bgra = false;
+  return GetHostFormat(texture.title_format, bgra);
+}
+
+HostFormat GetAllowedHostFormat(HostFormat requested, HostFormat base) {
+  if (requested == base) {
+    return base;
+  }
+  if (requested == HostFormat::kUnknown || IsDepth(requested) || IsDepth(base) ||
+      IsBlockCompressed(requested) || IsBlockCompressed(base)) {
+    REXGPU_WARN_FIRST(1, "host format {} cannot replace host format {} of a surface",
+                      static_cast<u32>(requested), static_cast<u32>(base));
+    return base;
+  }
+  return requested;
+}
+
+void ResetOptionsForCPUWrite(HostDevice& host, FrameRing& frames, HostTexture& texture) {
+  texture.cpu_written = true;
+  const HostFormat format = GetDefaultHostFormat(texture);
+  if (texture.scale_x == 1.0f && texture.scale_y == 1.0f && texture.info.format == format) {
+    return;
+  }
+  texture.scale_x = 1.0f;
+  texture.scale_y = 1.0f;
+  texture.info.format = format;
+  texture.format = GetNRIFormat(format);
+  texture.info.width = texture.title_width;
+  texture.info.height = texture.title_height;
+  DestroyHostResources(frames, texture);
+  if (!CreateHostResources(host, texture, "texture")) {
+    REXGPU_ERROR("Creating a texture of {} by {} failed", texture.info.width, texture.info.height);
+  }
+}
+
+xenos::TextureFetch ReadFetch(const kernel::xd3d::TextureHeader& header) {
+  std::array<u32, 6> words{};
+  for (size_t i = 0; i < words.size(); ++i) {
+    words[i] = header.fetch[i];
+  }
+  return std::bit_cast<xenos::TextureFetch>(words);
+}
+
+u64 HashFetch(const xenos::TextureFetch& fetch) {
+  return XXH3_64bits(&fetch, sizeof(fetch));
+}
+
+u32 TitleFormatOfFetch(const xenos::TextureFetch& fetch) {
+  return static_cast<u32>(fetch.format) | (static_cast<u32>(fetch.endianness) << kEndianShift) |
+         (static_cast<u32>(fetch.tiled) << kTiledShift) |
+         (static_cast<u32>(fetch.swizzle) << kSwizzleShift);
+}
+
+bool GetTextureInfoFromFetch(const xenos::TextureFetch& fetch, HostTextureInfo& info,
+                             u32& title_format) {
+  u32 width = 0;
+  u32 height = 0;
+  u32 depth = 0;
+  u32 base_page = 0;
+  u32 mip_page = 0;
+  u32 min_level = 0;
+  u32 max_level = 0;
+  rex::xenos::GetSubresourcesFromFetchConstant(fetch, &width, &height, &depth, &base_page,
+                                               &mip_page, &min_level, &max_level, false);
+  if (base_page == 0 && mip_page == 0) {
+    return false;
+  }
+  title_format = TitleFormatOfFetch(fetch);
+  bool bgra = false;
+  info = {};
+  info.format = GetHostFormat(title_format, bgra);
+  if (info.format == HostFormat::kUnknown) {
+    return false;
+  }
+  info.width = width + 1;
+  info.height = fetch.dimension == xenos::DataDimension::k1D ? 1 : height + 1;
+  switch (fetch.dimension) {
+    case xenos::DataDimension::k3D:
+      info.dimension = TextureDimension::k3D;
+      info.depth = depth + 1;
+      break;
+    case xenos::DataDimension::kCube:
+      info.dimension = TextureDimension::kCube;
+      info.depth = kCubeFaces;
+      break;
+    default:
+      info.dimension = fetch.stacked ? TextureDimension::k2DArray : TextureDimension::k2D;
+      info.depth = fetch.stacked ? depth + 1 : 1;
+      break;
+  }
+  info.levels = std::min(max_level + 1,
+                         FullLevelCount(info.width, info.height, IsVolume(info) ? info.depth : 1));
+  info.title_width = info.width;
+  info.title_height = info.height;
+  return true;
+}
+
+void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestMemory& memory,
+                      HostTexture& texture, const xenos::TextureFetch& fetch) {
+  if (IsDepth(texture.info.format)) {
+    REXGPU_WARN_FIRST(1, "Reading a depth texture from memory is not supported");
+    return;
+  }
+  const TextureBlockInfo blocks = GetBlockInfo(texture.title_format);
+  if (blocks.bytes != nri::nriGetFormatProps(texture.format)->stride) {
+    REXGPU_WARN_FIRST(4, "Reading texture format {} from memory is not supported",
+                      static_cast<u32>(fetch.format));
+    return;
+  }
+  const HostTextureInfo& info = texture.info;
+  const bool volume = IsVolume(info);
+  const u32 layers = GetLayerCount(info);
+  u32 width = 0;
+  u32 height = 0;
+  u32 depth = 0;
+  u32 base_page = 0;
+  u32 mip_page = 0;
+  u32 min_level = 0;
+  u32 max_level = 0;
+  rex::xenos::GetSubresourcesFromFetchConstant(fetch, &width, &height, &depth, &base_page,
+                                               &mip_page, &min_level, &max_level, false);
+  const rex::xenos::GuestTextureLayout layout = rex::xenos::GetGuestTextureLayout(
+      fetch.dimension, fetch.pitch, info.width, info.height, volume ? info.depth : layers,
+      fetch.stacked != 0, fetch.tiled != 0, fetch.format, fetch.packed_mips != 0, base_page != 0,
+      info.levels - 1);
+  const u32 log2 = rex::log2_floor(blocks.bytes);
+  std::vector<u8> linear;
+  for (u32 level = 0; level < info.levels; ++level) {
+    const u32 stored = std::min(level, layout.packed_level);
+    const auto& source = level == 0 ? layout.base : layout.mips[stored];
+    const u32 page = level == 0 ? base_page : mip_page;
+    if (page == 0 || source.row_pitch_bytes == 0) {
+      continue;
+    }
+    const u32 address = (page << 12) + (level == 0 ? 0 : layout.mip_offsets_bytes[stored]);
+    u32 packed_x = 0;
+    u32 packed_y = 0;
+    u32 packed_z = 0;
+    if (level >= layout.packed_level) {
+      rex::xenos::GetPackedMipOffset(info.width, info.height, volume ? info.depth : 1, fetch.format,
+                                     level, packed_x, packed_y, packed_z);
+    }
+    const u32 columns = (GetLevelSize(info.width, level) + blocks.width - 1) / blocks.width;
+    const u32 rows = (GetLevelSize(info.height, level) + blocks.height - 1) / blocks.height;
+    const u32 slices = volume ? GetLevelSize(info.depth, level) : 1;
+    const u32 pitch = source.row_pitch_bytes / blocks.bytes;
+    for (u32 layer = 0; layer < layers; ++layer) {
+      const auto span = memory.GetReadOnlySpan(address + layer * source.array_layer_stride_bytes,
+                                               source.array_layer_data_extent_bytes);
+      if (!span) {
+        REXGPU_WARN_FIRST(8, "The memory of a texture at {:08X} is not readable", address);
+        continue;
+      }
+      linear.assign(static_cast<size_t>(columns) * rows * slices * blocks.bytes, 0);
+      u8* out = linear.data();
+      for (u32 z = 0; z < slices; ++z) {
+        for (u32 y = 0; y < rows; ++y) {
+          for (u32 x = 0; x < columns; ++x, out += blocks.bytes) {
+            const i32 bx = static_cast<i32>(x + packed_x);
+            const i32 by = static_cast<i32>(y + packed_y);
+            const i32 bz = static_cast<i32>(z + packed_z);
+            i64 offset = 0;
+            if (!fetch.tiled) {
+              offset = (i64{bz} * source.z_layer_stride_block_rows + by) * source.row_pitch_bytes +
+                       i64{bx} * blocks.bytes;
+            } else if (volume) {
+              offset = rex::xenos::GetTiledOffset3D(bx, by, bz, pitch,
+                                                    source.z_layer_stride_block_rows, log2);
+            } else {
+              offset = rex::xenos::GetTiledOffset2D(bx, by, pitch, log2);
+            }
+            if (offset >= 0 && static_cast<u64>(offset) + blocks.bytes <= span->size()) {
+              std::memcpy(out, span->data() + offset, blocks.bytes);
+            }
+          }
+        }
+      }
+      UploadSubresource(list, frames, texture, level, layer, linear.data(), columns * blocks.bytes,
+                        columns * blocks.bytes * rows, fetch.endianness);
+    }
+  }
+  list.Transition(texture, kStateShaderRead);
+}
+
+template <typename Render>
+u32 GetLockAddress(Render& render, HostTexture& texture, u32 level, u32 layer,
+                   LevelLayout& layout) {
+  if (level >= std::max(texture.info.levels, 1u) || layer >= GetLayerCount(texture.info)) {
+    return 0;
+  }
+  if (texture.locked_address == 0) {
+    const u32 size = GetLockSize(texture);
+    texture.locked_address = render.AllocateGuestMemory(size, kLockAlignment);
+    if (texture.locked_address == 0) {
+      return 0;
+    }
+    std::memset(
+        render.owner.GetMemory().GetView().template TranslateVirtual<u8*>(texture.locked_address),
+        0, size);
+  }
+  layout = GetLevelLayout(texture, level, layer);
+  return texture.locked_address + layout.offset;
+}
+
+void FillSurfaceHeader(kernel::xd3d::SurfaceHeader& header, u32 width, u32 height, u32 format) {
+  header.size_bits = ((width - 1) << kSizeWidthShift) | ((height - 1) << kSizeHeightShift);
+  header.format = format;
+}
+
+u32 GetSampleCount(u32 multisample) {
+  return multisample == 0 ? 1u : multisample == 1 ? 2u : 4u;
+}
+
+u32 SupportedSampleCount(u32 wanted, u32 mask) {
+  u32 count = std::max(wanted, 1u);
+  while (count > 1 && (mask & count) == 0) {
+    count >>= 1;
+  }
+  return count;
+}
+
+u32 GetScaledSize(u32 size, f32 scale) {
+  return std::max(static_cast<u32>(std::lround(static_cast<f32>(size) * scale)), 1u);
+}
+
+}  // namespace
+
+TextureManager::Impl::Impl(TextureManager& owner)
+    : owner(owner), textures(CreateTextureManagerData()) {}
+
+HostTexture* TextureManager::Impl::CreateTexture(std::string_view name, const HostTextureInfo& info,
+                                                 nri::Format format) const {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  auto texture = std::make_unique<HostTexture>();
+  texture->info = info;
+  texture->info.levels = std::max(info.levels, 1u);
+  texture->info.sample_count = std::max(info.sample_count, 1u);
+  texture->format = format;
+  texture->title_width = info.title_width != 0 ? info.title_width : info.width;
+  texture->title_height = info.title_height != 0 ? info.title_height : info.height;
+  texture->volume = IsVolume(info);
+  if (!CreateHostResources(render.host, *texture, std::string(name))) {
+    DestroyHostResources(render.frames, *texture);
+    return nullptr;
+  }
+  HostTexture* result = texture.get();
+  textures->project_textures.push_back(std::move(texture));
+  return result;
+}
+
+void TextureManager::Impl::Destroy(HostTexture& texture) {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  auto& draw = owner.GetRenderDevice().GetDrawManager().GetImpl();
+
+  if (IsLevelSurface(texture)) {
+    auto* header =
+        render.owner.GetMemory().GetView().TranslateVirtual<kernel::xd3d::SurfaceHeader*>(
+            texture.title_address);
+    const u32 parent = header->surface_info;
+    if (render.FindTexture(parent) != nullptr) {
+      auto* resource =
+          render.owner.GetMemory().GetView().TranslateVirtual<kernel::xd3d::ResourceHeader*>(
+              parent);
+      const u32 count = resource->reference_count;
+      if (count != 0) {
+        resource->reference_count = count - 1;
+        if (count == 1) {
+          render.QueueDestroy(parent);
+        }
+      }
+    }
+  }
+
+  if (render.IsRunning()) {
+    const std::vector<HostTexture*> destinations = texture.resolve_destinations;
+    for (HostTexture* destination : destinations) {
+      CopyPendingResolve(*destination);
+    }
+  }
+  for (HostTexture* destination : texture.resolve_destinations) {
+    destination->resolve_source = nullptr;
+  }
+  texture.resolve_destinations.clear();
+  CancelPendingResolve(texture);
+
+  if (draw.last_target == &texture) {
+    draw.last_target = nullptr;
+  }
+  if (draw.last_resolved == &texture) {
+    draw.last_resolved = nullptr;
+  }
+  const auto unview = [&texture](HostTexture& other) {
+    for (HostTexture*& view : other.dimension_textures) {
+      if (view == &texture) {
+        view = nullptr;
+      }
+    }
+  };
+  for (const auto& [address, other] : render.textures) {
+    unview(*other);
+  }
+  for (const auto& other : textures->project_textures) {
+    unview(*other);
+  }
+  for (HostTexture*& view : texture.dimension_textures) {
+    view = nullptr;
+  }
+  if (texture.locked_address != 0) {
+    render.FreeGuestMemory(texture.locked_address);
+    texture.locked_address = 0;
+  }
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+
+  std::unique_ptr<HostTexture> holder;
+  {
+    std::unique_lock lock(render.registry_mutex);
+    const auto found = render.textures.find(texture.title_address);
+    if (found != render.textures.end() && found->second.get() == &texture) {
+      holder = std::move(found->second);
+      render.textures.erase(found);
+    }
+  }
+  if (holder == nullptr) {
+    holder = ExtractTexture(textures->project_textures, texture);
+  }
+  if (holder == nullptr) {
+    return;
+  }
+  if (holder->surface && holder->reuse_memory && holder->texture != nullptr && render.IsRunning()) {
+    holder->title_address = 0;
+    holder->content_undefined = true;
+    holder->resolve_exponent_scale = 1.0f;
+    textures->pool.push_back({std::move(holder), 0});
+    return;
+  }
+  DestroyHostResources(render.frames, *holder);
+}
+
+void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mips) {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  if (IsLevelSurface(texture)) {
+    const auto* header =
+        render.owner.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::SurfaceHeader*>(
+            texture.title_address);
+    if (HostTexture* parent = render.FindTexture(header->surface_info)) {
+      Unlock(*parent, base_address, mips);
+    }
+    return;
+  }
+  CommandList* list = render.GetCommandList();
+  if (list == nullptr) {
+    return;
+  }
+  const std::vector<HostTexture*> destinations = texture.resolve_destinations;
+  for (HostTexture* destination : destinations) {
+    CopyPendingResolve(*destination);
+  }
+  list = render.GetCommandList();
+  if (list == nullptr) {
+    return;
+  }
+  if (texture.from_title_header) {
+    const auto* header =
+        render.owner.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::TextureHeader*>(
+            texture.title_address);
+    const xenos::TextureFetch fetch = ReadFetch(*header);
+    if (HashFetch(fetch) == texture.fetch_hash) {
+      CancelPendingResolve(texture);
+      REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
+      LoadTitleTexture(*list, render.frames, render.owner.GetMemory(), texture, fetch);
+    }
+    return;
+  }
+  if (texture.locked_address == 0) {
+    return;
+  }
+  if (IsDepth(texture.info.format) ||
+      GetBlockInfo(texture.title_format).bytes != nri::nriGetFormatProps(texture.format)->stride) {
+    REXGPU_WARN_FIRST(4, "Writing a locked texture of format {:08X} is not supported",
+                      texture.title_format);
+    return;
+  }
+  CancelPendingResolve(texture);
+  ResetOptionsForCPUWrite(render.host, render.frames, texture);
+  if (texture.texture == nullptr) {
+    return;
+  }
+  const u8* memory =
+      render.owner.GetMemory().GetView().TranslateVirtual<const u8*>(texture.locked_address);
+  const xenos::Endian endian = GetTitleEndian(texture.title_format);
+  REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
+  for (u32 level = 0; level < texture.info.levels; ++level) {
+    for (u32 layer = 0; layer < GetLayerCount(texture.info); ++layer) {
+      const LevelLayout layout = GetLevelLayout(texture, level, layer);
+      UploadSubresource(*list, render.frames, texture, level, layer, memory + layout.offset,
+                        layout.row_pitch, layout.slice_pitch, endian);
+    }
+  }
+  list->Transition(texture, kStateShaderRead);
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
+HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture) {
+  HostTexture* source = texture.resolve_source;
+  if (source == nullptr) {
+    return &texture;
+  }
+  const bool same =
+      source->info.sample_count == 1 && source->title_width == texture.title_width &&
+      source->title_height == texture.title_height && source->info.format == texture.info.format &&
+      (source->title_format >> kSwizzleShift) == (texture.title_format >> kSwizzleShift) &&
+      texture.resolve_exponent_scale == 1.0f &&
+      GetTitleFormat(source->title_format) != xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM;
+  if (same) {
+    return source;
+  }
+  CopyPendingResolve(texture);
+  return &texture;
+}
+
+u32 TextureManager::Impl::GetTextureSlot(HostTexture& texture, TextureDimension dimension) {
+  HostTexture* used = &texture;
+  if (HostTexture* other =
+          texture.dimension_textures[static_cast<size_t>(dimension) % kViewCount]) {
+    used = other;
+  }
+  PrepareForSampling(*used);
+  if (used->slot != 0 &&
+      (used->info.dimension == dimension || (dimension == TextureDimension::k3D &&
+                                             used->info.dimension == TextureDimension::k2DArray))) {
+    return used->slot;
+  }
+  switch (dimension) {
+    case TextureDimension::k2D:
+      return kNull2DSlot;
+    case TextureDimension::k3D:
+      return kNull3DSlot;
+    case TextureDimension::kCube:
+      return kNullCubeSlot;
+    case TextureDimension::k2DArray:
+      return kNullArraySlot;
+  }
+  return 0;
+}
+
+u32 TextureManager::Impl::GetSamplerSlot(const SamplerState& sampler) const {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  const auto address_mode = [](xenos::ClampMode mode) {
+    switch (mode) {
+      case xenos::ClampMode::kRepeat:
+        return nri::AddressMode::REPEAT;
+      case xenos::ClampMode::kMirroredRepeat:
+        return nri::AddressMode::MIRRORED_REPEAT;
+      case xenos::ClampMode::kClampToEdge:
+        return nri::AddressMode::CLAMP_TO_EDGE;
+      case xenos::ClampMode::kMirrorClampToEdge:
+        return nri::AddressMode::MIRROR_CLAMP_TO_EDGE;
+      default:
+        return nri::AddressMode::CLAMP_TO_BORDER;
+    }
+  };
+  const auto filter = [](xenos::TextureFilter value) {
+    return value == xenos::TextureFilter::kPoint ? nri::Filter::NEAREST : nri::Filter::LINEAR;
+  };
+
+  nri::SamplerDesc desc{};
+  desc.addressModes = {address_mode(sampler.clamp_x), address_mode(sampler.clamp_y),
+                       address_mode(sampler.clamp_z)};
+  const bool base_map = sampler.mip_filter == xenos::TextureFilter::kBaseMap;
+  desc.filters.min = filter(sampler.min_filter);
+  desc.filters.mag = filter(sampler.mag_filter);
+  desc.filters.mip = base_map ? nri::Filter::NEAREST : filter(sampler.mip_filter);
+  const bool linear = desc.filters.min == nri::Filter::LINEAR &&
+                      desc.filters.mag == nri::Filter::LINEAR &&
+                      desc.filters.mip == nri::Filter::LINEAR;
+  desc.anisotropy = static_cast<u8>(linear ? std::clamp(sampler.max_anisotropy, 1u, 16u) : 1u);
+  desc.mipBias = sampler.lod_bias;
+  desc.mipMin = sampler.min_lod;
+  desc.mipMax = base_map ? sampler.min_lod + 0.25f : sampler.max_lod;
+  const bool border = desc.addressModes.u == nri::AddressMode::CLAMP_TO_BORDER ||
+                      desc.addressModes.v == nri::AddressMode::CLAMP_TO_BORDER ||
+                      desc.addressModes.w == nri::AddressMode::CLAMP_TO_BORDER;
+  const u32 border_index = border ? static_cast<u32>(sampler.border_color) & 3 : 0;
+  if (border) {
+    const std::array<u32, 4>& color = rex::gpu::fetch::kBorderColors8[border_index];
+    desc.borderColor.f = {static_cast<f32>(color[0]) / 255.0f, static_cast<f32>(color[1]) / 255.0f,
+                          static_cast<f32>(color[2]) / 255.0f, static_cast<f32>(color[3]) / 255.0f};
+  }
+
+  const std::array<u32, 8> key_words{
+      static_cast<u32>(desc.addressModes.u) | (static_cast<u32>(desc.addressModes.v) << 8) |
+          (static_cast<u32>(desc.addressModes.w) << 16),
+      static_cast<u32>(desc.filters.min) | (static_cast<u32>(desc.filters.mag) << 8) |
+          (static_cast<u32>(desc.filters.mip) << 16),
+      desc.anisotropy,
+      std::bit_cast<u32>(desc.mipBias),
+      std::bit_cast<u32>(desc.mipMin),
+      std::bit_cast<u32>(desc.mipMax),
+      border ? 1u : 0u,
+      border_index};
+  const u64 key = XXH3_64bits(key_words.data(), sizeof(key_words));
+  if (const auto found = textures->sampler_slots.find(key);
+      found != textures->sampler_slots.end()) {
+    return found->second;
+  }
+  NRIPtr<nri::Descriptor> object = render.host.CreateSampler(desc);
+  const u32 slot = object != nullptr ? render.host.AllocateSamplerSlot(*object) : 0;
+  if (slot == 0) {
+    REXGPU_WARN_FIRST(4, "No sampler slot is left, the linear sampler is used");
+    return kLinearSamplerSlot;
+  }
+  textures->samplers.push_back(std::move(object));
+  textures->sampler_slots.emplace(key, slot);
+  return slot;
+}
+
+Attachment TextureManager::Impl::GetAttachment(HostTexture& texture) {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  if (IsLevelSurface(texture)) {
+    const auto* header =
+        render.owner.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::SurfaceHeader*>(
+            texture.title_address);
+    HostTexture* parent = render.FindTexture(header->surface_info);
+    if (parent == nullptr || (header->depth_info >> kLevelShift) != 0) {
+      REXGPU_WARN_FIRST(4, "Drawing to a texture level other than 0 is not supported");
+      return {};
+    }
+    return GetAttachment(*parent);
+  }
+
+  if (!texture.scale_decided && !texture.surface && !texture.from_title_header) {
+    texture.scale_decided = true;
+    const HostTextureInfo& info = texture.info;
+    const bool eligible = texture.title_address != 0 &&
+                          (info.dimension == TextureDimension::k2DArray ||
+                           (info.dimension == TextureDimension::k2D && info.depth <= 1)) &&
+                          info.levels <= 1 && info.sample_count == 1 && !texture.cpu_written &&
+                          texture.scale_x == 1.0f && texture.scale_y == 1.0f &&
+                          texture.attachment != nullptr;
+    if (eligible) {
+      SurfaceOptions surface{.is_texture = true,
+                             .address = texture.title_address,
+                             .width = texture.title_width,
+                             .height = texture.title_height,
+                             .depth = info.depth,
+                             .format = texture.title_format,
+                             .multisample = 0,
+                             .scale_x = 1.0f,
+                             .scale_y = 1.0f,
+                             .sample_count = 1,
+                             .reuse_memory = false,
+                             .host_format = info.format};
+      owner.OverrideSurface(surface);
+      const HostFormat format = GetAllowedHostFormat(surface.host_format, info.format);
+      if (surface.scale_x != 1.0f || surface.scale_y != 1.0f || format != info.format) {
+        texture.info.format = format;
+        texture.format = GetNRIFormat(format);
+        texture.scale_x = surface.scale_x;
+        texture.scale_y = surface.scale_y;
+        texture.info.width = GetScaledSize(texture.title_width, surface.scale_x);
+        texture.info.height = GetScaledSize(texture.title_height, surface.scale_y);
+        DestroyHostResources(render.frames, texture);
+        if (!CreateHostResources(render.host, texture, "scaled texture")) {
+          REXGPU_ERROR("Creating a texture of {} by {} failed", texture.info.width,
+                       texture.info.height);
+        }
+        render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+  }
+
+  return GetExistingAttachment(texture);
+}
+
+void TextureManager::Impl::DestroyIdleSurfaces() const {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  std::erase_if(textures->pool, [&render](TextureManagerData::PooledTexture& entry) {
+    if (++entry.idle_swap_count <= kMaxIdleSwaps) {
+      return false;
+    }
+    DestroyHostResources(render.frames, *entry.texture);
+    return true;
+  });
+}
+
+TextureManager::TextureManager(RenderDevice& device)
+    : kernel::xd3d::TextureManager(device), impl_(std::make_unique<Impl>(*this)) {}
+
+TextureManager::~TextureManager() = default;
+
+HostTexture* TextureManager::GetHostTexture(u32 address) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::lock_guard lock(render.mutex);
+  if (address == 0 || !render.IsRunning()) {
+    return nullptr;
+  }
+  Impl& impl = GetImpl();
+  const kernel::MemoryView view = GetDevice().GetMemory().GetView();
+  if (HostTexture* texture = render.FindTexture(address)) {
+    if (IsLevelSurface(*texture)) {
+      const auto* header = view.TranslateVirtual<const kernel::xd3d::SurfaceHeader*>(address);
+      if ((header->depth_info >> kLevelShift) != 0) {
+        REXGPU_WARN_FIRST(4, "A surface of a texture level other than 0 is not supported");
+        return nullptr;
+      }
+      return GetHostTexture(header->surface_info);
+    }
+    if (!texture->from_title_header ||
+        HashFetch(ReadFetch(*view.TranslateVirtual<const kernel::xd3d::TextureHeader*>(address))) ==
+            texture->fetch_hash) {
+      return texture;
+    }
+    StateManager::Impl& states = GetRenderDevice().GetStateManager().GetImpl();
+    states.UnbindTexture(*texture, true);
+    impl.Destroy(*texture);
+    HostTexture* created = GetHostTexture(address);
+    for (u32 slot = 0; slot < kernel::xd3d::kTextureCount; ++slot) {
+      if (states.textures[slot] == address) {
+        states.title_textures[slot] = created;
+      }
+    }
+    return created;
+  }
+
+  const auto header = GetDevice().GetMemory().Load<kernel::xd3d::TextureHeader>(address);
+  if (!header || (header->resource.common & kResourceTypeMask) != kTypeTexture) {
+    return nullptr;
+  }
+  const xenos::TextureFetch fetch = ReadFetch(*header);
+  HostTextureInfo info;
+  u32 title_format = 0;
+  if (!GetTextureInfoFromFetch(fetch, info, title_format)) {
+    return nullptr;
+  }
+  CommandList* list = render.GetCommandList();
+  if (list == nullptr) {
+    return nullptr;
+  }
+  auto texture = std::make_unique<HostTexture>();
+  texture->info = info;
+  texture->format = GetNRIFormat(info.format);
+  texture->title_address = address;
+  texture->title_width = info.width;
+  texture->title_height = info.height;
+  texture->title_format = title_format;
+  texture->volume = IsVolume(info);
+  texture->from_title_header = true;
+  texture->fetch_hash = HashFetch(fetch);
+  if (!CreateHostResources(render.host, *texture, "title texture")) {
+    DestroyHostResources(render.frames, *texture);
+    return nullptr;
+  }
+  {
+    REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
+    LoadTitleTexture(*list, render.frames, GetDevice().GetMemory(), *texture, fetch);
+  }
+  HostTexture* result = texture.get();
+  {
+    std::unique_lock registry(render.registry_mutex);
+    render.textures[address] = std::move(texture);
+  }
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  return result;
+}
+
+HostTexture* TextureManager::CreateHostTexture(std::string_view name, const HostTextureInfo& info) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::lock_guard lock(render.mutex);
+  const nri::Format format = GetNRIFormat(info.format);
+  if (!render.IsRunning() || format == nri::Format::UNKNOWN || info.width == 0 ||
+      info.height == 0) {
+    return nullptr;
+  }
+  return GetImpl().CreateTexture(name, info, format);
+}
+
+void TextureManager::DestroyHostTexture(HostTexture* texture) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::lock_guard lock(render.mutex);
+  if (texture == nullptr || !render.IsRunning()) {
+    return;
+  }
+  GetRenderDevice().GetStateManager().GetImpl().UnbindTexture(*texture);
+  GetImpl().Destroy(*texture);
+}
+
+void TextureManager::WriteHostTexture(HostTexture& texture, u32 level, u32 layer,
+                                      std::span<const std::byte> data, u32 row_pitch) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::lock_guard lock(render.mutex);
+  if (!render.IsRunning() || texture.texture == nullptr || level >= texture.info.levels ||
+      layer >= GetLayerCount(texture.info) || IsDepth(texture.info.format)) {
+    return;
+  }
+  const nri::FormatProps* props = nri::nriGetFormatProps(texture.format);
+  const u32 columns =
+      (GetLevelSize(texture.info.width, level) + props->blockWidth - 1) / props->blockWidth;
+  const u32 rows =
+      (GetLevelSize(texture.info.height, level) + props->blockHeight - 1) / props->blockHeight;
+  const u32 slices = IsVolume(texture.info) ? GetLevelSize(texture.info.depth, level) : 1;
+  const u32 row_bytes = columns * props->stride;
+  const u64 needed = (u64{rows} * slices - 1) * row_pitch + row_bytes;
+  if (row_pitch < row_bytes || data.size() < needed) {
+    REXGPU_ERROR("WriteHostTexture needs {} bytes and rows of at least {} bytes", needed,
+                 row_bytes);
+    return;
+  }
+  const std::vector<HostTexture*> destinations = texture.resolve_destinations;
+  for (HostTexture* destination : destinations) {
+    GetImpl().CopyPendingResolve(*destination);
+  }
+  CommandList* list = render.GetCommandList();
+  if (list == nullptr) {
+    return;
+  }
+  CancelPendingResolve(texture);
+  texture.cpu_written = true;
+  REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
+  if (UploadSubresource(*list, render.frames, texture, level, layer,
+                        reinterpret_cast<const u8*>(data.data()), row_pitch, row_pitch * rows,
+                        xenos::Endian::kNone)) {
+    list->Transition(texture, kStateShaderRead);
+    render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
+HostTextureInfo TextureManager::GetTextureInfo(const HostTexture& texture) const {
+  auto& render = GetRenderDevice().GetImpl();
+  std::lock_guard lock(render.mutex);
+  HostTextureInfo info = texture.info;
+  info.has_content = !texture.content_undefined || texture.resolve_source != nullptr;
+  return info;
+}
+
+void TextureManager::CopyTexture(HostTexture& destination, HostTexture& source) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::lock_guard lock(render.mutex);
+  if (!render.IsRunning() || &destination == &source) {
+    return;
+  }
+  Impl& impl = GetImpl();
+  impl.PrepareForSampling(source);
+  impl.PrepareForRendering(destination);
+  const u32 width = std::min(destination.title_width, source.title_width);
+  const u32 height = std::min(destination.title_height, source.title_height);
+  CopyResolve({.destination = &destination,
+               .level = 0,
+               .layer = 0,
+               .destination_x = 0,
+               .destination_y = 0,
+               .source = &source,
+               .source_x = 0,
+               .source_y = 0,
+               .source_width = GetScaledSize(width, source.scale_x),
+               .source_height = GetScaledSize(height, source.scale_y),
+               .color_scale = 1.0f,
+               .clamp_color = false});
+}
+
+void TextureManager::ClearTexture(HostTexture& texture, const f32 (&color)[4]) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::lock_guard lock(render.mutex);
+  if (!render.IsRunning()) {
+    return;
+  }
+  Impl& impl = GetImpl();
+  impl.PrepareForRendering(texture);
+  const Attachment target = impl.GetAttachment(texture);
+  CommandList* list = render.GetCommandList();
+  if (!target || list == nullptr) {
+    REXGPU_WARN_FIRST(4, "ClearTexture needs a texture that can be drawn to");
+    return;
+  }
+  if (IsDepth(texture.info.format)) {
+    list->SetTargets(Attachment{}, target);
+    list->ClearDepthStencil(color[0], u8{0});
+  } else {
+    list->SetTargets(target, {});
+    list->ClearColor(0, {color[0], color[1], color[2], color[3]});
+  }
+  list->UnbindTargets();
+  texture.content_undefined = false;
+  list->Transition(texture, kStateShaderRead);
+  GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
+}
+
+void TextureManager::SetTextureForDimension(HostTexture& texture, TextureDimension dimension,
+                                            HostTexture* other) const {
+  auto& render = GetRenderDevice().GetImpl();
+  std::lock_guard lock(render.mutex);
+  texture.dimension_textures[static_cast<size_t>(dimension) % kViewCount] =
+      other == nullptr && dimension == TextureDimension::k2D ? texture.first_slice.get() : other;
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
+u32 TextureManager::GetTextureIndex(HostTexture& texture, TextureDimension dimension) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::lock_guard lock(render.mutex);
+  return render.IsRunning() ? GetImpl().GetTextureSlot(texture, dimension) : 0;
+}
+
+void TextureManager::DiscardResolve(u32 address) const {
+  auto& render = GetRenderDevice().GetImpl();
+  std::lock_guard lock(render.mutex);
+  if (!render.IsRunning()) {
+    return;
+  }
+  if (HostTexture* texture = render.FindTexture(address)) {
+    CancelPendingResolve(*texture);
+  }
+}
+
+void TextureManager::RefreshTexture(u32 address) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::lock_guard lock(render.mutex);
+  if (!render.IsRunning()) {
+    return;
+  }
+  if (HostTexture* texture = render.FindTexture(address);
+      texture != nullptr && texture->from_title_header) {
+    GetImpl().Unlock(*texture, 0, 0);
+  }
+}
+
+void TextureManager::EvictTexture(u32 address) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::lock_guard lock(render.mutex);
+  if (!render.IsRunning()) {
+    return;
+  }
+  if (HostTexture* texture = render.FindTexture(address);
+      texture != nullptr && texture->from_title_header) {
+    GetRenderDevice().GetStateManager().GetImpl().UnbindTexture(*texture, true);
+    GetImpl().Destroy(*texture);
+  }
+}
+
+void TextureManager::ApplySurfaceOptions() {
+  auto& render = GetRenderDevice().GetImpl();
+  std::lock_guard lock(render.mutex);
+  if (!render.IsRunning()) {
+    return;
+  }
+  Impl& impl = GetImpl();
+  std::vector<HostTexture*> candidates;
+  for (const auto& [address, texture] : render.textures) {
+    if (texture->texture != nullptr && !texture->from_title_header &&
+        (texture->surface || (texture->scale_decided && !texture->cpu_written &&
+                              texture->attachment != nullptr && texture->info.levels == 1))) {
+      candidates.push_back(texture.get());
+    }
+  }
+  const kernel::MemoryView view = GetDevice().GetMemory().GetView();
+  for (HostTexture* texture : candidates) {
+    u32 multisample = 0;
+    if (texture->surface) {
+      const auto* header =
+          view.TranslateVirtual<const kernel::xd3d::SurfaceHeader*>(texture->title_address);
+      multisample = (header->surface_info >> kMultisampleShift) & 3;
+    }
+    SurfaceOptions surface{.is_texture = !texture->surface,
+                           .address = texture->title_address,
+                           .width = texture->title_width,
+                           .height = texture->title_height,
+                           .depth = texture->info.depth,
+                           .format = texture->title_format,
+                           .multisample = multisample,
+                           .scale_x = 1.0f,
+                           .scale_y = 1.0f,
+                           .sample_count = texture->surface ? GetSampleCount(multisample) : 1,
+                           .reuse_memory = texture->reuse_memory,
+                           .host_format = GetDefaultHostFormat(*texture)};
+    const HostFormat base_format = surface.host_format;
+    OverrideSurface(surface);
+    const HostFormat format = GetAllowedHostFormat(surface.host_format, base_format);
+    const u32 samples =
+        texture->surface
+            ? SupportedSampleCount(surface.sample_count, render.host.GetSupportedSampleCounts())
+            : 1;
+    if (surface.scale_x == texture->scale_x && surface.scale_y == texture->scale_y &&
+        samples == texture->info.sample_count && format == texture->info.format) {
+      continue;
+    }
+    const std::vector<HostTexture*> destinations = texture->resolve_destinations;
+    for (HostTexture* destination : destinations) {
+      impl.CopyPendingResolve(*destination);
+    }
+    texture->scale_x = surface.scale_x;
+    texture->scale_y = surface.scale_y;
+    texture->info.width = GetScaledSize(texture->title_width, surface.scale_x);
+    texture->info.height = GetScaledSize(texture->title_height, surface.scale_y);
+    texture->info.sample_count = samples;
+    texture->info.format = format;
+    texture->format = GetNRIFormat(format);
+    DestroyHostResources(render.frames, *texture);
+    if (!CreateHostResources(render.host, *texture, "rescaled texture")) {
+      REXGPU_ERROR("Creating a texture of {} by {} failed", texture->info.width,
+                   texture->info.height);
+    }
+  }
+  for (TextureManagerData::PooledTexture& entry : impl.textures->pool) {
+    DestroyHostResources(render.frames, *entry.texture);
+  }
+  impl.textures->pool.clear();
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  GetRenderDevice().GetStateManager().GetImpl().targets_dirty = true;
+  GetRenderDevice().GetStateManager().GetImpl().viewport_dirty = true;
+}
+
+void TextureManager::OverrideSurface(SurfaceOptions& surface) {
+  const auto& render = GetRenderDevice().GetImpl();
+  if (render.graphics != nullptr) {
+    surface.scale_x = static_cast<f32>(render.graphics->resolution_scale_x.Get());
+    surface.scale_y = static_cast<f32>(render.graphics->resolution_scale_y.Get());
+  }
+}
+
+u32 TextureManager::CreateTexture(u32 width, u32 height, u32 depth, u32 levels, u32 usage,
+                                  u32 format, [[maybe_unused]] u32 pool, u32 type) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::unique_lock lock(render.mutex);
+  if (!render.IsAttached() || width == 0 || height == 0) {
+    return 0;
+  }
+  Impl& impl = GetImpl();
+  bool bgra = false;
+  const HostFormat host_format = GetHostFormat(format, bgra);
+  if (host_format == HostFormat::kUnknown) {
+    REXGPU_WARN_ONCE(impl.textures->unsupported_formats, format & kFormatMask,
+                     "texture format {} (0x{:08X}) is not supported", format & kFormatMask, format);
+    return 0;
+  }
+
+  HostTextureInfo info;
+  info.width = width;
+  info.height = height;
+  info.title_width = width;
+  info.title_height = height;
+  info.format = host_format;
+  info.dimension = type == kTypeVolumeTexture  ? TextureDimension::k3D
+                   : type == kTypeCubeTexture  ? TextureDimension::kCube
+                   : type == kTypeArrayTexture ? TextureDimension::k2DArray
+                                               : TextureDimension::k2D;
+  info.depth = info.dimension == TextureDimension::kCube ? kCubeFaces
+               : info.dimension == TextureDimension::k2D ? 1
+                                                         : std::max(depth, 1u);
+  info.render_target = !IsDepth(host_format) && !IsBlockCompressed(host_format);
+  const u32 full = FullLevelCount(width, height, IsVolume(info) ? info.depth : 1);
+  info.levels = levels == 0 ? full : std::min(levels, full);
+
+  const u32 address =
+      render.CreateResourceHeader(sizeof(kernel::xd3d::TextureHeader), kTypeTexture);
+  if (address == 0) {
+    return 0;
+  }
+  const kernel::MemoryView view = GetDevice().GetMemory().GetView();
+  auto* header = view.TranslateVirtual<kernel::xd3d::TextureHeader*>(address);
+  if (GetDevice().HasOriginal("D3D__SetTextureHeader")) {
+    const u32 sizes = render.AllocateGuestMemory(8, kLockAlignment);
+    if (sizes == 0) {
+      render.FreeGuestMemory(address);
+      return 0;
+    }
+    lock.unlock();
+    kernel::xd3d::TextureManager::SetTextureHeader(type, width, height, depth, levels, usage,
+                                                   format, kDefaultMipPacking, 0, 0, 0, address,
+                                                   sizes, sizes + 4);
+    lock.lock();
+    render.FreeGuestMemory(sizes);
+    if (!render.IsAttached()) {
+      render.FreeGuestMemory(address);
+      return 0;
+    }
+    info.levels = std::min<u32>(ReadFetch(*header).mip_max_level + 1, full);
+  } else {
+    xenos::TextureFetch fetch{};
+    const TextureBlockInfo blocks = GetBlockInfo(format);
+    fetch.type = xenos::FetchConstantType::kTexture;
+    fetch.sign_x = static_cast<xenos::TextureSign>((format >> kSignShift) & 3);
+    fetch.sign_y = static_cast<xenos::TextureSign>((format >> (kSignShift + 2)) & 3);
+    fetch.sign_z = static_cast<xenos::TextureSign>((format >> (kSignShift + 4)) & 3);
+    fetch.sign_w = static_cast<xenos::TextureSign>((format >> (kSignShift + 6)) & 3);
+    fetch.pitch = rex::RoundUpPow2(width, 32 * blocks.width) >> 5;
+    fetch.tiled = IsTitleTiled(format) ? 1 : 0;
+    fetch.format = GetTitleFormat(format);
+    fetch.endianness = GetTitleEndian(format);
+    fetch.stacked = info.dimension == TextureDimension::k2DArray ? 1 : 0;
+    fetch.num_format = (format >> kNumFormatShift) & 1;
+    fetch.swizzle = (format >> kSwizzleShift) & kSwizzleMask;
+    fetch.mip_max_level = info.levels - 1;
+    switch (info.dimension) {
+      case TextureDimension::k3D:
+        fetch.dimension = xenos::DataDimension::k3D;
+        fetch.size_3d.width = width - 1;
+        fetch.size_3d.height = height - 1;
+        fetch.size_3d.depth = info.depth - 1;
+        break;
+      case TextureDimension::kCube:
+        fetch.dimension = xenos::DataDimension::kCube;
+        fetch.size_2d.width = width - 1;
+        fetch.size_2d.height = height - 1;
+        fetch.size_2d.stack_depth = kCubeFaces - 1;
+        break;
+      default:
+        fetch.dimension = xenos::DataDimension::k2DOrStacked;
+        fetch.size_2d.width = width - 1;
+        fetch.size_2d.height = height - 1;
+        fetch.size_2d.stack_depth = info.depth - 1;
+        break;
+    }
+    const auto words = std::bit_cast<std::array<u32, 6>>(fetch);
+    for (size_t i = 0; i < words.size(); ++i) {
+      header->fetch[i] = words[i];
+    }
+  }
+
+  auto texture = std::make_unique<HostTexture>();
+  texture->info = info;
+  texture->format = GetNRIFormat(host_format);
+  texture->title_address = address;
+  texture->title_width = width;
+  texture->title_height = height;
+  texture->title_format = format;
+  texture->volume = IsVolume(info);
+  if (!CreateHostResources(render.host, *texture, "texture")) {
+    DestroyHostResources(render.frames, *texture);
+    if (!render.host.IsLost()) {
+      render.FreeGuestMemory(address);
+      return 0;
+    }
+  }
+  {
+    std::unique_lock registry(render.registry_mutex);
+    render.textures[address] = std::move(texture);
+  }
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  return address;
+}
+
+u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisample,
+                                  [[maybe_unused]] u32 parameters) {
+  auto& render = GetRenderDevice().GetImpl();
+  if (width == 0 || height == 0) {
+    return 0;
+  }
+  // Can run a function of the title, called without the lock.
+  const u32 size = GetSurfaceSize(width, height, format, multisample);
+  std::lock_guard lock(render.mutex);
+  if (!render.IsAttached()) {
+    return 0;
+  }
+  Impl& impl = GetImpl();
+  bool bgra = false;
+  const HostFormat base_format = GetHostFormat(format, bgra);
+  if (base_format == HostFormat::kUnknown || IsBlockCompressed(base_format)) {
+    REXGPU_WARN_ONCE(impl.textures->unsupported_formats, format & kFormatMask,
+                     "surface format {} (0x{:08X}) is not supported", format & kFormatMask, format);
+    return 0;
+  }
+  SurfaceOptions surface{.is_texture = false,
+                         .address = 0,
+                         .width = width,
+                         .height = height,
+                         .depth = 1,
+                         .format = format,
+                         .multisample = multisample,
+                         .scale_x = 1.0f,
+                         .scale_y = 1.0f,
+                         .sample_count = GetSampleCount(multisample),
+                         .reuse_memory = true,
+                         .host_format = base_format};
+  OverrideSurface(surface);
+  const HostFormat host_format = GetAllowedHostFormat(surface.host_format, base_format);
+  const u32 samples =
+      SupportedSampleCount(surface.sample_count, render.host.GetSupportedSampleCounts());
+
+  const u32 address =
+      render.CreateResourceHeader(sizeof(kernel::xd3d::SurfaceHeader), kTypeSurface);
+  if (address == 0) {
+    return 0;
+  }
+
+  std::unique_ptr<HostTexture> texture;
+  auto& pool = impl.textures->pool;
+  const auto found =
+      std::ranges::find_if(pool, [&](const TextureManagerData::PooledTexture& entry) {
+        const HostTexture& candidate = *entry.texture;
+        return surface.reuse_memory && candidate.title_format == format &&
+               candidate.title_width == width && candidate.title_height == height &&
+               candidate.scale_x == surface.scale_x && candidate.scale_y == surface.scale_y &&
+               candidate.info.sample_count == samples && candidate.info.format == host_format;
+      });
+  if (found != pool.end()) {
+    texture = std::move(found->texture);
+    pool.erase(found);
+  } else {
+    texture = std::make_unique<HostTexture>();
+    texture->info.width = GetScaledSize(width, surface.scale_x);
+    texture->info.height = GetScaledSize(height, surface.scale_y);
+    texture->info.sample_count = samples;
+    texture->info.format = host_format;
+    texture->info.render_target = !IsDepth(host_format);
+    texture->info.title_width = width;
+    texture->info.title_height = height;
+    texture->format = GetNRIFormat(host_format);
+    texture->title_width = width;
+    texture->title_height = height;
+    texture->title_format = format;
+    texture->scale_x = surface.scale_x;
+    texture->scale_y = surface.scale_y;
+    texture->surface = true;
+    if (!CreateHostResources(render.host, *texture, "surface")) {
+      DestroyHostResources(render.frames, *texture);
+      if (!render.host.IsLost()) {
+        render.FreeGuestMemory(address);
+        return 0;
+      }
+    }
+  }
+  texture->reuse_memory = surface.reuse_memory;
+  texture->scale_decided = true;
+  texture->title_address = address;
+
+  const kernel::MemoryView view = GetDevice().GetMemory().GetView();
+  auto* header = view.TranslateVirtual<kernel::xd3d::SurfaceHeader*>(address);
+  FillSurfaceHeader(*header, width, height, format);
+  header->surface_info = (multisample & 3) << kMultisampleShift;
+  header->size = size;
+  {
+    std::unique_lock registry(render.registry_mutex);
+    render.textures[address] = std::move(texture);
+  }
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  return address;
+}
+
+u32 TextureManager::GetSurfaceSize(u32 width, u32 height, u32 format, u32 multisample) {
+  if (GetDevice().HasOriginal("XGSurfaceSize")) {
+    return kernel::xd3d::TextureManager::GetSurfaceSize(width, height, format, multisample);
+  }
+  const u32 samples_x = multisample >= 2 ? 2 : 1;
+  const u32 samples_y = multisample >= 1 ? 2 : 1;
+  const u32 bytes_scale = GetBlockInfo(format).bytes > 4 ? 2 : 1;
+  const u32 columns = (width * samples_x + kEdramTileWidth - 1) / kEdramTileWidth;
+  const u32 rows = (height * samples_y + kEdramTileHeight - 1) / kEdramTileHeight;
+  return columns * rows * kEdramTileBytes * bytes_scale;
+}
+
+void TextureManager::LockSurface(u32 surface, MappedPtr<kernel::xd3d::LockedRect> locked,
+                                 MappedPtr<const kernel::xd3d::Rect> rect, u32 flags) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::unique_lock lock(render.mutex);
+  if (!render.IsAttached() || !locked) {
+    return;
+  }
+  HostTexture* entry = render.FindTexture(surface);
+  if (entry == nullptr) {
+    lock.unlock();
+    kernel::xd3d::TextureManager::LockSurface(surface, locked, rect, flags);
+    return;
+  }
+  locked->pitch = 0;
+  locked->bits = 0;
+  if (!IsLevelSurface(*entry)) {
+    REXGPU_WARN_FIRST(1, "Locking a render target is not supported");
+    return;
+  }
+  const auto* header =
+      GetDevice().GetMemory().GetView().TranslateVirtual<const kernel::xd3d::SurfaceHeader*>(
+          surface);
+  HostTexture* texture = render.FindTexture(header->surface_info);
+  if (texture == nullptr) {
+    return;
+  }
+  LevelLayout layout;
+  u32 address = GetLockAddress(render, *texture, header->depth_info >> kLevelShift,
+                               (header->depth_info >> kLayerShift) & kLayerMask, layout);
+  if (address == 0) {
+    return;
+  }
+  if (rect) {
+    const TextureBlockInfo blocks = GetBlockInfo(texture->title_format);
+    address += static_cast<u32>(std::max<i32>(rect->top, 0)) / blocks.height * layout.row_pitch +
+               static_cast<u32>(std::max<i32>(rect->left, 0)) / blocks.width * blocks.bytes;
+  }
+  locked->pitch = static_cast<i32>(layout.row_pitch);
+  locked->bits = address;
+}
+
+void TextureManager::LockRect(u32 texture, u32 level, MappedPtr<kernel::xd3d::LockedRect> locked,
+                              MappedPtr<const kernel::xd3d::Rect> rect, u32 flags) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::unique_lock lock(render.mutex);
+  if (!render.IsAttached() || !locked) {
+    return;
+  }
+  HostTexture* entry = render.FindTexture(texture);
+  if (entry == nullptr || entry->from_title_header) {
+    lock.unlock();
+    kernel::xd3d::TextureManager::LockRect(texture, level, locked, rect, flags);
+    return;
+  }
+  locked->pitch = 0;
+  locked->bits = 0;
+  LevelLayout layout;
+  u32 address = GetLockAddress(render, *entry, level, 0, layout);
+  if (address == 0) {
+    return;
+  }
+  if (rect) {
+    const TextureBlockInfo blocks = GetBlockInfo(entry->title_format);
+    address += static_cast<u32>(std::max<i32>(rect->top, 0)) / blocks.height * layout.row_pitch +
+               static_cast<u32>(std::max<i32>(rect->left, 0)) / blocks.width * blocks.bytes;
+  }
+  locked->pitch = static_cast<i32>(layout.row_pitch);
+  locked->bits = address;
+}
+
+void TextureManager::LockBox(u32 texture, u32 level, MappedPtr<kernel::xd3d::LockedBox> locked,
+                             MappedPtr<const kernel::xd3d::Box> box, u32 flags) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::unique_lock lock(render.mutex);
+  if (!render.IsAttached() || !locked) {
+    return;
+  }
+  HostTexture* entry = render.FindTexture(texture);
+  if (entry == nullptr || entry->from_title_header) {
+    lock.unlock();
+    kernel::xd3d::TextureManager::LockBox(texture, level, locked, box, flags);
+    return;
+  }
+  locked->row_pitch = 0;
+  locked->slice_pitch = 0;
+  locked->bits = 0;
+  LevelLayout layout;
+  u32 address = GetLockAddress(render, *entry, level, 0, layout);
+  if (address == 0) {
+    return;
+  }
+  if (box) {
+    const TextureBlockInfo blocks = GetBlockInfo(entry->title_format);
+    address += box->front * layout.slice_pitch + box->top / blocks.height * layout.row_pitch +
+               box->left / blocks.width * blocks.bytes;
+  }
+  locked->row_pitch = static_cast<i32>(layout.row_pitch);
+  locked->slice_pitch = static_cast<i32>(layout.slice_pitch);
+  locked->bits = address;
+}
+
+u32 TextureManager::GetSurfaceLevel(u32 texture, u32 level) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::unique_lock lock(render.mutex);
+  if (!render.IsAttached()) {
+    return 0;
+  }
+  HostTexture* parent = render.FindTexture(texture);
+  if (parent == nullptr || parent->from_title_header) {
+    lock.unlock();
+    return kernel::xd3d::TextureManager::GetSurfaceLevel(texture, level);
+  }
+  if (level >= parent->info.levels) {
+    return 0;
+  }
+  const u32 address =
+      render.CreateResourceHeader(sizeof(kernel::xd3d::SurfaceHeader), kTypeSurface);
+  if (address == 0) {
+    return 0;
+  }
+  const kernel::MemoryView view = GetDevice().GetMemory().GetView();
+  auto* header = view.TranslateVirtual<kernel::xd3d::SurfaceHeader*>(address);
+  header->resource.common = kTypeSurface | kLevelSurfaceFlag;
+  header->surface_info = texture;
+  header->depth_info = level << kLevelShift;
+  const u32 width = GetLevelSize(parent->title_width, level);
+  const u32 height = GetLevelSize(parent->title_height, level);
+  FillSurfaceHeader(*header, width, height, parent->title_format);
+
+  auto surface = std::make_unique<HostTexture>();
+  surface->info = parent->info;
+  surface->title_address = address;
+  surface->title_width = width;
+  surface->title_height = height;
+  surface->title_format = parent->title_format;
+  surface->surface = true;
+  {
+    std::unique_lock registry(render.registry_mutex);
+    render.textures[address] = std::move(surface);
+  }
+  auto* resource = view.TranslateVirtual<kernel::xd3d::ResourceHeader*>(texture);
+  resource->reference_count = resource->reference_count + 1;
+  return address;
+}
+
+void TextureManager::GetSurfaceDesc(u32 surface, MappedPtr<kernel::xd3d::SurfaceDesc> info) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::unique_lock lock(render.mutex);
+  if (!render.IsAttached() || !info) {
+    return;
+  }
+  const HostTexture* entry = render.FindTexture(surface);
+  if (entry == nullptr) {
+    lock.unlock();
+    kernel::xd3d::TextureManager::GetSurfaceDesc(surface, info);
+    return;
+  }
+  const auto* header =
+      GetDevice().GetMemory().GetView().TranslateVirtual<const kernel::xd3d::SurfaceHeader*>(
+          surface);
+  info->format = entry->title_format;
+  info->type = kTypeSurface;
+  info->usage = 0;
+  info->pool = 0;
+  info->multisample_type =
+      IsLevelSurface(*entry) ? 0 : (header->surface_info >> kMultisampleShift) & 3;
+  info->multisample_quality = 0;
+  info->width = entry->title_width;
+  info->height = entry->title_height;
+}
+
+void TextureManager::GetLevelDesc(u32 texture, u32 level,
+                                  MappedPtr<kernel::xd3d::SurfaceDesc> info) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::unique_lock lock(render.mutex);
+  if (!render.IsAttached() || !info) {
+    return;
+  }
+  const HostTexture* entry = render.FindTexture(texture);
+  if (entry == nullptr || entry->from_title_header) {
+    lock.unlock();
+    kernel::xd3d::TextureManager::GetLevelDesc(texture, level, info);
+    return;
+  }
+  info->format = entry->title_format;
+  info->type = kTypeSurface;
+  info->usage = 0;
+  info->pool = 0;
+  info->multisample_type = 0;
+  info->multisample_quality = 0;
+  info->width = GetLevelSize(entry->title_width, level);
+  info->height = GetLevelSize(entry->title_height, level);
+}
+
+void TextureManager::GetVolumeLevelDesc(u32 texture, u32 level,
+                                        MappedPtr<kernel::xd3d::VolumeDesc> info) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::unique_lock lock(render.mutex);
+  if (!render.IsAttached() || !info) {
+    return;
+  }
+  const HostTexture* entry = render.FindTexture(texture);
+  if (entry == nullptr || entry->from_title_header) {
+    lock.unlock();
+    kernel::xd3d::TextureManager::GetVolumeLevelDesc(texture, level, info);
+    return;
+  }
+  info->format = entry->title_format;
+  info->type = kTypeVolumeTexture;
+  info->usage = 0;
+  info->pool = 0;
+  info->width = GetLevelSize(entry->title_width, level);
+  info->height = GetLevelSize(entry->title_height, level);
+  info->depth = GetLevelSize(entry->info.depth, level);
+}
+
+void TextureManager::OnDetachTitle() {
+  auto& render = GetRenderDevice().GetImpl();
+  if (!render.abandoned) {
+    std::lock_guard lock(render.mutex);
+    if (render.host.IsCreated()) {
+      Impl& impl = GetImpl();
+      for (const auto& [address, texture] : render.textures) {
+        DestroyHostResources(render.frames, *texture);
+      }
+      for (const auto& texture : impl.textures->project_textures) {
+        DestroyHostResources(render.frames, *texture);
+      }
+      for (TextureManagerData::PooledTexture& entry : impl.textures->pool) {
+        DestroyHostResources(render.frames, *entry.texture);
+      }
+      impl.textures->project_textures.clear();
+      impl.textures->pool.clear();
+    }
+  }
+  kernel::xd3d::TextureManager::OnDetachTitle();
+}
+
+}  // namespace rex::gpu::xd3d

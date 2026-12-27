@@ -1,0 +1,365 @@
+/**
+ * @file        gpu/xd3d/shader.cpp
+ * @brief       Shaders and vertex declarations
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include <algorithm>
+#include <bit>
+#include <format>
+#include <unordered_set>
+
+#include <rex/hash.h>
+#include <rex/kernel/guest_memory.h>
+#include <rex/kernel/memory_view.h>
+#include <rex/logging/log_category.h>
+#include <rex/xenos/format.h>
+
+#include "gpu/xd3d/device_state.h"
+
+namespace rex::gpu::xd3d {
+
+struct ShaderManagerData {
+  // Guards all below. The pipeline workers read them.
+  std::shared_mutex mutex;
+  const xenos::ShaderCache* cache = nullptr;
+  xenos::ShaderObjects objects;
+  std::unordered_map<u64, ShaderBytecode> replaced_shaders;
+  std::unordered_map<u64, ShaderBytecode> project_shaders;
+  std::unordered_map<u64, std::shared_ptr<const VertexDeclarationResource>> declarations;
+  std::unordered_set<u64> missing_shaders;
+};
+
+void DataDeleter::operator()(ShaderManagerData* data) const {
+  delete data;
+}
+
+DataPtr<ShaderManagerData> CreateShaderManagerData() {
+  return DataPtr<ShaderManagerData>(new ShaderManagerData());
+}
+
+namespace {
+
+constexpr u32 kTypeVertexDeclaration = 5;
+constexpr u32 kTypeVertexShader = 6;
+constexpr u32 kTypePixelShader = 7;
+constexpr u32 kMaxElements = 64;
+constexpr u32 kMaxShaderBytes = 16 * 1024 * 1024;
+constexpr u8 kAbsentStream = 15;
+constexpr u32 kXD3DConstantSpace = 10;
+
+constexpr std::array<const char*, 14> kSemantics = {
+    "POSITION", "BLENDWEIGHT", "BLENDINDICES", "NORMAL", "PSIZE", "TEXCOORD", "TANGENT",
+    "BINORMAL", "TESSFACTOR",  "POSITIONT",    "COLOR",  "FOG",   "DEPTH",    "SAMPLE"};
+
+nri::Format GetElementFormat(u32 type) {
+  const auto format = static_cast<xenos::VertexFormat>(type & 0x3F);
+  const u32 words =
+      static_cast<u32>(std::popcount(xenos::GetVertexFormatNeededWords(format, 0b1111)));
+  switch (words) {
+    case 1:
+      return nri::Format::R32_UINT;
+    case 2:
+      return nri::Format::RG32_UINT;
+    case 3:
+      return nri::Format::RGB32_UINT;
+    case 4:
+      return nri::Format::RGBA32_UINT;
+    default:
+      return nri::Format::UNKNOWN;
+  }
+}
+
+void BuildAttributes(const xenos::ShaderLayout& layout, VertexDeclarationResource& declaration) {
+  declaration.attributes.clear();
+  for (const xenos::ShaderVertexInput& input : layout.inputs) {
+    if (input.location >= kVertexInputCount || input.usage >= kSemantics.size()) {
+      continue;
+    }
+    const VertexInputLocation& source = declaration.sources[input.location];
+    nri::VertexAttributeDesc attribute{};
+    attribute.d3d = {.semanticName = kSemantics[input.usage], .semanticIndex = input.usage_index};
+    attribute.vk = {.location = input.location};
+    attribute.format = nri::Format::R32_UINT;
+    attribute.streamIndex = kAbsentStream;
+    if (source.declared) {
+      attribute.offset = source.offset;
+      attribute.format = GetElementFormat(declaration.types[input.location]);
+      attribute.streamIndex = source.stream;
+    }
+    declaration.attributes.push_back(attribute);
+  }
+}
+
+std::span<const u8> SelectBytecode(const ShaderBytecode& shader, bool vulkan) {
+  return vulkan ? shader.vulkan : shader.d3d12;
+}
+
+}  // namespace
+
+ShaderManager::Impl::Impl(ShaderManager& owner)
+    : owner(owner), shaders(CreateShaderManagerData()), pipelines(CreatePipelineData()) {}
+
+const xenos::ShaderLayout& ShaderManager::Impl::GetLayout() const {
+  static constexpr xenos::ShaderLayout kEmpty{};
+  return shaders != nullptr && shaders->cache != nullptr ? shaders->cache->GetLayout() : kEmpty;
+}
+
+std::span<const u8> ShaderManager::Impl::GetBytecode(u64 hash, bool alpha_test) const {
+  if (shaders == nullptr) {
+    return {};
+  }
+  const bool vulkan = owner.GetRenderDevice().IsVulkan();
+  std::shared_lock lock(shaders->mutex);
+  if (const auto found = shaders->replaced_shaders.find(hash);
+      found != shaders->replaced_shaders.end()) {
+    return SelectBytecode(found->second, vulkan);
+  }
+  if (const auto found = shaders->project_shaders.find(hash);
+      found != shaders->project_shaders.end()) {
+    return SelectBytecode(found->second, vulkan);
+  }
+  if (shaders->cache == nullptr) {
+    return {};
+  }
+  const xenos::ShaderCacheEntry* entry = shaders->cache->FindEntry(hash);
+  return entry != nullptr ? shaders->objects.Get(*entry, alpha_test) : std::span<const u8>();
+}
+
+std::shared_ptr<const VertexDeclarationResource> ShaderManager::Impl::GetDeclaration(
+    u64 hash) const {
+  if (shaders == nullptr) {
+    return nullptr;
+  }
+  std::shared_lock lock(shaders->mutex);
+  const auto found = shaders->declarations.find(hash);
+  return found != shaders->declarations.end() ? found->second : nullptr;
+}
+
+void ShaderManager::Impl::AddDeclaration(
+    u64 hash, const std::array<u32, kVertexInputCount>& types,
+    const std::array<VertexInputLocation, kVertexInputCount>& sources) const {
+  if (shaders == nullptr) {
+    return;
+  }
+  auto declaration = std::make_shared<VertexDeclarationResource>();
+  declaration->hash = hash;
+  declaration->types = types;
+  declaration->sources = sources;
+  BuildAttributes(GetLayout(), *declaration);
+  std::lock_guard lock(shaders->mutex);
+  shaders->declarations.try_emplace(hash, std::move(declaration));
+}
+
+ShaderManager::ShaderManager(RenderDevice& device)
+    : kernel::xd3d::ShaderManager(device), impl_(std::make_unique<Impl>(*this)) {}
+
+ShaderManager::~ShaderManager() = default;
+
+void ShaderManager::SwapShader(u64 hash, const ShaderBytecode& shader) {
+  Impl& impl = GetImpl();
+  if (impl.shaders == nullptr) {
+    return;
+  }
+  std::lock_guard lock(impl.shaders->mutex);
+  impl.shaders->replaced_shaders.insert_or_assign(hash, shader);
+}
+
+namespace {
+
+template <typename Device>
+u32 AddShader(Device& device, u32 type, u64 hash) {
+  const u32 address = device.CreateResourceHeader(sizeof(kernel::xd3d::ResourceHeader), type);
+  if (address == 0) {
+    return 0;
+  }
+  auto resource = std::make_unique<ShaderResource>();
+  resource->hash = hash;
+  std::unique_lock lock(device.registry_mutex);
+  device.shaders.insert_or_assign(address, std::move(resource));
+  return address;
+}
+
+}  // namespace
+
+u32 ShaderManager::CreateHostShader(xenos::ShaderType type, const ShaderBytecode& shader) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  if (!device.IsAttached() || impl.shaders == nullptr) {
+    return 0;
+  }
+  const std::span<const u8> bytes = SelectBytecode(shader, device.host.IsVulkan());
+  if (bytes.empty()) {
+    return 0;
+  }
+  const u64 hash = HashXXH3(bytes);
+  {
+    std::lock_guard shader_lock(impl.shaders->mutex);
+    impl.shaders->project_shaders.insert_or_assign(hash, shader);
+  }
+  return AddShader(device,
+                   type == xenos::ShaderType::kVertex ? kTypeVertexShader : kTypePixelShader, hash);
+}
+
+u32 ShaderManager::Impl::CreateShader(xenos::ShaderType type, u32 function) const {
+  RenderDevice& render_device = owner.GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (!device.IsAttached() || function == 0) {
+    return 0;
+  }
+  const bool vertex = type == xenos::ShaderType::kVertex;
+  const auto* words = render_device.GetMemory().GetView().TranslateVirtual<const be_u32*>(function);
+  const u64 size = u64{u32{words[1]}} + u32{words[2]};
+  const auto* bytes = reinterpret_cast<const u8*>(words);
+  const Result<u64> hash = size >= 12 && size <= kMaxShaderBytes
+                               ? xenos::GetShaderHash(std::span(bytes, size))
+                               : Err<u64>(ErrorCategory::kFormat, "the shader size is wrong");
+  if (!hash) {
+    REXGPU_ERROR("The {} shader at {:08X} cannot be read, {}", vertex ? "vertex" : "pixel",
+                 function, hash.error().message);
+    return 0;
+  }
+  if (GetBytecode(*hash, true).empty() && shaders != nullptr &&
+      shaders->missing_shaders.insert(*hash).second) {
+    REXGPU_ERROR("shader {:016X} is not in the shader cache, add it to [shaders] and build again",
+                 *hash);
+  }
+  return AddShader(device, vertex ? kTypeVertexShader : kTypePixelShader, *hash);
+}
+
+u32 ShaderManager::CreateVertexShader(u32 function) {
+  return GetImpl().CreateShader(xenos::ShaderType::kVertex, function);
+}
+
+u32 ShaderManager::CreatePixelShader(u32 function) {
+  return GetImpl().CreateShader(xenos::ShaderType::kPixel, function);
+}
+
+u32 ShaderManager::CreateVertexDeclaration(MappedPtr<const kernel::xd3d::VertexElement> elements) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  if (!device.IsAttached() || !elements || impl.shaders == nullptr) {
+    return 0;
+  }
+  const kernel::xd3d::VertexElement* source = elements;
+  std::vector<kernel::xd3d::VertexElement> read;
+  for (u32 i = 0; i < kMaxElements && source[i].stream != 0xFF && source[i].type != 0xFFFFFFFFu;
+       ++i) {
+    read.push_back(source[i]);
+    read.back().padding = 0;
+  }
+  const u64 hash = HashXXH3(
+      std::span<const u8>(reinterpret_cast<const u8*>(read.data()), read.size() * sizeof(read[0])));
+
+  const xenos::ShaderLayout& layout = impl.GetLayout();
+  std::array<u32, kVertexInputCount> types{};
+  std::array<VertexInputLocation, kVertexInputCount> sources{};
+  for (const kernel::xd3d::VertexElement& element : read) {
+    const auto input = std::ranges::find_if(layout.inputs, [&element](const auto& candidate) {
+      return candidate.usage == element.usage && candidate.usage_index == element.usage_index;
+    });
+    if (input == layout.inputs.end() || input->location >= kVertexInputCount) {
+      REXGPU_WARN_FIRST(8, "vertex element usage {} index {} has no location in the shader layout",
+                        static_cast<u32>(element.usage), static_cast<u32>(element.usage_index));
+      continue;
+    }
+    const u32 type = element.type;
+    const u32 stream = element.stream;
+    if (stream >= kernel::xd3d::kStreamCount || GetElementFormat(type) == nri::Format::UNKNOWN) {
+      REXGPU_WARN_FIRST(8, "vertex element type {:08X} on stream {} is not supported", type,
+                        stream);
+      continue;
+    }
+    types[input->location] = type;
+    sources[input->location] = {.declared = true,
+                                .stream = static_cast<u8>(stream),
+                                .offset = static_cast<u16>(element.offset)};
+  }
+  impl.AddDeclaration(hash, types, sources);
+
+  const u32 address =
+      device.CreateResourceHeader(sizeof(kernel::xd3d::ResourceHeader), kTypeVertexDeclaration);
+  if (address == 0) {
+    return 0;
+  }
+  const std::shared_ptr<const VertexDeclarationResource> shared = impl.GetDeclaration(hash);
+  auto resource = std::make_unique<VertexDeclarationResource>(*shared);
+  std::unique_lock registry_lock(device.registry_mutex);
+  device.declarations.insert_or_assign(address, std::move(resource));
+  return address;
+}
+
+void ShaderManager::SetShaderGPRAllocation([[maybe_unused]] u32 flags,
+                                           [[maybe_unused]] u32 vertex_count,
+                                           [[maybe_unused]] u32 pixel_count) {}
+
+Result<void> ShaderManager::OnAttachTitle() {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  if (impl.shaders == nullptr) {
+    impl.shaders = CreateShaderManagerData();
+  }
+  if (impl.pipelines == nullptr) {
+    impl.pipelines = CreatePipelineData();
+  }
+  const xenos::ShaderCache* cache = render_device.GetShaderCache();
+  if (cache == nullptr) {
+    return Err(ErrorCategory::kRuntime, "the project has no [shaders] section");
+  }
+  const xenos::ShaderLayout& layout = cache->GetLayout();
+  if (layout.constants.empty()) {
+    return Err(ErrorCategory::kRuntime, "the shader cache has no layout, build it again");
+  }
+  if (layout.constant_space != kXD3DConstantSpace) {
+    return Err(ErrorCategory::kRuntime,
+               "the shader layout does not fit the XD3D renderer. Set base to xd3d in the "
+               "layout file");
+  }
+  const bool vulkan = device.host.IsVulkan();
+  const bool built = std::ranges::any_of(cache->GetEntries(), [vulkan](const auto& entry) {
+    return (vulkan ? entry.spirv_size : entry.dxil_size) != 0;
+  });
+  if (!built) {
+    return Err(ErrorCategory::kRuntime,
+               std::format("the shader cache has no {} objects", vulkan ? "SPIR-V" : "DXIL"));
+  }
+  REX_TRY(xenos::ShaderObjects objects, vulkan ? cache->LoadSPIRV() : cache->LoadDXIL());
+  {
+    std::lock_guard shader_lock(impl.shaders->mutex);
+    impl.shaders->cache = cache;
+    impl.shaders->objects = std::move(objects);
+  }
+  return impl.StartPipelineThreads();
+}
+
+void ShaderManager::OnDetachTitle() {
+  if (GetRenderDevice().GetImpl().abandoned) {
+    return;
+  }
+  Impl& impl = GetImpl();
+  impl.StopPipelineThreads();
+  if (impl.shaders == nullptr) {
+    return;
+  }
+  std::lock_guard lock(impl.shaders->mutex);
+  impl.shaders->replaced_shaders.clear();
+  impl.shaders->project_shaders.clear();
+  impl.shaders->declarations.clear();
+  impl.shaders->missing_shaders.clear();
+  impl.shaders->objects = {};
+  impl.shaders->cache = nullptr;
+}
+
+}  // namespace rex::gpu::xd3d

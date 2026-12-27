@@ -163,7 +163,7 @@ class UISettings final : public SettingOwner {
 
 /**
  * Owns the window, the UI thread and frame loop, ImGui, the overlays, dialogs,
- * prompts and message boxes. With no host module, or one with no display, it is headless. The
+ * prompts and message boxes. With no UI host module, or one with no display, it is headless. The
  * frame loop runs, message boxes only log and prompts cancel immediately.
  *
  * Window, ImGui, overlay and dialog calls belong on the UI thread. Calls marked "any thread" are
@@ -176,7 +176,7 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
   /**
    * Reports whether there is no display. Any thread.
    *
-   * @return True with no host module or one with no display.
+   * @return True with no UI host module or one with no display.
    */
   virtual bool IsHeadless() const = 0;
 

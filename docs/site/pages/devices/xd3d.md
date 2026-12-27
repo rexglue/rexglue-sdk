@@ -1,0 +1,162 @@
+# XD3D Renderer
+
+XD3D is the Direct3D library of the Xbox 360. Its types and functions are similar to Direct3D 9 on Windows, but it is a different API. Each game that uses it contains its own copy. The XD3D renderer replaces the functions of this library. It draws each call of the game with Direct3D 12 or Vulkan and does not emulate the GPU of the console.
+
+You can change how the renderer draws. Derive from one of its classes to change the resolution of a render target, add a shader effect or replace a texture.
+
+The renderer needs the addresses of the Direct3D functions in the game and the shaders of the game. The [Xenos graphics modules](graphics.md#choosing-a-graphics-module) need neither, so use them to run a game without this work.
+
+## Setting Up the Renderer
+
+1. Find the Direct3D functions of the game with a disassembler, and add their addresses to the [`[shim]`](../reference/manifest.md#shim) table of the manifest. The following command lists the names:
+
+    ```
+    rexglue list shim --group xd3d
+    ```
+
+    ```toml
+    [shim]
+    D3DDevice_Swap = 0x82100000
+    D3DDevice_CreateTexture = 0x82100400
+    D3DDevice_GetTexture = 0
+    ```
+
+    Set a function to 0 when the game does not contain it. See [XD3D Shims](../runtime/shims.md#xd3d).
+
+2. Create the file `config/shader_layout.toml` with this line, which selects the shader layout of the renderer:
+
+    ```toml
+    base = "xd3d"
+    ```
+
+3. Add the shaders of the game to the manifest:
+
+    ```toml
+    [shaders]
+    input = "assets"
+    layout = "config/shader_layout.toml"
+    out_directory_path = "generated/shaders"
+    ```
+
+    See [Shaders](../shaders/index.md) for the requirements.
+
+4. Select the renderer in your app class:
+
+    ```cpp
+    rex::Result<void> MyApp::OnConfigure(rex::SettingsRegistry& settings) {
+      REX_TRY_VOID(TitleApp::OnConfigure(settings));
+      return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "xd3d");
+    }
+    ```
+
+5. Build and start the program. If something is missing, the game does not launch, and the [error message](#troubleshooting) names it.
+
+The renderer uses Direct3D 12 on Windows and Vulkan on other systems. The setting [`gpu.xd3d.host_api`](../app/settings.md#gpu-xd3d) selects another API.
+
+## Changing the Renderer
+
+The class `rex::gpu::xd3d::RenderDevice` represents the XD3D device of the game. It has a manager class for each area:
+
+| Class | Area |
+|---|---|
+| `StateManager` | Render states, sampler states, render targets and the bound shaders, textures and buffers |
+| `DrawManager` | Draws, clears, shader constants and full screen passes |
+| `TextureManager` | Textures, surfaces and resolves |
+| `BufferManager` | Vertex and index buffers |
+| `ShaderManager` | Shaders, vertex declarations and pipelines |
+| `QueryManager` | Occlusion queries |
+| `PresentManager` | Swaps, the window and gamma |
+
+Each function of a manager runs one Direct3D function of the game. The managers have further functions for common changes, with names that start with `Override`. The renderer calls such a function with the values it is about to use, and an override changes these values. To change the renderer, override functions in a class that derives from the manager. All other functions keep their behavior.
+
+The following example draws every surface at twice its width and height:
+
+```cpp
+#include <rex/gpu/xd3d.h>
+
+class MyTextures final : public rex::gpu::xd3d::TextureManager {
+ public:
+  using TextureManager::TextureManager;
+
+ protected:
+  void OverrideSurface(rex::gpu::xd3d::SurfaceOptions& surface) override {
+    surface.scale_x = 2.0f;
+    surface.scale_y = 2.0f;
+  }
+};
+
+class MyDevice final : public rex::gpu::xd3d::RenderDevice {
+ public:
+  MyDevice() { SetTextureManager(std::make_unique<MyTextures>(*this)); }
+};
+```
+
+A [module](../modules/creating-modules.md) makes the device available to the renderer:
+
+```cpp
+class MyDeviceModule final : public rex::Module {
+ public:
+  REX_MODULE_NAME(rex::ModuleName{"foo-device"})
+  REX_SERVES_FROM(device_, rex::gpu::xd3d::RenderDevice)
+
+ private:
+  MyDevice device_;
+};
+```
+
+Add the module to your app class in `OnRegisterModules`, and link the library of the renderer:
+
+```cmake
+target_link_libraries(mygame PRIVATE rex::gpu-xd3d)
+```
+
+An override can call the function of its base class to keep the original behavior and add to it. The header `rex/gpu/xd3d.h` documents all functions.
+
+### Common Changes
+
+| Goal | Function |
+|---|---|
+| Change the resolution, the multisampling or the host format of a surface | `TextureManager::OverrideSurface` |
+| Use another texture in place of a texture of the game | `TextureManager::GetHostTexture` |
+| Change the filter of a texture | `DrawManager::OverrideSamplerState` |
+| Change the blend, depth or raster state of a draw | `DrawManager::OverrideDrawState` |
+| Fill constants that you added to the [shader layout](../reference/shader-layout.md#shared-constants) | `DrawManager::FillSharedConstants` |
+| Draw a full screen effect | `DrawManager::DrawFullscreenPass` with a [full screen shader](../reference/shader-layout.md#full-screen-shaders) |
+| Change how a frame appears in the window | `PresentManager::OverridePresentState` |
+| Show the time that the GPU needs for a frame | `RenderDevice::GetGPUFrameTime` |
+| Name a group of commands in a GPU capture and in [Tracy](../contributing/profiling-with-tracy.md#gpu-zones) | `RenderDevice::BeginGPUEvent` |
+
+In a function that your own code calls, get the running device with `REX_XD3D_DEVICE()` from `rex/kernel/xd3d.h`. The macro returns null when no game is loaded.
+
+## Replacing XD3D Functions Without the Renderer
+
+The renderer derives from `rex::kernel::xd3d::Device`, which calls the original functions of the game. The Xenos graphics modules use this base class, so the shims do not change what they draw.
+
+To write a renderer of your own, derive from `rex::kernel::xd3d::Device` and its managers, and return the device from `GetXD3DDevice` in your [graphics module](graphics.md#writing-a-graphics-module).
+
+## Limits
+
+The renderer does not support these features:
+
+- Command callbacks
+- User clip planes for rectangles, lines and points
+- The texture formats `5_6_5`, `1_5_5_5`, `4_4_4_4`, `10_11_11`, CTX1 and DXT3A
+- Reading a render target on the CPU
+- Drawing to a mip level other than the first
+- Filling cube and volume textures with a function
+- The display settings of `gpu.xenos`, such as the aspect ratio
+
+The renderer reads the memory of a texture again when the game unlocks it. If the game writes to a texture without a call to Direct3D, call `TextureManager::RefreshTexture`.
+
+## Troubleshooting
+
+| Error message | Solution |
+|---|---|
+| `the XD3D renderer needs the address of ... in [shim]` | Add the address of the function to `[shim]`, or 0 if the game does not contain it. |
+| `the XD3D renderer needs ... in [xd3d]` | The SDK does not know the Direct3D version of the game. Set the offset in the [`[xd3d]`](../reference/manifest.md#xd3d) table. |
+| `the project has no [shaders] section` | Add the section to the manifest and build again. |
+| `the shader layout does not fit the XD3D renderer` | Set `base = "xd3d"` in the layout file. |
+| `shader ... is not in the shader cache` in the log | The game uses a shader that `shadergen` did not find or refused. See [Shaders](../shaders/index.md#troubleshooting). |
+| `more than one module provides an XD3D renderer` | Register only one module that lists `rex::gpu::xd3d::RenderDevice`. |
+| `Direct3D function ... was called and the project lists no address for it in [shim]` in the log | Add the address of the function to `[shim]`. |
+| `The XD3D renderer did not stop` in the log | A thread of the game did not end when the game was unloaded. Restart the program before you load another game. |

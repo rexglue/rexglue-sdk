@@ -1,0 +1,625 @@
+/**
+ * @file        gpu/xd3d/pipeline.cpp
+ * @brief       Pipeline keys, the pipeline cache, its workers and its files
+ *
+ * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
+ *              All rights reserved.
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <filesystem>
+#include <format>
+#include <system_error>
+#include <thread>
+
+#include <rex/hash.h>
+#include <rex/kernel/title_runtime.h>
+#include <rex/logging/log_category.h>
+#include <rex/path_settings.h>
+#include <rex/platform/file.h>
+#include <rex/platform/thread.h>
+
+#include "gpu/xd3d/device_state.h"
+#include "xenos/raster_state.h"
+
+namespace rex::gpu::xd3d {
+
+namespace {
+
+constexpr u32 kPipelineListMagic = 0x4C504452;
+constexpr auto kSaveInterval = std::chrono::seconds(10);
+constexpr const char* kVulkanCacheFile = "vulkan_pipeline_cache.bin";
+
+struct KeyEqual {
+  bool operator()(const PipelineKey& a, const PipelineKey& b) const {
+    return std::ranges::equal(std::as_bytes(std::span(&a, 1)), std::as_bytes(std::span(&b, 1)));
+  }
+};
+
+struct PipelineListHeader {
+  u32 magic;
+  u32 version;
+  u32 key_size;
+  u32 declaration_count;
+  u64 shader_cache_hash;
+  u32 key_count;
+  u32 reserved;
+};
+
+struct PipelineListDeclaration {
+  u64 hash;
+  std::array<u32, kVertexInputCount> types;
+  std::array<VertexInputLocation, kVertexInputCount> sources;
+};
+static_assert(std::is_trivially_copyable_v<PipelineListDeclaration>);
+
+}  // namespace
+
+struct PipelineData {
+  // Guards the map, the queues and dirty.
+  std::mutex mutex;
+  std::condition_variable_any wake;
+  std::unordered_map<PipelineKey, NRIPtr<nri::Pipeline>, rex::XXHasher<PipelineKey>, KeyEqual>
+      pipelines;
+  std::deque<PipelineKey> saved_keys;
+  std::deque<PipelineKey> requested_keys;
+  NRIPtr<nri::PipelineCache> cache;
+  std::filesystem::path folder;
+  u32 title_id = 0;
+  u64 shader_cache_hash = 0;
+  bool dirty = false;
+  std::chrono::steady_clock::time_point last_save;
+  // The last member, to join the threads before the members they read are destroyed.
+  std::vector<std::jthread> workers;
+};
+
+void DataDeleter::operator()(PipelineData* manager_data) const {
+  delete manager_data;
+}
+
+DataPtr<PipelineData> CreatePipelineData() {
+  return DataPtr<PipelineData>(new PipelineData());
+}
+
+namespace {
+
+std::filesystem::path GetPipelineListPath(const PipelineData& manager_data) {
+  return manager_data.folder / std::format("{:08X}_pipelines.bin", manager_data.title_id);
+}
+
+template <typename Shaders>
+NRIPtr<nri::Pipeline> BuildPipeline(HostDevice& host, Shaders& shaders,
+                                    const PipelineData& manager_data, const PipelineKey& key) {
+  const std::shared_ptr<const VertexDeclarationResource> declaration =
+      shaders.GetDeclaration(key.declaration);
+  if (declaration == nullptr) {
+    return nullptr;
+  }
+  std::array<nri::ShaderDesc, 3> stages{};
+  u32 stage_count = 0;
+  const auto add_stage = [&](nri::StageBits stage, std::span<const u8> bytes) {
+    stages[stage_count++] = MakeShaderDesc(stage, bytes);
+  };
+  const std::span<const u8> vertex = shaders.GetBytecode(key.vertex_shader, true);
+  if (vertex.empty()) {
+    return nullptr;
+  }
+  add_stage(nri::StageBits::VERTEX_SHADER, vertex);
+  const bool points = key.topology == nri::Topology::POINT_LIST;
+  if (key.rectangle_list || key.clip_planes || (points && host.HasGeometryShader())) {
+    const std::span<const u8> geometry =
+        shaders.GetBytecode(key.rectangle_list ? xenos::kRectangleGeometryShaderHash
+                            : key.clip_planes  ? xenos::kClipPlaneGeometryShaderHash
+                                               : xenos::kPointGeometryShaderHash,
+                            true);
+    if (!geometry.empty()) {
+      add_stage(nri::StageBits::GEOMETRY_SHADER, geometry);
+    } else if (key.rectangle_list || key.clip_planes) {
+      return nullptr;
+    }
+  }
+  if (key.pixel_shader != 0) {
+    const std::span<const u8> pixel = shaders.GetBytecode(key.pixel_shader, key.alpha_test);
+    if (pixel.empty()) {
+      return nullptr;
+    }
+    add_stage(nri::StageBits::FRAGMENT_SHADER, pixel);
+  }
+
+  std::vector<nri::VertexAttributeDesc> attributes = declaration->attributes;
+  std::array<nri::VertexStreamDesc, kernel::xd3d::kStreamCount> streams{};
+  std::array<u8, kernel::xd3d::kStreamCount> stream_of_slot{};
+  u8 stream_count = 0;
+  for (nri::VertexAttributeDesc& attribute : attributes) {
+    const u32 slot = attribute.streamIndex;
+    if (slot >= kernel::xd3d::kStreamCount) {
+      return nullptr;
+    }
+    if (stream_of_slot[slot] == 0) {
+      streams[stream_count] = {.bindingSlot = static_cast<u16>(slot),
+                               .stepRate = nri::VertexStreamStepRate::PER_VERTEX,
+                               .stride = key.vertex_strides[slot]};
+      stream_of_slot[slot] = ++stream_count;
+    }
+    attribute.streamIndex = static_cast<u16>(stream_of_slot[slot] - 1);
+  }
+  const nri::VertexInputDesc vertex_input{.attributes = attributes.data(),
+                                          .attributeNum = static_cast<u8>(attributes.size()),
+                                          .streams = streams.data(),
+                                          .streamNum = stream_count};
+  const nri::MultisampleDesc multisample{.sampleMask = nri::ALL,
+                                         .sampleNum = key.sample_count,
+                                         .alphaToCoverage = key.alpha_to_coverage,
+                                         .sampleLocations = {}};
+
+  std::array<nri::ColorAttachmentDesc, kernel::xd3d::kRenderTargetCount> colors{};
+  u32 color_count = 0;
+  while (color_count < kernel::xd3d::kRenderTargetCount &&
+         key.color_formats[color_count] != nri::Format::UNKNOWN) {
+    const BlendKey& blend = key.blend[color_count];
+    colors[color_count] = {
+        .format = key.color_formats[color_count],
+        .colorBlend = {blend.source, blend.destination, blend.op},
+        .alphaBlend = {blend.source_alpha, blend.destination_alpha, blend.op_alpha},
+        .colorWriteMask = static_cast<nri::ColorWriteBits>(blend.write_mask),
+        .blendEnabled = blend.enable};
+    ++color_count;
+  }
+
+  nri::GraphicsPipelineDesc desc{};
+  desc.pipelineLayout = &host.GetPipelineLayout();
+  desc.vertexInput = &vertex_input;
+  desc.multisample = &multisample;
+  desc.shaders = stages.data();
+  desc.shaderNum = stage_count;
+  desc.cache = manager_data.cache.get();
+  desc.inputAssembly.topology = key.topology;
+  if (key.topology == nri::Topology::LINE_STRIP || key.topology == nri::Topology::TRIANGLE_STRIP) {
+    desc.inputAssembly.primitiveRestart = nri::PrimitiveRestart::INDICES_UINT16;
+  }
+  desc.rasterization.depthBias.constant = static_cast<f32>(key.depth_bias);
+  desc.rasterization.depthBias.slope = key.depth_bias_slope;
+  desc.rasterization.fillMode = key.fill_mode;
+  desc.rasterization.cullMode = key.cull_mode;
+  desc.rasterization.frontCounterClockwise = key.front_counter_clockwise;
+
+  nri::OutputMergerDesc& output = desc.outputMerger;
+  if (color_count != 0) {
+    output.colors = colors.data();
+    output.colorNum = color_count;
+  }
+  output.depthStencilFormat = key.depth_format;
+  if (key.depth_test) {
+    output.depth.compareOp = key.depth_function;
+    output.depth.write = key.depth_write;
+  }
+  if (key.stencil_test) {
+    output.stencil.front = {.compareOp = key.stencil_function,
+                            .failOp = key.stencil_fail,
+                            .passOp = key.stencil_pass,
+                            .depthFailOp = key.stencil_depth_fail,
+                            .writeMask = key.stencil_write_mask,
+                            .compareMask = key.stencil_read_mask};
+    output.stencil.back = output.stencil.front;
+    if (key.stencil_two_sided) {
+      output.stencil.back.compareOp = key.back_stencil_function;
+      output.stencil.back.failOp = key.back_stencil_fail;
+      output.stencil.back.passOp = key.back_stencil_pass;
+      output.stencil.back.depthFailOp = key.back_stencil_depth_fail;
+    }
+  }
+  return host.CreatePipeline(
+      desc, std::format("{:016X} {:016X}", u64{key.vertex_shader}, u64{key.pixel_shader}));
+}
+
+template <typename Shaders>
+Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
+                              std::span<const std::byte> list) {
+  PipelineListHeader header;
+  if (list.size() < sizeof(header)) {
+    return Err(ErrorCategory::kFormat, "the pipeline list is too short");
+  }
+  std::memcpy(&header, list.data(), sizeof(header));
+  if (header.magic != kPipelineListMagic || header.version != kPipelineKeyVersion ||
+      header.key_size != sizeof(PipelineKey) ||
+      header.shader_cache_hash != manager_data.shader_cache_hash) {
+    return Err(ErrorCategory::kFormat,
+               "the pipeline list was saved by another version of the renderer or for another "
+               "shader cache");
+  }
+  const u64 size = sizeof(header) +
+                   u64{header.declaration_count} * sizeof(PipelineListDeclaration) +
+                   u64{header.key_count} * sizeof(PipelineKey);
+  if (list.size() != size) {
+    return Err(ErrorCategory::kFormat, "the pipeline list has the wrong size");
+  }
+  const std::byte* at = list.data() + sizeof(header);
+  for (u32 i = 0; i < header.declaration_count; ++i, at += sizeof(PipelineListDeclaration)) {
+    PipelineListDeclaration declaration;
+    std::memcpy(&declaration, at, sizeof(declaration));
+    shaders.AddDeclaration(declaration.hash, declaration.types, declaration.sources);
+  }
+  {
+    std::lock_guard lock(manager_data.mutex);
+    for (u32 i = 0; i < header.key_count; ++i, at += sizeof(PipelineKey)) {
+      PipelineKey key;
+      std::memcpy(&key, at, sizeof(key));
+      manager_data.saved_keys.push_back(key);
+    }
+  }
+  manager_data.wake.notify_all();
+  return Ok();
+}
+
+template <typename Shaders>
+void WritePipelineFiles(PipelineData& manager_data, Shaders& shaders) {
+  if (manager_data.folder.empty()) {
+    return;
+  }
+  std::vector<PipelineKey> keys;
+  {
+    std::lock_guard lock(manager_data.mutex);
+    for (const auto& [key, pipeline] : manager_data.pipelines) {
+      if (pipeline != nullptr) {
+        keys.push_back(key);
+      }
+    }
+    for (const PipelineKey& key : manager_data.saved_keys) {
+      if (!manager_data.pipelines.contains(key)) {
+        keys.push_back(key);
+      }
+    }
+    manager_data.dirty = false;
+  }
+  std::unordered_map<u64, PipelineListDeclaration> declarations;
+  for (const PipelineKey& key : keys) {
+    const u64 hash = key.declaration;
+    if (declarations.contains(hash)) {
+      continue;
+    }
+    if (const auto declaration = shaders.GetDeclaration(hash)) {
+      declarations.emplace(
+          hash, PipelineListDeclaration{
+                    .hash = hash, .types = declaration->types, .sources = declaration->sources});
+    }
+  }
+  const PipelineListHeader header{.magic = kPipelineListMagic,
+                                  .version = kPipelineKeyVersion,
+                                  .key_size = sizeof(PipelineKey),
+                                  .declaration_count = static_cast<u32>(declarations.size()),
+                                  .shader_cache_hash = manager_data.shader_cache_hash,
+                                  .key_count = static_cast<u32>(keys.size()),
+                                  .reserved = 0};
+  std::vector<u8> data;
+  const auto append = [&data](const void* source, size_t size) {
+    const auto* bytes = static_cast<const u8*>(source);
+    data.insert(data.end(), bytes, bytes + size);
+  };
+  append(&header, sizeof(header));
+  for (const auto& [hash, declaration] : declarations) {
+    append(&declaration, sizeof(declaration));
+  }
+  append(keys.data(), keys.size() * sizeof(PipelineKey));
+  if (const Result<void> written =
+          rex::platform::WriteHostFile(GetPipelineListPath(manager_data), data);
+      !written) {
+    REXGPU_WARN("The pipeline list was not written, {}", written.error().message);
+  }
+
+  if (manager_data.cache == nullptr) {
+    return;
+  }
+  u64 size = 0;
+  if (GetNRI().GetPipelineCacheData(*manager_data.cache, nullptr, size) != nri::Result::SUCCESS) {
+    return;
+  }
+  std::vector<u8> blob(size);
+  if (GetNRI().GetPipelineCacheData(*manager_data.cache, blob.data(), size) !=
+      nri::Result::SUCCESS) {
+    return;
+  }
+  blob.resize(size);
+  if (const Result<void> written =
+          rex::platform::WriteHostFile(manager_data.folder / kVulkanCacheFile, blob);
+      !written) {
+    REXGPU_WARN("The Vulkan pipeline cache was not written, {}", written.error().message);
+  }
+}
+
+}  // namespace
+
+Result<void> ShaderManager::Impl::StartPipelineThreads() {
+  if (pipelines == nullptr) {
+    pipelines = CreatePipelineData();
+  }
+  StopPipelineThreads();
+  RenderDevice& device = owner.GetRenderDevice();
+  HostDevice& host = device.GetImpl().host;
+  PipelineData& manager_data = *pipelines;
+
+  const xenos::ShaderCache* cache = device.GetShaderCache();
+  std::vector<u64> hashes;
+  if (cache != nullptr) {
+    for (const xenos::ShaderCacheEntry& entry : cache->GetEntries()) {
+      hashes.push_back(entry.hash);
+    }
+  }
+  manager_data.shader_cache_hash = HashXXH3(
+      std::span<const u8>(reinterpret_cast<const u8*>(hashes.data()), hashes.size() * sizeof(u64)));
+  const std::filesystem::path& root = REX_PATHS().cache_root.Get();
+  manager_data.folder = root.empty() ? std::filesystem::path() : root / "xd3d";
+  const kernel::TitleRuntime* runtime = kernel::GetProcessRuntime();
+  manager_data.title_id = runtime != nullptr ? runtime->GetTitleID() : 0;
+  manager_data.last_save = std::chrono::steady_clock::now();
+  manager_data.dirty = false;
+
+  if (host.IsVulkan()) {
+    std::vector<u8> blob;
+    if (!manager_data.folder.empty()) {
+      if (auto read = rex::platform::ReadHostFile(manager_data.folder / kVulkanCacheFile)) {
+        blob = std::move(*read);
+      }
+    }
+    const auto create = [&](std::span<const u8> data) {
+      nri::PipelineCache* created = nullptr;
+      const nri::PipelineCacheDesc desc{.data = data.empty() ? nullptr : data.data(),
+                                        .size = data.size()};
+      if (GetNRI().CreatePipelineCache(host.Get(), desc, created) == nri::Result::SUCCESS) {
+        manager_data.cache.reset(created);
+      }
+    };
+    create(blob);
+    if (manager_data.cache == nullptr && !blob.empty()) {
+      create({});
+    }
+  }
+
+  if (!manager_data.folder.empty()) {
+    const std::filesystem::path path = GetPipelineListPath(manager_data);
+    if (auto read = rex::platform::ReadHostFile(path)) {
+      if (const Result<void> result =
+              ReadPipelineList(manager_data, *this, std::as_bytes(std::span<const u8>(*read)));
+          !result) {
+        REXGPU_INFO("The saved pipeline list was removed, {}", result.error().message);
+        std::error_code error;
+        std::filesystem::remove(path, error);
+      }
+    }
+  }
+
+  const u32 count = std::max(rex::platform::GetLogicalProcessorCount() * 2 / 3, 1u);
+  for (u32 i = 0; i < count; ++i) {
+    manager_data.workers.push_back(rex::platform::Spawn(
+        "xd3d pipelines", [this, &manager_data, &host](const std::stop_token& stop) {
+          rex::platform::SetCurrentThreadPriority(rex::platform::ThreadPriority::kLowest);
+          std::unique_lock lock(manager_data.mutex);
+          while (manager_data.wake.wait(lock, stop, [&manager_data] {
+            return !manager_data.saved_keys.empty() || !manager_data.requested_keys.empty();
+          })) {
+            std::deque<PipelineKey>& queue = manager_data.saved_keys.empty()
+                                                 ? manager_data.requested_keys
+                                                 : manager_data.saved_keys;
+            const PipelineKey key = queue.front();
+            queue.pop_front();
+            if (manager_data.pipelines.contains(key)) {
+              continue;
+            }
+            lock.unlock();
+            NRIPtr<nri::Pipeline> built = BuildPipeline(host, *this, manager_data, key);
+            lock.lock();
+            if (built != nullptr &&
+                manager_data.pipelines.try_emplace(key, std::move(built)).second) {
+              manager_data.dirty = true;
+            }
+          }
+        }));
+  }
+  return Ok();
+}
+
+const nri::Pipeline* ShaderManager::Impl::GetPipeline(const PipelineKey& key) {
+  if (pipelines == nullptr) {
+    return nullptr;
+  }
+  PipelineData& manager_data = *pipelines;
+  {
+    std::lock_guard lock(manager_data.mutex);
+    if (const auto found = manager_data.pipelines.find(key);
+        found != manager_data.pipelines.end()) {
+      return found->second.get();
+    }
+  }
+  NRIPtr<nri::Pipeline> built =
+      BuildPipeline(owner.GetRenderDevice().GetImpl().host, *this, manager_data, key);
+  std::lock_guard lock(manager_data.mutex);
+  const auto [entry, inserted] = manager_data.pipelines.try_emplace(key, std::move(built));
+  if (inserted) {
+    if (entry->second != nullptr) {
+      manager_data.dirty = true;
+    } else {
+      REXGPU_ERROR(
+          "Creating the pipeline of vertex shader {:016X} and pixel shader {:016X} failed, "
+          "draws with it are skipped",
+          u64{key.vertex_shader}, u64{key.pixel_shader});
+    }
+  }
+  return entry->second.get();
+}
+
+void ShaderManager::Impl::SavePipelines() {
+  if (pipelines == nullptr) {
+    return;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  {
+    std::lock_guard lock(pipelines->mutex);
+    if (!pipelines->dirty || now - pipelines->last_save < kSaveInterval) {
+      return;
+    }
+  }
+  pipelines->last_save = now;
+  WritePipelineFiles(*pipelines, *this);
+}
+
+void ShaderManager::Impl::StopPipelineThreads() {
+  if (pipelines == nullptr) {
+    return;
+  }
+  PipelineData& manager_data = *pipelines;
+  for (std::jthread& worker : manager_data.workers) {
+    worker.request_stop();
+  }
+  manager_data.workers.clear();
+  if (manager_data.dirty) {
+    WritePipelineFiles(manager_data, *this);
+  }
+  manager_data.saved_keys.clear();
+  manager_data.requested_keys.clear();
+  manager_data.pipelines.clear();
+  manager_data.cache.reset();
+}
+
+PipelineKey ShaderManager::Impl::MakePipelineKey(const DrawCallState& state,
+                                                 const VertexDeclarationResource& declaration,
+                                                 const PipelineDrawInfo& draw_info) {
+  PipelineKey key;
+  key.vertex_shader = state.vertex_shader;
+  key.pixel_shader = state.pixel_shader;
+  key.declaration = declaration.hash;
+  key.rectangle_list = draw_info.rectangle_list;
+  key.clip_planes = draw_info.clip_planes;
+  key.topology = draw_info.topology;
+  key.sample_count = draw_info.sample_count;
+  key.alpha_test = state.alpha_test;
+  key.alpha_to_coverage = state.alpha_to_coverage;
+  for (const nri::VertexAttributeDesc& attribute : declaration.attributes) {
+    const u32 slot = attribute.streamIndex;
+    if (slot < kernel::xd3d::kStreamCount) {
+      key.vertex_strides[slot] = static_cast<u16>(draw_info.strides[slot]);
+    }
+  }
+
+  const bool polygonal = draw_info.topology == nri::Topology::TRIANGLE_LIST ||
+                         draw_info.topology == nri::Topology::TRIANGLE_STRIP;
+  if (polygonal && !draw_info.rectangle_list) {
+    key.cull_mode = state.cull_back    ? nri::CullMode::BACK
+                    : state.cull_front ? nri::CullMode::FRONT
+                                       : nri::CullMode::NONE;
+    key.front_counter_clockwise = !state.front_clockwise;
+    key.fill_mode = state.wireframe ? nri::FillMode::WIREFRAME : nri::FillMode::SOLID;
+  }
+
+  for (u32 i = 0; i < kernel::xd3d::kRenderTargetCount; ++i) {
+    key.color_formats[i] = draw_info.colors[i];
+    BlendKey blend;
+    if (draw_info.colors[i] != nri::Format::UNKNOWN) {
+      const BlendState& source = state.blend[i];
+      blend.write_mask = source.write_mask;
+      blend.enable = source.enable;
+      if (source.enable) {
+        blend.op = GetNRIBlendOp(source.op);
+        blend.op_alpha = GetNRIBlendOp(source.op_alpha);
+        if (xenos::IsBlendMinMax(source.op)) {
+          blend.destination = nri::BlendFactor::ONE;
+        } else {
+          blend.source = GetNRIBlendFactor(source.source);
+          blend.destination = GetNRIBlendFactor(source.destination);
+        }
+        if (xenos::IsBlendMinMax(source.op_alpha)) {
+          blend.destination_alpha = nri::BlendFactor::ONE;
+        } else {
+          blend.source_alpha = GetNRIBlendFactor(xenos::GetAlphaSlotFactor(source.source_alpha));
+          blend.destination_alpha =
+              GetNRIBlendFactor(xenos::GetAlphaSlotFactor(source.destination_alpha));
+        }
+      }
+    }
+    key.blend[i] = blend;
+  }
+
+  key.depth_format = draw_info.depth;
+  const bool depth = draw_info.depth != nri::Format::UNKNOWN;
+  key.depth_test = depth && state.depth_test;
+  key.depth_write = key.depth_test && state.depth_write;
+  key.depth_function =
+      key.depth_test ? GetNRICompareOp(state.depth_function) : nri::CompareOp::ALWAYS;
+  if (depth) {
+    const auto format = draw_info.depth == nri::Format::D32_SFLOAT ||
+                                draw_info.depth == nri::Format::D32_SFLOAT_S8_UINT
+                            ? xenos::DepthRenderTargetFormat::kD24FS8
+                            : xenos::DepthRenderTargetFormat::kD24S8;
+    key.depth_bias = draw_state::GetD3D10IntegerPolygonOffset(format, state.depth_bias);
+    key.depth_bias_slope = state.depth_bias_slope;
+  }
+  key.stencil_test = depth && state.stencil_test;
+  if (key.stencil_test) {
+    const StencilFace& front = state.stencil_front;
+    const StencilFace& back = state.stencil_back;
+    key.stencil_function = GetNRICompareOp(front.function);
+    key.stencil_fail = GetNRIStencilOp(front.fail);
+    key.stencil_depth_fail = GetNRIStencilOp(front.depth_fail);
+    key.stencil_pass = GetNRIStencilOp(front.pass);
+    key.back_stencil_function = GetNRICompareOp(back.function);
+    key.back_stencil_fail = GetNRIStencilOp(back.fail);
+    key.back_stencil_depth_fail = GetNRIStencilOp(back.depth_fail);
+    key.back_stencil_pass = GetNRIStencilOp(back.pass);
+    key.stencil_two_sided = front.function != back.function || front.fail != back.fail ||
+                            front.depth_fail != back.depth_fail || front.pass != back.pass;
+    key.stencil_read_mask = state.stencil_read_mask;
+    key.stencil_write_mask = state.stencil_write_mask;
+  }
+  return key;
+}
+
+void ShaderManager::PreparePipeline(const PipelineRequest& request) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  if (!device.IsRunning() || impl.pipelines == nullptr || request.state.vertex_shader == 0) {
+    return;
+  }
+  const VertexDeclarationResource* declaration = device.FindDeclaration(request.declaration);
+  if (declaration == nullptr) {
+    return;
+  }
+  Impl::PipelineDrawInfo draw_info;
+  if (!GetDirectTopology(request.primitive, draw_info.topology)) {
+    draw_info.topology = GetListTopology(request.primitive);
+  }
+  draw_info.rectangle_list = request.primitive == xenos::PrimitiveType::kRectangleList;
+  draw_info.strides = request.strides;
+  for (u32 i = 0; i < kernel::xd3d::kRenderTargetCount; ++i) {
+    if (request.render_target_formats[i] != HostFormat::kUnknown) {
+      draw_info.colors[i] = GetNRIFormat(request.render_target_formats[i]);
+    }
+  }
+  if (request.depth_format != HostFormat::kUnknown) {
+    draw_info.depth = GetNRIFormat(request.depth_format);
+  }
+  draw_info.sample_count = static_cast<u8>(request.sample_count);
+  const PipelineKey key = Impl::MakePipelineKey(request.state, *declaration, draw_info);
+  {
+    std::lock_guard queue_lock(impl.pipelines->mutex);
+    impl.pipelines->requested_keys.push_back(key);
+  }
+  impl.pipelines->wake.notify_one();
+}
+
+Result<void> ShaderManager::PreparePipelines(std::span<const std::byte> list) {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  if (!device.IsRunning() || impl.pipelines == nullptr) {
+    return Err(ErrorCategory::kRuntime, "PreparePipelines works only while a title is loaded");
+  }
+  return ReadPipelineList(*impl.pipelines, impl, list);
+}
+
+}  // namespace rex::gpu::xd3d
