@@ -641,6 +641,15 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
     if (list == nullptr || targets.GetFirstTarget() == nullptr || !BindTargets(*list, targets)) {
       return false;
     }
+    if (reopened()) {
+      for (u32 slot = 0; slot < kernel::xd3d::kStreamCount; ++slot) {
+        const StateManager::Impl::Stream& stream = states.streams[slot];
+        if (input.streams[slot].buffer.buffer != nullptr &&
+            input.streams[slot].buffer.buffer != draw.vertices.buffer.buffer) {
+          input.streams[slot] = buffers.GetVertexBinding(stream.buffer, stream.offset);
+        }
+      }
+    }
 
     const DrawCallState::HostViewport& viewport = state.viewport;
     const i32 scissor_width = std::max(viewport.scissor_right - viewport.scissor_left, 0);
