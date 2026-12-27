@@ -32,14 +32,17 @@
 #include <rex/gpu/graphics_system.h>
 #include <rex/guest.h>
 #include <rex/kernel/xd3d.h>
+#include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
 #include <rex/kernel/shim.h>
+#include <rex/kernel/thread_state.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/module.h>
 #include <rex/platform/thread.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/image.h>
+#include <rex/ppc/recompiled_code.h>
 #include <rex/settings_registry.h>
 #include <rex/title.h>
 #include <rex/xenos/format.h>
@@ -49,6 +52,7 @@
 
 #include "codegen/tool_runtime.h"
 #include "gpu/vulkan_test_device.h"
+#include "kernel/test_access.h"
 #include "kernel/title_fixture.h"
 #include "kernel/title_image.h"
 #include "shadergen/shader_binding_layout.h"
@@ -336,6 +340,8 @@ class XD3DRendererFixture {
 
   rex::VideoMode video_mode{}; /**< The video mode of the next attach. */
 
+  rex::kernel::TitleRuntime& GetRuntime() const { return tool_->GetRuntime(); }
+
   rex::gpu::IGraphicsDriver* GetDriver() const { return app_.GetDriver(); }
 
   rex::Result<void> Attach(const XD3DTitleImage& library) { return Attach(device_, library); }
@@ -526,6 +532,7 @@ class FramePresentManager final : public xd3d::PresentManager {
   xd3d::HostTexture* other = nullptr;
   int frames = 0;
   int gamma_calls = 0;
+  const xd3d::HostTexture* given = nullptr;
 
  protected:
   std::optional<rex::f32> GetPictureAspect() override {
@@ -540,6 +547,7 @@ class FramePresentManager final : public xd3d::PresentManager {
   }
   void ShowFrame(xd3d::HostTexture& frame) override {
     ++frames;
+    given = &frame;
     if (show == Show::kFrame) {
       xd3d::PresentManager::ShowFrame(frame);
     } else if (show == Show::kOther) {
@@ -742,6 +750,79 @@ void ResolveTarget(xd3d::RenderDevice& device, rex::u32 texture,
 
 bool Contains(const rex::Result<void>& result, std::string_view text) {
   return !result && result.error().message.find(text) != std::string::npos;
+}
+
+int g_ownership_calls = 0;
+std::vector<rex::u32> g_callback_contexts;
+
+REX_FUNC(OriginalSetup) {
+  ctx.r3.u64 = 1;
+}
+
+REX_FUNC(OriginalOwnership) {
+  ++g_ownership_calls;
+}
+
+REX_FUNC(RecordCallbackContext) {
+  g_callback_contexts.push_back(ctx.r3.u32);
+}
+
+const rex::ppc::PPCOriginalFunction kSetupOriginals[] = {
+    {"D3D__XenonGpu_Initialize", OriginalSetup},
+    {"D3D__InitializePresentationParameters", OriginalSetup},
+    {"D3D__InitializeApiState", OriginalSetup},
+    {"D3DDevice_AcquireThreadOwnership", OriginalOwnership},
+    {"D3DDevice_ReleaseThreadOwnership", OriginalOwnership},
+    {nullptr, nullptr},
+};
+
+// A title whose setup functions do nothing, so InitializeHardwareDevice succeeds.
+struct SetupTitleImage : XD3DTitleImage {
+  SetupTitleImage() {
+    values.insert(values.end() - 1, {"xd3d.ring_buffer_offset", 0x30});
+    image.shim_values = values.data();
+    image.shim_originals = kSetupOriginals;
+  }
+};
+
+// Binds the state of a title thread to the calling thread, which can then call title functions.
+class TitleThread {
+ public:
+  TitleThread(rex::kernel::TitleRuntime& runtime, rex::kernel::GuestMemory& memory)
+      : state_(0, AllocateStack(memory), 0, &rex::kernel::GetAddressSpace(runtime), &runtime),
+        previous_(rex::kernel::ThreadState::Get()) {
+    rex::kernel::ThreadState::Bind(&state_);
+  }
+
+  ~TitleThread() { rex::kernel::ThreadState::Bind(previous_); }
+
+ private:
+  static rex::u32 AllocateStack(rex::kernel::GuestMemory& memory) {
+    const rex::Result<rex::u32> stack =
+        memory.Allocate(0x10000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+    REQUIRE(stack);
+    return *stack + 0xF000;
+  }
+
+  rex::kernel::ThreadState state_;
+  rex::kernel::ThreadState* previous_;
+};
+
+class UninitializeCountingRenderDevice final : public xd3d::RenderDevice {
+ public:
+  void UninitializeDevice() override {
+    ++uninitialized;
+    xd3d::RenderDevice::UninitializeDevice();
+  }
+
+  int uninitialized = 0;
+};
+
+void AllocateDevice(xd3d::RenderDevice& device) {
+  const rex::Result<rex::u32> address =
+      device.GetMemory().Allocate(0x4000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(address);
+  device.SetDeviceAddress(*address);
 }
 
 }  // namespace
@@ -1674,4 +1755,89 @@ REX_TEST_CASE("an XD3D surface keeps the EDRAM base and the exponent bias of the
   CreateSurfaceOf(device, kWidth, kHeight);
   CHECK(device.texture_manager->edram_base == 0);
   CHECK(device.texture_manager->exponent_bias == 0);
+}
+
+REX_TEST_CASE("the XD3D renderer counts the references of its device", "[gpu]") {
+  UninitializeCountingRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const SetupTitleImage library;
+  renderer.RequireAttach(library);
+  AllocateDevice(device);
+  const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
+  REQUIRE(device.InitializeHardwareDevice(nullptr) == 1);
+
+  CHECK(device.AddReference() == 2);
+  CHECK(device.ReleaseReference() == 1);
+  CHECK(device.uninitialized == 0);
+  CHECK(device.ReleaseReference() == 0);
+  CHECK(device.ReleaseReference() == 0);
+  CHECK(device.uninitialized == 1);
+}
+
+REX_TEST_CASE("a failed XD3D hardware initialization leaves one reference to release", "[gpu]") {
+  UninitializeCountingRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
+  REQUIRE(device.InitializeHardwareDevice(nullptr) == 0);
+
+  CHECK(device.ReleaseReference() == 0);
+  CHECK(device.uninitialized == 1);
+}
+
+REX_TEST_CASE("the XD3D renderer does not call the thread ownership functions", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const SetupTitleImage library;
+  renderer.RequireAttach(library);
+  const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
+  g_ownership_calls = 0;
+
+  device.AcquireThreadOwnership();
+  device.ReleaseThreadOwnership();
+
+  CHECK(g_ownership_calls == 0);
+}
+
+REX_TEST_CASE("XD3D Present shows the back buffer and counts one swap", "[gpu]") {
+  FrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const SetupTitleImage library;
+  renderer.RequireAttach(library);
+  AllocateDevice(device);
+  const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
+  const rex::u32 back_buffer = BindTarget(device);
+  REQUIRE(device.InitializeHardwareDevice(nullptr) == 1);
+  FramePresentManager& present = *device.present_manager;
+  present.SetPresentationInterval(kImmediate);
+  BindTarget(device);
+  device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFF00FF00, 1.0, 0, 0);
+
+  present.Present();
+
+  CHECK(present.GetSwapCount() == 1);
+  CHECK(present.frames == 1);
+  CHECK(present.given == device.GetTextureManager().GetHostTexture(back_buffer));
+}
+
+REX_TEST_CASE("an XD3D command callback runs once with its context", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
+  rex::kernel::FunctionDispatcher& dispatcher =
+      rex::kernel::GetFunctionDispatcher(renderer.GetRuntime());
+  constexpr rex::u32 kCodeBase = 0x8F000000;
+  REQUIRE(dispatcher.InitializeFunctionTable(kCodeBase, 0x10000, kCodeBase, 0x100000,
+                                             /*is_entrypoint=*/true));
+  const rex::u32 callback = dispatcher.AllocateThunk(&RecordCallbackContext, 0);
+  REQUIRE(callback != 0);
+  g_callback_contexts.clear();
+
+  device.GetPresentManager().InsertCallback(1, callback, 0x1234);
+  device.GetPresentManager().InsertCallback(1, 0, 0x5678);
+
+  CHECK(g_callback_contexts == std::vector<rex::u32>{0x1234});
 }

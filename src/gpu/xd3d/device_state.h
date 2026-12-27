@@ -329,6 +329,8 @@ struct RenderDevice::Impl {
   const GraphicsSettings* graphics = nullptr;
   const XD3DSettings* settings = nullptr;
   std::atomic<bool> stopped{true};
+  std::atomic<u32> references{0};
+  std::atomic<u32> back_buffer{0};
   bool abandoned = false;  // a stopped thread held the mutex, nothing is destroyed
   std::unique_ptr<kernel::GuestAllocator> heap;
   std::shared_mutex registry_mutex;

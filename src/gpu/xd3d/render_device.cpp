@@ -421,9 +421,16 @@ i32 RenderDevice::InitializeHardwareDevice(
       GetPresentManager().GetImpl().UpdateFrameSize(false);
     }
   }
+  GetImpl().references = 1;
   if (const Result<void> result = InitializeWithoutRing(parameters); !result) {
     REXGPU_ERROR("{}", result.error().message);
     return 0;
+  }
+  Impl& impl = GetImpl();
+  {
+    // The setup of the title binds its back buffer as the first render target.
+    std::lock_guard lock(impl.mutex);
+    impl.back_buffer = GetStateManager().GetImpl().targets[0];
   }
   return 1;
 }
@@ -434,6 +441,7 @@ void RenderDevice::UninitializeDevice() {
   if (const Result<void> result = SetGlobalDevice(0); !result) {
     REXGPU_ERROR("{}", result.error().message);
   }
+  GetImpl().back_buffer = 0;
   SetDeviceAddress(0);
 }
 
@@ -448,6 +456,24 @@ i32 RenderDevice::Reset(MappedPtr<const kernel::xd3d::PresentParameters> paramet
     GetStateManager().GetImpl().SetDefaultViewport();
   }
   return 0;
+}
+
+void RenderDevice::AcquireThreadOwnership() {}
+
+void RenderDevice::ReleaseThreadOwnership() {}
+
+u32 RenderDevice::AddReference() {
+  return GetImpl().references.fetch_add(1) + 1;
+}
+
+u32 RenderDevice::ReleaseReference() {
+  std::atomic<u32>& references = GetImpl().references;
+  u32 count = references.load();
+  while (count != 0 && !references.compare_exchange_weak(count, count - 1)) {}
+  if (count == 1) {
+    UninitializeDevice();
+  }
+  return count != 0 ? count - 1 : 0;
 }
 
 void RenderDevice::BlockUntilIdle() {}
@@ -640,6 +666,8 @@ void RenderDevice::OnDetachTitle() {
   impl.destroy_queue.clear();
   impl.aligned_allocations.clear();
   impl.open_events.clear();
+  impl.references = 0;
+  impl.back_buffer = 0;
 #ifdef REXGLUE_ENABLE_PROFILING
   if (!impl.frames.IsOpen() && impl.frames.IsComplete(impl.frames.GetSubmitValue() - 1)) {
     impl.profile_zones.CompleteSubmissions(impl.open_list_number);

@@ -618,6 +618,13 @@ class REX_KERNEL_API Device : public IInterface {
   virtual i32 Reset(MappedPtr<const PresentParameters> parameters);
   virtual void AcquireThreadOwnership();
   virtual void ReleaseThreadOwnership();
+  /** Returns the new reference count of the device. */
+  virtual u32 AddReference();
+  /**
+   * Returns the new reference count of the device. The release of the last reference uninitializes
+   * the device.
+   */
+  virtual u32 ReleaseReference();
   virtual void BlockUntilIdle();
 
   virtual void SetRingBufferParameters(u32 parameters);

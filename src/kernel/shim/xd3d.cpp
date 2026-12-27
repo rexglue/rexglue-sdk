@@ -471,6 +471,8 @@ REX_XD3D_SHIM_FN(D3DDevice_Reset, Device, Reset, i32,
 
 REX_XD3D_FN(D3DDevice_AcquireThreadOwnership, Device, AcquireThreadOwnership, void, (), ())
 REX_XD3D_FN(D3DDevice_ReleaseThreadOwnership, Device, ReleaseThreadOwnership, void, (), ())
+REX_XD3D_FN(D3DDevice_AddRef, Device, AddReference, u32, (), ())
+REX_XD3D_FN(D3DDevice_Release, Device, ReleaseReference, u32, (), ())
 REX_XD3D_FN(D3DDevice_BlockUntilIdle, Device, BlockUntilIdle, void, (), ())
 REX_XD3D_FN(D3DDevice_SetRingBufferParameters, Device, SetRingBufferParameters, void,
             (u32 parameters), (parameters))

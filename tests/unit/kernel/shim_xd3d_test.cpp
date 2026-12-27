@@ -30,6 +30,8 @@
 #include "kernel/title_state.h"
 
 REX_EXTERN(rexshim_D3DDevice_Swap);
+REX_EXTERN(rexshim_D3DDevice_AddRef);
+REX_EXTERN(rexshim_D3DDevice_Release);
 REX_EXTERN(rexshim_D3DDevice_SetVerticalBlankCallback);
 REX_EXTERN(rexshim_D3DDevice_BlockOnSecondaryPosition);
 REX_EXTERN(rexshim_D3DDevice_ClearF);
@@ -74,6 +76,8 @@ REX_FUNC(OriginalRecord) {
 }
 
 const rex::ppc::PPCOriginalFunction kOriginals[] = {
+    {"D3DDevice_AddRef", OriginalRecord},
+    {"D3DDevice_Release", OriginalRecord},
     {"D3DDevice_BlockOnSecondaryPosition", OriginalRecord},
     {"D3DDevice_ClearF", OriginalRecord},
     {"D3DDevice_SetPWLGamma", OriginalRecord},
@@ -213,6 +217,11 @@ REX_TEST_CASE("The XD3D base managers pass the arguments of the shims to the ori
   CHECK(g_forwarded.arguments[3] == kCallback);
   CHECK(g_forwarded.arguments[5] == 8);
   CHECK(g_forwarded.z == 0.5);
+
+  for (PPCFunc* shim : {rexshim_D3DDevice_AddRef, rexshim_D3DDevice_Release}) {
+    CHECK(call(shim) == 7);
+    CHECK(g_forwarded.arguments[0] == kDeviceAddress);
+  }
 
   call(rexshim_D3DDevice_SetPWLGamma);
   CHECK(g_forwarded.arguments[2] == kTexture);

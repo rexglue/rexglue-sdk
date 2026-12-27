@@ -827,6 +827,10 @@ class REX_GPU_XD3D_API RenderDevice : public kernel::xd3d::Device {
       MappedPtr<const kernel::xd3d::PresentParameters> parameters) override;
   void UninitializeDevice() override;
   i32 Reset(MappedPtr<const kernel::xd3d::PresentParameters> parameters) override;
+  void AcquireThreadOwnership() override;
+  void ReleaseThreadOwnership() override;
+  u32 AddReference() override;
+  u32 ReleaseReference() override;
   void BlockUntilIdle() override;
   void SetRingBufferParameters(u32 parameters) override;
   u32 AllocateRingBuffer(u32 argument1, u32 argument2, u32 argument3) override;

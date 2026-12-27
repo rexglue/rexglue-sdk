@@ -27,10 +27,13 @@
 
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
+#include <rex/kernel/thread_state.h>
+#include <rex/kernel/title_runtime.h>
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
 #include <rex/platform.h>
 #include <rex/platform/perf.h>
+#include <rex/ppc/call.h>
 
 #include "gpu/xd3d/device_state.h"
 #include "gpu/xenos/host/present_policy.h"
@@ -281,7 +284,6 @@ struct PresentManagerData {
   GammaRamp next_ramp = IdentityRamp();
   bool ramp_changed = false;
   u32 next_swap_vblank = 0;
-  bool command_callback_reported = false;
 
   // Under the renderer mutex, for the ShowFrame call of a swap.
   bool takes_frame = false;
@@ -853,7 +855,9 @@ void PresentManager::WaitAfterSwap() {
   WaitForVBlank(target_blank);
 }
 
-void PresentManager::Present() {}
+void PresentManager::Present() {
+  Swap(GetRenderDevice().GetImpl().back_buffer, 0);
+}
 
 void PresentManager::SynchronizeToPresentationInterval() {
   RenderDevice::Impl& impl = GetRenderDevice().GetImpl();
@@ -870,13 +874,16 @@ void PresentManager::SynchronizeToPresentationInterval() {
   }
 }
 
-void PresentManager::InsertCallback([[maybe_unused]] u32 type, [[maybe_unused]] u32 callback,
-                                    [[maybe_unused]] u32 context) {
-  RenderDevice::Impl& impl = GetRenderDevice().GetImpl();
-  std::lock_guard lock(impl.mutex);
-  if (!std::exchange(GetImpl().present->command_callback_reported, true)) {
-    REXGPU_ERROR("Direct3D command callbacks are not supported");
+void PresentManager::InsertCallback([[maybe_unused]] u32 type, u32 callback, u32 context) {
+  if (callback == 0) {
+    return;
   }
+  const Result<::PPCFunc*> function = kernel::GetCurrent().FindFunction(callback);
+  if (!function) {
+    REXGPU_WARN_FIRST(4, "A Direct3D command callback did not run, {}", function.error().message);
+    return;
+  }
+  ppc::HostToGuestCall<void>(*function, context);
 }
 
 void PresentManager::SetGammaRamp([[maybe_unused]] u32 flags, u32 ramp) {
