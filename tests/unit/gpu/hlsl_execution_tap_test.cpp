@@ -103,7 +103,7 @@ std::array<u32, 6> MakeFetchConstant(const FilterTexture& texture) {
 }  // namespace
 
 REX_TEST_CASE("T-FILTER a bilinear 8_8_8_8 fetch of the reference header equals the console",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   const ConsoleRecords records = rex::test::ReadConsoleRecords("T-FILTER.8888.txt");
   REQUIRE(records.columns == "kind,texture,x,y,result_x,result_y,result_z,result_w");
   const std::vector<FilterTexture> textures = rex::test::ReadFilterTextures();

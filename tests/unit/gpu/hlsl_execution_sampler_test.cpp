@@ -83,6 +83,8 @@ float4 main(uint index : SV_VertexID) : SV_Position
 constexpr const char* kSampleShaderHead = R"(
 #include "stage_constants.hlsli"
 
+#ifndef __METAL_VERSION__
+
 #ifdef __spirv__
 #define TEST_BINDING(number, group) [[vk::binding(number, group)]]
 #else
@@ -95,6 +97,8 @@ TEST_BINDING(0, 2) TextureCube<float4> g_TextureCubeDescriptorHeap[] : register(
 TEST_BINDING(1, 1) Texture2DArray<float4> g_Texture2DArrayDescriptorHeap[] : register(t0, space4);
 TEST_BINDING(0, 3) SamplerState g_SamplerDescriptorHeap[] : register(s0, space3);
 TEST_BINDING(1, 0) Texture2D<uint4> g_ExactTexture2DDescriptorHeap[] : register(t0, space5);
+
+#endif
 )";
 
 /**
@@ -280,7 +284,7 @@ SampleCase MakeLevelCase(u32 texture, u32 sampler, f32 u, f32 v, f32 level = 0.0
 }  // namespace
 
 REX_TEST_CASE("The HLSL harness samples every float heap beside an integer view",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   SampleRunner runner;
   WARN(runner.GetDevice().GetDescription());
 
@@ -335,7 +339,7 @@ REX_TEST_CASE("The HLSL harness samples every float heap beside an integer view"
 }
 
 REX_TEST_CASE("The HLSL harness builds float views of console memory in the host formats",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kWidth = 8;
   constexpr u32 kHeight = 4;
   struct View {
@@ -455,7 +459,7 @@ REX_TEST_CASE("The HLSL harness builds float views of console memory in the host
 
 REX_TEST_CASE(
     "The HLSL harness samplers follow the clamp modes and border colors of a fetch constant",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr std::array<u8, 4> kReds = {40, 80, 120, 160};
   ConsoleTexture texture;
   texture.width = static_cast<u32>(kReds.size());
@@ -539,7 +543,7 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE("The HLSL harness sampler of a fetch constant reads no level below its mip limit",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr std::array<u8, kMipCount> kReds = {50, 100, 150};
   ConsoleTexture texture;
   texture.width = kSize;

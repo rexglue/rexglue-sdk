@@ -121,7 +121,7 @@ void main(
     o0 = tfetch2DFetchConstant(third.x, third.y, fetch, asfloat(second.zw), isUnnormalized, fourth.zw, filters,
                   false, gradients, hasRegisterLOD, fourth.x, fourth.y);
     o1 = float4(0.0, 0.0, 0.0, 0.0);
-    [branch] if ((third.w & 4u) != 0u)
+    REX_BRANCH if ((third.w & 4u) != 0u)
     {
         o1 = tfetch2DExact(third.z, third.y, fetch, asfloat(second.zw), isUnnormalized, fourth.zw,
                            filters, false, gradients, hasRegisterLOD, fourth.x, fourth.y);
@@ -1183,7 +1183,7 @@ u8 GetFaceRed(u32 face) {
 }  // namespace
 
 REX_TEST_CASE("The z offset of a cube fetch with a host sampler has no effect on any face",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kSize = 8;
   constexpr u32 kFaceCount = 6;
   constexpr std::array<rex::i32, 3> kOffsets = {0, 3, -16};
@@ -1233,7 +1233,7 @@ REX_TEST_CASE("The z offset of a cube fetch with a host sampler has no effect on
 
 REX_TEST_CASE(
     "A cube fetch with a host sampler limits the coordinate to the face before the offset",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kSize = 8;
   constexpr u32 kFaceCount = 6;
   // A coordinate past one end of a face of 1 to 2, an offset in halves of a texel, and the texel
@@ -1309,7 +1309,7 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE("The gradient registers of a cube fetch with a host sampler give the face level",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kSize = 32;
   constexpr u32 kFaceCount = 6;
   constexpr u32 kLevelCount = 4;
@@ -1385,7 +1385,7 @@ REX_TEST_CASE("The gradient registers of a cube fetch with a host sampler give t
 }
 
 REX_TEST_CASE("The layer border of a stacked texture takes the swizzle of the fetch constant",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   struct Setup {
     u32 swizzle;
     rex::xenos::BorderColor border;
@@ -1431,7 +1431,7 @@ REX_TEST_CASE("The layer border of a stacked texture takes the swizzle of the fe
 }
 
 REX_TEST_CASE("A point fetch with a host sampler at texel centers equals the exact fetch",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   const rex::xenos::ShaderBindingLayout layout = MakeLayout();
   HLSLDevice device(layout);
   WARN(device.GetDescription());
@@ -1443,7 +1443,7 @@ REX_TEST_CASE("A point fetch with a host sampler at texel centers equals the exa
 REX_TEST_CASE(
     "T-FILTER, T-BLEND8, T-GAMMAFILT and T-LOD the fetches with host samplers are measured "
     "against the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   const rex::xenos::ShaderBindingLayout layout = MakeLayout();
   HLSLDevice device(layout);
   WARN(device.GetDescription());
@@ -1513,7 +1513,7 @@ void main(
 }  // namespace
 
 REX_TEST_CASE("A fetch of a fast slot gives the sample of its view and sampler",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kSize = 8;
   constexpr u32 kLayers = 4;
   constexpr u32 kFaceCount = 6;

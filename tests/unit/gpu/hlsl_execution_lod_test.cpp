@@ -198,8 +198,8 @@ void main(uint id : SV_VertexID, out float4 oPos : SV_Position)
 constexpr const char* kQuadShader = R"(
 #include "rexglue_shader.hlsli"
 #include "stage_constants.hlsli"
-static const uint patterns[8] = { 0x7F800001u, 0xFFC12345u, 0x7F800000u, 0xFF800000u, 0x00000001u,
-                                  0x807FFFFFu, 0x00000000u, 0x80000000u };
+REX_TABLE uint patterns[8] = { 0x7F800001u, 0xFFC12345u, 0x7F800000u, 0xFF800000u, 0x00000001u,
+                               0x807FFFFFu, 0x00000000u, 0x80000000u };
 uint getBits(uint2 position, uint component)
 {
     uint hash = (position.x * 0x9E3779B1u) ^ (position.y * 0x85EBCA77u) ^ (component * 0xC2B2AE3Du);
@@ -1506,7 +1506,7 @@ void AddGammaFetches(FetchBatch& batch) {
 REX_TEST_CASE(
     "T-LOD a 2D fetch of the reference header equals the console at the mip levels, for "
     "anisotropic taps and for the formats, the sign modes and the borders of T-BLEND and T-MIX",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   // One run takes every fixture. The device compiles the shader again for each run.
   FetchBatch batch;
   AddLODFetches(batch);
@@ -1522,7 +1522,7 @@ REX_TEST_CASE(
 
 REX_TEST_CASE(
     "T-UNNORM, T-DXT1D and T-GETWEIGHTS a 1D fetch of the reference header equals the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddUnnormalizedFetches(batch, "T-UNNORM.point.txt", false);
   AddUnnormalizedFetches(batch, "T-UNNORM.linear.txt", true);
@@ -1537,7 +1537,7 @@ REX_TEST_CASE(
     "T-CUBEEDGE, T-CUBEFACE, T-CUBEOFFSET, T-LAYERS, T-UNNORM and T-BORDERSIZE a fetch of a cube "
     "map, a stacked or a 3D texture or of a texture with a border of the reference header equals "
     "the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddCubeFetches(batch);
   AddCubeOffsetFetches(batch);
@@ -1557,7 +1557,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "A fetch of the reference header reads the layers and the faces of a mip level, and two equal "
     "layers give the texel of one",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   // Layer k of level n holds the texel k + 16 n. A 3D texture has half the layers in each level.
   constexpr u32 kSize = 8;
   constexpr u32 kLevelCount = 3;
@@ -1655,7 +1655,7 @@ REX_TEST_CASE(
 
 REX_TEST_CASE(
     "The gradients of a coordinate that counts texels give the level of the normalized gradients",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   // Weight w of getWeights is the weight of the second mip level.
   constexpr u32 kSize = 32;
   std::vector<Bits4> constants;
@@ -1694,7 +1694,7 @@ REX_TEST_CASE(
 
 REX_TEST_CASE(
     "getWeights of a slot that is not exact gives texel gradients the mip weight of an exact slot",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   using rex::xenos::ucode::FetchOpcode;
   constexpr u32 kSize = 32;
   ShaderBindingLayout layout = MakeLayout();
@@ -1770,7 +1770,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "T-LOD, T-LOD-PIXEL and T-CUBEGRAD the gradients and the computed LOD of the reference header "
     "equal the console's getGradients and getCompTexLOD results",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   std::vector<Bits4> constants;
   std::vector<Bits4> expected;
   for (const char* name : {"T-LOD.gradients.txt", "T-CUBEGRAD.txt"}) {
@@ -1809,7 +1809,7 @@ REX_TEST_CASE(
 
 REX_TEST_CASE(
     "A pixel shader reads the coordinate bits of its quad from fine derivatives with no difference",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kSize = 32;
   ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   layout.interpolators.clear();
@@ -1851,7 +1851,7 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE("T-BASEMAP the fetches of a translated shader equal the console",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   for (const LODTexture& texture : rex::test::ReadBaseMapTextures()) {
     batch.textures.push_back(MakeTexture(static_cast<u32>(batch.textures.size()), texture.width,
@@ -1862,47 +1862,47 @@ REX_TEST_CASE("T-BASEMAP the fetches of a translated shader equal the console",
 }
 
 REX_TEST_CASE("T-LOD and T-LODCHAIN the 2D fetches of a translated shader equal the console",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckTranslatedLODGroup(LODGroup::kPlain, 2054);
 }
 
 REX_TEST_CASE(
     "T-LOD, T-LODSMALL and T-LOD-PIXEL getWeights and getCompTexLOD of a translated shader equal "
     "the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckTranslatedLODGroup(LODGroup::kWeightsAndLevels, 2097);
 }
 
 REX_TEST_CASE("T-LOD the fetches of a translated shader with a large LOD bias equal the console",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckTranslatedLODGroup(LODGroup::kLargeBias, 5);
 }
 
 REX_TEST_CASE(
     "T-LOD the fetches of a translated shader with a small positive LOD bias equal the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckTranslatedLODGroup(LODGroup::kSmallPositiveBias, 9);
 }
 
 REX_TEST_CASE(
     "T-LOD the fetches of a translated shader with a small negative LOD bias equal the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckTranslatedLODGroup(LODGroup::kSmallNegativeBias, 8);
 }
 
 REX_TEST_CASE("T-LOD the fetches of a translated shader with a negative offset equal the console",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckTranslatedLODGroup(LODGroup::kNegativeOffset, 41);
 }
 
 REX_TEST_CASE("T-LOD the fetches of a translated shader with a positive offset equal the console",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckTranslatedLODGroup(LODGroup::kPositiveOffset, 39);
 }
 
 REX_TEST_CASE(
     "T-UNNORM, T-DXT1D and T-GETWEIGHTS the 1D fetches of a translated shader equal the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddUnnormalizedFetches(batch, "T-UNNORM.point.txt", false);
   AddUnnormalizedFetches(batch, "T-UNNORM.linear.txt", true);
@@ -1912,7 +1912,7 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE("T-FILTER and T-GETWEIGHTS the 2D fetches of a translated shader equal the console",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   using rex::xenos::TextureFormat;
   FetchBatch batch;
   AddWeightFetches(batch, false);
@@ -1936,7 +1936,7 @@ REX_TEST_CASE("T-FILTER and T-GETWEIGHTS the 2D fetches of a translated shader e
 REX_TEST_CASE(
     "T-CUBEEDGE, T-CUBEFACE and T-WEIGHTCUBE the cube fetches of a translated shader equal the "
     "console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddCubeFetches(batch);
   AddCubeWeights(batch);
@@ -1946,7 +1946,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -8 to -6.5 texels "
     "equal the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddCubeOffsetFetches(batch, -16, -13);
   CheckTranslatedBatch(batch);
@@ -1955,7 +1955,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -6 to -4.5 texels "
     "equal the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddCubeOffsetFetches(batch, -12, -9);
   CheckTranslatedBatch(batch);
@@ -1964,7 +1964,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -4 to -2.5 texels "
     "equal the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddCubeOffsetFetches(batch, -8, -5);
   CheckTranslatedBatch(batch);
@@ -1973,7 +1973,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of -2 to -0.5 texels "
     "equal the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddCubeOffsetFetches(batch, -4, -1);
   CheckTranslatedBatch(batch);
@@ -1982,7 +1982,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 0 to 1.5 texels "
     "equal the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddCubeOffsetFetches(batch, 0, 3);
   CheckTranslatedBatch(batch);
@@ -1991,7 +1991,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 2 to 3.5 texels "
     "equal the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddCubeOffsetFetches(batch, 4, 7);
   CheckTranslatedBatch(batch);
@@ -2000,7 +2000,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 4 to 5.5 texels "
     "equal the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddCubeOffsetFetches(batch, 8, 11);
   CheckTranslatedBatch(batch);
@@ -2009,7 +2009,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "T-CUBEOFFSET the cube fetches of a translated shader with an x offset of 6 to 7.5 texels "
     "equal the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddCubeOffsetFetches(batch, 12, 15);
   CheckTranslatedBatch(batch);
@@ -2017,7 +2017,7 @@ REX_TEST_CASE(
 
 REX_TEST_CASE(
     "T-CUBEOFFSETZ the cube fetches of a translated shader with a z offset equal the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddCubeZOffsetFetches(batch);
   CheckTranslatedBatch(batch);
@@ -2026,7 +2026,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "T-CUBEREGGRAD the cube fetches and getCompTexLOD of a translated shader with register "
     "gradients equal the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddCubeGradientFetches(batch);
   CheckTranslatedBatch(batch);
@@ -2035,7 +2035,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "T-LAYERS, T-UNNORM and T-GETWEIGHTS the stacked and 3D fetches of a translated shader equal "
     "the console",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   const u32 first_descriptor = AddLayerTextures(batch);
   AddLayerFetches(batch, "T-LAYERS.txt", first_descriptor);
@@ -2046,7 +2046,7 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE("T-BORDERSIZE the fetches of a border of a translated shader equal the console",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddBorderSizeFetches(batch);
   CheckTranslatedBatch(batch);
@@ -2109,28 +2109,28 @@ void CheckOtherDimensions(rex::xenos::ucode::FetchOpcode opcode) {
 
 REX_TEST_CASE(
     "A translated fetch returns 0 for a fetch constant of another dimension than its instruction",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckOtherDimensions(rex::xenos::ucode::FetchOpcode::kTextureFetch);
 }
 
 REX_TEST_CASE(
     "A translated getWeights returns 0 for a fetch constant of another dimension than its "
     "instruction",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckOtherDimensions(rex::xenos::ucode::FetchOpcode::kGetTextureWeights);
 }
 
 REX_TEST_CASE(
     "A translated getCompTexLOD returns 0 for a fetch constant of another dimension than its "
     "instruction",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckOtherDimensions(rex::xenos::ucode::FetchOpcode::kGetTextureComputedLOD);
 }
 
 REX_TEST_CASE(
     "A translated fetch without register gradients uses the gradients of its quad on both sides of "
     "a predicate",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   using rex::xenos::ucode::FetchOpcode;
   constexpr u32 kSize = 32;
   constexpr u32 kTextureSize = 64;
@@ -2256,7 +2256,7 @@ void main(uint id : SV_VertexID, out float4 oPos : SV_Position, out float4 oTexC
 }
 
 REX_TEST_CASE("A predicated translated cube fetch of a fast slot equals the unpredicated fetch",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kSize = 16;
   constexpr u32 kFaceSize = 64;
   constexpr u32 kFaceCount = 6;
@@ -2345,7 +2345,7 @@ void main(uint id : SV_VertexID, out float4 oPos : SV_Position, out float4 oTexC
 }
 
 REX_TEST_CASE("T-LOD the class functions of the fetches equal the general function",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   FetchBatch batch;
   AddLODFetches(batch);
   CheckClassFunctions(batch, 227);
@@ -2366,28 +2366,28 @@ void CheckBorderSizeAndGammaClasses(size_t part) {
 REX_TEST_CASE(
     "T-BORDERSIZE and T-GAMMAFILT the class functions of the fetches equal the general function in "
     "the first part of the classes",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckBorderSizeAndGammaClasses(0);
 }
 
 REX_TEST_CASE(
     "T-BORDERSIZE and T-GAMMAFILT the class functions of the fetches equal the general function in "
     "the second part of the classes",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckBorderSizeAndGammaClasses(1);
 }
 
 REX_TEST_CASE(
     "T-BORDERSIZE and T-GAMMAFILT the class functions of the fetches equal the general function in "
     "the third part of the classes",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckBorderSizeAndGammaClasses(2);
 }
 
 REX_TEST_CASE(
     "T-BLEND8, T-FILTER, T-FILTERSWZ and T-BORDERW the class functions of the fetches equal the "
     "general function",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   using rex::xenos::TextureFormat;
   FetchBatch batch;
   const std::vector<rex::test::FilterTexture> textures = rex::test::ReadFilterTextures();

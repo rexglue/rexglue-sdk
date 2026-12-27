@@ -50,7 +50,16 @@ using Bits4 = std::array<rex::u32, 4>;
 
 /** The object format of the device of the platform. */
 inline constexpr rexglue::cli::ShaderTarget kHLSLRunTarget =
-    REX_PLATFORM_WIN32 ? rexglue::cli::ShaderTarget::kDXIL : rexglue::cli::ShaderTarget::kSPIRV;
+    REX_PLATFORM_WIN32 ? rexglue::cli::ShaderTarget::kDXIL
+    : REX_PLATFORM_MAC ? rexglue::cli::ShaderTarget::kMetal
+                       : rexglue::cli::ShaderTarget::kSPIRV;
+
+/** The tag of the tool that compiles the shaders for the device of the platform. */
+#if REX_PLATFORM_MAC
+#define REX_HLSL_RUN_TAG "[metal]"
+#else
+#define REX_HLSL_RUN_TAG "[dxc]"
+#endif
 
 /** The file name of kStageConstantsShader in the folder of an HLSLCompiler. */
 inline constexpr const char* kStageConstantsShaderName = "stage_constants.hlsli";
@@ -163,10 +172,10 @@ inline std::string TranslateHLSL(const shader_test::Program& program, shader_tes
  * reference header, the shared constant include of a layout and the stage constant include. A
  * machine without dxc fails the test.
  */
-class HLSLCompiler {
+class HLSLDxcCompiler {
  public:
   /** @param layout The layout of every shader the object compiles. It must outlive the object. */
-  explicit HLSLCompiler(const rex::xenos::ShaderBindingLayout& layout) : layout_(layout) {
+  explicit HLSLDxcCompiler(const rex::xenos::ShaderBindingLayout& layout) : layout_(layout) {
     auto tool = rexglue::cli::FindDxc({});
     if (!tool) {
       FAIL("no dxc executable, " << tool.error().message);

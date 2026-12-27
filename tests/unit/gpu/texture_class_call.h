@@ -80,12 +80,12 @@ inline std::string RenderTextureClassFunctions(std::span<const gpu::TextureClass
                          RenderTextureClassCall(i, classes[i].form));
   }
   return text + R"(
-[noinline]
+REX_NOINLINE
 void fetchTextureClass(uint index, uint textureIndex, uint word0, uint word1, uint word2,
                        uint word3, uint word4, uint word5, uint texCoordX, uint texCoordY,
                        uint offsetX, uint offsetY, float pixelX, float pixelY, uint gradientHX, uint gradientHY,
-                       uint gradientVX, uint gradientVY, uint registerLOD, out uint x, out uint y,
-                       out uint z, out uint w)
+                       uint gradientVX, uint gradientVY, uint registerLOD, REX_OUT(uint) x,
+                       REX_OUT(uint) y, REX_OUT(uint) z, REX_OUT(uint) w)
 {
     x = 0u;
     y = 0u;

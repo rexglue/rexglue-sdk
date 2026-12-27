@@ -394,7 +394,7 @@ REX_TEST_CASE("Apple's compiler reads the emitted files as Metal Shading Languag
         compiler.Compile(emitted.text,
                          c.fixture.vertex ? rex::xenos::ShaderContainerType::kVertex
                                           : rex::xenos::ShaderContainerType::kPixel,
-                         {"-Werror"});
+                         rexglue::cli::ShaderTarget::kMetal, {"-Werror"});
     CHECK(rex::test::IsMetalLibrary(library));
     // The library holds the stage functions by name, and main only inside them.
     const std::string_view bytes(reinterpret_cast<const char*>(library.data()), library.size());
@@ -415,9 +415,10 @@ REX_TEST_CASE("The define of the variant gives a Metal library without the alpha
   const Emitted emitted = EmitWith(One(color), Pixel(), layout);
   REQUIRE(emitted.ok);
   const auto pixel = rex::xenos::ShaderContainerType::kPixel;
-  const std::vector<rex::u8> tested = compiler.Compile(emitted.text, pixel, {"-Werror"});
+  const auto metal = rexglue::cli::ShaderTarget::kMetal;
+  const std::vector<rex::u8> tested = compiler.Compile(emitted.text, pixel, metal, {"-Werror"});
   const std::vector<rex::u8> untested =
-      compiler.Compile(emitted.text, pixel, {"-Werror", "-D", "REX_NO_ALPHA_TEST"});
+      compiler.Compile(emitted.text, pixel, metal, {"-Werror", "-D", "REX_NO_ALPHA_TEST"});
   CHECK(rex::test::IsMetalLibrary(tested));
   CHECK(rex::test::IsMetalLibrary(untested));
   CHECK(tested != untested);
