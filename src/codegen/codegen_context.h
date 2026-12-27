@@ -184,6 +184,14 @@ class CodegenContext : public rex::MoveOnly {
   void SetHasDLLModules(bool has) { has_dll_modules_ = has; }
   bool HasDLLModules() const { return has_dll_modules_; }
 
+  /** States that the project builds a shader cache, which the image then points to. */
+  void SetHasShaderCache(bool has) { has_shader_cache_ = has; }
+  bool HasShaderCache() const { return has_shader_cache_; }
+
+  /** Sets the build of the Direct3D library of the executable, 0 when it names none. */
+  void SetXD3DLibraryBuild(u32 build) { xd3d_library_build_ = build; }
+  u32 GetXD3DLibraryBuild() const { return xd3d_library_build_; }
+
  private:
   CodegenContext() = default;
 
@@ -195,6 +203,8 @@ class CodegenContext : public rex::MoveOnly {
   std::filesystem::path config_dir_;
   bool is_dll_module_ = false;
   bool has_dll_modules_ = false;
+  bool has_shader_cache_ = false;
+  u32 xd3d_library_build_ = 0;
 };
 
 }  // namespace rex::codegen

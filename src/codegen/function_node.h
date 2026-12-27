@@ -155,6 +155,12 @@ class FunctionNode {
   /** True when the tree uses the name and never defines it. */
   bool HasExternalName() const { return external_name_; }
 
+  /** Makes the function of this name call a shim and keeps the body as `__imp__<name>`. */
+  void SetShimName(std::string name) { shim_name_ = std::move(name); }
+
+  /** Returns the shim the function calls, empty for a function no shim replaces. */
+  const std::string& GetShimName() const { return shim_name_; }
+
   /** Returns the symbol that generated code calls this function by, in the variant. */
   std::string GetSymbol(std::string_view variant) const;
 
@@ -195,6 +201,7 @@ class FunctionNode {
   u32 size_;
   std::string name_;
   bool external_name_ = false;
+  std::string shim_name_;
   const u8* code_ = nullptr;
   FunctionAuthority authority_;
   FunctionState state_ = FunctionState::kRegistered;

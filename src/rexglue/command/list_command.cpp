@@ -1,5 +1,6 @@
 #include "list_command.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <format>
 #include <memory>
@@ -24,6 +25,12 @@ struct ListShimOptions {
 
 [[nodiscard]] rex::Result<void> ListShim(const ListShimOptions& args) {
   nlohmann::json rows = nlohmann::json::array();
+  size_t name_width = 0;
+  for (const auto& entry : shim::kRegistry) {
+    if (args.group.empty() || shim::TraitsOf(entry.group).name == args.group) {
+      name_width = std::max(name_width, entry.name.size() + 2);
+    }
+  }
   for (const auto& entry : shim::kRegistry) {
     const auto& traits = shim::TraitsOf(entry.group);
     if (!args.group.empty() && traits.name != args.group) {
@@ -39,7 +46,8 @@ struct ListShimOptions {
       });
     } else {
       std::fputs(
-          std::format("{:<24}{:<12}{}\n", entry.name, traits.name, entry.description).c_str(),
+          std::format("{:<{}}{:<12}{}\n", entry.name, name_width, traits.name, entry.description)
+              .c_str(),
           stdout);
     }
   }
