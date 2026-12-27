@@ -2077,6 +2077,29 @@ REX_TEST_CASE("a draw manager of the project surrounds one XD3D draw", "[gpu]") 
   CHECK(WaitForPixels(device, *query) == kTargetPixels);
 }
 
+REX_TEST_CASE("an XD3D clear of absent color targets keeps the depth", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  xd3d::DrawManager& draws = device.GetDrawManager();
+  const rex::u32 color = states.GetRenderTarget(0);
+  draws.Clear(0, {}, kClearDepth, 0, 1.0, 0, 0);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+
+  states.SetRenderTarget(0, 0);
+  draws.Clear(0, {}, kClearTarget | kClearDepth, 0, 0.0, 0, 0);
+  states.SetRenderTarget(0, color);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+
+  states.SetRenderTarget(0, 0);
+  draws.Clear(0, {}, kClearDepth, 0, 0.0, 0, 0);
+  states.SetRenderTarget(0, color);
+  CHECK(CountTargetPixels(device) == 0);
+}
+
 REX_TEST_CASE("an XD3D draw is clipped by the user clip planes of the title", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

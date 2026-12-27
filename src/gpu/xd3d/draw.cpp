@@ -865,7 +865,9 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
   const bool clear_depth = (flags & kClearDepthFlag) != 0 && targets.depth != nullptr;
   const bool clear_stencil = (flags & kClearStencilFlag) != 0 && targets.depth != nullptr;
   const u32 present_colors = (1u << targets.color_count) - 1;
-  if ((color_flags & present_colors) == 0 && !clear_depth && !clear_stencil) {
+  const bool clear_color = (color_flags & present_colors) != 0;
+  // The title library clears the depth together with the first color target of the flags.
+  if (color_flags != 0 ? !clear_color : !clear_depth && !clear_stencil) {
     return;
   }
   const std::optional<kernel::xd3d::Rect> bounds =
