@@ -135,7 +135,10 @@ class IGraphicsDriver : public IInterface, public IOverlayRenderer {
   /** Waits until the title finishes a frame or the time runs out. */
   virtual FrameStatus WaitForFrame(u32 timeout_ms) = 0;
 
-  /** Resizes the swap chain. Called before BeginPresent after the window changed size. */
+  /**
+   * Resizes the swap chain. Called before BeginPresent after the window changed size. Both sizes
+   * are 0 while the window is minimized.
+   */
   virtual void ResizeSurface(u32 width, u32 height) = 0;
 
   /**

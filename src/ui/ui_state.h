@@ -147,6 +147,7 @@ struct UISystem::State {
 
   u32 window_width = 0;
   u32 window_height = 0;
+  bool minimized = false;
   f32 content_scale = 1.0f;
   PointerMode applied_pointer_mode = PointerMode::kFree;
   bool cursor_hidden_by_timeout = false;

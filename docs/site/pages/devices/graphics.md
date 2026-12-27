@@ -194,7 +194,7 @@ The window can change while the program runs. An Android app loses its window wh
 
 A window of the type `rex::NativeWindow::Type::kNone` means that there is nothing to draw to. Release the previous window in this case. The SDK passes the same type before it shuts the module down.
 
-After the window changes size, the SDK calls `ResizeSurface` before the next frame.
+After the window changes size, the SDK calls `ResizeSurface` before the next frame. Both sizes are 0 while the window is minimized.
 
 ### Presenting Frames {#presenting}
 

@@ -74,7 +74,8 @@ REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 4)
 
   /**
    * Notifies the present thread that the window changed size. The driver resizes before the next
-   * BeginPresent, and the system keeps the size for a later driver.
+   * BeginPresent, and the system keeps the size for a later driver. Both sizes are 0 while the
+   * window is minimized.
    */
   virtual void OnSurfaceResized(u32 width, u32 height) = 0;
 

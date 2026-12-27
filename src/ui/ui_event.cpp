@@ -198,7 +198,7 @@ void UISystem::State::OnEvent(ui::UIEvent& event) {
   }
   switch (event.GetType()) {
     case Type::kResize: {
-      if (resize_handler) {
+      if (resize_handler && !minimized) {
         resize_handler(window_width, window_height);
       }
       if (input) {
@@ -222,7 +222,11 @@ void UISystem::State::OnEvent(ui::UIEvent& event) {
     }
     case Type::kMinimized:
     case Type::kRestored:
+      minimized = event.GetType() == Type::kMinimized;
       ReportNativeWindow();
+      if (resize_handler) {
+        resize_handler(minimized ? 0 : window_width, minimized ? 0 : window_height);
+      }
       break;
     case Type::kCloseRequested:
       RequestClose();

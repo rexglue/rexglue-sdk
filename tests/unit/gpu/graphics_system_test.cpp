@@ -11,6 +11,7 @@
 #include "rex_test.h"
 #include "object_app.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -373,13 +374,40 @@ REX_TEST_CASE("a new native window reaches the driver before the next begin", "[
     if (events[i].starts_with("surface")) {
       surfaces.push_back(events[i]);
       if (events[i] != "surface 1234" && i + 1 < events.size()) {
-        CHECK(events[i + 1] == "begin");
+        CHECK((events[i + 1] == "begin" || events[i + 1].starts_with("resize")));
       }
     }
   }
   CHECK(surfaces ==
         std::vector<std::string>{"surface 1234", "surface 0", "surface 5678", "surface 0"});
   CHECK(events.back() == "surface 0");
+}
+
+REX_TEST_CASE("the driver gets no window area while the window is minimized", "[gpu]") {
+  GraphicsApp app("fake", true);
+  REQUIRE(app.StartApp());
+  const auto has_event = [](std::string_view wanted) {
+    const std::vector<std::string> events = g_fake.Events();
+    return std::ranges::find(events, wanted) != events.end();
+  };
+  const auto deliver = [&app](rex::ui::UIEvent::Type type) {
+    rex::test_ui::Deliver([type](rex::ui::IUIEventListener& listener) {
+      listener.OnUIEvent(rex::ui::UIEvent(type));
+    });
+    app.Pump();
+  };
+  deliver(rex::ui::UIEvent::Type::kMinimized);
+  REQUIRE(WaitFor([&] { return has_event("resize 0 0"); }));
+
+  rex::test_ui::DeliverResize(800, 600);
+  app.Pump();
+  const int presents = g_fake.presents.load();
+  REQUIRE(WaitFor([presents] { return g_fake.presents.load() >= presents + 2; }));
+  CHECK_FALSE(has_event("resize 800 600"));
+
+  deliver(rex::ui::UIEvent::Type::kRestored);
+  CHECK(WaitFor([&] { return has_event("resize 800 600"); }));
+  app.Shutdown();
 }
 
 REX_TEST_CASE("frame limit paces presents", "[gpu]") {

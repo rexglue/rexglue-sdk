@@ -347,6 +347,7 @@ void UISystem::State::OpenWindow() {
   const ui::WindowSize size = driver->GetWindowSize();
   window_width = size.width_px;
   window_height = size.height_px;
+  minimized = false;
   content_scale = driver->GetContentScale();
   if (resize_handler) {
     resize_handler(window_width, window_height);
