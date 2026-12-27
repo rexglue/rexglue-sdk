@@ -52,6 +52,8 @@ struct PendingDraw {
   u32 stride = 0;
   UploadAllocation vertices{};  // stream 0, empty for the bound stream
   BufferRef indices{};          // empty for a draw without indices
+  u32 index_header = 0;         // the title buffer that holds indices, 0 for an upload
+  u64 index_submit = 0;         // the submit that index_header was looked up for
   nri::IndexType index_type = nri::IndexType::UINT32;
   u32 index_count = 0;
   u32 first_index = 0;
@@ -367,10 +369,12 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
   bool wide = false;
   bool reset_enabled = false;
   u32 reset_index = 0;
+  u64 index_submit = 0;
   BufferManager::Impl::Binding index_data;
   std::span<const std::byte> index_memory;
   if (call.indexed) {
     if (call.indices.empty()) {
+      index_submit = rs.frames.GetSubmitValue();
       index_data = buffers.GetIndexBinding(states.indices, wide);
       index_memory = buffers.GetIndexMemory(states.indices);
     } else {
@@ -508,6 +512,8 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     draw.index_count = count;
   } else if (call.indexed) {
     draw.indices = index_data.buffer;
+    draw.index_header = call.indices.empty() ? states.indices : 0;
+    draw.index_submit = index_submit;
     draw.index_type = wide ? nri::IndexType::UINT32 : nri::IndexType::UINT16;
     draw.index_count = call.count;
     draw.first_index = call.start;
@@ -713,7 +719,15 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
 
     const i32 host_base = offset_bindings ? 0 : base;
     if (draw.indices.buffer != nullptr) {
-      list->SetIndexBuffer(draw.indices, draw.index_type);
+      BufferRef indices = draw.indices;
+      if (draw.index_header != 0 && draw.index_submit != rs.frames.GetSubmitValue()) {
+        bool wide = false;
+        indices = buffers.GetIndexBinding(draw.index_header, wide).buffer;
+        if (indices.buffer == nullptr) {
+          return false;
+        }
+      }
+      list->SetIndexBuffer(indices, draw.index_type);
       list->DrawIndexed({.indexNum = draw.index_count,
                          .instanceNum = 1,
                          .baseIndex = draw.first_index,

@@ -124,6 +124,7 @@ struct BufferResource : NonCopyable {
   bool rewritten = false;
   NRIPtr<nri::Buffer> buffer;
   u32 vertex_buffer_slot = 0;  // Direct3D 12 raw view, 0 for none
+  u64 last_use = 0;            // the last submit that reads the buffer, 0 for none
 };
 
 struct ShaderResource {

@@ -784,6 +784,39 @@ bool DrawPositions(xd3d::RenderDevice& device, rex::xenos::PrimitiveType type,
                                                   2 * sizeof(rex::be_f32));
 }
 
+void DrawStrip(xd3d::RenderDevice& device) {
+  device.GetDrawManager().DrawVertices(
+      static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleStrip), 0, 4);
+}
+
+constexpr rex::u32 kVertexDataOffset = 0x1000;
+
+struct TitleVertices {
+  rex::u32 header = 0;
+  rex::u32 data = 0;
+  std::span<rex::be_f32> positions; /**< Two strips of four vertices, zero at the start. */
+};
+
+// Binds a vertex buffer with a header that the title wrote.
+TitleVertices BindTitleVertices(xd3d::RenderDevice& device) {
+  constexpr rex::u32 kVertexBufferType = 1;
+  constexpr rex::u32 kVertexFetchType = 3;
+  const rex::Result<rex::u32> address =
+      device.GetMemory().Allocate(0x2000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(address);
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  TitleVertices vertices{.header = *address, .data = *address + kVertexDataOffset, .positions = {}};
+  vertices.positions = {view.TranslateVirtual<rex::be_f32*>(vertices.data),
+                        2 * kTargetStrip.size()};
+  std::ranges::fill(vertices.positions, rex::be_f32(0.0f));
+  auto* header = view.TranslateVirtual<kernel_xd3d::BufferHeader*>(vertices.header);
+  header->resource.common = kVertexBufferType;
+  header->address = vertices.data | kVertexFetchType;
+  header->size = static_cast<rex::u32>(kTargetStrip.size() * sizeof(rex::be_f32));
+  device.GetStateManager().SetStreamSource(0, vertices.header, 0, 2 * sizeof(rex::be_f32), 0);
+  return vertices;
+}
+
 void SetOnlyClipPlane(xd3d::RenderDevice& device, rex::u32 index,
                       const std::array<rex::be_f32, 4>& plane) {
   device.GetStateManager().SetClipPlane(
@@ -2126,6 +2159,88 @@ REX_TEST_CASE("D3DResource_Unlock uploads a buffer with a header of the title ag
   std::ranges::copy(kTargetStrip, positions);
   device.UnlockDeviceResource(*address, 0, 0);
   CHECK(CountPixels(device, draw) == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D draw keeps the vertices it had when the title syncs its memory", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const TitleVertices vertices = BindTitleVertices(device);
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  REQUIRE(buffers.TrackPhysicalMemory(vertices.data, 0x1000));
+  const auto sync = [&](const auto& positions) {
+    std::ranges::copy(positions, vertices.positions.begin());
+    buffers.SyncPhysicalMemory(vertices.data, static_cast<rex::u32>(sizeof(positions)));
+  };
+  constexpr std::array<rex::f32, 8> kNothing{};
+
+  for (int frame = 0; frame < 4; ++frame) {
+    CHECK(CountPixels(device, [&] {
+            sync(kTargetStrip);
+            DrawStrip(device);
+            sync(kNothing);
+            DrawStrip(device);
+            DrawStrip(device);
+            sync(kTargetStrip);
+            DrawStrip(device);
+          }) == 2 * kTargetPixels);
+  }
+  sync(kNothing);
+  CHECK(CountPixels(device, [&] { DrawStrip(device); }) == 0);
+}
+
+REX_TEST_CASE("an XD3D draw keeps its vertices when a larger buffer overlaps them", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const TitleVertices vertices = BindTitleVertices(device);
+  REQUIRE(device.GetBufferManager().TrackPhysicalMemory(vertices.data, 0x1000));
+  std::ranges::copy(kTargetStrip, vertices.positions.begin());
+
+  CHECK(CountPixels(device, [&] {
+          DrawStrip(device);
+          std::ranges::fill(vertices.positions, rex::be_f32(0.0f));
+          auto* header = device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::BufferHeader*>(
+              vertices.header);
+          header->size = 2 * header->size;
+          DrawStrip(device);
+        }) == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D draw keeps the vertices it had when the title unlocks their buffer",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  const rex::u32 buffer = buffers.CreateVertexBuffer(sizeof(kTargetStrip), 0, 0);
+  REQUIRE(buffer != 0);
+  device.GetStateManager().SetStreamSource(0, buffer, 0, 2 * sizeof(rex::be_f32), 0);
+  const auto write = [&](const auto& positions) {
+    std::ranges::copy(positions, device.GetMemory().GetView().TranslateVirtual<rex::be_f32*>(
+                                     buffers.LockVertexBuffer(buffer, 0, 0, 0)));
+    buffers.UnlockVertexBuffer(buffer);
+  };
+  constexpr std::array<rex::f32, 8> kNothing{};
+
+  for (int frame = 0; frame < 4; ++frame) {
+    CHECK(CountPixels(device, [&] {
+            write(kTargetStrip);
+            DrawStrip(device);
+            write(kNothing);
+            DrawStrip(device);
+            write(kTargetStrip);
+            DrawStrip(device);
+            write(kNothing);
+            DrawStrip(device);
+          }) == 2 * kTargetPixels);
+  }
 }
 
 REX_TEST_CASE("the XD3D title size comes from the back buffer or the video mode", "[gpu]") {
