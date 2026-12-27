@@ -168,7 +168,9 @@ void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32
   for (HostTexture* reader : readers) {
     CopyPendingResolve(*reader);
   }
-  GetAttachment(destination);
+  if (!FollowSourceScale(destination, *source)) {
+    GetAttachment(destination, source);
+  }
   if (destination.resolve_source != nullptr) {
     std::erase(destination.resolve_source->resolve_destinations, &destination);
   }
@@ -222,9 +224,9 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
         impl.CopyPendingResolve(*to);
       }
     } else if (right > left && bottom > top) {
+      impl.GetAttachment(*to, from);
       impl.PrepareForRendering(*to);
       impl.PrepareForSampling(*from);
-      impl.GetAttachment(*to);
       const u32 mip = std::min(level, to->info.levels - 1);
       const i32 width =
           std::min(right - left, static_cast<i32>(GetLevelSize(to->title_width, mip)) - x);

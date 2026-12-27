@@ -377,22 +377,6 @@ void UnblockSwap(std::future<void>& swap, kernel_xd3d::PresentManager& present) 
   }
 }
 
-class DoublingTextureManager final : public xd3d::TextureManager {
- public:
-  using TextureManager::TextureManager;
-
- protected:
-  void OverrideSurface(xd3d::SurfaceOptions& surface) override {
-    surface.scale_x = 2.0f;
-    surface.scale_y = 2.0f;
-  }
-};
-
-class DoublingRenderDevice final : public xd3d::RenderDevice {
- public:
-  DoublingRenderDevice() { SetTextureManager(std::make_unique<DoublingTextureManager>(*this)); }
-};
-
 class FloatTextureManager final : public xd3d::TextureManager {
  public:
   using TextureManager::TextureManager;
@@ -417,6 +401,36 @@ class DrawStateManager final : public xd3d::StateManager {
 class DrawStateRenderDevice final : public xd3d::RenderDevice {
  public:
   DrawStateRenderDevice() { SetStateManager(std::make_unique<DrawStateManager>(*this)); }
+};
+
+// Scales surfaces by a factor that a test can change. A texture keeps the choice of the base.
+class ScalingTextureManager final : public xd3d::TextureManager {
+ public:
+  using TextureManager::TextureManager;
+
+  rex::f32 scale = 2.0f;
+
+ protected:
+  void OverrideSurface(xd3d::SurfaceOptions& surface) override {
+    if (surface.is_texture) {
+      TextureManager::OverrideSurface(surface);
+      return;
+    }
+    surface.scale_x = scale;
+    surface.scale_y = scale;
+  }
+};
+
+class ScalingRenderDevice final : public xd3d::RenderDevice {
+ public:
+  ScalingRenderDevice() {
+    auto manager = std::make_unique<ScalingTextureManager>(*this);
+    texture_manager = manager.get();
+    SetTextureManager(std::move(manager));
+    SetStateManager(std::make_unique<DrawStateManager>(*this));
+  }
+
+  ScalingTextureManager* texture_manager = nullptr;
 };
 
 class ExtraFramePresentManager final : public xd3d::PresentManager {
@@ -524,6 +538,32 @@ rex::u64 CountPixels(xd3d::RenderDevice& device, const Draws& draws) {
   return pixels.value_or(0);
 }
 
+constexpr auto kDepthFormat = static_cast<rex::u32>(rex::xenos::TextureFormat::k_24_8);
+constexpr rex::u32 kClearDepth = 0x10;
+
+xd3d::HostTextureInfo GetInfo(xd3d::RenderDevice& device, rex::u32 address) {
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const xd3d::HostTexture* texture = textures.GetHostTexture(address);
+  REQUIRE(texture);
+  return textures.GetTextureInfo(*texture);
+}
+
+rex::u32 CreateColorTexture(xd3d::RenderDevice& device) {
+  constexpr rex::u32 kTextureType = 3;
+  const rex::u32 texture =
+      device.GetTextureManager().CreateTexture(kWidth, kHeight, 1, 1, 0, kFormat, 0, kTextureType);
+  REQUIRE(texture != 0);
+  return texture;
+}
+
+// A null source resolves the whole target.
+void ResolveTarget(xd3d::RenderDevice& device, rex::u32 texture,
+                   const kernel_xd3d::Rect* source = nullptr) {
+  device.GetTextureManager().Resolve(
+      0, rex::memory::MappedPtr<const kernel_xd3d::Rect>::FromHost(source), texture, {}, 0, 0, {},
+      1.0, 0, 0);
+}
+
 bool Contains(const rex::Result<void>& result, std::string_view text) {
   return !result && result.error().message.find(text) != std::string::npos;
 }
@@ -575,7 +615,7 @@ REX_TEST_CASE("an XD3D renderer detaches twice and attaches again", "[gpu]") {
 }
 
 REX_TEST_CASE("a texture manager of the project scales the surfaces", "[gpu]") {
-  DoublingRenderDevice device;
+  ScalingRenderDevice device;
   XD3DRendererFixture renderer(device);
   const XD3DTitleImage library;
   renderer.RequireAttach(library);
@@ -602,7 +642,6 @@ REX_TEST_CASE("a texture manager of the project selects the host format of color
     return textures.GetTextureInfo(*texture).format;
   };
   CHECK(get_format(BindTarget(device)) == xd3d::HostFormat::kRGBA16F);
-  constexpr auto kDepthFormat = static_cast<rex::u32>(rex::xenos::TextureFormat::k_24_8);
   const rex::u32 depth = textures.CreateSurface(kWidth, kHeight, kDepthFormat, 0, 0);
   CHECK(get_format(depth) == xd3d::HostFormat::kD32FS8);
 }
@@ -825,4 +864,189 @@ REX_TEST_CASE("an XD3D rectangle list covers the whole rectangle", "[gpu]") {
     CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kRectangleList, corners));
   });
   CHECK(covered == kTargetPixels);
+}
+
+REX_TEST_CASE("XD3D render targets keep their contents when their scale changes", "[gpu]") {
+  ScalingRenderDevice device;
+  device.texture_manager->scale = 1.0f;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 color = states.GetRenderTarget(0);
+  const rex::u32 depth =
+      device.GetTextureManager().CreateSurface(kWidth, kHeight, kDepthFormat, 0, 0);
+  REQUIRE(depth != 0);
+  states.SetDepthStencilSurface(depth);
+  rex::xenos::reg::RB_DEPTHCONTROL control{};
+  control.z_enable = 1;
+  control.zfunc = rex::xenos::CompareFunction::kLess;
+  device.GetRegisters()->depth_control = control.value;
+  device.GetDrawManager().Clear(0, {}, kClearDepth, 0, 0.0, 0, 0);
+
+  device.texture_manager->scale = 2.0f;
+  device.GetTextureManager().ApplySurfaceOptions();
+  CHECK(GetInfo(device, color).width == 2 * kWidth);
+  CHECK(GetInfo(device, color).has_content);
+  CHECK(GetInfo(device, depth).width == 2 * kWidth);
+  CHECK(GetInfo(device, depth).has_content);
+
+  const auto draw = [&] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  };
+  // The draw is at depth 0, which is not less than the cleared depth.
+  CHECK(CountPixels(device, draw) == 0);
+  device.GetDrawManager().Clear(0, {}, kClearDepth, 0, 1.0, 0, 0);
+  CHECK(CountPixels(device, draw) == kTargetPixels);
+}
+
+REX_TEST_CASE("a resolve of a whole XD3D surface gives the texture its scale", "[gpu]") {
+  ScalingRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  BindTarget(device);
+  const rex::u32 texture = CreateColorTexture(device);
+
+  ResolveTarget(device, texture);
+  CHECK(GetInfo(device, texture).width == 2 * kWidth);
+  CHECK(GetInfo(device, texture).height == 2 * kHeight);
+  CHECK(GetInfo(device, texture).has_content);
+
+  device.texture_manager->scale = 1.0f;
+  BindTarget(device);
+  ResolveTarget(device, texture);
+  CHECK(GetInfo(device, texture).width == kWidth);
+
+  kernel_xd3d::LockedRect locked{};
+  device.GetTextureManager().LockRect(
+      texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&locked), {}, 0);
+  REQUIRE(static_cast<rex::u32>(locked.bits) != 0);
+  device.UnlockDeviceResource(texture, 0, 0);
+
+  device.texture_manager->scale = 2.0f;
+  BindTarget(device);
+  ResolveTarget(device, texture);
+  CHECK(GetInfo(device, texture).width == 2 * kWidth);
+}
+
+REX_TEST_CASE("a partial XD3D resolve decides the scale of a texture once", "[gpu]") {
+  ScalingRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  BindTarget(device);
+  const rex::u32 texture = CreateColorTexture(device);
+  const kernel_xd3d::Rect left{.left = 0,
+                               .top = 0,
+                               .right = static_cast<rex::i32>(kWidth / 2),
+                               .bottom = static_cast<rex::i32>(kHeight)};
+
+  ResolveTarget(device, texture, &left);
+  CHECK(GetInfo(device, texture).width == 2 * kWidth);
+
+  device.texture_manager->scale = 1.0f;
+  BindTarget(device);
+  ResolveTarget(device, texture, &left);
+  CHECK(GetInfo(device, texture).width == 2 * kWidth);
+}
+
+REX_TEST_CASE("a partially resolved XD3D texture takes the new scale of its source", "[gpu]") {
+  ScalingRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  const rex::u32 surface = BindTarget(device);
+  const rex::u32 texture = CreateColorTexture(device);
+  const kernel_xd3d::Rect left{.left = 0,
+                               .top = 0,
+                               .right = static_cast<rex::i32>(kWidth / 2),
+                               .bottom = static_cast<rex::i32>(kHeight)};
+  ResolveTarget(device, texture, &left);
+
+  // The base chooses the scale of textures, and the setting is 1.
+  device.GetTextureManager().ApplySurfaceOptions();
+  CHECK(GetInfo(device, texture).width == 2 * kWidth);
+
+  device.texture_manager->scale = 3.0f;
+  device.GetTextureManager().ApplySurfaceOptions();
+  CHECK(GetInfo(device, surface).width == 3 * kWidth);
+  CHECK(GetInfo(device, texture).width == 3 * kWidth);
+  CHECK(GetInfo(device, texture).has_content);
+}
+
+REX_TEST_CASE("the XD3D renderer limits a scale to the largest texture of the host", "[gpu]") {
+  constexpr rex::u32 kWide = 1024;
+  constexpr rex::u32 kScale = 64;
+  ScalingRenderDevice device;
+  device.texture_manager->scale = static_cast<rex::f32>(kScale);
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+
+  const rex::u32 surface = device.GetTextureManager().CreateSurface(kWide, 1, kFormat, 0, 0);
+  REQUIRE(surface != 0);
+  const xd3d::HostTextureInfo info = GetInfo(device, surface);
+  CHECK(info.width >= 16384);
+  CHECK(info.width < kWide * kScale);
+  CHECK(info.width == kWide * info.height);
+}
+
+REX_TEST_CASE("the XD3D slope bias follows the scale of the depth target", "[gpu]") {
+  ScalingRenderDevice device;
+  auto& states = static_cast<DrawStateManager&>(device.GetStateManager());
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  const rex::Result<rex::u32> address =
+      device.GetMemory().Allocate(0x4000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(address);
+  device.SetDeviceAddress(*address);
+  kernel_xd3d::DeviceRegisters* registers = device.GetRegisters();
+  REQUIRE(registers);
+  rex::xenos::reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.poly_offset_front_enable = 1;
+  registers->mode_control = mode.value;
+  registers->polygon_offset_front_scale = 16.0f;
+  const rex::f32 unscaled = states.GetDrawState().depth_bias_slope;
+  REQUIRE(unscaled != 0.0f);
+
+  const rex::u32 depth =
+      device.GetTextureManager().CreateSurface(kWidth, kHeight, kDepthFormat, 0, 0);
+  REQUIRE(depth != 0);
+  states.SetDepthStencilSurface(depth);
+  CHECK(states.GetDrawState().depth_bias_slope == 2.0f * unscaled);
+}
+
+REX_TEST_CASE("D3DResource_Unlock uploads a buffer with a header of the title again", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+
+  constexpr rex::u32 kVertexBufferType = 1;
+  constexpr rex::u32 kVertexFetchType = 3;
+  const rex::Result<rex::u32> address =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(address);
+  const rex::u32 data = *address + 0x100;
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  auto* header = view.TranslateVirtual<kernel_xd3d::BufferHeader*>(*address);
+  header->resource.common = kVertexBufferType;
+  header->address = data | kVertexFetchType;
+  header->size = static_cast<rex::u32>(kTargetStrip.size() * sizeof(rex::be_f32));
+  auto* positions = view.TranslateVirtual<rex::be_f32*>(data);
+  std::ranges::fill(std::span(positions, kTargetStrip.size()), rex::be_f32(0.0f));
+  device.GetStateManager().SetStreamSource(0, *address, 0, 2 * sizeof(rex::be_f32), 0);
+
+  const auto draw = [&] {
+    device.GetDrawManager().DrawVertices(
+        static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleStrip), 0, 4);
+  };
+  CHECK(CountPixels(device, draw) == 0);
+  std::ranges::copy(kTargetStrip, positions);
+  device.UnlockDeviceResource(*address, 0, 0);
+  CHECK(CountPixels(device, draw) == kTargetPixels);
 }

@@ -91,6 +91,7 @@ constexpr u32 kEdramTileHeight = 16;
 constexpr u32 kEdramTileBytes = 5120;
 
 constexpr u32 kViewCount = 4;
+constexpr u32 kMaxScaleChanges = 8;
 
 struct TextureBlockInfo {
   u32 width = 1;
@@ -362,22 +363,58 @@ HostFormat GetAllowedHostFormat(HostFormat requested, HostFormat base) {
   return requested;
 }
 
+u32 GetScaledSize(u32 size, f32 scale) {
+  return std::max(static_cast<u32>(std::lround(static_cast<f32>(size) * scale)), 1u);
+}
+
+// Reduces both axes by one factor until the scaled size fits the largest texture of the host.
+void LimitScale(u32 width, u32 height, u32 max_size, f32& scale_x, f32& scale_y) {
+  const f32 largest =
+      std::max(static_cast<f32>(width) * scale_x, static_cast<f32>(height) * scale_y);
+  if (largest > static_cast<f32>(max_size)) {
+    const f32 factor = static_cast<f32>(max_size) / largest;
+    scale_x *= factor;
+    scale_y *= factor;
+  }
+}
+
+// True for a texture of the title that can have another size than the title reads.
+bool IsScalableTexture(const HostTexture& texture) {
+  const HostTextureInfo& info = texture.info;
+  return !texture.surface && !texture.from_title_header && texture.title_address != 0 &&
+         (info.dimension == TextureDimension::k2DArray ||
+          (info.dimension == TextureDimension::k2D && info.depth <= 1)) &&
+         info.levels <= 1 && info.sample_count == 1 && !texture.cpu_written &&
+         texture.attachment != nullptr;
+}
+
+void RecreateHostResources(HostDevice& host, FrameRing& frames, HostTexture& texture, f32 scale_x,
+                           f32 scale_y, HostFormat format, u32 sample_count) {
+  if ((scale_x != texture.scale_x || scale_y != texture.scale_y) &&
+      ++texture.scale_changes > kMaxScaleChanges) {
+    REXGPU_WARN_FIRST(1, "The scale of a texture of {} by {} changed more than {} times",
+                      texture.title_width, texture.title_height, kMaxScaleChanges);
+  }
+  texture.scale_x = scale_x;
+  texture.scale_y = scale_y;
+  texture.info.width = GetScaledSize(texture.title_width, scale_x);
+  texture.info.height = GetScaledSize(texture.title_height, scale_y);
+  texture.info.sample_count = sample_count;
+  texture.info.format = format;
+  texture.format = GetNRIFormat(format);
+  DestroyHostResources(frames, texture);
+  if (!CreateHostResources(host, texture, "scaled texture")) {
+    REXGPU_ERROR("Creating a texture of {} by {} failed", texture.info.width, texture.info.height);
+  }
+}
+
 void ResetOptionsForCPUWrite(HostDevice& host, FrameRing& frames, HostTexture& texture) {
   texture.cpu_written = true;
   const HostFormat format = GetDefaultHostFormat(texture);
   if (texture.scale_x == 1.0f && texture.scale_y == 1.0f && texture.info.format == format) {
     return;
   }
-  texture.scale_x = 1.0f;
-  texture.scale_y = 1.0f;
-  texture.info.format = format;
-  texture.format = GetNRIFormat(format);
-  texture.info.width = texture.title_width;
-  texture.info.height = texture.title_height;
-  DestroyHostResources(frames, texture);
-  if (!CreateHostResources(host, texture, "texture")) {
-    REXGPU_ERROR("Creating a texture of {} by {} failed", texture.info.width, texture.info.height);
-  }
+  RecreateHostResources(host, frames, texture, 1.0f, 1.0f, format, texture.info.sample_count);
 }
 
 xenos::TextureFetch ReadFetch(const kernel::xd3d::TextureHeader& header) {
@@ -564,10 +601,6 @@ u32 SupportedSampleCount(u32 wanted, u32 mask) {
     count >>= 1;
   }
   return count;
-}
-
-u32 GetScaledSize(u32 size, f32 scale) {
-  return std::max(static_cast<u32>(std::lround(static_cast<f32>(size) * scale)), 1u);
 }
 
 }  // namespace
@@ -861,7 +894,7 @@ u32 TextureManager::Impl::GetSamplerSlot(const SamplerState& sampler) const {
   return slot;
 }
 
-Attachment TextureManager::Impl::GetAttachment(HostTexture& texture) {
+Attachment TextureManager::Impl::GetAttachment(HostTexture& texture, const HostTexture* source) {
   auto& render = owner.GetRenderDevice().GetImpl();
   if (IsLevelSurface(texture)) {
     const auto* header =
@@ -872,19 +905,13 @@ Attachment TextureManager::Impl::GetAttachment(HostTexture& texture) {
       REXGPU_WARN_FIRST(4, "Drawing to a texture level other than 0 is not supported");
       return {};
     }
-    return GetAttachment(*parent);
+    return GetAttachment(*parent, source);
   }
 
   if (!texture.scale_decided && !texture.surface && !texture.from_title_header) {
     texture.scale_decided = true;
     const HostTextureInfo& info = texture.info;
-    const bool eligible = texture.title_address != 0 &&
-                          (info.dimension == TextureDimension::k2DArray ||
-                           (info.dimension == TextureDimension::k2D && info.depth <= 1)) &&
-                          info.levels <= 1 && info.sample_count == 1 && !texture.cpu_written &&
-                          texture.scale_x == 1.0f && texture.scale_y == 1.0f &&
-                          texture.attachment != nullptr;
-    if (eligible) {
+    if (IsScalableTexture(texture) && texture.scale_x == 1.0f && texture.scale_y == 1.0f) {
       SurfaceOptions surface{.is_texture = true,
                              .address = texture.title_address,
                              .width = texture.title_width,
@@ -892,31 +919,134 @@ Attachment TextureManager::Impl::GetAttachment(HostTexture& texture) {
                              .depth = info.depth,
                              .format = texture.title_format,
                              .multisample = 0,
-                             .scale_x = 1.0f,
-                             .scale_y = 1.0f,
+                             .scale_x = source != nullptr ? source->scale_x : 1.0f,
+                             .scale_y = source != nullptr ? source->scale_y : 1.0f,
                              .sample_count = 1,
                              .reuse_memory = false,
                              .host_format = info.format};
+      scale_from_source = source != nullptr;
+      texture.scale_source_address = source != nullptr ? source->title_address : 0;
       owner.OverrideSurface(surface);
+      scale_from_source = false;
+      LimitScale(texture.title_width, texture.title_height, render.host.GetMaxTextureSize(),
+                 surface.scale_x, surface.scale_y);
       const HostFormat format = GetAllowedHostFormat(surface.host_format, info.format);
       if (surface.scale_x != 1.0f || surface.scale_y != 1.0f || format != info.format) {
-        texture.info.format = format;
-        texture.format = GetNRIFormat(format);
-        texture.scale_x = surface.scale_x;
-        texture.scale_y = surface.scale_y;
-        texture.info.width = GetScaledSize(texture.title_width, surface.scale_x);
-        texture.info.height = GetScaledSize(texture.title_height, surface.scale_y);
-        DestroyHostResources(render.frames, texture);
-        if (!CreateHostResources(render.host, texture, "scaled texture")) {
-          REXGPU_ERROR("Creating a texture of {} by {} failed", texture.info.width,
-                       texture.info.height);
-        }
+        RecreateHostResources(render.host, render.frames, texture, surface.scale_x, surface.scale_y,
+                              format, info.sample_count);
         render.texture_generation.fetch_add(1, std::memory_order_relaxed);
       }
     }
   }
 
   return GetExistingAttachment(texture);
+}
+
+bool TextureManager::Impl::FollowSourceScale(HostTexture& destination, const HostTexture& source) {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  const HostTextureInfo& info = destination.info;
+  const bool covers =
+      !destination.surface && !destination.from_title_header && destination.title_address != 0 &&
+      (info.dimension == TextureDimension::k2D || info.dimension == TextureDimension::k2DArray) &&
+      GetLayerCount(info) == 1 && info.levels <= 1 && info.sample_count == 1 &&
+      destination.attachment != nullptr && IsDepth(info.format) == IsDepth(source.info.format) &&
+      source.title_width >= destination.title_width &&
+      source.title_height >= destination.title_height;
+  if (!covers) {
+    return false;
+  }
+  destination.scale_decided = true;
+  destination.follows_source = true;
+  destination.cpu_written = false;
+  f32 scale_x = source.scale_x;
+  f32 scale_y = source.scale_y;
+  LimitScale(destination.title_width, destination.title_height, render.host.GetMaxTextureSize(),
+             scale_x, scale_y);
+  if (scale_x == destination.scale_x && scale_y == destination.scale_y &&
+      GetScaledSize(destination.title_width, scale_x) == info.width &&
+      GetScaledSize(destination.title_height, scale_y) == info.height) {
+    return true;
+  }
+  // The resolve writes every pixel, so nothing of the old texture is kept.
+  CancelPendingResolve(destination);
+  RecreateHostResources(render.host, render.frames, destination, scale_x, scale_y, info.format,
+                        info.sample_count);
+  StateManager::Impl& states = owner.GetRenderDevice().GetStateManager().GetImpl();
+  states.targets_dirty = true;
+  states.viewport_dirty = true;
+  return true;
+}
+
+void TextureManager::Impl::RecreateWithContents(HostTexture& texture, f32 scale_x, f32 scale_y,
+                                                HostFormat format, u32 sample_count) {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  CommandList* list = render.GetCommandList();
+  if (list != nullptr) {
+    list->UnbindTargets();
+  }
+  HostTexture previous;
+  previous.info = texture.info;
+  previous.title_width = texture.title_width;
+  previous.title_height = texture.title_height;
+  previous.title_format = texture.title_format;
+  previous.format = texture.format;
+  previous.texture = std::move(texture.texture);
+  previous.view = std::move(texture.view);
+  previous.attachment = std::move(texture.attachment);
+  previous.slot = std::exchange(texture.slot, 0);
+  previous.state = texture.state;
+  previous.content_undefined = texture.content_undefined;
+  // The exact ratio of the sizes, for a copy that covers the whole new texture.
+  previous.scale_x = static_cast<f32>(previous.info.width) / static_cast<f32>(previous.title_width);
+  previous.scale_y =
+      static_cast<f32>(previous.info.height) / static_cast<f32>(previous.title_height);
+  RecreateHostResources(render.host, render.frames, texture, scale_x, scale_y, format,
+                        sample_count);
+
+  const bool depth = IsDepth(previous.info.format);
+  // The copy pass reads one 2D texture and writes only the depth plane of a depth texture.
+  bool copies = list != nullptr && !previous.content_undefined && previous.texture != nullptr &&
+                texture.attachment != nullptr && previous.info.dimension == TextureDimension::k2D &&
+                (!depth || (previous.info.sample_count == 1 && texture.info.sample_count == 1));
+  if (copies && !depth) {
+    // The copy reads the stored channels, without the swizzle of the title format.
+    render.frames.FreeTextureSlotDeferred(std::exchange(previous.slot, 0));
+    render.frames.DestroyDeferred(std::move(previous.view));
+    nri::TextureViewDesc view{};
+    view.texture = previous.texture.get();
+    view.type = nri::TextureView::TEXTURE;
+    view.format = previous.format;
+    view.mipNum = nri::REMAINING;
+    view.layerNum = 1;
+    view.sliceNum = nri::REMAINING;
+    view.planes = nri::PlaneBits::ALL;
+    previous.view = render.host.CreateTextureView(view, "copied texture");
+    if (previous.view != nullptr) {
+      previous.slot = render.host.AllocateTextureSlot(*previous.view, false);
+    }
+    copies = previous.slot != 0;
+  }
+  if (copies) {
+    if (depth) {
+      list->SetTargets(Attachment{}, GetExistingAttachment(texture));
+      list->ClearDepthStencil(0.0f, u8{0});
+      list->UnbindTargets();
+    }
+    owner.GetRenderDevice().GetDrawManager().GetImpl().RunCopyPass(
+        *list, {.destination = &texture,
+                .level = 0,
+                .layer = 0,
+                .destination_x = 0,
+                .destination_y = 0,
+                .source = &previous,
+                .source_x = 0,
+                .source_y = 0,
+                .source_width = previous.info.width,
+                .source_height = previous.info.height,
+                .color_scale = 1.0f,
+                .clamp_color = false});
+  }
+  DestroyHostResources(render.frames, previous);
 }
 
 void TextureManager::Impl::DestroyIdleSurfaces() const {
@@ -1191,14 +1321,33 @@ void TextureManager::ApplySurfaceOptions() {
   Impl& impl = GetImpl();
   std::vector<HostTexture*> candidates;
   for (const auto& [address, texture] : render.textures) {
-    if (texture->texture != nullptr && !texture->from_title_header &&
-        (texture->surface || (texture->scale_decided && !texture->cpu_written &&
-                              texture->attachment != nullptr && texture->info.levels == 1))) {
+    if (texture->texture != nullptr &&
+        (texture->surface ||
+         (texture->scale_decided && !texture->follows_source && IsScalableTexture(*texture)))) {
       candidates.push_back(texture.get());
     }
   }
+  // Every pending resolve is copied before a source or a destination is created again.
+  for (HostTexture* texture : candidates) {
+    const std::vector<HostTexture*> destinations = texture->resolve_destinations;
+    for (HostTexture* destination : destinations) {
+      impl.CopyPendingResolve(*destination);
+    }
+    impl.CopyPendingResolve(*texture);
+  }
+  // A texture reads the scale of its source after the source has the new one.
+  std::ranges::stable_partition(candidates,
+                                [](const HostTexture* texture) { return texture->surface; });
   const kernel::MemoryView view = GetDevice().GetMemory().GetView();
   for (HostTexture* texture : candidates) {
+    const HostTexture* scale_source = nullptr;
+    if (texture->scale_source_address != 0) {
+      scale_source = render.FindTexture(texture->scale_source_address);
+      // A released source leaves the texture at its scale.
+      if (scale_source == nullptr) {
+        scale_source = texture;
+      }
+    }
     u32 multisample = 0;
     if (texture->surface) {
       const auto* header =
@@ -1212,13 +1361,17 @@ void TextureManager::ApplySurfaceOptions() {
                            .depth = texture->info.depth,
                            .format = texture->title_format,
                            .multisample = multisample,
-                           .scale_x = 1.0f,
-                           .scale_y = 1.0f,
+                           .scale_x = scale_source != nullptr ? scale_source->scale_x : 1.0f,
+                           .scale_y = scale_source != nullptr ? scale_source->scale_y : 1.0f,
                            .sample_count = texture->surface ? GetSampleCount(multisample) : 1,
                            .reuse_memory = texture->reuse_memory,
                            .host_format = GetDefaultHostFormat(*texture)};
     const HostFormat base_format = surface.host_format;
+    impl.scale_from_source = scale_source != nullptr;
     OverrideSurface(surface);
+    impl.scale_from_source = false;
+    LimitScale(texture->title_width, texture->title_height, render.host.GetMaxTextureSize(),
+               surface.scale_x, surface.scale_y);
     const HostFormat format = GetAllowedHostFormat(surface.host_format, base_format);
     const u32 samples =
         texture->surface
@@ -1228,22 +1381,7 @@ void TextureManager::ApplySurfaceOptions() {
         samples == texture->info.sample_count && format == texture->info.format) {
       continue;
     }
-    const std::vector<HostTexture*> destinations = texture->resolve_destinations;
-    for (HostTexture* destination : destinations) {
-      impl.CopyPendingResolve(*destination);
-    }
-    texture->scale_x = surface.scale_x;
-    texture->scale_y = surface.scale_y;
-    texture->info.width = GetScaledSize(texture->title_width, surface.scale_x);
-    texture->info.height = GetScaledSize(texture->title_height, surface.scale_y);
-    texture->info.sample_count = samples;
-    texture->info.format = format;
-    texture->format = GetNRIFormat(format);
-    DestroyHostResources(render.frames, *texture);
-    if (!CreateHostResources(render.host, *texture, "rescaled texture")) {
-      REXGPU_ERROR("Creating a texture of {} by {} failed", texture->info.width,
-                   texture->info.height);
-    }
+    impl.RecreateWithContents(*texture, surface.scale_x, surface.scale_y, format, samples);
   }
   for (TextureManagerData::PooledTexture& entry : impl.textures->pool) {
     DestroyHostResources(render.frames, *entry.texture);
@@ -1256,6 +1394,9 @@ void TextureManager::ApplySurfaceOptions() {
 
 void TextureManager::OverrideSurface(SurfaceOptions& surface) {
   const auto& render = GetRenderDevice().GetImpl();
+  if (surface.is_texture && GetImpl().scale_from_source) {
+    return;
+  }
   if (render.graphics != nullptr) {
     surface.scale_x = static_cast<f32>(render.graphics->resolution_scale_x.Get());
     surface.scale_y = static_cast<f32>(render.graphics->resolution_scale_y.Get());
@@ -1417,6 +1558,7 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
                          .reuse_memory = true,
                          .host_format = base_format};
   OverrideSurface(surface);
+  LimitScale(width, height, render.host.GetMaxTextureSize(), surface.scale_x, surface.scale_y);
   const HostFormat host_format = GetAllowedHostFormat(surface.host_format, base_format);
   const u32 samples =
       SupportedSampleCount(surface.sample_count, render.host.GetSupportedSampleCounts());

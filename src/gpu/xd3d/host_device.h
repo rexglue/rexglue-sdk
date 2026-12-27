@@ -76,6 +76,7 @@ class HostDevice : public NonCopyable {
   bool IsVulkan() const { return api_ == HostAPI::kVulkan; }
   bool HasGeometryShader() const { return geometry_shader_; }
   u32 GetSupportedSampleCounts() const { return supported_sample_counts_; }
+  u32 GetMaxTextureSize() const { return max_texture_size_; }
   bool HasComparisonSampler() const { return comparison_sampler_; }
   nri::Device& Get() const { return *device_; }
   nri::Queue& GetQueue() const { return *queue_; }
@@ -135,6 +136,7 @@ class HostDevice : public NonCopyable {
   bool geometry_shader_ = false;
   bool comparison_sampler_ = false;
   u32 supported_sample_counts_ = 1;
+  u32 max_texture_size_ = 0;
   std::atomic<bool> lost_{false};
 };
 

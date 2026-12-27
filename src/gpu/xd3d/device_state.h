@@ -70,6 +70,9 @@ struct HostTextureBase : NonCopyable {
   bool content_undefined = true;
   bool cpu_written = false;
   bool scale_decided = false;
+  bool follows_source = false;   // a whole resolve gave the texture the scale of its source
+  u32 scale_source_address = 0;  // the source that gave the first scale, 0 for none
+  u32 scale_changes = 0;
   HostTexture* resolve_source = nullptr;
   std::vector<HostTexture*> resolve_destinations;
   f32 resolve_exponent_scale = 1.0f;
@@ -352,7 +355,13 @@ struct TextureManager::Impl {
   HostTexture* GetSampleSource(HostTexture& texture);
   u32 GetTextureSlot(HostTexture& texture, TextureDimension dimension);
   u32 GetSamplerSlot(const SamplerState& sampler) const;
-  Attachment GetAttachment(HostTexture& texture);
+  // The source is the render target of the resolve that decides the scale, null for a draw.
+  Attachment GetAttachment(HostTexture& texture, const HostTexture* source = nullptr);
+  // False when the resolve of the whole source does not cover the whole destination.
+  bool FollowSourceScale(HostTexture& destination, const HostTexture& source);
+  void RecreateWithContents(HostTexture& texture, f32 scale_x, f32 scale_y, HostFormat format,
+                            u32 sample_count);
+  bool scale_from_source = false;  // true while OverrideSurface runs with the scale of a source
   void DestroyIdleSurfaces() const;
   void PrepareForSampling(HostTexture& texture);
   void PrepareForRendering(HostTexture& target);
@@ -373,8 +382,8 @@ struct BufferManager::Impl {
   Binding GetVertexBinding(u32 header, u32 offset) const;
   Binding GetIndexBinding(u32 header, bool& index_32bit) const;
   std::span<const std::byte> GetIndexMemory(u32 header) const;
-  // Returns true when the renderer created the buffer. The unlock function of the title does not
-  // run then.
+  // Uploads a buffer again. Returns true when the renderer created the buffer. The unlock function
+  // of the title does not run then.
   bool UploadRendererBuffer(u32 buffer) const;
 };
 

@@ -541,6 +541,7 @@ void RenderDevice::UnlockDeviceResource(u32 resource, u32 base_address, u32 mips
   }
   lock.unlock();
   kernel::xd3d::Device::UnlockDeviceResource(resource, base_address, mips);
+  GetBufferManager().GetImpl().UploadRendererBuffer(resource);
 }
 
 u32 RenderDevice::GetResourceType(u32 resource) {

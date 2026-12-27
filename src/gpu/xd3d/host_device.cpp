@@ -406,6 +406,7 @@ Result<void> HostDevice::CreateDevice(i32 adapter, bool validation) {
 
   const nri::DeviceDesc& info = g_nri.GetDeviceDesc(*device);
   geometry_shader_ = info.features.geometryShader;
+  max_texture_size_ = info.dimensions.texture2DMaxDim;
   comparison_sampler_ =
       !IsVulkan() || info.pipelineLayout.descriptorSetMaxNum >= kComparisonDescriptorSets;
   supported_sample_counts_ = 0xF;

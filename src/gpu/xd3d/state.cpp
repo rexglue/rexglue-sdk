@@ -616,6 +616,9 @@ DrawCallState StateManager::GetDrawState() {
                                                  .offset = registers->polygon_offset_back_offset});
   draw.depth_bias = offset.offset;
   draw.depth_bias_slope = offset.scale * xenos::kPolygonOffsetScaleSubpixelUnit;
+  if (const HostTexture* depth_target = GetHostDepthTarget()) {
+    draw.depth_bias_slope *= std::max(depth_target->scale_x, depth_target->scale_y);
+  }
 
   draw.alpha_test = color_control.alpha_test_enable != 0;
   draw.alpha_function = color_control.alpha_func;

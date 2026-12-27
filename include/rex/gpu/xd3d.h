@@ -160,8 +160,8 @@ struct DrawCallState {
   bool cull_back;
   bool front_clockwise;
   bool wireframe;
-  f32 depth_bias; /**< In units of the depth range, as the register holds it. */
-  f32 depth_bias_slope;
+  f32 depth_bias;       /**< In units of the depth range, as the register holds it. */
+  f32 depth_bias_slope; /**< Times the larger scale of the depth target. */
   bool alpha_test;
   xenos::CompareFunction alpha_function;
   f32 alpha_reference;
@@ -328,7 +328,10 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
 
   /**
    * Applies OverrideSurface again to every surface and every texture that is drawn to, after a
-   * setting that it reads changed.
+   * setting that it reads changed. A texture that a resolve of a whole surface wrote keeps the
+   * scale of that surface. A texture that got its scale from a partial resolve takes the new scale
+   * of the source, and keeps its scale after the source was released. The contents are copied to
+   * the new size. Depth contents are kept with one sample, stencil contents are not kept.
    */
   void ApplySurfaceOptions();
 
@@ -364,8 +367,11 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
  protected:
   /**
    * Changes the scale, the samples, the memory reuse and the host format of a surface before it is
-   * created, and the scale and the host format of a texture before the first resolve or draw to it.
-   * The base sets the scale of gpu.resolution_scale_x and y.
+   * created, and the scale and the host format of a texture before the first partial resolve or
+   * draw to it. At a resolve the scale starts as the scale of the source, which the base keeps.
+   * Otherwise the base sets the scale of gpu.resolution_scale_x and y. A resolve of a whole surface
+   * that covers a texture with one level gives the texture the scale of the surface, without a
+   * call. The renderer reduces a scale whose size the host cannot create.
    */
   virtual void OverrideSurface(SurfaceOptions& surface);
   /**
