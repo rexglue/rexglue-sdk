@@ -247,7 +247,6 @@ void StateManager::SetHostTexture(u32 sampler, HostTexture* texture) {
     return;
   }
   GetImpl().project_textures[sampler] = texture;
-  device.texture_generation.fetch_add(1, std::memory_order_relaxed);
 }
 
 HostTexture* StateManager::GetHostTexture(u32 sampler) const {
@@ -560,7 +559,6 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
   Impl& impl = GetImpl();
   impl.textures[sampler] = texture;
   impl.project_textures[sampler] = nullptr;
-  device.texture_generation.fetch_add(1, std::memory_order_relaxed);
   if (texture == 0) {
     return;
   }

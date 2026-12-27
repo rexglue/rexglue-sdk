@@ -2337,6 +2337,60 @@ REX_TEST_CASE("each XD3D draw of a list goes to the target that the title bound 
         }) == 2 * kTargetPixels + kTargetPixels / 4 + kTargetPixels / 2);
 }
 
+REX_TEST_CASE("each XD3D draw of a list samples the texture that the title bound last", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const rex::u32 pixel = device.GetShaderManager().CreateHostShader(
+      rex::xenos::ShaderType::kPixel, GetDrawShaders().GetNegativeTexelShader());
+  REQUIRE(pixel != 0);
+  xd3d::StateManager& states = device.GetStateManager();
+  states.SetPixelShader(pixel);
+  const rex::u32 source = CreateColorTexture(device);
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  constexpr rex::u32 kMinusOne = 0x81;
+  constexpr rex::u32 kSignedModes = 0x55 << 2;
+  const rex::Result<rex::u32> memory =
+      device.GetMemory().Allocate(0x20000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(memory);
+  const rex::u32 negative_data = *memory + 0x1000;
+  const rex::u32 zero_data = *memory + 0x10000;
+  std::memset(view.TranslateVirtual<rex::u8*>(negative_data), kMinusOne, 0x8000);
+  std::memset(view.TranslateVirtual<rex::u8*>(zero_data), 0, 0x8000);
+  const rex::u32 base_fetch =
+      view.TranslateVirtual<const kernel_xd3d::TextureHeader*>(source)->fetch[1];
+  const auto write_header = [&](rex::u32 address, rex::u32 data) {
+    auto* header = view.TranslateVirtual<kernel_xd3d::TextureHeader*>(address);
+    *header = *view.TranslateVirtual<const kernel_xd3d::TextureHeader*>(source);
+    header->fetch[0] = header->fetch[0] | kSignedModes;
+    header->fetch[1] = base_fetch | data;
+    return address;
+  };
+  const rex::u32 negative = write_header(*memory, negative_data);
+  const rex::u32 zero = write_header(*memory + 0x100, zero_data);
+  const auto draw = [&] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  };
+  const auto draw_with = [&](rex::u32 texture) {
+    states.SetTexture(0, texture);
+    draw();
+  };
+
+  CHECK(CountPixels(device, [&] {
+          draw_with(negative);
+          draw_with(negative);
+          draw_with(zero);
+          states.SetHostTexture(0, device.GetTextureManager().GetHostTexture(negative));
+          draw();
+          draw_with(zero);
+          draw_with(negative);
+          write_header(negative, zero_data);
+          draw_with(negative);
+        }) == 4 * kTargetPixels);
+}
+
 REX_TEST_CASE("the XD3D title size comes from the back buffer or the video mode", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);
