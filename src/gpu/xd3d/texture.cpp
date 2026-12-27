@@ -1054,13 +1054,25 @@ HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture) {
   if (source == nullptr) {
     return &texture;
   }
+  const auto get_swizzle = [](const HostTexture& used) {
+    const nri::ComponentMapping mapping =
+        GetSwizzle(used.title_format, used.info.format, used.bgra);
+    return std::array{mapping.r, mapping.g, mapping.b, mapping.a};
+  };
+  // With one host sample in the source, a resolve has no selection of samples.
   const bool same =
+      source->texture != nullptr && source->slot != 0 && !source->content_undefined &&
+      texture.resolve_level == 0 && texture.resolve_layer == 0 && texture.info.levels == 1 &&
+      texture.info.dimension == TextureDimension::k2D &&
+      source->info.dimension == TextureDimension::k2D && source->info.levels == 1 &&
+      source->info.width == texture.info.width && source->info.height == texture.info.height &&
       source->info.sample_count == 1 && source->title_width == texture.title_width &&
       source->title_height == texture.title_height && source->info.format == texture.info.format &&
-      (source->title_format >> kSwizzleShift) == (texture.title_format >> kSwizzleShift) &&
       GetSampledFormat(texture.title_format, texture.format) == texture.format &&
       texture.linear_view == nullptr && texture.resolve_exponent_scale == 1.0f &&
-      GetTitleFormat(source->title_format) != xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM;
+      GetTitleFormat(source->title_format) != xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM &&
+      texture.linear_content == (source->linear_content || IsGammaSurface(*source)) &&
+      get_swizzle(*source) == get_swizzle(texture);
   if (same) {
     return source;
   }
@@ -1075,6 +1087,7 @@ u32 TextureManager::Impl::GetTextureSlot(HostTexture& texture, TextureDimension 
           texture.dimension_textures[static_cast<size_t>(dimension) % kViewCount]) {
     used = other;
   }
+  used = GetSampleSource(*used);
   PrepareForSampling(*used);
   if (used->slot != 0 &&
       (used->info.dimension == dimension || (dimension == TextureDimension::k3D &&
@@ -1654,7 +1667,13 @@ void TextureManager::SetTextureForDimension(HostTexture& texture, TextureDimensi
 u32 TextureManager::GetTextureIndex(HostTexture& texture, TextureDimension dimension) {
   auto& render = GetRenderDevice().GetImpl();
   std::lock_guard lock(render.mutex);
-  return render.IsRunning() ? GetImpl().GetTextureSlot(texture, dimension) : 0;
+  if (!render.IsRunning()) {
+    return 0;
+  }
+  Impl& impl = GetImpl();
+  HostTexture* other = texture.dimension_textures[static_cast<size_t>(dimension) % kViewCount];
+  impl.CopyPendingResolve(other != nullptr ? *other : texture);
+  return impl.GetTextureSlot(texture, dimension);
 }
 
 void TextureManager::DiscardResolve(u32 address) const {
@@ -1665,6 +1684,7 @@ void TextureManager::DiscardResolve(u32 address) const {
   }
   if (HostTexture* texture = render.FindTexture(address)) {
     CancelPendingResolve(*texture);
+    render.texture_generation.fetch_add(1, std::memory_order_relaxed);
   }
 }
 

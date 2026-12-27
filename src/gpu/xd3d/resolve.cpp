@@ -35,13 +35,6 @@ constexpr u32 kResolveClearDepthStencil = 0x200;
 constexpr u32 kResolveSkipCopy = 0x2000;
 constexpr u32 kResolveExponentBiasShift = 26;
 
-bool IsGammaSurface(const HostTexture& texture) {
-  constexpr nri::Format kColor = nri::Format::RGBA8_UNORM;
-  return texture.surface &&
-         (GetTitleFormat(texture.title_format) == xenos::TextureFormat::k_8_8_8_8_GAMMA_EDRAM ||
-          GetLinearFormat(texture.title_format, kColor) != kColor);
-}
-
 u32 GetScaledSize(u32 size, f32 scale) {
   return static_cast<u32>(std::lround(static_cast<f32>(size) * scale));
 }
@@ -102,6 +95,13 @@ void ClearUndefinedContent(HostDevice& host, FrameRing& frames, CommandList& lis
 }
 
 }  // namespace
+
+bool IsGammaSurface(const HostTexture& texture) {
+  constexpr nri::Format kColor = nri::Format::RGBA8_UNORM;
+  return texture.surface &&
+         (GetTitleFormat(texture.title_format) == xenos::TextureFormat::k_8_8_8_8_GAMMA_EDRAM ||
+          GetLinearFormat(texture.title_format, kColor) != kColor);
+}
 
 u32 GetHostSamples(u32 title_count, u32 title_sample, u32 host_count) {
   // The samples of the title are top and bottom.

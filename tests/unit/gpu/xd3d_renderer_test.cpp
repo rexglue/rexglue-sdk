@@ -759,6 +759,12 @@ class FrameTextureManager final : public xd3d::TextureManager {
   xd3d::Size window;
   rex::u32 edram_base = 0;
   rex::i32 exponent_bias = 0;
+  int resolve_copies = 0;
+
+  void CopyResolve(const xd3d::ResolveCopy& copy) override {
+    ++resolve_copies;
+    TextureManager::CopyResolve(copy);
+  }
 
   xd3d::Size ComputeRenderSize(xd3d::Size title_size, xd3d::Size window_size) override {
     title = title_size;
@@ -3391,6 +3397,35 @@ REX_TEST_CASE("an XD3D surface with other samples does not take the memory of a 
   const rex::u32 second = CreateSurfaceOf(device, kWidth, kHeight, kFourSamples);
   CHECK(GetEdramBase(device, second) == 0);
   CHECK(GetSurfaceIndex(device, second) != index);
+}
+
+REX_TEST_CASE("a draw reads an unchanged XD3D resolve without a copy", "[gpu]") {
+  FrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const int& copies = device.texture_manager->resolve_copies;
+  const rex::u32 surface =
+      device.GetTextureManager().CreateSurface(kWidth, kHeight, kColorFormat, 0, 0);
+  REQUIRE(surface != 0);
+  const rex::u32 texture = texels.CreateTexture(kWidth, kHeight);
+  ClearSurface(device, surface, kGreenClear);
+  ResolveTarget(device, texture);
+  CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
+  CHECK(copies == 0);
+
+  // A bound source is copied, even when the draw does not write to it.
+  states.SetRenderTarget(0, surface);
+  states.SetTexture(0, texture, 0);
+  device.GetRegisters()->color_mask = 0;
+  CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  device.GetRegisters()->color_mask = 0xF;
+  CHECK(copies == 1);
+  ClearSurface(device, surface, kRedClear);
+  CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
+  CHECK(copies == 1);
 }
 
 REX_TEST_CASE("the XD3D renderer counts the references of its device", "[gpu]") {

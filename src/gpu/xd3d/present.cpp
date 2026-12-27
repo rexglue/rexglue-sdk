@@ -693,7 +693,6 @@ void PresentManager::ShowFrame(HostTexture& frame) {
     return;
   }
   auto& textures = device.GetTextureManager().GetImpl();
-  textures.PrepareForSampling(frame);
   HostTexture& from = *textures.GetSampleSource(frame);
   if (from.texture == nullptr || IsDepth(from.info.format)) {
     return;
@@ -842,11 +841,10 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
         }
         if (source != nullptr) {
           uses_pwl_ramp = UsesPWLRamp(*source);
-          textures.PrepareForSampling(*source);
-          HostTexture* content = textures.GetSampleSource(*source);
-          if (content != nullptr && !IsDepth(content->info.format) && draws.drew_since_swap) {
+          textures.PrepareForSampling(*textures.GetSampleSource(*source));
+          if (!IsDepth(source->info.format) && draws.drew_since_swap) {
             manager_data.takes_frame = true;
-            ShowFrame(*content);
+            ShowFrame(*source);
             manager_data.takes_frame = false;
           }
         }

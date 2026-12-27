@@ -357,12 +357,12 @@ bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPas
   }
 
   list.UnbindTargets();
+  textures.PrepareForRendering(*pass.target);
   for (HostTexture* texture : pass.textures) {
     if (texture != nullptr) {
-      textures.PrepareForSampling(*texture);
+      textures.PrepareForSampling(*textures.GetSampleSource(*texture));
     }
   }
-  textures.PrepareForRendering(*pass.target);
 
   PassConstants block;
   for (size_t i = 0; i < pass.textures.size(); ++i) {
@@ -410,6 +410,7 @@ bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPas
 bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy) {
   RenderDevice::Impl& device = owner.GetRenderDevice().GetImpl();
   auto& textures = owner.GetRenderDevice().GetTextureManager().GetImpl();
+  textures.CopyPendingResolve(*copy.source);
   list.UnbindTargets();
   REX_PROFILE_GPU_SCOPE(device.profile_zones, "Copy pass");
   list.Transition(*copy.source, kStateShaderRead);

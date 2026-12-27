@@ -595,7 +595,7 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
         draws->prepared_textures != sampled) {
       for (HostTexture* texture : sampled) {
         if (texture != nullptr) {
-          textures.PrepareForSampling(*texture);
+          textures.PrepareForSampling(*textures.GetSampleSource(*texture));
         }
       }
       draws->prepared_textures = sampled;

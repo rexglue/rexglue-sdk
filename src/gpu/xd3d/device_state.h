@@ -262,6 +262,9 @@ PassTarget GetPassTarget(HostDevice& host, HostTexture& texture, u32 level, u32 
 // No attachment for a texture that cannot be drawn to.
 Attachment GetExistingAttachment(HostTexture& texture);
 
+/** True for a surface that holds linear values, which the title stores with the gamma curve. */
+bool IsGammaSurface(const HostTexture& texture);
+
 // The host samples in the area of each sample of the title, at the standard sample positions. Both
 // counts are above 1.
 u32 GetHostSamples(u32 title_count, u32 title_sample, u32 host_count);
