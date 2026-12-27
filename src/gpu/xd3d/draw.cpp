@@ -66,6 +66,9 @@ struct DrawManagerData {
   u64 texture_generation = 0;
   u64 transition_count = 0;
   std::array<HostTexture*, kernel::xd3d::kTextureCount> prepared_textures{};
+  // The key and pipeline of the last draw, null for none.
+  PipelineKey pipeline_key;
+  const nri::Pipeline* pipeline = nullptr;
   std::unordered_map<u32, NRIPtr<nri::Buffer>> patterns;
   std::vector<std::byte> vertices;
   std::vector<u32> indices;
@@ -685,11 +688,14 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
     draw_info.sample_count = static_cast<u8>(targets.GetFirstTarget()->info.sample_count);
     const PipelineKey key =
         ShaderManager::Impl::MakePipelineKey(state, *draw.declaration, draw_info);
-    const nri::Pipeline* pipeline = shaders.GetPipeline(key);
-    if (pipeline == nullptr) {
+    if (draws->pipeline == nullptr || std::memcmp(&draws->pipeline_key, &key, sizeof(key)) != 0) {
+      draws->pipeline = shaders.GetPipeline(key);
+      draws->pipeline_key = key;
+    }
+    if (draws->pipeline == nullptr) {
       return false;
     }
-    list->SetPipeline(*pipeline);
+    list->SetPipeline(*draws->pipeline);
     list->SetStencilReference(state.stencil_reference);
     list->SetBlendConstants({state.blend_factor[0], state.blend_factor[1], state.blend_factor[2],
                              state.blend_factor[3]});
@@ -1154,6 +1160,7 @@ Result<void> DrawManager::OnAttachTitle() {
   if (impl.fullscreen == nullptr) {
     impl.fullscreen = CreateFullscreenData();
   }
+  impl.draws->pipeline = nullptr;
   impl.input = {};
   impl.last_target = nullptr;
   impl.last_resolved = nullptr;
@@ -1172,6 +1179,7 @@ void DrawManager::OnDetachTitle() {
   impl.last_target = nullptr;
   impl.last_resolved = nullptr;
   if (impl.draws != nullptr) {
+    impl.draws->pipeline = nullptr;
     impl.draws->begin_vertices_address = 0;
     impl.draws->begin_vertices_size = 0;
     impl.draws->pending_count = 0;
