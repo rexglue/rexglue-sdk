@@ -53,12 +53,6 @@ constexpr std::chrono::seconds kFirstRetryDelay{1};
 constexpr std::chrono::seconds kLastRetryDelay{64};
 constexpr const char* kVulkanCacheFile = "vulkan_pipeline_cache.bin";
 
-struct KeyEqual {
-  bool operator()(const PipelineKey& a, const PipelineKey& b) const {
-    return std::ranges::equal(std::as_bytes(std::span(&a, 1)), std::as_bytes(std::span(&b, 1)));
-  }
-};
-
 struct PipelineListHeader {
   u32 magic;
   u32 version;
@@ -91,8 +85,7 @@ struct PipelineEntry {
   NRIPtr<nri::Pipeline> pipeline;
 };
 
-using PipelineMap =
-    std::unordered_map<PipelineKey, PipelineEntry, rex::XXHasher<PipelineKey>, KeyEqual>;
+using PipelineMap = std::unordered_map<PipelineKey, PipelineEntry, rex::XXHasher<PipelineKey>>;
 
 }  // namespace
 
@@ -712,7 +705,7 @@ void ShaderManager::Impl::RebuildPipelines(u64 shader) {
   manager_data.wake.notify_all();
 }
 
-void ShaderManager::Impl::SavePipelines() {
+void ShaderManager::Impl::SavePipelines() const {
   if (pipelines == nullptr) {
     return;
   }

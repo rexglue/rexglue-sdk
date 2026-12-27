@@ -805,7 +805,7 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
         ShaderManager::Impl::MakePipelineKey(state, *draw.declaration, draw_info);
     const u64 pipeline_generation = shaders.pipeline_generation.load(std::memory_order_acquire);
     if (draws->pipeline == nullptr || draws->pipeline_generation != pipeline_generation ||
-        std::memcmp(&draws->pipeline_key, &key, sizeof(key)) != 0) {
+        draws->pipeline_key != key) {
       draws->pipeline = shaders.GetPipeline(key);
       draws->pipeline_key = key;
       draws->pipeline_generation = pipeline_generation;
@@ -924,7 +924,8 @@ void DrawManager::SetVertexConstants(u32 first, std::span<const f32> values) {
 }
 
 void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, u32 flags,
-                                     const nri::Color32f& color, f64 z, u32 stencil, bool clip) {
+                                     const nri::Color32f& color, f64 z, u32 stencil,
+                                     bool clip) const {
   RenderDevice& render_device = owner.GetRenderDevice();
   RenderDevice::Impl& device = render_device.GetImpl();
   std::lock_guard lock(device.mutex);

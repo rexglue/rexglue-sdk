@@ -15,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -232,6 +233,11 @@ REX_PACKED_STRUCT(PipelineKey, {
   u8 sample_mask = 0;  // 0 for every sample
 });
 static_assert(std::is_trivially_copyable_v<PipelineKey>);
+
+inline bool operator==(const PipelineKey& a, const PipelineKey& b) {
+  return std::memcmp(std::as_bytes(std::span(&a, 1)).data(), std::as_bytes(std::span(&b, 1)).data(),
+                     sizeof(PipelineKey)) == 0;
+}
 
 // Returns the hash of the geometry shader of a draw, 0 for none.
 u64 GetGeometryShaderHash(nri::Topology topology, bool rectangle_list, bool clip_planes);
@@ -458,7 +464,7 @@ struct TextureManager::Impl {
   // Gives a new color surface the content of the last one that was drawn to at its EDRAM base,
   // which the title gave for both. False when no surface at the base has the same size, sample
   // count and format.
-  bool CopyEDRAMContent(HostTexture& target);
+  bool CopyEDRAMContent(HostTexture& target) const;
   void SetEDRAMSurface(HostTexture& target) const;
   // Takes the sign modes, the number format and the swizzle that the title wrote to the header of a
   // texture after it was created.
@@ -595,7 +601,7 @@ struct DrawManager::Impl {
    * inside the viewport and the enabled scissor rectangle.
    */
   void ClearTargets(std::span<const kernel::xd3d::Rect> areas, u32 flags,
-                    const nri::Color32f& color, f64 z, u32 stencil, bool clip);
+                    const nri::Color32f& color, f64 z, u32 stencil, bool clip) const;
   void SetFloatConstants(u32 mask_index, u32 first, std::span<const f32> values) const;
   struct VertexInput {
     std::array<BufferManager::Impl::Binding, kernel::xd3d::kStreamCount> streams{};
@@ -609,8 +615,8 @@ struct DrawManager::Impl {
   bool UpdateSharedConstants(const DrawCallState& state, f32 scale_x, f32 scale_y,
                              bool apply_transform);
   bool BindConstants(CommandList& list);
-  bool RunFullscreenPass(CommandList& list, const FullscreenPass& pass);
-  bool RunCopyPass(CommandList& list, const ResolveCopy& copy);
+  bool RunFullscreenPass(CommandList& list, const FullscreenPass& pass) const;
+  bool RunCopyPass(CommandList& list, const ResolveCopy& copy) const;
 };
 
 struct ShaderManager::Impl {
@@ -650,7 +656,7 @@ struct ShaderManager::Impl {
   [[nodiscard]] Result<void> StartPipelineThreads();
   const nri::Pipeline* GetPipeline(const PipelineKey& key);
   void RebuildPipelines(u64 shader);
-  void SavePipelines();
+  void SavePipelines() const;
   void StopPipelineThreads();
 };
 

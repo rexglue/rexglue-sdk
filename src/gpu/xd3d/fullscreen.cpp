@@ -375,7 +375,7 @@ bool DrawManager::DrawFullscreenPass(const FullscreenPass& pass) {
   return list != nullptr && GetImpl().RunFullscreenPass(*list, pass);
 }
 
-bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPass& pass) {
+bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPass& pass) const {
   RenderDevice::Impl& device = owner.GetRenderDevice().GetImpl();
   auto& textures = owner.GetRenderDevice().GetTextureManager().GetImpl();
   if (pass.target == nullptr || pass.textures.size() > kMaxPassTextures ||
@@ -439,7 +439,7 @@ bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPas
   return drawn;
 }
 
-bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy) {
+bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy) const {
   RenderDevice::Impl& device = owner.GetRenderDevice().GetImpl();
   auto& textures = owner.GetRenderDevice().GetTextureManager().GetImpl();
   textures.CopyPendingResolve(*copy.source);

@@ -1057,9 +1057,9 @@ void BindTargetStrip(xd3d::RenderDevice& device) {
   device.GetStateManager().SetStreamSource(0, vertices, 0, 2 * sizeof(rex::be_f32), 0);
 }
 
-template <typename Index, size_t kCount>
+template <typename Index, size_t Count>
 rex::u32 CreateIndices(xd3d::RenderDevice& device, rex::u32 format,
-                       const std::array<Index, kCount>& order) {
+                       const std::array<Index, Count>& order) {
   xd3d::BufferManager& buffers = device.GetBufferManager();
   const rex::u32 indices = buffers.CreateIndexBuffer(sizeof(order), 0, format, 0);
   REQUIRE(indices != 0);
@@ -3284,12 +3284,14 @@ REX_TEST_CASE("the far plane clips an XD3D triangle and no rectangle", "[gpu]") 
   device.GetStateManager().SetVertexShader(vertex);
   const std::array<rex::f32, 6> corners{-2.0f, 2.0f, 2.0f, 2.0f, -2.0f, -2.0f};
 
-  CHECK(CountPixels(device, [&] {
-          CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleList, corners));
-        }) == 0);
-  CHECK(CountPixels(device, [&] {
-          CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kRectangleList, corners));
-        }) == kTargetPixels);
+  const rex::u64 triangle = CountPixels(device, [&] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleList, corners));
+  });
+  CHECK(triangle == 0);
+  const rex::u64 rectangle = CountPixels(device, [&] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kRectangleList, corners));
+  });
+  CHECK(rectangle == kTargetPixels);
 }
 
 REX_TEST_CASE("XD3D render targets keep their contents when their scale changes", "[gpu]") {

@@ -1108,8 +1108,9 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
   }
   if (!texture.from_title_header) {
     const bool write = texture.locked_for_write;
-    if (texture.lock_count > 0 && --texture.lock_count == 0) {
-      texture.locked_for_write = false;
+    if (texture.lock_count > 0) {
+      --texture.lock_count;
+      texture.locked_for_write = write && texture.lock_count != 0;
     }
     if (!write) {
       return;
@@ -1549,7 +1550,7 @@ void TextureManager::Impl::ClearUndefinedVolume(HostTexture& volume) const {
   }
 }
 
-bool TextureManager::Impl::CopyEDRAMContent(HostTexture& target) {
+bool TextureManager::Impl::CopyEDRAMContent(HostTexture& target) const {
   if (target.edram_tile_count == 0 || target.edram_allocated || IsDepth(target.info.format)) {
     return false;
   }
