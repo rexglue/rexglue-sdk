@@ -82,28 +82,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
      */
     static constexpr u32 kVersion = 0x20261227;
 
-    // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
-    enum class DepthStencilMode : u32 {
-      kNoModifiers,
-      /**
-       * Enables [earlydepthstencil] when alpha test and alpha to coverage are disabled, ignored if
-       * the shader blocks early Z writes.
-       */
-      kEarlyHint,
-      /**
-       * Converts depth to the nearest 32 bit float exactly representable as 20e4, rounding towards
-       * zero, for invariance when the guest reuploads a resolved depth buffer to EDRAM.
-       *
-       * Allows SV_DepthLessEqual for early Z culling. MSAA needs per sample depth, so the pixel
-       * shader runs at sample frequency. Viewport depth bounds must be snapped to float24.
-       */
-      kFloat24Truncating,
-      /**
-       * Like kFloat24Truncating but rounds to nearest with ties up and always writes SV_Depth,
-       * since rounding up gives a bigger value.
-       */
-      kFloat24Rounding,
-    };
+    using DepthStencilMode = draw_state::PixelShaderDepthStencilMode;
 
     u64 value;
     struct VertexShaderModification {

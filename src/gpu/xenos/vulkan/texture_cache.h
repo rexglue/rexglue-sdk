@@ -55,8 +55,6 @@ class VulkanTextureCache final : public TextureCache {
   ~VulkanTextureCache();
 
   void BeginSubmission(u64 new_submission_index) override;
-  void BeginFrame() override;
-  void EndFrame();
 
   /**
    * Creates and untiles the textures shaders need and enqueues their transition to the sampled
@@ -275,23 +273,6 @@ class VulkanTextureCache final : public TextureCache {
     std::pair<const SamplerParameters, Sampler>* used_next;
   };
 
-  static constexpr bool AreDimensionsCompatible(xenos::FetchOpDimension binding_dimension,
-                                                xenos::DataDimension resource_dimension) {
-    switch (binding_dimension) {
-      case xenos::FetchOpDimension::k1D:
-      case xenos::FetchOpDimension::k2D:
-        return resource_dimension == xenos::DataDimension::k1D ||
-               resource_dimension == xenos::DataDimension::k2DOrStacked ||
-               resource_dimension == xenos::DataDimension::k3D;
-      case xenos::FetchOpDimension::k3DOrStacked:
-        return resource_dimension == xenos::DataDimension::k3D;
-      case xenos::FetchOpDimension::kCube:
-        return resource_dimension == xenos::DataDimension::kCube;
-      default:
-        return false;
-    }
-  }
-
   /**
    * Creates the host formats, load pipelines, null images and sampler limit. Takes every sampler
    * allocation slot of the VkDevice except 16 kept for the overlay and the UI samplers.
@@ -340,13 +321,6 @@ class VulkanTextureCache final : public TextureCache {
   bool null_images_cleared_ = false;
 
   std::array<VulkanTextureBinding, xenos::kTextureFetchConstantCount> vulkan_texture_bindings_;
-
-  enum : u8 {
-    kUnsupportedResourceBit = 1,
-    kUnsupportedUnormBit = kUnsupportedResourceBit << 1,
-    kUnsupportedSnormBit = kUnsupportedUnormBit << 1,
-  };
-  u8 unsupported_format_features_used_[64] = {};
 
   u32 sampler_max_count_;
 

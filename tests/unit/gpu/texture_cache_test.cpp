@@ -106,7 +106,49 @@ rex::xenos::TextureFetch MakeMipmappedLinearFetch() {
   return fetch;
 }
 
+/** Keeps the lines of the unsupported format report. */
+struct UnsupportedFormatSink final : rex::log::ILogSink {
+  void Write(const rex::log::Message& message) override {
+    if (message.text.find("Unsupported texture formats") != std::string_view::npos ||
+        message.text.find("* ") != std::string_view::npos) {
+      lines.emplace_back(message.text);
+    }
+  }
+  void Flush() override {}
+  std::vector<std::string> lines;
+};
+
 }  // namespace
+
+static_assert(TestTextureCache::AreDimensionsCompatible(rex::xenos::FetchOpDimension::k1D,
+                                                        rex::xenos::DataDimension::k3D));
+static_assert(!TestTextureCache::AreDimensionsCompatible(rex::xenos::FetchOpDimension::kCube,
+                                                         rex::xenos::DataDimension::k2DOrStacked));
+
+REX_TEST_CASE_METHOD(Fixture, "The formats without host support are logged at the end of a frame",
+                     "[gpu][texture_cache]") {
+  XenosOwner settings;
+  FakeTitleContext title(rex::test::GetTestMemory());
+  TestSharedMemory shared(title);
+  rex::xenos::RegisterFile registers;
+  TestTextureCache cache(registers, settings, shared);
+  const auto format = static_cast<rex::u32>(rex::xenos::TextureFormat::k_DXT1);
+  UnsupportedFormatSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+
+  cache.unsupported_format_features_used_[format] = TestTextureCache::kUnsupportedSnormBit;
+  cache.BeginFrame();
+  cache.EndFrame();
+  CHECK(sink.lines.empty());
+
+  cache.unsupported_format_features_used_[format] =
+      TestTextureCache::kUnsupportedResourceBit | TestTextureCache::kUnsupportedSnormBit;
+  cache.EndFrame();
+  cache.EndFrame();
+  REQUIRE(sink.lines.size() == 2);
+  CHECK(sink.lines[1].find("resource signed") != std::string::npos);
+  sink_guard.Reset();
+}
 
 REX_TEST_CASE_METHOD(Fixture,
                      "A texture bound to an instruction of another dimension is logged once",

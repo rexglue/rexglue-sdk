@@ -229,8 +229,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool SetupContext() override;
   void ShutdownContext() override;
 
-  void WriteRegister(u32 index, u32 value) override;
-  void WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) override;
   bool ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader, u32 packet,
                                           u32 count) override;
 
@@ -446,7 +444,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   u64 queue_operations_since_submission_fence_last_ = 0;
   bool queue_operations_done_since_submission_signal_ = false;
 
-  bool frame_open_ = false;
   /** Title frame index, updated at the start of a frame. */
   u64 frame_current_ = 1;
   u64 frame_completed_ = 0;
@@ -679,10 +676,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool system_constants_layer_borders_used_ = false;
   bool system_constants_layer_borders_uploaded_ = false;
 
-  /** Float constant usage masks of the last draw call. */
-  u64 current_float_constant_map_vertex_[4];
-  u64 current_float_constant_map_pixel_[4];
-
   struct ConstantBufferBinding {
     D3D12_GPU_VIRTUAL_ADDRESS address;
     bool up_to_date;
@@ -739,10 +732,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   D3D12_GPU_DESCRIPTOR_HANDLE gpu_handle_samplers_pixel_;
 
   D3D_PRIMITIVE_TOPOLOGY primitive_topology_;
-
-  std::vector<draw_state::MemExportRange> memexport_ranges_;
-  /** The vertex fetch and memexport ranges of a draw, requested in one call. */
-  std::vector<std::pair<u32, u32>> draw_request_ranges_;
 };
 
 }  // namespace rex::gpu::d3d12

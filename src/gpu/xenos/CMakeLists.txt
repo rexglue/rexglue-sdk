@@ -278,6 +278,11 @@ set_target_properties(
 )
 target_compile_definitions(rexgpu-xenos-base PRIVATE REX_BUILDING_GPU_XENOS)
 target_include_directories(rexgpu-xenos-base PRIVATE ${REXGPU_XENOS_INCLUDE_DIRS})
+target_include_directories(
+  rexgpu-xenos-base SYSTEM
+  PRIVATE $<TARGET_PROPERTY:SPIRV,INTERFACE_INCLUDE_DIRECTORIES>
+          $<TARGET_PROPERTY:rex-vulkan-headers,INTERFACE_INCLUDE_DIRECTORIES>
+)
 rex_target_pch(rexgpu-xenos-base ${REXGPU_XENOS_PCH_HEADERS})
 target_link_libraries(rexgpu-xenos-base PUBLIC rexbase rexxenos rexgpu renderdoc xxHash::xxhash)
 if (WIN32)

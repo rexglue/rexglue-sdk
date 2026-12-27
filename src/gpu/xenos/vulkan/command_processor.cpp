@@ -31,9 +31,7 @@
 #include <rex/bit.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
-#include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
-#include "gpu/xenos/texture_border_color.h"
 #include "xenos/shader/shader.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/title.h>
@@ -650,6 +648,7 @@ bool VulkanCommandProcessor::SetupContext() {
   if (!texture_cache_) {
     REXGPU_FAIL(false, "Failed to initialize the texture cache");
   }
+  base_texture_cache_ = texture_cache_.get();
 
   VkDescriptorPoolSize descriptor_pool_sizes[1];
   descriptor_pool_sizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1578,6 +1577,7 @@ void VulkanCommandProcessor::ShutdownContext() {
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyDescriptorPool, device,
                                              shared_memory_and_edram_descriptor_pool_);
 
+  base_texture_cache_ = nullptr;
   texture_cache_.reset();
 
   pipeline_cache_.reset();
@@ -1681,145 +1681,6 @@ void VulkanCommandProcessor::ShutdownContext() {
   device_lost_ = false;
 
   CommandProcessor::ShutdownContext();
-}
-
-void VulkanCommandProcessor::WriteRegister(u32 index, u32 value) {
-  CommandProcessor::WriteRegister(index, value);
-
-  if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) &&
-      index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_511_W)) {
-    if (frame_open_) {
-      u32 float_constant_index =
-          (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
-      if (float_constant_index >= 256) {
-        float_constant_index -= 256;
-        if (current_float_constant_map_pixel_[float_constant_index >> 6] &
-            (1ull << (float_constant_index & 63))) {
-          current_constant_buffers_up_to_date_ &=
-              ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatPixel);
-        }
-      } else {
-        // What reads out of the range of the pixel shader's constants give.
-        if (!float_constant_index && Shader::ConstantRegisterMap::HasOutOfRangeFloatConstant(
-                                         current_float_constant_map_pixel_)) {
-          current_constant_buffers_up_to_date_ &=
-              ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatPixel);
-        }
-        if (current_float_constant_map_vertex_[float_constant_index >> 6] &
-            (1ull << (float_constant_index & 63))) {
-          current_constant_buffers_up_to_date_ &=
-              ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatVertex);
-        }
-      }
-    }
-  } else if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_BOOL_000_031) &&
-             index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_LOOP_31)) {
-    current_constant_buffers_up_to_date_ &=
-        ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferBoolLoop);
-  } else if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0) &&
-             index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_31_5)) {
-    current_constant_buffers_up_to_date_ &=
-        ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFetch);
-    if (texture_cache_) {
-      texture_cache_->TextureFetchConstantWritten(
-          (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)) / 6);
-    }
-    InvalidateVertexBufferResidency(
-        (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)) / 2);
-  }
-}
-
-void VulkanCommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) {
-  if (!num_registers) {
-    return;
-  }
-  u32 end_index = start_index + num_registers - 1;
-
-  auto range_has_any_constant_usage = [](const u64* usage_map, u32 first_constant,
-                                         u32 last_constant) -> bool {
-    if (first_constant > last_constant) {
-      return false;
-    }
-    u32 first_word = first_constant >> 6;
-    u32 last_word = last_constant >> 6;
-    u32 first_bit = first_constant & 63;
-    u32 last_bit = last_constant & 63;
-    if (first_word == last_word) {
-      u32 bit_count = last_bit - first_bit + 1;
-      u64 mask = bit_count == 64 ? UINT64_MAX : ((UINT64_C(1) << bit_count) - 1) << first_bit;
-      return (usage_map[first_word] & mask) != 0;
-    }
-    if (usage_map[first_word] & (UINT64_MAX << first_bit)) {
-      return true;
-    }
-    for (u32 word = first_word + 1; word < last_word; ++word) {
-      if (usage_map[word]) {
-        return true;
-      }
-    }
-    u64 last_mask = last_bit == 63 ? UINT64_MAX : ((UINT64_C(1) << (last_bit + 1)) - 1);
-    return (usage_map[last_word] & last_mask) != 0;
-  };
-
-  if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) &&
-      end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_511_W)) {
-    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
-    if (frame_open_) {
-      u32 first_float_constant =
-          (start_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
-      u32 last_float_constant =
-          (end_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
-      if (!first_float_constant && Shader::ConstantRegisterMap::HasOutOfRangeFloatConstant(
-                                       current_float_constant_map_pixel_)) {
-        current_constant_buffers_up_to_date_ &=
-            ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatPixel);
-      }
-      if (first_float_constant < 256) {
-        u32 last_vertex_constant = std::min(last_float_constant, 255u);
-        if (range_has_any_constant_usage(current_float_constant_map_vertex_, first_float_constant,
-                                         last_vertex_constant)) {
-          current_constant_buffers_up_to_date_ &=
-              ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatVertex);
-        }
-      }
-      if (last_float_constant >= 256) {
-        u32 first_pixel_constant = first_float_constant >= 256 ? first_float_constant - 256 : 0;
-        u32 last_pixel_constant = last_float_constant - 256;
-        if (range_has_any_constant_usage(current_float_constant_map_pixel_, first_pixel_constant,
-                                         last_pixel_constant)) {
-          current_constant_buffers_up_to_date_ &=
-              ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatPixel);
-        }
-      }
-    }
-    return;
-  }
-
-  if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_BOOL_000_031) &&
-      end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_LOOP_31)) {
-    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
-    current_constant_buffers_up_to_date_ &=
-        ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferBoolLoop);
-    return;
-  }
-
-  if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0) &&
-      end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_31_5)) {
-    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
-    current_constant_buffers_up_to_date_ &=
-        ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFetch);
-    u32 first_fetch_dword =
-        start_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0);
-    u32 last_fetch_dword =
-        end_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0);
-    if (texture_cache_) {
-      texture_cache_->TextureFetchConstantsWritten(first_fetch_dword / 6, last_fetch_dword / 6);
-    }
-    InvalidateVertexBufferResidencyRange(first_fetch_dword / 2, last_fetch_dword / 2);
-    return;
-  }
-
-  CommandProcessor::WriteRegistersFromMem(start_index, base, num_registers);
 }
 
 void VulkanCommandProcessor::SparseBindBuffer(VkBuffer buffer, u32 bind_count,
@@ -3102,8 +2963,6 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   const gpu::vulkan::VulkanDevice::Properties& device_properties =
       GetVulkanDevice()->GetProperties();
 
-  memexport_ranges_.clear();
-
   auto vertex_shader = static_cast<VulkanShader*>(GetActiveVertexShader());
   if (!vertex_shader) {
     return draw_fail("missing_vertex_shader");
@@ -3116,7 +2975,6 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                   "Vertex shader memexport draw encountered without "
                   "vertexPipelineStoresAndAtomics support");
     }
-    draw_state::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
   }
 
   bool primitive_polygonal = draw_state::IsPrimitivePolygonal(regs);
@@ -3159,7 +3017,6 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                   "Pixel shader memexport draw encountered without "
                   "fragmentStoresAndAtomics support");
     }
-    draw_state::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
   }
   xenos::reg::RB_DEPTHCONTROL normalized_depth_control =
       draw_state::GetNormalizedDepthControl(regs);
@@ -3180,16 +3037,6 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   VulkanShader::VulkanTranslation* pixel_shader_translation;
   u32 forced_filtering_texture_mask = 0;
   bool memexport_writes_possible = memexport_used_vertex || memexport_used_pixel;
-  const bool memexport_whole_memory =
-      memexport_writes_possible &&
-      draw_state::IsMemExportWholeMemory(draw_state::ClassifyMemExportDestinations(
-          (memexport_used_vertex && vertex_shader->HasUnknownMemExportStream()) ||
-              (memexport_used_pixel && pixel_shader->HasUnknownMemExportStream()),
-          memexport_ranges_.size(),
-          (!memexport_used_vertex ||
-           draw_state::AreMemExportRangesComplete(regs, *vertex_shader)) &&
-              (!memexport_used_pixel ||
-               draw_state::AreMemExportRangesComplete(regs, *pixel_shader))));
 
   // 2 iterations because awaiting a submission on sampler overflow invalidates earlier updates.
   for (u32 i = 0; i < 2; ++i) {
@@ -3463,8 +3310,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   // Read only by pixel shaders with flat interpolator copies.
   if (interpolators_flat && system_constants_.interpolators_flat != interpolators_flat) {
     system_constants_.interpolators_flat = interpolators_flat;
-    current_constant_buffers_up_to_date_ &=
-        ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferSystem);
+    InvalidateConstantBuffer(ConstantBuffer::kSystem);
   }
 
   // Uniform buffers and descriptor sets update after binding the pipeline with the new layout.
@@ -3472,44 +3318,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     return draw_fail("update_bindings");
   }
 
-  const Shader::ConstantRegisterMap& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
-  RevalidateVertexBufferResidency(shared_memory_->GetInvalidationGeneration());
-  draw_request_ranges_.clear();
-  u64 vfetch_gathered[2] = {};
-  // Pixel shaders fetch vertices too, at indices they compute.
-  constexpr u32 kNoPixelFetches[3] = {};
-  GatherVertexFetchRanges(
-      constant_map_vertex.vertex_fetch_bitmap,
-      pixel_shader ? pixel_shader->GetConstantRegisterMap().vertex_fetch_bitmap : kNoPixelFetches,
-      vertex_buffers_in_sync_, [&regs](u32 index) { return regs.GetVertexFetch(index); },
-      draw_request_ranges_, vfetch_gathered);
-  REX_PERF_ADD("vertex_fetch_range_requests", static_cast<i64>(draw_request_ranges_.size()));
-
-  if (memexport_writes_possible) {
-    shared_memory_->ApplyCommandProcessorWrites();
+  bool memexport_whole_memory = false;
+  if (!RequestDrawMemory(*shared_memory_, *vertex_shader, pixel_shader, memexport_whole_memory)) {
+    return false;
   }
   u32 memexport_extent_start = UINT32_MAX, memexport_extent_end = 0;
   for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
     u32 memexport_range_base_bytes = memexport_range.base_address_dwords << 2;
-    draw_request_ranges_.emplace_back(memexport_range_base_bytes, memexport_range.size_bytes);
     memexport_extent_start = std::min(memexport_extent_start, memexport_range_base_bytes);
     memexport_extent_end =
         std::max(memexport_extent_end, memexport_range_base_bytes + memexport_range.size_bytes);
-  }
-  if (!shared_memory_->RequestRanges(draw_request_ranges_.data(), draw_request_ranges_.size())) {
-    REXGPU_FAIL(false,
-                "Failed to request the vertex buffers and memexport streams of a draw in the "
-                "shared memory");
-  }
-  vertex_buffers_in_sync_[0] |= vfetch_gathered[0];
-  vertex_buffers_in_sync_[1] |= vfetch_gathered[1];
-  if (memexport_whole_memory) {
-    REX_PERF_INC("memexport_whole_memory_draws");
-    if (!shared_memory_->RequestRange(0, SharedMemory::kBufferSize)) {
-      REXGPU_FAIL(false,
-                  "Failed to request full shared memory residency for unresolved "
-                  "memexport destinations");
-    }
   }
 
   ScratchBufferAcquisition guest_dma_index_scratch_buffer;
@@ -3619,15 +3437,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   // buffer must be released first.
   guest_dma_index_scratch_buffer = ScratchBufferAcquisition();
 
-  if (memexport_whole_memory) {
-    // An export may write outside the known streams, so invalidation covers all of memory.
-    shared_memory_->RangeWrittenByGPU(0, SharedMemory::kBufferSize);
-  } else {
-    for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-      shared_memory_->RangeWrittenByGPU(memexport_range.base_address_dwords << 2,
-                                        memexport_range.size_bytes);
-    }
-  }
+  MarkMemExportWritten(*shared_memory_, memexport_whole_memory);
 
   if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
     u32 memexport_total_size = 0;
@@ -3712,15 +3522,8 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) 
   readback_memory_range.size = VK_WHOLE_SIZE;
   dfn.vkInvalidateMappedMemoryRanges(device, 1, &readback_memory_range);
 
-  const u8* readback_bytes = reinterpret_cast<const u8*>(readback.mapped_data[0]);
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    if (u8* memexport_destination = GetPhysicalForWriteback(
-            physical_memory_, primitive_processor_.get(), memexport_range.base_address_dwords << 2,
-            memexport_range.size_bytes)) {
-      std::memcpy(memexport_destination, readback_bytes, memexport_range.size_bytes);
-    }
-    readback_bytes += memexport_range.size_bytes;
-  }
+  WriteBackMemExport(primitive_processor_.get(),
+                     reinterpret_cast<const u8*>(readback.mapped_data[0]));
   return true;
 }
 
@@ -3821,15 +3624,8 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) 
   readback_memory_range.size = VK_WHOLE_SIZE;
   dfn.vkInvalidateMappedMemoryRanges(device, 1, &readback_memory_range);
 
-  const u8* readback_bytes = reinterpret_cast<const u8*>(readback.mapped_data[read_index]);
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    if (u8* memexport_destination = GetPhysicalForWriteback(
-            physical_memory_, primitive_processor_.get(), memexport_range.base_address_dwords << 2,
-            memexport_range.size_bytes)) {
-      std::memcpy(memexport_destination, readback_bytes, memexport_range.size_bytes);
-    }
-    readback_bytes += memexport_range.size_bytes;
-  }
+  WriteBackMemExport(primitive_processor_.get(),
+                     reinterpret_cast<const u8*>(readback.mapped_data[read_index]));
 
   readback.current_index = read_index;
   return true;
@@ -5485,12 +5281,7 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     u32 stacked_fetch_texture_mask, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     u32 normalized_color_mask) {
   const xenos::RegisterFile& regs = *register_file_;
-  auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
-  auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
-  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
-  auto rb_alpha_ref = regs.Get<f32>(xenos::Register::RB_ALPHA_REF);
   auto rb_colorcontrol = regs.Get<xenos::reg::RB_COLORCONTROL>();
-  auto rb_depth_info = regs.Get<xenos::reg::RB_DEPTH_INFO>();
   auto rb_stencilrefmask = regs.Get<xenos::reg::RB_STENCILREFMASK>();
   auto rb_stencilrefmask_bf =
       regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF);
@@ -5498,46 +5289,30 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   auto vgt_dma_size = regs.Get<xenos::reg::VGT_DMA_SIZE>();
   auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
   i32 vgt_indx_offset = static_cast<i32>(regs.Get<xenos::reg::VGT_INDX_OFFSET>().indx_offset);
-  u32 vgt_max_vtx_indx = regs.Get<xenos::reg::VGT_MAX_VTX_INDX>().max_indx;
-  u32 vgt_min_vtx_indx = regs.Get<xenos::reg::VGT_MIN_VTX_INDX>().min_indx;
 
-  bool edram_fragment_shader_interlock =
+  const bool edram_fragment_shader_interlock =
       render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
-  u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
-  u32 draw_resolution_scale_y = texture_cache_->GetDrawResolutionScaleY();
-
-  // Overlapping render targets stay because shaders may pick one with dynamic control flow.
-  xenos::reg::RB_COLOR_INFO color_infos[xenos::kMaxColorRenderTargets];
-  f32 rt_clamp[4][4];
-  // Both words are UINT32_MAX when no component present in the RT is written.
-  u32 rt_keep_masks[4][2];
-  for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    auto color_info =
-        regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[i]);
-    color_infos[i] = color_info;
-    if (edram_fragment_shader_interlock) {
-      RenderTargetCache::GetPSIColorClampsAndKeepMasks(
-          color_info.color_format, (normalized_color_mask >> (i * 4)) & 0b1111, rt_clamp[i][0],
-          rt_clamp[i][1], rt_clamp[i][2], rt_clamp[i][3], rt_keep_masks[i][0], rt_keep_masks[i][1]);
-    }
-  }
-
-  // Depth and stencil are disabled when aliasing a color render target.
-  bool depth_stencil_enabled =
-      normalized_depth_control.stencil_enable || normalized_depth_control.z_enable;
-  if (edram_fragment_shader_interlock && depth_stencil_enabled) {
-    for (u32 i = 0; i < 4; ++i) {
-      if (rb_depth_info.depth_base == color_infos[i].color_base &&
-          (rt_keep_masks[i][0] != UINT32_MAX || rt_keep_masks[i][1] != UINT32_MAX)) {
-        depth_stencil_enabled = false;
-        break;
-      }
-    }
-  }
-
-  bool dirty = false;
-
-  u32 flags = 0;
+  const draw_state::SystemConstantResult result = draw_state::UpdateSystemConstants(
+      regs,
+      draw_state::SystemConstantInputs{
+          .viewport = viewport_info,
+          .normalized_depth_control = normalized_depth_control,
+          .normalized_color_mask = normalized_color_mask,
+          .used_texture_mask = used_texture_mask,
+          .stacked_fetch_texture_mask = stacked_fetch_texture_mask,
+          .line_loop_closing_index = primitive_processing_result.line_loop_closing_index,
+          .primitive_polygonal = primitive_polygonal,
+          .pixel_shader_interlock = edram_fragment_shader_interlock,
+          .gamma_render_target_as_unorm16 = render_target_cache_->IsGammaRenderTargetAsUnorm16(),
+          .fixed_rg16_truncated = render_target_cache_->IsFixedRG16TruncatedToMinus1To1(),
+          .fixed_rgba16_truncated = render_target_cache_->IsFixedRGBA16TruncatedToMinus1To1(),
+          .swizzle_layer_borders_to_host =
+              !GetVulkanDevice()->GetProperties().imageViewFormatSwizzle,
+          .layer_borders_uploaded = system_constants_layer_borders_uploaded_},
+      *texture_cache_, system_constants_);
+  system_constants_layer_borders_used_ = result.layer_borders_used;
+  bool dirty = result.dirty;
+  u32 flags = result.flags;
   if (shader_32bit_index_dma) {
     flags |= SPIRVShaderTranslator::kSysFlagVertexIndexLoad;
   }
@@ -5586,40 +5361,12 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   if (primitive_processing_result.host_tessellation_factors_24bit) {
     flags |= SPIRVShaderTranslator::kSysFlagTessellationFactors24Bit;
   }
-  if (pa_cl_vte_cntl.vtx_xy_fmt) {
-    flags |= SPIRVShaderTranslator::kSysFlagXYDividedByW;
-  }
-  if (pa_cl_vte_cntl.vtx_z_fmt) {
-    flags |= SPIRVShaderTranslator::kSysFlagZDividedByW;
-  }
-  if (pa_cl_vte_cntl.vtx_w0_fmt) {
-    flags |= SPIRVShaderTranslator::kSysFlagWNotReciprocal;
-  }
-  if (primitive_polygonal) {
-    flags |= SPIRVShaderTranslator::kSysFlagPrimitivePolygonal;
-  }
-  if (draw_state::IsPrimitiveLine(regs)) {
-    flags |= SPIRVShaderTranslator::kSysFlagPrimitiveLine;
-  }
   flags |= static_cast<u32>(rb_surface_info.msaa_samples)
            << SPIRVShaderTranslator::kSysFlagMSAASamplesShift;
-  if (rb_depth_info.depth_format == xenos::DepthRenderTargetFormat::kD24FS8) {
-    flags |= SPIRVShaderTranslator::kSysFlagDepthFloat24;
-  }
-  xenos::CompareFunction alpha_test_function = rb_colorcontrol.alpha_test_enable
-                                                   ? rb_colorcontrol.alpha_func
-                                                   : xenos::CompareFunction::kAlways;
-  flags |= static_cast<u32>(alpha_test_function)
-           << SPIRVShaderTranslator::kSysFlagAlphaPassIfLessShift;
-  if (!render_target_cache_->IsGammaRenderTargetAsUnorm16()) {
-    // Gamma targets convert through Xenos PWL gamma logic in shaders, not host sRGB conversion.
-    for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-      if (color_infos[i].color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
-        flags |= SPIRVShaderTranslator::kSysFlagConvertColor0ToGamma << i;
-      }
-    }
-  }
-  if (edram_fragment_shader_interlock && depth_stencil_enabled) {
+  const xenos::CompareFunction alpha_test_function = rb_colorcontrol.alpha_test_enable
+                                                         ? rb_colorcontrol.alpha_func
+                                                         : xenos::CompareFunction::kAlways;
+  if (edram_fragment_shader_interlock && result.depth_stencil_enabled) {
     flags |= SPIRVShaderTranslator::kSysFlagFSIDepthStencil;
     if (normalized_depth_control.z_enable) {
       flags |= static_cast<u32>(normalized_depth_control.zfunc)
@@ -5674,110 +5421,8 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   dirty |= system_constants_.vertex_index_endian != index_endian;
   system_constants_.vertex_index_endian = index_endian;
 
-  dirty |= system_constants_.line_loop_closing_index !=
-           primitive_processing_result.line_loop_closing_index;
-  system_constants_.line_loop_closing_index = primitive_processing_result.line_loop_closing_index;
-
   dirty |= system_constants_.vertex_base_index != vgt_indx_offset;
   system_constants_.vertex_base_index = vgt_indx_offset;
-
-  dirty |= system_constants_.vertex_index_min != vgt_min_vtx_indx;
-  dirty |= system_constants_.vertex_index_max != vgt_max_vtx_indx;
-  system_constants_.vertex_index_min = vgt_min_vtx_indx;
-  system_constants_.vertex_index_max = vgt_max_vtx_indx;
-
-  // The shader knows only the total plane count, so used user clip planes pack tightly.
-  if (!pa_cl_clip_cntl.clip_disable) {
-    f32* user_clip_plane_write_ptr = system_constants_.user_clip_planes[0];
-    u32 user_clip_planes_remaining = pa_cl_clip_cntl.ucp_ena;
-    u32 user_clip_plane_index;
-    while (rex::bit_scan_forward(user_clip_planes_remaining, &user_clip_plane_index)) {
-      user_clip_planes_remaining &= ~(UINT32_C(1) << user_clip_plane_index);
-      const u32 user_clip_plane_reg =
-          std::to_underlying(xenos::Register::PA_CL_UCP_0_X) + user_clip_plane_index * 4;
-      const f32 user_clip_plane_regs[4] = {
-          regs.Get<f32>(user_clip_plane_reg),
-          regs.Get<f32>(user_clip_plane_reg + 1),
-          regs.Get<f32>(user_clip_plane_reg + 2),
-          regs.Get<f32>(user_clip_plane_reg + 3),
-      };
-      if (!AreBitsEqual(std::span<const f32>(user_clip_plane_write_ptr, 4), user_clip_plane_regs)) {
-        dirty = true;
-        std::ranges::copy(user_clip_plane_regs, user_clip_plane_write_ptr);
-      }
-      user_clip_plane_write_ptr += 4;
-    }
-  }
-
-  draw_state::HostTessellationFactorRange tessellation_factor_range =
-      draw_state::GetHostTessellationFactorRange(regs);
-  dirty |= system_constants_.tessellation_factor_range_min != tessellation_factor_range.min;
-  dirty |= system_constants_.tessellation_factor_range_max != tessellation_factor_range.max;
-  system_constants_.tessellation_factor_range_min = tessellation_factor_range.min;
-  system_constants_.tessellation_factor_range_max = tessellation_factor_range.max;
-
-  for (u32 i = 0; i < 3; ++i) {
-    dirty |= system_constants_.ndc_scale[i] != viewport_info.ndc_scale[i];
-    dirty |= system_constants_.ndc_offset[i] != viewport_info.ndc_offset[i];
-    system_constants_.ndc_scale[i] = viewport_info.ndc_scale[i];
-    system_constants_.ndc_offset[i] = viewport_info.ndc_offset[i];
-  }
-
-  if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {
-    auto pa_su_point_minmax = regs.Get<xenos::reg::PA_SU_POINT_MINMAX>();
-    auto pa_su_point_size = regs.Get<xenos::reg::PA_SU_POINT_SIZE>();
-    f32 point_vertex_diameter_min = static_cast<f32>(pa_su_point_minmax.min_size) * (2.0f / 16.0f);
-    f32 point_vertex_diameter_max = static_cast<f32>(pa_su_point_minmax.max_size) * (2.0f / 16.0f);
-    f32 point_constant_diameter_x = static_cast<f32>(pa_su_point_size.width) * (2.0f / 16.0f);
-    f32 point_constant_diameter_y = static_cast<f32>(pa_su_point_size.height) * (2.0f / 16.0f);
-    dirty |= system_constants_.point_vertex_diameter_min != point_vertex_diameter_min;
-    dirty |= system_constants_.point_vertex_diameter_max != point_vertex_diameter_max;
-    dirty |= system_constants_.point_constant_diameter[0] != point_constant_diameter_x;
-    dirty |= system_constants_.point_constant_diameter[1] != point_constant_diameter_y;
-    system_constants_.point_vertex_diameter_min = point_vertex_diameter_min;
-    system_constants_.point_vertex_diameter_max = point_vertex_diameter_max;
-    system_constants_.point_constant_diameter[0] = point_constant_diameter_x;
-    system_constants_.point_constant_diameter[1] = point_constant_diameter_y;
-    // 2 because 1 in NDC is half the viewport axis, and 0.5 turns diameter into radius.
-    f32 point_screen_diameter_to_ndc_radius_x =
-        static_cast<f32>(draw_resolution_scale_x) /
-        static_cast<f32>(std::max(viewport_info.xy_extent[0], u32{1}));
-    f32 point_screen_diameter_to_ndc_radius_y =
-        static_cast<f32>(draw_resolution_scale_y) /
-        static_cast<f32>(std::max(viewport_info.xy_extent[1], u32{1}));
-    dirty |= system_constants_.point_screen_diameter_to_ndc_radius[0] !=
-             point_screen_diameter_to_ndc_radius_x;
-    dirty |= system_constants_.point_screen_diameter_to_ndc_radius[1] !=
-             point_screen_diameter_to_ndc_radius_y;
-    system_constants_.point_screen_diameter_to_ndc_radius[0] =
-        point_screen_diameter_to_ndc_radius_x;
-    system_constants_.point_screen_diameter_to_ndc_radius[1] =
-        point_screen_diameter_to_ndc_radius_y;
-  }
-
-  u32 textures_resolution_scaled = 0;
-  {
-    u32 textures_remaining = used_texture_mask;
-    u32 texture_index;
-    while (rex::bit_scan_forward(textures_remaining, &texture_index)) {
-      textures_remaining &= ~(UINT32_C(1) << texture_index);
-      u32& texture_signs_uint = system_constants_.texture_swizzled_signs[texture_index >> 2];
-      u32 texture_signs_shift = 8 * (texture_index & 3);
-      u8 texture_signs = texture_cache_->GetActiveTextureSwizzledSigns(texture_index);
-      u32 texture_signs_shifted = static_cast<u32>(texture_signs) << texture_signs_shift;
-      u32 texture_signs_mask = ((UINT32_C(1) << 8) - 1) << texture_signs_shift;
-      dirty |= (texture_signs_uint & texture_signs_mask) != texture_signs_shifted;
-      texture_signs_uint = (texture_signs_uint & ~texture_signs_mask) | texture_signs_shifted;
-      u32 texture_conversion_bits = texture_cache_->GetActiveTextureConversionBits(texture_index);
-      dirty |= system_constants_.texture_conversion_bits[texture_index] != texture_conversion_bits;
-      system_constants_.texture_conversion_bits[texture_index] = texture_conversion_bits;
-      textures_resolution_scaled |=
-          static_cast<u32>(texture_cache_->IsActiveTextureResolutionScaled(texture_index))
-          << texture_index;
-    }
-  }
-  dirty |= system_constants_.textures_resolution_scaled != textures_resolution_scaled;
-  system_constants_.textures_resolution_scaled = textures_resolution_scaled;
 
   if (!GetVulkanDevice()->GetProperties().imageViewFormatSwizzle) {
     u32 textures_remaining = used_texture_mask;
@@ -5795,107 +5440,8 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     }
   }
 
-  dirty |= system_constants_.alpha_test_reference != rb_alpha_ref;
-  system_constants_.alpha_test_reference = rb_alpha_ref;
-  u32 alpha_to_mask =
-      rb_colorcontrol.alpha_to_mask_enable ? (rb_colorcontrol.value >> 24) | (UINT32_C(1) << 8) : 0;
-  dirty |= system_constants_.alpha_to_mask != alpha_to_mask;
-  system_constants_.alpha_to_mask = alpha_to_mask;
-
-  u32 edram_tile_dwords_scaled = xenos::kEDRAMTileWidthSamples * xenos::kEDRAMTileHeightSamples *
-                                 (draw_resolution_scale_x * draw_resolution_scale_y);
-
   if (edram_fragment_shader_interlock) {
-    u32 edram_32bpp_tile_pitch_dwords_scaled =
-        ((rb_surface_info.surface_pitch *
-          (rb_surface_info.msaa_samples >= xenos::MSAASamples::k4X ? 2 : 1)) +
-         (xenos::kEDRAMTileWidthSamples - 1)) /
-        xenos::kEDRAMTileWidthSamples * edram_tile_dwords_scaled;
-    dirty |= system_constants_.edram_32bpp_tile_pitch_dwords_scaled !=
-             edram_32bpp_tile_pitch_dwords_scaled;
-    system_constants_.edram_32bpp_tile_pitch_dwords_scaled = edram_32bpp_tile_pitch_dwords_scaled;
-  }
-
-  for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-    xenos::reg::RB_COLOR_INFO color_info = color_infos[i];
-    // Exponent bias is in bits 20:25 of RB_COLOR_INFO.
-    i32 color_exp_bias = color_info.color_exp_bias;
-    if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
-        ((color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16 &&
-          !render_target_cache_->IsFixedRG16TruncatedToMinus1To1()) ||
-         (color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16 &&
-          !render_target_cache_->IsFixedRGBA16TruncatedToMinus1To1()))) {
-      // Remaps -32...32 to -1...1 by dividing by 32, losing blending correctness for full range.
-      color_exp_bias -= 5;
-    }
-    const f32 color_exp_bias_scale =
-        std::bit_cast<f32>(UINT32_C(0x3F800000) + (color_exp_bias << 23));
-    dirty |= system_constants_.color_exp_bias[i] != color_exp_bias_scale;
-    system_constants_.color_exp_bias[i] = color_exp_bias_scale;
-    if (edram_fragment_shader_interlock) {
-      dirty |= system_constants_.edram_rt_keep_mask[i][0] != rt_keep_masks[i][0];
-      system_constants_.edram_rt_keep_mask[i][0] = rt_keep_masks[i][0];
-      dirty |= system_constants_.edram_rt_keep_mask[i][1] != rt_keep_masks[i][1];
-      system_constants_.edram_rt_keep_mask[i][1] = rt_keep_masks[i][1];
-      if (rt_keep_masks[i][0] != UINT32_MAX || rt_keep_masks[i][1] != UINT32_MAX) {
-        u32 rt_base_dwords_scaled = color_info.color_base * edram_tile_dwords_scaled;
-        dirty |= system_constants_.edram_rt_base_dwords_scaled[i] != rt_base_dwords_scaled;
-        system_constants_.edram_rt_base_dwords_scaled[i] = rt_base_dwords_scaled;
-        u32 format_flags = RenderTargetCache::AddPSIColorFormatFlags(color_info.color_format);
-        dirty |= system_constants_.edram_rt_format_flags[i] != format_flags;
-        system_constants_.edram_rt_format_flags[i] = format_flags;
-        u32 blend_factors_ops = draw_state::GetInterlockBlendFactorsOps(
-            regs[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]]);
-        dirty |= system_constants_.edram_rt_blend_factors_ops[i] != blend_factors_ops;
-        system_constants_.edram_rt_blend_factors_ops[i] = blend_factors_ops;
-        // Float comparisons are avoided because NaN would always set the dirty flag.
-        dirty |= !AreBitsEqual(system_constants_.edram_rt_clamp[i], rt_clamp[i]);
-        std::ranges::copy(rt_clamp[i], system_constants_.edram_rt_clamp[i]);
-      }
-    }
-  }
-
-  if (edram_fragment_shader_interlock) {
-    u32 depth_base_dwords_scaled = rb_depth_info.depth_base * edram_tile_dwords_scaled;
-    dirty |= system_constants_.edram_depth_base_dwords_scaled != depth_base_dwords_scaled;
-    system_constants_.edram_depth_base_dwords_scaled = depth_base_dwords_scaled;
-
-    // Non polygons use the front offset enabled by POLY_OFFSET_PARA_ENABLED, polygons use both.
-    f32 poly_offset_front_scale = 0.0f, poly_offset_front_offset = 0.0f;
-    f32 poly_offset_back_scale = 0.0f, poly_offset_back_offset = 0.0f;
-    if (primitive_polygonal) {
-      if (pa_su_sc_mode_cntl.poly_offset_front_enable) {
-        poly_offset_front_scale = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_SCALE);
-        poly_offset_front_offset = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_OFFSET);
-      }
-      if (pa_su_sc_mode_cntl.poly_offset_back_enable) {
-        poly_offset_back_scale = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_BACK_SCALE);
-        poly_offset_back_offset = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_BACK_OFFSET);
-      }
-    } else {
-      if (pa_su_sc_mode_cntl.poly_offset_para_enable) {
-        poly_offset_front_scale = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_SCALE);
-        poly_offset_front_offset = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_OFFSET);
-        poly_offset_back_scale = poly_offset_front_scale;
-        poly_offset_back_offset = poly_offset_front_offset;
-      }
-    }
-    // Non square resolution scaling takes the max scale, as extra bias beats Z fighting.
-    f32 poly_offset_scale_factor =
-        xenos::kPolygonOffsetScaleSubpixelUnit *
-        static_cast<f32>(std::max(draw_resolution_scale_x, draw_resolution_scale_y));
-    poly_offset_front_scale *= poly_offset_scale_factor;
-    poly_offset_back_scale *= poly_offset_scale_factor;
-    dirty |= system_constants_.edram_poly_offset_front_scale != poly_offset_front_scale;
-    system_constants_.edram_poly_offset_front_scale = poly_offset_front_scale;
-    dirty |= system_constants_.edram_poly_offset_front_offset != poly_offset_front_offset;
-    system_constants_.edram_poly_offset_front_offset = poly_offset_front_offset;
-    dirty |= system_constants_.edram_poly_offset_back_scale != poly_offset_back_scale;
-    system_constants_.edram_poly_offset_back_scale = poly_offset_back_scale;
-    dirty |= system_constants_.edram_poly_offset_back_offset != poly_offset_back_offset;
-    system_constants_.edram_poly_offset_back_offset = poly_offset_back_offset;
-
-    if (depth_stencil_enabled && normalized_depth_control.stencil_enable) {
+    if (result.depth_stencil_enabled && normalized_depth_control.stencil_enable) {
       u32 stencil_front_reference_masks = rb_stencilrefmask.value & 0xFFFFFF;
       dirty |=
           system_constants_.edram_stencil_front_reference_masks != stencil_front_reference_masks;
@@ -5919,48 +5465,10 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
                     2 * sizeof(u32));
       }
     }
-
-    dirty |=
-        system_constants_.edram_blend_constant[0] != regs.Get<f32>(xenos::Register::RB_BLEND_RED);
-    system_constants_.edram_blend_constant[0] = regs.Get<f32>(xenos::Register::RB_BLEND_RED);
-    dirty |=
-        system_constants_.edram_blend_constant[1] != regs.Get<f32>(xenos::Register::RB_BLEND_GREEN);
-    system_constants_.edram_blend_constant[1] = regs.Get<f32>(xenos::Register::RB_BLEND_GREEN);
-    dirty |=
-        system_constants_.edram_blend_constant[2] != regs.Get<f32>(xenos::Register::RB_BLEND_BLUE);
-    system_constants_.edram_blend_constant[2] = regs.Get<f32>(xenos::Register::RB_BLEND_BLUE);
-    dirty |=
-        system_constants_.edram_blend_constant[3] != regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA);
-    system_constants_.edram_blend_constant[3] = regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA);
   }
-
-  // Only the entries that the shader can read are set.
-  system_constants_layer_borders_used_ = false;
-  u32 layer_border_textures_remaining = stacked_fetch_texture_mask;
-  u32 layer_border_texture_index;
-  while (rex::bit_scan_forward(layer_border_textures_remaining, &layer_border_texture_index)) {
-    layer_border_textures_remaining &= ~(UINT32_C(1) << layer_border_texture_index);
-    if (!CanTextureLayerTakeBorder(regs.GetTextureFetch(layer_border_texture_index).clamp_z)) {
-      continue;
-    }
-    system_constants_layer_borders_used_ = true;
-    std::array<f32, 4> color =
-        texture_cache_->GetActiveTextureLayerBorderColor(layer_border_texture_index);
-    // The shader swizzles the sampled value without image view format swizzle.
-    if (!GetVulkanDevice()->GetProperties().imageViewFormatSwizzle) {
-      color = GetTextureLayerBorderHostChannels(
-          color, texture_cache_->GetActiveTextureHostSwizzle(layer_border_texture_index));
-    }
-    f32* constant = system_constants_.texture_layer_border_colors[layer_border_texture_index];
-    dirty |= !std::ranges::equal(color, std::span(constant, color.size()));
-    std::ranges::copy(color, constant);
-  }
-  // The uploaded constants of an earlier draw can end before the array.
-  dirty |= system_constants_layer_borders_used_ && !system_constants_layer_borders_uploaded_;
 
   if (dirty) {
-    current_constant_buffers_up_to_date_ &=
-        ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferSystem);
+    InvalidateConstantBuffer(ConstantBuffer::kSystem);
   }
 }
 
@@ -5977,39 +5485,23 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
              regs[std::to_underlying(xenos::Register::SQ_VS_CONST)] == 0x00000000);
   REX_ASSERT(regs[std::to_underlying(xenos::Register::SQ_PS_CONST)] == 0x000FF100 ||
              regs[std::to_underlying(xenos::Register::SQ_PS_CONST)] == 0x00000000);
-  const Shader::ConstantRegisterMap& float_constant_map_vertex =
-      vertex_shader->GetConstantRegisterMap();
-  u32 float_constant_count_vertex = float_constant_map_vertex.float_count;
-  for (u32 i = 0; i < 4; ++i) {
-    if (current_float_constant_map_vertex_[i] != float_constant_map_vertex.float_bitmap[i]) {
-      current_float_constant_map_vertex_[i] = float_constant_map_vertex.float_bitmap[i];
-      // With no float constants any buffer is reusable, so nothing invalidates.
-      if (float_constant_count_vertex) {
-        current_constant_buffers_up_to_date_ &=
-            ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatVertex);
-      }
-    }
-  }
-  u32 float_constant_count_pixel = 0;
-  if (pixel_shader != nullptr) {
-    const Shader::ConstantRegisterMap& float_constant_map_pixel =
-        pixel_shader->GetConstantRegisterMap();
-    float_constant_count_pixel = float_constant_map_pixel.float_count;
-    for (u32 i = 0; i < 4; ++i) {
-      if (current_float_constant_map_pixel_[i] != float_constant_map_pixel.float_bitmap[i]) {
-        current_float_constant_map_pixel_[i] = float_constant_map_pixel.float_bitmap[i];
-        if (float_constant_count_pixel) {
-          current_constant_buffers_up_to_date_ &=
-              ~(UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatPixel);
-        }
-      }
-    }
-  } else {
-    std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
-  }
+  UpdateFloatConstantMaps(*vertex_shader, pixel_shader);
+  const u32 float_constant_count_vertex = vertex_shader->GetConstantRegisterMap().float_count;
+  const u32 float_constant_count_pixel =
+      pixel_shader != nullptr ? pixel_shader->GetConstantRegisterMap().float_count : 0;
 
   constexpr u32 kAllConstantBuffersMask =
       (UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferCount) - 1;
+  static_assert(std::to_underlying(ConstantBuffer::kSystem) ==
+                SPIRVShaderTranslator::kConstantBufferSystem);
+  static_assert(std::to_underlying(ConstantBuffer::kFloatVertex) ==
+                SPIRVShaderTranslator::kConstantBufferFloatVertex);
+  static_assert(std::to_underlying(ConstantBuffer::kFloatPixel) ==
+                SPIRVShaderTranslator::kConstantBufferFloatPixel);
+  static_assert(std::to_underlying(ConstantBuffer::kBoolLoop) ==
+                SPIRVShaderTranslator::kConstantBufferBoolLoop);
+  static_assert(std::to_underlying(ConstantBuffer::kFetch) ==
+                SPIRVShaderTranslator::kConstantBufferFetch);
   REX_ASSERT((current_constant_buffers_up_to_date_ & ~kAllConstantBuffersMask) == 0);
   if ((current_constant_buffers_up_to_date_ & kAllConstantBuffersMask) != kAllConstantBuffersMask) {
     size_t uniform_buffer_alignment =
@@ -6031,8 +5523,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
             ~(UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetConstants);
       }
     };
-    if (!(current_constant_buffers_up_to_date_ &
-          (UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferSystem))) {
+    if (!IsConstantBufferUpToDate(ConstantBuffer::kSystem)) {
       VkBuffer buffer;
       VkDeviceSize offset;
       u8* mapping = uniform_buffer_pool_->Request(frame_current_,
@@ -6048,11 +5539,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
                       ? sizeof(SPIRVShaderTranslator::SystemConstants)
                       : SPIRVShaderTranslator::kSystemConstantsSizeBeforeLayerBorders);
       system_constants_layer_borders_uploaded_ = system_constants_layer_borders_used_;
-      current_constant_buffers_up_to_date_ |= UINT32_C(1)
-                                              << SPIRVShaderTranslator::kConstantBufferSystem;
+      current_constant_buffers_up_to_date_ |= 1u << std::to_underlying(ConstantBuffer::kSystem);
     }
-    if (!(current_constant_buffers_up_to_date_ &
-          (UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatVertex))) {
+    if (!IsConstantBufferUpToDate(ConstantBuffer::kFloatVertex)) {
       VkBuffer buffer;
       VkDeviceSize offset;
       // A valid float constants binding is always required, so allocate a dummy buffer if needed.
@@ -6067,11 +5556,10 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
                           static_cast<VkDeviceSize>(float_constants_size), offset);
       draw_state::CopyFloatConstants(regs, xenos::ShaderType::kVertex,
                                      current_float_constant_map_vertex_, mapping);
-      current_constant_buffers_up_to_date_ |= UINT32_C(1)
-                                              << SPIRVShaderTranslator::kConstantBufferFloatVertex;
+      current_constant_buffers_up_to_date_ |= 1u
+                                              << std::to_underlying(ConstantBuffer::kFloatVertex);
     }
-    if (!(current_constant_buffers_up_to_date_ &
-          (UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFloatPixel))) {
+    if (!IsConstantBufferUpToDate(ConstantBuffer::kFloatPixel)) {
       VkBuffer buffer;
       VkDeviceSize offset;
       size_t float_constants_size =
@@ -6085,11 +5573,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
                           static_cast<VkDeviceSize>(float_constants_size), offset);
       draw_state::CopyFloatConstants(regs, xenos::ShaderType::kPixel,
                                      current_float_constant_map_pixel_, mapping);
-      current_constant_buffers_up_to_date_ |= UINT32_C(1)
-                                              << SPIRVShaderTranslator::kConstantBufferFloatPixel;
+      current_constant_buffers_up_to_date_ |= 1u << std::to_underlying(ConstantBuffer::kFloatPixel);
     }
-    if (!(current_constant_buffers_up_to_date_ &
-          (UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferBoolLoop))) {
+    if (!IsConstantBufferUpToDate(ConstantBuffer::kBoolLoop)) {
       VkBuffer buffer;
       VkDeviceSize offset;
       constexpr size_t kBoolLoopConstantsSize = sizeof(u32) * (8 + 32);
@@ -6102,11 +5588,9 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
                           static_cast<VkDeviceSize>(kBoolLoopConstantsSize), offset);
       std::memcpy(mapping, &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_BOOL_000_031)],
                   kBoolLoopConstantsSize);
-      current_constant_buffers_up_to_date_ |= UINT32_C(1)
-                                              << SPIRVShaderTranslator::kConstantBufferBoolLoop;
+      current_constant_buffers_up_to_date_ |= 1u << std::to_underlying(ConstantBuffer::kBoolLoop);
     }
-    if (!(current_constant_buffers_up_to_date_ &
-          (UINT32_C(1) << SPIRVShaderTranslator::kConstantBufferFetch))) {
+    if (!IsConstantBufferUpToDate(ConstantBuffer::kFetch)) {
       VkBuffer buffer;
       VkDeviceSize offset;
       constexpr size_t kFetchConstantsSize = sizeof(u32) * 6 * 32;
@@ -6119,8 +5603,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
                           static_cast<VkDeviceSize>(kFetchConstantsSize), offset);
       std::memcpy(mapping, &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)],
                   kFetchConstantsSize);
-      current_constant_buffers_up_to_date_ |= UINT32_C(1)
-                                              << SPIRVShaderTranslator::kConstantBufferFetch;
+      current_constant_buffers_up_to_date_ |= 1u << std::to_underlying(ConstantBuffer::kFetch);
     }
   }
 

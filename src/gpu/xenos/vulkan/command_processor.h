@@ -281,8 +281,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool SetupContext() override;
   void ShutdownContext() override;
 
-  void WriteRegister(u32 index, u32 value) override;
-  void WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) override;
   bool ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader, u32 packet,
                                           u32 count) override;
 
@@ -569,7 +567,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::deque<std::pair<u64, VkSemaphore>> submissions_in_flight_semaphores_;
 
   static constexpr u32 kMaxFramesInFlight = 3;
-  bool frame_open_ = false;
   u64 frame_current_ = 1;
 
   /**
@@ -834,8 +831,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   /** Page and size of each constant buffer, the offsets are in constant_bindings_. */
   VkDescriptorBufferInfo
       current_constant_buffer_infos_[SPIRVShaderTranslator::kConstantBufferCount];
-  /** Mask of constant buffers with up to date data that current_constant_buffer_infos_ cover. */
-  u32 current_constant_buffers_up_to_date_;
   /** Dynamic offsets of the constant buffers and the buffers and sizes the set was written with. */
   DynamicConstantBindings<VkBuffer, SPIRVShaderTranslator::kConstantBufferCount> constant_bindings_;
   VkDescriptorSet current_graphics_descriptor_sets_[SPIRVShaderTranslator::kDescriptorSetCount];
@@ -856,9 +851,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   /** Infos of the texture sets written in this submission, 0 = vertex, 1 = pixel. */
   KeptTextureDescriptors<VkDescriptorImageInfo> kept_texture_descriptors_[2];
 
-  u64 current_float_constant_map_vertex_[4];
-  u64 current_float_constant_map_pixel_[4];
-
   SPIRVShaderTranslator::SystemConstants system_constants_;
   // Whether the draw reads texture_layer_border_colors, and whether the uploaded system constants
   // have it.
@@ -866,10 +858,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool system_constants_layer_borders_uploaded_ = false;
 
   draw_state::HostViewportCache host_viewport_cache_;
-
-  std::vector<draw_state::MemExportRange> memexport_ranges_;
-  /** The vertex fetch and memexport ranges of a draw, requested in one call. */
-  std::vector<std::pair<u32, u32>> draw_request_ranges_;
 };
 
 }  // namespace rex::gpu::vulkan

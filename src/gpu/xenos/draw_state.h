@@ -34,6 +34,10 @@
 #include <rex/memory.h>
 #include <rex/guest.h>
 
+namespace rex::gpu {
+class TextureCache;
+}  // namespace rex::gpu
+
 namespace rex::gpu::draw_state {
 
 /**
@@ -373,6 +377,44 @@ inline bool IsCoverageAlphaDependent(xenos::reg::RB_COLORCONTROL rb_colorcontrol
   return (rb_colorcontrol.alpha_test_enable &&
           rb_colorcontrol.alpha_func != xenos::CompareFunction::kAlways) ||
          rb_colorcontrol.alpha_to_mask_enable;
+}
+
+/** Depth and stencil declarations of a pixel shader translated for host render targets. */
+// NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
+enum class PixelShaderDepthStencilMode : u32 {
+  kNoModifiers,
+  /**
+   * Forces early depth and stencil tests when alpha test and alpha to coverage are disabled.
+   * Ignored when the shader blocks early Z writes.
+   */
+  kEarlyHint,
+  /**
+   * Converts depth to 20e4, rounding toward zero, for invariance when the guest reuploads a
+   * resolved depth buffer to EDRAM. MSAA needs per sample depth, so the shader runs at sample
+   * frequency. Viewport depth bounds must be snapped to float24.
+   */
+  kFloat24Truncating,
+  /** As kFloat24Truncating, but rounds to nearest with ties up and always writes the depth. */
+  kFloat24Rounding,
+};
+
+/** Returns the depth and stencil declarations a pixel shader needs for host render targets. */
+inline PixelShaderDepthStencilMode GetPixelShaderDepthStencilMode(
+    const xenos::RegisterFile& regs, const Shader& shader,
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool float24_converted_in_pixel_shader,
+    bool float24_rounded) {
+  if (float24_converted_in_pixel_shader && normalized_depth_control.z_enable &&
+      regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format ==
+          xenos::DepthRenderTargetFormat::kD24FS8) {
+    return float24_rounded ? PixelShaderDepthStencilMode::kFloat24Rounding
+                           : PixelShaderDepthStencilMode::kFloat24Truncating;
+  }
+  if (shader.IsImplicitEarlyZWriteAllowed() &&
+      (!shader.IsColorTargetWritten(0) ||
+       !IsCoverageAlphaDependent(regs.Get<xenos::reg::RB_COLORCONTROL>()))) {
+    return PixelShaderDepthStencilMode::kEarlyHint;
+  }
+  return PixelShaderDepthStencilMode::kNoModifiers;
 }
 
 /**
@@ -1411,5 +1453,46 @@ REX_GPU_XENOS_API bool GetResolveInfo(const XenosSettings& settings,
 REX_GPU_XENOS_API void CopyFloatConstants(const xenos::RegisterFile& regs,
                                           xenos::ShaderType shader_type,
                                           const u64 (&float_bitmap)[4], void* destination);
+
+/** What UpdateSystemConstants reads besides the registers and the textures of a draw. */
+struct SystemConstantInputs {
+  const HostViewport& viewport;
+  xenos::reg::RB_DEPTHCONTROL normalized_depth_control;
+  u32 normalized_color_mask;
+  u32 used_texture_mask;
+  u32 stacked_fetch_texture_mask;
+  u32 line_loop_closing_index;
+  bool primitive_polygonal;
+  bool pixel_shader_interlock;
+  bool gamma_render_target_as_unorm16;
+  bool fixed_rg16_truncated;
+  bool fixed_rgba16_truncated;
+  /** True when the shader swizzles the sampled value, so layer borders use host channels. */
+  bool swizzle_layer_borders_to_host;
+  /** True when the constants in use by the host include the layer border colors. */
+  bool layer_borders_uploaded;
+};
+
+struct SystemConstantResult {
+  /** The flags both translators have, in the bits of the translator of the constants. */
+  u32 flags;
+  /** True when a written constant changed or the layer border colors have to be uploaded. */
+  bool dirty;
+  /** False when depth and stencil are off or alias a written color render target. */
+  bool depth_stencil_enabled;
+  bool layer_borders_used;
+};
+
+/**
+ * Writes the system constants both translators have. The flags, and the constants only one
+ * translator has or derives its own way, are left to the caller.
+ *
+ * Instantiated for the SystemConstants of DXBCShaderTranslator and SPIRVShaderTranslator.
+ */
+template <typename SystemConstants>
+REX_GPU_XENOS_API SystemConstantResult UpdateSystemConstants(const xenos::RegisterFile& regs,
+                                                             const SystemConstantInputs& inputs,
+                                                             const TextureCache& textures,
+                                                             SystemConstants& constants);
 
 }  // namespace rex::gpu::draw_state

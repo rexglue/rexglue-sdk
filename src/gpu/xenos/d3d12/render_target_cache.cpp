@@ -3429,20 +3429,14 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
                         static_cast<LONG>(GetDrawResolutionScaleY());
   }
 
-  // Stores host depth for the single depth destination whose host depth source is itself.
+  const u32 host_depth_store_index = GetHostDepthStoreRenderTargetIndex(
+      {render_targets, render_target_count}, {render_target_transfers, render_target_count});
   bool host_depth_store_set_up = false;
-  for (u32 i = 0; i < render_target_count; ++i) {
-    RenderTarget* dest_rt = render_targets[i];
-    if (!dest_rt) {
-      continue;
-    }
+  if (host_depth_store_index != UINT32_MAX) {
+    RenderTarget* dest_rt = render_targets[host_depth_store_index];
     auto& dest_d3d12_rt = *static_cast<D3D12RenderTarget*>(dest_rt);
     RenderTargetKey dest_rt_key = dest_d3d12_rt.GetKey();
-    if (!dest_rt_key.is_depth) {
-      continue;
-    }
-    const std::vector<Transfer>& depth_transfers = render_target_transfers[i];
-    for (const Transfer& transfer : depth_transfers) {
+    for (const Transfer& transfer : render_target_transfers[host_depth_store_index]) {
       if (transfer.host_depth_source != dest_rt) {
         continue;
       }
@@ -3511,71 +3505,26 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         MarkEDRAMBufferModified();
       }
     }
-    break;
   }
 
-  for (u32 i = 0; i < render_target_count; ++i) {
-    RenderTarget* dest_rt = render_targets[i];
-    if (!dest_rt) {
-      continue;
-    }
-    auto& dest_d3d12_rt = *static_cast<D3D12RenderTarget*>(dest_rt);
-    const std::vector<Transfer>& dest_transfers = render_target_transfers[i];
-    if (!resolve_clear_needed && dest_transfers.empty()) {
-      continue;
-    }
-    // Sources transition only if not used as destinations earlier.
-    for (const Transfer& transfer : render_target_transfers[i]) {
-      bool source_previously_used_as_dest = false;
-      bool host_depth_source_previously_used_as_dest = false;
-      for (u32 j = 0; j < i; ++j) {
-        if (render_target_transfers[j].empty()) {
-          continue;
-        }
-        const RenderTarget* previous_rt = render_targets[j];
-        if (transfer.source == previous_rt) {
-          source_previously_used_as_dest = true;
-        }
-        if (transfer.host_depth_source == previous_rt) {
-          host_depth_source_previously_used_as_dest = true;
-        }
-      }
-      if (!source_previously_used_as_dest) {
-        auto& source_d3d12_rt = *static_cast<D3D12RenderTarget*>(transfer.source);
+  ForEachTransferBarrierTarget(
+      {render_targets, render_target_count}, {render_target_transfers, render_target_count},
+      resolve_clear_needed,
+      [this](RenderTarget& source) {
+        auto& source_d3d12_rt = static_cast<D3D12RenderTarget&>(source);
         command_processor_.PushTransitionBarrier(
             source_d3d12_rt.GetResource(),
             source_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-      }
-      // host_depth_source == dest_rt reads the EDRAM buffer instead, so no transition.
-      if (transfer.host_depth_source && transfer.host_depth_source != dest_rt &&
-          !host_depth_source_previously_used_as_dest) {
-        auto& host_depth_source_d3d12_rt =
-            *static_cast<D3D12RenderTarget*>(transfer.host_depth_source);
+      },
+      [this](RenderTarget& dest) {
+        auto& dest_d3d12_rt = static_cast<D3D12RenderTarget&>(dest);
+        D3D12_RESOURCE_STATES dest_state = dest_d3d12_rt.GetKey().is_depth
+                                               ? D3D12_RESOURCE_STATE_DEPTH_WRITE
+                                               : D3D12_RESOURCE_STATE_RENDER_TARGET;
         command_processor_.PushTransitionBarrier(
-            host_depth_source_d3d12_rt.GetResource(),
-            host_depth_source_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
-            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-      }
-    }
-    // The destination transitions only if not used as a source earlier.
-    bool dest_previously_used_as_source = false;
-    for (u32 j = 0; j < i; ++j) {
-      for (const Transfer& previous_transfer : render_target_transfers[j]) {
-        if (previous_transfer.source == dest_rt || previous_transfer.host_depth_source == dest_rt) {
-          dest_previously_used_as_source = true;
-          break;
-        }
-      }
-    }
-    if (!dest_previously_used_as_source) {
-      D3D12_RESOURCE_STATES dest_state = dest_d3d12_rt.GetKey().is_depth
-                                             ? D3D12_RESOURCE_STATE_DEPTH_WRITE
-                                             : D3D12_RESOURCE_STATE_RENDER_TARGET;
-      command_processor_.PushTransitionBarrier(
-          dest_d3d12_rt.GetResource(), dest_d3d12_rt.SetResourceState(dest_state), dest_state);
-    }
-  }
+            dest_d3d12_rt.GetResource(), dest_d3d12_rt.SetResourceState(dest_state), dest_state);
+      });
   if (host_depth_store_set_up) {
     TransitionEDRAMBuffer(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
   }
@@ -3708,84 +3657,10 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
       u32 dest_pitch_tiles = dest_rt_key.GetPitchTiles();
       bool dest_is_64bpp = dest_rt_key.Is64bpp();
 
-      bool need_stencil_bit_draws = dest_rt_key.is_depth && !use_stencil_reference_output_;
-      current_transfer_invocations_.clear();
-      current_transfer_invocations_.reserve(current_transfers.size()
-                                            << static_cast<u32>(need_stencil_bit_draws));
-      u32 rt_sort_index = 0;
-      TransferShaderKey new_transfer_shader_key;
-      new_transfer_shader_key.dest_msaa_samples = dest_rt_key.msaa_samples;
-      new_transfer_shader_key.dest_resource_format = dest_rt_key.resource_format;
-      u32 stencil_clear_rectangle_count = 0;
-      for (u32 j = 0; j <= static_cast<u32>(need_stencil_bit_draws); ++j) {
-        // j == 1 writes stencil bits, with their own root signature and no host depth source.
-        for (const Transfer& transfer : current_transfers) {
-          if (!transfer.HasPart(j != 0)) {
-            continue;
-          }
-          auto* host_depth_source_d3d12_rt =
-              static_cast<D3D12RenderTarget*>(transfer.host_depth_source);
-          if (host_depth_source_d3d12_rt) {
-            host_depth_source_d3d12_rt->SetTemporarySortIndex(UINT32_MAX);
-          }
-          REX_ASSERT(transfer.source != nullptr);
-          auto& source_d3d12_rt = *static_cast<D3D12RenderTarget*>(transfer.source);
-          source_d3d12_rt.SetTemporarySortIndex(UINT32_MAX);
-        }
-        for (const Transfer& transfer : current_transfers) {
-          if (!transfer.HasPart(j != 0)) {
-            continue;
-          }
-          REX_ASSERT(transfer.source != nullptr);
-          auto& source_d3d12_rt = *static_cast<D3D12RenderTarget*>(transfer.source);
-          D3D12RenderTarget* host_depth_source_d3d12_rt =
-              j ? nullptr : static_cast<D3D12RenderTarget*>(transfer.host_depth_source);
-          if (host_depth_source_d3d12_rt &&
-              host_depth_source_d3d12_rt->GetTemporarySortIndex() == UINT32_MAX) {
-            host_depth_source_d3d12_rt->SetTemporarySortIndex(rt_sort_index++);
-          }
-          if (source_d3d12_rt.GetTemporarySortIndex() == UINT32_MAX) {
-            source_d3d12_rt.SetTemporarySortIndex(rt_sort_index++);
-          }
-          RenderTargetKey source_rt_key = source_d3d12_rt.GetKey();
-          new_transfer_shader_key.source_msaa_samples = source_rt_key.msaa_samples;
-          new_transfer_shader_key.source_resource_format = source_rt_key.resource_format;
-          bool host_depth_source_is_copy = host_depth_source_d3d12_rt == &dest_d3d12_rt;
-          new_transfer_shader_key.host_depth_source_is_copy = host_depth_source_is_copy;
-          // The host depth copy buffer has only raw samples.
-          new_transfer_shader_key.host_depth_source_msaa_samples =
-              (host_depth_source_d3d12_rt && !host_depth_source_is_copy)
-                  ? host_depth_source_d3d12_rt->GetKey().msaa_samples
-                  : xenos::MSAASamples::k1X;
-          if (j) {
-            new_transfer_shader_key.mode = source_rt_key.is_depth
-                                               ? TransferMode::kDepthToStencilBit
-                                               : TransferMode::kColorToStencilBit;
-            stencil_clear_rectangle_count +=
-                transfer.GetRectangles(dest_rt_key.base_tiles, dest_pitch_tiles,
-                                       dest_rt_key.msaa_samples, dest_is_64bpp, nullptr, true);
-          } else {
-            if (dest_rt_key.is_depth) {
-              if (host_depth_source_d3d12_rt) {
-                new_transfer_shader_key.mode = source_rt_key.is_depth
-                                                   ? TransferMode::kDepthAndHostDepthToDepth
-                                                   : TransferMode::kColorAndHostDepthToDepth;
-              } else {
-                new_transfer_shader_key.mode = source_rt_key.is_depth ? TransferMode::kDepthToDepth
-                                                                      : TransferMode::kColorToDepth;
-              }
-            } else {
-              new_transfer_shader_key.mode = source_rt_key.is_depth ? TransferMode::kDepthToColor
-                                                                    : TransferMode::kColorToColor;
-            }
-          }
-          current_transfer_invocations_.emplace_back(transfer, new_transfer_shader_key);
-          if (j) {
-            current_transfer_invocations_.back().transfer.host_depth_source = nullptr;
-          }
-        }
-      }
-      std::sort(current_transfer_invocations_.begin(), current_transfer_invocations_.end());
+      const bool need_stencil_bit_draws = dest_rt_key.is_depth && !use_stencil_reference_output_;
+      const u32 stencil_clear_rectangle_count =
+          BuildTransferInvocations(dest_rt_key, &dest_d3d12_rt, current_transfers,
+                                   need_stencil_bit_draws, current_transfer_invocations_);
 
       // Clears the stencil to 0, as bits that need to be 1 are set by discarding samples.
       if (stencil_clear_rectangle_count) {
@@ -3845,25 +3720,16 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
 
       for (auto it = current_transfer_invocations_.cbegin();
            it != current_transfer_invocations_.cend(); ++it) {
-        const TransferInvocation& transfer_invocation_first = *it;
-        auto it_merged_first = it, it_merged_last = it;
-        const bool is_stencil_part =
-            transfer_invocation_first.shader_key.mode == TransferMode::kColorToStencilBit ||
-            transfer_invocation_first.shader_key.mode == TransferMode::kDepthToStencilBit;
-        u32 transfer_rectangle_count = transfer_invocation_first.transfer.GetRectangles(
-            dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-            nullptr, is_stencil_part);
-        for (auto it_merge = std::next(it_merged_first);
-             it_merge != current_transfer_invocations_.cend(); ++it_merge) {
-          if (!transfer_invocation_first.CanBeMergedIntoOneDraw(*it_merge)) {
-            break;
-          }
-          transfer_rectangle_count += it_merge->transfer.GetRectangles(
-              dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-              nullptr, is_stencil_part);
-          it_merged_last = it_merge;
-        }
-        REX_ASSERT(transfer_rectangle_count != 0);
+        const auto it_merged_first = it;
+        u32 transfer_rectangle_count;
+        const size_t run_end =
+            GetTransferRunEnd(current_transfer_invocations_,
+                              static_cast<size_t>(it - current_transfer_invocations_.cbegin()),
+                              dest_rt_key, transfer_rectangle_count);
+        const auto it_merged_last =
+            current_transfer_invocations_.cbegin() + static_cast<ptrdiff_t>(run_end - 1);
+        const bool is_stencil_part = it->shader_key.mode == TransferMode::kColorToStencilBit ||
+                                     it->shader_key.mode == TransferMode::kDepthToStencilBit;
         it = it_merged_last;
 
         REX_ASSERT(it->transfer.source != nullptr);
@@ -3917,29 +3783,9 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
               transfer_invocation_rectangles, is_stencil_part);
           REX_ASSERT(transfer_invocation_rectangle_count != 0);
           for (u32 j = 0; j < transfer_invocation_rectangle_count; ++j) {
-            const Transfer::Rectangle& transfer_rectangle = transfer_invocation_rectangles[j];
-            f32 transfer_rectangle_x0 =
-                -1.0f + static_cast<f32>(transfer_rectangle.x_pixels) * pixels_to_ndc_x;
-            f32 transfer_rectangle_y0 =
-                1.0f - static_cast<f32>(transfer_rectangle.y_pixels) * pixels_to_ndc_y;
-            f32 transfer_rectangle_x1 =
-                transfer_rectangle_x0 +
-                static_cast<f32>(transfer_rectangle.width_pixels) * pixels_to_ndc_x;
-            f32 transfer_rectangle_y1 =
-                transfer_rectangle_y0 -
-                static_cast<f32>(transfer_rectangle.height_pixels) * pixels_to_ndc_y;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_x0;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_y0;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_x1;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_y0;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_x0;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_y1;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_x0;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_y1;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_x1;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_y0;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_x1;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_y1;
+            transfer_rectangle_write_ptr = WriteTransferRectangleVertices(
+                transfer_invocation_rectangles[j], 1.0f, pixels_to_ndc_x, -pixels_to_ndc_y,
+                transfer_rectangle_write_ptr);
           }
         }
         command_processor_.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -4002,11 +3848,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         }
         if (transfer_root_parameters_used & kTransferUsedRootParameterAddressConstantBit) {
           RenderTargetKey source_rt_key = source_d3d12_rt.GetKey();
-          TransferAddressConstant address_constant;
-          address_constant.dest_pitch = dest_pitch_tiles;
-          address_constant.source_pitch = source_rt_key.GetPitchTiles();
-          address_constant.source_to_dest =
-              static_cast<i32>(dest_rt_key.base_tiles) - static_cast<i32>(source_rt_key.base_tiles);
+          const TransferAddressConstant address_constant(dest_rt_key, source_rt_key);
           if (last_address_constant != address_constant) {
             last_address_constant = address_constant;
             transfer_root_parameters_set &= ~kTransferUsedRootParameterAddressConstantBit;
@@ -4015,12 +3857,8 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         if (transfer_root_parameters_used & kTransferUsedRootParameterHostDepthAddressConstantBit) {
           REX_ASSERT(host_depth_source_d3d12_rt != nullptr);
           RenderTargetKey host_depth_source_rt_key = host_depth_source_d3d12_rt->GetKey();
-          TransferAddressConstant host_depth_address_constant;
-          host_depth_address_constant.dest_pitch = dest_pitch_tiles;
-          host_depth_address_constant.source_pitch = host_depth_source_rt_key.GetPitchTiles();
-          host_depth_address_constant.source_to_dest =
-              static_cast<i32>(dest_rt_key.base_tiles) -
-              static_cast<i32>(host_depth_source_rt_key.base_tiles);
+          const TransferAddressConstant host_depth_address_constant(dest_rt_key,
+                                                                    host_depth_source_rt_key);
           if (last_host_depth_address_constant != host_depth_address_constant) {
             last_host_depth_address_constant = host_depth_address_constant;
             transfer_root_parameters_set &= ~kTransferUsedRootParameterHostDepthAddressConstantBit;

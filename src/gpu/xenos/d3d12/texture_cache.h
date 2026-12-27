@@ -67,8 +67,6 @@ class D3D12TextureCache final : public TextureCache {
   void ClearCache() override;
 
   void BeginSubmission(u64 new_submission_index) override;
-  void BeginFrame() override;
-  void EndFrame();
 
   /**
    * Creates and untiles the textures shaders need. May bind compute pipelines, so it must run
@@ -354,23 +352,6 @@ class D3D12TextureCache final : public TextureCache {
 
   LoadShaderIndex GetLoadShaderIndex(TextureKey key) const;
 
-  static constexpr bool AreDimensionsCompatible(xenos::FetchOpDimension binding_dimension,
-                                                xenos::DataDimension resource_dimension) {
-    switch (binding_dimension) {
-      case xenos::FetchOpDimension::k1D:
-      case xenos::FetchOpDimension::k2D:
-        return resource_dimension == xenos::DataDimension::k1D ||
-               resource_dimension == xenos::DataDimension::k2DOrStacked ||
-               resource_dimension == xenos::DataDimension::k3D;
-      case xenos::FetchOpDimension::k3DOrStacked:
-        return resource_dimension == xenos::DataDimension::k3D;
-      case xenos::FetchOpDimension::kCube:
-        return resource_dimension == xenos::DataDimension::kCube;
-      default:
-        return false;
-    }
-  }
-
   /**
    * Returns the index of an existing or new descriptor, cached for bindful or global for bindless,
    * or UINT32_MAX if creation failed.
@@ -438,13 +419,6 @@ class D3D12TextureCache final : public TextureCache {
   D3D12_CPU_DESCRIPTOR_HANDLE null_srv_descriptor_heap_start_;
 
   std::array<D3D12TextureBinding, xenos::kTextureFetchConstantCount> d3d12_texture_bindings_;
-
-  enum : u8 {
-    kUnsupportedResourceBit = 1,
-    kUnsupportedUnormBit = kUnsupportedResourceBit << 1,
-    kUnsupportedSnormBit = kUnsupportedUnormBit << 1,
-  };
-  u8 unsupported_format_features_used_[64];
 
   /**
    * Tiled buffers for resolved data with resolution scaling. The array is sized for

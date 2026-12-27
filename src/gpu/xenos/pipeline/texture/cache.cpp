@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <utility>
 
@@ -388,6 +389,26 @@ void TextureCache::BeginSubmission(u64 new_submission_index) {
 
 void TextureCache::BeginFrame() {
   ResetTextureBindings();
+  std::memset(unsupported_format_features_used_, 0, sizeof(unsupported_format_features_used_));
+}
+
+void TextureCache::EndFrame() {
+  bool unsupported_header_written = false;
+  for (u32 i = 0; i < 64; ++i) {
+    u32 unsupported_features = unsupported_format_features_used_[i];
+    if (!unsupported_features) {
+      continue;
+    }
+    if (!unsupported_header_written) {
+      REXGPU_ERROR("Unsupported texture formats used in the frame");
+      unsupported_header_written = true;
+    }
+    REXGPU_ERROR("* {}{}{}{}", xenos::FormatInfo::Get(static_cast<xenos::TextureFormat>(i))->name,
+                 unsupported_features & kUnsupportedResourceBit ? " resource" : "",
+                 unsupported_features & kUnsupportedUnormBit ? " unsigned" : "",
+                 unsupported_features & kUnsupportedSnormBit ? " signed" : "");
+    unsupported_format_features_used_[i] = 0;
+  }
 }
 
 void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled) {

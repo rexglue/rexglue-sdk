@@ -40,21 +40,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      */
     static constexpr u32 kVersion = 20;
 
-    // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
-    enum class DepthStencilMode : u32 {
-      kNoModifiers,
-      /**
-       * Early fragment tests, enabled when alpha test and alpha to coverage are disabled.
-       * Ignored when the shader blocks early Z writes.
-       */
-      kEarlyHint,
-      /**
-       * Remaps the guest [0, 1] depth range to the host [0, 0.5] range, as in DXBC float24
-       * conversion.
-       */
-      kFloat24Truncating,
-      kFloat24Rounding,
-    };
+    using DepthStencilMode = draw_state::PixelShaderDepthStencilMode;
 
     struct {
       u32 interpolator_mask : xenos::kMaxInterpolators;
