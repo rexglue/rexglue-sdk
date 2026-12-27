@@ -69,7 +69,7 @@ struct BufferManagerData {
   };
   struct MemoryBlock {
     u32 size = 0;
-    u32 largest_range = 0;
+    u32 largest_range = 0;  // also of the separate buffers
     NRIPtr<nri::Buffer> buffer;
     u32 vertex_buffer_slot = 0;
     std::map<u32, UploadedRange> ranges;
@@ -324,11 +324,16 @@ void WriteBlock(BufferManagerData::MemoryBlock& block, u32 offset, std::span<con
 // Uploads the ranges that overlap the title memory from address to end again.
 void UpdateBlock(FrameRing& frames, const kernel::GuestMemory& memory, u32 base,
                  BufferManagerData::MemoryBlock& block, u32 address, u64 end) {
-  for (auto& [offset, range] : block.ranges) {
-    const u64 start = u64{base} + offset;
+  if (block.buffer == nullptr) {
+    return;
+  }
+  const u32 first = address - std::min(address, base);
+  for (auto entry = block.ranges.lower_bound(first - std::min(first, block.largest_range));
+       entry != block.ranges.end() && u64{base} + entry->first < end; ++entry) {
+    auto& [offset, range] = *entry;
     const u32 range_size =
         range.separate != nullptr ? std::max(range.size, range.separate->size) : range.size;
-    if (start >= end || start + range_size <= address || block.buffer == nullptr) {
+    if (u64{base} + offset + range_size <= address) {
       continue;
     }
     range.changed = true;
@@ -396,6 +401,7 @@ BufferRange UseBlock(HostDevice& host, FrameRing& frames, BufferManagerData& man
     }
   }
   BufferManagerData::UploadedRange& range = block.ranges[offset];
+  block.largest_range = std::max(block.largest_range, buffer.size);
   if (range.separate == nullptr &&
       (range.changed || range.size < buffer.size || range.encoding != buffer.encoding)) {
     if (IsInUse(frames, block, offset, std::max(range.size, buffer.size))) {
@@ -403,7 +409,6 @@ BufferRange UseBlock(HostDevice& host, FrameRing& frames, BufferManagerData& man
     }
     range.size = buffer.size;
     range.encoding = buffer.encoding;
-    block.largest_range = std::max(block.largest_range, buffer.size);
     if (const auto data = memory.GetReadOnlySpan(buffer.data_address, buffer.size)) {
       WriteBlock(block, offset, *data, range);
       ++manager_data.generation;

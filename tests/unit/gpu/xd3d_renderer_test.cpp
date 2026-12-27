@@ -3371,6 +3371,17 @@ REX_TEST_CASE("an XD3D unlock uploads a buffer in tracked memory again", "[gpu]"
   }
   write(kNothing);
   CHECK(CountPixels(device, [&] { DrawStrip(device); }) == 0);
+
+  // A buffer of the second half of the vertices.
+  std::ranges::copy(kTargetStrip, vertices.positions.begin());
+  const rex::u32 second = vertices.header + rex::u32{sizeof(kernel_xd3d::BufferHeader)};
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  auto* header = view.TranslateVirtual<kernel_xd3d::BufferHeader*>(second);
+  *header = *view.TranslateVirtual<const kernel_xd3d::BufferHeader*>(vertices.header);
+  header->address = header->address + 16;
+  header->size = 16;
+  device.UnlockDeviceResource(second, 0, 0);
+  CHECK(CountPixels(device, [&] { DrawStrip(device); }) == kTargetPixels);
 }
 
 REX_TEST_CASE("an XD3D draw keeps its vertices when a larger buffer overlaps them", "[gpu]") {
