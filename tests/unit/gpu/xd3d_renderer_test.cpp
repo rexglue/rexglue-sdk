@@ -3167,6 +3167,33 @@ REX_TEST_CASE("XD3D UnsetAll binds the automatic surfaces again", "[gpu]") {
   CHECK(GetInfo(device, g_title_device.back_buffer).has_content);
 }
 
+REX_TEST_CASE("the XD3D renderer writes its pipeline list only for a new pipeline", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+  renderer.Detach();
+  const std::vector<rex::u8> list = ReadPipelineList();
+
+  renderer.RequireAttach(library);
+  std::filesystem::remove(FindPipelineList());
+  PrepareDraws(device);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+  renderer.Detach();
+  CHECK(FindPipelineList().empty());
+
+  renderer.RequireAttach(library);
+  REQUIRE(device.GetShaderManager().PreparePipelines(std::as_bytes(std::span(list))));
+  PrepareDraws(device);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+  SetDiscardingShader(device);
+  CHECK(CountTargetPixels(device) == 0);
+  renderer.Detach();
+  CHECK(ReadPipelineList().size() > list.size());
+}
+
 REX_TEST_CASE("an XD3D draw uses the pipeline that the project prepared for it", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

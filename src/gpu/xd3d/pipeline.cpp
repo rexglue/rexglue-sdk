@@ -78,6 +78,7 @@ enum class BuildState : u8 { kUnbuilt, kQueued, kBuilding, kBuilt };
 struct PipelineEntry {
   BuildState state = BuildState::kUnbuilt;
   bool requested = false;  // in requested_keys
+  bool listed = false;     // in the pipeline list file
   bool awaited = false;
   u32 worker = 0;
   bool failed = false;
@@ -90,20 +91,25 @@ struct PipelineData {
   // Guards the members from entries to last_save.
   std::mutex mutex;
   std::condition_variable_any wake;
+  std::condition_variable_any save_wake;
   std::condition_variable built;
   std::unordered_map<PipelineKey, PipelineEntry, rex::XXHasher<PipelineKey>, KeyEqual> entries;
   std::deque<PipelineKey> saved_keys;
   std::deque<PipelineKey> requested_keys;
   bool running = false;
-  bool dirty = false;
+  bool list_dirty = false;
+  bool cache_dirty = false;
+  bool save_requested = false;
   std::chrono::steady_clock::time_point last_save;
 
   NRIPtr<nri::PipelineCache> cache;
+  u64 cache_size = 0;  // the size of the cache data in the file
   std::filesystem::path folder;
   u32 title_id = 0;
   u64 shader_cache_hash = 0;
-  // The last member, to join the threads before the members they read are destroyed.
+  // The last members, to join the threads before the members they read are destroyed.
   std::vector<std::jthread> workers;
+  std::jthread file_thread;
 };
 
 void DataDeleter::operator()(PipelineData* manager_data) const {
@@ -256,7 +262,12 @@ void BuildEntry(HostDevice& host, Shaders& shaders, PipelineData& manager_data,
   lock.lock();
   if (pipeline != nullptr) {
     entry.state = BuildState::kBuilt;
-    manager_data.dirty = true;
+    if (!entry.listed) {
+      manager_data.list_dirty = true;
+    }
+    if (manager_data.cache != nullptr) {
+      manager_data.cache_dirty = true;
+    }
   } else {
     entry.state = BuildState::kUnbuilt;
   }
@@ -275,7 +286,7 @@ void QueueRequestedKey(PipelineData& manager_data, const PipelineKey& key, Pipel
 
 template <typename Shaders>
 Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
-                              std::span<const std::byte> list) {
+                              std::span<const std::byte> list, bool listed) {
   PipelineListHeader header;
   if (list.size() < sizeof(header)) {
     return Err(ErrorCategory::kFormat, "the pipeline list is too short");
@@ -313,6 +324,7 @@ Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
       const auto [found, inserted] = manager_data.entries.try_emplace(key);
       if (inserted) {
         found->second.state = BuildState::kQueued;
+        found->second.listed = listed;
         manager_data.saved_keys.push_back(key);
       }
     }
@@ -322,15 +334,16 @@ Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
 }
 
 template <typename Shaders>
-void WritePipelineFiles(PipelineData& manager_data, Shaders& shaders) {
+void WritePipelineList(PipelineData& manager_data, Shaders& shaders) {
   std::vector<PipelineKey> keys;
   {
     std::lock_guard lock(manager_data.mutex);
-    if (!std::exchange(manager_data.dirty, false) || manager_data.folder.empty()) {
+    if (!std::exchange(manager_data.list_dirty, false) || manager_data.folder.empty()) {
       return;
     }
-    for (const auto& [key, entry] : manager_data.entries) {
-      if (entry.state != BuildState::kUnbuilt) {
+    for (auto& [key, entry] : manager_data.entries) {
+      entry.listed = entry.state != BuildState::kUnbuilt;
+      if (entry.listed) {
         keys.push_back(key);
       }
     }
@@ -369,12 +382,26 @@ void WritePipelineFiles(PipelineData& manager_data, Shaders& shaders) {
       !written) {
     REXGPU_WARN("The pipeline list was not written, {}", written.error().message);
   }
+}
 
-  if (manager_data.cache == nullptr) {
-    return;
-  }
+u64 GetCacheSize(const PipelineData& manager_data) {
   u64 size = 0;
-  if (GetNRI().GetPipelineCacheData(*manager_data.cache, nullptr, size) != nri::Result::SUCCESS) {
+  return manager_data.cache != nullptr &&
+                 GetNRI().GetPipelineCacheData(*manager_data.cache, nullptr, size) ==
+                     nri::Result::SUCCESS
+             ? size
+             : 0;
+}
+
+void WriteVulkanCache(PipelineData& manager_data) {
+  {
+    std::lock_guard lock(manager_data.mutex);
+    if (!std::exchange(manager_data.cache_dirty, false) || manager_data.folder.empty()) {
+      return;
+    }
+  }
+  u64 size = GetCacheSize(manager_data);
+  if (size <= manager_data.cache_size) {
     return;
   }
   std::vector<u8> blob(size);
@@ -387,7 +414,15 @@ void WritePipelineFiles(PipelineData& manager_data, Shaders& shaders) {
           rex::platform::WriteHostFile(manager_data.folder / kVulkanCacheFile, blob);
       !written) {
     REXGPU_WARN("The Vulkan pipeline cache was not written, {}", written.error().message);
+    return;
   }
+  manager_data.cache_size = size;
+}
+
+template <typename Shaders>
+void WritePipelineFiles(PipelineData& manager_data, Shaders& shaders) {
+  WritePipelineList(manager_data, shaders);
+  WriteVulkanCache(manager_data);
 }
 
 }  // namespace
@@ -439,13 +474,14 @@ Result<void> ShaderManager::Impl::StartPipelineThreads() {
     if (manager_data.cache == nullptr && !blob.empty()) {
       create({});
     }
+    manager_data.cache_size = GetCacheSize(manager_data);
   }
 
   if (!manager_data.folder.empty()) {
     const std::filesystem::path path = GetPipelineListPath(manager_data);
     if (auto read = rex::platform::ReadHostFile(path)) {
-      if (const Result<void> result =
-              ReadPipelineList(manager_data, *this, std::as_bytes(std::span<const u8>(*read)));
+      if (const Result<void> result = ReadPipelineList(
+              manager_data, *this, std::as_bytes(std::span<const u8>(*read)), true);
           !result) {
         REXGPU_INFO("The saved pipeline list was removed, {}", result.error().message);
         std::error_code error;
@@ -483,6 +519,18 @@ Result<void> ShaderManager::Impl::StartPipelineThreads() {
           }
         }));
   }
+  manager_data.file_thread = rex::platform::Spawn(
+      "xd3d pipeline files", [this, &manager_data](const std::stop_token& stop) {
+        rex::platform::SetCurrentThreadPriority(rex::platform::ThreadPriority::kLowest);
+        std::unique_lock lock(manager_data.mutex);
+        while (manager_data.save_wake.wait(
+            lock, stop, [&manager_data] { return manager_data.save_requested; })) {
+          lock.unlock();
+          WritePipelineFiles(manager_data, *this);
+          lock.lock();
+          manager_data.save_requested = false;
+        }
+      });
   return Ok();
 }
 
@@ -529,12 +577,15 @@ void ShaderManager::Impl::SavePipelines() {
   const auto now = std::chrono::steady_clock::now();
   {
     std::lock_guard lock(pipelines->mutex);
-    if (!pipelines->dirty || now - pipelines->last_save < kSaveInterval) {
+    if (!pipelines->running || pipelines->save_requested ||
+        (!pipelines->list_dirty && !pipelines->cache_dirty) ||
+        now - pipelines->last_save < kSaveInterval) {
       return;
     }
+    pipelines->save_requested = true;
     pipelines->last_save = now;
   }
-  WritePipelineFiles(*pipelines, *this);
+  pipelines->save_wake.notify_one();
 }
 
 void ShaderManager::Impl::StopPipelineThreads() {
@@ -550,6 +601,7 @@ void ShaderManager::Impl::StopPipelineThreads() {
     worker.request_stop();
   }
   manager_data.workers.clear();
+  manager_data.file_thread = {};
   WritePipelineFiles(manager_data, *this);
   std::lock_guard lock(manager_data.mutex);
   manager_data.saved_keys.clear();
@@ -700,7 +752,7 @@ Result<void> ShaderManager::PreparePipelines(std::span<const std::byte> list) {
   if (!device.IsRunning() || impl.pipelines == nullptr) {
     return Err(ErrorCategory::kRuntime, "PreparePipelines works only while a title is loaded");
   }
-  return ReadPipelineList(*impl.pipelines, impl, list);
+  return ReadPipelineList(*impl.pipelines, impl, list, false);
 }
 
 }  // namespace rex::gpu::xd3d
