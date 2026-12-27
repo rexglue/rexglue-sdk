@@ -103,6 +103,7 @@ constexpr u32 kVertexFetchSizeFlags = 0x10000002;
 constexpr u32 kIndexFormatShift = 29;
 constexpr u32 kIndexWide = 0x80000000;
 constexpr u32 kFormatIndex32 = 6;
+constexpr u64 kMaxIdleSubmits = 256;
 
 u32 ElementSize(const BufferResource& buffer) {
   return buffer.is_index_buffer && !buffer.index_32bit ? 2u : 4u;
@@ -614,6 +615,10 @@ void BufferManager::SyncPhysicalMemory(u32 address, u32 size) {
         continue;
       }
       range.changed = true;
+      if (range.separate != nullptr &&
+          range.separate->last_use + kMaxIdleSubmits < render.frames.GetSubmitValue()) {
+        DestroySeparateBuffer(render.frames, range);
+      }
       if (range.separate != nullptr || IsInUse(render.frames, block, offset, range.size)) {
         continue;
       }
