@@ -421,15 +421,20 @@ void TextureManager::CopyResolve(const ResolveCopy& copy) {
   if (list == nullptr) {
     return;
   }
-  // A copy to one subresource leaves the other levels and layers undefined.
-  if (to.content_undefined && (to.volume || to.info.levels > 1 || GetLayerCount(to.info) > 1)) {
+  const u32 level_width = GetLevelSize(to.info.width, copy.level);
+  const u32 level_height = GetLevelSize(to.info.height, copy.level);
+  const bool covers_level =
+      copy.destination_x == 0 && copy.destination_y == 0 &&
+      GetScaledSize(copy.source_width, to.scale_x / from.scale_x) >= level_width &&
+      GetScaledSize(copy.source_height, to.scale_y / from.scale_y) >= level_height;
+  // The copy leaves the other levels and layers and the pixels outside its rectangle undefined.
+  if (to.content_undefined &&
+      (!covers_level || to.volume || to.info.levels > 1 || GetLayerCount(to.info) > 1)) {
     ClearUndefinedContent(render.host, render.frames, *list, to);
     GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
   }
   REX_PROFILE_GPU_SCOPE(render.profile_zones, "Resolve copy");
 
-  const u32 level_width = GetLevelSize(to.info.width, copy.level);
-  const u32 level_height = GetLevelSize(to.info.height, copy.level);
   const bool same_scale = from.scale_x == to.scale_x && from.scale_y == to.scale_y;
   const bool fits = copy.source_x + copy.source_width <= from.info.width &&
                     copy.source_y + copy.source_height <= from.info.height &&
