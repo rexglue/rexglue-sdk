@@ -60,6 +60,7 @@
 
 #include "codegen/tool_runtime.h"
 #include "elapsed.h"
+#include "gpu/shader_container_builder.h"
 #include "gpu/vulkan_test_device.h"
 #include "kernel/test_access.h"
 #include "kernel/title_fixture.h"
@@ -1728,6 +1729,57 @@ REX_TEST_CASE("an XD3D shader that the title registers draws with the hash of it
   const xd3d::DrawCallState draw = states.GetDrawState();
   CHECK(draw.vertex_shader == vertex);
   CHECK(draw.pixel_shader == pixel);
+}
+
+REX_TEST_CASE("an XD3D shader sets its bool and loop literals each time the title sets it",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  kernel_xd3d::DeviceConstants* constants = device.GetConstants();
+  const auto create = [&](const shader_test::Fixture& fixture) {
+    const std::vector<rex::u8> container = shader_test::Build(fixture).bytes;
+    const rex::Result<rex::u32> function =
+        device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+    REQUIRE(function);
+    std::memcpy(device.GetMemory().GetView().TranslateVirtual(*function), container.data(),
+                container.size());
+    const rex::u32 shader = fixture.vertex ? device.GetShaderManager().CreateVertexShader(*function)
+                                           : device.GetShaderManager().CreatePixelShader(*function);
+    REQUIRE(shader != 0);
+    return shader;
+  };
+  shader_test::Fixture fixture;
+  fixture.ints = {{0x2324, {0x103, 0x203}}, {0x2330, {0x303}}};
+  fixture.bools = {{0x2300, {{0xFFFFFFFC, 0x2}}}};
+  const rex::u32 vertex = create(fixture);
+  fixture.vertex = false;
+  fixture.ints = {{0x2360, {0x403}}};
+  // A literal outside the bool and loop constants writes nothing.
+  fixture.bools = {{0x2314, {{0, 0x5}}}, {0x22FC, {{0, 0x5}}}};
+  const rex::u32 pixel = create(fixture);
+  constants->vertex_bools[0] = 0x11;
+  constants->pixel_floats[255][3] = 1.0f;
+
+  states.SetVertexShader(vertex);
+  states.SetPixelShader(pixel);
+  CHECK(constants->vertex_bools[0] == 0x12u);
+  CHECK(constants->vertex_loops[0] == 0u);
+  CHECK(constants->vertex_loops[1] == 0x103u);
+  CHECK(constants->vertex_loops[2] == 0x203u);
+  CHECK(constants->vertex_loops[4] == 0x303u);
+  CHECK(constants->pixel_bools[1] == 0x5u);
+  CHECK(constants->pixel_loops[0] == 0x403u);
+  CHECK(constants->pixel_floats[255][3] == 1.0f);
+
+  constants->vertex_loops[1] = 7;
+  states.SetVertexShader(0);
+  CHECK(constants->vertex_loops[1] == 7u);
+  states.SetVertexShader(vertex);
+  CHECK(constants->vertex_loops[1] == 0x103u);
 }
 
 REX_TEST_CASE("XD3D swaps without a present thread do not block without an interval", "[gpu]") {

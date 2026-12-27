@@ -155,7 +155,14 @@ struct BufferResource : NonCopyable {
 };
 
 struct ShaderResource {
+  // A bool or loop constant that the shader sets, as (old value & mask) | value.
+  struct Literal {
+    u32 word = 0;  // from DeviceConstants::vertex_bools
+    u32 mask = 0;
+    u32 value = 0;
+  };
   u64 hash = 0;
+  std::vector<Literal> literals;
 };
 
 struct VertexInputLocation {
@@ -618,6 +625,8 @@ struct ShaderManager::Impl {
   std::span<const u8> GetBytecode(u64 hash, bool alpha_test) const;
   u32 CreateShader(xenos::ShaderType type, u32 function) const;  // 0 when the container is not read
   void RegisterShader(xenos::ShaderType type, u32 shader, u32 physical_address) const;
+  // Writes the bool and loop literals of a shader to the constants of the title.
+  void ApplyLiterals(u32 shader) const;
   // Nothing, with a logged error, for bytes that are no shader container.
   std::optional<u64> FindHash(xenos::ShaderType type, u32 address, std::span<const u8> bytes) const;
   std::shared_ptr<const VertexDeclarationResource> GetDeclaration(u64 hash) const;

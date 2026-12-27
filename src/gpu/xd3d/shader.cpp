@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstddef>
 #include <cstring>
 #include <format>
 #include <unordered_set>
@@ -22,6 +23,7 @@
 #include <rex/xenos/format.h>
 
 #include "gpu/xd3d/device_state.h"
+#include "xenos/shader/shader_container.h"
 
 namespace rex::gpu::xd3d {
 
@@ -34,6 +36,8 @@ struct ShaderManagerData {
   std::unordered_map<u64, ShaderBytecode> project_shaders;
   std::unordered_map<u64, std::shared_ptr<const VertexDeclarationResource>> declarations;
   std::unordered_set<u64> missing_shaders;
+  // True after the title created a shader with literals. Guarded by the renderer mutex.
+  bool has_literals = false;
 };
 
 void DataDeleter::operator()(ShaderManagerData* data) const {
@@ -56,6 +60,9 @@ constexpr u32 kXD3DConstantSpace = 10;
 // The bytes of a shader of the title in front of the virtual part of its container.
 constexpr u32 kVertexShaderHeaderBytes = 872;
 constexpr u32 kPixelShaderHeaderBytes = 40;
+constexpr u32 kFirstLiteralOffset = offsetof(kernel::xd3d::DeviceConstants, vertex_bools);
+constexpr u32 kLiteralWords =
+    (sizeof(kernel::xd3d::DeviceConstants) - kFirstLiteralOffset) / sizeof(u32);
 
 constexpr std::array<const char*, 14> kSemantics = {
     "POSITION", "BLENDWEIGHT", "BLENDINDICES", "NORMAL", "PSIZE", "TEXCOORD", "TANGENT",
@@ -197,19 +204,54 @@ void ShaderManager::ReplaceShader(u64 hash, const ShaderBytecode& shader) {
 
 namespace {
 
+// The bool and loop literals in the order in which the title library writes them.
+std::vector<ShaderResource::Literal> ReadLiterals(std::span<const u8> bytes) {
+  std::vector<ShaderResource::Literal> literals;
+  const Result<xenos::ShaderContainer> container = xenos::ShaderContainer::Parse(bytes);
+  if (!container) {
+    return literals;
+  }
+  const auto add = [&literals](u32 offset, u32 mask, u32 value) {
+    const u32 word = (offset - kFirstLiteralOffset) / sizeof(u32);
+    if (offset < kFirstLiteralOffset || offset % sizeof(u32) != 0 || word >= kLiteralWords) {
+      REXGPU_WARN_FIRST(4, "A shader literal at offset {} is no bool or loop constant", offset);
+      return;
+    }
+    literals.push_back({.word = word, .mask = mask, .value = value});
+  };
+  for (const xenos::ShaderIntLiteral& literal : container->GetIntLiterals()) {
+    u32 offset = literal.register_index;
+    for (const u32 value : literal.values) {
+      add(offset, 0, value);
+      offset += sizeof(u32);
+    }
+  }
+  for (const xenos::ShaderBoolLiteral& literal : container->GetBoolLiterals()) {
+    u32 offset = literal.register_index;
+    for (const xenos::ShaderBoolLiteral::Word& word : literal.words) {
+      add(offset, word.mask, word.value);
+      offset += sizeof(u32);
+    }
+  }
+  return literals;
+}
+
 template <typename Device>
-void SetShaderResource(Device& device, u32 address, u64 hash) {
+void SetShaderResource(Device& device, u32 address, u64 hash,
+                       std::vector<ShaderResource::Literal> literals) {
   auto resource = std::make_unique<ShaderResource>();
   resource->hash = hash;
+  resource->literals = std::move(literals);
   std::unique_lock lock(device.registry_mutex);
   device.shaders.insert_or_assign(address, std::move(resource));
 }
 
 template <typename Device>
-u32 AddShader(Device& device, u32 type, u64 hash) {
+u32 AddShader(Device& device, u32 type, u64 hash,
+              std::vector<ShaderResource::Literal> literals = {}) {
   const u32 address = device.CreateResourceHeader(sizeof(kernel::xd3d::ResourceHeader), type);
   if (address != 0) {
-    SetShaderResource(device, address, hash);
+    SetShaderResource(device, address, hash, std::move(literals));
   }
   return address;
 }
@@ -252,9 +294,34 @@ u32 ShaderManager::Impl::CreateShader(xenos::ShaderType type, u32 function) cons
   const auto* words = render_device.GetMemory().GetView().TranslateVirtual<const be_u32*>(function);
   const u64 size = u64{u32{words[1]}} + u32{words[2]};
   const auto* bytes = reinterpret_cast<const u8*>(words);
-  const std::optional<u64> hash =
-      FindHash(type, function, std::span(bytes, size <= kMaxShaderBytes ? size : 0));
-  return hash ? AddShader(device, vertex ? kTypeVertexShader : kTypePixelShader, *hash) : 0;
+  const std::span container(bytes, size <= kMaxShaderBytes ? size : 0);
+  const std::optional<u64> hash = FindHash(type, function, container);
+  if (!hash) {
+    return 0;
+  }
+  std::vector<ShaderResource::Literal> literals = ReadLiterals(container);
+  if (shaders != nullptr && !literals.empty()) {
+    shaders->has_literals = true;
+  }
+  return AddShader(device, vertex ? kTypeVertexShader : kTypePixelShader, *hash,
+                   std::move(literals));
+}
+
+void ShaderManager::Impl::ApplyLiterals(u32 shader) const {
+  if (shaders == nullptr || !shaders->has_literals) {
+    return;
+  }
+  RenderDevice& render_device = owner.GetRenderDevice();
+  const ShaderResource* resource = render_device.GetImpl().FindShader(shader);
+  kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
+  if (resource == nullptr || constants == nullptr) {
+    return;
+  }
+  auto* const words =
+      reinterpret_cast<be_u32*>(reinterpret_cast<std::byte*>(constants) + kFirstLiteralOffset);
+  for (const ShaderResource::Literal& literal : resource->literals) {
+    words[literal.word] = (words[literal.word] & literal.mask) | literal.value;
+  }
 }
 
 std::optional<u64> ShaderManager::Impl::FindHash(xenos::ShaderType type, u32 address,
@@ -307,7 +374,11 @@ void ShaderManager::Impl::RegisterShader(xenos::ShaderType type, u32 shader,
     }
   }
   if (const std::optional<u64> hash = FindHash(type, shader, bytes)) {
-    SetShaderResource(device, shader, *hash);
+    std::vector<ShaderResource::Literal> literals = ReadLiterals(bytes);
+    if (shaders != nullptr && !literals.empty()) {
+      shaders->has_literals = true;
+    }
+    SetShaderResource(device, shader, *hash, std::move(literals));
   }
 }
 
@@ -444,6 +515,7 @@ void ShaderManager::OnDetachTitle() {
   impl.shaders->project_shaders.clear();
   impl.shaders->declarations.clear();
   impl.shaders->missing_shaders.clear();
+  impl.shaders->has_literals = false;
   impl.shaders->objects = {};
   impl.shaders->cache = nullptr;
 }

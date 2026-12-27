@@ -503,6 +503,7 @@ void StateManager::SetVertexShader(u32 shader) {
   std::lock_guard lock(device.mutex);
   if (device.IsRunning()) {
     GetImpl().vertex_shader = shader;
+    GetRenderDevice().GetShaderManager().GetImpl().ApplyLiterals(shader);
   }
 }
 
@@ -530,6 +531,7 @@ void StateManager::SetPixelShader(u32 shader) {
   std::lock_guard lock(device.mutex);
   if (device.IsRunning()) {
     GetImpl().pixel_shader = shader;
+    GetRenderDevice().GetShaderManager().GetImpl().ApplyLiterals(shader);
   }
 }
 
