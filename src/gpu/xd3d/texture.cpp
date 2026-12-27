@@ -942,9 +942,8 @@ u32 TextureManager::Impl::GetSamplerSlot(const SamplerState& sampler) const {
   desc.filters.min = filter(sampler.min_filter);
   desc.filters.mag = filter(sampler.mag_filter);
   desc.filters.mip = base_map ? nri::Filter::NEAREST : filter(sampler.mip_filter);
-  const bool linear = desc.filters.min == nri::Filter::LINEAR &&
-                      desc.filters.mag == nri::Filter::LINEAR &&
-                      desc.filters.mip == nri::Filter::LINEAR;
+  const bool linear =
+      desc.filters.min == nri::Filter::LINEAR && desc.filters.mag == nri::Filter::LINEAR;
   desc.anisotropy = static_cast<u8>(linear ? std::clamp(sampler.max_anisotropy, 1u, 16u) : 1u);
   desc.mipBias = sampler.lod_bias;
   desc.mipMin = sampler.min_lod;
@@ -956,7 +955,8 @@ u32 TextureManager::Impl::GetSamplerSlot(const SamplerState& sampler) const {
   if (border) {
     const std::array<u32, 4>& color = rex::gpu::fetch::kBorderColors8[border_index];
     desc.borderColor.f = {static_cast<f32>(color[0]) / 255.0f, static_cast<f32>(color[1]) / 255.0f,
-                          static_cast<f32>(color[2]) / 255.0f, static_cast<f32>(color[3]) / 255.0f};
+                          static_cast<f32>(color[2]) / 255.0f,
+                          sampler.force_border_alpha ? 1.0f : static_cast<f32>(color[3]) / 255.0f};
   }
 
   const std::array<u32, 8> key_words{
@@ -968,7 +968,7 @@ u32 TextureManager::Impl::GetSamplerSlot(const SamplerState& sampler) const {
       std::bit_cast<u32>(desc.mipBias),
       std::bit_cast<u32>(desc.mipMin),
       std::bit_cast<u32>(desc.mipMax),
-      border ? 1u : 0u,
+      border ? (sampler.force_border_alpha ? 2u : 1u) : 0u,
       border_index};
   const u64 key = XXH3_64bits(key_words.data(), sizeof(key_words));
   if (const auto found = textures->sampler_slots.find(key);

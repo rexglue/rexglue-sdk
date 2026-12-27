@@ -193,6 +193,7 @@ struct SamplerState {
   f32 lod_bias;
   f32 min_lod;
   f32 max_lod;
+  bool force_border_alpha = false; /**< True sets the alpha of the border color to 1. */
 };
 
 /** One copy of a resolve, in host pixels. */

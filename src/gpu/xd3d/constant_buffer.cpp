@@ -383,13 +383,12 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
         sampler.min_filter = fetch.min_filter;
         sampler.mip_filter = fetch.mip_filter;
         sampler.border_color = fetch.border_color;
+        sampler.force_border_alpha = fetch.force_bc_w_to_max != 0;
         sampler.max_anisotropy = GetAnisotropy(fetch.aniso_filter);
         const bool linear_filters = sampler.mag_filter == xenos::TextureFilter::kLinear &&
                                     sampler.min_filter == xenos::TextureFilter::kLinear &&
                                     sampler.mip_filter == xenos::TextureFilter::kLinear;
-        if (!linear_filters) {
-          sampler.max_anisotropy = 1;
-        } else if (anisotropy >= 0) {
+        if (anisotropy == 0 || (anisotropy > 0 && linear_filters)) {
           sampler.max_anisotropy = anisotropy == 0 ? 1u : 1u << (anisotropy - 1);
         }
         sampler.lod_bias = fetch_constant_slot ? 0.0f : static_cast<f32>(fetch.lod_bias) / 32.0f;
