@@ -524,6 +524,9 @@ struct StateManager::Impl {
     u32 offset = 0;
     u32 stride = 0;
   };
+  // The values that GetStreamSource returns.
+  std::array<Stream, kernel::xd3d::kStreamCount> stream_sources{};
+  // The values that a draw uses. A null buffer leaves the last buffer of the stream here.
   std::array<Stream, kernel::xd3d::kStreamCount> streams{};
   kernel::xd3d::Viewport viewport{};
   kernel::xd3d::Rect scissor{};
@@ -553,6 +556,8 @@ struct StateManager::Impl {
   // keep_bindings keeps the addresses the title bound, for a texture that can be created again.
   void UnbindTexture(HostTexture& texture, bool keep_bindings = false);
   void UnbindBuffer(u32 address);
+  // False also for a stream whose last buffer changed after the title set a null buffer.
+  bool HasStreamData(u32 stream) const;
 };
 
 struct DrawCall;

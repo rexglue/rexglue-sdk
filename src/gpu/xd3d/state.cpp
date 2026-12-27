@@ -222,15 +222,34 @@ void StateManager::Impl::UnbindTexture(HostTexture& texture, bool keep_bindings)
 }
 
 void StateManager::Impl::UnbindBuffer(u32 address) {
-  for (Stream& stream : streams) {
-    if (stream.buffer == address) {
-      stream = {};
+  for (u32 i = 0; i < kernel::xd3d::kStreamCount; ++i) {
+    if (stream_sources[i].buffer == address) {
+      stream_sources[i] = {};
+    }
+    if (streams[i].buffer == address) {
+      streams[i] = {};
       streams_dirty = true;
     }
   }
   if (indices == address) {
     indices = 0;
   }
+}
+
+bool StateManager::Impl::HasStreamData(u32 stream) const {
+  const Stream& last = streams[stream];
+  if (last.buffer == 0 || stream_sources[stream].buffer != 0) {
+    return last.buffer != 0;
+  }
+  RenderDevice& render_device = owner.GetRenderDevice();
+  const kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
+  const auto header = render_device.GetMemory().Load<kernel::xd3d::BufferHeader>(last.buffer);
+  if (constants == nullptr || !header) {
+    return false;
+  }
+  const auto& fetch = constants->vertex_fetch[kStreamZeroFetchConstant - stream];
+  return u32{fetch[0]} == header->address + last.offset &&
+         u32{fetch[1]} == header->size - last.offset;
 }
 
 StateManager::StateManager(RenderDevice& device)
@@ -610,23 +629,25 @@ void StateManager::SetStreamSource(u32 stream, u32 buffer, u32 offset, u32 strid
     return;
   }
   Impl& impl = GetImpl();
-  impl.streams[stream] = {.buffer = buffer, .offset = offset, .stride = stride};
   impl.streams_dirty = true;
+  if (buffer == 0) {
+    impl.stream_sources[stream] = {.stride = stride};
+    if (stride != 0) {
+      impl.streams[stream].stride = stride;
+    }
+    return;
+  }
+  impl.stream_sources[stream] = {.buffer = buffer, .offset = offset, .stride = stride};
+  impl.streams[stream] = impl.stream_sources[stream];
   kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
   if (constants == nullptr) {
     return;
   }
-  u32 address = 0;
-  u32 size = 0;
-  if (buffer != 0) {
-    const auto* header =
-        render_device.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::BufferHeader*>(
-            buffer);
-    address = header->address + offset;
-    size = header->size - offset;
-  }
-  constants->vertex_fetch[kStreamZeroFetchConstant - stream][0] = address;
-  constants->vertex_fetch[kStreamZeroFetchConstant - stream][1] = size;
+  const auto* header =
+      render_device.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::BufferHeader*>(
+          buffer);
+  constants->vertex_fetch[kStreamZeroFetchConstant - stream][0] = header->address + offset;
+  constants->vertex_fetch[kStreamZeroFetchConstant - stream][1] = header->size - offset;
 }
 
 u32 StateManager::GetStreamSource(u32 stream, MappedPtr<be_u32> offset, MappedPtr<be_u32> stride) {
@@ -636,7 +657,7 @@ u32 StateManager::GetStreamSource(u32 stream, MappedPtr<be_u32> offset, MappedPt
   if (!device.IsRunning() || stream >= kernel::xd3d::kStreamCount) {
     return 0;
   }
-  const Impl::Stream source = GetImpl().streams[stream];
+  const Impl::Stream source = GetImpl().stream_sources[stream];
   if (offset) {
     *offset = source.offset;
   }
@@ -884,6 +905,7 @@ Result<void> StateManager::OnAttachTitle() {
   impl.textures = {};
   impl.title_textures = {};
   impl.project_textures = {};
+  impl.stream_sources = {};
   impl.streams = {};
   impl.viewport = {};
   impl.scissor = {};

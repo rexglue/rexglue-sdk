@@ -693,7 +693,7 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
                             .vertex_buffer_slot = 0,
                             .address = draw.vertices.address};
         input.strides[0] = draw.stride;
-      } else if (stream.buffer != 0) {
+      } else if (states.HasStreamData(slot)) {
         input.streams[slot] = buffers.GetVertexBinding(stream.buffer, stream.offset);
         input.strides[slot] = stream.stride;
       }

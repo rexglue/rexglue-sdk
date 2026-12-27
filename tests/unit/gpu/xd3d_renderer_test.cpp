@@ -3458,6 +3458,43 @@ REX_TEST_CASE("an XD3D draw follows a buffer header that the title changes in me
   CHECK(CountPixels(device, [&] { draw(full); }) == kTargetPixels);
 }
 
+REX_TEST_CASE("an XD3D draw reads the last buffer of a stream that the title set to null",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const TitleVertices vertices = BindTitleVertices(device);
+  std::ranges::copy(kTargetStrip, vertices.positions.begin());
+  xd3d::StateManager& states = device.GetStateManager();
+  const auto& fetch = device.GetConstants()->vertex_fetch[17];
+  const rex::u32 address = fetch[0];
+  const rex::u32 size = fetch[1];
+  constexpr rex::u32 kStride = 2 * sizeof(rex::be_f32);
+  const auto draw = [&] { DrawStrip(device); };
+
+  states.SetStreamSource(0, 0, 4, 0, 0);
+  CHECK(fetch[0] == address);
+  CHECK(fetch[1] == size);
+  CHECK(CountPixels(device, draw) == kTargetPixels);
+
+  states.SetStreamSource(0, 0, 4, kStride, 0);
+  rex::be_u32 offset = 1u;
+  rex::be_u32 stride = 1u;
+  CHECK(states.GetStreamSource(0, rex::memory::MappedPtr<rex::be_u32>::FromHost(&offset),
+                               rex::memory::MappedPtr<rex::be_u32>::FromHost(&stride)) == 0);
+  CHECK(offset == 0u);
+  CHECK(stride == kStride);
+  CHECK(CountPixels(device, draw) == kTargetPixels);
+
+  // The title can write another resource over the header of a buffer that it does not bind.
+  auto* header =
+      device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::BufferHeader*>(vertices.header);
+  header->address = vertices.data + 4;
+  CHECK(CountPixels(device, draw) == 0);
+}
+
 REX_TEST_CASE(
     "the shared constants of an XD3D draw follow the title and not the last project values",
     "[gpu]") {
