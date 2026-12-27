@@ -1214,8 +1214,14 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     return rex::Err<void>(built.error());
   }
   std::string text = "compile:\n";
-  text += std::format("  dxc: {}\n  dxc path: {}\n", build_output.dxc_version,
-                      PathToGenericUTF8(build_output.dxc_path));
+  if (!build_output.dxc_path.empty()) {
+    text += std::format("  dxc: {}\n  dxc path: {}\n", build_output.dxc_version,
+                        PathToGenericUTF8(build_output.dxc_path));
+  }
+  if (!build_output.metal_path.empty()) {
+    text += std::format("  metal: {}\n  metal path: {}\n", build_output.metal_version,
+                        PathToGenericUTF8(build_output.metal_path));
+  }
   std::string target_names;
   for (ShaderTarget target : build_input.targets) {
     target_names += (target_names.empty() ? "" : ", ");
@@ -1226,7 +1232,8 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
                       build_input.shaders.size());
   const auto variants = static_cast<size_t>(
       std::ranges::count_if(build_output.shaders, [](const CompiledShader& shader) {
-        return !shader.dxil_no_alpha_test.empty() || !shader.spirv_no_alpha_test.empty();
+        return !shader.dxil_no_alpha_test.empty() || !shader.spirv_no_alpha_test.empty() ||
+               !shader.metal_no_alpha_test.empty();
       }));
   text += std::format("  objects per target: {}\n", build_output.shaders.size() + variants);
   if (build_input.layout.alpha_test_variants) {
@@ -1249,6 +1256,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
   print(text);
   if (build_report) {
     build_report->dxc_version = build_output.dxc_version;
+    build_report->metal_version = build_output.metal_version;
     build_report->includes = build_output.includes;
   }
   if (!build_output.failures.empty()) {
@@ -1273,6 +1281,8 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
        {reinterpret_cast<const char*>(cache->dxil.data()), cache->dxil.size()}},
       {output / kShaderCacheSPIRVFileName,
        {reinterpret_cast<const char*>(cache->spirv.data()), cache->spirv.size()}},
+      {output / kShaderCacheMetalFileName,
+       {reinterpret_cast<const char*>(cache->metal.data()), cache->metal.size()}},
       {output / kShaderCacheFileName, cache->source},
       {output / kSharedConstantsHeaderFileName, *shared_header},
   };

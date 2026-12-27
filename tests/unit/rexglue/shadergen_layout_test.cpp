@@ -580,6 +580,68 @@ REX_TEST_CASE("The metal table names the function and the buffers of a Metal sha
   }
 }
 
+REX_TEST_CASE("The compile.metal table holds the arguments of the Metal compiler",
+              "[rexglue][shadergen]") {
+  const rex::xenos::MetalCompileArguments reference =
+      rex::xenos::MakeReferenceLayout().metal_compile;
+  CHECK(reference.arguments.empty());
+  CHECK(reference.vertex_arguments.empty());
+  CHECK(reference.pixel_arguments.empty());
+  CHECK(reference.standard == "metal3.0");
+  CHECK(reference.minimum_os == "13.0");
+  CHECK(reference.sdk == "macosx");
+
+  auto layout = rexglue::cli::ParseShaderBindingLayout(R"(
+[compile.metal]
+arguments = ["-D", "TITLE=1"]
+vertex_arguments = ["-D", "VERTEX"]
+pixel_arguments = ["-D", "PIXEL"]
+standard = "metal3.1"
+minimum_os = "17.0"
+sdk = "iphoneos"
+)");
+  INFO((layout ? std::string() : layout.error().message));
+  REQUIRE(layout);
+  rex::xenos::MetalCompileArguments expected;
+  expected.arguments = {"-D", "TITLE=1"};
+  expected.vertex_arguments = {"-D", "VERTEX"};
+  expected.pixel_arguments = {"-D", "PIXEL"};
+  expected.standard = "metal3.1";
+  expected.minimum_os = "17.0";
+  expected.sdk = "iphoneos";
+  CHECK(layout->metal_compile == expected);
+  // The other targets keep their arguments.
+  CHECK(layout->dxil == rex::xenos::MakeReferenceLayout().dxil);
+
+  const std::pair<const char*, const char*> errors[] = {
+      {"[compile.metal]\nsdk = \"watchos\"\n", "[compile.metal] 'sdk' must be \"macosx\""},
+      {"[compile.metal]\nminimum_os = \"macos13\"\n", "[compile.metal] 'minimum_os' must be"},
+      {"[compile.metal]\nminimum_os = \"13.\"\n", "[compile.metal] 'minimum_os' must be"},
+      {"[compile.metal]\nstandard = \"\"\n", "[compile.metal] 'standard' must be"},
+      {"[compile.metal]\nstandard = \"metal 3\"\n", "[compile.metal] 'standard' must be"},
+      {"[compile.metal]\narguments = \"-D\"\n", "[compile.metal] 'arguments' must be an array"},
+      {"[compile.metal]\nprofile = \"x\"\n", "profile"},
+      {"[compile]\nmetal = 3\n", "'compile.metal' must be a table"},
+      {"[compile.msl]\narguments = []\n", "msl"},
+  };
+  for (const auto& [text, message] : errors) {
+    INFO(text);
+    auto bad = rexglue::cli::ParseShaderBindingLayout(text);
+    REQUIRE_FALSE(bad);
+    CHECK(Mentions(bad.error().message, message));
+  }
+
+  // The template holds the table at its reference values and parses to the reference layout.
+  const std::string text = rexglue::cli::MakeShaderBindingLayoutTemplate();
+  CHECK(Mentions(text, "[compile.metal]\n"));
+  CHECK(Mentions(text, "standard = \"metal3.0\"\n"));
+  CHECK(Mentions(text, "minimum_os = \"13.0\"\n"));
+  CHECK(Mentions(text, "sdk = \"macosx\"\n"));
+  auto parsed = rexglue::cli::ParseShaderBindingLayout(text);
+  REQUIRE(parsed);
+  CHECK(parsed->metal_compile == reference);
+}
+
 REX_TEST_CASE("A descriptor table size that is 0 or not a multiple of 16 is an error",
               "[rexglue][shadergen]") {
   for (const char* size : {"0", "8", "24"}) {

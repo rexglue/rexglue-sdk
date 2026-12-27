@@ -49,6 +49,7 @@ using rex::xenos::GetSharedConstantTypeName;
 using rex::xenos::InterpolatorSignature;
 using rex::xenos::LiteralComponent;
 using rex::xenos::LiteralRule;
+using rex::xenos::MetalCompileArguments;
 using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderUsage;
 using rex::xenos::SharedConstant;
@@ -256,6 +257,23 @@ const SubKeys& GetCompileKeys() {
   static const SubKeys kKeys = {
       {"dxil", "The arguments of the DXIL compile, as a [compile.dxil] table."},
       {"spirv", "The arguments of the SPIR-V compile, as a [compile.spirv] table."},
+      {"metal", "The arguments of the Metal compile, as a [compile.metal] table."},
+  };
+  return kKeys;
+}
+
+const SubKeys& GetMetalCompileKeys() {
+  static const SubKeys kKeys = {
+      {"arguments",
+       "Arguments of every shader, one string for each word, for example [\"-D\", \"NAME\"]. The "
+       "tool adds the standard, the minimum OS, -fmetal-math-mode=safe, -ffp-contract=off, "
+       "-fpreserve-invariance and the include directories first."},
+      {"vertex_arguments", "Arguments of vertex shaders only, after the arguments."},
+      {"pixel_arguments", "Arguments of pixel shaders only, after the arguments."},
+      {"standard", "The language standard, the value of -std. The emitted code needs metal3.0."},
+      {"minimum_os",
+       "The lowest OS version the libraries run on. Metal 3.0 needs macOS 13.0 or iOS 16.0."},
+      {"sdk", "The SDK xcrun selects: macosx, iphoneos or iphonesimulator."},
   };
   return kKeys;
 }
@@ -530,6 +548,45 @@ Result<void> ReadCompileArguments(const toml::table& compile, std::string_view k
   return {};
 }
 
+bool IsVersionNumber(std::string_view text) {
+  if (text.empty() || text.front() == '.' || text.back() == '.') {
+    return false;
+  }
+  return std::ranges::all_of(text, [](char c) { return (c >= '0' && c <= '9') || c == '.'; }) &&
+         text.find("..") == std::string_view::npos;
+}
+
+Result<void> ReadMetalCompileArguments(const toml::table& compile, MetalCompileArguments& out) {
+  const toml::node* node = compile.get("metal");
+  if (!node) {
+    return {};
+  }
+  const std::string context = "[compile.metal] ";
+  const toml::table* table = node->as_table();
+  if (!table) {
+    return Fail("'compile.metal' must be a table");
+  }
+  REX_TRY_VOID(CheckKeys(*table, context, GetMetalCompileKeys()));
+  REX_TRY_VOID(ReadStringArray(*table, "arguments", context, out.arguments));
+  REX_TRY_VOID(ReadStringArray(*table, "vertex_arguments", context, out.vertex_arguments));
+  REX_TRY_VOID(ReadStringArray(*table, "pixel_arguments", context, out.pixel_arguments));
+  REX_TRY_VOID(ReadString(*table, "standard", context, out.standard));
+  REX_TRY_VOID(ReadString(*table, "minimum_os", context, out.minimum_os));
+  REX_TRY_VOID(ReadString(*table, "sdk", context, out.sdk));
+  if (out.standard.empty() || out.standard.find_first_of(" \t=") != std::string::npos) {
+    return Fail(
+        std::format("{}'standard' must be a language standard such as \"metal3.0\"", context));
+  }
+  if (!IsVersionNumber(out.minimum_os)) {
+    return Fail(std::format("{}'minimum_os' must be a version number such as \"13.0\"", context));
+  }
+  if (out.sdk != "macosx" && out.sdk != "iphoneos" && out.sdk != "iphonesimulator") {
+    return Fail(
+        std::format("{}'sdk' must be \"macosx\", \"iphoneos\" or \"iphonesimulator\"", context));
+  }
+  return {};
+}
+
 Result<void> ReadCompile(const toml::table& root, ShaderBindingLayout& layout) {
   const toml::node* node = root.get("compile");
   if (!node) {
@@ -542,6 +599,7 @@ Result<void> ReadCompile(const toml::table& root, ShaderBindingLayout& layout) {
   REX_TRY_VOID(CheckKeys(*table, "[compile] ", GetCompileKeys()));
   REX_TRY_VOID(ReadCompileArguments(*table, "dxil", layout.dxil));
   REX_TRY_VOID(ReadCompileArguments(*table, "spirv", layout.spirv));
+  REX_TRY_VOID(ReadMetalCompileArguments(*table, layout.metal_compile));
   return {};
 }
 
@@ -1629,9 +1687,10 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
     LayoutKey compile;
     compile.name = "compile";
     compile.comment =
-        "The arguments rexglue shadergen build gives DXC for each target. The tool fixes the entry "
-        "point main, the profile, an include directory argument for each include directory and, "
-        "for SPIR-V, -spirv.";
+        "The arguments rexglue shadergen build gives the compiler for each target. For DXC the "
+        "tool fixes the entry point main, the profile, an include directory argument for each "
+        "include directory and, for SPIR-V, -spirv. The Metal target runs Apple's Metal compiler "
+        "through xcrun.";
     compile.is_table = true;
     compile.read = ReadCompile;
     compile.render = [comment = compile.comment](const ShaderBindingLayout& reference,
@@ -1640,6 +1699,13 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
       out += "[compile]\n\n";
       RenderCompileArguments(out, "dxil", reference.dxil);
       RenderCompileArguments(out, "spirv", reference.spirv);
+      const MetalCompileArguments& metal = reference.metal_compile;
+      AddEntry(out, "[compile.metal]", GetMetalCompileKeys(),
+               {QuoteList(metal.arguments), QuoteList(metal.vertex_arguments),
+                QuoteList(metal.pixel_arguments), Quote(metal.standard), Quote(metal.minimum_os),
+                Quote(metal.sdk)},
+               true);
+      out += '\n';
     };
     list.push_back(std::move(compile));
     return list;

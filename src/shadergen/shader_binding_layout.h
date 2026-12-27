@@ -438,6 +438,27 @@ struct CompileArguments {
 };
 
 /**
+ * The arguments Apple's Metal compiler gets for a shader, the TOML table `[compile.metal]`. The
+ * three lists follow the arguments the tool fixes.
+ */
+struct MetalCompileArguments {
+  /** Arguments for every shader. */
+  std::vector<std::string> arguments;
+  /** Arguments for vertex shaders only, after `arguments`. */
+  std::vector<std::string> vertex_arguments;
+  /** Arguments for pixel shaders only, after `arguments`. */
+  std::vector<std::string> pixel_arguments;
+  /** The language standard, the value of -std. */
+  std::string standard = "metal3.0";
+  /** The lowest OS version the libraries run on, the value of the version-min argument. */
+  std::string minimum_os = "13.0";
+  /** The SDK xcrun selects: macosx, iphoneos or iphonesimulator. */
+  std::string sdk = "macosx";
+
+  bool operator==(const MetalCompileArguments&) const = default;
+};
+
+/**
  * Where the Metal entry point of an emitted shader finds its inputs, the TOML table `[metal]`. The
  * address buffer holds the three 64 bit addresses of the constant blocks, in the order of the push
  * constant struct. Each heap is an argument buffer that holds one array of textures or samplers.
@@ -611,6 +632,8 @@ struct ShaderBindingLayout {
   CompileArguments dxil;
   /** The arguments of the SPIR-V compile, which the tool starts with -spirv. */
   CompileArguments spirv;
+  /** The arguments of the Metal compile. */
+  MetalCompileArguments metal_compile;
 
   /** The inputs of the Metal entry point. */
   MetalBindings metal;

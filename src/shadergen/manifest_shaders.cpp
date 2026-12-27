@@ -140,14 +140,37 @@ rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::Shad
         std::format("[shaders].layout '{}' is not a file", PathToGenericUTF8(job.layout)));
   }
 
-  auto dxc_version = hooks.get_dxc_version(job.dxc_directory);
-  if (!dxc_version) {
-    return rex::Err<ManifestShadersResult>(dxc_version.error());
+  const auto targets = ParseShaderTargets(job.targets);
+  if (!targets) {
+    return rex::Err<ManifestShadersResult>(targets.error());
+  }
+  const auto builds = [&targets](ShaderTarget target) {
+    return std::find(targets->begin(), targets->end(), target) != targets->end();
+  };
+  // The version of a compiler is part of the stamp only when a target runs it.
+  std::string dxc_version;
+  if (builds(ShaderTarget::kDXIL) || builds(ShaderTarget::kSPIRV)) {
+    auto version = hooks.get_dxc_version(job.dxc_directory);
+    if (!version) {
+      return rex::Err<ManifestShadersResult>(version.error());
+    }
+    dxc_version = std::move(*version);
+  }
+  std::string metal_version;
+  if (builds(ShaderTarget::kMetal)) {
+    auto version = hooks.get_metal_version(job);
+    if (!version) {
+      return rex::Err<ManifestShadersResult>(version.error());
+    }
+    metal_version = "metal " + *version;
   }
 
-  std::vector<std::string> flags = {tool_version, std::format("cache format {}", cache_format),
+  std::vector<std::string> flags = {tool_version,
+                                    std::format("cache format {}", cache_format),
                                     std::format("translator revision {}", translator_revision),
-                                    *dxc_version, Join(job.targets)};
+                                    dxc_version,
+                                    metal_version,
+                                    Join(job.targets)};
   for (const fs::path& directory : job.include_directories) {
     flags.push_back(PathToGenericUTF8(directory));
   }
@@ -176,6 +199,7 @@ rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::Shad
   if (!force && previous && previous->fingerprint == fingerprint_of(previous->includes) &&
       fs::exists(cache_path, error) && fs::exists(job.output / kShaderCacheDXILFileName, error) &&
       fs::exists(job.output / kShaderCacheSPIRVFileName, error) &&
+      fs::exists(job.output / kShaderCacheMetalFileName, error) &&
       fs::exists(job.output / kSharedConstantsHeaderFileName, error)) {
     result.built = false;
     result.inputs = SortedUnique([&] {
@@ -236,8 +260,8 @@ std::string RenderShadersCMake(const std::optional<fs::path>& cache_source) {
     text += std::format("set(REXGLUE_SHADER_CACHE_SOURCE \"${{CMAKE_CURRENT_LIST_DIR}}/{}\")\n",
                         PathToGenericUTF8(*cache_source));
     text += "set(_rexglue_shader_cache_files";
-    for (const char* name :
-         {kShaderCacheDXILFileName, kShaderCacheSPIRVFileName, kSharedConstantsHeaderFileName}) {
+    for (const char* name : {kShaderCacheDXILFileName, kShaderCacheSPIRVFileName,
+                             kShaderCacheMetalFileName, kSharedConstantsHeaderFileName}) {
       text +=
           std::format("\n    \"${{CMAKE_CURRENT_LIST_DIR}}/{}\"", PathToGenericUTF8(folder / name));
     }

@@ -66,8 +66,8 @@ struct ShadersConfig {
   std::string layout; /**< Shader binding layout file, empty for the reference. */
   std::vector<std::string> include_directories; /**< Folders DXC searches for `#include`. */
   std::string out_directory_path;               /**< Folder that receives the generated files. */
-  std::vector<std::string> targets;             /**< `dxil` and `spirv`, empty for both. */
-  std::string dxc_directory;                    /**< Folder searched first for DXC, or empty. */
+  std::vector<std::string> targets; /**< `dxil`, `spirv`, `metal`; empty for dxil and spirv. */
+  std::string dxc_directory;        /**< Folder searched first for DXC, or empty. */
 };
 
 struct ManifestConfig {

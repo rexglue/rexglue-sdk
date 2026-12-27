@@ -24,9 +24,13 @@ namespace rexglue::cli {
 /** The name of the file that holds the shader cache. */
 inline constexpr const char* kShaderCacheFileName = "shader_cache.cpp";
 
-/** The names of the files that hold the compressed DXIL and SPIR-V objects, beside the source. */
+/**
+ * The names of the files that hold the compressed DXIL objects, SPIR-V objects and Metal libraries,
+ * beside the source.
+ */
 inline constexpr const char* kShaderCacheDXILFileName = "shader_cache_dxil.bin";
 inline constexpr const char* kShaderCacheSPIRVFileName = "shader_cache_spirv.bin";
+inline constexpr const char* kShaderCacheMetalFileName = "shader_cache_metal.bin";
 
 /** The files of a shader cache, with the entries and decoded sizes that the source states. */
 struct ShaderCacheFiles {
@@ -36,12 +40,16 @@ struct ShaderCacheFiles {
   std::vector<rex::u8> dxil;
   /** The bytes of `shader_cache_spirv.bin`, one zstd frame, empty when no SPIR-V was built. */
   std::vector<rex::u8> spirv;
+  /** The bytes of `shader_cache_metal.bin`, one zstd frame, empty when no Metal was built. */
+  std::vector<rex::u8> metal;
   /** The entries sorted by hash, with the offset and size of each decoded object. */
   std::vector<rex::xenos::ShaderCacheEntry> entries;
   /** The size of the decoded DXIL objects of all entries. */
   rex::u32 dxil_size = 0;
   /** The size of the decoded SPIR-V objects of all entries. */
   rex::u32 spirv_size = 0;
+  /** The size of the decoded Metal libraries of all entries. */
+  rex::u32 metal_size = 0;
 };
 
 /**
@@ -57,10 +65,12 @@ struct ShaderCacheFiles {
  *   Each is the size of its smol-v encoding as 4 little endian bytes, then the encoding, padded
  *   with zeros to a multiple of 4 bytes. A module the entry does not have is the size 0 and no
  *   encoding.
+ * - The Metal frame holds the libraries at their offsets.
  *
- * The DXIL file is empty when no shader has a DXIL object. The SPIR-V file is empty when the
- * target has no shaders. When every shader of a built SPIR-V target lacks a module, the SPIR-V file
- * holds their sizes of 0 and the decoded size is 0. The same shaders always give the same files.
+ * The DXIL file is empty when no shader has a DXIL object, and the Metal file when no shader has a
+ * Metal library. The SPIR-V file is empty when the target has no shaders. When every shader of a
+ * built SPIR-V target lacks a module, the SPIR-V file holds their sizes of 0 and the decoded size
+ * is 0. The same shaders always give the same files.
  *
  * @param shaders The compiled shaders.
  * @param targets The targets the shaders were built for. A target that was not built gets no bytes.
