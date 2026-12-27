@@ -401,7 +401,7 @@ REX_TEST_CASE("the driver gets no window area while the window is minimized", "[
 
   rex::test_ui::DeliverResize(800, 600);
   app.Pump();
-  const int presents = g_fake.presents.load();
+  const rex::u32 presents = g_fake.presents.load();
   REQUIRE(WaitFor([presents] { return g_fake.presents.load() >= presents + 2; }));
   CHECK_FALSE(has_event("resize 800 600"));
 
