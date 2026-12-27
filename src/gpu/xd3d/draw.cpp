@@ -733,7 +733,8 @@ bool DrawManager::DrawHostVertices(xenos::PrimitiveType type, std::span<const st
   return impl.Draw({.primitive = type,
                     .count = static_cast<u32>(host.size() / stride),
                     .vertices = host,
-                    .stride = stride});
+                    .stride = stride,
+                    .indices = {}});
 }
 
 // Mask index 0 is the vertex constants, 1 the pixel constants.
@@ -894,7 +895,8 @@ i32 DrawManager::DrawVertices(u32 primitive_type, u32 start_vertex, u32 vertex_c
   GetImpl().Draw({.primitive = static_cast<xenos::PrimitiveType>(primitive_type),
                   .count = vertex_count,
                   .start = start_vertex,
-                  .vertices = {}});
+                  .vertices = {},
+                  .indices = {}});
   return 0;
 }
 
@@ -905,7 +907,8 @@ i32 DrawManager::DrawIndexedVertices(u32 primitive_type, i32 base_vertex, u32 st
                   .start = start_index,
                   .base_vertex = base_vertex,
                   .indexed = true,
-                  .vertices = {}});
+                  .vertices = {},
+                  .indices = {}});
   return 0;
 }
 
@@ -924,7 +927,11 @@ i32 DrawManager::DrawVerticesUP(u32 primitive_type, u32 vertex_count, u32 data, 
   host.assign(source, source + size);
   OverrideVertices(type, host, stride);
   ByteSwapWords(host);
-  impl.Draw({.primitive = type, .count = vertex_count, .vertices = host, .stride = stride});
+  impl.Draw({.primitive = type,
+             .count = vertex_count,
+             .vertices = host,
+             .stride = stride,
+             .indices = {}});
   return 0;
 }
 
@@ -977,7 +984,8 @@ i32 DrawManager::EndVertices() {
   impl.Draw({.primitive = draws.pending_primitive,
              .count = count,
              .vertices = draws.vertices,
-             .stride = stride});
+             .stride = stride,
+             .indices = {}});
   return 0;
 }
 
