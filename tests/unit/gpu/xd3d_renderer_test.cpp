@@ -3023,23 +3023,37 @@ REX_TEST_CASE("an XD3D surface starts with the content of the last surface at it
     states.SetTexture(0, texture);
     return CountTargetPixels(device);
   };
-  const auto create_white_surface = [&] {
-    const rex::u32 surface = CreateSurfaceOf(device, kWidth, kHeight);
+  const rex::Result<rex::u32> parameters =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(parameters);
+  *device.GetMemory().GetView().TranslateVirtual<rex::be_u32*>(*parameters) = 720;
+  const auto create_surface = [&](rex::u32 height, rex::u32 surface_parameters) {
+    const rex::u32 surface =
+        device.GetTextureManager().CreateSurface(kWidth, height, kFormat, 0, surface_parameters);
+    REQUIRE(surface != 0);
+    return surface;
+  };
+  const auto create_white_surface = [&](rex::u32 surface_parameters) {
+    const rex::u32 surface = create_surface(kHeight, surface_parameters);
     states.SetRenderTarget(0, surface);
     device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFFFFFFFF, 1.0, 0, 0);
     states.SetRenderTarget(0, target);
     return surface;
   };
 
-  create_white_surface();
-  CHECK(count_white_pixels(CreateSurfaceOf(device, kWidth, kHeight)) == kTargetPixels);
+  create_white_surface(*parameters);
+  CHECK(count_white_pixels(create_surface(kHeight, *parameters)) == kTargetPixels);
 
-  create_white_surface();
-  CHECK(count_white_pixels(CreateSurfaceOf(device, kWidth, 2 * kHeight)) == 0);
+  create_white_surface(*parameters);
+  CHECK(count_white_pixels(create_surface(2 * kHeight, *parameters)) == 0);
 
-  device.ReleaseResource(create_white_surface());
+  device.ReleaseResource(create_white_surface(*parameters));
   Swap(device);
-  CHECK(count_white_pixels(CreateSurfaceOf(device, kWidth, kHeight)) == kTargetPixels);
+  CHECK(count_white_pixels(create_surface(kHeight, *parameters)) == kTargetPixels);
+
+  // Surfaces without parameters have no common base.
+  create_white_surface(0);
+  CHECK(count_white_pixels(create_surface(kHeight, 0)) == 0);
 }
 
 REX_TEST_CASE("a project selects the XD3D frame that the window shows", "[gpu]") {

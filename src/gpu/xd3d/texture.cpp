@@ -17,6 +17,7 @@
 #include <bit>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -57,7 +58,10 @@ struct TextureManagerData {
   rex::log::OncePerKey<64> unsupported_formats;
 
   void RemoveEDRAMSurface(const HostTexture& surface) {
-    HostTexture*& last = edram_surfaces[surface.edram_base];
+    if (!surface.edram_base) {
+      return;
+    }
+    HostTexture*& last = edram_surfaces[*surface.edram_base];
     if (last == &surface) {
       last = nullptr;
     }
@@ -1209,10 +1213,10 @@ void TextureManager::Impl::RecreateWithContents(HostTexture& texture, f32 scale_
 }
 
 bool TextureManager::Impl::CopyEDRAMContent(HostTexture& target) {
-  if (!target.surface || IsDepth(target.info.format)) {
+  if (!target.surface || !target.edram_base || IsDepth(target.info.format)) {
     return false;
   }
-  HostTexture* last = textures->edram_surfaces[target.edram_base];
+  HostTexture* last = textures->edram_surfaces[*target.edram_base];
   if (last == nullptr || last == &target || last->content_undefined || last->texture == nullptr) {
     return false;
   }
@@ -1293,8 +1297,8 @@ void TextureManager::Impl::ReadHeaderFormat(HostTexture& texture,
 }
 
 void TextureManager::Impl::SetEDRAMSurface(HostTexture& target) const {
-  if (target.surface && !IsDepth(target.info.format)) {
-    textures->edram_surfaces[target.edram_base] = &target;
+  if (target.surface && target.edram_base && !IsDepth(target.info.format)) {
+    textures->edram_surfaces[*target.edram_base] = &target;
   }
 }
 
@@ -1886,7 +1890,7 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
     texture = std::move(found->texture);
     pool.erase(found);
     // The surface that was drawn to last at this EDRAM base keeps its content.
-    if (impl.textures->edram_surfaces[edram_base] != texture.get() ||
+    if (values == nullptr || impl.textures->edram_surfaces[edram_base] != texture.get() ||
         texture->title_sample_count != surface.sample_count) {
       impl.textures->RemoveEDRAMSurface(*texture);
       texture->content_undefined = true;
@@ -1918,7 +1922,7 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
   }
   texture->reuse_memory = reuse_memory;
   texture->title_sample_count = surface.sample_count;
-  texture->edram_base = edram_base;
+  texture->edram_base = values != nullptr ? std::optional<u32>(edram_base) : std::nullopt;
   texture->scale_decided = true;
   texture->title_address = address;
 

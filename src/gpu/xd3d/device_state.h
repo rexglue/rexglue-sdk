@@ -83,7 +83,7 @@ struct HostTextureBase : NonCopyable {
   u32 title_format = 0;
   bool bgra = false;  // the texture was created with the first component in the blue channel
   u32 title_sample_count = 1;
-  u32 edram_base = 0;  // of a surface
+  std::optional<u32> edram_base;  // of a surface, empty when the title gave none
   bool surface = false;
   bool volume = false;
   bool from_title_header = false;
