@@ -875,8 +875,8 @@ void PresentManager::WaitAfterSwap() {
     }
     const f64 limit = impl.graphics != nullptr ? impl.graphics->frame_limit.Get() : 0.0;
     if (limit > 0.0) {
-      const auto period =
-          std::chrono::duration_cast<Clock::duration>(std::chrono::duration<f64>(1.0 / limit));
+      const auto period = std::chrono::duration_cast<Clock::duration>(
+          std::chrono::duration<f64>(1.0 / std::max(limit, 1.0)));
       frame_time = std::max(manager_data.next_frame_time + period, Clock::now());
       manager_data.next_frame_time = frame_time;
       manager_data.limit_applied = true;

@@ -88,7 +88,7 @@ void GraphicsSystem::State::PresentLoop(const std::stop_token& stop) {
     const auto now = std::chrono::steady_clock::now();
     if (limit > 0.0 && !status.title_paced) {
       const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-          std::chrono::duration<f64>(1.0 / limit));
+          std::chrono::duration<f64>(1.0 / std::max(limit, 1.0)));
       next_present += period;
       if (next_present + period < now) {
         next_present = now;
