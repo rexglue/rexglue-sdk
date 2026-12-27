@@ -120,6 +120,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   virtual void CompletedSubmissionUpdated(u64 completed_submission_index);
   virtual void BeginSubmission(u64 new_submission_index);
   virtual void BeginFrame();
+  /** Logs the formats the frame used without host support. */
+  void EndFrame();
 
   void MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled);
   /** Allocates the memory backing the range in the scaled resolve address space. */
@@ -645,6 +647,33 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   const xenos::RegisterFile& GetRegisterFile() const { return register_file_; }
   SharedMemory& GetSharedMemory() const { return shared_memory_; }
+
+  /** Reports whether a fetch of the dimension can sample a texture of the resource dimension. */
+  static constexpr bool AreDimensionsCompatible(xenos::FetchOpDimension fetch_dimension,
+                                                xenos::DataDimension resource_dimension) {
+    switch (fetch_dimension) {
+      case xenos::FetchOpDimension::k1D:
+      case xenos::FetchOpDimension::k2D:
+        return resource_dimension == xenos::DataDimension::k1D ||
+               resource_dimension == xenos::DataDimension::k2DOrStacked ||
+               resource_dimension == xenos::DataDimension::k3D;
+      case xenos::FetchOpDimension::k3DOrStacked:
+        return resource_dimension == xenos::DataDimension::k3D;
+      case xenos::FetchOpDimension::kCube:
+        return resource_dimension == xenos::DataDimension::kCube;
+      default:
+        return false;
+    }
+  }
+
+  /** Bits of unsupported_format_features_used_. */
+  enum : u8 {
+    kUnsupportedResourceBit = 1,
+    kUnsupportedUnormBit = kUnsupportedResourceBit << 1,
+    kUnsupportedSnormBit = kUnsupportedUnormBit << 1,
+  };
+  /** Indexed by guest format. */
+  u8 unsupported_format_features_used_[64] = {};
 
   /**
    * @param from_destructor True when called from a destructor.

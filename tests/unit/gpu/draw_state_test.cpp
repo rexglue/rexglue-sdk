@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 
+#include <catch2/benchmark/catch_benchmark.hpp>
 #include <catch2/catch_approx.hpp>
 
 #include <algorithm>
@@ -32,9 +33,13 @@
 #include <rex/xenos/state.h>
 
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "fake_title_context.h"
+#include "gpu_test_double.h"
 #include "test_memory.h"
+#include "ucode_corpus.h"
 
 namespace {
 
@@ -1859,4 +1864,145 @@ REX_TEST_CASE("The alpha slot reads color factors as alpha factors", "[gpu][draw
     }
     CHECK(GetAlphaSlotFactor(factor) == expected);
   }
+}
+
+REX_TEST_CASE("The depth and stencil mode of a pixel shader follows the depth format and coverage",
+              "[gpu][draw_state]") {
+  using Mode = rex::gpu::draw_state::PixelShaderDepthStencilMode;
+  using rex::gpu::draw_state::GetPixelShaderDepthStencilMode;
+  XenosOwner settings;
+  const std::vector<rex::u32> ucode = rex::test::BuildTrivialPixelUcode();
+  rex::gpu::Shader shader(rex::xenos::ShaderType::kPixel, 1, ucode.data(), ucode.size(),
+                          std::endian::native);
+  rex::string::StringBuffer disassembly;
+  shader.AnalyzeUcode(disassembly, {});
+  REQUIRE(shader.IsColorTargetWritten(0));
+
+  auto regs = MakeDraw(CompareFunction::kLess, true, false);
+  const auto depth_control = regs->Get<reg::RB_DEPTHCONTROL>();
+  CHECK(GetPixelShaderDepthStencilMode(*regs, shader, depth_control, true, false) ==
+        Mode::kEarlyHint);
+
+  reg::RB_DEPTH_INFO depth_info{};
+  depth_info.depth_format = rex::xenos::DepthRenderTargetFormat::kD24FS8;
+  Write(*regs, depth_info);
+  CHECK(GetPixelShaderDepthStencilMode(*regs, shader, depth_control, true, false) ==
+        Mode::kFloat24Truncating);
+  CHECK(GetPixelShaderDepthStencilMode(*regs, shader, depth_control, true, true) ==
+        Mode::kFloat24Rounding);
+  CHECK(GetPixelShaderDepthStencilMode(*regs, shader, reg::RB_DEPTHCONTROL{}, true, false) ==
+        Mode::kEarlyHint);
+  CHECK(GetPixelShaderDepthStencilMode(*regs, shader, depth_control, false, false) ==
+        Mode::kEarlyHint);
+
+  reg::RB_COLORCONTROL color_control{};
+  color_control.alpha_to_mask_enable = 1;
+  Write(*regs, color_control);
+  CHECK(GetPixelShaderDepthStencilMode(*regs, shader, depth_control, false, false) ==
+        Mode::kNoModifiers);
+}
+
+namespace {
+
+struct TestMemoryScope {
+  TestMemoryScope() { rex::test::ReleaseTestMemory(); }
+  ~TestMemoryScope() { rex::test::ReleaseTestMemory(); }
+};
+
+/** A draw with a color target aliasing the depth buffer and a textured, bordered pixel shader. */
+struct SystemConstantDraw : TestMemoryScope {
+  SystemConstantDraw() {
+    reg::RB_COLOR_INFO color_info{};
+    color_info.color_format = rex::xenos::ColorRenderTargetFormat::k_16_16;
+    (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[0]] = color_info.value;
+    rex::xenos::TextureFetch fetch = rex::test::MakeTextureFetch2D(0x01000000, 64, 64);
+    fetch.clamp_z = rex::xenos::ClampMode::kClampToBorder;
+    rex::test::SetTextureFetch(*regs, 0, fetch);
+  }
+
+  rex::gpu::draw_state::SystemConstantInputs Inputs() const {
+    return {.viewport = viewport,
+            .normalized_depth_control = regs->Get<reg::RB_DEPTHCONTROL>(),
+            .normalized_color_mask = 0xF,
+            .used_texture_mask = 1,
+            .stacked_fetch_texture_mask = 1,
+            .line_loop_closing_index = 0,
+            .primitive_polygonal = false,
+            .pixel_shader_interlock = false,
+            .gamma_render_target_as_unorm16 = true,
+            .fixed_rg16_truncated = false,
+            .fixed_rgba16_truncated = false,
+            .swizzle_layer_borders_to_host = false,
+            .layer_borders_uploaded = false};
+  }
+
+  XenosOwner settings;
+  std::unique_ptr<RegisterFile> regs = MakeDraw(CompareFunction::kLessEqual, true, false);
+  rex::test::FakeTitleContext title{rex::test::GetTestMemory()};
+  rex::test::TestSharedMemory shared{title};
+  rex::test::TestTextureCache textures{*regs, settings, shared};
+  rex::gpu::draw_state::HostViewport viewport{};
+};
+
+template <typename SystemConstants>
+void CheckSystemConstants() {
+  using rex::gpu::draw_state::UpdateSystemConstants;
+  SystemConstantDraw draw;
+  auto constants = std::make_unique<SystemConstants>();
+
+  auto inputs = draw.Inputs();
+  auto result = UpdateSystemConstants(*draw.regs, inputs, draw.textures, *constants);
+  CHECK(result.dirty);
+  CHECK(result.depth_stencil_enabled);
+  CHECK(result.layer_borders_used);
+  CHECK(constants->color_exp_bias[0] == 1.0f / 32.0f);
+  CHECK(constants->color_exp_bias[1] == 1.0f);
+  CHECK(constants->flags == 0);
+
+  inputs.layer_borders_uploaded = true;
+  CHECK_FALSE(UpdateSystemConstants(*draw.regs, inputs, draw.textures, *constants).dirty);
+
+  inputs.fixed_rg16_truncated = true;
+  CHECK(UpdateSystemConstants(*draw.regs, inputs, draw.textures, *constants).dirty);
+  CHECK(constants->color_exp_bias[0] == 1.0f);
+
+  inputs.pixel_shader_interlock = true;
+  result = UpdateSystemConstants(*draw.regs, inputs, draw.textures, *constants);
+  CHECK_FALSE(result.depth_stencil_enabled);
+  CHECK(constants->edram_rt_keep_mask[0][0] != UINT32_MAX);
+  inputs.normalized_color_mask = 0;
+  result = UpdateSystemConstants(*draw.regs, inputs, draw.textures, *constants);
+  CHECK(result.depth_stencil_enabled);
+  CHECK(constants->edram_rt_keep_mask[0][0] == UINT32_MAX);
+
+  reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.poly_offset_front_enable = 1;
+  Write(*draw.regs, mode);
+  (*draw.regs)[std::to_underlying(rex::xenos::Register::PA_SU_POLY_OFFSET_FRONT_SCALE)] =
+      std::bit_cast<rex::u32>(16.0f);
+  inputs.primitive_polygonal = true;
+  CHECK(UpdateSystemConstants(*draw.regs, inputs, draw.textures, *constants).dirty);
+  CHECK(constants->edram_poly_offset_front_scale == 1.0f);
+  CHECK(constants->edram_poly_offset_back_scale == 0.0f);
+}
+
+}  // namespace
+
+REX_TEST_CASE("The shared system constants of a DXBC draw", "[gpu][draw_state]") {
+  CheckSystemConstants<rex::gpu::DXBCShaderTranslator::SystemConstants>();
+}
+
+REX_TEST_CASE("The shared system constants of a SPIR-V draw", "[gpu][draw_state]") {
+  CheckSystemConstants<rex::gpu::SPIRVShaderTranslator::SystemConstants>();
+}
+
+REX_TEST_CASE("The cost of the shared system constants", "[gpu][draw_state][benchmark]") {
+  SystemConstantDraw draw;
+  auto constants = std::make_unique<rex::gpu::SPIRVShaderTranslator::SystemConstants>();
+  const auto inputs = draw.Inputs();
+  BENCHMARK("the system constants of an unchanged draw") {
+    return rex::gpu::draw_state::UpdateSystemConstants(*draw.regs, inputs, draw.textures,
+                                                       *constants)
+        .dirty;
+  };
 }

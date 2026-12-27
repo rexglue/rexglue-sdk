@@ -185,31 +185,6 @@ void VulkanTextureCache::BeginSubmission(u64 new_submission_index) {
   }
 }
 
-void VulkanTextureCache::BeginFrame() {
-  TextureCache::BeginFrame();
-
-  std::memset(unsupported_format_features_used_, 0, sizeof(unsupported_format_features_used_));
-}
-
-void VulkanTextureCache::EndFrame() {
-  bool unsupported_header_written = false;
-  for (u32 i = 0; i < 64; ++i) {
-    u32 unsupported_features = unsupported_format_features_used_[i];
-    if (!unsupported_features) {
-      continue;
-    }
-    if (!unsupported_header_written) {
-      REXGPU_ERROR("Unsupported texture formats used in the frame");
-      unsupported_header_written = true;
-    }
-    REXGPU_ERROR("* {}{}{}{}", xenos::FormatInfo::Get(static_cast<xenos::TextureFormat>(i))->name,
-                 unsupported_features & kUnsupportedResourceBit ? " resource" : "",
-                 unsupported_features & kUnsupportedUnormBit ? " unsigned" : "",
-                 unsupported_features & kUnsupportedSnormBit ? " signed" : "");
-    unsupported_format_features_used_[i] = 0;
-  }
-}
-
 void VulkanTextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask,
                                          u32 base_map_fetch_texture_mask) {
   TextureCache::RequestTextures(used_texture_mask, forced_filtering_texture_mask,

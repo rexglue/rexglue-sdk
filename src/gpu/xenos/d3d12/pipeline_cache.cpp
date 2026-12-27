@@ -902,23 +902,10 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
       draw_state::GetFlatInterpolators(regs, modification.pixel.interpolator_mask));
 
   if (render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
-    using DepthStencilMode = DXBCShaderTranslator::Modification::DepthStencilMode;
-    if (render_target_cache_.IsDepthFloat24ConvertedInPixelShader() &&
-        normalized_depth_control.z_enable &&
-        regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format ==
-            xenos::DepthRenderTargetFormat::kD24FS8) {
-      modification.pixel.depth_stencil_mode = render_target_cache_.IsDepthFloat24Rounded()
-                                                  ? DepthStencilMode::kFloat24Rounding
-                                                  : DepthStencilMode::kFloat24Truncating;
-    } else {
-      if (shader.IsImplicitEarlyZWriteAllowed() &&
-          (!shader.IsColorTargetWritten(0) ||
-           !draw_state::IsCoverageAlphaDependent(regs.Get<xenos::reg::RB_COLORCONTROL>()))) {
-        modification.pixel.depth_stencil_mode = DepthStencilMode::kEarlyHint;
-      } else {
-        modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
-      }
-    }
+    modification.pixel.depth_stencil_mode = draw_state::GetPixelShaderDepthStencilMode(
+        regs, shader, normalized_depth_control,
+        render_target_cache_.IsDepthFloat24ConvertedInPixelShader(),
+        render_target_cache_.IsDepthFloat24Rounded());
     // The command processor divides 16-bit fixed colors by 32 under the same condition.
     const bool fixed16_remapped = !render_target_cache_.IsFixed16TruncatedToMinus1To1();
     const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =

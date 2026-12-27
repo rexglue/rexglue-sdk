@@ -192,11 +192,15 @@ class TestTextureCache final : public rex::gpu::TextureCache {
       : TextureCache(register_file, settings, shared_memory, draw_resolution_scale_x,
                      draw_resolution_scale_y) {}
 
+  using TextureCache::AreDimensionsCompatible;
   using TextureCache::GetHostExtent;
   using TextureCache::GetTextureKeyFromFetchConstant;
+  using TextureCache::kUnsupportedResourceBit;
+  using TextureCache::kUnsupportedSnormBit;
   using TextureCache::LoadTextureData;
   using TextureCache::Texture;
   using TextureCache::TextureKey;
+  using TextureCache::unsupported_format_features_used_;
 
   rex::u32 loads = 0;
   rex::u64 load_bytes = 0;

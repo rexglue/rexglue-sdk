@@ -11,8 +11,12 @@
 
 #include "rex_test.h"
 
+#include <bit>
+#include <cstring>
 #include <utility>
 #include <vector>
+
+#include <catch2/benchmark/catch_benchmark.hpp>
 
 #include <rex/types.h>
 #include <rex/xenos/packet.h>
@@ -23,6 +27,9 @@
 #include "gpu/xenos/command_processor.h"
 #include "gpu/xenos/null/null_xenos_graphics_driver.h"
 #include "test_memory.h"
+#include "gpu_test_double.h"
+#include "ucode_corpus.h"
+#include "xenos/shader/shader.h"
 
 namespace {
 
@@ -49,7 +56,11 @@ class DrawCommandProcessor final : public rex::gpu::CommandProcessor {
       : CommandProcessor(&driver, rex::TitleInfo{}, title, title, title) {}
 
   using CommandProcessor::MarkFrameIncomplete;
+  using CommandProcessor::MarkMemExportWritten;
+  using CommandProcessor::memexport_ranges_;
+  using CommandProcessor::RequestDrawMemory;
   using CommandProcessor::ShouldSkipIncompleteFrame;
+  using CommandProcessor::WriteBackMemExport;
 
   void IssueSwap(u32, u32, u32) override {}
 
@@ -147,4 +158,55 @@ REX_TEST_CASE_METHOD(Fixture, "A frame with a draw skipped for its pipeline is n
   CHECK(cp.ShouldSkipIncompleteFrame());
   REQUIRE(driver.async_skip_incomplete_frames.Set(false));
   CHECK_FALSE(cp.ShouldSkipIncompleteFrame());
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A memexport draw requests its streams and marks them written",
+                     "[gpu]") {
+  constexpr u32 kStreamBaseDwords = 0x00100000 >> 2;
+  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+  rex::gpu::null::NullXenosGraphicsDriver driver;
+  DrawCommandProcessor cp(driver, title);
+  rex::xenos::RegisterFile& regs = *driver.GetRegisterFile();
+  for (const u32 float_constant : {5u, 6u}) {
+    const u32 first =
+        std::to_underlying(rex::xenos::Register::SHADER_CONSTANT_000_X) + 4 * float_constant;
+    regs[first] = (u32{1} << 30) | kStreamBaseDwords;
+    regs[first + 1] = 0x4B000000;
+    regs[first + 2] =
+        (u32{0x4B0} << 20) | (std::to_underlying(rex::xenos::ColorFormat::k_8_8_8_8) << 8);
+    regs[first + 3] = (u32{0x96} << 23) | 64;
+  }
+  const std::vector<u32> ucode =
+      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant, false);
+  rex::gpu::Shader shader(rex::xenos::ShaderType::kVertex, 1, ucode.data(), ucode.size(),
+                          std::endian::native);
+  rex::string::StringBuffer disassembly;
+  shader.AnalyzeUcode(disassembly, {});
+
+  rex::test::TestSharedMemory shared(title);
+  bool whole_memory = true;
+  REQUIRE(cp.RequestDrawMemory(shared, shader, nullptr, whole_memory));
+  CHECK_FALSE(whole_memory);
+  REQUIRE_FALSE(cp.memexport_ranges_.empty());
+  CHECK(shared.uploads == 1);
+
+  // Memory an export wrote is valid, so nothing uploads over it.
+  rex::test::TestSharedMemory written(title);
+  cp.MarkMemExportWritten(written, false);
+  REQUIRE(written.RequestRange(cp.memexport_ranges_[0].base_address_dwords << 2,
+                               cp.memexport_ranges_[0].size_bytes));
+  CHECK(written.uploads == 0);
+
+  std::vector<rex::u8> exported(cp.memexport_ranges_[0].size_bytes * cp.memexport_ranges_.size());
+  for (size_t i = 0; i < exported.size(); ++i) {
+    exported[i] = static_cast<rex::u8>(i + 1);
+  }
+  cp.WriteBackMemExport(nullptr, exported.data());
+  CHECK(std::memcmp(rex::test::GetTestMemory().TranslatePhysical<rex::u8*>(
+                        cp.memexport_ranges_[0].base_address_dwords << 2),
+                    exported.data(), cp.memexport_ranges_[0].size_bytes) == 0);
+
+  BENCHMARK("the memory request of a memexport draw") {
+    return cp.RequestDrawMemory(shared, shader, nullptr, whole_memory);
+  };
 }

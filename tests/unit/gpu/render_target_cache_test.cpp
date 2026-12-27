@@ -80,17 +80,30 @@ class TestRenderTargetCache final : public rex::gpu::RenderTargetCache {
   }
   ~TestRenderTargetCache() override { ShutdownCommon(); }
 
+  using RenderTargetCache::BuildTransferInvocations;
+  using RenderTargetCache::ForEachTransferBarrierTarget;
   using RenderTargetCache::GetDirectResolveEligibility;
+  using RenderTargetCache::GetHostDepthStoreRenderTargetIndex;
   using RenderTargetCache::GetLastUpdateAccumulatedRenderTargets;
   using RenderTargetCache::GetLastUpdateTransfers;
   using RenderTargetCache::GetRenderTargetsHostMemoryUsage;
   using RenderTargetCache::GetStencilRestoreRenderTargets;
   using RenderTargetCache::GetStencilRestoreTransfers;
+  using RenderTargetCache::GetTransferRunEnd;
   using RenderTargetCache::PrepareHostRenderTargetsResolveClear;
   using RenderTargetCache::PrepareResolveCopyStencilRestores;
   using RenderTargetCache::RenderTarget;
+  using RenderTargetCache::RenderTargetKey;
   using RenderTargetCache::ResolveCopyDumpRectangle;
   using RenderTargetCache::Transfer;
+  using RenderTargetCache::TransferAddressConstant;
+  using RenderTargetCache::TransferInvocation;
+  using RenderTargetCache::TransferMode;
+  using RenderTargetCache::WriteTransferRectangleVertices;
+
+  std::unique_ptr<RenderTarget> MakeRenderTarget(RenderTargetKey key) {
+    return CreateRenderTarget(key);
+  }
 
   Path GetPath() const override { return Path::kHostRenderTargets; }
 
@@ -1142,4 +1155,94 @@ REX_TEST_CASE("A partly covering depth clear cuts the depth and keeps the strip"
   CHECK_FALSE(fixture.DepthTransfers()[0].has_stencil);
   CHECK(fixture.DepthTransfers()[0].cutout.width_pixels == 1200);
   CHECK(fixture.DepthTransfers()[0].cutout.height_pixels == 720);
+}
+
+REX_TEST_CASE("Transfers into a depth target become sorted draws", "[gpu][render_target]") {
+  using Cache = TestRenderTargetCache;
+  StencilFixture fixture;
+  Cache::RenderTargetKey dest_key;
+  dest_key.pitch_tiles_at_32bpp = 16;
+  dest_key.is_depth = 1;
+  Cache::RenderTargetKey source_key;
+  source_key.base_tiles = 32;
+  source_key.pitch_tiles_at_32bpp = 16;
+  auto dest = fixture.cache.MakeRenderTarget(dest_key);
+  auto source = fixture.cache.MakeRenderTarget(source_key);
+  std::vector<Cache::Transfer> transfers{{0, 4, source.get(), dest.get()},
+                                         {4, 8, source.get(), nullptr}};
+  transfers[1].has_stencil = true;
+
+  std::vector<Cache::TransferInvocation> invocations;
+  CHECK(fixture.cache.BuildTransferInvocations(dest_key, dest.get(), transfers, true,
+                                               invocations) == 1);
+
+  REQUIRE(invocations.size() == 3);
+  CHECK(Cache::TransferMode{invocations[0].shader_key.mode} == Cache::TransferMode::kColorToDepth);
+  CHECK(Cache::TransferMode{invocations[1].shader_key.mode} ==
+        Cache::TransferMode::kColorToStencilBit);
+  CHECK(Cache::TransferMode{invocations[2].shader_key.mode} ==
+        Cache::TransferMode::kColorAndHostDepthToDepth);
+  CHECK(u32{invocations[0].shader_key.host_depth_source_is_copy} == 0);
+  CHECK(u32{invocations[2].shader_key.host_depth_source_is_copy} == 1);
+  CHECK(invocations[1].transfer.host_depth_source == nullptr);
+  CHECK_FALSE(invocations[0].CanBeMergedIntoOneDraw(invocations[1]));
+
+  const Cache::TransferAddressConstant address(dest_key, source_key);
+  CHECK(u32{address.dest_pitch} == 16);
+  CHECK(u32{address.source_pitch} == 16);
+  CHECK(rex::i32{address.source_to_dest} == -32);
+
+  u32 rectangle_count = 0;
+  CHECK(Cache::GetTransferRunEnd(invocations, 0, dest_key, rectangle_count) == 1);
+  CHECK(rectangle_count == 1);
+
+  const Cache::Transfer::Rectangle rectangle{1, 2, 3, 4};
+  std::array<rex::f32, 12> down{};
+  CHECK(Cache::WriteTransferRectangleVertices(rectangle, -1.0f, 0.25f, 0.125f, down.data()) ==
+        down.data() + down.size());
+  CHECK(down[0] == -0.75f);
+  CHECK(down[1] == -0.75f);
+  CHECK(down[2] == 0.0f);
+  CHECK(down[5] == -0.25f);
+  std::array<rex::f32, 12> up{};
+  Cache::WriteTransferRectangleVertices(rectangle, 1.0f, 0.25f, -0.125f, up.data());
+  CHECK(up[1] == 0.75f);
+  CHECK(up[5] == 0.25f);
+}
+
+REX_TEST_CASE("Transfer barriers keep the first use of a render target", "[gpu][render_target]") {
+  using Cache = TestRenderTargetCache;
+  StencilFixture fixture;
+  Cache::RenderTargetKey depth_key;
+  depth_key.pitch_tiles_at_32bpp = 16;
+  depth_key.is_depth = 1;
+  Cache::RenderTargetKey color_key;
+  color_key.base_tiles = 32;
+  color_key.pitch_tiles_at_32bpp = 16;
+  auto depth = fixture.cache.MakeRenderTarget(depth_key);
+  auto color = fixture.cache.MakeRenderTarget(color_key);
+  color_key.base_tiles = 64;
+  auto other = fixture.cache.MakeRenderTarget(color_key);
+  std::array<Cache::RenderTarget*, 3> render_targets{depth.get(), color.get(), other.get()};
+  std::array<std::vector<Cache::Transfer>, 3> transfers;
+  transfers[0].push_back({0, 4, color.get(), depth.get()});
+  transfers[1].push_back({32, 36, depth.get(), nullptr});
+
+  CHECK(Cache::GetHostDepthStoreRenderTargetIndex(render_targets, transfers) == 0);
+  std::vector<Cache::RenderTarget*> sources, destinations;
+  auto use_source = [&](Cache::RenderTarget& target) { sources.push_back(&target); };
+  auto use_destination = [&](Cache::RenderTarget& target) { destinations.push_back(&target); };
+  Cache::ForEachTransferBarrierTarget(render_targets, transfers, false, use_source,
+                                      use_destination);
+  CHECK(sources == std::vector<Cache::RenderTarget*>{color.get()});
+  CHECK(destinations == std::vector<Cache::RenderTarget*>{depth.get()});
+
+  // A resolve clear also transitions a destination without transfers.
+  sources.clear();
+  destinations.clear();
+  Cache::ForEachTransferBarrierTarget(render_targets, transfers, true, use_source, use_destination);
+  CHECK(destinations == std::vector<Cache::RenderTarget*>{depth.get(), other.get()});
+
+  transfers[0][0].host_depth_source = nullptr;
+  CHECK(Cache::GetHostDepthStoreRenderTargetIndex(render_targets, transfers) == UINT32_MAX);
 }

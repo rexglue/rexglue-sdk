@@ -16,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -257,6 +258,9 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     /** Frame of the last lookup for a draw or a resolve clear, from GetRenderTargetUseFrame. */
     u64 GetLastUseFrame() const { return last_use_frame_; }
     void SetLastUseFrame(u64 frame) { last_use_frame_ = frame; }
+    /** Order of the render target among the sources of one transfer or dump batch. */
+    u32 GetTemporarySortIndex() const { return temporary_sort_index_; }
+    void SetTemporarySortIndex(u32 index) { temporary_sort_index_ = index; }
 
    protected:
     RenderTarget(RenderTargetKey key) : key_(key) {}
@@ -265,6 +269,7 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     RenderTargetKey key_;
     u64 host_memory_usage_ = 0;
     u64 last_use_frame_ = 0;
+    u32 temporary_sort_index_ = 0;
   };
 
   /**
@@ -337,6 +342,238 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     static u32 AddRectangle(const Rectangle& rectangle, Rectangle* rectangles_out,
                             const Rectangle* cutout = nullptr);
   };
+
+  /**
+   * Transfer modes. The modes with host depth use it if, converted to the guest format, it
+   * matches the owner source, which keeps the host precision. Otherwise they use the title data,
+   * which was significantly modified or possibly cleared. Stencil written through the stencil
+   * reference output always comes from the guest source.
+   */
+  // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
+  enum class TransferMode : u32 {
+    /** 1 SRV (color texture), source constant. */
+    kColorToDepth,
+    /** 1 SRV (color texture), source constant. */
+    kColorToColor,
+
+    /**
+     * 1 or 2 SRVs (depth texture, stencil texture if the stencil reference output is supported),
+     * source constant.
+     */
+    kDepthToDepth,
+    /** 2 SRVs (depth texture, stencil texture), source constant. */
+    kDepthToColor,
+
+    /**
+     * 1 SRV (color texture), mask constant (most frequently changed, 8 times per transfer),
+     * source constant.
+     */
+    kColorToStencilBit,
+    /** 1 SRV (stencil texture), mask constant, source constant. */
+    kDepthToStencilBit,
+
+    /** 2 SRVs (color texture, host depth texture or buffer), source and host depth constants. */
+    kColorAndHostDepthToDepth,
+    /**
+     * For different source and destination depth formats. 2 or 3 SRVs (depth texture, stencil
+     * texture if the stencil reference output is supported, host depth texture or buffer),
+     * source constant, host depth source constant.
+     */
+    kDepthAndHostDepthToDepth,
+
+    kCount,
+  };
+  enum class TransferOutput : u8 {
+    kColor,
+    kDepth,
+    /** Uses the stencil mask constant. */
+    kStencilBit,
+  };
+
+  union TransferShaderKey {
+    u32 key;
+    struct {
+      xenos::MSAASamples dest_msaa_samples : xenos::kMSAASamplesBits;
+      u32 dest_resource_format : xenos::kRenderTargetFormatBits;
+      xenos::MSAASamples source_msaa_samples : xenos::kMSAASamplesBits;
+      /** Always 1x when host_depth_source_is_copy is true, to avoid duplicate pipelines. */
+      xenos::MSAASamples host_depth_source_msaa_samples : xenos::kMSAASamplesBits;
+      u32 source_resource_format : xenos::kRenderTargetFormatBits;
+      /**
+       * True when host depth, if fetched, is pre copied to the EDRAM buffer. As a scratch
+       * buffer, it starts at destination (0, 0), its tiles are laid out linearly with the pitch of
+       * the original render target, and 40 sample columns are not swapped, which only the color
+       * source does.
+       */
+      u32 host_depth_source_is_copy : 1;
+
+      // Last because it affects the host binding layout.
+      static_assert(static_cast<size_t>(TransferMode::kCount) <= (static_cast<size_t>(1) << 3));
+      TransferMode mode : 3;
+    };
+
+    TransferShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
+
+    using Hasher = rex::KeyHasher<TransferShaderKey>;
+    bool operator==(const TransferShaderKey& other_key) const { return key == other_key.key; }
+    bool operator!=(const TransferShaderKey& other_key) const { return !(*this == other_key); }
+    bool operator<(const TransferShaderKey& other_key) const { return key < other_key.key; }
+  };
+
+  union TransferAddressConstant {
+    u32 constant;
+    struct {
+      u32 dest_pitch : xenos::kEDRAMPitchTilesBits;
+      u32 source_pitch : xenos::kEDRAMPitchTilesBits;
+      /**
+       * Destination base in tiles minus source base in tiles, as this transforms the coordinate
+       * system, not the addresses. 1 extra bit for the signed difference between 2 EDRAM bases.
+       * 0 for host_depth_source_is_copy, where destination equals source.
+       */
+      i32 source_to_dest : xenos::kEDRAMBaseTilesBits + 1;
+    };
+    TransferAddressConstant() : constant(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(constant)); }
+    TransferAddressConstant(RenderTargetKey dest_key, RenderTargetKey source_key) : constant(0) {
+      dest_pitch = dest_key.GetPitchTiles();
+      source_pitch = source_key.GetPitchTiles();
+      source_to_dest =
+          static_cast<i32>(dest_key.base_tiles) - static_cast<i32>(source_key.base_tiles);
+    }
+    bool operator==(const TransferAddressConstant& other_constant) const {
+      return constant == other_constant.constant;
+    }
+    bool operator!=(const TransferAddressConstant& other_constant) const {
+      return !(*this == other_constant);
+    }
+  };
+
+  struct TransferInvocation {
+    Transfer transfer;
+    TransferShaderKey shader_key;
+    TransferInvocation(const Transfer& transfer, const TransferShaderKey& shader_key)
+        : transfer(transfer), shader_key(shader_key) {}
+    /**
+     * Sorts by shader key first to reduce pipeline state switches, then by source and start
+     * tiles. Host depth render targets are ignored, as their existence is part of the shader key.
+     */
+    bool operator<(const TransferInvocation& other_invocation) const {
+      if (shader_key != other_invocation.shader_key) {
+        return shader_key < other_invocation.shader_key;
+      }
+      REX_ASSERT(transfer.source != nullptr);
+      REX_ASSERT(other_invocation.transfer.source != nullptr);
+      u32 source_index = transfer.source->GetTemporarySortIndex();
+      u32 other_source_index = other_invocation.transfer.source->GetTemporarySortIndex();
+      if (source_index != other_source_index) {
+        return source_index < other_source_index;
+      }
+      return transfer.start_tiles < other_invocation.transfer.start_tiles;
+    }
+    bool CanBeMergedIntoOneDraw(const TransferInvocation& other_invocation) const {
+      return shader_key == other_invocation.shader_key &&
+             transfer.AreSourcesSame(other_invocation.transfer);
+    }
+  };
+
+  /**
+   * Returns the index of the depth render target whose host depth has to be stored before its
+   * transfers, as one of them reads its own host depth, or UINT32_MAX when none.
+   *
+   * @param render_targets Destinations, null where unused.
+   * @param transfers Transfers into each destination.
+   */
+  static u32 GetHostDepthStoreRenderTargetIndex(std::span<RenderTarget* const> render_targets,
+                                                std::span<const std::vector<Transfer>> transfers);
+
+  /**
+   * Calls use_source and use_destination for each render target that needs a transition before the
+   * transfers. A render target used by an earlier destination keeps the state of that use.
+   *
+   * @param render_targets Destinations, null where unused.
+   * @param transfers Transfers into each destination.
+   * @param resolve_clear_needed True when a destination without transfers is cleared.
+   * @param use_source Called with each source and host depth source.
+   * @param use_destination Called with each destination.
+   */
+  template <typename UseSource, typename UseDestination>
+  static void ForEachTransferBarrierTarget(std::span<RenderTarget* const> render_targets,
+                                           std::span<const std::vector<Transfer>> transfers,
+                                           bool resolve_clear_needed, UseSource&& use_source,
+                                           UseDestination&& use_destination) {
+    for (size_t i = 0; i < render_targets.size(); ++i) {
+      RenderTarget* dest = render_targets[i];
+      if (!dest || (!resolve_clear_needed && transfers[i].empty())) {
+        continue;
+      }
+      for (const Transfer& transfer : transfers[i]) {
+        bool source_used_as_destination = false;
+        bool host_depth_source_used_as_destination = false;
+        for (size_t j = 0; j < i; ++j) {
+          if (transfers[j].empty()) {
+            continue;
+          }
+          source_used_as_destination |= transfer.source == render_targets[j];
+          host_depth_source_used_as_destination |= transfer.host_depth_source == render_targets[j];
+        }
+        if (!source_used_as_destination) {
+          use_source(*transfer.source);
+        }
+        // A destination that is its own host depth source reads the copy in the EDRAM buffer.
+        if (transfer.host_depth_source && transfer.host_depth_source != dest &&
+            !host_depth_source_used_as_destination) {
+          use_source(*transfer.host_depth_source);
+        }
+      }
+      bool destination_used_as_source = false;
+      for (size_t j = 0; j < i; ++j) {
+        for (const Transfer& previous : transfers[j]) {
+          destination_used_as_source |=
+              previous.source == dest || previous.host_depth_source == dest;
+        }
+      }
+      if (!destination_used_as_source) {
+        use_destination(*dest);
+      }
+    }
+  }
+
+  /**
+   * Fills invocations_out with the draws of the transfers into one render target, sorted to reduce
+   * state switches. Returns the number of stencil rectangles to clear before stencil bit draws.
+   *
+   * @param dest_key Key of the destination.
+   * @param dest Destination, whose own host depth is read from a copy.
+   * @param transfers Transfers into the destination.
+   * @param stencil_bit_draws True when stencil is written by one draw per bit.
+   */
+  u32 BuildTransferInvocations(RenderTargetKey dest_key, const RenderTarget* dest,
+                               std::span<const Transfer> transfers, bool stencil_bit_draws,
+                               std::vector<TransferInvocation>& invocations_out) const;
+
+  /**
+   * Returns the index after the last invocation that shares one draw with the invocation at first.
+   *
+   * @param invocations Sorted invocations of one destination.
+   * @param first First invocation of the run.
+   * @param dest_key Key of the destination.
+   * @param rectangle_count_out Receives the rectangle count of the run.
+   */
+  static size_t GetTransferRunEnd(std::span<const TransferInvocation> invocations, size_t first,
+                                  RenderTargetKey dest_key, u32& rectangle_count_out);
+
+  /**
+   * Writes the two triangles of a rectangle as six x and y pairs in normalized device
+   * coordinates, with x starting at -1. Returns the position after them.
+   *
+   * @param rectangle Rectangle in pixels.
+   * @param ndc_y_at_top Y of pixel row 0.
+   * @param ndc_per_pixel_x Width of a pixel.
+   * @param ndc_per_pixel_y Height of a pixel, negative when y points up.
+   * @param vertices_out Receives 12 values.
+   */
+  static f32* WriteTransferRectangleVertices(const Transfer::Rectangle& rectangle, f32 ndc_y_at_top,
+                                             f32 ndc_per_pixel_x, f32 ndc_per_pixel_y,
+                                             f32* vertices_out);
 
   union HostDepthStoreRectangleConstant {
     u32 constant;

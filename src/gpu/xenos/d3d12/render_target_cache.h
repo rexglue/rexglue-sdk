@@ -246,8 +246,6 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
     void SetTemporarySRVDescriptorIndexStencil(u32 index) {
       temporary_srv_descriptor_index_stencil_ = index;
     }
-    u32 GetTemporarySortIndex() const { return temporary_sort_index_; }
-    void SetTemporarySortIndex(u32 index) { temporary_sort_index_ = index; }
 
    private:
     Microsoft::WRL::ComPtr<ID3D12Resource> resource_;
@@ -260,7 +258,6 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
     /** Temporary storage for indices in transfers and dumps. */
     u32 temporary_srv_descriptor_index_ = UINT32_MAX;
     u32 temporary_srv_descriptor_index_stencil_ = UINT32_MAX;
-    u32 temporary_sort_index_ = 0;
   };
 
   enum TransferCBVRegister : u8 {
@@ -321,140 +318,12 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
   };
   static const u32
       kTransferUsedRootParameters[static_cast<size_t>(TransferRootSignatureIndex::kCount)];
-  /**
-   * Transfer modes. The modes with host depth use it if, converted to the guest format, it
-   * matches the owner source, which keeps the host precision. Otherwise they use the title data,
-   * which was significantly modified or possibly cleared. Stencil for SV_StencilRef always comes
-   * from the guest source.
-   */
-  // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
-  enum class TransferMode : u32 {
-    /** 1 SRV (color texture), source constant. */
-    kColorToDepth,
-    /** 1 SRV (color texture), source constant. */
-    kColorToColor,
-
-    /**
-     * 1 or 2 SRVs (depth texture, stencil texture if SV_StencilRef is supported), source
-     * constant.
-     */
-    kDepthToDepth,
-    /** 2 SRVs (depth texture, stencil texture), source constant. */
-    kDepthToColor,
-
-    /**
-     * 1 SRV (color texture), mask constant (most frequently changed, 8 times per transfer),
-     * source constant.
-     */
-    kColorToStencilBit,
-    /** 1 SRV (stencil texture), mask constant, source constant. */
-    kDepthToStencilBit,
-
-    /** 2 SRVs (color texture, host depth texture or buffer), source and host depth constants. */
-    kColorAndHostDepthToDepth,
-    /**
-     * For different source and destination depth formats. 2 or 3 SRVs (depth texture, stencil
-     * texture if SV_StencilRef is supported, host depth texture or buffer), source constant,
-     * host depth source constant.
-     */
-    kDepthAndHostDepthToDepth,
-
-    kCount,
-  };
-  enum class TransferOutput : u8 {
-    kColor,
-    kDepth,
-    /** Uses kTransferCBVRegisterStencilMask. */
-    kStencilBit,
-  };
   struct TransferModeTraits {
     TransferOutput output;
     TransferRootSignatureIndex root_signature_no_stencil_ref;
     TransferRootSignatureIndex root_signature_with_stencil_reference;
   };
   static const TransferModeTraits kTransferModes[static_cast<size_t>(TransferMode::kCount)];
-
-  union TransferShaderKey {
-    u32 key;
-    struct {
-      xenos::MSAASamples dest_msaa_samples : xenos::kMSAASamplesBits;
-      u32 dest_resource_format : xenos::kRenderTargetFormatBits;
-      xenos::MSAASamples source_msaa_samples : xenos::kMSAASamplesBits;
-      /** Always 1x when host_depth_source_is_copy is true, to avoid duplicate pipelines. */
-      xenos::MSAASamples host_depth_source_msaa_samples : xenos::kMSAASamplesBits;
-      u32 source_resource_format : xenos::kRenderTargetFormatBits;
-      /**
-       * True when host depth, if fetched, is pre copied to the EDRAM buffer. As a scratch
-       * buffer, it starts at destination (0, 0), its tiles are laid out linearly with the pitch of
-       * the original render target, and 40 sample columns are not swapped, which only the color
-       * source does.
-       */
-      u32 host_depth_source_is_copy : 1;
-
-      // Last because it affects the root signature, extended by a stencil SRV for depth.
-      static_assert(static_cast<size_t>(TransferMode::kCount) <= (static_cast<size_t>(1) << 3));
-      TransferMode mode : 3;
-    };
-
-    TransferShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
-
-    using Hasher = rex::KeyHasher<TransferShaderKey>;
-    bool operator==(const TransferShaderKey& other_key) const { return key == other_key.key; }
-    bool operator!=(const TransferShaderKey& other_key) const { return !(*this == other_key); }
-    bool operator<(const TransferShaderKey& other_key) const { return key < other_key.key; }
-  };
-
-  union TransferAddressConstant {
-    u32 constant;
-    struct {
-      u32 dest_pitch : xenos::kEDRAMPitchTilesBits;
-      u32 source_pitch : xenos::kEDRAMPitchTilesBits;
-      /**
-       * Destination base in tiles minus source base in tiles, as this transforms the coordinate
-       * system, not the addresses. 1 extra bit for the signed difference between 2 EDRAM bases.
-       * 0 for host_depth_source_is_copy, where destination equals source.
-       */
-      i32 source_to_dest : xenos::kEDRAMBaseTilesBits + 1;
-    };
-    TransferAddressConstant() : constant(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(constant)); }
-    bool operator==(const TransferAddressConstant& other_constant) const {
-      return constant == other_constant.constant;
-    }
-    bool operator!=(const TransferAddressConstant& other_constant) const {
-      return !(*this == other_constant);
-    }
-  };
-
-  struct TransferInvocation {
-    Transfer transfer;
-    TransferShaderKey shader_key;
-    TransferInvocation(const Transfer& transfer, const TransferShaderKey& shader_key)
-        : transfer(transfer), shader_key(shader_key) {}
-    /**
-     * Sorts by shader key first to reduce pipeline state switches, then by source and start
-     * tiles. Host depth render targets are ignored, as their existence is part of the shader key.
-     */
-    bool operator<(const TransferInvocation& other_invocation) const {
-      if (shader_key != other_invocation.shader_key) {
-        return shader_key < other_invocation.shader_key;
-      }
-      REX_ASSERT(transfer.source != nullptr);
-      REX_ASSERT(other_invocation.transfer.source != nullptr);
-      u32 source_index =
-          static_cast<const D3D12RenderTarget*>(transfer.source)->GetTemporarySortIndex();
-      u32 other_source_index =
-          static_cast<const D3D12RenderTarget*>(other_invocation.transfer.source)
-              ->GetTemporarySortIndex();
-      if (source_index != other_source_index) {
-        return source_index < other_source_index;
-      }
-      return transfer.start_tiles < other_invocation.transfer.start_tiles;
-    }
-    bool CanBeMergedIntoOneDraw(const TransferInvocation& other_invocation) const {
-      return shader_key == other_invocation.shader_key &&
-             transfer.AreSourcesSame(other_invocation.transfer);
-    }
-  };
 
   enum : u8 {
     kHostDepthStoreRootParameterConstants,
@@ -516,12 +385,9 @@ class D3D12RenderTargetCache final : public RenderTargetCache {
         return pipeline_key < other_invocation.pipeline_key;
       }
       REX_ASSERT(rectangle.render_target != nullptr);
-      u32 render_target_index =
-          static_cast<const D3D12RenderTarget*>(rectangle.render_target)->GetTemporarySortIndex();
+      u32 render_target_index = rectangle.render_target->GetTemporarySortIndex();
       const ResolveCopyDumpRectangle& other_rectangle = other_invocation.rectangle;
-      u32 other_render_target_index =
-          static_cast<const D3D12RenderTarget*>(other_rectangle.render_target)
-              ->GetTemporarySortIndex();
+      u32 other_render_target_index = other_rectangle.render_target->GetTemporarySortIndex();
       if (render_target_index != other_render_target_index) {
         return render_target_index < other_render_target_index;
       }

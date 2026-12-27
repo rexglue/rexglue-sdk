@@ -15,7 +15,11 @@
 #include <cstring>
 
 #include <rex/assert.h>
+#include "gpu/xenos/pipeline/render_target/cache.h"
+#include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/pipeline/texture/cache.h"
+#include "gpu/xenos/texture_border_color.h"
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
@@ -1482,5 +1486,365 @@ void CopyFloatConstants(const xenos::RegisterFile& regs, xenos::ShaderType shade
     }
   }
 }
+
+namespace {
+
+/** Bits of the flags both translators have, for the SystemConstants of one. */
+template <typename SystemConstants>
+struct SystemFlagBits;
+
+template <>
+struct SystemFlagBits<DXBCShaderTranslator::SystemConstants> {
+  static constexpr u32 kXYDividedByW = DXBCShaderTranslator::kSysFlagXYDividedByW;
+  static constexpr u32 kZDividedByW = DXBCShaderTranslator::kSysFlagZDividedByW;
+  static constexpr u32 kWNotReciprocal = DXBCShaderTranslator::kSysFlagWNotReciprocal;
+  static constexpr u32 kPrimitivePolygonal = DXBCShaderTranslator::kSysFlagPrimitivePolygonal;
+  static constexpr u32 kPrimitiveLine = DXBCShaderTranslator::kSysFlagPrimitiveLine;
+  static constexpr u32 kDepthFloat24 = DXBCShaderTranslator::kSysFlagDepthFloat24;
+  static constexpr u32 kAlphaPassIfLessShift = DXBCShaderTranslator::kSysFlagAlphaPassIfLessShift;
+  static constexpr u32 kConvertColor0ToGamma = DXBCShaderTranslator::kSysFlagConvertColor0ToGamma;
+};
+
+template <>
+struct SystemFlagBits<SPIRVShaderTranslator::SystemConstants> {
+  static constexpr u32 kXYDividedByW = SPIRVShaderTranslator::kSysFlagXYDividedByW;
+  static constexpr u32 kZDividedByW = SPIRVShaderTranslator::kSysFlagZDividedByW;
+  static constexpr u32 kWNotReciprocal = SPIRVShaderTranslator::kSysFlagWNotReciprocal;
+  static constexpr u32 kPrimitivePolygonal = SPIRVShaderTranslator::kSysFlagPrimitivePolygonal;
+  static constexpr u32 kPrimitiveLine = SPIRVShaderTranslator::kSysFlagPrimitiveLine;
+  static constexpr u32 kDepthFloat24 = SPIRVShaderTranslator::kSysFlagDepthFloat24;
+  static constexpr u32 kAlphaPassIfLessShift = SPIRVShaderTranslator::kSysFlagAlphaPassIfLessShift;
+  static constexpr u32 kConvertColor0ToGamma = SPIRVShaderTranslator::kSysFlagConvertColor0ToGamma;
+};
+
+}  // namespace
+
+template <typename SystemConstants>
+SystemConstantResult UpdateSystemConstants(const xenos::RegisterFile& regs,
+                                           const SystemConstantInputs& inputs,
+                                           const TextureCache& textures,
+                                           SystemConstants& constants) {
+  using Flags = SystemFlagBits<SystemConstants>;
+  auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
+  auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
+  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
+  auto rb_alpha_ref = regs.Get<f32>(xenos::Register::RB_ALPHA_REF);
+  auto rb_colorcontrol = regs.Get<xenos::reg::RB_COLORCONTROL>();
+  auto rb_depth_info = regs.Get<xenos::reg::RB_DEPTH_INFO>();
+  auto rb_surface_info = regs.Get<xenos::reg::RB_SURFACE_INFO>();
+  auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
+  u32 vgt_max_vtx_indx = regs.Get<xenos::reg::VGT_MAX_VTX_INDX>().max_indx;
+  u32 vgt_min_vtx_indx = regs.Get<xenos::reg::VGT_MIN_VTX_INDX>().min_indx;
+
+  const u32 draw_resolution_scale_x = textures.GetDrawResolutionScaleX();
+  const u32 draw_resolution_scale_y = textures.GetDrawResolutionScaleY();
+
+  // Fully overlapping render targets are not excluded, dynamic control flow may pick one of them.
+  xenos::reg::RB_COLOR_INFO color_infos[xenos::kMaxColorRenderTargets];
+  f32 rt_clamp[4][4];
+  // Both UINT32_MAX when no component present in the render target is written.
+  u32 rt_keep_masks[4][2];
+  for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    auto color_info =
+        regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[i]);
+    color_infos[i] = color_info;
+    if (inputs.pixel_shader_interlock) {
+      RenderTargetCache::GetPSIColorClampsAndKeepMasks(
+          color_info.color_format, (inputs.normalized_color_mask >> (i * 4)) & 0b1111,
+          rt_clamp[i][0], rt_clamp[i][1], rt_clamp[i][2], rt_clamp[i][3], rt_keep_masks[i][0],
+          rt_keep_masks[i][1]);
+    }
+  }
+
+  SystemConstantResult result{};
+  // Depth and stencil are disabled if they alias a color render target.
+  result.depth_stencil_enabled =
+      inputs.normalized_depth_control.stencil_enable || inputs.normalized_depth_control.z_enable;
+  if (inputs.pixel_shader_interlock && result.depth_stencil_enabled) {
+    for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+      if (rb_depth_info.depth_base == color_infos[i].color_base &&
+          (rt_keep_masks[i][0] != UINT32_MAX || rt_keep_masks[i][1] != UINT32_MAX)) {
+        result.depth_stencil_enabled = false;
+        break;
+      }
+    }
+  }
+
+  bool dirty = false;
+
+  // VTX_XY_FMT and VTX_Z_FMT mean pre divided by W0, VTX_W0_FMT means W0 is not 1/W0.
+  u32 flags = 0;
+  if (pa_cl_vte_cntl.vtx_xy_fmt) {
+    flags |= Flags::kXYDividedByW;
+  }
+  if (pa_cl_vte_cntl.vtx_z_fmt) {
+    flags |= Flags::kZDividedByW;
+  }
+  if (pa_cl_vte_cntl.vtx_w0_fmt) {
+    flags |= Flags::kWNotReciprocal;
+  }
+  if (inputs.primitive_polygonal) {
+    flags |= Flags::kPrimitivePolygonal;
+  }
+  if (IsPrimitiveLine(regs)) {
+    flags |= Flags::kPrimitiveLine;
+  }
+  if (rb_depth_info.depth_format == xenos::DepthRenderTargetFormat::kD24FS8) {
+    flags |= Flags::kDepthFloat24;
+  }
+  xenos::CompareFunction alpha_test_function = rb_colorcontrol.alpha_test_enable
+                                                   ? rb_colorcontrol.alpha_func
+                                                   : xenos::CompareFunction::kAlways;
+  flags |= static_cast<u32>(alpha_test_function) << Flags::kAlphaPassIfLessShift;
+  if (!inputs.gamma_render_target_as_unorm16) {
+    // Gamma targets convert through Xenos PWL gamma logic in shaders, not host sRGB conversion.
+    for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+      if (color_infos[i].color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
+        flags |= Flags::kConvertColor0ToGamma << i;
+      }
+    }
+  }
+  result.flags = flags;
+
+  // The tessellation factor range is offset by 1.0.
+  draw_state::HostTessellationFactorRange tessellation_factor_range =
+      draw_state::GetHostTessellationFactorRange(regs);
+  dirty |= constants.tessellation_factor_range_min != tessellation_factor_range.min;
+  constants.tessellation_factor_range_min = tessellation_factor_range.min;
+  dirty |= constants.tessellation_factor_range_max != tessellation_factor_range.max;
+  constants.tessellation_factor_range_max = tessellation_factor_range.max;
+
+  // The line loop closing index is 0 when drawing other primitives or using an index buffer.
+  dirty |= constants.line_loop_closing_index != inputs.line_loop_closing_index;
+  constants.line_loop_closing_index = inputs.line_loop_closing_index;
+
+  dirty |= constants.vertex_index_min != vgt_min_vtx_indx;
+  dirty |= constants.vertex_index_max != vgt_max_vtx_indx;
+  constants.vertex_index_min = vgt_min_vtx_indx;
+  constants.vertex_index_max = vgt_max_vtx_indx;
+
+  // The used user clip planes are tightly packed, the shader knows only the total count.
+  if (!pa_cl_clip_cntl.clip_disable) {
+    f32* user_clip_plane_write_ptr = constants.user_clip_planes[0];
+    u32 user_clip_planes_remaining = pa_cl_clip_cntl.ucp_ena;
+    u32 user_clip_plane_index;
+    while (rex::bit_scan_forward(user_clip_planes_remaining, &user_clip_plane_index)) {
+      user_clip_planes_remaining &= ~(UINT32_C(1) << user_clip_plane_index);
+      const u32 user_clip_plane_reg =
+          std::to_underlying(xenos::Register::PA_CL_UCP_0_X) + user_clip_plane_index * 4;
+      const f32 user_clip_plane_regs[4] = {
+          regs.Get<f32>(user_clip_plane_reg),
+          regs.Get<f32>(user_clip_plane_reg + 1),
+          regs.Get<f32>(user_clip_plane_reg + 2),
+          regs.Get<f32>(user_clip_plane_reg + 3),
+      };
+      if (!AreBitsEqual(std::span<const f32>(user_clip_plane_write_ptr, 4), user_clip_plane_regs)) {
+        dirty = true;
+        std::ranges::copy(user_clip_plane_regs, user_clip_plane_write_ptr);
+      }
+      user_clip_plane_write_ptr += 4;
+    }
+  }
+
+  for (u32 i = 0; i < 3; ++i) {
+    dirty |= constants.ndc_scale[i] != inputs.viewport.ndc_scale[i];
+    dirty |= constants.ndc_offset[i] != inputs.viewport.ndc_offset[i];
+    constants.ndc_scale[i] = inputs.viewport.ndc_scale[i];
+    constants.ndc_offset[i] = inputs.viewport.ndc_offset[i];
+  }
+
+  if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {
+    auto pa_su_point_minmax = regs.Get<xenos::reg::PA_SU_POINT_MINMAX>();
+    auto pa_su_point_size = regs.Get<xenos::reg::PA_SU_POINT_SIZE>();
+    f32 point_vertex_diameter_min = static_cast<f32>(pa_su_point_minmax.min_size) * (2.0f / 16.0f);
+    f32 point_vertex_diameter_max = static_cast<f32>(pa_su_point_minmax.max_size) * (2.0f / 16.0f);
+    f32 point_constant_diameter_x = static_cast<f32>(pa_su_point_size.width) * (2.0f / 16.0f);
+    f32 point_constant_diameter_y = static_cast<f32>(pa_su_point_size.height) * (2.0f / 16.0f);
+    dirty |= constants.point_vertex_diameter_min != point_vertex_diameter_min;
+    dirty |= constants.point_vertex_diameter_max != point_vertex_diameter_max;
+    dirty |= constants.point_constant_diameter[0] != point_constant_diameter_x;
+    dirty |= constants.point_constant_diameter[1] != point_constant_diameter_y;
+    constants.point_vertex_diameter_min = point_vertex_diameter_min;
+    constants.point_vertex_diameter_max = point_vertex_diameter_max;
+    constants.point_constant_diameter[0] = point_constant_diameter_x;
+    constants.point_constant_diameter[1] = point_constant_diameter_y;
+    // 2 because 1 in NDC is half the viewport axis, 0.5 for the diameter to radius conversion.
+    f32 point_screen_diameter_to_ndc_radius_x =
+        (static_cast<f32>(draw_resolution_scale_x)) /
+        static_cast<f32>(std::max(inputs.viewport.xy_extent[0], u32{1}));
+    f32 point_screen_diameter_to_ndc_radius_y =
+        (static_cast<f32>(draw_resolution_scale_y)) /
+        static_cast<f32>(std::max(inputs.viewport.xy_extent[1], u32{1}));
+    dirty |=
+        constants.point_screen_diameter_to_ndc_radius[0] != point_screen_diameter_to_ndc_radius_x;
+    dirty |=
+        constants.point_screen_diameter_to_ndc_radius[1] != point_screen_diameter_to_ndc_radius_y;
+    constants.point_screen_diameter_to_ndc_radius[0] = point_screen_diameter_to_ndc_radius_x;
+    constants.point_screen_diameter_to_ndc_radius[1] = point_screen_diameter_to_ndc_radius_y;
+  }
+
+  u32 textures_resolution_scaled = 0;
+  u32 textures_remaining = inputs.used_texture_mask;
+  u32 texture_index;
+  while (rex::bit_scan_forward(textures_remaining, &texture_index)) {
+    textures_remaining &= ~(static_cast<u32>(1) << texture_index);
+    u32& texture_signs_uint = constants.texture_swizzled_signs[texture_index >> 2];
+    u32 texture_signs_shift = (texture_index & 3) * 8;
+    u8 texture_signs = textures.GetActiveTextureSwizzledSigns(texture_index);
+    u32 texture_signs_shifted = static_cast<u32>(texture_signs) << texture_signs_shift;
+    u32 texture_signs_mask = static_cast<u32>(0b11111111) << texture_signs_shift;
+    dirty |= (texture_signs_uint & texture_signs_mask) != texture_signs_shifted;
+    texture_signs_uint = (texture_signs_uint & ~texture_signs_mask) | texture_signs_shifted;
+    u32 texture_conversion_bits = textures.GetActiveTextureConversionBits(texture_index);
+    dirty |= constants.texture_conversion_bits[texture_index] != texture_conversion_bits;
+    constants.texture_conversion_bits[texture_index] = texture_conversion_bits;
+    textures_resolution_scaled |=
+        static_cast<u32>(textures.IsActiveTextureResolutionScaled(texture_index)) << texture_index;
+  }
+  dirty |= constants.textures_resolution_scaled != textures_resolution_scaled;
+  constants.textures_resolution_scaled = textures_resolution_scaled;
+
+  dirty |= constants.alpha_test_reference != rb_alpha_ref;
+  constants.alpha_test_reference = rb_alpha_ref;
+  u32 alpha_to_mask =
+      rb_colorcontrol.alpha_to_mask_enable ? (rb_colorcontrol.value >> 24) | (1 << 8) : 0;
+  dirty |= constants.alpha_to_mask != alpha_to_mask;
+  constants.alpha_to_mask = alpha_to_mask;
+
+  u32 edram_tile_dwords_scaled = xenos::kEDRAMTileWidthSamples * xenos::kEDRAMTileHeightSamples *
+                                 (draw_resolution_scale_x * draw_resolution_scale_y);
+
+  if (inputs.pixel_shader_interlock) {
+    u32 edram_32bpp_tile_pitch_dwords_scaled =
+        ((rb_surface_info.surface_pitch *
+          (rb_surface_info.msaa_samples >= xenos::MSAASamples::k4X ? 2 : 1)) +
+         (xenos::kEDRAMTileWidthSamples - 1)) /
+        xenos::kEDRAMTileWidthSamples * edram_tile_dwords_scaled;
+    dirty |= constants.edram_32bpp_tile_pitch_dwords_scaled != edram_32bpp_tile_pitch_dwords_scaled;
+    constants.edram_32bpp_tile_pitch_dwords_scaled = edram_32bpp_tile_pitch_dwords_scaled;
+  }
+
+  for (u32 i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    xenos::reg::RB_COLOR_INFO color_info = color_infos[i];
+    // Exponent bias is in bits 20:25 of RB_COLOR_INFO.
+    i32 color_exp_bias = color_info.color_exp_bias;
+    if (!inputs.pixel_shader_interlock &&
+        ((color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16 &&
+          !inputs.fixed_rg16_truncated) ||
+         (color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16 &&
+          !inputs.fixed_rgba16_truncated))) {
+      // Remap from -32...32 to -1...1, losing blending correctness but keeping the range.
+      color_exp_bias -= 5;
+    }
+    auto color_exp_bias_scale =
+        std::bit_cast<f32>(static_cast<i32>(0x3F800000 + (color_exp_bias << 23)));
+    dirty |= constants.color_exp_bias[i] != color_exp_bias_scale;
+    constants.color_exp_bias[i] = color_exp_bias_scale;
+    if (inputs.pixel_shader_interlock) {
+      dirty |= constants.edram_rt_keep_mask[i][0] != rt_keep_masks[i][0];
+      constants.edram_rt_keep_mask[i][0] = rt_keep_masks[i][0];
+      dirty |= constants.edram_rt_keep_mask[i][1] != rt_keep_masks[i][1];
+      constants.edram_rt_keep_mask[i][1] = rt_keep_masks[i][1];
+      if (rt_keep_masks[i][0] != UINT32_MAX || rt_keep_masks[i][1] != UINT32_MAX) {
+        u32 rt_base_dwords_scaled = color_info.color_base * edram_tile_dwords_scaled;
+        dirty |= constants.edram_rt_base_dwords_scaled[i] != rt_base_dwords_scaled;
+        constants.edram_rt_base_dwords_scaled[i] = rt_base_dwords_scaled;
+        u32 format_flags = RenderTargetCache::AddPSIColorFormatFlags(color_info.color_format);
+        dirty |= constants.edram_rt_format_flags[i] != format_flags;
+        constants.edram_rt_format_flags[i] = format_flags;
+        // Float comparisons would make NaNs always set the dirty flag.
+        dirty |= !AreBitsEqual(constants.edram_rt_clamp[i], rt_clamp[i]);
+        std::memcpy(constants.edram_rt_clamp[i], rt_clamp[i], 4 * sizeof(f32));
+        u32 blend_factors_ops =
+            GetInterlockBlendFactorsOps(regs[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]]);
+        dirty |= constants.edram_rt_blend_factors_ops[i] != blend_factors_ops;
+        constants.edram_rt_blend_factors_ops[i] = blend_factors_ops;
+      }
+    }
+  }
+
+  if (inputs.pixel_shader_interlock) {
+    u32 depth_base_dwords_scaled = rb_depth_info.depth_base * edram_tile_dwords_scaled;
+    dirty |= constants.edram_depth_base_dwords_scaled != depth_base_dwords_scaled;
+    constants.edram_depth_base_dwords_scaled = depth_base_dwords_scaled;
+
+    // Non polygons use the front offset (POLY_OFFSET_PARA_ENABLED), polygons use front and back.
+    f32 poly_offset_front_scale = 0.0f, poly_offset_front_offset = 0.0f;
+    f32 poly_offset_back_scale = 0.0f, poly_offset_back_offset = 0.0f;
+    if (inputs.primitive_polygonal) {
+      if (pa_su_sc_mode_cntl.poly_offset_front_enable) {
+        poly_offset_front_scale = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_SCALE);
+        poly_offset_front_offset = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_OFFSET);
+      }
+      if (pa_su_sc_mode_cntl.poly_offset_back_enable) {
+        poly_offset_back_scale = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_BACK_SCALE);
+        poly_offset_back_offset = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_BACK_OFFSET);
+      }
+    } else {
+      if (pa_su_sc_mode_cntl.poly_offset_para_enable) {
+        poly_offset_front_scale = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_SCALE);
+        poly_offset_front_offset = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_OFFSET);
+        poly_offset_back_scale = poly_offset_front_scale;
+        poly_offset_back_offset = poly_offset_front_offset;
+      }
+    }
+    // Non square scaling takes the max to revert the worst case, as less bias means Z fighting.
+    f32 poly_offset_scale_factor =
+        xenos::kPolygonOffsetScaleSubpixelUnit *
+        static_cast<f32>(std::max(draw_resolution_scale_x, draw_resolution_scale_y));
+    poly_offset_front_scale *= poly_offset_scale_factor;
+    poly_offset_back_scale *= poly_offset_scale_factor;
+    dirty |= constants.edram_poly_offset_front_scale != poly_offset_front_scale;
+    constants.edram_poly_offset_front_scale = poly_offset_front_scale;
+    dirty |= constants.edram_poly_offset_front_offset != poly_offset_front_offset;
+    constants.edram_poly_offset_front_offset = poly_offset_front_offset;
+    dirty |= constants.edram_poly_offset_back_scale != poly_offset_back_scale;
+    constants.edram_poly_offset_back_scale = poly_offset_back_scale;
+    dirty |= constants.edram_poly_offset_back_offset != poly_offset_back_offset;
+    constants.edram_poly_offset_back_offset = poly_offset_back_offset;
+
+    dirty |= constants.edram_blend_constant[0] != regs.Get<f32>(xenos::Register::RB_BLEND_RED);
+    constants.edram_blend_constant[0] = regs.Get<f32>(xenos::Register::RB_BLEND_RED);
+    dirty |= constants.edram_blend_constant[1] != regs.Get<f32>(xenos::Register::RB_BLEND_GREEN);
+    constants.edram_blend_constant[1] = regs.Get<f32>(xenos::Register::RB_BLEND_GREEN);
+    dirty |= constants.edram_blend_constant[2] != regs.Get<f32>(xenos::Register::RB_BLEND_BLUE);
+    constants.edram_blend_constant[2] = regs.Get<f32>(xenos::Register::RB_BLEND_BLUE);
+    dirty |= constants.edram_blend_constant[3] != regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA);
+    constants.edram_blend_constant[3] = regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA);
+  }
+
+  // Only the entries that the shader can read are set.
+  u32 layer_border_textures_remaining = inputs.stacked_fetch_texture_mask;
+  u32 layer_border_texture_index;
+  while (rex::bit_scan_forward(layer_border_textures_remaining, &layer_border_texture_index)) {
+    layer_border_textures_remaining &= ~(UINT32_C(1) << layer_border_texture_index);
+    if (!CanTextureLayerTakeBorder(regs.GetTextureFetch(layer_border_texture_index).clamp_z)) {
+      continue;
+    }
+    result.layer_borders_used = true;
+    std::array<f32, 4> color =
+        textures.GetActiveTextureLayerBorderColor(layer_border_texture_index);
+    // The shader swizzles the sampled value without image view format swizzle.
+    if (inputs.swizzle_layer_borders_to_host) {
+      color = GetTextureLayerBorderHostChannels(
+          color, textures.GetActiveTextureHostSwizzle(layer_border_texture_index));
+    }
+    f32* constant = constants.texture_layer_border_colors[layer_border_texture_index];
+    dirty |= !std::ranges::equal(color, std::span(constant, color.size()));
+    std::ranges::copy(color, constant);
+  }
+  // The uploaded constants of an earlier draw can end before the array.
+  dirty |= result.layer_borders_used && !inputs.layer_borders_uploaded;
+
+  result.dirty = dirty;
+  return result;
+}
+
+template SystemConstantResult UpdateSystemConstants(
+    const xenos::RegisterFile& regs, const SystemConstantInputs& inputs,
+    const TextureCache& textures, DXBCShaderTranslator::SystemConstants& constants);
+template SystemConstantResult UpdateSystemConstants(
+    const xenos::RegisterFile& regs, const SystemConstantInputs& inputs,
+    const TextureCache& textures, SPIRVShaderTranslator::SystemConstants& constants);
 
 }  // namespace rex::gpu::draw_state

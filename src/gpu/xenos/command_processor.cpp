@@ -27,6 +27,9 @@
 #include <rex/logging/log_category.h>
 #include <rex/chrono.h>
 #include "gpu/xenos/command_processor.h"
+#include "gpu/xenos/pipeline/texture/cache.h"
+#include "gpu/xenos/shared_memory.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/xenos_graphics_driver_base.h"
 #include "gpu/xenos/guest_endian.h"
@@ -116,6 +119,32 @@ const RegisterRunMasks& GetRegisterRunMasks() {
 
 bool IsKnownRegister(u32 index) {
   return ((GetRegisterRunMasks().unknown[index >> 6] >> (index & 63)) & 1) == 0;
+}
+
+/** True when the usage map has a constant in [first_constant, last_constant]. */
+bool HasConstantInRange(const u64* usage_map, u32 first_constant, u32 last_constant) {
+  if (first_constant > last_constant) {
+    return false;
+  }
+  u32 first_word = first_constant >> 6;
+  u32 last_word = last_constant >> 6;
+  u32 first_bit = first_constant & 63;
+  u32 last_bit = last_constant & 63;
+  if (first_word == last_word) {
+    u32 bit_count = last_bit - first_bit + 1;
+    u64 mask = bit_count == 64 ? UINT64_MAX : ((UINT64_C(1) << bit_count) - 1) << first_bit;
+    return (usage_map[first_word] & mask) != 0;
+  }
+  if (usage_map[first_word] & (UINT64_MAX << first_bit)) {
+    return true;
+  }
+  for (u32 word = first_word + 1; word < last_word; ++word) {
+    if (usage_map[word]) {
+      return true;
+    }
+  }
+  u64 last_mask = last_bit == 63 ? UINT64_MAX : ((UINT64_C(1) << (last_bit + 1)) - 1);
+  return (usage_map[last_word] & last_mask) != 0;
 }
 
 /** The first index in [index, end) whose bit is set, or end. */
@@ -483,6 +512,41 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
       u32 mem_addr = scratch_addr + (scratch_reg * 4);
       StoreReleaseHost(physical_memory_, mem_addr, value);
     }
+  } else if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) &&
+             index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_511_W)) {
+    if (frame_open_) {
+      u32 float_constant_index =
+          (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
+      if (float_constant_index >= 256) {
+        float_constant_index -= 256;
+        if (current_float_constant_map_pixel_[float_constant_index >> 6] &
+            (1ull << (float_constant_index & 63))) {
+          InvalidateConstantBuffer(ConstantBuffer::kFloatPixel);
+        }
+      } else {
+        // What reads out of the range of the pixel shader's constants give.
+        if (!float_constant_index && Shader::ConstantRegisterMap::HasOutOfRangeFloatConstant(
+                                         current_float_constant_map_pixel_)) {
+          InvalidateConstantBuffer(ConstantBuffer::kFloatPixel);
+        }
+        if (current_float_constant_map_vertex_[float_constant_index >> 6] &
+            (1ull << (float_constant_index & 63))) {
+          InvalidateConstantBuffer(ConstantBuffer::kFloatVertex);
+        }
+      }
+    }
+  } else if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_BOOL_000_031) &&
+             index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_LOOP_31)) {
+    InvalidateConstantBuffer(ConstantBuffer::kBoolLoop);
+  } else if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0) &&
+             index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_31_5)) {
+    InvalidateConstantBuffer(ConstantBuffer::kFetch);
+    if (base_texture_cache_) {
+      base_texture_cache_->TextureFetchConstantWritten(
+          (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)) / 6);
+    }
+    InvalidateVertexBufferResidency(
+        (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)) / 2);
   } else {
     switch (index) {
       // A COHER write sets the dirty flag so the next WAIT_REG_MEM blocks until memory syncs.
@@ -598,6 +662,64 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
 }
 
 void CommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) {
+  if (!num_registers) {
+    return;
+  }
+  const u32 end_index = start_index + num_registers - 1;
+  if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) &&
+      end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_511_W)) {
+    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
+    if (frame_open_) {
+      u32 first_float_constant =
+          (start_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
+      u32 last_float_constant =
+          (end_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
+      if (!first_float_constant && Shader::ConstantRegisterMap::HasOutOfRangeFloatConstant(
+                                       current_float_constant_map_pixel_)) {
+        InvalidateConstantBuffer(ConstantBuffer::kFloatPixel);
+      }
+      if (first_float_constant < 256) {
+        u32 last_vertex_constant = std::min(last_float_constant, 255u);
+        if (HasConstantInRange(current_float_constant_map_vertex_, first_float_constant,
+                               last_vertex_constant)) {
+          InvalidateConstantBuffer(ConstantBuffer::kFloatVertex);
+        }
+      }
+      if (last_float_constant >= 256) {
+        u32 first_pixel_constant = first_float_constant >= 256 ? first_float_constant - 256 : 0;
+        u32 last_pixel_constant = last_float_constant - 256;
+        if (HasConstantInRange(current_float_constant_map_pixel_, first_pixel_constant,
+                               last_pixel_constant)) {
+          InvalidateConstantBuffer(ConstantBuffer::kFloatPixel);
+        }
+      }
+    }
+    return;
+  }
+
+  if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_BOOL_000_031) &&
+      end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_LOOP_31)) {
+    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
+    InvalidateConstantBuffer(ConstantBuffer::kBoolLoop);
+    return;
+  }
+
+  if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0) &&
+      end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_31_5)) {
+    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
+    InvalidateConstantBuffer(ConstantBuffer::kFetch);
+    u32 first_fetch_dword =
+        start_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0);
+    u32 last_fetch_dword =
+        end_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0);
+    if (base_texture_cache_) {
+      base_texture_cache_->TextureFetchConstantsWritten(first_fetch_dword / 6,
+                                                        last_fetch_dword / 6);
+    }
+    InvalidateVertexBufferResidencyRange(first_fetch_dword / 2, last_fetch_dword / 2);
+    return;
+  }
+
   const RegisterRunMasks& masks = GetRegisterRunMasks();
   const u32 end = start_index + num_registers;
   const u32 file_end = std::min(end, kRegisterCount);
@@ -624,6 +746,116 @@ void CommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u32 num
   }
   for (; index < end; ++index) {
     WriteRegister(index, memory::load<be_u32>(base + (index - start_index)));
+  }
+}
+
+void CommandProcessor::UpdateFloatConstantMaps(const Shader& vertex_shader,
+                                               const Shader* pixel_shader) {
+  const Shader::ConstantRegisterMap& map_vertex = vertex_shader.GetConstantRegisterMap();
+  for (u32 i = 0; i < 4; ++i) {
+    if (current_float_constant_map_vertex_[i] != map_vertex.float_bitmap[i]) {
+      current_float_constant_map_vertex_[i] = map_vertex.float_bitmap[i];
+      // With no float constants any buffer is reusable, so nothing invalidates.
+      if (map_vertex.float_count) {
+        InvalidateConstantBuffer(ConstantBuffer::kFloatVertex);
+      }
+    }
+  }
+  if (!pixel_shader) {
+    std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
+    return;
+  }
+  const Shader::ConstantRegisterMap& map_pixel = pixel_shader->GetConstantRegisterMap();
+  for (u32 i = 0; i < 4; ++i) {
+    if (current_float_constant_map_pixel_[i] != map_pixel.float_bitmap[i]) {
+      current_float_constant_map_pixel_[i] = map_pixel.float_bitmap[i];
+      if (map_pixel.float_count) {
+        InvalidateConstantBuffer(ConstantBuffer::kFloatPixel);
+      }
+    }
+  }
+}
+
+bool CommandProcessor::RequestDrawMemory(SharedMemory& shared_memory, const Shader& vertex_shader,
+                                         const Shader* pixel_shader, bool& whole_memory_out) {
+  const xenos::RegisterFile& regs = *register_file_;
+  const bool vertex_exports = vertex_shader.GetMemExportEMWritten() != 0;
+  const bool pixel_exports = pixel_shader && pixel_shader->GetMemExportEMWritten() != 0;
+  const bool any_exports = vertex_exports || pixel_exports;
+  memexport_ranges_.clear();
+  if (vertex_exports) {
+    draw_state::AddMemExportRanges(regs, vertex_shader, memexport_ranges_);
+  }
+  if (pixel_exports) {
+    draw_state::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
+  }
+
+  RevalidateVertexBufferResidency(shared_memory.GetInvalidationGeneration());
+  draw_request_ranges_.clear();
+  u64 vfetch_gathered[2] = {};
+  // Pixel shaders fetch vertices too, at indices they compute.
+  constexpr u32 kNoPixelFetches[3] = {};
+  GatherVertexFetchRanges(
+      vertex_shader.GetConstantRegisterMap().vertex_fetch_bitmap,
+      pixel_shader ? pixel_shader->GetConstantRegisterMap().vertex_fetch_bitmap : kNoPixelFetches,
+      vertex_buffers_in_sync_, [&regs](u32 index) { return regs.GetVertexFetch(index); },
+      draw_request_ranges_, vfetch_gathered);
+  REX_PERF_ADD("vertex_fetch_range_requests", static_cast<i64>(draw_request_ranges_.size()));
+
+  if (any_exports) {
+    shared_memory.ApplyCommandProcessorWrites();
+  }
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    draw_request_ranges_.emplace_back(memexport_range.base_address_dwords << 2,
+                                      memexport_range.size_bytes);
+  }
+  if (!shared_memory.RequestRanges(draw_request_ranges_.data(), draw_request_ranges_.size())) {
+    REXGPU_FAIL(false,
+                "Failed to request the vertex buffers and memexport streams of a draw in the "
+                "shared memory");
+  }
+  vertex_buffers_in_sync_[0] |= vfetch_gathered[0];
+  vertex_buffers_in_sync_[1] |= vfetch_gathered[1];
+
+  whole_memory_out =
+      any_exports &&
+      draw_state::IsMemExportWholeMemory(draw_state::ClassifyMemExportDestinations(
+          (vertex_exports && vertex_shader.HasUnknownMemExportStream()) ||
+              (pixel_exports && pixel_shader->HasUnknownMemExportStream()),
+          memexport_ranges_.size(),
+          (!vertex_exports || draw_state::AreMemExportRangesComplete(regs, vertex_shader)) &&
+              (!pixel_exports || draw_state::AreMemExportRangesComplete(regs, *pixel_shader))));
+  if (whole_memory_out) {
+    REX_PERF_INC("memexport_whole_memory_draws");
+    if (!shared_memory.RequestRange(0, SharedMemory::kBufferSize)) {
+      REXGPU_FAIL(false,
+                  "Failed to request full shared memory residency for unresolved "
+                  "memexport destinations");
+    }
+  }
+  return true;
+}
+
+void CommandProcessor::MarkMemExportWritten(SharedMemory& shared_memory, bool whole_memory) {
+  if (whole_memory) {
+    // An export may write outside the known streams, so invalidation covers all of memory.
+    shared_memory.RangeWrittenByGPU(0, SharedMemory::kBufferSize);
+    return;
+  }
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    shared_memory.RangeWrittenByGPU(memexport_range.base_address_dwords << 2,
+                                    memexport_range.size_bytes);
+  }
+}
+
+void CommandProcessor::WriteBackMemExport(IPhysicalWriteListener* listener, const u8* bytes) {
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    if (u8* memexport_destination = GetPhysicalForWriteback(
+            physical_memory_, listener, memexport_range.base_address_dwords << 2,
+            memexport_range.size_bytes)) {
+      std::memcpy(memexport_destination, bytes, memexport_range.size_bytes);
+    }
+    bytes += memexport_range.size_bytes;
   }
 }
 
