@@ -298,9 +298,10 @@ class HLSLMetalCompiler {
    * @param more_arguments Arguments after the ones of the build.
    * @return The object. A failed compile fails the test with the text and the diagnostics.
    */
-  std::vector<rex::u8> Compile(const std::string& text, rex::xenos::ShaderContainerType type,
-                               rexglue::cli::ShaderTarget target = kHLSLRunTarget,
-                               const std::vector<std::string>& more_arguments = {}) {
+  std::vector<rex::u8> Compile(
+      const std::string& text, rex::xenos::ShaderContainerType type,
+      rexglue::cli::ShaderTarget target = rexglue::cli::ShaderTarget::kMetal,
+      const std::vector<std::string>& more_arguments = {}) {
     if (target != rexglue::cli::ShaderTarget::kMetal) {
       return GetDxcCompiler().Compile(text, type, target, more_arguments);
     }
@@ -507,7 +508,7 @@ struct MetalDrawResult {
 MetalDrawResult RunMetalDraws(const MetalDrawRun& run);
 #else
 inline MetalDrawResult RunMetalDraws(const MetalDrawRun&) {
-  return {true, "a Metal device needs an Apple host", {}};
+  return {true, "a Metal device needs an Apple host", {}, {}};
 }
 #endif
 
