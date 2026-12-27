@@ -150,7 +150,7 @@ struct VertexDeclarationResource {
   std::array<VertexInputLocation, kVertexInputCount> sources{};
 };
 
-inline constexpr u32 kPipelineKeyVersion = 4;
+inline constexpr u32 kPipelineKeyVersion = 5;
 
 struct BlendKey {
   bool enable = false;
@@ -201,6 +201,7 @@ REX_PACKED_STRUCT(PipelineKey, {
   nri::Format color_formats[kernel::xd3d::kRenderTargetCount] = {};
   nri::Format depth_format = nri::Format::UNKNOWN;
   u8 sample_count = 1;
+  u8 sample_mask = 0;  // 0 for every sample
 });
 static_assert(std::is_trivially_copyable_v<PipelineKey>);
 
@@ -253,6 +254,10 @@ struct PassTarget {
 PassTarget GetPassTarget(HostDevice& host, HostTexture& texture, u32 level, u32 layer);
 // No attachment for a texture that cannot be drawn to.
 Attachment GetExistingAttachment(HostTexture& texture);
+
+// The host samples in the area of each sample of the title, at the standard sample positions. Both
+// counts are above 1.
+u32 GetHostSamples(u32 title_count, u32 title_sample, u32 host_count);
 
 // The functions below need the renderer mutex, unless stated otherwise.
 
@@ -570,6 +575,7 @@ struct ShaderManager::Impl {
     std::array<nri::Format, kernel::xd3d::kRenderTargetCount> colors{};
     nri::Format depth = nri::Format::UNKNOWN;
     u8 sample_count = 1;
+    u8 sample_mask = 0;
   };
   static PipelineKey MakePipelineKey(const DrawCallState& state,
                                      const VertexDeclarationResource& declaration,

@@ -39,17 +39,6 @@ u32 GetScaledSize(u32 size, f32 scale) {
   return static_cast<u32>(std::lround(static_cast<f32>(size) * scale));
 }
 
-// The host samples in the area of each sample of the title, at the standard sample positions.
-u32 GetHostSamples(u32 title_count, u32 title_sample, u32 host_count) {
-  // The samples of the title are top and bottom.
-  static constexpr std::array<std::array<u8, 2>, 3> kOfTwo{{{0x2, 0x1}, {0x3, 0xC}, {0xA9, 0x56}}};
-  // The samples of the title are top left, bottom left, top right and bottom right.
-  static constexpr std::array<std::array<u8, 4>, 3> kOfFour{
-      {{0x2, 0x1, 0x2, 0x1}, {0x1, 0x4, 0x2, 0x8}, {0x28, 0x12, 0x81, 0x44}}};
-  const size_t row = host_count == 2 ? 0 : host_count == 4 ? 1 : 2;
-  return title_count == 2 ? kOfTwo[row][title_sample & 1] : kOfFour[row][title_sample & 3];
-}
-
 // The value of ResolveCopy::sample_mask for the fragment selection in the flags of a resolve.
 u32 GetResolveSampleMask(u32 flags, const HostTexture& source) {
   const u32 title_count = source.title_sample_count;
@@ -106,6 +95,16 @@ void ClearUndefinedContent(HostDevice& host, FrameRing& frames, CommandList& lis
 }
 
 }  // namespace
+
+u32 GetHostSamples(u32 title_count, u32 title_sample, u32 host_count) {
+  // The samples of the title are top and bottom.
+  static constexpr std::array<std::array<u8, 2>, 3> kOfTwo{{{0x2, 0x1}, {0x3, 0xC}, {0xA9, 0x56}}};
+  // The samples of the title are top left, bottom left, top right and bottom right.
+  static constexpr std::array<std::array<u8, 4>, 3> kOfFour{
+      {{0x2, 0x1, 0x2, 0x1}, {0x1, 0x4, 0x2, 0x8}, {0x28, 0x12, 0x81, 0x44}}};
+  const size_t row = host_count == 2 ? 0 : host_count == 4 ? 1 : 2;
+  return title_count == 2 ? kOfTwo[row][title_sample & 1] : kOfFour[row][title_sample & 3];
+}
 
 Attachment GetExistingAttachment(HostTexture& texture) {
   if (texture.attachment == nullptr) {

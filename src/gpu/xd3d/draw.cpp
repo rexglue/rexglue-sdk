@@ -261,6 +261,33 @@ void CopySwappedWords(std::byte* destination, std::span<const std::byte> source)
   std::memcpy(destination + whole, source.data() + whole, source.size() - whole);
 }
 
+// The value of PipelineKey::sample_mask. The register has 4 bits for each pixel of a 2x2 quad.
+u8 GetSampleMask(const HostTexture& target, u32 multisample_mask) {
+  const u32 title_count = target.title_sample_count;
+  const u32 host_count = target.info.sample_count;
+  if (title_count <= 1 || host_count <= 1) {
+    return 0;
+  }
+  const u32 all_samples = (1u << title_count) - 1;
+  const u32 mask = multisample_mask & (0x1111u * all_samples);
+  if (mask == 0x1111u * all_samples) {
+    return 0;
+  }
+  const u32 samples = mask & all_samples;
+  if (samples == 0 || mask != 0x1111u * samples) {
+    REXGPU_WARN_FIRST(1, "The multisample mask {:04X} does not apply to the draws",
+                      multisample_mask);
+    return 0;
+  }
+  u32 host_samples = 0;
+  for (u32 sample = 0; sample < title_count; ++sample) {
+    if ((samples & (1u << sample)) != 0) {
+      host_samples |= GetHostSamples(title_count, sample, host_count);
+    }
+  }
+  return static_cast<u8>(host_samples);
+}
+
 u32 GetIndexCapacity(size_t bytes, bool wide) {
   return static_cast<u32>(bytes / (wide ? 4u : 2u));
 }
@@ -684,6 +711,8 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
       draw_info.depth = targets.depth->format;
     }
     draw_info.sample_count = static_cast<u8>(targets.GetFirstTarget()->info.sample_count);
+    draw_info.sample_mask =
+        GetSampleMask(*targets.GetFirstTarget(), device.GetRegisters()->multisample_mask);
     const PipelineKey key =
         ShaderManager::Impl::MakePipelineKey(state, *draw.declaration, draw_info);
     const u64 pipeline_generation = shaders.pipeline_generation.load(std::memory_order_acquire);

@@ -213,10 +213,11 @@ NRIPtr<nri::Pipeline> BuildPipeline(HostDevice& host, Shaders& shaders,
                                           .attributeNum = static_cast<u8>(attributes.size()),
                                           .streams = streams.data(),
                                           .streamNum = stream_count};
-  const nri::MultisampleDesc multisample{.sampleMask = nri::ALL,
-                                         .sampleNum = key.sample_count,
-                                         .alphaToCoverage = key.alpha_to_coverage,
-                                         .sampleLocations = {}};
+  const nri::MultisampleDesc multisample{
+      .sampleMask = key.sample_mask != 0 ? key.sample_mask : u32{nri::ALL},
+      .sampleNum = key.sample_count,
+      .alphaToCoverage = key.alpha_to_coverage,
+      .sampleLocations = {}};
 
   std::array<nri::ColorAttachmentDesc, kernel::xd3d::kRenderTargetCount> colors{};
   u32 color_count = 0;
@@ -712,6 +713,7 @@ PipelineKey ShaderManager::Impl::MakePipelineKey(const DrawCallState& state,
   key.clip_planes = draw_info.clip_planes;
   key.topology = draw_info.topology;
   key.sample_count = draw_info.sample_count;
+  key.sample_mask = draw_info.sample_mask;
   key.alpha_test = state.alpha_test;
   key.alpha_to_coverage = state.alpha_to_coverage;
   key.depth_clamp = state.depth_clamp;
