@@ -595,6 +595,28 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
   return draw.drawn;
 }
 
+namespace {
+
+bool WritesTargets(const DrawCallState& state, const RenderTargets& targets) {
+  for (u32 i = 0; i < targets.color_count; ++i) {
+    if (targets.color_addresses[i] != 0 && state.blend[i].write_mask != 0) {
+      return true;
+    }
+  }
+  if (targets.depth == nullptr) {
+    return false;
+  }
+  const auto writes_stencil = [](const StencilFace& face) {
+    return face.fail != xenos::StencilOp::kKeep || face.depth_fail != xenos::StencilOp::kKeep ||
+           face.pass != xenos::StencilOp::kKeep;
+  };
+  return (state.depth_test && state.depth_write) ||
+         (state.stencil_test && state.stencil_write_mask != 0 &&
+          (writes_stencil(state.stencil_front) || writes_stencil(state.stencil_back)));
+}
+
+}  // namespace
+
 bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState& state) {
   RenderDevice& device = owner.GetRenderDevice();
   RenderDevice::Impl& rs = device.GetImpl();
@@ -636,6 +658,12 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
     }
     if (targets.depth != nullptr) {
       textures.PrepareForRendering(*targets.depth);
+    }
+    // A shader of the project can write to other resources.
+    if (!WritesTargets(state, targets) && !device.GetQueryManager().GetImpl().HasRunningQueries() &&
+        shaders.IsCachedShader(state.vertex_shader) &&
+        (state.pixel_shader == 0 || shaders.IsCachedShader(state.pixel_shader))) {
+      break;
     }
 
     std::array<HostTexture*, kernel::xd3d::kTextureCount> sampled{};

@@ -540,6 +540,10 @@ void QueryManager::Impl::SuspendQueries(CommandList& list) const {
   }
 }
 
+bool QueryManager::Impl::HasRunningQueries() const {
+  return queries != nullptr && !queries->running_queries.empty();
+}
+
 void QueryManager::Impl::OnListClosing(CommandList& list) const {
   if (queries == nullptr) {
     return;

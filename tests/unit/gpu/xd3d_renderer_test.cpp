@@ -229,6 +229,12 @@ struct XD3DTitleImage {
   rex::ppc::PPCImage image{};
 };
 
+std::vector<rex::u8> GetTitleShaderContainer(bool vertex) {
+  shader_test::Fixture fixture;
+  fixture.vertex = vertex;
+  return shader_test::Build(fixture).bytes;
+}
+
 class DrawShaders {
  public:
   DrawShaders() {
@@ -381,10 +387,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
     INFO((output.failures.empty() ? std::string() : output.failures.front()));
     REQUIRE(output.failures.empty());
 
-    std::vector<rexglue::cli::CompiledShader> geometry;
+    std::vector<rexglue::cli::CompiledShader> cached;
     for (rexglue::cli::CompiledShader& shader : output.shaders) {
       if (shader.is_geometry_shader) {
-        geometry.push_back(std::move(shader));
+        cached.push_back(std::move(shader));
       } else {
         (shader.hash == kVertexHash           ? vertex_
          : shader.hash == kFarVertexHash      ? far_vertex_
@@ -396,7 +402,13 @@ float4 main(float4 position : SV_Position) : SV_Target0
                                               : equal_texel_) = std::move(shader);
       }
     }
-    auto files = rexglue::cli::RenderShaderCache(geometry, input.targets);
+    for (const bool vertex : {true, false}) {
+      const rex::Result<rex::u64> hash = rex::xenos::GetShaderHash(GetTitleShaderContainer(vertex));
+      REQUIRE(hash);
+      cached.push_back(vertex ? vertex_ : pixel_);
+      cached.back().hash = *hash;
+    }
+    auto files = rexglue::cli::RenderShaderCache(cached, input.targets);
     INFO((files ? std::string() : files.error().message));
     REQUIRE(files);
     files_ = std::move(*files);
@@ -950,6 +962,19 @@ void PrepareDraws(xd3d::RenderDevice& device) {
   states.SetVertexDeclaration(declaration);
   states.SetVertexShader(vertex);
   states.SetPixelShader(pixel);
+}
+
+rex::u32 CreateTitleShader(xd3d::RenderDevice& device, std::span<const rex::u8> container,
+                           bool vertex) {
+  const rex::Result<rex::u32> function =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(function);
+  std::memcpy(device.GetMemory().GetView().TranslateVirtual(*function), container.data(),
+              container.size());
+  const rex::u32 shader = vertex ? device.GetShaderManager().CreateVertexShader(*function)
+                                 : device.GetShaderManager().CreatePixelShader(*function);
+  REQUIRE(shader != 0);
+  return shader;
 }
 
 void SetHostPixelShader(xd3d::RenderDevice& device, const xd3d::ShaderBytecode& bytecode) {
@@ -1740,17 +1765,8 @@ REX_TEST_CASE("an XD3D shader sets its bool and loop literals each time the titl
   PrepareDraws(device);
   xd3d::StateManager& states = device.GetStateManager();
   kernel_xd3d::DeviceConstants* constants = device.GetConstants();
-  const auto create = [&](const shader_test::Fixture& fixture) {
-    const std::vector<rex::u8> container = shader_test::Build(fixture).bytes;
-    const rex::Result<rex::u32> function =
-        device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
-    REQUIRE(function);
-    std::memcpy(device.GetMemory().GetView().TranslateVirtual(*function), container.data(),
-                container.size());
-    const rex::u32 shader = fixture.vertex ? device.GetShaderManager().CreateVertexShader(*function)
-                                           : device.GetShaderManager().CreatePixelShader(*function);
-    REQUIRE(shader != 0);
-    return shader;
+  const auto create = [&device](const shader_test::Fixture& fixture) {
+    return CreateTitleShader(device, shader_test::Build(fixture).bytes, fixture.vertex);
   };
   shader_test::Fixture fixture;
   fixture.ints = {{0x2324, {0x103, 0x203}}, {0x2330, {0x303}}};
@@ -2783,6 +2799,60 @@ REX_TEST_CASE("XD3D draws that differ in unused state share a pipeline", "[gpu]"
   SECTION("the blend factors with a color write") {
     draw_with_factors();
     expected = 2;
+  }
+  renderer.Detach();
+  CHECK(CountListedPipelines() == expected);
+}
+
+REX_TEST_CASE("an XD3D draw without an output adds no pipeline", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  device.GetStateManager().SetVertexShader(
+      CreateTitleShader(device, GetTitleShaderContainer(true), true));
+  device.GetStateManager().SetPixelShader(
+      CreateTitleShader(device, GetTitleShaderContainer(false), false));
+  kernel_xd3d::DeviceRegisters* registers = device.GetRegisters();
+  const auto draw = [&device] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  };
+  registers->depth_control = 0;
+  draw();
+  registers->color_mask = 0;
+  rex::u32 expected = 2;
+  SECTION("no write") {
+    draw();
+    expected = 1;
+  }
+  SECTION("an occlusion query") {
+    CHECK(CountPixels(device, draw) == kTargetPixels);
+  }
+  SECTION("a depth write") {
+    rex::xenos::reg::RB_DEPTHCONTROL control{};
+    control.z_enable = 1;
+    control.z_write_enable = 1;
+    control.zfunc = rex::xenos::CompareFunction::kAlways;
+    registers->depth_control = control.value;
+    draw();
+  }
+  SECTION("a stencil write") {
+    rex::xenos::reg::RB_DEPTHCONTROL control{};
+    control.stencil_enable = 1;
+    control.stencilfunc = rex::xenos::CompareFunction::kAlways;
+    control.stencilzpass = rex::xenos::StencilOp::kReplace;
+    registers->depth_control = control.value;
+    rex::xenos::reg::RB_STENCILREFMASK masks{};
+    masks.stencilref = 1;
+    masks.stencilmask = 0xFF;
+    masks.stencilwritemask = 0xFF;
+    registers->stencil_ref_mask = masks.value;
+    draw();
+  }
+  SECTION("a pixel shader of the project") {
+    SetHostPixelShader(device, GetDrawShaders().GetPixelShader());
+    draw();
   }
   renderer.Detach();
   CHECK(CountListedPipelines() == expected);

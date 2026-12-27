@@ -623,6 +623,8 @@ struct ShaderManager::Impl {
   const xenos::ShaderLayout& GetLayout() const;
   // Any thread. Empty for an unknown hash.
   std::span<const u8> GetBytecode(u64 hash, bool alpha_test) const;
+  // False for a shader of the project and for one that the project replaced.
+  bool IsCachedShader(u64 hash) const;
   u32 CreateShader(xenos::ShaderType type, u32 function) const;  // 0 when the container is not read
   void RegisterShader(xenos::ShaderType type, u32 shader, u32 physical_address) const;
   // Writes the bool and loop literals of a shader to the constants of the title.
@@ -661,6 +663,7 @@ struct QueryManager::Impl {
   void SuspendQueries(CommandList& list) const;
   void OnListClosing(CommandList& list) const;
   void OnSubmitted(u64 value) const;
+  bool HasRunningQueries() const;
 };
 
 struct OverlayTarget {

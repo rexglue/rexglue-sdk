@@ -160,6 +160,14 @@ std::span<const u8> ShaderManager::Impl::GetBytecode(u64 hash, bool alpha_test) 
   return entry != nullptr ? shaders->objects.Get(*entry, alpha_test) : std::span<const u8>();
 }
 
+bool ShaderManager::Impl::IsCachedShader(u64 hash) const {
+  if (GetBytecode(hash, true).empty()) {
+    return false;
+  }
+  std::shared_lock lock(shaders->mutex);
+  return !shaders->replaced_shaders.contains(hash) && !shaders->project_shaders.contains(hash);
+}
+
 std::shared_ptr<const VertexDeclarationResource> ShaderManager::Impl::GetDeclaration(
     u64 hash) const {
   if (shaders == nullptr) {
