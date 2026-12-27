@@ -917,30 +917,26 @@ Attachment TextureManager::Impl::GetAttachment(HostTexture& texture, const HostT
     texture.scale_decided = true;
     const HostTextureInfo& info = texture.info;
     if (IsScalableTexture(texture) && texture.scale_x == 1.0f && texture.scale_y == 1.0f) {
-      SurfaceOptions surface{.is_texture = true,
-                             .address = texture.title_address,
-                             .width = texture.title_width,
-                             .height = texture.title_height,
-                             .depth = info.depth,
-                             .format = texture.title_format,
-                             .multisample = 0,
-                             .scale_x = source != nullptr ? source->scale_x : 1.0f,
-                             .scale_y = source != nullptr ? source->scale_y : 1.0f,
-                             .sample_count = 1,
-                             .reuse_memory = false,
-                             .host_format = info.format,
-                             .edram_base = 0,
-                             .exponent_bias = 0};
-      scale_from_source = source != nullptr;
+      const TitleSurfaceInfo surface{.is_texture = true,
+                                     .address = texture.title_address,
+                                     .width = texture.title_width,
+                                     .height = texture.title_height,
+                                     .format = texture.title_format,
+                                     .sample_count = 1,
+                                     .host_format = info.format,
+                                     .edram_base = 0,
+                                     .exponent_bias = 0,
+                                     .resolve_source = source};
       texture.scale_source_address = source != nullptr ? source->title_address : 0;
-      owner.OverrideSurface(surface);
-      scale_from_source = false;
+      render.owner.GetPresentManager().GetImpl().EnsureFrameSize();
+      Vec2 scale = owner.GetSurfaceScale(surface);
+      const HostFormat requested = owner.GetSurfaceFormat(surface);
       LimitScale(texture.title_width, texture.title_height, render.host.GetMaxTextureSize(),
-                 surface.scale_x, surface.scale_y);
-      const HostFormat format = GetAllowedHostFormat(surface.host_format, info.format);
-      if (surface.scale_x != 1.0f || surface.scale_y != 1.0f || format != info.format) {
-        RecreateHostResources(render.host, render.frames, texture, surface.scale_x, surface.scale_y,
-                              format, info.sample_count);
+                 scale.x, scale.y);
+      const HostFormat format = GetAllowedHostFormat(requested, info.format);
+      if (scale.x != 1.0f || scale.y != 1.0f || format != info.format) {
+        RecreateHostResources(render.host, render.frames, texture, scale.x, scale.y, format,
+                              info.sample_count);
         render.texture_generation.fetch_add(1, std::memory_order_relaxed);
       }
     }
@@ -1271,7 +1267,7 @@ void TextureManager::ClearTexture(HostTexture& texture, const f32 (&color)[4]) {
 }
 
 void TextureManager::SetTextureForDimension(HostTexture& texture, TextureDimension dimension,
-                                            HostTexture* other) const {
+                                            HostTexture* other) {
   auto& render = GetRenderDevice().GetImpl();
   std::lock_guard lock(render.mutex);
   texture.dimension_textures[static_cast<size_t>(dimension) % kViewCount] =
@@ -1285,7 +1281,7 @@ u32 TextureManager::GetTextureIndex(HostTexture& texture, TextureDimension dimen
   return render.IsRunning() ? GetImpl().GetTextureSlot(texture, dimension) : 0;
 }
 
-void TextureManager::DiscardResolve(u32 address) const {
+void TextureManager::DiscardResolve(u32 address) {
   auto& render = GetRenderDevice().GetImpl();
   std::lock_guard lock(render.mutex);
   if (!render.IsRunning()) {
@@ -1321,13 +1317,17 @@ void TextureManager::EvictTexture(u32 address) {
   }
 }
 
-void TextureManager::ApplySurfaceOptions() {
-  auto& render = GetRenderDevice().GetImpl();
+void TextureManager::RefreshSurfaces() {
+  GetRenderDevice().GetPresentManager().GetImpl().surfaces_requested.store(
+      true, std::memory_order_release);
+}
+
+void TextureManager::Impl::RecreateSurfaces() {
+  auto& render = owner.GetRenderDevice().GetImpl();
   std::lock_guard lock(render.mutex);
   if (!render.IsRunning()) {
     return;
   }
-  Impl& impl = GetImpl();
   std::vector<HostTexture*> candidates;
   for (const auto& [address, texture] : render.textures) {
     if (texture->texture != nullptr &&
@@ -1340,14 +1340,14 @@ void TextureManager::ApplySurfaceOptions() {
   for (HostTexture* texture : candidates) {
     const std::vector<HostTexture*> destinations = texture->resolve_destinations;
     for (HostTexture* destination : destinations) {
-      impl.CopyPendingResolve(*destination);
+      CopyPendingResolve(*destination);
     }
-    impl.CopyPendingResolve(*texture);
+    CopyPendingResolve(*texture);
   }
   // A texture reads the scale of its source after the source has the new one.
   std::ranges::stable_partition(candidates,
                                 [](const HostTexture* texture) { return texture->surface; });
-  const kernel::MemoryView view = GetDevice().GetMemory().GetView();
+  const kernel::MemoryView view = render.owner.GetMemory().GetView();
   for (HostTexture* texture : candidates) {
     const HostTexture* scale_source = nullptr;
     if (texture->scale_source_address != 0) {
@@ -1369,60 +1369,64 @@ void TextureManager::ApplySurfaceOptions() {
       exponent_bias = static_cast<i32>(header->depth_info << (32 - kExponentBiasEnd)) >>
                       (32 - kExponentBiasBits);
     }
-    SurfaceOptions surface{.is_texture = !texture->surface,
-                           .address = texture->title_address,
-                           .width = texture->title_width,
-                           .height = texture->title_height,
-                           .depth = texture->info.depth,
-                           .format = texture->title_format,
-                           .multisample = multisample,
-                           .scale_x = scale_source != nullptr ? scale_source->scale_x : 1.0f,
-                           .scale_y = scale_source != nullptr ? scale_source->scale_y : 1.0f,
-                           .sample_count = texture->surface ? GetSampleCount(multisample) : 1,
-                           .reuse_memory = texture->reuse_memory,
-                           .host_format = GetDefaultHostFormat(*texture),
-                           .edram_base = edram_base,
-                           .exponent_bias = exponent_bias};
-    const HostFormat base_format = surface.host_format;
-    impl.scale_from_source = scale_source != nullptr;
-    OverrideSurface(surface);
-    impl.scale_from_source = false;
+    const TitleSurfaceInfo surface{
+        .is_texture = !texture->surface,
+        .address = texture->title_address,
+        .width = texture->title_width,
+        .height = texture->title_height,
+        .format = texture->title_format,
+        .sample_count = texture->surface ? GetSampleCount(multisample) : 1,
+        .host_format = GetDefaultHostFormat(*texture),
+        .edram_base = edram_base,
+        .exponent_bias = exponent_bias,
+        .resolve_source = scale_source};
+    Vec2 scale = owner.GetSurfaceScale(surface);
     LimitScale(texture->title_width, texture->title_height, render.host.GetMaxTextureSize(),
-               surface.scale_x, surface.scale_y);
-    const HostFormat format = GetAllowedHostFormat(surface.host_format, base_format);
-    const u32 samples =
-        texture->surface
-            ? SupportedSampleCount(surface.sample_count, render.host.GetSupportedSampleCounts())
-            : 1;
-    if (surface.scale_x == texture->scale_x && surface.scale_y == texture->scale_y &&
+               scale.x, scale.y);
+    const HostFormat format =
+        GetAllowedHostFormat(owner.GetSurfaceFormat(surface), surface.host_format);
+    const u32 samples = texture->surface
+                            ? SupportedSampleCount(owner.GetSurfaceSampleCount(surface),
+                                                   render.host.GetSupportedSampleCounts())
+                            : 1;
+    if (scale.x == texture->scale_x && scale.y == texture->scale_y &&
         samples == texture->info.sample_count && format == texture->info.format) {
       continue;
     }
-    impl.RecreateWithContents(*texture, surface.scale_x, surface.scale_y, format, samples);
+    RecreateWithContents(*texture, scale.x, scale.y, format, samples);
   }
-  for (TextureManagerData::PooledTexture& entry : impl.textures->pool) {
+  for (TextureManagerData::PooledTexture& entry : textures->pool) {
     DestroyHostResources(render.frames, *entry.texture);
   }
-  impl.textures->pool.clear();
+  textures->pool.clear();
   render.texture_generation.fetch_add(1, std::memory_order_relaxed);
-  GetRenderDevice().GetStateManager().GetImpl().targets_dirty = true;
-  GetRenderDevice().GetStateManager().GetImpl().viewport_dirty = true;
+  owner.GetRenderDevice().GetStateManager().GetImpl().targets_dirty = true;
+  owner.GetRenderDevice().GetStateManager().GetImpl().viewport_dirty = true;
 }
 
-void TextureManager::OverrideSurface(SurfaceOptions& surface) {
-  const FrameSizeOptions frame =
-      GetRenderDevice().GetPresentManager().GetImpl().GetSurfaceFrameSize();
-  const bool frame_surface =
-      surface.width == frame.title_width && surface.height == frame.title_height;
-  if (!surface.is_texture && frame.sample_count != 0 &&
-      (frame_surface || surface.sample_count > 1)) {
-    surface.sample_count = frame.sample_count;
+Vec2 TextureManager::GetSurfaceScale(const TitleSurfaceInfo& surface) {
+  if (surface.resolve_source != nullptr) {
+    return {surface.resolve_source->scale_x, surface.resolve_source->scale_y};
   }
-  if (surface.is_texture && GetImpl().scale_from_source) {
-    return;
-  }
-  surface.scale_x = static_cast<f32>(frame.render_width) / static_cast<f32>(frame.title_width);
-  surface.scale_y = static_cast<f32>(frame.render_height) / static_cast<f32>(frame.title_height);
+  PresentManager::Impl& frame = GetRenderDevice().GetPresentManager().GetImpl();
+  std::lock_guard lock(frame.frame_size_mutex);
+  return {static_cast<f32>(frame.render_size.width) / static_cast<f32>(frame.title_size.width),
+          static_cast<f32>(frame.render_size.height) / static_cast<f32>(frame.title_size.height)};
+}
+
+u32 TextureManager::GetSurfaceSampleCount(const TitleSurfaceInfo& surface) {
+  RenderDevice& device = GetRenderDevice();
+  std::lock_guard lock(device.GetImpl().mutex);
+  const i32 msaa = device.GetPresentManager().GetImpl().msaa;
+  return msaa != 0 ? static_cast<u32>(msaa) : surface.sample_count;
+}
+
+HostFormat TextureManager::GetSurfaceFormat(const TitleSurfaceInfo& surface) {
+  return surface.host_format;
+}
+
+bool TextureManager::ReuseSurfaceMemory([[maybe_unused]] const TitleSurfaceInfo& surface) {
+  return true;
 }
 
 u32 TextureManager::CreateTexture(u32 width, u32 height, u32 depth, u32 levels, u32 usage,
@@ -1578,25 +1582,23 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
     edram_base = values[0] & kEdramBaseMask;
     exponent_bias = IsDepth(base_format) ? 0 : static_cast<i32>(u32{values[2]});
   }
-  SurfaceOptions surface{.is_texture = false,
-                         .address = 0,
-                         .width = width,
-                         .height = height,
-                         .depth = 1,
-                         .format = format,
-                         .multisample = multisample,
-                         .scale_x = 1.0f,
-                         .scale_y = 1.0f,
-                         .sample_count = GetSampleCount(multisample),
-                         .reuse_memory = true,
-                         .host_format = base_format,
-                         .edram_base = edram_base,
-                         .exponent_bias = exponent_bias};
-  OverrideSurface(surface);
-  LimitScale(width, height, render.host.GetMaxTextureSize(), surface.scale_x, surface.scale_y);
-  const HostFormat host_format = GetAllowedHostFormat(surface.host_format, base_format);
+  const TitleSurfaceInfo surface{.is_texture = false,
+                                 .address = 0,
+                                 .width = width,
+                                 .height = height,
+                                 .format = format,
+                                 .sample_count = GetSampleCount(multisample),
+                                 .host_format = base_format,
+                                 .edram_base = edram_base,
+                                 .exponent_bias = exponent_bias,
+                                 .resolve_source = nullptr};
+  GetRenderDevice().GetPresentManager().GetImpl().EnsureFrameSize();
+  Vec2 scale = GetSurfaceScale(surface);
+  LimitScale(width, height, render.host.GetMaxTextureSize(), scale.x, scale.y);
+  const HostFormat host_format = GetAllowedHostFormat(GetSurfaceFormat(surface), base_format);
   const u32 samples =
-      SupportedSampleCount(surface.sample_count, render.host.GetSupportedSampleCounts());
+      SupportedSampleCount(GetSurfaceSampleCount(surface), render.host.GetSupportedSampleCounts());
+  const bool reuse_memory = ReuseSurfaceMemory(surface);
 
   const u32 address =
       render.CreateResourceHeader(sizeof(kernel::xd3d::SurfaceHeader), kTypeSurface);
@@ -1609,18 +1611,18 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
   const auto found =
       std::ranges::find_if(pool, [&](const TextureManagerData::PooledTexture& entry) {
         const HostTexture& candidate = *entry.texture;
-        return surface.reuse_memory && candidate.title_format == format &&
-               candidate.title_width == width && candidate.title_height == height &&
-               candidate.scale_x == surface.scale_x && candidate.scale_y == surface.scale_y &&
-               candidate.info.sample_count == samples && candidate.info.format == host_format;
+        return reuse_memory && candidate.title_format == format && candidate.title_width == width &&
+               candidate.title_height == height && candidate.scale_x == scale.x &&
+               candidate.scale_y == scale.y && candidate.info.sample_count == samples &&
+               candidate.info.format == host_format;
       });
   if (found != pool.end()) {
     texture = std::move(found->texture);
     pool.erase(found);
   } else {
     texture = std::make_unique<HostTexture>();
-    texture->info.width = GetScaledSize(width, surface.scale_x);
-    texture->info.height = GetScaledSize(height, surface.scale_y);
+    texture->info.width = GetScaledSize(width, scale.x);
+    texture->info.height = GetScaledSize(height, scale.y);
     texture->info.sample_count = samples;
     texture->info.format = host_format;
     texture->info.render_target = !IsDepth(host_format);
@@ -1630,8 +1632,8 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
     texture->title_width = width;
     texture->title_height = height;
     texture->title_format = format;
-    texture->scale_x = surface.scale_x;
-    texture->scale_y = surface.scale_y;
+    texture->scale_x = scale.x;
+    texture->scale_y = scale.y;
     texture->surface = true;
     if (!CreateHostResources(render.host, *texture, "surface")) {
       DestroyHostResources(render.frames, *texture);
@@ -1641,7 +1643,7 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
       }
     }
   }
-  texture->reuse_memory = surface.reuse_memory;
+  texture->reuse_memory = reuse_memory;
   texture->scale_decided = true;
   texture->title_address = address;
 

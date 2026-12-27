@@ -388,8 +388,8 @@ class FloatTextureManager final : public xd3d::TextureManager {
   using TextureManager::TextureManager;
 
  protected:
-  void OverrideSurface(xd3d::SurfaceOptions& surface) override {
-    surface.host_format = xd3d::HostFormat::kRGBA16F;
+  xd3d::HostFormat GetSurfaceFormat(const xd3d::TitleSurfaceInfo&) override {
+    return xd3d::HostFormat::kRGBA16F;
   }
 };
 
@@ -417,13 +417,11 @@ class ScalingTextureManager final : public xd3d::TextureManager {
   rex::f32 scale = 2.0f;
 
  protected:
-  void OverrideSurface(xd3d::SurfaceOptions& surface) override {
+  rex::Vec2 GetSurfaceScale(const xd3d::TitleSurfaceInfo& surface) override {
     if (surface.is_texture) {
-      TextureManager::OverrideSurface(surface);
-      return;
+      return TextureManager::GetSurfaceScale(surface);
     }
-    surface.scale_x = scale;
-    surface.scale_y = scale;
+    return {scale, scale};
   }
 };
 
@@ -473,11 +471,11 @@ class TimedPresentManager final : public xd3d::PresentManager {
   std::promise<void> release;
   std::chrono::steady_clock::time_point time{};
   std::chrono::steady_clock::time_point returned{};
-  rex::u32 title_width = 0;
+  rex::u32 render_width = 0;
 
  protected:
   void WaitAfterSwap() override {
-    title_width = GetFrameSize().title_width;
+    render_width = GetRenderDevice().GetTextureManager().GetRenderSize().width;
     entered.set_value();
     release.get_future().wait();
     rex::platform::SleepUntil(time);
@@ -496,39 +494,72 @@ class TimedRenderDevice final : public xd3d::RenderDevice {
   TimedPresentManager* present_manager = nullptr;
 };
 
-// Changes the frame size to the values a test gives, and keeps what the renderer presents.
+// Returns the aspect ratio a test gives, shows the frame a test selects and counts the calls.
 class FramePresentManager final : public xd3d::PresentManager {
  public:
   using xd3d::PresentManager::PresentManager;
 
-  std::optional<xd3d::FrameSizeOptions> frame_override;
+  enum class Show { kFrame, kNothing, kOther };
+
+  std::optional<rex::f32> aspect_override;
   rex::f32 presented_aspect = -1.0f;
+  Show show = Show::kFrame;
+  xd3d::HostTexture* other = nullptr;
+  int frames = 0;
+  int gamma_calls = 0;
 
  protected:
-  void OverrideFrameSize(xd3d::FrameSizeOptions& size) override {
-    if (frame_override) {
-      size = *frame_override;
-    }
+  std::optional<rex::f32> GetPictureAspect() override {
+    const std::optional<rex::f32> aspect =
+        aspect_override ? aspect_override : xd3d::PresentManager::GetPictureAspect();
+    presented_aspect = aspect.value_or(0.0f);
+    return aspect;
   }
-  void OverridePresentState(xd3d::PresentState& present) override {
-    presented_aspect = present.aspect;
+  rex::f32 GetPictureGamma() override {
+    ++gamma_calls;
+    return xd3d::PresentManager::GetPictureGamma();
+  }
+  void ShowFrame(xd3d::HostTexture& frame) override {
+    ++frames;
+    if (show == Show::kFrame) {
+      xd3d::PresentManager::ShowFrame(frame);
+    } else if (show == Show::kOther) {
+      xd3d::PresentManager::ShowFrame(*other);
+      // A second call in one swap does nothing.
+      xd3d::PresentManager::ShowFrame(frame);
+    }
   }
 };
 
-// Keeps the EDRAM base and the exponent bias of the last surface.
-class ParameterTextureManager final : public xd3d::TextureManager {
+// Returns the values a test gives, and keeps what the renderer passes.
+class FrameTextureManager final : public xd3d::TextureManager {
  public:
   using TextureManager::TextureManager;
 
+  std::optional<xd3d::Size> render_override;
+  std::optional<rex::u32> sample_override;
+  bool reuses_memory = true;
+  xd3d::Size title;
+  xd3d::Size window;
   rex::u32 edram_base = 0;
   rex::i32 exponent_bias = 0;
 
  protected:
-  void OverrideSurface(xd3d::SurfaceOptions& surface) override {
+  xd3d::Size ComputeRenderSize(xd3d::Size title_size, xd3d::Size window_size) override {
+    title = title_size;
+    window = window_size;
+    return render_override ? *render_override
+                           : TextureManager::ComputeRenderSize(title_size, window_size);
+  }
+  rex::Vec2 GetSurfaceScale(const xd3d::TitleSurfaceInfo& surface) override {
     edram_base = surface.edram_base;
     exponent_bias = surface.exponent_bias;
-    TextureManager::OverrideSurface(surface);
+    return TextureManager::GetSurfaceScale(surface);
   }
+  rex::u32 GetSurfaceSampleCount(const xd3d::TitleSurfaceInfo& surface) override {
+    return sample_override ? *sample_override : TextureManager::GetSurfaceSampleCount(surface);
+  }
+  bool ReuseSurfaceMemory(const xd3d::TitleSurfaceInfo&) override { return reuses_memory; }
 };
 
 class FrameRenderDevice final : public xd3d::RenderDevice {
@@ -537,13 +568,13 @@ class FrameRenderDevice final : public xd3d::RenderDevice {
     auto present = std::make_unique<FramePresentManager>(*this);
     present_manager = present.get();
     SetPresentManager(std::move(present));
-    auto textures = std::make_unique<ParameterTextureManager>(*this);
+    auto textures = std::make_unique<FrameTextureManager>(*this);
     texture_manager = textures.get();
     SetTextureManager(std::move(textures));
   }
 
   FramePresentManager* present_manager = nullptr;
-  ParameterTextureManager* texture_manager = nullptr;
+  FrameTextureManager* texture_manager = nullptr;
 };
 
 // Swaps of these parameters do not wait.
@@ -699,6 +730,7 @@ REX_TEST_CASE("an XD3D device module serves the device class of a project", "[gp
   CHECK(module.QueryInterface(xd3d::RenderDevice::kInterface.name,
                               xd3d::RenderDevice::kInterface.version) ==
         static_cast<rex::IInterface*>(&module.GetDevice()));
+  CHECK(REX_XD3D_RENDER_DEVICE() == nullptr);
 }
 
 REX_TEST_CASE("the XD3D renderer starts without a window and stops", "[gpu]") {
@@ -707,7 +739,7 @@ REX_TEST_CASE("the XD3D renderer starts without a window and stops", "[gpu]") {
   const XD3DTitleImage library;
   renderer.RequireAttach(library);
   CHECK(device.IsVulkan() == !kD3D12);
-  CHECK(device.GetPresentManager().GetOutputWidth() == 0);
+  CHECK(device.GetPresentManager().GetOutputSize() == xd3d::Size{});
 }
 
 REX_TEST_CASE("attaching a title without the XD3D offsets fails with their names", "[gpu]") {
@@ -897,11 +929,11 @@ REX_TEST_CASE("the XD3D renderer measures the GPU time of its frames", "[gpu]") 
   device.GetPresentManager().SetPresentationInterval(kImmediate);
   BindTarget(device);
 
-  CHECK(device.GetGPUFrameTime() == 0.0);
+  CHECK_FALSE(device.GetGPUFrameTime().has_value());
   for (int i = 0; i < 6; ++i) {
     ClearAndSwap(device);
   }
-  CHECK(device.GetGPUFrameTime() > 0.0);
+  CHECK(device.GetGPUFrameTime().value_or(0.0) > 0.0);
 }
 
 REX_TEST_CASE("each XD3D swap of a drawn frame waits for its own vertical blank", "[gpu]") {
@@ -975,7 +1007,7 @@ REX_TEST_CASE("a project waits after an XD3D swap without the renderer lock", "[
   CHECK(other.wait_for(5s) == std::future_status::ready);
   present.release.set_value();
   swap.get();
-  CHECK(present.title_width == kWidth);
+  CHECK(present.render_width == kWidth);
   CHECK(present.returned >= present.time);
 }
 
@@ -1083,7 +1115,9 @@ REX_TEST_CASE("XD3D render targets keep their contents when their scale changes"
   device.GetDrawManager().Clear(0, {}, kClearDepth, 0, 0.0, 0, 0);
 
   device.texture_manager->scale = 2.0f;
-  device.GetTextureManager().ApplySurfaceOptions();
+  device.GetTextureManager().RefreshSurfaces();
+  CHECK(GetInfo(device, color).width == kWidth);
+  Swap(device);
   CHECK(GetInfo(device, color).width == 2 * kWidth);
   CHECK(GetInfo(device, color).has_content);
   CHECK(GetInfo(device, depth).width == 2 * kWidth);
@@ -1163,11 +1197,14 @@ REX_TEST_CASE("a partially resolved XD3D texture takes the new scale of its sour
   ResolveTarget(device, texture, &left);
 
   // The base chooses the scale of textures, and the setting is 1.
-  device.GetTextureManager().ApplySurfaceOptions();
+  device.GetPresentManager().SetPresentationInterval(kImmediate);
+  device.GetTextureManager().RefreshSurfaces();
+  Swap(device);
   CHECK(GetInfo(device, texture).width == 2 * kWidth);
 
   device.texture_manager->scale = 3.0f;
-  device.GetTextureManager().ApplySurfaceOptions();
+  device.GetTextureManager().RefreshSurfaces();
+  Swap(device);
   CHECK(GetInfo(device, surface).width == 3 * kWidth);
   CHECK(GetInfo(device, texture).width == 3 * kWidth);
   CHECK(GetInfo(device, texture).has_content);
@@ -1249,44 +1286,43 @@ REX_TEST_CASE("D3DResource_Unlock uploads a buffer with a header of the title ag
 }
 
 REX_TEST_CASE("the XD3D title size comes from the back buffer or the video mode", "[gpu]") {
-  xd3d::RenderDevice device;
+  FrameRenderDevice device;
   XD3DRendererFixture renderer(device);
   renderer.video_mode = {.width = 640, .height = 480};
   const XD3DTitleImage library;
   renderer.RequireAttach(library);
   xd3d::PresentManager& present = device.GetPresentManager();
+  const FrameTextureManager& textures = *device.texture_manager;
   using ParametersPtr = rex::memory::MappedPtr<const kernel_xd3d::PresentParameters>;
 
   device.InitializeHardwareDevice({});
   CHECK(present.GetBackBufferWidth() == 0);
-  CHECK(present.GetFrameSize().title_width == 640);
-  CHECK(present.GetFrameSize().title_height == 480);
-  CHECK(present.GetFrameSize().render_width == 640);
-  CHECK(present.GetFrameSize().aspect == 640.0f / 480.0f);
+  CHECK(textures.title == xd3d::Size{640, 480});
+  CHECK(textures.GetRenderSize() == xd3d::Size{640, 480});
+  Swap(device);
+  CHECK(device.present_manager->presented_aspect == 640.0f / 480.0f);
 
   const kernel_xd3d::PresentParameters created = MakeParameters(800, 600);
   device.CreateDevice(0, 0, 0, 0, ParametersPtr::FromHost(&created), {});
   CHECK(present.GetBackBufferWidth() == 800);
   CHECK(present.GetBackBufferHeight() == 600);
   device.InitializeHardwareDevice({});
-  CHECK(present.GetFrameSize().title_width == 800);
-  CHECK(present.GetFrameSize().title_height == 600);
+  CHECK(textures.title == xd3d::Size{800, 600});
 
   const kernel_xd3d::PresentParameters initialized = MakeParameters(1024, 576);
   device.InitializeHardwareDevice(ParametersPtr::FromHost(&initialized));
-  CHECK(present.GetFrameSize().title_width == 1024);
+  CHECK(textures.title.width == 1024);
 
   Reset(device, 1280, 720);
-  CHECK(present.GetFrameSize().title_width == 1280);
-  CHECK(present.GetFrameSize().render_height == 720);
+  CHECK(textures.title.width == 1280);
+  CHECK(textures.GetRenderSize().height == 720);
   Reset(device, 0, 0);
-  CHECK(present.GetFrameSize().title_width == 640);
+  CHECK(textures.title.width == 640);
 
   // Without a back buffer size the first swapped texture corrects the video mode.
   const rex::u32 texture = CreateColorTexture(device);
   present.Swap(texture, 0);
-  CHECK(present.GetFrameSize().title_width == kWidth);
-  CHECK(present.GetFrameSize().title_height == kHeight);
+  CHECK(textures.title == xd3d::Size{kWidth, kHeight});
 }
 
 REX_TEST_CASE("the XD3D frame size follows its settings while the title runs", "[gpu]") {
@@ -1294,7 +1330,7 @@ REX_TEST_CASE("the XD3D frame size follows its settings while the title runs", "
   XD3DRendererFixture renderer(device);
   const XD3DTitleImage library;
   renderer.RequireAttach(library);
-  xd3d::PresentManager& present = device.GetPresentManager();
+  const xd3d::TextureManager& textures = device.GetTextureManager();
   Reset(device, 1280, 720);
   const rex::u32 frame = CreateSurfaceOf(device, 1280, 720);
   const rex::u32 small = CreateSurfaceOf(device, kWidth, kHeight);
@@ -1307,17 +1343,19 @@ REX_TEST_CASE("the XD3D frame size follows its settings while the title runs", "
 
   SetRuntimeSetting("gpu.xd3d.render_size", "1920x1080");
   Swap(device);
-  CHECK(present.GetFrameSize().render_width == 1920);
+  CHECK(textures.GetRenderSize() == xd3d::Size{1920, 1080});
   CHECK(GetInfo(device, frame).width == 1920);
   CHECK(GetInfo(device, frame).height == 1080);
   CHECK(GetInfo(device, frame).scale_y == 1.5f);
   CHECK(GetInfo(device, small).width == kWidth * 3 / 2);
 
   SetRuntimeSetting("gpu.xd3d.msaa", "4");
+  const rex::u32 before_swap = CreateSurfaceOf(device, kWidth, kHeight);
+  CHECK(GetInfo(device, before_swap).sample_count == 1);
   Swap(device);
-  CHECK(present.GetFrameSize().sample_count == 4);
+  CHECK(GetInfo(device, before_swap).sample_count == 4);
   CHECK(GetInfo(device, frame).sample_count == 4);
-  CHECK(GetInfo(device, small).sample_count == 1);
+  CHECK(GetInfo(device, small).sample_count == 4);
   CHECK(GetInfo(device, multisampled).sample_count == 4);
   SetRuntimeSetting("gpu.xd3d.msaa", "1");
   Swap(device);
@@ -1325,26 +1363,25 @@ REX_TEST_CASE("the XD3D frame size follows its settings while the title runs", "
 
   SetRuntimeSetting("gpu.xd3d.present_aspect", "4:3");
   Swap(device);
-  Swap(device);
   CHECK(device.present_manager->presented_aspect == 4.0f / 3.0f);
   SetRuntimeSetting("gpu.xd3d.present_aspect", "stretch");
-  Swap(device);
   Swap(device);
   CHECK(device.present_manager->presented_aspect == 0.0f);
 
   // Without a window the window size is the title size.
   SetRuntimeSetting("gpu.xd3d.render_size", "window");
   Swap(device);
-  CHECK(present.GetFrameSize().render_width == 1280);
+  CHECK(textures.GetRenderSize().width == 1280);
   CHECK(GetInfo(device, frame).width == 1280);
 }
 
 REX_TEST_CASE("the XD3D render size follows a window size that stays", "[gpu]") {
-  xd3d::RenderDevice device;
+  FrameRenderDevice device;
   XD3DRendererFixture renderer(device);
   const XD3DTitleImage library;
   renderer.RequireAttach(library);
   xd3d::PresentManager& present = device.GetPresentManager();
+  const FrameTextureManager& textures = *device.texture_manager;
   SetRuntimeSetting("gpu.xd3d.render_size", "window");
   Reset(device, 1280, 720);
   const rex::Result<void> window = renderer.GetDriver()->SetSurface(
@@ -1353,37 +1390,28 @@ REX_TEST_CASE("the XD3D render size follows a window size that stays", "[gpu]") 
     SKIP(window.error().message);
   }
   renderer.GetDriver()->ResizeSurface(1920, 1200);
-  CHECK(present.GetOutputWidth() == 1920);
+  CHECK(present.GetOutputSize() == xd3d::Size{1920, 1200});
 
   Swap(device);
-  CHECK(present.GetFrameSize().output_width == 0);
-  CHECK(present.GetFrameSize().render_width == 1280);
+  CHECK(textures.window == xd3d::Size{});
+  CHECK(textures.GetRenderSize().width == 1280);
   std::this_thread::sleep_for(300ms);
   Swap(device);
-  CHECK(present.GetFrameSize().output_width == 1920);
-  CHECK(present.GetFrameSize().output_height == 1200);
-  CHECK(present.GetFrameSize().render_width == 1920);
-  CHECK(present.GetFrameSize().render_height == 1080);
+  CHECK(textures.window == xd3d::Size{1920, 1200});
+  CHECK(textures.GetRenderSize() == xd3d::Size{1920, 1080});
 }
 
-REX_TEST_CASE("a project changes the XD3D frame size", "[gpu]") {
+REX_TEST_CASE("a project changes the XD3D render size, aspect ratio and sample count", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);
   const XD3DTitleImage library;
   renderer.RequireAttach(library);
-  xd3d::PresentManager& present = device.GetPresentManager();
-  // The title fields of the override are not used.
-  device.present_manager->frame_override = xd3d::FrameSizeOptions{.title_width = 1,
-                                                                  .title_height = 1,
-                                                                  .output_width = 1,
-                                                                  .output_height = 1,
-                                                                  .render_width = 2560,
-                                                                  .render_height = 1440,
-                                                                  .sample_count = 0,
-                                                                  .aspect = 2.0f};
+  FrameTextureManager& textures = *device.texture_manager;
+  textures.render_override = xd3d::Size{2560, 1440};
+  device.present_manager->aspect_override = 2.0f;
   Reset(device, 1280, 720);
-  CHECK(present.GetFrameSize().title_width == 1280);
-  CHECK(present.GetFrameSize().output_width == 0);
+  CHECK(textures.title == xd3d::Size{1280, 720});
+  CHECK(textures.GetRenderSize() == xd3d::Size{2560, 1440});
   const rex::u32 frame = CreateSurfaceOf(device, 1280, 720);
   const rex::u32 scene = CreateSurfaceOf(device, 1024, 576);
   CHECK(GetInfo(device, frame).width == 2560);
@@ -1391,15 +1419,114 @@ REX_TEST_CASE("a project changes the XD3D frame size", "[gpu]") {
   CHECK(GetInfo(device, scene).height == 1152);
   CHECK(GetInfo(device, scene).title_width == 1024);
 
-  device.present_manager->frame_override->render_width = 1280;
-  device.present_manager->frame_override->render_height = 720;
-  Swap(device);
-  CHECK(GetInfo(device, scene).width == 2048);
-  CHECK(device.present_manager->presented_aspect == 2.0f);
-  present.ApplyFrameSizeOptions();
+  textures.render_override = xd3d::Size{1280, 720};
   Swap(device);
   CHECK(GetInfo(device, scene).width == 1024);
   CHECK(GetInfo(device, frame).width == 1280);
+  CHECK(device.present_manager->presented_aspect == 2.0f);
+
+  textures.sample_override = 4;
+  Swap(device);
+  CHECK(GetInfo(device, scene).sample_count == 1);
+  textures.RefreshSurfaces();
+  CHECK(GetInfo(device, scene).sample_count == 1);
+  Swap(device);
+  CHECK(GetInfo(device, scene).sample_count == 4);
+  CHECK(GetInfo(device, frame).sample_count == 4);
+}
+
+REX_TEST_CASE("XD3D samples of a small target keep the depth test of a frame surface", "[gpu]") {
+  ScalingRenderDevice device;
+  device.texture_manager->scale = 1.0f;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  SetRuntimeSetting("gpu.xd3d.msaa", "4");
+  Reset(device, 2 * kWidth, 2 * kHeight);
+  PrepareDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 depth =
+      device.GetTextureManager().CreateSurface(2 * kWidth, 2 * kHeight, kDepthFormat, 0, 0);
+  REQUIRE(depth != 0);
+  states.SetDepthStencilSurface(depth);
+  CHECK(GetInfo(device, states.GetRenderTarget(0)).sample_count == 4);
+  CHECK(GetInfo(device, depth).sample_count == 4);
+  rex::xenos::reg::RB_DEPTHCONTROL control{};
+  control.z_enable = 1;
+  control.zfunc = rex::xenos::CompareFunction::kLess;
+  device.GetRegisters()->depth_control = control.value;
+
+  const auto draw = [&] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  };
+  // The draw is at depth 0, which is not less than a cleared depth of 0.
+  device.GetDrawManager().Clear(0, {}, kClearDepth, 0, 0.0, 0, 0);
+  CHECK(CountPixels(device, draw) == 0);
+  device.GetDrawManager().Clear(0, {}, kClearDepth, 0, 1.0, 0, 0);
+  CHECK(CountPixels(device, draw) == kTargetPixels);
+}
+
+REX_TEST_CASE("a project keeps XD3D surface memory from later surfaces", "[gpu]") {
+  FrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  // A surface that takes over released memory keeps its index in the texture table.
+  const auto create_after_release = [&](bool reuses_memory) {
+    device.texture_manager->reuses_memory = reuses_memory;
+    const rex::u32 first = CreateSurfaceOf(device, kWidth, kHeight);
+    xd3d::HostTexture* texture = textures.GetHostTexture(first);
+    REQUIRE(texture);
+    const rex::u32 index = textures.GetTextureIndex(*texture, xd3d::TextureDimension::k2D);
+    REQUIRE(index != 0);
+    device.ReleaseResource(first);
+    Swap(device);
+    const rex::u32 second = CreateSurfaceOf(device, kWidth, kHeight);
+    xd3d::HostTexture* replacement = textures.GetHostTexture(second);
+    REQUIRE(replacement);
+    const bool same = textures.GetTextureIndex(*replacement, xd3d::TextureDimension::k2D) == index;
+    device.ReleaseResource(second);
+    Swap(device);
+    return same;
+  };
+  CHECK_FALSE(create_after_release(false));
+  CHECK(create_after_release(true));
+}
+
+REX_TEST_CASE("a project selects the XD3D frame that the window shows", "[gpu]") {
+  FrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  FramePresentManager& present = *device.present_manager;
+  BindTarget(device);
+  present.other =
+      device.GetTextureManager().CreateHostTexture("picture", {.width = kWidth,
+                                                               .height = kHeight,
+                                                               .format = xd3d::HostFormat::kRGBA8,
+                                                               .render_target = true});
+  REQUIRE(present.other);
+  NoInterrupts interrupts;
+
+  ClearAndSwap(device);
+  present.show = FramePresentManager::Show::kNothing;
+  std::future<void> kept = std::async(std::launch::async, [&device] { ClearAndSwap(device); });
+  CHECK(kept.wait_for(5s) == std::future_status::ready);
+  UnblockSwap(kept, present);
+
+  present.show = FramePresentManager::Show::kOther;
+  std::future<void> shown = std::async(std::launch::async, [&device] { ClearAndSwap(device); });
+  CHECK(shown.wait_for(50ms) == std::future_status::timeout);
+  present.RaiseVBlank(interrupts);
+  CHECK(shown.wait_for(5s) == std::future_status::ready);
+  UnblockSwap(shown, present);
+  CHECK(present.frames == 3);
+
+  // A swap of a title that did not draw shows no frame.
+  Swap(device);
+  CHECK(present.frames == 3);
+  CHECK(present.gamma_calls == 4);
 }
 
 REX_TEST_CASE("an XD3D surface keeps the EDRAM base and the exponent bias of the title", "[gpu]") {
@@ -1428,7 +1555,8 @@ REX_TEST_CASE("an XD3D surface keeps the EDRAM base and the exponent bias of the
 
   device.texture_manager->edram_base = 0;
   device.texture_manager->exponent_bias = 0;
-  device.GetTextureManager().ApplySurfaceOptions();
+  device.GetTextureManager().RefreshSurfaces();
+  Swap(device);
   CHECK(device.texture_manager->edram_base == 720);
   CHECK(device.texture_manager->exponent_bias == -3);
 

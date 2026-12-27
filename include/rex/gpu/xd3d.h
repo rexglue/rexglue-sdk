@@ -21,6 +21,7 @@
 
 #include <rex/assert.h>
 #include <rex/kernel/xd3d.h>
+#include <rex/math.h>
 #include <rex/memory/mapped_ptr.h>
 #include <rex/module.h>
 #include <rex/platform.h>
@@ -91,41 +92,29 @@ struct HostTextureInfo {
   f32 scale_y = 1.0f;       /**< ignores both. */
 };
 
-/** The host properties of a new surface or of a texture that is a render target. */
-struct SurfaceOptions {
-  bool is_texture; /**< True for a texture, which uses only the scale and the host format. */
-  u32 address;     /**< The address of the header, 0 for a surface that is being created. */
-  u32 width;       /**< The size the title requested. */
-  u32 height;
-  u32 depth;       /**< Slices of a volume or layers of an array, else 1. */
-  u32 format;      /**< The format the title requested. */
-  u32 multisample; /**< The multisample type the title requested. */
-  f32 scale_x;
-  f32 scale_y;
-  u32 sample_count;  /**< 1, 2, 4 or 8, reduced to what the host supports. */
-  bool reuse_memory; /**< False gives the surface memory that no later surface uses. */
-  /** Another uncompressed color format can replace a color format. A depth format is fixed. */
-  HostFormat host_format;
-  u32 edram_base;    /**< The first EDRAM tile of a surface, 0 when the title gave none. */
-  i32 exponent_bias; /**< The exponent bias of a color surface, 0 when the title gave none. */
+/** A width and a height in pixels. */
+struct Size {
+  u32 width = 0;
+  u32 height = 0;
+  bool operator==(const Size&) const = default;
 };
 
-/** The size of the title frame, of its host targets and of its picture in the window. */
-struct FrameSizeOptions {
-  u32 title_width; /**< The back buffer of the title. Not changed by OverrideFrameSize. */
-  u32 title_height;
-  /** The window in pixels, 0 with no window. Not changed by OverrideFrameSize. */
-  u32 output_width;
-  u32 output_height;
-  u32 render_width; /**< The host pixels for a target of the title size. */
-  u32 render_height;
+/** A surface, or a texture that is a render target, as the title created it. */
+struct TitleSurfaceInfo {
+  bool is_texture;
+  u32 address; /**< The address of the header, 0 for a surface that is being created. */
+  u32 width;   /**< The size the title requested. */
+  u32 height;
+  u32 format;             /**< The format the title requested. */
+  u32 sample_count;       /**< The count the title requested, 1 for a texture. */
+  HostFormat host_format; /**< The host format that matches the title format. */
+  u32 edram_base;         /**< The first EDRAM tile of a surface, 0 when the title gave none. */
+  i32 exponent_bias;      /**< The exponent bias of a color surface, 0 when the title gave none. */
   /**
-   * 0 keeps the count that the title requests. Another value can give a color target and its depth
-   * surface different counts, and draws and clears then leave out the depth surface.
-   * TextureManager::OverrideSurface can give both one count.
+   * The surface whose partial resolve is the first write to a texture, else null. It is the texture
+   * after that surface was released.
    */
-  u32 sample_count;
-  f32 aspect; /**< Width divided by height of the picture in the window, 0 fills the window. */
+  const HostTexture* resolve_source;
 };
 
 /** The viewport and scissor of a draw in host pixels. */
@@ -240,17 +229,6 @@ struct PipelineRequest {
   xenos::PrimitiveType primitive = xenos::PrimitiveType::kTriangleList;
 };
 
-/** How a frame of the title reaches the window. */
-struct PresentState {
-  HostTexture* source; /**< Null presents no new frame. */
-  f32 left;            /**< The left edge of the source rectangle, from 0 to 1. */
-  f32 top;             /**< The top edge, from 0 to 1. */
-  f32 right;           /**< The right edge, from 0 to 1. */
-  f32 bottom;          /**< The bottom edge, from 0 to 1. */
-  f32 aspect;          /**< Width divided by height, 0 fills the window. Starts as the frame's. */
-  f32 gamma;           /**< Exponent after the gamma ramp of the title. */
-};
-
 /** Bytecode of one shader stage for each host API. */
 struct ShaderBytecode {
   std::span<const u8> d3d12; /**< DXBC or DXIL. One pipeline holds only one of the two. */
@@ -332,8 +310,7 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    *
    * @param other The texture for the dimension, null to remove it.
    */
-  void SetTextureForDimension(HostTexture& texture, TextureDimension dimension,
-                              HostTexture* other) const;
+  void SetTextureForDimension(HostTexture& texture, TextureDimension dimension, HostTexture* other);
 
   /**
    * Returns the index of a texture in the texture table of the shaders, for a constant of the
@@ -343,7 +320,7 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
   u32 GetTextureIndex(HostTexture& texture, TextureDimension dimension);
 
   /** Cancels a pending resolve to a texture of the title. */
-  void DiscardResolve(u32 address) const;
+  void DiscardResolve(u32 address);
 
   /** Reads the texture memory of the title again before the next use. */
   void RefreshTexture(u32 address);
@@ -351,13 +328,21 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
   void EvictTexture(u32 address);
 
   /**
-   * Applies OverrideSurface again to every surface and every texture that is drawn to, after a
-   * setting that it reads changed. A texture that a resolve of a whole surface wrote keeps the
-   * scale of that surface. A texture that got its scale from a partial resolve takes the new scale
-   * of the source, and keeps its scale after the source was released. The contents are copied to
-   * the new size. Depth contents are kept with one sample, stencil contents are not kept.
+   * Returns the host pixels of a surface that has the size of the title frame, 0 before the
+   * renderer computed it. Any thread.
    */
-  void ApplySurfaceOptions();
+  Size GetRenderSize() const;
+  /**
+   * Creates every surface and every texture that is drawn to again at the end of the next swap,
+   * with new results of GetSurfaceScale, GetSurfaceSampleCount and GetSurfaceFormat. Call it after
+   * a value changed that an override of these functions reads. Any thread.
+   *
+   * A texture that a resolve of a whole surface wrote keeps the scale of that surface. A texture
+   * that got its scale from a partial resolve takes the new scale of the source, and keeps its
+   * scale after the source was released. The contents are copied to the new size. Depth contents
+   * are kept with one sample, stencil contents are not kept.
+   */
+  void RefreshSurfaces();
 
   u32 CreateTexture(u32 width, u32 height, u32 depth, u32 levels, u32 usage, u32 format, u32 pool,
                     u32 type) override;
@@ -390,22 +375,42 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
 
  protected:
   /**
-   * Changes the scale, the samples, the memory reuse and the host format of a surface before it is
-   * created, and the scale and the host format of a texture before the first partial resolve or
-   * draw to it. At a resolve the scale starts as the scale of the source, which the base keeps.
-   * Otherwise the base sets the scale to the render size divided by the title size of
-   * PresentManager::GetFrameSize. The base also sets the sample count of the frame size, when it
-   * is not 0, on a surface that has the title size or more than one sample. A resolve of a whole
-   * surface that covers a texture with one level gives the texture the scale of the surface,
-   * without a call. The renderer reduces a scale whose size the host cannot create.
-   */
-  virtual void OverrideSurface(SurfaceOptions& surface);
-  /**
-   * Copies a resolved surface to its texture. A project overrides it to use a pass of its own.
+   * Returns the host pixels of a surface that has the size of the title frame. The base reads
+   * gpu.xd3d.render_size, gpu.resolution_scale_x and gpu.resolution_scale_y. Called on a title
+   * thread when InitializeHardwareDevice or Reset runs and at the end of each swap. Surfaces are
+   * created again when the result changes.
    *
-   * @return False when nothing was copied.
+   * @param title The back buffer of the title.
+   * @param window The window after its size stopped changing, 0 with no window.
    */
-  virtual bool CopyResolve(const ResolveCopy& copy);
+  virtual Size ComputeRenderSize(Size title, Size window);
+  /**
+   * Returns the host pixels for each pixel of the title. The base returns the scale of
+   * resolve_source when there is one, else the render size divided by the size of the title frame.
+   * Called before a surface is created, before the first partial resolve or draw to a texture, and
+   * for both after the render size changed or RefreshSurfaces. A resolve of a whole surface that
+   * covers a texture with one level gives the texture the scale of the surface, without a call.
+   * The renderer reduces a scale whose size the host cannot create.
+   */
+  virtual Vec2 GetSurfaceScale(const TitleSurfaceInfo& surface);
+  /**
+   * Returns the samples of a surface, which the renderer reduces to what the host supports. The
+   * base returns gpu.xd3d.msaa when it is not 0, else the count of the title. A change of the
+   * setting takes effect at the end of the next swap. Not called for a texture.
+   */
+  virtual u32 GetSurfaceSampleCount(const TitleSurfaceInfo& surface);
+  /**
+   * Returns the host format. The base returns surface.host_format. Another uncompressed color
+   * format can replace a color format. A depth format is fixed.
+   */
+  virtual HostFormat GetSurfaceFormat(const TitleSurfaceInfo& surface);
+  /**
+   * Returns false for a surface whose host memory no later surface may use. The base returns
+   * true. Called before a surface is created. Not called for a texture.
+   */
+  virtual bool ReuseSurfaceMemory(const TitleSurfaceInfo& surface);
+  /** Copies a resolved surface to its texture. A project overrides it to use a pass of its own. */
+  virtual void CopyResolve(const ResolveCopy& copy);
 
  private:
   friend class BufferManager;
@@ -481,7 +486,7 @@ class REX_GPU_XD3D_API ShaderManager : public kernel::xd3d::ShaderManager {
    * Uses other bytecode for a vertex or pixel shader of the title. The bytes stay valid until the
    * title ends. Call before the title creates the shader.
    */
-  void SwapShader(u64 hash, const ShaderBytecode& shader);
+  void ReplaceShader(u64 hash, const ShaderBytecode& shader);
 
   /**
    * Creates a shader of the project that the title can set.
@@ -727,15 +732,7 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
   RenderDevice& GetRenderDevice() const;
 
   /** Returns the size of the window in pixels, 0 while there is no window. Any thread. */
-  u32 GetOutputWidth() const;
-  u32 GetOutputHeight() const;
-
-  /** Returns the sizes in use. Any thread. */
-  FrameSizeOptions GetFrameSize() const;
-  /**
-   * Applies OverrideFrameSize and OverrideSurface again at the end of the next swap. Any thread.
-   */
-  void ApplyFrameSizeOptions();
+  Size GetOutputSize() const;
 
   i32 Swap(u32 texture, u32 scaler) override;
   void Present() override;
@@ -748,18 +745,29 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
   void OnDetachTitle() override;
 
  protected:
-  /** Changes how a frame is presented. Called for each swap on the thread that swaps. */
-  virtual void OverridePresentState(PresentState& present);
   /**
-   * Changes the render size, the sample count and the aspect ratio. Called on a title thread
-   * when InitializeHardwareDevice or Reset runs, and at the end of a swap after the window, a
-   * setting of the frame size or ApplyFrameSizeOptions changed it.
+   * Returns width divided by height of the picture in the window, empty for a picture that fills
+   * the window. The base reads gpu.xd3d.present_aspect. Called for each swap on the thread that
+   * swaps. With gpu.xd3d.render_size at window, the base ComputeRenderSize calls it too, on the
+   * thread that ComputeRenderSize runs on.
    */
-  virtual void OverrideFrameSize(FrameSizeOptions& size);
+  virtual std::optional<f32> GetPictureAspect();
+  /**
+   * Returns the exponent that the renderer applies after the gamma ramp of the title. The base
+   * returns 1. Called for each swap.
+   */
+  virtual f32 GetPictureGamma();
+  /**
+   * Shows a frame in the window. The base copies the whole texture. An override calls the base
+   * with another texture, or returns without the call to keep the last picture. The base can be
+   * called once in each swap. Called for each swap of a title that drew.
+   */
+  virtual void ShowFrame(HostTexture& frame);
   /**
    * Waits until the title may continue after a swap. The base waits for the vertical blanks of the
    * presentation interval. Called on the thread that swaps, for each swap that shows a frame and
-   * for each swap on a lost device.
+   * for each swap on a lost device. SynchronizeToPresentationInterval waits on the time of the
+   * base method.
    */
   virtual void WaitAfterSwap();
 
@@ -809,9 +817,9 @@ class REX_GPU_XD3D_API RenderDevice : public kernel::xd3d::Device {
    * Returns the milliseconds the GPU worked on the commands of the last completed title frame,
    * without the present to the window. The first call starts the measurement. Any thread.
    *
-   * @return The time, 0 until a frame was measured or when the device has no timestamps.
+   * @return The time, empty until a frame was measured or when the device has no timestamps.
    */
-  f64 GetGPUFrameTime() const;
+  std::optional<f64> GetGPUFrameTime() const;
 
   /** True when the host API is Vulkan. Valid after the driver started. */
   bool IsVulkan() const;
@@ -887,4 +895,10 @@ class DeviceModule : public Module {
   DeviceType device_;
 };
 
+/** Returns the render device of the loaded title, null without a title or with another driver. */
+REX_GPU_XD3D_API RenderDevice* GetTitleRenderDevice();
+
 }  // namespace rex::gpu::xd3d
+
+/** The render device of the loaded title. */
+#define REX_XD3D_RENDER_DEVICE() ::rex::gpu::xd3d::GetTitleRenderDevice()

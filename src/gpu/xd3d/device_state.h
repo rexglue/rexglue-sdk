@@ -63,28 +63,11 @@ class XD3DSettings : public SettingOwner {
               "Render size of a frame. title is the back buffer of the title, window follows the "
               "window, and WxH is a fixed size such as 1920x1080. gpu.resolution_scale_x and y "
               "multiply it");
-  REX_SETTING(i32, msaa, 0,
-              "Samples of the frame surfaces and of multisampled surfaces, 0 for the count of "
-              "the title. Draws and clears leave out a depth surface whose sample count differs "
-              "from the count of the color target",
+  REX_SETTING(i32, msaa, 0, "Samples of every surface, 0 for the count of the title",
               Allowed("0", "1", "2", "4", "8"));
   REX_SETTING(std::string, present_aspect, "",
               "Aspect ratio of the picture, as W:H. Empty for the ratio of the video mode, "
               "stretch to fill the window");
-};
-
-// What the frame size was computed from.
-struct FrameSizeInputs {
-  u32 title_width = 0;
-  u32 title_height = 0;
-  u32 output_width = 0;
-  u32 output_height = 0;
-  i32 scale_x = 1;
-  i32 scale_y = 1;
-  i32 msaa = 0;
-  std::string render_size;
-  std::string present_aspect;
-  bool operator==(const FrameSizeInputs&) const = default;
 };
 
 struct HostTextureBase : NonCopyable {
@@ -400,7 +383,7 @@ struct TextureManager::Impl {
   bool FollowSourceScale(HostTexture& destination, const HostTexture& source);
   void RecreateWithContents(HostTexture& texture, f32 scale_x, f32 scale_y, HostFormat format,
                             u32 sample_count);
-  bool scale_from_source = false;  // true while OverrideSurface runs with the scale of a source
+  void RecreateSurfaces();
   void DestroyIdleSurfaces() const;
   void PrepareForSampling(HostTexture& texture);
   void PrepareForRendering(HostTexture& target);
@@ -556,21 +539,24 @@ struct PresentManager::Impl {
   DataPtr<OverlayData> overlay;
 
   // Under the renderer mutex.
-  std::optional<FrameSizeInputs> frame_inputs;
-  u32 swapped_width = 0;  // the first swapped texture, for a title without a back buffer size
-  u32 swapped_height = 0;
-  u32 pending_width = 0;  // a window size that is not used yet
-  u32 pending_height = 0;
+  bool frame_size_computed = false;
+  i32 msaa = 0;
+  Size used_window;     // the window size that ComputeRenderSize gets
+  Size pending_window;  // a window size that is not used yet
   std::chrono::steady_clock::time_point pending_since;
+  Size swapped;  // the first swapped texture, for a title without a back buffer size
+  std::string reported_render_size;  // the last value of a setting that was logged as invalid
+  std::string reported_present_aspect;
 
-  std::atomic<bool> frame_size_requested{false};
-  mutable std::mutex frame_size_mutex;  // a leaf lock
-  FrameSizeOptions frame_size{};
+  std::atomic<bool> surfaces_requested{false};
+  mutable std::mutex frame_size_mutex;  // a leaf lock, for the two sizes
+  Size title_size;
+  Size render_size;
 
   // Both need the renderer mutex.
   void UpdateFrameSize(bool at_swap);
   // Computes the frame size when nothing computed it yet.
-  FrameSizeOptions GetSurfaceFrameSize();
+  void EnsureFrameSize();
   void ResetFrameSize();
 
   [[nodiscard]] Result<void> SetSurface(const NativeWindow& window);

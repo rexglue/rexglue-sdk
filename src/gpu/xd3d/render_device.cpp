@@ -392,8 +392,12 @@ void RenderDevice::EndGPUEvent() {
   impl.open_events.pop_back();
 }
 
-f64 RenderDevice::GetGPUFrameTime() const {
-  return GetImpl().frame_timer.GetMilliseconds();
+std::optional<f64> RenderDevice::GetGPUFrameTime() const {
+  const f64 milliseconds = GetImpl().frame_timer.GetMilliseconds();
+  if (milliseconds == 0.0) {
+    return std::nullopt;
+  }
+  return milliseconds;
 }
 
 bool RenderDevice::IsVulkan() const {
@@ -645,6 +649,10 @@ void RenderDevice::OnDetachTitle() {
   impl.frame_timer.Reset();
   impl.heap.reset();
   impl.frames.DestroyCompleted();
+}
+
+RenderDevice* GetTitleRenderDevice() {
+  return dynamic_cast<RenderDevice*>(kernel::xd3d::GetTitleDevice());
 }
 
 }  // namespace rex::gpu::xd3d

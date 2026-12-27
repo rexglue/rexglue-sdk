@@ -293,29 +293,29 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
   return 0;
 }
 
-bool TextureManager::CopyResolve(const ResolveCopy& copy) {
+void TextureManager::CopyResolve(const ResolveCopy& copy) {
   auto& render = GetRenderDevice().GetImpl();
   std::lock_guard lock(render.mutex);
   if (!render.IsRunning() || copy.source == nullptr || copy.destination == nullptr) {
-    return false;
+    return;
   }
   HostTexture& from = *copy.source;
   HostTexture& to = *copy.destination;
   if (from.texture == nullptr || to.texture == nullptr) {
-    return false;
+    return;
   }
   if (to.info.sample_count != 1 || to.info.dimension == TextureDimension::k3D) {
     REXGPU_WARN_FIRST(4, "A resolve to a multisample or volume texture is not supported");
-    return false;
+    return;
   }
   const bool depth = IsDepth(from.info.format);
   if (depth != IsDepth(to.info.format)) {
     REXGPU_WARN_FIRST(1, "A resolve between a depth and a color format is not supported");
-    return false;
+    return;
   }
   CommandList* list = render.GetCommandList();
   if (list == nullptr) {
-    return false;
+    return;
   }
   // A copy to one subresource leaves the other levels and layers undefined.
   if (to.content_undefined && (to.volume || to.info.levels > 1 || GetLayerCount(to.info) > 1)) {
@@ -339,7 +339,6 @@ bool TextureManager::CopyResolve(const ResolveCopy& copy) {
                       same_scale && fits && copy.color_scale == 1.0f && !copy.clamp_color &&
                       (!depth || whole);
 
-  bool copied = true;
   if (direct) {
     list->Transition(from, kStateCopySource);
     list->Transition(to, kStateCopyDestination);
@@ -372,16 +371,15 @@ bool TextureManager::CopyResolve(const ResolveCopy& copy) {
     if (to.attachment == nullptr) {
       REXGPU_WARN_FIRST(
           4, "The resolve is skipped, its destination texture cannot be a render target");
-      return false;
+      return;
     }
     list->Transition(from, kStateShaderRead);
     auto& draw = GetRenderDevice().GetDrawManager().GetImpl();
-    copied = draw.RunCopyPass(*list, copy);
+    draw.RunCopyPass(*list, copy);
     draw.MarkAllDirty();
   }
   to.content_undefined = false;
   list->Transition(to, kStateShaderRead);
-  return copied;
 }
 
 }  // namespace rex::gpu::xd3d

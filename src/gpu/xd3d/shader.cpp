@@ -165,7 +165,7 @@ ShaderManager::ShaderManager(RenderDevice& device)
 
 ShaderManager::~ShaderManager() = default;
 
-void ShaderManager::SwapShader(u64 hash, const ShaderBytecode& shader) {
+void ShaderManager::ReplaceShader(u64 hash, const ShaderBytecode& shader) {
   Impl& impl = GetImpl();
   if (impl.shaders == nullptr) {
     return;
