@@ -2000,7 +2000,7 @@ REX_TEST_CASE("an XD3D resolve reads the samples that its flags select", "[gpu]"
     states.SetRenderTarget(0, surface);
     device.GetTextureManager().Resolve(fragments << 4, {}, texture, {}, 0, 0, {}, 1.0, 0, 0);
     states.SetRenderTarget(0, target);
-    states.SetTexture(0, texture);
+    states.SetTexture(0, texture, 0);
     return CountTargetPixels(device);
   };
   CHECK(count_white_pixels(1) == kTargetPixels);
@@ -3020,7 +3020,7 @@ REX_TEST_CASE("an XD3D surface starts with the content of the last surface at it
     states.SetRenderTarget(0, surface);
     ResolveTarget(device, texture);
     states.SetRenderTarget(0, target);
-    states.SetTexture(0, texture);
+    states.SetTexture(0, texture, 0);
     return CountTargetPixels(device);
   };
   const rex::Result<rex::u32> parameters =
@@ -3311,7 +3311,7 @@ REX_TEST_CASE("the XD3D renderer samples a texture with gamma components as line
   // The value 160 is 0.63 before the curve and 0.35 after it.
   constexpr rex::u8 kValue = 160;
   const auto count_pixels = [&](rex::u32 format) {
-    device.GetStateManager().SetTexture(0, CreateFilledTexture(device, format, kValue));
+    device.GetStateManager().SetTexture(0, CreateFilledTexture(device, format, kValue), 0);
     return CountTargetPixels(device);
   };
 
@@ -3343,7 +3343,7 @@ REX_TEST_CASE("a resolve of an XD3D gamma surface to a gamma texture keeps the l
     device.GetDrawManager().Clear(0, {}, kClearTarget, 0xA0A0A0A0, 1.0, 0, 0);
     ResolveTarget(device, texture);
     states.SetRenderTarget(0, target);
-    states.SetTexture(0, texture);
+    states.SetTexture(0, texture, 0);
     return CountTargetPixels(device);
   };
 
@@ -3361,7 +3361,7 @@ REX_TEST_CASE("an XD3D texture of a packed color format has the components of it
   SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
   const auto count_pixels = [&](rex::xenos::TextureFormat format, rex::u8 value) {
     device.GetStateManager().SetTexture(
-        0, CreateFilledTexture(device, static_cast<rex::u32>(format) | kColorSwizzle, value));
+        0, CreateFilledTexture(device, static_cast<rex::u32>(format) | kColorSwizzle, value), 0);
     return CountTargetPixels(device);
   };
   using Format = rex::xenos::TextureFormat;
@@ -3388,7 +3388,7 @@ REX_TEST_CASE("an XD3D texture takes the sign modes and the swizzle that the tit
   auto* header =
       device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::TextureHeader*>(texture);
   const auto count_pixels = [&] {
-    device.GetStateManager().SetTexture(0, texture);
+    device.GetStateManager().SetTexture(0, texture, 0);
     return CountTargetPixels(device);
   };
   CHECK(count_pixels() == kTargetPixels);
@@ -3419,7 +3419,7 @@ REX_TEST_CASE("an XD3D depth texture has its depth in every component that the s
     const rex::u32 texture =
         device.GetTextureManager().CreateTexture(kWidth, kHeight, 1, 1, 0, format, 0, kTextureType);
     REQUIRE(texture != 0);
-    device.GetStateManager().SetTexture(0, texture);
+    device.GetStateManager().SetTexture(0, texture, 0);
     return CountTargetPixels(device);
   };
 
@@ -3438,7 +3438,7 @@ REX_TEST_CASE("a read only lock of an XD3D texture keeps the content of a resolv
   device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFFFFFFFF, 1.0, 0, 0);
   const rex::u32 texture = CreateColorTexture(device);
   ResolveTarget(device, texture);
-  device.GetStateManager().SetTexture(0, texture);
+  device.GetStateManager().SetTexture(0, texture, 0);
 
   constexpr rex::u32 kReadOnly = 0x10;
   const auto lock = [&](rex::u32 flags) {
@@ -3475,7 +3475,7 @@ REX_TEST_CASE("an XD3D texture has the texels written between two nested unlocks
   std::memset(device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits), 0xFF,
               static_cast<size_t>(rex::i32{rect.pitch}) * kHeight);
   device.UnlockDeviceResource(texture, 0, 0);
-  device.GetStateManager().SetTexture(0, texture);
+  device.GetStateManager().SetTexture(0, texture, 0);
   CHECK(CountTargetPixels(device) == kTargetPixels);
 }
 
