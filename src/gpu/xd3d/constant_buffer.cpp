@@ -178,8 +178,7 @@ void WriteConstant(std::vector<std::byte>& block, u32 offset, const T& value) {
 void CopyFloats(u32* destination, const be_f32* source, u32 count) {
   const auto* words = reinterpret_cast<const u32*>(source);
   for (u32 i = 0; i < count; ++i) {
-    const u32 value = rex::byte_swap(words[i]);
-    destination[i] = (value & 0x7FFFFFFFu) > 0x7F800000u ? 0u : value;
+    destination[i] = rex::byte_swap(words[i]);
   }
 }
 

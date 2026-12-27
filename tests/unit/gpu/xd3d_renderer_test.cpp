@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -87,6 +88,7 @@ constexpr rex::u64 kTargetPixels = rex::u64{kWidth} * kHeight;
 constexpr rex::u32 kClearTarget = 1;
 constexpr rex::u32 kImmediate = 0x80000000;
 constexpr bool kD3D12 = REX_PLATFORM_WIN32;
+constexpr rex::u32 kConstantNaN = 0x7FC12345;
 constexpr std::array<rex::f32, 8> kTargetStrip{-2.0f, 2.0f, 2.0f, 2.0f, -2.0f, -2.0f, 2.0f, -2.0f};
 
 // A zstd frame with one stored block, which holds the encoded header of an empty SPIR-V module.
@@ -237,6 +239,7 @@ class DrawShaders {
     constexpr rex::u64 kBlueTexelHash = 4;
     constexpr rex::u64 kSecondRowTexelHash = 5;
     constexpr rex::u64 kFarVertexHash = 6;
+    constexpr rex::u64 kNaNConstantHash = 7;
     constexpr rex::u64 kEqualTexelHash = 8;
     const rex::test::TempFolder work{"rex_xd3d_shaders_"};
     rexglue::cli::BuildInput input;
@@ -284,6 +287,28 @@ float4 main() : SV_Target0
     return float4(1, 1, 1, 1);
 }
 )";
+    const std::string constant_text =
+        "#ifdef __spirv__\n"
+        "struct PushConstants { uint64_t vertex; uint64_t pixel; uint64_t shared_block; };\n"
+        "[[vk::push_constant]] ConstantBuffer<PushConstants> g_PushConstants;\n"
+        "#define CONSTANT_BITS vk::RawBufferLoad<uint>(g_PushConstants.pixel)\n"
+        "#else\n"
+        "cbuffer PixelConstants : register(" +
+        layout_.pixel_constants.cbuffer_register + R"()
+{
+    uint CONSTANT_BITS;
+};
+#endif
+float4 main() : SV_Target0
+{
+    if (CONSTANT_BITS != )" +
+        std::to_string(kConstantNaN) + R"(u)
+    {
+        discard;
+    }
+    return float4(1, 1, 1, 1);
+}
+)";
     const std::string equal_texel_text = texture_text + R"(
 float4 main(float4 position : SV_Position) : SV_Target0
 {
@@ -323,6 +348,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
          .name = "second_row_texel",
          .type = ShaderContainerType::kPixel,
          .text = "#define ROW 1\n#define CONDITION texel.z > 0.5\n" + texel_text},
+        {.hash = kNaNConstantHash,
+         .name = "nan_constant",
+         .type = ShaderContainerType::kPixel,
+         .text = constant_text},
         {.hash = kEqualTexelHash,
          .name = "equal_texel",
          .type = ShaderContainerType::kPixel,
@@ -361,6 +390,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
          : shader.hash == kPixelHash          ? pixel_
          : shader.hash == kBlueTexelHash      ? blue_texel_
          : shader.hash == kSecondRowTexelHash ? second_row_texel_
+         : shader.hash == kNaNConstantHash    ? nan_constant_
          : shader.hash == kNegativeTexelHash  ? negative_texel_
                                               : equal_texel_) = std::move(shader);
       }
@@ -426,6 +456,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
   xd3d::ShaderBytecode GetSecondRowTexelShader() const {
     return {.d3d12 = second_row_texel_.dxil, .vulkan = second_row_texel_.spirv};
   }
+  /** Discards every pixel unless component x of pixel constant 0 has the bits of kConstantNaN. */
+  xd3d::ShaderBytecode GetNaNConstantShader() const {
+    return {.d3d12 = nan_constant_.dxil, .vulkan = nan_constant_.spirv};
+  }
 
  private:
   const rex::xenos::ShaderBindingLayout layout_ = rex::xenos::MakeXD3DLayout();
@@ -441,6 +475,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
   rexglue::cli::CompiledShader blue_texel_;
   rexglue::cli::CompiledShader equal_texel_;
   rexglue::cli::CompiledShader second_row_texel_;
+  rexglue::cli::CompiledShader nan_constant_;
 };
 
 const DrawShaders& GetDrawShaders() {
@@ -2198,6 +2233,28 @@ REX_TEST_CASE("an XD3D user clip plane that only culls removes whole primitives"
   CHECK(CountTargetPixels(device) == kTargetPixels);
   set_plane({1.0f, 0.0f, 0.0f, -3.0f});
   CHECK(CountTargetPixels(device) == 0);
+}
+
+REX_TEST_CASE("an XD3D shader reads the NaN that the title wrote to a float constant", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetNaNConstantShader());
+  kernel_xd3d::DeviceConstants* constants = device.GetConstants();
+  rex::be_u64* masks = device.GetDirtyMasks();
+  REQUIRE(constants);
+  REQUIRE(masks);
+  constexpr rex::u32 kPixelMask = 1;
+  const auto count_pixels = [&](rex::u32 bits) {
+    constants->pixel_floats[0][0] = std::bit_cast<rex::f32>(bits);
+    masks[kPixelMask] = ~rex::u64{0};
+    return CountTargetPixels(device);
+  };
+  CHECK(count_pixels(kConstantNaN) == kTargetPixels);
+  CHECK(count_pixels(0) == 0);
+  CHECK(count_pixels(kConstantNaN) == kTargetPixels);
 }
 
 REX_TEST_CASE("the title viewport and scissor clip an XD3D draw without the viewport transform",
