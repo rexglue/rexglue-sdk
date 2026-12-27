@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <format>
 #include <span>
@@ -289,6 +290,84 @@ u32 DrawCoverage(bool writes_size, const CoverageDraw& draw) {
   return covered;
 }
 
+/** The pixels of the targets of DrawTargets, one pixel for each draw. */
+struct TargetPixels {
+  /** Each color target, with the bits of the pixel of each draw. */
+  std::vector<std::vector<Bits4>> colors;
+  /** The depth of the pixel of each draw, or empty. */
+  std::vector<rex::f32> depth;
+};
+
+/**
+ * Draws one point for each draw with a translated pixel shader in exact math, each on a pixel of
+ * its own of one row.
+ *
+ * @param program The pixel shader.
+ * @param pixel_outputs The output mask of its container.
+ * @param constants The pixel constants of each draw.
+ * @param color_target_count The color targets of the pass.
+ * @param has_depth True for a pass with a depth target.
+ */
+TargetPixels DrawTargets(const Program& program, u32 pixel_outputs,
+                         std::span<const std::vector<Float4>> constants, u32 color_target_count,
+                         bool has_depth) {
+  rex::xenos::ShaderBindingLayout layout = shader_test::MakeTestLayout();
+  layout.accuracy.pixel_math = rex::xenos::Accuracy::kExact;
+  rex::test::HLSLMetalDevice device(layout);
+  rex::test::HLSLMetalCompiler compiler(layout);
+  shader_test::Fixture vertex_fixture;
+  vertex_fixture.elements = {{rex::xenos::ShaderUsage::kPosition, 0, 1}};
+  shader_test::VtxFetchFields fetch;
+  fetch.destination = 1;
+  Program vertex_program;
+  vertex_program.AddBody(fetch);
+  vertex_program.AddBody(rex::test::MakeMove(62, true, 1, true));
+  vertex_program.Add(shader_test::Exec(0, 2, shader_test::Sequence({true, false}), true));
+  const std::vector<rex::u8> vertex_library =
+      compiler.Compile(rex::test::TranslateHLSL(vertex_program, vertex_fixture, layout),
+                       ShaderContainerType::kVertex);
+  shader_test::Fixture pixel_fixture;
+  pixel_fixture.vertex = false;
+  pixel_fixture.pixel_outputs = pixel_outputs;
+  const std::vector<rex::u8> pixel_library = compiler.Compile(
+      rex::test::TranslateHLSL(program, pixel_fixture, layout), ShaderContainerType::kPixel);
+
+  const u32 count = static_cast<u32>(constants.size());
+  std::vector<Float4> positions(count);
+  for (u32 i = 0; i < count; ++i) {
+    positions[i] = {
+        (2.0f * (static_cast<rex::f32>(i) + 0.5f)) / static_cast<rex::f32>(count) - 1.0f, 0.0f,
+        0.0f, 1.0f};
+  }
+  rex::test::HLSLVertexInput input;
+  input.bytes.resize(sizeof(Float4) * positions.size());
+  std::memcpy(input.bytes.data(), positions.data(), input.bytes.size());
+  rex::test::HLSLSharedConstants shared(layout);
+  shared.Set("g_AlphaTestFunction", u32{7});
+  shared.Set("g_VertexIndexMax", u32{0xFFFFFF});
+  shared.Set("g_PointSize", rex::test::kOnePixelPointSize);
+
+  rex::test::HLSLRun run;
+  run.vertex_shader = vertex_library;
+  run.pixel_shader = pixel_library;
+  run.vertex_inputs.push_back(std::move(input));
+  for (u32 i = 0; i < count; ++i) {
+    rex::test::HLSLDraw& entry = run.draws.emplace_back();
+    entry.pixel_constants = constants[i];
+    entry.shared_constants = shared.GetBytes();
+    entry.first_vertex = i;
+  }
+  rex::test::HLSLMetalTargets targets =
+      device.RunTargets(run, count, 1, color_target_count, has_depth);
+  TargetPixels pixels;
+  for (const std::vector<Float4>& color : targets.colors) {
+    std::vector<Bits4>& bits = pixels.colors.emplace_back(count);
+    std::ranges::transform(color, bits.begin(), GetBits);
+  }
+  pixels.depth = std::move(targets.depth);
+  return pixels;
+}
+
 }  // namespace
 
 REX_TEST_CASE("The point function of a Metal vertex shader gives a point its size",
@@ -438,5 +517,88 @@ REX_TEST_CASE("The exact operations of a Metal library give the console bits in 
     INFO(misses);
     CHECK(total == records.count);
     CHECK(matched == total);
+  }
+}
+
+REX_TEST_CASE("A Metal pixel function writes every color target of its output mask",
+              "[gpu][hlsl][metal]") {
+  const std::vector<Bits4> records = rex::test::MakeBitPatternRecords();
+  // Draw i gives target n the record i + 5 * n.
+  std::vector<std::vector<Float4>> constants(records.size());
+  for (size_t i = 0; i < records.size(); ++i) {
+    for (size_t target = 0; target < 4; ++target) {
+      constants[i].push_back(FromBits(records[(i + 5 * target) % records.size()]));
+    }
+  }
+  const auto make_program = [](u32 pixel_outputs) {
+    std::vector<Alu> moves;
+    for (u32 target = 0; target < 4; ++target) {
+      if (pixel_outputs & (1u << target)) {
+        moves.push_back(rex::test::MakeMove(target, true, target, false));
+      }
+    }
+    Program program;
+    rex::test::AddEndingExecs(program, moves);
+    return program;
+  };
+  const auto check = [&](const TargetPixels& pixels, u32 target) {
+    REQUIRE(target < pixels.colors.size());
+    for (size_t i = 0; i < records.size(); ++i) {
+      CAPTURE(target, i);
+      CHECK(pixels.colors[target][i] == records[(i + 5 * target) % records.size()]);
+    }
+  };
+
+  constexpr u32 kEveryColor = 0b1111;
+  const TargetPixels every =
+      DrawTargets(make_program(kEveryColor), kEveryColor, constants, 4, false);
+  for (u32 target = 0; target < 4; ++target) {
+    check(every, target);
+  }
+  // A shader with two of the four outputs, in a pass with four targets.
+  constexpr u32 kTwoColors = 0b0101;
+  const TargetPixels two = DrawTargets(make_program(kTwoColors), kTwoColors, constants, 4, false);
+  check(two, 0);
+  check(two, 2);
+  // A shader with four outputs in a pass with one target.
+  check(DrawTargets(make_program(kEveryColor), kEveryColor, constants, 1, false), 0);
+}
+
+REX_TEST_CASE("A Metal pixel function writes its depth, and a killed pixel keeps the targets",
+              "[gpu][hlsl][metal]") {
+  constexpr u32 kExportDepth = 61;
+  constexpr rex::f32 kDepths[] = {0.0f, 0.25f, 0.5f, 1.0f, 0.123456f, 0.9999999f, 1.0e-30f};
+  constexpr u32 kPixelOutputs = rex::xenos::kPixelOutputColor0 | rex::xenos::kPixelOutputDepth;
+  // Constant 0 is the color, component x of constant 1 kills the pixel when it is above 0, and
+  // component x of constant 2 is the depth.
+  const Alu instructions[] = {
+      rex::test::ToRegister(rex::test::MakeConstantScalar(shader_test::AluScalarOpcode::kKillsGt, 1,
+                                                          shader_test::kX, shader_test::kX),
+                            1),
+      rex::test::MakeMove(0, true, 0, false),
+      rex::test::MakeMove(kExportDepth, true, 2, false, 0b0001)};
+  Program program;
+  rex::test::AddEndingExecs(program, instructions);
+  std::vector<std::vector<Float4>> constants;
+  for (const bool is_killed : {false, true}) {
+    for (const rex::f32 depth : kDepths) {
+      constants.push_back({{1.0f, 2.0f, 3.0f, 4.0f},
+                           {is_killed ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f},
+                           {depth, 0.0f, 0.0f, 0.0f}});
+    }
+  }
+  const Bits4 color = GetBits(Float4{1.0f, 2.0f, 3.0f, 4.0f});
+  const Bits4 not_written = GetBits(Float4{rex::test::kHLSLClearValue, rex::test::kHLSLClearValue,
+                                           rex::test::kHLSLClearValue, rex::test::kHLSLClearValue});
+
+  const TargetPixels pixels = DrawTargets(program, kPixelOutputs, constants, 1, true);
+  REQUIRE(pixels.depth.size() == constants.size());
+  for (size_t i = 0; i < constants.size(); ++i) {
+    CAPTURE(i);
+    const bool is_killed = i >= std::size(kDepths);
+    CHECK(pixels.colors[0][i] == (is_killed ? not_written : color));
+    CHECK(std::bit_cast<u32>(pixels.depth[i]) ==
+          std::bit_cast<u32>(is_killed ? rex::test::kMetalClearDepth
+                                       : kDepths[i % std::size(kDepths)]));
   }
 }

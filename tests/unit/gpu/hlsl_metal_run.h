@@ -476,6 +476,12 @@ struct MetalDrawRun {
   rex::u32 height = 1;
   /** The value of every component of a pixel that no draw wrote. */
   rex::f32 clear_value = 0.0f;
+  /** The RGBA32Float targets, 1 to 4, which take the color outputs from 0. */
+  rex::u32 color_target_count = 1;
+  /** The run has a Depth32Float target, which takes the depth of every pixel a draw writes. */
+  bool has_depth = false;
+  /** The depth of a pixel that no draw wrote. */
+  rex::f32 clear_depth = 1.0f;
 };
 
 /** What RunMetalDraws read back. */
@@ -484,13 +490,15 @@ struct MetalDrawResult {
   bool is_unsupported = false;
   /** What failed, or empty. */
   std::string error;
-  /** The four floats of every pixel of the RGBA32Float target, by y and then x. */
-  std::vector<rex::f32> pixels;
+  /** For each color target, the four floats of every pixel, by y and then x. */
+  std::vector<std::vector<rex::f32>> colors;
+  /** The depth of every pixel of a run with a depth target, by y and then x. */
+  std::vector<rex::f32> depth;
 };
 
 /**
- * Draws every draw of a run into one RGBA32Float target on the default Metal device and reads the
- * target back. The pipeline names the primitive topology class of its draws. Vertex buffers take
+ * Draws every draw of a run into its targets on the default Metal device and reads the targets
+ * back. The pipeline names the primitive topology class of its draws. Vertex buffers take
  * the buffer indexes from 30 down. Each heap is a buffer with every element of its array, which
  * holds the resource id of a view or of a sampler at its descriptor index and is bound at its index
  * in both stages. On a host other than an Apple one the result is unsupported.
@@ -532,6 +540,17 @@ inline MetalFilterPrecision MeasureMetalFilterPrecision() {
 }
 #endif
 
+/** The targets of a run of HLSLMetalDevice::RunTargets. */
+struct HLSLMetalTargets {
+  /** Each color target, by y and then x. A pixel no draw wrote holds kHLSLClearValue. */
+  std::vector<std::vector<Float4>> colors;
+  /** The depth target, or empty. A pixel no draw wrote holds kMetalClearDepth. */
+  std::vector<rex::f32> depth;
+};
+
+/** The depth of a pixel of a depth target that no draw wrote. */
+inline constexpr rex::f32 kMetalClearDepth = 0.75f;
+
 /**
  * The Metal device of the machine with the bindings of the reference shader header. It draws pixel
  * runs with float vertex inputs, textures and samplers.
@@ -565,6 +584,22 @@ class HLSLMetalDevice {
    *     kHLSLClearValue.
    */
   std::vector<Float4> RunPixels(const HLSLRun& run, rex::u32 width, rex::u32 height) {
+    return std::move(RunTargets(run, width, height, 1, false).colors[0]);
+  }
+
+  /**
+   * Draws every draw into color targets and a depth target of width by height pixels, as RunPixels
+   * does into one target.
+   *
+   * @param run The Metal libraries of both stages, the vertex inputs, the textures and the draws.
+   * @param color_target_count The RGBA32Float targets, 1 to 4.
+   * @param has_depth True for a Depth32Float target that every written pixel replaces.
+   * @return Every target.
+   */
+  HLSLMetalTargets RunTargets(const HLSLRun& run, rex::u32 width, rex::u32 height,
+                              rex::u32 color_target_count, bool has_depth) {
+    REQUIRE(color_target_count >= 1);
+    REQUIRE(color_target_count <= 4);
     REQUIRE(IsMetalLibrary(run.vertex_shader));
     REQUIRE(IsMetalLibrary(run.pixel_shader));
     REQUIRE(!run.draws.empty());
@@ -636,6 +671,9 @@ class HLSLMetalDevice {
     metal.width = width;
     metal.height = height;
     metal.clear_value = kHLSLClearValue;
+    metal.color_target_count = color_target_count;
+    metal.has_depth = has_depth;
+    metal.clear_depth = kMetalClearDepth;
 
     MetalDrawResult result = RunMetalDraws(metal);
     if (result.is_unsupported) {
@@ -643,10 +681,16 @@ class HLSLMetalDevice {
     }
     INFO(result.error);
     REQUIRE(result.error.empty());
-    REQUIRE(result.pixels.size() == size_t{4} * width * height);
-    std::vector<Float4> pixels(size_t{width} * height);
-    std::memcpy(pixels.data(), result.pixels.data(), sizeof(Float4) * pixels.size());
-    return pixels;
+    REQUIRE(result.colors.size() == color_target_count);
+    REQUIRE(result.depth.size() == (has_depth ? size_t{width} * height : 0));
+    HLSLMetalTargets targets;
+    for (const std::vector<rex::f32>& color : result.colors) {
+      REQUIRE(color.size() == size_t{4} * width * height);
+      std::vector<Float4>& pixels = targets.colors.emplace_back(size_t{width} * height);
+      std::memcpy(pixels.data(), color.data(), sizeof(Float4) * pixels.size());
+    }
+    targets.depth = std::move(result.depth);
+    return targets;
   }
 
  private:

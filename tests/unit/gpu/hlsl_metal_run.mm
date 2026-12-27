@@ -476,7 +476,12 @@ MetalDrawResult RunMetalDraws(const MetalDrawRun& run) {
     MTLRenderPipelineDescriptor* pipeline_descriptor = [[MTLRenderPipelineDescriptor alloc] init];
     pipeline_descriptor.vertexFunction = vertex_function;
     pipeline_descriptor.fragmentFunction = pixel_function;
-    pipeline_descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Float;
+    for (uint32_t i = 0; i < run.color_target_count; ++i) {
+      pipeline_descriptor.colorAttachments[i].pixelFormat = MTLPixelFormatRGBA32Float;
+    }
+    if (run.has_depth) {
+      pipeline_descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    }
     pipeline_descriptor.inputPrimitiveTopology =
         run.is_triangle_list ? MTLPrimitiveTopologyClassTriangle : MTLPrimitiveTopologyClassPoint;
     MTLVertexDescriptor* vertex_descriptor = [MTLVertexDescriptor vertexDescriptor];
@@ -517,34 +522,67 @@ MetalDrawResult RunMetalDraws(const MetalDrawRun& run) {
       }
     }
 
-    MTLTextureDescriptor* target_descriptor =
-        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
-                                                           width:run.width
-                                                          height:run.height
-                                                       mipmapped:NO];
-    target_descriptor.usage = MTLTextureUsageRenderTarget;
-    target_descriptor.storageMode = MTLStorageModePrivate;
-    id<MTLTexture> target = [device newTextureWithDescriptor:target_descriptor];
-    const NSUInteger row_bytes = NSUInteger{16} * run.width;
-    id<MTLBuffer> read_back = [device newBufferWithLength:row_bytes * run.height
-                                                  options:MTLResourceStorageModeShared];
-    if (!constants || !target || !read_back) {
-      result.error = "the device made no buffer or no target";
+    // The color targets, and the depth target after them. Each has a buffer that takes its pixels.
+    const auto make_target = [&](MTLPixelFormat format) {
+      MTLTextureDescriptor* target_descriptor =
+          [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                             width:run.width
+                                                            height:run.height
+                                                         mipmapped:NO];
+      target_descriptor.usage = MTLTextureUsageRenderTarget;
+      target_descriptor.storageMode = MTLStorageModePrivate;
+      return [device newTextureWithDescriptor:target_descriptor];
+    };
+    std::vector<id<MTLTexture>> targets;
+    std::vector<id<MTLBuffer>> read_backs;
+    MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    for (uint32_t i = 0; i < run.color_target_count + (run.has_depth ? 1 : 0); ++i) {
+      const bool is_depth = i == run.color_target_count;
+      id<MTLTexture> target =
+          make_target(is_depth ? MTLPixelFormatDepth32Float : MTLPixelFormatRGBA32Float);
+      id<MTLBuffer> read_back =
+          [device newBufferWithLength:NSUInteger{is_depth ? 4u : 16u} * run.width * run.height
+                              options:MTLResourceStorageModeShared];
+      if (!target || !read_back) {
+        result.error = "the device made no target";
+        return result;
+      }
+      targets.push_back(target);
+      read_backs.push_back(read_back);
+      if (is_depth) {
+        pass.depthAttachment.texture = target;
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.storeAction = MTLStoreActionStore;
+        pass.depthAttachment.clearDepth = run.clear_depth;
+      } else {
+        pass.colorAttachments[i].texture = target;
+        pass.colorAttachments[i].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[i].storeAction = MTLStoreActionStore;
+        pass.colorAttachments[i].clearColor =
+            MTLClearColorMake(run.clear_value, run.clear_value, run.clear_value, run.clear_value);
+      }
+    }
+    id<MTLDepthStencilState> depth_state = nil;
+    if (run.has_depth) {
+      // Every pixel that a draw writes replaces the depth.
+      MTLDepthStencilDescriptor* depth_descriptor = [[MTLDepthStencilDescriptor alloc] init];
+      depth_descriptor.depthCompareFunction = MTLCompareFunctionAlways;
+      depth_descriptor.depthWriteEnabled = YES;
+      depth_state = [device newDepthStencilStateWithDescriptor:depth_descriptor];
+    }
+    if (!constants || (run.has_depth && !depth_state)) {
+      result.error = "the device made no buffer or no depth state";
       return result;
     }
-
-    MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.colorAttachments[0].texture = target;
-    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    pass.colorAttachments[0].clearColor =
-        MTLClearColorMake(run.clear_value, run.clear_value, run.clear_value, run.clear_value);
 
     id<MTLCommandQueue> queue = [device newCommandQueue];
     id<MTLCommandBuffer> commands = [queue commandBuffer];
     id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     [encoder setRenderPipelineState:pipeline];
     [encoder setCullMode:MTLCullModeNone];
+    if (depth_state) {
+      [encoder setDepthStencilState:depth_state];
+    }
     // The shaders load the constants by address, so no binding tells Metal that they read them.
     [encoder useResource:constants
                    usage:MTLResourceUsageRead
@@ -581,15 +619,18 @@ MetalDrawResult RunMetalDraws(const MetalDrawRun& run) {
     }
     [encoder endEncoding];
     id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
-    [blit copyFromTexture:target
-                     sourceSlice:0
-                     sourceLevel:0
-                    sourceOrigin:MTLOriginMake(0, 0, 0)
-                      sourceSize:MTLSizeMake(run.width, run.height, 1)
-                        toBuffer:read_back
-               destinationOffset:0
-          destinationBytesPerRow:row_bytes
-        destinationBytesPerImage:row_bytes * run.height];
+    for (size_t i = 0; i < targets.size(); ++i) {
+      const NSUInteger row_bytes = read_backs[i].length / run.height;
+      [blit copyFromTexture:targets[i]
+                       sourceSlice:0
+                       sourceLevel:0
+                      sourceOrigin:MTLOriginMake(0, 0, 0)
+                        sourceSize:MTLSizeMake(run.width, run.height, 1)
+                          toBuffer:read_backs[i]
+                 destinationOffset:0
+            destinationBytesPerRow:row_bytes
+          destinationBytesPerImage:row_bytes * run.height];
+    }
     [blit endEncoding];
     [commands commit];
     [commands waitUntilCompleted];
@@ -597,9 +638,12 @@ MetalDrawResult RunMetalDraws(const MetalDrawRun& run) {
       result.error = "the commands failed, " + Describe(commands.error);
       return result;
     }
-    result.pixels.resize(size_t{4} * run.width * run.height);
-    std::memcpy(result.pixels.data(), read_back.contents,
-                result.pixels.size() * sizeof(float));
+    for (size_t i = 0; i < targets.size(); ++i) {
+      std::vector<float>& values =
+          i == run.color_target_count ? result.depth : result.colors.emplace_back();
+      values.resize(read_backs[i].length / sizeof(float));
+      std::memcpy(values.data(), read_backs[i].contents, read_backs[i].length);
+    }
   }
   return result;
 }
