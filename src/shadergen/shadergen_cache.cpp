@@ -320,13 +320,13 @@ std::string RenderSource(const ShaderCacheFiles& files,
     for (const rex::xenos::ShaderCacheEntry& entry : files.entries) {
       out += std::format(
           "    {{0x{:016X}, rex::xenos::ShaderType::{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, "
-          "{}, {}, "
           "{}, {}, {}}},\n",
-          entry.hash, entry.type == rex::xenos::ShaderType::kVertex ? "kVertex" : "kPixel",
-          entry.dxil_offset, entry.dxil_size, entry.spirv_offset, entry.spirv_size,
-          entry.vertex_buffer_inputs, entry.dxil_no_alpha_test_offset,
-          entry.dxil_no_alpha_test_size, entry.spirv_no_alpha_test_offset,
-          entry.spirv_no_alpha_test_size, entry.is_geometry_shader, entry.fetch_constant_textures,
+          "{}, {}, {}}},\n", entry.hash,
+          entry.type == rex::xenos::ShaderType::kVertex ? "kVertex" : "kPixel", entry.dxil_offset,
+          entry.dxil_size, entry.spirv_offset, entry.spirv_size, entry.vertex_buffer_inputs,
+          entry.dxil_no_alpha_test_offset, entry.dxil_no_alpha_test_size,
+          entry.spirv_no_alpha_test_offset, entry.spirv_no_alpha_test_size,
+          entry.is_geometry_shader, entry.fetch_constant_textures, entry.cube_textures,
           entry.metal_offset, entry.metal_size, entry.metal_no_alpha_test_offset,
           entry.metal_no_alpha_test_size);
     }
@@ -436,7 +436,8 @@ rex::Result<ShaderCacheFiles> RenderShaderCache(const std::vector<CompiledShader
          dxil_object.offset, dxil_object.size, spirv_object.offset, spirv_object.size,
          shader.vertex_buffer_inputs, dxil_second.offset, dxil_second.size, spirv_second.offset,
          spirv_second.size, shader.is_geometry_shader, shader.fetch_constant_textures,
-         metal_object.offset, metal_object.size, metal_second.offset, metal_second.size});
+         shader.cube_textures, metal_object.offset, metal_object.size, metal_second.offset,
+         metal_second.size});
   }
   files.source = RenderSource(files, layout);
   return files;

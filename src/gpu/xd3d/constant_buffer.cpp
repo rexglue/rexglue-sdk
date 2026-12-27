@@ -95,7 +95,9 @@ static_assert(sizeof(kernel::xd3d::DeviceConstants) -
 struct DrawTextureSlots {
   u64 vertex_shader = 0;
   u64 pixel_shader = 0;
-  u32 fetch_constant = 0;  // bit n is set for a slot that a shader reads by the fetch constant
+  // Bit n is set for a slot that a shader reads by the fetch constant method or as a cube.
+  u32 fetch_constant = 0;
+  u32 cube = 0;
 };
 
 }  // namespace
@@ -234,6 +236,7 @@ DrawTextureSlots FindTextureSlots(const xenos::ShaderCache* cache, u64 vertex_sh
     if (const xenos::ShaderCacheEntry* entry =
             cache != nullptr ? cache->FindEntry(hash) : nullptr) {
       slots.fetch_constant |= entry->fetch_constant_textures;
+      slots.cube |= entry->cube_textures;
     }
   }
   return slots;
@@ -341,6 +344,12 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
       if (has_dimension(TextureDimension::kCube)) {
         put_index(kTableCube, slot,
                   textures.GetTextureSlot(*texture, TextureDimension::kCube, linear));
+      } else if (((texture_slots.cube >> slot) & 1) != 0) {
+        REXGPU_WARN_FIRST(4,
+                          "The {}x{} texture 0x{:08X} in slot {} has no cube, which the shader "
+                          "reads, and the fetch returns 0",
+                          texture->title_width, texture->title_height, texture->title_address,
+                          slot);
       }
 
       const u32 last_level = std::max(texture->info.levels, 1u) - 1;

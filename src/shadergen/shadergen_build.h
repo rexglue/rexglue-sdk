@@ -76,6 +76,8 @@ struct BuildShader {
   bool alpha_test_variants = false;
   /** The texture slots the shader reads by the fetch constant method, bit n for slot n. */
   rex::u32 fetch_constant_textures = 0;
+  /** The texture slots the shader reads as a cube through a sampler, bit n for slot n. */
+  rex::u32 cube_textures = 0;
 };
 
 /** What a build compiles. */
@@ -116,6 +118,8 @@ struct CompiledShader {
   bool is_geometry_shader = false;
   /** The texture slots the shader reads by the fetch constant method, bit n for slot n. */
   rex::u32 fetch_constant_textures = 0;
+  /** The texture slots the shader reads as a cube through a sampler, bit n for slot n. */
+  rex::u32 cube_textures = 0;
 };
 
 /** What a build produced. */

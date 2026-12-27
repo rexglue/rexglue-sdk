@@ -188,6 +188,9 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
   if (is_fetch_constant_slot) {
     fetch_constant_textures_ |= u32{1} << fetch_constant;
   }
+  if (is_fetch && !is_exact && instr.dimension == xenos::FetchOpDimension::kCube) {
+    cube_textures_ |= u32{1} << fetch_constant;
+  }
   if (is_exact) {
     uses_exact_textures_ = true;
     CountExactInstruction(fetch_constant);

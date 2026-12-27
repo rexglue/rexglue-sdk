@@ -28,7 +28,7 @@ namespace rex::xenos {
  * builds the cache again when the stamp holds another number. The generated cache source asserts
  * that it was written for this number.
  */
-inline constexpr u32 kShaderCacheFormat = 8;
+inline constexpr u32 kShaderCacheFormat = 9;
 
 /**
  * One shader of a ShaderCache. A pixel shader can have two objects for a target, one with the alpha
@@ -73,6 +73,8 @@ struct ShaderCacheEntry {
    * sampler of such a slot has no LOD bias, and a clamp mode from 4 to 7 selects the border color.
    */
   u32 fetch_constant_textures = 0;
+  /** The texture slots that the shader reads as a cube through a sampler, bit n for slot n. */
+  u32 cube_textures = 0;
   /**
    * The offset of the Metal library in the decoded Metal libraries. It is the library with the
    * alpha test when the shader has two.

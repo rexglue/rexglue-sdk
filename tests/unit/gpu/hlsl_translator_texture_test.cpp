@@ -1183,6 +1183,7 @@ REX_TEST_CASE("A fetch of a fetch constant slot calls the functions that apply i
     fetch.destination = 1;
     const Emitted emitted = EmitFetchConstantSlot(fetch);
     REQUIRE(emitted.ok);
+    CHECK(emitted.cube_textures == (c.dimension == 3 ? 1u : 0u));
     CHECK_HAS(emitted.text, "#include \"rexglue_shader_texture.hlsli\"");
     CHECK_LACKS(emitted.text, "g_ExactTextureIndexes");
     CHECK_LACKS(emitted.text, "rexGetQuadGradients");

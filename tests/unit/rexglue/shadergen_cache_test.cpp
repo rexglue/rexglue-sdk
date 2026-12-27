@@ -212,13 +212,13 @@ REX_TEST_CASE("The cache sorts the entries by hash and aligns the decoded object
 
   // The DXIL objects are 4, 1 and 6 bytes in hash order, each starting at a multiple of 4.
   CHECK(Mentions(text, std::format("{{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0, "
-                                   "4, 0, {}, 32769, 0, 0, 0, 0, false, 0, 0, 0, 0, 0}},",
+                                   "4, 0, {}, 32769, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0}},",
                                    module_10)));
   CHECK(Mentions(text, std::format("{{0x0000000000000020, rex::xenos::ShaderType::kPixel, 4, "
-                                   "1, {}, {}, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0}},",
+                                   "1, {}, {}, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0}},",
                                    module_10, module_20)));
   CHECK(Mentions(text, std::format("{{0x0000000000000030, rex::xenos::ShaderType::kPixel, 8, "
-                                   "6, {}, {}, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0}},",
+                                   "6, {}, {}, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0}},",
                                    module_10 + module_20, module_30)));
   CHECK(text.find("0000000000000010") < text.find("0000000000000020"));
   CHECK(text.find("0000000000000020") < text.find("0000000000000030"));
@@ -337,7 +337,7 @@ REX_TEST_CASE("A target that was not built has an empty file and loads empty",
   const ShaderCacheFiles files = Render(MakeShaders(), {ShaderTarget::kDXIL});
   CHECK(Mentions(files.source,
                  "{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0, 4, 0, 0, 32769, 0, 0, "
-                 "0, 0, false, 0, 0, 0, 0, 0},"));
+                 "0, 0, false, 0, 0, 0, 0, 0, 0},"));
   CHECK(Mentions(files.source, "constexpr u8 kSPIRV[1] = {0};"));
   CHECK_FALSE(Mentions(files.source, "shader_cache_spirv.bin"));
   CHECK(files.spirv.empty());

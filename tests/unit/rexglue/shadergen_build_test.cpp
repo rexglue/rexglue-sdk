@@ -1112,6 +1112,7 @@ REX_TEST_CASE(
     shader.type = stage.type;
     shader.vertex_buffer_inputs = stage.type == ShaderContainerType::kVertex ? 0x5 : 0;
     shader.fetch_constant_textures = stage.type == ShaderContainerType::kPixel ? 0x9 : 0;
+    shader.cube_textures = stage.type == ShaderContainerType::kPixel ? 0x2 : 0;
     shader.spirv = spirv.object;
     shaders.push_back(std::move(shader));
     modules.push_back(run.folder.path / (std::string(stage.name) + ".obj"));
@@ -1138,6 +1139,7 @@ REX_TEST_CASE(
     CHECK(std::ranges::equal(spirv_objects->Get(*entry), shader.spirv));
     CHECK(entry->vertex_buffer_inputs == shader.vertex_buffer_inputs);
     CHECK(entry->fetch_constant_textures == shader.fetch_constant_textures);
+    CHECK(entry->cube_textures == shader.cube_textures);
   }
 
   ValidateModules(run, modules);

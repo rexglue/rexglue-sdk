@@ -434,6 +434,7 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
     compiled.vertex_buffer_inputs = input.shaders[shader_index].vertex_buffer_inputs;
     compiled.is_geometry_shader = input.shaders[shader_index].is_geometry_shader;
     compiled.fetch_constant_textures = input.shaders[shader_index].fetch_constant_textures;
+    compiled.cube_textures = input.shaders[shader_index].cube_textures;
     for (size_t i = 0; i < jobs.size(); ++i) {
       if (jobs[i].shader != shader_index) {
         continue;
