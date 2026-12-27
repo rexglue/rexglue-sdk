@@ -81,6 +81,7 @@ enum class BuildState : u8 { kUnbuilt, kQueued, kBuilding, kBuilt };
 struct PipelineEntry {
   BuildState state = BuildState::kUnbuilt;
   bool requested = false;  // in requested_keys
+  bool prepared = false;   // in prepared_keys
   bool listed = false;     // in the pipeline list file
   bool shader_changed = false;
   bool awaited = false;
@@ -103,8 +104,10 @@ struct PipelineData {
   std::condition_variable built;
   PipelineMap entries;
   std::vector<PipelineMap::value_type*> ordered_entries;  // in the order of first use
-  std::deque<PipelineKey> saved_keys;
+  // The workers empty requested_keys first, then prepared_keys, then saved_keys.
   std::deque<PipelineKey> requested_keys;
+  std::deque<PipelineKey> prepared_keys;
+  std::deque<PipelineKey> saved_keys;
   std::vector<NRIPtr<nri::Pipeline>> replaced_pipelines;
   bool running = false;
   bool list_dirty = false;
@@ -370,10 +373,16 @@ Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
       PipelineEntry& entry = GetEntry(manager_data, key);
       if (saved) {
         entry.listed = true;
-      }
-      if (entry.state == BuildState::kUnbuilt) {
+        if (entry.state == BuildState::kUnbuilt) {
+          entry.state = BuildState::kQueued;
+          manager_data.saved_keys.push_back(key);
+        }
+      } else if (entry.state == BuildState::kUnbuilt || entry.state == BuildState::kQueued) {
         entry.state = BuildState::kQueued;
-        manager_data.saved_keys.push_back(key);
+        if (!entry.requested && !entry.prepared) {
+          entry.prepared = true;
+          manager_data.prepared_keys.push_back(key);
+        }
       }
     }
   }
@@ -546,16 +555,21 @@ Result<void> ShaderManager::Impl::StartPipelineThreads() {
           rex::platform::SetCurrentThreadPriority(rex::platform::ThreadPriority::kLowest);
           std::unique_lock lock(manager_data.mutex);
           while (manager_data.wake.wait(lock, stop, [&manager_data] {
-            return !manager_data.saved_keys.empty() || !manager_data.requested_keys.empty();
+            return !manager_data.requested_keys.empty() || !manager_data.prepared_keys.empty() ||
+                   !manager_data.saved_keys.empty();
           }) && !stop.stop_requested()) {
             const bool requested = !manager_data.requested_keys.empty();
-            std::deque<PipelineKey>& queue =
-                requested ? manager_data.requested_keys : manager_data.saved_keys;
+            const bool prepared = !requested && !manager_data.prepared_keys.empty();
+            std::deque<PipelineKey>& queue = requested  ? manager_data.requested_keys
+                                             : prepared ? manager_data.prepared_keys
+                                                        : manager_data.saved_keys;
             const PipelineKey key = queue.front();
             queue.pop_front();
             PipelineEntry& entry = manager_data.entries.at(key);
             if (requested) {
               entry.requested = false;
+            } else if (prepared) {
+              entry.prepared = false;
             }
             if (entry.state != BuildState::kQueued) {
               continue;
@@ -706,8 +720,9 @@ void ShaderManager::Impl::StopPipelineThreads() {
   manager_data.file_thread = {};
   WritePipelineFiles(manager_data, *this);
   std::lock_guard lock(manager_data.mutex);
-  manager_data.saved_keys.clear();
   manager_data.requested_keys.clear();
+  manager_data.prepared_keys.clear();
+  manager_data.saved_keys.clear();
   manager_data.ordered_entries.clear();
   manager_data.entries.clear();
   manager_data.replaced_pipelines.clear();
