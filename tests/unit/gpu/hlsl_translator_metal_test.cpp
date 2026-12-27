@@ -15,8 +15,8 @@
 #include <string>
 #include <vector>
 
+#include "gpu/hlsl_metal_run.h"
 #include "reference_shader.h"
-#include "shadergen/shadergen_shared.h"
 
 using namespace hlsl_translator_test;
 
@@ -289,4 +289,73 @@ REX_TEST_CASE("The alpha test of a Metal pixel shader is inside the guard of the
   REQUIRE(plain.ok);
   CHECK_HAS(plain.text, "rexAlphaTest(oC0.w);");
   CHECK_LACKS(plain.text, "REX_NO_ALPHA_TEST");
+}
+
+REX_TEST_CASE("Apple's compiler reads the emitted files as Metal Shading Language",
+              "[gpu][shader][hlsl][metal]") {
+  ShaderBindingLayout fast = MakeTestLayout();
+  fast.accuracy.vertex_math = rex::xenos::Accuracy::kFast;
+  fast.accuracy.textures = rex::xenos::Accuracy::kFast;
+  ShaderBindingLayout exact = MakeTestLayout();
+  exact.accuracy.pixel_math = rex::xenos::Accuracy::kExact;
+  Alu point_size = VectorOp(AluVectorOpcode::kAdd, kExportPointSize, 0b0001);
+  point_size.export_data = true;
+  Alu color = VectorOp(AluVectorOpcode::kDp4, 0);
+  color.export_data = true;
+  Fixture position;
+  position.elements = {{rex::xenos::ShaderUsage::kPosition, 0, 1}};
+  VtxFetchFields vertex_fetch;
+  vertex_fetch.destination = 1;
+  Program position_program;
+  position_program.Add(Exec(0, 1, Sequence({true}), true));
+  position_program.AddBody(vertex_fetch);
+  struct Case {
+    std::string_view name;
+    Program program;
+    Fixture fixture;
+    ShaderBindingLayout layout;
+  };
+  const Case cases[] = {
+      {"vertex_fast", One(VectorOp(AluVectorOpcode::kMad)), Fixture{}, fast},
+      {"vertex_fast_element", position_program, position, fast},
+      {"vertex_exact_point_size", One(point_size), Fixture{}, exact},
+      {"pixel_fast_color", One(color), Pixel(), fast},
+      {"pixel_exact_color", One(color), Pixel(), exact},
+      {"pixel_fast_kill", One(VectorOp(AluVectorOpcode::kKillGt)), Pixel(), fast},
+      {"pixel_fast_fetch", OneTextureFetch(), Pixel(), fast},
+      {"pixel_exact_fetch", OneTextureFetch(), Pixel(), exact},
+  };
+  for (const Case& c : cases) {
+    INFO(c.name);
+    // The arguments of a build of the layout, and every warning as an error.
+    rex::test::HLSLMetalCompiler compiler(c.layout);
+    const Emitted emitted = EmitWith(c.program, c.fixture, c.layout);
+    REQUIRE(emitted.ok);
+    const std::vector<rex::u8> library =
+        compiler.Compile(emitted.text,
+                         c.fixture.vertex ? rex::xenos::ShaderContainerType::kVertex
+                                          : rex::xenos::ShaderContainerType::kPixel,
+                         {"-Werror"});
+    CHECK(rex::test::IsMetalLibrary(library));
+  }
+}
+
+REX_TEST_CASE("The define of the variant gives a Metal library without the alpha test",
+              "[gpu][shader][hlsl][metal]") {
+  ShaderBindingLayout layout = MakeTestLayout();
+  layout.alpha_test_variants = true;
+  layout.accuracy.pixel_math = rex::xenos::Accuracy::kFast;
+  rex::test::HLSLMetalCompiler compiler(layout);
+  Alu color = VectorOp(AluVectorOpcode::kAdd, 0);
+  color.export_data = true;
+  const Emitted emitted = EmitWith(One(color), Pixel(), layout);
+  REQUIRE(emitted.ok);
+  const auto pixel = rex::xenos::ShaderContainerType::kPixel;
+  const std::vector<rex::u8> tested = compiler.Compile(emitted.text, pixel, {"-Werror"});
+  const std::vector<rex::u8> untested =
+      compiler.Compile(emitted.text, pixel, {"-Werror", "-D", "REX_NO_ALPHA_TEST"});
+  CHECK(rex::test::IsMetalLibrary(tested));
+  CHECK(rex::test::IsMetalLibrary(untested));
+  CHECK(tested != untested);
+  CHECK(untested.size() < tested.size());
 }
