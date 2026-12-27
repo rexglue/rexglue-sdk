@@ -55,6 +55,7 @@
 #include <rex/xenos/register.h>
 #include <rex/xenos/shader_cache.h>
 #include <rex/xenos/state.h>
+#include <rex/xenos/texture.h>
 
 #include "codegen/tool_runtime.h"
 #include "elapsed.h"
@@ -234,7 +235,8 @@ class DrawShaders {
     constexpr rex::u64 kPixelHash = 2;
     constexpr rex::u64 kNegativeTexelHash = 3;
     constexpr rex::u64 kBlueTexelHash = 4;
-    constexpr rex::u64 kEqualTexelHash = 5;
+    constexpr rex::u64 kSecondRowTexelHash = 5;
+    constexpr rex::u64 kEqualTexelHash = 8;
     const rex::test::TempFolder work{"rex_xd3d_shaders_"};
     rexglue::cli::BuildInput input;
     input.layout = layout_;
@@ -273,7 +275,7 @@ rexGeometryInput main([[vk::location(0)]] uint2 position : POSITION0)
     const std::string texel_text = texture_text + R"(
 float4 main() : SV_Target0
 {
-    const float4 texel = g_Texture2DDescriptorHeap[TEXTURE_INDEX].Load(int3(0, 0, 0));
+    const float4 texel = g_Texture2DDescriptorHeap[TEXTURE_INDEX].Load(int3(0, ROW, 0));
     if (!(CONDITION))
     {
         discard;
@@ -307,11 +309,15 @@ float4 main(float4 position : SV_Position) : SV_Target0
         {.hash = kNegativeTexelHash,
          .name = "negative_texel",
          .type = ShaderContainerType::kPixel,
-         .text = "#define CONDITION texel.x <= -0.5\n" + texel_text},
+         .text = "#define ROW 0\n#define CONDITION texel.x <= -0.5\n" + texel_text},
         {.hash = kBlueTexelHash,
          .name = "blue_texel",
          .type = ShaderContainerType::kPixel,
-         .text = "#define CONDITION texel.z > 0.5\n" + texel_text},
+         .text = "#define ROW 0\n#define CONDITION texel.z > 0.5\n" + texel_text},
+        {.hash = kSecondRowTexelHash,
+         .name = "second_row_texel",
+         .type = ShaderContainerType::kPixel,
+         .text = "#define ROW 1\n#define CONDITION texel.z > 0.5\n" + texel_text},
         {.hash = kEqualTexelHash,
          .name = "equal_texel",
          .type = ShaderContainerType::kPixel,
@@ -337,11 +343,12 @@ float4 main(float4 position : SV_Position) : SV_Target0
       if (shader.is_geometry_shader) {
         geometry.push_back(std::move(shader));
       } else {
-        (shader.hash == kVertexHash          ? vertex_
-         : shader.hash == kPixelHash         ? pixel_
-         : shader.hash == kBlueTexelHash     ? blue_texel_
-         : shader.hash == kNegativeTexelHash ? negative_texel_
-                                             : equal_texel_) = std::move(shader);
+        (shader.hash == kVertexHash           ? vertex_
+         : shader.hash == kPixelHash          ? pixel_
+         : shader.hash == kBlueTexelHash      ? blue_texel_
+         : shader.hash == kSecondRowTexelHash ? second_row_texel_
+         : shader.hash == kNegativeTexelHash  ? negative_texel_
+                                              : equal_texel_) = std::move(shader);
       }
     }
     auto files = rexglue::cli::RenderShaderCache(geometry, input.targets);
@@ -397,6 +404,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
   xd3d::ShaderBytecode GetEqualTexelShader() const {
     return {.d3d12 = equal_texel_.dxil, .vulkan = equal_texel_.spirv};
   }
+  /** Reads the first texel of the second row as GetBlueTexelShader reads that of the first. */
+  xd3d::ShaderBytecode GetSecondRowTexelShader() const {
+    return {.d3d12 = second_row_texel_.dxil, .vulkan = second_row_texel_.spirv};
+  }
 
  private:
   const rex::xenos::ShaderBindingLayout layout_ = rex::xenos::MakeXD3DLayout();
@@ -410,6 +421,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
   rexglue::cli::CompiledShader negative_texel_;
   rexglue::cli::CompiledShader blue_texel_;
   rexglue::cli::CompiledShader equal_texel_;
+  rexglue::cli::CompiledShader second_row_texel_;
 };
 
 const DrawShaders& GetDrawShaders() {
@@ -4031,6 +4043,37 @@ REX_TEST_CASE("an XD3D texture swaps the bytes of whole words at the end of a ro
     CHECK(count_pixels(endian, byte) == kTargetPixels);
     CHECK(count_pixels(endian, byte ^ 1) == 0);
   }
+}
+
+REX_TEST_CASE("an XD3D unlock of a tiled texture reads its texels from the tiled layout", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetSecondRowTexelShader());
+  constexpr rex::u32 kTiled = 1u << 8;
+  constexpr rex::u32 kTextureType = 3;
+  constexpr rex::u32 kSize = 32;
+  const auto count_pixels = [&](bool second_row_of_pitch) {
+    const rex::u32 texture = device.GetTextureManager().CreateTexture(
+        kSize, kSize, 1, 1, 0, kFormat | kTiled | kColorSwizzle, 0, kTextureType);
+    REQUIRE(texture != 0);
+    kernel_xd3d::LockedRect rect{};
+    device.GetTextureManager().LockRect(
+        texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
+    REQUIRE(rect.bits != 0);
+    CHECK(rex::i32{rect.pitch} == static_cast<rex::i32>(kSize * sizeof(rex::u32)));
+    const rex::i32 tiled_offset = rex::xenos::GetTiledOffset2D(0, 1, kSize, 2);
+    const rex::i32 offset = second_row_of_pitch ? rex::i32{rect.pitch} : tiled_offset;
+    std::memset(device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits) + offset, 0xFF,
+                sizeof(rex::u32));
+    device.UnlockDeviceResource(texture, 0, 0);
+    device.GetStateManager().SetTexture(0, texture, 0);
+    return CountTargetPixels(device);
+  };
+  CHECK(count_pixels(false) == kTargetPixels);
+  CHECK(count_pixels(true) == 0);
 }
 
 REX_TEST_CASE("an XD3D texture takes the sign modes and the swizzle that the title sets later",

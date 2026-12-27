@@ -91,6 +91,7 @@ struct HostTextureBase : NonCopyable {
   bool released = false;          // by the title
   bool surface = false;
   bool volume = false;
+  bool packed_mips = false;  // the levels of 16 texels or less share tiles
   bool from_title_header = false;
   bool reuse_memory = false;
   NRIPtr<nri::Texture> texture;

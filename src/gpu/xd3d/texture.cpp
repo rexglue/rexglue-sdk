@@ -126,7 +126,11 @@ struct LevelLayout {
   u32 row_pitch = 0;
   u32 slice_pitch = 0;
   u32 slices = 1;
-  u32 offset = 0;
+  u32 offset = 0;       // of the first block of the level
+  u32 tile_offset = 0;  // of the tiles that hold the level
+  u32 packed_x = 0;     // of the level inside its tiles, in blocks
+  u32 packed_y = 0;
+  u32 packed_z = 0;
 };
 
 xenos::Endian GetTitleEndian(u32 word) {
@@ -227,16 +231,59 @@ bool IsLevelSurface(const HostTexture& texture) {
   return texture.surface && texture.texture == nullptr;
 }
 
-LevelLayout GetLevelLayout(const HostTexture& texture, u32 level, u32 layer) {
+rex::xenos::GuestTextureLayout GetTiledLayout(const HostTexture& texture) {
   const TextureBlockInfo blocks = GetBlockInfo(texture.title_format);
-  const bool tiled = IsTitleTiled(texture.title_format);
+  const HostTextureInfo& info = texture.info;
+  const bool volume = IsVolume(info);
+  const bool cube = info.dimension == TextureDimension::kCube;
+  return rex::xenos::GetGuestTextureLayout(
+      volume ? xenos::DataDimension::k3D
+      : cube ? xenos::DataDimension::kCube
+             : xenos::DataDimension::k2DOrStacked,
+      rex::RoundUpPow2(texture.title_width, 32 * blocks.width) >> 5, texture.title_width,
+      texture.title_height, volume ? info.depth : GetLayerCount(info),
+      info.dimension == TextureDimension::k2DArray, true, GetTitleFormat(texture.title_format),
+      texture.packed_mips, true, std::max(info.levels, 1u) - 1);
+}
+
+// The levels of the tail share its tiles. The title library returns the address of a packed level
+// as the offset of its first block in linear rows, for a tiled texture too.
+LevelLayout GetTiledLevelLayout(const HostTexture& texture, u32 level, u32 layer) {
+  const rex::xenos::GuestTextureLayout layout = GetTiledLayout(texture);
+  const u32 stored = std::min(level, layout.packed_level);
+  const auto& source = stored == 0 ? layout.base : layout.mips[stored];
+  LevelLayout result;
+  result.row_pitch = source.row_pitch_bytes;
+  result.slice_pitch = source.row_pitch_bytes * source.z_layer_stride_block_rows;
+  result.slices = source.array_layer_stride_bytes / result.slice_pitch;
+  result.tile_offset = layer * source.array_layer_stride_bytes;
+  if (stored != 0) {
+    result.tile_offset +=
+        layout.base.array_layer_stride_bytes * layout.array_size + layout.mip_offsets_bytes[stored];
+  }
+  if (level >= layout.packed_level) {
+    rex::xenos::GetPackedMipOffset(texture.title_width, texture.title_height,
+                                   IsVolume(texture.info) ? texture.info.depth : 1,
+                                   GetTitleFormat(texture.title_format), level, result.packed_x,
+                                   result.packed_y, result.packed_z);
+  }
+  result.offset = result.tile_offset + result.packed_z * result.slice_pitch +
+                  result.packed_y * result.row_pitch +
+                  result.packed_x * GetBlockInfo(texture.title_format).bytes;
+  return result;
+}
+
+LevelLayout GetLevelLayout(const HostTexture& texture, u32 level, u32 layer) {
+  if (IsTitleTiled(texture.title_format)) {
+    return GetTiledLevelLayout(texture, level, layer);
+  }
+  const TextureBlockInfo blocks = GetBlockInfo(texture.title_format);
   const u32 layers = GetLayerCount(texture.info);
   LevelLayout result;
   for (u32 i = 0; i <= level; ++i) {
     const u32 columns = (GetLevelSize(texture.title_width, i) + blocks.width - 1) / blocks.width;
     const u32 rows = (GetLevelSize(texture.title_height, i) + blocks.height - 1) / blocks.height;
-    result.row_pitch = tiled ? rex::RoundUpPow2(columns, 32u) * blocks.bytes
-                             : rex::RoundUpPow2(columns * blocks.bytes, kUploadRowAlignment);
+    result.row_pitch = rex::RoundUpPow2(columns * blocks.bytes, kUploadRowAlignment);
     result.slice_pitch = result.row_pitch * rex::RoundUpPow2(rows, 32u);
     result.slices = IsVolume(texture.info) ? GetLevelSize(texture.info.depth, i) : 1;
     if (i < level) {
@@ -244,13 +291,14 @@ LevelLayout GetLevelLayout(const HostTexture& texture, u32 level, u32 layer) {
     }
   }
   result.offset += result.slice_pitch * result.slices * layer;
+  result.tile_offset = result.offset;
   return result;
 }
 
 u32 GetLockSize(const HostTexture& texture) {
   const u32 last = std::max(texture.info.levels, 1u) - 1;
   const LevelLayout layout = GetLevelLayout(texture, last, 0);
-  return layout.offset + layout.slice_pitch * layout.slices * GetLayerCount(texture.info);
+  return layout.tile_offset + layout.slice_pitch * layout.slices * GetLayerCount(texture.info);
 }
 
 bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& texture, u32 level,
@@ -1071,7 +1119,8 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
   const u8* memory = view.TranslateVirtual<const u8*>(texture.locked_address);
   const xenos::Endian endian = GetTitleEndian(texture.title_format);
   const TextureBlockInfo blocks = GetBlockInfo(texture.title_format);
-  const bool copies_texels = SwapsAcrossTexels(blocks.bytes, endian);
+  const bool tiled = IsTitleTiled(texture.title_format);
+  const bool copies_texels = tiled || SwapsAcrossTexels(blocks.bytes, endian);
   const xenos::Endian copied_endian =
       SwapsAcrossTexels(blocks.bytes, endian) ? xenos::Endian::kNone : endian;
   const HostTextureInfo& info = texture.info;
@@ -1083,14 +1132,19 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
     for (u32 layer = 0; layer < GetLayerCount(texture.info); ++layer) {
       const LevelLayout layout = GetLevelLayout(texture, level, layer);
       if (copies_texels) {
-        TexelLayout source{.row_pitch = layout.row_pitch,
-                           .slice_rows = layout.slice_pitch / layout.row_pitch,
-                           .volume = volume};
+        const TexelLayout source{.row_pitch = layout.row_pitch,
+                                 .slice_rows = layout.slice_pitch / layout.row_pitch,
+                                 .tiled = tiled,
+                                 .volume = volume,
+                                 .packed_x = layout.packed_x,
+                                 .packed_y = layout.packed_y,
+                                 .packed_z = layout.packed_z};
         const u32 columns = (GetLevelSize(info.width, level) + blocks.width - 1) / blocks.width;
         const u32 rows = (GetLevelSize(info.height, level) + blocks.height - 1) / blocks.height;
         const u32 slices = volume ? GetLevelSize(info.depth, level) : 1;
-        CopyTexels(std::as_bytes(std::span(memory + layout.offset, lock_size - layout.offset)),
-                   source, columns, rows, slices, blocks.bytes, endian, texels);
+        CopyTexels(
+            std::as_bytes(std::span(memory + layout.tile_offset, lock_size - layout.tile_offset)),
+            source, columns, rows, slices, blocks.bytes, endian, texels);
         UploadSubresource(*list, render.frames, texture, level, layer, texels.data(),
                           columns * blocks.bytes, columns * blocks.bytes * rows, copied_endian,
                           IsPackedFormat(texture.title_format));
@@ -2047,6 +2101,7 @@ u32 TextureManager::CreateTexture(u32 width, u32 height, u32 depth, u32 levels, 
   texture->title_format = format;
   texture->bgra = bgra;
   texture->volume = IsVolume(info);
+  texture->packed_mips = ReadFetch(*header).packed_mips != 0;
   if (!CreateHostResources(render.host, *texture, "texture")) {
     DestroyHostResources(render.frames, *texture);
     if (!render.host.IsLost()) {
