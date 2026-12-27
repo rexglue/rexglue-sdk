@@ -142,6 +142,44 @@ HostFormat GetHostFormat(u32 title_format, bool& bgra) {
   }
 }
 
+nri::Format GetSampledFormat(u32 title_format, nri::Format format) {
+  bool has_signed = false;
+  for (u32 component = 0; component < 4; ++component) {
+    const u32 source = (title_format >> (kSwizzleShift + component * 3)) & 7;
+    if (source >= 4) {
+      continue;
+    }
+    const u32 sign = (title_format >> (kSignShift + source * 2)) & 3;
+    if (static_cast<xenos::TextureSign>(sign) != xenos::TextureSign::kSigned) {
+      return format;
+    }
+    has_signed = true;
+  }
+  if (!has_signed || ((title_format >> kNumFormatShift) & 1) != 0) {
+    return format;
+  }
+  switch (format) {
+    case nri::Format::R8_UNORM:
+      return nri::Format::R8_SNORM;
+    case nri::Format::RG8_UNORM:
+      return nri::Format::RG8_SNORM;
+    case nri::Format::RGBA8_UNORM:
+      return nri::Format::RGBA8_SNORM;
+    case nri::Format::R16_UNORM:
+      return nri::Format::R16_SNORM;
+    case nri::Format::RG16_UNORM:
+      return nri::Format::RG16_SNORM;
+    case nri::Format::RGBA16_UNORM:
+      return nri::Format::RGBA16_SNORM;
+    case nri::Format::BC4_R_UNORM:
+      return nri::Format::BC4_R_SNORM;
+    case nri::Format::BC5_RG_UNORM:
+      return nri::Format::BC5_RG_SNORM;
+    default:
+      return format;
+  }
+}
+
 nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format) {
   using Swizzle = nri::ComponentSwizzle;
   if (title_format == 0 || IsDepth(format)) {

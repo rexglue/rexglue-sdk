@@ -548,11 +548,16 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
   }
   const u32 sign_modes = (u32{header->fetch[0]} >> 2) & 0xFF;
   const i32 exponent_bias = static_cast<i32>(u32{header->fetch[3]} << 13) >> 26;
-  if (sign_modes != 0 || exponent_bias != 0) {
-    REXGPU_WARN_FIRST(8,
-                      "The texture 0x{:08X} has the sign modes 0x{:02X} and the exponent bias {}, "
-                      "and a fast texture fetch applies neither",
-                      texture, sign_modes, exponent_bias);
+  const HostTexture* host_texture = impl.title_textures[sampler];
+  const bool has_signed_view =
+      host_texture != nullptr &&
+      GetSampledFormat(host_texture->title_format, host_texture->format) != host_texture->format;
+  if ((sign_modes != 0 && !has_signed_view) || exponent_bias != 0) {
+    REXGPU_WARN_FIRST(
+        8,
+        "The texture 0x{:08X} of format {} has the sign modes 0x{:02X} and the exponent bias {}, "
+        "which a fast texture fetch does not apply",
+        texture, u32{header->fetch[1]} & kFormatMask, sign_modes, exponent_bias);
   }
 }
 

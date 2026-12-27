@@ -82,8 +82,6 @@ constexpr u32 kExponentBiasMask = ((1u << kExponentBiasBits) - 1) << kExponentBi
 
 constexpr u32 kEndianShift = 6;
 constexpr u32 kTiledShift = 8;
-constexpr u32 kSignShift = 9;
-constexpr u32 kNumFormatShift = 17;
 constexpr u32 kSwizzleMask = 0xFFF;
 
 constexpr u32 kUploadRowAlignment = 256;
@@ -252,7 +250,8 @@ bool CreateHostResources(HostDevice& host, HostTexture& texture, const std::stri
   view.type = info.dimension == TextureDimension::k2DArray ? nri::TextureView::TEXTURE_ARRAY
               : info.dimension == TextureDimension::kCube  ? nri::TextureView::TEXTURE_CUBE
                                                            : nri::TextureView::TEXTURE;
-  view.format = texture.format;
+  view.format =
+      texture.surface ? texture.format : GetSampledFormat(texture.title_format, texture.format);
   view.mipNum = nri::REMAINING;
   view.layerNum = static_cast<nri::Dim_t>(GetLayerCount(info));
   view.sliceNum = nri::REMAINING;
@@ -437,6 +436,8 @@ u64 HashFetch(const xenos::TextureFetch& fetch) {
 u32 TitleFormatOfFetch(const xenos::TextureFetch& fetch) {
   return static_cast<u32>(fetch.format) | (static_cast<u32>(fetch.endianness) << kEndianShift) |
          (static_cast<u32>(fetch.tiled) << kTiledShift) |
+         (((fetch.dword_0 >> 2) & 0xFF) << kSignShift) |
+         (static_cast<u32>(fetch.num_format) << kNumFormatShift) |
          (static_cast<u32>(fetch.swizzle) << kSwizzleShift);
 }
 
@@ -797,6 +798,7 @@ HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture) {
       source->info.sample_count == 1 && source->title_width == texture.title_width &&
       source->title_height == texture.title_height && source->info.format == texture.info.format &&
       (source->title_format >> kSwizzleShift) == (texture.title_format >> kSwizzleShift) &&
+      GetSampledFormat(texture.title_format, texture.format) == texture.format &&
       texture.resolve_exponent_scale == 1.0f &&
       GetTitleFormat(source->title_format) != xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM;
   if (same) {

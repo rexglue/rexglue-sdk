@@ -208,6 +208,7 @@ class DrawShaders {
     using rex::xenos::ShaderContainerType;
     constexpr rex::u64 kVertexHash = 1;
     constexpr rex::u64 kPixelHash = 2;
+    constexpr rex::u64 kNegativeTexelHash = 3;
     const rex::test::TempFolder work{"rex_xd3d_shaders_"};
     rexglue::cli::BuildInput input;
     input.layout = layout_;
@@ -227,6 +228,29 @@ rexGeometryInput main([[vk::location(0)]] uint2 position : POSITION0)
     return output;
 }
 )";
+    const std::string negative_texel_text =
+        "Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);\n"
+        "#ifdef __spirv__\n"
+        "struct PushConstants { uint64_t vertex; uint64_t pixel; uint64_t shared_block; };\n"
+        "[[vk::push_constant]] ConstantBuffer<PushConstants> g_PushConstants;\n"
+        "#define TEXTURE_INDEX vk::RawBufferLoad<uint>(g_PushConstants.shared_block)\n"
+        "#else\n"
+        "cbuffer TextureIndexes : register(" +
+        layout_.shared_cbuffer_register + R"()
+{
+    uint TEXTURE_INDEX;
+};
+#endif
+float4 main() : SV_Target0
+{
+    if (g_Texture2DDescriptorHeap[TEXTURE_INDEX].Load(int3(0, 0, 0)).x > -0.5)
+    {
+        discard;
+    }
+    return float4(1, 1, 1, 1);
+}
+)";
+
     input.shaders = {
         {.hash = kVertexHash,
          .name = "vertex",
@@ -236,6 +260,10 @@ rexGeometryInput main([[vk::location(0)]] uint2 position : POSITION0)
          .name = "pixel",
          .type = ShaderContainerType::kPixel,
          .text = "float4 main() : SV_Target0 { return float4(1, 1, 1, 1); }\n"},
+        {.hash = kNegativeTexelHash,
+         .name = "negative_texel",
+         .type = ShaderContainerType::kPixel,
+         .text = negative_texel_text},
         {.hash = rex::xenos::kRectangleGeometryShaderHash,
          .name = "rectangle_geometry",
          .text = rex::xenos::RenderGeometryShader(layout_, GeometryShaderType::kRectangle),
@@ -257,7 +285,9 @@ rexGeometryInput main([[vk::location(0)]] uint2 position : POSITION0)
       if (shader.is_geometry_shader) {
         geometry.push_back(std::move(shader));
       } else {
-        (shader.hash == kVertexHash ? vertex_ : pixel_) = std::move(shader);
+        (shader.hash == kVertexHash  ? vertex_
+         : shader.hash == kPixelHash ? pixel_
+                                     : negative_texel_) = std::move(shader);
       }
     }
     auto files = rexglue::cli::RenderShaderCache(geometry, input.targets);
@@ -296,6 +326,10 @@ rexGeometryInput main([[vk::location(0)]] uint2 position : POSITION0)
   xd3d::ShaderBytecode GetPixelShader() const {
     return {.d3d12 = pixel_.dxil, .vulkan = pixel_.spirv};
   }
+  /** Discards every pixel unless the first texel of texture 0 has a red value below -0.5. */
+  xd3d::ShaderBytecode GetNegativeTexelShader() const {
+    return {.d3d12 = negative_texel_.dxil, .vulkan = negative_texel_.spirv};
+  }
 
  private:
   const rex::xenos::ShaderBindingLayout layout_ = rex::xenos::MakeXD3DLayout();
@@ -305,6 +339,7 @@ rexGeometryInput main([[vk::location(0)]] uint2 position : POSITION0)
   std::unique_ptr<const rex::xenos::ShaderCache> cache_;
   rexglue::cli::CompiledShader vertex_;
   rexglue::cli::CompiledShader pixel_;
+  rexglue::cli::CompiledShader negative_texel_;
 };
 
 const DrawShaders& GetDrawShaders() {
@@ -2326,6 +2361,40 @@ REX_TEST_CASE("the XD3D renderer loads a texture at the physical address in the 
   header->fetch[1] = header->fetch[1] | (*address + 0x1000);
 
   CHECK(GetInfo(device, *address).has_content);
+}
+
+REX_TEST_CASE("the XD3D renderer samples a texture with signed components as signed values",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const rex::u32 pixel = device.GetShaderManager().CreateHostShader(
+      rex::xenos::ShaderType::kPixel, GetDrawShaders().GetNegativeTexelShader());
+  REQUIRE(pixel != 0);
+  device.GetStateManager().SetPixelShader(pixel);
+  const rex::u32 source = CreateColorTexture(device);
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  constexpr rex::u32 kMinusOne = 0x81;
+  constexpr rex::u32 kSignedModes = 0x55 << 2;
+  const auto count_pixels = [&](rex::u32 sign_modes) {
+    const rex::Result<rex::u32> address =
+        device.GetMemory().Allocate(0x10000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+    REQUIRE(address);
+    std::memset(view.TranslateVirtual<rex::u8*>(*address + 0x1000), kMinusOne, 0x8000);
+    auto* header = view.TranslateVirtual<kernel_xd3d::TextureHeader*>(*address);
+    *header = *view.TranslateVirtual<const kernel_xd3d::TextureHeader*>(source);
+    header->fetch[0] = header->fetch[0] | sign_modes;
+    header->fetch[1] = header->fetch[1] | (*address + 0x1000);
+    device.GetStateManager().SetTexture(0, *address);
+    return CountPixels(device, [&] {
+      CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+    });
+  };
+
+  CHECK(count_pixels(0) == 0);
+  CHECK(count_pixels(kSignedModes) == kTargetPixels);
 }
 
 REX_TEST_CASE("an XD3D unlock of a texture with a header of the title ends its lock", "[gpu]") {

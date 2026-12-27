@@ -21,6 +21,8 @@
 namespace rex::gpu::xd3d {
 
 inline constexpr u32 kFormatMask = 0x3F;
+inline constexpr u32 kSignShift = 9;
+inline constexpr u32 kNumFormatShift = 17;
 inline constexpr u32 kSwizzleShift = 18;
 
 inline constexpr u32 kCubeFaces = 6;
@@ -31,6 +33,11 @@ u32 GetLayerCount(const HostTextureInfo& info);
 bool HasStencil(HostFormat format);
 nri::Format GetNRIFormat(HostFormat format);
 HostFormat GetHostFormat(u32 title_format, bool& bgra);
+/**
+ * Returns the signed format for a sampled view when every component that the title format selects
+ * is signed, or `format` without such a format.
+ */
+nri::Format GetSampledFormat(u32 title_format, nri::Format format);
 nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format);
 nri::BlendFactor GetNRIBlendFactor(xenos::BlendFactor factor);
 nri::BlendOp GetNRIBlendOp(xenos::BlendOp op);
