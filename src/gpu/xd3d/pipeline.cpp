@@ -26,6 +26,7 @@
 #include <rex/path_settings.h>
 #include <rex/platform.h>
 #include <rex/platform/file.h>
+#include <rex/platform/perf.h>
 #include <rex/platform/thread.h>
 
 #if REX_PLATFORM_WIN32
@@ -131,6 +132,14 @@ u32 GetWorkerCount() {
   const u32 processors = rex::platform::GetLogicalProcessorCount();
   const u32 count = processors * 2 / 3;
   return std::max(processors > 5 ? std::min(count, processors - 3) : count, 2u);
+}
+
+std::string GetPipelineName(const PipelineKey& key) {
+  return std::format("{:016X} {:016X}", u64{key.vertex_shader}, u64{key.pixel_shader});
+}
+
+f64 GetMillisecondsSince(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration<f64, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
 std::filesystem::path GetPipelineListPath(const PipelineData& manager_data) {
@@ -259,8 +268,7 @@ NRIPtr<nri::Pipeline> BuildPipeline(HostDevice& host, Shaders& shaders,
       output.stencil.back.depthFailOp = key.back_stencil_depth_fail;
     }
   }
-  return host.CreatePipeline(
-      desc, std::format("{:016X} {:016X}", u64{key.vertex_shader}, u64{key.pixel_shader}));
+  return host.CreatePipeline(desc, GetPipelineName(key));
 }
 
 // Needs the pipeline mutex, which it releases while the pipeline is built.
@@ -556,20 +564,33 @@ const nri::Pipeline* ShaderManager::Impl::GetPipeline(const PipelineKey& key) {
   if (entry.state == BuildState::kBuilt) {
     return entry.pipeline.get();
   }
-  if (entry.state == BuildState::kUnbuilt && std::chrono::steady_clock::now() < entry.retry_time) {
+  const auto start = std::chrono::steady_clock::now();
+  if (entry.state == BuildState::kUnbuilt && start < entry.retry_time) {
     return nullptr;
   }
+  [[maybe_unused]] const std::string name = GetPipelineName(key);
   if (entry.state == BuildState::kBuilding) {
+    REX_PROFILE_SCOPE_TEXT("ShaderManager::WaitForPipeline", name.c_str());
 #if REX_PLATFORM_WIN32
     entry.awaited = true;
     SetThreadPriority(manager_data.workers[entry.worker].native_handle(), THREAD_PRIORITY_NORMAL);
 #endif
     manager_data.built.wait(lock, [&entry] { return entry.state != BuildState::kBuilding; });
     if (entry.state == BuildState::kBuilt) {
-      return entry.pipeline.get();
+      const nri::Pipeline* const pipeline = entry.pipeline.get();
+      lock.unlock();
+      REXGPU_INFO(
+          "A draw waited {:.1f} ms for the pipeline of vertex shader {:016X} and pixel "
+          "shader {:016X}",
+          GetMillisecondsSince(start), u64{key.vertex_shader}, u64{key.pixel_shader});
+      return pipeline;
     }
   }
-  BuildEntry(owner.GetRenderDevice().GetImpl().host, *this, manager_data, key, entry, lock);
+  const bool queued = entry.state == BuildState::kQueued;
+  {
+    REX_PROFILE_SCOPE_TEXT("ShaderManager::BuildPipeline", name.c_str());
+    BuildEntry(owner.GetRenderDevice().GetImpl().host, *this, manager_data, key, entry, lock);
+  }
   const nri::Pipeline* const pipeline = entry.pipeline.get();
   const bool first_failure = pipeline == nullptr && entry.retry_delay == std::chrono::seconds(0);
   if (pipeline == nullptr) {
@@ -577,7 +598,13 @@ const nri::Pipeline* ShaderManager::Impl::GetPipeline(const PipelineKey& key) {
     entry.retry_time = std::chrono::steady_clock::now() + entry.retry_delay;
   }
   lock.unlock();
-  if (first_failure) {
+  if (pipeline != nullptr) {
+    REXGPU_INFO(
+        "A draw built the {} pipeline of vertex shader {:016X} and pixel shader {:016X} "
+        "in {:.1f} ms",
+        queued ? "queued" : "unknown", u64{key.vertex_shader}, u64{key.pixel_shader},
+        GetMillisecondsSince(start));
+  } else if (first_failure) {
     REXGPU_ERROR(
         "Creating the pipeline of vertex shader {:016X} and pixel shader {:016X} failed, "
         "draws with it are skipped until a later attempt succeeds",
