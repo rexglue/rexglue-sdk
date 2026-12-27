@@ -73,6 +73,7 @@ struct DrawManagerData {
   u64 pipeline_generation = 0;
   std::unordered_map<u32, NRIPtr<nri::Buffer>> patterns;
   std::vector<std::byte> vertices;
+  std::vector<u16> short_indices;
   std::vector<u32> indices;
   std::vector<u32> converted_indices;
   u32 begin_vertices_address = 0;
@@ -292,6 +293,27 @@ u32 GetIndexCapacity(size_t bytes, bool wide) {
   return static_cast<u32>(bytes / (wide ? 4u : 2u));
 }
 
+void ReadIndices(std::span<const std::byte> memory, const BufferEncoding& encoding, size_t start,
+                 std::vector<u16>& short_indices, std::span<u32> indices) {
+  if (encoding.index_32bit) {
+    CopyBufferData(encoding, indices.data(),
+                   memory.subspan(start * sizeof(u32), indices.size_bytes()));
+    for (u32& index : indices) {
+      index &= 0xFFFFFFu;
+    }
+    return;
+  }
+  // The byte order can exchange the two indices of a 32 bit word, which are read as a pair.
+  const size_t skipped = start % 2;
+  const size_t offset = (start - skipped) * sizeof(u16);
+  const size_t count = std::min(rex::RoundUpPow2(skipped + indices.size(), size_t{2}),
+                                (memory.size() - offset) / sizeof(u16));
+  short_indices.resize(count);
+  CopyBufferData(encoding, short_indices.data(), memory.subspan(offset, count * sizeof(u16)));
+  std::copy_n(short_indices.begin() + static_cast<std::ptrdiff_t>(skipped), indices.size(),
+              indices.begin());
+}
+
 }  // namespace
 
 i32 ScaleCoordinate(i32 value, f32 scale, u32 limit) {
@@ -373,7 +395,7 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     return false;
   }
   bool convert = NeedsConversion(primitive);
-  bool wide = false;
+  BufferEncoding encoding;
   bool reset_enabled = false;
   u32 reset_index = 0;
   u64 index_submit = 0;
@@ -382,11 +404,13 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
   if (call.indexed) {
     if (call.indices.empty()) {
       index_submit = rs.frames.GetSubmitValue();
-      index_data = buffers.GetIndexBinding(states.indices, wide);
+      index_data = buffers.GetIndexBinding(states.indices, encoding);
     } else {
-      wide = call.wide_indices;
+      encoding = {.endian = call.wide_indices ? xenos::Endian::k8in32 : xenos::Endian::k8in16,
+                  .index_32bit = call.wide_indices};
       index_memory = call.indices;
     }
+    const bool wide = encoding.index_32bit;
     const size_t index_bytes = call.indices.empty() ? index_data.size : index_memory.size();
     if ((call.indices.empty() && index_data.buffer.buffer == nullptr) ||
         u64{call.start} + call.count > GetIndexCapacity(index_bytes, wide)) {
@@ -414,23 +438,14 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
   if (convert && call.indexed) {
     if (call.indices.empty()) {
       index_memory = buffers.GetIndexMemory(states.indices);
-      if (u64{call.start} + call.count > GetIndexCapacity(index_memory.size(), wide)) {
+      if (u64{call.start} + call.count >
+          GetIndexCapacity(index_memory.size(), encoding.index_32bit)) {
         REXGPU_WARN_FIRST(1, "a draw with indices that are not readable is skipped");
         return false;
       }
     }
     draws->indices.resize(call.count);
-    for (u32 i = 0; i < call.count; ++i) {
-      if (wide) {
-        u32 value;
-        std::memcpy(&value, index_memory.data() + (u64{call.start} + i) * 4, sizeof(value));
-        draws->indices[i] = rex::byte_swap(value) & 0xFFFFFFu;
-      } else {
-        u16 value;
-        std::memcpy(&value, index_memory.data() + (u64{call.start} + i) * 2, sizeof(value));
-        draws->indices[i] = rex::byte_swap(value);
-      }
-    }
+    ReadIndices(index_memory, encoding, call.start, draws->short_indices, draws->indices);
     const std::span<const u32> source(draws->indices);
     u32 first = 0;
     for (u32 i = 0; i <= call.count; ++i) {
@@ -504,11 +519,7 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     if (allocation.memory == nullptr) {
       return false;
     }
-    const size_t element = wide ? sizeof(u32) : sizeof(u16);
-    auto* swapped = reinterpret_cast<std::byte*>(allocation.memory);
-    for (size_t i = 0; i + element <= call.indices.size(); i += element) {
-      std::reverse_copy(call.indices.data() + i, call.indices.data() + i + element, swapped + i);
-    }
+    CopyBufferData(encoding, allocation.memory, call.indices);
     index_data.buffer = allocation.buffer;
   }
   if (pattern != nullptr) {
@@ -529,7 +540,7 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     draw.indices = index_data.buffer;
     draw.index_header = call.indices.empty() ? states.indices : 0;
     draw.index_submit = index_submit;
-    draw.index_type = wide ? nri::IndexType::UINT32 : nri::IndexType::UINT16;
+    draw.index_type = encoding.index_32bit ? nri::IndexType::UINT32 : nri::IndexType::UINT16;
     draw.index_count = call.count;
     draw.first_index = call.start;
   }
@@ -760,8 +771,8 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
     if (draw.indices.buffer != nullptr) {
       BufferRef indices = draw.indices;
       if (draw.index_header != 0 && draw.index_submit != rs.frames.GetSubmitValue()) {
-        bool wide = false;
-        indices = buffers.GetIndexBinding(draw.index_header, wide).buffer;
+        BufferEncoding encoding;
+        indices = buffers.GetIndexBinding(draw.index_header, encoding).buffer;
         if (indices.buffer == nullptr) {
           return false;
         }

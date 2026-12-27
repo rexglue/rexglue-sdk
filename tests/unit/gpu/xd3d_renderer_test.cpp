@@ -944,6 +944,29 @@ TitleVertices BindTitleVertices(xd3d::RenderDevice& device) {
   return vertices;
 }
 
+// Stream 0 holds the four vertices of kTargetStrip.
+void BindTargetStrip(xd3d::RenderDevice& device) {
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  const rex::u32 vertices = buffers.CreateVertexBuffer(sizeof(kTargetStrip), 0, 0);
+  REQUIRE(vertices != 0);
+  std::ranges::copy(kTargetStrip, device.GetMemory().GetView().TranslateVirtual<rex::be_f32*>(
+                                      buffers.LockVertexBuffer(vertices, 0, 0, 0)));
+  buffers.UnlockVertexBuffer(vertices);
+  device.GetStateManager().SetStreamSource(0, vertices, 0, 2 * sizeof(rex::be_f32), 0);
+}
+
+template <typename Index, size_t kCount>
+rex::u32 CreateIndices(xd3d::RenderDevice& device, rex::u32 format,
+                       const std::array<Index, kCount>& order) {
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  const rex::u32 indices = buffers.CreateIndexBuffer(sizeof(order), 0, format, 0);
+  REQUIRE(indices != 0);
+  std::ranges::copy(order, device.GetMemory().GetView().TranslateVirtual<Index*>(
+                               buffers.LockIndexBuffer(indices, 0, 0, 0)));
+  buffers.UnlockIndexBuffer(indices);
+  return indices;
+}
+
 void SetOnlyClipPlane(xd3d::RenderDevice& device, rex::u32 index,
                       const std::array<rex::be_f32, 4>& plane) {
   device.GetStateManager().SetClipPlane(
@@ -2591,6 +2614,31 @@ REX_TEST_CASE("an XD3D indexed draw adds the base vertex to its indices", "[gpu]
         static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleStrip), 4, 0, 4);
   });
   CHECK(covered == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D index buffer is read in the byte order of its format", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  BindTargetStrip(device);
+
+  // The word swap of this format exchanges the two indices of each word.
+  constexpr rex::u32 kIndex16In32 = 2;
+  device.GetStateManager().SetIndices(
+      CreateIndices(device, kIndex16In32, std::array<rex::be_u16, 6>{1, 0, 1, 2, 2, 3}));
+  CHECK(CountPixels(device, [&] {
+          device.GetDrawManager().DrawIndexedVertices(
+              static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleList), 0, 0, 6);
+        }) == kTargetPixels);
+
+  device.GetStateManager().SetIndices(
+      CreateIndices(device, kIndex16In32, std::array<rex::be_u16, 6>{0, 0, 3, 1, 0, 2}));
+  CHECK(CountPixels(device, [&] {
+          device.GetDrawManager().DrawIndexedVertices(
+              static_cast<rex::u32>(rex::xenos::PrimitiveType::kQuadList), 0, 1, 4);
+        }) == kTargetPixels);
 }
 
 REX_TEST_CASE("an XD3D rectangle list covers the whole rectangle", "[gpu]") {

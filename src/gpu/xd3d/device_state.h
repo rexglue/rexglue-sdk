@@ -34,6 +34,7 @@
 #include <rex/setting.h>
 #include <rex/types.h>
 #include <rex/utility.h>
+#include <rex/xenos/format.h>
 #include <rex/xenos/shader_cache.h>
 #include <rex/xenos/state.h>
 
@@ -129,12 +130,22 @@ class HostTexture : public HostTextureBase {
   std::unique_ptr<HostTexture> first_slice;  // the first slice of a volume, for a 2D fetch
 };
 
+// How the bytes of a guest buffer become host data.
+struct BufferEncoding {
+  xenos::Endian endian = xenos::Endian::k8in32;
+  bool index_32bit = false;
+  bool operator==(const BufferEncoding&) const = default;
+};
+
+// Writes the data in host byte order.
+void CopyBufferData(const BufferEncoding& encoding, void* output, std::span<const std::byte> data);
+
 struct BufferResource : NonCopyable {
   u32 title_address = 0;
   u32 data_address = 0;
   u32 size = 0;
   bool is_index_buffer = false;
-  bool index_32bit = false;
+  BufferEncoding encoding;
   bool rewritten = false;
   NRIPtr<nri::Buffer> buffer;
   u32 vertex_buffer_slot = 0;  // Direct3D 12 raw view, 0 for none
@@ -459,7 +470,7 @@ struct BufferManager::Impl {
     u64 address = 0;
   };
   Binding GetVertexBinding(u32 header, u32 offset) const;
-  Binding GetIndexBinding(u32 header, bool& index_32bit) const;
+  Binding GetIndexBinding(u32 header, BufferEncoding& encoding) const;
   std::span<const std::byte> GetIndexMemory(u32 header) const;
   // Uploads a buffer again. Returns true when the renderer created the buffer. The unlock function
   // of the title does not run then.

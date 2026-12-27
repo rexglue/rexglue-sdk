@@ -36,7 +36,7 @@ struct BufferRange {
   u32 offset = 0;
   u32 size = 0;
   u32 vertex_buffer_slot = 0;
-  bool index_32bit = false;
+  BufferEncoding encoding;
   u64* last_use = nullptr;
   u64 address = 0;
 };
@@ -59,7 +59,7 @@ struct BufferManagerData {
   };
   struct UploadedRange {
     u32 size = 0;
-    u32 element = 4;
+    BufferEncoding encoding;
     u64 last_use = 0;      // the last submit that reads the block here
     bool changed = false;  // the title wrote the memory after the upload
     // Holds the data after a change that the block could not take during a use by the GPU.
@@ -101,12 +101,11 @@ constexpr u32 kVertexFetchAddressMask = ~3u;
 constexpr u32 kVertexFetchSizeMask = 0x3FFFFFC;
 constexpr u32 kVertexFetchSizeFlags = 0x10000002;
 constexpr u32 kIndexFormatShift = 29;
-constexpr u32 kIndexWide = 0x80000000;
-constexpr u32 kFormatIndex32 = 6;
 constexpr u64 kMaxIdleSubmits = 256;
 
-u32 ElementSize(const BufferResource& buffer) {
-  return buffer.is_index_buffer && !buffer.index_32bit ? 2u : 4u;
+// The format has the byte order in the low two bits and a flag for 32 bit indices above them.
+BufferEncoding GetIndexEncoding(u32 format) {
+  return {.endian = static_cast<xenos::Endian>(format & 3), .index_32bit = (format & 4) != 0};
 }
 
 nri::MemoryLocation StaticLocation(const HostDevice& host) {
@@ -154,18 +153,17 @@ void DestroyBufferDeferred(FrameRing& frames, NRIPtr<nri::Buffer>& buffer,
   frames.DestroyDeferred(std::move(buffer));
 }
 
-void WriteSwapped(nri::Buffer& buffer, u64 offset, std::span<const std::byte> data, u32 element) {
-  const u32 size = static_cast<u32>(data.size() & ~static_cast<size_t>(element - 1));
-  if (size == 0) {
+void WriteBuffer(nri::Buffer& buffer, u64 offset, std::span<const std::byte> data,
+                 const BufferEncoding& encoding) {
+  if (data.empty()) {
     return;
   }
-  void* mapped = GetNRI().MapBuffer(buffer, offset, size);
+  void* mapped = GetNRI().MapBuffer(buffer, offset, data.size());
   if (mapped == nullptr) {
     REXGPU_WARN_FIRST(4, "Mapping a buffer failed");
     return;
   }
-  rex::xenos::CopySwapBlock(element == 2 ? xenos::Endian::k8in16 : xenos::Endian::k8in32, mapped,
-                            data.data(), size);
+  CopyBufferData(encoding, mapped, data);
   GetNRI().UnmapBuffer(buffer);
 }
 
@@ -182,7 +180,6 @@ bool UploadBuffer(HostDevice& host, FrameRing& frames, const kernel::GuestMemory
     REXGPU_WARN_FIRST(8, "The data of a buffer at {:08X} is not readable", buffer.data_address);
     return false;
   }
-  const u32 element = ElementSize(buffer);
   if (buffer.buffer == nullptr) {
     buffer.buffer = CreateGeometryBuffer(host, buffer.size, UsageOf(buffer.is_index_buffer),
                                          StaticLocation(host), "buffer", buffer.vertex_buffer_slot);
@@ -223,7 +220,7 @@ bool UploadBuffer(HostDevice& host, FrameRing& frames, const kernel::GuestMemory
   if (buffer.buffer == nullptr) {
     return false;
   }
-  WriteSwapped(*buffer.buffer, 0, *data, element);
+  WriteBuffer(*buffer.buffer, 0, *data, buffer.encoding);
   return true;
 }
 
@@ -265,7 +262,8 @@ bool ReadHeader(const kernel::GuestMemory& memory, u32 header, BufferResource& r
   }
   result.title_address = header;
   result.is_index_buffer = type == kTypeIndexBuffer;
-  result.index_32bit = result.is_index_buffer && (common & kIndexWide) != 0;
+  result.encoding =
+      result.is_index_buffer ? GetIndexEncoding(common >> kIndexFormatShift) : BufferEncoding{};
   result.data_address = result.is_index_buffer ? static_cast<u32>(words->address)
                                                : words->address & kVertexFetchAddressMask;
   result.size =
@@ -314,10 +312,10 @@ bool IsInUse(const FrameRing& frames, BufferManagerData::MemoryBlock& block, u32
 
 void WriteBlock(BufferManagerData::MemoryBlock& block, u32 offset, std::span<const std::byte> data,
                 BufferManagerData::UploadedRange& range) {
-  WriteSwapped(*block.buffer, offset, data, range.element);
+  WriteBuffer(*block.buffer, offset, data, range.encoding);
   range.changed = false;
   VisitOverlaps(block, offset, range.size, [&range](BufferManagerData::UploadedRange& other) {
-    other.changed |= other.separate == nullptr && other.element != range.element;
+    other.changed |= other.separate == nullptr && other.encoding != range.encoding;
     return true;
   });
 }
@@ -328,7 +326,7 @@ BufferRange UseSeparateBuffer(HostDevice& host, FrameRing& frames, BufferManager
                               const BufferResource& buffer) {
   if (range.separate != nullptr && (range.separate->size < buffer.size ||
                                     range.separate->is_index_buffer != buffer.is_index_buffer ||
-                                    ElementSize(*range.separate) != ElementSize(buffer))) {
+                                    range.separate->encoding != buffer.encoding)) {
     DestroySeparateBuffer(frames, range);
     ++manager_data.generation;
   }
@@ -338,7 +336,7 @@ BufferRange UseSeparateBuffer(HostDevice& host, FrameRing& frames, BufferManager
     range.separate->data_address = buffer.data_address;
     range.separate->size = buffer.size;
     range.separate->is_index_buffer = buffer.is_index_buffer;
-    range.separate->index_32bit = buffer.index_32bit;
+    range.separate->encoding = buffer.encoding;
   }
   if (range.changed || range.separate->buffer == nullptr) {
     range.changed = !UploadBuffer(host, frames, memory, *range.separate, range.separate_spares);
@@ -348,7 +346,7 @@ BufferRange UseSeparateBuffer(HostDevice& host, FrameRing& frames, BufferManager
           .offset = 0,
           .size = buffer.size,
           .vertex_buffer_slot = range.separate->vertex_buffer_slot,
-          .index_32bit = buffer.index_32bit,
+          .encoding = buffer.encoding,
           .last_use = &range.separate->last_use};
 }
 
@@ -372,15 +370,14 @@ BufferRange UseBlock(HostDevice& host, FrameRing& frames, BufferManagerData& man
       return {};
     }
   }
-  const u32 element = ElementSize(buffer);
   BufferManagerData::UploadedRange& range = block.ranges[offset];
   if (range.separate == nullptr &&
-      (range.changed || range.size < buffer.size || range.element != element)) {
+      (range.changed || range.size < buffer.size || range.encoding != buffer.encoding)) {
     if (IsInUse(frames, block, offset, std::max(range.size, buffer.size))) {
       return UseSeparateBuffer(host, frames, manager_data, memory, range, buffer);
     }
     range.size = buffer.size;
-    range.element = element;
+    range.encoding = buffer.encoding;
     block.largest_range = std::max(block.largest_range, buffer.size);
     if (const auto data = memory.GetReadOnlySpan(buffer.data_address, buffer.size)) {
       WriteBlock(block, offset, *data, range);
@@ -394,7 +391,7 @@ BufferRange UseBlock(HostDevice& host, FrameRing& frames, BufferManagerData& man
           .offset = offset,
           .size = buffer.size,
           .vertex_buffer_slot = block.vertex_buffer_slot,
-          .index_32bit = buffer.index_32bit,
+          .encoding = buffer.encoding,
           .last_use = &range.last_use};
 }
 
@@ -409,7 +406,7 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
             .offset = 0,
             .size = registered->size,
             .vertex_buffer_slot = registered->vertex_buffer_slot,
-            .index_32bit = registered->index_32bit,
+            .encoding = registered->encoding,
             .last_use = &registered->last_use};
   }
   BufferResource current;
@@ -423,7 +420,7 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
   std::unique_ptr<BufferResource>& entry = manager_data.title_buffers[header];
   if (entry == nullptr || entry->data_address != current.data_address ||
       entry->size != current.size || entry->is_index_buffer != current.is_index_buffer ||
-      entry->index_32bit != current.index_32bit) {
+      entry->encoding != current.encoding) {
     if (entry != nullptr) {
       DestroyBufferDeferred(frames, entry->buffer, entry->vertex_buffer_slot);
     }
@@ -433,14 +430,14 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
     entry->data_address = current.data_address;
     entry->size = current.size;
     entry->is_index_buffer = current.is_index_buffer;
-    entry->index_32bit = current.index_32bit;
+    entry->encoding = current.encoding;
     UploadBuffer(host, frames, memory, *entry, manager_data.dynamic_buffers[header]);
   }
   return {.buffer = entry->buffer.get(),
           .offset = 0,
           .size = entry->size,
           .vertex_buffer_slot = entry->vertex_buffer_slot,
-          .index_32bit = entry->index_32bit,
+          .encoding = entry->encoding,
           .last_use = &entry->last_use};
 }
 
@@ -485,6 +482,10 @@ BufferRange UseBuffer(Render& render, BufferManagerData& manager_data,
 
 }  // namespace
 
+void CopyBufferData(const BufferEncoding& encoding, void* output, std::span<const std::byte> data) {
+  xenos::CopySwapBlock(encoding.endian, output, data.data(), data.size());
+}
+
 BufferManager::Impl::Impl(BufferManager& owner)
     : owner(owner), buffers(CreateBufferManagerData()) {}
 
@@ -501,10 +502,10 @@ BufferManager::Impl::Binding BufferManager::Impl::GetVertexBinding(u32 header, u
 }
 
 BufferManager::Impl::Binding BufferManager::Impl::GetIndexBinding(u32 header,
-                                                                  bool& index_32bit) const {
+                                                                  BufferEncoding& encoding) const {
   auto& render = owner.GetRenderDevice().GetImpl();
   const BufferRange range = UseBuffer(render, *buffers, owner.GetDevice().GetMemory(), header);
-  index_32bit = range.index_32bit;
+  encoding = range.encoding;
   if (range.buffer == nullptr) {
     return {};
   }
@@ -699,7 +700,7 @@ u32 BufferManager::CreateIndexBuffer(u32 size, [[maybe_unused]] u32 usage, u32 f
   buffer->data_address = data;
   buffer->size = size;
   buffer->is_index_buffer = true;
-  buffer->index_32bit = format == kFormatIndex32;
+  buffer->encoding = GetIndexEncoding(format);
   RemoveDynamicBuffer(render.frames, *GetImpl().buffers, address);
   GetImpl().ResetRecentRanges();
   {
