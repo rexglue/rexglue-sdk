@@ -15,6 +15,7 @@
 #include <chrono>
 #include <format>
 #include <fstream>
+#include <initializer_list>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -311,6 +312,14 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
     return at->second;
   };
 
+  // The files of an object are removed by the thread that read them, not with the work folder.
+  const auto remove_files = [](std::initializer_list<fs::path> files) {
+    for (const fs::path& file : files) {
+      std::error_code ignored;
+      fs::remove(file, ignored);
+    }
+  };
+
   const auto work_loop = [&] {
     for (;;) {
       const size_t index = next.fetch_add(1);
@@ -342,6 +351,7 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
         request.library = object_folder / (stem + ".metallib");
         request.dependencies = object_folder / (stem + ".d");
         MetalOutput compiled = RunMetal(*metal, request, kCompileTimeout);
+        remove_files({request.object, request.library, request.dependencies});
         result.ok = compiled.ok;
         result.object = std::move(compiled.library);
         result.diagnostics = std::move(compiled.diagnostics);
@@ -353,6 +363,7 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
         request.object = object_folder / (stem + ".obj");
         request.dependencies = object_folder / (stem + ".d");
         result = RunDxc(*dxc, request, kCompileTimeout);
+        remove_files({request.object, request.dependencies});
       }
       Slot& slot = slots[index];
       slot.ok = result.ok;
