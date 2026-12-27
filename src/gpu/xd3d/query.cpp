@@ -453,10 +453,7 @@ void BeginHostQuery(QueryManagerData& manager_data, Device& device, const StateM
   HostQuery host_query;
   host_query.index = manager_data.next;
   manager_data.next = (manager_data.next + 1) % kQueryCount;
-  const HostTexture* target = states.GetHostRenderTarget(0);
-  if (target == nullptr) {
-    target = states.GetHostDepthTarget();
-  }
+  const HostTexture* target = states.GetImpl().FindMainTarget();
   if (target != nullptr) {
     const f64 host_samples = static_cast<f64>(target->scale_x) * target->scale_y *
                              std::max(target->info.sample_count, 1u);
@@ -520,10 +517,7 @@ bool PollQuery(const Query& query, Device& device, bool event) {
 
 // The host does not report the bounds of the draws. The extent is the target of the query.
 void ExtendToTarget(Query& query, const StateManager& states) {
-  const HostTexture* target = states.GetHostRenderTarget(0);
-  if (target == nullptr) {
-    target = states.GetHostDepthTarget();
-  }
+  const HostTexture* target = states.GetImpl().FindMainTarget();
   if (target != nullptr) {
     query.extent_width = std::max(query.extent_width, target->title_width);
     query.extent_height = std::max(query.extent_height, target->title_height);
