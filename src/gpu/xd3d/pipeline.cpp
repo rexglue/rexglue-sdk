@@ -376,6 +376,7 @@ void WritePipelineList(PipelineData& manager_data, Shaders& shaders) {
     if (!std::exchange(manager_data.list_dirty, false) || manager_data.folder.empty()) {
       return;
     }
+    keys.reserve(manager_data.entries.size());
     for (auto& [key, entry] : manager_data.entries) {
       entry.listed = entry.state != BuildState::kUnbuilt;
       if (entry.listed) {
@@ -555,7 +556,6 @@ Result<void> ShaderManager::Impl::StartPipelineThreads() {
   }
   manager_data.file_thread = rex::platform::Spawn(
       "xd3d pipeline files", [this, &manager_data](const std::stop_token& stop) {
-        rex::platform::SetCurrentThreadPriority(rex::platform::ThreadPriority::kLowest);
         std::unique_lock lock(manager_data.mutex);
         while (manager_data.save_wake.wait(
             lock, stop, [&manager_data] { return manager_data.save_requested; })) {
