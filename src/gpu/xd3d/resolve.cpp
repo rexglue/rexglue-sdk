@@ -276,8 +276,9 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
                               .bottom = static_cast<i32>(GetLevelSize(sized->title_height, level))};
   }
   if (area) {
-    area->right = RoundUpPow2(i32{area->right}, kResolveAlignment);
-    area->bottom = RoundUpPow2(i32{area->bottom}, kResolveAlignment);
+    constexpr i32 kLastEdge = INT32_MAX - (kResolveAlignment - 1);
+    area->right = RoundUpPow2(std::min<i32>(area->right, kLastEdge), kResolveAlignment);
+    area->bottom = RoundUpPow2(std::min<i32>(area->bottom, kLastEdge), kResolveAlignment);
   }
 
   HostTexture* from =
@@ -286,12 +287,14 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
       texture != 0 && (flags & kResolveSkipCopy) == 0 ? GetHostTexture(texture) : nullptr;
   if (from != nullptr && to != nullptr && from != to && from->texture != nullptr &&
       to->texture != nullptr) {
-    const i32 left = source ? std::max<i32>(area->left, 0) : 0;
-    const i32 top = source ? std::max<i32>(area->top, 0) : 0;
-    const i32 right = source ? std::min<i32>(area->right, static_cast<i32>(from->title_width))
-                             : static_cast<i32>(from->title_width);
-    const i32 bottom = source ? std::min<i32>(area->bottom, static_cast<i32>(from->title_height))
-                              : static_cast<i32>(from->title_height);
+    const i32 left = source && area ? std::max<i32>(area->left, 0) : 0;
+    const i32 top = source && area ? std::max<i32>(area->top, 0) : 0;
+    const i32 right = source && area
+                          ? std::min<i32>(area->right, static_cast<i32>(from->title_width))
+                          : static_cast<i32>(from->title_width);
+    const i32 bottom = source && area
+                           ? std::min<i32>(area->bottom, static_cast<i32>(from->title_height))
+                           : static_cast<i32>(from->title_height);
     const i32 x = destination ? std::max<i32>(destination->x, 0) : 0;
     const i32 y = destination ? std::max<i32>(destination->y, 0) : 0;
     const bool whole = left == 0 && top == 0 && x == 0 && y == 0 &&
