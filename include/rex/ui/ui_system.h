@@ -120,23 +120,34 @@ class UISettings final : public SettingOwner {
  public:
   UISettings() : SettingOwner("ui") {}
 
-  REX_SETTING(
-      std::string, driver, "sdl3",
-      "UI driver, or a comma separated list of which the first that loads runs. none runs the "
-      "program without a window",
-      kRequiresRestart);
-  REX_SETTING(std::string, title, "", "Window title, the app name when empty");
-  REX_SETTING(i32, window_width, 0, "Window width, 0 for the video mode width", Range{0, 16384});
-  REX_SETTING(i32, window_height, 0, "Window height, 0 for the video mode height", Range{0, 16384});
+  REX_SETTING(std::string, driver, "sdl3",
+              "UI module. When the value is a list separated by commas, the program uses the first "
+              "module that loads. With none, the program runs without a window",
+              kRequiresRestart);
+  REX_SETTING(std::string, title, "",
+              "Window title. When empty, the title is the program name and the build label");
+  REX_SETTING(i32, window_width, 0,
+              "Window width. It applies only when ui.window_height is above 0 too. Otherwise, the "
+              "window has the size of ui.resolution, or of the video mode when that is empty",
+              Range{0, 16384});
+  REX_SETTING(i32, window_height, 0,
+              "Window height. It applies only when ui.window_width is above 0 too. Otherwise, the "
+              "window has the size of ui.resolution, or of the video mode when that is empty",
+              Range{0, 16384});
   REX_SETTING(bool, fullscreen, true, "Fullscreen");
   REX_SETTING(bool, fullscreen_exclusive, false, "Exclusive fullscreen");
-  REX_SETTING(i32, monitor, 0, "Display to open on", Range{0, 16});
+  REX_SETTING(i32, monitor, 0,
+              "Number of the display that the window opens on, counted from 1. When 0, the system "
+              "chooses the display",
+              Range{0, 16});
   REX_SETTING(i32, min_width, 0, "Smallest window width", Range{0, 16384});
   REX_SETTING(i32, min_height, 0, "Smallest window height", Range{0, 16384});
   REX_SETTING(std::string, aspect_ratio, "stretch", "Window shape",
               Allowed("stretch", "4:3", "5:4", "3:2", "16:10", "16:9", "21:9", "32:9"));
-  REX_SETTING(std::string, resolution, "",
-              "Video mode preset or WxH, empty to use the ui.video_mode_* settings");
+  REX_SETTING(
+      std::string, resolution, "",
+      "One value for both the window size and the video mode. A preset such as 720p, 1080p or 4k, "
+      "or WxH such as 1920x1080. When empty, the ui.window_* and ui.video_mode_* settings apply");
   REX_SETTING(i32, video_mode_width, 1280, "Video mode width the title sees", Range{640, 4095},
               kRequiresRestart);
   REX_SETTING(i32, video_mode_height, 720, "Video mode height the title sees", Range{480, 4095},
@@ -150,20 +161,20 @@ class UISettings final : public SettingOwner {
 
 /**
  * Owns the window, the UI thread and frame loop, ImGui, the overlays, dialogs,
- * prompts and message boxes. With no driver, or a driver with no display, it is headless. The
- * frame loop runs, message boxes only log and prompts cancel at once.
+ * prompts and message boxes. With no host module, or one with no display, it is headless. The
+ * frame loop runs, message boxes only log and prompts cancel immediately.
  *
  * Window, ImGui, overlay and dialog calls belong on the UI thread. Calls marked "any thread" are
  * safe everywhere.
  */
 REX_DECLARE_INTERFACE(IUISystem, 8)
-/** Returns the player's UI settings. */
+/** Returns the UI settings of the user. */
   virtual UISettings& GetSettings() = 0;
 
   /**
    * Reports whether there is no display. Any thread.
    *
-   * @return True with no driver or a driver with no display.
+   * @return True with no host module or one with no display.
    */
   virtual bool IsHeadless() const = 0;
 
@@ -206,7 +217,8 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
   virtual void PostTask(MoveOnlyFunction<void()> fn) = 0;
 
   /**
-   * Runs a function on the UI thread and waits for it, at once when already there. Any thread.
+   * Runs a function on the UI thread and waits for it. On the UI thread, the function runs
+   * immediately. Any thread.
    *
    * @return False when the function did not run, because the UI system stopped or the calling
    * thread runs a setting change function.
@@ -271,8 +283,8 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
    * Adds a dialog drawn with the overlays.
    *
    * @param dialog The dialog, which must outlive the guard.
-   * @return A guard that removes the dialog when released, taking effect at once even inside the
-   *         dialog's own Draw.
+   * @return A guard that removes the dialog when released, taking effect immediately even inside
+   * the dialog's own Draw.
    */
   [[nodiscard]] virtual ScopeGuard AddDialog(ui::IDialog& dialog) = 0;
 
@@ -298,9 +310,10 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
   virtual void ResetOverlayTextures() = 0;
 
   /**
-   * Logs a message and shows it in a message box until the player closes it. With a window the
-   * driver shows the box. While headless the box comes from rex::ShowMessageBox, with the heading
-   * and the body joined by a blank line, unless ui.driver is none, which shows no box. Any thread.
+   * Logs a message and shows it in a message box until the user closes it. With a window the
+   * host module shows the box. While headless the box comes from rex::ShowMessageBox, with the
+   * heading and the body joined by a blank line, unless ui.driver is none, which shows no box. Any
+   * thread.
    *
    * @param type Information, warning or error.
    * @param heading The title of the message.
@@ -329,7 +342,8 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
       const ui::FileDialogConfig& config) = 0;
 
   /**
-   * Shows a prompt drawn in the window, such as a title's keyboard. Returns at once. Any thread.
+   * Shows a prompt drawn in the window, such as a title's keyboard. Returns immediately. Any
+   * thread.
    *
    * @param config The text, buttons and text input.
    * @param done Called once on the UI thread with the answer, canceled when there is no window or

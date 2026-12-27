@@ -26,6 +26,7 @@ theme:
         name: Switch to light mode
   features:
     - navigation.sections
+    - navigation.indexes
     - navigation.top
     - navigation.footer
     - toc.follow
@@ -70,50 +71,46 @@ markdown_extensions:
 nav:
   - Introduction: index.md
   - Getting Started: getting-started.md
-  - Android: android.md
-  - Contributing:
-      - Contributing: contributing.md
-      - Running the Benchmarks: running-benchmarks.md
-      - Profiling with Tracy: profiling-with-tracy.md
+  - App:
+      - App Lifecycle: app/app-lifecycle.md
+      - Settings: app/settings.md
+      - Logging: app/logging.md
+  - Modules:
+      - modules/index.md
+      - Creating Modules: modules/creating-modules.md
+      - Module Lifecycle: modules/module-lifecycle.md
   - Code Generation:
-      - Codegen Pipeline: codegen/codegen-pipeline.md
+      - codegen/index.md
       - Generated Code: codegen/generated-code.md
       - Hooks: codegen/hooks.md
       - Variants: codegen/variants.md
-  - App:
-      - App Lifecycle: app/app-lifecycle.md
-      - Modules and Interfaces: app/modules.md
-      - Settings: app/settings.md
-      - Logging: app/logging.md
+      - Shims: runtime/shims.md
+  - Shaders:
+      - shaders/index.md
+      - Shader Binding Layout: reference/shader-layout.md
+      - Host Textures: reference/host-textures.md
   - Runtime:
-      - Runtime Lifecycle: runtime/lifecycle.md
+      - runtime/index.md
       - Guest Memory: runtime/memory.md
       - Kernel Services: runtime/kernel.md
-      - Shims: runtime/shims.md
-  - Filesystem:
       - Filesystem: filesystem/filesystem.md
-      - Folders and Storage: filesystem/folders-and-storage.md
-  - Devices:
+  - Systems:
       - Graphics: devices/graphics.md
       - Audio: devices/audio.md
       - Input: devices/input.md
       - UI: devices/ui.md
-      - Writing a Driver: devices/writing-a-driver.md
   - Reference:
       - Command Line: reference/cli.md
-      - Shader Binding Layout: reference/shader-layout.md
-      - Host Textures: reference/host-textures.md
       - Project Manifest: reference/manifest.md
       - CMake: reference/cmake.md
-      - Settings Reference: reference/cvars.md
+      - Android: reference/android.md
+      - Export Status Codes: appendix/file-exports.md
       - Errors: reference/errors.md
       - Glossary: reference/glossary.md
       - API Reference: reference/api.md
-  - Appendix:
-      - Binaries and Modules: appendix/binaries-and-modules.md
-      - Log Categories and Macros: appendix/log-categories-and-macros.md
-      - Shim List: appendix/shim-list.md
-      - Thread List: appendix/thread-list.md
+  - Contributing:
+      - contributing/index.md
+      - Running the Benchmarks: contributing/running-benchmarks.md
+      - Profiling with Tracy: contributing/profiling-with-tracy.md
+      - Threads: appendix/thread-list.md
       - Third Party: appendix/third-party.md
-      - File Export Status Codes: appendix/file-exports.md
-      - XAM Input Exports: appendix/xam-input-exports.md

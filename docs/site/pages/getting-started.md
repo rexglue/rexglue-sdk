@@ -1,61 +1,74 @@
 # Getting Started
 
-Build and install the SDK, then create, build and run a project from an Xbox 360 executable.
-
-The SDK's `rexglue` command line tool has two commands for projects. `rexglue init` creates a project, and `rexglue codegen` recompiles a XEX, the executable file format of the Xbox 360, into C++. The project build runs `rexglue codegen` for you, so you call `rexglue` yourself only to create the project.
+In this tutorial, you build and install the SDK, create a project for an Xbox 360 executable, and build and run it. You need the files of a game that you have the right to use, including its executable. Xbox 360 executables are XEX files, and the main one is usually named `default.xex`.
 
 ## Install the Tools
 
-Every system needs CMake 3.25 or newer and Ninja. The compiler differs by system:
-
-| System | Compiler | With it |
-|---|---|---|
-| Windows | Clang 22 or newer | |
-| Linux | Clang 20 or newer | lld 20 on x86_64, and the GCC 13 libstdc++ from `g++-13` and `libstdc++-13-dev` |
-| macOS | Apple Clang 17 or newer | |
+Select your system and follow the steps.
 
 === "Windows"
 
-    1. Install [Visual Studio 2026](https://visualstudio.microsoft.com/downloads/) with the **Desktop development with C++** workload. Under **Optional**, select **C++ Clang Compiler for Windows**. If its Clang is older than 22, update Visual Studio. The workload includes a Windows SDK, whose `fxc` compiles the Direct3D 12 shaders.
+    1. Install [Visual Studio 2026](https://visualstudio.microsoft.com/downloads/) with the **Desktop development with C++** workload. Under **Optional**, select **C++ Clang Compiler for Windows**. The SDK needs Clang 22 or newer, so update Visual Studio if its version is older.
     2. Open an x64 Developer PowerShell from a PowerShell window:
 
         ```
         & 'C:\Program Files\Microsoft Visual Studio\18\Community\Common7\Tools\Launch-VsDevShell.ps1' -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
         ```
 
-        This is the default install folder for Visual Studio 2026 Community. The path changes with your edition and install location. See [Developer PowerShell](https://learn.microsoft.com/en-us/visualstudio/ide/reference/command-prompt-powershell?view=visualstudio#developer-powershell) in the Visual Studio docs.
+        This path is the default for the Community edition. See [Developer PowerShell](https://learn.microsoft.com/en-us/visualstudio/ide/reference/command-prompt-powershell?view=visualstudio#developer-powershell) for other editions and folders.
 
-        Run all commands on this page from this shell.
+    Run all commands in this tutorial from this shell. It provides Clang, CMake and Ninja. You need [Git](https://git-scm.com/downloads) to download the SDK.
 
 === "Linux"
 
-    1. Install Clang 20 and lld 20, and a GCC for its C++ standard library, libstdc++. The released SDK packages are built against libstdc++ 13, so install `g++-13` and `libstdc++-13-dev` to build projects against a released package. Such a project then uses GCC 13 when a newer GCC is installed next to it. An SDK that you build from source uses the newest GCC on the machine.
-    2. Install the build dependencies. On Ubuntu 24.04 or newer:
+    These steps are for Ubuntu 24.04. On another distribution, install the same tools with its package manager.
+
+    1. Install Clang 20 from the LLVM package repository:
 
         ```
-        sudo apt install cmake ninja-build libgtk-3-dev libx11-xcb-dev libxss-dev \
+        sudo apt update
+        sudo apt install wget gnupg lsb-release
+        wget https://apt.llvm.org/llvm.sh
+        chmod +x llvm.sh
+        sudo ./llvm.sh 20
+        ```
+
+    2. Make it the default Clang, because the build of the SDK calls `clang` and `clang++`:
+
+        ```
+        sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-20 200
+        sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-20 200
+        ```
+
+    3. Install the other tools and libraries:
+
+        ```
+        sudo apt install git cmake ninja-build lld-20 g++-13 libstdc++-13-dev \
+          libgtk-3-dev libx11-xcb-dev libxss-dev \
           libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libdecor-0-dev \
           libasound2-dev libpulse-dev libpipewire-0.3-dev
         ```
 
-    The build needs no Vulkan SDK. The Vulkan headers and the Vulkan Memory Allocator are submodules of the repository.
-
 === "macOS"
 
-    1. Use macOS 13.3 or newer, and install Xcode 26 or newer.
-    2. Run `brew install cmake ninja`.
-    3. Install the LunarG Vulkan SDK 1.4.328 or newer, and source its `setup-env.sh` in the shell you build from. macOS is the only platform that needs the Vulkan SDK to build. The ReXGlue install step copies the Vulkan loader and MoltenVK from it. The Vulkan headers and the Vulkan Memory Allocator are submodules of the repository.
+    You need macOS 13.3 or newer.
+
+    1. Install Xcode 26 or newer, which includes Apple Clang 17 or newer.
+    2. Install CMake and Ninja with `brew install cmake ninja`.
+    3. Install the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) 1.4.328 or newer. Run `source setup-env.sh` from its folder in the shell that you build from.
+
+CMake must be version 3.25 or newer.
 
 ## Build and Install the SDK
 
-1. Clone the repository with its submodules.
+1. Clone the repository with its submodules:
 
     ```
     git clone --recursive https://github.com/rexglue/rexglue-sdk.git
     cd rexglue-sdk
     ```
 
-2. Configure, build and install the SDK. The third command adds the `bin` folder of the install to `PATH`, and the shell then finds `rexglue`.
+2. Configure, build and install the SDK. The last command adds the `rexglue` tool to the `PATH` of this shell:
 
     === "Windows"
 
@@ -83,38 +96,44 @@ Every system needs CMake 3.25 or newer and Ninja. The compiler differs by system
 
         On an Intel Mac, use `mac-amd64` in place of `mac-arm64`.
 
-    The `PATH` change lasts for this shell only. Add the folder to your user `PATH` to keep it.
+3. Check that the shell finds the tool:
 
-3. Run `rexglue --help`. It prints the list of commands. If the shell does not find `rexglue`, the `PATH` line did not run in this shell.
+    ```
+    rexglue --help
+    ```
 
-See [CMake](reference/cmake.md#presets) for the other presets, and [Android](android.md) to build a project as an Android app.
+    The command prints a list of commands.
+
+To use `rexglue` in other shells, add the `bin` folder to the `PATH` of your user account. See [CMake](reference/cmake.md#presets) for the presets of other processors.
 
 ## Create a Project
 
-A project is a folder with a CMake build that turns one XEX into a native program.
-
-1. Create the project in a new folder `foobar`.
+1. Go to the folder that you keep your projects in and create a project named `foobar`:
 
     ```
     rexglue init --project-name foobar --project-root foobar
     ```
 
-2. Copy the game files into `foobar/assets`. The manifest names `assets/default.xex` as the executable. For an executable with another name, change `[entrypoint].file_path` in the manifest.
-3. Change to the project folder. The commands on the rest of this page run from `foobar`.
+    A project name starts with a letter and contains only letters, digits and underscores.
+
+2. Copy the game files into `foobar/assets`, with `default.xex` at the top of that folder. If the executable has another name, change `file_path` in the `[entrypoint]` section of `foobar_manifest.toml`.
+
+3. Change to the project folder. Run the rest of the commands from there:
 
     ```
     cd foobar
     ```
 
-`rexglue init` writes these files into `foobar`:
+The project contains these files:
 
-- `foobar_manifest.toml`, the [project manifest](reference/manifest.md). It holds the path of the XEX and the settings for recompiling it.
-- `CMakeLists.txt` and `CMakePresets.json`, the build files. `CMakeLists.txt` finds the SDK and calls `rexglue_project`, which connects the build to codegen.
-- `src/main.cpp`, which declares the program, and `src/foobar_hooks.cpp`, for your own code.
+| File | Purpose |
+|---|---|
+| `foobar_manifest.toml` | The [project manifest](reference/manifest.md), with the path of the XEX and the options for code generation |
+| `CMakeLists.txt`, `CMakePresets.json` | The build files |
+| `src/main.cpp` | The app class of your program |
+| `src/foobar_hooks.cpp` | A place for your own code, such as [hooks](codegen/hooks.md) |
 
-A project name starts with a letter and contains only letters, digits and `_`, because it starts the names of the generated C++ files and functions. See [`init`](reference/cli.md#init) for all options.
-
-The project finds the SDK without a path in its files. The install step of the SDK registered the install folder with CMake (the user package registry), and `find_package(rexglue)` reads it from there. When the folder is not registered, `init` prints it. Pass it at configure as `-DCMAKE_PREFIX_PATH=<folder>`.
+See [Command Line](reference/cli.md#init) for the other options of `rexglue init`.
 
 ## Build the Project
 
@@ -141,16 +160,15 @@ The project finds the SDK without a path in its files. The install step of the S
 
     On an Intel Mac, use `mac-amd64` and `mac-amd64-debug`.
 
-The build first runs `rexglue codegen`, which writes the generated C++ to `generated/default`, and then compiles it with your code. The `generated` folder is build output. The build writes it again when it is missing or out of date. Exclude it from version control. The program is `foobar` in `out/build/<preset>/Debug`, next to the SDK libraries that the build copies there.
+The build runs `rexglue codegen`, which recompiles the XEX into C++ in the folder `generated/default`. It then compiles the C++ code with your own. The result is the program `foobar` in `out/build/<preset>/Debug`, with the SDK libraries next to it.
+
+The first build can stop with analysis errors. The next section shows how to fix them. If the build succeeds, continue with [Run the Project](#run-the-project).
+
+The build creates the `generated` folder again when it is missing or out of date. Exclude it from version control.
 
 ## Fix Analysis Errors
 
-The first build of a new project can stop in codegen. Codegen finds the functions of the XEX by following calls and branches from the functions it has at the start (see [Codegen Pipeline](codegen/codegen-pipeline.md#analysis)). It knows most functions from `.pdata`, a table of function starts in the XEX. A function that is missing from that table and is reached only through a pointer can stay unknown, for example:
-
-- a virtual function of a class without RTTI data, since codegen finds the vtables, the tables of virtual function pointers, through the RTTI data
-- a callback, passed to another function as an argument
-
-Before codegen writes any file, it checks every direct call (`bl`) and branch (`b`). A target that is outside the current function and inside no function that codegen has found is an error. The log lists each error, and the build ends with a summary.
+To recompile a game, code generation must find the start of each function. It finds most of them without help, but it can miss a function that the game reaches only through a pointer, such as a callback. If other code calls or jumps into code that belongs to no known function, code generation reports an error and writes no files:
 
 ```
 === ANALYSIS ERRORS ===
@@ -160,11 +178,21 @@ Total: 1 errors
 Failed: Validation failed: 1 unresolved calls, 0 millicode errors (after 4.2s)
 ```
 
-The first address is the target and the second is the instruction that branches to it. Codegen writes no generated files while an error remains.
+The first address is the target of the call or jump. The second is the instruction that makes it. To fix the error:
 
-The summary counts a second type of error, in the register save and restore helpers of the compiler (millicode). See [Restore Exits and Millicode](codegen/codegen-pipeline.md#restore-exits-and-millicode) for those.
+1. Find the start of the missing function:
+    - For `bl`, which is a call, the target address is the start.
+    - For `b`, which is a jump, the target can be in the middle of a function. Open the XEX in a disassembler and find the first instruction of the function that contains the target.
+2. Add the start address to the `[entrypoint.functions]` table in `foobar_manifest.toml`:
 
-To fix an error, add the missing function to the `[entrypoint.functions]` table of `foobar_manifest.toml`, then build again. The table under `[entrypoint]` applies to the main XEX, and the manifest page shows the same table for a DLL module. For a `bl`, the target address is the start of the missing function, so add that address. For a `b`, the target can be in the middle of a function. Open the XEX in a disassembler, go to the target address and find the first instruction of the function that contains it. Add that address.
+    ```toml
+    [entrypoint.functions]
+    0x82001234 = {}
+    ```
+
+3. Build the project again. Repeat these steps if the build reports more errors.
+
+You can give the length of a function in bytes with `size` if code generation cannot find its end, and set a name with `name`:
 
 ```toml
 [entrypoint.functions]
@@ -173,15 +201,11 @@ To fix an error, add the missing function to the `[entrypoint.functions]` table 
 0x82009998 = { name = "LoadConfig" }
 ```
 
-- `{}` marks a function start. Codegen finds the end.
-- `size` gives the length in bytes, for a function whose end codegen cannot find.
-- `name` replaces the default name, which is `sub_` and the address, such as `sub_82009998`.
-
-See [`[functions]`](reference/manifest.md#functions) for the other keys, and [Project Manifest](reference/manifest.md) for jump tables and the other tables.
+See [Project Manifest](reference/manifest.md#functions) for the other keys. The summary includes millicode errors, which come from the register save and restore helpers that the original compiler added. See [Code Generation](codegen/index.md) for these.
 
 ## Run the Project
 
-Start the program with the game root, the folder that contains `default.xex`. The game files are inside the project, so that folder is `assets`:
+Start the program and set `title.game_root` to the folder of the game files:
 
 === "Windows"
 
@@ -201,20 +225,46 @@ Start the program with the game root, the folder that contains `default.xex`. Th
     ./out/build/mac-arm64/Debug/foobar --title.game_root=assets
     ```
 
-`title.game_root` is a setting. Give any setting on the command line as `--name=value`, for example `--gpu.vsync=false`. Error messages call this setting `--game_data_root`, its older name. See the [Settings Reference](reference/cvars.md) for every setting.
+The program opens a window and starts the game. If it does not, read the log file in the `logs` folder. See [Logging](app/logging.md) for its location.
+
+You can change any setting on the command line in the same way, such as `--gpu.vsync=false`. See [Settings](app/settings.md) for the list.
+
+## Next Steps
+
+- [Hooks](codegen/hooks.md) shows how to replace a function of the game with your own code.
+- [App Lifecycle](app/app-lifecycle.md) explains the app class in `src/main.cpp`.
+- [Creating Modules](modules/creating-modules.md) shows how to add a module to your program.
+- [Android](reference/android.md) shows how to build the project as an Android app.
 
 ## Troubleshooting
 
-| Message | Fix |
+### Building the SDK
+
+| Message | Solution |
 |---|---|
-| `ReXGlue requires the Clang compiler` | Configure with a preset, since the presets select Clang. If the build folder was configured with another compiler, delete it and configure again. |
-| `ReXGlue requires Clang 20 or newer` | Install Clang 20 or newer. |
-| `ReXGlue requires Clang 22 or newer on Windows` | Update Visual Studio 2026 to the version that provides Clang 22, or install LLVM 22 or newer. |
+| `Git submodule '<name>' is not initialized.` | Run `git submodule update --init --recursive` in the SDK folder. |
+| `ReXGlue requires the Clang compiler` | Configure with a preset, which selects Clang. If the build folder was configured with another compiler, delete the folder first. |
+| `ReXGlue requires Clang 20 or newer` | Install Clang 20. On Linux, run `clang --version` to check that `clang` is this version. |
+| `ReXGlue requires Clang 22 or newer on Windows` | Update Visual Studio 2026, or install LLVM 22 or newer. |
 | `ReXGlue requires AppleClang 17 or newer` | Install Xcode 26 or newer. |
-| `The ReXGlue SDK package was built against libstdc++ 13, but the C++ compiler of this project ... uses libstdc++ 14` | The Linux SDK packages are built against libstdc++ 13, and a project must use the same major version. With two versions in one process, the program crashes at startup. Install `g++-13` and `libstdc++-13-dev`. To use another compiler setup, set the CMake cache variable `REXSDK_DIR` to build the SDK from source with the project, where the check does not apply (see [SDK Discovery](reference/cmake.md#sdk-discovery)). A package built against another standard library, such as libc++, gives the same error with that library in the message. |
-| `fxc.exe, which compiles the Direct3D 12 shaders, was not found` | Add a Windows 10 or Windows 11 SDK in the Visual Studio Installer and configure again. |
-| `Could NOT find Vulkan` | Only macOS looks for the SDK. Install the LunarG Vulkan SDK 1.4.328 or newer and source its `setup-env.sh`. Older SDKs include a MoltenVK that reports less than Vulkan 1.4. |
-| `Could not find a package configuration file provided by "rexglue"` | Install the SDK again, which registers it for CMake, or set the `CMAKE_PREFIX_PATH` environment variable, or pass `-DCMAKE_PREFIX_PATH=<folder>` at configure, with the SDK install folder, such as `out/install/win-amd64`. To build the SDK from source with the project, set the CMake cache variable `REXSDK_DIR` to the SDK source folder (see [SDK Discovery](reference/cmake.md#sdk-discovery)). |
-| `This project includes generated/rexglue.cmake, which an earlier SDK wrote` | The project was made with an earlier SDK. Make the two edits that the message lists. See [Updating a Project](reference/cmake.md#updating-a-project). |
-| `--game_data_root was not provided` | Pass `--title.game_root` with the folder of the game files, or with a disc image of the game. |
-| `unknown setting '<name>' from CommandLine` | A warning, and the option is ignored. Check the name in the [Settings Reference](reference/cvars.md). |
+| `ReXGlue links with lld on Linux x86_64.` | Install `lld-20`. |
+| `fxc.exe, which compiles the Direct3D 12 shaders, was not found.` | Add a Windows 10 or Windows 11 SDK in the Visual Studio Installer. |
+| `Could not find _moltenvk_dylib` or `Could NOT find Vulkan`, on macOS | Install the Vulkan SDK 1.4.328 or newer and source its `setup-env.sh` in this shell. |
+
+Configure again after each of these changes.
+
+### Building the Project
+
+| Message | Solution |
+|---|---|
+| `Could not find a package configuration file provided by "rexglue"` | Run the install step of the SDK again, or add `-DCMAKE_PREFIX_PATH=<folder>` to the configure command. The folder is the install folder of the SDK, such as `out/install/win-amd64`. |
+| `The ReXGlue SDK package was built against libstdc++ 13, but the C++ compiler of this project ...` | Your project and the SDK package must use the same major version of the C++ standard library. The released Linux packages use libstdc++ 13, so install `g++-13` and `libstdc++-13-dev`. See [CMake](reference/cmake.md#c-standard-library-on-linux) for other solutions. |
+| `This project includes generated/rexglue.cmake, which an earlier SDK wrote.` | Make the two edits that the message lists. See [Updating a Project](reference/cmake.md#updating-a-project). |
+
+### Running the Project
+
+| Message | Solution |
+|---|---|
+| `--game_data_root was not provided` | Set `title.game_root` to the folder of the game files, or to a content package or disc image of the game. The message uses an older name of this setting. |
+| `--game_data_root <path> does not exist` | Check the path in `title.game_root`. A relative path starts from the folder that you run the command in. |
+| `unknown setting '<name>' from CommandLine` | The program ignores this option. Check the name in [Settings](app/settings.md). |

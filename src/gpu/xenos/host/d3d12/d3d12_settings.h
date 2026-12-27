@@ -47,9 +47,12 @@ class D3D12Settings : public SettingOwner {
   REX_SETTING(bool, dxbc_source_map, false, "Generate source maps for DXBC");
   REX_SETTING(bool, native_stencil_value_output_intel, false,
               "Native stencil value output for Intel");
-  REX_SETTING(std::string, render_target_path, "",
-              "Render target implementation path. When empty, the driver chooses by the adapter",
-              Allowed("", "rtv", "rov"), kInitOnly);
+  REX_SETTING(
+      std::string, render_target_path, "",
+      "How render targets are emulated, not a folder. rtv uses render target views and rov uses "
+      "rasterizer ordered views. When empty, the module uses rasterizer ordered views on an Intel "
+      "adapter that supports them, and render target views on any other adapter",
+      Allowed("", "rtv", "rov"), kInitOnly);
   REX_SETTING(bool, tiled_shared_memory, true, "Use tiled shared memory", kRequiresRestart);
   REX_SETTING(bool, allow_tearing, true, "Allow variable refresh rate and tearing");
   REX_SETTING(bool, debug, false, "Enable Direct3D 12 and DXGI debug layer", kInitOnly);
