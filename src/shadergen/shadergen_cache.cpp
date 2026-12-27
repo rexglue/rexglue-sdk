@@ -30,7 +30,9 @@ using rex::u8;
 using rex::xenos::ShaderContainerType;
 
 constexpr u64 kObjectAlignment = 4;
-constexpr int kCompressionLevel = 22;
+constexpr int kCompressionLevel = 19;
+/** The window of a frame, 128 MiB. */
+constexpr int kWindowLog = 27;
 
 struct Layout {
   u32 offset = 0;
@@ -202,7 +204,8 @@ rex::Result<std::vector<u8>> Compress(const std::vector<u8>& content) {
                                      "the zstd compression context cannot be created");
   }
   for (const auto& [parameter, value] :
-       {std::pair{ZSTD_c_compressionLevel, kCompressionLevel}, std::pair{ZSTD_c_checksumFlag, 1},
+       {std::pair{ZSTD_c_compressionLevel, kCompressionLevel},
+        std::pair{ZSTD_c_windowLog, kWindowLog}, std::pair{ZSTD_c_checksumFlag, 1},
         std::pair{ZSTD_c_contentSizeFlag, 1}}) {
     const size_t result = ZSTD_CCtx_setParameter(context.get(), parameter, value);
     if (ZSTD_isError(result)) {
