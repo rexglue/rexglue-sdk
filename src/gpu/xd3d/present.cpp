@@ -68,7 +68,7 @@ constexpr u32 kRampBytes = sizeof(u16) * kRampEntries * 4;
 constexpr u32 kUploadPlacementAlignment = 512;
 constexpr u32 kAcquireAttempts = 2;
 constexpr std::chrono::milliseconds kWindowSizeSettleTime{250};
-constexpr std::chrono::milliseconds kImageTakeTimeout{1000};
+constexpr std::chrono::milliseconds kImageTakeTimeout{250};
 constexpr std::chrono::milliseconds kStopCheckInterval{10};
 constexpr u32 kMaxRenderSize = 16384;
 
