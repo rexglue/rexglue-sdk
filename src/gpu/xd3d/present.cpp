@@ -27,6 +27,7 @@
 
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
+#include <rex/kernel/object/kernel_thread.h>
 #include <rex/kernel/thread_state.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/logging/log_category.h>
@@ -292,11 +293,14 @@ struct PresentManagerData {
   GammaRamp ramp = IdentityRamp();
   u64 ramp_version = 1;
   bool release_shown_image = false;
+  bool title_paced = false;
 
   // Under the renderer mutex.
   GammaRamp next_ramp = IdentityRamp();
   bool ramp_changed = false;
   u32 next_swap_vblank = 0;
+  std::chrono::steady_clock::time_point next_frame_time;
+  bool limit_applied = false;
 
   // Under the renderer mutex, for the ShowFrame call of a swap.
   bool takes_frame = false;
@@ -809,6 +813,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
             filled->use = PresentImageState::kReady;
             filled->aspect = aspect.value_or(0.0f);
             filled->gamma = gamma;
+            manager_data.title_paced = std::exchange(manager_data.limit_applied, false);
             if (++manager_data.publish_count == 1) {
               REXGPU_INFO("The first frame of the title is {} by {} pixels",
                           filled->texture->info.width, filled->texture->info.height);
@@ -845,16 +850,19 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
 }
 
 void PresentManager::WaitAfterSwap() {
+  using Clock = std::chrono::steady_clock;
   const u32 interval = GetVBlanksPerSwap();
-  if (interval == 0) {
-    return;
-  }
   RenderDevice::Impl& impl = GetRenderDevice().GetImpl();
-  u32 target_blank = 0;
+  std::optional<u32> target_blank;
+  Clock::time_point frame_time;
   {
     std::lock_guard lock(impl.mutex);
-    if (impl.IsRunning()) {
-      PresentManagerData& manager_data = *GetImpl().present;
+    const bool running = impl.IsRunning();
+    if (!running && !impl.host.IsLost()) {
+      return;
+    }
+    PresentManagerData& manager_data = *GetImpl().present;
+    if (interval != 0 && running) {
       const u32 now = GetVBlankCount();
       u32 next_swap_vblank = manager_data.next_swap_vblank + interval;
       if (static_cast<i32>(next_swap_vblank - now) < 0) {
@@ -862,13 +870,25 @@ void PresentManager::WaitAfterSwap() {
       }
       manager_data.next_swap_vblank = next_swap_vblank;
       target_blank = next_swap_vblank - 1;
-    } else if (impl.host.IsLost()) {
+    } else if (interval != 0) {
       target_blank = GetVBlankCount() + interval;
-    } else {
-      return;
+    }
+    const f64 limit = impl.graphics != nullptr ? impl.graphics->frame_limit.Get() : 0.0;
+    if (limit > 0.0) {
+      const auto period =
+          std::chrono::duration_cast<Clock::duration>(std::chrono::duration<f64>(1.0 / limit));
+      frame_time = std::max(manager_data.next_frame_time + period, Clock::now());
+      manager_data.next_frame_time = frame_time;
+      manager_data.limit_applied = true;
     }
   }
-  WaitForVBlank(target_blank);
+  if (target_blank) {
+    WaitForVBlank(*target_blank);
+  }
+  const auto remaining = std::chrono::ceil<std::chrono::microseconds>(frame_time - Clock::now());
+  if (remaining.count() > 0) {
+    kernel::KernelThread::SleepFor(remaining);
+  }
 }
 
 void PresentManager::Present() {
@@ -999,6 +1019,8 @@ void PresentManager::OnDetachTitle() {
   manager_data.next_ramp = IdentityRamp();
   manager_data.ramp_changed = false;
   manager_data.next_swap_vblank = 0;
+  manager_data.next_frame_time = {};
+  manager_data.limit_applied = false;
   kernel::xd3d::PresentManager::OnDetachTitle();
 }
 
@@ -1058,7 +1080,7 @@ FrameStatus PresentManager::Impl::WaitForFrame(u32 timeout_ms) const {
       lock, std::chrono::milliseconds(timeout_ms),
       [&manager_data] { return manager_data.publish_count != manager_data.last_publish_count; });
   manager_data.last_publish_count = manager_data.publish_count;
-  return {.new_frame = new_frame};
+  return {.new_frame = new_frame, .title_paced = new_frame && manager_data.title_paced};
 }
 
 bool PresentManager::Impl::BeginPresent() const {

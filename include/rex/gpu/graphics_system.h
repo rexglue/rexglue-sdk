@@ -38,8 +38,11 @@ class GraphicsSettings final : public SettingOwner {
       "Windows and xenos-vulkan elsewhere. With none, the program loads no graphics module",
       kRequiresRestart);
   REX_SETTING(bool, vsync, true, "Wait for vertical blank when presenting");
-  REX_SETTING(f64, frame_limit, 0.0, "Most presents per second, 0 for no limit",
-              Range{0.0, 1000.0});
+  REX_SETTING(
+      f64, frame_limit, 0.0,
+      "Most frames per second, 0 for no limit. With the XD3D renderer, the title runs no "
+      "faster than this rate. With any other graphics module, only the presents are limited",
+      Range{0.0, 1000.0});
   REX_SETTING(f64, vblank_rate, 0.0,
               "Guest vblank rate in Hz. When 0, it is the refresh rate that the title requests, or "
               "else the refresh rate of the video mode",

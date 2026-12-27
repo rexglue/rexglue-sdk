@@ -52,6 +52,7 @@
 #include <rex/xenos/state.h>
 
 #include "codegen/tool_runtime.h"
+#include "elapsed.h"
 #include "gpu/vulkan_test_device.h"
 #include "kernel/test_access.h"
 #include "kernel/title_fixture.h"
@@ -1247,6 +1248,54 @@ REX_TEST_CASE("XD3D swaps without a present thread do not block without an inter
   CHECK(swaps.wait_for(5s) == std::future_status::ready);
   UnblockSwap(swaps, present);
   CHECK(present.GetSwapCount() == 2);
+}
+
+REX_TEST_CASE("the frame limit paces an XD3D title without an interval", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  device.GetPresentManager().SetPresentationInterval(kImmediate);
+  BindTarget(device);
+  SetRuntimeSetting("gpu.frame_limit", "20");
+
+  // The first swap starts the pace and does not wait.
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < 5; ++i) {
+    ClearAndSwap(device);
+  }
+  CHECK(rex::test::MillisSince(start) >= 199);
+}
+
+REX_TEST_CASE("an XD3D swap waits for the slower of the interval and the frame limit", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::PresentManager& present = device.GetPresentManager();
+  BindTarget(device);
+  NoInterrupts interrupts;
+
+  SetRuntimeSetting("gpu.frame_limit", "1000");
+  ClearAndSwap(device);
+  std::future<void> second = std::async(std::launch::async, [&device] { ClearAndSwap(device); });
+  CHECK(second.wait_for(50ms) == std::future_status::timeout);
+  present.RaiseVBlank(interrupts);
+  CHECK(second.wait_for(5s) == std::future_status::ready);
+  UnblockSwap(second, present);
+
+  SetRuntimeSetting("gpu.frame_limit", "10");
+  for (int i = 0; i < 10; ++i) {
+    present.RaiseVBlank(interrupts);
+  }
+  const auto start = std::chrono::steady_clock::now();
+  std::future<void> limited = std::async(std::launch::async, [&device] {
+    ClearAndSwap(device);
+    ClearAndSwap(device);
+  });
+  CHECK(limited.wait_for(5s) == std::future_status::ready);
+  UnblockSwap(limited, present);
+  CHECK(rex::test::MillisSince(start) >= 99);
 }
 
 REX_TEST_CASE("the XD3D renderer measures the GPU time of its frames", "[gpu]") {

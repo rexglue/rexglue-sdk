@@ -32,6 +32,11 @@ inline constexpr memory::Tag kGPUMemoryTag{3};
 
 struct FrameStatus {
   bool new_frame = false; /**< The title finished a frame since the last call. */
+  /**
+   * The driver applied gpu.frame_limit to the title before this frame. The present thread then
+   * presents without a wait for the limit.
+   */
+  bool title_paced = false;
 };
 
 class IXenosGraphicsDriver;
@@ -42,7 +47,7 @@ class IXenosGraphicsDriver;
  */
 class IGraphicsDriver : public IInterface, public IOverlayRenderer {
  public:
-  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<IGraphicsDriver>, 3};
+  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<IGraphicsDriver>, 4};
   REX_MODULE_PREFIX(modules::kGraphics)
 
   /**

@@ -69,6 +69,7 @@ using namespace std::chrono_literals;
 
 struct FakeData {
   std::atomic<bool> every_wait_is_new_frame{true};
+  std::atomic<bool> title_paced{false};
   std::atomic<rex::u32> new_frames{0};
   std::atomic<rex::u32> presents{0};
   std::atomic<rex::u32> plain_presents{0};
@@ -96,6 +97,7 @@ struct FakeData {
       events.clear();
     }
     every_wait_is_new_frame = true;
+    title_paced = false;
     new_frames = 0;
     presents = 0;
     plain_presents = 0;
@@ -150,7 +152,7 @@ class FakeDriver final : public rex::Module, public rex::gpu::IXenosGraphicsDriv
     if (fresh) {
       ++g_fake.new_frames;
     }
-    return {fresh};
+    return {.new_frame = fresh, .title_paced = g_fake.title_paced.load()};
   }
   void ResizeSurface(rex::u32 width, rex::u32 height) override {
     g_fake.Log("resize " + std::to_string(width) + " " + std::to_string(height));
@@ -393,6 +395,14 @@ REX_TEST_CASE("frame limit paces presents", "[gpu]") {
   app.Shutdown();
   CHECK(presented >= 50);
   CHECK(presented <= seconds * 50.0 + 2.0);
+}
+
+REX_TEST_CASE("the frame limit does not delay the presents of a paced title", "[gpu]") {
+  GraphicsApp app("fake", false, "1");
+  g_fake.title_paced = true;
+  REQUIRE(app.StartApp());
+  CHECK(WaitFor([] { return g_fake.presents.load() >= 20; }));
+  app.Shutdown();
 }
 
 REX_TEST_CASE("API serves the graphics system only while the app runs", "[gpu]") {

@@ -86,7 +86,7 @@ void GraphicsSystem::State::PresentLoop(const std::stop_token& stop) {
 
     const f64 limit = owner.GetSettings().frame_limit.Get();
     const auto now = std::chrono::steady_clock::now();
-    if (limit > 0.0) {
+    if (limit > 0.0 && !status.title_paced) {
       const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
           std::chrono::duration<f64>(1.0 / limit));
       next_present += period;

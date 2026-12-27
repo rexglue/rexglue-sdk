@@ -41,7 +41,7 @@ The following settings change the image and the frame rate. See [Settings](../ap
 | Draw the game at a higher resolution | `gpu.resolution_scale_x` and `gpu.resolution_scale_y`, or `gpu.xd3d.render_size` |
 | Make textures sharper at steep angles | `gpu.anisotropic_override` |
 | Prevent tearing | `gpu.vsync` |
-| Limit how many frames are shown per second | `gpu.frame_limit` |
+| Limit the frame rate | `gpu.frame_limit` |
 | Change the display refresh rate that paces the game | `gpu.vblank_rate` |
 | Smooth jagged edges | `gpu.xenos.swap_post_effect` or `gpu.xd3d.msaa` |
 | Fill the window instead of adding black bars | `gpu.xenos.present_letterbox` |
@@ -205,7 +205,7 @@ The SDK presents frames in a loop on a thread of its own, the present thread. In
 3. `RenderOverlays` draws the overlays of the SDK on top of the frame. The draw data comes from ImGui and is valid only during the call.
 4. `EndPresent` shows the image.
 
-The loop runs even when no game is running, so the overlays remain visible. The SDK applies `gpu.frame_limit` between passes. Your module applies the other display settings that it supports, such as `gpu.vsync`.
+The loop runs even when no game is running, so the overlays remain visible. The SDK applies `gpu.frame_limit` between passes. If your module slows the game down to this limit, set `title_paced` in the result of `WaitForFrame`, and the SDK presents the frame without another wait. Your module applies the other display settings that it supports, such as `gpu.vsync`.
 
 ### Game Launch and End
 
