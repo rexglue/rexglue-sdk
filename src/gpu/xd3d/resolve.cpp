@@ -21,6 +21,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
 #include <rex/xenos/format.h>
+#include <rex/xenos/texture.h>
 
 #include "gpu/xd3d/device_state.h"
 
@@ -412,8 +413,11 @@ void TextureManager::CopyResolve(const ResolveCopy& copy) {
     return;
   }
   const bool depth = IsDepth(from.info.format);
-  if (depth != IsDepth(to.info.format)) {
-    REXGPU_WARN_FIRST(1, "A resolve between a depth and a color format is not supported");
+  if (depth != IsDepth(to.info.format) &&
+      (!depth || rex::xenos::GetBaseFormat(GetTitleFormat(to.title_format)) !=
+                     xenos::TextureFormat::k_8_8_8_8)) {
+    REXGPU_WARN_FIRST(1, "A resolve from title format {:08X} to format {:08X} is not supported",
+                      from.title_format, to.title_format);
     return;
   }
   CommandList* list = render.GetCommandList();

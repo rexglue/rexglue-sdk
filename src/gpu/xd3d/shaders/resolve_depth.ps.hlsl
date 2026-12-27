@@ -5,12 +5,6 @@
 #ifdef XESL_LANGUAGE_GLSL
 layout(set = 0, binding = 0) uniform texture2DMS xe_textures[65536];
 
-uint XeGetDepthCode(float depth) {
-  // The format is linear below 2^-14.
-  return depth < 6.103515625e-05 ? uint(max(depth, 0.0) * 17179869184.0)
-                                 : (floatBitsToUint(depth) >> 3u) - 0x7000000u;
-}
-
 float XeGetCodeDepth(uint code) {
   return code < 0x100000u ? float(code) / 17179869184.0
                           : uintBitsToFloat((code + 0x7000000u) << 3u);
@@ -32,12 +26,6 @@ void main() {
 }
 #else
 Texture2DMS<float4> xe_textures[65536] : register(t0, space0);
-
-uint XeGetDepthCode(float depth) {
-  // The format is linear below 2^-14.
-  return depth < 6.103515625e-05f ? uint(max(depth, 0.0f) * 17179869184.0f)
-                                  : (asuint(depth) >> 3u) - 0x7000000u;
-}
 
 float XeGetCodeDepth(uint code) {
   return code < 0x100000u ? float(code) / 17179869184.0f : asfloat((code + 0x7000000u) << 3u);

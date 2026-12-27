@@ -2308,6 +2308,51 @@ REX_TEST_CASE("an XD3D resolve averages the depth samples that its flags select"
   CHECK(count_far_pixels(Format::k_24_8_FLOAT, 0) == 0);
 }
 
+REX_TEST_CASE("an XD3D resolve of a depth surface gives a color texture its bits", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 target = states.GetRenderTarget(0);
+  constexpr rex::u32 kDepthSource = 0x4;
+  constexpr rex::u32 kClearStencil = 0x20;
+  constexpr rex::u32 kFourSamples = 2;
+  // The first component is the low byte, which holds the stencil.
+  constexpr rex::u32 kStencilInBlueSwizzle = 0x608u << 18;
+  constexpr rex::u32 kHighDepthInBlueSwizzle = 0x6C8u << 18;
+  for (const rex::u32 multisample : {0u, kFourSamples}) {
+    CAPTURE(multisample);
+    const rex::u32 color = CreateSurfaceOf(device, kWidth, kHeight, multisample);
+    const rex::u32 surface =
+        device.GetTextureManager().CreateSurface(kWidth, kHeight, kDepthFormat, multisample, 0);
+    REQUIRE(surface != 0);
+    const auto count_pixels = [&](rex::u32 swizzle, rex::f64 depth, rex::u32 stencil) {
+      constexpr rex::u32 kTextureType = 3;
+      const rex::u32 texture = device.GetTextureManager().CreateTexture(
+          kWidth, kHeight, 1, 1, 0, kFormat | swizzle, 0, kTextureType);
+      REQUIRE(texture != 0);
+      states.SetRenderTarget(0, color);
+      states.SetDepthStencilSurface(surface);
+      device.GetDrawManager().Clear(0, {}, kClearDepth | kClearStencil, 0, depth, stencil, 0);
+      device.GetTextureManager().Resolve(kDepthSource, {}, texture, {}, 0, 0, {}, 1.0, 0, 0);
+      states.SetDepthStencilSurface(0);
+      states.SetRenderTarget(0, target);
+      states.SetTexture(0, texture, 0);
+      return CountTargetPixels(device);
+    };
+    CHECK(count_pixels(kStencilInBlueSwizzle, 0.0, 0xFF) == kTargetPixels);
+    CHECK(count_pixels(kStencilInBlueSwizzle, 1.0, 0) == 0);
+    CHECK(count_pixels(kHighDepthInBlueSwizzle, 0.75, 0) == kTargetPixels);
+    CHECK(count_pixels(kHighDepthInBlueSwizzle, 0.25, 0xFF) == 0);
+    // The third component is the middle byte of the depth.
+    CHECK(count_pixels(kColorSwizzle, 0xF000 / 16777215.0, 0) == kTargetPixels);
+    CHECK(count_pixels(kColorSwizzle, 0.25, 0) == 0);
+  }
+}
+
 REX_TEST_CASE("an XD3D resolve writes one slice of a volume texture", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

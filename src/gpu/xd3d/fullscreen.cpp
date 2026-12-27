@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -76,6 +77,9 @@ struct CopyConstants {
   u32 clamp;
   u32 sample_mask;
   u32 float_depth;
+  u32 pack_depth;
+  u32 swap_red_blue;
+  u32 stencil_sample;
 };
 static_assert(sizeof(CopyConstants) <= kMaxPassConstantBytes);
 
@@ -249,11 +253,29 @@ bool DrawPass(CommandList& list, const HostDevice& host, const PassTarget& targe
   return true;
 }
 
+// The sample whose stencil a resolve of the samples in the mask stores.
+u32 GetStencilSample(const HostTexture& source, u32 sample_mask) {
+  const u32 title_count = source.title_sample_count;
+  const u32 host_count = source.info.sample_count;
+  if (title_count <= 1) {
+    return 0;
+  }
+  u32 selected = 0;
+  for (u32 sample = 0; sample < title_count; ++sample) {
+    if ((sample_mask & GetHostSamples(title_count, sample, host_count)) != 0) {
+      selected |= 1u << sample;
+    }
+  }
+  const u32 title_sample = selected == 0xF ? 1u : static_cast<u32>(std::countr_zero(selected));
+  return static_cast<u32>(std::countr_zero(GetHostSamples(title_count, title_sample, host_count)));
+}
+
 bool RecordCopy(CommandList& list, HostDevice& host, FrameRing& frames, FullscreenData& passes,
-                const ResolveCopy& copy, u32 source_slot) {
+                const ResolveCopy& copy, u32 source_slot, u32 stencil_slot) {
   HostTexture& source = *copy.source;
   HostTexture& destination = *copy.destination;
-  const bool depth = IsDepth(source.info.format);
+  const bool depth = IsDepth(destination.info.format);
+  const bool pack_depth = !depth && IsDepth(source.info.format);
   const bool resolve = source.info.sample_count > 1;
   if (copy.source_width == 0 || copy.source_height == 0 || source_slot == 0) {
     return false;
@@ -283,11 +305,14 @@ bool RecordCopy(CommandList& list, HostDevice& host, FrameRing& frames, Fullscre
   constants.source_height = static_cast<f32>(source.info.height);
   constants.clamp = copy.clamp_color ? 1 : 0;
   constants.count = 1;
+  constants.float_depth =
+      GetTitleFormat(source.title_format) == xenos::TextureFormat::k_24_8_FLOAT ? 1 : 0;
+  constants.pack_depth = pack_depth ? 1 : 0;
+  constants.swap_red_blue = destination.bgra ? 1 : 0;
   if (resolve) {
     const u32 all_samples = (1u << source.info.sample_count) - 1;
     constants.sample_mask = copy.sample_mask != 0 ? copy.sample_mask & all_samples : all_samples;
-    constants.float_depth =
-        GetTitleFormat(source.title_format) == xenos::TextureFormat::k_24_8_FLOAT ? 1 : 0;
+    constants.stencil_sample = GetStencilSample(source, constants.sample_mask);
   } else if (const u32 ratio = copy.source_width / width; ratio >= 2 && ratio <= kMaxBoxRatio &&
                                                           ratio * width == copy.source_width &&
                                                           ratio * height == copy.source_height) {
@@ -306,6 +331,7 @@ bool RecordCopy(CommandList& list, HostDevice& host, FrameRing& frames, Fullscre
 
   PassConstants block;
   block.textures[0] = source_slot;
+  block.textures[1] = stencil_slot;
   std::memcpy(block.constants.data(), &constants, sizeof(constants));
   const nri::Rect scissor{
       .x = static_cast<i16>(copy.destination_x),
@@ -413,8 +439,30 @@ bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy) 
   list.Transition(*copy.source, kStateShaderRead);
   auto& queries = owner.GetRenderDevice().GetQueryManager().GetImpl();
   queries.SuspendQueries(list);
-  const bool drawn = RecordCopy(list, device.host, device.frames, *fullscreen, copy,
-                                textures.GetTextureSlot(*copy.source, TextureDimension::k2D));
+  const HostTexture& source = *copy.source;
+  NRIPtr<nri::Descriptor> stencil_view;
+  u32 stencil_slot = 0;
+  if (HasStencil(source.info.format) && !IsDepth(copy.destination->info.format)) {
+    nri::TextureViewDesc view{};
+    view.texture = source.texture.get();
+    view.type = nri::TextureView::TEXTURE;
+    view.format = source.format;
+    view.mipNum = nri::REMAINING;
+    view.layerNum = 1;
+    view.sliceNum = nri::REMAINING;
+    view.planes = nri::PlaneBits::STENCIL;
+    stencil_view = device.host.CreateTextureView(view, "resolved stencil");
+    if (stencil_view != nullptr) {
+      stencil_slot = device.host.AllocateTextureSlot(*stencil_view, false);
+    }
+  }
+  const bool drawn =
+      RecordCopy(list, device.host, device.frames, *fullscreen, copy,
+                 textures.GetTextureSlot(*copy.source, TextureDimension::k2D), stencil_slot);
+  if (stencil_slot != 0) {
+    device.frames.FreeTextureSlotDeferred(stencil_slot);
+  }
+  device.frames.DestroyDeferred(std::move(stencil_view));
   queries.ResumeQueries(list);
   ResetPreparedTextures();
   return drawn;
