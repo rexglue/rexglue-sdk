@@ -344,7 +344,10 @@ RenderTargets DrawManager::Impl::FindDrawTargets() const {
       continue;
     }
     TextureManager::Impl& textures = device.GetTextureManager().GetImpl();
-    const HostTextureInfo& info = targets.GetMainTarget()->info;
+    HostTexture& main_target = *targets.GetMainTarget();
+    // This can create the target again at the resolution scale.
+    textures.GetAttachment(main_target);
+    const HostTextureInfo& info = main_target.info;
     HostTexture*& unread = draws->unread_targets[i];
     if (unread != nullptr &&
         (unread->info.width != info.width || unread->info.height != info.height ||
