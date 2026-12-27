@@ -166,6 +166,7 @@ void RenderDevice::Impl::DrainDestroyQueue() {
         frames.FreeVertexBufferSlotDeferred(buffer->vertex_buffer_slot);
       }
       FreeGuestMemory(buffer->data_address);
+      owner.GetBufferManager().GetImpl().ResetRecentRanges();
       std::unique_lock lock(registry_mutex);
       buffers.erase(address);
     } else {

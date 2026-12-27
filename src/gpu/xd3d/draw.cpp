@@ -258,8 +258,8 @@ void ByteSwapWords(std::span<std::byte> data) {
   }
 }
 
-u32 GetIndexCapacity(std::span<const std::byte> memory, bool wide) {
-  return static_cast<u32>(memory.size() / (wide ? 4u : 2u));
+u32 GetIndexCapacity(size_t bytes, bool wide) {
+  return static_cast<u32>(bytes / (wide ? 4u : 2u));
 }
 
 }  // namespace
@@ -349,13 +349,13 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     if (call.indices.empty()) {
       index_submit = rs.frames.GetSubmitValue();
       index_data = buffers.GetIndexBinding(states.indices, wide);
-      index_memory = buffers.GetIndexMemory(states.indices);
     } else {
       wide = call.wide_indices;
       index_memory = call.indices;
     }
+    const size_t index_bytes = call.indices.empty() ? index_data.size : index_memory.size();
     if ((call.indices.empty() && index_data.buffer.buffer == nullptr) ||
-        u64{call.start} + call.count > GetIndexCapacity(index_memory, wide)) {
+        u64{call.start} + call.count > GetIndexCapacity(index_bytes, wide)) {
       REXGPU_WARN_FIRST(1, "a draw reads past its index buffer and is skipped");
       return false;
     }
@@ -378,6 +378,13 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
   u32 pattern_count = 0;
   const bool provoking_last = mode.provoking_vtx_last != 0;
   if (convert && call.indexed) {
+    if (call.indices.empty()) {
+      index_memory = buffers.GetIndexMemory(states.indices);
+      if (u64{call.start} + call.count > GetIndexCapacity(index_memory.size(), wide)) {
+        REXGPU_WARN_FIRST(1, "a draw with indices that are not readable is skipped");
+        return false;
+      }
+    }
     draws->indices.resize(call.count);
     for (u32 i = 0; i < call.count; ++i) {
       if (wide) {

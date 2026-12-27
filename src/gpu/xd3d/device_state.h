@@ -417,6 +417,8 @@ struct BufferManager::Impl {
   // Uploads a buffer again. Returns true when the renderer created the buffer. The unlock function
   // of the title does not run then.
   bool UploadRendererBuffer(u32 buffer) const;
+  // After the host buffer of a header was destroyed or replaced.
+  void ResetRecentRanges() const;
 };
 
 struct RenderTargets {

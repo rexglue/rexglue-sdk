@@ -15,6 +15,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 
@@ -43,6 +44,12 @@ struct BufferRange {
 }  // namespace
 
 struct BufferManagerData {
+  struct RecentRange {
+    u32 header = 0;
+    u64 generation = 0;
+    std::optional<kernel::xd3d::BufferHeader> title_header;  // null for a buffer of the renderer
+    BufferRange range;
+  };
   struct UploadedRange {
     u32 size = 0;
     u32 element = 4;
@@ -68,6 +75,9 @@ struct BufferManagerData {
   std::map<u32, MemoryBlock> blocks;
   std::unordered_map<u32, std::unique_ptr<BufferResource>> title_buffers;
   std::unordered_map<u32, DynamicBuffer> dynamic_buffers;
+  // Changes when a header can have another host buffer without a change of its words.
+  u64 generation = 1;
+  std::array<RecentRange, 64> recent_ranges;
 };
 
 void DataDeleter::operator()(BufferManagerData* manager_data) const {
@@ -318,6 +328,7 @@ BufferRange UseSeparateBuffer(HostDevice& host, FrameRing& frames, BufferManager
                                     range.separate->is_index_buffer != buffer.is_index_buffer ||
                                     ElementSize(*range.separate) != ElementSize(buffer))) {
     DestroySeparateBuffer(frames, manager_data, range);
+    ++manager_data.generation;
   }
   if (range.separate == nullptr) {
     range.separate = std::make_unique<BufferResource>();
@@ -329,6 +340,7 @@ BufferRange UseSeparateBuffer(HostDevice& host, FrameRing& frames, BufferManager
   }
   if (range.changed || range.separate->buffer == nullptr) {
     range.changed = !UploadBuffer(host, frames, manager_data, memory, *range.separate);
+    ++manager_data.generation;
   }
   return {.buffer = range.separate->buffer.get(),
           .offset = 0,
@@ -370,6 +382,7 @@ BufferRange UseBlock(HostDevice& host, FrameRing& frames, BufferManagerData& man
     block.largest_range = std::max(block.largest_range, buffer.size);
     if (const auto data = memory.GetReadOnlySpan(buffer.data_address, buffer.size)) {
       WriteBlock(block, offset, *data, range);
+      ++manager_data.generation;
     }
   }
   if (range.separate != nullptr) {
@@ -432,13 +445,40 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
 template <typename Render>
 BufferRange UseBuffer(Render& render, BufferManagerData& manager_data,
                       const kernel::GuestMemory& memory, u32 header) {
-  BufferRange range = GetBufferRange(render.host, render.frames, manager_data, memory,
-                                     render.FindBuffer(header), header);
-  if (range.buffer != nullptr) {
-    range.address = GetNRI().GetBufferDeviceAddress(*range.buffer) + range.offset;
-    *range.last_use = render.frames.GetSubmitValue();
+  if (header == 0) {
+    return {};
   }
-  return range;
+  BufferManagerData::RecentRange& recent =
+      manager_data.recent_ranges[(header >> 5) % manager_data.recent_ranges.size()];
+  bool found = recent.header == header && recent.generation == manager_data.generation;
+  if (found && recent.title_header) {
+    const auto words = memory.Load<kernel::xd3d::BufferHeader>(header);
+    found = words && words->resource.common == recent.title_header->resource.common &&
+            words->address == recent.title_header->address &&
+            words->size == recent.title_header->size;
+  }
+  if (!found) {
+    BufferResource* const registered = render.FindBuffer(header);
+    recent = {};
+    if (registered == nullptr) {
+      const auto words = memory.Load<kernel::xd3d::BufferHeader>(header);
+      if (!words) {
+        return {};
+      }
+      recent.title_header = *words;
+    }
+    BufferRange range =
+        GetBufferRange(render.host, render.frames, manager_data, memory, registered, header);
+    if (range.buffer == nullptr) {
+      return range;
+    }
+    range.address = GetNRI().GetBufferDeviceAddress(*range.buffer) + range.offset;
+    recent.header = header;
+    recent.generation = manager_data.generation;
+    recent.range = range;
+  }
+  *recent.range.last_use = render.frames.GetSubmitValue();
+  return recent.range;
 }
 
 }  // namespace
@@ -486,6 +526,10 @@ std::span<const std::byte> BufferManager::Impl::GetIndexMemory(u32 header) const
   return data ? *data : std::span<const std::byte>{};
 }
 
+void BufferManager::Impl::ResetRecentRanges() const {
+  ++buffers->generation;
+}
+
 bool BufferManager::Impl::UploadRendererBuffer(u32 buffer) const {
   auto& render = owner.GetRenderDevice().GetImpl();
   std::lock_guard lock(render.mutex);
@@ -498,9 +542,9 @@ bool BufferManager::Impl::UploadRendererBuffer(u32 buffer) const {
     const auto found = buffers->title_buffers.find(buffer);
     resource = found != buffers->title_buffers.end() ? found->second.get() : nullptr;
   }
-  if (resource != nullptr && UploadBuffer(render.host, render.frames, *buffers,
-                                          owner.GetDevice().GetMemory(), *resource)) {
-    owner.GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
+  if (resource != nullptr) {
+    UploadBuffer(render.host, render.frames, *buffers, owner.GetDevice().GetMemory(), *resource);
+    ResetRecentRanges();
   }
   return own;
 }
@@ -520,6 +564,7 @@ bool BufferManager::TrackPhysicalMemory(u32 address, u32 size) {
   BufferManagerData::MemoryBlock& block = manager_data.blocks[address];
   DestroyBlockResources(render.frames, manager_data, block);
   block.size = size;
+  ++manager_data.generation;
   return true;
 }
 
@@ -537,6 +582,7 @@ void BufferManager::UntrackPhysicalMemory(u32 address) {
   const u32 size = found->second.size;
   DestroyBlockResources(render.frames, manager_data, found->second);
   manager_data.blocks.erase(found);
+  ++manager_data.generation;
   std::erase_if(manager_data.title_buffers, [&](auto& entry) {
     BufferResource& buffer = *entry.second;
     if (buffer.data_address - address >= size) {
@@ -574,15 +620,12 @@ void BufferManager::SyncPhysicalMemory(u32 address, u32 size) {
       }
     }
   }
-  bool changed = false;
   for (const auto& [header, buffer] : manager_data.title_buffers) {
     if (buffer->data_address < end && u64{buffer->data_address} + buffer->size > address) {
-      changed |= UploadBuffer(render.host, render.frames, manager_data, memory, *buffer);
+      UploadBuffer(render.host, render.frames, manager_data, memory, *buffer);
     }
   }
-  if (changed) {
-    GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
-  }
+  ++manager_data.generation;
 }
 
 u32 BufferManager::CreateVertexBuffer(u32 size, [[maybe_unused]] u32 usage,
@@ -612,6 +655,7 @@ u32 BufferManager::CreateVertexBuffer(u32 size, [[maybe_unused]] u32 usage,
   buffer->data_address = data;
   buffer->size = size;
   RemoveDynamicBuffer(render.frames, *GetImpl().buffers, address);
+  GetImpl().ResetRecentRanges();
   {
     std::unique_lock registry(render.registry_mutex);
     render.buffers[address] = std::move(buffer);
@@ -649,6 +693,7 @@ u32 BufferManager::CreateIndexBuffer(u32 size, [[maybe_unused]] u32 usage, u32 f
   buffer->is_index_buffer = true;
   buffer->index_32bit = format == kFormatIndex32;
   RemoveDynamicBuffer(render.frames, *GetImpl().buffers, address);
+  GetImpl().ResetRecentRanges();
   {
     std::unique_lock registry(render.registry_mutex);
     render.buffers[address] = std::move(buffer);
@@ -705,6 +750,7 @@ void BufferManager::OffsetResourceAddress(u32 resource, u32 base_address) {
   }
   GetBufferRange(render.host, render.frames, *GetImpl().buffers, GetDevice().GetMemory(), nullptr,
                  resource);
+  GetImpl().ResetRecentRanges();
 }
 
 void BufferManager::OnDetachTitle() {
@@ -730,6 +776,7 @@ void BufferManager::OnDetachTitle() {
       manager_data.title_buffers.clear();
       manager_data.blocks.clear();
       manager_data.dynamic_buffers.clear();
+      ++manager_data.generation;
     }
   }
   kernel::xd3d::BufferManager::OnDetachTitle();

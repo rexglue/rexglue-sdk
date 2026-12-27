@@ -2391,6 +2391,41 @@ REX_TEST_CASE("each XD3D draw of a list samples the texture that the title bound
         }) == 4 * kTargetPixels);
 }
 
+REX_TEST_CASE("an XD3D draw follows a buffer header that the title changes in memory", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const TitleVertices vertices = BindTitleVertices(device);
+  std::ranges::copy(kTargetStrip, vertices.positions.begin());
+  auto* header =
+      device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::BufferHeader*>(vertices.header);
+  const rex::u32 full = header->address;
+  const rex::u32 empty = full + static_cast<rex::u32>(sizeof(kTargetStrip));
+  const auto draw = [&](rex::u32 address) {
+    header->address = address;
+    DrawStrip(device);
+  };
+
+  CHECK(CountPixels(device, [&] {
+          draw(full);
+          draw(full);
+          draw(empty);
+          draw(full);
+          header->address = empty;
+          device.GetBufferManager().OffsetResourceAddress(vertices.header, 0);
+          draw(full);
+        }) == 4 * kTargetPixels);
+  REQUIRE(device.GetBufferManager().TrackPhysicalMemory(vertices.data, 0x1000));
+  CHECK(CountPixels(device, [&] {
+          draw(full);
+          draw(empty);
+        }) == kTargetPixels);
+  device.GetBufferManager().UntrackPhysicalMemory(vertices.data);
+  CHECK(CountPixels(device, [&] { draw(full); }) == kTargetPixels);
+}
+
 REX_TEST_CASE("the XD3D title size comes from the back buffer or the video mode", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);
