@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <array>
 #include <optional>
 #include <span>
 #include <vector>
@@ -123,6 +124,15 @@ class CommandList : public NonCopyable {
 
  private:
   static constexpr u32 kMaxColorTargets = 4;
+  static constexpr u32 kMaxVertexStreams = 16;
+  static constexpr u32 kMaxRootDescriptors = 3;
+
+  struct RootDescriptor {
+    const nri::Descriptor* view = nullptr;
+    u32 offset = 0;
+
+    bool operator==(const RootDescriptor&) const = default;
+  };
 
   void QueueBarrier(nri::Texture* texture, nri::AccessLayoutStage& state,
                     const nri::AccessLayoutStage& after);
@@ -148,6 +158,14 @@ class CommandList : public NonCopyable {
   // As the command buffer holds them.
   std::optional<nri::Viewport> viewport_;
   std::optional<nri::Rect> scissor_;
+  const nri::Pipeline* pipeline_ = nullptr;
+  std::optional<u8> stencil_reference_;
+  std::optional<nri::Color32f> blend_constants_;
+  std::array<std::optional<nri::VertexBufferDesc>, kMaxVertexStreams> vertex_buffers_{};
+  BufferRef index_buffer_;
+  nri::IndexType index_type_ = nri::IndexType::UINT16;
+  std::array<RootDescriptor, kMaxRootDescriptors> root_descriptors_{};
+  std::array<u64, kMaxRootDescriptors> root_addresses_{};  // Vulkan only
 
   std::vector<nri::TextureBarrierDesc> texture_barriers_;
   std::vector<nri::BufferBarrierDesc> buffer_barriers_;

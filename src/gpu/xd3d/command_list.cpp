@@ -12,17 +12,12 @@
 #include "gpu/xd3d/command_list.h"
 
 #include <algorithm>
+#include <cstring>
 
 #include "gpu/xd3d/host_device.h"
 #include "gpu/xd3d/device_state.h"
 
 namespace rex::gpu::xd3d {
-
-namespace {
-
-constexpr u32 kMaxVertexStreams = 16;
-
-}  // namespace
 
 bool CommandList::Init(HostDevice& device, nri::Buffer& zero_buffer) {
   const NRIFunctions& nri = GetNRI();
@@ -54,6 +49,13 @@ bool CommandList::Begin(const nri::DescriptorPool& pool) {
   clear_stencil_.reset();
   viewport_.reset();
   scissor_.reset();
+  pipeline_ = nullptr;
+  stencil_reference_.reset();
+  blend_constants_.reset();
+  vertex_buffers_ = {};
+  index_buffer_ = {};
+  root_descriptors_ = {};
+  root_addresses_ = {};
   texture_barriers_.clear();
   buffer_barriers_.clear();
   nri.ResetCommandAllocator(*allocator_);
@@ -225,6 +227,8 @@ void CommandList::UploadTexture(nri::Texture* destination, const nri::TextureReg
 }
 
 void CommandList::SetPipelineLayout(const nri::PipelineLayout& layout) {
+  root_descriptors_ = {};
+  root_addresses_ = {};
   GetNRI().CmdSetPipelineLayout(*buffer_, nri::BindPoint::GRAPHICS, layout);
 }
 
@@ -234,18 +238,44 @@ void CommandList::SetDescriptorSet(u32 index, const nri::DescriptorSet* set) {
 }
 
 void CommandList::SetRootDescriptor(u32 index, nri::Descriptor* view, u32 offset) {
+  if (index < kMaxRootDescriptors) {
+    const RootDescriptor root{.view = view, .offset = offset};
+    if (view != nullptr && root_descriptors_[index] == root) {
+      return;
+    }
+    root_descriptors_[index] = root;
+  }
   GetNRI().CmdSetRootDescriptor(
       *buffer_,
       {.rootDescriptorIndex = index, .descriptor = view, .offset = offset, .bindPoint = {}});
 }
 
 void CommandList::SetRootConstants(u32 index, const void* data, u32 size, u32 offset) {
+  if (vulkan_ && offset < sizeof(root_addresses_)) {
+    u64& bound = root_addresses_[offset / sizeof(u64)];
+    if (size != sizeof(u64) || offset % sizeof(u64) != 0) {
+      root_addresses_ = {};
+    } else if (bound != 0 && std::memcmp(&bound, data, sizeof(u64)) == 0) {
+      return;
+    } else {
+      std::memcpy(&bound, data, sizeof(u64));
+    }
+  }
   GetNRI().CmdSetRootConstants(
       *buffer_,
       {.rootConstantIndex = index, .data = data, .size = size, .offset = offset, .bindPoint = {}});
 }
 
 void CommandList::SetPipeline(const nri::Pipeline& pipeline) {
+  if (pipeline_ == &pipeline) {
+    return;
+  }
+  pipeline_ = &pipeline;
+  if (vulkan_) {
+    stencil_reference_.reset();
+    blend_constants_.reset();
+    vertex_buffers_ = {};
+  }
   GetNRI().CmdSetPipeline(*buffer_, pipeline);
 }
 
@@ -285,15 +315,36 @@ void CommandList::SetFullViewport(u32 width, u32 height) {
 }
 
 void CommandList::SetStencilReference(u8 reference) {
+  if (stencil_reference_ == reference) {
+    return;
+  }
+  stencil_reference_ = reference;
   GetNRI().CmdSetStencilReference(*buffer_, reference, reference);
 }
 
 void CommandList::SetBlendConstants(const nri::Color32f& color) {
+  if (blend_constants_ && blend_constants_->x == color.x && blend_constants_->y == color.y &&
+      blend_constants_->z == color.z && blend_constants_->w == color.w) {
+    return;
+  }
+  blend_constants_ = color;
   GetNRI().CmdSetBlendConstants(*buffer_, color);
 }
 
 void CommandList::SetVertexBuffers(u32 first, std::span<const nri::VertexBufferDesc> views) {
   const u32 count = std::min(static_cast<u32>(views.size()), kMaxVertexStreams - first);
+  bool changed = false;
+  for (u32 i = 0; i < count; ++i) {
+    std::optional<nri::VertexBufferDesc>& bound = vertex_buffers_[first + i];
+    if (!bound || bound->buffer != views[i].buffer || bound->offset != views[i].offset ||
+        bound->stride != views[i].stride) {
+      bound = views[i];
+      changed = true;
+    }
+  }
+  if (!changed) {
+    return;
+  }
   if (!vulkan_) {
     GetNRI().CmdSetVertexBuffers(*buffer_, first, views.data(), count);
     return;
@@ -309,6 +360,11 @@ void CommandList::SetVertexBuffers(u32 first, std::span<const nri::VertexBufferD
 }
 
 void CommandList::SetIndexBuffer(const BufferRef& indices, nri::IndexType type) {
+  if (index_buffer_ == indices && index_type_ == type) {
+    return;
+  }
+  index_buffer_ = indices;
+  index_type_ = type;
   GetNRI().CmdSetIndexBuffer(*buffer_, *indices.buffer, indices.offset, type);
 }
 

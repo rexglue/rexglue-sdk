@@ -2243,6 +2243,77 @@ REX_TEST_CASE("an XD3D draw keeps the vertices it had when the title unlocks the
   }
 }
 
+REX_TEST_CASE("each XD3D draw of a list uses the buffers that the title bound last", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const TitleVertices empty = BindTitleVertices(device);
+  const TitleVertices full = BindTitleVertices(device);
+  std::ranges::copy(kTargetStrip, full.positions.begin());
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  constexpr rex::u32 kIndex16 = 1;
+  const auto create_indices = [&](const std::array<rex::be_u16, 4>& order) {
+    const rex::u32 indices = buffers.CreateIndexBuffer(sizeof(order), 0, kIndex16, 0);
+    REQUIRE(indices != 0);
+    std::ranges::copy(order, device.GetMemory().GetView().TranslateVirtual<rex::be_u16*>(
+                                 buffers.LockIndexBuffer(indices, 0, 0, 0)));
+    buffers.UnlockIndexBuffer(indices);
+    return indices;
+  };
+  const rex::u32 strip = create_indices({0, 1, 2, 3});
+  const rex::u32 point = create_indices({0, 0, 0, 0});
+  xd3d::StateManager& states = device.GetStateManager();
+  const auto draw = [&](rex::u32 vertices, rex::u32 indices) {
+    states.SetStreamSource(0, vertices, 0, 2 * sizeof(rex::be_f32), 0);
+    states.SetIndices(indices);
+    device.GetDrawManager().DrawIndexedVertices(
+        static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleStrip), 0, 0, 4);
+  };
+
+  CHECK(CountPixels(device, [&] {
+          draw(full.header, strip);
+          draw(full.header, strip);
+          draw(full.header, point);
+          draw(empty.header, strip);
+          draw(full.header, strip);
+        }) == 3 * kTargetPixels);
+}
+
+REX_TEST_CASE("each XD3D draw of a list uses the stencil reference and pipeline of its registers",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  constexpr rex::u32 kClearStencil = 0x20;
+  device.GetDrawManager().Clear(0, {}, kClearDepth | kClearStencil, 0, 1.0, 5, 0);
+  kernel_xd3d::DeviceRegisters* registers = device.GetRegisters();
+  const auto draw = [&](bool stencil, rex::u32 reference) {
+    rex::xenos::reg::RB_DEPTHCONTROL control{};
+    control.stencil_enable = stencil ? 1 : 0;
+    control.stencilfunc = rex::xenos::CompareFunction::kEqual;
+    registers->depth_control = control.value;
+    rex::xenos::reg::RB_STENCILREFMASK masks{};
+    masks.stencilref = reference;
+    masks.stencilmask = 0xFF;
+    registers->stencil_ref_mask = masks.value;
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  };
+
+  CHECK(CountPixels(device, [&] {
+          draw(true, 5);
+          draw(true, 5);
+          draw(true, 4);
+          draw(false, 4);
+          draw(true, 5);
+          draw(false, 5);
+          draw(true, 4);
+        }) == 5 * kTargetPixels);
+}
+
 REX_TEST_CASE("the XD3D title size comes from the back buffer or the video mode", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);
