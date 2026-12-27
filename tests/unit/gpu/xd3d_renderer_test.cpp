@@ -1626,16 +1626,19 @@ REX_TEST_CASE("XD3D swaps without a present thread do not block without an inter
   const XD3DTitleImage library;
   renderer.RequireAttach(library);
   xd3d::PresentManager& present = device.GetPresentManager();
-  present.SetPresentationInterval(kImmediate);
   BindTarget(device);
 
-  std::future<void> swaps = std::async(std::launch::async, [&device] {
-    ClearAndSwap(device);
-    ClearAndSwap(device);
-  });
-  CHECK(swaps.wait_for(5s) == std::future_status::ready);
-  UnblockSwap(swaps, present);
-  CHECK(present.GetSwapCount() == 2);
+  constexpr rex::u32 kUnknownInterval = 8;
+  for (const rex::u32 interval : {kImmediate, kUnknownInterval}) {
+    present.SetPresentationInterval(interval);
+    std::future<void> swaps = std::async(std::launch::async, [&device] {
+      ClearAndSwap(device);
+      ClearAndSwap(device);
+    });
+    CHECK(swaps.wait_for(5s) == std::future_status::ready);
+    UnblockSwap(swaps, present);
+  }
+  CHECK(present.GetSwapCount() == 4);
 }
 
 REX_TEST_CASE("an XD3D swap without an interval waits until the window takes its frame", "[gpu]") {

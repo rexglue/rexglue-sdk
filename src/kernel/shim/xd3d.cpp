@@ -832,17 +832,21 @@ void PresentManager::WaitForVBlank(u32 count) const {
 }
 
 u32 PresentManager::GetVBlanksPerSwap() const {
-  switch (GetPresentationInterval()) {
+  const u32 interval = GetPresentationInterval();
+  switch (interval) {
+    case 0:
+    case 1:
+      return 1;
     case 2:
       return 2;
     case 4:
       return 3;
-    case 8:
-      return 4;
     case 0x80000000:
       return 0;
     default:
-      return 1;
+      REXSYS_WARN_FIRST(1, "The presentation interval 0x{:08X} is unknown, a swap does not wait",
+                        interval);
+      return 0;
   }
 }
 
