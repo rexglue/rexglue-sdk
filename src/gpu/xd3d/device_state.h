@@ -419,6 +419,18 @@ struct BufferManager::Impl {
   bool UploadRendererBuffer(u32 buffer) const;
 };
 
+struct RenderTargets {
+  std::array<HostTexture*, kernel::xd3d::kRenderTargetCount> colors{};
+  u32 color_count = 0;
+  HostTexture* depth = nullptr;
+  HostTexture* bound_depth = nullptr;  // also a depth target that the color target excludes
+  std::array<u32, kernel::xd3d::kRenderTargetCount> color_addresses{};
+  u32 depth_address = 0;
+  u64 texture_generation = 0;
+
+  HostTexture* GetFirstTarget() const { return color_count != 0 ? colors[0] : depth; }
+};
+
 struct StateManager::Impl {
   explicit Impl(StateManager& owner);
   StateManager& owner;
@@ -454,6 +466,13 @@ struct StateManager::Impl {
   u64 viewport_list_number = 0;
   std::array<std::optional<u32>, kernel::xd3d::kTextureCount> min_mip_levels{};
   std::array<std::optional<u32>, kernel::xd3d::kTextureCount> max_mip_levels{};
+  HostTexture* GetTexture(u32 slot) const {
+    return project_textures[slot] != nullptr ? project_textures[slot] : title_textures[slot];
+  }
+  RenderTargets FindTargets() const;
+  // False after the title bound another target or a texture was created or destroyed.
+  bool IsCurrent(const RenderTargets& found) const;
+  DrawCallState GetDrawState(const RenderTargets& found);
   void SetDefaultViewport();
   /** The viewport within the enabled scissor rectangle, null when it covers the target. */
   std::optional<kernel::xd3d::Rect> GetClearBounds() const;
@@ -476,7 +495,7 @@ struct DrawManager::Impl {
   DataPtr<DrawManagerData> draws;
   DataPtr<ConstantBufferData> constants;
   DataPtr<FullscreenData> fullscreen;
-  bool BindTargets(CommandList& list) const;
+  bool BindTargets(CommandList& list, const RenderTargets& targets) const;
   void MarkAllDirty();
   bool Draw(const DrawCall& call);
   // The draw that DrawWithState records, null outside of it.

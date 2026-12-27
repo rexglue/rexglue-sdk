@@ -2314,6 +2314,29 @@ REX_TEST_CASE("each XD3D draw of a list uses the stencil reference and pipeline 
         }) == 5 * kTargetPixels);
 }
 
+REX_TEST_CASE("each XD3D draw of a list goes to the target that the title bound last", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 whole = CreateSurfaceOf(device, kWidth, kHeight);
+  const rex::u32 quarter = CreateSurfaceOf(device, kWidth / 2, kHeight / 2);
+  const auto draw = [&](rex::u32 surface) {
+    states.SetRenderTarget(0, surface);
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  };
+
+  CHECK(CountPixels(device, [&] {
+          draw(whole);
+          draw(quarter);
+          draw(whole);
+          device.ReleaseResource(quarter);
+          draw(CreateSurfaceOf(device, kWidth / 2, kHeight));
+        }) == 2 * kTargetPixels + kTargetPixels / 4 + kTargetPixels / 2);
+}
+
 REX_TEST_CASE("the XD3D title size comes from the back buffer or the video mode", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);

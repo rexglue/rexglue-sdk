@@ -95,6 +95,43 @@ DrawCallState::HostViewport MakeHostViewport(const kernel::xd3d::Viewport& title
 
 StateManager::Impl::Impl(StateManager& owner) : owner(owner) {}
 
+RenderTargets StateManager::Impl::FindTargets() const {
+  RenderDevice& render_device = owner.GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  TextureManager& manager = render_device.GetTextureManager();
+  RenderTargets found;
+  if (!device.IsRunning()) {
+    return found;
+  }
+  while (found.color_count < kernel::xd3d::kRenderTargetCount) {
+    const u32 address = targets[found.color_count];
+    HostTexture* target = address != 0 ? manager.GetHostTexture(address) : nullptr;
+    if (target == nullptr) {
+      break;
+    }
+    found.colors[found.color_count++] = target;
+  }
+  found.bound_depth = depth != 0 ? manager.GetHostTexture(depth) : nullptr;
+  found.depth = found.bound_depth;
+  if (found.depth != nullptr && found.color_count != 0 &&
+      found.depth->info.sample_count != found.colors[0]->info.sample_count) {
+    REXGPU_WARN_FIRST(1,
+                      "a depth target with another sample count than the color target is "
+                      "left out");
+    found.depth = nullptr;
+  }
+  found.color_addresses = targets;
+  found.depth_address = depth;
+  found.texture_generation = device.texture_generation.load(std::memory_order_relaxed);
+  return found;
+}
+
+bool StateManager::Impl::IsCurrent(const RenderTargets& found) const {
+  const RenderDevice::Impl& device = owner.GetRenderDevice().GetImpl();
+  return found.color_addresses == targets && found.depth_address == depth &&
+         found.texture_generation == device.texture_generation.load(std::memory_order_relaxed);
+}
+
 void StateManager::Impl::SetDefaultViewport() {
   const u32 address = targets[0] != 0 ? targets[0] : depth;
   if (address == 0) {
@@ -219,9 +256,7 @@ HostTexture* StateManager::GetHostTexture(u32 sampler) const {
   if (!device.IsRunning() || sampler >= kernel::xd3d::kTextureCount) {
     return nullptr;
   }
-  const Impl& impl = GetImpl();
-  return impl.project_textures[sampler] != nullptr ? impl.project_textures[sampler]
-                                                   : impl.title_textures[sampler];
+  return GetImpl().GetTexture(sampler);
 }
 
 HostTexture* StateManager::GetHostRenderTarget(u32 index) const {
@@ -661,38 +696,39 @@ void StateManager::UnsetAll() {
 }
 
 DrawCallState StateManager::GetDrawState() const {
+  std::lock_guard lock(GetRenderDevice().GetImpl().mutex);
+  Impl& impl = GetImpl();
+  return impl.GetDrawState(impl.FindTargets());
+}
+
+DrawCallState StateManager::Impl::GetDrawState(const RenderTargets& found) {
   DrawCallState draw{};
-  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice& render_device = owner.GetRenderDevice();
   RenderDevice::Impl& device = render_device.GetImpl();
-  std::lock_guard lock(device.mutex);
   const kernel::xd3d::DeviceRegisters* registers =
       device.IsRunning() ? render_device.GetRegisters() : nullptr;
   if (registers == nullptr) {
     return draw;
   }
-  Impl& impl = GetImpl();
-  HostTexture* target = GetHostRenderTarget(0);
-  if (target == nullptr) {
-    target = GetHostDepthTarget();
-  }
+  HostTexture* target = found.color_count != 0 ? found.colors[0] : found.bound_depth;
   if (target != nullptr && !target->scale_decided && !target->surface &&
       !target->from_title_header) {
     render_device.GetTextureManager().GetImpl().GetAttachment(*target);
   }
-  const auto shadow = [&impl](kernel::xd3d::RenderStateType type) {
-    return impl.render_states[static_cast<size_t>(type)];
+  const auto shadow = [this](kernel::xd3d::RenderStateType type) {
+    return render_states[static_cast<size_t>(type)];
   };
-  if (const ShaderResource* shader = device.FindShader(impl.vertex_shader)) {
+  if (const ShaderResource* shader = device.FindShader(vertex_shader)) {
     draw.vertex_shader = shader->hash;
   }
-  if (const ShaderResource* shader = device.FindShader(impl.pixel_shader)) {
+  if (const ShaderResource* shader = device.FindShader(pixel_shader)) {
     draw.pixel_shader = shader->hash;
   }
 
   xenos::reg::PA_SU_SC_MODE_CNTL mode{};
   mode.value = registers->mode_control;
-  xenos::reg::RB_DEPTHCONTROL depth{};
-  depth.value = registers->depth_control;
+  xenos::reg::RB_DEPTHCONTROL depth_control{};
+  depth_control.value = registers->depth_control;
   xenos::reg::RB_COLORCONTROL color_control{};
   color_control.value = registers->color_control;
   const bool polygonal =
@@ -730,7 +766,8 @@ DrawCallState StateManager::GetDrawState() const {
         xenos::GetAlphaSlotFactor(blend.destination_alpha) ==
             xenos::BlendFactor::kOneMinusSrcAlpha) {
       // The title format has two bits of alpha, which round a blend over an opaque pixel back up.
-      const HostTexture* color = GetHostRenderTarget(i);
+      const HostTexture* color =
+          i < found.color_count ? found.colors[i] : owner.GetHostRenderTarget(i);
       if (color != nullptr &&
           GetTitleFormat(color->title_format) == xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM) {
         blend.source_alpha = xenos::BlendFactor::kOne;
@@ -746,28 +783,28 @@ DrawCallState StateManager::GetDrawState() const {
   }
 
   const auto z_shadow = shadow(kernel::xd3d::RenderStateType::kZEnable);
-  draw.depth_test = z_shadow ? *z_shadow != 0 : depth.z_enable != 0;
-  draw.depth_write = draw.depth_test && depth.z_write_enable != 0;
-  draw.depth_function = depth.zfunc;
+  draw.depth_test = z_shadow ? *z_shadow != 0 : depth_control.z_enable != 0;
+  draw.depth_write = draw.depth_test && depth_control.z_write_enable != 0;
+  draw.depth_function = depth_control.zfunc;
   const auto stencil_shadow = shadow(kernel::xd3d::RenderStateType::kStencilEnable);
-  draw.stencil_test = stencil_shadow ? *stencil_shadow != 0 : depth.stencil_enable != 0;
-  draw.stencil_front = {.function = depth.stencilfunc,
-                        .fail = depth.stencilfail,
-                        .depth_fail = depth.stencilzfail,
-                        .pass = depth.stencilzpass};
+  draw.stencil_test = stencil_shadow ? *stencil_shadow != 0 : depth_control.stencil_enable != 0;
+  draw.stencil_front = {.function = depth_control.stencilfunc,
+                        .fail = depth_control.stencilfail,
+                        .depth_fail = depth_control.stencilzfail,
+                        .pass = depth_control.stencilzpass};
   draw.stencil_back = draw.stencil_front;
-  if (polygonal && depth.backface_enable) {
-    draw.stencil_back = {.function = depth.stencilfunc_bf,
-                         .fail = depth.stencilfail_bf,
-                         .depth_fail = depth.stencilzfail_bf,
-                         .pass = depth.stencilzpass_bf};
+  if (polygonal && depth_control.backface_enable) {
+    draw.stencil_back = {.function = depth_control.stencilfunc_bf,
+                         .fail = depth_control.stencilfail_bf,
+                         .depth_fail = depth_control.stencilzfail_bf,
+                         .pass = depth_control.stencilzpass_bf};
   }
   xenos::reg::RB_STENCILREFMASK front_masks{};
   front_masks.value = registers->stencil_ref_mask;
   xenos::reg::RB_STENCILREFMASK back_masks{};
   back_masks.value = registers->stencil_ref_mask_back;
-  const draw_state::StencilReferenceMasks masks =
-      draw_state::GetStencilReferenceMasks(front_masks, back_masks, mode, polygonal, depth, false);
+  const draw_state::StencilReferenceMasks masks = draw_state::GetStencilReferenceMasks(
+      front_masks, back_masks, mode, polygonal, depth_control, false);
   draw.stencil_read_mask = static_cast<u8>(masks.front.stencilmask);
   draw.stencil_write_mask = static_cast<u8>(masks.front.stencilwritemask);
   draw.stencil_reference = static_cast<u8>(masks.front.stencilref);
@@ -786,7 +823,7 @@ DrawCallState StateManager::GetDrawState() const {
                                                  .offset = registers->polygon_offset_back_offset});
   draw.depth_bias = offset.offset;
   draw.depth_bias_slope = offset.scale * xenos::kPolygonOffsetScaleSubpixelUnit;
-  if (const HostTexture* depth_target = GetHostDepthTarget()) {
+  if (const HostTexture* depth_target = found.bound_depth) {
     draw.depth_bias_slope *= std::max(depth_target->scale_x, depth_target->scale_y);
   }
 
@@ -810,23 +847,23 @@ DrawCallState StateManager::GetDrawState() const {
   clip.value = registers->clip_control;
   draw.clip_plane_mask = clip.clip_disable ? 0 : clip.ucp_ena;
   draw.depth_clamp = clip.clip_disable != 0;
-  draw.clip_planes = impl.clip_planes;
+  draw.clip_planes = clip_planes;
 
   if (target != nullptr) {
     xenos::reg::PA_CL_VTE_CNTL vte{};
     vte.value = registers->vertex_transform_control;
     const bool transform = vte.vport_x_scale_ena != 0;
     const u64 list_number = device.frames.GetListNumber();
-    if (impl.viewport_dirty || impl.targets_dirty || impl.apply_transform != transform ||
-        impl.viewport_list_number != list_number) {
-      impl.host_viewport = MakeHostViewport(
-          impl.viewport, impl.scissor_enable ? &impl.scissor : nullptr, transform, *target);
-      impl.apply_transform = transform;
-      impl.viewport_list_number = list_number;
-      impl.viewport_dirty = false;
-      impl.targets_dirty = false;
+    if (viewport_dirty || targets_dirty || apply_transform != transform ||
+        viewport_list_number != list_number) {
+      host_viewport =
+          MakeHostViewport(viewport, scissor_enable ? &scissor : nullptr, transform, *target);
+      apply_transform = transform;
+      viewport_list_number = list_number;
+      viewport_dirty = false;
+      targets_dirty = false;
     }
-    draw.viewport = impl.host_viewport;
+    draw.viewport = host_viewport;
   }
   return draw;
 }

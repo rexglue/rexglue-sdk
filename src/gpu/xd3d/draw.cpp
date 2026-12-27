@@ -42,6 +42,7 @@ struct DrawCall {
 };
 
 struct PendingDraw {
+  RenderTargets targets;
   const VertexDeclarationResource* declaration = nullptr;
   xenos::PrimitiveType primitive = xenos::PrimitiveType::kTriangleList;
   nri::Topology topology = nri::Topology::TRIANGLE_LIST;
@@ -139,34 +140,6 @@ constexpr u32 kSkipFirstTileClear = 1;
 constexpr u32 kIndexFormat32 = 6;
 constexpr u32 kStreamedDataAlignment = 32;
 constexpr i32 kOutOfMemoryResult = static_cast<i32>(0x8007000E);
-
-struct RenderTargets {
-  std::array<HostTexture*, kernel::xd3d::kRenderTargetCount> colors{};
-  u32 color_count = 0;
-  HostTexture* depth = nullptr;
-
-  HostTexture* GetFirstTarget() const { return color_count != 0 ? colors[0] : depth; }
-};
-
-RenderTargets FindTargets(const StateManager& states) {
-  RenderTargets targets;
-  while (targets.color_count < kernel::xd3d::kRenderTargetCount) {
-    HostTexture* target = states.GetHostRenderTarget(targets.color_count);
-    if (target == nullptr) {
-      break;
-    }
-    targets.colors[targets.color_count++] = target;
-  }
-  targets.depth = states.GetHostDepthTarget();
-  if (targets.depth != nullptr && targets.color_count != 0 &&
-      targets.depth->info.sample_count != targets.colors[0]->info.sample_count) {
-    REXGPU_WARN_FIRST(1,
-                      "a depth target with another sample count than the color target is "
-                      "left out");
-    targets.depth = nullptr;
-  }
-  return targets;
-}
 
 bool IsStripType(xenos::PrimitiveType type) {
   return type == xenos::PrimitiveType::kTriangleStrip || type == xenos::PrimitiveType::kLineStrip;
@@ -310,10 +283,8 @@ void DrawManager::Impl::MarkAllDirty() {
   }
 }
 
-bool DrawManager::Impl::BindTargets(CommandList& list) const {
-  RenderDevice& device = owner.GetRenderDevice();
-  const RenderTargets targets = FindTargets(device.GetStateManager());
-  TextureManager::Impl& textures = device.GetTextureManager().GetImpl();
+bool DrawManager::Impl::BindTargets(CommandList& list, const RenderTargets& targets) const {
+  TextureManager::Impl& textures = owner.GetRenderDevice().GetTextureManager().GetImpl();
   std::array<Attachment, kernel::xd3d::kRenderTargetCount> colors{};
   for (u32 i = 0; i < targets.color_count; ++i) {
     colors[i] = textures.GetAttachment(*targets.colors[i]);
@@ -337,8 +308,7 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
   if (list == nullptr) {
     return false;
   }
-  StateManager& state_manager = device.GetStateManager();
-  StateManager::Impl& states = state_manager.GetImpl();
+  StateManager::Impl& states = device.GetStateManager().GetImpl();
   BufferManager::Impl& buffers = device.GetBufferManager().GetImpl();
   ShaderManager::Impl& shaders = device.GetShaderManager().GetImpl();
 
@@ -471,7 +441,8 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     return true;
   }
 
-  PendingDraw draw{.declaration = declaration,
+  PendingDraw draw{.targets = states.FindTargets(),
+                   .declaration = declaration,
                    .primitive = primitive,
                    .topology = topology,
                    .indexed = call.indexed,
@@ -526,7 +497,7 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
   draw.apply_transform = vte.vport_x_scale_ena != 0;
 
   PendingDraw* const outer = std::exchange(pending, &draw);
-  owner.DrawWithState(state_manager.GetDrawState());
+  owner.DrawWithState(states.GetDrawState(draw.targets));
   pending = outer;
   return draw.drawn;
 }
@@ -534,8 +505,7 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
 bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState& state) {
   RenderDevice& device = owner.GetRenderDevice();
   RenderDevice::Impl& rs = device.GetImpl();
-  StateManager& state_manager = device.GetStateManager();
-  const StateManager::Impl& states = state_manager.GetImpl();
+  const StateManager::Impl& states = device.GetStateManager().GetImpl();
   TextureManager::Impl& textures = device.GetTextureManager().GetImpl();
   BufferManager::Impl& buffers = device.GetBufferManager().GetImpl();
   ShaderManager::Impl& shaders = device.GetShaderManager().GetImpl();
@@ -545,7 +515,7 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
   }
 
   CommandList* list = nullptr;
-  RenderTargets targets;
+  RenderTargets targets = draw.targets;
   u64 list_number = 0;
   const auto reopened = [&] {
     return !rs.frames.IsOpen() || rs.frames.GetListNumber() != list_number;
@@ -561,7 +531,9 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
       draws->texture_generation = 0;
     }
 
-    targets = FindTargets(state_manager);
+    if (!states.IsCurrent(targets)) {
+      targets = states.FindTargets();
+    }
     if (targets.GetFirstTarget() == nullptr) {
       REXGPU_WARN_FIRST(1, "a draw with no color target and no depth target is skipped");
       return false;
@@ -575,7 +547,7 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
 
     std::array<HostTexture*, kernel::xd3d::kTextureCount> sampled{};
     for (u32 i = 0; i < kernel::xd3d::kTextureCount; ++i) {
-      sampled[i] = state_manager.GetHostTexture(i);
+      sampled[i] = states.GetTexture(i);
     }
     if (draws->texture_generation != rs.texture_generation.load(std::memory_order_relaxed) ||
         draws->transition_count != list->GetTransitionCount() ||
@@ -650,7 +622,10 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
       continue;
     }
     list = rs.GetCommandList();
-    if (list == nullptr || !BindTargets(*list)) {
+    if (!states.IsCurrent(targets)) {
+      targets = states.FindTargets();
+    }
+    if (list == nullptr || targets.GetFirstTarget() == nullptr || !BindTargets(*list, targets)) {
       return false;
     }
 
@@ -818,7 +793,7 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
   if (!device.IsRunning()) {
     return;
   }
-  const RenderTargets targets = FindTargets(render_device.GetStateManager());
+  const RenderTargets targets = render_device.GetStateManager().GetImpl().FindTargets();
   const u32 color_flags = flags & kClearColorFlags;
   const bool clear_depth = (flags & kClearDepthFlag) != 0 && targets.depth != nullptr;
   const bool clear_stencil = (flags & kClearStencilFlag) != 0 && targets.depth != nullptr;

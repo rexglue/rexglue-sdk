@@ -211,8 +211,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
                                               bool apply_transform) {
   RenderDevice& device = owner.GetRenderDevice();
   RenderDevice::Impl& rs = device.GetImpl();
-  StateManager& state_manager = device.GetStateManager();
-  const StateManager::Impl& states = state_manager.GetImpl();
+  const StateManager::Impl& states = device.GetStateManager().GetImpl();
   TextureManager::Impl& textures = device.GetTextureManager().GetImpl();
   ShaderManager::Impl& shaders = device.GetShaderManager().GetImpl();
   const kernel::xd3d::DeviceConstants* guest = device.GetConstants();
@@ -253,7 +252,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
     for (u32 i = 0; i < 6; ++i) {
       words[i] = guest->texture_fetch[slot][i];
     }
-    HostTexture* texture = state_manager.GetHostTexture(slot);
+    HostTexture* texture = states.GetTexture(slot);
     if (texture != nullptr) {
       const auto has_dimension = [texture](TextureDimension dimension) {
         return texture->info.dimension == dimension ||
