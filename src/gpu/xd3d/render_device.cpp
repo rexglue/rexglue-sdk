@@ -660,7 +660,10 @@ Result<void> RenderDevice::OnAttachTitle() {
     impl.textures.clear();
     impl.buffers.clear();
     impl.shaders.clear();
-    impl.declarations.clear();
+    {
+      std::unique_lock registry_lock(impl.registry_mutex);
+      impl.declarations.clear();
+    }
     impl.destroy_queue.clear();
     impl.open_events.clear();
     impl.texture_generation.fetch_add(1, std::memory_order_relaxed);
@@ -684,7 +687,10 @@ void RenderDevice::OnDetachTitle() {
   impl.textures.clear();
   impl.buffers.clear();
   impl.shaders.clear();
-  impl.declarations.clear();
+  {
+    std::unique_lock registry_lock(impl.registry_mutex);
+    impl.declarations.clear();
+  }
   impl.destroy_queue.clear();
   impl.aligned_allocations.clear();
   impl.open_events.clear();

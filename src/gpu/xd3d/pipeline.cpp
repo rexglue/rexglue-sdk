@@ -749,12 +749,20 @@ PipelineKey ShaderManager::Impl::MakePipelineKey(const DrawCallState& state,
 
 void ShaderManager::PreparePipeline(const PipelineRequest& request) {
   RenderDevice::Impl& device = GetRenderDevice().GetImpl();
-  std::lock_guard lock(device.mutex);
   Impl& impl = GetImpl();
   if (!device.IsRunning() || impl.pipelines == nullptr || request.state.vertex_shader == 0) {
     return;
   }
-  const VertexDeclarationResource* declaration = device.FindDeclaration(request.declaration);
+  u64 hash = 0;
+  {
+    std::shared_lock registry_lock(device.registry_mutex);
+    const auto found = device.declarations.find(request.declaration);
+    if (found == device.declarations.end()) {
+      return;
+    }
+    hash = found->second->hash;
+  }
+  const std::shared_ptr<const VertexDeclarationResource> declaration = impl.GetDeclaration(hash);
   if (declaration == nullptr) {
     return;
   }
@@ -776,7 +784,7 @@ void ShaderManager::PreparePipeline(const PipelineRequest& request) {
   const PipelineKey key = Impl::MakePipelineKey(request.state, *declaration, draw_info);
   PipelineData& manager_data = *impl.pipelines;
   {
-    std::lock_guard queue_lock(manager_data.mutex);
+    std::lock_guard lock(manager_data.mutex);
     if (!manager_data.running) {
       return;
     }
