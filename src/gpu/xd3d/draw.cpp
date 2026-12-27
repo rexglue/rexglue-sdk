@@ -35,7 +35,7 @@ struct DrawCall {
   u32 start = 0;
   i32 base_vertex = 0;
   bool indexed = false;
-  std::span<const std::byte> vertices;  // stream 0 in host byte order, else empty
+  std::span<const std::byte> vertices;  // stream 0 in the byte order of the title, else empty
   u32 stride = 0;
   std::span<const std::byte> indices;  // in the byte order of the title, else empty
   bool wide_indices = false;           // the element size of indices
@@ -249,13 +249,15 @@ void SetWholeViewport(StateManager& states) {
   states.SetViewport(MappedPtr<const kernel::xd3d::Viewport>::FromHost(&viewport));
 }
 
-void ByteSwapWords(std::span<std::byte> data) {
-  for (size_t i = 0; i + 4 <= data.size(); i += 4) {
+void CopySwappedWords(std::byte* destination, std::span<const std::byte> source) {
+  const size_t whole = source.size() / sizeof(u32) * sizeof(u32);
+  for (size_t i = 0; i < whole; i += sizeof(u32)) {
     u32 word;
-    std::memcpy(&word, data.data() + i, sizeof(word));
+    std::memcpy(&word, source.data() + i, sizeof(word));
     word = rex::byte_swap(word);
-    std::memcpy(data.data() + i, &word, sizeof(word));
+    std::memcpy(destination + i, &word, sizeof(word));
   }
+  std::memcpy(destination + whole, source.data() + whole, source.size() - whole);
 }
 
 u32 GetIndexCapacity(size_t bytes, bool wide) {
@@ -466,7 +468,7 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     if (draw.vertices.memory == nullptr) {
       return false;
     }
-    std::memcpy(draw.vertices.memory, call.vertices.data(), call.vertices.size());
+    CopySwappedWords(reinterpret_cast<std::byte*>(draw.vertices.memory), call.vertices);
   }
   if (!call.indices.empty() && !convert) {
     const UploadAllocation allocation =
@@ -751,12 +753,9 @@ bool DrawManager::DrawHostVertices(xenos::PrimitiveType type, std::span<const st
   if (!device.IsRunning() || impl.draws == nullptr || stride == 0 || vertices.size() < stride) {
     return false;
   }
-  std::vector<std::byte>& host = impl.draws->vertices;
-  host.assign(vertices.begin(), vertices.end());
-  ByteSwapWords(host);
   return impl.Draw({.primitive = type,
-                    .count = static_cast<u32>(host.size() / stride),
-                    .vertices = host,
+                    .count = static_cast<u32>(vertices.size() / stride),
+                    .vertices = vertices,
                     .stride = stride,
                     .indices = {}});
 }
@@ -962,13 +961,12 @@ i32 DrawManager::DrawVerticesUP(u32 primitive_type, u32 vertex_count, u32 data, 
   }
   const auto type = static_cast<xenos::PrimitiveType>(primitive_type);
   const auto* source = render_device.GetMemory().GetView().TranslateVirtual<const std::byte*>(data);
-  std::vector<std::byte>& host = impl.draws->vertices;
-  host.assign(source, source + size);
-  OverrideVertices(type, host, stride);
-  ByteSwapWords(host);
+  std::vector<std::byte>& vertices = impl.draws->vertices;
+  vertices.assign(source, source + size);
+  OverrideVertices(type, vertices, stride);
   impl.Draw({.primitive = type,
              .count = vertex_count,
-             .vertices = host,
+             .vertices = vertices,
              .stride = stride,
              .indices = {}});
   return 0;
@@ -1019,7 +1017,6 @@ i32 DrawManager::EndVertices() {
       draws.begin_vertices_address);
   draws.vertices.assign(source, source + u64{count} * stride);
   OverrideVertices(draws.pending_primitive, draws.vertices, stride);
-  ByteSwapWords(draws.vertices);
   impl.Draw({.primitive = draws.pending_primitive,
              .count = count,
              .vertices = draws.vertices,
@@ -1091,7 +1088,6 @@ void DrawManager::EndIndexedVertices() {
       draws.begin_vertices_address);
   draws.vertices.assign(source, source + u64{vertex_count} * stride);
   OverrideVertices(draws.pending_primitive, draws.vertices, stride);
-  ByteSwapWords(draws.vertices);
   const size_t element = draws.pending_wide_indices ? sizeof(u32) : sizeof(u16);
   impl.Draw({.primitive = draws.pending_primitive,
              .count = index_count,

@@ -532,6 +532,7 @@ class OverrideDrawManager final : public xd3d::DrawManager {
 
   std::function<void(const xd3d::DrawCallState&)> override_draw;
   std::function<void(std::span<std::byte>)> fill_constants;
+  std::function<void(std::span<std::byte>)> override_vertices;
 
   void DrawBase(const xd3d::DrawCallState& state) { xd3d::DrawManager::DrawWithState(state); }
 
@@ -541,6 +542,13 @@ class OverrideDrawManager final : public xd3d::DrawManager {
       override_draw(state);
     } else {
       DrawBase(state);
+    }
+  }
+
+  void OverrideVertices(rex::xenos::PrimitiveType, std::span<std::byte> vertices,
+                        rex::u32) override {
+    if (override_vertices) {
+      override_vertices(vertices);
     }
   }
 
@@ -2556,6 +2564,35 @@ REX_TEST_CASE("an XD3D draw keeps its state after a full screen pass and a resol
   DrawStrip(device);
   query->End();
   CHECK(WaitForPixels(device, *query) == kTargetPixels / 2);
+}
+
+REX_TEST_CASE("each XD3D draw of pointer vertices uses the memory of its call", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const TitleVertices vertices = BindTitleVertices(device);
+  const auto draw = [&](const std::array<rex::f32, 8>& positions) {
+    std::ranges::copy(positions, vertices.positions.begin());
+    device.GetDrawManager().DrawVerticesUP(
+        static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleStrip), 4, vertices.data,
+        2 * sizeof(rex::be_f32));
+  };
+  constexpr std::array<rex::f32, 8> kNothing{};
+
+  CHECK(CountPixels(device, [&] {
+          draw(kTargetStrip);
+          draw(kNothing);
+          draw(kTargetStrip);
+          device.draw_manager->override_vertices = [](std::span<std::byte> bytes) {
+            std::array<rex::be_f32, 8> strip{};
+            std::ranges::copy(kTargetStrip, strip.begin());
+            std::ranges::copy(std::as_bytes(std::span(strip)), bytes.begin());
+          };
+          draw(kNothing);
+        }) == 3 * kTargetPixels);
+  CHECK(vertices.positions[0].Get() == 0.0f);
 }
 
 REX_TEST_CASE("the XD3D title size comes from the back buffer or the video mode", "[gpu]") {
