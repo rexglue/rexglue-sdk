@@ -255,10 +255,25 @@ u8 ToUNorm8(f32 value) {
   return static_cast<u8>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
 }
 
-bool WriteTexel(u8* out, HostFormat format, const be_f32 (&color)[4]) {
+// The title library writes the luminance of the color to L8 and the alpha to A8.
+f32 GetSingleComponent(u32 title_format, const be_f32 (&color)[4]) {
+  constexpr u32 kSwizzleMask = 0xFFF;
+  constexpr u32 kLuminanceSwizzle = 0xA00;
+  constexpr u32 kAlphaSwizzle = 0x124;
+  switch ((title_format >> kSwizzleShift) & kSwizzleMask) {
+    case kLuminanceSwizzle:
+      return 0.2125f * color[0] + 0.7154f * color[1] + 0.0721f * color[2];
+    case kAlphaSwizzle:
+      return color[3];
+    default:
+      return color[0];
+  }
+}
+
+bool WriteTexel(u8* out, HostFormat format, u32 title_format, const be_f32 (&color)[4]) {
   switch (format) {
     case HostFormat::kR8:
-      out[0] = ToUNorm8(color[0]);
+      out[0] = ToUNorm8(GetSingleComponent(title_format, color));
       return true;
     case HostFormat::kRGBA8:
     case HostFormat::kBGRA8: {
@@ -401,6 +416,7 @@ i32 TextureManager::CreateCubeTextureFromFile(
 i32 TextureManager::FillTexture(u32 texture, u32 callback, u32 data) {
   auto& render = GetRenderDevice().GetImpl();
   HostTextureInfo info;
+  u32 title_format = 0;
   u32 arguments = 0;
   {
     std::lock_guard lock(render.mutex);
@@ -411,6 +427,7 @@ i32 TextureManager::FillTexture(u32 texture, u32 callback, u32 data) {
     info = host->info;
     info.width = host->title_width;
     info.height = host->title_height;
+    title_format = host->title_format;
     arguments = render.AllocateGuestMemory(sizeof(FillArguments), 16);
   }
   const auto release = [&render](u32 address) {
@@ -448,7 +465,7 @@ i32 TextureManager::FillTexture(u32 texture, u32 callback, u32 data) {
         ctx.r5.u64 = arguments + offsetof(FillArguments, texel_size);
         ctx.r6.u64 = data;
         function(ctx, thread.base);
-        WriteTexel(out, info.format, block->color);
+        WriteTexel(out, info.format, title_format, block->color);
       }
     }
   }

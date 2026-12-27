@@ -1377,6 +1377,7 @@ bool Contains(const rex::Result<void>& result, std::string_view text) {
 int g_ownership_acquired = 0;
 int g_ownership_released = 0;
 std::vector<rex::u32> g_callback_contexts;
+std::array<rex::f32, 4> g_fill_color{};
 
 REX_FUNC(OriginalSetup) {
   ctx.r3.u64 = 1;
@@ -1392,6 +1393,10 @@ REX_FUNC(OriginalReleaseOwnership) {
 
 REX_FUNC(RecordCallbackContext) {
   g_callback_contexts.push_back(ctx.r3.u32);
+}
+
+REX_FUNC(FillWithColor) {
+  std::ranges::copy(g_fill_color, rex::memory::GuestPtr<rex::be_f32*>(base, ctx.r3.u32));
 }
 
 const rex::ppc::PPCOriginalFunction kSetupOriginals[] = {
@@ -4342,6 +4347,45 @@ REX_TEST_CASE("an XD3D texture of a packed color format has the components of it
   // The third component has the high bits.
   CHECK(count_pixels(Format::k_5_6_5, 0xF8) == kTargetPixels);
   CHECK(count_pixels(Format::k_5_6_5, 0x1F) == 0);
+}
+
+REX_TEST_CASE("a filled XD3D texture has the luminance in L8 and the alpha in A8", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
+  rex::kernel::FunctionDispatcher& dispatcher =
+      rex::kernel::GetFunctionDispatcher(renderer.GetRuntime());
+  constexpr rex::u32 kCodeBase = 0x8F000000;
+  REQUIRE(dispatcher.InitializeFunctionTable(kCodeBase, 0x10000, kCodeBase, 0x100000,
+                                             /*is_entrypoint=*/true));
+  const rex::u32 callback = dispatcher.AllocateThunk(&FillWithColor, 0);
+  REQUIRE(callback != 0);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  constexpr rex::u32 kL8 = 0x28000002;
+  constexpr rex::u32 kA8 = 0x04900002;
+  constexpr rex::u32 kTextureType = 3;
+  constexpr rex::u32 kBlueSwizzleMask = 7u << (1 + 2 * 3);
+  const auto count_pixels = [&](rex::u32 format, const std::array<rex::f32, 4>& color) {
+    const rex::u32 texture =
+        device.GetTextureManager().CreateTexture(1, 1, 1, 1, 0, format, 0, kTextureType);
+    REQUIRE(texture != 0);
+    g_fill_color = color;
+    CHECK(device.GetTextureManager().FillTexture(texture, callback, 0) == 0);
+    // The shader reads blue, which then selects the only component of either format.
+    auto* header =
+        device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::TextureHeader*>(texture);
+    header->fetch[3] = header->fetch[3] & ~kBlueSwizzleMask;
+    device.GetStateManager().SetTexture(0, texture, 0);
+    return CountTargetPixels(device);
+  };
+
+  CHECK(count_pixels(kL8, {0.0f, 1.0f, 0.0f, 0.0f}) == kTargetPixels);
+  CHECK(count_pixels(kL8, {1.0f, 0.0f, 1.0f, 1.0f}) == 0);
+  CHECK(count_pixels(kA8, {0.0f, 0.0f, 0.0f, 1.0f}) == kTargetPixels);
+  CHECK(count_pixels(kA8, {1.0f, 1.0f, 1.0f, 0.0f}) == 0);
 }
 
 REX_TEST_CASE("an XD3D texture swaps the bytes of whole words at the end of a row", "[gpu]") {
