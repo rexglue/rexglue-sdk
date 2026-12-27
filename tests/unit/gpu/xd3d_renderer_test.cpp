@@ -1106,6 +1106,16 @@ std::vector<std::vector<rex::u8>> GetListedKeys(const std::vector<rex::u8>& list
   return keys;
 }
 
+// The number of pipelines in the only pipeline list of the cache folder.
+rex::u32 CountListedPipelines() {
+  constexpr size_t kKeyCountOffset = 24;
+  const std::vector<rex::u8> list = ReadPipelineList();
+  rex::u32 count = 0;
+  REQUIRE(list.size() >= kKeyCountOffset + sizeof(count));
+  std::memcpy(&count, list.data() + kKeyCountOffset, sizeof(count));
+  return count;
+}
+
 constexpr auto kDepthFormat = static_cast<rex::u32>(rex::xenos::TextureFormat::k_24_8);
 constexpr rex::u32 kClearDepth = 0x10;
 
@@ -2675,6 +2685,55 @@ REX_TEST_CASE("an XD3D draw without clipping clamps its depth", "[gpu]") {
     CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
   };
   CHECK(CountPixels(device, draw) == kTargetPixels);
+}
+
+REX_TEST_CASE("XD3D draws that differ in unused state share a pipeline", "[gpu]") {
+  using rex::xenos::BlendFactor;
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  kernel_xd3d::DeviceRegisters* registers = device.GetRegisters();
+  rex::xenos::reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.poly_offset_front_enable = 1;
+  registers->mode_control = mode.value;
+  const auto draw_with_offsets = [&] {
+    for (const rex::f32 offset : {0.0f, 0.25f}) {
+      registers->polygon_offset_front_offset = offset;
+      CountTargetPixels(device);
+    }
+  };
+  const auto draw_with_factors = [&] {
+    for (const BlendFactor factor : {BlendFactor::kZero, BlendFactor::kOneMinusSrcAlpha}) {
+      rex::xenos::reg::RB_BLENDCONTROL control{};
+      control.color_srcblend = BlendFactor::kSrcAlpha;
+      control.color_destblend = factor;
+      registers->blend_control0 = control.value;
+      CountTargetPixels(device);
+    }
+  };
+  rex::u32 expected = 0;
+  SECTION("the depth bias without the depth test") {
+    registers->depth_control = 0;
+    draw_with_offsets();
+    expected = 1;
+  }
+  SECTION("the depth bias with the depth test") {
+    draw_with_offsets();
+    expected = 2;
+  }
+  SECTION("the blend factors without a color write") {
+    registers->color_mask = 0;
+    draw_with_factors();
+    expected = 1;
+  }
+  SECTION("the blend factors with a color write") {
+    draw_with_factors();
+    expected = 2;
+  }
+  renderer.Detach();
+  CHECK(CountListedPipelines() == expected);
 }
 
 REX_TEST_CASE("an XD3D blend over a target with two alpha bits keeps the larger alpha", "[gpu]") {

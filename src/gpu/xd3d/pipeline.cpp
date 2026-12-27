@@ -344,6 +344,20 @@ void QueueRequestedKey(PipelineData& manager_data, const PipelineKey& key, Pipel
   }
 }
 
+// Equal pipelines have equal keys. A pipeline does not use the depth bias without the depth test,
+// or the blend factors of a target that it does not write.
+void NormalizeKey(PipelineKey& key) {
+  if (!key.depth_test) {
+    key.depth_bias = 0;
+    key.depth_bias_slope = 0.0f;
+  }
+  for (BlendKey& blend : key.blend) {
+    if (blend.write_mask == 0) {
+      blend = {.write_mask = 0};
+    }
+  }
+}
+
 template <typename Shaders>
 Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
                               std::span<const std::byte> list, bool saved) {
@@ -375,6 +389,7 @@ Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
   for (u32 i = 0; i < header.key_count; ++i, at += sizeof(PipelineKey)) {
     PipelineKey key;
     std::memcpy(&key, at, sizeof(key));
+    NormalizeKey(key);
     if (shaders.GetDeclaration(key.declaration) != nullptr) {
       keys.push_back(key);
     }
@@ -838,6 +853,7 @@ PipelineKey ShaderManager::Impl::MakePipelineKey(const DrawCallState& state,
     key.stencil_read_mask = state.stencil_read_mask;
     key.stencil_write_mask = state.stencil_write_mask;
   }
+  NormalizeKey(key);
   return key;
 }
 
