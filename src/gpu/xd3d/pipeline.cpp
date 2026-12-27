@@ -354,9 +354,12 @@ Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
     std::lock_guard lock(manager_data.mutex);
     for (const PipelineKey& key : keys) {
       const auto [found, inserted] = manager_data.entries.try_emplace(key);
+      PipelineEntry& entry = found->second;
       if (inserted) {
-        found->second.state = BuildState::kQueued;
-        found->second.listed = listed;
+        entry.listed = listed;
+      }
+      if (entry.state == BuildState::kUnbuilt) {
+        entry.state = BuildState::kQueued;
         manager_data.saved_keys.push_back(key);
       }
     }
