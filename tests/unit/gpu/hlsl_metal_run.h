@@ -560,14 +560,19 @@ class HLSLMetalDevice {
   /** @param layout The layout of every shader the device draws. It must outlive the device. */
   explicit HLSLMetalDevice(const rex::xenos::ShaderBindingLayout& layout) : layout_(layout) {}
 
-  /** @return The name of the device in one line. */
-  std::string GetDescription() const { return "Metal device " + GetMetalDeviceName(); }
+  /** @return The name of the device and its measured filter precision in one line. */
+  std::string GetDescription() const {
+    const MetalFilterPrecision& precision = GetPrecision();
+    return std::format(
+        "Metal device {} with {} results of 65536 weights of two texels and {} of two mip levels",
+        GetMetalDeviceName(), precision.subtexel_weight_count, precision.mip_weight_count);
+  }
 
   /** @return The fraction bits of a texel coordinate in a linear filter, as measured. */
-  rex::u32 GetSubtexelPrecisionBits() { return GetPrecisionBits(false); }
+  rex::u32 GetSubtexelPrecisionBits() const { return GetPrecisionBits(false); }
 
   /** @return The fraction bits of a mip level in a linear mip filter, as measured. */
-  rex::u32 GetMipPrecisionBits() { return GetPrecisionBits(true); }
+  rex::u32 GetMipPrecisionBits() const { return GetPrecisionBits(true); }
 
   /** The vertex stage capture, which the device does not have. It skips the test. */
   std::vector<std::vector<Float4>> RunVertices(const HLSLRun&) {
@@ -697,13 +702,18 @@ class HLSLMetalDevice {
   static constexpr rex::u32 kStageConstantsSize = 4096;
   static constexpr rex::u32 kDrawConstantsSize = 3 * kStageConstantsSize;
 
-  /** @return The bits of the weights that the device tells apart, which are 2^bits + 1 results. */
-  rex::u32 GetPrecisionBits(bool is_mip) {
+  /** @return The filter precision, measured at the first call. */
+  const MetalFilterPrecision& GetPrecision() const {
     if (!precision_) {
       precision_ = MeasureMetalFilterPrecision();
     }
-    const rex::u32 count =
-        is_mip ? precision_->mip_weight_count : precision_->subtexel_weight_count;
+    return *precision_;
+  }
+
+  /** @return The bits of the weights that the device tells apart, which are 2^bits + 1 results. */
+  rex::u32 GetPrecisionBits(bool is_mip) const {
+    const MetalFilterPrecision& precision = GetPrecision();
+    const rex::u32 count = is_mip ? precision.mip_weight_count : precision.subtexel_weight_count;
     if (count < 2) {
       SKIP("the filter precision of the Metal device could not be measured");
     }
@@ -845,7 +855,7 @@ class HLSLMetalDevice {
   }
 
   const rex::xenos::ShaderBindingLayout& layout_;
-  std::optional<MetalFilterPrecision> precision_;
+  mutable std::optional<MetalFilterPrecision> precision_;
 };
 
 }  // namespace rex::test
