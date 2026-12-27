@@ -28,7 +28,7 @@ REX_DECLARE_INTERFACE(IUIThread, 1)
   virtual void PostTask(MoveOnlyFunction<void()> fn) = 0;
 
   /**
-   * Runs a function on the UI thread and waits for it. Runs it at once when called on the UI
+   * Runs a function on the UI thread and waits for it. Runs it immediately when called on the UI
    * thread. Any thread.
    *
    * @return False when the function did not run, because the calling thread runs a setting change

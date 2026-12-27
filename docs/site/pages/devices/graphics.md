@@ -1,132 +1,293 @@
 # Graphics
 
-The Xbox 360 GPU, Xenos, runs command buffers that the game writes into guest memory. The commands are PM4 packets, which hold register writes, draws, copies, fences and frame swaps. The game passes them to the GPU through the ring buffer, a circular buffer in guest memory whose read and write positions are GPU registers.
+The graphics system displays the output of a game in the window of your program. Xbox 360 games send their draw commands to a GPU called Xenos. The SDK reads these commands and runs them on the GPU of your computer with Direct3D 12 or Vulkan.
 
-The SDK's graphics system runs those commands on a host graphics API and presents the frames in the window. `App::GetGraphics()` returns it as `IGraphicsSystem`, and the `rexgpu` system library provides it. See [System Libraries](../app/modules.md#system-libraries) for what `rexgpu` requires.
+Most projects need no graphics code. You can select the graphics module, change the display settings and run code at the end of each frame. For a larger change, you can replace the graphics of a game with your own renderer.
 
-## Drivers
+## Choosing a Graphics Module
 
-The graphics system does not draw. A graphics driver, an `IGraphicsDriver` in a separate driver module, does the work on the host GPU. A driver for the Xenos command stream is an `IXenosGraphicsDriver`, which adds the calls for the ring buffer and the GPU registers.
+A graphics module draws the game with one host API. The `gpu.driver` setting selects it. For example, the following command starts the program `mygame` with Vulkan:
 
-The `gpu.driver` setting selects the driver by its name. See [gpu](../reference/cvars.md#gpu) in the Settings Reference for every value and [Driver Modules](../appendix/binaries-and-modules.md#driver-modules) for the modules.
-
-The setting can hold several names, separated by commas. The graphics system uses the first driver that loads and opens the host GPU, so a list can name a second driver for a machine that cannot run the first. Startup fails when none works. With `none` the game runs and draws nothing.
-
-[`rexglue_configure_target`](../reference/cmake.md#runtime-files) copies every built graphics driver module next to the executable, so each value of `gpu.driver` can load.
-
-A project can provide its own graphics driver, for example one that draws the game from [hooks](../codegen/hooks.md) and does not run the Xenos command stream. Write the driver as a module (see [Write a Module](../app/modules.md#write-a-module)) and set `gpu.driver` to its name. A program that draws with its own renderer and no driver sets `gpu.driver` to `none` in `OnConfigure`. A game that writes Xenos commands needs a Xenos driver (see [Without a Xenos Driver](#without-a-xenos-driver)).
-
-`gpu.d3d12.adapter` and `gpu.vulkan.device` choose the host GPU by its index when the machine has more than one. The default of both, -1, lets the driver choose. `gpu.d3d12.adapter = -2` selects WARP, the software adapter of Direct3D. Both are read once, when the driver starts.
-
-## Picture and Frame Rate
-
-These settings change the picture and the frame rate. See [gpu](../reference/cvars.md#gpu) and [gpu.xenos](../reference/cvars.md#gpuxenos) in the Settings Reference for the type, default and range of each.
-
-- `gpu.resolution_scale_x` and `gpu.resolution_scale_y` multiply the resolution that the game draws at.
-- `gpu.anisotropic_override` sets the anisotropic filter in place of the choice of the game.
-- `gpu.vsync` makes each present wait for the vertical blank of the display.
-- `gpu.frame_limit` limits the presents per second.
-- `gpu.vblank_rate` sets the rate of the vblank that the game sees. It has no effect while `gpu.vsync` is off (see [Threads](#threads)).
-- `gpu.xenos.vertex_math` and `gpu.xenos.texture_fetch` select between fast shaders and results that match the console.
-- `gpu.xenos.present_aspect` sets the aspect ratio of the presented image in place of that of the video mode. A change applies on the next frame.
-
-`gpu.xenos.present_aspect` is for a game whose picture changes shape while it runs. A game that renders wider than 16:9 and plays 16:9 movies can set it to `16:9` at run time while a movie is on screen, and to empty afterwards. With `gpu.xenos.present_letterbox` on, the bars keep this ratio. With it off, the image fills the window, and the ratio only changes how much `gpu.xenos.present_allow_overscan_cutoff` cuts off.
-
-## Xenos Drivers
-
-The three Xenos drivers, for Direct3D 12, Vulkan and no GPU, derive from `XenosGraphicsDriverBase` in the static library `rexgpu-xenos-base`. The base class holds what all three share:
-
-- The current values of the GPU registers.
-- The command processor, which reads the ring buffer and runs the PM4 packets on the `GPU Commands` thread.
-- The `gpu.xenos.*` settings.
-- The shader cache.
-
-When a game attaches, the driver starts the `GPU Commands` thread, and when it detaches, the driver stops the thread. The shader cache opens at attach for the [title](../reference/glossary.md#title) ID, under `app.cache_root`, when that setting is not empty and `gpu.xenos.store_shaders` is on. See [Shader Cache](../filesystem/folders-and-storage.md#shader-cache) for its files.
-
-### Null Xenos Driver
-
-`NullXenosGraphicsDriver`, selected with `gpu.driver = xenos-null`, runs the command stream with no host GPU. It executes fences, memory writes, register writes and interrupts, and skips draws, copies and swaps. It draws nothing, even when a window is open.
-
-Use the null driver to run a game on a machine without a usable GPU. To run it without a window, set `ui.driver` to `none` as well.
-
-## Without a Xenos Driver
-
-A program can launch a game with a graphics driver that is not a Xenos driver, or with none. The graphics system then handles the GPU register accesses of the game:
-
-- A few registers return fixed values, and the video mode registers return the size of the current video mode. Any other register returns the last value written to it.
-- Read pointer write back is a GPU feature through which the game sees how far the GPU has read the ring buffer. The GPU copies its read position to a guest address that the game chose. After `EnableReadPointerWriteBack`, each write to the ring buffer write pointer is copied to that address, as if the GPU had read every command immediately.
-
-No PM4 packet runs. A game that waits for a fence that a PM4 packet writes waits forever.
-
-## Presenting
-
-A driver presents frames through two objects. The graphics provider holds the connection to the host GPU, and the presenter shows the finished frames in the window.
-
-- The driver creates the graphics provider when it loads, with or without a window. If that fails, the graphics system tries the next driver that `gpu.driver` names.
-- With a window, the first `SetSurface` call creates the presenter. If that fails, the program does not start.
-
-The graphics system makes the present calls of a driver from one thread, the present thread. The ring buffer and register calls of a Xenos driver come from guest threads. The present thread runs this loop:
-
-```mermaid
-flowchart TD
-    W["WaitForFrame"] --> N{"Window changed?"}
-    N -- yes --> U["SetSurface"]
-    N -- no --> Z{"Resize pending?"}
-    U --> Z
-    Z -- yes --> R["ResizeSurface"]
-    Z -- no --> B{"BeginPresent"}
-    R --> B
-    B -- true --> O["Draw UI overlays"]
-    B -- false --> S["Sleep 5 ms"] --> W
-    O --> E["EndPresent"]
-    E --> L{"Frame limit?"}
-    L -- yes --> T["Sleep to next present"] --> W
-    L -- no --> W
+```
+mygame --gpu.driver=xenos-vulkan
 ```
 
-The graphics system calls `SetSurface` again, on the present thread, each time the native window of the program changes. An Android app gets a new native window when it returns from the background. While it has none, the driver receives a window of type `NativeWindow::Type::kNone`, which has no surface. The driver receives a window of the same type when it detaches, and releases the window then. When a call from the present thread returns an error, the graphics system logs a warning and the loop continues. See [Native Window](ui.md#native-window) for the window types.
+| Goal | Value |
+|---|---|
+| Draw with Direct3D 12 on Windows | `xenos-d3d12` |
+| Draw with Vulkan | `xenos-vulkan` |
+| Try Direct3D 12 first and use Vulkan if it fails | `xenos-d3d12,xenos-vulkan` |
+| Run the game without a usable GPU | `xenos-null` |
+| Use a module that you write | The name of the module without the prefix `rexgpu-` |
+| Run without a graphics module | `none` |
 
-`BeginPresent` returns false while the window is minimized, has no surface or the surface is lost, and the loop then waits 5 ms before it tries again. The UI overlays are the UI system's debug, settings, achievements and console windows, which it draws on top of the frame.
+The program does not start when none of the listed modules can run. See [Host Modules](../modules/index.md#host-modules) for the libraries of these modules.
 
-`IGraphicsSystem::GetFrameStats` returns `frame_time_ms` and `fps` over the last second, and `frame_count` since launch. A program that presents with its own renderer instead of a driver calls `IGraphicsSystem::ReportFrame` once per present, so these counts stay correct.
+The null module, `xenos-null`, processes the commands of the game but draws nothing. This is useful for automated tests. To run without a window as well, set `ui.driver` to `none`:
+
+```
+mygame --gpu.driver=xenos-null --ui.driver=none
+```
+
+On a computer with several GPUs, select one with `gpu.d3d12.adapter` or `gpu.vulkan.device`.
+
+## Display Settings {#picture-and-frame-rate}
+
+The following settings change the image and the frame rate. See [Settings](../app/settings.md#gpu) for their values and defaults.
+
+| Goal | Setting |
+|---|---|
+| Draw the game at a higher resolution | `gpu.resolution_scale_x` and `gpu.resolution_scale_y` |
+| Make textures sharper at steep angles | `gpu.anisotropic_override` |
+| Prevent tearing | `gpu.vsync` |
+| Limit how many frames are shown per second | `gpu.frame_limit` |
+| Change the display refresh rate that paces the game | `gpu.vblank_rate` |
+| Smooth jagged edges | `gpu.xenos.swap_post_effect` |
+| Fill the window instead of adding black bars | `gpu.xenos.present_letterbox` |
+| Change the aspect ratio of the image | `gpu.xenos.present_aspect` |
+| Follow the calculations of the console more closely | `gpu.xenos.vertex_math` and `gpu.xenos.texture_fetch` |
+
+The `gpu.xenos` settings apply only to the Xenos graphics modules of the SDK.
+
+Many games wait for the vertical blank, the signal that a display sends after each refresh. The SDK sends this signal to the game at the rate of `gpu.vblank_rate`. When `gpu.vsync` is off, the SDK ignores this rate and sends the signal every millisecond.
+
+### Changing the Aspect Ratio
+
+You can change `gpu.xenos.present_aspect` while the game runs, and the change applies to the next frame. This helps when a game draws wider than 16:9 but plays 16:9 movies. Set the value to `16:9` when a movie starts and clear it when the movie ends.
+
+The aspect ratio determines the size of the black bars. When `gpu.xenos.present_letterbox` is off, the image fills the window. The aspect ratio then affects only how much of the edges `gpu.xenos.present_allow_overscan_cutoff` can cut off.
 
 ## Frame Events {#frame-events}
 
-A module that serves `rex::gpu::IFrameEvents` from `rex/gpu/graphics_system.h` receives a call at the end of each frame of the game. List the interface in `REX_SERVES`.
+To run code at the end of each frame of the game, implement `rex::gpu::IFrameEvents` in a [module](../modules/creating-modules.md):
 
 ```cpp
-class MyModule final : public rex::Module, public rex::gpu::IFrameEvents {
+#include <rex/gpu/graphics_system.h>
+
+class FrameCounter final : public rex::Module, public rex::gpu::IFrameEvents {
  public:
-  REX_MODULE_NAME(kMyModule)
+  REX_MODULE_NAME(rex::ModuleName{"foo-frame-counter"})
   REX_SERVES(rex::gpu::IFrameEvents)
 
   void OnTitleFrame(const rex::gpu::FrameInfo& frame) override {
-    // frame.number is 1 for the first frame after the launch.
+    // frame.number is 1 for the first frame after the game starts.
   }
 };
+
+REX_DECLARE_MODULE(FrameCounter)
 ```
 
-- `OnTitleFrame` runs on the guest thread that ends the frame, so it can call functions of the game. The game waits until it returns.
-- The kernel ends a frame when the game calls `VdSwap`. A program whose hooks replace that call ends its frames with `IGraphicsSystem::EndTitleFrame`, once for each frame, on a guest thread.
-- A module that [loads during a game](../app/modules.md#loading-a-module-at-runtime) receives the frames from then on. A module that unloads during a game can be inside the call when its `Shutdown` runs.
+The SDK calls `OnTitleFrame` on the thread of the game that ends the frame, so you can call functions of the game from it. The game waits until the function returns.
 
-## MMIO Block
+If you unload the module during a game, a call to `OnTitleFrame` can be in progress when `Shutdown` starts. Protect the data that both functions use, for example with a mutex.
 
-Recompiled code reaches the GPU registers through the MMIO block at `0x7FC80000`. `TitleRuntime::Launch` routes the block (`MMIOBlock::kGPU`) to the graphics system after the graphics system has attached the game. The graphics system passes each access to a Xenos driver, and handles it without one (see [Without a Xenos Driver](#without-a-xenos-driver)). See [MMIO Blocks](../runtime/memory.md#mmio-blocks).
+### Frame Statistics
 
-## Threads
+`GetFrameStats` returns the average frame time and the frame rate over the last second, and the total number of frames:
 
-The graphics system makes the present calls and draws the UI overlays on the present thread. With any graphics driver, it raises the vblank of the emulated GPU on `GPU VSync` while a game is attached. A Xenos driver runs the PM4 command stream on `GPU Commands`, from attach to detach. See [Thread List](../appendix/thread-list.md) for every thread.
+```cpp
+#include <rex/gpu/graphics_system.h>
+#include <rex/logging/log_category.h>
 
-The vblank rate is `gpu.vblank_rate`, or the refresh rate of the video mode when that setting is 0. With `gpu.vsync` off, a vblank comes every millisecond. Each vblank calls `IGraphicsDriver::OnVBlank`, which raises the graphics interrupt of the game. A driver overrides `OnVBlank` to do something else at each vblank. See [Host Threads](writing-a-driver.md#host-threads) for the calls it can make into the game, and [Startup Order](../app/app-lifecycle.md#startup-order) for when the graphics system starts.
+if (auto* graphics = REX_GRAPHICS()) {
+  const rex::gpu::FrameStats stats = graphics->GetFrameStats();
+  REXLOG_INFO("{:.1f} fps, {:.2f} ms", stats.fps, stats.frame_time_ms);
+}
+```
 
-## Xenos Helpers
+## Using Your Own Renderer
 
-A project can replace the rendering functions of a game with its own renderer, through [hooks](../codegen/hooks.md). Such a renderer reads the textures and the draw state of the game from guest memory. The public headers in `rex/xenos` decode them.
+A project can replace the rendering functions of a game with [hooks](../codegen/hooks.md) and draw the game itself. You can build such a renderer in two ways:
 
-| Header | API reference | Use |
-| --- | --- | --- |
-| `rex/xenos/texture.h` | [Texture layout and tiling](https://docs.rexglue.com/api/texture_8h.html) | Locate texture data with `rex::xenos::GuestTextureLayout`, `GetGuestTextureLayout` and `GetPackedMipOffset`. Read tiled blocks with `GetTiledOffset2D` or `GetTiledOffset3D`, and convert their byte order with `CopySwapBlock`. |
-| `rex/xenos/fetch.h` | [Fetch constants](https://docs.rexglue.com/api/fetch_8h.html) | Read `rex::xenos::TextureFetch`, the texture descriptor of the game, with its sampler fields such as filtering, clamping and border color. |
-| `rex/xenos/format.h` | [GPU formats](https://docs.rexglue.com/api/format_8h.html) | Map `TextureFormat` and the render target formats to host formats. `rex::xenos::FormatInfo` gives the block dimensions and size of a texture format. |
-| `rex/xenos/state.h` | [Draw state](https://docs.rexglue.com/api/state_8h.html) | Translate primitive types, blend factors and operations, depth comparisons and stencil operations to host draw state. |
+- As a graphics module. The SDK then handles the present loop, the overlays and changes of the window. See [Writing a Graphics Module](#writing-a-graphics-module).
+- As part of your program, without a graphics module. Your code then presents the frames.
+
+To run without a graphics module, set `gpu.driver` to `none` in the app class of your program:
+
+```cpp
+rex::Result<void> MyApp::OnConfigure(rex::SettingsRegistry& settings) {
+  REX_TRY_VOID(TitleApp::OnConfigure(settings));
+  return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "none");
+}
+```
+
+Your renderer then makes these calls:
+
+| Call | When to call it |
+|---|---|
+| `GetNativeWindow` on `rex::ui::IUISystem` | To create the surface that you draw to. See [Using the Window in Your Own Renderer](ui.md#native-window). |
+| `DrawOverlays` on `rex::ui::IUISystem` | Once for each frame that you present, to draw the overlays of the SDK. Your renderer implements `rex::IOverlayRenderer` for this call. See [Drawing Overlays with Your Own Renderer](ui.md#drawing-overlays-with-your-own-renderer). |
+| `ReportFrame` on `rex::gpu::IGraphicsSystem` | Once for each frame that you present, to keep the frame statistics correct. |
+| `EndTitleFrame` on `rex::gpu::IGraphicsSystem` | At the end of each frame of the game, if your hooks replace the code that calls `VdSwap`, the kernel function that ends a frame. Call it on a thread of the game to send the [frame events](#frame-events). |
+
+### Games Without a Xenos Module
+
+A game controls the GPU through [hardware registers](../runtime/memory.md#mmio-blocks). If you use no graphics module, or one that does not run Xenos commands, the SDK handles the reads and writes of these registers itself. The registers for the video mode return the current video mode, and most others return the last value that the game wrote. The SDK reports each command as read immediately, but does not run it.
+
+Your hooks must therefore replace all code that waits for the GPU to finish a command. Otherwise, the game waits forever.
+
+### Reading Xenos Data {#xenos-helpers}
+
+A renderer often needs the textures and the draw state that the game keeps in its memory. The headers in `rex/xenos` help you read them:
+
+| Header | Contents |
+|---|---|
+| [`rex/xenos/texture.h`](https://docs.rexglue.com/api/texture_8h.html) | Location, tiling and byte order of texture data |
+| [`rex/xenos/fetch.h`](https://docs.rexglue.com/api/fetch_8h.html) | Texture descriptors, with the size, format, filter and clamp modes |
+| [`rex/xenos/format.h`](https://docs.rexglue.com/api/format_8h.html) | Texture, render target and vertex formats |
+| [`rex/xenos/state.h`](https://docs.rexglue.com/api/state_8h.html) | Primitive types, blend modes, and depth and stencil operations |
+
+See [Shaders](../shaders/index.md) to use the shaders of the game in your renderer, and [Host Textures](../reference/host-textures.md) to create the textures.
+
+## Writing a Graphics Module
+
+A graphics module implements `rex::gpu::IGraphicsDriver` from `rex/gpu/graphics_driver.h`, and its name starts with `rexgpu-`. [Creating Modules](../modules/creating-modules.md) explains how to build and load it.
+
+The following class declares the functions that most graphics modules need:
+
+```cpp
+#include <rex/gpu/graphics_driver.h>
+
+class MyRenderer final : public rex::Module, public rex::gpu::IGraphicsDriver {
+ public:
+  REX_MODULE_NAME(rex::ModuleName{"rexgpu-myrenderer"})
+  REX_SERVES(rex::gpu::IGraphicsDriver)
+
+  // Create and destroy the device.
+  rex::Result<void> Init() override;
+  void Shutdown() override;
+
+  // Follow the window.
+  rex::Result<void> SetSurface(const rex::NativeWindow& window) override;
+  void ResizeSurface(rex::u32 width, rex::u32 height) override;
+
+  // Follow the game.
+  rex::Result<void> AttachTitle(const rex::TitleInfo& info, rex::IPhysicalMemory& memory,
+                                rex::IPhysicalWriteWatch& watch,
+                                rex::IGuestInterrupts& interrupts) override;
+  void DetachTitle() override;
+
+  // Present frames.
+  rex::gpu::FrameStatus WaitForFrame(rex::u32 timeout_ms) override;
+  bool BeginPresent() override;
+  void RenderOverlays(ImDrawData& draw_data) override;
+  void EndPresent() override;
+};
+
+REX_DECLARE_MODULE(MyRenderer)
+```
+
+Set `gpu.driver` to `myrenderer` to use this module. If your hooks need to call the renderer, define an interface of your own and add it to `REX_SERVES`.
+
+### Creating the Device
+
+Create the device in `Init` and return an error if the computer cannot run it. The SDK then tries the next module in `gpu.driver`. The window is not open yet, so create only what does not depend on it.
+
+If the module presents through a Vulkan surface, override `RequireVulkanSurface` to return true. The SDK then opens a window that supports Vulkan.
+
+### Host Window
+
+The SDK passes the window to `SetSurface` after `Init`. If the function returns an error at this point, the program does not start. When the program runs without a window, the SDK does not call `SetSurface`, and `BeginPresent` must return false.
+
+The window can change while the program runs. An Android app loses its window when it goes to the background and gets a new one when it returns. The SDK calls `SetSurface` again after each change. If one of these later calls returns an error, the SDK logs a warning and continues to call `BeginPresent`. Return false there until you have a surface.
+
+A window of the type `rex::NativeWindow::Type::kNone` means that there is nothing to draw to. Release the previous window in this case. The SDK passes the same type before it shuts the module down.
+
+After the window changes size, the SDK calls `ResizeSurface` before the next frame.
+
+### Presenting Frames {#presenting}
+
+The SDK presents frames in a loop on a thread of its own, the present thread. In each pass, it calls these functions of the module:
+
+1. `WaitForFrame` waits until the game finishes a frame or the time in `timeout_ms` is over. Set `new_frame` in the result when there is a new frame. The frame statistics count these frames.
+2. `BeginPresent` draws the latest frame into the next image of the swap chain. Return false when there is nothing to draw to, such as when the window is minimized. The SDK then skips the rest of the pass.
+3. `RenderOverlays` draws the overlays of the SDK on top of the frame. The draw data comes from ImGui and is valid only during the call.
+4. `EndPresent` shows the image.
+
+The loop runs even when no game is running, so the overlays remain visible. The SDK applies `gpu.frame_limit` between passes. Your module applies the other display settings that it supports, such as `gpu.vsync`.
+
+### Game Launch and End
+
+The SDK calls `AttachTitle` when a game launches, before the main thread of the game starts. The arguments give the module access to the game:
+
+| Argument | Purpose |
+|---|---|
+| `info` | Contains the title ID and the video mode of the game. |
+| `memory` | Reads and writes the [physical memory](../runtime/memory.md#physical-memory) of the console, which the GPU uses. |
+| `watch` | Reports when the game changes memory that you copied to the host GPU. See [Write Watches](../runtime/memory.md#write-watches). |
+| `interrupts` | Starts threads that can call functions of the game, and sends graphics interrupts. |
+
+An error from `AttachTitle` cancels the launch, and the SDK calls `DetachTitle` to clean up.
+
+The SDK calls `DetachTitle` when the game ends. The function can run more than once, and another game can launch after it. Do the following before `DetachTitle` returns:
+
+- Stop using the arguments of `AttachTitle` and all memory that you accessed through them.
+- Destroy every `rex::ScopeGuard` that you received from `watch` and `interrupts`. The game cannot finish unloading while one of them exists.
+- If your hooks call the module, refuse new calls and wait for the running ones.
+
+### Threads
+
+The SDK calls the functions of a graphics module on several threads. Protect the data that they share:
+
+| Thread | Functions |
+|---|---|
+| UI thread | `Init`, `Shutdown`, `AttachTitle`, `DetachTitle`, and the first and last call to `SetSurface` |
+| Present thread | `WaitForFrame`, `BeginPresent`, `RenderOverlays`, `EndPresent`, `ResizeSurface`, and `SetSurface` after the window changes |
+| `GPU VSync` | `OnVBlank` |
+| Threads of the game | Calls from your hooks, and the register functions of a [Xenos module](#running-xenos-commands) |
+
+The present thread runs while the UI thread calls `AttachTitle` and `DetachTitle`.
+
+Some host libraries must be called on the UI thread. See [UI Thread](../app/app-lifecycle.md#ui-thread) to run code there from another thread.
+
+### Calling the Game
+
+Functions of the game can run only on threads that the SDK prepares for them. Call `StartHostThread` on `rex::IGuestInterrupts` to start such a thread. It returns a guard. When you destroy the guard, the SDK requests a stop through the `std::stop_token` of the thread and waits for the thread to end.
+
+The following code in `AttachTitle` starts a thread:
+
+```cpp
+// worker_ is a rex::ScopeGuard member of the module. Reset it in DetachTitle.
+auto thread = interrupts.StartHostThread("My Renderer", [this](std::stop_token stop) {
+  while (!stop.stop_requested()) {
+    // Wait for work with a timeout, then process it.
+  }
+});
+if (!thread) {
+  return std::unexpected(thread.error());
+}
+worker_ = std::move(*thread);
+```
+
+On this thread, you can make these calls:
+
+| Function | Purpose |
+|---|---|
+| `RaiseGraphicsInterrupt` | Calls the graphics interrupt function that the game registered. It does nothing if the game has not registered one. |
+| `RunInterruptRoutine` | Calls a function of the game by its address, with up to five arguments. |
+
+On any other thread, except in `OnVBlank`, both functions return an error.
+
+The SDK calls `OnVBlank` at each vertical blank while a game runs. By default, it sends the graphics interrupt to the game. Override it if your hooks replace the interrupt code of the game.
+
+### Running Xenos Commands
+
+To write a module that processes the GPU commands of a game, derive from `rex::gpu::IXenosGraphicsDriver` in `rex/gpu/xenos_graphics_driver.h` instead. `REX_SERVES` continues to list `rex::gpu::IGraphicsDriver`. The interface adds these functions:
+
+| Function | When the SDK calls it |
+|---|---|
+| `InitializeRingBuffer` | When the game sets up the ring buffer, the area of its memory where it writes GPU commands. |
+| `EnableReadPointerWriteBack` | When the game provides an address where the module writes how far it has read the ring buffer. |
+| `ReadRegister` | When the game reads a GPU register. |
+| `WriteRegister` | When the game writes a GPU register, such as the end position of new commands in the ring buffer. |
+
+The register functions receive the index of the register, not its address. The index is the offset of the register in the GPU block, in bytes, divided by four. See [MMIO Blocks](../runtime/memory.md#mmio-blocks) for the address of the block.
+
+## Troubleshooting
+
+| Problem | Solution |
+|---|---|
+| The program does not start and reports `gpu.driver '...'`. | None of the modules in the setting could run. The message contains the reason for each one. Check the names, update the GPU driver of the operating system or try another module. |
+| The video output pauses, or objects appear late. | The graphics module creates pipelines in the background and skips draws until their pipelines are ready. To wait for each pipeline instead, set `gpu.xenos.async_shader_compilation` to `false`. |
+| The game stops responding, and the log contains `VdInitializeRingBuffer has no Xenos graphics driver to run it`. | The game sends GPU commands, but your graphics module does not run them. Replace the code that waits for the GPU with hooks or use a Xenos graphics module. |
+| The program stops responding when a game ends. | Destroy all guards from `watch` and `interrupts` in `DetachTitle`. |

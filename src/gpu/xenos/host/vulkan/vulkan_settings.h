@@ -46,7 +46,9 @@ class VulkanSettings : public SettingOwner {
               "are available",
               kInitOnly);
   REX_SETTING(std::string, render_target_path, "",
-              "Render target implementation path. When empty, the driver uses host framebuffers",
+              "How render targets are emulated, not a folder. fsi uses fragment shader interlock, "
+              "and fbo uses framebuffer objects. When empty, or when the device does not support "
+              "fsi, the module uses framebuffer objects",
               Allowed("", "fbo", "fsi"), kInitOnly);
   REX_SETTING(bool, sparse_shared_memory, true, "Use sparse shared memory", kRequiresRestart);
   REX_SETTING(bool, require_geometry_shader, !REX_PLATFORM_MAC,

@@ -58,12 +58,12 @@ namespace rex::app {
  */
 enum class AppPhase : u8 {
   kStart,       /**< Init. Modules load and connect, and the settings layers apply. */
-  kProviders,   /**< Driver modules load, every module inits and the drivers start. */
+  kProviders,   /**< Host modules load, and every module starts. */
   kRunning,     /**< Window, input, audio, UI and overlays work, with no title. */
-  kTitleLaunch, /**< rex::kernel::TitleRuntime loads and launches and drivers attach. */
+  kTitleLaunch, /**< rex::kernel::TitleRuntime loads and launches. */
   kTitleRunning,
-  kTitleStop, /**< rex::kernel::TitleRuntime stops, drivers detach, then kRunning again. */
-  kShutdown,  /**< Drivers shut down, modules unload in reverse and logging goes last. */
+  kTitleStop, /**< rex::kernel::TitleRuntime stops, then kRunning again. */
+  kShutdown,  /**< Modules shut down and unload in reverse and logging goes last. */
 };
 
 /**
@@ -142,13 +142,13 @@ class REX_APP_API App : public SettingOwner {
    * read, a setting the user gave reports the default layer.
    *
    * A shutdown or restart requested in OnConfigure or in OnAction ends startup once the
-   * log file is open, before the crash reporter and before any driver module loads. OnInit does not
+   * log file is open, before the crash reporter and before any host module loads. OnInit does not
    * run, Init returns Ok and logs no error, and the caller goes on to Shutdown. A caller that runs
    * Init itself checks rex::app::IsShutdownRequested to know which of the two happened.
    *
    * A command line with a tool action starts a tool run. Lines at warn and above go to stderr, no
-   * driver loads and no dialog shows. log.console is locked off, and log.file too unless the action
-   * declares kLogFile. A title layer write to either in OnConfigure returns an error. The
+   * host module loads and no dialog shows. log.console is locked off, and log.file too unless the
+   * action declares kLogFile. A title layer write to either in OnConfigure returns an error. The
    * instance lock is taken only when the action declares kInstanceLock. OnToolAction runs in place
    * of OnInit. Its exit code is requested as the shutdown, and Run returns immediately.
    *
@@ -182,7 +182,7 @@ class REX_APP_API App : public SettingOwner {
   /**
    * Init, after the modules connect and before the config file, environment and command line
    * apply. Set title layer values and register the program's own setting owners here. A shutdown or
-   * restart requested here ends startup before any driver module loads.
+   * restart requested here ends startup before any host module loads.
    *
    * @return Ok, or an error that fails Init.
    */
@@ -195,7 +195,7 @@ class REX_APP_API App : public SettingOwner {
 
   /**
    * Init, after the command line is read, once for each action given. A shutdown or restart
-   * requested here ends startup once the log file is open, before any driver module loads.
+   * requested here ends startup once the log file is open, before any host module loads.
    *
    * @param hit The action and the text given with it.
    * @return Ok, or an error that fails Init.
@@ -203,7 +203,7 @@ class REX_APP_API App : public SettingOwner {
   [[nodiscard]] virtual Result<void> OnAction(const CLIActionHit& hit);
 
   /**
-   * Init, in place of OnInit in a tool run, once the modules start. No driver is loaded and no
+   * Init, in place of OnInit in a tool run, once the modules start. No host module is loaded and no
    * window is open. Interfaces such as the file system factory answer through REX_INTERFACE. The
    * default returns an error that states the app declares a tool action and does not handle it.
    *
@@ -225,7 +225,7 @@ class REX_APP_API App : public SettingOwner {
    * libraries rexfilesystem, rexxam, rexxbdm and rexkernel load once for the process and are not
    * in the list.
    *
-   * @param modules The library names. The driver plugins load after them.
+   * @param modules The library names. The host modules load after them.
    */
   virtual void OnModules(std::vector<ModuleName>& modules);
 
@@ -258,7 +258,7 @@ class REX_APP_API App : public SettingOwner {
   /** The default calls RunFrame until a shutdown is requested. */
   virtual void OnRun();
 
-  /** Shutdown, before drivers shut down. Logging and settings work. */
+  /** Shutdown, before the modules shut down. Logging and settings work. */
   virtual void OnShutdown();
 
   /** Reports an error from a lifecycle step. The base class logs it. */
@@ -274,7 +274,7 @@ class REX_APP_API App : public SettingOwner {
   rex::ui::IUISystem* FindUI();
 
   /**
-   * Reports whether the program asked for no UI driver, in any layer or on the command line. The
+   * Reports whether the program set ui.driver to none, in any layer or on the command line. The
    * answer holds after the UI system is gone.
    */
   bool IsHeadlessRequested() const;
@@ -341,13 +341,13 @@ REX_APP_API void RequestRestart(std::vector<std::string> args = {});
 
 /**
  * Requests shutdown of the running app with exit code 0 and, when the entry point comes from
- * REX_CONSOLE_APP, REX_CONSOLE_APP_MAIN or REX_TITLE_APP, a new run of the program in the same
- * process. Shutdown unloads everything above the core modules and the entry point builds a new app.
- * Settings values and the log file stay. Any thread. A pending RequestRestart wins and no new run
- * starts. A tool run and a run that failed to start end the process. Shutdown accepts or refuses
- * the reload before OnStop runs. A request that arrives later starts no new run. A failed step or a
- * requested exit code other than 0 during OnStop, OnShutdown or OnRelease cancels an accepted
- * reload, and the process ends with that code.
+ * REX_CONSOLE_APP, REX_CONSOLE_APP_MAIN, REX_TITLE_APP or REX_TITLE_APP_MAIN, a new run of the
+ * program in the same process. Shutdown unloads everything above the core modules and the entry
+ * point builds a new app. Settings values and the log file stay. Any thread. A pending
+ * RequestRestart wins and no new run starts. A tool run and a run that failed to start end the
+ * process. Shutdown accepts or refuses the reload before OnStop runs. A request that arrives later
+ * starts no new run. A failed step or a requested exit code other than 0 during OnStop, OnShutdown
+ * or OnRelease cancels an accepted reload, and the process ends with that code.
  */
 REX_APP_API void RequestReload();
 

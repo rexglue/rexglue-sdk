@@ -1,261 +1,270 @@
 # Generated Code
 
-`rexglue codegen` writes C++ source files for each binary in the manifest. This page shows what those files contain and how the build compiles them. [Codegen Pipeline](codegen-pipeline.md) lists the steps that produce them. The examples use the project `foobar` from [Getting Started](../getting-started.md).
+[Code generation](index.md) writes a folder of C++ source files for each XEX of your project. This page explains how to read the generated functions, what each file is for and how the build compiles them. You need this when you debug a game, write [hooks](hooks.md) or build the files in your own way.
 
-Do not edit the generated files. Codegen overwrites an edited file on its next run. To change generated behavior, use the [manifest](../reference/manifest.md) and [hooks](hooks.md).
-
-## Output Files
-
-Codegen writes each binary into the folder given by the binary's `out_directory_path`, relative to the manifest. Two binaries cannot share a folder. For `foobar`, `rexglue init` sets the entrypoint folder to `generated/default`. Codegen replaces the files on each run. They need not be committed, because the build writes them again.
-
-Every C++ file name starts with a prefix, which is `[project].name` for every binary, [DLL modules](../reference/glossary.md#dll-module) included. The `project_name` key in a [binary table](../reference/manifest.md#binary-tables) sets another prefix for that binary. For `foobar`, the names start with `foobar_`, such as `foobar_pch.h` and the numbered files `foobar_recomp.0.cpp` and up.
-
-Codegen writes these files into the output folder of each binary:
-
-| File | Purpose |
-|---|---|
-| `foobar_pch.h` | The precompiled header. Defines the image constants, the configuration defines and the macros that generated code uses. |
-| `foobar_funcs.h` | Declares every function and import with `DECLARE_REX_FUNC`. |
-| `foobar_init.h` | Includes `foobar_pch.h` and `foobar_funcs.h`. The `src/main.cpp` that `rexglue init` writes includes this header. |
-| `foobar_init.cpp` | Defines `kPPCImageConfig`, the function mappings, the call usage table and `GetRecompiledModule`. |
-| `foobar_register.cpp` | Defines the function that adds every recompiled function to the function table. It is `foobar_RegisterFunctions` for the entrypoint, and `ReXRegisterModule` with `ReXGetModuleImage` for a DLL module. The file defines a function for each import from another binary of the project too. |
-| `foobar_recomp.0.cpp`, `foobar_recomp.1.cpp` and up | Define the function bodies, ordered by address. |
-| `foobar_funcs.0.h`, `foobar_funcs.1.h` and up | Each declares the functions that the `.cpp` file of the same number references. |
-| `sources.cmake` | Sets `GENERATED_SOURCES` to the `.cpp` files to compile and `GENERATED_PREFIX` to the file prefix. `rexglue_project` includes the file and copies the two values to `REXGLUE_ENTRYPOINT_GENERATED_SOURCES` and `REXGLUE_ENTRYPOINT_PREFIX`. |
-| `codegen.stamp` | Holds the input fingerprint and the list of output files. |
-| `codegen.partition.json` | Maps each function to the number of the file that holds it. Use it to find the `foobar_recomp.N.cpp` of a function by its address. Codegen reads it to keep a function in the same file between runs. |
-| `codegen.mmio.json` | Lists the loads and stores that reach or might reach a GPU or APU register block, grouped by how codegen handles each. Read it when a game stops on a register access (see [Memory Accesses](codegen-pipeline.md#memory-accesses)). |
-
-The entrypoint folder also holds these files:
-
-| File | Purpose |
-|---|---|
-| `codegen.build.stamp` | The file that the build step for codegen produces. The build compares it against its inputs to determine when to rerun codegen. Holds the fingerprint of each binary. |
-| `shaders.cmake` | Sets `REXGLUE_SHADER_CACHE_SOURCE` to the `shader_cache.cpp` of the `[shaders]` manifest section, or to nothing when the manifest has none. |
-| `module_registry.cpp` | Registers the DLL modules with the runtime. Written only when the manifest lists `[[modules]]`. |
-| `dll_targets.cmake` | Defines a shared library target for each DLL module. Written only when the manifest lists `[[modules]]`. |
-| `rex_variants.h` | Lists the variants for the hook macros. A project without variants gets one that lists none. |
-| `foobar_addresses.h` | Defines the names of the `[addresses]` tables as constants. Written only when the manifest has such a table. |
-
-### Variants
-
-A manifest with [variant tables](../reference/manifest.md#variants) gets one generated tree per variant, in a folder with the variant name inside the top level `out_directory_path`, such as `generated/asia`. Each tree holds the files of the first table above except `foobar_pch.h`, `foobar_init.h` and `sources.cmake`. A tree adds these files:
-
-- `foobar_image.h`, the image constants of the variant, held by `foobar_pch.h` in a project without variants
-- `foobar_slots.h` and `foobar_slots.cpp`, the functions of the variant in the order of the shared slots
-- `variant_info.json`, the names and addresses of the variant, read by codegen to write the shared files
-
-The top level folder holds the files that every variant shares:
-
-| File | Purpose |
-|---|---|
-| `foobar_pch.h` | The precompiled header of every tree, without image constants. |
-| `foobar_init.h` | Declares the functions that host code calls by name and `GetRecompiledModules()`. The `src/main.cpp` includes this header. |
-| `foobar_funcs.h` | Declares the functions that host code calls by name. |
-| `foobar_slots.cpp` | Defines each of those functions as a jump to the function of the selected variant. |
-| `foobar_variants.cpp` | Defines `GetRecompiledModules()`. |
-| `foobar_addresses.h` | Declares the names of the `[addresses]` tables, set from the selected variant. Written only when the variants have such tables. |
-| `rex_variants.h` | Lists the variants for the hook macros. |
-| `sources.cmake` | Lists the `.cpp` files of every tree and of the top level folder. |
-| `codegen.build.stamp` | Marks the last codegen run of every variant for the build. |
-
-Codegen logs each named function that one variant has and another lacks. See [Variants](variants.md) for how a project uses them.
-
-### Replacing a Template
-
-Codegen writes the headers, the init file, the registration file (`foobar_register.cpp`) and `sources.cmake` from templates. To replace one:
-
-1. Set the manifest key `template_dir` to a folder of your project.
-2. Copy the built in template from `resources/templates/codegen/` in the SDK source repository into a `codegen` folder inside that folder, under the same file name, such as `codegen/pch_h.inja`.
-3. Edit the copy.
-
-These templates can be replaced:
-
-- `funcs_h.inja`
-- `init_cpp.inja`
-- `init_h.inja`
-- `pch_h.inja`
-- `register_cpp.inja`
-- `sources_cmake.inja`
-
-The templates for `module_registry.cpp` and `dll_targets.cmake` cannot be replaced.
-
-### The Precompiled Header
-
-`foobar_pch.h` is the precompiled header of the generated sources. It defines:
-
-- the image constants `REX_IMAGE_BASE`, `REX_IMAGE_SIZE`, `REX_CODE_BASE` and `REX_CODE_SIZE`, the guest address and size of the loaded image and of its code, and `REX_FUNCTION_TABLE_BASE`, the guest address of the function table
-- a `REX_CONFIG_` define for each register flag that the manifest turns on, such as `REX_CONFIG_SKIP_LR`
-- the macros that generated code uses for functions, memory accesses and calls
+The examples use the project `foobar` from [Getting Started](../getting-started.md). Do not edit the generated files, because codegen overwrites them.
 
 ## A Generated Function
+
+Each function of the game becomes one C++ function. A comment shows the original instruction above the code that replaces it:
 
 ```cpp
 DEFINE_REX_FUNC(sub_82010000) {
 	REX_FUNC_PROLOGUE();
+	// addi r3,r3,1
+	ctx.r3.s64 = ctx.r3.s64 + 1;
 	// b 0x82010200
 	REX_MUSTTAIL return sub_82010200(ctx, base);
 }
 ```
 
-- Every function has the signature `void name(PPCContext& ctx, u8* base)`.
-- `ctx` is the register state of the calling guest thread.
-- `base` is the host address of the 4 GiB guest memory mapping.
-- A comment with the disassembly comes before the code of each guest instruction.
-- Labels are `loc_` and the guest address, such as `loc_821F0010`.
+All functions have the same signature, `void name(PPCContext& ctx, u8* base)`:
 
-`DEFINE_REX_FUNC` defines the body as `__imp__name` and adds a weak symbol `name` that runs it. Guest calls go to `name`, which a hook can replace. See [Weak Symbols](hooks.md#weak-symbols).
+| Parameter | Contents |
+|---|---|
+| `ctx` | The PowerPC registers of the calling thread |
+| `base` | The host address where the 4 GiB of guest memory begins |
 
-Two kinds of function have no body in the numbered files, and `foobar_funcs.h` only declares them.
+Arguments and results do not appear in the signature. As on the console, the caller passes them in registers, such as `r3` for the first integer argument and for the result.
 
-- An import. The SDK defines the xboxkrnl, XAM and XBDM exports. `foobar_register.cpp` defines an import from another binary of the project as a function that finds the export in that binary by its ordinal and calls it.
-- A function listed in `[shim]`. A [shim](../runtime/shims.md) is an SDK replacement for a library routine of the game, and the SDK defines it.
+`DEFINE_REX_FUNC` defines two symbols, `sub_82010000` and `__imp__sub_82010000`. The code of the game calls the first one, which a hook can replace. The second one always runs the original code. See [How Hooks Are Linked](hooks.md#weak-symbols).
+
+To find the file that contains a function, look up its address in `codegen.partition.json` in the output folder. The number in this file is the number in the name of the source file.
 
 ### Names
 
-Codegen names a function that is not an import by the first rule that applies:
+| Function | Name | Example |
+|---|---|---|
+| Function without a name in the manifest | `sub_` and the address | `sub_82010000` |
+| Function with a `name` in the manifest | The name from the manifest | `LoadConfig` |
+| Start address of a XEX | `xstart` | `xstart` |
+| Import from the console system (`xboxkrnl`, XAM or XBDM) | `__imp__` and the name of the export | `__imp__NtCreateFile` |
+| Import from another XEX of the project | `sub_` and the address of the import | `sub_82F00010` |
+| Routine in the `[shim]` table | `rexshim_` and the name of the routine | `rexshim_memcpy` |
+| Register save or restore helper | The name of the helper | `__savegprlr_14` |
 
-| Function | Name |
-|---|---|
-| Shim in `[shim]` | `rexshim_` and the shim name, defined by the SDK |
-| The function at the start address of a binary, DLL modules included | `xstart` |
-| A function that the manifest names, or a millicode helper | The manifest name, or the helper name such as `__savegprlr_14` |
-| Any other function | `sub_` and the guest address in upper case hex, such as `sub_82010000` |
+The SDK provides the code for imports from the console system and for [shims](../runtime/shims.md). The generated files only declare these functions.
 
-- An import of an xboxkrnl, XAM or XBDM function is `__imp__` and the export name, such as `__imp__NtCreateFile`.
-- An import from another binary of the project is `sub_` and the address of its thunk.
-- In a project with variants, every name that a tree defines takes the variant name, such as `asia_LoadConfig` with the body `__imp__asia_LoadConfig`. Kernel exports and shims keep their names.
-
-The prefix `__imp__` therefore appears in two places. It starts the body of every recompiled function, and it starts the function that the SDK defines for each kernel export.
+In a project with [variants](variants.md), the names in each variant start with the name of the variant, such as `asia_LoadConfig` and `__imp__asia_LoadConfig`. Imports from the console system and shims keep their names.
 
 ### Registers
 
-`PPCContext` holds the registers of a guest thread:
+`PPCContext` contains the registers of a thread:
 
 - `r0` to `r31`, `f0` to `f31` and `v0` to `v127`
-- `cr0` to `cr7`, `lr`, `ctr`, `xer`, `reserved`, `msr`, `fpscr` and `vscr`
+- `cr0` to `cr7`
+- `lr`, `ctr`, `xer`, `reserved`, `msr`, `fpscr` and `vscr`
 
-An integer or float register is a union with views such as `.u32`, `.s64` and `.f64`. A condition register field has the bits `lt`, `gt`, `eq` and `so`.
+You select how to read an integer or floating point register with a member such as `ctx.r3.u32`, `ctx.r3.s64` or `ctx.f1.f64`. A condition register field has the bits `lt`, `gt`, `eq` and `so`.
 
-See [Registers in Locals](codegen-pipeline.md#registers-in-locals) for the registers that codegen can move into locals.
+Optimization flags in the manifest can move some registers from `ctx` into local variables. See [Registers in Local Variables](index.md#registers-in-locals).
 
 ### Memory
 
-Guest memory is big endian, so every load and store swaps the bytes. Generated code reaches guest address `A` at host address `base + A`.
+Generated code accesses guest memory with macros such as `REX_LOAD_U32` and `REX_STORE_U32`:
 
-!!! note "Addresses from 0xE0000000"
-    On the console, guest address `0xE0000000` is physical address `0x1000`. On a host whose memory page is larger than `0x1000` bytes, a memory view cannot start at physical address `0x1000`. The SDK then starts the view at physical address 0, and every generated access to `0xE0000000` or above adds `0x1000` through `REX_PHYS_HOST_OFFSET`.
+```cpp
+	// lwz r11,16(r3)
+	ctx.r11.u64 = REX_LOAD_U32(ctx.r3.u32 + 16);
+```
 
-    | Host | Generated code adds the offset |
-    |---|---|
-    | Windows | No |
-    | Linux on x86_64, macOS on x86_64 | No |
-    | macOS on arm64 | Yes |
-    | Linux on aarch64 | Only when the CMake option `REX_PHYSICAL_OFFSET_IN_CODE` is `ON` |
+The macros add the guest address to `base` and swap the bytes, because the console stores values in big endian order. On some hosts, they adjust addresses from `0xE0000000` too. See [Address Translation](../runtime/memory.md#address-translation).
 
-    An access through `r1` never adds the offset, because every guest stack is below `0xE0000000`. `rex::base` exports the definition `REX_PHYSICAL_OFFSET_IN_CODE`, and a target that links `rex::sdk` gets the value the SDK was built with. See [Address Translation](../runtime/memory.md#address-translation).
+The name of a macro shows the type of access:
 
-The GPU and APU registers are memory mapped (MMIO). Guest code reaches them by reading and writing two blocks of guest addresses (see [MMIO Blocks](../runtime/memory.md#mmio-blocks)). Codegen picks a macro for each access by its address and width:
-
-| Access | Load macros | Store macros |
-|---|---|---|
-| Plain | `REX_LOAD_U8`, `REX_LOAD_U16`, `REX_LOAD_U32`, `REX_LOAD_U64` | `REX_STORE_U8`, `REX_STORE_U16`, `REX_STORE_U32`, `REX_STORE_U64` |
-| Plain, with `r1` as the base register | `REX_STACK_LOAD_U8`, `REX_STACK_LOAD_U16`, `REX_STACK_LOAD_U32`, `REX_STACK_LOAD_U64` | `REX_STACK_STORE_U8`, `REX_STACK_STORE_U16`, `REX_STACK_STORE_U32`, `REX_STACK_STORE_U64` |
-| GPU register, 32 bit | `REX_GPU_LOAD32` | `REX_GPU_STORE32` |
-| APU register, 32 bit | `REX_APU_LOAD32` | `REX_APU_STORE32` |
-| Guarded | `REX_MM_LOAD_U8`, `REX_MM_LOAD_U16`, `REX_MM_LOAD_U32`, `REX_MM_LOAD_U64` | `REX_MM_STORE_U8`, `REX_MM_STORE_U16`, `REX_MM_STORE_U32`, `REX_MM_STORE_U64` |
-
-A guarded access is one that might reach a register block, or an access of a width other than 32 bits to a block. It tests the address at runtime. Outside the blocks it takes the plain path. Inside a block, a 64 bit write is made as two 32 bit writes, and a write narrower than 32 bits ends the process (see [Blocks Without a Recipient and Narrow Writes](../runtime/memory.md#misses)). The GPU and APU macros call the recipient of the block, the host object that implements its registers (see [Attaching a Recipient](../runtime/memory.md#attaching-a-recipient)).
-
-`codegen.mmio.json` lists the loads and stores that reach or might reach a register block, and those in the `0x7F000000` range outside both blocks. A site is the guest address of one load or store instruction. Each key of the file holds the sites of one kind.
-
-| Key in `codegen.mmio.json` | Which loads and stores it lists |
+| Macros | Access |
 |---|---|
-| `matched` | The address is in a register block. |
-| `declared` | A `[mmio.gpu]` or `[mmio.apu]` entry of the manifest lists the instruction. |
-| `guarded` | The address might reach a block. |
-| `unserved` | The address is in the `0x7F000000` range, outside both blocks. |
-| `unsupported` | The address is in a register block, but codegen has no access macro for that instruction type. The instruction stays a plain access, and codegen logs an error. |
+| `REX_LOAD_U8` to `REX_LOAD_U64`, `REX_STORE_U8` to `REX_STORE_U64` | Memory |
+| `REX_STACK_LOAD_U8` to `REX_STACK_LOAD_U64`, `REX_STACK_STORE_U8` to `REX_STACK_STORE_U64` | The stack, through `r1` |
+| `REX_GPU_LOAD32`, `REX_GPU_STORE32` | A register of the GPU |
+| `REX_APU_LOAD32`, `REX_APU_STORE32` | A register of the audio decoder |
+| `REX_MM_LOAD_U8` to `REX_MM_LOAD_U64`, `REX_MM_STORE_U8` to `REX_MM_STORE_U64` | Memory or a hardware register, decided by a test of the address at run time |
 
-Use the file to remove runtime tests from code that runs often. Each address under `guarded` tests its target address on every access. When you know from a disassembler that the instruction only accesses registers of one block, add its address to the `read` or `write` array of `[mmio.gpu]` or `[mmio.apu]`. The next run lists it under `declared` and writes a direct call to the recipient.
+See [MMIO Blocks](../runtime/memory.md#mmio-blocks) for the addresses of the hardware registers.
 
-Each `[mmio.gpu]` or `[mmio.apu]` [manifest](../reference/manifest.md#mmio) entry is the address of a load or store instruction inside a function that codegen found. A load goes in the `read` array and a store in `write`. Codegen fails when:
+### Hardware Register Accesses
 
-- the address is not a load or store instruction in a function
-- a load is listed in `write`, or a store in `read`
-- the instruction reaches the other block
-- the instruction is one that the file lists under `unsupported`
+Codegen writes the file `codegen.mmio.json` into the output folder. It lists the instructions that access hardware registers, or that might access them. Each entry contains the address of the instruction, the function that contains it and whether it reads or writes.
+
+| List | Contents |
+|---|---|
+| `matched` | Instructions that access a hardware register |
+| `declared` | Instructions that you declared in the `[mmio]` table |
+| `guarded` | Instructions that might access a hardware register and test the address each time |
+| `unserved` | Instructions that access the range `0x7F000000` outside the hardware registers |
+| `unsupported` | Instructions that access a hardware register in a way that codegen does not support. Codegen logs an error for each one and writes a normal memory access, which does not reach the register. |
+
+To remove the address test from code that runs often:
+
+1. Find the instruction in the `guarded` list.
+2. Check in a disassembler that it only accesses registers of the GPU, or only registers of the audio decoder.
+3. Add its address to the manifest. Use `read` for a load and `write` for a store:
+
+    ```toml
+    [entrypoint.mmio.gpu]
+    write = [0x82105A00]
+    ```
+
+4. Run codegen. The instruction moves to the `declared` list.
+
+Codegen reports an error in these cases:
+
+- The address is not a load or store in a known function.
+- The address is in the wrong array.
+- The instruction accesses the other device.
+- The instruction is in the `unsupported` list.
 
 ### Calls and Branches
 
-| Guest instruction | Generated C++ |
+| PowerPC instruction | Generated C++ |
 |---|---|
-| `bl` to a function or an import | `ctx.lr` set to the return address, then `name(ctx, base);`. `skip_lr` removes the first line for a guest function. |
-| `b` inside the function | `goto` to the label |
-| `b` to another function | `REX_MUSTTAIL return name(ctx, base);`, except in the cases under [Tail Calls](codegen-pipeline.md#tail-calls) |
-| Conditional branch inside the function | `if` on the condition bit, then `goto`, such as `if (cr0.eq) goto loc_821F0010;` |
-| `bctr` with a jump table | A `switch` over the index register. The default case and a null target are `__builtin_trap()`. |
-| `bctr` with no table | `REX_TAIL_INDIRECT_FUNC` where a tail call is allowed (see [Tail Calls](codegen-pipeline.md#tail-calls)), otherwise `REX_CALL_INDIRECT_FUNC` and then `return;` |
-| `bctrl`, `blrl` | `REX_CALL_INDIRECT_FUNC` |
+| `bl` to a function | `name(ctx, base);`, after a line that sets `ctx.lr` to the return address |
+| `b` or a conditional branch inside the function | `goto` to a label, such as `goto loc_821F0010;` |
+| `b` to another function | `REX_MUSTTAIL return name(ctx, base);`, or a call and `return;` (see [Tail Calls](index.md#tail-calls)) |
+| Conditional branch to another function | `if` with a call and `return;` |
 | `blr` | `return;` |
-| `bl` to an address with no function, in files written with `--force` | `REXCPU_FATAL`, which logs `Unresolved call` with both addresses and ends the program |
+| `bctrl` or `blrl`, such as a call through a function pointer | `REX_CALL_INDIRECT_FUNC` |
+| `bctr` with a jump table | `switch` over the index register |
+| `bctr` without a jump table | `REX_TAIL_INDIRECT_FUNC`, or `REX_CALL_INDIRECT_FUNC` and `return;` |
 
-An indirect call finds the host function for its guest target in the [function table](#function-table).
+Generated code finds the target of an indirect call in the [function table](#function-table).
 
 ### Exception Scopes
 
-When `generate_exception_handlers` is true, codegen wraps a function with SEH scopes (`__try`, `__except` and `__finally`) in one `REX_SEH_TRY` and `REX_SEH_CATCH_ALL` block, and turns each `return;` into `REX_SEH_RETURN;`. On a hardware fault the catch block:
+Games can use structured exception handling (SEH), the `__try`, `__except` and `__finally` blocks of the Microsoft compiler. By default, codegen ignores these blocks. If a hardware fault occurs inside one, its `__finally` code does not run.
 
-1. Calls the `__finally` handlers of the scopes that have no filter, in reverse order.
-2. Calls the register restore helper of the function.
-3. Rethrows.
+If a game depends on this code, turn it on in the manifest:
 
-Such a function never keeps non volatile registers in locals. The recompiled sources must be compiled with asynchronous exception handling. The build that `rexglue_project` sets up passes the flag. For a target of your own that compiles generated files, call [`rexglue_apply_recomp_settings`](../reference/cmake.md#rexglue_apply_recomp_settings).
+```toml
+generate_exception_handlers = true
+```
 
-## The Init File
+After a fault, the function then runs the code of its `__finally` blocks and passes the exception on to its caller. Codegen does not support `__except` blocks, so their code does not run.
 
-`foobar_init.cpp` connects the generated code to the runtime. It defines:
+The generated files then need compiler options for asynchronous exceptions. `rexglue_project` sets them. If you compile the files in a target of your own, call [`rexglue_apply_recomp_settings`](../reference/cmake.md#rexglue_apply_recomp_settings).
 
-- `kPPCImageConfig`, a `rex::ppc::PPCImage` that holds the image constants, the register flags and pointers to the tables below. For an entrypoint with DLL modules it also points to the function that registers them. Its `section_digest` holds the section digest of the executable that codegen read. `TitleRuntime::Load` compares it with the game executable (see [Load](../runtime/lifecycle.md#load)).
-- `GetRecompiledModule()`, the `rex::kernel::RecompiledModule` of the entrypoint, named after the project and holding `kPPCImageConfig`. A DLL module gets none. In a project with variants, the init file of each tree defines `asia_kPPCImageConfig` and `asia_GetRecompiledModule()` for the variant `asia`, with the module named `foobar-asia`. `GetRecompiledModules()` returns the modules of every variant in manifest order.
-- `kPPCFuncMappings`, the guest address and host function of every import and of every function at or above the code base, ending with `{ 0, nullptr }`.
-- `kPPCCallUsage`, the argument registers, `r3` to `r10` and `f1` to `f13`, that each function reads at entry.
+## Output Files
 
-The `src/main.cpp` that `rexglue init` writes includes `foobar_init.h`, passes `GetRecompiledModule()` to the `TitleApp` constructor, and declares the app with `REX_TITLE_APP`. A project with variants passes `GetRecompiledModules()`. [`TitleRuntime::Load`](../runtime/lifecycle.md#load) reads the mappings into the function table. For a project made with an earlier SDK, see [Updating a Project](../reference/cmake.md#updating-a-project). To run code when a game loads and unloads, derive a module from `RecompiledModule`, override `AttachTitle` and `DetachTitle`, and pass a static instance of it in place of `GetRecompiledModule()`.
+Each XEX of the project has its own output folder, which `out_directory_path` sets in the manifest. For `foobar`, the folder of the entrypoint is `generated/default`. The names of the C++ files start with the project name, unless the manifest sets [`project_name`](../reference/manifest.md#files-and-identity) for the XEX.
+
+Codegen writes these files for each XEX:
+
+| File | Purpose |
+|---|---|
+| `foobar_recomp.0.cpp` and higher numbers | Contain the functions. The maximum size of a file is about 1 MiB, unless you [change it](../reference/cli.md#limits). |
+| `foobar_funcs.0.h` and higher numbers | Declare the functions that the source file with the same number calls. |
+| `foobar_funcs.h` | Declares all functions. Include it in your hooks. |
+| `foobar_init.h` | Declares `GetRecompiledModule`. Your `src/main.cpp` includes it. |
+| `foobar_init.cpp` | Contains the information that the SDK needs to load the generated code. |
+| `foobar_register.cpp` | Adds the functions to the function table and connects imports from other XEX files of the project. |
+| `foobar_pch.h` | Precompiled header with the macros that the generated code uses and the addresses of the image. |
+| `sources.cmake` | Lists the source files for CMake. |
+| `codegen.partition.json` | Lists the number of the source file for each function address. |
+| `codegen.mmio.json` | Lists the [accesses to hardware registers](#hardware-register-accesses). |
+| `codegen.stamp` | Contains the state of the last run. See [Incremental Output](index.md#incremental-output). |
+
+The folder of the entrypoint contains these additional files:
+
+| File | Purpose |
+|---|---|
+| `foobar_addresses.h` | Defines the names from the [`[addresses]`](../reference/manifest.md#addresses) table. Written only if the manifest has this table. |
+| `module_registry.cpp` | Registers the [DLL modules](../reference/glossary.md#dll-module). Written only if the project has any. |
+| `dll_targets.cmake` | Defines a CMake target for each DLL module. Written only if the project has any. |
+| `rex_variants.h` | Lists the [variants](variants.md) for the hook macros. |
+| `shaders.cmake` | Adds the shader cache to the build if the manifest has a [`[shaders]`](../reference/manifest.md#shaders) section. |
+| `codegen.build.stamp` | Marks the last codegen run. The build compares it with the inputs to determine whether codegen must run again. |
+
+### Variants
+
+In a project with [variants](variants.md), the output folder contains the files that all variants share. Each variant has a subfolder with its own functions, such as `generated/asia`:
+
+| Location | Contents |
+|---|---|
+| Output folder | `foobar_init.h` with `GetRecompiledModules`, `foobar_funcs.h` with the functions that all variants name, `foobar_addresses.h` and `sources.cmake` |
+| Folder of a variant | The numbered source files, `codegen.partition.json` and `codegen.mmio.json` of the variant |
+
+Include the headers from the output folder in your own code, not the ones from a variant folder.
+
+### Replacing a Template
+
+Codegen creates the headers and the setup files from templates. You can replace a template, for example to add an include to the precompiled header:
+
+1. Set `template_dir` in the manifest to a folder of your project, such as `templates`.
+2. Copy the original template from `resources/templates/codegen/` in the source code of the SDK to `templates/codegen/`. Keep the file name.
+3. Edit the copy.
+
+| Template | Output file |
+|---|---|
+| `pch_h.inja` | `foobar_pch.h` |
+| `funcs_h.inja` | `foobar_funcs.h` |
+| `init_h.inja` | `foobar_init.h` |
+| `init_cpp.inja` | `foobar_init.cpp` |
+| `register_cpp.inja` | `foobar_register.cpp` |
+| `sources_cmake.inja` | `sources.cmake` |
+
+In a project with [variants](variants.md), three files of the output folder have their own templates:
+
+| Template | Output file |
+|---|---|
+| `funcs_variants_h.inja` | `foobar_funcs.h` |
+| `init_variants_h.inja` | `foobar_init.h` |
+| `variants_sources_cmake.inja` | `sources.cmake` |
+
+Compare your copy with the original after each SDK update, because the generated code depends on the macros in these files.
+
+## Loading the Generated Code {#the-init-file}
+
+The function `GetRecompiledModule` returns the generated code of the entrypoint as a [module](../modules/index.md). The `src/main.cpp` that `rexglue init` creates passes it to the app class:
+
+```cpp
+#include <rex/app/title_app.h>
+
+#include "generated/default/foobar_init.h"
+
+class FoobarApp : public rex::app::TitleApp {
+ public:
+  FoobarApp() : TitleApp("foobar", GetRecompiledModule()) {}
+};
+
+REX_TITLE_APP(FoobarApp)
+```
+
+The module contains a digest of the XEX that codegen read. When the program loads a game, it compares this digest with the XEX in the game folder and reports an error if they differ. See [Runtime](../runtime/index.md#load).
 
 ### Function Table
 
-The function table maps each guest code address to its host function. Every indirect call, such as a call through a function pointer or a vtable, reads it.
+The function table maps each code address of the game to its C++ function. Generated code uses it for calls through function pointers and virtual functions.
 
-- The table is in guest memory at `REX_FUNCTION_TABLE_BASE`. That is `REX_IMAGE_BASE + REX_IMAGE_SIZE` unless the manifest sets [`function_table_base`](../reference/manifest.md#function-table).
-- It holds an 8 byte host pointer for every 4 byte instruction. The slot of a guest address is at `table_base + (address - code_base) * 2`.
-- Its size is `(code_size + 0x10000) * 2` bytes. The additional `0x10000` bytes of address range are for thunks after the code.
-- Host code writes a slot with `GuestAddressSpace::SetFunction`.
+By default, the table is in guest memory after the image of the XEX. Its size in bytes is two times the size of the code plus 128 KiB. If another XEX of the game loads into this range, move the table with [`function_table_base`](../reference/manifest.md#function-table).
 
-When a call targets an address outside the table or an empty slot, the runtime searches every loaded binary of the game for the function. When none has it, the program logs `Call to invalid or unregistered function` with the address and ends.
+If a call goes to an address that has no function, the program logs this message and ends:
+
+```
+Call to invalid or unregistered function at guest address 0x82001234
+```
+
+Add the address to the [`[functions]`](../reference/manifest.md#functions) table of the manifest if it is the start of a function.
 
 ## Build Integration
 
-Your `CMakeLists.txt` calls `rexglue_project`, which the SDK package provides. That call reads the generated `sources.cmake` and `dll_targets.cmake`, defines the codegen target and connects the generated files to the program.
+Your `CMakeLists.txt` connects the generated files to the program with functions of the SDK:
 
 ```mermaid
-flowchart TD
-    cmake["rexglue_project"] -- defines --> codegen["Codegen target"]
-    manifest["Manifest"] --> codegen
-    codegen --> sources["sources.cmake"]
-    codegen --> dll["dll_targets.cmake"]
-    sources --> recomp["Recompiled objects"]
-    hooks["Hooks library"] --> exe["Program"]
-    recomp --> exe
-    dll --> modules["DLL module libraries"]
-    modules -. loaded by .-> exe
+flowchart LR
+    manifest["Manifest"] --> codegen["foobar_codegen"]
+    codegen --> recomp["foobar_recompiled"]
+    recomp --> exe["foobar"]
+    hooks["foobar_common"] --> exe
+    codegen --> dll["DLL modules"]
+    dll -. loaded by .-> exe
 ```
 
-- The codegen target, `foobar_codegen`, runs `rexglue codegen`. It runs again when the manifest, an included TOML file, a XEX, a hook source file or a file under `template_dir` changes.
-- `sources.cmake` lists the generated `.cpp` files of a binary. A change to it, to `dll_targets.cmake` or to the `sources.cmake` of a DLL module makes CMake configure again.
-- `rexglue_setup_target` builds the entrypoint sources into the object library `foobar_recompiled`, with the precompiled header, and links it into the program.
-- `CMakeLists.txt` builds your hook sources into the object library `foobar_common`, which the program links. See [Weak Symbols](hooks.md#weak-symbols) for why it is an object library.
-- `dll_targets.cmake` defines a shared library for each DLL module, built into the folder of the program, which loads it at runtime.
-- All of these targets link `rex::sdk`.
+| CMake target | Purpose |
+|---|---|
+| `foobar_codegen` | Runs `rexglue codegen` when an input changes. |
+| `foobar_recompiled` | Object library with the generated code of the entrypoint. |
+| `foobar_common` | Object library with your hooks and other source files. |
+| `foobar` | The program. |
+| `foobar_<name>` | Shared library with the generated code of a DLL module. The program loads it when the game loads the module. |
 
-See [CMake](../reference/cmake.md) for the functions.
+See [CMake](../reference/cmake.md) for the functions that create these targets.

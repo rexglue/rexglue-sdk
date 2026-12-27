@@ -30,12 +30,12 @@ class GraphicsSettings final : public SettingOwner {
  public:
   GraphicsSettings() : SettingOwner("gpu") {}
 
-  REX_SETTING(
-      std::string, driver, "any",
-      "Graphics driver. Values are xenos-d3d12, xenos-vulkan, xenos-null, the name of a driver "
-      "the program provides, none for no driver, or any for xenos-d3d12,xenos-vulkan on Windows "
-      "and xenos-vulkan elsewhere. The first that loads of a comma separated list runs",
-      kRequiresRestart);
+  REX_SETTING(std::string, driver, "any",
+              "Graphics module, which is xenos-d3d12, xenos-vulkan, xenos-null or the name of a "
+              "module that the program provides. When the value is a list separated by commas, the "
+              "program uses the first module that loads. any is xenos-d3d12,xenos-vulkan on "
+              "Windows and xenos-vulkan elsewhere. With none, the program loads no graphics module",
+              kRequiresRestart);
   REX_SETTING(bool, vsync, true, "Wait for vertical blank when presenting");
   REX_SETTING(f64, frame_limit, 0.0, "Most presents per second, 0 for no limit",
               Range{0.0, 1000.0});

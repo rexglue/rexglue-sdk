@@ -1,26 +1,38 @@
 # API Reference
 
-The [API pages](../../api/) document the public C++ interface of the SDK, which is every class, function and macro declared in the headers under `include/rex`. Doxygen generates them from the headers and their comments.
+The [API pages](../../api) list the public C++ classes, functions and macros of the SDK, which are the declarations in the headers under `include/rex`. They are generated from the comments in the headers.
 
-The guide pages on this site explain how the parts fit together. The first mention of a class or macro on a guide page links to its API page.
-
-The API pages cover the macros that generated code uses, such as `DEFINE_REX_FUNC` and the load and store macros `REX_LOAD_U32` and `REX_STORE_U32`. Names in a `detail` namespace and macros that start with `REX_DETAIL_` are internal and are not listed.
+The other pages of this site explain how to use these parts together. The first time that a page names a class or a macro, the name links to its API page.
 
 ## Where to Start
 
-| To do this | Start at |
-|---|---|
-| Write the app class of a game | `rex::app::TitleApp` in `rex/app/title_app.h`. `rexglue init` writes a `TitleApp` subclass into `src/main.cpp`. See [App Lifecycle](../app/app-lifecycle.md). |
-| Write a tool that runs no game | `rex::app::App` in `rex/app/app.h`, the base class of `TitleApp` |
-| Write a hook | `rex/ppc/hook.h`, which every source file that defines hooks includes. See [Hooks](../codegen/hooks.md). |
-| Reach the loaded game from a hook or an [SDK module](glossary.md#sdk-module) | `REX_RUNTIME()` in `rex/kernel/title_runtime.h`. It returns the `TitleRuntime`, or null when no game is loaded. See [Runtime Lifecycle](../runtime/lifecycle.md). |
-| Read or write guest memory | `REX_GUEST_MEMORY()` in the same header. It returns the guest memory of the loaded game, or null. See [Guest Memory](../runtime/memory.md). |
-| Read one value of guest memory from any thread | `REX_GUEST_LOAD` and `REX_GUEST_PTR` in `rex/kernel/memory_view.h`. See [From Any Thread](../runtime/memory.md#from-any-thread). |
-| Use a system such as input or the UI from any code | `REX_INTERFACE(T)` in `rex/module.h`, or the macro of the system, such as `REX_UI()`. It returns the interface `T` of a loaded SDK module, or null. See [Finding an Interface](../app/modules.md#finding-an-interface). |
-| Read or write a setting | `REX_SETTINGS()` in `rex/settings_registry.h`, which returns the settings registry. See [Settings](../app/settings.md). |
-| Read the folders of the program | `REX_PATHS()` in `rex/path_settings.h`, which returns the `PathSettings` |
-| Write to the log | The log macros in `rex/logging/log_category.h`. `REX_LOGGER()` in `rex/logging/logger.h` returns the logger. See [Logging](../app/logging.md). |
+| Task | Start with | Header | Guide |
+|---|---|---|---|
+| Write a program that runs a game | `rex::app::TitleApp` | `rex/app/title_app.h` | [App Lifecycle](../app/app-lifecycle.md) |
+| Write a tool that does not run a game | `rex::app::App` | `rex/app/app.h` | [App Lifecycle](../app/app-lifecycle.md) |
+| Replace or extend a function of the game | `REX_HOOK` | `rex/ppc/hook.h` | [Hooks](../codegen/hooks.md) |
+| Access the loaded game | `REX_RUNTIME()` | `rex/kernel/title_runtime.h` | [Runtime](../runtime/index.md) |
+| Read or write guest memory | `REX_GUEST_MEMORY()` | `rex/kernel/title_runtime.h` | [Guest Memory](../runtime/memory.md) |
+| Read one value from guest memory | `REX_GUEST_LOAD` | `rex/kernel/memory_view.h` | [Guest Memory](../runtime/memory.md) |
+| Use graphics, audio, input or the UI | `REX_INTERFACE` | `rex/module.h` | [Modules](../modules/index.md) |
+| Write a module | `rex::IModule` | `rex/module.h` | [Creating Modules](../modules/creating-modules.md) |
+| Read or change a setting | `REX_SETTINGS()` | `rex/settings_registry.h` | [Settings](../app/settings.md) |
+| Get the folders of the program | `REX_PATHS()` | `rex/path_settings.h` | [Filesystem](../filesystem/filesystem.md) |
+| Write to the log | `REXLOG_INFO` | `rex/logging/log_category.h` | [Logging](../app/logging.md) |
+| Handle an error | `rex::Result` | `rex/result.h` | [Errors](errors.md) |
+
+`REX_RUNTIME()` and `REX_GUEST_MEMORY()` return null when no game is loaded, and `REX_INTERFACE` returns null when no running module implements the interface. Check the result before you use it.
 
 ## Kernel Services
 
-`TitleRuntime` gives access to the kernel services of the loaded game, such as the filesystem, the object table and the content manager. Each accessor returns a reference that is valid from `Load` until `Unload`. Do not keep one in a variable that outlives the game. Call the accessor again after the next `Load`. See `TitleRuntime` in the API pages for every accessor, [Runtime Lifecycle](../runtime/lifecycle.md) for `Load` and `Unload`, and [Kernel Services](../runtime/kernel.md) for what the services do.
+`rex::kernel::TitleRuntime` gives you access to the services of the loaded game, such as its filesystem, objects and downloadable content. Each accessor returns a reference that is valid until the game unloads. Do not store the reference. Call the accessor again each time you need the service.
+
+See [Kernel Services](../runtime/kernel.md) for examples.
+
+## Generated Code
+
+The API pages include the macros that generated code uses, such as `DEFINE_REX_FUNC`, `REX_LOAD_U32` and `REX_STORE_U32`. Codegen defines them in the generated headers, and you need them only to read [generated code](../codegen/generated-code.md).
+
+## Internal Names
+
+Names in a `detail` namespace and macros that start with `REX_DETAIL_` are internal. The API pages do not list them, and they can change in any version.
