@@ -845,9 +845,9 @@ REX_TEST_CASE("A fast max and min of a NaN give the result of the host form in b
               "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr Bits4 kFirst = {0x7FC00000, 0x3F800000, 0x7FC00000, 0x40000000};
   constexpr Bits4 kSecond = {0x3F800000, 0x7FC00000, 0xFFC00000, 0x7FC00000};
-  // The max and min of DXIL give the operand that is not a NaN. The compare of SPIR-V gives the
-  // second operand.
-  constexpr bool kIsCompare = rex::test::kHLSLRunTarget == rexglue::cli::ShaderTarget::kSPIRV;
+  // The max and min of DXIL give the operand that is not a NaN. The compare of SPIR-V and of Metal
+  // gives the second operand.
+  constexpr bool kIsCompare = rex::test::kHLSLRunTarget != rexglue::cli::ShaderTarget::kDXIL;
   std::vector<HLSLStageDraw> draws(1);
   draws[0].constants = {FromBits(kFirst), FromBits(kSecond)};
   HLSLStageRunner runner(false, false);
