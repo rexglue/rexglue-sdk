@@ -40,6 +40,8 @@ namespace {
 static_assert(std::endian::native == std::endian::little);
 
 constexpr i32 kSucceeded = 0;
+constexpr u32 kDefaultLevels = 0xFFFFFFFF;
+constexpr u32 kLevelsOfFile = 0xFFFFFFFD;
 constexpr i32 kFailed = static_cast<i32>(0x80004005);
 
 constexpr u32 kFormatLinDXT1 = 0x1A200052;
@@ -290,8 +292,44 @@ u32 GetTexelSize(HostFormat format) {
   }
 }
 
+// The size, format, levels and color key that the title requests for a file. 0 and the negative
+// values of the size and the format select a default or the value of the file.
+struct TextureFileRequest {
+  u32 width = 0;
+  u32 height = 0;
+  u32 format = 0;
+  u32 levels = 0;
+  u32 color_key = 0;
+};
+
+void LogIgnoredRequest(const TextureFileRequest& request, const TextureFile& file) {
+  const auto differs = [](u32 requested, u32 value) {
+    return static_cast<i32>(requested) > 0 && requested != value;
+  };
+  if (differs(request.width, file.width) || differs(request.height, file.height)) {
+    REXGPU_WARN_FIRST(4, "A texture file of {}x{} is not scaled to the requested {}x{}", file.width,
+                      file.height, request.width, request.height);
+  }
+  if (static_cast<i32>(request.format) > 0 &&
+      GetTitleFormat(request.format) != GetTitleFormat(file.format)) {
+    REXGPU_WARN_FIRST(4, "A texture file of format {:08X} is not converted to the format {:08X}",
+                      file.format, request.format);
+  }
+  const u32 full_chain = static_cast<u32>(std::bit_width(std::max(file.width, file.height)));
+  const u32 levels = request.levels == 0 || request.levels == kDefaultLevels
+                         ? full_chain
+                         : std::min(request.levels, full_chain);
+  if (request.levels != kLevelsOfFile && levels > file.level_count) {
+    REXGPU_WARN_FIRST(4, "A texture file has {} of the {} requested levels", file.level_count,
+                      levels);
+  }
+  if (request.color_key != 0 && file.converted_data.empty()) {
+    REXGPU_WARN_FIRST(4, "The color key {:08X} does not apply to a DDS file", request.color_key);
+  }
+}
+
 i32 LoadTextureFile(TextureManager& textures, const kernel::GuestMemory& memory, u32 data, u32 size,
-                    u32 levels, u32 color_key, bool cube, MappedPtr<be_u32> out) {
+                    const TextureFileRequest& request, bool cube, MappedPtr<be_u32> out) {
   if (!out) {
     return kFailed;
   }
@@ -300,8 +338,8 @@ i32 LoadTextureFile(TextureManager& textures, const kernel::GuestMemory& memory,
   if (!bytes) {
     return kFailed;
   }
-  std::optional<TextureFile> file =
-      ReadTextureFile({reinterpret_cast<const u8*>(bytes->data()), bytes->size()}, color_key);
+  std::optional<TextureFile> file = ReadTextureFile(
+      {reinterpret_cast<const u8*>(bytes->data()), bytes->size()}, request.color_key);
   if (!file) {
     return kFailed;
   }
@@ -310,6 +348,8 @@ i32 LoadTextureFile(TextureManager& textures, const kernel::GuestMemory& memory,
                  cube ? "cube" : "2D");
     return kFailed;
   }
+  LogIgnoredRequest(request, *file);
+  const u32 levels = request.levels;
   if (levels != 0 && levels < file->level_count) {
     file->level_count = levels;
     std::erase_if(file->levels,
@@ -332,24 +372,30 @@ i32 LoadTextureFile(TextureManager& textures, const kernel::GuestMemory& memory,
 
 }  // namespace
 
-i32 TextureManager::CreateTextureFromFile(u32 data, u32 size, [[maybe_unused]] u32 width,
-                                          [[maybe_unused]] u32 height, u32 levels,
-                                          [[maybe_unused]] u32 usage, [[maybe_unused]] u32 format,
+i32 TextureManager::CreateTextureFromFile(u32 data, u32 size, u32 width, u32 height, u32 levels,
+                                          [[maybe_unused]] u32 usage, u32 format,
                                           [[maybe_unused]] u32 pool, [[maybe_unused]] u32 filter,
                                           [[maybe_unused]] u32 mip_filter, u32 color_key,
                                           [[maybe_unused]] u32 source_info,
                                           [[maybe_unused]] u32 palette, MappedPtr<be_u32> texture) {
-  return LoadTextureFile(*this, GetDevice().GetMemory(), data, size, levels, color_key, false,
-                         texture);
+  return LoadTextureFile(*this, GetDevice().GetMemory(), data, size,
+                         {.width = width,
+                          .height = height,
+                          .format = format,
+                          .levels = levels,
+                          .color_key = color_key},
+                         false, texture);
 }
 
 i32 TextureManager::CreateCubeTextureFromFile(
-    u32 data, u32 size, [[maybe_unused]] u32 edge, u32 levels, [[maybe_unused]] u32 usage,
-    [[maybe_unused]] u32 format, [[maybe_unused]] u32 pool, [[maybe_unused]] u32 filter,
-    [[maybe_unused]] u32 mip_filter, u32 color_key, [[maybe_unused]] u32 source_info,
-    [[maybe_unused]] u32 palette, MappedPtr<be_u32> texture) {
-  return LoadTextureFile(*this, GetDevice().GetMemory(), data, size, levels, color_key, true,
-                         texture);
+    u32 data, u32 size, u32 edge, u32 levels, [[maybe_unused]] u32 usage, u32 format,
+    [[maybe_unused]] u32 pool, [[maybe_unused]] u32 filter, [[maybe_unused]] u32 mip_filter,
+    u32 color_key, [[maybe_unused]] u32 source_info, [[maybe_unused]] u32 palette,
+    MappedPtr<be_u32> texture) {
+  return LoadTextureFile(
+      *this, GetDevice().GetMemory(), data, size,
+      {.width = edge, .height = edge, .format = format, .levels = levels, .color_key = color_key},
+      true, texture);
 }
 
 i32 TextureManager::FillTexture(u32 texture, u32 callback, u32 data) {
