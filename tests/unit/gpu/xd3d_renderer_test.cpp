@@ -4076,6 +4076,37 @@ REX_TEST_CASE("an XD3D unlock of a tiled texture reads its texels from the tiled
   CHECK(count_pixels(true) == 0);
 }
 
+REX_TEST_CASE("an XD3D upload keeps 16 bit floats with the exponent 31 finite", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  constexpr rex::u32 kTextureType = 3;
+  const auto count_pixels = [&](rex::u16 value, const xd3d::ShaderBytecode& shader) {
+    SetHostPixelShader(device, shader);
+    const rex::u32 texture = device.GetTextureManager().CreateTexture(
+        1, 1, 1, 1, 0,
+        static_cast<rex::u32>(rex::xenos::TextureFormat::k_16_16_16_16_FLOAT) | kColorSwizzle, 0,
+        kTextureType);
+    REQUIRE(texture != 0);
+    kernel_xd3d::LockedRect rect{};
+    device.GetTextureManager().LockRect(
+        texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
+    REQUIRE(rect.bits != 0);
+    std::array<rex::u16, 4> texel{};
+    texel.fill(value);
+    std::memcpy(device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits), texel.data(),
+                sizeof(texel));
+    device.UnlockDeviceResource(texture, 0, 0);
+    device.GetStateManager().SetTexture(0, texture, 0);
+    return CountTargetPixels(device);
+  };
+  // A comparison with a NaN is false.
+  CHECK(count_pixels(0x7E00, GetDrawShaders().GetBlueTexelShader()) == kTargetPixels);
+  CHECK(count_pixels(0xFE00, GetDrawShaders().GetNegativeTexelShader()) == kTargetPixels);
+}
+
 REX_TEST_CASE("an XD3D texture takes the sign modes and the swizzle that the title sets later",
               "[gpu]") {
   xd3d::RenderDevice device;

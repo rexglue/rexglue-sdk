@@ -301,6 +301,37 @@ u32 GetLockSize(const HostTexture& texture) {
   return layout.tile_offset + layout.slice_pitch * layout.slices * GetLayerCount(texture.info);
 }
 
+bool IsHalfFloatFormat(u32 title_format) {
+  using Format = xenos::TextureFormat;
+  switch (rex::xenos::GetBaseFormat(GetTitleFormat(title_format))) {
+    case Format::k_16_FLOAT:
+    case Format::k_16_16_FLOAT:
+    case Format::k_16_16_16_16_FLOAT:
+    case Format::k_16_EXPAND:
+    case Format::k_16_16_EXPAND:
+    case Format::k_16_16_16_16_EXPAND:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// The exponent 31 of a title is a number and not an infinity or a NaN. The largest number of the
+// host format is the closest one.
+void ClampHalfFloats(std::span<u8> row) {
+  constexpr u16 kSignBit = 0x8000;
+  constexpr u16 kExponentMask = 0x7C00;
+  constexpr u16 kLargest = 0x7BFF;
+  for (size_t i = 0; i + sizeof(u16) <= row.size(); i += sizeof(u16)) {
+    u16 value = 0;
+    std::memcpy(&value, &row[i], sizeof(value));
+    if ((value & kExponentMask) == kExponentMask) {
+      value = static_cast<u16>((value & kSignBit) | kLargest);
+      std::memcpy(&row[i], &value, sizeof(value));
+    }
+  }
+}
+
 bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& texture, u32 level,
                        u32 layer, const u8* data, u32 row_pitch, u32 slice_pitch,
                        xenos::Endian endian, bool packed) {
@@ -318,15 +349,21 @@ bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& textur
     REXGPU_WARN_FIRST(8, "No upload memory for a texture of {} by {}", width, height);
     return false;
   }
-  std::vector<u8> packed_row(packed ? size_t{columns} * GetBlockInfo(texture.title_format).bytes
-                                    : size_t{0});
+  const bool half_floats = IsHalfFloatFormat(texture.title_format);
+  std::vector<u8> title_row(packed ? size_t{columns} * GetBlockInfo(texture.title_format).bytes
+                            : half_floats ? size_t{row_bytes}
+                                          : size_t{0});
   for (u32 z = 0; z < slices; ++z) {
     for (u32 y = 0; y < rows; ++y) {
       u8* output = upload.memory + size_t{z} * staged_slice + size_t{y} * staged_row;
       const u8* source = data + size_t{z} * slice_pitch + size_t{y} * row_pitch;
       if (packed) {
-        rex::xenos::CopySwapBlock(endian, packed_row.data(), source, packed_row.size());
-        ExpandTexels(GetTitleFormat(texture.title_format), packed_row.data(), output, columns);
+        rex::xenos::CopySwapBlock(endian, title_row.data(), source, title_row.size());
+        ExpandTexels(GetTitleFormat(texture.title_format), title_row.data(), output, columns);
+      } else if (half_floats) {
+        rex::xenos::CopySwapBlock(endian, title_row.data(), source, title_row.size());
+        ClampHalfFloats(title_row);
+        std::memcpy(output, title_row.data(), title_row.size());
       } else {
         rex::xenos::CopySwapBlock(endian, output, source, row_bytes);
       }
