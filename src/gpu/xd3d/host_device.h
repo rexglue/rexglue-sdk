@@ -82,6 +82,9 @@ class HostDevice : public NonCopyable {
   u32 GetSupportedSampleCounts() const { return supported_sample_counts_; }
   u32 GetMaxTextureSize() const { return max_texture_size_; }
   bool HasComparisonSampler() const { return comparison_sampler_; }
+  u32 GetMaxAnisotropy() const { return max_anisotropy_; }
+  // True when an anisotropic sampler can have a point mip filter.
+  bool HasAnisotropicPointMip() const { return anisotropic_point_mip_; }
   nri::Device& Get() const { return *device_; }
   nri::Queue& GetQueue() const { return *queue_; }
   const nri::PipelineLayout& GetPipelineLayout() const { return *layout_; }
@@ -144,6 +147,8 @@ class HostDevice : public NonCopyable {
   HostAPI api_ = HostAPI::kVulkan;
   bool geometry_shader_ = false;
   bool comparison_sampler_ = false;
+  bool anisotropic_point_mip_ = false;
+  u32 max_anisotropy_ = 1;
   u32 supported_sample_counts_ = 1;
   u32 max_texture_size_ = 0;
   std::atomic<bool> lost_{false};

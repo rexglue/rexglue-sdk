@@ -699,6 +699,7 @@ class OverrideDrawManager final : public xd3d::DrawManager {
   std::function<void(const xd3d::DrawCallState&)> override_draw;
   std::function<void(std::span<std::byte>)> fill_constants;
   std::function<void(std::span<std::byte>)> override_vertices;
+  std::function<void(rex::u32, const xd3d::SamplerState&)> read_sampler;
 
   void DrawBase(const xd3d::DrawCallState& state) { xd3d::DrawManager::DrawWithState(state); }
 
@@ -715,6 +716,12 @@ class OverrideDrawManager final : public xd3d::DrawManager {
                         rex::u32) override {
     if (override_vertices) {
       override_vertices(vertices);
+    }
+  }
+
+  void OverrideSamplerState(rex::u32 slot, xd3d::SamplerState& sampler) override {
+    if (read_sampler) {
+      read_sampler(slot, sampler);
     }
   }
 
@@ -1492,6 +1499,63 @@ void AllocateDevice(xd3d::RenderDevice& device) {
   REQUIRE(address);
   device.SetDeviceAddress(*address);
 }
+
+// Draws with a mipmapped texture in one slot and reads the sampler of the slot.
+class SamplerReader {
+ public:
+  struct Values {
+    rex::u32 max_anisotropy = 0;
+    rex::u32 index = 0;  // 0 is the fixed linear sampler, which replaces a refused one.
+  };
+
+  explicit SamplerReader(OverrideDrawRenderDevice& device) : device_(device) {
+    constexpr rex::u32 kTextureType = 3;
+    const rex::u32 texture = device.GetTextureManager().CreateTexture(kWidth, kHeight, 1, kLevels,
+                                                                      0, kFormat, 0, kTextureType);
+    REQUIRE(texture != 0);
+    device.GetStateManager().SetTexture(kSlot, texture, 0);
+    device.draw_manager->read_sampler = [this](rex::u32 slot, const xd3d::SamplerState& sampler) {
+      if (slot == kSlot) {
+        values_.max_anisotropy = sampler.max_anisotropy;
+      }
+    };
+    device.draw_manager->fill_constants = [this](std::span<std::byte> constants) {
+      constexpr rex::u32 kSamplerTable = 3;
+      const rex::u32 entry = kSamplerTable * GetDrawShaderCache().GetLayout().texture_slots + kSlot;
+      REQUIRE((entry + 1) * sizeof(rex::u32) <= constants.size());
+      std::memcpy(&values_.index, constants.data() + entry * sizeof(rex::u32),
+                  sizeof(values_.index));
+    };
+  }
+
+  Values Draw(rex::xenos::TextureFilter mag, rex::xenos::TextureFilter min,
+              rex::xenos::TextureFilter mip, rex::xenos::AnisoFilter anisotropy) {
+    auto& words = device_.GetConstants()->texture_fetch[kSlot];
+    rex::xenos::TextureFetch fetch{};
+    fetch.dword_3 = words[3];
+    fetch.dword_4 = words[4];
+    fetch.mag_filter = mag;
+    fetch.min_filter = min;
+    fetch.mip_filter = mip;
+    fetch.aniso_filter = anisotropy;
+    fetch.mip_max_level = kLevels - 1;
+    words[3] = fetch.dword_3;
+    words[4] = fetch.dword_4;
+    CHECK(DrawPositions(device_, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+    return values_;
+  }
+
+ private:
+  static constexpr rex::u32 kSlot = 3;
+  static constexpr rex::u32 kLevels = 3;
+
+  OverrideDrawRenderDevice& device_;
+  Values values_;
+};
+
+constexpr std::array kMipFilters{rex::xenos::TextureFilter::kPoint,
+                                 rex::xenos::TextureFilter::kLinear,
+                                 rex::xenos::TextureFilter::kBaseMap};
 
 }  // namespace
 
@@ -2942,6 +3006,30 @@ REX_TEST_CASE("an XD3D texture stage samples its last texture after a null textu
   CHECK(states.GetTexture(3) == 0);
   CHECK(states.GetHostTexture(3) == texture);
   CHECK(device.GetConstants()->texture_fetch[3][0] == fetch);
+}
+
+REX_TEST_CASE("an anisotropic XD3D texture has a host sampler with each mip filter", "[gpu]") {
+  using rex::xenos::AnisoFilter;
+  using rex::xenos::TextureFilter;
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SamplerReader samplers(device);
+  SetRuntimeSetting("gpu.anisotropic_override", "-1");
+  for (const TextureFilter mip : kMipFilters) {
+    INFO(static_cast<rex::u32>(mip));
+    const auto isotropic =
+        samplers.Draw(TextureFilter::kLinear, TextureFilter::kLinear, mip, AnisoFilter::kDisabled);
+    const auto anisotropic =
+        samplers.Draw(TextureFilter::kLinear, TextureFilter::kLinear, mip, AnisoFilter::kMax41);
+    CHECK(isotropic.max_anisotropy == 1);
+    CHECK(anisotropic.max_anisotropy == 4);
+    CHECK(isotropic.index != 0);
+    CHECK(anisotropic.index != 0);
+    CHECK(anisotropic.index != isotropic.index);
+  }
 }
 
 REX_TEST_CASE("an XD3D indexed draw adds the base vertex to its indices", "[gpu]") {

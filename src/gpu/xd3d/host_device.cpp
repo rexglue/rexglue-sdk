@@ -29,6 +29,7 @@
 #include <vulkan/vulkan.h>
 
 #if REX_PLATFORM_WIN32
+#include <d3d12.h>
 #include <dxgi.h>
 #endif
 
@@ -132,6 +133,15 @@ std::optional<AdapterIdentity> GetD3D12Identity(u32 index) {
   }
   factory->Release();
   return identity;
+}
+
+bool SupportsAnisotropicPointMip(const nri::Device& device) {
+  auto* const native = static_cast<ID3D12Device*>(g_nri.GetDeviceNativeObject(&device));
+  D3D12_FEATURE_DATA_D3D12_OPTIONS19 options{};
+  return native != nullptr &&
+         SUCCEEDED(native->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS19, &options,
+                                               sizeof(options))) &&
+         options.AnisoFilterWithPointMipSupported != FALSE;
 }
 #endif
 
@@ -435,6 +445,13 @@ Result<void> HostDevice::CreateDevice(i32 adapter, bool validation) {
   const nri::DeviceDesc& info = g_nri.GetDeviceDesc(*device);
   geometry_shader_ = info.features.geometryShader;
   max_texture_size_ = info.dimensions.texture2DMaxDim;
+  max_anisotropy_ = static_cast<u32>(std::clamp(info.other.samplerAnisotropyMax, 1.0f, 16.0f));
+  anisotropic_point_mip_ = IsVulkan();
+#if REX_PLATFORM_WIN32
+  if (!IsVulkan()) {
+    anisotropic_point_mip_ = SupportsAnisotropicPointMip(*device);
+  }
+#endif
   comparison_sampler_ =
       !IsVulkan() || info.pipelineLayout.descriptorSetMaxNum >= kComparisonDescriptorSets;
   supported_sample_counts_ = 0xF;

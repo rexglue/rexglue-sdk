@@ -1283,10 +1283,15 @@ u32 TextureManager::Impl::GetSamplerSlot(const SamplerState& sampler) const {
   desc.filters.mip = base_map ? nri::Filter::NEAREST : filter(sampler.mip_filter);
   const bool linear =
       desc.filters.min == nri::Filter::LINEAR && desc.filters.mag == nri::Filter::LINEAR;
-  desc.anisotropy = static_cast<u8>(linear ? std::clamp(sampler.max_anisotropy, 1u, 16u) : 1u);
+  desc.anisotropy = static_cast<u8>(
+      linear ? std::clamp(sampler.max_anisotropy, 1u, render.host.GetMaxAnisotropy()) : 1u);
+  const bool anisotropic = desc.anisotropy > 1;
+  if (anisotropic && !render.host.HasAnisotropicPointMip()) {
+    desc.filters.mip = nri::Filter::LINEAR;
+  }
   desc.mipBias = sampler.lod_bias;
   desc.mipMin = sampler.min_lod;
-  desc.mipMax = base_map ? sampler.min_lod + 0.25f : sampler.max_lod;
+  desc.mipMax = base_map ? sampler.min_lod + (anisotropic ? 0.0f : 0.25f) : sampler.max_lod;
   const bool border = desc.addressModes.u == nri::AddressMode::CLAMP_TO_BORDER ||
                       desc.addressModes.v == nri::AddressMode::CLAMP_TO_BORDER ||
                       desc.addressModes.w == nri::AddressMode::CLAMP_TO_BORDER;
