@@ -290,10 +290,6 @@ u8 GetSampleMask(const HostTexture& target, u32 multisample_mask) {
   return static_cast<u8>(host_samples);
 }
 
-u32 GetIndexCapacity(size_t bytes, bool wide) {
-  return static_cast<u32>(bytes / (wide ? 4u : 2u));
-}
-
 void ReadIndices(std::span<const std::byte> memory, const BufferEncoding& encoding, size_t start,
                  std::vector<u16>& short_indices, std::span<u32> indices) {
   if (encoding.index_32bit) {
@@ -399,6 +395,7 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
   u64 index_submit = 0;
   BufferManager::Impl::Binding index_data;
   std::span<const std::byte> index_memory;
+  bool upload_indices = !call.indices.empty();
   if (call.indexed) {
     if (call.indices.empty()) {
       index_submit = rs.frames.GetSubmitValue();
@@ -409,11 +406,9 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
       index_memory = call.indices;
     }
     const bool wide = encoding.index_32bit;
-    const size_t index_bytes = call.indices.empty() ? index_data.size : index_memory.size();
-    if ((call.indices.empty() && index_data.buffer.buffer == nullptr) ||
-        u64{call.start} + call.count > GetIndexCapacity(index_bytes, wide)) {
-      REXGPU_WARN_FIRST(1, "a draw reads past its index buffer and is skipped");
-      return false;
+    const u64 end = (u64{call.start} + call.count) * (wide ? sizeof(u32) : sizeof(u16));
+    if (call.indices.empty()) {
+      upload_indices = end > index_data.size;
     }
     const u32 all_ones = wide ? kIndexMask : 0xFFFFu;
     reset_enabled = mode.multi_prim_ib_ena != 0;
@@ -421,6 +416,15 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     // The cut value of the pipelines is that of 16 bit indices.
     if (reset_enabled && (reset_index != all_ones || (wide && IsStripType(primitive)))) {
       convert = true;
+    }
+    if (convert || upload_indices) {
+      if (call.indices.empty()) {
+        index_memory = buffers.GetIndexMemory(states.indices, end);
+      }
+      if (index_memory.size() < end) {
+        REXGPU_WARN_FIRST(1, "a draw with unreadable indices is skipped");
+        return false;
+      }
     }
   }
   if (convert) {
@@ -432,14 +436,6 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
   u32 pattern_count = 0;
   const bool provoking_last = mode.provoking_vtx_last != 0;
   if (convert && call.indexed) {
-    if (call.indices.empty()) {
-      index_memory = buffers.GetIndexMemory(states.indices);
-      if (u64{call.start} + call.count >
-          GetIndexCapacity(index_memory.size(), encoding.index_32bit)) {
-        REXGPU_WARN_FIRST(1, "a draw with indices that are not readable is skipped");
-        return false;
-      }
-    }
     draws->indices.resize(call.count);
     ReadIndices(index_memory, encoding, call.start, draws->short_indices, draws->indices);
     const std::span<const u32> source(draws->indices);
@@ -510,13 +506,18 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     }
     CopySwappedWords(reinterpret_cast<std::byte*>(draw.vertices.memory), call.vertices);
   }
-  if (!call.indices.empty() && !convert) {
+  u32 first_index = call.start;
+  if (upload_indices && !convert) {
+    // A pair of 16 bit indices stays together, the byte order can exchange the two.
+    first_index = encoding.index_32bit ? 0 : call.start % 2;
+    const std::span<const std::byte> data = index_memory.subspan(
+        size_t{call.start - first_index} * (encoding.index_32bit ? sizeof(u32) : sizeof(u16)));
     const UploadAllocation allocation =
-        rs.frames.Allocate(static_cast<u32>(call.indices.size()), sizeof(u32));
+        rs.frames.Allocate(static_cast<u32>(data.size()), sizeof(u32));
     if (allocation.memory == nullptr) {
       return false;
     }
-    CopyBufferData(encoding, allocation.memory, call.indices);
+    CopyBufferData(encoding, allocation.memory, data);
     index_data.buffer = allocation.buffer;
   }
   if (pattern != nullptr) {
@@ -535,11 +536,11 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     draw.index_count = count;
   } else if (call.indexed) {
     draw.indices = index_data.buffer;
-    draw.index_header = call.indices.empty() ? states.indices : 0;
+    draw.index_header = upload_indices ? 0 : states.indices;
     draw.index_submit = index_submit;
     draw.index_type = encoding.index_32bit ? nri::IndexType::UINT32 : nri::IndexType::UINT16;
     draw.index_count = call.count;
-    draw.first_index = call.start;
+    draw.first_index = first_index;
   }
   xenos::reg::PA_CL_VTE_CNTL vte{};
   vte.value = registers->vertex_transform_control;

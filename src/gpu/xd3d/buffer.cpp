@@ -269,7 +269,7 @@ bool ReadHeader(const kernel::GuestMemory& memory, u32 header, BufferResource& r
                                                : words->address & kVertexFetchAddressMask;
   result.size =
       result.is_index_buffer ? static_cast<u32>(words->size) : words->size & kVertexFetchSizeMask;
-  return result.data_address != 0 && result.size != 0;
+  return result.data_address != 0;
 }
 
 void DestroySeparateBuffer(FrameRing& frames, BufferManagerData::UploadedRange& range) {
@@ -359,7 +359,7 @@ BufferRange UseBlock(HostDevice& host, FrameRing& frames, BufferManagerData& man
     REXGPU_WARN_FIRST(8,
                       "The buffer at {:08X} of {} bytes extends past the end of its memory block",
                       buffer.data_address, buffer.size);
-    return {};
+    return {.encoding = buffer.encoding};
   }
   if (block.buffer == nullptr) {
     block.buffer =
@@ -368,7 +368,7 @@ BufferRange UseBlock(HostDevice& host, FrameRing& frames, BufferManagerData& man
                                  nri::BufferUsageBits::SHADER_RESOURCE,
                              StaticLocation(host), "memory block", block.vertex_buffer_slot);
     if (block.buffer == nullptr) {
-      return {};
+      return {.encoding = buffer.encoding};
     }
   }
   BufferManagerData::UploadedRange& range = block.ranges[offset];
@@ -413,6 +413,9 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
   BufferResource current;
   if (header == 0 || !ReadHeader(memory, header, current)) {
     return {};
+  }
+  if (current.size == 0) {
+    return {.encoding = current.encoding};
   }
   if (const auto block = FindBlock(manager_data, current.data_address);
       block != manager_data.blocks.end()) {
@@ -532,17 +535,20 @@ BufferManager::Impl::Binding BufferManager::Impl::GetIndexBinding(u32 header,
           .address = range.address};
 }
 
-std::span<const std::byte> BufferManager::Impl::GetIndexMemory(u32 header) const {
+std::span<const std::byte> BufferManager::Impl::GetIndexMemory(u32 header, u64 size) const {
   auto& render = owner.GetRenderDevice().GetImpl();
   const kernel::GuestMemory& memory = owner.GetDevice().GetMemory();
   BufferResource current;
   if (const BufferResource* registered = render.FindBuffer(header)) {
     current.data_address = registered->data_address;
-    current.size = registered->size;
   } else if (!ReadHeader(memory, header, current)) {
     return {};
   }
-  const auto data = memory.GetReadOnlySpan(current.data_address, current.size);
+  const u64 whole_words = rex::RoundUpPow2(size, u64{sizeof(u32)});
+  if (whole_words > UINT32_MAX) {
+    return {};
+  }
+  const auto data = memory.GetReadOnlySpan(current.data_address, static_cast<u32>(whole_words));
   return data ? *data : std::span<const std::byte>{};
 }
 
