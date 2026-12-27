@@ -149,10 +149,10 @@ void TextureManager::Impl::PrepareForRendering(HostTexture& target, bool replace
   auto& render = owner.GetRenderDevice().GetImpl();
   // GetAttachment can create the texture again at the resolution scale.
   GetAttachment(target);
-  replaces_content = replaces_content && target.info.levels == 1 && !target.volume &&
-                     GetLayerCount(target.info) == 1;
+  replaces_content = replaces_content && target.attachment != nullptr && target.info.levels == 1 &&
+                     !target.volume && GetLayerCount(target.info) == 1;
   if (target.resolve_source != nullptr) {
-    if (replaces_content) {
+    if (replaces_content && target.resolve_destinations.empty()) {
       std::erase(target.resolve_source->resolve_destinations, &target);
       target.resolve_source = nullptr;
       render.texture_generation.fetch_add(1, std::memory_order_relaxed);
@@ -187,6 +187,7 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
   auto& render = owner.GetRenderDevice().GetImpl();
   std::erase(source->resolve_destinations, &destination);
   destination.resolve_source = nullptr;
+  CopyPendingResolve(*source);
   if (source->content_undefined && source->texture != nullptr && render.IsRunning()) {
     CopyEDRAMContent(*source);
   }

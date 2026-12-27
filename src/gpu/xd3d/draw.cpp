@@ -595,7 +595,10 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
         draws->prepared_textures != sampled) {
       for (HostTexture* texture : sampled) {
         if (texture != nullptr) {
-          textures.PrepareForSampling(*textures.GetSampleSource(*texture));
+          HostTexture& source = *textures.GetSampleSource(*texture);
+          textures.PrepareForSampling(source);
+          // A clear that waits for its pass leaves the texture in the layout of a target.
+          list->Transition(source.texture.get(), source.state, kStateShaderRead);
         }
       }
       draws->prepared_textures = sampled;
@@ -877,15 +880,26 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
   TextureManager::Impl& textures = render_device.GetTextureManager().GetImpl();
   std::array<Attachment, kernel::xd3d::kRenderTargetCount> colors{};
   Attachment depth;
+  // On Vulkan, the pass ends at the smallest bound target.
   const HostTexture& first = *targets.GetFirstTarget();
-  const auto covers = [&areas, &first](const HostTexture& target) {
-    const i32 width = static_cast<i32>(target.title_width);
-    const i32 height = static_cast<i32>(target.title_height);
-    if (areas.empty()) {
-      return target.title_width <= first.title_width && target.title_height <= first.title_height;
+  Size pass_size{first.title_width, first.title_height};
+  const auto limit_pass = [&pass_size](const HostTexture& target) {
+    pass_size.width = std::min(pass_size.width, target.title_width);
+    pass_size.height = std::min(pass_size.height, target.title_height);
+  };
+  for (u32 i = 0; i < targets.color_count; ++i) {
+    limit_pass(*targets.colors[i]);
+  }
+  if (targets.depth != nullptr) {
+    limit_pass(*targets.depth);
+  }
+  const auto covers = [&areas, &pass_size](const HostTexture& target) {
+    if (target.title_width > pass_size.width || target.title_height > pass_size.height) {
+      return false;
     }
-    return areas.size() == 1 && areas[0].left <= 0 && areas[0].top <= 0 &&
-           areas[0].right >= width && areas[0].bottom >= height;
+    return areas.empty() || (areas.size() == 1 && areas[0].left <= 0 && areas[0].top <= 0 &&
+                             areas[0].right >= static_cast<i32>(target.title_width) &&
+                             areas[0].bottom >= static_cast<i32>(target.title_height));
   };
   bool covers_all = true;
   for (u32 i = 0; i < targets.color_count; ++i) {
@@ -967,6 +981,8 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
     }
     list->ClearRects(std::span<const nri::ClearAttachmentDesc>(clears.data(), clear_count), host);
   }
+  // The clear changes the layout of its targets when the next pass begins.
+  ResetPreparedTextures();
   drew_since_swap = true;
   last_target = targets.color_count != 0 ? targets.colors[0] : last_target;
 }

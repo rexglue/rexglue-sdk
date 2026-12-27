@@ -1084,6 +1084,8 @@ rex::u32 CreateFilledTexture(xd3d::RenderDevice& device, rex::u32 format, rex::u
 constexpr rex::u32 kColorFormat = kFormat | kColorSwizzle;
 
 using Color = std::array<rex::f32, 4>;
+constexpr Color kNoColor{0.0f, 0.0f, 0.0f, 0.0f};
+constexpr Color kRed{1.0f, 0.0f, 0.0f, 1.0f};
 constexpr Color kGreen{0.0f, 1.0f, 0.0f, 1.0f};
 constexpr rex::u32 kRedClear = 0xFFFF0000;
 constexpr rex::u32 kGreenClear = 0xFF00FF00;
@@ -3426,6 +3428,64 @@ REX_TEST_CASE("a draw reads an unchanged XD3D resolve without a copy", "[gpu]") 
   ClearSurface(device, surface, kRedClear);
   CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
   CHECK(copies == 1);
+}
+
+REX_TEST_CASE("an XD3D resolve to a texture with another view of its texels is copied", "[gpu]") {
+  FrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  const int& copies = device.texture_manager->resolve_copies;
+  constexpr rex::u32 kGammaColors = 0x3Fu << 9;
+  constexpr rex::u32 kReversedSwizzle = 0x60Au << 18;
+  const auto create = [&](rex::u32 format) {
+    const rex::u32 surface =
+        device.GetTextureManager().CreateSurface(kWidth, kHeight, format, 0, 0);
+    REQUIRE(surface != 0);
+    ClearSurface(device, surface, kGreenClear);
+    return surface;
+  };
+
+  SECTION("another component order") {
+    CHECK(texels.CountResolved(create(kColorFormat), kGreen, kWidth, kHeight,
+                               kFormat | kReversedSwizzle) == kTargetPixels);
+    CHECK(copies == 1);
+  }
+  SECTION("the first resolve of a gamma surface") {
+    const rex::u32 surface = create(kColorFormat | kGammaColors);
+    const rex::u32 texture = texels.CreateTexture(kWidth, kHeight);
+    ResolveTarget(device, texture);
+    CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
+    CHECK(copies == 1);
+    device.GetStateManager().SetRenderTarget(0, surface);
+    ResolveTarget(device, texture);
+    CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
+    CHECK(copies == 1);
+  }
+}
+
+REX_TEST_CASE("XD3D surfaces at one EDRAM base keep the picture that was drawn to them", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  const rex::u32 first = CreateSurfaceAt(device, 0, kWidth, kHeight);
+  const rex::u32 second = CreateSurfaceAt(device, 0, kWidth, kHeight);
+  ClearSurface(device, first, kGreenClear);
+  const rex::u32 resolved = texels.CreateTexture(kWidth, kHeight);
+  ResolveTarget(device, resolved);
+  ClearSurface(device, second, kRedClear);
+  CHECK(texels.Count(resolved, kGreen, kWidth, kHeight) == kTargetPixels);
+  CHECK(texels.CountResolved(first, kGreen, kWidth, kHeight) == kTargetPixels);
+  CHECK(texels.CountResolved(second, kRed, kWidth, kHeight) == kTargetPixels);
+
+  // A surface of another size at the base replaces the content of a released one.
+  device.ReleaseResource(second);
+  ClearSurface(device, CreateSurfaceAt(device, 0, kWidth, 2 * kHeight), kGreenClear);
+  const rex::u32 third = CreateSurfaceAt(device, 0, kWidth, kHeight);
+  CHECK(texels.CountResolved(third, kNoColor, kWidth, kHeight) == kTargetPixels);
 }
 
 REX_TEST_CASE("the XD3D renderer counts the references of its device", "[gpu]") {
