@@ -1621,6 +1621,10 @@ REX_TEST_CASE("alpha to coverage replaces the alpha test of samples that the set
   PrepareDraws(device);
   kernel_xd3d::DeviceRegisters* registers = device.GetRegisters();
   registers->color_mask = 0x7;
+  rex::xenos::reg::RB_BLENDCONTROL blend{};
+  blend.color_srcblend = rex::xenos::BlendFactor::kOne;
+  blend.alpha_srcblend = rex::xenos::BlendFactor::kOne;
+  registers->blend_control0 = blend.value;
   rex::xenos::reg::RB_DEPTHCONTROL depth{};
   depth.z_enable = 1;
   depth.z_write_enable = 1;

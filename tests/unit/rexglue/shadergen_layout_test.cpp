@@ -1269,7 +1269,7 @@ REX_TEST_CASE("A shared constant of a file with the base xd3d is added to the ta
               "[rexglue][shadergen]") {
   auto layout = rexglue::cli::ParseShaderBindingLayout(
       "base = \"xd3d\"\n"
-      "[[shared_constant]]\nname = \"g_Scale\"\ntype = \"float\"\noffset = 2512\n");
+      "[[shared_constant]]\nname = \"g_Scale\"\ntype = \"float\"\noffset = 2520\n");
   REQUIRE(layout);
   const auto base = rex::xenos::MakeXD3DLayout();
   REQUIRE(layout->shared_constants.size() == base.shared_constants.size() + 1);
@@ -1286,7 +1286,7 @@ REX_TEST_CASE("A shared constant of a file with the base xd3d cannot take a name
               "[rexglue][shadergen]") {
   auto named = rexglue::cli::ParseShaderBindingLayout(
       "base = \"xd3d\"\n"
-      "[[shared_constant]]\nname = \"g_PointSize\"\ntype = \"uint\"\noffset = 2512\n");
+      "[[shared_constant]]\nname = \"g_PointSize\"\ntype = \"uint\"\noffset = 2520\n");
   REQUIRE_FALSE(named);
   CHECK(Mentions(named.error().message,
                  "[[shared_constant]] number 1: the renderer of the SDK fills the shared constant "
