@@ -674,7 +674,8 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
    */
   virtual void OverrideSamplerState(u32 slot, SamplerState& sampler);
   /**
-   * Fills the constants that the project added to its shader layout. Called for each draw. The
+   * Fills the constants that the project added to its shader layout. Called for each draw. A draw
+   * of title shaders that writes to no target skips the call while no occlusion query runs. The
    * renderer filled its own constants before the call. The targets are not bound yet, so the
    * function can call GetTextureIndex and DrawFullscreenPass.
    *

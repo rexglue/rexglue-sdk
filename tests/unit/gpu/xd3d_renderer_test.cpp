@@ -4421,6 +4421,43 @@ REX_TEST_CASE("a draw reads an unchanged XD3D resolve without a copy", "[gpu]") 
   CHECK(copies == 1);
 }
 
+REX_TEST_CASE("a project uses the textures of an XD3D draw while it fills the constants", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const rex::u32 surface = textures.CreateSurface(kWidth, kHeight, kColorFormat, 0, 0);
+  REQUIRE(surface != 0);
+  const rex::u32 texture = texels.CreateTexture(kWidth, kHeight);
+  ClearSurface(device, surface, kGreenClear);
+  ResolveTarget(device, texture);
+  xd3d::HostTexture* source = textures.GetHostTexture(surface);
+  xd3d::HostTexture* resolved = textures.GetHostTexture(texture);
+  REQUIRE(source);
+  REQUIRE(resolved);
+
+  SECTION("the index of a resolved texture") {
+    device.draw_manager->fill_constants = [&](std::span<std::byte>) {
+      CHECK(textures.GetTextureIndex(*resolved, xd3d::TextureDimension::k2D) != 0);
+    };
+    CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
+  }
+  SECTION("new content of the resolved surface") {
+    device.draw_manager->fill_constants = [&](std::span<std::byte>) {
+      textures.ClearTexture(*source, {1.0f, 0.0f, 0.0f, 1.0f});
+    };
+    CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
+  }
+  SECTION("new content of the resolved texture") {
+    device.draw_manager->fill_constants = [&](std::span<std::byte>) {
+      textures.ClearTexture(*resolved, {1.0f, 0.0f, 0.0f, 1.0f});
+    };
+    CHECK(texels.Count(texture, kRed, kWidth, kHeight) == kTargetPixels);
+  }
+}
+
 REX_TEST_CASE("an XD3D resolve of a smaller surface keeps the rest of the last resolve", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

@@ -315,8 +315,34 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
     texture_slots =
         FindTextureSlots(device.GetShaderCache(), state.vertex_shader, state.pixel_shader);
   }
-  const u32 fetch_slots = std::min(table_slots, kSharedTableSlots);
-  for (u32 slot = 0; slot < std::min(fetch_slots, kernel::xd3d::kTextureCount); ++slot) {
+  const auto find_indices = [&textures, &texture_slots](HostTexture& texture, u32 slot) {
+    std::array<u32, 3> indices{kNull2DSlot, kNull3DSlot, kNullCubeSlot};
+    // The shader applies the gamma curve to a fetch constant slot.
+    const bool linear = ((texture_slots.fetch_constant >> slot) & 1) == 0;
+    const auto has_dimension = [&texture](TextureDimension dimension) {
+      return texture.info.dimension == dimension ||
+             texture.dimension_textures[static_cast<size_t>(dimension)] != nullptr;
+    };
+    if (has_dimension(TextureDimension::k2D)) {
+      indices[kTable2D] = textures.GetTextureSlot(texture, TextureDimension::k2D, linear);
+    }
+    if (has_dimension(TextureDimension::k3D)) {
+      indices[kTable3D] = textures.GetTextureSlot(texture, TextureDimension::k3D, linear);
+    } else if (has_dimension(TextureDimension::k2DArray)) {
+      indices[kTable3D] = textures.GetTextureSlot(texture, TextureDimension::k2DArray, linear);
+    }
+    if (has_dimension(TextureDimension::kCube)) {
+      indices[kTableCube] = textures.GetTextureSlot(texture, TextureDimension::kCube, linear);
+    } else if (((texture_slots.cube >> slot) & 1) != 0) {
+      REXGPU_WARN_FIRST(4,
+                        "The {}x{} texture 0x{:08X} in slot {} has no cube, which the shader "
+                        "reads, and the fetch returns 0",
+                        texture.title_width, texture.title_height, texture.title_address, slot);
+    }
+    return indices;
+  };
+  const u32 used_slots = std::min({table_slots, kSharedTableSlots, kernel::xd3d::kTextureCount});
+  for (u32 slot = 0; slot < used_slots; ++slot) {
     xenos::TextureFetch fetch{};
     u32* const words = &fetch.dword_0;
     for (u32 i = 0; i < 6; ++i) {
@@ -335,31 +361,10 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
     put_null(slot);
     if (texture != nullptr) {
       const bool fetch_constant_slot = ((texture_slots.fetch_constant >> slot) & 1) != 0;
-      // The shader applies the gamma curve to a fetch constant slot.
-      const bool linear = !fetch_constant_slot;
-      const auto has_dimension = [texture](TextureDimension dimension) {
-        return texture->info.dimension == dimension ||
-               texture->dimension_textures[static_cast<size_t>(dimension)] != nullptr;
-      };
-      if (has_dimension(TextureDimension::k2D)) {
-        put_index(kTable2D, slot, textures.GetTextureSlot(*texture, TextureDimension::k2D, linear));
-      }
-      if (has_dimension(TextureDimension::k3D)) {
-        put_index(kTable3D, slot, textures.GetTextureSlot(*texture, TextureDimension::k3D, linear));
-      } else if (has_dimension(TextureDimension::k2DArray)) {
-        put_index(kTable3D, slot,
-                  textures.GetTextureSlot(*texture, TextureDimension::k2DArray, linear));
-      }
-      if (has_dimension(TextureDimension::kCube)) {
-        put_index(kTableCube, slot,
-                  textures.GetTextureSlot(*texture, TextureDimension::kCube, linear));
-      } else if (((texture_slots.cube >> slot) & 1) != 0) {
-        REXGPU_WARN_FIRST(4,
-                          "The {}x{} texture 0x{:08X} in slot {} has no cube, which the shader "
-                          "reads, and the fetch returns 0",
-                          texture->title_width, texture->title_height, texture->title_address,
-                          slot);
-      }
+      const std::array<u32, 3> indices = find_indices(*texture, slot);
+      put_index(kTable2D, slot, indices[kTable2D]);
+      put_index(kTable3D, slot, indices[kTable3D]);
+      put_index(kTableCube, slot, indices[kTableCube]);
 
       const u32 last_level = std::max(texture->info.levels, 1u) - 1;
       u32 min_level = std::max<u32>(fetch.mip_min_level, states.max_mip_levels[slot].value_or(0));
@@ -562,7 +567,25 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
 
   std::vector<std::byte>& filled = manager_data.project_constants;
   filled = block;
+  const u64 texture_generation = rs.texture_generation.load(std::memory_order_relaxed);
   owner.FillSharedConstants(filled);
+  // The project can finish a pending resolve, whose source the renderer selected for a slot.
+  if (rs.texture_generation.load(std::memory_order_relaxed) != texture_generation) {
+    for (u32 slot = 0; slot < used_slots; ++slot) {
+      HostTexture* texture = states.GetTexture(slot);
+      if (texture == nullptr || texture != manager_data.samplers[slot].texture) {
+        continue;
+      }
+      const std::array<u32, 3> indices = find_indices(*texture, slot);
+      for (u32 table = 0; table < indices.size(); ++table) {
+        const u32 offset = (table * table_slots + slot) * static_cast<u32>(sizeof(u32));
+        if (u64{offset} + sizeof(u32) <= filled.size() &&
+            std::memcmp(filled.data() + offset, block.data() + offset, sizeof(u32)) == 0) {
+          WriteConstant(filled, offset, indices[table]);
+        }
+      }
+    }
+  }
 
   const u64 list_number = rs.frames.GetListNumber();
   if (!rs.frames.IsOpen()) {
