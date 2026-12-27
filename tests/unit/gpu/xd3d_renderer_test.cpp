@@ -248,6 +248,7 @@ class DrawShaders {
     constexpr rex::u64 kFarVertexHash = 6;
     constexpr rex::u64 kNaNConstantHash = 7;
     constexpr rex::u64 kEqualTexelHash = 8;
+    constexpr rex::u64 kFullscreenVertexHash = 9;
     const rex::test::TempFolder work{"rex_xd3d_shaders_"};
     rexglue::cli::BuildInput input;
     input.layout = layout_;
@@ -339,6 +340,14 @@ float4 main(float4 position : SV_Position) : SV_Target0
          .name = "far_vertex",
          .type = ShaderContainerType::kVertex,
          .text = "#define VERTEX_DEPTH 2.0\n" + vertex_text},
+        {.hash = kFullscreenVertexHash,
+         .name = "fullscreen_vertex",
+         .type = ShaderContainerType::kVertex,
+         .text = "float4 main(uint index : SV_VertexID) : SV_Position\n"
+                 "{\n"
+                 "    float2 corner = float2((index << 1) & 2, index & 2);\n"
+                 "    return float4(corner * 2.0 - 1.0, 0.0, 1.0);\n"
+                 "}\n"},
         {.hash = kPixelHash,
          .name = "pixel",
          .type = ShaderContainerType::kPixel,
@@ -392,14 +401,15 @@ float4 main(float4 position : SV_Position) : SV_Target0
       if (shader.is_geometry_shader) {
         cached.push_back(std::move(shader));
       } else {
-        (shader.hash == kVertexHash           ? vertex_
-         : shader.hash == kFarVertexHash      ? far_vertex_
-         : shader.hash == kPixelHash          ? pixel_
-         : shader.hash == kBlueTexelHash      ? blue_texel_
-         : shader.hash == kSecondRowTexelHash ? second_row_texel_
-         : shader.hash == kNaNConstantHash    ? nan_constant_
-         : shader.hash == kNegativeTexelHash  ? negative_texel_
-                                              : equal_texel_) = std::move(shader);
+        (shader.hash == kVertexHash             ? vertex_
+         : shader.hash == kFarVertexHash        ? far_vertex_
+         : shader.hash == kFullscreenVertexHash ? fullscreen_vertex_
+         : shader.hash == kPixelHash            ? pixel_
+         : shader.hash == kBlueTexelHash        ? blue_texel_
+         : shader.hash == kSecondRowTexelHash   ? second_row_texel_
+         : shader.hash == kNaNConstantHash      ? nan_constant_
+         : shader.hash == kNegativeTexelHash    ? negative_texel_
+                                                : equal_texel_) = std::move(shader);
       }
     }
     for (const bool vertex : {true, false}) {
@@ -450,6 +460,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
   xd3d::ShaderBytecode GetFarVertexShader() const {
     return {.d3d12 = far_vertex_.dxil, .vulkan = far_vertex_.spirv};
   }
+  /** Covers the target of a full screen pass with one triangle. */
+  xd3d::ShaderBytecode GetFullscreenVertexShader() const {
+    return {.d3d12 = fullscreen_vertex_.dxil, .vulkan = fullscreen_vertex_.spirv};
+  }
   xd3d::ShaderBytecode GetPixelShader() const {
     return {.d3d12 = pixel_.dxil, .vulkan = pixel_.spirv};
   }
@@ -486,6 +500,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
   rexglue::cli::CompiledShader pixel_;
   rexglue::cli::CompiledShader negative_texel_;
   rexglue::cli::CompiledShader blue_texel_;
+  rexglue::cli::CompiledShader fullscreen_vertex_;
   rexglue::cli::CompiledShader equal_texel_;
   rexglue::cli::CompiledShader second_row_texel_;
   rexglue::cli::CompiledShader nan_constant_;
@@ -1896,7 +1911,9 @@ REX_TEST_CASE("an XD3D swap without an interval waits until the window takes its
   present.SetPresentationInterval(kImmediate);
   BindTarget(device);
   rex::gpu::IGraphicsDriver* driver = renderer.GetDriver();
-  REQUIRE(driver->SetSurface(window.Get()));
+  if (!driver->SetSurface(window.Get())) {
+    SKIP("the graphics adapter cannot present to a window");
+  }
   driver->ResizeSurface(TestWindow::kSize, TestWindow::kSize);
   REQUIRE(driver->BeginPresent());
   driver->EndPresent();
@@ -2602,6 +2619,10 @@ REX_TEST_CASE("an XD3D resolve reads the samples that its flags select", "[gpu]"
   REQUIRE(GetInfo(device, surface).sample_count == 4);
   states.SetRenderTarget(0, surface);
   device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFF000000, 1.0, 0, 0);
+  rex::xenos::reg::RB_BLENDCONTROL blend{};
+  blend.color_srcblend = rex::xenos::BlendFactor::kOne;
+  blend.alpha_srcblend = rex::xenos::BlendFactor::kOne;
+  device.GetRegisters()->blend_control0 = blend.value;
   // The left half of the first column, which holds two samples of each pixel.
   constexpr rex::f32 kRight = -1.0f + 2.0f * 0.5f / static_cast<rex::f32>(kWidth);
   CHECK(DrawPositions(
@@ -3918,6 +3939,7 @@ REX_TEST_CASE("an XD3D draw keeps its state after a full screen pass and a resol
   const std::array<rex::f32, 4> constants{kHalfPixel, kHalfPixel, kHalfPixel, kHalfPixel};
   xd3d::FullscreenPass pass;
   pass.pixel = GetDrawShaders().GetPixelShader();
+  pass.vertex = GetDrawShaders().GetFullscreenVertexShader();
   pass.target = pass_target;
   pass.constants = std::as_bytes(std::span(constants));
   CHECK(device.GetDrawManager().DrawFullscreenPass(pass));
