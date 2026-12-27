@@ -129,7 +129,8 @@ struct BuildOutput {
 /**
  * Compiles every shader for every target, two processes for each object, in parallel across the
  * objects. The DXIL and SPIR-V targets run dxc and the Metal target runs Apple's Metal compiler and
- * then metallib. A tool that no target needs is not searched for. A shader with the alpha test
+ * then metallib, with the texture types of the Metal library precompiled once for each list of
+ * arguments. A tool that no target needs is not searched for. A shader with the alpha test
  * variants has two objects for each target, the second compiled with REX_NO_ALPHA_TEST defined.
  * The count of processes at one time is the count of hardware threads.
  *

@@ -64,6 +64,11 @@ struct MetalRequest {
   std::filesystem::path library;
   /** The file the compiler writes the included files to (-MF). */
   std::filesystem::path dependencies;
+  /**
+   * A file of PrecompileMetalTypes that the compiler loads before the shader file, or empty. Its
+   * arguments are the ones of this request.
+   */
+  std::filesystem::path precompiled;
 };
 
 /** What one compile produced. */
@@ -78,12 +83,32 @@ struct MetalOutput {
 };
 
 /**
+ * Precompiles a header that holds the texture types of the Metal library, the largest share of the
+ * time a shader file of the reference header takes to compile. A compile that loads the file gives
+ * the same library as one without it.
+ *
+ * The header is written next to the output with the extension .h.
+ *
+ * @param tool The compiler.
+ * @param arguments The arguments of the compiles that load the file. A compile with other
+ *        arguments cannot load it.
+ * @param output The precompiled file to write.
+ * @param timeout The longest the compiler may run.
+ * @return True when the file was written.
+ */
+[[nodiscard]] bool PrecompileMetalTypes(const MetalTool& tool,
+                                        const std::vector<std::string>& arguments,
+                                        const std::filesystem::path& output,
+                                        std::chrono::milliseconds timeout);
+
+/**
  * Compiles one file to AIR and puts the AIR file in a Metal library, one process each. The compiler
  * and metallib are started by their paths, without xcrun.
  *
  * The folder of the source file is replaced in the names the compiler stores, so the same source
  * gives the same library in any folder. A process that crashes, times out or exits with a status
- * other than 0 fails the compile, and the diagnostics name which.
+ * other than 0 fails the compile, and the diagnostics name which. A compile that fails with a
+ * precompiled file runs again without it.
  *
  * @param tool The compiler.
  * @param request The file, the arguments and the output files.

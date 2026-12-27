@@ -15,6 +15,8 @@
 #include <chrono>
 #include <format>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <optional>
 #include <string_view>
 #include <thread>
@@ -248,7 +250,8 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
   const fs::path source_folder = work.GetPath() / "source";
   const fs::path header_folder = work.GetPath() / "header";
   const fs::path object_folder = work.GetPath() / "object";
-  for (const fs::path& folder : {source_folder, header_folder, object_folder}) {
+  const fs::path precompiled_folder = work.GetPath() / "precompiled";
+  for (const fs::path& folder : {source_folder, header_folder, object_folder, precompiled_folder}) {
     fs::create_directories(folder, error);
   }
 
@@ -287,6 +290,22 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
   std::vector<Slot> slots(jobs.size());
   std::atomic<size_t> next{0};
 
+  // The precompiled Metal types of each list of arguments, empty where the compiler made none.
+  std::mutex precompiled_mutex;
+  std::map<std::vector<std::string>, fs::path> precompiled_files;
+  const auto get_precompiled = [&](const std::vector<std::string>& arguments) {
+    const std::lock_guard<std::mutex> lock(precompiled_mutex);
+    const auto [at, inserted] = precompiled_files.try_emplace(arguments);
+    if (inserted) {
+      const fs::path file =
+          precompiled_folder / std::format("types.{}.pch", precompiled_files.size());
+      if (PrecompileMetalTypes(*metal, arguments, file, kCompileTimeout)) {
+        at->second = file;
+      }
+    }
+    return at->second;
+  };
+
   const auto work_loop = [&] {
     for (;;) {
       const size_t index = next.fetch_add(1);
@@ -312,6 +331,7 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
         tool_name = "the Metal compiler";
         MetalRequest request;
         request.source = source;
+        request.precompiled = get_precompiled(arguments);
         request.arguments = std::move(arguments);
         request.object = object_folder / (stem + ".air");
         request.library = object_folder / (stem + ".metallib");

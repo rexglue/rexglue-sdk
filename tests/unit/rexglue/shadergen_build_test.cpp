@@ -436,6 +436,71 @@ REX_TEST_CASE("A Metal library equals the one the compiler and metallib make thr
   CHECK(direct.library == through_xcrun);
 }
 
+REX_TEST_CASE("A compile with the precompiled Metal types gives the library of one without",
+              "[rexglue][shadergen][metal]") {
+  auto tool = rexglue::cli::FindMetal("macosx");
+  if (!tool) {
+    SKIP(tool.error().message);
+  }
+  rex::test::TempFolder work;
+  rex::test::TempFolder includes;
+  rex::test::WriteText(includes.path / "title.h", "#define TITLE_RED 0.5\n");
+  const fs::path source = work.path / "shader.metal";
+  rex::test::WriteText(
+      source,
+      "#include <metal_stdlib>\n#include \"title.h\"\nusing namespace metal;\n"
+      "struct Heap { array<texture2d<float>, 4> views; array<texture3d<uint>, 4> bits; };\n"
+      "fragment float4 shaderMain(float4 position [[position]],\n"
+      "    const device Heap& heap [[buffer(1)]], sampler state [[sampler(0)]]) {\n"
+      "  float4 color = heap.views[1].sample(state, position.xy);\n"
+      "  uint4 stored = heap.bits[2].read(uint3(0, 1, 2), 0);\n"
+      "  return color * TITLE_RED + float4(stored);\n}\n");
+  const std::vector<std::string> arguments =
+      rexglue::cli::MakeCompileArguments(rex::xenos::MakeReferenceLayout(), ShaderTarget::kMetal,
+                                         ShaderContainerType::kPixel, {includes.path});
+  const fs::path precompiled = work.path / "types.pch";
+  REQUIRE(
+      rexglue::cli::PrecompileMetalTypes(*tool, arguments, precompiled, std::chrono::minutes(5)));
+  CHECK(fs::is_regular_file(precompiled));
+
+  const auto compile = [&](const char* name, const std::vector<std::string>& with,
+                           const fs::path& loaded) {
+    rexglue::cli::MetalRequest request;
+    request.source = source;
+    request.arguments = with;
+    request.object = work.path / (std::string(name) + ".air");
+    request.library = work.path / (std::string(name) + ".metallib");
+    request.dependencies = work.path / (std::string(name) + ".d");
+    request.precompiled = loaded;
+    return rexglue::cli::RunMetal(*tool, request, std::chrono::minutes(5));
+  };
+  const rexglue::cli::MetalOutput plain = compile("plain", arguments, {});
+  INFO(plain.diagnostics);
+  REQUIRE(plain.ok);
+  const rexglue::cli::MetalOutput loaded = compile("loaded", arguments, precompiled);
+  INFO(loaded.diagnostics);
+  REQUIRE(loaded.ok);
+  CHECK(loaded.library == plain.library);
+  // The header of the precompiled file is not among the included files.
+  REQUIRE(loaded.includes.size() == 1);
+  CHECK(loaded.includes[0].filename() == "title.h");
+  CHECK(loaded.includes == plain.includes);
+
+  // A file made for other arguments is not loaded, and the shader compiles without it.
+  std::vector<std::string> defined = arguments;
+  defined.insert(defined.end(), {"-D", "TITLE_OTHER=1"});
+  const rexglue::cli::MetalOutput other = compile("other", defined, precompiled);
+  INFO(other.diagnostics);
+  REQUIRE(other.ok);
+  CHECK(other.library == plain.library);
+
+  // Arguments the compiler refuses give no file.
+  std::vector<std::string> refused = arguments;
+  refused.push_back("-std=metal0.5");
+  CHECK_FALSE(rexglue::cli::PrecompileMetalTypes(*tool, refused, work.path / "refused.pch",
+                                                 std::chrono::minutes(5)));
+}
+
 #endif  // __APPLE__
 
 REX_TEST_CASE("The dependency file lists the files after the target", "[rexglue][shadergen]") {

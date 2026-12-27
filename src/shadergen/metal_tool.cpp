@@ -96,6 +96,10 @@ std::string DescribeFailure(std::string_view name, const ProcessResult& run,
   return {};
 }
 
+bool Succeeded(const ProcessResult& run) {
+  return run.started && !run.timed_out && !run.crashed && run.status == 0;
+}
+
 /** Reports whether a path is inside a folder, comparing the paths as written. */
 bool IsInside(const fs::path& path, const fs::path& folder) {
   const fs::path relative = path.lexically_normal().lexically_relative(folder.lexically_normal());
@@ -109,6 +113,22 @@ fs::path GetToolchainFolder(const fs::path& compiler) {
     return {};
   }
   return bin.parent_path().parent_path();
+}
+
+/** The header of a precompiled file. Each line makes the compiler build one texture type. */
+constexpr std::string_view kMetalTypesHeader =
+    "#include <metal_stdlib>\n"
+    "static_assert(sizeof(metal::texture2d<float>) != 0, \"\");\n"
+    "static_assert(sizeof(metal::texture3d<float>) != 0, \"\");\n"
+    "static_assert(sizeof(metal::texturecube<float>) != 0, \"\");\n"
+    "static_assert(sizeof(metal::texture2d_array<float>) != 0, \"\");\n"
+    "static_assert(sizeof(metal::texture2d<uint>) != 0, \"\");\n"
+    "static_assert(sizeof(metal::texture3d<uint>) != 0, \"\");\n"
+    "static_assert(sizeof(metal::texture2d_array<uint>) != 0, \"\");\n";
+
+/** The header that PrecompileMetalTypes writes for a precompiled file. */
+fs::path GetPrecompiledHeader(fs::path precompiled) {
+  return precompiled.replace_extension(".h");
 }
 
 }  // namespace
@@ -158,21 +178,53 @@ rex::Result<MetalTool> FindMetal(const std::string& sdk) {
 #endif
 }
 
+bool PrecompileMetalTypes(const MetalTool& tool, const std::vector<std::string>& arguments,
+                          const fs::path& output, std::chrono::milliseconds timeout) {
+  const fs::path header = GetPrecompiledHeader(output);
+  {
+    std::ofstream file(header, std::ios::binary);
+    file << kMetalTypesHeader;
+    if (!file) {
+      return false;
+    }
+  }
+  std::vector<std::string> compile = {"-isysroot", PathToGenericUTF8(tool.sdk_path)};
+  compile.insert(compile.end(), arguments.begin(), arguments.end());
+  for (const std::string& argument :
+       {std::string("-x"), std::string("metal-header"), PathToGenericUTF8(header),
+        std::string("-o"), PathToGenericUTF8(output)}) {
+    compile.push_back(argument);
+  }
+  std::error_code error;
+  return Succeeded(RunProcess(tool.compiler, compile, timeout)) &&
+         fs::is_regular_file(output, error);
+}
+
 MetalOutput RunMetal(const MetalTool& tool, const MetalRequest& request,
                      std::chrono::milliseconds timeout) {
   MetalOutput output;
-  // The SDK folder, which xcrun gives the compiler in SDKROOT.
-  std::vector<std::string> compile = {"-isysroot", PathToGenericUTF8(tool.sdk_path)};
-  compile.insert(compile.end(), request.arguments.begin(), request.arguments.end());
-  compile.push_back(
-      std::format("-ffile-prefix-map={}=.", PathToGenericUTF8(request.source.parent_path())));
-  for (const std::string& argument :
-       {std::string("-c"), PathToGenericUTF8(request.source), std::string("-o"),
-        PathToGenericUTF8(request.object), std::string("-MMD"), std::string("-MF"),
-        PathToGenericUTF8(request.dependencies)}) {
-    compile.push_back(argument);
+  const auto compile_with = [&](const fs::path& precompiled) {
+    // The SDK folder, which xcrun gives the compiler in SDKROOT.
+    std::vector<std::string> compile = {"-isysroot", PathToGenericUTF8(tool.sdk_path)};
+    compile.insert(compile.end(), request.arguments.begin(), request.arguments.end());
+    if (!precompiled.empty()) {
+      compile.push_back("-include-pch");
+      compile.push_back(PathToGenericUTF8(precompiled));
+    }
+    compile.push_back(
+        std::format("-ffile-prefix-map={}=.", PathToGenericUTF8(request.source.parent_path())));
+    for (const std::string& argument :
+         {std::string("-c"), PathToGenericUTF8(request.source), std::string("-o"),
+          PathToGenericUTF8(request.object), std::string("-MMD"), std::string("-MF"),
+          PathToGenericUTF8(request.dependencies)}) {
+      compile.push_back(argument);
+    }
+    return RunProcess(tool.compiler, compile, timeout);
+  };
+  ProcessResult compiled = compile_with(request.precompiled);
+  if (!request.precompiled.empty() && !Succeeded(compiled)) {
+    compiled = compile_with({});
   }
-  const ProcessResult compiled = RunProcess(tool.compiler, compile, timeout);
   output.diagnostics = DescribeFailure("the Metal compiler", compiled, timeout);
   if (!output.diagnostics.empty()) {
     return output;
@@ -197,8 +249,11 @@ MetalOutput RunMetal(const MetalTool& tool, const MetalRequest& request,
   const std::string text((std::istreambuf_iterator<char>(dependencies)),
                          std::istreambuf_iterator<char>());
   const fs::path toolchain = GetToolchainFolder(tool.compiler);
+  const fs::path precompiled_header =
+      request.precompiled.empty() ? fs::path() : GetPrecompiledHeader(request.precompiled);
   for (fs::path& include : ParseDependencies(text)) {
-    if (include == request.source || (!toolchain.empty() && IsInside(include, toolchain))) {
+    if (include == request.source || include == precompiled_header ||
+        (!toolchain.empty() && IsInside(include, toolchain))) {
       continue;
     }
     output.includes.push_back(std::move(include));
