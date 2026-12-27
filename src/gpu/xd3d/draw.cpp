@@ -877,12 +877,33 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
   TextureManager::Impl& textures = render_device.GetTextureManager().GetImpl();
   std::array<Attachment, kernel::xd3d::kRenderTargetCount> colors{};
   Attachment depth;
+  const HostTexture& first = *targets.GetFirstTarget();
+  const auto covers = [&areas, &first](const HostTexture& target) {
+    const i32 width = static_cast<i32>(target.title_width);
+    const i32 height = static_cast<i32>(target.title_height);
+    if (areas.empty()) {
+      return target.title_width <= first.title_width && target.title_height <= first.title_height;
+    }
+    return areas.size() == 1 && areas[0].left <= 0 && areas[0].top <= 0 &&
+           areas[0].right >= width && areas[0].bottom >= height;
+  };
+  bool covers_all = true;
   for (u32 i = 0; i < targets.color_count; ++i) {
-    const bool clears_all = areas.empty() && (color_flags & (1u << i)) != 0;
-    textures.PrepareForRendering(*targets.colors[i], clears_all);
+    const bool selected = (color_flags & (1u << i)) != 0;
+    const bool covered = selected && covers(*targets.colors[i]);
+    covers_all = covers_all && covered == selected;
+    textures.PrepareForRendering(*targets.colors[i], covered);
   }
   if (targets.depth != nullptr) {
-    textures.PrepareForRendering(*targets.depth);
+    const bool selected = clear_depth || clear_stencil;
+    const bool covered = selected && covers(*targets.depth);
+    covers_all = covers_all && covered == selected;
+    textures.PrepareForRendering(
+        *targets.depth,
+        covered && clear_depth && (clear_stencil || !HasStencil(targets.depth->info.format)));
+  }
+  if (covers_all) {
+    areas = {};
   }
   list = device.GetCommandList();
   if (list == nullptr) {

@@ -145,12 +145,20 @@ void TextureManager::Impl::PrepareForSampling(HostTexture& texture) {
   list->Transition(texture, kStateShaderRead);
 }
 
-void TextureManager::Impl::PrepareForRendering(HostTexture& target, bool clears_all) {
+void TextureManager::Impl::PrepareForRendering(HostTexture& target, bool replaces_content) {
   auto& render = owner.GetRenderDevice().GetImpl();
   // GetAttachment can create the texture again at the resolution scale.
   GetAttachment(target);
+  replaces_content = replaces_content && target.info.levels == 1 && !target.volume &&
+                     GetLayerCount(target.info) == 1;
   if (target.resolve_source != nullptr) {
-    CopyPendingResolve(target);
+    if (replaces_content) {
+      std::erase(target.resolve_source->resolve_destinations, &target);
+      target.resolve_source = nullptr;
+      render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      CopyPendingResolve(target);
+    }
   }
   if (!target.resolve_destinations.empty()) {
     CopyPendingResolvesFrom(target);
@@ -159,8 +167,10 @@ void TextureManager::Impl::PrepareForRendering(HostTexture& target, bool clears_
     return;
   }
   if (target.content_undefined) {
-    if (CommandList* list = render.GetCommandList()) {
-      if (clears_all || !CopyEDRAMContent(target)) {
+    if (replaces_content) {
+      target.content_undefined = false;
+    } else if (CommandList* list = render.GetCommandList()) {
+      if (!CopyEDRAMContent(target)) {
         ClearUndefinedContent(render.host, render.frames, *list, target);
       }
       owner.GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
@@ -320,7 +330,19 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
     if (target == nullptr) {
       return;
     }
-    impl.PrepareForRendering(*target);
+    // Can give the target its resolution scale, which the clear rectangle uses.
+    impl.GetAttachment(*target);
+    const i32 left =
+        source ? ScaleCoordinate(source->left, target->scale_x, target->info.width) : 0;
+    const i32 top = source ? ScaleCoordinate(source->top, target->scale_y, target->info.height) : 0;
+    const i32 right = source ? ScaleCoordinate(source->right, target->scale_x, target->info.width)
+                             : static_cast<i32>(target->info.width);
+    const i32 bottom = source
+                           ? ScaleCoordinate(source->bottom, target->scale_y, target->info.height)
+                           : static_cast<i32>(target->info.height);
+    const bool whole = left == 0 && top == 0 && right == static_cast<i32>(target->info.width) &&
+                       bottom == static_cast<i32>(target->info.height);
+    impl.PrepareForRendering(*target, whole);
     const Attachment attachment = impl.GetAttachment(*target);
     CommandList* list = render.GetCommandList();
     if (!attachment || list == nullptr) {
@@ -340,16 +362,7 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
       }
       value.planes = nri::PlaneBits::COLOR;
     }
-    const i32 left =
-        source ? ScaleCoordinate(source->left, target->scale_x, target->info.width) : 0;
-    const i32 top = source ? ScaleCoordinate(source->top, target->scale_y, target->info.height) : 0;
-    const i32 right = source ? ScaleCoordinate(source->right, target->scale_x, target->info.width)
-                             : static_cast<i32>(target->info.width);
-    const i32 bottom = source
-                           ? ScaleCoordinate(source->bottom, target->scale_y, target->info.height)
-                           : static_cast<i32>(target->info.height);
-    if (left == 0 && top == 0 && right == static_cast<i32>(target->info.width) &&
-        bottom == static_cast<i32>(target->info.height)) {
+    if (whole) {
       if (is_depth) {
         list->ClearDepthStencil(value.value.depthStencil.depth, value.value.depthStencil.stencil);
       } else {

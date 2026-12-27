@@ -429,8 +429,8 @@ struct TextureManager::Impl {
   void RecreateSurfaces();
   void DestroyIdleSurfaces();
   void PrepareForSampling(HostTexture& texture);
-  // `clears_all` is true when the caller clears every pixel of the color target.
-  void PrepareForRendering(HostTexture& target, bool clears_all = false);
+  // With replaces_content, the caller overwrites every pixel of the target.
+  void PrepareForRendering(HostTexture& target, bool replaces_content = false);
   // Gives a new color surface the content of the last one that was drawn to at its EDRAM base,
   // which the title gave for both. False when no surface at the base has the same size, sample
   // count and format.
