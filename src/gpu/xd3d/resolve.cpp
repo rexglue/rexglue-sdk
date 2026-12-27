@@ -378,11 +378,11 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
         list->ClearColor(0, value.value.color.f);
       }
     } else if (right > left && bottom > top) {
-      const nri::Rect area{.x = static_cast<i16>(left),
-                           .y = static_cast<i16>(top),
-                           .width = static_cast<nri::Dim_t>(right - left),
-                           .height = static_cast<nri::Dim_t>(bottom - top)};
-      list->ClearRects({&value, 1}, {&area, 1});
+      const nri::Rect cleared{.x = static_cast<i16>(left),
+                              .y = static_cast<i16>(top),
+                              .width = static_cast<nri::Dim_t>(right - left),
+                              .height = static_cast<nri::Dim_t>(bottom - top)};
+      list->ClearRects({&value, 1}, {&cleared, 1});
     }
     list->UnbindTargets();
     target->content_undefined = false;
