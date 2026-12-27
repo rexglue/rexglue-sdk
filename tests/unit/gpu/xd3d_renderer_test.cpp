@@ -4401,6 +4401,19 @@ REX_TEST_CASE("an XD3D surface shows what a released one left in its EDRAM range
     Swap(device);
     CHECK(texels.CountResolved(create(kColorFormat), kGreen, kWidth, kHeight) == kTargetPixels);
   }
+  SECTION("the same surface after a smaller one") {
+    const rex::u32 first = create(kColorFormat);
+    const rex::u32 base = GetEdramBase(device, first);
+    ClearSurface(device, first, kGreenClear);
+    device.ReleaseResource(first);
+    const rex::u32 smaller =
+        device.GetTextureManager().CreateSurface(kWidth, kHeight / 2, kColorFormat, 0, 0);
+    REQUIRE(smaller != 0);
+    CHECK(GetEdramBase(device, smaller) == base);
+    ClearSurface(device, smaller, kRedClear);
+    device.ReleaseResource(smaller);
+    CHECK(texels.CountResolved(create(kColorFormat), kGreen, kWidth, kHeight) >= kTargetPixels / 2);
+  }
   SECTION("a bound surface becomes the new one") {
     const rex::u32 first = create(kColorFormat);
     device.GetStateManager().SetRenderTarget(0, first);

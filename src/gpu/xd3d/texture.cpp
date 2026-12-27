@@ -2304,10 +2304,9 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
   }
 
   if (released != nullptr) {
-    // The surface that was drawn to last at a base of the title keeps its content.
-    const bool keeps_content =
-        !released->edram_overlapped ||
-        (!allocated && impl.textures->last_edram_surfaces[surface.edram_base] == released);
+    // At a base of the title, the surface that was drawn to last keeps its content.
+    const bool keeps_content = allocated || !released->edram_overlapped ||
+                               impl.textures->last_edram_surfaces[surface.edram_base] == released;
     if (!keeps_content) {
       impl.CopyPendingResolvesFrom(*released);
       impl.textures->RemoveEDRAMSurface(*released);
