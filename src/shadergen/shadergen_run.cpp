@@ -313,8 +313,14 @@ void AppendContainerTables(const ShaderContainer& container, std::string& text) 
     }
     text += '\n';
   }
-  text += std::format("  bool literals: {} entries, layout not verified\n",
-                      container.GetBoolLiteralWordCount());
+  text += std::format("  bool literals: {}\n", container.GetBoolLiterals().size());
+  for (const auto& literal : container.GetBoolLiterals()) {
+    text += std::format("    offset {}:", literal.register_index);
+    for (const auto& word : literal.words) {
+      text += std::format(" and 0x{:08X} or 0x{:08X}", word.mask, word.value);
+    }
+    text += '\n';
+  }
   text += std::format("  vertex elements: {}\n", container.GetVertexElements().size());
   for (const auto& element : container.GetVertexElements()) {
     text += std::format("    {} {} address {}\n", GetUsageName(element.usage), element.usage_index,

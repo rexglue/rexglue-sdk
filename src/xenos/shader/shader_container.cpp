@@ -5,7 +5,6 @@
 
 #include "xenos/shader/shader_container.h"
 
-#include <algorithm>
 #include <cstring>
 #include <format>
 #include <limits>
@@ -237,36 +236,47 @@ Result<ShaderContainer> ShaderContainer::Parse(std::span<const u8> bytes) {
       position += 8;
     }
     position += 4;
-    while (true) {
-      if (position + 4 > table_end) {
-        return fail("the int literal list is not terminated");
-      }
+    // The int and bool lists end at an entry without words or at the end of the table.
+    while (position + 4 <= table_end) {
       const u32 head = reader.ReadU32(position);
-      if (head == 0) {
+      const u64 count = head & 0xFFFF;
+      position += 4;
+      if (count == 0) {
         break;
+      }
+      if (position + count * 4 > table_end) {
+        return fail(std::format("the int literal at offset {} runs past the definition table",
+                                position - 4));
       }
       ShaderIntLiteral literal;
       literal.register_index = static_cast<u16>(head >> 16);
-      const u64 count = head & 0xFFFF;
-      if (position + (count + 2) * 4 > table_end) {
-        return fail(
-            std::format("the int literal at offset {} runs past the definition table", position));
-      }
       literal.values.reserve(count);
-      for (u64 i = 0; i < count; ++i) {
-        literal.values.push_back(reader.ReadU32(position + 4 + i * 4));
+      for (u64 i = 0; i < count; ++i, position += 4) {
+        literal.values.push_back(reader.ReadU32(position));
       }
       container.int_literals_.push_back(std::move(literal));
-      position += (count + 2) * 4;
     }
-    position += 4;
-    // The words left in the table after the int literals. No container seen so far has any.
-    u64 bool_end = std::min(position, table_end);
-    while (bool_end + 4 <= table_end && reader.ReadU32(bool_end) != 0) {
-      bool_end += 4;
+    while (position + 4 <= table_end) {
+      const u32 head = reader.ReadU32(position);
+      const u64 count = head & 0xFFFF;
+      position += 4;
+      if (count == 0) {
+        break;
+      }
+      if (count % 2 != 0 || position + count * 4 > table_end) {
+        return fail(std::format(
+            "the bool literal at offset {} has {} words, which do not fit the definition table",
+            position - 4, count));
+      }
+      ShaderBoolLiteral literal;
+      literal.register_index = static_cast<u16>(head >> 16);
+      literal.words.reserve(count / 2);
+      for (u64 i = 0; i < count; i += 2, position += 8) {
+        literal.words.push_back(
+            {.mask = reader.ReadU32(position), .value = reader.ReadU32(position + 4)});
+      }
+      container.bool_literals_.push_back(std::move(literal));
     }
-    container.bool_literal_words_ = container.bytes_.subspan(
-        std::min(position, table_end), bool_end - std::min(position, table_end));
   }
 
   const u64 shader_header_size = is_vertex ? kVertexShaderHeaderSize : kPixelShaderHeaderSize;
