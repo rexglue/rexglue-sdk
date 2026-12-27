@@ -653,6 +653,7 @@ void ShaderManager::Impl::RebuildPipelines(u64 shader) {
       entry.retry_time = {};
       QueueRequestedKey(manager_data, key, entry);
     }
+    pipeline_generation.fetch_add(1, std::memory_order_release);
   }
   manager_data.wake.notify_all();
 }

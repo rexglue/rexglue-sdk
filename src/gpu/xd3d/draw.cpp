@@ -70,6 +70,7 @@ struct DrawManagerData {
   // The key and pipeline of the last draw, null for none.
   PipelineKey pipeline_key;
   const nri::Pipeline* pipeline = nullptr;
+  u64 pipeline_generation = 0;
   std::unordered_map<u32, NRIPtr<nri::Buffer>> patterns;
   std::vector<std::byte> vertices;
   std::vector<u32> indices;
@@ -685,9 +686,12 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
     draw_info.sample_count = static_cast<u8>(targets.GetFirstTarget()->info.sample_count);
     const PipelineKey key =
         ShaderManager::Impl::MakePipelineKey(state, *draw.declaration, draw_info);
-    if (draws->pipeline == nullptr || std::memcmp(&draws->pipeline_key, &key, sizeof(key)) != 0) {
+    const u64 pipeline_generation = shaders.pipeline_generation.load(std::memory_order_acquire);
+    if (draws->pipeline == nullptr || draws->pipeline_generation != pipeline_generation ||
+        std::memcmp(&draws->pipeline_key, &key, sizeof(key)) != 0) {
       draws->pipeline = shaders.GetPipeline(key);
       draws->pipeline_key = key;
+      draws->pipeline_generation = pipeline_generation;
     }
     if (draws->pipeline == nullptr) {
       return false;

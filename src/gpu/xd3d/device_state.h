@@ -536,6 +536,7 @@ struct ShaderManager::Impl {
   ShaderManager& owner;
   DataPtr<ShaderManagerData> shaders;
   DataPtr<PipelineData> pipelines;
+  std::atomic<u64> pipeline_generation{0};  // raised when a built pipeline is replaced
   const xenos::ShaderLayout& GetLayout() const;
   // Any thread. Empty for an unknown hash.
   std::span<const u8> GetBytecode(u64 hash, bool alpha_test) const;
