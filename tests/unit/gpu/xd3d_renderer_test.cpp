@@ -691,6 +691,15 @@ bool Contains(const rex::Result<void>& result, std::string_view text) {
 
 }  // namespace
 
+REX_TEST_CASE("an XD3D device module serves the device class of a project", "[gpu]") {
+  xd3d::DeviceModule<DoublingRenderDevice> module;
+  CHECK(module.GetName() == rex::ModuleName("xd3d-device"));
+  CHECK(module.GetServedInterfaces().size() == 1);
+  CHECK(module.QueryInterface(xd3d::RenderDevice::kInterface.name,
+                              xd3d::RenderDevice::kInterface.version) ==
+        static_cast<rex::IInterface*>(&module.GetDevice()));
+}
+
 REX_TEST_CASE("the XD3D renderer starts without a window and stops", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

@@ -17,10 +17,12 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <type_traits>
 
 #include <rex/assert.h>
 #include <rex/kernel/xd3d.h>
 #include <rex/memory/mapped_ptr.h>
+#include <rex/module.h>
 #include <rex/platform.h>
 #include <rex/result.h>
 #include <rex/types.h>
@@ -854,6 +856,29 @@ class REX_GPU_XD3D_API RenderDevice : public kernel::xd3d::Device {
   Impl& GetImpl() const { return *impl_; }
 
   std::unique_ptr<Impl> impl_;
+};
+
+/**
+ * A module with the name xd3d-device that provides a device to the driver xd3d, so a project writes
+ * no module class.
+ *
+ * @tparam DeviceType RenderDevice or a class that derives from it, built with its default
+ * constructor.
+ */
+template <typename DeviceType>
+class DeviceModule : public Module {
+  static_assert(std::is_base_of_v<RenderDevice, DeviceType>,
+                "A device module holds a RenderDevice");
+
+ public:
+  REX_MODULE_NAME(::rex::ModuleName{"xd3d-device"})
+  REX_SERVES_FROM(device_, ::rex::gpu::xd3d::RenderDevice)
+
+  /** Returns the device of the module. */
+  DeviceType& GetDevice() { return device_; }
+
+ private:
+  DeviceType device_;
 };
 
 }  // namespace rex::gpu::xd3d
