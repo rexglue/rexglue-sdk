@@ -180,9 +180,11 @@ struct SwapChainImage {
 };
 
 struct PresentConstants {
-  std::array<u32, 4> textures{};
+  std::array<u32, 2> textures{};
+  std::array<f32, 2> source_size{};
+  std::array<f32, 2> texels_per_pixel{};
   f32 gamma = 1.0f;
-  std::array<std::byte, kHostConstantBytes - 5 * sizeof(u32)> unused{};
+  std::array<std::byte, kHostConstantBytes - 7 * sizeof(u32)> unused{};
 };
 static_assert(sizeof(PresentConstants) == kHostConstantBytes);
 
@@ -1212,6 +1214,7 @@ bool PresentManager::Impl::BeginPresent() const {
 
   const PresentImage* image = nullptr;
   u32 slot = 0;
+  std::array<f32, 2> source_size{};
   f32 aspect = 0.0f;
   f32 gamma = 1.0f;
   {
@@ -1236,6 +1239,8 @@ bool PresentManager::Impl::BeginPresent() const {
     if (shown != manager_data.images.end()) {
       image = &*shown;
       slot = shown->texture->slot;
+      source_size = {static_cast<f32>(shown->texture->info.width),
+                     static_cast<f32>(shown->texture->info.height)};
       aspect = shown->aspect;
       gamma = shown->gamma;
     }
@@ -1261,7 +1266,10 @@ bool PresentManager::Impl::BeginPresent() const {
     const u32 x = (manager_data.chain_width - width) / 2;
     const u32 y = (manager_data.chain_height - height) / 2;
     PresentConstants block;
-    block.textures = {slot, manager_data.ramp_slot, 0, 0};
+    block.textures = {slot, manager_data.ramp_slot};
+    block.source_size = source_size;
+    block.texels_per_pixel = {source_size[0] / static_cast<f32>(width),
+                              source_size[1] / static_cast<f32>(height)};
     block.gamma = gamma;
     list->SetPipeline(*pipeline);
     list->SetRootConstants(0, &block, sizeof(block),
