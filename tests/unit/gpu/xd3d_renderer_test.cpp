@@ -3327,6 +3327,32 @@ REX_TEST_CASE("an XD3D depth texture has its depth in every component that the s
   CHECK(count_pixels(kDepthFormat | kZeroBlueSwizzle) == 0);
 }
 
+REX_TEST_CASE("a read only lock of an XD3D texture keeps the content of a resolve", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFFFFFFFF, 1.0, 0, 0);
+  const rex::u32 texture = CreateColorTexture(device);
+  ResolveTarget(device, texture);
+  device.GetStateManager().SetTexture(0, texture);
+
+  constexpr rex::u32 kReadOnly = 0x10;
+  const auto lock = [&](rex::u32 flags) {
+    kernel_xd3d::LockedRect rect{};
+    device.GetTextureManager().LockRect(
+        texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, flags);
+    CHECK(rect.bits != 0);
+    device.UnlockDeviceResource(texture, 0, 0);
+  };
+  lock(kReadOnly);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+  lock(0);
+  CHECK(CountTargetPixels(device) == 0);
+}
+
 REX_TEST_CASE("an XD3D lock of a rectangle of a block format counts rows of blocks", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

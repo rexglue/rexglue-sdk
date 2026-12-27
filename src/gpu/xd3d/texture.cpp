@@ -102,6 +102,7 @@ constexpr u32 kSwizzleMask = 0xFFF;
 constexpr u32 kUploadRowAlignment = 256;
 constexpr u32 kUploadPlacementAlignment = 512;
 constexpr u32 kLockAlignment = 16;
+constexpr u32 kLockReadOnly = 0x10;
 constexpr u32 kMaxIdleSwaps = 900;
 
 constexpr u32 kEdramTileWidth = 80;
@@ -635,11 +636,19 @@ void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestM
 }
 
 template <typename Render>
-u32 GetLockAddress(Render& render, HostTexture& texture, u32 level, u32 layer,
+u32 GetLockAddress(Render& render, HostTexture& texture, u32 level, u32 layer, u32 flags,
                    LevelLayout& layout) {
   if (level >= std::max(texture.info.levels, 1u) || layer >= GetLayerCount(texture.info)) {
     return 0;
   }
+  // The memory has the texels that the title wrote, and none that the host wrote.
+  if (texture.resolve_source != nullptr || (!texture.content_undefined && !texture.cpu_written)) {
+    REXGPU_WARN_FIRST(1,
+                      "The lock of a {}x{} texture of format {:08X} does not return the content of "
+                      "a resolve, a draw or a file",
+                      texture.title_width, texture.title_height, texture.title_format);
+  }
+  texture.locked_for_write |= (flags & kLockReadOnly) == 0;
   if (texture.locked_address == 0) {
     const u32 size = GetLockSize(texture);
     texture.locked_address = render.AllocateGuestMemory(size, kLockAlignment);
@@ -801,6 +810,9 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
     if (HostTexture* parent = render.FindTexture(header->surface_info)) {
       Unlock(*parent, base_address, mips);
     }
+    return;
+  }
+  if (!texture.from_title_header && !std::exchange(texture.locked_for_write, false)) {
     return;
   }
   CommandList* list = render.GetCommandList();
@@ -1899,7 +1911,7 @@ void TextureManager::LockSurface(u32 surface, MappedPtr<kernel::xd3d::LockedRect
   }
   LevelLayout layout;
   u32 address = GetLockAddress(render, *texture, header->depth_info >> kLevelShift,
-                               (header->depth_info >> kLayerShift) & kLayerMask, layout);
+                               (header->depth_info >> kLayerShift) & kLayerMask, flags, layout);
   if (address == 0) {
     return;
   }
@@ -1929,7 +1941,7 @@ void TextureManager::LockRect(u32 texture, u32 level, MappedPtr<kernel::xd3d::Lo
   locked->pitch = 0;
   locked->bits = 0;
   LevelLayout layout;
-  u32 address = GetLockAddress(render, *entry, level, 0, layout);
+  u32 address = GetLockAddress(render, *entry, level, 0, flags, layout);
   if (address == 0) {
     return;
   }
@@ -1960,7 +1972,7 @@ void TextureManager::LockBox(u32 texture, u32 level, MappedPtr<kernel::xd3d::Loc
   locked->slice_pitch = 0;
   locked->bits = 0;
   LevelLayout layout;
-  u32 address = GetLockAddress(render, *entry, level, 0, layout);
+  u32 address = GetLockAddress(render, *entry, level, 0, flags, layout);
   if (address == 0) {
     return;
   }
