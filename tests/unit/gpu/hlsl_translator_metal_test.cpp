@@ -51,11 +51,16 @@ REX_TEST_CASE("A vertex shader ends with the struct end and the vertex function 
   CHECK_HAS(emitted.text,
             "struct rexPointSizeOutput\n{\n#ifdef __METAL_VERSION__\n\tfloat size;\n"
             "#else\n\t[[vk::builtin(\"PointSize\")]] float size : PSIZE;\n#endif\n");
-  CHECK(InOrder(emitted.text,
-                {"#ifdef __METAL_VERSION__", "void main(", "uint iVertexIndex,",
-                 "REX_OUT(float4) oPos,", "REX_OUT(float4) oTexCoord0,", "REX_OUT(float4) oColor1,",
-                 "REX_OUT(rexPointSizeOutput) oPointSize", ")", "#else", "#ifndef __spirv__",
-                 "[shader(\"vertex\")]", "#endif", "void main(", ")", "#endif", "{"}));
+  // The Metal form of main is inlined into the stage functions.
+  CHECK(CountText(emitted.text,
+                  "#ifdef __METAL_VERSION__\n[[clang::always_inline]] void main(\n") == 1);
+  CHECK(CountText(emitted.text, "always_inline") == 1);
+  CHECK(InOrder(
+      emitted.text,
+      {"#ifdef __METAL_VERSION__", "[[clang::always_inline]] void main(", "uint iVertexIndex,",
+       "REX_OUT(float4) oPos,", "REX_OUT(float4) oTexCoord0,", "REX_OUT(float4) oColor1,",
+       "REX_OUT(rexPointSizeOutput) oPointSize", ")", "#else", "#ifndef __spirv__",
+       "[shader(\"vertex\")]", "#endif", "void main(", ")", "#endif", "{"}));
   CHECK(InOrder(emitted.text, {"}",
                                "#ifdef __METAL_VERSION__",
                                "};",
@@ -114,8 +119,11 @@ REX_TEST_CASE("A pixel shader ends with the fragment function of Metal and the h
   const Emitted fast = Emit(OneTextureFetch(), Pixel(), layout);
   REQUIRE(fast.ok);
   CHECK_HAS(fast.text, "#ifdef __METAL_VERSION__\n#define REX_PIXEL_SHADER\n#endif\n#include \"");
-  CHECK(InOrder(fast.text, {"#ifdef __METAL_VERSION__", "void main(", "float4 iPos,",
-                            "float4 iTexCoord0,", "bool iFace,", "REX_OUT(float4) oC0", ")"}));
+  CHECK(CountText(fast.text, "#ifdef __METAL_VERSION__\n[[clang::always_inline]] void main(\n") ==
+        1);
+  CHECK(InOrder(fast.text,
+                {"#ifdef __METAL_VERSION__", "[[clang::always_inline]] void main(", "float4 iPos,",
+                 "float4 iTexCoord0,", "bool iFace,", "REX_OUT(float4) oC0", ")"}));
   CHECK(InOrder(fast.text,
                 {"struct rexPixelInput", "float4 iPos [[position]];",
                  "float4 iTexCoord0 [[user(TEXCOORD0)]];",
@@ -388,6 +396,11 @@ REX_TEST_CASE("Apple's compiler reads the emitted files as Metal Shading Languag
                                           : rex::xenos::ShaderContainerType::kPixel,
                          {"-Werror"});
     CHECK(rex::test::IsMetalLibrary(library));
+    // The library holds the stage functions by name, and main only inside them.
+    const std::string_view bytes(reinterpret_cast<const char*>(library.data()), library.size());
+    CHECK(bytes.find(c.layout.metal.entry) != std::string_view::npos);
+    CHECK((bytes.find(c.layout.metal.point_entry) != std::string_view::npos) == c.fixture.vertex);
+    CHECK(bytes.find("rexProgram4main") == std::string_view::npos);
   }
 }
 

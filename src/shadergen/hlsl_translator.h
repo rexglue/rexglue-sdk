@@ -39,7 +39,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 30;
+inline constexpr u32 kHLSLTranslatorRevision = 31;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -52,11 +52,11 @@ inline constexpr u32 kHLSLTranslatorRevision = 30;
  * file and `main` are members, and it takes the Vulkan branches. The file ends the struct after
  * `main` and adds the vertex or fragment function named by `metal.entry` of the layout. The
  * function takes `PushConstants` as a constant buffer and each heap the shader reads as an
- * argument buffer, at the buffer indexes of the layout, fills the members and calls `main`. A
- * vertex input is the attribute at its location. A vertex shader has a second function, named by
- * `metal.point_entry`, with the same parameters and the point size as one more output. The first
- * function has no point size output, which only a pipeline that draws points accepts once it
- * names its primitive topology class. For Metal the header provides the macros
+ * argument buffer, at the buffer indexes of the layout, fills the members and calls `main`, which
+ * is always inlined into it. A vertex input is the attribute at its location. A vertex shader has a
+ * second function, named by `metal.point_entry`, with the same parameters and the point size as one
+ * more output. The first function has no point size output, which only a pipeline that draws points
+ * accepts once it names its primitive topology class. For Metal the header provides the macros
  * `REX_OUT(type)`, `REX_LOOP`, `REX_NOINLINE` and `REX_TABLE`, which the file uses in place of the
  * HLSL spellings, the heap types `rexTexture2DHeapBuffer`, `rexTexture3DHeapBuffer`,
  * `rexTextureCubeHeapBuffer`, `rexTexture2DArrayHeapBuffer`, `rexSamplerHeapBuffer` and the ones

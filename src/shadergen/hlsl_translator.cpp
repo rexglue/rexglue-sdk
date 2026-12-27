@@ -1227,7 +1227,8 @@ std::string HLSLShaderTranslator::BuildFile() {
   }
 
   add("#ifdef __METAL_VERSION__");
-  add("void main(");
+  // The library then holds the stage function alone, with main inside it.
+  add("[[clang::always_inline]] void main(");
   for (size_t i = 0; i < metal_values.size(); ++i) {
     const MetalStageValue& value = metal_values[i];
     const std::string_view type =
