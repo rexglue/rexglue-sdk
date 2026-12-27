@@ -2334,6 +2334,7 @@ REX_TEST_CASE("an XD3D resolve of a depth surface gives a color texture its bits
   constexpr rex::u32 kFourSamples = 2;
   // The first component is the low byte, which holds the stencil.
   constexpr rex::u32 kStencilInBlueSwizzle = 0x608u << 18;
+  constexpr rex::u32 kReversedColorSwizzle = 0x60Au << 18;
   constexpr rex::u32 kHighDepthInBlueSwizzle = 0x6C8u << 18;
   for (const rex::u32 multisample : {0u, kFourSamples}) {
     CAPTURE(multisample);
@@ -2357,6 +2358,8 @@ REX_TEST_CASE("an XD3D resolve of a depth surface gives a color texture its bits
     };
     CHECK(count_pixels(kStencilInBlueSwizzle, 0.0, 0xFF) == kTargetPixels);
     CHECK(count_pixels(kStencilInBlueSwizzle, 1.0, 0) == 0);
+    CHECK(count_pixels(kReversedColorSwizzle, 0.0, 0xFF) == kTargetPixels);
+    CHECK(count_pixels(kReversedColorSwizzle, 1.0, 0) == 0);
     CHECK(count_pixels(kHighDepthInBlueSwizzle, 0.75, 0) == kTargetPixels);
     CHECK(count_pixels(kHighDepthInBlueSwizzle, 0.25, 0xFF) == 0);
     // The third component is the middle byte of the depth.
