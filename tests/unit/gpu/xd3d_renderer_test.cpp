@@ -926,7 +926,7 @@ void AllocateDevice(xd3d::RenderDevice& device) {
 }  // namespace
 
 REX_TEST_CASE("an XD3D device module serves the device class of a project", "[gpu]") {
-  xd3d::DeviceModule<DoublingRenderDevice> module;
+  xd3d::DeviceModule<ScalingRenderDevice> module;
   CHECK(module.GetName() == rex::ModuleName("xd3d-device"));
   CHECK(module.GetServedInterfaces().size() == 1);
   CHECK(module.QueryInterface(xd3d::RenderDevice::kInterface.name,
