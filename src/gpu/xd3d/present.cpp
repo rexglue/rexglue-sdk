@@ -809,7 +809,10 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
             filled->use = PresentImageState::kReady;
             filled->aspect = aspect.value_or(0.0f);
             filled->gamma = gamma;
-            ++manager_data.publish_count;
+            if (++manager_data.publish_count == 1) {
+              REXGPU_INFO("The first frame of the title is {} by {} pixels",
+                          filled->texture->info.width, filled->texture->info.height);
+            }
           } else {
             filled->use = PresentImageState::kFree;
           }
