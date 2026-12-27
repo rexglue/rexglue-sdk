@@ -2290,7 +2290,9 @@ REX_TEST_CASE("The geometry shaders of the XD3D layout compile to DXIL and valid
   const std::pair<GeometryShaderType, std::string> shaders[] = {
       {GeometryShaderType::kPoint, "point"},
       {GeometryShaderType::kRectangle, "rectangle"},
-      {GeometryShaderType::kClipPlane, "clip_plane"}};
+      {GeometryShaderType::kClipPlane, "clip_plane"},
+      {GeometryShaderType::kClipPlaneLine, "clip_plane_line"},
+      {GeometryShaderType::kClipPlanePoint, "clip_plane_point"}};
   for (const auto& [type, name] : shaders) {
     const std::string text = rex::xenos::RenderGeometryShader(layout, type);
     for (const ShaderTarget target : {ShaderTarget::kDXIL, ShaderTarget::kSPIRV}) {

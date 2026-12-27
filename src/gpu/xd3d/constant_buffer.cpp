@@ -56,6 +56,7 @@ struct ConstantOffsets {
   u32 vertex_input_types = kernel::xd3d::kNoOffset;
   u32 pixel_scale_inv = kernel::xd3d::kNoOffset;
   u32 alpha_to_coverage = kernel::xd3d::kNoOffset;
+  u32 clip_plane_cull_only = kernel::xd3d::kNoOffset;
   u32 clip_planes = kernel::xd3d::kNoOffset;
 };
 
@@ -152,6 +153,7 @@ ConstantOffsets FindOffsets(const xenos::ShaderLayout& layout) {
       {"g_VertexInputTypes", &ConstantOffsets::vertex_input_types},
       {"g_PixelScaleInv", &ConstantOffsets::pixel_scale_inv},
       {"g_AlphaToCoverage", &ConstantOffsets::alpha_to_coverage},
+      {"g_ClipPlaneCullOnly", &ConstantOffsets::clip_plane_cull_only},
       {"g_ClipPlanes", &ConstantOffsets::clip_planes},
       {"g_HalfPixelSize", &ConstantOffsets::half_pixel_size},
   };
@@ -462,7 +464,11 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
   WriteConstant(block, offsets.position_scale, position_scale);
   WriteConstant(block, offsets.position_offset, position_offset);
   std::array<std::array<f32, 4>, kernel::xd3d::kClipPlaneCount> planes{};
+  u32 cull_only = 0;
   if (state.clip_plane_mask != 0) {
+    xenos::reg::PA_CL_CLIP_CNTL clip{};
+    clip.value = registers->clip_control;
+    cull_only = clip.ucp_cull_only_ena;
     // The geometry shader reads the position after the vertex shader has scaled and moved it, and
     // the vertex shaders of Vulkan negate y last.
     for (u32 i = 0; i < kernel::xd3d::kClipPlaneCount; ++i) {
@@ -481,6 +487,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
     }
   }
   WriteConstant(block, offsets.clip_planes, planes);
+  WriteConstant(block, offsets.clip_plane_cull_only, cull_only);
   WriteConstant(block, offsets.pixel_scale_inv, std::array<f32, 2>{1.0f / scale_x, 1.0f / scale_y});
 
   WriteConstant(block, offsets.alpha_reference, state.alpha_reference);

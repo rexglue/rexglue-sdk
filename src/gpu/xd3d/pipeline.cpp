@@ -134,6 +134,22 @@ DataPtr<PipelineData> CreatePipelineData() {
   return DataPtr<PipelineData>(new PipelineData());
 }
 
+u64 GetGeometryShaderHash(nri::Topology topology, bool rectangle_list, bool clip_planes) {
+  if (rectangle_list) {
+    return xenos::kRectangleGeometryShaderHash;
+  }
+  switch (topology) {
+    case nri::Topology::POINT_LIST:
+      return clip_planes ? xenos::kClipPlanePointGeometryShaderHash
+                         : xenos::kPointGeometryShaderHash;
+    case nri::Topology::LINE_LIST:
+    case nri::Topology::LINE_STRIP:
+      return clip_planes ? xenos::kClipPlaneLineGeometryShaderHash : 0;
+    default:
+      return clip_planes ? xenos::kClipPlaneGeometryShaderHash : 0;
+  }
+}
+
 namespace {
 
 u32 GetWorkerCount() {
@@ -144,13 +160,7 @@ u32 GetWorkerCount() {
 
 // 0 for a pipeline without a geometry shader.
 u64 GetGeometryShader(const PipelineKey& key) {
-  if (key.rectangle_list) {
-    return xenos::kRectangleGeometryShaderHash;
-  }
-  if (key.clip_planes) {
-    return xenos::kClipPlaneGeometryShaderHash;
-  }
-  return key.topology == nri::Topology::POINT_LIST ? xenos::kPointGeometryShaderHash : 0;
+  return GetGeometryShaderHash(key.topology, key.rectangle_list, key.clip_planes);
 }
 
 std::string GetPipelineName(const PipelineKey& key) {
@@ -183,12 +193,13 @@ NRIPtr<nri::Pipeline> BuildPipeline(HostDevice& host, Shaders& shaders,
     return nullptr;
   }
   add_stage(nri::StageBits::VERTEX_SHADER, vertex);
-  const bool points = key.topology == nri::Topology::POINT_LIST;
-  if (key.rectangle_list || key.clip_planes || (points && host.HasGeometryShader())) {
-    const std::span<const u8> geometry = shaders.GetBytecode(GetGeometryShader(key), true);
+  const bool needs_geometry_shader = key.rectangle_list || key.clip_planes;
+  const u64 geometry_shader = GetGeometryShader(key);
+  if (geometry_shader != 0 && (needs_geometry_shader || host.HasGeometryShader())) {
+    const std::span<const u8> geometry = shaders.GetBytecode(geometry_shader, true);
     if (!geometry.empty()) {
       add_stage(nri::StageBits::GEOMETRY_SHADER, geometry);
-    } else if (key.rectangle_list || key.clip_planes) {
+    } else if (needs_geometry_shader) {
       return nullptr;
     }
   }

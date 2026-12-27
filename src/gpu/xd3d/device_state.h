@@ -227,6 +227,9 @@ REX_PACKED_STRUCT(PipelineKey, {
 });
 static_assert(std::is_trivially_copyable_v<PipelineKey>);
 
+// Returns the hash of the geometry shader of a draw, 0 for none.
+u64 GetGeometryShaderHash(nri::Topology topology, bool rectangle_list, bool clip_planes);
+
 struct TextureManagerData;
 struct BufferManagerData;
 struct DrawManagerData;

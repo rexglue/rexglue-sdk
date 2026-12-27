@@ -1229,6 +1229,10 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
          "rectangle_geometry"},
         {GeometryShaderType::kClipPlane, rex::xenos::kClipPlaneGeometryShaderHash,
          "clip_plane_geometry"},
+        {GeometryShaderType::kClipPlaneLine, rex::xenos::kClipPlaneLineGeometryShaderHash,
+         "clip_plane_line_geometry"},
+        {GeometryShaderType::kClipPlanePoint, rex::xenos::kClipPlanePointGeometryShaderHash,
+         "clip_plane_point_geometry"},
     };
     for (const GeometryShader& geometry : kGeometryShaders) {
       BuildShader& shader = build_input.shaders.emplace_back();

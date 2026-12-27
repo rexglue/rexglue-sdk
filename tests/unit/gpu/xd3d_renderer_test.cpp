@@ -334,6 +334,14 @@ float4 main(float4 position : SV_Position) : SV_Target0
         {.hash = rex::xenos::kClipPlaneGeometryShaderHash,
          .name = "clip_plane_geometry",
          .text = rex::xenos::RenderGeometryShader(layout_, GeometryShaderType::kClipPlane),
+         .is_geometry_shader = true},
+        {.hash = rex::xenos::kClipPlaneLineGeometryShaderHash,
+         .name = "clip_plane_line_geometry",
+         .text = rex::xenos::RenderGeometryShader(layout_, GeometryShaderType::kClipPlaneLine),
+         .is_geometry_shader = true},
+        {.hash = rex::xenos::kClipPlanePointGeometryShaderHash,
+         .name = "clip_plane_point_geometry",
+         .text = rex::xenos::RenderGeometryShader(layout_, GeometryShaderType::kClipPlanePoint),
          .is_geometry_shader = true}};
 
     rexglue::cli::BuildOutput output;
@@ -2091,6 +2099,51 @@ REX_TEST_CASE("an XD3D draw is clipped by the user clip planes of the title", "[
   });
   CHECK(top >= kTargetPixels / 4);
   CHECK(top <= kTargetPixels / 4 + kWidth);
+}
+
+REX_TEST_CASE("the user clip planes of the title clip XD3D lines and remove points by their center",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  rex::xenos::reg::PA_SU_POINT_MINMAX size{};
+  size.min_size = 64;
+  size.max_size = 64;
+  device.GetRegisters()->point_size_range = size.value;
+  SetOnlyClipPlane(device, 0, {1.0f, 0.0f, 0.0f, 0.0f});
+  const auto count = [&](rex::xenos::PrimitiveType type, const auto& positions) {
+    return CountPixels(device, [&] { CHECK(DrawPositions(device, type, positions)); });
+  };
+
+  const rex::u64 line =
+      count(rex::xenos::PrimitiveType::kLineList, std::array{-2.0f, 0.3f, 2.0f, 0.3f});
+  CHECK(line >= kWidth / 2 - 1);
+  CHECK(line <= kWidth / 2 + 1);
+
+  CHECK(count(rex::xenos::PrimitiveType::kPointList, std::array{0.05f, 0.0f}) >= 56);
+  CHECK(count(rex::xenos::PrimitiveType::kPointList, std::array{-0.05f, 0.0f}) == 0);
+}
+
+REX_TEST_CASE("an XD3D user clip plane that only culls removes whole primitives", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const auto set_plane = [&](const std::array<rex::be_f32, 4>& plane) {
+    SetOnlyClipPlane(device, 0, plane);
+    rex::xenos::reg::PA_CL_CLIP_CNTL clip{};
+    clip.value = device.GetRegisters()->clip_control;
+    clip.ucp_cull_only_ena = 1;
+    device.GetRegisters()->clip_control = clip.value;
+  };
+
+  set_plane({1.0f, 0.0f, 0.0f, 0.0f});
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+  set_plane({1.0f, 0.0f, 0.0f, -3.0f});
+  CHECK(CountTargetPixels(device) == 0);
 }
 
 REX_TEST_CASE("the title viewport and scissor clip an XD3D draw without the viewport transform",

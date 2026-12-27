@@ -759,9 +759,12 @@ struct ShaderBindingLayout {
 
 /** The geometry shaders of the XD3D layout. The header selects the shader by the value. */
 enum class GeometryShaderType : u8 {
-  kPoint = 1,     /**< Expands a point of the vertex shader output into a square. */
-  kRectangle = 2, /**< Expands a rectangle list triangle into its rectangle. */
-  kClipPlane = 3, /**< Clips a triangle by the user clip planes. */
+  kPoint = 1,         /**< Expands a point of the vertex shader output into a square. */
+  kRectangle = 2,     /**< Expands a rectangle list triangle into its rectangle. */
+  kClipPlane = 3,     /**< Clips a triangle by the user clip planes. */
+  kClipPlaneLine = 4, /**< Clips a line by the user clip planes. */
+  /** Expands a point whose center is inside every user clip plane into a square. */
+  kClipPlanePoint = 5,
 };
 
 /** Returns the source of a geometry shader for a layout. */

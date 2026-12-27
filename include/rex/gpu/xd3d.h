@@ -176,7 +176,7 @@ struct DrawCallState {
   xenos::CompareFunction alpha_function;
   f32 alpha_reference;
   bool alpha_to_coverage;
-  u32 clip_plane_mask; /**< Bit n enables clip_planes[n]. Planes clip only triangles. */
+  u32 clip_plane_mask; /**< Bit n enables clip_planes[n]. Planes clip no rectangles. */
   std::array<std::array<f32, 4>, kernel::xd3d::kClipPlaneCount> clip_planes; /**< In clip space. */
   HostViewport viewport; /**< Zero with no bound target. */
 };

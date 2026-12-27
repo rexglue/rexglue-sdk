@@ -615,17 +615,21 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
       draws->transition_count = list->GetTransitionCount();
     }
 
-    bool clip = state.clip_plane_mask != 0;
-    if (clip && (primitive == xenos::PrimitiveType::kRectangleList ||
-                 (draw.topology != nri::Topology::TRIANGLE_LIST &&
-                  draw.topology != nri::Topology::TRIANGLE_STRIP))) {
-      REXGPU_WARN_FIRST(1, "user clip planes do not clip rectangles, lines and points");
-      clip = false;
-    }
-    if (clip && (!rs.host.HasGeometryShader() ||
-                 shaders.GetBytecode(xenos::kClipPlaneGeometryShaderHash, true).empty())) {
+    // The console clips no rectangle by the user clip planes.
+    bool clip = state.clip_plane_mask != 0 && primitive != xenos::PrimitiveType::kRectangleList;
+    if (clip &&
+        (!rs.host.HasGeometryShader() ||
+         shaders.GetBytecode(GetGeometryShaderHash(draw.topology, false, true), true).empty())) {
       REXGPU_WARN_FIRST(1, "user clip planes need geometry shaders and are ignored");
       clip = false;
+    }
+    if (clip && draw.topology == nri::Topology::POINT_LIST) {
+      xenos::reg::PA_CL_CLIP_CNTL clip_control{};
+      clip_control.value = device.GetRegisters()->clip_control;
+      if (clip_control.ps_ucp_mode != 0) {
+        REXGPU_WARN_FIRST(1, "The clip mode {} of points is not supported, their centers are used",
+                          u32{clip_control.ps_ucp_mode});
+      }
     }
 
     if (reopened() && attempt == 0) {

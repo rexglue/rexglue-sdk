@@ -116,8 +116,16 @@ struct ShaderLayout {
 inline constexpr u64 kPointGeometryShaderHash = 0x5245585F504F494E;
 /** The hash of the cache entry of the geometry shader that expands rectangles. */
 inline constexpr u64 kRectangleGeometryShaderHash = 0x5245585F52454354;
-/** The hash of the cache entry of the geometry shader that applies the user clip planes. */
+/** The hash of the cache entry of the geometry shader that clips triangles by the user clip planes.
+ */
 inline constexpr u64 kClipPlaneGeometryShaderHash = 0x5245585F434C4950;
+/** The hash of the cache entry of the geometry shader that clips lines by the user clip planes. */
+inline constexpr u64 kClipPlaneLineGeometryShaderHash = 0x5245585F434C4C4E;
+/**
+ * The hash of the cache entry of the geometry shader that expands the points inside the user clip
+ * planes.
+ */
+inline constexpr u64 kClipPlanePointGeometryShaderHash = 0x5245585F434C5054;
 
 /**
  * Returns the hash of a compiled shader file as `shadergen info` prints it. The hash covers the

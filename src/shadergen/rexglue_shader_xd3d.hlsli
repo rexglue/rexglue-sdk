@@ -1,16 +1,55 @@
 // The header of the XD3D layout. With REX_GEOMETRY_SHADER defined it holds the geometry
-// shader that expands points (1) or rectangles (2) or applies the user clip planes (3), after the
-// declarations shadergen writes.
+// shader that expands points (1) or rectangles (2), applies the user clip planes to triangles (3)
+// or lines (4), or expands the points that the user clip planes keep (5), after the declarations
+// shadergen writes.
 // With REX_FULLSCREEN_CONSTANTS defined as a struct of the project, it holds the declarations of
 // a full screen pass.
 
 #ifdef REX_GEOMETRY_SHADER
 
-#if REX_GEOMETRY_SHADER == 1
+#if REX_GEOMETRY_SHADER >= 3
+
+#ifdef __spirv__
+#define rexClipPlane(i) g_ClipPlanes(i)
+#else
+#define rexClipPlane(i) g_ClipPlanes[i]
+#endif
+
+struct rexClipDistances
+{
+    float4 planes0;
+    float2 planes1;
+};
+
+// A disabled plane is 0 and clips nothing.
+rexClipDistances rexGetClipDistances(float4 position)
+{
+    rexClipDistances distances;
+    distances.planes0 = float4(dot(position, rexClipPlane(0)), dot(position, rexClipPlane(1)),
+                               dot(position, rexClipPlane(2)), dot(position, rexClipPlane(3)));
+    distances.planes1 = float2(dot(position, rexClipPlane(4)), dot(position, rexClipPlane(5)));
+    return distances;
+}
+
+bool rexIsAnyNegative(rexClipDistances distances)
+{
+    return any(distances.planes0 < 0.0) || any(distances.planes1 < 0.0);
+}
+
+#endif
+
+#if REX_GEOMETRY_SHADER == 1 || REX_GEOMETRY_SHADER == 5
 
 [maxvertexcount(4)]
 void main(point rexGeometryInput input[1], inout TriangleStream<rexGeometryOutput> stream)
 {
+#if REX_GEOMETRY_SHADER == 5
+    // The planes keep or remove a whole point by its center.
+    if (rexIsAnyNegative(rexGetClipDistances(input[0].position)))
+    {
+        return;
+    }
+#endif
     float size = clamp(input[0].pointSize, (float)g_PointSizeMin * 0.125,
                        (float)g_PointSizeMax * 0.125);
     float4 center = input[0].position;
@@ -77,10 +116,14 @@ void main(triangle rexGeometryInput input[3], inout TriangleStream<rexGeometryOu
 
 #else
 
-#ifdef __spirv__
-#define rexClipPlane(i) g_ClipPlanes(i)
+#if REX_GEOMETRY_SHADER == 3
+#define REX_CLIP_VERTICES 3
+#define REX_CLIP_INPUT triangle
+#define REX_CLIP_STREAM TriangleStream
 #else
-#define rexClipPlane(i) g_ClipPlanes[i]
+#define REX_CLIP_VERTICES 2
+#define REX_CLIP_INPUT line
+#define REX_CLIP_STREAM LineStream
 #endif
 
 struct rexClippedOutput
@@ -91,19 +134,32 @@ struct rexClippedOutput
     float2 clipDistances1 : SV_ClipDistance1;
 };
 
-// A disabled plane is 0 and clips nothing.
-[maxvertexcount(3)]
-void main(triangle rexGeometryInput input[3], inout TriangleStream<rexClippedOutput> stream)
+[maxvertexcount(REX_CLIP_VERTICES)]
+void main(REX_CLIP_INPUT rexGeometryInput input[REX_CLIP_VERTICES],
+          inout REX_CLIP_STREAM<rexClippedOutput> stream)
 {
-    [unroll] for (uint i = 0u; i < 3u; ++i)
+    rexClipDistances distances[REX_CLIP_VERTICES];
+    rexClipDistances largest = rexGetClipDistances(input[0].position);
+    distances[0] = largest;
+    [unroll] for (uint i = 1u; i < REX_CLIP_VERTICES; ++i)
     {
-        float4 position = input[i].position;
+        distances[i] = rexGetClipDistances(input[i].position);
+        largest.planes0 = max(largest.planes0, distances[i].planes0);
+        largest.planes1 = max(largest.planes1, distances[i].planes1);
+    }
+    const bool cullOnly = g_ClipPlaneCullOnly != 0u;
+    // Every vertex is beyond one plane.
+    if (cullOnly && rexIsAnyNegative(largest))
+    {
+        return;
+    }
+    [unroll] for (uint j = 0u; j < REX_CLIP_VERTICES; ++j)
+    {
         rexClippedOutput output;
-        output.position = position;
-        output.interpolators = input[i].interpolators;
-        output.clipDistances0 = float4(dot(position, rexClipPlane(0)), dot(position, rexClipPlane(1)),
-                                       dot(position, rexClipPlane(2)), dot(position, rexClipPlane(3)));
-        output.clipDistances1 = float2(dot(position, rexClipPlane(4)), dot(position, rexClipPlane(5)));
+        output.position = input[j].position;
+        output.interpolators = input[j].interpolators;
+        output.clipDistances0 = cullOnly ? float4(0.0, 0.0, 0.0, 0.0) : distances[j].planes0;
+        output.clipDistances1 = cullOnly ? float2(0.0, 0.0) : distances[j].planes1;
         stream.Append(output);
     }
 }
