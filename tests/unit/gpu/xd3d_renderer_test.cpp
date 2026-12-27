@@ -16,6 +16,7 @@
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <memory>
@@ -40,6 +41,8 @@
 #include <rex/kernel/thread_state.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/module.h>
+#include <rex/path_settings.h>
+#include <rex/platform/file.h>
 #include <rex/platform/native_window.h>
 #include <rex/platform/thread.h>
 #include <rex/ppc/context.h>
@@ -176,6 +179,8 @@ class RendererApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
     REX_TRY_VOID(ToolApp::OnConfigure(settings));
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
+    REX_TRY_VOID(REX_PATHS().cache_root.SetText(rex::SettingLayer::kTitle,
+                                                (folder_.path / "cache").string()));
     REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "gpu.xd3d.host_api",
                                   kD3D12 ? "d3d12" : "vulkan"));
     if (kD3D12) {
@@ -862,6 +867,40 @@ rex::u64 CountPixels(xd3d::RenderDevice& device, const Draws& draws) {
   draws();
   query->End();
   return WaitForPixels(device, *query);
+}
+
+rex::u64 CountTargetPixels(xd3d::RenderDevice& device) {
+  return CountPixels(device, [&device] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  });
+}
+
+// Without a texture, this shader discards every pixel.
+void SetDiscardingShader(xd3d::RenderDevice& device) {
+  const rex::u32 pixel = device.GetShaderManager().CreateHostShader(
+      rex::xenos::ShaderType::kPixel, GetDrawShaders().GetNegativeTexelShader());
+  REQUIRE(pixel != 0);
+  device.GetStateManager().SetPixelShader(pixel);
+}
+
+// The path of the only pipeline list in the cache folder, empty for none.
+std::filesystem::path FindPipelineList() {
+  const std::filesystem::path folder = REX_PATHS().cache_root.Get() / "xd3d";
+  std::error_code error;
+  for (const auto& file : std::filesystem::directory_iterator(folder, error)) {
+    if (file.path().filename().string().ends_with("_pipelines.bin")) {
+      return file.path();
+    }
+  }
+  return {};
+}
+
+std::vector<rex::u8> ReadPipelineList() {
+  const std::filesystem::path path = FindPipelineList();
+  REQUIRE_FALSE(path.empty());
+  const auto list = rex::platform::ReadHostFile(path);
+  REQUIRE(list);
+  return *list;
 }
 
 constexpr auto kDepthFormat = static_cast<rex::u32>(rex::xenos::TextureFormat::k_24_8);
@@ -3126,4 +3165,39 @@ REX_TEST_CASE("XD3D UnsetAll binds the automatic surfaces again", "[gpu]") {
   CHECK_FALSE(GetInfo(device, g_title_device.back_buffer).has_content);
   device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFF00FF00, 1.0, 0, 0);
   CHECK(GetInfo(device, g_title_device.back_buffer).has_content);
+}
+
+REX_TEST_CASE("an XD3D draw uses the pipeline that the project prepared for it", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  const auto draw_both_shaders = [&device] {
+    CHECK(CountTargetPixels(device) == kTargetPixels);
+    SetDiscardingShader(device);
+    CHECK(CountTargetPixels(device) == 0);
+  };
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  draw_both_shaders();
+  renderer.Detach();
+  const std::vector<rex::u8> list = ReadPipelineList();
+  std::filesystem::remove(FindPipelineList());
+
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const xd3d::HostTexture* target = states.GetHostRenderTarget(0);
+  REQUIRE(target);
+  xd3d::PipelineRequest request;
+  request.state = states.GetDrawState();
+  request.declaration = states.GetVertexDeclaration();
+  request.strides[0] = 2 * sizeof(rex::be_f32);
+  request.render_target_formats[0] = device.GetTextureManager().GetTextureInfo(*target).format;
+  request.primitive = rex::xenos::PrimitiveType::kTriangleStrip;
+  for (int i = 0; i < 16; ++i) {
+    device.GetShaderManager().PreparePipeline(request);
+  }
+  draw_both_shaders();
+  renderer.Detach();
+  CHECK(ReadPipelineList().size() == list.size());
 }

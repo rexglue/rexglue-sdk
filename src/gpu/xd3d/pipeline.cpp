@@ -18,13 +18,26 @@
 #include <format>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 #include <rex/hash.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/logging/log_category.h>
 #include <rex/path_settings.h>
+#include <rex/platform.h>
 #include <rex/platform/file.h>
 #include <rex/platform/thread.h>
+
+#if REX_PLATFORM_WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#undef OpenEvent
+#endif
 
 #include "gpu/xd3d/device_state.h"
 #include "xenos/raster_state.h"
@@ -60,22 +73,35 @@ struct PipelineListDeclaration {
 };
 static_assert(std::is_trivially_copyable_v<PipelineListDeclaration>);
 
+enum class BuildState : u8 { kUnbuilt, kQueued, kBuilding, kBuilt };
+
+struct PipelineEntry {
+  BuildState state = BuildState::kUnbuilt;
+  bool requested = false;  // in requested_keys
+  bool awaited = false;
+  u32 worker = 0;
+  bool failed = false;
+  NRIPtr<nri::Pipeline> pipeline;
+};
+
 }  // namespace
 
 struct PipelineData {
-  // Guards the map, the queues and dirty.
+  // Guards the members from entries to last_save.
   std::mutex mutex;
   std::condition_variable_any wake;
-  std::unordered_map<PipelineKey, NRIPtr<nri::Pipeline>, rex::XXHasher<PipelineKey>, KeyEqual>
-      pipelines;
+  std::condition_variable built;
+  std::unordered_map<PipelineKey, PipelineEntry, rex::XXHasher<PipelineKey>, KeyEqual> entries;
   std::deque<PipelineKey> saved_keys;
   std::deque<PipelineKey> requested_keys;
+  bool running = false;
+  bool dirty = false;
+  std::chrono::steady_clock::time_point last_save;
+
   NRIPtr<nri::PipelineCache> cache;
   std::filesystem::path folder;
   u32 title_id = 0;
   u64 shader_cache_hash = 0;
-  bool dirty = false;
-  std::chrono::steady_clock::time_point last_save;
   // The last member, to join the threads before the members they read are destroyed.
   std::vector<std::jthread> workers;
 };
@@ -220,6 +246,33 @@ NRIPtr<nri::Pipeline> BuildPipeline(HostDevice& host, Shaders& shaders,
       desc, std::format("{:016X} {:016X}", u64{key.vertex_shader}, u64{key.pixel_shader}));
 }
 
+// Needs the pipeline mutex, which it releases while the pipeline is built.
+template <typename Shaders>
+void BuildEntry(HostDevice& host, Shaders& shaders, PipelineData& manager_data,
+                const PipelineKey& key, PipelineEntry& entry, std::unique_lock<std::mutex>& lock) {
+  entry.state = BuildState::kBuilding;
+  lock.unlock();
+  NRIPtr<nri::Pipeline> pipeline = BuildPipeline(host, shaders, manager_data, key);
+  lock.lock();
+  if (pipeline != nullptr) {
+    entry.state = BuildState::kBuilt;
+    manager_data.dirty = true;
+  } else {
+    entry.state = BuildState::kUnbuilt;
+  }
+  entry.pipeline = std::move(pipeline);
+  manager_data.built.notify_all();
+}
+
+// Needs the pipeline mutex.
+void QueueRequestedKey(PipelineData& manager_data, const PipelineKey& key, PipelineEntry& entry) {
+  entry.state = BuildState::kQueued;
+  if (!entry.requested) {
+    entry.requested = true;
+    manager_data.requested_keys.push_back(key);
+  }
+}
+
 template <typename Shaders>
 Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
                               std::span<const std::byte> list) {
@@ -247,12 +300,21 @@ Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
     std::memcpy(&declaration, at, sizeof(declaration));
     shaders.AddDeclaration(declaration.hash, declaration.types, declaration.sources);
   }
+  std::vector<PipelineKey> keys;
+  keys.reserve(header.key_count);
+  for (u32 i = 0; i < header.key_count; ++i, at += sizeof(PipelineKey)) {
+    PipelineKey key;
+    std::memcpy(&key, at, sizeof(key));
+    keys.push_back(key);
+  }
   {
     std::lock_guard lock(manager_data.mutex);
-    for (u32 i = 0; i < header.key_count; ++i, at += sizeof(PipelineKey)) {
-      PipelineKey key;
-      std::memcpy(&key, at, sizeof(key));
-      manager_data.saved_keys.push_back(key);
+    for (const PipelineKey& key : keys) {
+      const auto [found, inserted] = manager_data.entries.try_emplace(key);
+      if (inserted) {
+        found->second.state = BuildState::kQueued;
+        manager_data.saved_keys.push_back(key);
+      }
     }
   }
   manager_data.wake.notify_all();
@@ -261,23 +323,17 @@ Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
 
 template <typename Shaders>
 void WritePipelineFiles(PipelineData& manager_data, Shaders& shaders) {
-  if (manager_data.folder.empty()) {
-    return;
-  }
   std::vector<PipelineKey> keys;
   {
     std::lock_guard lock(manager_data.mutex);
-    for (const auto& [key, pipeline] : manager_data.pipelines) {
-      if (pipeline != nullptr) {
+    if (!std::exchange(manager_data.dirty, false) || manager_data.folder.empty()) {
+      return;
+    }
+    for (const auto& [key, entry] : manager_data.entries) {
+      if (entry.state != BuildState::kUnbuilt) {
         keys.push_back(key);
       }
     }
-    for (const PipelineKey& key : manager_data.saved_keys) {
-      if (!manager_data.pipelines.contains(key)) {
-        keys.push_back(key);
-      }
-    }
-    manager_data.dirty = false;
   }
   std::unordered_map<u64, PipelineListDeclaration> declarations;
   for (const PipelineKey& key : keys) {
@@ -358,8 +414,11 @@ Result<void> ShaderManager::Impl::StartPipelineThreads() {
   manager_data.folder = root.empty() ? std::filesystem::path() : root / "xd3d";
   const kernel::TitleRuntime* runtime = kernel::GetProcessRuntime();
   manager_data.title_id = runtime != nullptr ? runtime->GetTitleID() : 0;
-  manager_data.last_save = std::chrono::steady_clock::now();
-  manager_data.dirty = false;
+  {
+    std::lock_guard lock(manager_data.mutex);
+    manager_data.last_save = std::chrono::steady_clock::now();
+    manager_data.running = true;
+  }
 
   if (host.IsVulkan()) {
     std::vector<u8> blob;
@@ -398,26 +457,28 @@ Result<void> ShaderManager::Impl::StartPipelineThreads() {
   const u32 count = std::max(rex::platform::GetLogicalProcessorCount() * 2 / 3, 1u);
   for (u32 i = 0; i < count; ++i) {
     manager_data.workers.push_back(rex::platform::Spawn(
-        "xd3d pipelines", [this, &manager_data, &host](const std::stop_token& stop) {
+        "xd3d pipelines", [this, i, &manager_data, &host](const std::stop_token& stop) {
           rex::platform::SetCurrentThreadPriority(rex::platform::ThreadPriority::kLowest);
           std::unique_lock lock(manager_data.mutex);
           while (manager_data.wake.wait(lock, stop, [&manager_data] {
             return !manager_data.saved_keys.empty() || !manager_data.requested_keys.empty();
-          })) {
-            std::deque<PipelineKey>& queue = manager_data.saved_keys.empty()
-                                                 ? manager_data.requested_keys
-                                                 : manager_data.saved_keys;
+          }) && !stop.stop_requested()) {
+            const bool requested = !manager_data.requested_keys.empty();
+            std::deque<PipelineKey>& queue =
+                requested ? manager_data.requested_keys : manager_data.saved_keys;
             const PipelineKey key = queue.front();
             queue.pop_front();
-            if (manager_data.pipelines.contains(key)) {
+            PipelineEntry& entry = manager_data.entries.at(key);
+            if (requested) {
+              entry.requested = false;
+            }
+            if (entry.state != BuildState::kQueued) {
               continue;
             }
-            lock.unlock();
-            NRIPtr<nri::Pipeline> built = BuildPipeline(host, *this, manager_data, key);
-            lock.lock();
-            if (built != nullptr &&
-                manager_data.pipelines.try_emplace(key, std::move(built)).second) {
-              manager_data.dirty = true;
+            entry.worker = i;
+            BuildEntry(host, *this, manager_data, key, entry, lock);
+            if (std::exchange(entry.awaited, false)) {
+              rex::platform::SetCurrentThreadPriority(rex::platform::ThreadPriority::kLowest);
             }
           }
         }));
@@ -430,28 +491,35 @@ const nri::Pipeline* ShaderManager::Impl::GetPipeline(const PipelineKey& key) {
     return nullptr;
   }
   PipelineData& manager_data = *pipelines;
-  {
-    std::lock_guard lock(manager_data.mutex);
-    if (const auto found = manager_data.pipelines.find(key);
-        found != manager_data.pipelines.end()) {
-      return found->second.get();
+  std::unique_lock lock(manager_data.mutex);
+  PipelineEntry& entry = manager_data.entries.try_emplace(key).first->second;
+  if (entry.state == BuildState::kBuilt) {
+    return entry.pipeline.get();
+  }
+  if (entry.state == BuildState::kUnbuilt && entry.failed) {
+    return nullptr;
+  }
+  if (entry.state == BuildState::kBuilding) {
+#if REX_PLATFORM_WIN32
+    entry.awaited = true;
+    SetThreadPriority(manager_data.workers[entry.worker].native_handle(), THREAD_PRIORITY_NORMAL);
+#endif
+    manager_data.built.wait(lock, [&entry] { return entry.state != BuildState::kBuilding; });
+    if (entry.state == BuildState::kBuilt) {
+      return entry.pipeline.get();
     }
   }
-  NRIPtr<nri::Pipeline> built =
-      BuildPipeline(owner.GetRenderDevice().GetImpl().host, *this, manager_data, key);
-  std::lock_guard lock(manager_data.mutex);
-  const auto [entry, inserted] = manager_data.pipelines.try_emplace(key, std::move(built));
-  if (inserted) {
-    if (entry->second != nullptr) {
-      manager_data.dirty = true;
-    } else {
-      REXGPU_ERROR(
-          "Creating the pipeline of vertex shader {:016X} and pixel shader {:016X} failed, "
-          "draws with it are skipped",
-          u64{key.vertex_shader}, u64{key.pixel_shader});
-    }
+  BuildEntry(owner.GetRenderDevice().GetImpl().host, *this, manager_data, key, entry, lock);
+  const nri::Pipeline* const pipeline = entry.pipeline.get();
+  entry.failed = pipeline == nullptr;
+  lock.unlock();
+  if (pipeline == nullptr) {
+    REXGPU_ERROR(
+        "Creating the pipeline of vertex shader {:016X} and pixel shader {:016X} failed, "
+        "draws with it are skipped",
+        u64{key.vertex_shader}, u64{key.pixel_shader});
   }
-  return entry->second.get();
+  return pipeline;
 }
 
 void ShaderManager::Impl::SavePipelines() {
@@ -464,8 +532,8 @@ void ShaderManager::Impl::SavePipelines() {
     if (!pipelines->dirty || now - pipelines->last_save < kSaveInterval) {
       return;
     }
+    pipelines->last_save = now;
   }
-  pipelines->last_save = now;
   WritePipelineFiles(*pipelines, *this);
 }
 
@@ -474,16 +542,19 @@ void ShaderManager::Impl::StopPipelineThreads() {
     return;
   }
   PipelineData& manager_data = *pipelines;
+  {
+    std::lock_guard lock(manager_data.mutex);
+    manager_data.running = false;
+  }
   for (std::jthread& worker : manager_data.workers) {
     worker.request_stop();
   }
   manager_data.workers.clear();
-  if (manager_data.dirty) {
-    WritePipelineFiles(manager_data, *this);
-  }
+  WritePipelineFiles(manager_data, *this);
+  std::lock_guard lock(manager_data.mutex);
   manager_data.saved_keys.clear();
   manager_data.requested_keys.clear();
-  manager_data.pipelines.clear();
+  manager_data.entries.clear();
   manager_data.cache.reset();
 }
 
@@ -607,11 +678,19 @@ void ShaderManager::PreparePipeline(const PipelineRequest& request) {
   }
   draw_info.sample_count = static_cast<u8>(request.sample_count);
   const PipelineKey key = Impl::MakePipelineKey(request.state, *declaration, draw_info);
+  PipelineData& manager_data = *impl.pipelines;
   {
-    std::lock_guard queue_lock(impl.pipelines->mutex);
-    impl.pipelines->requested_keys.push_back(key);
+    std::lock_guard queue_lock(manager_data.mutex);
+    if (!manager_data.running) {
+      return;
+    }
+    PipelineEntry& entry = manager_data.entries.try_emplace(key).first->second;
+    if (entry.state == BuildState::kBuilding || entry.state == BuildState::kBuilt || entry.failed) {
+      return;
+    }
+    QueueRequestedKey(manager_data, key, entry);
   }
-  impl.pipelines->wake.notify_one();
+  manager_data.wake.notify_one();
 }
 
 Result<void> ShaderManager::PreparePipelines(std::span<const std::byte> list) {
