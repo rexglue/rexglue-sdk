@@ -6816,6 +6816,32 @@ REX_TEST_CASE("an XD3D texture has the texels written between two nested unlocks
   CHECK(CountTargetPixels(device) == kTargetPixels);
 }
 
+REX_TEST_CASE("RefreshTexture shows texels written to an XD3D texture after its unlock", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const rex::u32 texture = CreateColorTexture(device);
+  kernel_xd3d::LockedRect rect{};
+  device.GetTextureManager().LockRect(
+      texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
+  REQUIRE(rect.bits != 0);
+  auto* texels = device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits);
+  const size_t size = static_cast<size_t>(rex::i32{rect.pitch}) * kHeight;
+  std::memset(texels, 0, size);
+  device.UnlockDeviceResource(texture, 0, 0);
+  device.GetStateManager().SetTexture(0, texture, 0);
+  rex::u64 pixels = CountTargetPixels(device);
+  CHECK(pixels == 0);
+
+  std::memset(texels, 0xFF, size);
+  device.GetTextureManager().RefreshTexture(texture);
+  pixels = CountTargetPixels(device);
+  CHECK(pixels == kTargetPixels);
+}
+
 REX_TEST_CASE("an XD3D lock of a rectangle of a block format counts rows of blocks", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

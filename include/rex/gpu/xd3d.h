@@ -353,7 +353,10 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
   /** Cancels a pending resolve to a texture of the title. */
   void DiscardResolve(u32 address) const;
 
-  /** Reads the texture memory of the title again before the next use. */
+  /**
+   * Reads the memory of a texture again after the title wrote to it without a call. For a texture
+   * from a create function, this is the memory that the last lock returned.
+   */
   void RefreshTexture(u32 address);
   /**
    * Destroys the host texture of a texture that the title made without a create function. The host

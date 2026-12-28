@@ -1583,31 +1583,32 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
       --texture.lock_count;
       texture.locked_for_write = write && texture.lock_count != 0;
     }
-    if (!write) {
-      return;
+    if (write) {
+      UploadLockedTexels(texture);
     }
-  }
-  CommandList* list = render.GetCommandList();
-  if (list == nullptr) {
     return;
   }
-  if (texture.from_title_header) {
-    const auto* header =
-        render.owner.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::TextureHeader*>(
-            texture.title_address);
-    if (ChangeTitleHeader(texture, ReadFetch(*header))) {
-      LoadTitleMemory(GetSharedTexture(texture));
-    } else {
-      ReloadSharedTextures(texture.title_address);
-    }
+  if (render.GetCommandList() == nullptr) {
+    return;
+  }
+  const auto* header =
+      render.owner.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::TextureHeader*>(
+          texture.title_address);
+  if (ChangeTitleHeader(texture, ReadFetch(*header))) {
+    LoadTitleMemory(GetSharedTexture(texture));
+  } else {
+    ReloadSharedTextures(texture.title_address);
+  }
+}
+
+void TextureManager::Impl::UploadLockedTexels(HostTexture& texture) {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  if (texture.locked_address == 0 || render.GetCommandList() == nullptr) {
     return;
   }
   CopyPendingResolvesFrom(texture);
-  list = render.GetCommandList();
+  CommandList* list = render.GetCommandList();
   if (list == nullptr) {
-    return;
-  }
-  if (texture.locked_address == 0) {
     return;
   }
   if (IsDepth(texture.info.format) || !CanUploadTitleData(texture.title_format, texture.format)) {
@@ -2780,6 +2781,8 @@ void TextureManager::RefreshTexture(u32 address) {
     GetImpl().ReloadSharedTextures(address);
   } else if (texture->from_title_header) {
     GetImpl().Unlock(*texture, 0, 0);
+  } else {
+    GetImpl().UploadLockedTexels(*texture);
   }
 }
 

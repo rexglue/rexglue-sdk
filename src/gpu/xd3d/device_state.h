@@ -480,6 +480,8 @@ struct TextureManager::Impl {
   // The caller removed the surface from the registry and from the pool.
   void DestroyReleasedSurface(HostTexture& surface);
   void Unlock(HostTexture& texture, u32 base_address, u32 mips);
+  // Uploads all levels from the memory that LockRect returned, when there is one.
+  void UploadLockedTexels(HostTexture& texture);
   // After the title wrote texels through a header that does not have their texture yet. Reads the
   // memory again for each texture of these texels with a resolve, a draw or a host write.
   void ReloadSharedTextures(u32 address);
