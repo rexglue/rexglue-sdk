@@ -436,6 +436,15 @@ bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPas
   if (drawn) {
     list.Transition(*pass.target, kStateShaderRead);
     textures.SetLastWritten(*pass.target);
+    constexpr u8 kColorMask = 0x7;
+    const bool replaces_color =
+        !pass.blend || (!pass.blend->enable && (pass.blend->write_mask & kColorMask) == kColorMask);
+    if (replaces_color && !pass.target->surface) {
+      pass.target->linear_content =
+          std::ranges::any_of(pass.textures, [](const HostTexture* texture) {
+            return texture != nullptr && HasLinearValues(*texture);
+          });
+    }
   }
   ResetPreparedTextures();
   return drawn;

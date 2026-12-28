@@ -119,6 +119,10 @@ bool IsGammaSurface(const HostTexture& texture) {
           GetLinearFormat(texture.title_format, kColor) != kColor);
 }
 
+bool HasLinearValues(const HostTexture& texture) {
+  return texture.linear_content || IsGammaSurface(texture);
+}
+
 u32 GetHostSamples(u32 title_count, u32 title_sample, u32 host_count) {
   // The samples of the title are top and bottom.
   static constexpr std::array<std::array<u8, 2>, 3> kOfTwo{{{0x2, 0x1}, {0x3, 0xC}, {0xA9, 0x56}}};
@@ -453,6 +457,7 @@ void TextureManager::ClearTexture(HostTexture& texture, const f32 (&color)[4]) {
   ClearLevels(render.host, render.frames, *list, texture, {color[0], color[1], color[2], color[3]},
               color[0]);
   texture.content_undefined = false;
+  texture.linear_content = false;
   texture.first_level = 0;
   impl.SetLastWritten(texture);
   list->Transition(texture, kStateShaderRead);
@@ -564,7 +569,7 @@ void TextureManager::Impl::CopyPixels(const ResolveCopy& copy, bool swap_red_blu
     draw.MarkAllDirty();
   }
   to.content_undefined = false;
-  to.linear_content = from.linear_content || IsGammaSurface(from);
+  to.linear_content = HasLinearValues(from);
   if (to.linear_content && to.linear_view == nullptr &&
       GetTitleFormat(to.title_format) == xenos::TextureFormat::k_8_8_8_8) {
     REXGPU_WARN_FIRST(1,
@@ -579,6 +584,10 @@ void TextureManager::Impl::CopyResolve(const ResolveCopy& copy, bool swap_red_bl
   copy.destination->copy_swaps_red_blue = swap_red_blue;
   owner.CopyResolve(copy);
   copy.destination->copy_swaps_red_blue = false;
+  if (CanResolve(*copy.source, *copy.destination)) {
+    // An override can write the destination from a texture of its own.
+    copy.destination->linear_content = HasLinearValues(*copy.source);
+  }
 }
 
 void TextureManager::CopyResolve(const ResolveCopy& copy) {

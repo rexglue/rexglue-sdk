@@ -101,7 +101,7 @@ struct HostTextureBase : NonCopyable {
   // Of the title memory before the first of these writes or a pending resolve, none without one.
   std::optional<u64> memory_hash;
   bool cpu_written = false;
-  bool linear_content = false;  // resolved from a gamma surface, which holds linear values here
+  bool linear_content = false;  // copied from a gamma surface, which holds linear values here
   bool scale_decided = false;
   bool follows_source = false;   // a whole resolve gave the texture the scale of its source
   u32 scale_source_address = 0;  // the source that gave the first scale, 0 for none
@@ -301,6 +301,8 @@ bool HasTitleAddress(const HostTexture& texture, u32 address);
 
 /** True for a surface that holds linear values, which the title stores with the gamma curve. */
 bool IsGammaSurface(const HostTexture& texture);
+// True for a gamma surface and for a texture with a copy of one.
+bool HasLinearValues(const HostTexture& texture);
 
 // The host samples in the area of each sample of the title, at the standard sample positions. Both
 // counts are above 1.

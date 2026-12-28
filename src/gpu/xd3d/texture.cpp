@@ -1699,7 +1699,7 @@ HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture,
       GetLinearFormat(sampled_format, texture.format) == texture.format &&
       texture.resolve_exponent_scale == 1.0f && !texture.resolve_swaps_red_blue &&
       GetTitleFormat(source->title_format) != xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM &&
-      texture.linear_content == (source->linear_content || IsGammaSurface(*source)) &&
+      texture.linear_content == HasLinearValues(*source) &&
       get_swizzle(*source, source->title_format) == get_swizzle(texture, sampled_format);
   if (same) {
     return source;

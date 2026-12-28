@@ -257,6 +257,7 @@ class DrawShaders {
     constexpr rex::u64 kEqualTexelHash = 8;
     constexpr rex::u64 kFullscreenVertexHash = 9;
     constexpr rex::u64 kSecondLevelTexelHash = 10;
+    constexpr rex::u64 kCopyTexelHash = 11;
     const rex::test::TempFolder work{"rex_xd3d_shaders_"};
     rexglue::cli::BuildInput input;
     input.layout = layout_;
@@ -328,6 +329,23 @@ float4 main() : SV_Target0
     return float4(1, 1, 1, 1);
 }
 )";
+    const std::string copy_texel_text = R"(
+Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
+#ifdef __spirv__
+struct PassConstants { [[vk::offset(24)]] uint texture_index; };
+[[vk::push_constant]] ConstantBuffer<PassConstants> g_PassConstants;
+#define PASS_TEXTURE_INDEX g_PassConstants.texture_index
+#else
+cbuffer PassConstants : register(b3, space10)
+{
+    uint PASS_TEXTURE_INDEX;
+};
+#endif
+float4 main(float4 position : SV_Position) : SV_Target0
+{
+    return g_Texture2DDescriptorHeap[PASS_TEXTURE_INDEX].Load(int3(int2(position.xy), 0));
+}
+)";
     const std::string equal_texel_text = texture_text + R"(
 float4 main(float4 position : SV_Position) : SV_Target0
 {
@@ -379,6 +397,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
          .name = "second_level_texel",
          .type = ShaderContainerType::kPixel,
          .text = "#define ROW 0\n#define LEVEL 1\n#define CONDITION texel.z > 0.5\n" + texel_text},
+        {.hash = kCopyTexelHash,
+         .name = "copy_texel",
+         .type = ShaderContainerType::kPixel,
+         .text = copy_texel_text},
         {.hash = kNaNConstantHash,
          .name = "nan_constant",
          .type = ShaderContainerType::kPixel,
@@ -423,6 +445,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
          : shader.hash == kBlueTexelHash        ? blue_texel_
          : shader.hash == kSecondRowTexelHash   ? second_row_texel_
          : shader.hash == kSecondLevelTexelHash ? second_level_texel_
+         : shader.hash == kCopyTexelHash        ? copy_texel_
          : shader.hash == kNaNConstantHash      ? nan_constant_
          : shader.hash == kNegativeTexelHash    ? negative_texel_
                                                 : equal_texel_) = std::move(shader);
@@ -492,6 +515,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
   xd3d::ShaderBytecode GetBlueTexelShader() const {
     return {.d3d12 = blue_texel_.dxil, .vulkan = blue_texel_.spirv};
   }
+  /** Copies the texels of the first texture of a full screen pass to a target of its size. */
+  xd3d::ShaderBytecode GetCopyTexelShader() const {
+    return {.d3d12 = copy_texel_.dxil, .vulkan = copy_texel_.spirv};
+  }
   /** Discards each pixel whose texels in texture 0 and texture 1 differ. */
   xd3d::ShaderBytecode GetEqualTexelShader() const {
     return {.d3d12 = equal_texel_.dxil, .vulkan = equal_texel_.spirv};
@@ -525,6 +552,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
   rexglue::cli::CompiledShader equal_texel_;
   rexglue::cli::CompiledShader second_row_texel_;
   rexglue::cli::CompiledShader second_level_texel_;
+  rexglue::cli::CompiledShader copy_texel_;
   rexglue::cli::CompiledShader nan_constant_;
 };
 
@@ -906,12 +934,12 @@ class FrameTextureManager final : public xd3d::TextureManager {
   rex::u32 edram_base = 0;
   rex::i32 exponent_bias = 0;
   int resolve_copies = 0;
-  bool copies_with_copy_texture = false;
+  std::function<void(const xd3d::ResolveCopy&)> copy_resolve;
 
   void CopyResolve(const xd3d::ResolveCopy& copy) override {
     ++resolve_copies;
-    if (copies_with_copy_texture) {
-      CopyTexture(*copy.destination, *copy.source);
+    if (copy_resolve) {
+      copy_resolve(copy);
       return;
     }
     TextureManager::CopyResolve(copy);
@@ -6322,7 +6350,9 @@ REX_TEST_CASE("an override of an XD3D resolve copies with CopyTexture", "[gpu]")
   renderer.RequireAttach(library);
   PrepareDraws(device);
   SetHostPixelShader(device, GetDrawShaders().GetNegativeTexelShader());
-  device.texture_manager->copies_with_copy_texture = true;
+  device.texture_manager->copy_resolve = [&device](const xd3d::ResolveCopy& copy) {
+    device.GetTextureManager().CopyTexture(*copy.destination, *copy.source);
+  };
   xd3d::StateManager& states = device.GetStateManager();
   const rex::u32 target = states.GetRenderTarget(0);
   const TitleTexture texture = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
@@ -6568,6 +6598,79 @@ REX_TEST_CASE("a resolve of an XD3D gamma surface to a gamma texture keeps the l
 
   CHECK(count_pixels(kGammaFormat) == kTargetPixels);
   CHECK(count_pixels(kFormat | kColorSwizzle) == 0);
+}
+
+REX_TEST_CASE("a copy of the linear values of an XD3D gamma surface keeps them linear", "[gpu]") {
+  FrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const rex::u32 target = states.GetRenderTarget(0);
+  constexpr rex::u32 kTextureType = 3;
+  constexpr rex::u32 kGammaFormat = kFormat | kColorSwizzle | (0x3Fu << 9);
+  // The value is 0.35 after the curve.
+  constexpr rex::f32 kValue = 160.0f / 255.0f;
+  const auto create_texture = [&] {
+    const rex::u32 texture =
+        textures.CreateTexture(kWidth, kHeight, 1, 1, 0, kGammaFormat, 0, kTextureType);
+    REQUIRE(texture != 0);
+    return texture;
+  };
+  const auto count_pixels = [&](rex::u32 texture) {
+    states.SetRenderTarget(0, target);
+    states.SetTexture(0, texture, 0);
+    return CountTargetPixels(device);
+  };
+  const rex::u32 surface = textures.CreateSurface(kWidth, kHeight, kGammaFormat, 0, 0);
+  REQUIRE(surface != 0);
+  ClearSurface(device, surface, 0xA0A0A0A0);
+  const rex::u32 resolved = create_texture();
+
+  SECTION("a resolve that the project draws") {
+    device.texture_manager->copy_resolve = [&](const xd3d::ResolveCopy& copy) {
+      textures.ClearTexture(*copy.destination, {kValue, kValue, kValue, kValue});
+    };
+    ResolveTarget(device, resolved);
+    const rex::u64 pixels = count_pixels(resolved);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("a full screen pass") {
+    ResolveTarget(device, resolved);
+    xd3d::HostTexture* scratch =
+        textures.CreateHostTexture("scratch", {.width = kWidth,
+                                               .height = kHeight,
+                                               .format = xd3d::HostFormat::kRGBA8,
+                                               .render_target = true});
+    REQUIRE(scratch);
+    const std::array<xd3d::HostTexture*, 1> sources{textures.GetHostTexture(resolved)};
+    REQUIRE(sources[0]);
+    xd3d::FullscreenPass pass;
+    pass.pixel = GetDrawShaders().GetCopyTexelShader();
+    pass.vertex = GetDrawShaders().GetFullscreenVertexShader();
+    pass.target = scratch;
+    pass.textures = sources;
+    CHECK(device.GetDrawManager().DrawFullscreenPass(pass));
+    const rex::u32 copied = create_texture();
+    xd3d::HostTexture* destination = textures.GetHostTexture(copied);
+    REQUIRE(destination);
+    textures.CopyTexture(*destination, *scratch);
+    const rex::u64 pixels = count_pixels(copied);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("a clear writes the values of the title") {
+    ResolveTarget(device, resolved);
+    rex::u64 pixels = count_pixels(resolved);
+    CHECK(pixels == kTargetPixels);
+    xd3d::HostTexture* cleared = textures.GetHostTexture(resolved);
+    REQUIRE(cleared);
+    textures.ClearTexture(*cleared, {kValue, kValue, kValue, kValue});
+    pixels = count_pixels(resolved);
+    CHECK(pixels == 0);
+  }
 }
 
 REX_TEST_CASE("an XD3D texture of a packed color format has the components of its texels",
