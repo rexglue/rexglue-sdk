@@ -224,14 +224,14 @@ bool HasTextureSize(const xenos::TextureFetch& fetch, TextureDimension dimension
 }
 
 xenos::TextureFetch BuildTextureFetch(const HostTexture& texture, u32 title_format,
-                                      xenos::TextureFetch fetch) {
+                                      xenos::TextureFetch fetch, bool selected_by_project) {
   const bool keeps_size = texture.info.title_width == 0 && texture.info.title_height == 0 &&
                           HasTextureSize(fetch, texture.info.dimension);
   fetch.type = xenos::FetchConstantType::kTexture;
   if (title_format != 0) {
     const TitleFormat format{title_format};
     fetch.format = static_cast<xenos::TextureFormat>(u32{format.format});
-    if (!texture.from_title_header) {
+    if (selected_by_project || !texture.from_title_header) {
       fetch.dword_0 = (fetch.dword_0 & ~(0xFFu << 2)) | (u32{format.signs} << 2);
       fetch.num_format = format.num_format;
     }
@@ -485,8 +485,9 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
       fetch.dword_0 = cached.dword_0;
       fetch.dword_4 = cached.dword_4;
       put_index(kTableSampler, slot, cached.index);
-      fetch = BuildTextureFetch(
-          *texture, states.GetTextureFormat(slot).value_or(texture->title_format), fetch);
+      fetch =
+          BuildTextureFetch(*texture, states.GetTextureFormat(slot).value_or(texture->title_format),
+                            fetch, states.project_textures[slot] != nullptr);
     }
     if (offsets.texture_fetch != kernel::xd3d::kNoOffset) {
       WriteConstant(block, offsets.texture_fetch + slot * 6 * static_cast<u32>(sizeof(u32)),

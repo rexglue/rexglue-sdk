@@ -3528,6 +3528,36 @@ REX_TEST_CASE("an XD3D replacement texture without a title size has the size of 
   CHECK(size == xd3d::Size{2 * kWidth, 2 * kHeight});
 }
 
+REX_TEST_CASE("a title texture that the project selects keeps its signs in the fetch constant",
+              "[gpu]") {
+  using rex::xenos::TextureSign;
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  rex::xenos::TextureFetch fetch{};
+  device.draw_manager->fill_constants = [&fetch](std::span<std::byte> constants) {
+    fetch = ReadTextureFetch(constants, 0);
+  };
+  const TitleTexture selected = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+  ChangeHeader(selected, [](rex::xenos::TextureFetch& header) {
+    header.sign_x = TextureSign::kGamma;
+    header.sign_y = TextureSign::kGamma;
+    header.sign_z = TextureSign::kGamma;
+  });
+  xd3d::HostTexture* host = device.GetTextureManager().GetHostTexture(selected.address);
+  REQUIRE(host);
+  device.GetStateManager().SetTexture(0, CreateColorTexture(device), 0);
+  device.GetStateManager().SetHostTexture(0, host);
+  const bool drawn = DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip);
+  CHECK(drawn);
+  const TextureSign sign_x = fetch.sign_x;
+  const TextureSign sign_w = fetch.sign_w;
+  CHECK(sign_x == TextureSign::kGamma);
+  CHECK(sign_w == TextureSign::kUnsigned);
+}
+
 REX_TEST_CASE("an XD3D texture stage samples its last texture after a null texture", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
