@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstring>
 #include <optional>
+#include <span>
 #include <utility>
 
 #include <rex/logging/log_category.h>
@@ -33,6 +34,7 @@ constexpr u32 kFloatBlockBytes = kFloatCount * sizeof(f32);
 constexpr u32 kConstantAlignment = 256;
 constexpr u32 kDirtyGroupWords = 16;
 constexpr u32 kSharedTableSlots = 32;
+constexpr size_t kCompareStepBytes = 256;
 constexpr u32 kTable2D = 0;
 constexpr u32 kTable3D = 1;
 constexpr u32 kTableCube = 2;
@@ -194,6 +196,31 @@ ConstantOffsets FindOffsets(const xenos::ShaderLayout& layout) {
     }
   }
   return offsets;
+}
+
+bool HasEqualBytes(std::span<const std::byte> first, std::span<const std::byte> second) {
+  const size_t size = first.size();
+  if (second.size() != size) {
+    return false;
+  }
+  const std::byte* const first_bytes = first.data();
+  const std::byte* const second_bytes = second.data();
+  size_t offset = 0;
+  for (; size - offset >= kCompareStepBytes; offset += kCompareStepBytes) {
+    u64 difference = 0;
+    for (size_t i = 0; i < kCompareStepBytes; i += sizeof(u64)) {
+      u64 first_word = 0;
+      u64 second_word = 0;
+      std::memcpy(&first_word, first_bytes + offset + i, sizeof(u64));
+      std::memcpy(&second_word, second_bytes + offset + i, sizeof(u64));
+      difference |= first_word ^ second_word;
+    }
+    if (difference != 0) {
+      return false;
+    }
+  }
+  return offset == size ||
+         std::memcmp(first_bytes + offset, second_bytes + offset, size - offset) == 0;
 }
 
 template <typename T>
@@ -723,7 +750,8 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
     return true;
   }
   if (manager_data.shared_upload.memory == nullptr ||
-      manager_data.shared_list_number != list_number || manager_data.uploaded_constants != filled) {
+      manager_data.shared_list_number != list_number ||
+      !HasEqualBytes(manager_data.uploaded_constants, filled)) {
     const UploadAllocation upload = rs.frames.Allocate(
         std::max(static_cast<u32>(filled.size()), kConstantAlignment), kConstantAlignment);
     if (upload.memory == nullptr) {
