@@ -387,6 +387,22 @@ class Batch {
     run.vertex_shader = shader;
     run.textures = std::move(textures_);
     run.samplers = samplers_;
+    if (rex::test::kHLSLRunTarget == rexglue::cli::ShaderTarget::kMetal) {
+      // A case that reads a border color that a Metal sampler lacks is not measured, and its
+      // sampler takes the edge texel.
+      for (Case& item : cases_) {
+        item.is_skipped =
+            item.is_skipped || (item.sampler < samplers_.size() &&
+                                rex::test::ReadsCustomBorderColor(samplers_[item.sampler]));
+      }
+      for (HLSLSampler& sampler : run.samplers) {
+        if (rex::test::ReadsCustomBorderColor(sampler)) {
+          sampler.clamp_x = ClampMode::kClampToEdge;
+          sampler.clamp_y = ClampMode::kClampToEdge;
+          sampler.clamp_z = ClampMode::kClampToEdge;
+        }
+      }
+    }
     const std::vector<u8> shared = rex::test::HLSLSharedConstants(layout).GetBytes();
     size_t count = 0;
     for (size_t first = 0; first < cases_.size(); first += count) {
