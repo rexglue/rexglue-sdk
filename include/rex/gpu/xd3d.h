@@ -704,9 +704,7 @@ class REX_GPU_XD3D_API DrawCall : public NonCopyable {
    * values. The span is valid until DrawManager::Draw returns, also after a draw that an override
    * starts.
    *
-   * Each 32 bit word is in host byte order. The two 16 bit elements of a word are in host byte
-   * order and exchange their places, and the four 8 bit elements of a word are in reverse order.
-   * Bytes after the last whole word are not swapped.
+   * The vertices are in the byte order of the title, as DrawHostVertices takes them.
    *
    * @return The vertices, empty when GetVertexStride returns 0.
    */

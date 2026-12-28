@@ -732,11 +732,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
         return false;
       }
       auto* const memory = reinterpret_cast<std::byte*>(draw.vertices.memory);
-      if (draw.vertex_copy.empty()) {
-        CopySwappedWords(memory, draw.source_vertices);
-      } else {
-        std::memcpy(memory, draw.vertex_copy.data(), draw.vertex_copy.size());
-      }
+      CopySwappedWords(memory, draw.vertex_copy.empty() ? draw.source_vertices : draw.vertex_copy);
     }
 
     input = {};
@@ -940,8 +936,7 @@ std::span<std::byte> DrawCall::GetVertices() {
       copy = std::move(unused.back());
       unused.pop_back();
     }
-    copy.resize(impl_.source_vertices.size());
-    CopySwappedWords(copy.data(), impl_.source_vertices);
+    copy.assign(impl_.source_vertices.begin(), impl_.source_vertices.end());
   }
   return copy;
 }

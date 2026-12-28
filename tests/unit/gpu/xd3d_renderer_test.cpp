@@ -1131,6 +1131,12 @@ void PrepareDraws(xd3d::RenderDevice& device) {
   states.SetPixelShader(pixel);
 }
 
+std::array<rex::be_f32, 8> MakeTitleStrip(const std::array<rex::f32, 8>& positions) {
+  std::array<rex::be_f32, 8> strip{};
+  std::ranges::copy(positions, strip.begin());
+  return strip;
+}
+
 rex::u32 CreateTitleShader(xd3d::RenderDevice& device, std::span<const rex::u8> container,
                            bool vertex) {
   const rex::Result<rex::u32> function =
@@ -4743,6 +4749,8 @@ REX_TEST_CASE("each XD3D draw of pointer vertices uses the memory of its call", 
         2 * sizeof(rex::be_f32));
   };
   constexpr std::array<rex::f32, 8> kNothing{};
+  const std::array<rex::be_f32, 8> left_strip = MakeTitleStrip(kLeftStrip);
+  const std::array<rex::be_f32, 8> target_strip = MakeTitleStrip(kTargetStrip);
 
   const rex::u64 covered = CountPixels(device, [&] {
     draw(kTargetStrip);
@@ -4753,9 +4761,9 @@ REX_TEST_CASE("each XD3D draw of pointer vertices uses the memory of its call", 
       CHECK(draw_call.GetVertexStride() == 2 * sizeof(rex::be_f32));
       CHECK(draw_call.GetVertexAddress() == vertices.data);
       const std::span<std::byte> bytes = draw_call.GetVertices();
-      CHECK(std::ranges::equal(bytes, std::as_bytes(std::span(kLeftStrip))));
+      CHECK(std::ranges::equal(bytes, std::as_bytes(std::span(left_strip))));
       REQUIRE(bytes.size() == sizeof(kTargetStrip));
-      std::ranges::copy(std::as_bytes(std::span(kTargetStrip)), bytes.begin());
+      std::ranges::copy(std::as_bytes(std::span(target_strip)), bytes.begin());
       device.draw_manager->DrawBase(draw_call);
     };
     draw(kLeftStrip);
@@ -4768,6 +4776,16 @@ REX_TEST_CASE("each XD3D draw of pointer vertices uses the memory of its call", 
     std::ignore = draw_call.GetVertices();
   };
   CHECK(CountPixels(device, [&] { draw(kTargetStrip); }) == 0);
+
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw_call) {
+    if (draw_call.GetVertexStride() == 0) {
+      device.draw_manager->DrawBase(draw_call);
+      return;
+    }
+    CHECK(device.GetDrawManager().DrawHostVertices(
+        draw_call.GetPrimitiveType(), draw_call.GetVertices(), draw_call.GetVertexStride()));
+  };
+  CHECK(CountPixels(device, [&] { draw(kLeftStrip); }) == kTargetPixels / 2);
 }
 
 REX_TEST_CASE("an XD3D draw keeps its vertices when its override draws", "[gpu]") {
@@ -4788,6 +4806,8 @@ REX_TEST_CASE("an XD3D draw keeps its vertices when its override draws", "[gpu]"
   };
   constexpr std::array<rex::f32, 8> kNothing{};
   constexpr std::array<rex::f32, 16> kMoreNothing{};
+  const std::array<rex::be_f32, 8> left_strip = MakeTitleStrip(kLeftStrip);
+  const std::array<rex::be_f32, 8> target_strip = MakeTitleStrip(kTargetStrip);
   constexpr rex::u32 kIndex16 = 1;
   bool inner = false;
 
@@ -4828,14 +4848,14 @@ REX_TEST_CASE("an XD3D draw keeps its vertices when its override draws", "[gpu]"
     const std::span<std::byte> bytes = draw.GetVertices();
     REQUIRE(bytes.size() == sizeof(kTargetStrip));
     if (inner) {
-      std::ranges::copy(std::as_bytes(std::span(kLeftStrip)), bytes.begin());
+      std::ranges::copy(std::as_bytes(std::span(left_strip)), bytes.begin());
     } else {
-      std::ranges::copy(std::as_bytes(std::span(kTargetStrip)), bytes.begin());
+      std::ranges::copy(std::as_bytes(std::span(target_strip)), bytes.begin());
       inner = true;
       stream(kNothing);
       inner = false;
       CHECK(draw.GetVertices().data() == bytes.data());
-      CHECK(std::ranges::equal(bytes, std::as_bytes(std::span(kTargetStrip))));
+      CHECK(std::ranges::equal(bytes, std::as_bytes(std::span(target_strip))));
     }
     device.draw_manager->DrawBase(draw);
   };
