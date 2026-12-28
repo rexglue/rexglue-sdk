@@ -610,8 +610,8 @@ class REX_GPU_XD3D_API StateManager : public kernel::xd3d::StateManager {
   /** Returns the bound depth target, null for none. */
   HostTexture* GetHostDepthTarget() const;
   /**
-   * Returns the state of the next draw, read from the registers of the title and the bound
-   * targets.
+   * Returns the state of the next draw of triangles, read from the registers of the title and the
+   * bound targets. It does not contain the changes that an override of DrawManager::Draw makes.
    */
   DrawCallState GetDrawState() const;
 

@@ -423,7 +423,7 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
   xenos::reg::PA_SU_SC_MODE_CNTL mode{};
   mode.value = registers->mode_control;
 
-  primitive = call.primitive;
+  const xenos::PrimitiveType primitive = call.primitive;
   if (primitive == xenos::PrimitiveType::kRectangleList &&
       (!rs.host.HasGeometryShader() ||
        shaders.GetBytecode(xenos::kRectangleGeometryShaderHash, true).empty())) {
@@ -647,7 +647,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
   TextureManager::Impl& textures = device.GetTextureManager().GetImpl();
   BufferManager::Impl& buffers = device.GetBufferManager().GetImpl();
   ShaderManager::Impl& shaders = device.GetShaderManager().GetImpl();
-  primitive = draw.primitive;
+  const xenos::PrimitiveType primitive = draw.primitive;
   if (draw_state::IsPrimitivePolygonal(false, primitive) && state.cull_front && state.cull_back) {
     return true;
   }
@@ -913,7 +913,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
 }
 
 DrawCall::DrawCall(Impl& impl, const StateManager& states)
-    : state(states.GetImpl().GetDrawState(impl.targets)), impl_(impl) {}
+    : state(states.GetImpl().GetDrawState(impl.targets, impl.primitive)), impl_(impl) {}
 
 xenos::PrimitiveType DrawCall::GetPrimitiveType() const {
   return impl_.primitive;

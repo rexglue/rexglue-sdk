@@ -3402,6 +3402,22 @@ REX_TEST_CASE("alpha to coverage replaces the alpha test of samples that the set
   CHECK(states.GetDrawState().alpha_to_coverage);
 }
 
+REX_TEST_CASE("the XD3D draw state does not depend on the primitive type of the last draw",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  rex::xenos::reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.cull_back = 1;
+  device.GetRegisters()->mode_control = mode.value;
+  const xd3d::StateManager& states = device.GetStateManager();
+  CHECK(states.GetDrawState().cull_back);
+  CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kLineList, kTargetStrip));
+  CHECK(states.GetDrawState().cull_back);
+}
+
 REX_TEST_CASE("an XD3D replacement texture without a title size has the size of the title texture",
               "[gpu]") {
   OverrideDrawRenderDevice device;

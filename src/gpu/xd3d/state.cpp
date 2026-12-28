@@ -748,10 +748,11 @@ void StateManager::UnsetAll() {
 DrawCallState StateManager::GetDrawState() const {
   std::lock_guard lock(GetRenderDevice().GetImpl().mutex);
   Impl& impl = GetImpl();
-  return impl.GetDrawState(impl.FindTargets());
+  return impl.GetDrawState(impl.FindTargets(), xenos::PrimitiveType::kTriangleList);
 }
 
-DrawCallState StateManager::Impl::GetDrawState(const RenderTargets& found) {
+DrawCallState StateManager::Impl::GetDrawState(const RenderTargets& found,
+                                               xenos::PrimitiveType primitive) {
   DrawCallState draw{};
   RenderDevice& render_device = owner.GetRenderDevice();
   RenderDevice::Impl& device = render_device.GetImpl();
@@ -781,8 +782,7 @@ DrawCallState StateManager::Impl::GetDrawState(const RenderTargets& found) {
   depth_control.value = registers->depth_control;
   xenos::reg::RB_COLORCONTROL color_control{};
   color_control.value = registers->color_control;
-  const bool polygonal =
-      draw_state::IsPrimitivePolygonal(false, render_device.GetDrawManager().GetImpl().primitive);
+  const bool polygonal = draw_state::IsPrimitivePolygonal(false, primitive);
 
   const u32 blend_controls[kernel::xd3d::kRenderTargetCount] = {
       registers->blend_control0, registers->blend_control1, registers->blend_control2,

@@ -674,7 +674,7 @@ struct StateManager::Impl {
   RenderTargets FindTargets() const;
   // False after the title bound another target or a texture was created or destroyed.
   bool IsCurrent(const RenderTargets& found) const;
-  DrawCallState GetDrawState(const RenderTargets& found);
+  DrawCallState GetDrawState(const RenderTargets& found, xenos::PrimitiveType primitive);
   void SetDefaultViewport();
   /** The viewport within the enabled scissor rectangle, null when it covers the target. */
   std::optional<kernel::xd3d::Rect> GetClearBounds() const;
@@ -722,7 +722,6 @@ struct DrawManager::Impl {
     i32 vertex_index_offset = 0;
   };
   VertexInput input;
-  xenos::PrimitiveType primitive = xenos::PrimitiveType::kTriangleList;
   bool constants_dirty = true;
   bool UpdateSharedConstants(const DrawCallState& state, f32 scale_x, f32 scale_y,
                              bool apply_transform);
