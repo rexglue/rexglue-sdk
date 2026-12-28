@@ -2277,6 +2277,56 @@ REX_TEST_CASE("Full screen shaders of the XD3D header compile to DXIL and valid 
       {"--scalar-block-layout"});
 }
 
+REX_TEST_CASE("Replacement shaders of the XD3D header compile to DXIL and valid SPIR-V",
+              "[rexglue][shadergen][dxc]") {
+  DxcRun run;
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeXD3DLayout();
+  WriteHeaders(run, layout);
+  const std::string header = "#define REX_REPLACEMENT_SHADER\n#include \"" +
+                             std::string(rex::xenos::kReferenceShaderXD3DName) + "\"\n";
+  const std::string pixel =
+      header +
+      "void main(float4 position : SV_Position, float4 texcoord : TEXCOORD0,\n"
+      "          out float4 oC0 : SV_Target0)\n"
+      "{\n"
+      "\tTexture2D<float4> source = g_Texture2DDescriptorHeap[g_Texture2DIndexes(1)];\n"
+      "\tTexture3D<float4> volume = g_Texture3DDescriptorHeap[g_Texture3DIndexes(2)];\n"
+      "\tTextureCube<float4> cubeMap = g_TextureCubeDescriptorHeap[g_TextureCubeIndexes(3)];\n"
+      "\tSamplerState state = g_SamplerDescriptorHeap[g_SamplerIndexes(31)];\n"
+      "\tfloat4 color = source.Sample(state, texcoord.xy);\n"
+      "\tcolor += volume.Sample(state, texcoord.xyz) + cubeMap.Sample(state, texcoord.xyz);\n"
+      "\tuint last = BOOL_BIT(128) ? 255u : (uint)texcoord.w;\n"
+      "\toC0 = color * g_PixelConstants(27) + g_PixelConstants(last) + g_VertexConstants(0);\n"
+      "\trexAlphaTest(oC0.w);\n"
+      "}\n";
+  const std::vector<rex::u32> words =
+      CompileForEveryTarget(run, layout, "replacement_pixel", ShaderContainerType::kPixel, pixel);
+  const std::set<std::pair<rex::u32, rex::u32>> expected = {{0, 0}, {1, 0}, {2, 0}, {3, 0}};
+  CHECK(GetDescriptorBindings(words) == expected);
+
+  const std::string vertex =
+      header +
+      "struct PointSize\n"
+      "{\n"
+      "\t[[vk::builtin(\"PointSize\")]] float size : PSIZE;\n"
+      "};\n"
+      "void main([[vk::location(0)]] uint4 position : POSITION0,\n"
+      "          [[vk::location(5)]] uint4 texcoord : TEXCOORD0,\n"
+      "          out float4 oPos : SV_Position, out float4 oTexCoord0 : TEXCOORD0,\n"
+      "          out PointSize oPointSize)\n"
+      "{\n"
+      "\toPos = rexDecodeVertexInput(rexVertexInputType(0), position);\n"
+      "\toTexCoord0 = rexDecodeVertexInput(rexVertexInputType(5), texcoord);\n"
+      "\toTexCoord0 *= g_VertexConstants(255);\n"
+      "\toPointSize.size = 1.0;\n"
+      "\toPos.xy = oPos.xy * g_PositionScale + g_PositionOffset * oPos.w;\n"
+      "\toPos.xy += g_HalfPixelOffset * oPos.w;\n"
+      "}\n";
+  CompileForEveryTarget(run, layout, "replacement_vertex", ShaderContainerType::kVertex, vertex);
+  ValidateModules(
+      run, {run.folder.path / "replacement_pixel.obj", run.folder.path / "replacement_vertex.obj"});
+}
+
 REX_TEST_CASE("The geometry shaders of the XD3D layout compile to DXIL and valid SPIR-V",
               "[rexglue][shadergen][dxc]") {
   using rex::xenos::GeometryShaderType;

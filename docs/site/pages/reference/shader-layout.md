@@ -972,7 +972,7 @@ The reference header consists of these files:
 | `rexglue_shader_texture.hlsli` | The descriptor heaps and texture functions of fast and fetch constant slots |
 | `rexglue_shader_exact_texture.hlsli` | The descriptor heaps and texture functions of exact slots |
 | `rexglue_shader.hlsli` | Includes of the three files above |
-| `rexglue_shader_xd3d.hlsli` | The default header with `base = "xd3d"`. It includes `rexglue_shader.hlsli` and declares the comparison sampler `g_ComparisonSampler`. A [full screen shader](#full-screen-shaders) of an XD3D renderer uses only its own section of this file. |
+| `rexglue_shader_xd3d.hlsli` | The default header with `base = "xd3d"`. It includes `rexglue_shader.hlsli` and declares the comparison sampler `g_ComparisonSampler`. A [full screen shader](#full-screen-shaders) of an XD3D renderer uses only its own section of this file. A [replacement shader](#replacement-shaders) includes this file too. |
 
 With the default `header`, a shader includes only the files that it needs. To read the files, run `shadergen build` with `--emit-hlsl`, which writes them next to the translated shaders.
 
@@ -1011,6 +1011,56 @@ The header provides these names:
 Compile the pixel shader with DXC as DXIL for Direct3D 12 and as SPIR-V for Vulkan. The SPIR-V build needs the argument `-fvk-use-dx-layout`. The built-in vertex shader of a pass is DXBC on Direct3D 12, and Direct3D 12 cannot use it with a DXIL pixel shader. Compile `rexFullscreenVertex` as a second shader and set both in the `FullscreenPass`.
 
 The example was not compiled.
+
+### Replacement Shaders
+
+A replacement shader is a vertex or pixel shader that you write for draws of the game. `ShaderManager::ReplaceShader` and `ShaderManager::CreateHostShader` of the [XD3D renderer](../devices/xd3d.md) take its bytecode. Define `REX_REPLACEMENT_SHADER` before you include `rexglue_shader_xd3d.hlsli`:
+
+```hlsl
+#define REX_REPLACEMENT_SHADER
+#include "rexglue_shader_xd3d.hlsli"
+
+void main(float4 position : SV_Position, float4 uv : TEXCOORD0, out float4 oC0 : SV_Target0)
+{
+    Texture2D<float4> source = g_Texture2DDescriptorHeap[g_Texture2DIndexes(0)];
+    SamplerState state = g_SamplerDescriptorHeap[g_SamplerIndexes(0)];
+    oC0 = source.Sample(state, uv.xy) * g_PixelConstants(5);
+    rexAlphaTest(oC0.w);
+}
+```
+
+The shader can use the names of the header and the [shared constants](#shared-constants) of your layout. The define adds these names, which have the same syntax on Direct3D 12 and Vulkan:
+
+| Name | Contents |
+|---|---|
+| `g_VertexConstants(register)`, `g_PixelConstants(register)` | The [float constant](#constants-of-each-stage) of a register from 0 to 255, a `float4` |
+| `g_Texture2DIndexes(slot)` | The index in `g_Texture2DDescriptorHeap` of the texture in a slot from 0 to 25 |
+| `g_Texture3DIndexes(slot)` | The index in `g_Texture3DDescriptorHeap` for a 3D texture, or in `g_Texture2DArrayDescriptorHeap` for a stacked texture |
+| `g_TextureCubeIndexes(slot)` | The index in `g_TextureCubeDescriptorHeap` |
+| `g_SamplerIndexes(slot)` | The index in `g_SamplerDescriptorHeap` of the sampler of a slot |
+
+A pixel shader follows these rules:
+
+- Declare `SV_Position` first, followed by `TEXCOORD0` to `TEXCOORD15`, `COLOR0`, `COLOR1` and `FOG0`. Direct3D 12 matches them to the outputs of the vertex shader by their order. You can leave out the inputs after the last one that your shader reads.
+- Run the [alpha test](#alpha-test) as in the example if the game uses it for these draws. The renderer has no alpha test of its own. `rexAlphaTest` writes to an output with the name `oC0`.
+- For `ReplaceShader`, read each texture slot with the same [method](#accuracy-of-single-textures) as the shader of the game. In a fetch constant slot, call a `tfetch*FetchConstant` function in place of `Sample`.
+
+A vertex shader follows these rules:
+
+- Declare each input as a `uint4` with its [location](#vertex-inputs-of-the-xd3d-layout) for Vulkan and its semantic for Direct3D 12, such as `[[vk::location(5)]] uint4 uv : TEXCOORD0`. The semantic is the name of the element in capital letters.
+- Convert each input to a `float4` with `rexDecodeVertexInput(rexVertexInputType(location), input)`.
+- Write all outputs that a pixel shader of the game reads, in the order of the list above.
+- Write the point size as the last output, a struct with the member `[[vk::builtin("PointSize")]] float size : PSIZE`. Draws of points, of rectangles and with clip planes need it.
+- Apply the viewport scale and the half pixel offset last:
+
+    ```hlsl
+    oPos.xy = oPos.xy * g_PositionScale + g_PositionOffset * oPos.w;
+    oPos.xy += g_HalfPixelOffset * oPos.w;
+    ```
+
+Compile the shader with DXC as DXIL for Direct3D 12 and as SPIR-V for Vulkan. Both builds need the argument `-HV 2021`, and a vertex shader for Vulkan needs `-fvk-invert-y`.
+
+The examples were not compiled.
 
 ### Shader Header on Metal
 

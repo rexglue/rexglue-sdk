@@ -4,6 +4,8 @@
 // shadergen writes.
 // With REX_FULLSCREEN_CONSTANTS defined as a struct of the project, it holds the declarations of
 // a full screen pass.
+// With REX_REPLACEMENT_SHADER defined, a shader of the project reads the float constants and the
+// descriptor indexes of the draw by their numbers.
 
 #ifdef REX_GEOMETRY_SHADER
 
@@ -253,6 +255,49 @@ rexFullscreenOutput rexFullscreenVertex(uint vertexIndex : SV_VertexID)
 #else
 #define rexVertexInputType(i) (g_VertexInputTypes[(i) / 4][(i) % 4])
 #define rexLoopConstant(i) g_LoopConstants[i]
+#endif
+
+#ifdef REX_REPLACEMENT_SHADER
+
+#ifdef __spirv__
+
+#define g_VertexConstants(i) \
+    vk::RawBufferLoad<float4>(g_PushConstants.VertexShaderConstants + (i) * 16, 0x10)
+#define g_PixelConstants(i) \
+    vk::RawBufferLoad<float4>(g_PushConstants.PixelShaderConstants + (i) * 16, 0x10)
+#define rexDescriptorIndex(table, slot) \
+    vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + (table) * 128 + (slot) * 4)
+
+#else
+
+cbuffer VertexShaderConstants : register(b0, space10)
+{
+    float4 rexVertexConstants[256];
+};
+
+cbuffer PixelShaderConstants : register(b1, space10)
+{
+    float4 rexPixelConstants[256];
+};
+
+cbuffer SharedConstants : register(b2, space10)
+{
+    uint4 rexDescriptorIndexes[32] : packoffset(c0);
+    REX_SHARED_CONSTANT_MEMBERS
+};
+
+#define g_VertexConstants(i) rexVertexConstants[i]
+#define g_PixelConstants(i) rexPixelConstants[i]
+#define rexDescriptorIndex(table, slot) \
+    (rexDescriptorIndexes[(table) * 8 + (slot) / 4][(slot) % 4])
+
+#endif
+
+#define g_Texture2DIndexes(slot) rexDescriptorIndex(0, slot)
+#define g_Texture3DIndexes(slot) rexDescriptorIndex(1, slot)
+#define g_TextureCubeIndexes(slot) rexDescriptorIndex(2, slot)
+#define g_SamplerIndexes(slot) rexDescriptorIndex(3, slot)
+
 #endif
 
 // The host has this sampler when RenderDevice::HasComparisonSampler returns true.

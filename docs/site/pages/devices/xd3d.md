@@ -130,7 +130,8 @@ An override can call the function of its base class to keep the original behavio
 | Change the filter of a texture | `DrawManager::OverrideSamplerState` |
 | Change the blend, depth or raster state or the viewport of a draw | `DrawManager::Draw`. Change `draw.state`, then call the function of the base class. |
 | Change the vertices that the game passes with a draw, such as those of `DrawVerticesUP` | `DrawManager::Draw`. Change the vertices that `draw.GetVertices` returns, which are in the byte order of the game, then call the function of the base class. |
-| Draw with a pixel shader of your own | `ShaderManager::CreateHostShader` once, then `DrawManager::Draw`. Set `draw.state.pixel_shader` to the hash that `ShaderManager::GetShaderHash` returns for the shader, then call the function of the base class. |
+| Replace a shader of the game in every draw | `ShaderManager::ReplaceShader` with a [replacement shader](../reference/shader-layout.md#replacement-shaders). Call it before the game creates the shader. |
+| Draw with a pixel shader of your own | `ShaderManager::CreateHostShader` once with a [replacement shader](../reference/shader-layout.md#replacement-shaders), then `DrawManager::Draw`. Set `draw.state.pixel_shader` to the hash that `ShaderManager::GetShaderHash` returns for the shader, then call the function of the base class. |
 | Skip a draw | `DrawManager::Draw`. Return without a call to the function of the base class. |
 | Fill constants that you added to the [shader layout](../reference/shader-layout.md#shared-constants) | `DrawManager::FillSharedConstants` |
 | Draw a full screen effect | `DrawManager::DrawFullscreenPass` with a [full screen shader](../reference/shader-layout.md#full-screen-shaders) |
