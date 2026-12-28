@@ -192,11 +192,13 @@ std::optional<kernel::xd3d::Rect> StateManager::Impl::GetClearBounds() const {
 }
 
 void StateManager::Impl::UnbindTexture(HostTexture& texture, bool keep_bindings) {
+  const HostTexture* content = texture.shared != nullptr ? texture.shared : &texture;
+  const bool is_shared = texture.shared != nullptr || !texture.sharing_headers.empty();
   for (u32 i = 0; i < kernel::xd3d::kTextureCount; ++i) {
-    if (title_textures[i] == &texture) {
+    if (title_textures[i] == content && (!is_shared || textures[i] == texture.title_address)) {
       title_textures[i] = nullptr;
     }
-    if (project_textures[i] == &texture) {
+    if (project_textures[i] == content && !is_shared) {
       project_textures[i] = nullptr;
     }
     if (!keep_bindings && texture.title_address != 0 && textures[i] == texture.title_address) {
@@ -272,7 +274,12 @@ void StateManager::SetHostTexture(u32 sampler, HostTexture* texture) {
   if (!device.IsRunning() || sampler >= kernel::xd3d::kTextureCount) {
     return;
   }
-  GetImpl().project_textures[sampler] = texture;
+  Impl& impl = GetImpl();
+  const HostTexture* previous_texture = impl.GetTexture(sampler);
+  const std::optional<u32> previous_format = impl.GetTextureFormat(sampler);
+  impl.project_textures[sampler] = texture;
+  impl.project_formats[sampler] = texture != nullptr ? texture->title_format : 0;
+  impl.UpdateTextureGeneration(sampler, previous_texture, previous_format);
 }
 
 HostTexture* StateManager::GetHostTexture(u32 sampler) const {
@@ -281,7 +288,13 @@ HostTexture* StateManager::GetHostTexture(u32 sampler) const {
   if (!device.IsRunning() || sampler >= kernel::xd3d::kTextureCount) {
     return nullptr;
   }
-  return GetImpl().GetTexture(sampler);
+  const Impl& impl = GetImpl();
+  HostTexture* texture = impl.GetTexture(sampler);
+  if (const std::optional<u32> title_format = impl.GetTextureFormat(sampler);
+      texture != nullptr && title_format && !texture->surface) {
+    SetViewFields(device.host, *texture, *title_format);
+  }
+  return texture;
 }
 
 HostTexture* StateManager::GetHostRenderTarget(u32 index) const {
@@ -611,7 +624,8 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
   const u32 sign_modes = (u32{header->fetch[0]} >> 2) & 0xFF;
   const i32 exponent_bias = static_cast<i32>(u32{header->fetch[3]} << 13) >> 26;
   HostTexture* host_texture = impl.title_textures[sampler];
-  if (host_texture != nullptr && host_texture->title_address == texture && !host_texture->surface) {
+  if (host_texture != nullptr && !host_texture->surface &&
+      HasTitleAddress(*host_texture, texture)) {
     impl.title_formats[sampler] =
         render_device.GetTextureManager().GetImpl().ReadHeaderFormat(*host_texture, *header);
   }

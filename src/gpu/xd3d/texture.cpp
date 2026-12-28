@@ -20,6 +20,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -39,6 +40,12 @@
 
 namespace rex::gpu::xd3d {
 
+struct TexelLayoutHash {
+  size_t operator()(const std::array<u32, 6>& layout) const {
+    return static_cast<size_t>(XXH3_64bits(layout.data(), sizeof(layout)));
+  }
+};
+
 struct TextureManagerData {
   struct PooledTexture {
     std::unique_ptr<HostTexture> texture;
@@ -51,6 +58,8 @@ struct TextureManagerData {
   std::unordered_map<u64, u32> sampler_slots;
   std::vector<NRIPtr<nri::Descriptor>> samplers;
   rex::log::OncePerKey<64> unsupported_formats;
+  // The textures of title headers by the memory and the layout of their texels.
+  std::unordered_multimap<std::array<u32, 6>, HostTexture*, TexelLayoutHash> textures_by_layout;
 
   void RemoveSurface(const HostTexture& surface) {
     std::erase(surfaces, &surface);
@@ -560,17 +569,6 @@ SampledView* FindOtherView(HostDevice& host, HostTexture& texture, u32 title_for
   return &texture.other_views.emplace_back(std::move(sampled));
 }
 
-void SetViewFields(HostDevice& host, HostTexture& texture, u32 title_format) {
-  for (HostTexture* changed : {&texture, texture.first_slice.get()}) {
-    if (changed == nullptr || ((changed->title_format ^ title_format) & kViewFields) == 0) {
-      continue;
-    }
-    if (SampledView* other = FindOtherView(host, *changed, title_format)) {
-      ExchangeView(*changed, *other);
-    }
-  }
-}
-
 void DestroySampledViews(FrameRing& frames, HostTexture& texture) {
   const auto destroy = [&frames](u32& slot, NRIPtr<nri::Descriptor>& view) {
     if (slot != 0) {
@@ -697,6 +695,9 @@ void CancelPendingResolve(HostTexture& texture) {
   if (texture.resolve_source != nullptr) {
     std::erase(texture.resolve_source->resolve_destinations, &texture);
     texture.resolve_source = nullptr;
+    if (texture.write_serial == 0) {
+      texture.memory_hash.reset();
+    }
   }
 }
 
@@ -848,14 +849,14 @@ bool GetTextureInfoFromFetch(const xenos::TextureFetch& fetch, HostTextureInfo& 
   return true;
 }
 
-// The page number of the physical memory behind a page of the title. The other pages do not change.
+// The first page of the title with the same physical memory. The other pages do not change.
 u32 GetPhysicalPage(u32 page) {
   constexpr u32 kFirstPhysicalPage = 0xA0000;
   constexpr u32 kFirstOffsetPage = 0xE0000;
   constexpr u32 kPhysicalPageMask = 0x1FFFF;
   return page < kFirstPhysicalPage
              ? page
-             : (page & kPhysicalPageMask) + (page >= kFirstOffsetPage ? 1 : 0);
+             : kFirstPhysicalPage + (page & kPhysicalPageMask) + (page >= kFirstOffsetPage ? 1 : 0);
 }
 
 // The fields of a fetch constant that select the memory and the layout of the texels. All others
@@ -899,12 +900,85 @@ u32 GetFirstLevel(const xenos::TextureFetch& fetch) {
   return min_level;
 }
 
-// Reads the levels from `first` to the one before `end`.
-void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestMemory& memory,
-                      HostTexture& texture, u32 first, u32 end) {
+std::array<u32, 6> GetTexelLayout(const HostTexture& texture) {
+  return GetTexelLayout(std::bit_cast<xenos::TextureFetch>(texture.fetch), texture.info.levels);
+}
+
+HostTexture& GetSharedTexture(HostTexture& header) {
+  return header.shared != nullptr ? *header.shared : header;
+}
+
+template <typename Predicate>
+bool AnyTitleHeader(const HostTexture& texture, const Predicate& predicate) {
+  return predicate(texture) ||
+         std::ranges::any_of(texture.sharing_headers, [&predicate](const HostTexture* header) {
+           return predicate(*header);
+         });
+}
+
+// True when a load of the title memory would replace a resolve, a draw or a host write.
+bool HasHostContent(const HostTexture& texture) {
+  return texture.write_serial != 0 || texture.resolve_source != nullptr;
+}
+
+// Where the title stores the levels of a texture.
+struct TitleMemoryLayout {
+  rex::xenos::GuestTextureLayout levels{};
+  u32 base_address = 0;  // 0 for none
+  u32 mip_address = 0;   // 0 for none
+};
+
+TitleMemoryLayout GetTitleMemoryLayout(const HostTexture& texture) {
   auto fetch = std::bit_cast<xenos::TextureFetch>(texture.fetch);
   // Level 0 is left out for any other filter with a first level above 0.
   fetch.mip_filter = xenos::TextureFilter::kBaseMap;
+  u32 base_page = 0;
+  u32 mip_page = 0;
+  rex::xenos::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr, nullptr, &base_page,
+                                               &mip_page, nullptr, nullptr, false);
+  const u32 title_base_page = fetch.base_address;
+  const u32 title_mip_page = mip_page == base_page ? title_base_page : u32{fetch.mip_address};
+  const HostTextureInfo& info = texture.info;
+  return {
+      .levels = rex::xenos::GetGuestTextureLayout(
+          fetch.dimension, fetch.pitch, texture.title_width, texture.title_height,
+          IsVolume(info) ? info.depth : GetLayerCount(info), fetch.stacked != 0, fetch.tiled != 0,
+          fetch.format, fetch.packed_mips != 0, base_page != 0, info.levels - 1),
+      .base_address = base_page != 0 ? title_base_page << 12 : 0,
+      .mip_address = mip_page != 0 ? title_mip_page << 12 : 0};
+}
+
+// Hashes words at fixed places in all levels. 0 when the title cannot read one of them.
+u64 GetTitleMemoryHash(const kernel::GuestMemory& memory, const HostTexture& texture) {
+  constexpr u32 kWordBytes = sizeof(u32);
+  constexpr u32 kPlaceFactor = 0x9E3779B1;
+  const TitleMemoryLayout layout = GetTitleMemoryLayout(texture);
+  const u32 base_words = layout.levels.base.level_data_extent_bytes / kWordBytes;
+  const u32 word_count = base_words + layout.levels.mips_total_extent_bytes / kWordBytes;
+  if (word_count == 0) {
+    return 0;
+  }
+  std::array<u32, 64> words{};
+  const u32 part_size = std::max(word_count / static_cast<u32>(words.size()), 1u);
+  for (u32 i = 0; i < words.size(); ++i) {
+    // The place changes from part to part, to prevent words from only one column of the texture.
+    const u32 part = static_cast<u32>(u64{word_count} * i / words.size());
+    const u32 word = part + (i * kPlaceFactor) % part_size;
+    const u32 address = word < base_words ? layout.base_address + word * kWordBytes
+                                          : layout.mip_address + (word - base_words) * kWordBytes;
+    const auto value = memory.Load<u32>(address);
+    if (!value) {
+      return 0;
+    }
+    words[i] = *value;
+  }
+  return XXH3_64bits(words.data(), sizeof(words));
+}
+
+// Reads the levels from `first` to the one before `end`.
+void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestMemory& memory,
+                      HostTexture& texture, u32 first, u32 end) {
+  const auto fetch = std::bit_cast<xenos::TextureFetch>(texture.fetch);
   if (IsDepth(texture.info.format)) {
     REXGPU_WARN_FIRST(1, "Reading a depth texture from memory is not supported");
     return;
@@ -919,31 +993,19 @@ void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestM
   const HostTextureInfo& info = texture.info;
   const bool volume = IsVolume(info);
   const u32 layers = GetLayerCount(info);
-  u32 width = 0;
-  u32 height = 0;
-  u32 depth = 0;
-  u32 base_page = 0;
-  u32 mip_page = 0;
-  u32 min_level = 0;
-  u32 max_level = 0;
-  rex::xenos::GetSubresourcesFromFetchConstant(fetch, &width, &height, &depth, &base_page,
-                                               &mip_page, &min_level, &max_level, false);
-  const rex::xenos::GuestTextureLayout layout = rex::xenos::GetGuestTextureLayout(
-      fetch.dimension, fetch.pitch, info.width, info.height, volume ? info.depth : layers,
-      fetch.stacked != 0, fetch.tiled != 0, fetch.format, fetch.packed_mips != 0, base_page != 0,
-      info.levels - 1);
+  const TitleMemoryLayout title = GetTitleMemoryLayout(texture);
+  const rex::xenos::GuestTextureLayout& layout = title.levels;
   const xenos::Endian upload_endian =
       SwapsAcrossTexels(blocks.bytes, fetch.endianness) ? xenos::Endian::kNone : fetch.endianness;
   std::vector<u8> linear;
   for (u32 level = first; level < std::min(end, info.levels); ++level) {
     const u32 stored = std::min(level, layout.packed_level);
     const auto& source = level == 0 ? layout.base : layout.mips[stored];
-    const u32 page = level == 0 ? base_page : mip_page;
-    if (page == 0 || source.row_pitch_bytes == 0) {
+    const u32 start = level == 0 ? title.base_address : title.mip_address;
+    if (start == 0 || source.row_pitch_bytes == 0) {
       continue;
     }
-    const u32 title_page = page == base_page ? fetch.base_address : fetch.mip_address;
-    const u32 address = (title_page << 12) + (level == 0 ? 0 : layout.mip_offsets_bytes[stored]);
+    const u32 address = start + (level == 0 ? 0 : layout.mip_offsets_bytes[stored]);
     TexelLayout texels{.row_pitch = source.row_pitch_bytes,
                        .slice_rows = source.z_layer_stride_block_rows,
                        .tiled = fetch.tiled != 0,
@@ -1051,6 +1113,22 @@ u32 SupportedSampleCount(u32 wanted, u32 mask) {
 
 }  // namespace
 
+void SetViewFields(HostDevice& host, HostTexture& texture, u32 title_format) {
+  for (HostTexture* changed : {&texture, texture.first_slice.get()}) {
+    if (changed == nullptr || ((changed->title_format ^ title_format) & kViewFields) == 0) {
+      continue;
+    }
+    if (SampledView* other = FindOtherView(host, *changed, title_format)) {
+      ExchangeView(*changed, *other);
+    }
+  }
+}
+
+bool HasTitleAddress(const HostTexture& texture, u32 address) {
+  return AnyTitleHeader(
+      texture, [address](const HostTexture& header) { return header.title_address == address; });
+}
+
 TextureManager::Impl::Impl(TextureManager& owner)
     : owner(owner), textures(CreateTextureManagerData()) {}
 
@@ -1074,8 +1152,40 @@ HostTexture* TextureManager::Impl::CreateTexture(std::string_view name, const Ho
   return result;
 }
 
-void TextureManager::Impl::Destroy(HostTexture& texture) {
+bool TextureManager::Impl::RemoveSharingHeader(HostTexture& header) const {
+  if (header.shared == nullptr && header.sharing_headers.empty()) {
+    return false;
+  }
   auto& render = owner.GetRenderDevice().GetImpl();
+  std::unique_lock lock(render.registry_mutex);
+  auto entry = render.textures.extract(header.title_address);
+  if (header.shared != nullptr) {
+    std::erase(header.shared->sharing_headers, &header);
+  } else {
+    const HostTexture* next = header.sharing_headers.back();
+    header.sharing_headers.pop_back();
+    header.title_address = next->title_address;
+    header.fetch = next->fetch;
+    header.released = next->released;
+    render.textures[header.title_address] = std::move(entry.mapped());
+  }
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  return true;
+}
+
+void TextureManager::Impl::Destroy(HostTexture& texture) {
+  if (RemoveSharingHeader(texture)) {
+    return;
+  }
+  auto& render = owner.GetRenderDevice().GetImpl();
+  if (texture.from_title_header) {
+    const auto [first, last] = textures->textures_by_layout.equal_range(GetTexelLayout(texture));
+    const auto found = std::ranges::find_if(
+        first, last, [&texture](const auto& entry) { return entry.second == &texture; });
+    if (found != last) {
+      textures->textures_by_layout.erase(found);
+    }
+  }
 
   if (IsLevelSurface(texture)) {
     auto* header =
@@ -1249,21 +1359,20 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
   if (list == nullptr) {
     return;
   }
-  CopyPendingResolvesFrom(texture);
-  list = render.GetCommandList();
-  if (list == nullptr) {
-    return;
-  }
   if (texture.from_title_header) {
     const auto* header =
         render.owner.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::TextureHeader*>(
             texture.title_address);
     if (ChangeTitleHeader(texture, ReadFetch(*header))) {
-      CancelPendingResolve(texture);
-      REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
-      LoadTitleTexture(*list, render.frames, render.owner.GetMemory(), texture, texture.first_level,
-                       texture.info.levels);
+      LoadTitleMemory(GetSharedTexture(texture));
+    } else {
+      ReloadSharedTextures(texture.title_address);
     }
+    return;
+  }
+  CopyPendingResolvesFrom(texture);
+  list = render.GetCommandList();
+  if (list == nullptr) {
     return;
   }
   if (texture.locked_address == 0) {
@@ -1322,6 +1431,17 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
   render.texture_generation.fetch_add(1, std::memory_order_relaxed);
 }
 
+void TextureManager::Impl::PrepareForCPUWrite(HostTexture& texture) {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  CopyPendingResolvesFrom(texture);
+  CancelPendingResolve(texture);
+  const nri::Texture* previous = texture.texture.get();
+  ResetOptionsForCPUWrite(render.host, render.frames, texture);
+  if (texture.texture.get() != previous) {
+    render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
 HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture,
                                                    std::optional<u32> title_format) {
   HostTexture* source = texture.resolve_source;
@@ -1344,7 +1464,7 @@ HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture,
       source->title_height == texture.title_height && source->info.format == texture.info.format &&
       GetSampledFormat(sampled_format, texture.format) == texture.format &&
       GetLinearFormat(sampled_format, texture.format) == texture.format &&
-      texture.resolve_exponent_scale == 1.0f &&
+      texture.resolve_exponent_scale == 1.0f && !texture.resolve_swaps_red_blue &&
       GetTitleFormat(source->title_format) != xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM &&
       texture.linear_content == (source->linear_content || IsGammaSurface(*source)) &&
       get_swizzle(*source, source->title_format) == get_swizzle(texture, sampled_format);
@@ -1524,7 +1644,7 @@ bool TextureManager::Impl::FollowSourceScale(HostTexture& destination,
   auto& render = owner.GetRenderDevice().GetImpl();
   const HostTextureInfo& info = destination.info;
   const bool covers =
-      !destination.surface && !destination.from_title_header && destination.title_address != 0 &&
+      !destination.surface && destination.title_address != 0 &&
       (info.dimension == TextureDimension::k2D || info.dimension == TextureDimension::k2DArray) &&
       GetLayerCount(info) == 1 && info.levels <= 1 && info.sample_count == 1 &&
       destination.attachment != nullptr && IsDepth(info.format) == IsDepth(source.info.format) &&
@@ -1558,10 +1678,14 @@ bool TextureManager::Impl::FollowSourceScale(HostTexture& destination,
       GetScaledSize(destination.title_height, scale_y) == info.height) {
     return true;
   }
-  // The resolve writes every pixel, so nothing of the old texture is kept.
   CancelPendingResolve(destination);
-  RecreateHostResources(render.host, render.frames, destination, scale_x, scale_y, format,
-                        info.sample_count);
+  if (destination.from_title_header) {
+    RecreateWithContents(destination, scale_x, scale_y, format, info.sample_count);
+  } else {
+    // The resolve writes every pixel, so nothing of the old texture is kept.
+    RecreateHostResources(render.host, render.frames, destination, scale_x, scale_y, format,
+                          info.sample_count);
+  }
   StateManager::Impl& states = owner.GetRenderDevice().GetStateManager().GetImpl();
   states.targets_dirty = true;
   states.viewport_dirty = true;
@@ -1569,7 +1693,8 @@ bool TextureManager::Impl::FollowSourceScale(HostTexture& destination,
 }
 
 void TextureManager::Impl::RecreateWithContents(HostTexture& texture, f32 scale_x, f32 scale_y,
-                                                HostFormat format, u32 sample_count) const {
+                                                HostFormat format, u32 sample_count,
+                                                bool swap_red_blue) const {
   auto& render = owner.GetRenderDevice().GetImpl();
   CommandList* list = render.GetCommandList();
   if (list != nullptr) {
@@ -1593,6 +1718,20 @@ void TextureManager::Impl::RecreateWithContents(HostTexture& texture, f32 scale_
       static_cast<f32>(previous.info.height) / static_cast<f32>(previous.title_height);
   RecreateHostResources(render.host, render.frames, texture, scale_x, scale_y, format,
                         sample_count);
+
+  const bool same_layout = !swap_red_blue && previous.format == texture.format &&
+                           previous.info.width == texture.info.width &&
+                           previous.info.height == texture.info.height &&
+                           previous.info.sample_count == texture.info.sample_count;
+  if (list != nullptr && !previous.content_undefined && previous.texture != nullptr &&
+      texture.texture != nullptr && same_layout) {
+    list->Transition(previous, kStateCopySource);
+    list->Transition(texture, kStateCopyDestination);
+    list->CopyTexture(texture.texture.get(), previous.texture.get());
+    list->Transition(texture, kStateShaderRead);
+    DestroyHostResources(render.frames, previous);
+    return;
+  }
 
   const bool depth = IsDepth(previous.info.format);
   // The copy pass reads one 2D texture and writes only the depth plane of a depth texture.
@@ -1624,23 +1763,26 @@ void TextureManager::Impl::RecreateWithContents(HostTexture& texture, f32 scale_
       list->UnbindTargets();
     }
     owner.GetRenderDevice().GetDrawManager().GetImpl().RunCopyPass(
-        *list, {.destination = &texture,
-                .level = 0,
-                .layer = 0,
-                .destination_x = 0,
-                .destination_y = 0,
-                .source = &previous,
-                .source_x = 0,
-                .source_y = 0,
-                .source_width = previous.info.width,
-                .source_height = previous.info.height,
-                .color_scale = 1.0f,
-                .clamp_color = false});
+        *list,
+        {.destination = &texture,
+         .level = 0,
+         .layer = 0,
+         .destination_x = 0,
+         .destination_y = 0,
+         .source = &previous,
+         .source_x = 0,
+         .source_y = 0,
+         .source_width = previous.info.width,
+         .source_height = previous.info.height,
+         .color_scale = 1.0f,
+         .clamp_color = false},
+        swap_red_blue);
+    owner.GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
   }
   DestroyHostResources(render.frames, previous);
 }
 
-void TextureManager::Impl::CopyResolveToVolume(const ResolveCopy& copy) const {
+void TextureManager::Impl::CopyPixelsToVolume(const ResolveCopy& copy, bool swap_red_blue) const {
   auto& render = owner.GetRenderDevice().GetImpl();
   HostTexture& volume = *copy.destination;
   const u32 width = GetLevelSize(volume.info.width, copy.level);
@@ -1671,21 +1813,21 @@ void TextureManager::Impl::CopyResolveToVolume(const ResolveCopy& copy) const {
     to_slice.destination = &slice;
     to_slice.level = 0;
     to_slice.layer = 0;
-    owner.TextureManager::CopyResolve(to_slice);
+    CopyPixels(to_slice, swap_red_blue);
     if (!slice.content_undefined) {
-      owner.TextureManager::CopyResolve(
-          {.destination = &volume,
-           .level = copy.level,
-           .layer = copy.layer,
-           .destination_x = copy.destination_x,
-           .destination_y = copy.destination_y,
-           .source = &slice,
-           .source_x = copy.destination_x,
-           .source_y = copy.destination_y,
-           .source_width = std::min(copied_width, width - copy.destination_x),
-           .source_height = std::min(copied_height, height - copy.destination_y),
-           .color_scale = 1.0f,
-           .clamp_color = false});
+      CopyPixels({.destination = &volume,
+                  .level = copy.level,
+                  .layer = copy.layer,
+                  .destination_x = copy.destination_x,
+                  .destination_y = copy.destination_y,
+                  .source = &slice,
+                  .source_x = copy.destination_x,
+                  .source_y = copy.destination_y,
+                  .source_width = std::min(copied_width, width - copy.destination_x),
+                  .source_height = std::min(copied_height, height - copy.destination_y),
+                  .color_scale = 1.0f,
+                  .clamp_color = false},
+                 false);
     }
   }
   DestroyHostResources(render.frames, slice);
@@ -1772,40 +1914,183 @@ std::optional<u32> TextureManager::Impl::ReadHeaderFormat(
   return format;
 }
 
-bool TextureManager::Impl::ChangeTitleHeader(HostTexture& texture,
+bool TextureManager::Impl::ChangeTitleHeader(HostTexture& header,
                                              const xenos::TextureFetch& fetch) const {
   const auto words = std::bit_cast<std::array<u32, 6>>(fetch);
-  if (words == texture.fetch) {
+  HostTexture& texture = GetSharedTexture(header);
+  if (words == header.fetch) {
+    SetViewFields(owner.GetRenderDevice().GetImpl().host, texture, TitleFormatOfFetch(fetch));
     return true;
   }
   HostTextureInfo info;
   u32 title_format = 0;
   bool bgra = false;
   if (!GetTextureInfoFromFetch(fetch, info, title_format, bgra) ||
-      GetTexelLayout(fetch, info.levels) !=
-          GetTexelLayout(std::bit_cast<xenos::TextureFetch>(texture.fetch), texture.info.levels) ||
+      GetTexelLayout(fetch, info.levels) != GetTexelLayout(texture) ||
       (texture.bgra && NeedsSignedView(title_format))) {
     return false;
   }
-  auto& render = owner.GetRenderDevice().GetImpl();
-  const u32 first_level = GetFirstLevel(fetch);
-  if (first_level < texture.first_level) {
-    CommandList* list = render.GetCommandList();
-    if (list == nullptr) {
-      return false;
-    }
-    texture.fetch = words;
-    REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
-    LoadTitleTexture(*list, render.frames, render.owner.GetMemory(), texture, first_level,
-                     texture.first_level);
-    texture.first_level = first_level;
+  // The title can write a level while its header leaves the level out.
+  const u32 end = HasHostContent(texture)
+                      ? texture.first_level
+                      : std::max(texture.first_level,
+                                 GetFirstLevel(std::bit_cast<xenos::TextureFetch>(header.fetch)));
+  if (!LoadTitleLevels(texture, GetFirstLevel(fetch), end)) {
+    return false;
   }
-  texture.fetch = words;
-  SetViewFields(render.host, texture, title_format);
+  header.fetch = words;
+  SetViewFields(owner.GetRenderDevice().GetImpl().host, texture, title_format);
   return true;
 }
 
+bool TextureManager::Impl::LoadTitleLevels(HostTexture& texture, u32 first, u32 end) const {
+  if (first >= end) {
+    return true;
+  }
+  auto& render = owner.GetRenderDevice().GetImpl();
+  CommandList* list = render.GetCommandList();
+  if (list == nullptr) {
+    return false;
+  }
+  REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
+  LoadTitleTexture(*list, render.frames, render.owner.GetMemory(), texture, first, end);
+  texture.first_level = std::min(texture.first_level, first);
+  return true;
+}
+
+void TextureManager::Impl::LoadTitleMemory(HostTexture& texture) {
+  const bool readable =
+      !IsDepth(texture.info.format) &&
+      CanUploadTitleData(texture.title_format, GetNRIFormat(GetDefaultHostFormat(texture)));
+  if (!readable && HasHostContent(texture)) {
+    return;
+  }
+  PrepareForCPUWrite(texture);
+  if (texture.texture == nullptr) {
+    return;
+  }
+  u32 first_level = GetFirstLevel(std::bit_cast<xenos::TextureFetch>(texture.fetch));
+  for (const HostTexture* header : texture.sharing_headers) {
+    first_level =
+        std::min(first_level, GetFirstLevel(std::bit_cast<xenos::TextureFetch>(header->fetch)));
+  }
+  texture.first_level = first_level;
+  if (LoadTitleLevels(texture, first_level, texture.info.levels)) {
+    texture.write_serial = 0;
+    texture.memory_hash.reset();
+  }
+}
+
+void TextureManager::Impl::ReloadSharedTextures(u32 address) {
+  if (textures->textures_by_layout.empty()) {
+    return;
+  }
+  const auto header =
+      owner.GetRenderDevice().GetMemory().Load<kernel::xd3d::TextureHeader>(address);
+  if (!header || (header->resource.common & kResourceTypeMask) != kTypeTexture) {
+    return;
+  }
+  const xenos::TextureFetch fetch = ReadFetch(*header);
+  HostTextureInfo info;
+  u32 title_format = 0;
+  bool bgra = false;
+  if (!GetTextureInfoFromFetch(fetch, info, title_format, bgra)) {
+    return;
+  }
+  const auto [first, last] =
+      textures->textures_by_layout.equal_range(GetTexelLayout(fetch, info.levels));
+  for (auto entry = first; entry != last; ++entry) {
+    if (HasHostContent(*entry->second)) {
+      LoadTitleMemory(*entry->second);
+    }
+  }
+}
+
+HostTexture* TextureManager::Impl::ShareTitleTexture(u32 address, const xenos::TextureFetch& fetch,
+                                                     const std::array<u32, 6>& layout,
+                                                     u32 title_format) {
+  const auto [first, last] = textures->textures_by_layout.equal_range(layout);
+  const auto found = std::ranges::find_if(first, last, [title_format](const auto& entry) {
+    return entry.second->texture != nullptr &&
+           !(entry.second->bgra && NeedsSignedView(title_format));
+  });
+  if (found == last) {
+    return nullptr;
+  }
+  auto& render = owner.GetRenderDevice().GetImpl();
+  HostTexture& texture = *found->second;
+  // The title can free a header and its texels without a call.
+  const auto is_live = [&](const HostTexture& header) {
+    const auto title_header =
+        render.owner.GetMemory().Load<kernel::xd3d::TextureHeader>(header.title_address);
+    return !header.released && title_header &&
+           GetTexelLayout(ReadFetch(*title_header), texture.info.levels) == layout;
+  };
+  // The title can write to the memory without a call, and the renderer never writes to it.
+  const auto is_unchanged = [&] {
+    const u64 hash = GetTitleMemoryHash(render.owner.GetMemory(), texture);
+    return hash != 0 && texture.memory_hash == hash;
+  };
+  const bool keeps_content =
+      HasHostContent(texture) && AnyTitleHeader(texture, is_live) && is_unchanged();
+  auto header = std::make_unique<HostTexture>();
+  header->title_address = address;
+  header->from_title_header = true;
+  header->fetch = std::bit_cast<std::array<u32, 6>>(fetch);
+  header->shared = &texture;
+  texture.sharing_headers.push_back(header.get());
+  {
+    std::unique_lock registry(render.registry_mutex);
+    render.textures[address] = std::move(header);
+  }
+  if (keeps_content) {
+    std::ignore = LoadTitleLevels(texture, GetFirstLevel(fetch), texture.first_level);
+  } else {
+    LoadTitleMemory(texture);
+  }
+  SetViewFields(render.host, texture, title_format);
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  return &texture;
+}
+
+void TextureManager::Impl::MakeRenderTarget(HostTexture& texture, bool bgra) {
+  CopyPendingResolvesFrom(texture);
+  const bool swap_red_blue = texture.bgra != bgra;
+  texture.bgra = bgra;
+  texture.info.render_target = true;
+  RecreateWithContents(texture, texture.scale_x, texture.scale_y, GetDefaultHostFormat(texture),
+                       texture.info.sample_count, swap_red_blue);
+  owner.GetRenderDevice().GetImpl().texture_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool TextureManager::Impl::PrepareResolveDestination(HostTexture& texture, u32 header,
+                                                     bool replaces_content) {
+  if (IsDepth(texture.info.format) || IsBlockCompressed(texture.info.format)) {
+    return false;
+  }
+  const kernel::MemoryView view = owner.GetRenderDevice().GetMemory().GetView();
+  bool reversed = false;
+  GetHostFormat(TitleFormatOfFetch(
+                    ReadFetch(*view.TranslateVirtual<const kernel::xd3d::TextureHeader*>(header))),
+                reversed);
+  const bool needs_signed_view = AnyTitleHeader(texture, [](const HostTexture& entry) {
+    return NeedsSignedView(TitleFormatOfFetch(std::bit_cast<xenos::TextureFetch>(entry.fetch)));
+  });
+  const bool bgra = replaces_content ? reversed && !needs_signed_view : texture.bgra;
+  if (!texture.volume && (texture.attachment == nullptr || texture.bgra != bgra)) {
+    MakeRenderTarget(texture, bgra);
+  }
+  return reversed != texture.bgra;
+}
+
+void TextureManager::Impl::HashTitleMemory(HostTexture& texture) const {
+  if (texture.from_title_header && !texture.memory_hash) {
+    texture.memory_hash = GetTitleMemoryHash(owner.GetRenderDevice().GetMemory(), texture);
+  }
+}
+
 void TextureManager::Impl::SetLastWritten(HostTexture& target) const {
+  HashTitleMemory(target);
   target.write_serial = ++textures->last_write_serial;
 }
 
@@ -1849,23 +2134,24 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
         impl.ChangeTitleHeader(
             *texture,
             ReadFetch(*view.TranslateVirtual<const kernel::xd3d::TextureHeader*>(address)))) {
-      return texture;
+      return &GetSharedTexture(*texture);
     }
     StateManager::Impl& states = GetRenderDevice().GetStateManager().GetImpl();
     std::array<bool, kernel::xd3d::kTextureCount> bound{};
     for (u32 slot = 0; slot < kernel::xd3d::kTextureCount; ++slot) {
-      bound[slot] = states.title_textures[slot] == texture;
+      bound[slot] = states.title_textures[slot] == &GetSharedTexture(*texture);
     }
     states.UnbindTexture(*texture, true);
     impl.Destroy(*texture);
     HostTexture* created = GetHostTexture(address);
     std::optional<u32> title_format;
-    if (created != nullptr && render.FindTexture(address) == created) {
+    if (created != nullptr && HasTitleAddress(*created, address)) {
       title_format = TitleFormatOfFetch(
           ReadFetch(*view.TranslateVirtual<const kernel::xd3d::TextureHeader*>(address)));
     }
     for (u32 slot = 0; slot < kernel::xd3d::kTextureCount; ++slot) {
-      if (bound[slot] || states.textures[slot] == address) {
+      if ((bound[slot] && states.title_textures[slot] == nullptr) ||
+          states.textures[slot] == address) {
         states.title_textures[slot] = created;
         states.title_formats[slot] = title_format;
       }
@@ -1893,6 +2179,10 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
   if (list == nullptr) {
     return nullptr;
   }
+  const std::array<u32, 6> layout = GetTexelLayout(fetch, info.levels);
+  if (HostTexture* shared = impl.ShareTitleTexture(address, fetch, layout, title_format)) {
+    return shared;
+  }
   auto texture = std::make_unique<HostTexture>();
   texture->info = info;
   texture->format = GetNRIFormat(info.format);
@@ -1915,6 +2205,7 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
                      info.levels);
   }
   HostTexture* result = texture.get();
+  impl.textures->textures_by_layout.emplace(layout, result);
   {
     std::unique_lock registry(render.registry_mutex);
     render.textures[address] = std::move(texture);
@@ -1970,6 +2261,7 @@ void TextureManager::WriteHostTexture(HostTexture& texture, u32 level, u32 layer
   }
   GetImpl().CopyPendingResolvesFrom(texture);
   GetImpl().CopyStartContent(texture);
+  std::ignore = GetImpl().LoadTitleLevels(texture, 0, texture.first_level);
   CommandList* list = render.GetCommandList();
   if (list == nullptr) {
     return;
@@ -2008,20 +2300,22 @@ void TextureManager::CopyTexture(HostTexture& destination, HostTexture& source) 
   Impl& impl = GetImpl();
   impl.PrepareForSampling(source);
   impl.PrepareForRendering(destination);
+  std::ignore = impl.LoadTitleLevels(destination, 0, destination.first_level);
   const u32 width = std::min(destination.title_width, source.title_width);
   const u32 height = std::min(destination.title_height, source.title_height);
-  CopyResolve({.destination = &destination,
-               .level = 0,
-               .layer = 0,
-               .destination_x = 0,
-               .destination_y = 0,
-               .source = &source,
-               .source_x = 0,
-               .source_y = 0,
-               .source_width = GetScaledSize(width, source.scale_x),
-               .source_height = GetScaledSize(height, source.scale_y),
-               .color_scale = 1.0f,
-               .clamp_color = false});
+  impl.CopyPixels({.destination = &destination,
+                   .level = 0,
+                   .layer = 0,
+                   .destination_x = 0,
+                   .destination_y = 0,
+                   .source = &source,
+                   .source_x = 0,
+                   .source_y = 0,
+                   .source_width = GetScaledSize(width, source.scale_x),
+                   .source_height = GetScaledSize(height, source.scale_y),
+                   .color_scale = 1.0f,
+                   .clamp_color = false},
+                  destination.copy_swaps_red_blue);
   if (destination.info.sample_count == 1) {
     impl.SetLastWritten(destination);
   }
@@ -2088,7 +2382,7 @@ void TextureManager::DiscardResolve(u32 address) const {
     return;
   }
   if (HostTexture* texture = render.FindTexture(address)) {
-    CancelPendingResolve(*texture);
+    CancelPendingResolve(GetSharedTexture(*texture));
     render.texture_generation.fetch_add(1, std::memory_order_relaxed);
   }
 }
@@ -2099,8 +2393,10 @@ void TextureManager::RefreshTexture(u32 address) {
   if (!render.IsRunning()) {
     return;
   }
-  if (HostTexture* texture = render.FindTexture(address);
-      texture != nullptr && texture->from_title_header) {
+  HostTexture* texture = render.FindTexture(address);
+  if (texture == nullptr) {
+    GetImpl().ReloadSharedTextures(address);
+  } else if (texture->from_title_header) {
     GetImpl().Unlock(*texture, 0, 0);
   }
 }
@@ -2719,6 +3015,7 @@ void TextureManager::OnDetachTitle() {
     std::lock_guard lock(render.mutex);
     Impl& impl = GetImpl();
     impl.textures->surfaces.clear();
+    impl.textures->textures_by_layout.clear();
     if (render.host.IsCreated()) {
       for (const auto& [address, texture] : render.textures) {
         DestroyHostResources(render.frames, *texture);

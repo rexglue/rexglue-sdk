@@ -440,7 +440,8 @@ bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPas
   return drawn;
 }
 
-bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy) const {
+bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy,
+                                    bool swap_red_blue) const {
   RenderDevice::Impl& device = owner.GetRenderDevice().GetImpl();
   auto& textures = owner.GetRenderDevice().GetTextureManager().GetImpl();
   textures.CopyPendingResolve(*copy.source);
@@ -467,10 +468,15 @@ bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy) 
     }
   }
   u32 source_slot = textures.GetTextureSlot(*copy.source, TextureDimension::k2D);
-  // A surface stores its components without the swizzle of its format.
+  // A surface stores its components without the swizzle of its format. Two texture headers of the
+  // title can read the same texels with different swizzles and signs.
+  const bool copies_stored =
+      source.surface || (source.from_title_header && copy.destination->from_title_header &&
+                         source.bgra == copy.destination->bgra);
   NRIPtr<nri::Descriptor> stored_view;
   u32 stored_slot = 0;
-  if (source.surface && !IsDepth(source.info.format) && HasSwizzle(source)) {
+  if (!IsDepth(source.info.format) &&
+      (swap_red_blue || (copies_stored && (source.from_title_header || HasSwizzle(source))))) {
     nri::TextureViewDesc view{};
     view.texture = source.texture.get();
     view.type = nri::TextureView::TEXTURE;
@@ -478,6 +484,10 @@ bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy) 
     view.mipNum = nri::REMAINING;
     view.layerNum = 1;
     view.sliceNum = nri::REMAINING;
+    if (swap_red_blue) {
+      using Swizzle = nri::ComponentSwizzle;
+      view.components = {Swizzle::B, Swizzle::G, Swizzle::R, Swizzle::A};
+    }
     stored_view = device.host.CreateTextureView(view, "resolved color");
     if (stored_view != nullptr) {
       stored_slot = device.host.AllocateTextureSlot(*stored_view, false);

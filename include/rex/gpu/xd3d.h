@@ -294,8 +294,14 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * target setters call it. The base creates one for a texture that the title made without a create
    * function. A project overrides it to return another texture.
    *
-   * The memory of a texture without a create function is read again when the title unlocks the
-   * texture and after RefreshTexture. A write that the title makes without any call is not seen.
+   * The headers of the title for the same texels share one host texture. It has the signs, the
+   * number format and the swizzle of the header of the last call. Call the function again before a
+   * use outside a texture slot.
+   *
+   * The memory of a texture without a create function is read again when the title unlocks one of
+   * these headers and after RefreshTexture. A new header shows the last resolve, draw or host write
+   * of the others, or the memory when the title wrote to it since. The renderer can miss a write
+   * that the title makes without any call.
    *
    * @param address The address of the header.
    * @return The texture, or null for no texture.
@@ -335,7 +341,10 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
 
   /** Reads the texture memory of the title again before the next use. */
   void RefreshTexture(u32 address);
-  /** Destroys the host texture of a texture that the title made without a create function. */
+  /**
+   * Destroys the host texture of a texture that the title made without a create function. The host
+   * texture stays while another header with the same texels uses it.
+   */
   void EvictTexture(u32 address);
 
   /**
@@ -416,7 +425,10 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * with one level calls it each time.
    */
   virtual HostFormat GetSurfaceFormat(const TitleSurfaceInfo& surface);
-  /** Copies a resolved surface to its texture. A project overrides it to use a pass of its own. */
+  /**
+   * Copies a resolved surface to its texture. An override changes the copy and calls the base. The
+   * base writes red and blue in the order that the texture stores.
+   */
   virtual void CopyResolve(const ResolveCopy& copy);
 
  private:
@@ -552,7 +564,8 @@ class REX_GPU_XD3D_API StateManager : public kernel::xd3d::StateManager {
 
   /**
    * Uses a host texture in place of the texture the title set in a slot. It applies until the
-   * title sets the slot again or a call with null.
+   * title sets the slot again or a call with null. The slot keeps the signs, the number format and
+   * the swizzle that the texture has at the call.
    */
   void SetHostTexture(u32 sampler, HostTexture* texture);
   /** Returns the texture that a draw reads in a slot, null for none. */

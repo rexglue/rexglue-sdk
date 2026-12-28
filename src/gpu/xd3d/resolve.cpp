@@ -16,6 +16,7 @@
 #include <cmath>
 #include <memory>
 #include <optional>
+#include <tuple>
 #include <vector>
 
 #include <rex/logging/log_category.h>
@@ -65,6 +66,14 @@ u32 GetResolveSampleMask(u32 flags, const HostTexture& source) {
     }
   }
   return mask;
+}
+
+// The depth and the stencil of a surface become the bits of an 8_8_8_8 texture.
+bool CanResolve(const HostTexture& source, const HostTexture& destination) {
+  const bool depth = IsDepth(source.info.format);
+  return depth == IsDepth(destination.info.format) ||
+         (depth && rex::xenos::GetBaseFormat(GetTitleFormat(destination.title_format)) ==
+                       xenos::TextureFormat::k_8_8_8_8);
 }
 
 void ClearUndefinedContent(HostDevice& host, FrameRing& frames, CommandList& list,
@@ -197,24 +206,27 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
   const u32 layer = std::min(destination.resolve_layer, GetLayerCount(destination.info) - 1);
   const u32 width = std::min(source->title_width, GetLevelSize(destination.title_width, level));
   const u32 height = std::min(source->title_height, GetLevelSize(destination.title_height, level));
-  owner.CopyResolve({.destination = &destination,
-                     .level = level,
-                     .layer = layer,
-                     .destination_x = 0,
-                     .destination_y = 0,
-                     .source = source,
-                     .source_x = 0,
-                     .source_y = 0,
-                     .source_width = GetScaledSize(width, source->scale_x),
-                     .source_height = GetScaledSize(height, source->scale_y),
-                     .color_scale = destination.resolve_exponent_scale,
-                     .clamp_color = GetTitleFormat(source->title_format) ==
-                                    xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM,
-                     .sample_mask = destination.resolve_sample_mask});
+  CopyResolve({.destination = &destination,
+               .level = level,
+               .layer = layer,
+               .destination_x = 0,
+               .destination_y = 0,
+               .source = source,
+               .source_x = 0,
+               .source_y = 0,
+               .source_width = GetScaledSize(width, source->scale_x),
+               .source_height = GetScaledSize(height, source->scale_y),
+               .color_scale = destination.resolve_exponent_scale,
+               .clamp_color = GetTitleFormat(source->title_format) ==
+                              xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM,
+               .sample_mask = destination.resolve_sample_mask},
+              destination.resolve_swaps_red_blue);
+  SetLastWritten(destination);
   render.texture_generation.fetch_add(1, std::memory_order_relaxed);
 }
 
-void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32 level, u32 layer) {
+void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32 level, u32 layer,
+                                        bool swap_red_blue) {
   auto& render = owner.GetRenderDevice().GetImpl();
   auto& states = owner.GetRenderDevice().GetStateManager().GetImpl();
   const u32 address = (flags & kResolveDepthStencil) != 0
@@ -239,10 +251,12 @@ void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32
   if (destination.resolve_source != nullptr) {
     std::erase(destination.resolve_source->resolve_destinations, &destination);
   }
+  HashTitleMemory(destination);
   destination.resolve_source = source;
   source->resolve_destinations.push_back(&destination);
   destination.resolve_level = level;
   destination.resolve_layer = layer;
+  destination.resolve_swaps_red_blue = swap_red_blue;
   destination.resolve_sample_mask = GetResolveSampleMask(flags, *source);
   destination.resolve_exponent_scale =
       std::ldexp(1.0f, static_cast<i32>(flags) >> static_cast<i32>(kResolveExponentBiasShift));
@@ -302,8 +316,20 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
     const bool whole = left == 0 && top == 0 && x == 0 && y == 0 &&
                        right == static_cast<i32>(from->title_width) &&
                        bottom == static_cast<i32>(from->title_height);
+    bool swap_red_blue = false;
+    if (to->from_title_header && CanResolve(*from, *to)) {
+      std::ignore = impl.LoadTitleLevels(*to, 0, to->first_level);
+      const bool replaces_content = whole && to->info.dimension == TextureDimension::k2D &&
+                                    to->info.levels == 1 && from->title_width >= to->title_width &&
+                                    from->title_height >= to->title_height;
+      swap_red_blue = impl.PrepareResolveDestination(*to, texture, replaces_content) &&
+                      !IsDepth(from->info.format);
+      if (replaces_content) {
+        to->memory_hash.reset();
+      }
+    }
     if (whole && !to->volume) {
-      impl.QueueResolve(*to, flags, level, slice);
+      impl.QueueResolve(*to, flags, level, slice, swap_red_blue);
       if (clear_target || clear_depth) {
         impl.CopyPendingResolve(*to);
       }
@@ -319,20 +345,22 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
       if (width > 0 && height > 0) {
         const f32 exponent = std::ldexp(
             1.0f, static_cast<i32>(flags) >> static_cast<i32>(kResolveExponentBiasShift));
-        CopyResolve({.destination = to,
-                     .level = mip,
-                     .layer = std::min(slice, GetSliceCount(to->info, mip) - 1),
-                     .destination_x = GetScaledSize(static_cast<u32>(x), to->scale_x),
-                     .destination_y = GetScaledSize(static_cast<u32>(y), to->scale_y),
-                     .source = from,
-                     .source_x = GetScaledSize(static_cast<u32>(left), from->scale_x),
-                     .source_y = GetScaledSize(static_cast<u32>(top), from->scale_y),
-                     .source_width = GetScaledSize(static_cast<u32>(width), from->scale_x),
-                     .source_height = GetScaledSize(static_cast<u32>(height), from->scale_y),
-                     .color_scale = exponent,
-                     .clamp_color = GetTitleFormat(from->title_format) ==
-                                    xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM,
-                     .sample_mask = GetResolveSampleMask(flags, *from)});
+        impl.CopyResolve({.destination = to,
+                          .level = mip,
+                          .layer = std::min(slice, GetSliceCount(to->info, mip) - 1),
+                          .destination_x = GetScaledSize(static_cast<u32>(x), to->scale_x),
+                          .destination_y = GetScaledSize(static_cast<u32>(y), to->scale_y),
+                          .source = from,
+                          .source_x = GetScaledSize(static_cast<u32>(left), from->scale_x),
+                          .source_y = GetScaledSize(static_cast<u32>(top), from->scale_y),
+                          .source_width = GetScaledSize(static_cast<u32>(width), from->scale_x),
+                          .source_height = GetScaledSize(static_cast<u32>(height), from->scale_y),
+                          .color_scale = exponent,
+                          .clamp_color = GetTitleFormat(from->title_format) ==
+                                         xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM,
+                          .sample_mask = GetResolveSampleMask(flags, *from)},
+                         swap_red_blue);
+        impl.SetLastWritten(*to);
         render.texture_generation.fetch_add(1, std::memory_order_relaxed);
       }
     }
@@ -403,9 +431,8 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
   return 0;
 }
 
-void TextureManager::CopyResolve(const ResolveCopy& copy) {
-  auto& render = GetRenderDevice().GetImpl();
-  std::lock_guard lock(render.mutex);
+void TextureManager::Impl::CopyPixels(const ResolveCopy& copy, bool swap_red_blue) const {
+  auto& render = owner.GetRenderDevice().GetImpl();
   if (!render.IsRunning() || copy.source == nullptr || copy.destination == nullptr) {
     return;
   }
@@ -419,9 +446,7 @@ void TextureManager::CopyResolve(const ResolveCopy& copy) {
     return;
   }
   const bool depth = IsDepth(from.info.format);
-  if (depth != IsDepth(to.info.format) &&
-      (!depth || rex::xenos::GetBaseFormat(GetTitleFormat(to.title_format)) !=
-                     xenos::TextureFormat::k_8_8_8_8)) {
+  if (!CanResolve(from, to)) {
     REXGPU_WARN_FIRST(1, "A resolve from title format {:08X} to format {:08X} is not supported",
                       from.title_format, to.title_format);
     return;
@@ -440,11 +465,11 @@ void TextureManager::CopyResolve(const ResolveCopy& copy) {
   if (to.content_undefined &&
       (!covers_level || to.volume || to.info.levels > 1 || GetLayerCount(to.info) > 1)) {
     if (to.volume) {
-      GetImpl().ClearUndefinedVolume(to);
+      ClearUndefinedVolume(to);
     } else {
       ClearUndefinedContent(render.host, render.frames, *list, to);
     }
-    GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
+    owner.GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
   }
   REX_PROFILE_GPU_SCOPE(render.profile_zones, "Resolve copy");
 
@@ -459,7 +484,7 @@ void TextureManager::CopyResolve(const ResolveCopy& copy) {
                      copy.source_height == level_height;
   const bool direct = from.info.sample_count == 1 && from.info.format == to.info.format &&
                       same_scale && fits && copy.color_scale == 1.0f && !copy.clamp_color &&
-                      (!depth || whole);
+                      !swap_red_blue && (!depth || whole);
 
   if (direct) {
     list->Transition(from, kStateCopySource);
@@ -497,7 +522,7 @@ void TextureManager::CopyResolve(const ResolveCopy& copy) {
       list->Transition(*slice, kStateShaderRead);
     }
   } else if (to.volume && !IsDepth(to.info.format)) {
-    GetImpl().CopyResolveToVolume(copy);
+    CopyPixelsToVolume(copy, swap_red_blue);
     return;
   } else {
     if (to.attachment == nullptr) {
@@ -506,8 +531,8 @@ void TextureManager::CopyResolve(const ResolveCopy& copy) {
       return;
     }
     list->Transition(from, kStateShaderRead);
-    auto& draw = GetRenderDevice().GetDrawManager().GetImpl();
-    draw.RunCopyPass(*list, copy);
+    auto& draw = owner.GetRenderDevice().GetDrawManager().GetImpl();
+    draw.RunCopyPass(*list, copy, swap_red_blue);
     draw.MarkAllDirty();
   }
   to.content_undefined = false;
@@ -520,6 +545,19 @@ void TextureManager::CopyResolve(const ResolveCopy& copy) {
                       to.title_width, to.title_height, to.title_format);
   }
   list->Transition(to, kStateShaderRead);
+}
+
+void TextureManager::Impl::CopyResolve(const ResolveCopy& copy, bool swap_red_blue) const {
+  copy.destination->copy_swaps_red_blue = swap_red_blue;
+  owner.CopyResolve(copy);
+  copy.destination->copy_swaps_red_blue = false;
+}
+
+void TextureManager::CopyResolve(const ResolveCopy& copy) {
+  std::lock_guard lock(GetRenderDevice().GetImpl().mutex);
+  if (copy.destination != nullptr) {
+    GetImpl().CopyPixels(copy, copy.destination->copy_swaps_red_blue);
+  }
 }
 
 }  // namespace rex::gpu::xd3d

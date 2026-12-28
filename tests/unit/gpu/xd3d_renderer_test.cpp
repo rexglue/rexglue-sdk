@@ -877,9 +877,14 @@ class FrameTextureManager final : public xd3d::TextureManager {
   rex::u32 edram_base = 0;
   rex::i32 exponent_bias = 0;
   int resolve_copies = 0;
+  bool copies_with_copy_texture = false;
 
   void CopyResolve(const xd3d::ResolveCopy& copy) override {
     ++resolve_copies;
+    if (copies_with_copy_texture) {
+      CopyTexture(*copy.destination, *copy.source);
+      return;
+    }
     TextureManager::CopyResolve(copy);
   }
 
@@ -1380,6 +1385,34 @@ TitleTexture CreateTitleTexture(xd3d::RenderDevice& device, rex::u32 texels) {
   texture.header->fetch[1] = texture.header->fetch[1] | texels;
   texture.header->fetch[3] = texture.header->fetch[3] | (kColorSwizzle >> 17);
   return texture;
+}
+
+template <typename Change>
+void ChangeHeader(const TitleTexture& texture, const Change& change) {
+  std::array<rex::u32, 6> words{};
+  std::ranges::copy(texture.header->fetch, words.begin());
+  auto fetch = std::bit_cast<rex::xenos::TextureFetch>(words);
+  change(fetch);
+  std::ranges::copy(std::bit_cast<std::array<rex::u32, 6>>(fetch), texture.header->fetch);
+}
+
+void WriteTexels(xd3d::RenderDevice& device, const TitleTexture& texture,
+                 const std::array<rex::u8, 4>& texel) {
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  xd3d::HostTexture* written = textures.GetHostTexture(texture.address);
+  REQUIRE(written);
+  const std::vector<std::array<rex::u8, 4>> texels(kTargetPixels, texel);
+  textures.WriteHostTexture(*written, 0, 0, std::as_bytes(std::span(texels)), 4 * kWidth);
+}
+
+rex::u64 CountTexturePixels(xd3d::RenderDevice& device, const TitleTexture& texture) {
+  device.GetStateManager().SetTexture(0, texture.address, 0);
+  return CountTargetPixels(device);
+}
+
+// The shader for blue texels draws every pixel for a texture that was resolved after this.
+void ClearToGray(xd3d::RenderDevice& device) {
+  device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFFA0A0A0, 1.0, 0, 0);
 }
 
 constexpr rex::u32 kLockCountStep = 0x100;
@@ -5498,6 +5531,498 @@ REX_TEST_CASE("an XD3D texture of a title header is read again only for a header
   texture.header->fetch[1] = fetch[1] ^ kEndian;
   pixels = count_pixels();
   CHECK(pixels == 0);
+}
+
+REX_TEST_CASE(
+    "an XD3D resolve through one title header is visible through every header of its texels",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const rex::u32 texels = AllocateTitleTexels(device, 0);
+  const TitleTexture resolved = CreateTitleTexture(device, texels);
+  const TitleTexture other = CreateTitleTexture(device, texels);
+  rex::u64 pixels = CountTexturePixels(device, resolved);
+  CHECK(pixels == 0);
+  pixels = CountTexturePixels(device, other);
+  CHECK(pixels == 0);
+
+  ClearToGray(device);
+  ResolveTarget(device, resolved.address);
+  pixels = CountTexturePixels(device, other);
+  CHECK(pixels == kTargetPixels);
+  pixels = CountTexturePixels(device, CreateTitleTexture(device, texels));
+  CHECK(pixels == kTargetPixels);
+
+  SECTION("an unlock reads the memory") {
+    device.UnlockDeviceResource(other.address, 0, 0);
+    pixels = CountTexturePixels(device, resolved);
+    CHECK(pixels == 0);
+  }
+  SECTION("a refresh reads the memory") {
+    device.GetTextureManager().RefreshTexture(other.address);
+    pixels = CountTexturePixels(device, resolved);
+    CHECK(pixels == 0);
+  }
+  SECTION("a discarded resolve keeps the earlier one") {
+    device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFF000000, 1.0, 0, 0);
+    ResolveTarget(device, resolved.address);
+    device.GetTextureManager().DiscardResolve(other.address);
+    pixels = CountTexturePixels(device, resolved);
+    CHECK(pixels == kTargetPixels);
+  }
+}
+
+REX_TEST_CASE("a new XD3D title header reads the texels that the title wrote after a resolve",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const rex::u32 texels = AllocateTitleTexels(device, 0);
+  const TitleTexture resolved = CreateTitleTexture(device, texels);
+  const TitleTexture moved = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+  rex::u64 pixels = CountTexturePixels(device, moved);
+  CHECK(pixels == 0);
+  device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFF000000, 1.0, 0, 0);
+  ResolveTarget(device, resolved.address);
+  pixels = CountTexturePixels(device, resolved);
+  CHECK(pixels == 0);
+  std::ranges::fill(resolved.texels, rex::u8{160});
+
+  SECTION("a write without a call") {
+    pixels = CountTexturePixels(device, CreateTitleTexture(device, texels));
+    CHECK(pixels == kTargetPixels);
+    pixels = CountTexturePixels(device, resolved);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("a write without a call and then another resolve") {
+    ResolveTarget(device, resolved.address);
+    pixels = CountTexturePixels(device, CreateTitleTexture(device, texels));
+    CHECK(pixels == 0);
+    pixels = CountTexturePixels(device, resolved);
+    CHECK(pixels == 0);
+  }
+  SECTION("an unlock and then another resolve") {
+    device.UnlockDeviceResource(resolved.address, 0, 0);
+    ResolveTarget(device, resolved.address);
+    pixels = CountTexturePixels(device, CreateTitleTexture(device, texels));
+    CHECK(pixels == 0);
+  }
+  SECTION("an unlock before the first use of the header") {
+    const TitleTexture written = CreateTitleTexture(device, texels);
+    device.UnlockDeviceResource(written.address, 0, 0);
+    pixels = CountTexturePixels(device, written);
+    CHECK(pixels == kTargetPixels);
+    pixels = CountTexturePixels(device, resolved);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("a refresh before the first use of the header") {
+    const TitleTexture written = CreateTitleTexture(device, texels);
+    device.GetTextureManager().RefreshTexture(written.address);
+    pixels = CountTexturePixels(device, written);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("an unlock through a header that had other texels") {
+    moved.header->fetch[1] = resolved.header->fetch[1];
+    device.UnlockDeviceResource(moved.address, 0, 0);
+    pixels = CountTexturePixels(device, moved);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("the title destroyed the resolved header") {
+    device.DestroyResource(resolved.address);
+    const TitleTexture written = CreateTitleTexture(device, texels);
+    pixels = CountTexturePixels(device, written);
+    CHECK(pixels == kTargetPixels);
+    Swap(device);
+    pixels = CountTexturePixels(device, written);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("the resolved header has other texels") {
+    resolved.header->fetch[1] = moved.header->fetch[1];
+    pixels = CountTexturePixels(device, CreateTitleTexture(device, texels));
+    CHECK(pixels == kTargetPixels);
+  }
+}
+
+REX_TEST_CASE("an XD3D title header keeps its resolve when another header of the texels is removed",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const rex::u32 texels = AllocateTitleTexels(device, 0);
+  const TitleTexture first = CreateTitleTexture(device, texels);
+  const TitleTexture second = CreateTitleTexture(device, texels);
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  xd3d::StateManager& states = device.GetStateManager();
+
+  const auto check_removal = [&](const TitleTexture& removed, const TitleTexture& kept) {
+    REQUIRE(textures.GetHostTexture(first.address));
+    REQUIRE(textures.GetHostTexture(second.address));
+    ClearToGray(device);
+    ResolveTarget(device, removed.address);
+    states.SetTexture(1, removed.address, 0);
+    states.SetTexture(0, kept.address, 0);
+    SECTION("evicted") {
+      textures.EvictTexture(removed.address);
+      rex::u64 pixels = CountTargetPixels(device);
+      CHECK(pixels == kTargetPixels);
+      pixels = CountTexturePixels(device, removed);
+      CHECK(pixels == kTargetPixels);
+    }
+    SECTION("destroyed") {
+      device.DestroyResource(removed.address);
+      rex::u64 pixels = CountTargetPixels(device);
+      CHECK(pixels == kTargetPixels);
+      Swap(device);
+      pixels = CountTargetPixels(device);
+      CHECK(pixels == kTargetPixels);
+    }
+    SECTION("changed") {
+      ChangeHeader(removed,
+                   [](rex::xenos::TextureFetch& fetch) { fetch.size_2d.width = kWidth / 2 - 1; });
+      states.SetTexture(1, removed.address, 0);
+      rex::u64 pixels = CountTargetPixels(device);
+      CHECK(pixels == kTargetPixels);
+      pixels = CountTexturePixels(device, removed);
+      CHECK(pixels == 0);
+    }
+  };
+  SECTION("the first header") {
+    check_removal(first, second);
+  }
+  SECTION("the second header") {
+    check_removal(second, first);
+  }
+}
+
+REX_TEST_CASE("a discarded first XD3D resolve shows the earlier content of the texture", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const auto count_after_discard = [&](const TitleTexture& texture) {
+    device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFF000000, 1.0, 0, 0);
+    ResolveTarget(device, texture.address);
+    device.GetTextureManager().DiscardResolve(texture.address);
+    return CountTexturePixels(device, texture);
+  };
+  SECTION("the memory of the title") {
+    const TitleTexture texture = CreateTitleTexture(device, AllocateTitleTexels(device, 160));
+    const rex::u64 pixels = count_after_discard(texture);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("a host write") {
+    const TitleTexture texture = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+    WriteTexels(device, texture, {0, 0, 0xFF, 0xFF});
+    const rex::u64 pixels = count_after_discard(texture);
+    CHECK(pixels == kTargetPixels);
+  }
+}
+
+REX_TEST_CASE("an XD3D title texture has the scale of a resolved surface until an unlock",
+              "[gpu]") {
+  ScalingRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const TitleTexture texture = CreateTitleTexture(device, AllocateTitleTexels(device, 160));
+  device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFF000000, 1.0, 0, 0);
+  ResolveTarget(device, texture.address);
+  rex::f32 scale = GetInfo(device, texture.address).scale_x;
+  CHECK(scale == 2.0f);
+  SECTION("a discard shows the memory of the title") {
+    device.GetTextureManager().DiscardResolve(texture.address);
+    const rex::u64 pixels = CountTexturePixels(device, texture);
+    CHECK(pixels != 0);
+  }
+  SECTION("an unlock reads the memory") {
+    rex::u64 pixels = CountTexturePixels(device, texture);
+    CHECK(pixels == 0);
+    device.UnlockDeviceResource(texture.address, 0, 0);
+    scale = GetInfo(device, texture.address).scale_x;
+    CHECK(scale == 1.0f);
+    pixels = CountTexturePixels(device, texture);
+    CHECK(pixels != 0);
+  }
+}
+
+REX_TEST_CASE("an XD3D title header adds the levels before its first one", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  constexpr rex::u32 kMipOffset = 0x4000;
+  const auto create_texture = [&](rex::u8 value, rex::u32 first_level) {
+    const rex::u32 texels = AllocateTitleTexels(device, value);
+    const TitleTexture texture = CreateTitleTexture(device, texels);
+    ChangeHeader(texture, [texels, first_level](rex::xenos::TextureFetch& fetch) {
+      fetch.mip_filter = rex::xenos::TextureFilter::kPoint;
+      fetch.mip_min_level = first_level;
+      fetch.mip_max_level = 1;
+      fetch.mip_address = (texels + kMipOffset) >> 12;
+    });
+    return texture;
+  };
+  const auto set_first_level = [](const TitleTexture& texture, rex::u32 level) {
+    ChangeHeader(texture,
+                 [level](rex::xenos::TextureFetch& fetch) { fetch.mip_min_level = level; });
+  };
+
+  SECTION("a resolve to the first level stays") {
+    const TitleTexture texture = create_texture(0, 1);
+    rex::u64 pixels = CountTexturePixels(device, texture);
+    CHECK(pixels == 0);
+    ClearToGray(device);
+    ResolveTarget(device, texture.address);
+    set_first_level(texture, 0);
+    pixels = CountTexturePixels(device, texture);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("a level that the header removed is read again") {
+    const TitleTexture texture = create_texture(160, 0);
+    rex::u64 pixels = CountTexturePixels(device, texture);
+    CHECK(pixels == kTargetPixels);
+    set_first_level(texture, 1);
+    pixels = CountTexturePixels(device, texture);
+    CHECK(pixels == kTargetPixels);
+    std::ranges::fill(texture.texels.first(kMipOffset), rex::u8{0});
+    set_first_level(texture, 0);
+    pixels = CountTexturePixels(device, texture);
+    CHECK(pixels == 0);
+  }
+}
+
+REX_TEST_CASE("a host write to an XD3D texture is visible through every header of its texels",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter counter(device);
+  const rex::u32 texels = AllocateTitleTexels(device, 0);
+  const TitleTexture written = CreateTitleTexture(device, texels);
+  constexpr std::array<rex::u8, 4> kGreenTexel{0, 0xFF, 0, 0xFF};
+  constexpr rex::u64 kHalf = kTargetPixels / 2;
+
+  SECTION("a header that the title sets later") {
+    WriteTexels(device, written, kGreenTexel);
+    rex::u64 pixels =
+        counter.Count(CreateTitleTexture(device, texels).address, kGreen, kWidth, kHeight);
+    CHECK(pixels == kTargetPixels);
+    pixels = counter.Count(written.address, kGreen, kWidth, kHeight);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("a copy of a texture of the project") {
+    xd3d::TextureManager& textures = device.GetTextureManager();
+    xd3d::HostTexture* source =
+        textures.CreateHostTexture("source", {.width = kWidth,
+                                              .height = kHeight,
+                                              .format = xd3d::HostFormat::kRGBA8,
+                                              .render_target = true});
+    xd3d::HostTexture* destination = textures.GetHostTexture(written.address);
+    REQUIRE(source);
+    REQUIRE(destination);
+    textures.ClearTexture(*source, {0.0f, 1.0f, 0.0f, 1.0f});
+    textures.CopyTexture(*destination, *source);
+    const rex::u64 pixels =
+        counter.Count(CreateTitleTexture(device, texels).address, kGreen, kWidth, kHeight);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("a multisample resolve to a part of the written texture") {
+    constexpr rex::u32 kFourSamples = 2;
+    WriteTexels(device, written, kGreenTexel);
+    ClearSurface(device, CreateSurfaceAt(device, 0, kWidth, kHeight, kColorFormat, kFourSamples),
+                 kRedClear);
+    const kernel_xd3d::Rect half{.left = 0,
+                                 .top = 0,
+                                 .right = static_cast<rex::i32>(kWidth / 2),
+                                 .bottom = static_cast<rex::i32>(kHeight)};
+    ResolveTarget(device, written.address, &half);
+    rex::u64 pixels = counter.Count(written.address, kRed, kWidth, kHeight);
+    CHECK(pixels == kHalf);
+    pixels = counter.Count(written.address, kGreen, kWidth, kHeight);
+    CHECK(pixels == kHalf);
+  }
+}
+
+REX_TEST_CASE("an XD3D resolve to a signed texture keeps red and blue in a reversed order",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetNegativeTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 target = states.GetRenderTarget(0);
+  constexpr rex::u32 kReversedColors = 2 | (1 << 3) | (3 << 9);
+  // Red is -1 as a signed component.
+  constexpr rex::u32 kNegativeRedClear = 0xFF810000;
+  constexpr rex::u32 kFourSamples = 2;
+  for (const auto& [multisample, volume] : {std::pair{0u, false}, std::pair{kFourSamples, false},
+                                            std::pair{0u, true}, std::pair{kFourSamples, true}}) {
+    CAPTURE(multisample, volume);
+    const TitleTexture texture = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+    if (volume) {
+      ChangeHeader(texture, [](rex::xenos::TextureFetch& fetch) {
+        fetch.dimension = rex::xenos::DataDimension::k3D;
+        fetch.dword_2 = 0;
+        fetch.size_3d.width = kWidth - 1;
+        fetch.size_3d.height = kHeight - 1;
+        fetch.size_3d.depth = 1;
+      });
+    }
+    ChangeHeader(texture, [](rex::xenos::TextureFetch& fetch) {
+      fetch.sign_x = rex::xenos::TextureSign::kSigned;
+      fetch.sign_y = rex::xenos::TextureSign::kSigned;
+      fetch.sign_z = rex::xenos::TextureSign::kSigned;
+      fetch.sign_w = rex::xenos::TextureSign::kSigned;
+      fetch.swizzle = kReversedColors;
+    });
+    ClearSurface(device, CreateSurfaceAt(device, 0, kWidth, kHeight, kColorFormat, multisample),
+                 kNegativeRedClear);
+    ResolveTarget(device, texture.address);
+    states.SetRenderTarget(0, target);
+    rex::u64 pixels = CountTexturePixels(device, texture);
+    CHECK(pixels == kTargetPixels);
+
+    ChangeHeader(texture, [](rex::xenos::TextureFetch& fetch) {
+      fetch.clamp_x = rex::xenos::ClampMode::kClampToEdge;
+    });
+    pixels = CountTexturePixels(device, texture);
+    CHECK(pixels == kTargetPixels);
+  }
+}
+
+REX_TEST_CASE("an override of an XD3D resolve copies with CopyTexture", "[gpu]") {
+  FrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetNegativeTexelShader());
+  device.texture_manager->copies_with_copy_texture = true;
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 target = states.GetRenderTarget(0);
+  const TitleTexture texture = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+  ChangeHeader(texture, [](rex::xenos::TextureFetch& fetch) {
+    fetch.sign_x = rex::xenos::TextureSign::kSigned;
+    fetch.sign_y = rex::xenos::TextureSign::kSigned;
+    fetch.sign_z = rex::xenos::TextureSign::kSigned;
+    fetch.sign_w = rex::xenos::TextureSign::kSigned;
+    fetch.swizzle = 2 | (1 << 3) | (3 << 9);
+  });
+  // Red is -1 as a signed component.
+  constexpr rex::u32 kNegativeRedClear = 0xFF810000;
+  ClearSurface(device, CreateSurfaceAt(device, 0, kWidth, kHeight), kNegativeRedClear);
+  ResolveTarget(device, texture.address);
+  states.SetRenderTarget(0, target);
+  const rex::u64 pixels = CountTexturePixels(device, texture);
+  CHECK(pixels == kTargetPixels);
+  CHECK(device.texture_manager->resolve_copies == 1);
+}
+
+REX_TEST_CASE("a partial XD3D resolve has the component order of its title header", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter counter(device);
+  const TitleTexture texture = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+  ClearSurface(device, CreateSurfaceAt(device, 0, kWidth, kHeight), kRedClear);
+  ResolveTarget(device, texture.address);
+  constexpr rex::u32 kReversedColors = 2 | (1 << 3) | (3 << 9);
+  ChangeHeader(texture, [](rex::xenos::TextureFetch& fetch) { fetch.swizzle = kReversedColors; });
+  const kernel_xd3d::Rect half{.left = 0,
+                               .top = 0,
+                               .right = static_cast<rex::i32>(kWidth / 2),
+                               .bottom = static_cast<rex::i32>(kHeight)};
+  ResolveTarget(device, texture.address, &half);
+  rex::u64 pixels = counter.Count(texture.address, kRed, kWidth, kHeight);
+  CHECK(pixels == kTargetPixels / 2);
+  // The first resolve has red in the component that the changed header reads as blue.
+  pixels = counter.Count(texture.address, {0.0f, 0.0f, 1.0f, 1.0f}, kWidth, kHeight);
+  CHECK(pixels == kTargetPixels / 2);
+}
+
+REX_TEST_CASE("an XD3D texture stage keeps its swizzle when a second header reads the texels",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 texels = AllocateTitleTexels(device, 160);
+  const TitleTexture first = CreateTitleTexture(device, texels);
+  const TitleTexture second = CreateTitleTexture(device, texels);
+  const auto halve_width = [](rex::xenos::TextureFetch& fetch) {
+    fetch.size_2d.width = kWidth / 2 - 1;
+  };
+  states.SetTexture(0, first.address, 0);
+  ChangeHeader(first, halve_width);
+  states.SetTexture(1, first.address, 0);
+  ChangeHeader(second, halve_width);
+  constexpr rex::u32 kZeroColors = 4 | (4 << 3) | (4 << 6) | (4 << 9);
+  ChangeHeader(second, [](rex::xenos::TextureFetch& fetch) { fetch.swizzle = kZeroColors; });
+  states.SetTexture(2, second.address, 0);
+  rex::u64 pixels = CountTargetPixels(device);
+  CHECK(pixels == kTargetPixels);
+  pixels = CountTexturePixels(device, second);
+  CHECK(pixels == 0);
+}
+
+REX_TEST_CASE("an XD3D host texture has the swizzle of the title header that returned it",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const rex::u32 texels = AllocateTitleTexels(device, 160);
+  const TitleTexture first = CreateTitleTexture(device, texels);
+  const TitleTexture second = CreateTitleTexture(device, texels);
+  constexpr rex::u32 kZeroColors = 4 | (4 << 3) | (4 << 6) | (4 << 9);
+  ChangeHeader(second, [](rex::xenos::TextureFetch& fetch) { fetch.swizzle = kZeroColors; });
+  states.SetTexture(0, first.address, 0);
+  states.SetTexture(1, second.address, 0);
+
+  xd3d::HostTexture* texture = textures.GetHostTexture(first.address);
+  REQUIRE(texture);
+  const rex::u32 first_index = textures.GetTextureIndex(*texture, xd3d::TextureDimension::k2D);
+  states.SetHostTexture(0, texture);
+  REQUIRE(textures.GetHostTexture(second.address) == texture);
+  const rex::u32 second_index = textures.GetTextureIndex(*texture, xd3d::TextureDimension::k2D);
+  CHECK(first_index != second_index);
+  states.SetTexture(1, second.address, 0);
+  const rex::u64 pixels = CountTargetPixels(device);
+  CHECK(pixels == kTargetPixels);
+
+  REQUIRE(states.GetHostTexture(0) == texture);
+  rex::u32 index = textures.GetTextureIndex(*texture, xd3d::TextureDimension::k2D);
+  CHECK(index == first_index);
+  REQUIRE(states.GetHostTexture(1) == texture);
+  index = textures.GetTextureIndex(*texture, xd3d::TextureDimension::k2D);
+  CHECK(index == second_index);
 }
 
 REX_TEST_CASE("two XD3D texture stages sample one texture with two swizzles", "[gpu]") {

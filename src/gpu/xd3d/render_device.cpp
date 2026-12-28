@@ -585,6 +585,7 @@ void RenderDevice::DestroyResource(u32 resource) {
   if (known) {
     if (texture != nullptr) {
       GetTextureManager().GetImpl().ReleaseSurface(*texture);
+      texture->released |= mirror;
     }
     impl.QueueDestroy(resource);
   }
@@ -617,6 +618,9 @@ void RenderDevice::UnlockDeviceResource(u32 resource, u32 base_address, u32 mips
       GetBufferManager().UnlockVertexBuffer(resource);
     }
     return;
+  }
+  if (impl.IsRunning()) {
+    GetTextureManager().GetImpl().ReloadSharedTextures(resource);
   }
   lock.unlock();
   kernel::xd3d::Device::UnlockDeviceResource(resource, base_address, mips);

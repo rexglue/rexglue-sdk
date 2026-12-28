@@ -420,9 +420,12 @@ i32 TextureManager::FillTexture(u32 texture, u32 callback, u32 data) {
   u32 arguments = 0;
   {
     std::lock_guard lock(render.mutex);
-    const HostTexture* host = GetHostTexture(texture);
+    HostTexture* host = GetHostTexture(texture);
     if (host == nullptr) {
       return kFailed;
+    }
+    if (callback != 0 && host->from_title_header) {
+      GetImpl().PrepareForCPUWrite(*host);
     }
     info = host->info;
     info.width = host->title_width;

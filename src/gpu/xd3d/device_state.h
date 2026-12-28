@@ -96,7 +96,10 @@ struct HostTextureBase : NonCopyable {
   bool takes_content = false;             // CopyStartContent runs before the first use
   HostTexture* content_source = nullptr;  // the surface that CopyStartContent reads
   u64 content_serial = 0;                 // the write_serial of the source at the creation
-  u64 write_serial = 0;                   // of the last write to a surface, 0 for none
+  // Of the last write of the renderer, 0 for none. A load of the title memory sets it to 0.
+  u64 write_serial = 0;
+  // Of the title memory before the first of these writes or a pending resolve, none without one.
+  std::optional<u64> memory_hash;
   bool cpu_written = false;
   bool linear_content = false;  // resolved from a gamma surface, which holds linear values here
   bool scale_decided = false;
@@ -109,12 +112,18 @@ struct HostTextureBase : NonCopyable {
   u32 resolve_level = 0;
   u32 resolve_layer = 0;
   u32 resolve_sample_mask = 0;
+  bool resolve_swaps_red_blue = false;
+  bool copy_swaps_red_blue = false;  // while CopyResolve copies a resolve to the texture
   HostTexture* dimension_textures[4] = {};
   u32 locked_address = 0;  // the guest memory that LockRect returned
   u32 lock_count = 0;
   bool locked_for_write = false;  // by one of the open locks
   std::array<u32, 6> fetch{};     // the fetch constant in the header of the title
   u32 first_level = 0;            // the first level that was read from the memory of the title
+  // The headers of the title for the same texels share one texture. One header holds it in the
+  // registry, and each other header has an entry without host objects.
+  HostTexture* shared = nullptr;
+  std::vector<HostTexture*> sharing_headers;
 };
 
 class HostTexture : public HostTextureBase {
@@ -283,6 +292,12 @@ PassTarget GetPassTarget(HostDevice& host, HostTexture& texture, u32 level, u32 
 // No attachment for a texture that cannot be drawn to.
 Attachment GetExistingAttachment(HostTexture& texture);
 
+// Selects the view for the signs, the number format and the swizzle of a title format.
+void SetViewFields(HostDevice& host, HostTexture& texture, u32 title_format);
+
+// True when a header of the title at the address has the texture.
+bool HasTitleAddress(const HostTexture& texture, u32 address);
+
 /** True for a surface that holds linear values, which the title stores with the gamma curve. */
 bool IsGammaSurface(const HostTexture& texture);
 
@@ -438,6 +453,11 @@ struct TextureManager::Impl {
   // The caller removed the surface from the registry and from the pool.
   void DestroyReleasedSurface(HostTexture& surface);
   void Unlock(HostTexture& texture, u32 base_address, u32 mips);
+  // After the title wrote texels through a header that does not have their texture yet. Reads the
+  // memory again for each texture of these texels with a resolve, a draw or a host write.
+  void ReloadSharedTextures(u32 address);
+  // Gives a texture the size and the format of the title, and cancels its pending resolve.
+  void PrepareForCPUWrite(HostTexture& texture);
   // Returns the source of a pending resolve that a draw can sample in place of the texture, else
   // the texture after the copy. Without `title_format`, the draw reads the format of the texture.
   HostTexture* GetSampleSource(HostTexture& texture,
@@ -453,7 +473,7 @@ struct TextureManager::Impl {
   // False when the resolve of the whole source does not cover the whole destination.
   bool FollowSourceScale(HostTexture& destination, const HostTexture& source) const;
   void RecreateWithContents(HostTexture& texture, f32 scale_x, f32 scale_y, HostFormat format,
-                            u32 sample_count) const;
+                            u32 sample_count, bool swap_red_blue = false) const;
   void RecreateSurfaces();
   void DestroyIdleSurfaces();
   void PrepareForSampling(HostTexture& texture);
@@ -461,17 +481,36 @@ struct TextureManager::Impl {
   void PrepareForRendering(HostTexture& target, bool replaces_content = false);
   // Copies the picture that a surface starts with. False when nothing is copied.
   bool CopyStartContent(HostTexture& target) const;
+  // Before the first resolve, draw or host write after a load of the title memory.
+  void HashTitleMemory(HostTexture& texture) const;
   void SetLastWritten(HostTexture& target) const;
   // Returns the title format in the header of a texture, whose sign modes, number format and
   // swizzle the texture takes. None for a format with other texels.
   std::optional<u32> ReadHeaderFormat(HostTexture& texture,
                                       const kernel::xd3d::TextureHeader& header) const;
   // Applies a changed header that has the same texels. False when the texture must be loaded again.
-  bool ChangeTitleHeader(HostTexture& texture, const xenos::TextureFetch& fetch) const;
+  bool ChangeTitleHeader(HostTexture& header, const xenos::TextureFetch& fetch) const;
+  // Gives a new header the texture of a live header with the same texels. Null for none.
+  HostTexture* ShareTitleTexture(u32 address, const xenos::TextureFetch& fetch,
+                                 const std::array<u32, 6>& layout, u32 title_format);
+  // Removes a header whose texture has other headers. False when the texture has to be destroyed.
+  bool RemoveSharingHeader(HostTexture& header) const;
+  // Reads all levels that the headers of the texture use.
+  void LoadTitleMemory(HostTexture& texture);
+  // Reads the levels from `first` to the one before `end`. False without a command list.
+  bool LoadTitleLevels(HostTexture& texture, u32 first, u32 end) const;
+  // Gives a texture the component order and the usage for a resolve through a title header. True
+  // when the resolve has to exchange red and blue.
+  bool PrepareResolveDestination(HostTexture& texture, u32 header, bool replaces_content);
+  // Creates the host texture of a title header again as a render target, with its content.
+  void MakeRenderTarget(HostTexture& texture, bool bgra);
   void CopyPendingResolve(HostTexture& destination);
-  void QueueResolve(HostTexture& destination, u32 flags, u32 level, u32 layer);
+  void QueueResolve(HostTexture& destination, u32 flags, u32 level, u32 layer, bool swap_red_blue);
+  // Calls TextureManager::CopyResolve for a resolve.
+  void CopyResolve(const ResolveCopy& copy, bool swap_red_blue) const;
+  void CopyPixels(const ResolveCopy& copy, bool swap_red_blue) const;
   // Copies to a slice of a volume through a 2D texture, for a source that needs a copy pass.
-  void CopyResolveToVolume(const ResolveCopy& copy) const;
+  void CopyPixelsToVolume(const ResolveCopy& copy, bool swap_red_blue) const;
   // Clears every level of a volume that has no content.
   void ClearUndefinedVolume(HostTexture& volume) const;
 };
@@ -530,6 +569,8 @@ struct StateManager::Impl {
   std::array<u32, kernel::xd3d::kTextureCount> textures{};
   std::array<HostTexture*, kernel::xd3d::kTextureCount> title_textures{};
   std::array<HostTexture*, kernel::xd3d::kTextureCount> project_textures{};
+  // The title format of each project texture when the project set it.
+  std::array<u32, kernel::xd3d::kTextureCount> project_formats{};
   // The title format in the header that the title set last, for a texture that has a header.
   std::array<std::optional<u32>, kernel::xd3d::kTextureCount> title_formats{};
   struct Stream {
@@ -560,7 +601,7 @@ struct StateManager::Impl {
     return project_textures[slot] != nullptr ? project_textures[slot] : title_textures[slot];
   }
   std::optional<u32> GetTextureFormat(u32 slot) const {
-    return project_textures[slot] != nullptr ? std::nullopt : title_formats[slot];
+    return project_textures[slot] != nullptr ? project_formats[slot] : title_formats[slot];
   }
   // After a change of a slot. A draw selects the source of a pending resolve by the format of the
   // slot.
@@ -623,7 +664,7 @@ struct DrawManager::Impl {
                              bool apply_transform);
   bool BindConstants(CommandList& list);
   bool RunFullscreenPass(CommandList& list, const FullscreenPass& pass) const;
-  bool RunCopyPass(CommandList& list, const ResolveCopy& copy) const;
+  bool RunCopyPass(CommandList& list, const ResolveCopy& copy, bool swap_red_blue = false) const;
 };
 
 struct ShaderManager::Impl {
