@@ -131,7 +131,8 @@ An override can call the function of its base class to keep the original behavio
 | Skip a draw | `DrawManager::DrawWithState`. Return without a call to the function of the base class. |
 | Fill constants that you added to the [shader layout](../reference/shader-layout.md#shared-constants) | `DrawManager::FillSharedConstants` |
 | Draw a full screen effect | `DrawManager::DrawFullscreenPass` with a [full screen shader](../reference/shader-layout.md#full-screen-shaders) |
-| Change the aspect ratio or the gamma of the image in the window | `PresentManager::GetPictureAspect` or `PresentManager::GetPictureGamma` |
+| Change the aspect ratio of the image in the window | `PresentManager::GetPictureAspect` |
+| Read the aspect ratio of the image in the window, for example to place a menu | `PresentManager::GetAspectRatio` |
 | Show another texture in the window, or skip a frame | `PresentManager::ShowFrame` |
 | Run the game without a wait for the vertical blank | `PresentManager::SetPresentationInterval` with the value `0x80000000`. The game then runs as fast as the window shows its frames, which is the refresh rate of the display when [`gpu.vsync`](../app/settings.md#gpu) is on. While the window is minimized, the game draws one frame for each vertical blank. Call the function again after the game sets an interval of its own. [`gpu.frame_limit`](../app/settings.md#gpu) continues to limit the game. |
 | Change how long the game waits after a frame | `PresentManager::WaitAfterSwap`. The function of the base class waits for the vertical blank or the window, as the interval of the game requires, and for `gpu.frame_limit`. To wait until a time of your own, call `rex::platform::SleepUntil` from `rex/platform/thread.h`. |

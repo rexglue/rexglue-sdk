@@ -178,7 +178,6 @@ struct PresentImage {
   std::unique_ptr<HostTexture> texture;
   PresentImageState use = PresentImageState::kFree;
   f32 aspect = 0.0f;
-  f32 gamma = 1.0f;
   u64 frame_number = 0;
   bool title_paced = false;
   GammaRamp ramp = IdentityRamp();
@@ -196,8 +195,7 @@ struct PresentConstants {
   std::array<u32, 2> textures{};
   std::array<f32, 2> source_size{};
   std::array<f32, 2> texels_per_pixel{};
-  f32 gamma = 1.0f;
-  std::array<std::byte, kHostConstantBytes - 7 * sizeof(u32)> unused{};
+  std::array<std::byte, kHostConstantBytes - 6 * sizeof(u32)> unused{};
 };
 static_assert(sizeof(PresentConstants) == kHostConstantBytes);
 
@@ -664,6 +662,12 @@ Size PresentManager::GetOutputSize() const {
   return {static_cast<u32>(size), static_cast<u32>(size >> 32)};
 }
 
+std::optional<f32> PresentManager::GetAspectRatio() const {
+  const Impl& impl = GetImpl();
+  std::lock_guard lock(impl.frame_size_mutex);
+  return impl.aspect_ratio;
+}
+
 Size TextureManager::GetRenderSize() const {
   PresentManager::Impl& frame = GetRenderDevice().GetPresentManager().GetImpl();
   std::lock_guard lock(frame.frame_size_mutex);
@@ -714,10 +718,6 @@ std::optional<f32> PresentManager::GetPictureAspect() {
     return std::nullopt;
   }
   return aspect;
-}
-
-f32 PresentManager::GetPictureGamma() {
-  return 1.0f;
 }
 
 void PresentManager::ShowFrame(HostTexture& frame) {
@@ -791,9 +791,10 @@ void PresentManager::Impl::ResetFrameSize() {
   std::lock_guard lock(frame_size_mutex);
   title_size = {};
   render_size = {};
+  aspect_ratio.reset();
 }
 
-void PresentManager::Impl::UpdateFrameSize(bool at_swap) {
+void PresentManager::Impl::UpdateFrameSize(bool at_swap, std::optional<f32> aspect) {
   RenderDevice& device = owner.GetRenderDevice();
   const RenderDevice::Impl& render = device.GetImpl();
   const VideoMode& video_mode = device.GetVideoMode();
@@ -842,6 +843,9 @@ void PresentManager::Impl::UpdateFrameSize(bool at_swap) {
     std::lock_guard lock(frame_size_mutex);
     title_size = title;
     render_size = size;
+    if (at_swap) {
+      aspect_ratio = aspect && *aspect > 0.0f ? aspect : std::nullopt;
+    }
   }
 
   const bool changed =
@@ -867,7 +871,6 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
       CommandList* list = impl.GetCommandList();
       GetImpl().EnsureFrameSize();
       const std::optional<f32> aspect = GetPictureAspect();
-      const f32 gamma = GetPictureGamma();
       manager_data.filled = nullptr;
       manager_data.frame_copied = false;
       bool uses_pwl_ramp = manager_data.uses_pwl_ramp;
@@ -908,7 +911,6 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
           if (published) {
             filled->use = PresentImageState::kReady;
             filled->aspect = aspect.value_or(0.0f);
-            filled->gamma = gamma;
             filled->title_paced = std::exchange(manager_data.limit_applied, false);
             filled->frame_number = ++manager_data.publish_count;
             filled->ramp = manager_data.ramp;
@@ -934,7 +936,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
       impl.DrainDestroyQueue();
       textures.DestroyIdleSurfaces();
       GetRenderDevice().GetShaderManager().GetImpl().SavePipelines();
-      GetImpl().UpdateFrameSize(true);
+      GetImpl().UpdateFrameSize(true, aspect);
       device.GetDrawManager().GetImpl().MarkAllDirty();
     }
     waits = waits || impl.host.IsLost();
@@ -1293,7 +1295,6 @@ bool PresentManager::Impl::BeginPresent() const {
   u32 slot = 0;
   std::array<f32, 2> source_size{};
   f32 aspect = 0.0f;
-  f32 gamma = 1.0f;
   GammaRamp ramp;
   u64 ramp_version = 0;
   {
@@ -1325,7 +1326,6 @@ bool PresentManager::Impl::BeginPresent() const {
       source_size = {static_cast<f32>(shown->texture->info.width),
                      static_cast<f32>(shown->texture->info.height)};
       aspect = shown->aspect;
-      gamma = shown->gamma;
       ramp = shown->ramp;
       ramp_version = shown->ramp_version;
     }
@@ -1355,7 +1355,6 @@ bool PresentManager::Impl::BeginPresent() const {
     block.source_size = source_size;
     block.texels_per_pixel = {source_size[0] / static_cast<f32>(width),
                               source_size[1] / static_cast<f32>(height)};
-    block.gamma = gamma;
     list->SetPipeline(*pipeline);
     list->SetRootConstants(0, &block, sizeof(block),
                            impl.host.IsVulkan() ? kHostConstantsOffsetVulkan : 0);

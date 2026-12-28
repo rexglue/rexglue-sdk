@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <type_traits>
 
@@ -26,6 +27,7 @@
 #include <rex/module.h>
 #include <rex/platform.h>
 #include <rex/result.h>
+#include <rex/setting.h>
 #include <rex/types.h>
 #include <rex/utility.h>
 #include <rex/xenos/fetch.h>
@@ -87,9 +89,10 @@ struct HostTextureInfo {
   bool render_target = false;
   u32 title_width = 0; /**< The size the title reads, 0 for a texture of the project. */
   u32 title_height = 0;
-  bool has_content = false; /**< True after the first write. CreateHostTexture ignores it. */
-  f32 scale_x = 1.0f;       /**< Host pixels for each pixel of the title. CreateHostTexture */
-  f32 scale_y = 1.0f;       /**< ignores both. */
+  u32 title_sample_count = 1; /**< The samples the title requested. CreateHostTexture ignores it. */
+  bool has_content = false;   /**< True after the first write. CreateHostTexture ignores it. */
+  f32 scale_x = 1.0f;         /**< Host pixels for each pixel of the title. CreateHostTexture */
+  f32 scale_y = 1.0f;         /**< ignores both. */
 };
 
 /** A width and a height in pixels. */
@@ -749,6 +752,14 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
   /** Returns the size of the window in pixels, 0 while there is no window. Any thread. */
   Size GetOutputSize() const;
 
+  /**
+   * Returns width divided by height of the picture of the last swap, as GetPictureAspect returned
+   * it. Any thread.
+   *
+   * @return The ratio, or empty for a picture that fills the window and before the first swap.
+   */
+  std::optional<f32> GetAspectRatio() const;
+
   i32 Swap(u32 texture, u32 scaler) override;
   void Present() override;
   void SynchronizeToPresentationInterval() override;
@@ -768,11 +779,6 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
    * calls it too, on the thread that ComputeRenderSize runs on.
    */
   virtual std::optional<f32> GetPictureAspect();
-  /**
-   * Returns the exponent that the renderer applies after the gamma ramp of the title. The base
-   * returns 1. Called for each swap.
-   */
-  virtual f32 GetPictureGamma();
   /**
    * Shows a frame in the window. The base copies the whole texture. An override calls the base
    * with another texture, or returns without the call to keep the last picture. The base can be
@@ -921,6 +927,36 @@ class DeviceModule : public Module {
  private:
   DeviceType device_;
 };
+
+/** The settings of the XD3D driver, in the scope gpu.xd3d. */
+class XD3DSettings : public SettingOwner {
+ public:
+  XD3DSettings() : SettingOwner("gpu.xd3d") {}
+
+  REX_SETTING(std::string, host_api, "any",
+              "Host graphics API of the XD3D renderer. The default is Direct3D 12 on "
+              "Windows and Vulkan on other systems",
+              Allowed("any", "d3d12", "vulkan"), kInitOnly);
+  REX_SETTING(std::string, render_size, "title",
+              "Size at which the XD3D renderer draws a frame, which is title, auto or a size such "
+              "as 1920x1080. title is the frame size of the title, and auto is the size of the "
+              "image in the window. gpu.resolution_scale_x and gpu.resolution_scale_y multiply the "
+              "size");
+  REX_SETTING(i32, msaa, 0,
+              "Samples per pixel of every surface. When 0, the title chooses the count",
+              Allowed("0", "1", "2", "4", "8"));
+  REX_SETTING(
+      std::string, present_aspect, "",
+      "Aspect ratio of the image, such as 16:9. When empty, it is the aspect ratio of the "
+      "video mode. With auto, it is the aspect ratio of the window. With stretch, the image "
+      "fills the window");
+};
+
+/**
+ * Returns the settings of the XD3D driver, null while the driver is not loaded. The driver loads
+ * after OnConfigure, and the settings are valid until it unloads. A title is not needed.
+ */
+REX_GPU_XD3D_API XD3DSettings* GetSettings();
 
 /** Returns the render device of the loaded title, null without a title or with another driver. */
 REX_GPU_XD3D_API RenderDevice* GetTitleRenderDevice();

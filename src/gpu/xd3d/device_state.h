@@ -55,29 +55,6 @@ inline constexpr u32 kVertexInputCount = 16;
 
 inline constexpr u32 kLockNoGPUCacheInvalidation = 0x2;
 
-class XD3DSettings : public SettingOwner {
- public:
-  XD3DSettings() : SettingOwner("gpu.xd3d") {}
-
-  REX_SETTING(std::string, host_api, "any",
-              "Host graphics API of the XD3D renderer. The default is Direct3D 12 on "
-              "Windows and Vulkan on other systems",
-              Allowed("any", "d3d12", "vulkan"), kInitOnly);
-  REX_SETTING(std::string, render_size, "title",
-              "Size at which the XD3D renderer draws a frame, which is title, auto or a size such "
-              "as 1920x1080. title is the frame size of the title, and auto is the size of the "
-              "image in the window. gpu.resolution_scale_x and gpu.resolution_scale_y multiply the "
-              "size");
-  REX_SETTING(i32, msaa, 0,
-              "Samples per pixel of every surface. When 0, the title chooses the count",
-              Allowed("0", "1", "2", "4", "8"));
-  REX_SETTING(
-      std::string, present_aspect, "",
-      "Aspect ratio of the image, such as 16:9. When empty, it is the aspect ratio of the "
-      "video mode. With auto, it is the aspect ratio of the window. With stretch, the image "
-      "fills the window");
-};
-
 struct HostTextureBase : NonCopyable {
   HostTextureInfo info;
   u32 title_address = 0;  // 0 for a texture of the project or a scratch texture
@@ -697,16 +674,17 @@ struct PresentManager::Impl {
   std::string reported_present_aspect;
 
   std::atomic<bool> surfaces_requested{false};
-  mutable std::mutex frame_size_mutex;  // a leaf lock, for the two sizes
+  mutable std::mutex frame_size_mutex;  // a leaf lock, for the two sizes and the aspect ratio
   Size title_size;
   Size render_size;
+  std::optional<f32> aspect_ratio;
 
   std::atomic<u64> vblank_ticks{0};  // the guest ticks of the last vertical blank
   // Returns the part of the picture that the display scanned since the last blank, 1 to 100.
   u32 GetScannedPercent() const;
 
   // Both need the renderer mutex.
-  void UpdateFrameSize(bool at_swap);
+  void UpdateFrameSize(bool at_swap, std::optional<f32> aspect = std::nullopt);
   // Computes the frame size when nothing computed it yet.
   void EnsureFrameSize();
   void ResetFrameSize();

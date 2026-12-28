@@ -845,7 +845,6 @@ class FramePresentManager final : public xd3d::PresentManager {
   Show show = Show::kFrame;
   xd3d::HostTexture* other = nullptr;
   int frames = 0;
-  int gamma_calls = 0;
   const xd3d::HostTexture* given = nullptr;
 
  protected:
@@ -854,10 +853,6 @@ class FramePresentManager final : public xd3d::PresentManager {
         aspect_override ? aspect_override : xd3d::PresentManager::GetPictureAspect();
     presented_aspect = aspect.value_or(0.0f);
     return aspect;
-  }
-  rex::f32 GetPictureGamma() override {
-    ++gamma_calls;
-    return xd3d::PresentManager::GetPictureGamma();
   }
   void ShowFrame(xd3d::HostTexture& frame) override {
     ++frames;
@@ -4284,6 +4279,68 @@ REX_TEST_CASE("the XD3D frame size follows its settings while the title runs", "
   CHECK(GetInfo(device, frame).width == 1280);
 }
 
+REX_TEST_CASE("the XD3D present manager returns the aspect ratio of the last swap", "[gpu]") {
+  FrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  const xd3d::PresentManager& present = device.GetPresentManager();
+  Reset(device, 1280, 720);
+  CHECK_FALSE(present.GetAspectRatio().has_value());
+
+  SetRuntimeSetting("gpu.xd3d.present_aspect", "4:3");
+  Swap(device);
+  CHECK(present.GetAspectRatio() == 4.0f / 3.0f);
+  SetRuntimeSetting("gpu.xd3d.present_aspect", "stretch");
+  Swap(device);
+  CHECK_FALSE(present.GetAspectRatio().has_value());
+  device.present_manager->aspect_override = 2.0f;
+  Swap(device);
+  CHECK(present.GetAspectRatio() == 2.0f);
+}
+
+REX_TEST_CASE("the XD3D settings exist while the XD3D driver is loaded", "[gpu]") {
+  CHECK(xd3d::GetSettings() == nullptr);
+  {
+    FrameRenderDevice device;
+    XD3DRendererFixture renderer(device);
+    xd3d::XD3DSettings* settings = xd3d::GetSettings();
+    REQUIRE(settings != nullptr);
+    const rex::Result<void> set = settings->present_aspect.Set("4:3");
+    REQUIRE(set);
+    const XD3DTitleImage library;
+    renderer.RequireAttach(library);
+    Reset(device, 1280, 720);
+    Swap(device);
+    CHECK(device.GetPresentManager().GetAspectRatio() == 4.0f / 3.0f);
+  }
+  CHECK(xd3d::GetSettings() == nullptr);
+}
+
+REX_TEST_CASE("XD3D texture info holds the sample count the title requested", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  SetRuntimeSetting("gpu.xd3d.msaa", "4");
+  Reset(device, 1280, 720);
+  const rex::u32 single = CreateSurfaceOf(device, kWidth, kHeight);
+  const rex::u32 multisampled = CreateSurfaceOf(device, kWidth, kHeight, 1);
+  CHECK(GetInfo(device, single).sample_count == 4);
+  CHECK(GetInfo(device, single).title_sample_count == 1);
+  CHECK(GetInfo(device, multisampled).title_sample_count == 2);
+
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  xd3d::HostTexture* project =
+      textures.CreateHostTexture("project", {.width = kWidth,
+                                             .height = kHeight,
+                                             .format = xd3d::HostFormat::kRGBA8,
+                                             .render_target = true,
+                                             .title_sample_count = 4});
+  REQUIRE(project != nullptr);
+  CHECK(textures.GetTextureInfo(*project).title_sample_count == 1);
+}
+
 REX_TEST_CASE("the XD3D render size fits the picture into the window", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);
@@ -4490,7 +4547,6 @@ REX_TEST_CASE("a project selects the XD3D frame that the window shows", "[gpu]")
   // A swap without a front texture shows no frame.
   Swap(device);
   CHECK(present.frames == 4);
-  CHECK(present.gamma_calls == 5);
 }
 
 REX_TEST_CASE("an XD3D surface keeps the EDRAM base and the exponent bias of the title", "[gpu]") {

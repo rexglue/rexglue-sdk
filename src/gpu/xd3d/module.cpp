@@ -37,7 +37,13 @@ namespace {
 // A thread that ended while it held the renderer mutex never releases it.
 constexpr std::chrono::milliseconds kDetachLockTimeout{250};
 
+std::atomic<XD3DSettings*> loaded_settings{nullptr};
+
 }  // namespace
+
+XD3DSettings* GetSettings() {
+  return loaded_settings.load(std::memory_order_acquire);
+}
 
 class XD3DGraphicsDriver final : public IGraphicsDriver {
  public:
@@ -87,6 +93,7 @@ Result<void> XD3DGraphicsDriver::Connect(ISettingsRegistry& registry,
                  std::format("gpu.xd3d settings: {}", registered.error().message));
     }
   }
+  loaded_settings.store(&settings_, std::memory_order_release);
   return Ok();
 }
 
@@ -94,6 +101,7 @@ void XD3DGraphicsDriver::Disconnect() {
   if (registry_ == nullptr) {
     return;
   }
+  loaded_settings.store(nullptr, std::memory_order_release);
   registry_->Unregister(vulkan_settings_);
   registry_->Unregister(d3d12_settings_);
   registry_->Unregister(settings_);

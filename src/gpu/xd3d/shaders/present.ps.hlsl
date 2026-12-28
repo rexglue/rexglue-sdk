@@ -1,5 +1,5 @@
 // Draws the frame of the title to the window. The values go through the gamma ramp of the title,
-// then from the sRGB curve to the Rec. 709 curve, then to the power of the present.
+// then from the sRGB curve to the Rec. 709 curve.
 // Where the output is smaller than the frame, a pixel is the average of the texels that it covers.
 // Each sample averages two texels of an axis. Above 15 texels the samples are spread evenly.
 #define XE_MAX_AXIS_SAMPLES 8
@@ -11,7 +11,6 @@ layout(push_constant) uniform XePresentConstants {
   uint xe_ramp_index;
   vec2 xe_source_size;
   vec2 xe_texels_per_pixel;
-  float xe_gamma;
 };
 
 layout(set = 0, binding = 0) uniform texture2D xe_textures[65536];
@@ -71,14 +70,13 @@ void main() {
   vec3 ramp = XeApplyGammaRamp(source);
   vec3 light = mix(ramp / 12.92, pow((ramp + 0.055) / 1.055, vec3(2.4)), step(0.04045, ramp));
   vec3 color = mix(light * 4.5, 1.099 * pow(light, vec3(0.45)) - 0.099, step(0.018, light));
-  xe_out_color = vec4(pow(max(color, 0.0), vec3(xe_gamma)), 1.0);
+  xe_out_color = vec4(color, 1.0);
 }
 #else
 cbuffer XePresentConstants : register(b3, space10) {
   uint2 xe_texture_indices;
   float2 xe_source_size;
   float2 xe_texels_per_pixel;
-  float xe_gamma;
 };
 
 Texture2D<float4> xe_textures[65536] : register(t0, space0);
@@ -134,6 +132,6 @@ float4 main(float2 xe_texcoord : TEXCOORD0, float4 xe_position : SV_Position) : 
   float3 ramp = XeApplyGammaRamp(source);
   float3 light = lerp(ramp / 12.92f, pow((ramp + 0.055f) / 1.055f, 2.4f), step(0.04045f, ramp));
   float3 color = lerp(light * 4.5f, 1.099f * pow(light, 0.45f) - 0.099f, step(0.018f, light));
-  return float4(pow(max(color, 0.0f), xe_gamma), 1.0f);
+  return float4(color, 1.0f);
 }
 #endif

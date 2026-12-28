@@ -266,6 +266,7 @@ Each group of SDK settings has a class. The following table shows how to get it 
 | `app` | `rex::PathSettings` | `REX_PATHS()`, for `config_file`, `user_root` and `cache_root` |
 | `log` | `rex::Logger` | `REX_LOGGER()` |
 | `gpu` | `rex::gpu::GraphicsSettings` | `GetGraphics().GetSettings()` |
+| `gpu.xd3d` | `rex::gpu::xd3d::XD3DSettings` | `rex::gpu::xd3d::GetSettings()`, which returns null in `OnConfigure` and with another graphics module |
 | `apu` | `rex::apu::AudioSettings` | `GetAudio().GetSettings()` |
 | `hid` | `rex::hid::InputSettings` | `GetInput().GetSettings()` |
 | `ui` | `rex::ui::UISettings` | `GetUI().GetSettings()` |

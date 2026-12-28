@@ -1834,6 +1834,7 @@ HostTextureInfo TextureManager::GetTextureInfo(const HostTexture& texture) const
                      texture.content_source != nullptr;
   info.scale_x = texture.scale_x;
   info.scale_y = texture.scale_y;
+  info.title_sample_count = texture.title_sample_count;
   return info;
 }
 
