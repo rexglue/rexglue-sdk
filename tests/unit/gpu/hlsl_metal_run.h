@@ -364,6 +364,15 @@ struct MetalVertexStream {
   std::span<const rex::u8> bytes;
 };
 
+/** One buffer that a vertex shader reads by its address. */
+struct MetalAddressedBuffer {
+  std::span<const rex::u32> words;
+  /** The byte offset of the address from the start of the buffer. */
+  rex::u32 offset = 0;
+  /** The byte offset in the constants of each draw of the two words that take the address. */
+  rex::u32 address_offset = 0;
+};
+
 /** The pixel formats of the textures of a Metal run. */
 enum class MetalTextureFormat : rex::u8 {
   kR8Uint,
@@ -463,6 +472,7 @@ struct MetalDrawRun {
   MetalHeapIndexes heaps;
   bool is_triangle_list = false;
   std::vector<MetalVertexStream> streams;
+  std::vector<MetalAddressedBuffer> addressed_buffers;
   std::vector<MetalTexture> textures;
   std::vector<MetalSampler> samplers;
   /**
@@ -500,9 +510,11 @@ struct MetalDrawResult {
 /**
  * Draws every draw of a run into its targets on the default Metal device and reads the targets
  * back. The pipeline names the primitive topology class of its draws. Vertex buffers take
- * the buffer indexes from 30 down. Each heap is a buffer with every element of its array, which
- * holds the resource id of a view or of a sampler at its descriptor index and is bound at its index
- * in both stages. On a host other than an Apple one the result is unsupported.
+ * the buffer indexes from 30 down. A buffer that a shader reads by its address gets the address in
+ * the constants of every draw.
+ * Each heap is a buffer with every element of its array, which holds the resource id of a view or
+ * of a sampler at its descriptor index and is bound at its index in both stages. On a host other
+ * than an Apple one the result is unsupported.
  */
 #ifdef __APPLE__
 MetalDrawResult RunMetalDraws(const MetalDrawRun& run);
@@ -554,7 +566,7 @@ inline constexpr rex::f32 kMetalClearDepth = 0.75f;
 
 /**
  * The Metal device of the machine with the bindings of the reference shader header. It draws pixel
- * runs with vertex inputs, textures and samplers.
+ * runs with vertex inputs, vertex buffers that a shader reads, textures and samplers.
  */
 class HLSLMetalDevice {
  public:
@@ -670,9 +682,6 @@ class HLSLMetalDevice {
    */
   MetalDrawRun MakeRun(const HLSLRun& run, std::vector<rex::u8>& constants) const {
     REQUIRE(!run.draws.empty());
-    if (!run.vertex_buffers.empty()) {
-      SKIP("the Metal test device has no vertex buffers that a shader reads itself");
-    }
     MetalDrawRun metal;
     metal.vertex_library = run.vertex_shader;
     metal.is_triangle_list = run.topology == HLSLTopology::kTriangleList;
@@ -723,6 +732,20 @@ class HLSLMetalDevice {
       std::memcpy(block + 2 * size_t{kStageConstantsSize}, draw.shared_constants.data(),
                   draw.shared_constants.size());
       metal.draws.push_back({draw.first_vertex, draw.vertex_count});
+    }
+    const rex::u32 shared_offset = 2 * kStageConstantsSize;
+    for (const HLSLVertexBuffer& buffer : run.vertex_buffers) {
+      REQUIRE(!buffer.words.empty());
+      REQUIRE(buffer.offset % 4 == 0);
+      const rex::xenos::SharedConstant* rows =
+          layout_.FindSharedConstant(rex::xenos::kVertexElementsName);
+      REQUIRE(rows != nullptr);
+      for (size_t i = 0; i < run.draws.size(); ++i) {
+        WriteVertexElementRow(layout_, buffer, {0, 0},
+                              constants.data() + size_t{kDrawConstantsSize} * i + shared_offset);
+      }
+      metal.addressed_buffers.push_back(
+          {buffer.words, buffer.offset, shared_offset + rows->offset + 16 * buffer.location});
     }
     metal.constants = constants;
     metal.stage_constants_size = kStageConstantsSize;

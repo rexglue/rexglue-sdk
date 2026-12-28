@@ -503,6 +503,26 @@ MetalDrawResult RunMetalDraws(const MetalDrawRun& run) {
                                                   options:MTLResourceStorageModeShared]);
     }
 
+    std::vector<id<MTLBuffer>> addressed_buffers;
+    for (const MetalAddressedBuffer& addressed : run.addressed_buffers) {
+      id<MTLBuffer> buffer = [device newBufferWithBytes:addressed.words.data()
+                                                 length:addressed.words.size_bytes()
+                                                options:MTLResourceStorageModeShared];
+      if (!constants || !buffer) {
+        result.error = "the device made no buffer";
+        return result;
+      }
+      addressed_buffers.push_back(buffer);
+      if (@available(macOS 13.0, iOS 16.0, *)) {
+        const uint64_t address = buffer.gpuAddress + addressed.offset;
+        for (size_t i = 0; i < run.draws.size(); ++i) {
+          std::memcpy(static_cast<uint8_t*>(constants.contents) + run.draw_constants_size * i +
+                          addressed.address_offset,
+                      &address, sizeof(address));
+        }
+      }
+    }
+
     Heaps heaps;
     if (@available(macOS 13.0, iOS 16.0, *)) {
       if (!CreateHeaps(device, run, heaps, result.error)) {
@@ -575,6 +595,9 @@ MetalDrawResult RunMetalDraws(const MetalDrawRun& run) {
     [encoder useResource:constants
                    usage:MTLResourceUsageRead
                   stages:MTLRenderStageVertex | MTLRenderStageFragment];
+    for (id<MTLBuffer> buffer : addressed_buffers) {
+      [encoder useResource:buffer usage:MTLResourceUsageRead stages:MTLRenderStageVertex];
+    }
     uint64_t constants_address = 0;
     if (@available(macOS 13.0, iOS 16.0, *)) {
       constants_address = constants.gpuAddress;
