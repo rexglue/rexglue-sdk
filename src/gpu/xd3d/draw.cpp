@@ -863,6 +863,14 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
                   .baseVertex = static_cast<u32>(host_base),
                   .baseInstance = {}});
     }
+    for (u32 i = 0; i < targets.color_count; ++i) {
+      if (targets.colors[i] != nullptr && state.blend[i].write_mask != 0) {
+        textures.SetLastWritten(*targets.colors[i]);
+      }
+    }
+    if (targets.depth != nullptr && state.depth_test && state.depth_write) {
+      textures.SetLastWritten(*targets.depth);
+    }
     break;
   }
   return true;
@@ -1034,6 +1042,14 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
     depth = textures.GetAttachment(*targets.depth);
   }
   list->SetTargets(std::span<const Attachment>(colors.data(), color_count), depth);
+  for (u32 i = 0; i < color_count; ++i) {
+    if ((cleared_colors & (1u << i)) != 0) {
+      textures.SetLastWritten(*present_colors[i]);
+    }
+  }
+  if (clear_depth) {
+    textures.SetLastWritten(*targets.depth);
+  }
 
   const std::optional<f32> depth_value =
       clear_depth ? std::optional<f32>(static_cast<f32>(z)) : std::nullopt;

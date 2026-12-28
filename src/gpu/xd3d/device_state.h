@@ -86,16 +86,13 @@ struct HostTextureBase : NonCopyable {
   bool bgra = false;  // the first component of the title is in the blue channel
   u32 title_sample_count = 1;
   u32 edram_base = 0;
-  u32 edram_tile_count = 0;  // 0 for a texture and for a surface with memory of its own
   i32 exponent_bias = 0;
-  bool edram_allocated = false;   // the range comes from AllocateEdram
-  bool edram_overlapped = false;  // another surface used a part of the range
-  bool released = false;          // by the title
+  bool has_edram_base = false;  // from the parameters of the title
+  bool released = false;        // by the title
   bool surface = false;
   bool volume = false;
   bool packed_mips = false;  // the levels of 16 texels or less share tiles
   bool from_title_header = false;
-  bool reuse_memory = false;
   NRIPtr<nri::Texture> texture;
   NRIPtr<nri::Descriptor> view;
   NRIPtr<nri::Descriptor> linear_view;  // the values after the gamma curve, null without one
@@ -107,6 +104,10 @@ struct HostTextureBase : NonCopyable {
   f32 scale_x = 1.0f;
   f32 scale_y = 1.0f;
   bool content_undefined = true;
+  bool takes_content = false;             // CopyStartContent runs before the first use
+  HostTexture* content_source = nullptr;  // the surface that CopyStartContent reads
+  u64 content_serial = 0;                 // the write_serial of the source at the creation
+  u64 write_serial = 0;                   // of the last write to a surface, 0 for none
   bool cpu_written = false;
   bool linear_content = false;  // resolved from a gamma surface, which holds linear values here
   bool scale_decided = false;
@@ -436,12 +437,13 @@ struct TextureManager::Impl {
   HostTexture* CreateTexture(std::string_view name, const HostTextureInfo& info,
                              nri::Format format) const;
   void Destroy(HostTexture& texture);
-  // Null when no free range is large enough, or when the range ends outside of the EDRAM.
-  std::optional<u32> AllocateEdram(u32 tile_count) const;
-  void FreeEdram(u32 base, u32 tile_count) const;
   void ReleaseSurface(HostTexture& surface) const;
-  // A released surface that can become the wanted one, null for none.
+  bool IsReleased(const HostTexture& surface) const;
+  // The last written of the released surfaces that can become the wanted one, null for none.
   HostTexture* FindReleasedSurface(const HostTexture& wanted) const;
+  // The color surface with the picture that the target starts with, null when the target has the
+  // newest one. With a base of the title, it is a surface at the base, else a released surface.
+  HostTexture* FindContentSource(const HostTexture& target) const;
   void CopyPendingResolvesFrom(HostTexture& source);
   // The caller removed the surface from the registry and from the pool.
   void DestroyReleasedSurface(HostTexture& surface);
@@ -461,11 +463,9 @@ struct TextureManager::Impl {
   void PrepareForSampling(HostTexture& texture);
   // With replaces_content, the caller overwrites every pixel of the target.
   void PrepareForRendering(HostTexture& target, bool replaces_content = false);
-  // Gives a new color surface the content of the last one that was drawn to at its EDRAM base,
-  // which the title gave for both. False when no surface at the base has the same size, sample
-  // count and format.
-  bool CopyEDRAMContent(HostTexture& target) const;
-  void SetEDRAMSurface(HostTexture& target) const;
+  // Copies the picture that a surface starts with. False when nothing is copied.
+  bool CopyStartContent(HostTexture& target);
+  void SetLastWritten(HostTexture& target) const;
   // Takes the sign modes, the number format and the swizzle that the title wrote to the header of a
   // texture after it was created.
   void ReadHeaderFormat(HostTexture& texture, const kernel::xd3d::TextureHeader& header) const;

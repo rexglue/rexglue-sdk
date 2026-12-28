@@ -129,6 +129,7 @@ void TextureManager::Impl::PrepareForSampling(HostTexture& texture) {
   if (texture.resolve_source != nullptr) {
     CopyPendingResolve(texture);
   }
+  CopyStartContent(texture);
   const bool clear = texture.content_undefined && texture.attachment != nullptr;
   if (texture.texture == nullptr || (!clear && texture.state.layout == kStateShaderRead.layout)) {
     return;
@@ -138,9 +139,7 @@ void TextureManager::Impl::PrepareForSampling(HostTexture& texture) {
     return;
   }
   if (clear) {
-    if (!CopyEDRAMContent(texture)) {
-      ClearUndefinedContent(render.host, render.frames, *list, texture);
-    }
+    ClearUndefinedContent(render.host, render.frames, *list, texture);
     owner.GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
   }
   list->Transition(texture, kStateShaderRead);
@@ -167,17 +166,19 @@ void TextureManager::Impl::PrepareForRendering(HostTexture& target, bool replace
   if (target.attachment == nullptr) {
     return;
   }
+  if (replaces_content) {
+    target.takes_content = false;
+    target.content_source = nullptr;
+    target.content_undefined = false;
+    return;
+  }
+  CopyStartContent(target);
   if (target.content_undefined) {
-    if (replaces_content) {
-      target.content_undefined = false;
-    } else if (CommandList* list = render.GetCommandList()) {
-      if (!CopyEDRAMContent(target)) {
-        ClearUndefinedContent(render.host, render.frames, *list, target);
-      }
+    if (CommandList* list = render.GetCommandList()) {
+      ClearUndefinedContent(render.host, render.frames, *list, target);
       owner.GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
     }
   }
-  SetEDRAMSurface(target);
 }
 
 void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
@@ -189,9 +190,6 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
   std::erase(source->resolve_destinations, &destination);
   destination.resolve_source = nullptr;
   CopyPendingResolve(*source);
-  if (source->content_undefined && source->texture != nullptr && render.IsRunning()) {
-    CopyEDRAMContent(*source);
-  }
   if (source->texture == nullptr || destination.texture == nullptr || source->content_undefined) {
     return;
   }
@@ -226,6 +224,7 @@ void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32
   if (source == nullptr || source == &destination || source->texture == nullptr) {
     return;
   }
+  CopyStartContent(*source);
   const bool smaller = source->title_width < GetLevelSize(destination.title_width, level) ||
                        source->title_height < GetLevelSize(destination.title_height, level);
   if (destination.resolve_source != nullptr &&
@@ -392,6 +391,7 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
     }
     list->UnbindTargets();
     target->content_undefined = false;
+    impl.SetLastWritten(*target);
   };
   if (clear_target) {
     clear(states.targets[flags & kResolveTargetMask], false);

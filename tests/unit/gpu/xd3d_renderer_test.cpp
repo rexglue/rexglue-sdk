@@ -861,7 +861,6 @@ class FrameTextureManager final : public xd3d::TextureManager {
 
   std::optional<xd3d::Size> render_override;
   std::optional<rex::u32> sample_override;
-  bool reuses_memory = true;
   xd3d::Size title;
   xd3d::Size window;
   rex::u32 edram_base = 0;
@@ -889,7 +888,6 @@ class FrameTextureManager final : public xd3d::TextureManager {
   rex::u32 GetSurfaceSampleCount(const xd3d::TitleSurfaceInfo& surface) override {
     return sample_override ? *sample_override : TextureManager::GetSurfaceSampleCount(surface);
   }
-  bool ReuseSurfaceMemory(const xd3d::TitleSurfaceInfo&) override { return reuses_memory; }
 };
 
 class FrameRenderDevice final : public xd3d::RenderDevice {
@@ -4165,35 +4163,6 @@ REX_TEST_CASE("XD3D samples of a small target keep the depth test of a frame sur
   CHECK(CountPixels(device, draw) == kTargetPixels);
 }
 
-REX_TEST_CASE("a project keeps XD3D surface memory from later surfaces", "[gpu]") {
-  FrameRenderDevice device;
-  XD3DRendererFixture renderer(device);
-  const XD3DTitleImage library;
-  renderer.RequireAttach(library);
-  device.GetPresentManager().SetPresentationInterval(kImmediate);
-  xd3d::TextureManager& textures = device.GetTextureManager();
-  // A surface that takes over released memory keeps its index in the texture table.
-  const auto create_after_release = [&](bool reuses_memory) {
-    device.texture_manager->reuses_memory = reuses_memory;
-    const rex::u32 first = CreateSurfaceOf(device, kWidth, kHeight);
-    xd3d::HostTexture* texture = textures.GetHostTexture(first);
-    REQUIRE(texture);
-    const rex::u32 index = textures.GetTextureIndex(*texture, xd3d::TextureDimension::k2D);
-    REQUIRE(index != 0);
-    device.ReleaseResource(first);
-    Swap(device);
-    const rex::u32 second = CreateSurfaceOf(device, kWidth, kHeight);
-    xd3d::HostTexture* replacement = textures.GetHostTexture(second);
-    REQUIRE(replacement);
-    const bool same = textures.GetTextureIndex(*replacement, xd3d::TextureDimension::k2D) == index;
-    device.ReleaseResource(second);
-    Swap(device);
-    return same;
-  };
-  CHECK_FALSE(create_after_release(false));
-  CHECK(create_after_release(true));
-}
-
 REX_TEST_CASE("an XD3D surface starts with the content of the last surface at its EDRAM base",
               "[gpu]") {
   xd3d::RenderDevice device;
@@ -4344,41 +4313,31 @@ REX_TEST_CASE("the header of an XD3D surface holds its EDRAM size in bytes", "[g
   CHECK(textures.GetSurfaceSize(1280, 720, kFormat, 2) == 2880);
 }
 
-REX_TEST_CASE("XD3D surfaces take the smallest free EDRAM range", "[gpu]") {
+REX_TEST_CASE("the number and the size of XD3D surfaces have no EDRAM limit", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
   const XD3DTitleImage library;
   renderer.RequireAttach(library);
-  constexpr rex::u32 kThreeTileHeight = 48;
   constexpr rex::u32 kFourSamples = 2;
-  const rex::u32 three = CreateSurfaceOf(device, kWidth, kThreeTileHeight);
-  const rex::u32 second = CreateSurfaceOf(device, kWidth, kHeight);
-  const rex::u32 two = CreateSurfaceOf(device, kWidth, kHeight);
-  const rex::u32 last = CreateSurfaceOf(device, kWidth, kHeight);
-  CHECK(GetEdramBase(device, three) == 0);
-  CHECK(GetEdramBase(device, second) == 3);
-  CHECK(GetEdramBase(device, two) == 5);
-  CHECK(GetEdramBase(device, last) == 7);
+  constexpr auto kHalfFormat =
+      static_cast<rex::u32>(rex::xenos::TextureFormat::k_16_16_16_16_FLOAT);
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const rex::u32 first = textures.CreateSurface(1280, 720, kHalfFormat, kFourSamples, 0);
+  const rex::u32 second = textures.CreateSurface(1280, 720, kHalfFormat, kFourSamples, 0);
+  CHECK(first != 0);
+  CHECK(second != 0);
+  CHECK(textures.GetHostTexture(first) != textures.GetHostTexture(second));
+  CHECK(GetEdramBase(device, second) == 0);
 
-  // The ranges are free without a swap.
-  device.ReleaseResource(three);
-  device.ReleaseResource(two);
-  CHECK(device.GetTextureManager().CreateSurface(1280, 720, kFormat, kFourSamples, 0) == 0);
-  CHECK(GetEdramBase(device, CreateSurfaceOf(device, kWidth, kHeight)) == 5);
-  CHECK(GetEdramBase(device, CreateSurfaceOf(device, kWidth, kHeight)) == 0);
-
-  // A second release of one surface frees nothing.
-  device.ReleaseResource(last);
-  device.DestroyResource(last);
-  CHECK(GetEdramBase(device, CreateSurfaceOf(device, kWidth, kHeight)) == 7);
-  CHECK(GetEdramBase(device, CreateSurfaceOf(device, kWidth, kHeight)) == 9);
-
-  renderer.Detach();
-  renderer.RequireAttach(library);
-  CHECK(GetEdramBase(device, CreateSurfaceOf(device, kWidth, kHeight)) == 0);
+  // A second release of a surface gives it to one later surface only.
+  device.ReleaseResource(first);
+  device.DestroyResource(first);
+  const rex::u32 third = textures.CreateSurface(1280, 720, kHalfFormat, kFourSamples, 0);
+  const rex::u32 fourth = textures.CreateSurface(1280, 720, kHalfFormat, kFourSamples, 0);
+  CHECK(textures.GetHostTexture(third) != textures.GetHostTexture(fourth));
 }
 
-REX_TEST_CASE("an XD3D surface shows what a released one left in its EDRAM range", "[gpu]") {
+REX_TEST_CASE("an XD3D surface shows the picture of a released one with its size", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
   const DrawTitleImage library;
@@ -4403,16 +4362,14 @@ REX_TEST_CASE("an XD3D surface shows what a released one left in its EDRAM range
   }
   SECTION("the same surface after a smaller one") {
     const rex::u32 first = create(kColorFormat);
-    const rex::u32 base = GetEdramBase(device, first);
     ClearSurface(device, first, kGreenClear);
     device.ReleaseResource(first);
     const rex::u32 smaller =
         device.GetTextureManager().CreateSurface(kWidth, kHeight / 2, kColorFormat, 0, 0);
     REQUIRE(smaller != 0);
-    CHECK(GetEdramBase(device, smaller) == base);
     ClearSurface(device, smaller, kRedClear);
     device.ReleaseResource(smaller);
-    CHECK(texels.CountResolved(create(kColorFormat), kGreen, kWidth, kHeight) >= kTargetPixels / 2);
+    CHECK(texels.CountResolved(create(kColorFormat), kGreen, kWidth, kHeight) == kTargetPixels);
   }
   SECTION("a bound surface becomes the new one") {
     const rex::u32 first = create(kColorFormat);
@@ -4431,6 +4388,143 @@ REX_TEST_CASE("an XD3D surface shows what a released one left in its EDRAM range
     ClearSurface(device, create(kColorFormat), kRedClear);
     CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
   }
+  SECTION("a pending resolve keeps its picture after a smaller surface") {
+    const rex::u32 first = create(kColorFormat);
+    const rex::u32 texture = texels.CreateTexture(kWidth, kHeight);
+    ClearSurface(device, first, kGreenClear);
+    ResolveTarget(device, texture);
+    device.ReleaseResource(first);
+    const rex::u32 smaller =
+        device.GetTextureManager().CreateSurface(kWidth, kHeight / 2, kColorFormat, 0, 0);
+    REQUIRE(smaller != 0);
+    ClearSurface(device, smaller, kRedClear);
+    CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
+  }
+  SECTION("a surface that is not used for many swaps is destroyed") {
+    constexpr int kUnusedSwaps = 902;
+    const rex::u32 first = create(kColorFormat);
+    ClearSurface(device, first, kGreenClear);
+    device.GetStateManager().SetRenderTarget(0, 0);
+    device.ReleaseResource(first);
+    for (int i = 0; i < kUnusedSwaps; ++i) {
+      Swap(device);
+    }
+    CHECK(texels.CountResolved(create(kColorFormat), kNoColor, kWidth, kHeight) == kTargetPixels);
+  }
+}
+
+REX_TEST_CASE("an XD3D surface starts with the picture of a released one with other samples",
+              "[gpu]") {
+  FrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  xd3d::StateManager& states = device.GetStateManager();
+  constexpr rex::u32 kTwoSamples = 1;
+  const auto create_with_samples = [&](rex::u32 host_samples, rex::u32 multisample) {
+    device.texture_manager->sample_override = host_samples;
+    const rex::u32 surface = textures.CreateSurface(kWidth, kHeight, kColorFormat, multisample, 0);
+    REQUIRE(surface != 0);
+    return surface;
+  };
+  const auto release_filled = [&](rex::u32 color) {
+    const rex::u32 scene = create_with_samples(4, kTwoSamples);
+    REQUIRE(GetInfo(device, scene).sample_count == 4);
+    ClearSurface(device, scene, color);
+    device.ReleaseResource(scene);
+  };
+
+  SECTION("in each frame, after a smaller surface") {
+    for (const auto& [clear, color] :
+         {std::pair{kGreenClear, kGreen}, std::pair{kRedClear, kRed}}) {
+      release_filled(clear);
+      const rex::u32 smaller = textures.CreateSurface(kWidth, kHeight / 2, kColorFormat, 0, 0);
+      REQUIRE(smaller != 0);
+      ClearSurface(device, smaller, 0);
+      device.ReleaseResource(smaller);
+      const rex::u32 merged = create_with_samples(1, 0);
+      CHECK(texels.CountResolved(merged, color, kWidth, kHeight) == kTargetPixels);
+      device.ReleaseResource(merged);
+      Swap(device);
+    }
+  }
+  SECTION("a full clear replaces the picture") {
+    release_filled(kGreenClear);
+    const rex::u32 merged = create_with_samples(1, 0);
+    ClearSurface(device, merged, kRedClear);
+    CHECK(texels.CountResolved(merged, kRed, kWidth, kHeight) == kTargetPixels);
+  }
+  SECTION("a resolve before the first draw") {
+    release_filled(kGreenClear);
+    const rex::u32 merged = create_with_samples(1, 0);
+    const rex::u32 texture = texels.CreateTexture(kWidth, kHeight);
+    states.SetRenderTarget(0, merged);
+    ResolveTarget(device, texture);
+    ClearSurface(device, create_with_samples(4, kTwoSamples), kRedClear);
+    CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
+  }
+  SECTION("a draw without a color write gives no picture") {
+    const rex::u32 unwritten = create_with_samples(2, kTwoSamples);
+    release_filled(kGreenClear);
+    states.SetRenderTarget(0, unwritten);
+    device.GetRegisters()->color_mask = 0;
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+    device.GetRegisters()->color_mask = 0xF;
+    device.ReleaseResource(unwritten);
+    CHECK(texels.CountResolved(create_with_samples(1, 0), kGreen, kWidth, kHeight) ==
+          kTargetPixels);
+  }
+  SECTION("a changed sample count destroys the released surfaces") {
+    release_filled(kGreenClear);
+    Swap(device);
+    device.texture_manager->sample_override.reset();
+    textures.RefreshSurfaces();
+    Swap(device);
+    CHECK(texels.CountResolved(create_with_samples(4, kTwoSamples), kNoColor, kWidth, kHeight) ==
+          kTargetPixels);
+  }
+}
+
+REX_TEST_CASE("XD3D surfaces with equal host samples share a released one", "[gpu]") {
+  FrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  device.texture_manager->sample_override = 1;
+  constexpr rex::u32 kTwoSamples = 1;
+  const rex::u32 first = CreateSurfaceOf(device, kWidth, kHeight, kTwoSamples);
+  const xd3d::HostTexture* texture = device.GetTextureManager().GetHostTexture(first);
+  device.ReleaseResource(first);
+  CHECK(device.GetTextureManager().GetHostTexture(CreateSurfaceOf(device, kWidth, kHeight)) ==
+        texture);
+}
+
+REX_TEST_CASE("a new XD3D depth surface starts at the far depth", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  CHECK(CountPixels(device, [&] {
+          CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+        }) == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D surface at a base takes the picture that is drawn after its creation",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  const rex::u32 first = CreateSurfaceAt(device, 0, kWidth, kHeight);
+  const rex::u32 second = CreateSurfaceAt(device, 0, kWidth, kHeight);
+  const rex::u32 other = CreateSurfaceAt(device, 100, kWidth, kHeight);
+  ClearSurface(device, first, kGreenClear);
+  CHECK(texels.CountResolved(second, kGreen, kWidth, kHeight) == kTargetPixels);
+  CHECK(texels.CountResolved(other, kNoColor, kWidth, kHeight) == kTargetPixels);
 }
 
 REX_TEST_CASE("an XD3D surface with other samples does not take the memory of a released one",
@@ -4449,7 +4543,6 @@ REX_TEST_CASE("an XD3D surface with other samples does not take the memory of a 
 
   constexpr rex::u32 kFourSamples = 2;
   const rex::u32 second = CreateSurfaceOf(device, kWidth, kHeight, kFourSamples);
-  CHECK(GetEdramBase(device, second) == 0);
   CHECK(GetSurfaceIndex(device, second) != index);
 }
 
@@ -4649,11 +4742,11 @@ REX_TEST_CASE("XD3D surfaces at one EDRAM base keep the picture that was drawn t
   CHECK(texels.CountResolved(first, kGreen, kWidth, kHeight) == kTargetPixels);
   CHECK(texels.CountResolved(second, kRed, kWidth, kHeight) == kTargetPixels);
 
-  // A surface of another size at the base replaces the content of a released one.
+  // A released surface keeps its picture while a surface of another size is drawn at the base.
   device.ReleaseResource(second);
   ClearSurface(device, CreateSurfaceAt(device, 0, kWidth, 2 * kHeight), kGreenClear);
   const rex::u32 third = CreateSurfaceAt(device, 0, kWidth, kHeight);
-  CHECK(texels.CountResolved(third, kNoColor, kWidth, kHeight) == kTargetPixels);
+  CHECK(texels.CountResolved(third, kRed, kWidth, kHeight) == kTargetPixels);
 }
 
 REX_TEST_CASE("the XD3D renderer counts the references of its device", "[gpu]") {

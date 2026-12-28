@@ -434,6 +434,7 @@ bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPas
   device.frames.DestroyDeferred(std::move(target.view));
   if (drawn) {
     list.Transition(*pass.target, kStateShaderRead);
+    textures.SetLastWritten(*pass.target);
   }
   ResetPreparedTextures();
   return drawn;
