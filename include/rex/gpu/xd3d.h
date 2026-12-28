@@ -48,7 +48,11 @@ class ShaderManager;
 class StateManager;
 class TextureManager;
 
-/** A texture or render target of the host. The TextureManager holds it. */
+/**
+ * A texture or render target of the host. The TextureManager holds it. A texture of the title is
+ * valid until the title changes or releases it, so call GetHostTexture again for each use. A
+ * texture of the project is valid until DestroyHostTexture or the end of the title.
+ */
 class HostTexture;
 
 enum class HostFormat : u8 {
@@ -90,7 +94,8 @@ struct HostTextureInfo {
   bool render_target = false;
   /**
    * The size that the shaders of the title read. With 0, a texture of the project has the size of
-   * the title texture that it replaces.
+   * the title texture that it replaces in a slot. Set the size for a texture of another dimension
+   * and for a texture that replaces a surface.
    */
   u32 title_width = 0;
   u32 title_height = 0;
@@ -247,11 +252,9 @@ struct ShaderBytecode {
 /**
  * One full screen pass.
  *
- * The shaders read 96 bytes of root constants, at b3 of space10 on Direct3D 12 and at push constant
- * offset 24 on Vulkan. They are the indices of the four textures, then the constants of the pass.
- * The textures are in the table at t0 of space0, or binding 0 of set 0, and the samplers in the
- * table at s0 of space3, or binding 0 of set 3. The built-in vertex shader writes TEXCOORD0
- * and then SV_Position, and a pixel shader declares its inputs in this order.
+ * The header rexglue_shader_xd3d.hlsli declares the bindings of the shaders. The built-in vertex
+ * shader writes TEXCOORD0 and then SV_Position, and a pixel shader declares its inputs in this
+ * order.
  */
 struct FullscreenPass {
   ShaderBytecode pixel;
@@ -310,20 +313,21 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    *
    * The memory of a texture without a create function is read again when the title unlocks one of
    * these headers and after RefreshTexture. A new header shows the last resolve, draw or host write
-   * of the others, or the memory when the title wrote to it since. The renderer can miss a write
-   * that the title makes without any call.
+   * of the others, or the memory when the title wrote to it since. A new header with signed
+   * components shows the memory when the format of the texture is kBGRA8. The renderer can miss a
+   * write that the title makes without any call.
    *
    * Any thread. To load a texture before the title draws with it, call the function on another
    * thread. Other calls of the renderer continue while it reads the texels, and a call that needs
    * the same texels waits for them.
    *
    * @param address The address of the header.
-   * @return The texture, null for no texture and when the texture is evicted or destroyed or the
-   * title ends during the call.
+   * @return The texture, null for no texture, for a format that the renderer does not support and
+   * when the texture is evicted or destroyed or the title ends during the call.
    */
   virtual HostTexture* GetHostTexture(u32 address);
 
-  /** Creates a texture that stays until DestroyHostTexture or the end of the title. */
+  /** Creates a texture of the project. Returns null for a size of 0 or an unknown format. */
   HostTexture* CreateHostTexture(std::string_view name, const HostTextureInfo& info);
   /** Destroys a texture after the last frame that uses it. */
   void DestroyHostTexture(HostTexture* texture);
@@ -336,9 +340,10 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
                         u32 row_pitch);
   HostTextureInfo GetTextureInfo(const HostTexture& texture) const;
   /**
-   * Copies the first level of the first layer. The copy has the size of the smaller texture in
-   * pixels of the title. When one of the textures has no title size, the whole picture is scaled to
-   * the destination.
+   * Copies the first level of the first layer. The copy has the smaller width and the smaller
+   * height of the two textures, in pixels of the title. When one of the textures has no title size,
+   * the whole picture is scaled to the destination. The destination has one sample. Create a
+   * destination of the project with render_target.
    */
   void CopyTexture(HostTexture& destination, HostTexture& source);
   /**
@@ -365,7 +370,10 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    */
   u32 GetTextureIndex(HostTexture& texture, TextureDimension dimension);
 
-  /** Cancels a pending resolve to a texture of the title. */
+  /**
+   * Cancels a pending resolve to a texture of the title. A partial resolve, a resolve to a volume
+   * and a resolve with a clear copy immediately and cannot be canceled.
+   */
   void DiscardResolve(u32 address) const;
 
   /**
@@ -443,7 +451,8 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * Called before a surface is created, before the first partial resolve or draw to a texture, and
    * for both after the render size changed or RefreshSurfaces. A resolve of a whole surface that
    * covers a texture with one level gives the texture the scale of the surface, without a call.
-   * The renderer reduces a scale whose size the host cannot create.
+   * The renderer reduces a scale whose size the host cannot create. Return the same scale for a
+   * color surface and the depth surface of the same draws.
    */
   virtual Vec2 GetSurfaceScale(const TitleSurfaceInfo& surface);
   /**
@@ -460,8 +469,13 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    */
   virtual HostFormat GetSurfaceFormat(const TitleSurfaceInfo& surface);
   /**
-   * Copies a resolved surface to its texture. An override changes the copy and calls the base. The
-   * base writes red and blue in the order that the texture stores.
+   * Copies a resolved surface to its texture. An override changes the copy and calls the base. To
+   * change the picture, it draws the source to a texture of the project and calls the base with
+   * this texture as the source. It passes a depth surface to the base unchanged. The base writes
+   * red and blue in the order that the texture stores.
+   *
+   * The copy can run later than the resolve. There is no call when all draws read the surface in
+   * place of the texture. Override Resolve for an effect that each resolve needs.
    */
   virtual void CopyResolve(const ResolveCopy& copy);
 
@@ -601,7 +615,8 @@ class REX_GPU_XD3D_API StateManager : public kernel::xd3d::StateManager {
    * Uses a host texture in place of the texture the title set in a slot. It applies until the
    * title sets the slot again or a call with null. The slot keeps the signs, the number format and
    * the swizzle that the texture has at the call. The gamma curve of the title texture applies to a
-   * texture of the project.
+   * texture of the project. In a fast slot, it applies only to the formats kRGBA8, kBGRA8, kBC1,
+   * kBC2 and kBC3.
    */
   void SetHostTexture(u32 sampler, HostTexture* texture);
   /** Returns the texture that a draw reads in a slot, null for none. */
@@ -903,6 +918,10 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
 /**
  * The device that draws the Direct3D calls of a title. The driver xd3d uses the device that a
  * module of the project provides, or creates one.
+ *
+ * The renderer holds its lock while it calls TextureManager::GetHostTexture and the protected
+ * virtual functions of the managers, except PresentManager::WaitAfterSwap. An override must not
+ * wait for a thread that calls the renderer.
  */
 class REX_GPU_XD3D_API RenderDevice : public kernel::xd3d::Device {
  public:

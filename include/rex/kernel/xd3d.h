@@ -681,6 +681,11 @@ class REX_KERNEL_API Device : public IInterface {
   /** Returns null when the offset is unknown or the title has no device. */
   DeviceConstants* GetConstants() const;
   DeviceRegisters* GetRegisters() const;
+  /**
+   * Returns the masks of the changed float constants, the vertex shader first and the pixel shader
+   * second. Bit 63 - n covers the constants from 4n to 4n + 3. Set the bit of each float constant
+   * that you write through GetConstants.
+   */
   be_u64* GetDirtyMasks() const;
 
   /** Returns the generated shaders of the project, null without a [shaders] section. */

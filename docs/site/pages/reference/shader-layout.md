@@ -1005,7 +1005,7 @@ The header provides these names:
 | `g_FullscreenConstants` | The constants of the pass, of the type of your struct |
 | `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`, `g_TextureCubeDescriptorHeap`, `g_Texture2DArrayDescriptorHeap` | The textures of each dimension |
 | `g_SamplerDescriptorHeap` | The samplers. Index 0 filters linearly and index 1 selects the nearest texel. Both clamp the coordinates to the edge. |
-| `g_ComparisonSampler` | The comparison sampler. Use it only when `RenderDevice::HasComparisonSampler` returns true. |
+| `g_ComparisonSampler` | The comparison sampler. It passes when the reference is less than the texel, filters linearly and clamps the coordinates to the edge. Use it only when `RenderDevice::HasComparisonSampler` returns true. |
 | `rexFullscreenVertex` | The entry point of a vertex shader that covers the target |
 
 Compile the pixel shader with DXC as DXIL for Direct3D 12 and as SPIR-V for Vulkan. The SPIR-V build needs the argument `-fvk-use-dx-layout`. The built-in vertex shader of a pass is DXBC on Direct3D 12, and Direct3D 12 cannot use it with a DXIL pixel shader. Compile `rexFullscreenVertex` as a second shader and set both in the `FullscreenPass`.
