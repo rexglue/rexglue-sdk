@@ -45,6 +45,11 @@ u32 GetSliceCount(const HostTextureInfo& info, u32 level) {
                                                  : GetLayerCount(info);
 }
 
+bool IsBlockCompressed(HostFormat format) {
+  return format == HostFormat::kBC1 || format == HostFormat::kBC2 || format == HostFormat::kBC3 ||
+         format == HostFormat::kBC4 || format == HostFormat::kBC5;
+}
+
 bool HasStencil(HostFormat format) {
   return format == HostFormat::kD24S8 || format == HostFormat::kD32FS8;
 }

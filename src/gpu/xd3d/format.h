@@ -57,5 +57,6 @@ nri::BlendOp GetNRIBlendOp(xenos::BlendOp op);
 nri::CompareOp GetNRICompareOp(xenos::CompareFunction function);
 nri::StencilOp GetNRIStencilOp(xenos::StencilOp op);
 bool IsDepth(HostFormat format);
+bool IsBlockCompressed(HostFormat format);
 
 }  // namespace rex::gpu::xd3d

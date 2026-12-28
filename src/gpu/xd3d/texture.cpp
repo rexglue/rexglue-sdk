@@ -279,11 +279,6 @@ bool IsVolume(const HostTextureInfo& info) {
   return info.dimension == TextureDimension::k3D;
 }
 
-bool IsBlockCompressed(HostFormat format) {
-  return format == HostFormat::kBC1 || format == HostFormat::kBC2 || format == HostFormat::kBC3 ||
-         format == HostFormat::kBC4 || format == HostFormat::kBC5;
-}
-
 u32 FullLevelCount(u32 width, u32 height, u32 depth) {
   return static_cast<u32>(std::bit_width(std::max({width, height, depth})));
 }
@@ -2477,19 +2472,6 @@ void TextureManager::Impl::MakeRenderTarget(HostTexture& texture, bool bgra) {
   owner.GetRenderDevice().GetImpl().texture_generation.fetch_add(1, std::memory_order_relaxed);
 }
 
-bool TextureManager::Impl::PrepareResolveDestination(HostTexture& texture, bool replaces_content) {
-  if (IsDepth(texture.info.format) || IsBlockCompressed(texture.info.format)) {
-    return false;
-  }
-  bool reversed = false;
-  GetHostFormat(texture.title_format, reversed);
-  const bool bgra = replaces_content ? reversed : texture.bgra;
-  if (!texture.volume && (texture.attachment == nullptr || texture.bgra != bgra)) {
-    MakeRenderTarget(texture, bgra);
-  }
-  return reversed != texture.bgra;
-}
-
 void TextureManager::Impl::HashTitleMemory(HostTexture& texture) const {
   if (texture.from_title_header && !texture.memory_hash) {
     texture.memory_hash = GetTitleMemoryHash(owner.GetRenderDevice().GetMemory(), texture);
@@ -2656,55 +2638,6 @@ HostTextureInfo TextureManager::GetTextureInfo(const HostTexture& texture) const
   info.scale_y = texture.scale_y;
   info.title_sample_count = texture.title_sample_count;
   return info;
-}
-
-void TextureManager::CopyTexture(HostTexture& destination, HostTexture& source) {
-  auto& render = GetRenderDevice().GetImpl();
-  std::lock_guard lock(render.mutex);
-  if (!render.IsRunning() || &destination == &source) {
-    return;
-  }
-  Impl& impl = GetImpl();
-  impl.PrepareForSampling(source);
-  impl.PrepareForRendering(destination);
-  std::ignore = impl.LoadTitleLevels(destination, 0, destination.first_level);
-  const auto has_title_size = [](const HostTexture& texture) {
-    return texture.info.title_width != 0 && texture.info.title_height != 0;
-  };
-  const bool whole = !has_title_size(destination) || !has_title_size(source);
-  const u32 width = std::min(destination.title_width, source.title_width);
-  const u32 height = std::min(destination.title_height, source.title_height);
-  ResolveCopy copy{.destination = &destination,
-                   .level = 0,
-                   .layer = 0,
-                   .destination_x = 0,
-                   .destination_y = 0,
-                   .source = &source,
-                   .source_x = 0,
-                   .source_y = 0,
-                   .source_width = GetScaledSize(width, source.scale_x),
-                   .source_height = GetScaledSize(height, source.scale_y),
-                   .color_scale = 1.0f,
-                   .clamp_color = false};
-  const Vec2 destination_scale{destination.scale_x, destination.scale_y};
-  const Vec2 source_scale{source.scale_x, source.scale_y};
-  if (whole) {
-    copy.source_width = source.info.width;
-    copy.source_height = source.info.height;
-    // The copy stretches its region by the ratio of the scales.
-    destination.scale_x = static_cast<f32>(destination.info.width);
-    destination.scale_y = static_cast<f32>(destination.info.height);
-    source.scale_x = static_cast<f32>(source.info.width);
-    source.scale_y = static_cast<f32>(source.info.height);
-  }
-  impl.CopyPixels(copy, destination.copy_swaps_red_blue);
-  destination.scale_x = destination_scale.x;
-  destination.scale_y = destination_scale.y;
-  source.scale_x = source_scale.x;
-  source.scale_y = source_scale.y;
-  if (destination.info.sample_count == 1) {
-    impl.SetLastWritten(destination);
-  }
 }
 
 void TextureManager::SetTextureForDimension(HostTexture& texture, TextureDimension dimension,

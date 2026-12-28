@@ -6232,6 +6232,33 @@ REX_TEST_CASE("a copy between XD3D textures of different sizes has the whole pic
   }
 }
 
+REX_TEST_CASE("a copy to an XD3D title texture that had no resolve has red and blue in order",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  constexpr rex::u32 kReversedColors = 2 | (1 << 3) | (3 << 9);
+  xd3d::HostTexture* source = CreateGreenAndRedTexture(device, {.width = 2 * kWidth,
+                                                                .height = 2 * kHeight,
+                                                                .format = xd3d::HostFormat::kRGBA8,
+                                                                .render_target = true});
+  for (const rex::u32 swizzle : {kColorSwizzle >> 18, kReversedColors}) {
+    CAPTURE(swizzle);
+    const TitleTexture texture = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+    ChangeHeader(texture, [swizzle](rex::xenos::TextureFetch& fetch) { fetch.swizzle = swizzle; });
+    xd3d::HostTexture* destination = textures.GetHostTexture(texture.address);
+    REQUIRE(destination);
+    textures.CopyTexture(*destination, *source);
+    rex::u64 pixels = texels.Count(texture.address, kGreen, kWidth, kHeight);
+    CHECK(pixels == kTargetPixels / 2);
+    pixels = texels.Count(texture.address, kRed, kWidth, kHeight);
+    CHECK(pixels == kTargetPixels / 2);
+  }
+}
+
 REX_TEST_CASE("a host write that an XD3D texture cannot take logs an error", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
@@ -6428,6 +6455,51 @@ REX_TEST_CASE("a partial XD3D resolve has the component order of its title heade
   CHECK(pixels == kTargetPixels / 2);
   // The first resolve has red in the component that the changed header reads as blue.
   pixels = counter.Count(texture.address, {0.0f, 0.0f, 1.0f, 1.0f}, kWidth, kHeight);
+  CHECK(pixels == kTargetPixels / 2);
+}
+
+REX_TEST_CASE("a copy between XD3D title textures keeps a changed component order", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter counter(device);
+  constexpr rex::u32 kForwardColors = (1 << 3) | (2 << 6) | (3 << 9);
+  constexpr rex::u32 kReversedColors = 2 | (1 << 3) | (3 << 9);
+  rex::u32 destination_order = kForwardColors;
+  SECTION("with the same stored order") {}
+  SECTION("with different stored orders") {
+    destination_order = kReversedColors;
+  }
+  const TitleTexture source = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+  const TitleTexture destination = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+  ChangeHeader(source,
+               [](rex::xenos::TextureFetch& fetch) { fetch.size_2d.width = kWidth / 2 - 1; });
+  ChangeHeader(destination,
+               [&](rex::xenos::TextureFetch& fetch) { fetch.swizzle = destination_order; });
+  const kernel_xd3d::Rect half{.left = 0,
+                               .top = 0,
+                               .right = static_cast<rex::i32>(kWidth / 2),
+                               .bottom = static_cast<rex::i32>(kHeight)};
+  ClearSurface(device, CreateSurfaceAt(device, 0, kWidth, kHeight), kRedClear);
+  ResolveTarget(device, source.address, &half);
+  ClearSurface(device, CreateSurfaceAt(device, 0, kWidth, kHeight), 0xFF000000);
+  ResolveTarget(device, destination.address, &half);
+  for (const TitleTexture& texture : {source, destination}) {
+    ChangeHeader(texture, [](rex::xenos::TextureFetch& fetch) {
+      fetch.swizzle = fetch.swizzle == kForwardColors ? kReversedColors : kForwardColors;
+    });
+  }
+
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  xd3d::HostTexture* from = textures.GetHostTexture(source.address);
+  xd3d::HostTexture* to = textures.GetHostTexture(destination.address);
+  REQUIRE(from);
+  REQUIRE(to);
+  textures.CopyTexture(*to, *from);
+  // The changed header of the source reads the red component of its resolve as blue.
+  const rex::u64 pixels =
+      counter.Count(destination.address, {0.0f, 0.0f, 1.0f, 1.0f}, kWidth, kHeight);
   CHECK(pixels == kTargetPixels / 2);
 }
 

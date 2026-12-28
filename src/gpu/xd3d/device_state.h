@@ -113,7 +113,7 @@ struct HostTextureBase : NonCopyable {
   u32 resolve_layer = 0;
   u32 resolve_sample_mask = 0;
   bool resolve_swaps_red_blue = false;
-  bool copy_swaps_red_blue = false;  // while CopyResolve copies a resolve to the texture
+  std::optional<bool> copy_swaps_red_blue;  // set while CopyResolve copies a resolve to the texture
   HostTexture* dimension_textures[4] = {};
   u32 locked_address = 0;  // the guest memory that LockRect returned
   u32 lock_count = 0;
@@ -303,6 +303,9 @@ bool HasTitleAddress(const HostTexture& texture, u32 address);
 bool IsGammaSurface(const HostTexture& texture);
 // True for a gamma surface and for a texture with a copy of one.
 bool HasLinearValues(const HostTexture& texture);
+// True when red and blue are exchanged in the channels of the texture, after the title changed the
+// component order of its header.
+bool HasExchangedColors(const HostTexture& texture);
 
 // The host samples in the area of each sample of the title, at the standard sample positions. Both
 // counts are above 1.
@@ -553,9 +556,10 @@ struct TextureManager::Impl {
   void LoadTitleMemory(HostTexture& texture);
   // Reads the levels from `first` to the one before `end`. False without a command list.
   bool LoadTitleLevels(HostTexture& texture, u32 first, u32 end) const;
-  // Gives a texture the component order and the usage for a resolve through the title header of its
-  // title_format. True when the resolve has to exchange red and blue.
-  bool PrepareResolveDestination(HostTexture& texture, bool replaces_content);
+  // Gives a texture of a title header the component order and the usage for a copy of the source.
+  // `covered` is true when the source covers level 0. True when the copy has to exchange red and
+  // blue for the order in title_format.
+  bool PrepareResolveDestination(HostTexture& texture, const HostTexture& source, bool covered);
   // Creates the host texture of a title header again as a render target, with its content.
   void MakeRenderTarget(HostTexture& texture, bool bgra);
   void CopyPendingResolve(HostTexture& destination);

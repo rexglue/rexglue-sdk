@@ -44,6 +44,10 @@ u32 GetScaledSize(u32 size, f32 scale) {
   return static_cast<u32>(std::lround(static_cast<f32>(size) * scale));
 }
 
+bool HasTitleSize(const HostTexture& texture) {
+  return texture.info.title_width != 0 && texture.info.title_height != 0;
+}
+
 // The value of ResolveCopy::sample_mask for the fragment selection in the flags of a resolve.
 u32 GetResolveSampleMask(u32 flags, const HostTexture& source) {
   const u32 title_count = source.title_sample_count;
@@ -117,6 +121,16 @@ bool IsGammaSurface(const HostTexture& texture) {
   return texture.surface &&
          (GetTitleFormat(texture.title_format) == xenos::TextureFormat::k_8_8_8_8_GAMMA_EDRAM ||
           GetLinearFormat(texture.title_format, kColor) != kColor);
+}
+
+bool HasExchangedColors(const HostTexture& texture) {
+  if (texture.surface || texture.title_format == 0 || IsDepth(texture.info.format) ||
+      IsBlockCompressed(texture.info.format)) {
+    return false;
+  }
+  bool reversed = false;
+  std::ignore = GetHostFormat(texture.title_format, reversed);
+  return reversed != texture.bgra;
 }
 
 bool HasLinearValues(const HostTexture& texture) {
@@ -235,6 +249,28 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
   render.texture_generation.fetch_add(1, std::memory_order_relaxed);
 }
 
+bool TextureManager::Impl::PrepareResolveDestination(HostTexture& texture,
+                                                     const HostTexture& source, bool covered) {
+  if (!texture.from_title_header || !CanResolve(source, texture)) {
+    return false;
+  }
+  std::ignore = LoadTitleLevels(texture, 0, texture.first_level);
+  const bool replaces_content =
+      covered && texture.info.dimension == TextureDimension::k2D && texture.info.levels == 1;
+  if (!IsDepth(texture.info.format) && !IsBlockCompressed(texture.info.format)) {
+    bool reversed = false;
+    std::ignore = GetHostFormat(texture.title_format, reversed);
+    const bool bgra = replaces_content ? reversed : texture.bgra;
+    if (!texture.volume && (texture.attachment == nullptr || texture.bgra != bgra)) {
+      MakeRenderTarget(texture, bgra);
+    }
+  }
+  if (replaces_content) {
+    texture.memory_hash.reset();
+  }
+  return HasExchangedColors(texture) != HasExchangedColors(source) && !IsDepth(source.info.format);
+}
+
 void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32 level, u32 layer,
                                         bool swap_red_blue) {
   auto& render = owner.GetRenderDevice().GetImpl();
@@ -326,18 +362,9 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
     const bool whole = left == 0 && top == 0 && x == 0 && y == 0 &&
                        right == static_cast<i32>(from->title_width) &&
                        bottom == static_cast<i32>(from->title_height);
-    bool swap_red_blue = false;
-    if (to->from_title_header && CanResolve(*from, *to)) {
-      std::ignore = impl.LoadTitleLevels(*to, 0, to->first_level);
-      const bool replaces_content = whole && to->info.dimension == TextureDimension::k2D &&
-                                    to->info.levels == 1 && from->title_width >= to->title_width &&
-                                    from->title_height >= to->title_height;
-      swap_red_blue =
-          impl.PrepareResolveDestination(*to, replaces_content) && !IsDepth(from->info.format);
-      if (replaces_content) {
-        to->memory_hash.reset();
-      }
-    }
+    const bool swap_red_blue = impl.PrepareResolveDestination(
+        *to, *from,
+        whole && from->title_width >= to->title_width && from->title_height >= to->title_height);
     if (whole && !to->volume) {
       impl.QueueResolve(*to, flags, level, slice, swap_red_blue);
       if (clear_target || clear_depth) {
@@ -583,7 +610,7 @@ void TextureManager::Impl::CopyPixels(const ResolveCopy& copy, bool swap_red_blu
 void TextureManager::Impl::CopyResolve(const ResolveCopy& copy, bool swap_red_blue) const {
   copy.destination->copy_swaps_red_blue = swap_red_blue;
   owner.CopyResolve(copy);
-  copy.destination->copy_swaps_red_blue = false;
+  copy.destination->copy_swaps_red_blue.reset();
   if (CanResolve(*copy.source, *copy.destination)) {
     // An override can write the destination from a texture of its own.
     copy.destination->linear_content = HasLinearValues(*copy.source);
@@ -593,7 +620,58 @@ void TextureManager::Impl::CopyResolve(const ResolveCopy& copy, bool swap_red_bl
 void TextureManager::CopyResolve(const ResolveCopy& copy) {
   std::lock_guard lock(GetRenderDevice().GetImpl().mutex);
   if (copy.destination != nullptr) {
-    GetImpl().CopyPixels(copy, copy.destination->copy_swaps_red_blue);
+    GetImpl().CopyPixels(copy, copy.destination->copy_swaps_red_blue.value_or(false));
+  }
+}
+
+void TextureManager::CopyTexture(HostTexture& destination, HostTexture& source) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::lock_guard lock(render.mutex);
+  if (!render.IsRunning() || &destination == &source) {
+    return;
+  }
+  Impl& impl = GetImpl();
+  impl.PrepareForSampling(source);
+  const bool whole = !HasTitleSize(destination) || !HasTitleSize(source);
+  const bool swap_red_blue = destination.copy_swaps_red_blue
+                                 ? *destination.copy_swaps_red_blue
+                                 : impl.PrepareResolveDestination(
+                                       destination, source,
+                                       whole || (source.title_width >= destination.title_width &&
+                                                 source.title_height >= destination.title_height));
+  impl.PrepareForRendering(destination);
+  const u32 width = std::min(destination.title_width, source.title_width);
+  const u32 height = std::min(destination.title_height, source.title_height);
+  ResolveCopy copy{.destination = &destination,
+                   .level = 0,
+                   .layer = 0,
+                   .destination_x = 0,
+                   .destination_y = 0,
+                   .source = &source,
+                   .source_x = 0,
+                   .source_y = 0,
+                   .source_width = std::max(GetScaledSize(width, source.scale_x), 1u),
+                   .source_height = std::max(GetScaledSize(height, source.scale_y), 1u),
+                   .color_scale = 1.0f,
+                   .clamp_color = false};
+  const Vec2 destination_scale{destination.scale_x, destination.scale_y};
+  const Vec2 source_scale{source.scale_x, source.scale_y};
+  if (whole) {
+    copy.source_width = source.info.width;
+    copy.source_height = source.info.height;
+    // The copy stretches its region by the ratio of the scales.
+    destination.scale_x = static_cast<f32>(destination.info.width);
+    destination.scale_y = static_cast<f32>(destination.info.height);
+    source.scale_x = static_cast<f32>(source.info.width);
+    source.scale_y = static_cast<f32>(source.info.height);
+  }
+  impl.CopyPixels(copy, swap_red_blue);
+  destination.scale_x = destination_scale.x;
+  destination.scale_y = destination_scale.y;
+  source.scale_x = source_scale.x;
+  source.scale_y = source_scale.y;
+  if (destination.info.sample_count == 1) {
+    impl.SetLastWritten(destination);
   }
 }
 

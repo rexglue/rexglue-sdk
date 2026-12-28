@@ -480,9 +480,9 @@ bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy,
   u32 source_slot = textures.GetTextureSlot(*copy.source, TextureDimension::k2D);
   // A surface stores its components without the swizzle of its format. Two texture headers of the
   // title can read the same texels with different swizzles and signs.
-  const bool copies_stored =
-      source.surface || (source.from_title_header && copy.destination->from_title_header &&
-                         source.bgra == copy.destination->bgra);
+  const bool copies_stored = source.surface || HasExchangedColors(source) ||
+                             (source.from_title_header && copy.destination->from_title_header &&
+                              source.bgra == copy.destination->bgra);
   NRIPtr<nri::Descriptor> stored_view;
   u32 stored_slot = 0;
   if (!IsDepth(source.info.format) &&
