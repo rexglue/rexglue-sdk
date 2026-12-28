@@ -271,15 +271,6 @@ u32 GetStencilSample(const HostTexture& source, u32 sample_mask) {
   return static_cast<u32>(std::countr_zero(GetHostSamples(title_count, title_sample, host_count)));
 }
 
-// True when a view of the texture exchanges or replaces its components.
-bool HasSwizzle(const HostTexture& texture) {
-  using Swizzle = nri::ComponentSwizzle;
-  const nri::ComponentMapping mapping =
-      GetSwizzle(texture.title_format, texture.info.format, texture.bgra);
-  return texture.title_format != 0 && (mapping.r != Swizzle::R || mapping.g != Swizzle::G ||
-                                       mapping.b != Swizzle::B || mapping.a != Swizzle::A);
-}
-
 bool RecordCopy(CommandList& list, HostDevice& host, FrameRing& frames, FullscreenData& passes,
                 const ResolveCopy& copy, u32 source_slot, u32 stencil_slot) {
   HostTexture& source = *copy.source;
@@ -400,7 +391,7 @@ bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPas
   PassConstants block;
   for (size_t i = 0; i < pass.textures.size(); ++i) {
     if (HostTexture* texture = pass.textures[i]) {
-      block.textures[i] = textures.GetTextureSlot(*texture, texture->info.dimension);
+      block.textures[i] = textures.GetPassTextureSlot(*texture, texture->info.dimension);
     }
   }
   if (!pass.constants.empty()) {
@@ -483,10 +474,12 @@ bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy,
   const bool copies_stored = source.surface || HasExchangedColors(source) ||
                              (source.from_title_header && copy.destination->from_title_header &&
                               source.bgra == copy.destination->bgra);
+  const bool color = !IsDepth(source.info.format);
   NRIPtr<nri::Descriptor> stored_view;
   u32 stored_slot = 0;
-  if (!IsDepth(source.info.format) &&
-      (swap_red_blue || (copies_stored && (source.from_title_header || HasSwizzle(source))))) {
+  if (color && copies_stored && !swap_red_blue && source.info.dimension == TextureDimension::k2D) {
+    source_slot = textures.GetStoredSlot(*copy.source);
+  } else if (color && (copies_stored || swap_red_blue)) {
     nri::TextureViewDesc view{};
     view.texture = source.texture.get();
     view.type = nri::TextureView::TEXTURE;

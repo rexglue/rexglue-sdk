@@ -88,7 +88,7 @@ struct HostTextureBase : NonCopyable {
   nri::Format format = nri::Format::UNKNOWN;
   u32 slot = 0;
   u32 linear_slot = 0;
-  std::vector<SampledView> other_views;  // for title formats other than title_format
+  std::vector<SampledView> other_views;  // for other title formats, and 0 for the stored channels
   nri::AccessLayoutStage state = kStateUndefined;
   f32 scale_x = 1.0f;
   f32 scale_y = 1.0f;
@@ -502,6 +502,11 @@ struct TextureManager::Impl {
   // the texture.
   u32 GetTextureSlot(HostTexture& texture, TextureDimension dimension, bool linear = false,
                      std::optional<u32> title_format = std::nullopt);
+  // Returns the slot of a view with the stored channels of a color texture, without the swizzle and
+  // the signs of its title format.
+  u32 GetStoredSlot(HostTexture& texture) const;
+  // As GetTextureSlot, for the project. A color surface has its stored channels, as in a resolve.
+  u32 GetPassTextureSlot(HostTexture& texture, TextureDimension dimension);
   u32 GetSamplerSlot(const SamplerState& sampler) const;
   // The source is the render target of the resolve that decides the scale, null for a draw.
   Attachment GetAttachment(HostTexture& texture, const HostTexture* source = nullptr);

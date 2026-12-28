@@ -258,6 +258,7 @@ class DrawShaders {
     constexpr rex::u64 kFullscreenVertexHash = 9;
     constexpr rex::u64 kSecondLevelTexelHash = 10;
     constexpr rex::u64 kCopyTexelHash = 11;
+    constexpr rex::u64 kLastFaceHash = 12;
     const rex::test::TempFolder work{"rex_xd3d_shaders_"};
     rexglue::cli::BuildInput input;
     input.layout = layout_;
@@ -329,8 +330,7 @@ float4 main() : SV_Target0
     return float4(1, 1, 1, 1);
 }
 )";
-    const std::string copy_texel_text = R"(
-Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
+    const std::string pass_text = R"(
 #ifdef __spirv__
 struct PassConstants { [[vk::offset(24)]] uint texture_index; };
 [[vk::push_constant]] ConstantBuffer<PassConstants> g_PassConstants;
@@ -341,9 +341,21 @@ cbuffer PassConstants : register(b3, space10)
     uint PASS_TEXTURE_INDEX;
 };
 #endif
+)";
+    const std::string copy_texel_text = pass_text + R"(
+Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
 float4 main(float4 position : SV_Position) : SV_Target0
 {
     return g_Texture2DDescriptorHeap[PASS_TEXTURE_INDEX].Load(int3(int2(position.xy), 0));
+}
+)";
+    const std::string last_face_text = pass_text + R"(
+TextureCube<float4> g_TextureCubeDescriptorHeap[] : register(t0, space0);
+SamplerState g_SamplerDescriptorHeap[] : register(s0, space3);
+float4 main() : SV_Target0
+{
+    return g_TextureCubeDescriptorHeap[PASS_TEXTURE_INDEX].SampleLevel(g_SamplerDescriptorHeap[0],
+                                                                       float3(0, 0, -1), 0);
 }
 )";
     const std::string equal_texel_text = texture_text + R"(
@@ -401,6 +413,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
          .name = "copy_texel",
          .type = ShaderContainerType::kPixel,
          .text = copy_texel_text},
+        {.hash = kLastFaceHash,
+         .name = "last_face",
+         .type = ShaderContainerType::kPixel,
+         .text = last_face_text},
         {.hash = kNaNConstantHash,
          .name = "nan_constant",
          .type = ShaderContainerType::kPixel,
@@ -446,6 +462,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
          : shader.hash == kSecondRowTexelHash   ? second_row_texel_
          : shader.hash == kSecondLevelTexelHash ? second_level_texel_
          : shader.hash == kCopyTexelHash        ? copy_texel_
+         : shader.hash == kLastFaceHash         ? last_face_
          : shader.hash == kNaNConstantHash      ? nan_constant_
          : shader.hash == kNegativeTexelHash    ? negative_texel_
                                                 : equal_texel_) = std::move(shader);
@@ -519,6 +536,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
   xd3d::ShaderBytecode GetCopyTexelShader() const {
     return {.d3d12 = copy_texel_.dxil, .vulkan = copy_texel_.spirv};
   }
+  /** Fills the target of a full screen pass with the center of face 5 of its first texture. */
+  xd3d::ShaderBytecode GetLastFaceShader() const {
+    return {.d3d12 = last_face_.dxil, .vulkan = last_face_.spirv};
+  }
   /** Discards each pixel whose texels in texture 0 and texture 1 differ. */
   xd3d::ShaderBytecode GetEqualTexelShader() const {
     return {.d3d12 = equal_texel_.dxil, .vulkan = equal_texel_.spirv};
@@ -553,6 +574,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
   rexglue::cli::CompiledShader second_row_texel_;
   rexglue::cli::CompiledShader second_level_texel_;
   rexglue::cli::CompiledShader copy_texel_;
+  rexglue::cli::CompiledShader last_face_;
   rexglue::cli::CompiledShader nan_constant_;
 };
 
@@ -4305,11 +4327,67 @@ REX_TEST_CASE("an XD3D draw keeps its state after a full screen pass and a resol
   CHECK(WaitForPixels(device, *query) == kTargetPixels / 2);
 }
 
+REX_TEST_CASE("an XD3D full screen pass reads the stored alpha of a surface", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  // The swizzle gives a texture of this format the alpha 1.
+  constexpr rex::u32 kOpaqueColors = kFormat | (0xA88u << 18);
+  const rex::u32 surface = textures.CreateSurface(kWidth, kHeight, kOpaqueColors, 0, 0);
+  REQUIRE(surface != 0);
+  ClearSurface(device, surface, 0x00FF0000);
+  const std::array<xd3d::HostTexture*, 1> sources{textures.GetHostTexture(surface)};
+  REQUIRE(sources[0]);
+  xd3d::HostTexture* scratch =
+      textures.CreateHostTexture("scratch", {.width = kWidth,
+                                             .height = kHeight,
+                                             .format = xd3d::HostFormat::kRGBA8,
+                                             .render_target = true});
+  REQUIRE(scratch);
+  xd3d::FullscreenPass pass;
+  pass.pixel = GetDrawShaders().GetCopyTexelShader();
+  pass.vertex = GetDrawShaders().GetFullscreenVertexShader();
+  pass.target = scratch;
+  pass.textures = sources;
+  CHECK(device.GetDrawManager().DrawFullscreenPass(pass));
+
+  const rex::u32 copied = texels.CreateTexture(kWidth, kHeight);
+  xd3d::HostTexture* destination = textures.GetHostTexture(copied);
+  REQUIRE(destination);
+  textures.CopyTexture(*destination, *scratch);
+  const rex::u64 pixels = texels.Count(copied, {1.0f, 0.0f, 0.0f, 0.0f}, kWidth, kHeight);
+  CHECK(pixels == kTargetPixels);
+}
+
+// Counts the pixels that a draw with the blue value of face 5 of a cube writes.
+rex::u64 CountLastFacePixels(xd3d::RenderDevice& device, xd3d::HostTexture& cube) {
+  xd3d::HostTexture* scratch =
+      device.GetTextureManager().CreateHostTexture("face", {.width = kWidth,
+                                                            .height = kHeight,
+                                                            .format = xd3d::HostFormat::kRGBA8,
+                                                            .render_target = true});
+  REQUIRE(scratch);
+  const std::array<xd3d::HostTexture*, 1> sources{&cube};
+  xd3d::FullscreenPass pass;
+  pass.pixel = GetDrawShaders().GetLastFaceShader();
+  pass.vertex = GetDrawShaders().GetFullscreenVertexShader();
+  pass.target = scratch;
+  pass.textures = sources;
+  CHECK(device.GetDrawManager().DrawFullscreenPass(pass));
+  device.GetStateManager().SetHostTexture(0, scratch);
+  return CountTargetPixels(device);
+}
+
 REX_TEST_CASE("an XD3D full screen pass draws to each face of a cube", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
   xd3d::HostTexture* cube = device.GetTextureManager().CreateHostTexture(
       "cube", {.width = kHeight,
                .height = kHeight,
@@ -4317,6 +4395,7 @@ REX_TEST_CASE("an XD3D full screen pass draws to each face of a cube", "[gpu]") 
                .dimension = xd3d::TextureDimension::kCube,
                .render_target = true});
   REQUIRE(cube);
+  device.GetTextureManager().ClearTexture(*cube, {0.0f, 0.0f, 0.0f, 0.0f});
   xd3d::FullscreenPass pass;
   pass.pixel = GetDrawShaders().GetPixelShader();
   pass.vertex = GetDrawShaders().GetFullscreenVertexShader();
@@ -4324,9 +4403,13 @@ REX_TEST_CASE("an XD3D full screen pass draws to each face of a cube", "[gpu]") 
   constexpr rex::u32 kFaces = 6;
   for (rex::u32 face = 0; face < kFaces; ++face) {
     CAPTURE(face);
+    const rex::u64 pixels = CountLastFacePixels(device, *cube);
+    CHECK(pixels == 0);
     pass.target_layer = face;
     CHECK(device.GetDrawManager().DrawFullscreenPass(pass));
   }
+  const rex::u64 pixels = CountLastFacePixels(device, *cube);
+  CHECK(pixels == kTargetPixels);
   pass.target_layer = kFaces;
   CHECK_FALSE(device.GetDrawManager().DrawFullscreenPass(pass));
 }
@@ -6378,6 +6461,29 @@ REX_TEST_CASE("ClearTexture clears every level of an XD3D texture", "[gpu]") {
   device.GetStateManager().SetHostTexture(0, texture);
   const rex::u64 pixels = CountTargetPixels(device);
   CHECK(pixels == kTargetPixels);
+}
+
+REX_TEST_CASE("ClearTexture clears every face of an XD3D cube", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  xd3d::HostTexture* cube =
+      textures.CreateHostTexture("cube", {.width = kHeight,
+                                          .height = kHeight,
+                                          .format = xd3d::HostFormat::kRGBA8,
+                                          .dimension = xd3d::TextureDimension::kCube,
+                                          .render_target = true});
+  REQUIRE(cube);
+  for (const rex::f32 value : {0.0f, 1.0f}) {
+    CAPTURE(value);
+    textures.ClearTexture(*cube, {value, value, value, value});
+    const rex::u64 pixels = CountLastFacePixels(device, *cube);
+    CHECK(pixels == (value == 0.0f ? 0 : kTargetPixels));
+  }
 }
 
 REX_TEST_CASE("an XD3D resolve to a signed texture keeps red and blue in a reversed order",

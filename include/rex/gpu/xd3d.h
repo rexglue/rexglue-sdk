@@ -255,8 +255,14 @@ struct FullscreenPass {
   HostTexture* target = nullptr;
   u32 target_level = 0;
   u32 target_layer = 0;
-  std::span<HostTexture* const> textures; /**< At most 4. */
-  std::span<const std::byte> constants;   /**< At most 80 bytes. */
+  /**
+   * At most 4. The shader reads the values that the texture stores, without the gamma curve of the
+   * title. It reads the channels of a color surface without the swizzle of the title format.
+   * Negative values of a signed texture need a target with a float format. A texture with more than
+   * one sample needs Texture2DMS in the shader.
+   */
+  std::span<HostTexture* const> textures;
+  std::span<const std::byte> constants; /**< At most 80 bytes. */
   std::optional<BlendState> blend;
 };
 
@@ -351,7 +357,7 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * Returns the index of a texture in the texture table of the shaders, for a constant of the
    * project. After a resolve, it can be the index of the resolved surface. Valid for the draw or
    * pass in progress, in FillSharedConstants and before DrawFullscreenPass, until that surface is
-   * written.
+   * written. The shader reads the same values as from FullscreenPass::textures.
    */
   u32 GetTextureIndex(HostTexture& texture, TextureDimension dimension);
 

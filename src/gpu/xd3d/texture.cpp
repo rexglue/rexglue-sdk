@@ -648,12 +648,12 @@ bool CreateSampledViews(HostDevice& host, HostTexture& texture, const std::strin
   return true;
 }
 
-// Null when the view cannot be created. The pointer is valid until the next call.
-SampledView* FindOtherView(HostDevice& host, HostTexture& texture, u32 title_format) {
+// Null when the view cannot be created. The pointer is valid until the next call. With title format
+// 0, the view has no swizzle.
+SampledView* GetCachedView(HostDevice& host, HostTexture& texture, u32 title_format) {
   if (texture.texture == nullptr) {
     return nullptr;
   }
-  title_format = (texture.title_format & ~kViewFields) | (title_format & kViewFields);
   const auto found =
       std::ranges::find(texture.other_views, title_format, &SampledView::title_format);
   if (found != texture.other_views.end()) {
@@ -666,6 +666,21 @@ SampledView* FindOtherView(HostDevice& host, HostTexture& texture, u32 title_for
     return nullptr;
   }
   return &texture.other_views.emplace_back(std::move(sampled));
+}
+
+// As GetCachedView, for the view fields of a title format.
+SampledView* FindOtherView(HostDevice& host, HostTexture& texture, u32 title_format) {
+  return GetCachedView(host, texture,
+                       (texture.title_format & ~kViewFields) | (title_format & kViewFields));
+}
+
+// True when the view of the texture exchanges or replaces its components.
+bool HasSwizzle(const HostTexture& texture) {
+  using Swizzle = nri::ComponentSwizzle;
+  const nri::ComponentMapping mapping =
+      GetSwizzle(texture.title_format, texture.info.format, texture.bgra);
+  return texture.title_format != 0 && (mapping.r != Swizzle::R || mapping.g != Swizzle::G ||
+                                       mapping.b != Swizzle::B || mapping.a != Swizzle::A);
 }
 
 void DestroySampledViews(FrameRing& frames, HostTexture& texture) {
@@ -1808,6 +1823,21 @@ u32 TextureManager::Impl::GetTextureSlot(HostTexture& texture, TextureDimension 
   return 0;
 }
 
+u32 TextureManager::Impl::GetStoredSlot(HostTexture& texture) const {
+  if (texture.surface && !HasSwizzle(texture)) {
+    return texture.slot;
+  }
+  const SampledView* view = GetCachedView(owner.GetRenderDevice().GetImpl().host, texture, 0);
+  return view != nullptr && view->slot != 0 ? view->slot : texture.slot;
+}
+
+u32 TextureManager::Impl::GetPassTextureSlot(HostTexture& texture, TextureDimension dimension) {
+  const u32 slot = GetTextureSlot(texture, dimension);
+  return texture.surface && slot == texture.slot && !IsDepth(texture.info.format)
+             ? GetStoredSlot(texture)
+             : slot;
+}
+
 u32 TextureManager::Impl::GetSamplerSlot(const SamplerState& sampler) const {
   auto& render = owner.GetRenderDevice().GetImpl();
   const auto address_mode = [](xenos::ClampMode mode) {
@@ -2713,7 +2743,7 @@ u32 TextureManager::GetTextureIndex(HostTexture& texture, TextureDimension dimen
   Impl& impl = GetImpl();
   HostTexture* other = texture.dimension_textures[static_cast<size_t>(dimension) % kViewCount];
   HostTexture& used = *impl.GetSampleSource(other != nullptr ? *other : texture);
-  const u32 index = impl.GetTextureSlot(texture, dimension);
+  const u32 index = impl.GetPassTextureSlot(texture, dimension);
   // A clear that waits for its pass leaves the texture in the layout of a target.
   if (CommandList* list = render.GetCommandList()) {
     list->Transition(used.texture.get(), used.state, kStateShaderRead);
