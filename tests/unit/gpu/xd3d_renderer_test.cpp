@@ -616,6 +616,23 @@ const rex::xenos::ShaderCache& GetOtherLayoutCache() {
   return *kCache;
 }
 
+// The pixel shader of the title reads texture 0 by the fetch constant method.
+const rex::xenos::ShaderCache& GetFetchConstantCache() {
+  static const std::vector<rex::xenos::ShaderCacheEntry> kEntries = [] {
+    const auto source = GetDrawShaderCache().GetEntries();
+    std::vector<rex::xenos::ShaderCacheEntry> entries(source.begin(), source.end());
+    const rex::Result<rex::u64> hash = rex::xenos::GetShaderHash(GetTitleShaderContainer(false));
+    REQUIRE(hash);
+    const auto pixel = std::ranges::find(entries, *hash, &rex::xenos::ShaderCacheEntry::hash);
+    REQUIRE(pixel != entries.end());
+    pixel->fetch_constant_textures = 1;
+    return entries;
+  }();
+  static const auto kCache =
+      GetDrawShaders().CreateCache(kEntries, GetDrawShaderCache().GetLayout().inputs);
+  return *kCache;
+}
+
 const rex::xenos::ShaderCache& GetUnshiftedLayoutCache() {
   static const auto kCache = GetDrawShaders().CreateCache(
       GetDrawShaderCache().GetEntries(), GetDrawShaderCache().GetLayout().inputs, false);
@@ -837,7 +854,7 @@ class OverrideDrawManager final : public xd3d::DrawManager {
 
   std::function<void(xd3d::DrawCall&)> override_draw;
   std::function<void(std::span<std::byte>)> fill_constants;
-  std::function<void(rex::u32, const xd3d::SamplerState&)> read_sampler;
+  std::function<void(rex::u32, xd3d::SamplerState&)> override_sampler;
 
   void DrawBase(xd3d::DrawCall& draw) { xd3d::DrawManager::Draw(draw); }
 
@@ -851,8 +868,8 @@ class OverrideDrawManager final : public xd3d::DrawManager {
   }
 
   void OverrideSamplerState(rex::u32 slot, xd3d::SamplerState& sampler) override {
-    if (read_sampler) {
-      read_sampler(slot, sampler);
+    if (override_sampler) {
+      override_sampler(slot, sampler);
     }
   }
 
@@ -1757,7 +1774,8 @@ class SamplerReader {
                                                                       0, kFormat, 0, kTextureType);
     REQUIRE(texture != 0);
     device.GetStateManager().SetTexture(kSlot, texture, 0);
-    device.draw_manager->read_sampler = [this](rex::u32 slot, const xd3d::SamplerState& sampler) {
+    device.draw_manager->override_sampler = [this](rex::u32 slot,
+                                                   const xd3d::SamplerState& sampler) {
       if (slot == kSlot) {
         values_.max_anisotropy = sampler.max_anisotropy;
       }
@@ -3584,6 +3602,58 @@ REX_TEST_CASE("the anisotropy setting applies to each XD3D texture with linear f
       CHECK(draw(TextureFilter::kLinear, TextureFilter::kPoint).max_anisotropy == 1);
     }
   }
+}
+
+REX_TEST_CASE("an XD3D sampler override applies to a slot whose shader reads the fetch constant",
+              "[gpu]") {
+  using rex::xenos::ClampMode;
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  DrawTitleImage library;
+  library.image.shader_cache = &GetFetchConstantCache;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  device.GetStateManager().SetPixelShader(
+      CreateTitleShader(device, GetTitleShaderContainer(false), false));
+  device.GetStateManager().SetTexture(0, CreateColorTexture(device), 0);
+  auto& words = device.GetConstants()->texture_fetch[0];
+  rex::xenos::TextureFetch title{};
+  title.dword_0 = words[0];
+  title.dword_4 = words[4];
+  title.clamp_x = ClampMode::kClampToHalfway;
+  title.clamp_y = ClampMode::kClampToEdge;
+  title.lod_bias = -32;
+  words[0] = title.dword_0;
+  words[4] = title.dword_4;
+
+  int calls = 0;
+  xd3d::SamplerState sampler{};
+  device.draw_manager->override_sampler = [&](rex::u32, xd3d::SamplerState& changed) {
+    ++calls;
+    sampler = changed;
+    changed.clamp_x = ClampMode::kRepeat;
+    changed.clamp_y = ClampMode::kRepeat;
+    changed.lod_bias = 1.5f;
+  };
+  rex::xenos::TextureFetch fetch{};
+  device.draw_manager->fill_constants = [&fetch](std::span<std::byte> constants) {
+    fetch = ReadTextureFetch(constants, 0);
+  };
+  for (int i = 0; i < 2; ++i) {
+    fetch = {};
+    const bool drawn =
+        DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip);
+    CHECK(drawn);
+    const ClampMode clamp_x = fetch.clamp_x;
+    const ClampMode clamp_y = fetch.clamp_y;
+    const rex::i32 lod_bias = fetch.lod_bias;
+    CHECK(clamp_x == ClampMode::kRepeat);
+    CHECK(clamp_y == ClampMode::kClampToEdge);
+    CHECK(lod_bias == 48);
+  }
+  CHECK(calls == 1);
+  CHECK(sampler.clamp_x == ClampMode::kClampToHalfway);
+  CHECK(sampler.lod_bias == -1.0f);
 }
 
 REX_TEST_CASE("an XD3D indexed draw adds the base vertex to its indices", "[gpu]") {
@@ -6909,7 +6979,7 @@ REX_TEST_CASE("an XD3D draw copies a resolve before its constants when a stage h
       device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::TextureHeader*>(other);
   const int& copies = device.texture_manager->resolve_copies;
   int copies_before_sampler = 0;
-  device.draw_manager->read_sampler = [&](rex::u32 slot, const xd3d::SamplerState&) {
+  device.draw_manager->override_sampler = [&](rex::u32 slot, const xd3d::SamplerState&) {
     if (slot == 0) {
       copies_before_sampler = copies;
     }

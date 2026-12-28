@@ -36,6 +36,7 @@ constexpr u32 kTable2D = 0;
 constexpr u32 kTable3D = 1;
 constexpr u32 kTableCube = 2;
 constexpr u32 kTableSampler = 3;
+constexpr f32 kLODBiasSteps = 32.0f;
 // Red, green, blue and alpha in this order, with the gamma sign mode for the colors.
 constexpr u32 kGammaView = (0x688u << kSwizzleShift) | (0x3Fu << kSignShift);
 
@@ -82,6 +83,9 @@ struct CachedSampler {
   u64 pixel_shader = 0;
   i32 anisotropy = 0;
   bool fetch_constant_slot = false;
+  // The words of the fetch constant with the clamp modes and the LOD bias that the shader reads.
+  u32 dword_0 = 0;
+  u32 dword_4 = 0;
   u32 index = 0;
 };
 
@@ -428,16 +432,10 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
       if (cached.texture != texture || cached.texture_slot != texture->slot ||
           cached.fetch != source || cached.pixel_shader != state.pixel_shader ||
           cached.anisotropy != anisotropy || cached.fetch_constant_slot != fetch_constant_slot) {
-        // The shader limits the coordinate of a fetch constant slot and adds its LOD bias.
-        const auto get_clamp = [fetch_constant_slot](xenos::ClampMode mode) {
-          return fetch_constant_slot && mode >= xenos::ClampMode::kClampToHalfway
-                     ? xenos::ClampMode::kClampToBorder
-                     : mode;
-        };
         SamplerState sampler{};
-        sampler.clamp_x = get_clamp(fetch.clamp_x);
-        sampler.clamp_y = get_clamp(fetch.clamp_y);
-        sampler.clamp_z = get_clamp(fetch.clamp_z);
+        sampler.clamp_x = fetch.clamp_x;
+        sampler.clamp_y = fetch.clamp_y;
+        sampler.clamp_z = fetch.clamp_z;
         sampler.mag_filter = fetch.mag_filter;
         sampler.min_filter = fetch.min_filter;
         sampler.mip_filter = fetch.mip_filter;
@@ -449,18 +447,43 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
         if (anisotropy > 0) {
           sampler.max_anisotropy = linear_filters ? static_cast<u32>(anisotropy) : 1u;
         }
-        sampler.lod_bias = fetch_constant_slot ? 0.0f : static_cast<f32>(fetch.lod_bias) / 32.0f;
+        sampler.lod_bias = static_cast<f32>(fetch.lod_bias) / kLODBiasSteps;
         sampler.min_lod = static_cast<f32>(min_level);
         sampler.max_lod = static_cast<f32>(max_level);
         owner.OverrideSamplerState(slot, sampler);
+        if (fetch_constant_slot) {
+          // The shader applies the halfway and border modes, the mode of an array layer and the LOD
+          // bias. The clamp mode of the title gives the unit of an unnormalized coordinate.
+          const auto get_shader_clamp = [](xenos::ClampMode title, xenos::ClampMode selected) {
+            return std::max(title, selected) >= xenos::ClampMode::kClampToHalfway ? selected
+                                                                                  : title;
+          };
+          fetch.clamp_x = get_shader_clamp(fetch.clamp_x, sampler.clamp_x);
+          fetch.clamp_y = get_shader_clamp(fetch.clamp_y, sampler.clamp_y);
+          fetch.clamp_z = texture->info.dimension == TextureDimension::k2DArray
+                              ? sampler.clamp_z
+                              : get_shader_clamp(fetch.clamp_z, sampler.clamp_z);
+          fetch.lod_bias = static_cast<i32>(
+              std::lround(std::clamp(sampler.lod_bias * kLODBiasSteps, -512.0f, 511.0f)));
+          for (xenos::ClampMode* mode : {&sampler.clamp_x, &sampler.clamp_y, &sampler.clamp_z}) {
+            if (*mode >= xenos::ClampMode::kClampToHalfway) {
+              *mode = xenos::ClampMode::kClampToBorder;
+            }
+          }
+          sampler.lod_bias = 0.0f;
+        }
         cached = {texture,
                   texture->slot,
                   source,
                   state.pixel_shader,
                   anisotropy,
                   fetch_constant_slot,
+                  fetch.dword_0,
+                  fetch.dword_4,
                   textures.GetSamplerSlot(sampler)};
       }
+      fetch.dword_0 = cached.dword_0;
+      fetch.dword_4 = cached.dword_4;
       put_index(kTableSampler, slot, cached.index);
       fetch = BuildTextureFetch(
           *texture, states.GetTextureFormat(slot).value_or(texture->title_format), fetch);

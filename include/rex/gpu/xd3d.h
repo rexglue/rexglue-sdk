@@ -759,7 +759,8 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
   virtual void Draw(DrawCall& draw);
   /**
    * Changes the sampler of a slot. Called after the texture of the slot, its sampler state or the
-   * pixel shader changed. The result is used until the next such change.
+   * pixel shader changed. The result is used until the next such change. A slot that reads the
+   * fetch constant rounds the LOD bias to 1/32 and limits it to the range from -16 to 15.97.
    */
   virtual void OverrideSamplerState(u32 slot, SamplerState& sampler);
   /**
