@@ -122,8 +122,8 @@ struct TitleSurfaceInfo {
   xenos::TextureFormat format; /**< The format the title requested. */
   u32 sample_count;            /**< The count the title requested, 1 for a texture. */
   HostFormat host_format;      /**< The host format that matches the title format. */
-  /** The first EDRAM tile of a surface, 0 when the title gave none. */
-  u32 edram_base;
+  /** The first EDRAM tile of a surface, empty when the title gave none. */
+  std::optional<u32> edram_base;
   i32 exponent_bias; /**< The exponent bias of a color surface, 0 when the title gave none. */
   /**
    * The surface whose resolve covers a texture, or whose partial resolve is the first write to it,

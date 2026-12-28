@@ -1406,7 +1406,7 @@ bool HasSamePixels(const HostTexture& a, const HostTexture& b) {
 }
 
 bool HasSamePlace(const HostTexture& a, const HostTexture& b) {
-  return a.has_edram_base == b.has_edram_base && a.edram_base == b.edram_base;
+  return a.edram_base == b.edram_base;
 }
 
 u32 SupportedSampleCount(u32 wanted, u32 mask) {
@@ -1594,7 +1594,7 @@ bool TextureManager::Impl::IsReleased(const HostTexture& surface) const {
 HostTexture* TextureManager::Impl::FindReleasedSurface(const HostTexture& wanted) const {
   // At a base of the title, a surface takes what is at the base when it is used.
   const auto has_waiting_copy = [this](const HostTexture& surface) {
-    return !surface.has_edram_base &&
+    return !surface.edram_base &&
            std::ranges::any_of(textures->surfaces, [&surface](const HostTexture* other) {
              return other->content_source == &surface && !other->released;
            });
@@ -1622,7 +1622,7 @@ HostTexture* TextureManager::Impl::FindContentSource(const HostTexture& target) 
   for (HostTexture* surface : textures->surfaces) {
     if (surface != &target && surface->texture != nullptr && !surface->content_undefined &&
         surface->write_serial > newest && HasSamePlace(*surface, target) &&
-        HasSamePixels(*surface, target) && (target.has_edram_base || IsReleased(*surface))) {
+        HasSamePixels(*surface, target) && (target.edram_base || IsReleased(*surface))) {
       result = surface;
       newest = surface->write_serial;
     }
@@ -1945,7 +1945,7 @@ Attachment TextureManager::Impl::GetAttachment(HostTexture& texture, const HostT
                                      .format = GetTitleFormat(texture.title_format),
                                      .sample_count = 1,
                                      .host_format = info.format,
-                                     .edram_base = 0,
+                                     .edram_base = std::nullopt,
                                      .exponent_bias = 0,
                                      .resolve_source = source};
       texture.scale_source_address = source != nullptr ? source->title_address : 0;
@@ -1996,7 +1996,7 @@ bool TextureManager::Impl::FollowSourceScale(HostTexture& destination,
                               .format = GetTitleFormat(destination.title_format),
                               .sample_count = 1,
                               .host_format = base_format,
-                              .edram_base = 0,
+                              .edram_base = std::nullopt,
                               .exponent_bias = 0,
                               .resolve_source = &source});
   const HostFormat format = GetAllowedTextureFormat(destination, requested, base_format, &source);
@@ -2186,7 +2186,7 @@ bool TextureManager::Impl::CopyStartContent(HostTexture& target) const {
   }
   target.takes_content = false;
   HostTexture* source = std::exchange(target.content_source, nullptr);
-  if (target.has_edram_base) {
+  if (target.edram_base) {
     // The title can draw to another surface at the base after it created this one.
     source = FindContentSource(target);
   } else if (source != nullptr && source->write_serial != target.content_serial) {
@@ -3035,7 +3035,7 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
                      "surface format {} (0x{:08X}) is not supported", format & kFormatMask, format);
     return 0;
   }
-  u32 edram_base = 0;
+  std::optional<u32> edram_base;
   i32 exponent_bias = 0;
   // The base, the hierarchical Z base and the color exponent bias of the title.
   const be_u32* values =
@@ -3084,7 +3084,6 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
   texture->bgra = bgra;
   texture->title_sample_count = surface.sample_count;
   texture->edram_base = surface.edram_base;
-  texture->has_edram_base = values != nullptr;
   texture->exponent_bias = exponent_bias;
   texture->scale_x = scale.x;
   texture->scale_y = scale.y;
@@ -3142,9 +3141,8 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
   }
   result.content_source = content_source;
   result.content_serial = content_source != nullptr ? content_source->write_serial : 0;
-  result.takes_content =
-      content_source != nullptr ||
-      (released == nullptr && result.has_edram_base && !IsDepth(result.info.format));
+  result.takes_content = content_source != nullptr ||
+                         (released == nullptr && result.edram_base && !IsDepth(result.info.format));
 
   const kernel::MemoryView view = GetDevice().GetMemory().GetView();
   auto* header = view.TranslateVirtual<kernel::xd3d::SurfaceHeader*>(address);
@@ -3152,7 +3150,7 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
   header->surface_info = (multisample & 3) << kMultisampleShift;
   header->size = tiles * kEdramTileBytes;
   header->depth_info =
-      (surface.edram_base & kEdramBaseMask) |
+      surface.edram_base.value_or(0) |
       ((static_cast<u32>(exponent_bias) << kExponentBiasShift) & kExponentBiasMask);
   if (texture != nullptr) {
     std::unique_lock registry(render.registry_mutex);

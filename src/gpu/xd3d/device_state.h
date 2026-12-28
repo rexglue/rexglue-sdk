@@ -73,10 +73,9 @@ struct HostTextureBase : NonCopyable {
   u32 title_format = 0;
   bool bgra = false;  // the first component of the title is in the blue channel
   u32 title_sample_count = 1;
-  u32 edram_base = 0;
+  std::optional<u32> edram_base;  // the first tile, from the parameters of the title
   i32 exponent_bias = 0;
-  bool has_edram_base = false;  // from the parameters of the title
-  bool released = false;        // by the title
+  bool released = false;  // by the title
   bool surface = false;
   bool volume = false;
   bool packed_mips = false;  // the levels of 16 texels or less share tiles

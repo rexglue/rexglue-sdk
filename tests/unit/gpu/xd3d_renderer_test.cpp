@@ -1003,7 +1003,7 @@ class FrameTextureManager final : public xd3d::TextureManager {
   xd3d::Size title;
   xd3d::Size window;
   rex::xenos::TextureFormat format{};
-  rex::u32 edram_base = 0;
+  std::optional<rex::u32> edram_base;
   rex::i32 exponent_bias = 0;
   int resolve_copies = 0;
   std::function<void(const xd3d::ResolveCopy&)> copy_resolve;
@@ -5374,22 +5374,26 @@ REX_TEST_CASE("an XD3D surface keeps the EDRAM base and the exponent bias of the
   const rex::u32 surface =
       device.GetTextureManager().CreateSurface(kWidth, kHeight, kFormat, 0, *address);
   REQUIRE(surface != 0);
-  CHECK(device.texture_manager->edram_base == 720);
+  CHECK(device.texture_manager->edram_base == 720u);
   CHECK(device.texture_manager->exponent_bias == -3);
   const auto* header = view.TranslateVirtual<const kernel_xd3d::SurfaceHeader*>(surface);
   const rex::u32 info = header->depth_info;
   CHECK((info & 0xFFF) == 720);
   CHECK(((info >> 20) & 0x3F) == 0x3D);
 
-  device.texture_manager->edram_base = 0;
+  device.texture_manager->edram_base.reset();
   device.texture_manager->exponent_bias = 0;
   device.GetTextureManager().RefreshSurfaces();
   Swap(device);
-  CHECK(device.texture_manager->edram_base == 720);
+  CHECK(device.texture_manager->edram_base == 720u);
   CHECK(device.texture_manager->exponent_bias == -3);
 
+  parameters[0] = 0;
+  CHECK(device.GetTextureManager().CreateSurface(kWidth, kHeight, kFormat, 0, *address) != 0);
+  CHECK(device.texture_manager->edram_base == 0u);
+
   CreateSurfaceOf(device, kWidth, kHeight);
-  CHECK(device.texture_manager->edram_base == 0);
+  CHECK_FALSE(device.texture_manager->edram_base.has_value());
   CHECK(device.texture_manager->exponent_bias == 0);
 }
 
