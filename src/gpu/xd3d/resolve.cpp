@@ -19,6 +19,7 @@
 #include <tuple>
 #include <vector>
 
+#include <rex/kernel/guest_memory.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
 #include <rex/xenos/format.h>
@@ -78,6 +79,17 @@ bool CanResolve(const HostTexture& source, const HostTexture& destination) {
   return depth == IsDepth(destination.info.format) ||
          (depth && rex::xenos::GetBaseFormat(GetTitleFormat(destination.title_format)) ==
                        xenos::TextureFormat::k_8_8_8_8);
+}
+
+// The exchange of red and blue for the resolve that CopyResolve copies, none outside of it. An
+// override can pass another source than the resolved surface.
+std::optional<bool> GetResolveSwap(const HostTexture& destination, const HostTexture& source) {
+  if (!destination.copy_swaps_red_blue) {
+    return std::nullopt;
+  }
+  const bool same_order =
+      HasExchangedColors(*destination.copy_source) == HasExchangedColors(source);
+  return *destination.copy_swaps_red_blue == same_order;
 }
 
 // Clears every level and layer. The caller sets the content flags.
@@ -251,22 +263,29 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
 
 bool TextureManager::Impl::PrepareResolveDestination(HostTexture& texture,
                                                      const HostTexture& source, bool covered) {
-  if (!texture.from_title_header || !CanResolve(source, texture)) {
+  if (!CanResolve(source, texture)) {
     return false;
   }
-  std::ignore = LoadTitleLevels(texture, 0, texture.first_level);
-  const bool replaces_content =
-      covered && texture.info.dimension == TextureDimension::k2D && texture.info.levels == 1;
-  if (!IsDepth(texture.info.format) && !IsBlockCompressed(texture.info.format)) {
-    bool reversed = false;
-    std::ignore = GetHostFormat(texture.title_format, reversed);
-    const bool bgra = replaces_content ? reversed : texture.bgra;
-    if (!texture.volume && (texture.attachment == nullptr || texture.bgra != bgra)) {
-      MakeRenderTarget(texture, bgra);
+  if (texture.from_title_header) {
+    std::ignore = LoadTitleLevels(texture, 0, texture.first_level);
+    const bool replaces_content =
+        covered && texture.info.dimension == TextureDimension::k2D && texture.info.levels == 1;
+    if (!IsDepth(texture.info.format) && !IsBlockCompressed(texture.info.format)) {
+      bool reversed = false;
+      std::ignore = GetHostFormat(texture.title_format, reversed);
+      const bool bgra = replaces_content ? reversed : texture.bgra;
+      if (!texture.volume && (texture.attachment == nullptr || texture.bgra != bgra)) {
+        MakeRenderTarget(texture, bgra);
+      }
     }
-  }
-  if (replaces_content) {
-    texture.memory_hash.reset();
+    if (replaces_content) {
+      texture.memory_hash.reset();
+    }
+  } else if (!texture.surface && texture.title_address != 0) {
+    if (const auto header = owner.GetRenderDevice().GetMemory().Load<kernel::xd3d::TextureHeader>(
+            texture.title_address)) {
+      std::ignore = ReadHeaderFormat(texture, *header);
+    }
   }
   return HasExchangedColors(texture) != HasExchangedColors(source) && !IsDepth(source.info.format);
 }
@@ -609,8 +628,10 @@ void TextureManager::Impl::CopyPixels(const ResolveCopy& copy, bool swap_red_blu
 
 void TextureManager::Impl::CopyResolve(const ResolveCopy& copy, bool swap_red_blue) const {
   copy.destination->copy_swaps_red_blue = swap_red_blue;
+  copy.destination->copy_source = copy.source;
   owner.CopyResolve(copy);
   copy.destination->copy_swaps_red_blue.reset();
+  copy.destination->copy_source = nullptr;
   if (CanResolve(*copy.source, *copy.destination)) {
     // An override can write the destination from a texture of its own.
     copy.destination->linear_content = HasLinearValues(*copy.source);
@@ -619,9 +640,21 @@ void TextureManager::Impl::CopyResolve(const ResolveCopy& copy, bool swap_red_bl
 
 void TextureManager::CopyResolve(const ResolveCopy& copy) {
   std::lock_guard lock(GetRenderDevice().GetImpl().mutex);
-  if (copy.destination != nullptr) {
-    GetImpl().CopyPixels(copy, copy.destination->copy_swaps_red_blue.value_or(false));
+  if (copy.destination == nullptr || copy.source == nullptr) {
+    return;
   }
+  HostTexture& source = *copy.source;
+  const Vec2 source_scale{source.scale_x, source.scale_y};
+  if (const HostTexture* resolved = copy.destination->copy_source;
+      resolved != nullptr && !HasTitleSize(source)) {
+    // The texture has the picture of the resolved surface.
+    source.scale_x = static_cast<f32>(source.info.width) / static_cast<f32>(resolved->title_width);
+    source.scale_y =
+        static_cast<f32>(source.info.height) / static_cast<f32>(resolved->title_height);
+  }
+  GetImpl().CopyPixels(copy, GetResolveSwap(*copy.destination, source).value_or(false));
+  source.scale_x = source_scale.x;
+  source.scale_y = source_scale.y;
 }
 
 void TextureManager::CopyTexture(HostTexture& destination, HostTexture& source) {
@@ -633,8 +666,9 @@ void TextureManager::CopyTexture(HostTexture& destination, HostTexture& source) 
   Impl& impl = GetImpl();
   impl.PrepareForSampling(source);
   const bool whole = !HasTitleSize(destination) || !HasTitleSize(source);
-  const bool swap_red_blue = destination.copy_swaps_red_blue
-                                 ? *destination.copy_swaps_red_blue
+  const std::optional<bool> resolve_swap = GetResolveSwap(destination, source);
+  const bool swap_red_blue = resolve_swap
+                                 ? *resolve_swap
                                  : impl.PrepareResolveDestination(
                                        destination, source,
                                        whole || (source.title_width >= destination.title_width &&

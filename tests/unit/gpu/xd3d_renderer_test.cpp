@@ -812,8 +812,16 @@ class ScalingTextureManager final : public xd3d::TextureManager {
   using TextureManager::TextureManager;
 
   rex::f32 scale = 2.0f;
+  xd3d::HostTexture* resolve_source = nullptr;
 
  protected:
+  void CopyResolve(const xd3d::ResolveCopy& copy) override {
+    xd3d::ResolveCopy changed = copy;
+    if (resolve_source != nullptr) {
+      changed.source = resolve_source;
+    }
+    TextureManager::CopyResolve(changed);
+  }
   rex::Vec2 GetSurfaceScale(const xd3d::TitleSurfaceInfo& surface) override {
     if (surface.is_texture) {
       return TextureManager::GetSurfaceScale(surface);
@@ -1440,13 +1448,15 @@ class TexelCounter {
     return texture;
   }
 
-  rex::u64 Count(rex::u32 texture, const Color& color, rex::u32 width, rex::u32 height) const {
+  rex::u64 Count(rex::u32 texture, const Color& color, rex::u32 width, rex::u32 height,
+                 xd3d::HostTexture* replacement = nullptr) const {
     device_.GetTextureManager().ClearTexture(*expected_, {color[0], color[1], color[2], color[3]});
     xd3d::StateManager& states = device_.GetStateManager();
     states.SetDepthStencilSurface(0);
     states.SetRenderTarget(0, target_);
     SetTitleViewport(device_, 0, 0, width, height);
     states.SetTexture(0, texture, 0);
+    states.SetHostTexture(0, replacement);
     states.SetHostTexture(1, expected_);
     states.SetPixelShader(pixel_);
     device_.GetRegisters()->depth_control = 0;
@@ -1563,8 +1573,9 @@ xd3d::HostTexture* CreateGreenAndRedTexture(xd3d::RenderDevice& device,
   xd3d::TextureManager& textures = device.GetTextureManager();
   xd3d::HostTexture* texture = textures.CreateHostTexture("green and red", info);
   REQUIRE(texture);
-  std::vector<std::array<rex::u8, 4>> texels(size_t{info.width} * info.height, kRedTexel);
-  for (size_t row = 0; row < info.height; ++row) {
+  const size_t slices = info.dimension == xd3d::TextureDimension::k3D ? info.depth : 1;
+  std::vector<std::array<rex::u8, 4>> texels(size_t{info.width} * info.height * slices, kRedTexel);
+  for (size_t row = 0; row < info.height * slices; ++row) {
     std::ranges::fill(std::span(texels).subspan(row * info.width, info.width / 2), kGreenTexel);
   }
   textures.WriteHostTexture(*texture, 0, 0, std::as_bytes(std::span(texels)), 4 * info.width);
@@ -3936,6 +3947,28 @@ REX_TEST_CASE("a resolve of a whole XD3D surface gives the texture its scale", "
   CHECK(GetInfo(device, texture).width == 2 * kWidth);
 }
 
+REX_TEST_CASE("an override of an XD3D resolve passes a texture without a title size", "[gpu]") {
+  ScalingRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  device.texture_manager->resolve_source =
+      CreateGreenAndRedTexture(device, {.width = 2 * kWidth,
+                                        .height = 2 * kHeight,
+                                        .format = xd3d::HostFormat::kRGBA8,
+                                        .render_target = true});
+  // A draw cannot read the surface in place of a texture with another component order.
+  constexpr rex::u32 kReversedColors = 0x60Au << 18;
+  const rex::u32 texture = texels.CreateTexture(kWidth, kHeight, kFormat | kReversedColors);
+  ClearSurface(device, CreateSurfaceOf(device, kWidth, kHeight), 0xFF000000);
+  ResolveTarget(device, texture);
+  rex::u64 pixels = texels.Count(texture, kGreen, kWidth, kHeight);
+  CHECK(pixels == kTargetPixels / 2);
+  pixels = texels.Count(texture, kRed, kWidth, kHeight);
+  CHECK(pixels == kTargetPixels / 2);
+}
+
 REX_TEST_CASE("a partial XD3D resolve decides the scale of a texture once", "[gpu]") {
   ScalingRenderDevice device;
   XD3DRendererFixture renderer(device);
@@ -5719,6 +5752,25 @@ REX_TEST_CASE("an XD3D texture keeps red and blue for each component order", "[g
       }
     }
   }
+  SECTION("a resolve to a texture whose order the title changed") {
+    const rex::u32 surface = CreateSurfaceAt(device, 0, kWidth, kHeight);
+    ClearSurface(device, surface, kRedClear);
+    for (const rex::u32 order : {kForwardOrder, kReversedOrder}) {
+      CAPTURE(order);
+      const rex::u32 texture = texels.CreateTexture(kWidth, kHeight, kFormat | order);
+      const TitleTexture changed{
+          .address = texture,
+          .header =
+              device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::TextureHeader*>(texture),
+          .texels = {}};
+      ChangeHeader(changed, [&](rex::xenos::TextureFetch& fetch) {
+        fetch.swizzle = (kForwardOrder ^ kReversedOrder ^ order) >> 18;
+      });
+      device.GetStateManager().SetRenderTarget(0, surface);
+      ResolveTarget(device, texture);
+      CHECK(texels.Count(texture, kRed, kWidth, kHeight) == kTargetPixels);
+    }
+  }
   SECTION("texels of the title") {
     struct RedTexel {
       Format format;
@@ -6558,6 +6610,17 @@ REX_TEST_CASE("a copy between XD3D textures of different sizes has the whole pic
     const rex::u64 pixels = texels.Count(texture, kGreen, kWidth, kHeight);
     CHECK(pixels == rex::u64{kWidth / 2 - 1} * kHeight);
   }
+  SECTION("the first layer of an array and the first slice of a volume") {
+    info.depth = 2;
+    info.render_target = false;
+    for (const auto dimension : {xd3d::TextureDimension::k2DArray, xd3d::TextureDimension::k3D}) {
+      CAPTURE(static_cast<rex::u32>(dimension));
+      info.dimension = dimension;
+      textures.ClearTexture(*destination, {});
+      textures.CopyTexture(*destination, *CreateGreenAndRedTexture(device, info));
+      check_copy();
+    }
+  }
 }
 
 REX_TEST_CASE("a copy to an XD3D title texture that had no resolve has red and blue in order",
@@ -6908,9 +6971,22 @@ REX_TEST_CASE("a copy between XD3D title textures keeps a changed component orde
   REQUIRE(to);
   textures.CopyTexture(*to, *from);
   // The changed header of the source reads the red component of its resolve as blue.
-  const rex::u64 pixels =
-      counter.Count(destination.address, {0.0f, 0.0f, 1.0f, 1.0f}, kWidth, kHeight);
+  constexpr Color kBlue{0.0f, 0.0f, 1.0f, 1.0f};
+  rex::u64 pixels = counter.Count(destination.address, kBlue, kWidth, kHeight);
   CHECK(pixels == kTargetPixels / 2);
+
+  for (const xd3d::HostFormat format :
+       {xd3d::HostFormat::kRGBA8, xd3d::HostFormat::kBGRA8, xd3d::HostFormat::kRGBA16F}) {
+    CAPTURE(static_cast<rex::u32>(format));
+    xd3d::HostTexture* project = textures.CreateHostTexture(
+        "copy", {.width = kWidth / 2, .height = kHeight, .format = format, .render_target = true});
+    REQUIRE(project);
+    from = textures.GetHostTexture(source.address);
+    REQUIRE(from);
+    textures.CopyTexture(*project, *from);
+    pixels = counter.Count(source.address, kBlue, kWidth / 2, kHeight, project);
+    CHECK(pixels == kTargetPixels / 2);
+  }
 }
 
 REX_TEST_CASE("an XD3D texture stage keeps its swizzle when a second header reads the texels",

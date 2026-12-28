@@ -448,10 +448,11 @@ bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy,
   textures.CopyPendingResolve(*copy.source);
   list.UnbindTargets();
   REX_PROFILE_GPU_SCOPE(device.profile_zones, "Copy pass");
-  list.Transition(*copy.source, kStateShaderRead);
+  HostTexture& source =
+      copy.source->first_slice != nullptr ? *copy.source->first_slice : *copy.source;
+  list.Transition(source, kStateShaderRead);
   auto& queries = owner.GetRenderDevice().GetQueryManager().GetImpl();
   queries.SuspendQueries(list);
-  const HostTexture& source = *copy.source;
   NRIPtr<nri::Descriptor> stencil_view;
   u32 stencil_slot = 0;
   if (HasStencil(source.info.format) && !IsDepth(copy.destination->info.format)) {
@@ -468,17 +469,21 @@ bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy,
       stencil_slot = device.host.AllocateTextureSlot(*stencil_view, false);
     }
   }
-  u32 source_slot = textures.GetTextureSlot(*copy.source, TextureDimension::k2D);
+  u32 source_slot = textures.GetTextureSlot(source, TextureDimension::k2D);
   // A surface stores its components without the swizzle of its format. Two texture headers of the
   // title can read the same texels with different swizzles and signs.
-  const bool copies_stored = source.surface || HasExchangedColors(source) ||
-                             (source.from_title_header && copy.destination->from_title_header &&
-                              source.bgra == copy.destination->bgra);
-  const bool color = !IsDepth(source.info.format);
+  const bool is_2d = source.info.dimension == TextureDimension::k2D;
+  const bool copies_stored =
+      source.surface || !is_2d || HasExchangedColors(source) ||
+      (copy.source->from_title_header && copy.destination->from_title_header &&
+       source.bgra == copy.destination->bgra);
+  // A texture of the project takes the values that the shaders of the title read.
+  const bool copies_values = is_2d && !source.surface && copy.destination->title_format == 0;
+  const bool color = !IsDepth(source.info.format) && !copies_values;
   NRIPtr<nri::Descriptor> stored_view;
   u32 stored_slot = 0;
-  if (color && copies_stored && !swap_red_blue && source.info.dimension == TextureDimension::k2D) {
-    source_slot = textures.GetStoredSlot(*copy.source);
+  if (color && copies_stored && !swap_red_blue && is_2d) {
+    source_slot = textures.GetStoredSlot(source);
   } else if (color && (copies_stored || swap_red_blue)) {
     nri::TextureViewDesc view{};
     view.texture = source.texture.get();

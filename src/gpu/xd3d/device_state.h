@@ -114,7 +114,9 @@ struct HostTextureBase : NonCopyable {
   u32 resolve_layer = 0;
   u32 resolve_sample_mask = 0;
   bool resolve_swaps_red_blue = false;
-  std::optional<bool> copy_swaps_red_blue;  // set while CopyResolve copies a resolve to the texture
+  // Both are set while CopyResolve copies a resolve to the texture.
+  std::optional<bool> copy_swaps_red_blue;
+  const HostTexture* copy_source = nullptr;
   HostTexture* dimension_textures[4] = {};
   u32 locked_address = 0;  // the guest memory that LockRect returned
   u32 lock_count = 0;
