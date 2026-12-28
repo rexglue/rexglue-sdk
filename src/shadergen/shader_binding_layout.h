@@ -253,6 +253,16 @@ enum class VertexInputClass : u8 {
 [[nodiscard]] u32 GetVertexInputVulkanFormat(const VertexInputBinding& input);
 
 /**
+ * Returns the format of the host attribute a vertex input reads on Metal. It is the format with
+ * the components GetVertexInputVulkanFormat returns, or one 32 bit unsigned integer for an input
+ * of IsVertexInputMetalWord.
+ *
+ * @param input A vertex input that passed CheckVertexInput.
+ * @return The MTLVertexFormat value, or 0 for a format that is not a vertex format.
+ */
+[[nodiscard]] u32 GetVertexInputMetalFormat(const VertexInputBinding& input);
+
+/**
  * The host view that the reference header reads for a texture format. The view holds the stored
  * bits after the endian swap. A unit is a texel, a row of texels that share a 32 bit word, or a
  * block of 4 by 4 texels, and each view element holds one unit.
