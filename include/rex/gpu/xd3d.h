@@ -569,6 +569,15 @@ class REX_GPU_XD3D_API ShaderManager : public kernel::xd3d::ShaderManager {
   u32 CreateHostShader(xenos::ShaderType type, const ShaderBytecode& shader);
 
   /**
+   * Returns the hash of a shader of the title or the project, which selects the shader in a
+   * DrawCallState.
+   *
+   * @param shader The address of the shader.
+   * @return The hash, 0 for an unknown address.
+   */
+  u64 GetShaderHash(u32 shader) const;
+
+  /**
    * Builds a pipeline in the background. Unknown shader hashes are ignored. A strip that a draw
    * converts to a list is not covered. The saved pipeline list holds it only after a draw used it.
    */

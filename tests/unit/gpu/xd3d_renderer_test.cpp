@@ -2198,6 +2198,32 @@ REX_TEST_CASE("an XD3D draw has the bool and loop literals of the shader that it
   CHECK(values == Values{0x51, 3});
 }
 
+REX_TEST_CASE("the hash of an XD3D shader of the project selects it in a draw", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const xd3d::ShaderManager& shaders = device.GetShaderManager();
+  const rex::u32 selected = device.GetShaderManager().CreateHostShader(
+      rex::xenos::ShaderType::kPixel, GetDrawShaders().GetPixelShader());
+  const rex::u32 bound = device.GetShaderManager().CreateHostShader(
+      rex::xenos::ShaderType::kPixel, GetDrawShaders().GetNaNConstantShader());
+  REQUIRE(selected != 0);
+  REQUIRE(bound != 0);
+  device.GetStateManager().SetPixelShader(bound);
+  CHECK(CountTargetPixels(device) == 0);
+  CHECK(shaders.GetShaderHash(bound) != shaders.GetShaderHash(selected));
+  CHECK(shaders.GetShaderHash(0) == 0);
+
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    CHECK(draw.state.pixel_shader == shaders.GetShaderHash(bound));
+    draw.state.pixel_shader = shaders.GetShaderHash(selected);
+    device.draw_manager->DrawBase(draw);
+  };
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+}
+
 REX_TEST_CASE("XD3D swaps without a present thread do not block without an interval", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

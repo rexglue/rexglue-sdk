@@ -343,6 +343,13 @@ u32 ShaderManager::Impl::CreateShader(xenos::ShaderType type, u32 function) cons
                    AddLiterals(shaders.get(), *hash, container));
 }
 
+u64 ShaderManager::GetShaderHash(u32 shader) const {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  const ShaderResource* resource = device.FindShader(shader);
+  return resource != nullptr ? resource->hash : 0;
+}
+
 void ShaderManager::Impl::ApplyLiterals(u32 shader) const {
   if (shaders == nullptr || shaders->literals.empty()) {
     return;
