@@ -2250,6 +2250,8 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
   if (created && released == nullptr && !CreateHostResources(render.host, *texture, "surface")) {
     DestroyHostResources(render.frames, *texture);
     if (!render.host.IsLost()) {
+      REXGPU_ERROR("Creating a surface of {} by {} with {} samples failed", texture->info.width,
+                   texture->info.height, texture->info.sample_count);
       render.FreeGuestMemory(address);
       created = false;
     }
