@@ -140,13 +140,27 @@ struct rexTexture3D
     float CalculateLevelOfDetailUnclamped(sampler state, float3 location) const { return view.calculate_unclamped_lod(state, location); }
 };
 
+// The gradients of a cube map sample. The derivatives of the two face coordinates of the location
+// go to the components that an Apple GPU reads on the face, both before Metal 4 and from it.
+inline gradientcube rexCubeGradient(float3 location, float3 gradientH, float3 gradientV)
+{
+    float3 size = abs(location);
+    bool isX = size.x >= max(size.y, size.z);
+    bool isY = size.y >= size.z;
+    float3 q = isX ? location.yzx : (isY ? location.xzy : location);
+    float3 h = isX ? gradientH.yzx : (isY ? gradientH.xzy : gradientH);
+    float3 v = isX ? gradientV.yzx : (isY ? gradientV.xzy : gradientV);
+    float4 d = float4(h.xy, v.xy) - (q.xy / q.z).xyxy * float4(h.zz, v.zz);
+    return isX ? gradientcube(d.xxy, d.zzw) : (isY ? gradientcube(d.xyy, d.zww) : gradientcube(d.xyx, d.zwz));
+}
+
 struct rexTextureCube
 {
     texturecube<float> view;
     float4 Sample(sampler state, float3 location) const { return view.sample(state, location); }
     float4 SampleBias(sampler state, float3 location, float lodBias) const { return view.sample(state, location, bias(lodBias)); }
     float4 SampleLevel(sampler state, float3 location, float lod) const { return view.sample(state, location, level(lod)); }
-    float4 SampleGrad(sampler state, float3 location, float3 gradientH, float3 gradientV) const { return view.sample(state, location, gradientcube(gradientH, gradientV)); }
+    float4 SampleGrad(sampler state, float3 location, float3 gradientH, float3 gradientV) const { return view.sample(state, location, rexCubeGradient(location, gradientH, gradientV)); }
     float CalculateLevelOfDetailUnclamped(sampler state, float3 location) const { return view.calculate_unclamped_lod(state, location); }
 };
 

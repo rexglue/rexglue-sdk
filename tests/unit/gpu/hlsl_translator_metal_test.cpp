@@ -332,6 +332,23 @@ REX_TEST_CASE(
   CHECK_HAS(packed.text, "\tprogram.main(input.iPosition0, ");
 }
 
+REX_TEST_CASE("A cube map sample of Metal with gradients takes them through rexCubeGradient",
+              "[gpu][shader][hlsl]") {
+  const std::string header = rex::test::GetReferenceShaderText();
+  CHECK(InOrder(
+      header,
+      {"inline gradientcube rexCubeGradient(float3 location, float3 gradientH, float3 gradientV)",
+       "bool isX = size.x >= max(size.y, size.z);", "bool isY = size.y >= size.z;",
+       "float4 d = float4(h.xy, v.xy) - (q.xy / q.z).xyxy * float4(h.zz, v.zz);",
+       "return isX ? gradientcube(d.xxy, d.zzw) : (isY ? gradientcube(d.xyy, d.zww) : "
+       "gradientcube(d.xyx, d.zwz));",
+       "struct rexTextureCube"}));
+  CHECK_HAS(header,
+            "return view.sample(state, location, rexCubeGradient(location, gradientH, "
+            "gradientV)); }");
+  CHECK(CountText(header, "gradientcube(gradientH, gradientV)") == 0);
+}
+
 REX_TEST_CASE("A Metal shader loads its constants through the addresses of the entry point",
               "[gpu][shader][hlsl]") {
   const std::string header = rex::test::GetReferenceShaderText();
