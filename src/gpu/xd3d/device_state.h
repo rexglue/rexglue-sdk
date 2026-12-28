@@ -242,6 +242,7 @@ inline bool operator==(const PipelineKey& a, const PipelineKey& b) {
 // Returns the hash of the geometry shader of a draw, 0 for none.
 u64 GetGeometryShaderHash(nri::Topology topology, bool rectangle_list, bool clip_planes);
 
+struct TitleLoad;
 struct TextureManagerData;
 struct BufferManagerData;
 struct DrawManagerData;
@@ -379,13 +380,39 @@ class ProfileTimestamps {
 };
 #endif
 
+// A recursive mutex that gives its holder the number of its locks.
+class RendererMutex : public NonCopyable {
+ public:
+  void lock() {
+    mutex_.lock();
+    ++depth_;
+  }
+  bool try_lock() {
+    if (!mutex_.try_lock()) {
+      return false;
+    }
+    ++depth_;
+    return true;
+  }
+  void unlock() {
+    --depth_;
+    mutex_.unlock();
+  }
+  // Only for the thread that holds the mutex.
+  u32 GetDepth() const { return depth_; }
+
+ private:
+  std::recursive_mutex mutex_;
+  u32 depth_ = 0;
+};
+
 struct RenderDevice::Impl {
   explicit Impl(RenderDevice& owner);
 
   RenderDevice& owner;
   HostDevice host;
   FrameRing frames;
-  std::recursive_mutex mutex;
+  RendererMutex mutex;
   std::mutex heap_mutex;
   std::unordered_map<u32, u32> aligned_allocations;
   const GraphicsSettings* graphics = nullptr;
@@ -490,6 +517,29 @@ struct TextureManager::Impl {
                                       const kernel::xd3d::TextureHeader& header) const;
   // Applies a changed header that has the same texels. False when the texture must be loaded again.
   bool ChangeTitleHeader(HostTexture& header, const xenos::TextureFetch& fetch) const;
+  // Returns the texture of a title header that has none. The outermost lock is released while the
+  // texels are read. A call for a header that another thread loads waits for that load. Null after
+  // CancelLoad.
+  HostTexture* LoadTexture(u32 address, std::unique_lock<RendererMutex>& lock);
+  // Null for a header whose texture has to be created with the mutex.
+  std::shared_ptr<TitleLoad> StartLoad(u32 address, const xenos::TextureFetch& fetch) const;
+  // Creates the texture of a ready load, unless another thread did or the header has one.
+  void FinishLoad(const std::shared_ptr<TitleLoad>& load);
+  // Returns after the load of a header stopped to read the memory of the title.
+  void CancelLoad(u32 address) const;
+  // Makes the loads of these texels read the memory again.
+  void MarkLoadsOutdated(const std::array<u32, 6>& layout) const;
+  // After FrameRing::DisableLists, any thread, no lock. No load reads the memory of the title after
+  // this.
+  void WaitForLoadReads() const;
+  // True while a thread is in LoadTexture without the mutex.
+  bool HasLoadingThreads() const;
+  // Creates the texture of a title header, or shares one with the same texels. `load` has the
+  // texels, without it they are read here.
+  HostTexture* CreateTitleTexture(u32 address, const xenos::TextureFetch& fetch,
+                                  TitleLoad* load = nullptr);
+  // The texture of the title headers with the same texels, null for none.
+  HostTexture* FindSharedTexture(const std::array<u32, 6>& layout, u32 title_format) const;
   // Gives a new header the texture of a live header with the same texels. Null for none.
   HostTexture* ShareTitleTexture(u32 address, const xenos::TextureFetch& fetch,
                                  const std::array<u32, 6>& layout, u32 title_format);

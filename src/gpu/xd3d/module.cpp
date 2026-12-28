@@ -221,10 +221,19 @@ void XD3DGraphicsDriver::DetachTitle() {
   if (impl.stopped.load(std::memory_order_acquire)) {
     return;
   }
+  const TextureManager::Impl& textures = device_->GetTextureManager().GetImpl();
   impl.frames.DisableLists();
+  // Without a time limit, the memory of the title ends after this function.
+  textures.WaitForLoadReads();
   std::unique_lock lock(impl.mutex, std::defer_lock);
+  const auto try_lock = [&lock, &textures] {
+    if (lock.try_lock() && textures.HasLoadingThreads()) {
+      lock.unlock();
+    }
+    return lock.owns_lock();
+  };
   const auto deadline = std::chrono::steady_clock::now() + kDetachLockTimeout;
-  while (!lock.try_lock()) {
+  while (!try_lock()) {
     if (std::chrono::steady_clock::now() >= deadline) {
       REXGPU_ERROR(
           "The XD3D renderer did not stop, a thread of the title still uses it. Restart the "

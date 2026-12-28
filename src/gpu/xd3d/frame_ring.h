@@ -70,8 +70,9 @@ class FrameRing : public NonCopyable {
   void FreeVertexBufferSlotDeferred(u32 slot);
 
   // Any thread, no lock.
-  void DisableLists() { stopped_.store(true, std::memory_order_release); }
-  void EnableLists() { stopped_.store(false, std::memory_order_release); }
+  void DisableLists() { stopped_.store(true); }
+  void EnableLists() { stopped_.store(false); }
+  bool AreListsDisabled() const { return stopped_.load(); }
 
  private:
   struct UploadChunk {

@@ -12,11 +12,13 @@
 #include <rex/gpu/xd3d.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <array>
 #include <bit>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -46,6 +48,24 @@ struct TexelLayoutHash {
   }
 };
 
+// The texels of a title header that a thread reads without the renderer mutex.
+struct TitleLoad {
+  struct Level {
+    u32 level = 0;
+    u32 layer = 0;
+    u32 row_pitch = 0;
+    u32 slice_pitch = 0;
+    std::vector<u8> texels;  // in the host format
+  };
+  HostTexture texture;  // the fields of the header, without host objects
+  std::array<u32, 6> layout{};
+  std::vector<Level> levels;
+  bool complete = false;              // written before ready
+  bool outdated = false;              // the title unlocked these texels after the start
+  std::atomic<bool> canceled{false};  // written with the renderer mutex
+  std::atomic<bool> ready{false};     // the thread no longer reads the memory of the title
+};
+
 struct TextureManagerData {
   struct PooledTexture {
     std::unique_ptr<HostTexture> texture;
@@ -60,6 +80,16 @@ struct TextureManagerData {
   rex::log::OncePerKey<64> unsupported_formats;
   // The textures of title headers by the memory and the layout of their texels.
   std::unordered_multimap<std::array<u32, 6>, HostTexture*, TexelLayoutHash> textures_by_layout;
+  std::vector<std::shared_ptr<TitleLoad>> loads;  // one for each header and each layout
+  std::atomic<u32> reading_loads{0};
+  std::atomic<u32> loading_threads{0};  // in a load, without the renderer mutex
+
+  template <typename Predicate>
+  std::shared_ptr<TitleLoad> FindLoad(const Predicate& predicate) const {
+    const auto found =
+        std::ranges::find_if(loads, [&predicate](const auto& load) { return predicate(*load); });
+    return found != loads.end() ? *found : nullptr;
+  }
 
   void RemoveSurface(const HostTexture& surface) {
     std::erase(surfaces, &surface);
@@ -80,6 +110,34 @@ DataPtr<TextureManagerData> CreateTextureManagerData() {
 }
 
 namespace {
+
+// Counts a thread that released the renderer mutex for a load.
+class LoadingThread : public NonCopyable {
+ public:
+  explicit LoadingThread(std::atomic<u32>& count) : count_(count) { count_.fetch_add(1); }
+  ~LoadingThread() { count_.fetch_sub(1); }
+
+ private:
+  std::atomic<u32>& count_;
+};
+
+// Makes a load ready when it ends.
+class LoadReader : public NonCopyable {
+ public:
+  LoadReader(TitleLoad& load, std::atomic<u32>& count) : load_(load), count_(count) {
+    count_.fetch_add(1);
+  }
+  ~LoadReader() {
+    load_.ready.store(true, std::memory_order_release);
+    load_.ready.notify_all();
+    count_.fetch_sub(1);
+    count_.notify_all();
+  }
+
+ private:
+  TitleLoad& load_;
+  std::atomic<u32>& count_;
+};
 
 constexpr u32 kResourceTypeMask = 0xF;
 constexpr u32 kTypeTexture = 3;
@@ -348,52 +406,90 @@ void ExchangeRedAndBlue(std::span<u8> row, const nri::FormatProps& props) {
   }
 }
 
+enum class TexelSource : u8 { kTitle, kProject, kConverted };
+
+// Converts rows of texels to the format of a host texture.
+class TexelRowConverter {
+ public:
+  TexelRowConverter(const HostTexture& texture, u32 columns, xenos::Endian endian,
+                    TexelSource source)
+      : props_(nri::nriGetFormatProps(texture.format)),
+        title_format_(texture.title_format),
+        columns_(columns),
+        endian_(endian),
+        packed_(source == TexelSource::kTitle && IsPackedFormat(texture.title_format)),
+        // BGRA8 has the component order of the title.
+        reversed_(source == TexelSource::kTitle && texture.bgra &&
+                  texture.info.format != HostFormat::kBGRA8),
+        // The project can select another host format for a texture of the title.
+        half_floats_(source != TexelSource::kConverted && props_->isFloat &&
+                     props_->redBits == 16 && IsHalfFloatFormat(texture.title_format)) {
+    const size_t row_bytes = size_t{columns} * props_->stride;
+    if (packed_) {
+      title_row_.resize(size_t{columns} * GetBlockInfo(title_format_).bytes);
+    } else if (half_floats_) {
+      title_row_.resize(row_bytes);
+    }
+    if (reversed_) {
+      host_row_.resize(row_bytes);
+    }
+  }
+
+  bool IsCopy() const {
+    return endian_ == xenos::Endian::kNone && !packed_ && !reversed_ && !half_floats_;
+  }
+
+  void Convert(const u8* source, u8* output) {
+    u8* converted = reversed_ ? host_row_.data() : output;
+    if (packed_) {
+      rex::xenos::CopySwapBlock(endian_, title_row_.data(), source, title_row_.size());
+      ExpandTexels(GetTitleFormat(title_format_), title_row_.data(), converted, columns_);
+    } else if (half_floats_) {
+      rex::xenos::CopySwapBlock(endian_, title_row_.data(), source, title_row_.size());
+      ClampHalfFloats(title_row_);
+      std::memcpy(converted, title_row_.data(), title_row_.size());
+    } else {
+      rex::xenos::CopySwapBlock(endian_, converted, source, size_t{columns_} * props_->stride);
+    }
+    if (reversed_) {
+      ExchangeRedAndBlue(host_row_, *props_);
+      std::memcpy(output, host_row_.data(), host_row_.size());
+    }
+  }
+
+ private:
+  const nri::FormatProps* props_;
+  u32 title_format_;
+  u32 columns_;
+  xenos::Endian endian_;
+  bool packed_;
+  bool reversed_;
+  bool half_floats_;
+  std::vector<u8> title_row_;
+  std::vector<u8> host_row_;
+};
+
 bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& texture, u32 level,
                        u32 layer, const u8* data, u32 row_pitch, u32 slice_pitch,
-                       xenos::Endian endian, bool title_data) {
+                       xenos::Endian endian, TexelSource source) {
   const nri::FormatProps* props = nri::nriGetFormatProps(texture.format);
   const u32 width = GetLevelSize(texture.info.width, level);
   const u32 height = GetLevelSize(texture.info.height, level);
   const u32 slices = IsVolume(texture.info) ? GetLevelSize(texture.info.depth, level) : 1;
   const u32 columns = (width + props->blockWidth - 1) / props->blockWidth;
   const u32 rows = (height + props->blockHeight - 1) / props->blockHeight;
-  const u32 row_bytes = columns * props->stride;
-  const u32 staged_row = rex::RoundUpPow2(row_bytes, kUploadRowAlignment);
+  const u32 staged_row = rex::RoundUpPow2(columns * props->stride, kUploadRowAlignment);
   const u32 staged_slice = rex::RoundUpPow2(staged_row * rows, kUploadPlacementAlignment);
   const UploadAllocation upload = frames.Allocate(staged_slice * slices, kUploadPlacementAlignment);
   if (upload.memory == nullptr) {
     REXGPU_WARN_FIRST(8, "No upload memory for a texture of {} by {}", width, height);
     return false;
   }
-  const bool packed = title_data && IsPackedFormat(texture.title_format);
-  // BGRA8 has the component order of the title.
-  const bool reversed = title_data && texture.bgra && texture.info.format != HostFormat::kBGRA8;
-  // The project can select another host format for a texture of the title.
-  const bool half_floats =
-      props->isFloat && props->redBits == 16 && IsHalfFloatFormat(texture.title_format);
-  std::vector<u8> title_row(packed ? size_t{columns} * GetBlockInfo(texture.title_format).bytes
-                            : half_floats ? size_t{row_bytes}
-                                          : size_t{0});
-  std::vector<u8> host_row(reversed ? size_t{row_bytes} : size_t{0});
+  TexelRowConverter converter(texture, columns, endian, source);
   for (u32 z = 0; z < slices; ++z) {
     for (u32 y = 0; y < rows; ++y) {
-      u8* staged = upload.memory + size_t{z} * staged_slice + size_t{y} * staged_row;
-      u8* output = reversed ? host_row.data() : staged;
-      const u8* source = data + size_t{z} * slice_pitch + size_t{y} * row_pitch;
-      if (packed) {
-        rex::xenos::CopySwapBlock(endian, title_row.data(), source, title_row.size());
-        ExpandTexels(GetTitleFormat(texture.title_format), title_row.data(), output, columns);
-      } else if (half_floats) {
-        rex::xenos::CopySwapBlock(endian, title_row.data(), source, title_row.size());
-        ClampHalfFloats(title_row);
-        std::memcpy(output, title_row.data(), title_row.size());
-      } else {
-        rex::xenos::CopySwapBlock(endian, output, source, row_bytes);
-      }
-      if (reversed) {
-        ExchangeRedAndBlue(host_row, *props);
-        std::memcpy(staged, host_row.data(), host_row.size());
-      }
+      converter.Convert(data + size_t{z} * slice_pitch + size_t{y} * row_pitch,
+                        upload.memory + size_t{z} * staged_slice + size_t{y} * staged_row);
     }
   }
   list.Transition(texture, kStateCopyDestination);
@@ -448,50 +544,58 @@ struct TexelLayout {
   u32 packed_z = 0;
 };
 
-// Copies the blocks of a level to rows without padding. Bytes that a swap moves from one texel to
-// another are swapped here, and the caller swaps all others.
-void CopyTexels(std::span<const std::byte> memory, const TexelLayout& layout, u32 columns, u32 rows,
-                u32 slices, u32 texel_bytes, xenos::Endian endian, std::vector<u8>& output) {
+// Copies rows of blocks of one slice to rows without padding. Bytes that a swap moves from one
+// texel to another are swapped here, and the caller swaps all others. A block outside of the memory
+// leaves its output unchanged.
+void CopyTexelRows(std::span<const std::byte> memory, const TexelLayout& layout, u32 columns,
+                   u32 first_row, u32 rows, u32 slice, u32 texel_bytes, xenos::Endian endian,
+                   u8* out) {
   const u32 log2 = rex::log2_floor(texel_bytes);
   const u32 pitch = layout.row_pitch / texel_bytes;
   const bool swaps = SwapsAcrossTexels(texel_bytes, endian);
   const u32 swap_mask = GetSwapMask(endian);
-  output.assign(size_t{columns} * rows * slices * texel_bytes, 0);
-  u8* out = output.data();
-  for (u32 z = 0; z < slices; ++z) {
-    for (u32 y = 0; y < rows; ++y) {
-      const i32 by = static_cast<i32>(y + layout.packed_y);
-      const i32 bz = static_cast<i32>(z + layout.packed_z);
-      const auto get_offset = [&](u32 bx) -> i64 {
-        if (!layout.tiled) {
-          return (i64{bz} * layout.slice_rows + by) * layout.row_pitch + i64{bx} * texel_bytes;
-        }
-        if (layout.volume) {
-          return rex::xenos::GetTiledOffset3D(static_cast<i32>(bx), by, bz, pitch,
-                                              layout.slice_rows, log2);
-        }
-        return rex::xenos::GetTiledOffset2D(static_cast<i32>(bx), by, pitch, log2);
-      };
-      if (layout.tiled && !swaps && std::has_single_bit(texel_bytes)) {
-        rex::xenos::CopyTiledRow(memory, layout.packed_x, columns, log2, out, get_offset);
-        out += size_t{columns} * texel_bytes;
+  const i32 bz = static_cast<i32>(slice + layout.packed_z);
+  for (u32 y = first_row; y < first_row + rows; ++y) {
+    const i32 by = static_cast<i32>(y + layout.packed_y);
+    const auto get_offset = [&](u32 bx) -> i64 {
+      if (!layout.tiled) {
+        return (i64{bz} * layout.slice_rows + by) * layout.row_pitch + i64{bx} * texel_bytes;
+      }
+      if (layout.volume) {
+        return rex::xenos::GetTiledOffset3D(static_cast<i32>(bx), by, bz, pitch, layout.slice_rows,
+                                            log2);
+      }
+      return rex::xenos::GetTiledOffset2D(static_cast<i32>(bx), by, pitch, log2);
+    };
+    if (layout.tiled && !swaps && std::has_single_bit(texel_bytes)) {
+      rex::xenos::CopyTiledRow(memory, layout.packed_x, columns, log2, out, get_offset);
+      out += size_t{columns} * texel_bytes;
+      continue;
+    }
+    for (u32 x = 0; x < columns; ++x, out += texel_bytes) {
+      const i64 offset = get_offset(x + layout.packed_x);
+      if (offset < 0 || static_cast<u64>(offset) + texel_bytes > memory.size()) {
         continue;
       }
-      for (u32 x = 0; x < columns; ++x, out += texel_bytes) {
-        const i64 offset = get_offset(x + layout.packed_x);
-        if (offset < 0 || static_cast<u64>(offset) + texel_bytes > memory.size()) {
-          continue;
-        }
-        if (!swaps) {
-          std::memcpy(out, memory.data() + offset, texel_bytes);
-          continue;
-        }
-        for (u32 i = 0; i < texel_bytes; ++i) {
-          const size_t source = (static_cast<size_t>(offset) + i) ^ swap_mask;
-          out[i] = source < memory.size() ? std::to_integer<u8>(memory[source]) : u8{0};
-        }
+      if (!swaps) {
+        std::memcpy(out, memory.data() + offset, texel_bytes);
+        continue;
+      }
+      for (u32 i = 0; i < texel_bytes; ++i) {
+        const size_t source = (static_cast<size_t>(offset) + i) ^ swap_mask;
+        out[i] = source < memory.size() ? std::to_integer<u8>(memory[source]) : u8{0};
       }
     }
+  }
+}
+
+void CopyTexels(std::span<const std::byte> memory, const TexelLayout& layout, u32 columns, u32 rows,
+                u32 slices, u32 texel_bytes, xenos::Endian endian, std::vector<u8>& output) {
+  const size_t slice_bytes = size_t{columns} * rows * texel_bytes;
+  output.assign(slice_bytes * slices, 0);
+  for (u32 z = 0; z < slices; ++z) {
+    CopyTexelRows(memory, layout, columns, 0, rows, z, texel_bytes, endian,
+                  output.data() + z * slice_bytes);
   }
 }
 
@@ -975,29 +1079,32 @@ u64 GetTitleMemoryHash(const kernel::GuestMemory& memory, const HostTexture& tex
   return XXH3_64bits(words.data(), sizeof(words));
 }
 
-// Reads the levels from `first` to the one before `end`.
-void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestMemory& memory,
-                      HostTexture& texture, u32 first, u32 end) {
+// One layer of a level in the memory of the title.
+struct TitleLevel {
+  u32 level = 0;
+  u32 layer = 0;
+  u32 columns = 0;
+  u32 rows = 0;
+  u32 slices = 0;
+  u32 texel_bytes = 0;
+  xenos::Endian endian = xenos::Endian::kNone;
+  xenos::Endian row_endian = xenos::Endian::kNone;  // the swap that CopyTexelRows leaves
+  TexelLayout layout;
+  std::span<const std::byte> memory;
+};
+
+// Visits the levels from `first` to the one before `end` until the visitor returns false. True when
+// it visited all of them.
+template <typename Visitor>
+bool VisitTitleLevels(const kernel::GuestMemory& memory, const HostTexture& texture, u32 first,
+                      u32 end, const Visitor& visitor) {
   const auto fetch = std::bit_cast<xenos::TextureFetch>(texture.fetch);
-  if (IsDepth(texture.info.format)) {
-    REXGPU_WARN_FIRST(1, "Reading a depth texture from memory is not supported");
-    return;
-  }
   const TextureBlockInfo blocks = GetBlockInfo(texture.title_format);
-  if (!CanUploadTitleData(texture.title_format, texture.format)) {
-    REXGPU_WARN_FIRST(4, "Reading texture format {} from memory is not supported",
-                      static_cast<u32>(fetch.format));
-    return;
-  }
-  texture.linear_content = false;
   const HostTextureInfo& info = texture.info;
   const bool volume = IsVolume(info);
   const u32 layers = GetLayerCount(info);
   const TitleMemoryLayout title = GetTitleMemoryLayout(texture);
   const rex::xenos::GuestTextureLayout& layout = title.levels;
-  const xenos::Endian upload_endian =
-      SwapsAcrossTexels(blocks.bytes, fetch.endianness) ? xenos::Endian::kNone : fetch.endianness;
-  std::vector<u8> linear;
   for (u32 level = first; level < std::min(end, info.levels); ++level) {
     const u32 stored = std::min(level, layout.packed_level);
     const auto& source = level == 0 ? layout.base : layout.mips[stored];
@@ -1006,17 +1113,25 @@ void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestM
       continue;
     }
     const u32 address = start + (level == 0 ? 0 : layout.mip_offsets_bytes[stored]);
-    TexelLayout texels{.row_pitch = source.row_pitch_bytes,
-                       .slice_rows = source.z_layer_stride_block_rows,
-                       .tiled = fetch.tiled != 0,
-                       .volume = volume};
+    TitleLevel visited{
+        .level = level,
+        .columns = (GetLevelSize(info.width, level) + blocks.width - 1) / blocks.width,
+        .rows = (GetLevelSize(info.height, level) + blocks.height - 1) / blocks.height,
+        .slices = volume ? GetLevelSize(info.depth, level) : 1,
+        .texel_bytes = blocks.bytes,
+        .endian = fetch.endianness,
+        .row_endian = SwapsAcrossTexels(blocks.bytes, fetch.endianness) ? xenos::Endian::kNone
+                                                                        : fetch.endianness,
+        .layout = {.row_pitch = source.row_pitch_bytes,
+                   .slice_rows = source.z_layer_stride_block_rows,
+                   .tiled = fetch.tiled != 0,
+                   .volume = volume},
+        .memory = {}};
     if (level >= layout.packed_level) {
       rex::xenos::GetPackedMipOffset(info.width, info.height, volume ? info.depth : 1, fetch.format,
-                                     level, texels.packed_x, texels.packed_y, texels.packed_z);
+                                     level, visited.layout.packed_x, visited.layout.packed_y,
+                                     visited.layout.packed_z);
     }
-    const u32 columns = (GetLevelSize(info.width, level) + blocks.width - 1) / blocks.width;
-    const u32 rows = (GetLevelSize(info.height, level) + blocks.height - 1) / blocks.height;
-    const u32 slices = volume ? GetLevelSize(info.depth, level) : 1;
     for (u32 layer = 0; layer < layers; ++layer) {
       const auto span = memory.GetReadOnlySpan(
           address + layer * source.array_layer_stride_bytes,
@@ -1025,14 +1140,126 @@ void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestM
         REXGPU_WARN_FIRST(8, "The memory of a texture at {:08X} is not readable", address);
         continue;
       }
-      CopyTexels(*span, texels, columns, rows, slices, blocks.bytes, fetch.endianness, linear);
-      UploadSubresource(list, frames, texture, level, layer, linear.data(), columns * blocks.bytes,
-                        columns * blocks.bytes * rows, upload_endian, true);
+      visited.layer = layer;
+      visited.memory = *span;
+      if (!visitor(visited)) {
+        return false;
+      }
     }
+  }
+  return true;
+}
+
+// Reads the levels from `first` to the one before `end`.
+void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestMemory& memory,
+                      HostTexture& texture, u32 first, u32 end) {
+  if (IsDepth(texture.info.format)) {
+    REXGPU_WARN_FIRST(1, "Reading a depth texture from memory is not supported");
+    return;
+  }
+  if (!CanUploadTitleData(texture.title_format, texture.format)) {
+    REXGPU_WARN_FIRST(4, "Reading texture format {} from memory is not supported",
+                      static_cast<u32>(GetTitleFormat(texture.title_format)));
+    return;
+  }
+  texture.linear_content = false;
+  std::vector<u8> linear;
+  std::ignore = VisitTitleLevels(memory, texture, first, end, [&](const TitleLevel& source) {
+    CopyTexels(source.memory, source.layout, source.columns, source.rows, source.slices,
+               source.texel_bytes, source.endian, linear);
+    const u32 row_pitch = source.columns * source.texel_bytes;
+    UploadSubresource(list, frames, texture, source.level, source.layer, linear.data(), row_pitch,
+                      row_pitch * source.rows, source.row_endian, TexelSource::kTitle);
+    return true;
+  });
+  if (!texture.content_undefined) {
+    list.Transition(texture, kStateShaderRead);
+  }
+}
+
+// Reads the levels of a load into its own memory. False when it was canceled.
+template <typename IsCanceled>
+bool ReadTitleLevels(const kernel::GuestMemory& memory, TitleLoad& load,
+                     const IsCanceled& is_canceled) {
+  if (is_canceled()) {
+    return false;
+  }
+  const HostTexture& texture = load.texture;
+  const u32 host_bytes = nri::nriGetFormatProps(texture.format)->stride;
+  std::vector<u8> batch;
+  return VisitTitleLevels(
+      memory, texture, texture.first_level, texture.info.levels, [&](const TitleLevel& source) {
+        TexelRowConverter converter(texture, source.columns, source.row_endian,
+                                    TexelSource::kTitle);
+        const u32 title_pitch = source.columns * source.texel_bytes;
+        const u32 row_pitch = source.columns * host_bytes;
+        TitleLoad::Level& level = load.levels.emplace_back(TitleLoad::Level{
+            .level = source.level,
+            .layer = source.layer,
+            .row_pitch = row_pitch,
+            .slice_pitch = row_pitch * source.rows,
+            .texels = std::vector<u8>(size_t{row_pitch} * source.rows * source.slices)});
+        u8* output = level.texels.data();
+        for (u32 z = 0; z < source.slices; ++z) {
+          for (u32 first = 0; first < source.rows; first += xenos::kTextureTileWidthHeight) {
+            if (is_canceled()) {
+              return false;
+            }
+            const u32 rows = std::min(source.rows - first, xenos::kTextureTileWidthHeight);
+            if (converter.IsCopy()) {
+              CopyTexelRows(source.memory, source.layout, source.columns, first, rows, z,
+                            source.texel_bytes, source.endian, output);
+              output += size_t{rows} * row_pitch;
+              continue;
+            }
+            batch.assign(size_t{rows} * title_pitch, 0);
+            CopyTexelRows(source.memory, source.layout, source.columns, first, rows, z,
+                          source.texel_bytes, source.endian, batch.data());
+            for (u32 row = 0; row < rows; ++row, output += row_pitch) {
+              converter.Convert(batch.data() + size_t{row} * title_pitch, output);
+            }
+          }
+        }
+        return true;
+      });
+}
+
+// Uploads the levels of a load and frees their memory.
+void UploadLoadedLevels(CommandList& list, FrameRing& frames, HostTexture& texture,
+                        TitleLoad& load) {
+  for (TitleLoad::Level& level : load.levels) {
+    UploadSubresource(list, frames, texture, level.level, level.layer, level.texels.data(),
+                      level.row_pitch, level.slice_pitch, xenos::Endian::kNone,
+                      TexelSource::kConverted);
+    level.texels = std::vector<u8>();
   }
   if (!texture.content_undefined) {
     list.Transition(texture, kStateShaderRead);
   }
+}
+
+// None for an address without the header of a texture.
+std::optional<xenos::TextureFetch> LoadTitleFetch(const kernel::GuestMemory& memory, u32 address) {
+  const auto header = memory.Load<kernel::xd3d::TextureHeader>(address);
+  if (!header || (header->resource.common & kResourceTypeMask) != kTypeTexture) {
+    return std::nullopt;
+  }
+  return ReadFetch(*header);
+}
+
+void SetTitleHeader(HostTexture& texture, u32 address, const xenos::TextureFetch& fetch,
+                    const HostTextureInfo& info, u32 title_format, bool bgra) {
+  texture.info = info;
+  texture.format = GetNRIFormat(info.format);
+  texture.title_address = address;
+  texture.title_width = info.width;
+  texture.title_height = info.height;
+  texture.title_format = title_format;
+  texture.bgra = bgra;
+  texture.volume = IsVolume(info);
+  texture.from_title_header = true;
+  texture.fetch = std::bit_cast<std::array<u32, 6>>(fetch);
+  texture.first_level = GetFirstLevel(fetch);
 }
 
 template <typename Render>
@@ -1174,6 +1401,7 @@ bool TextureManager::Impl::RemoveSharingHeader(HostTexture& header) const {
 }
 
 void TextureManager::Impl::Destroy(HostTexture& texture) {
+  CancelLoad(texture.title_address);
   if (RemoveSharingHeader(texture)) {
     return;
   }
@@ -1342,6 +1570,8 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
             texture.title_address);
     if (HostTexture* parent = render.FindTexture(header->surface_info)) {
       Unlock(*parent, base_address, mips);
+    } else {
+      ReloadSharedTextures(header->surface_info);
     }
     return;
   }
@@ -1420,11 +1650,11 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
             source, columns, rows, slices, blocks.bytes, endian, texels);
         UploadSubresource(*list, render.frames, texture, level, layer, texels.data(),
                           columns * blocks.bytes, columns * blocks.bytes * rows, copied_endian,
-                          true);
+                          TexelSource::kTitle);
         continue;
       }
       UploadSubresource(*list, render.frames, texture, level, layer, memory + layout.offset,
-                        layout.row_pitch, layout.slice_pitch, endian, true);
+                        layout.row_pitch, layout.slice_pitch, endian, TexelSource::kTitle);
     }
   }
   list->Transition(texture, kStateShaderRead);
@@ -1843,7 +2073,7 @@ void TextureManager::Impl::ClearUndefinedVolume(HostTexture& volume) const {
   const std::vector<u8> zeros(size_t{volume.info.width} * props->stride);
   for (u32 level = 0; level < volume.info.levels; ++level) {
     UploadSubresource(*list, render.frames, volume, level, 0, zeros.data(), 0, 0,
-                      xenos::Endian::kNone, false);
+                      xenos::Endian::kNone, TexelSource::kProject);
   }
 }
 
@@ -1959,6 +2189,7 @@ bool TextureManager::Impl::LoadTitleLevels(HostTexture& texture, u32 first, u32 
 }
 
 void TextureManager::Impl::LoadTitleMemory(HostTexture& texture) {
+  MarkLoadsOutdated(GetTexelLayout(texture));
   const bool readable =
       !IsDepth(texture.info.format) &&
       CanUploadTitleData(texture.title_format, GetNRIFormat(GetDefaultHostFormat(texture)));
@@ -1982,23 +2213,23 @@ void TextureManager::Impl::LoadTitleMemory(HostTexture& texture) {
 }
 
 void TextureManager::Impl::ReloadSharedTextures(u32 address) {
-  if (textures->textures_by_layout.empty()) {
+  if (textures->textures_by_layout.empty() && textures->loads.empty()) {
     return;
   }
-  const auto header =
-      owner.GetRenderDevice().GetMemory().Load<kernel::xd3d::TextureHeader>(address);
-  if (!header || (header->resource.common & kResourceTypeMask) != kTypeTexture) {
+  const std::optional<xenos::TextureFetch> fetch =
+      LoadTitleFetch(owner.GetRenderDevice().GetMemory(), address);
+  if (!fetch) {
     return;
   }
-  const xenos::TextureFetch fetch = ReadFetch(*header);
   HostTextureInfo info;
   u32 title_format = 0;
   bool bgra = false;
-  if (!GetTextureInfoFromFetch(fetch, info, title_format, bgra)) {
+  if (!GetTextureInfoFromFetch(*fetch, info, title_format, bgra)) {
     return;
   }
-  const auto [first, last] =
-      textures->textures_by_layout.equal_range(GetTexelLayout(fetch, info.levels));
+  const std::array<u32, 6> layout = GetTexelLayout(*fetch, info.levels);
+  MarkLoadsOutdated(layout);
+  const auto [first, last] = textures->textures_by_layout.equal_range(layout);
   for (auto entry = first; entry != last; ++entry) {
     if (HasHostContent(*entry->second)) {
       LoadTitleMemory(*entry->second);
@@ -2006,19 +2237,25 @@ void TextureManager::Impl::ReloadSharedTextures(u32 address) {
   }
 }
 
-HostTexture* TextureManager::Impl::ShareTitleTexture(u32 address, const xenos::TextureFetch& fetch,
-                                                     const std::array<u32, 6>& layout,
-                                                     u32 title_format) {
+HostTexture* TextureManager::Impl::FindSharedTexture(const std::array<u32, 6>& layout,
+                                                     u32 title_format) const {
   const auto [first, last] = textures->textures_by_layout.equal_range(layout);
   const auto found = std::ranges::find_if(first, last, [title_format](const auto& entry) {
     return entry.second->texture != nullptr &&
            !(entry.second->bgra && NeedsSignedView(title_format));
   });
-  if (found == last) {
+  return found != last ? found->second : nullptr;
+}
+
+HostTexture* TextureManager::Impl::ShareTitleTexture(u32 address, const xenos::TextureFetch& fetch,
+                                                     const std::array<u32, 6>& layout,
+                                                     u32 title_format) {
+  HostTexture* const found = FindSharedTexture(layout, title_format);
+  if (found == nullptr) {
     return nullptr;
   }
   auto& render = owner.GetRenderDevice().GetImpl();
-  HostTexture& texture = *found->second;
+  HostTexture& texture = *found;
   // The title can free a header and its texels without a call.
   const auto is_live = [&](const HostTexture& header) {
     const auto title_header =
@@ -2051,6 +2288,170 @@ HostTexture* TextureManager::Impl::ShareTitleTexture(u32 address, const xenos::T
   SetViewFields(render.host, texture, title_format);
   render.texture_generation.fetch_add(1, std::memory_order_relaxed);
   return &texture;
+}
+
+HostTexture* TextureManager::Impl::CreateTitleTexture(u32 address, const xenos::TextureFetch& fetch,
+                                                      TitleLoad* load) {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  HostTextureInfo info;
+  u32 title_format = 0;
+  bool bgra = false;
+  if (!GetTextureInfoFromFetch(fetch, info, title_format, bgra)) {
+    if (title_format != 0) {
+      REXGPU_WARN_ONCE(textures->unsupported_formats, title_format & kFormatMask,
+                       "texture format {} (0x{:08X}) is not supported", title_format & kFormatMask,
+                       title_format);
+    }
+    return nullptr;
+  }
+  const std::array<u32, 6> layout = GetTexelLayout(fetch, info.levels);
+  if (const std::shared_ptr<TitleLoad> other = textures->FindLoad(
+          [&layout](const TitleLoad& entry) { return entry.layout == layout; })) {
+    other->ready.wait(false, std::memory_order_acquire);
+    FinishLoad(other);
+  }
+  CommandList* list = render.GetCommandList();
+  if (list == nullptr) {
+    return nullptr;
+  }
+  if (HostTexture* shared = ShareTitleTexture(address, fetch, layout, title_format)) {
+    return shared;
+  }
+  auto texture = std::make_unique<HostTexture>();
+  SetTitleHeader(*texture, address, fetch, info, title_format, bgra);
+  if (!CreateHostResources(render.host, *texture, "title texture")) {
+    DestroyHostResources(render.frames, *texture);
+    return nullptr;
+  }
+  {
+    REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
+    if (load != nullptr) {
+      UploadLoadedLevels(*list, render.frames, *texture, *load);
+    } else {
+      LoadTitleTexture(*list, render.frames, render.owner.GetMemory(), *texture,
+                       texture->first_level, info.levels);
+    }
+  }
+  HostTexture* result = texture.get();
+  textures->textures_by_layout.emplace(layout, result);
+  {
+    std::unique_lock registry(render.registry_mutex);
+    render.textures[address] = std::move(texture);
+  }
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  return result;
+}
+
+HostTexture* TextureManager::Impl::LoadTexture(u32 address, std::unique_lock<RendererMutex>& lock) {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  TextureManagerData& data = *textures;
+  const kernel::GuestMemory& memory = render.owner.GetMemory();
+  const bool outermost = render.mutex.GetDepth() == 1;
+  std::shared_ptr<TitleLoad> load = data.FindLoad(
+      [address](const TitleLoad& entry) { return entry.texture.title_address == address; });
+  const bool starts = load == nullptr;
+  if (starts) {
+    const std::optional<xenos::TextureFetch> fetch = LoadTitleFetch(memory, address);
+    if (!fetch) {
+      return nullptr;
+    }
+    load = outermost ? StartLoad(address, *fetch) : nullptr;
+    if (load == nullptr) {
+      return CreateTitleTexture(address, *fetch);
+    }
+  }
+  if (outermost) {
+    const LoadingThread thread(data.loading_threads);
+    lock.unlock();
+    if (starts) {
+      const LoadReader reader(*load, data.reading_loads);
+      load->complete = ReadTitleLevels(memory, *load, [&load, &render] {
+        return load->canceled.load(std::memory_order_relaxed) || render.frames.AreListsDisabled();
+      });
+    } else {
+      load->ready.wait(false, std::memory_order_acquire);
+    }
+    lock.lock();
+  } else {
+    load->ready.wait(false, std::memory_order_acquire);
+  }
+  // The title can have freed the header of a canceled load.
+  if (load->canceled.load(std::memory_order_relaxed) || !render.IsRunning() ||
+      render.frames.AreListsDisabled()) {
+    return nullptr;
+  }
+  FinishLoad(load);
+  return render.FindTexture(address) != nullptr ? owner.TextureManager::GetHostTexture(address)
+                                                : nullptr;
+}
+
+std::shared_ptr<TitleLoad> TextureManager::Impl::StartLoad(u32 address,
+                                                           const xenos::TextureFetch& fetch) const {
+  HostTextureInfo info;
+  u32 title_format = 0;
+  bool bgra = false;
+  if (!GetTextureInfoFromFetch(fetch, info, title_format, bgra) || IsDepth(info.format) ||
+      !CanUploadTitleData(title_format, GetNRIFormat(info.format)) ||
+      owner.GetRenderDevice().GetImpl().GetCommandList() == nullptr) {
+    return nullptr;
+  }
+  const std::array<u32, 6> layout = GetTexelLayout(fetch, info.levels);
+  if (FindSharedTexture(layout, title_format) != nullptr ||
+      textures->FindLoad([&layout](const TitleLoad& entry) { return entry.layout == layout; })) {
+    return nullptr;
+  }
+  auto load = std::make_shared<TitleLoad>();
+  SetTitleHeader(load->texture, address, fetch, info, title_format, bgra);
+  load->layout = layout;
+  textures->loads.push_back(load);
+  return load;
+}
+
+void TextureManager::Impl::FinishLoad(const std::shared_ptr<TitleLoad>& load) {
+  if (std::erase(textures->loads, load) == 0) {
+    return;
+  }
+  auto& render = owner.GetRenderDevice().GetImpl();
+  const u32 address = load->texture.title_address;
+  if (render.FindTexture(address) != nullptr) {
+    return;
+  }
+  const std::optional<xenos::TextureFetch> fetch =
+      LoadTitleFetch(render.owner.GetMemory(), address);
+  if (!fetch) {
+    return;
+  }
+  const bool current = load->complete && !load->outdated &&
+                       std::bit_cast<std::array<u32, 6>>(*fetch) == load->texture.fetch;
+  CreateTitleTexture(address, *fetch, current ? load.get() : nullptr);
+}
+
+void TextureManager::Impl::CancelLoad(u32 address) const {
+  const std::shared_ptr<TitleLoad> load = textures->FindLoad(
+      [address](const TitleLoad& entry) { return entry.texture.title_address == address; });
+  if (load == nullptr) {
+    return;
+  }
+  load->canceled.store(true, std::memory_order_relaxed);
+  load->ready.wait(false, std::memory_order_acquire);
+  std::erase(textures->loads, load);
+}
+
+void TextureManager::Impl::MarkLoadsOutdated(const std::array<u32, 6>& layout) const {
+  for (const std::shared_ptr<TitleLoad>& load : textures->loads) {
+    load->outdated |= load->layout == layout;
+  }
+}
+
+void TextureManager::Impl::WaitForLoadReads() const {
+  const std::atomic<u32>& reading_loads = textures->reading_loads;
+  for (u32 count = reading_loads.load(); count != 0; count = reading_loads.load()) {
+    reading_loads.wait(count);
+  }
+}
+
+bool TextureManager::Impl::HasLoadingThreads() const {
+  return textures->loading_threads.load() != 0;
 }
 
 void TextureManager::Impl::MakeRenderTarget(HostTexture& texture, bool bgra) {
@@ -2115,7 +2516,7 @@ TextureManager::~TextureManager() = default;
 
 HostTexture* TextureManager::GetHostTexture(u32 address) {
   auto& render = GetRenderDevice().GetImpl();
-  std::lock_guard lock(render.mutex);
+  std::unique_lock lock(render.mutex);
   if (address == 0 || !render.IsRunning()) {
     return nullptr;
   }
@@ -2159,59 +2560,7 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
     return created;
   }
 
-  const auto header = GetDevice().GetMemory().Load<kernel::xd3d::TextureHeader>(address);
-  if (!header || (header->resource.common & kResourceTypeMask) != kTypeTexture) {
-    return nullptr;
-  }
-  const xenos::TextureFetch fetch = ReadFetch(*header);
-  HostTextureInfo info;
-  u32 title_format = 0;
-  bool bgra = false;
-  if (!GetTextureInfoFromFetch(fetch, info, title_format, bgra)) {
-    if (title_format != 0) {
-      REXGPU_WARN_ONCE(impl.textures->unsupported_formats, title_format & kFormatMask,
-                       "texture format {} (0x{:08X}) is not supported", title_format & kFormatMask,
-                       title_format);
-    }
-    return nullptr;
-  }
-  CommandList* list = render.GetCommandList();
-  if (list == nullptr) {
-    return nullptr;
-  }
-  const std::array<u32, 6> layout = GetTexelLayout(fetch, info.levels);
-  if (HostTexture* shared = impl.ShareTitleTexture(address, fetch, layout, title_format)) {
-    return shared;
-  }
-  auto texture = std::make_unique<HostTexture>();
-  texture->info = info;
-  texture->format = GetNRIFormat(info.format);
-  texture->title_address = address;
-  texture->title_width = info.width;
-  texture->title_height = info.height;
-  texture->title_format = title_format;
-  texture->bgra = bgra;
-  texture->volume = IsVolume(info);
-  texture->from_title_header = true;
-  texture->fetch = std::bit_cast<std::array<u32, 6>>(fetch);
-  texture->first_level = GetFirstLevel(fetch);
-  if (!CreateHostResources(render.host, *texture, "title texture")) {
-    DestroyHostResources(render.frames, *texture);
-    return nullptr;
-  }
-  {
-    REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
-    LoadTitleTexture(*list, render.frames, GetDevice().GetMemory(), *texture, texture->first_level,
-                     info.levels);
-  }
-  HostTexture* result = texture.get();
-  impl.textures->textures_by_layout.emplace(layout, result);
-  {
-    std::unique_lock registry(render.registry_mutex);
-    render.textures[address] = std::move(texture);
-  }
-  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
-  return result;
+  return impl.LoadTexture(address, lock);
 }
 
 HostTexture* TextureManager::CreateHostTexture(std::string_view name, const HostTextureInfo& info) {
@@ -2272,7 +2621,7 @@ void TextureManager::WriteHostTexture(HostTexture& texture, u32 level, u32 layer
   REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
   if (UploadSubresource(*list, render.frames, texture, level, layer,
                         reinterpret_cast<const u8*>(data.data()), row_pitch, row_pitch * rows,
-                        xenos::Endian::kNone, false)) {
+                        xenos::Endian::kNone, TexelSource::kProject)) {
     GetImpl().SetLastWritten(texture);
     list->Transition(texture, kStateShaderRead);
     render.texture_generation.fetch_add(1, std::memory_order_relaxed);
@@ -2404,6 +2753,7 @@ void TextureManager::RefreshTexture(u32 address) {
 void TextureManager::EvictTexture(u32 address) {
   auto& render = GetRenderDevice().GetImpl();
   std::lock_guard lock(render.mutex);
+  GetImpl().CancelLoad(address);
   if (!render.IsRunning()) {
     return;
   }
@@ -3016,6 +3366,7 @@ void TextureManager::OnDetachTitle() {
     Impl& impl = GetImpl();
     impl.textures->surfaces.clear();
     impl.textures->textures_by_layout.clear();
+    impl.textures->loads.clear();
     if (render.host.IsCreated()) {
       for (const auto& [address, texture] : render.textures) {
         DestroyHostResources(render.frames, *texture);

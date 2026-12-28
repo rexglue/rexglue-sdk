@@ -730,6 +730,20 @@ class ScalingRenderDevice final : public xd3d::RenderDevice {
   ScalingTextureManager* texture_manager = nullptr;
 };
 
+class ForwardingTextureManager final : public xd3d::TextureManager {
+ public:
+  using TextureManager::TextureManager;
+
+  xd3d::HostTexture* GetHostTexture(rex::u32 address) override {
+    return TextureManager::GetHostTexture(address);
+  }
+};
+
+class ForwardingRenderDevice final : public xd3d::RenderDevice {
+ public:
+  ForwardingRenderDevice() { SetTextureManager(std::make_unique<ForwardingTextureManager>(*this)); }
+};
+
 // Runs the function a test gives in place of each draw.
 class OverrideDrawManager final : public xd3d::DrawManager {
  public:
@@ -1363,12 +1377,12 @@ struct TitleTexture {
 
 constexpr rex::u32 kTitleTexelBytes = 0x8000;
 
-rex::u32 AllocateTitleTexels(xd3d::RenderDevice& device, rex::u8 value) {
+rex::u32 AllocateTitleTexels(xd3d::RenderDevice& device, rex::u8 value,
+                             rex::u32 size = kTitleTexelBytes) {
   const rex::Result<rex::u32> address =
-      device.GetMemory().Allocate(kTitleTexelBytes, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+      device.GetMemory().Allocate(size, 0x1000, rex::kernel::GuestProtect::kReadWrite);
   REQUIRE(address);
-  std::memset(device.GetMemory().GetView().TranslateVirtual<rex::u8*>(*address), value,
-              kTitleTexelBytes);
+  std::memset(device.GetMemory().GetView().TranslateVirtual<rex::u8*>(*address), value, size);
   return *address;
 }
 
@@ -1394,6 +1408,39 @@ void ChangeHeader(const TitleTexture& texture, const Change& change) {
   auto fetch = std::bit_cast<rex::xenos::TextureFetch>(words);
   change(fetch);
   std::ranges::copy(std::bit_cast<std::array<rex::u32, 6>>(fetch), texture.header->fetch);
+}
+
+constexpr rex::u32 kLargeSize = 2048;
+constexpr rex::u32 kLargeTexelBytes = kLargeSize * kLargeSize * 4;
+
+// A tiled texture whose load takes much longer than the start of a thread.
+TitleTexture CreateLargeTexture(xd3d::RenderDevice& device, rex::u32 texels) {
+  TitleTexture texture = CreateTitleTexture(device, texels);
+  ChangeHeader(texture, [](rex::xenos::TextureFetch& fetch) {
+    fetch.size_2d.width = kLargeSize - 1;
+    fetch.size_2d.height = kLargeSize - 1;
+    fetch.pitch = kLargeSize / 32;
+    fetch.tiled = 1;
+  });
+  texture.texels = {texture.texels.data(), kLargeTexelBytes};
+  return texture;
+}
+
+TitleTexture CreateLargeTexture(xd3d::RenderDevice& device, rex::u8 value) {
+  return CreateLargeTexture(device, AllocateTitleTexels(device, value, kLargeTexelBytes));
+}
+
+// Returns when the thread that loads the texture runs.
+std::future<xd3d::HostTexture*> StartTextureLoad(xd3d::RenderDevice& device, rex::u32 address) {
+  std::promise<void> started;
+  const std::future<void> running = started.get_future();
+  std::future<xd3d::HostTexture*> load =
+      std::async(std::launch::async, [&device, address, signal = std::move(started)]() mutable {
+        signal.set_value();
+        return device.GetTextureManager().GetHostTexture(address);
+      });
+  running.wait();
+  return load;
 }
 
 void WriteTexels(xd3d::RenderDevice& device, const TitleTexture& texture,
@@ -5647,6 +5694,199 @@ REX_TEST_CASE("a new XD3D title header reads the texels that the title wrote aft
     resolved.header->fetch[1] = moved.header->fetch[1];
     pixels = CountTexturePixels(device, CreateTitleTexture(device, texels));
     CHECK(pixels == kTargetPixels);
+  }
+}
+
+REX_TEST_CASE("threads that load the texels of one XD3D title texture share a host texture",
+              "[gpu]") {
+  ForwardingRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const rex::u32 texels = AllocateTitleTexels(device, 160, kLargeTexelBytes);
+  const TitleTexture first = CreateLargeTexture(device, texels);
+  const TitleTexture second = CreateLargeTexture(device, texels);
+  std::future<xd3d::HostTexture*> load = StartTextureLoad(device, first.address);
+  std::future<xd3d::HostTexture*> same_header = StartTextureLoad(device, first.address);
+  std::future<xd3d::HostTexture*> other_header = StartTextureLoad(device, second.address);
+  rex::u64 pixels = CountTexturePixels(device, first);
+  CHECK(pixels == kTargetPixels);
+  const xd3d::HostTexture* texture = load.get();
+  CHECK(texture != nullptr);
+  CHECK(same_header.get() == texture);
+  CHECK(other_header.get() == texture);
+  CHECK(device.GetTextureManager().GetHostTexture(first.address) == texture);
+  pixels = CountTexturePixels(device, second);
+  CHECK(pixels == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D title swaps while threads load its textures", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const std::array textures{CreateLargeTexture(device, rex::u8{160}),
+                            CreateLargeTexture(device, rex::u8{0}),
+                            CreateLargeTexture(device, rex::u8{160})};
+  std::vector<std::future<xd3d::HostTexture*>> loads;
+  loads.reserve(textures.size());
+  for (const TitleTexture& texture : textures) {
+    loads.push_back(StartTextureLoad(device, texture.address));
+  }
+  for (int i = 0; i < 6; ++i) {
+    Swap(device);
+  }
+  for (std::future<xd3d::HostTexture*>& load : loads) {
+    CHECK(load.get() != nullptr);
+  }
+  rex::u64 pixels = CountTexturePixels(device, textures[0]);
+  CHECK(pixels == kTargetPixels);
+  pixels = CountTexturePixels(device, textures[1]);
+  CHECK(pixels == 0);
+  pixels = CountTexturePixels(device, textures[2]);
+  CHECK(pixels == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D title removes a texture while a thread loads it", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const rex::u32 texels = AllocateTitleTexels(device, 0, kLargeTexelBytes);
+  const TitleTexture texture = CreateLargeTexture(device, texels);
+  const TitleTexture next = CreateLargeTexture(device, rex::u8{160});
+  // A read of the freed texels ends the test with an access violation.
+  SetRuntimeSetting("runtime.protect_on_release", "true");
+  std::future<xd3d::HostTexture*> load = StartTextureLoad(device, texture.address);
+  // A thread that starts after the removal finds no texture.
+  texture.header->resource.common = 0;
+  SECTION("evicted") {
+    device.GetTextureManager().EvictTexture(texture.address);
+  }
+  SECTION("destroyed") {
+    device.DestroyResource(texture.address);
+  }
+  const rex::Result<void> freed = device.GetMemory().Free(texels);
+  CHECK(freed);
+  std::ignore = load.get();
+  const rex::u64 pixels = CountTexturePixels(device, next);
+  CHECK(pixels == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D unlock during the load of a title texture shows the new texels", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const rex::u32 texels = AllocateTitleTexels(device, 0, kLargeTexelBytes);
+  const TitleTexture texture = CreateLargeTexture(device, texels);
+  std::future<xd3d::HostTexture*> load = StartTextureLoad(device, texture.address);
+  std::ranges::fill(texture.texels, rex::u8{160});
+  device.UnlockDeviceResource(texture.address, 0, 0);
+  CHECK(load.get() != nullptr);
+  const rex::u64 pixels = CountTexturePixels(device, texture);
+  CHECK(pixels == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D resolve during the load of a title texture stays", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const rex::u32 texels = AllocateTitleTexels(device, 0, kLargeTexelBytes);
+  const TitleTexture loaded = CreateLargeTexture(device, texels);
+  const TitleTexture other = CreateLargeTexture(device, texels);
+  const auto check_resolve = [&](const TitleTexture& resolved) {
+    ClearToGray(device);
+    std::future<xd3d::HostTexture*> load = StartTextureLoad(device, loaded.address);
+    ResolveTarget(device, resolved.address);
+    CHECK(load.get() != nullptr);
+    rex::u64 pixels = CountTexturePixels(device, loaded);
+    CHECK(pixels == kTargetPixels);
+    pixels = CountTexturePixels(device, other);
+    CHECK(pixels == kTargetPixels);
+  };
+  SECTION("through the header of the load") {
+    check_resolve(loaded);
+  }
+  SECTION("through another header") {
+    check_resolve(other);
+  }
+}
+
+REX_TEST_CASE("the XD3D renderer detaches while a thread loads a title texture", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const TitleTexture texture = CreateLargeTexture(device, rex::u8{160});
+  std::future<xd3d::HostTexture*> load = StartTextureLoad(device, texture.address);
+  renderer.Detach();
+  std::ignore = load.get();
+
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const rex::u64 pixels = CountTexturePixels(device, texture);
+  CHECK(pixels == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D title texture has the same texels from GetHostTexture and SetTexture",
+              "[gpu]") {
+  using rex::xenos::Endian;
+  using rex::xenos::TextureFormat;
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetEqualTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  for (const auto& [format, endian] :
+       {std::pair{TextureFormat::k_8_8_8_8, Endian::kNone},
+        std::pair{TextureFormat::k_8_8_8_8, Endian::k8in32},
+        std::pair{TextureFormat::k_5_6_5, Endian::k8in16},
+        std::pair{TextureFormat::k_5_6_5, Endian::k8in32},
+        std::pair{TextureFormat::k_10_11_11, Endian::k8in32},
+        std::pair{TextureFormat::k_16_16_16_16_FLOAT, Endian::k8in16},
+        std::pair{TextureFormat::k_DXT1, Endian::k8in16}}) {
+    for (const bool tiled : {false, true}) {
+      CAPTURE(static_cast<rex::u32>(format), static_cast<rex::u32>(endian), tiled);
+      const auto create_texture = [&](rex::u32 factor) {
+        const TitleTexture texture = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+        for (size_t i = 0; i < texture.texels.size(); ++i) {
+          texture.texels[i] = static_cast<rex::u8>((i * factor) >> 4);
+        }
+        ChangeHeader(texture, [&](rex::xenos::TextureFetch& fetch) {
+          fetch.format = format;
+          fetch.endianness = endian;
+          fetch.pitch = 4;
+          fetch.tiled = tiled ? 1 : 0;
+        });
+        return texture;
+      };
+      constexpr rex::u32 kFactor = 7919;
+      const TitleTexture loaded = create_texture(kFactor);
+      REQUIRE(device.GetTextureManager().GetHostTexture(loaded.address) != nullptr);
+      states.SetTexture(0, loaded.address, 0);
+      states.SetTexture(1, create_texture(kFactor).address, 0);
+      rex::u64 pixels = CountTargetPixels(device);
+      CHECK(pixels == kTargetPixels);
+      states.SetTexture(1, create_texture(0).address, 0);
+      pixels = CountTargetPixels(device);
+      CHECK(pixels < kTargetPixels);
+    }
   }
 }
 

@@ -126,6 +126,7 @@ An override can call the function of its base class to keep the original behavio
 | Change the host format of a surface | `TextureManager::GetSurfaceFormat` |
 | Apply a setting of your own that these functions read | `TextureManager::RefreshSurfaces` |
 | Use another texture in place of a texture of the game | `TextureManager::GetHostTexture` |
+| Load a texture before the game draws with it | `TextureManager::GetHostTexture`. Call it on another thread with the address of the texture, after the game wrote the texels. |
 | Change the filter of a texture | `DrawManager::OverrideSamplerState` |
 | Change the blend, depth or raster state or the viewport of a draw | `DrawManager::Draw`. Change `draw.state`, then call the function of the base class. |
 | Change the vertices that the game passes with a draw, such as those of `DrawVerticesUP` | `DrawManager::Draw`. Change the vertices that `draw.GetVertices` returns, then call the function of the base class. |

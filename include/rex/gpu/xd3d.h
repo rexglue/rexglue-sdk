@@ -303,8 +303,13 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * of the others, or the memory when the title wrote to it since. The renderer can miss a write
    * that the title makes without any call.
    *
+   * Any thread. To load a texture before the title draws with it, call the function on another
+   * thread. Other calls of the renderer continue while it reads the texels, and a call that needs
+   * the same texels waits for them.
+   *
    * @param address The address of the header.
-   * @return The texture, or null for no texture.
+   * @return The texture, null for no texture and when the texture is evicted or destroyed or the
+   * title ends during the call.
    */
   virtual HostTexture* GetHostTexture(u32 address);
 
@@ -343,7 +348,8 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
   void RefreshTexture(u32 address);
   /**
    * Destroys the host texture of a texture that the title made without a create function. The host
-   * texture stays while another header with the same texels uses it.
+   * texture stays while another header with the same texels uses it. A load of the texture on
+   * another thread stops before the function returns.
    */
   void EvictTexture(u32 address);
 
