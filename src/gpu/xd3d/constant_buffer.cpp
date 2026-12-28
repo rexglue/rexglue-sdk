@@ -472,6 +472,8 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
     xenos::reg::PA_CL_CLIP_CNTL clip{};
     clip.value = registers->clip_control;
     cull_only = clip.ucp_cull_only_ena;
+    const std::array<f32, 2> shader_offset =
+        layout.half_pixel_offset ? half_pixel : std::array<f32, 2>{};
     // The geometry shader reads the position after the vertex shader has scaled and moved it, and
     // the vertex shaders of Vulkan negate y last.
     for (u32 i = 0; i < kernel::xd3d::kClipPlaneCount; ++i) {
@@ -481,7 +483,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
       std::array<f32, 4> plane = state.clip_planes[i];
       for (u32 axis = 0; axis < 2; ++axis) {
         plane[axis] /= position_scale[axis];
-        plane[3] -= plane[axis] * (position_offset[axis] + half_pixel[axis]);
+        plane[3] -= plane[axis] * (position_offset[axis] + shader_offset[axis]);
       }
       if (rs.host.IsVulkan()) {
         plane[1] = -plane[1];

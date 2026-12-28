@@ -279,11 +279,11 @@ void AppendLayout(std::string& out, const rex::xenos::ShaderBindingLayout& layou
     }
     out += "};\n\n";
   }
-  out += std::format("constexpr rex::xenos::ShaderLayout kLayout = {{{}, {}, {}, {}, {}}};\n\n",
+  out += std::format("constexpr rex::xenos::ShaderLayout kLayout = {{{}, {}, {}, {}, {}, {}}};\n\n",
                      layout.shared_constants.empty() ? "{}" : "kConstants",
                      layout.vertex_inputs.empty() ? "{}" : "kInputs", shared_constants_size,
                      layout.descriptor_table_bytes / 4,
-                     GetRegisterSpace(layout.shared_cbuffer_register));
+                     GetRegisterSpace(layout.shared_cbuffer_register), layout.half_pixel_offset);
 }
 
 std::string RenderSource(const ShaderCacheFiles& files,

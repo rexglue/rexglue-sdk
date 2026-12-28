@@ -28,7 +28,7 @@ namespace rex::xenos {
  * builds the cache again when the stamp holds another number. The generated cache source asserts
  * that it was written for this number.
  */
-inline constexpr u32 kShaderCacheFormat = 12;
+inline constexpr u32 kShaderCacheFormat = 13;
 
 /**
  * One shader of a ShaderCache. A pixel shader can have two objects for a target, one with the alpha
@@ -110,6 +110,7 @@ struct ShaderLayout {
   u32 shared_constants_size = 0; /**< The size of the shared constant block in bytes. */
   u32 texture_slots = 0;         /**< Entries of each index table. */
   u32 constant_space = 0;        /**< The register space of the constant blocks. */
+  bool half_pixel_offset = true; /**< True when the vertex shaders add g_HalfPixelOffset. */
 };
 
 /** The hash of the cache entry of the geometry shader that expands points. */

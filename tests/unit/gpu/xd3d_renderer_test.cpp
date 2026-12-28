@@ -440,7 +440,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
 
   std::unique_ptr<const rex::xenos::ShaderCache> CreateCache(
       std::span<const rex::xenos::ShaderCacheEntry> entries,
-      std::span<const rex::xenos::ShaderVertexInput> inputs) const {
+      std::span<const rex::xenos::ShaderVertexInput> inputs, bool half_pixel_offset = true) const {
     return std::make_unique<const rex::xenos::ShaderCache>(
         entries, rex::xenos::ShaderBlock{.bytes = files_.dxil, .size = files_.dxil_size},
         rex::xenos::ShaderBlock{.bytes = files_.spirv, .size = files_.spirv_size},
@@ -449,7 +449,8 @@ float4 main(float4 position : SV_Position) : SV_Target0
                                  .inputs = inputs,
                                  .shared_constants_size = shared_constants_size_,
                                  .texture_slots = layout_.descriptor_table_bytes / 4,
-                                 .constant_space = 10});
+                                 .constant_space = 10,
+                                 .half_pixel_offset = half_pixel_offset});
   }
 
   const rex::xenos::ShaderCache& GetCache() const { return *cache_; }
@@ -541,6 +542,12 @@ const rex::xenos::ShaderCache& GetOtherLayoutCache() {
   }();
   static const auto kCache =
       GetDrawShaders().CreateCache(GetDrawShaderCache().GetEntries(), kInputs);
+  return *kCache;
+}
+
+const rex::xenos::ShaderCache& GetUnshiftedLayoutCache() {
+  static const auto kCache = GetDrawShaders().CreateCache(
+      GetDrawShaderCache().GetEntries(), GetDrawShaderCache().GetLayout().inputs, false);
   return *kCache;
 }
 
@@ -3886,6 +3893,36 @@ REX_TEST_CASE(
   constants->vertex_bools[0] = 0;
   constants->texture_fetch[kSlot][0] = 0;
   CHECK(draw() == Values{.loop_count = 7});
+}
+
+REX_TEST_CASE("XD3D clip planes move with the half pixel offset of the vertex shaders", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  DrawTitleImage library;
+  bool shifted = true;
+  SECTION("shaders with the offset") {}
+  SECTION("shaders without the offset") {
+    library.image.shader_cache = &GetUnshiftedLayoutCache;
+    shifted = false;
+  }
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const auto& constants = GetDrawShaderCache().GetLayout().constants;
+  const auto planes =
+      std::ranges::find(constants, "g_ClipPlanes", &rex::xenos::ShaderLayoutConstant::name);
+  REQUIRE(planes != constants.end());
+  std::array<rex::f32, 4> plane{};
+  device.draw_manager->fill_constants = [&](std::span<std::byte> block) {
+    REQUIRE(planes->offset + sizeof(plane) <= block.size());
+    std::memcpy(plane.data(), block.data() + planes->offset, sizeof(plane));
+  };
+  rex::xenos::reg::PA_SU_VTX_CNTL control{};
+  control.pix_center = rex::xenos::PixelCenter::kD3DZero;
+  device.GetRegisters()->vertex_control = control.value;
+  SetOnlyClipPlane(device, 0, {1.0f, 0.0f, 0.0f, 0.0f});
+  CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  CHECK(plane[0] == 1.0f);
+  CHECK((plane[3] != 0.0f) == shifted);
 }
 
 REX_TEST_CASE("each XD3D draw of a list uses the registers that the title wrote last", "[gpu]") {
