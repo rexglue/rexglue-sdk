@@ -2178,8 +2178,11 @@ void TextureManager::Impl::ClearUndefinedVolume(HostTexture& volume) const {
 }
 
 bool TextureManager::Impl::CopyStartContent(HostTexture& target) const {
+  if (!target.takes_content || target.texture == nullptr) {
+    return false;
+  }
   auto& render = owner.GetRenderDevice().GetImpl();
-  if (!target.takes_content || target.texture == nullptr || !render.IsRunning()) {
+  if (!render.IsRunning()) {
     return false;
   }
   CommandList* list = render.GetCommandList();

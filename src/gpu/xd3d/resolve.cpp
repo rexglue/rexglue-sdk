@@ -126,6 +126,13 @@ void ClearUndefinedContent(HostDevice& host, FrameRing& frames, CommandList& lis
   texture.content_undefined = false;
 }
 
+bool IsReadyForRendering(const HostTexture& target) {
+  return target.attachment != nullptr &&
+         (target.scale_decided || target.surface || target.from_title_header) &&
+         target.resolve_source == nullptr && target.resolve_destinations.empty() &&
+         !target.takes_content && target.content_source == nullptr && !target.content_undefined;
+}
+
 }  // namespace
 
 bool IsGammaSurface(const HostTexture& texture) {
@@ -203,6 +210,9 @@ void TextureManager::Impl::PrepareForSampling(HostTexture& texture) {
 }
 
 void TextureManager::Impl::PrepareForRendering(HostTexture& target, bool replaces_content) {
+  if (IsReadyForRendering(target)) {
+    return;
+  }
   auto& render = owner.GetRenderDevice().GetImpl();
   // GetAttachment can create the texture again at the resolution scale.
   GetAttachment(target);
