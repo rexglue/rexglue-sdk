@@ -315,9 +315,9 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    *
    * The memory of a texture without a create function is read again when the title unlocks one of
    * these headers and after RefreshTexture. A new header shows the last resolve, draw or host write
-   * of the others, or the memory when the title wrote to it since. A new header with signed
-   * components shows the memory when the format of the texture is kBGRA8. The renderer can miss a
-   * write that the title makes without any call.
+   * of the others, or the memory when the title wrote to it since. For a texture of format kBGRA8
+   * with more than one level, slice or face, a new header with signed components shows the memory.
+   * The renderer can miss a write that the title makes without any call.
    *
    * Any thread. To load a texture before the title draws with it, call the function on another
    * thread. Other calls of the renderer continue while it reads the texels, and a call that needs

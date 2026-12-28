@@ -1104,6 +1104,12 @@ bool HasHostContent(const HostTexture& texture) {
   return texture.write_serial != 0 || texture.resolve_source != nullptr;
 }
 
+// RecreateWithContents copies one level of a 2D texture.
+bool CanAddSignedView(const HostTexture& texture) {
+  return texture.info.dimension == TextureDimension::k2D && texture.info.levels <= 1 &&
+         texture.info.depth <= 1;
+}
+
 // Where the title stores the levels of a texture.
 struct TitleMemoryLayout {
   rex::xenos::GuestTextureLayout levels{};
@@ -2229,7 +2235,7 @@ bool TextureManager::Impl::CopyStartContent(HostTexture& target) const {
 }
 
 std::optional<u32> TextureManager::Impl::ReadHeaderFormat(
-    HostTexture& texture, const kernel::xd3d::TextureHeader& header) const {
+    HostTexture& texture, const kernel::xd3d::TextureHeader& header) {
   const u32 format = TitleFormatOfFetch(ReadFetch(header));
   if (rex::xenos::GetBaseFormat(GetTitleFormat(format)) !=
       rex::xenos::GetBaseFormat(GetTitleFormat(texture.title_format))) {
@@ -2238,11 +2244,14 @@ std::optional<u32> TextureManager::Impl::ReadHeaderFormat(
     return std::nullopt;
   }
   SetViewFields(owner.GetRenderDevice().GetImpl().host, texture, format);
+  if (LacksSignedView(texture, format) && CanAddSignedView(texture)) {
+    MakeRenderTarget(texture, texture.bgra);
+  }
   return format;
 }
 
 bool TextureManager::Impl::ChangeTitleHeader(HostTexture& header,
-                                             const xenos::TextureFetch& fetch) const {
+                                             const xenos::TextureFetch& fetch) {
   const auto words = std::bit_cast<std::array<u32, 6>>(fetch);
   HostTexture& texture = GetSharedTexture(header);
   if (words == header.fetch) {
@@ -2253,8 +2262,11 @@ bool TextureManager::Impl::ChangeTitleHeader(HostTexture& header,
   u32 title_format = 0;
   bool bgra = false;
   if (!GetTextureInfoFromFetch(fetch, info, title_format, bgra) ||
-      GetTexelLayout(fetch, info.levels) != GetTexelLayout(texture) ||
-      LacksSignedView(texture, title_format)) {
+      GetTexelLayout(fetch, info.levels) != GetTexelLayout(texture)) {
+    return false;
+  }
+  const bool add_signed_view = LacksSignedView(texture, title_format);
+  if (add_signed_view && (!HasHostContent(texture) || !CanAddSignedView(texture))) {
     return false;
   }
   // The title can write a level while its header leaves the level out.
@@ -2266,6 +2278,9 @@ bool TextureManager::Impl::ChangeTitleHeader(HostTexture& header,
     return false;
   }
   header.fetch = words;
+  if (add_signed_view) {
+    MakeRenderTarget(texture, texture.bgra);
+  }
   SetViewFields(owner.GetRenderDevice().GetImpl().host, texture, title_format);
   return true;
 }
@@ -2338,7 +2353,9 @@ HostTexture* TextureManager::Impl::FindSharedTexture(const std::array<u32, 6>& l
                                                      u32 title_format) const {
   const auto [first, last] = textures->textures_by_layout.equal_range(layout);
   const auto found = std::ranges::find_if(first, last, [title_format](const auto& entry) {
-    return entry.second->texture != nullptr && !LacksSignedView(*entry.second, title_format);
+    const HostTexture& texture = *entry.second;
+    return texture.texture != nullptr && (!LacksSignedView(texture, title_format) ||
+                                          !HasHostContent(texture) || CanAddSignedView(texture));
   });
   return found != last ? found->second : nullptr;
 }
@@ -2377,6 +2394,9 @@ HostTexture* TextureManager::Impl::ShareTitleTexture(u32 address, const xenos::T
     render.textures[address] = std::move(header);
   }
   if (keeps_content) {
+    if (LacksSignedView(texture, title_format)) {
+      MakeRenderTarget(texture, texture.bgra);
+    }
     std::ignore = LoadTitleLevels(texture, GetFirstLevel(fetch), texture.first_level);
   } else {
     LoadTitleMemory(texture);

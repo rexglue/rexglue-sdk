@@ -538,9 +538,9 @@ struct TextureManager::Impl {
   // Returns the title format in the header of a texture, whose sign modes, number format and
   // swizzle the texture takes. None for a format with other texels.
   std::optional<u32> ReadHeaderFormat(HostTexture& texture,
-                                      const kernel::xd3d::TextureHeader& header) const;
+                                      const kernel::xd3d::TextureHeader& header);
   // Applies a changed header that has the same texels. False when the texture must be loaded again.
-  bool ChangeTitleHeader(HostTexture& header, const xenos::TextureFetch& fetch) const;
+  bool ChangeTitleHeader(HostTexture& header, const xenos::TextureFetch& fetch);
   // Returns the texture of a title header that has none. The outermost lock is released while the
   // texels are read. A call for a header that another thread loads waits for that load. Null after
   // CancelLoad.

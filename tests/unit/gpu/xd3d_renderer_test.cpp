@@ -7150,6 +7150,70 @@ REX_TEST_CASE("a signed XD3D texture with a reversed order has red in the red ch
   }
 }
 
+REX_TEST_CASE("a signed XD3D title header shows the resolve of an unsigned header", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetNegativeTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const rex::u32 target = states.GetRenderTarget(0);
+  constexpr rex::u32 kReversedColors = 2 | (1 << 3) | (3 << 9);
+  constexpr rex::u32 kSignedModes = 0x55 << 2;
+  // Red is -1 as a signed component.
+  constexpr rex::u32 kNegativeRedClear = 0xFF810000;
+  const auto count_pixels = [&](rex::u32 texture) {
+    states.SetTexture(0, texture, 0);
+    return CountTargetPixels(device);
+  };
+  const auto resolve = [&](rex::u32 texture, bool copied) {
+    ClearSurface(device, CreateSurfaceAt(device, 0, kWidth, kHeight), kNegativeRedClear);
+    ResolveTarget(device, texture);
+    states.SetRenderTarget(0, target);
+    if (copied) {
+      const rex::u64 pixels = count_pixels(texture);
+      CHECK(pixels == 0);
+    }
+    CHECK(GetInfo(device, texture).format == xd3d::HostFormat::kBGRA8);
+  };
+  const auto make_signed = [](kernel_xd3d::TextureHeader& header) {
+    header.fetch[0] = header.fetch[0] | kSignedModes;
+  };
+  for (const bool copied : {false, true}) {
+    CAPTURE(copied);
+    const rex::u32 texels = AllocateTitleTexels(device, 0);
+    const TitleTexture texture = CreateTitleTexture(device, texels);
+    ChangeHeader(texture, [](rex::xenos::TextureFetch& fetch) { fetch.swizzle = kReversedColors; });
+    resolve(texture.address, copied);
+
+    const TitleTexture other = CreateTitleTexture(device, texels);
+    *other.header = *texture.header;
+    make_signed(*other.header);
+    rex::u64 pixels = count_pixels(other.address);
+    CHECK(pixels == kTargetPixels);
+    CHECK(textures.GetHostTexture(other.address) == textures.GetHostTexture(texture.address));
+
+    const TitleTexture changed = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+    ChangeHeader(changed, [](rex::xenos::TextureFetch& fetch) { fetch.swizzle = kReversedColors; });
+    resolve(changed.address, copied);
+    make_signed(*changed.header);
+    pixels = count_pixels(changed.address);
+    CHECK(pixels == kTargetPixels);
+
+    constexpr rex::u32 kTextureType = 3;
+    const rex::u32 created = textures.CreateTexture(
+        kWidth, kHeight, 1, 1, 0, kFormat | (kReversedColors << 18), 0, kTextureType);
+    REQUIRE(created != 0);
+    resolve(created, copied);
+    make_signed(
+        *device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::TextureHeader*>(created));
+    pixels = count_pixels(created);
+    CHECK(pixels == kTargetPixels);
+  }
+}
+
 REX_TEST_CASE("an override of an XD3D resolve copies with CopyTexture", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);
