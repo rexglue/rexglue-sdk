@@ -454,10 +454,13 @@ MetalDrawResult RunMetalDraws(const MetalDrawRun& run) {
     if (!vertex_function) {
       return result;
     }
-    id<MTLFunction> pixel_function =
-        LoadFunction(device, run.pixel_library, run.pixel_entry, result.error);
-    if (!pixel_function) {
-      return result;
+    const bool is_capture = run.capture_vertex_size != 0;
+    id<MTLFunction> pixel_function = nil;
+    if (!is_capture) {
+      pixel_function = LoadFunction(device, run.pixel_library, run.pixel_entry, result.error);
+      if (!pixel_function) {
+        return result;
+      }
     }
 
     MTLRenderPipelineDescriptor* pipeline_descriptor = [[MTLRenderPipelineDescriptor alloc] init];
@@ -470,7 +473,9 @@ MetalDrawResult RunMetalDraws(const MetalDrawRun& run) {
       pipeline_descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
     }
     pipeline_descriptor.inputPrimitiveTopology =
-        run.is_triangle_list ? MTLPrimitiveTopologyClassTriangle : MTLPrimitiveTopologyClassPoint;
+        run.is_triangle_list && !is_capture ? MTLPrimitiveTopologyClassTriangle
+                                            : MTLPrimitiveTopologyClassPoint;
+    pipeline_descriptor.rasterizationEnabled = !is_capture;
     MTLVertexDescriptor* vertex_descriptor = [MTLVertexDescriptor vertexDescriptor];
     for (size_t i = 0; i < run.streams.size(); ++i) {
       const MetalVertexStream& stream = run.streams[i];
@@ -521,6 +526,21 @@ MetalDrawResult RunMetalDraws(const MetalDrawRun& run) {
                       &address, sizeof(address));
         }
       }
+    }
+    size_t vertex_count = 0;
+    for (const MetalDraw& draw : run.draws) {
+      vertex_count += draw.vertex_count;
+    }
+    const size_t capture_stride = sizeof(uint32_t) * run.capture_vertex_size;
+    id<MTLBuffer> captured = nil;
+    if (is_capture) {
+      captured = [device newBufferWithLength:capture_stride * std::max(vertex_count, size_t{1})
+                                     options:MTLResourceStorageModeShared];
+      if (!captured) {
+        result.error = "the device made no buffer";
+        return result;
+      }
+      std::memset(captured.contents, 0, captured.length);
     }
 
     Heaps heaps;
@@ -612,7 +632,14 @@ MetalDrawResult RunMetalDraws(const MetalDrawRun& run) {
       [encoder setVertexBuffer:buffer offset:0 atIndex:index];
       [encoder setFragmentBuffer:buffer offset:0 atIndex:index];
     }
+    size_t first_captured = 0;
     for (size_t i = 0; i < run.draws.size(); ++i) {
+      if (is_capture) {
+        [encoder setVertexBuffer:captured
+                          offset:capture_stride * first_captured
+                         atIndex:run.capture_buffer];
+        first_captured += run.draws[i].vertex_count;
+      }
       const uint64_t block = constants_address + uint64_t{run.draw_constants_size} * i;
       const Addresses addresses = {block, block + run.stage_constants_size,
                                    block + 2 * uint64_t{run.stage_constants_size}};
@@ -623,8 +650,8 @@ MetalDrawResult RunMetalDraws(const MetalDrawRun& run) {
                           offset:NSUInteger{run.streams[j].stride} * run.draws[i].first_vertex
                          atIndex:kLastBufferIndex - j];
       }
-      [encoder drawPrimitives:run.is_triangle_list ? MTLPrimitiveTypeTriangle
-                                                   : MTLPrimitiveTypePoint
+      [encoder drawPrimitives:run.is_triangle_list && !is_capture ? MTLPrimitiveTypeTriangle
+                                                                  : MTLPrimitiveTypePoint
                   vertexStart:0
                   vertexCount:run.draws[i].vertex_count];
     }
@@ -654,6 +681,10 @@ MetalDrawResult RunMetalDraws(const MetalDrawRun& run) {
           i == run.color_target_count ? result.depth : result.colors.emplace_back();
       values.resize(read_backs[i].length / sizeof(float));
       std::memcpy(values.data(), read_backs[i].contents, read_backs[i].length);
+    }
+    if (is_capture) {
+      result.captured.resize(vertex_count * run.capture_vertex_size);
+      std::memcpy(result.captured.data(), captured.contents, capture_stride * vertex_count);
     }
   }
   return result;

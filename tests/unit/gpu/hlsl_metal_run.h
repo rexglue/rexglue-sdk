@@ -265,6 +265,125 @@ inline std::string MakeMetalStageText(const std::string& text, rex::xenos::Shade
   return out;
 }
 
+/** The name of the vertex function that MakeMetalCaptureText adds. */
+inline constexpr std::string_view kMetalCaptureEntry = "testCapture";
+
+/** @return The lowest buffer index that no value of the layout takes, for the captured values. */
+inline rex::u32 GetMetalCaptureBuffer(const rex::xenos::ShaderBindingLayout& layout) {
+  const rex::xenos::MetalBindings& metal = layout.metal;
+  const rex::u32 taken[] = {metal.address_buffer,          metal.texture_2d_heap,
+                            metal.texture_3d_heap,         metal.texture_cube_heap,
+                            metal.texture_2d_array_heap,   metal.sampler_heap,
+                            metal.exact_texture_2d_heap,   metal.exact_texture_3d_heap,
+                            metal.exact_texture_cube_heap, metal.exact_texture_2d_array_heap};
+  rex::u32 index = 0;
+  while (std::ranges::find(taken, index) != std::end(taken)) {
+    ++index;
+  }
+  return index;
+}
+
+/** @return The values of one captured vertex: the position, every interpolator, the point size. */
+inline rex::u32 GetMetalCaptureValueCount(const rex::xenos::ShaderBindingLayout& layout) {
+  return static_cast<rex::u32>(layout.interpolators.size()) + 2;
+}
+
+/**
+ * Adds a vertex function that stores what the point function of a vertex shader returns. It is the
+ * point function with one more buffer and no result. The buffer takes four words for each value of
+ * each vertex at the vertex index: the position, every interpolator in layout order and the point
+ * size.
+ *
+ * @param text The Metal text of a vertex shader.
+ * @param layout The layout with the function names, the interpolators and the buffer indexes.
+ * @return The text with the function, or the text as it is when it has no point function.
+ */
+inline std::string MakeMetalCaptureText(const std::string& text,
+                                        const rex::xenos::ShaderBindingLayout& layout) {
+  const rex::xenos::MetalBindings& metal = layout.metal;
+  if (metal.point_entry.empty()) {
+    return text;
+  }
+  const std::string name = " " + metal.point_entry + "(";
+  const size_t name_at = text.find(name);
+  if (name_at == std::string::npos) {
+    return text;
+  }
+  constexpr std::string_view kStage = "vertex ";
+  const size_t line = text.rfind('\n', name_at) + 1;
+  REQUIRE(text.compare(line, kStage.size(), kStage) == 0);
+  const std::string output_type = text.substr(line + kStage.size(), name_at - line - kStage.size());
+  constexpr std::string_view kEnd = "\treturn output;\n}";
+  const size_t end = text.find(kEnd, name_at);
+  REQUIRE(end != std::string::npos);
+  const std::string rest = text.substr(name_at + name.size(), end - name_at - name.size());
+
+  std::string index_name = "testVertexIndex";
+  std::string index_parameter = "uint testVertexIndex [[vertex_id]], ";
+  constexpr std::string_view kIndex = " [[vertex_id]]";
+  if (const size_t index_at = rest.find(kIndex); index_at != std::string::npos) {
+    const size_t first = rest.find_last_of(" \t\n(", index_at - 1) + 1;
+    index_name = rest.substr(first, index_at - first);
+    index_parameter.clear();
+  }
+
+  const std::string struct_head = "struct " + output_type + "\n{\n";
+  const size_t struct_at = text.find(struct_head);
+  REQUIRE(struct_at != std::string::npos);
+  const size_t struct_end = text.find("};", struct_at);
+  REQUIRE(struct_end != std::string::npos);
+  const rex::u32 value_count = GetMetalCaptureValueCount(layout);
+  std::string stores;
+  for (size_t at = struct_at + struct_head.size(); at < struct_end;) {
+    const size_t line_end = text.find('\n', at);
+    const std::string_view member = std::string_view(text).substr(at, line_end - at);
+    at = line_end + 1;
+    const size_t attribute_at = member.find(" [[");
+    const size_t type_at = member.find_first_not_of(" \t");
+    if (attribute_at == std::string_view::npos || type_at == std::string_view::npos) {
+      continue;
+    }
+    const size_t type_end = member.find(' ', type_at);
+    const std::string_view type = member.substr(type_at, type_end - type_at);
+    const std::string_view member_name = member.substr(type_end + 1, attribute_at - type_end - 1);
+    const std::string_view attribute = member.substr(attribute_at + 3);
+    rex::u32 value = value_count;
+    if (attribute.starts_with("position")) {
+      value = 0;
+    } else if (attribute.starts_with("point_size")) {
+      value = value_count - 1;
+    } else {
+      for (rex::u32 i = 0; i < layout.interpolators.size(); ++i) {
+        std::string_view semantic;
+        std::string_view stem;
+        REQUIRE(rex::xenos::GetUsageNames(layout.interpolators[i].usage, semantic, stem));
+        if (attribute.starts_with(
+                std::format("user({}{})", semantic, layout.interpolators[i].usage_index))) {
+          value = 1 + i;
+        }
+      }
+    }
+    if (value == value_count) {
+      continue;
+    }
+    static constexpr std::string_view kTypes[] = {"float", "float2", "float3", "float4"};
+    const auto found = std::ranges::find(kTypes, type);
+    REQUIRE(found != std::end(kTypes));
+    const size_t width = static_cast<size_t>(found - std::begin(kTypes)) + 1;
+    std::string words = std::format(
+        "as_type<{}>(output.{})", width == 1 ? "uint" : std::format("uint{}", width), member_name);
+    if (width != 4) {
+      words = std::format("uint4({}{})", words,
+                          std::string_view(", 0u, 0u, 0u").substr(0, 4 * (4 - width)));
+    }
+    stores +=
+        std::format("\ttestValues[{} * {}u + {}u] = {};\n", index_name, value_count, value, words);
+  }
+  return std::format("{}\nvertex void {}(device uint4* testValues [[buffer({})]], {}{}{}}}\n", text,
+                     kMetalCaptureEntry, GetMetalCaptureBuffer(layout), index_parameter, rest,
+                     stores);
+}
+
 /**
  * Compiles shader text with the Metal compiler of the machine, in a temporary folder that holds the
  * reference header, the shared constant include of a layout and the stage constant include. A
@@ -289,7 +408,8 @@ class HLSLMetalCompiler {
 
   /**
    * Compiles one shader with the arguments a build of the layout uses. A shader that a test wrote
-   * as HLSL gets its Metal form first. An object format other than a Metal library comes from dxc,
+   * as HLSL gets its Metal form first, and a vertex shader gets the function that RunVertices
+   * draws with. An object format other than a Metal library comes from dxc,
    * and a machine without dxc skips the test.
    *
    * @param text The text of the shader file.
@@ -305,7 +425,10 @@ class HLSLMetalCompiler {
     if (target != rexglue::cli::ShaderTarget::kMetal) {
       return GetDxcCompiler().Compile(text, type, target, more_arguments);
     }
-    const std::string metal_text = MakeMetalStageText(text, type, layout_);
+    std::string metal_text = MakeMetalStageText(text, type, layout_);
+    if (type == rex::xenos::ShaderContainerType::kVertex) {
+      metal_text = MakeMetalCaptureText(metal_text, layout_);
+    }
     const std::string name = std::format("shader{}", count_++);
     rexglue::cli::MetalRequest request;
     request.source = folder_.path / (name + ".hlsl");
@@ -493,6 +616,13 @@ struct MetalDrawRun {
   bool has_depth = false;
   /** The depth of a pixel that no draw wrote. */
   rex::f32 clear_depth = 1.0f;
+  /**
+   * The words that the vertex function stores for each vertex at its index, or 0. A run with them
+   * has no pixel library and does not rasterize.
+   */
+  rex::u32 capture_vertex_size = 0;
+  /** The buffer index of the stored words in the vertex stage. */
+  rex::u32 capture_buffer = 0;
 };
 
 /** What RunMetalDraws read back. */
@@ -505,13 +635,15 @@ struct MetalDrawResult {
   std::vector<std::vector<rex::f32>> colors;
   /** The depth of every pixel of a run with a depth target, by y and then x. */
   std::vector<rex::f32> depth;
+  /** The stored words of every vertex of every draw, in draw order. */
+  std::vector<rex::u32> captured;
 };
 
 /**
  * Draws every draw of a run into its targets on the default Metal device and reads the targets
  * back. The pipeline names the primitive topology class of its draws. Vertex buffers take
  * the buffer indexes from 30 down. A buffer that a shader reads by its address gets the address in
- * the constants of every draw.
+ * the constants of every draw. A run that stores vertex words draws points without rasterizing.
  * Each heap is a buffer with every element of its array, which holds the resource id of a view or
  * of a sampler at its descriptor index and is bound at its index in both stages. On a host other
  * than an Apple one the result is unsupported.
@@ -520,7 +652,7 @@ struct MetalDrawResult {
 MetalDrawResult RunMetalDraws(const MetalDrawRun& run);
 #else
 inline MetalDrawResult RunMetalDraws(const MetalDrawRun&) {
-  return {true, "a Metal device needs an Apple host", {}, {}};
+  return {true, "a Metal device needs an Apple host", {}, {}, {}};
 }
 #endif
 
@@ -566,7 +698,8 @@ inline constexpr rex::f32 kMetalClearDepth = 0.75f;
 
 /**
  * The Metal device of the machine with the bindings of the reference shader header. It draws pixel
- * runs with vertex inputs, vertex buffers that a shader reads, textures and samplers.
+ * runs and stores the results of vertex runs, with vertex inputs, vertex buffers that a shader
+ * reads, textures and samplers.
  */
 class HLSLMetalDevice {
  public:
@@ -587,10 +720,44 @@ class HLSLMetalDevice {
   /** @return The fraction bits of a mip level in a linear mip filter, as measured. */
   rex::u32 GetMipPrecisionBits() const { return GetPrecisionBits(true); }
 
-  /** The vertex stage capture, which the device does not have. It skips the test. */
-  std::vector<std::vector<Float4>> RunVertices(const HLSLRun&) {
-    SKIP("the Metal test device captures no vertex stage results");
-    return {};
+  /**
+   * Runs the vertex shader for every vertex of every draw, without a pixel shader. The library has
+   * the function that MakeMetalCaptureText adds, which stores the results in a buffer.
+   *
+   * @param run The Metal library of the vertex shader, the vertex inputs, the textures and the
+   *     draws.
+   * @return For every vertex of every draw, in draw order, the position and then every interpolator
+   *     of the layout in layout order. A run that captures the point size adds an entry with it in
+   *     component x.
+   */
+  std::vector<std::vector<Float4>> RunVertices(const HLSLRun& run) {
+    REQUIRE(IsMetalLibrary(run.vertex_shader));
+    std::vector<rex::u8> constants;
+    MetalDrawRun metal = MakeRun(run, constants);
+    metal.vertex_entry = kMetalCaptureEntry;
+    const rex::u32 value_count = GetMetalCaptureValueCount(layout_);
+    metal.capture_vertex_size = 4 * value_count;
+    metal.capture_buffer = GetMetalCaptureBuffer(layout_);
+    size_t vertex_count = 0;
+    for (const HLSLDraw& draw : run.draws) {
+      vertex_count += draw.vertex_count;
+    }
+
+    MetalDrawResult result = RunMetalDraws(metal);
+    if (result.is_unsupported) {
+      SKIP(result.error);
+    }
+    INFO(result.error);
+    REQUIRE(result.error.empty());
+    REQUIRE(result.captured.size() == vertex_count * metal.capture_vertex_size);
+    const rex::u32 kept_count = value_count - (run.capture_point_size ? 0 : 1);
+    std::vector<std::vector<Float4>> vertices(vertex_count);
+    for (size_t i = 0; i < vertex_count; ++i) {
+      vertices[i].resize(kept_count);
+      std::memcpy(vertices[i].data(), result.captured.data() + i * metal.capture_vertex_size,
+                  sizeof(Float4) * kept_count);
+    }
+    return vertices;
   }
 
   /**
