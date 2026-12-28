@@ -4,6 +4,8 @@
 
 The SDK installs the tool in its `bin` folder. See [Getting Started](../getting-started.md#build-and-install-the-sdk) to install the SDK and add the folder to your `PATH`. An SDK package for Android has the tool in `host/bin`.
 
+An install of the RelWithDebInfo configuration names the tool `rexgluerd`. An install of the Debug configuration does not include the tool.
+
 ```
 rexglue [global options] <command> [options]
 ```

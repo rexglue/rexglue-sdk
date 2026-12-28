@@ -91,6 +91,8 @@ cmake --preset linux-amd64 -DCMAKE_PREFIX_PATH=/path/to/rexglue-sdk/out/install/
 
 As an alternative, set `rexglue_DIR` to the `lib/cmake/rexglue` folder of the install.
 
+Install the SDK in the configuration that your project uses. A Release or MinSizeRel project uses a RelWithDebInfo SDK when the install has no Release libraries, and a RelWithDebInfo project uses a Release SDK in the same way.
+
 The version in `find_package` is the oldest SDK that the project accepts. CMake accepts a newer version only if it has the same major version.
 
 To build the SDK from source as part of your project, set `REXSDK_DIR` to the source folder, such as a Git submodule:

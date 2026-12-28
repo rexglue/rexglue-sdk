@@ -90,6 +90,13 @@ if (WIN32)
       )
     endif ()
   endforeach ()
+  # SDL installs its PDB file only when Clang has the command line of MSVC.
+  install(
+    FILES $<TARGET_PDB_FILE:SDL3-shared>
+    DESTINATION ${CMAKE_INSTALL_BINDIR}
+    CONFIGURATIONS Debug RelWithDebInfo
+    OPTIONAL
+  )
 endif ()
 
 set(REXGLUE_RUNTIME_FILE_TARGETS ${REXGLUE_MODULE_TARGETS})
@@ -146,16 +153,12 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/rexglueModules-$<CONFIG>.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/rexglue
 )
 
-# A Debug codegen tool runs an order of magnitude slower, so only Release is installed.
+# A Debug codegen tool runs an order of magnitude slower and is not installed.
 if (TARGET rexglue-host)
   get_target_property(_host_tool rex::rexglue IMPORTED_LOCATION)
   get_filename_component(_host_tool_dir "${_host_tool}" DIRECTORY)
   get_filename_component(_host_tool_name "${_host_tool}" NAME)
-  install(
-    PROGRAMS "${_host_tool}"
-    DESTINATION ${_tool_dir}
-    CONFIGURATIONS Release
-  )
+  install(PROGRAMS "${_host_tool}" DESTINATION ${_tool_dir})
   # A build for the build machine from the same source tree writes its libraries and test libraries
   # to the folder of the tool too. Only the modules the tool loads at run time and the shared
   # libraries that the tool and those modules link from that folder are installed. The modules are
@@ -181,33 +184,31 @@ if (TARGET rexglue-host)
   string(
     CONFIGURE
       [[
-if (CMAKE_INSTALL_CONFIG_NAME MATCHES "^([Rr][Ee][Ll][Ee][Aa][Ss][Ee])$")
-  set(_rexglue_modules "@_host_modules@")
-  file(
-    GET_RUNTIME_DEPENDENCIES
-    EXECUTABLES "@_host_tool@"
-    MODULES ${_rexglue_modules}
-    DIRECTORIES "@_host_tool_dir@"
-    RESOLVED_DEPENDENCIES_VAR _rexglue_resolved
-    UNRESOLVED_DEPENDENCIES_VAR _rexglue_unresolved
-  )
-  file(REAL_PATH "@_host_tool_dir@" _rexglue_host_tool_dir)
-  set(_rexglue_host_libraries ${_rexglue_modules})
-  foreach (_rexglue_library IN LISTS _rexglue_resolved)
-    file(REAL_PATH "${_rexglue_library}" _rexglue_real)
-    cmake_path(GET _rexglue_real PARENT_PATH _rexglue_parent)
-    if (_rexglue_parent STREQUAL _rexglue_host_tool_dir)
-      list(APPEND _rexglue_host_libraries "${_rexglue_library}")
-    endif ()
-  endforeach ()
-  list(REMOVE_DUPLICATES _rexglue_host_libraries)
-  file(
-    INSTALL
-    DESTINATION "${CMAKE_INSTALL_PREFIX}/@_tool_dir@"
-    TYPE SHARED_LIBRARY
-    FILES ${_rexglue_host_libraries}
-  )
-endif ()
+set(_rexglue_modules "@_host_modules@")
+file(
+  GET_RUNTIME_DEPENDENCIES
+  EXECUTABLES "@_host_tool@"
+  MODULES ${_rexglue_modules}
+  DIRECTORIES "@_host_tool_dir@"
+  RESOLVED_DEPENDENCIES_VAR _rexglue_resolved
+  UNRESOLVED_DEPENDENCIES_VAR _rexglue_unresolved
+)
+file(REAL_PATH "@_host_tool_dir@" _rexglue_host_tool_dir)
+set(_rexglue_host_libraries ${_rexglue_modules})
+foreach (_rexglue_library IN LISTS _rexglue_resolved)
+  file(REAL_PATH "${_rexglue_library}" _rexglue_real)
+  cmake_path(GET _rexglue_real PARENT_PATH _rexglue_parent)
+  if (_rexglue_parent STREQUAL _rexglue_host_tool_dir)
+    list(APPEND _rexglue_host_libraries "${_rexglue_library}")
+  endif ()
+endforeach ()
+list(REMOVE_DUPLICATES _rexglue_host_libraries)
+file(
+  INSTALL
+  DESTINATION "${CMAKE_INSTALL_PREFIX}/@_tool_dir@"
+  TYPE SHARED_LIBRARY
+  FILES ${_rexglue_host_libraries}
+)
 ]]
       _host_install_code
     @ONLY
@@ -217,20 +218,18 @@ else ()
   install(
     TARGETS rexglue
     EXPORT rexglueTargets
-    RUNTIME DESTINATION ${_tool_dir} CONFIGURATIONS Release
+    RUNTIME DESTINATION ${_tool_dir} CONFIGURATIONS Release RelWithDebInfo
   )
 endif ()
 # The tool includes the GNU binutils PowerPC disassembler and is distributed under GPL 2.0 or later.
 install(
   FILES docs/licenses/disasm/COPYING
   DESTINATION ${_tool_dir}
-  CONFIGURATIONS Release
   RENAME rexglue-COPYING.txt
 )
 install(
   FILES src/rexglue/NOTICE
   DESTINATION ${_tool_dir}
-  CONFIGURATIONS Release
   RENAME rexglue-NOTICE.txt
 )
 
@@ -302,11 +301,7 @@ install(FILES thirdparty/D3D12MemoryAllocator/LICENSE.txt
               thirdparty/D3D12MemoryAllocator/NOTICES.txt
         DESTINATION ${_licenses}/D3D12MemoryAllocator
 )
-install(
-  FILES docs/licenses/disasm/COPYING
-  DESTINATION ${_licenses}/disasm
-  CONFIGURATIONS Release
-)
+install(FILES docs/licenses/disasm/COPYING DESTINATION ${_licenses}/disasm)
 if (REXGLUE_ENABLE_TRACY)
   install(FILES thirdparty/tracy/LICENSE DESTINATION ${_licenses}/tracy)
 endif ()
@@ -329,16 +324,8 @@ if (REXGLUE_GPU_D3D12)
   install(FILES docs/licenses/fxaa/LICENSE DESTINATION ${_licenses}/fxaa)
 endif ()
 if (APPLE)
-  install(
-    DIRECTORY docs/licenses/Vulkan-Loader/
-    DESTINATION ${_licenses}/Vulkan-Loader
-    CONFIGURATIONS Release
-  )
-  install(
-    FILES docs/licenses/MoltenVK/LICENSE
-    DESTINATION ${_licenses}/MoltenVK
-    CONFIGURATIONS Release
-  )
+  install(DIRECTORY docs/licenses/Vulkan-Loader/ DESTINATION ${_licenses}/Vulkan-Loader)
+  install(FILES docs/licenses/MoltenVK/LICENSE DESTINATION ${_licenses}/MoltenVK)
 endif ()
 
 # Install the NRI public headers. A project includes them as <NRI/NRI.h>, and NRI's own relative
@@ -367,20 +354,14 @@ if (APPLE)
   install(
     FILES "${_vulkan_loader_path}"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    CONFIGURATIONS Release
     RENAME libvulkan.1.dylib
   )
   install(
     FILES "$<TARGET_FILE:Vulkan::MoltenVK>"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    CONFIGURATIONS Release
     RENAME libMoltenVK.dylib
   )
-  install(
-    FILES cmake/MoltenVK_icd.json
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/vulkan/icd.d
-    CONFIGURATIONS Release
-  )
+  install(FILES cmake/MoltenVK_icd.json DESTINATION ${CMAKE_INSTALL_DATADIR}/vulkan/icd.d)
 endif ()
 
 # The module properties of the imported module libraries, and the targets that stand in for the
