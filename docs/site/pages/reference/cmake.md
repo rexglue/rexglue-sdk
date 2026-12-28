@@ -484,7 +484,7 @@ rexglue_add_codegen(<target> MANIFEST <file> OUTPUT_DIR <folder> WORKING_DIRECTO
 | `linux-amd64`, `linux-arm64` | Linux | debug, release, relwithdebinfo |
 | `mac-amd64`, `mac-arm64` | macOS | debug, release, relwithdebinfo |
 | `linux-amd64-tsan` | Linux | debug, with ThreadSanitizer |
-| `android-arm64` | Linux or macOS with the Android NDK | debug, release |
+| `android-arm64` | Linux or macOS with the Android NDK | debug, release, relwithdebinfo |
 
 The name of a build preset is the name of the configure preset and the configuration, such as `win-amd64-release`. The build preset of `linux-amd64-tsan` has no suffix. Every build preset has a test preset with the same name, except the Android presets.
 

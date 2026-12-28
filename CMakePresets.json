@@ -255,6 +255,11 @@
             "configuration": "Release"
         },
         {
+            "name": "android-arm64-relwithdebinfo",
+            "configurePreset": "android-arm64",
+            "configuration": "RelWithDebInfo"
+        },
+        {
             "name": "mac-amd64-debug",
             "configurePreset": "mac-amd64",
             "configuration": "Debug"
