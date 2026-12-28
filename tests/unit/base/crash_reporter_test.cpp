@@ -71,6 +71,16 @@ REX_TEST_CASE("abort is reported", "[base][crash][crash_report]") {
   CHECK(result.Has("SIGABRT"));
 }
 
+#if REX_PLATFORM_WIN32
+REX_TEST_CASE("An invalid argument to a C runtime function is reported",
+              "[base][crash][crash_report]") {
+  const auto result = RunChild("invalid-argument");
+  CHECK(result.status != 0);
+  CHECK(result.Has("invalid argument to a C runtime function"));
+  CHECK(result.Has("end of crash report"));
+}
+#endif
+
 REX_TEST_CASE("A stack overflow is reported", "[base][crash][crash_report]") {
   const auto result = RunChild("stack-overflow");
   CHECK(result.status != 0);
