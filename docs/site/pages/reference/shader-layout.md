@@ -585,6 +585,7 @@ The default of `minimum_os` is for macOS. For the two iOS SDKs, set `16.0` or hi
 
 | Argument | Purpose |
 |---|---|
+| `-isysroot` | The folder of the Apple SDK that `sdk` selects |
 | `-std` | The value of `standard` |
 | `-mmacosx-version-min`, `-mios-version-min` or `-mios-simulator-version-min` | The value of `minimum_os`, with the argument for the `sdk` |
 | `-fmetal-math-mode=safe`, `-ffp-contract=off`, `-fpreserve-invariance` | Keep the float operations as the shader has them |
@@ -595,8 +596,8 @@ It adds these arguments after the lists:
 
 | Argument | Purpose |
 |---|---|
+| `-I` | The folder with the files of the reference header, which the compiler searches after your include folders |
 | `-D REX_NO_ALPHA_TEST` | The version [without the alpha test](#shaders-without-the-alpha-test) |
-| `-isysroot` | The folder of the SDK |
 | `-include-pch` | A precompiled file with the texture types, which `shadergen` creates once for each list of arguments to shorten the compile time |
 | `-ffile-prefix-map` | Removes the temporary folder from the paths in the library, so that the same shaders give the same libraries |
 | `-c`, `-o`, `-MMD`, `-MF` | The output files |
