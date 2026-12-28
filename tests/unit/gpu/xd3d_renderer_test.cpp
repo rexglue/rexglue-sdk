@@ -256,6 +256,7 @@ class DrawShaders {
     constexpr rex::u64 kNaNConstantHash = 7;
     constexpr rex::u64 kEqualTexelHash = 8;
     constexpr rex::u64 kFullscreenVertexHash = 9;
+    constexpr rex::u64 kSecondLevelTexelHash = 10;
     const rex::test::TempFolder work{"rex_xd3d_shaders_"};
     rexglue::cli::BuildInput input;
     input.layout = layout_;
@@ -292,9 +293,12 @@ rexGeometryInput main([[vk::location(0)]] uint2 position : POSITION0)
 #endif
 )";
     const std::string texel_text = texture_text + R"(
+#ifndef LEVEL
+#define LEVEL 0
+#endif
 float4 main() : SV_Target0
 {
-    const float4 texel = g_Texture2DDescriptorHeap[TEXTURE_INDEX].Load(int3(0, ROW, 0));
+    const float4 texel = g_Texture2DDescriptorHeap[TEXTURE_INDEX].Load(int3(0, ROW, LEVEL));
     if (!(CONDITION))
     {
         discard;
@@ -371,6 +375,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
          .name = "second_row_texel",
          .type = ShaderContainerType::kPixel,
          .text = "#define ROW 1\n#define CONDITION texel.z > 0.5\n" + texel_text},
+        {.hash = kSecondLevelTexelHash,
+         .name = "second_level_texel",
+         .type = ShaderContainerType::kPixel,
+         .text = "#define ROW 0\n#define LEVEL 1\n#define CONDITION texel.z > 0.5\n" + texel_text},
         {.hash = kNaNConstantHash,
          .name = "nan_constant",
          .type = ShaderContainerType::kPixel,
@@ -414,6 +422,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
          : shader.hash == kPixelHash            ? pixel_
          : shader.hash == kBlueTexelHash        ? blue_texel_
          : shader.hash == kSecondRowTexelHash   ? second_row_texel_
+         : shader.hash == kSecondLevelTexelHash ? second_level_texel_
          : shader.hash == kNaNConstantHash      ? nan_constant_
          : shader.hash == kNegativeTexelHash    ? negative_texel_
                                                 : equal_texel_) = std::move(shader);
@@ -491,6 +500,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
   xd3d::ShaderBytecode GetSecondRowTexelShader() const {
     return {.d3d12 = second_row_texel_.dxil, .vulkan = second_row_texel_.spirv};
   }
+  /** Reads the first texel of the second level as GetBlueTexelShader reads that of the first. */
+  xd3d::ShaderBytecode GetSecondLevelTexelShader() const {
+    return {.d3d12 = second_level_texel_.dxil, .vulkan = second_level_texel_.spirv};
+  }
   /** Discards every pixel unless component x of pixel constant 0 has the bits of kConstantNaN. */
   xd3d::ShaderBytecode GetNaNConstantShader() const {
     return {.d3d12 = nan_constant_.dxil, .vulkan = nan_constant_.spirv};
@@ -511,6 +524,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
   rexglue::cli::CompiledShader fullscreen_vertex_;
   rexglue::cli::CompiledShader equal_texel_;
   rexglue::cli::CompiledShader second_row_texel_;
+  rexglue::cli::CompiledShader second_level_texel_;
   rexglue::cli::CompiledShader nan_constant_;
 };
 
@@ -6229,6 +6243,27 @@ REX_TEST_CASE("a host write that an XD3D texture cannot take logs an error", "[g
   CHECK(errors == 1);
   errors = count_errors(multisample, 0, 0);
   CHECK(errors == 1);
+}
+
+REX_TEST_CASE("ClearTexture clears every level of an XD3D texture", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetSecondLevelTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  xd3d::HostTexture* texture =
+      textures.CreateHostTexture("levels", {.width = kWidth,
+                                            .height = kHeight,
+                                            .levels = 2,
+                                            .format = xd3d::HostFormat::kRGBA8,
+                                            .render_target = true});
+  REQUIRE(texture);
+  textures.ClearTexture(*texture, {1.0f, 1.0f, 1.0f, 1.0f});
+  device.GetStateManager().SetHostTexture(0, texture);
+  const rex::u64 pixels = CountTargetPixels(device);
+  CHECK(pixels == kTargetPixels);
 }
 
 REX_TEST_CASE("an XD3D resolve to a signed texture keeps red and blue in a reversed order",

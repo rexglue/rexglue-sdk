@@ -2704,34 +2704,6 @@ void TextureManager::CopyTexture(HostTexture& destination, HostTexture& source) 
   }
 }
 
-void TextureManager::ClearTexture(HostTexture& texture, const f32 (&color)[4]) {
-  auto& render = GetRenderDevice().GetImpl();
-  std::lock_guard lock(render.mutex);
-  if (!render.IsRunning()) {
-    return;
-  }
-  Impl& impl = GetImpl();
-  impl.PrepareForRendering(texture, true);
-  const Attachment target = impl.GetAttachment(texture);
-  CommandList* list = render.GetCommandList();
-  if (!target || list == nullptr) {
-    REXGPU_WARN_FIRST(4, "ClearTexture needs a texture that can be drawn to");
-    return;
-  }
-  if (IsDepth(texture.info.format)) {
-    list->SetTargets(Attachment{}, target);
-    list->ClearDepthStencil(color[0], u8{0});
-  } else {
-    list->SetTargets(target, {});
-    list->ClearColor(0, {color[0], color[1], color[2], color[3]});
-  }
-  list->UnbindTargets();
-  texture.content_undefined = false;
-  impl.SetLastWritten(texture);
-  list->Transition(texture, kStateShaderRead);
-  GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
-}
-
 void TextureManager::SetTextureForDimension(HostTexture& texture, TextureDimension dimension,
                                             HostTexture* other) const {
   auto& render = GetRenderDevice().GetImpl();

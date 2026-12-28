@@ -76,13 +76,9 @@ bool CanResolve(const HostTexture& source, const HostTexture& destination) {
                        xenos::TextureFormat::k_8_8_8_8);
 }
 
-void ClearUndefinedContent(HostDevice& host, FrameRing& frames, CommandList& list,
-                           HostTexture& texture) {
-  if (texture.attachment == nullptr) {
-    return;
-  }
-  const f32 depth =
-      GetTitleFormat(texture.title_format) == xenos::TextureFormat::k_24_8_FLOAT ? 0.0f : 1.0f;
+// Clears every level and layer. The caller sets the content flags.
+void ClearLevels(HostDevice& host, FrameRing& frames, CommandList& list, HostTexture& texture,
+                 const nri::Color32f& color, f32 depth) {
   for (u32 level = 0; level < texture.info.levels; ++level) {
     const u32 layers = GetSliceCount(texture.info, level);
     for (u32 layer = 0; layer < layers; ++layer) {
@@ -95,12 +91,22 @@ void ClearUndefinedContent(HostDevice& host, FrameRing& frames, CommandList& lis
         list.ClearDepthStencil(depth, u8{0});
       } else {
         list.SetTargets(target.attachment, Attachment{});
-        list.ClearColor(0, {});
+        list.ClearColor(0, color);
       }
       list.UnbindTargets();
       frames.DestroyDeferred(std::move(target.view));
     }
   }
+}
+
+void ClearUndefinedContent(HostDevice& host, FrameRing& frames, CommandList& list,
+                           HostTexture& texture) {
+  if (texture.attachment == nullptr) {
+    return;
+  }
+  const f32 depth =
+      GetTitleFormat(texture.title_format) == xenos::TextureFormat::k_24_8_FLOAT ? 0.0f : 1.0f;
+  ClearLevels(host, frames, list, texture, {}, depth);
   texture.content_undefined = false;
 }
 
@@ -429,6 +435,28 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
   }
   draw.MarkAllDirty();
   return 0;
+}
+
+void TextureManager::ClearTexture(HostTexture& texture, const f32 (&color)[4]) {
+  auto& render = GetRenderDevice().GetImpl();
+  std::lock_guard lock(render.mutex);
+  if (!render.IsRunning()) {
+    return;
+  }
+  Impl& impl = GetImpl();
+  impl.PrepareForRendering(texture, true);
+  CommandList* list = render.GetCommandList();
+  if (texture.attachment == nullptr || list == nullptr) {
+    REXGPU_WARN_FIRST(4, "ClearTexture needs a texture that can be drawn to");
+    return;
+  }
+  ClearLevels(render.host, render.frames, *list, texture, {color[0], color[1], color[2], color[3]},
+              color[0]);
+  texture.content_undefined = false;
+  texture.first_level = 0;
+  impl.SetLastWritten(texture);
+  list->Transition(texture, kStateShaderRead);
+  GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
 }
 
 void TextureManager::Impl::CopyPixels(const ResolveCopy& copy, bool swap_red_blue) const {

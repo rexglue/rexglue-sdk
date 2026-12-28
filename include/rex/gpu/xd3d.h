@@ -331,6 +331,11 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * the destination.
    */
   void CopyTexture(HostTexture& destination, HostTexture& source);
+  /**
+   * Clears all levels and layers of a texture that can be a render target.
+   *
+   * @param color The color. The first value is the depth for a depth texture.
+   */
   void ClearTexture(HostTexture& texture, const f32 (&color)[4]);
 
   /**
