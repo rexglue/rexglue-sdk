@@ -464,7 +464,7 @@ struct TextureManager::Impl {
   // With replaces_content, the caller overwrites every pixel of the target.
   void PrepareForRendering(HostTexture& target, bool replaces_content = false);
   // Copies the picture that a surface starts with. False when nothing is copied.
-  bool CopyStartContent(HostTexture& target);
+  bool CopyStartContent(HostTexture& target) const;
   void SetLastWritten(HostTexture& target) const;
   // Takes the sign modes, the number format and the swizzle that the title wrote to the header of a
   // texture after it was created.

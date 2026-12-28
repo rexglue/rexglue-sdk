@@ -4450,6 +4450,39 @@ REX_TEST_CASE("an XD3D surface starts with the picture of a released one with ot
       Swap(device);
     }
   }
+  SECTION("a draw without the alpha keeps the alpha of the picture") {
+    constexpr rex::u32 kColorsWithoutAlpha = 7;
+    constexpr Color kWhite{1.0f, 1.0f, 1.0f, 1.0f};
+    release_filled(kRedClear);
+    const rex::u32 merged = create_with_samples(1, 0);
+    states.SetRenderTarget(0, merged);
+    SetTitleViewport(device, 0, 0, kWidth, kHeight);
+    SetHostPixelShader(device, GetDrawShaders().GetPixelShader());
+    rex::xenos::reg::RB_BLENDCONTROL blend{};
+    blend.color_srcblend = rex::xenos::BlendFactor::kOne;
+    blend.alpha_srcblend = rex::xenos::BlendFactor::kOne;
+    device.GetRegisters()->blend_control0 = blend.value;
+    device.GetRegisters()->color_mask = kColorsWithoutAlpha;
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+    device.GetRegisters()->color_mask = 0xF;
+    CHECK(texels.CountResolved(merged, kWhite, kWidth, kHeight) == kTargetPixels);
+  }
+  SECTION("a later surface leaves the picture until it is copied") {
+    release_filled(kGreenClear);
+    const rex::u32 merged = create_with_samples(1, 0);
+    ClearSurface(device, create_with_samples(4, kTwoSamples), kRedClear);
+    CHECK(texels.CountResolved(merged, kGreen, kWidth, kHeight) == kTargetPixels);
+  }
+  SECTION("texels of the project replace the picture") {
+    constexpr Color kWhite{1.0f, 1.0f, 1.0f, 1.0f};
+    release_filled(kGreenClear);
+    const rex::u32 merged = create_with_samples(1, 0);
+    xd3d::HostTexture* texture = textures.GetHostTexture(merged);
+    REQUIRE(texture);
+    const std::vector<std::byte> white(size_t{4} * kWidth * kHeight, std::byte{0xFF});
+    textures.WriteHostTexture(*texture, 0, 0, white, 4 * kWidth);
+    CHECK(texels.CountResolved(merged, kWhite, kWidth, kHeight) == kTargetPixels);
+  }
   SECTION("a full clear replaces the picture") {
     release_filled(kGreenClear);
     const rex::u32 merged = create_with_samples(1, 0);
@@ -4476,7 +4509,7 @@ REX_TEST_CASE("an XD3D surface starts with the picture of a released one with ot
     CHECK(texels.CountResolved(create_with_samples(1, 0), kGreen, kWidth, kHeight) ==
           kTargetPixels);
   }
-  SECTION("a changed sample count destroys the released surfaces") {
+  SECTION("a refresh destroys the released surfaces") {
     release_filled(kGreenClear);
     Swap(device);
     device.texture_manager->sample_override.reset();
@@ -4507,9 +4540,7 @@ REX_TEST_CASE("a new XD3D depth surface starts at the far depth", "[gpu]") {
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDepthDraws(device);
-  CHECK(CountPixels(device, [&] {
-          CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
-        }) == kTargetPixels);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
 }
 
 REX_TEST_CASE("an XD3D surface at a base takes the picture that is drawn after its creation",
@@ -4534,8 +4565,6 @@ REX_TEST_CASE("an XD3D surface with other samples does not take the memory of a 
   const XD3DTitleImage library;
   renderer.RequireAttach(library);
   device.GetPresentManager().SetPresentationInterval(kImmediate);
-  SetRuntimeSetting("gpu.xd3d.msaa", "4");
-  Swap(device);
   const rex::u32 first = CreateSurfaceOf(device, kWidth, kHeight);
   const rex::u32 index = GetSurfaceIndex(device, first);
   device.ReleaseResource(first);

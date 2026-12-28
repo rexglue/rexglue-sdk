@@ -597,15 +597,7 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
 
 namespace {
 
-bool WritesTargets(const DrawCallState& state, const RenderTargets& targets) {
-  for (u32 i = 0; i < targets.color_count; ++i) {
-    if (targets.color_addresses[i] != 0 && state.blend[i].write_mask != 0) {
-      return true;
-    }
-  }
-  if (targets.depth == nullptr) {
-    return false;
-  }
+bool WritesDepthStencil(const DrawCallState& state) {
   const auto writes_stencil = [](const StencilFace& face) {
     return face.fail != xenos::StencilOp::kKeep || face.depth_fail != xenos::StencilOp::kKeep ||
            face.pass != xenos::StencilOp::kKeep;
@@ -613,6 +605,15 @@ bool WritesTargets(const DrawCallState& state, const RenderTargets& targets) {
   return (state.depth_test && state.depth_write) ||
          (state.stencil_test && state.stencil_write_mask != 0 &&
           (writes_stencil(state.stencil_front) || writes_stencil(state.stencil_back)));
+}
+
+bool WritesTargets(const DrawCallState& state, const RenderTargets& targets) {
+  for (u32 i = 0; i < targets.color_count; ++i) {
+    if (targets.color_addresses[i] != 0 && state.blend[i].write_mask != 0) {
+      return true;
+    }
+  }
+  return targets.depth != nullptr && WritesDepthStencil(state);
 }
 
 }  // namespace
@@ -868,7 +869,7 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
         textures.SetLastWritten(*targets.colors[i]);
       }
     }
-    if (targets.depth != nullptr && state.depth_test && state.depth_write) {
+    if (targets.depth != nullptr && WritesDepthStencil(state)) {
       textures.SetLastWritten(*targets.depth);
     }
     break;
@@ -1047,7 +1048,7 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
       textures.SetLastWritten(*present_colors[i]);
     }
   }
-  if (clear_depth) {
+  if (clear_depth || clear_stencil) {
     textures.SetLastWritten(*targets.depth);
   }
 

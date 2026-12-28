@@ -1050,6 +1050,13 @@ bool TextureManager::Impl::IsReleased(const HostTexture& surface) const {
 }
 
 HostTexture* TextureManager::Impl::FindReleasedSurface(const HostTexture& wanted) const {
+  // At a base of the title, a surface takes what is at the base when it is used.
+  const auto has_waiting_copy = [this](const HostTexture& surface) {
+    return !surface.has_edram_base &&
+           std::ranges::any_of(textures->surfaces, [&surface](const HostTexture* other) {
+             return other->content_source == &surface && !other->released;
+           });
+  };
   HostTexture* result = nullptr;
   for (HostTexture* surface : textures->surfaces) {
     if (surface->texture != nullptr && HasSamePlace(*surface, wanted) &&
@@ -1060,7 +1067,7 @@ HostTexture* TextureManager::Impl::FindReleasedSurface(const HostTexture& wanted
         surface->info.sample_count == wanted.info.sample_count &&
         surface->scale_x == wanted.scale_x && surface->scale_y == wanted.scale_y &&
         (result == nullptr || surface->write_serial > result->write_serial) &&
-        IsReleased(*surface)) {
+        IsReleased(*surface) && !has_waiting_copy(*surface)) {
       result = surface;
     }
   }
@@ -1548,7 +1555,7 @@ void TextureManager::Impl::ClearUndefinedVolume(HostTexture& volume) const {
   }
 }
 
-bool TextureManager::Impl::CopyStartContent(HostTexture& target) {
+bool TextureManager::Impl::CopyStartContent(HostTexture& target) const {
   auto& render = owner.GetRenderDevice().GetImpl();
   if (!target.takes_content || target.texture == nullptr || !render.IsRunning()) {
     return false;
@@ -1785,6 +1792,7 @@ void TextureManager::WriteHostTexture(HostTexture& texture, u32 level, u32 layer
     return;
   }
   GetImpl().CopyPendingResolvesFrom(texture);
+  GetImpl().CopyStartContent(texture);
   CommandList* list = render.GetCommandList();
   if (list == nullptr) {
     return;
@@ -1796,6 +1804,7 @@ void TextureManager::WriteHostTexture(HostTexture& texture, u32 level, u32 layer
   if (UploadSubresource(*list, render.frames, texture, level, layer,
                         reinterpret_cast<const u8*>(data.data()), row_pitch, row_pitch * rows,
                         xenos::Endian::kNone, false)) {
+    GetImpl().SetLastWritten(texture);
     list->Transition(texture, kStateShaderRead);
     render.texture_generation.fetch_add(1, std::memory_order_relaxed);
   }
@@ -1835,7 +1844,9 @@ void TextureManager::CopyTexture(HostTexture& destination, HostTexture& source) 
                .source_height = GetScaledSize(height, source.scale_y),
                .color_scale = 1.0f,
                .clamp_color = false});
-  impl.SetLastWritten(destination);
+  if (destination.info.sample_count == 1) {
+    impl.SetLastWritten(destination);
+  }
 }
 
 void TextureManager::ClearTexture(HostTexture& texture, const f32 (&color)[4]) {
