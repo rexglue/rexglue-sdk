@@ -805,13 +805,52 @@ void CancelPendingResolve(HostTexture& texture) {
   }
 }
 
+u32 TitleFormatOfFetch(const xenos::TextureFetch& fetch) {
+  return static_cast<u32>(fetch.format) | (static_cast<u32>(fetch.endianness) << kEndianShift) |
+         (static_cast<u32>(fetch.tiled) << kTiledShift) |
+         (((fetch.dword_0 >> 2) & 0xFF) << kSignShift) |
+         (static_cast<u32>(fetch.num_format) << kNumFormatShift) |
+         (static_cast<u32>(fetch.swizzle) << kSwizzleShift);
+}
+
+// BGRA8 has no signed view.
+bool NeedsSignedView(u32 title_format) {
+  constexpr nri::Format kColor = nri::Format::RGBA8_UNORM;
+  return rex::xenos::GetBaseFormat(GetTitleFormat(title_format)) ==
+             xenos::TextureFormat::k_8_8_8_8 &&
+         GetSampledFormat(title_format, kColor) != kColor;
+}
+
+bool LacksSignedView(const HostTexture& texture, u32 title_format) {
+  return texture.info.format == HostFormat::kBGRA8 && NeedsSignedView(title_format);
+}
+
+// Sets `bgra` as GetHostFormat does.
+HostFormat GetTextureFormat(u32 title_format, bool& bgra) {
+  const HostFormat format = GetHostFormat(title_format, bgra);
+  return bgra && NeedsSignedView(title_format) ? HostFormat::kRGBA8 : format;
+}
+
+template <typename Predicate>
+bool AnyTitleHeader(const HostTexture& texture, const Predicate& predicate) {
+  return predicate(texture) ||
+         std::ranges::any_of(texture.sharing_headers, [&predicate](const HostTexture* header) {
+           return predicate(*header);
+         });
+}
+
 HostFormat GetDefaultHostFormat(const HostTexture& texture) {
   bool bgra = false;
   const HostFormat format = GetHostFormat(texture.title_format, bgra);
-  if (format == HostFormat::kRGBA8 || format == HostFormat::kBGRA8) {
-    return texture.bgra ? HostFormat::kBGRA8 : HostFormat::kRGBA8;
+  if (format != HostFormat::kRGBA8 && format != HostFormat::kBGRA8) {
+    return format;
   }
-  return format;
+  const auto needs_signed_view = [](const HostTexture& header) {
+    return NeedsSignedView(TitleFormatOfFetch(std::bit_cast<xenos::TextureFetch>(header.fetch)));
+  };
+  const bool is_signed = !texture.surface && (NeedsSignedView(texture.title_format) ||
+                                              AnyTitleHeader(texture, needs_signed_view));
+  return texture.bgra && !is_signed ? HostFormat::kBGRA8 : HostFormat::kRGBA8;
 }
 
 HostFormat GetAllowedHostFormat(HostFormat requested, HostFormat base) {
@@ -890,22 +929,6 @@ xenos::TextureFetch ReadFetch(const kernel::xd3d::TextureHeader& header) {
   return std::bit_cast<xenos::TextureFetch>(words);
 }
 
-u32 TitleFormatOfFetch(const xenos::TextureFetch& fetch) {
-  return static_cast<u32>(fetch.format) | (static_cast<u32>(fetch.endianness) << kEndianShift) |
-         (static_cast<u32>(fetch.tiled) << kTiledShift) |
-         (((fetch.dword_0 >> 2) & 0xFF) << kSignShift) |
-         (static_cast<u32>(fetch.num_format) << kNumFormatShift) |
-         (static_cast<u32>(fetch.swizzle) << kSwizzleShift);
-}
-
-// The host texture needs its first component in the red channel for a signed view.
-bool NeedsSignedView(u32 title_format) {
-  constexpr nri::Format kColor = nri::Format::RGBA8_UNORM;
-  return rex::xenos::GetBaseFormat(GetTitleFormat(title_format)) ==
-             xenos::TextureFormat::k_8_8_8_8 &&
-         GetSampledFormat(title_format, kColor) != kColor;
-}
-
 bool GetTextureInfoFromFetch(const xenos::TextureFetch& fetch, HostTextureInfo& info,
                              u32& title_format, bool& bgra) {
   u32 width = 0;
@@ -922,11 +945,7 @@ bool GetTextureInfoFromFetch(const xenos::TextureFetch& fetch, HostTextureInfo& 
   }
   title_format = TitleFormatOfFetch(fetch);
   info = {};
-  info.format = GetHostFormat(title_format, bgra);
-  if (bgra && NeedsSignedView(title_format)) {
-    bgra = false;
-    info.format = HostFormat::kRGBA8;
-  }
+  info.format = GetTextureFormat(title_format, bgra);
   if (info.format == HostFormat::kUnknown) {
     return false;
   }
@@ -1010,14 +1029,6 @@ std::array<u32, 6> GetTexelLayout(const HostTexture& texture) {
 
 HostTexture& GetSharedTexture(HostTexture& header) {
   return header.shared != nullptr ? *header.shared : header;
-}
-
-template <typename Predicate>
-bool AnyTitleHeader(const HostTexture& texture, const Predicate& predicate) {
-  return predicate(texture) ||
-         std::ranges::any_of(texture.sharing_headers, [&predicate](const HostTexture* header) {
-           return predicate(*header);
-         });
 }
 
 // True when a load of the title memory would replace a resolve, a draw or a host write.
@@ -2160,7 +2171,7 @@ bool TextureManager::Impl::ChangeTitleHeader(HostTexture& header,
   bool bgra = false;
   if (!GetTextureInfoFromFetch(fetch, info, title_format, bgra) ||
       GetTexelLayout(fetch, info.levels) != GetTexelLayout(texture) ||
-      (texture.bgra && NeedsSignedView(title_format))) {
+      LacksSignedView(texture, title_format)) {
     return false;
   }
   // The title can write a level while its header leaves the level out.
@@ -2244,8 +2255,7 @@ HostTexture* TextureManager::Impl::FindSharedTexture(const std::array<u32, 6>& l
                                                      u32 title_format) const {
   const auto [first, last] = textures->textures_by_layout.equal_range(layout);
   const auto found = std::ranges::find_if(first, last, [title_format](const auto& entry) {
-    return entry.second->texture != nullptr &&
-           !(entry.second->bgra && NeedsSignedView(title_format));
+    return entry.second->texture != nullptr && !LacksSignedView(*entry.second, title_format);
   });
   return found != last ? found->second : nullptr;
 }
@@ -2467,20 +2477,13 @@ void TextureManager::Impl::MakeRenderTarget(HostTexture& texture, bool bgra) {
   owner.GetRenderDevice().GetImpl().texture_generation.fetch_add(1, std::memory_order_relaxed);
 }
 
-bool TextureManager::Impl::PrepareResolveDestination(HostTexture& texture, u32 header,
-                                                     bool replaces_content) {
+bool TextureManager::Impl::PrepareResolveDestination(HostTexture& texture, bool replaces_content) {
   if (IsDepth(texture.info.format) || IsBlockCompressed(texture.info.format)) {
     return false;
   }
-  const kernel::MemoryView view = owner.GetRenderDevice().GetMemory().GetView();
   bool reversed = false;
-  GetHostFormat(TitleFormatOfFetch(
-                    ReadFetch(*view.TranslateVirtual<const kernel::xd3d::TextureHeader*>(header))),
-                reversed);
-  const bool needs_signed_view = AnyTitleHeader(texture, [](const HostTexture& entry) {
-    return NeedsSignedView(TitleFormatOfFetch(std::bit_cast<xenos::TextureFetch>(entry.fetch)));
-  });
-  const bool bgra = replaces_content ? reversed && !needs_signed_view : texture.bgra;
+  GetHostFormat(texture.title_format, reversed);
+  const bool bgra = replaces_content ? reversed : texture.bgra;
   if (!texture.volume && (texture.attachment == nullptr || texture.bgra != bgra)) {
     MakeRenderTarget(texture, bgra);
   }
@@ -2876,7 +2879,7 @@ u32 TextureManager::CreateTexture(u32 width, u32 height, u32 depth, u32 levels, 
   }
   Impl& impl = GetImpl();
   bool bgra = false;
-  const HostFormat host_format = GetHostFormat(format, bgra);
+  const HostFormat host_format = GetTextureFormat(format, bgra);
   if (host_format == HostFormat::kUnknown) {
     REXGPU_WARN_ONCE(impl.textures->unsupported_formats, format & kFormatMask,
                      "texture format {} (0x{:08X}) is not supported", format & kFormatMask, format);

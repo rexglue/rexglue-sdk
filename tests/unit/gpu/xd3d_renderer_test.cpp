@@ -6343,6 +6343,41 @@ REX_TEST_CASE("an XD3D resolve to a signed texture keeps red and blue in a rever
   }
 }
 
+REX_TEST_CASE("a signed XD3D texture with a reversed order has red in the red channel", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetNegativeTexelShader());
+  constexpr rex::u32 kReversedColors = 2 | (1 << 3) | (3 << 9);
+  constexpr rex::u8 kMinusOne = 0x81;
+
+  SECTION("a host write") {
+    const TitleTexture texture = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+    ChangeHeader(texture, [](rex::xenos::TextureFetch& fetch) {
+      fetch.sign_x = rex::xenos::TextureSign::kSigned;
+      fetch.sign_y = rex::xenos::TextureSign::kSigned;
+      fetch.sign_z = rex::xenos::TextureSign::kSigned;
+      fetch.sign_w = rex::xenos::TextureSign::kSigned;
+      fetch.swizzle = kReversedColors;
+    });
+    const xd3d::HostTextureInfo info = GetInfo(device, texture.address);
+    CHECK(info.format == xd3d::HostFormat::kRGBA8);
+    WriteTexels(device, texture, {kMinusOne, 0, 0, 0});
+    const rex::u64 pixels = CountTexturePixels(device, texture);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("a texture that the title creates") {
+    constexpr rex::u32 kSignedModes = 0x55 << 9;
+    const rex::u32 texture =
+        CreateFilledTexture(device, kFormat | kSignedModes | (kReversedColors << 18), kMinusOne);
+    device.GetStateManager().SetTexture(0, texture, 0);
+    const rex::u64 pixels = CountTargetPixels(device);
+    CHECK(pixels == kTargetPixels);
+  }
+}
+
 REX_TEST_CASE("an override of an XD3D resolve copies with CopyTexture", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);

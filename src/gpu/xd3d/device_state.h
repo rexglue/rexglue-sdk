@@ -553,9 +553,9 @@ struct TextureManager::Impl {
   void LoadTitleMemory(HostTexture& texture);
   // Reads the levels from `first` to the one before `end`. False without a command list.
   bool LoadTitleLevels(HostTexture& texture, u32 first, u32 end) const;
-  // Gives a texture the component order and the usage for a resolve through a title header. True
-  // when the resolve has to exchange red and blue.
-  bool PrepareResolveDestination(HostTexture& texture, u32 header, bool replaces_content);
+  // Gives a texture the component order and the usage for a resolve through the title header of its
+  // title_format. True when the resolve has to exchange red and blue.
+  bool PrepareResolveDestination(HostTexture& texture, bool replaces_content);
   // Creates the host texture of a title header again as a render target, with its content.
   void MakeRenderTarget(HostTexture& texture, bool bgra);
   void CopyPendingResolve(HostTexture& destination);

@@ -332,8 +332,8 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
       const bool replaces_content = whole && to->info.dimension == TextureDimension::k2D &&
                                     to->info.levels == 1 && from->title_width >= to->title_width &&
                                     from->title_height >= to->title_height;
-      swap_red_blue = impl.PrepareResolveDestination(*to, texture, replaces_content) &&
-                      !IsDepth(from->info.format);
+      swap_red_blue =
+          impl.PrepareResolveDestination(*to, replaces_content) && !IsDepth(from->info.format);
       if (replaces_content) {
         to->memory_hash.reset();
       }
