@@ -444,8 +444,9 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
   virtual u32 GetSurfaceSampleCount(const TitleSurfaceInfo& surface);
   /**
    * Returns the host format. The base returns surface.host_format. Another uncompressed color
-   * format can replace a color format. A depth format is fixed. A resolve that covers a texture
-   * with one level calls it each time.
+   * format can replace a color format. A texture with signed or gamma components keeps its format
+   * when the other format cannot give these values. A depth format is fixed. A resolve that covers
+   * a texture with one level calls it each time.
    */
   virtual HostFormat GetSurfaceFormat(const TitleSurfaceInfo& surface);
   /**

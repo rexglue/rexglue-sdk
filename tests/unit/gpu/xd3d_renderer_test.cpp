@@ -6766,6 +6766,85 @@ REX_TEST_CASE("a resolve of an XD3D gamma surface to a gamma texture keeps the l
   CHECK(count_pixels(kFormat | kColorSwizzle) == 0);
 }
 
+REX_TEST_CASE("a project format of XD3D textures keeps the gamma curve and the signs of the title",
+              "[gpu]") {
+  FloatRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 target = states.GetRenderTarget(0);
+  constexpr rex::u32 kGammaFormat = kColorFormat | (0x3Fu << 9);
+  constexpr rex::u32 kSignedFormat = kColorFormat | (0x55u << 9);
+  const auto resolve = [&](rex::u32 surface_format, rex::u32 texture_format, rex::u32 color) {
+    constexpr rex::u32 kTextureType = 3;
+    xd3d::TextureManager& textures = device.GetTextureManager();
+    const rex::u32 surface = textures.CreateSurface(kWidth, kHeight, surface_format, 0, 0);
+    const rex::u32 texture =
+        textures.CreateTexture(kWidth, kHeight, 1, 1, 0, texture_format, 0, kTextureType);
+    REQUIRE(surface != 0);
+    REQUIRE(texture != 0);
+    ClearSurface(device, surface, color);
+    ResolveTarget(device, texture);
+    states.SetRenderTarget(0, target);
+    states.SetTexture(0, texture, 0);
+    return texture;
+  };
+
+  SECTION("the curve") {
+    SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+    // The value 160 is 0.63 before the curve and 0.35 after it.
+    std::ignore = resolve(kColorFormat, kGammaFormat, 0xA0A0A0A0);
+    const rex::u64 pixels = CountTargetPixels(device);
+    CHECK(pixels == 0);
+  }
+  SECTION("linear values need no curve") {
+    SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+    const rex::u32 texture = resolve(kGammaFormat, kGammaFormat, 0xA0A0A0A0);
+    const xd3d::HostTextureInfo info = GetInfo(device, texture);
+    CHECK(info.format == xd3d::HostFormat::kRGBA16F);
+    const rex::u64 pixels = CountTargetPixels(device);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("the signs") {
+    SetHostPixelShader(device, GetDrawShaders().GetNegativeTexelShader());
+    // Red is -1 as a signed component.
+    std::ignore = resolve(kColorFormat, kSignedFormat, 0xFF810000);
+    const rex::u64 pixels = CountTargetPixels(device);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("signed numbers need no signed view") {
+    using rex::xenos::TextureFormat;
+    constexpr rex::u32 kTextureType = 3;
+    constexpr rex::u32 kSurfaceFormat =
+        static_cast<rex::u32>(TextureFormat::k_16_16_16_16_EDRAM) | kColorSwizzle;
+    constexpr rex::u32 kTextureFormat =
+        static_cast<rex::u32>(TextureFormat::k_16_16_16_16) | kColorSwizzle | (0x55u << 9);
+    SetHostPixelShader(device, GetDrawShaders().GetNegativeTexelShader());
+    xd3d::TextureManager& textures = device.GetTextureManager();
+    const rex::u32 surface = textures.CreateSurface(kWidth, kHeight, kSurfaceFormat, 0, 0);
+    const rex::u32 texture =
+        textures.CreateTexture(kWidth, kHeight, 1, 1, 0, kTextureFormat, 0, kTextureType);
+    REQUIRE(surface != 0);
+    REQUIRE(texture != 0);
+    xd3d::HostTexture* host = textures.GetHostTexture(surface);
+    REQUIRE(host);
+    // The first resolves need the signed view of the format that the project replaces.
+    ClearSurface(device, textures.CreateSurface(kWidth, kHeight, kColorFormat, 0, 0), kRedClear);
+    ResolveTarget(device, texture);
+    ResolveTarget(device, texture);
+    CHECK(GetInfo(device, texture).format != xd3d::HostFormat::kRGBA16F);
+    states.SetRenderTarget(0, surface);
+    textures.ClearTexture(*host, {-0.75f, 0.0f, 0.0f, 0.0f});
+    ResolveTarget(device, texture);
+    states.SetRenderTarget(0, target);
+    states.SetTexture(0, texture, 0);
+    const rex::u64 pixels = CountTargetPixels(device);
+    CHECK(pixels == kTargetPixels);
+  }
+}
+
 REX_TEST_CASE("a copy of the linear values of an XD3D gamma surface keeps them linear", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);

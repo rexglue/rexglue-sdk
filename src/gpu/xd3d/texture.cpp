@@ -861,6 +861,60 @@ HostFormat GetAllowedHostFormat(HostFormat requested, HostFormat base) {
   return requested;
 }
 
+bool IsFloatFormat(HostFormat format) {
+  return format >= HostFormat::kR16F && format <= HostFormat::kRGBA32F;
+}
+
+// True for a surface whose host values are the signed numbers that a signed texture reads.
+bool HasSignedNumbers(const HostTexture& surface) {
+  const xenos::TextureFormat format =
+      rex::xenos::GetBaseFormat(GetTitleFormat(surface.title_format));
+  return IsEDRAMFixedPoint(surface.title_format) || format == xenos::TextureFormat::k_16_FLOAT ||
+         format == xenos::TextureFormat::k_16_16_FLOAT ||
+         format == xenos::TextureFormat::k_16_16_16_16_FLOAT ||
+         format == xenos::TextureFormat::k_32_FLOAT ||
+         format == xenos::TextureFormat::k_32_32_FLOAT ||
+         format == xenos::TextureFormat::k_32_32_32_32_FLOAT;
+}
+
+// Keeps the base when only the base has the signed or linear view that the title reads. A texture
+// that holds signed or linear values needs no such view. The source is the surface of a resolve, or
+// null to keep the current content.
+HostFormat GetAllowedTextureFormat(const HostTexture& texture, HostFormat requested,
+                                   HostFormat base, const HostTexture* source) {
+  const HostFormat allowed = GetAllowedHostFormat(requested, base);
+  if (allowed == base || texture.surface) {
+    return allowed;
+  }
+  const nri::Format allowed_format = GetNRIFormat(allowed);
+  const nri::Format base_format = GetNRIFormat(base);
+  const bool has_linear_values =
+      !texture.keeps_base_format &&
+      (source != nullptr ? HasLinearValues(*source) : texture.linear_content);
+  const bool has_signed_values =
+      IsFloatFormat(allowed) &&
+      (source != nullptr ? HasSignedNumbers(*source) : IsFloatFormat(texture.info.format));
+  const auto loses_view = [&](u32 title_format) {
+    return (!has_signed_values && GetSampledFormat(title_format, base_format) != base_format &&
+            GetSampledFormat(title_format, allowed_format) == allowed_format) ||
+           (!has_linear_values && GetLinearFormat(title_format, base_format) != base_format &&
+            GetLinearFormat(title_format, allowed_format) == allowed_format);
+  };
+  const bool keeps_base =
+      loses_view(texture.title_format) ||
+      AnyTitleHeader(texture, [&loses_view](const HostTexture& header) {
+        return loses_view(TitleFormatOfFetch(std::bit_cast<xenos::TextureFetch>(header.fetch)));
+      });
+  if (keeps_base) {
+    REXGPU_WARN_FIRST(1,
+                      "host format {} cannot replace host format {} of a texture with signed or "
+                      "gamma components",
+                      static_cast<u32>(requested), static_cast<u32>(base));
+    return base;
+  }
+  return allowed;
+}
+
 u32 GetScaledSize(u32 size, f32 scale) {
   return std::max(static_cast<u32>(std::lround(static_cast<f32>(size) * scale)), 1u);
 }
@@ -1866,7 +1920,7 @@ Attachment TextureManager::Impl::GetAttachment(HostTexture& texture, const HostT
       const HostFormat requested = owner.GetSurfaceFormat(surface);
       LimitScale(texture.title_width, texture.title_height, render.host.GetMaxTextureSize(),
                  scale.x, scale.y);
-      const HostFormat format = GetAllowedHostFormat(requested, info.format);
+      const HostFormat format = GetAllowedTextureFormat(texture, requested, info.format, source);
       if (scale.x != 1.0f || scale.y != 1.0f || format != info.format) {
         RecreateHostResources(render.host, render.frames, texture, scale.x, scale.y, format,
                               info.sample_count);
@@ -1900,18 +1954,19 @@ bool TextureManager::Impl::FollowSourceScale(HostTexture& destination,
   LimitScale(destination.title_width, destination.title_height, render.host.GetMaxTextureSize(),
              scale_x, scale_y);
   const HostFormat base_format = GetDefaultHostFormat(destination);
-  const HostFormat format =
-      GetAllowedHostFormat(owner.GetSurfaceFormat({.is_texture = true,
-                                                   .address = destination.title_address,
-                                                   .width = destination.title_width,
-                                                   .height = destination.title_height,
-                                                   .format = destination.title_format,
-                                                   .sample_count = 1,
-                                                   .host_format = base_format,
-                                                   .edram_base = 0,
-                                                   .exponent_bias = 0,
-                                                   .resolve_source = &source}),
-                           base_format);
+  const HostFormat requested = owner.GetSurfaceFormat({.is_texture = true,
+                                                       .address = destination.title_address,
+                                                       .width = destination.title_width,
+                                                       .height = destination.title_height,
+                                                       .format = destination.title_format,
+                                                       .sample_count = 1,
+                                                       .host_format = base_format,
+                                                       .edram_base = 0,
+                                                       .exponent_bias = 0,
+                                                       .resolve_source = &source});
+  const HostFormat format = GetAllowedTextureFormat(destination, requested, base_format, &source);
+  destination.keeps_base_format =
+      format == base_format && GetAllowedHostFormat(requested, base_format) != base_format;
   if (format == info.format && scale_x == destination.scale_x && scale_y == destination.scale_y &&
       GetScaledSize(destination.title_width, scale_x) == info.width &&
       GetScaledSize(destination.title_height, scale_y) == info.height) {
@@ -2765,8 +2820,8 @@ void TextureManager::Impl::RecreateSurfaces() {
     Vec2 scale = owner.GetSurfaceScale(surface);
     LimitScale(texture->title_width, texture->title_height, render.host.GetMaxTextureSize(),
                scale.x, scale.y);
-    const HostFormat format =
-        GetAllowedHostFormat(owner.GetSurfaceFormat(surface), surface.host_format);
+    const HostFormat format = GetAllowedTextureFormat(*texture, owner.GetSurfaceFormat(surface),
+                                                      surface.host_format, nullptr);
     const u32 samples = texture->surface
                             ? SupportedSampleCount(owner.GetSurfaceSampleCount(surface),
                                                    render.host.GetSupportedSampleCounts())

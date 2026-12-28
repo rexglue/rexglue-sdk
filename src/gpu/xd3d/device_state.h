@@ -103,8 +103,9 @@ struct HostTextureBase : NonCopyable {
   bool cpu_written = false;
   bool linear_content = false;  // copied from a gamma surface, which holds linear values here
   bool scale_decided = false;
-  bool follows_source = false;   // a whole resolve gave the texture the scale of its source
-  u32 scale_source_address = 0;  // the source that gave the first scale, 0 for none
+  bool follows_source = false;     // a whole resolve gave the texture the scale of its source
+  bool keeps_base_format = false;  // a resolve needed the signed or linear view of the base format
+  u32 scale_source_address = 0;    // the source that gave the first scale, 0 for none
   u32 scale_changes = 0;
   HostTexture* resolve_source = nullptr;
   std::vector<HostTexture*> resolve_destinations;
