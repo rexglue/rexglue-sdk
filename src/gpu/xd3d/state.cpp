@@ -753,14 +753,14 @@ DrawCallState StateManager::GetDrawState() const {
 
 DrawCallState StateManager::Impl::GetDrawState(const RenderTargets& found,
                                                xenos::PrimitiveType primitive) {
-  DrawCallState draw{};
   RenderDevice& render_device = owner.GetRenderDevice();
   RenderDevice::Impl& device = render_device.GetImpl();
   const kernel::xd3d::DeviceRegisters* registers =
       device.IsRunning() ? render_device.GetRegisters() : nullptr;
   if (registers == nullptr) {
-    return draw;
+    return DrawCallState{};
   }
+  DrawCallState draw;
   HostTexture* target = found.GetMainTarget();
   if (target != nullptr && !target->scale_decided && !target->surface &&
       !target->from_title_header) {
@@ -769,9 +769,11 @@ DrawCallState StateManager::Impl::GetDrawState(const RenderTargets& found,
   const auto shadow = [this](kernel::xd3d::RenderStateType type) {
     return render_states[static_cast<size_t>(type)];
   };
+  draw.vertex_shader = 0;
   if (const ShaderResource* shader = device.FindShader(vertex_shader)) {
     draw.vertex_shader = shader->hash;
   }
+  draw.pixel_shader = 0;
   if (const ShaderResource* shader = device.FindShader(pixel_shader)) {
     draw.pixel_shader = shader->hash;
   }
@@ -886,6 +888,7 @@ DrawCallState StateManager::Impl::GetDrawState(const RenderTargets& found,
   const bool cutout =
       draw.alpha_test && (draw.alpha_function == xenos::CompareFunction::kGreater ||
                           draw.alpha_function == xenos::CompareFunction::kGreaterEqual);
+  draw.alpha_to_coverage = false;
   if (target != nullptr && target->info.sample_count > target->title_sample_count &&
       draw.depth_test && !draw.blend[0].enable &&
       draw.depth_function == xenos::CompareFunction::kGreaterEqual && cutout) {
@@ -902,6 +905,7 @@ DrawCallState StateManager::Impl::GetDrawState(const RenderTargets& found,
   draw.depth_clamp = clip.clip_disable != 0;
   draw.clip_planes = clip_planes;
 
+  draw.viewport = {};
   if (target != nullptr) {
     xenos::reg::PA_CL_VTE_CNTL vte{};
     vte.value = registers->vertex_transform_control;
