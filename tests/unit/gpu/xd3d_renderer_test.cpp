@@ -6890,6 +6890,49 @@ REX_TEST_CASE("the XD3D renderer samples a texture with gamma components as line
   CHECK(count_pixels(kFormat | kColorSwizzle | kGammaColors) == 0);
 }
 
+REX_TEST_CASE("an XD3D replacement of a texture with gamma components gives linear values",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  xd3d::HostTexture* replacement = textures.CreateHostTexture(
+      "replacement", {.width = kWidth, .height = kHeight, .format = xd3d::HostFormat::kRGBA8});
+  REQUIRE(replacement);
+  // The value 160 is 0.63 before the curve and 0.35 after it.
+  const std::vector<rex::u8> texels(4 * kTargetPixels, 160);
+  textures.WriteHostTexture(*replacement, 0, 0, std::as_bytes(std::span(texels)), 4 * kWidth);
+  constexpr rex::u32 kGammaColors = 0x3Fu << 9;
+  constexpr rex::u8 kWhite = 255;
+  const rex::u32 stored = CreateFilledTexture(device, kColorFormat, kWhite);
+  const rex::u32 gamma = CreateFilledTexture(device, kColorFormat | kGammaColors, kWhite);
+
+  states.SetTexture(0, stored, 0);
+  states.SetHostTexture(0, replacement);
+  rex::u64 pixels = CountTargetPixels(device);
+  CHECK(pixels == kTargetPixels);
+  states.SetTexture(0, gamma, 0);
+  states.SetHostTexture(0, replacement);
+  pixels = CountTargetPixels(device);
+  CHECK(pixels == 0);
+
+  for (const rex::u32 texture : {stored, gamma}) {
+    xd3d::HostTexture* host = textures.GetHostTexture(texture);
+    REQUIRE(host);
+    textures.SetTextureForDimension(*host, xd3d::TextureDimension::k2D, replacement);
+  }
+  states.SetTexture(0, stored, 0);
+  pixels = CountTargetPixels(device);
+  CHECK(pixels == kTargetPixels);
+  states.SetTexture(0, gamma, 0);
+  pixels = CountTargetPixels(device);
+  CHECK(pixels == 0);
+}
+
 REX_TEST_CASE("a resolve of an XD3D gamma surface to a gamma texture keeps the linear values",
               "[gpu]") {
   xd3d::RenderDevice device;
@@ -7055,6 +7098,11 @@ REX_TEST_CASE("a copy of the linear values of an XD3D gamma surface keeps them l
     pass.target = scratch;
     pass.textures = sources;
     CHECK(device.GetDrawManager().DrawFullscreenPass(pass));
+    states.SetRenderTarget(0, target);
+    states.SetTexture(0, resolved, 0);
+    states.SetHostTexture(0, scratch);
+    const rex::u64 replaced_pixels = CountTargetPixels(device);
+    CHECK(replaced_pixels == kTargetPixels);
     const rex::u32 copied = create_texture();
     xd3d::HostTexture* destination = textures.GetHostTexture(copied);
     REQUIRE(destination);

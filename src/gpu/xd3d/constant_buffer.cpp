@@ -36,6 +36,8 @@ constexpr u32 kTable2D = 0;
 constexpr u32 kTable3D = 1;
 constexpr u32 kTableCube = 2;
 constexpr u32 kTableSampler = 3;
+// Red, green, blue and alpha in this order, with the gamma sign mode for the colors.
+constexpr u32 kGammaView = (0x688u << kSwizzleShift) | (0x3Fu << kSignShift);
 
 struct ConstantOffsets {
   u32 booleans = kernel::xd3d::kNoOffset;
@@ -195,6 +197,13 @@ union TitleFormat {
   };
 };
 
+bool HasGammaColors(const be_u32 (&fetch)[6]) {
+  constexpr nri::Format kColor = nri::Format::RGBA8_UNORM;
+  const u32 title_format =
+      (((u32{fetch[0]} >> 2) & 0xFF) << kSignShift) | ((u32{fetch[3]} & 0x1FFF) << kNumFormatShift);
+  return GetLinearFormat(title_format, kColor) != kColor;
+}
+
 bool HasTextureSize(const xenos::TextureFetch& fetch, TextureDimension dimension) {
   if (fetch.type != xenos::FetchConstantType::kTexture) {
     return false;
@@ -337,7 +346,8 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
     texture_slots =
         FindTextureSlots(device.GetShaderCache(), state.vertex_shader, state.pixel_shader);
   }
-  const auto find_indices = [&states, &textures, &texture_slots](HostTexture& texture, u32 slot) {
+  const auto find_indices = [guest, &states, &textures, &texture_slots](HostTexture& texture,
+                                                                        u32 slot) {
     std::array<u32, 3> indices{kNull2DSlot, kNull3DSlot, kNullCubeSlot};
     // The shader applies the gamma curve to a fetch constant slot.
     const bool linear = ((texture_slots.fetch_constant >> slot) & 1) == 0;
@@ -346,20 +356,27 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
       return texture.info.dimension == dimension ||
              texture.dimension_textures[static_cast<size_t>(dimension)] != nullptr;
     };
+    const auto get_slot = [&](TextureDimension dimension) {
+      HostTexture* other = texture.dimension_textures[static_cast<size_t>(dimension)];
+      HostTexture& used = other != nullptr ? *other : texture;
+      // A texture of the project takes the gamma sign mode of the title.
+      if (linear && used.title_format == 0 &&
+          GetLinearFormat(kGammaView, used.format) != used.format &&
+          HasGammaColors(guest->texture_fetch[slot])) {
+        return textures.GetTextureSlot(used, dimension, linear, kGammaView);
+      }
+      return textures.GetTextureSlot(texture, dimension, linear, title_format);
+    };
     if (has_dimension(TextureDimension::k2D)) {
-      indices[kTable2D] =
-          textures.GetTextureSlot(texture, TextureDimension::k2D, linear, title_format);
+      indices[kTable2D] = get_slot(TextureDimension::k2D);
     }
     if (has_dimension(TextureDimension::k3D)) {
-      indices[kTable3D] =
-          textures.GetTextureSlot(texture, TextureDimension::k3D, linear, title_format);
+      indices[kTable3D] = get_slot(TextureDimension::k3D);
     } else if (has_dimension(TextureDimension::k2DArray)) {
-      indices[kTable3D] =
-          textures.GetTextureSlot(texture, TextureDimension::k2DArray, linear, title_format);
+      indices[kTable3D] = get_slot(TextureDimension::k2DArray);
     }
     if (has_dimension(TextureDimension::kCube)) {
-      indices[kTableCube] =
-          textures.GetTextureSlot(texture, TextureDimension::kCube, linear, title_format);
+      indices[kTableCube] = get_slot(TextureDimension::kCube);
     } else if (((texture_slots.cube >> slot) & 1) != 0) {
       REXGPU_WARN_FIRST(4,
                         "The {}x{} texture 0x{:08X} in slot {} has no cube, which the shader "

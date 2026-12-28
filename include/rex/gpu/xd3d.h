@@ -599,7 +599,8 @@ class REX_GPU_XD3D_API StateManager : public kernel::xd3d::StateManager {
   /**
    * Uses a host texture in place of the texture the title set in a slot. It applies until the
    * title sets the slot again or a call with null. The slot keeps the signs, the number format and
-   * the swizzle that the texture has at the call.
+   * the swizzle that the texture has at the call. The gamma curve of the title texture applies to a
+   * texture of the project.
    */
   void SetHostTexture(u32 sampler, HostTexture* texture);
   /** Returns the texture that a draw reads in a slot, null for none. */
