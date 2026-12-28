@@ -686,7 +686,7 @@ Size TextureManager::ComputeRenderSize(Size title, Size window) {
     reported.clear();
     if (window.width != 0 && window.height != 0) {
       size = window;
-      if (const std::optional<f32> aspect = device.GetPresentManager().GetPictureAspect()) {
+      if (const std::optional<f32> aspect = device.GetPresentManager().GetPictureAspect(window)) {
         FitAspect(size.width, size.height, *aspect);
       }
     }
@@ -706,14 +706,14 @@ Size TextureManager::ComputeRenderSize(Size title, Size window) {
   return size;
 }
 
-std::optional<f32> PresentManager::GetPictureAspect() {
+std::optional<f32> PresentManager::GetPictureAspect(Size window) {
   RenderDevice& device = GetRenderDevice();
   RenderDevice::Impl& render = device.GetImpl();
   std::lock_guard lock(render.mutex);
   const std::string setting =
       render.settings != nullptr ? render.settings->present_aspect.Get() : std::string();
-  const f32 aspect = ParsePictureAspect(setting, device.GetVideoMode(), GetImpl().used_window,
-                                        GetImpl().reported_present_aspect);
+  const f32 aspect =
+      ParsePictureAspect(setting, device.GetVideoMode(), window, GetImpl().reported_present_aspect);
   if (aspect <= 0.0f) {
     return std::nullopt;
   }
@@ -869,7 +869,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
       auto& textures = device.GetTextureManager().GetImpl();
       CommandList* list = impl.GetCommandList();
       GetImpl().EnsureFrameSize();
-      const std::optional<f32> aspect = GetPictureAspect();
+      const std::optional<f32> aspect = GetPictureAspect(GetImpl().used_window);
       manager_data.filled = nullptr;
       manager_data.frame_copied = false;
       bool uses_pwl_ramp = manager_data.uses_pwl_ramp;

@@ -965,15 +965,17 @@ class FramePresentManager final : public xd3d::PresentManager {
 
   std::optional<rex::f32> aspect_override;
   rex::f32 presented_aspect = -1.0f;
+  xd3d::Size window;
   Show show = Show::kFrame;
   xd3d::HostTexture* other = nullptr;
   int frames = 0;
   const xd3d::HostTexture* given = nullptr;
 
  protected:
-  std::optional<rex::f32> GetPictureAspect() override {
+  std::optional<rex::f32> GetPictureAspect(xd3d::Size window_size) override {
+    window = window_size;
     const std::optional<rex::f32> aspect =
-        aspect_override ? aspect_override : xd3d::PresentManager::GetPictureAspect();
+        aspect_override ? aspect_override : xd3d::PresentManager::GetPictureAspect(window_size);
     presented_aspect = aspect.value_or(0.0f);
     return aspect;
   }
@@ -996,6 +998,7 @@ class FrameTextureManager final : public xd3d::TextureManager {
   using TextureManager::TextureManager;
 
   std::optional<xd3d::Size> render_override;
+  std::optional<xd3d::Size> window_override;
   std::optional<rex::u32> sample_override;
   xd3d::Size title;
   xd3d::Size window;
@@ -1018,7 +1021,8 @@ class FrameTextureManager final : public xd3d::TextureManager {
     title = title_size;
     window = window_size;
     return render_override ? *render_override
-                           : TextureManager::ComputeRenderSize(title_size, window_size);
+                           : TextureManager::ComputeRenderSize(
+                                 title_size, window_override.value_or(window_size));
   }
 
  protected:
@@ -5166,6 +5170,7 @@ REX_TEST_CASE("the XD3D picture takes the aspect ratio and the size of the windo
   std::future<void> swap = StartSwap(device);
   UnblockSwap(swap, device.GetPresentManager());
   CHECK(device.present_manager->presented_aspect == 2.0f);
+  CHECK(device.present_manager->window == xd3d::Size{256, 128});
 }
 
 REX_TEST_CASE("the XD3D driver refuses a window without a handle", "[gpu]") {
@@ -5215,6 +5220,20 @@ REX_TEST_CASE("a project changes the XD3D render size, aspect ratio and sample c
   Swap(device);
   CHECK(GetInfo(device, scene).sample_count == 4);
   CHECK(GetInfo(device, frame).sample_count == 4);
+}
+
+REX_TEST_CASE("the XD3D picture aspect uses the window of the render size", "[gpu]") {
+  FrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  SetRuntimeSetting("gpu.xd3d.present_aspect", "auto");
+  SetRuntimeSetting("gpu.xd3d.render_size", "auto");
+  device.texture_manager->window_override = xd3d::Size{800, 600};
+  Reset(device, 1280, 720);
+  CHECK(device.present_manager->window == xd3d::Size{800, 600});
+  CHECK(device.present_manager->presented_aspect == 800.0f / 600.0f);
+  CHECK(device.GetTextureManager().GetRenderSize() == xd3d::Size{800, 600});
 }
 
 REX_TEST_CASE("XD3D samples of a small target keep the depth test of a frame surface", "[gpu]") {
