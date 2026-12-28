@@ -323,16 +323,16 @@ u32 GetAnisotropy(xenos::AnisoFilter filter) {
 
 }  // namespace
 
-bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 scale_x, f32 scale_y,
-                                              bool apply_transform,
+bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
+                                              const kernel::xd3d::DeviceConstants* guest,
+                                              const kernel::xd3d::DeviceRegisters* registers,
+                                              f32 scale_x, f32 scale_y, bool apply_transform,
                                               const std::array<u64, 2>& selected_shaders) {
   RenderDevice& device = owner.GetRenderDevice();
   RenderDevice::Impl& rs = device.GetImpl();
   const StateManager::Impl& states = device.GetStateManager().GetImpl();
   TextureManager::Impl& textures = device.GetTextureManager().GetImpl();
   ShaderManager::Impl& shaders = device.GetShaderManager().GetImpl();
-  const kernel::xd3d::DeviceConstants* guest = device.GetConstants();
-  const kernel::xd3d::DeviceRegisters* registers = device.GetRegisters();
   if (constants == nullptr || guest == nullptr || registers == nullptr) {
     return false;
   }
@@ -738,10 +738,10 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
   return true;
 }
 
-bool DrawManager::Impl::BindConstants(CommandList& list) {
+bool DrawManager::Impl::BindConstants(CommandList& list,
+                                      const kernel::xd3d::DeviceConstants* guest) {
   RenderDevice& device = owner.GetRenderDevice();
   RenderDevice::Impl& rs = device.GetImpl();
-  const kernel::xd3d::DeviceConstants* guest = device.GetConstants();
   be_u64* masks = device.GetDirtyMasks();
   if (constants == nullptr || guest == nullptr || masks == nullptr ||
       constants->shared_upload.memory == nullptr) {

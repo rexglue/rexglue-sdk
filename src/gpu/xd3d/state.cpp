@@ -748,16 +748,16 @@ void StateManager::UnsetAll() {
 DrawCallState StateManager::GetDrawState() const {
   std::lock_guard lock(GetRenderDevice().GetImpl().mutex);
   Impl& impl = GetImpl();
-  return impl.GetDrawState(impl.FindTargets(), xenos::PrimitiveType::kTriangleList);
+  return impl.GetDrawState(impl.FindTargets(), xenos::PrimitiveType::kTriangleList,
+                           GetRenderDevice().GetRegisters());
 }
 
 DrawCallState StateManager::Impl::GetDrawState(const RenderTargets& found,
-                                               xenos::PrimitiveType primitive) {
+                                               xenos::PrimitiveType primitive,
+                                               const kernel::xd3d::DeviceRegisters* registers) {
   RenderDevice& render_device = owner.GetRenderDevice();
   RenderDevice::Impl& device = render_device.GetImpl();
-  const kernel::xd3d::DeviceRegisters* registers =
-      device.IsRunning() ? render_device.GetRegisters() : nullptr;
-  if (registers == nullptr) {
+  if (registers == nullptr || !device.IsRunning()) {
     return DrawCallState{};
   }
   DrawCallState draw;

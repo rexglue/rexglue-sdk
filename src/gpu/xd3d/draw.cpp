@@ -77,6 +77,8 @@ struct DrawCall::Impl {
   DrawManagerData& draws;
   RenderTargets targets;
   const VertexDeclarationResource* declaration = nullptr;
+  const kernel::xd3d::DeviceRegisters* registers = nullptr;
+  const kernel::xd3d::DeviceConstants* guest_constants = nullptr;
   xenos::PrimitiveType primitive = xenos::PrimitiveType::kTriangleList;
   nri::Topology topology = nri::Topology::TRIANGLE_LIST;
   bool indexed = false;
@@ -547,6 +549,8 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
   DrawCall::Impl draw{.draws = *draws,
                       .targets = FindDrawTargets(),
                       .declaration = declaration,
+                      .registers = registers,
+                      .guest_constants = device.GetConstants(),
                       .primitive = primitive,
                       .topology = topology,
                       .indexed = call.indexed,
@@ -715,7 +719,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     const bool clip = shaders.UsesClipPlanes(state, primitive, draw.topology);
     if (clip && draw.topology == nri::Topology::POINT_LIST) {
       xenos::reg::PA_CL_CLIP_CNTL clip_control{};
-      clip_control.value = device.GetRegisters()->clip_control;
+      clip_control.value = draw.registers->clip_control;
       if (clip_control.ps_ucp_mode != 0) {
         REXGPU_WARN_FIRST(1, "The clip mode {} of points is not supported, their centers are used",
                           u32{clip_control.ps_ucp_mode});
@@ -773,8 +777,8 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     const std::array<u64, 2> selected_shaders{
         state.vertex_shader != draw.vertex_shader ? state.vertex_shader : 0,
         state.pixel_shader != draw.pixel_shader ? state.pixel_shader : 0};
-    if (!UpdateSharedConstants(state, first_target.scale_x, first_target.scale_y,
-                               draw.apply_transform, selected_shaders)) {
+    if (!UpdateSharedConstants(state, draw.guest_constants, draw.registers, first_target.scale_x,
+                               first_target.scale_y, draw.apply_transform, selected_shaders)) {
       return false;
     }
     if (reopened() && attempt == 0) {
@@ -831,7 +835,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     }
     draw_info.sample_count = static_cast<u8>(targets.GetMainTarget()->info.sample_count);
     draw_info.sample_mask =
-        GetSampleMask(*targets.GetMainTarget(), device.GetRegisters()->multisample_mask);
+        GetSampleMask(*targets.GetMainTarget(), draw.registers->multisample_mask);
     const PipelineKey key =
         ShaderManager::Impl::MakePipelineKey(state, *draw.declaration, draw_info);
     const u64 pipeline_generation = shaders.pipeline_generation.load(std::memory_order_acquire);
@@ -848,7 +852,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     list->SetStencilReference(state.stencil_reference);
     list->SetBlendConstants({state.blend_factor[0], state.blend_factor[1], state.blend_factor[2],
                              state.blend_factor[3]});
-    if (!BindConstants(*list)) {
+    if (!BindConstants(*list, draw.guest_constants)) {
       return false;
     }
 
@@ -916,7 +920,8 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
 }
 
 DrawCall::DrawCall(Impl& impl, const StateManager& states)
-    : state(states.GetImpl().GetDrawState(impl.targets, impl.primitive)), impl_(impl) {
+    : state(states.GetImpl().GetDrawState(impl.targets, impl.primitive, impl.registers)),
+      impl_(impl) {
   impl.vertex_shader = state.vertex_shader;
   impl.pixel_shader = state.pixel_shader;
 }

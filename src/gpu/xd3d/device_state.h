@@ -703,7 +703,8 @@ struct StateManager::Impl {
   RenderTargets FindTargets() const;
   // False after the title bound another target or a texture was created or destroyed.
   bool IsCurrent(const RenderTargets& found) const;
-  DrawCallState GetDrawState(const RenderTargets& found, xenos::PrimitiveType primitive);
+  DrawCallState GetDrawState(const RenderTargets& found, xenos::PrimitiveType primitive,
+                             const kernel::xd3d::DeviceRegisters* registers);
   void SetDefaultViewport();
   /** The viewport within the enabled scissor rectangle, null when it covers the target. */
   std::optional<kernel::xd3d::Rect> GetClearBounds() const;
@@ -753,9 +754,11 @@ struct DrawManager::Impl {
   VertexInput input;
   bool constants_dirty = true;
   // The selected shaders are those in the state that the title did not bind, 0 for none.
-  bool UpdateSharedConstants(const DrawCallState& state, f32 scale_x, f32 scale_y,
-                             bool apply_transform, const std::array<u64, 2>& selected_shaders);
-  bool BindConstants(CommandList& list);
+  bool UpdateSharedConstants(const DrawCallState& state, const kernel::xd3d::DeviceConstants* guest,
+                             const kernel::xd3d::DeviceRegisters* registers, f32 scale_x,
+                             f32 scale_y, bool apply_transform,
+                             const std::array<u64, 2>& selected_shaders);
+  bool BindConstants(CommandList& list, const kernel::xd3d::DeviceConstants* guest);
   bool RunFullscreenPass(CommandList& list, const FullscreenPass& pass) const;
   bool RunCopyPass(CommandList& list, const ResolveCopy& copy,
                    const ColorConversion& conversion = {}) const;
