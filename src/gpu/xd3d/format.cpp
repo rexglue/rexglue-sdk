@@ -14,6 +14,7 @@ namespace rex::gpu::xd3d {
 namespace {
 
 constexpr u32 kSwizzleOne = 5;
+constexpr u32 kSignAndNumFormatMask = 0x1FFu << kSignShift;
 
 u32 GetSwizzleSource(u32 title_format, u32 component) {
   return (title_format >> (kSwizzleShift + component * 3)) & 7;
@@ -263,6 +264,9 @@ nri::Format GetLinearFormat(u32 title_format, nri::Format format) {
 }
 
 bool HasTitleValues(u32 title_format, nri::Format format) {
+  if ((title_format & kSignAndNumFormatMask) == 0) {
+    return true;
+  }
   bool bgra = false;
   const HostFormat stored = GetHostFormat(title_format, bgra);
   if (IsDepth(stored) || nri::nriGetFormatProps(GetNRIFormat(stored))->isFloat) {
