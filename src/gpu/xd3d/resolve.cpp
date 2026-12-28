@@ -653,7 +653,8 @@ void TextureManager::CopyTexture(HostTexture& destination, HostTexture& source) 
                    .source_width = std::max(GetScaledSize(width, source.scale_x), 1u),
                    .source_height = std::max(GetScaledSize(height, source.scale_y), 1u),
                    .color_scale = 1.0f,
-                   .clamp_color = false};
+                   .clamp_color = false,
+                   .sample_mask = GetResolveSampleMask(0, source)};
   const Vec2 destination_scale{destination.scale_x, destination.scale_y};
   const Vec2 source_scale{source.scale_x, source.scale_y};
   if (whole) {

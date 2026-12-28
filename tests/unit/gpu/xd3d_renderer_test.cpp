@@ -6259,6 +6259,65 @@ REX_TEST_CASE("a copy to an XD3D title texture that had no resolve has red and b
   }
 }
 
+REX_TEST_CASE("a copy of an XD3D depth surface has the depth of one sample", "[gpu]") {
+  FrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  kernel_xd3d::DeviceRegisters* registers = device.GetRegisters();
+  rex::xenos::reg::PA_SU_VTX_CNTL vertex_control{};
+  vertex_control.pix_center = rex::xenos::PixelCenter::kOGLHalf;
+  registers->vertex_control = vertex_control.value;
+  xd3d::StateManager& states = device.GetStateManager();
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const rex::u32 target = states.GetRenderTarget(0);
+  device.texture_manager->sample_override = 4;
+  const rex::u32 color = CreateSurfaceOf(device, kWidth, kHeight);
+  const rex::u32 depth = textures.CreateSurface(kWidth, kHeight, kDepthFormat, 0, 0);
+  REQUIRE(depth != 0);
+  const xd3d::HostTextureInfo info = GetInfo(device, depth);
+  REQUIRE(info.sample_count == 4);
+  constexpr rex::u32 kTextureType = 3;
+  const rex::u32 texture =
+      textures.CreateTexture(kWidth, kHeight, 1, 1, 0, kDepthFormat, 0, kTextureType);
+  REQUIRE(texture != 0);
+
+  // Two samples of each pixel of the first column have the depth 0.25 and the others have 1.
+  states.SetRenderTarget(0, color);
+  states.SetDepthStencilSurface(depth);
+  device.GetDrawManager().Clear(0, {}, kClearDepth, 0, 1.0, 0, 0);
+  kernel_xd3d::Viewport viewport{};
+  viewport.width = kWidth;
+  viewport.height = kHeight;
+  viewport.min_z = 0.25f;
+  viewport.max_z = 1.0f;
+  states.SetViewport(rex::memory::MappedPtr<const kernel_xd3d::Viewport>::FromHost(&viewport));
+  rex::xenos::reg::RB_DEPTHCONTROL control{};
+  control.z_enable = 1;
+  control.z_write_enable = 1;
+  control.zfunc = rex::xenos::CompareFunction::kAlways;
+  registers->depth_control = control.value;
+  constexpr rex::f32 kRight = -1.0f + 2.0f * 0.5f / static_cast<rex::f32>(kWidth);
+  CHECK(DrawPositions(
+      device, rex::xenos::PrimitiveType::kTriangleStrip,
+      std::to_array<rex::f32>({-2.0f, 2.0f, kRight, 2.0f, -2.0f, -2.0f, kRight, -2.0f})));
+
+  xd3d::HostTexture* source = textures.GetHostTexture(depth);
+  xd3d::HostTexture* destination = textures.GetHostTexture(texture);
+  REQUIRE(source);
+  REQUIRE(destination);
+  textures.CopyTexture(*destination, *source);
+  registers->depth_control = 0;
+  states.SetDepthStencilSurface(0);
+  states.SetRenderTarget(0, target);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  states.SetTexture(0, texture, 0);
+  // The average of the samples is above 0.5, and the first sample is not.
+  const rex::u64 pixels = CountTargetPixels(device);
+  CHECK(pixels == 0);
+}
+
 REX_TEST_CASE("a host write that an XD3D texture cannot take logs an error", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
