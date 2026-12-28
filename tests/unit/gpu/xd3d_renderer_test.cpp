@@ -1224,6 +1224,41 @@ rex::u32 CreateIndices(xd3d::RenderDevice& device, rex::u32 format,
   return indices;
 }
 
+constexpr rex::u32 kTitleIndex16 = 1;
+
+// Writes indices and a header for them that no create function returned.
+template <typename Index, size_t Count>
+void WriteTitleIndices(xd3d::RenderDevice& device, rex::u32 header_address, rex::u32 data,
+                       rex::u32 format, const std::array<Index, Count>& indices) {
+  constexpr rex::u32 kIndexBufferType = 2;
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  std::ranges::copy(indices, view.TranslateVirtual<Index*>(data));
+  auto* header = view.TranslateVirtual<kernel_xd3d::BufferHeader*>(header_address);
+  header->resource.common = kIndexBufferType | (format << 29);
+  header->address = data;
+  header->size = static_cast<rex::u32>(sizeof(indices));
+}
+
+// As WriteTitleIndices, for vertices.
+template <size_t Count>
+void WriteTitleVertices(xd3d::RenderDevice& device, rex::u32 header_address, rex::u32 data,
+                        const std::array<rex::be_f32, Count>& vertices) {
+  constexpr rex::u32 kVertexBufferType = 1;
+  constexpr rex::u32 kVertexFetchType = 3;
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  std::ranges::copy(vertices, view.TranslateVirtual<rex::be_f32*>(data));
+  auto* header = view.TranslateVirtual<kernel_xd3d::BufferHeader*>(header_address);
+  header->resource.common = kVertexBufferType;
+  header->address = data | kVertexFetchType;
+  header->size = static_cast<rex::u32>(sizeof(vertices));
+}
+
+void DrawIndexedTriangles(xd3d::RenderDevice& device, rex::u32 header, rex::u32 count) {
+  device.GetStateManager().SetIndices(header);
+  device.GetDrawManager().DrawIndexedVertices(
+      static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleList), 0, 0, count);
+}
+
 void SetOnlyClipPlane(xd3d::RenderDevice& device, rex::u32 index,
                       const std::array<rex::be_f32, 4>& plane) {
   device.GetStateManager().SetClipPlane(
@@ -4965,6 +5000,75 @@ REX_TEST_CASE("CPU cost of an XD3D draw", "[gpu][benchmark]") {
   BENCHMARK_ADVANCED("1000 draws of a vertex buffer")(Catch::Benchmark::Chronometer meter) {
     measure(meter, draw_stream);
   };
+  const rex::Result<rex::u32> headers =
+      device.GetMemory().Allocate(0x2000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(headers);
+  constexpr rex::u32 kIndexBuffers = 64;
+  constexpr rex::u32 kDistance = 0x20;
+  const rex::u32 index_data = *headers + 0x1000;
+  for (rex::u32 i = 0; i < kIndexBuffers; ++i) {
+    WriteTitleIndices(device, *headers + i * kDistance, index_data + i * kDistance, kTitleIndex16,
+                      std::array<rex::be_u16, 6>{0, 1, 2, 2, 1, 3});
+  }
+  REQUIRE(device.GetBufferManager().TrackPhysicalMemory(index_data, 0x1000));
+  BENCHMARK_ADVANCED("1000 draws of 64 index buffers in one memory block")
+  (Catch::Benchmark::Chronometer meter) {
+    rex::u32 buffer = 0;
+    measure(meter, [&] {
+      DrawIndexedTriangles(device, *headers + buffer * kDistance, 6);
+      buffer = (buffer + 1) % kIndexBuffers;
+    });
+  };
+
+  constexpr rex::u32 kFrameDraws = 2000;
+  constexpr rex::u32 kFrameVertexBuffers = 1195;
+  constexpr rex::u32 kFrameIndexBuffers = 1108;
+  constexpr rex::u32 kFrameTextures = 16;
+  constexpr rex::u32 kFrameTextureSlots = 12;
+  constexpr rex::u32 kFrameHeaders = 0x12000;
+  constexpr rex::u32 kFrameData = 0x10000;
+  constexpr rex::u32 kIndexDistance = 0x10;
+  const rex::Result<rex::u32> frame = device.GetMemory().Allocate(
+      kFrameHeaders + kFrameData, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(frame);
+  const rex::u32 frame_vertex_headers = *frame + kFrameIndexBuffers * kDistance;
+  const rex::u32 frame_vertex_data = *frame + kFrameHeaders + kFrameIndexBuffers * kIndexDistance;
+  for (rex::u32 i = 0; i < kFrameIndexBuffers; ++i) {
+    WriteTitleIndices(device, *frame + i * kDistance, *frame + kFrameHeaders + i * kIndexDistance,
+                      kTitleIndex16, std::array<rex::be_u16, 6>{0, 1, 2, 2, 1, 3});
+  }
+  for (rex::u32 i = 0; i < kFrameVertexBuffers; ++i) {
+    WriteTitleVertices(device, frame_vertex_headers + i * kDistance,
+                       frame_vertex_data + i * kDistance, std::array<rex::be_f32, 8>{});
+  }
+  REQUIRE(device.GetBufferManager().TrackPhysicalMemory(*frame + kFrameHeaders, kFrameData));
+  std::array<rex::u32, kFrameTextures> frame_textures{};
+  for (rex::u32 i = 0; i < kFrameTextures; ++i) {
+    frame_textures[i] = CreateFilledTexture(device, kColorFormat, static_cast<rex::u8>(i));
+  }
+  for (rex::u32 slot = 0; slot < kFrameTextureSlots; ++slot) {
+    device.GetStateManager().SetTexture(slot, frame_textures[slot], 0);
+  }
+  BENCHMARK_ADVANCED("2000 draws of 2303 buffers and 16 textures")
+  (Catch::Benchmark::Chronometer meter) {
+    const rex::u64 covered = CountTargetPixels(device);
+    CHECK(covered == kTargetPixels);
+    meter.measure([&] {
+      for (rex::u32 i = 0; i < kFrameDraws; ++i) {
+        device.GetStateManager().SetTexture(i % kFrameTextureSlots,
+                                            frame_textures[i % kFrameTextures], 0);
+        device.GetStateManager().SetStreamSource(
+            0, frame_vertex_headers + (i % kFrameVertexBuffers) * kDistance, 0,
+            2 * sizeof(rex::be_f32), 0);
+        DrawIndexedTriangles(device, *frame + (i % kFrameIndexBuffers) * kDistance, 6);
+      }
+    });
+  };
+  for (rex::u32 slot = 0; slot < kFrameTextureSlots; ++slot) {
+    device.GetStateManager().SetTexture(slot, 0, 0);
+  }
+  device.GetStateManager().SetStreamSource(0, vertices.header, 0, 2 * sizeof(rex::be_f32), 0);
+
   BENCHMARK_ADVANCED("1000 draws of 4 passed vertices")(Catch::Benchmark::Chronometer meter) {
     measure(meter, [&] { draw_passed(4); });
   };
