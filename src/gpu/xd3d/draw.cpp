@@ -53,6 +53,9 @@ struct DrawManagerData {
   PipelineKey pipeline_key;
   const nri::Pipeline* pipeline = nullptr;
   u64 pipeline_generation = 0;
+  DrawCallState key_state{};
+  u64 key_declaration = 0;
+  PipelineDrawInfo key_draw_info;
   std::unordered_map<u32, NRIPtr<nri::Buffer>> patterns;
   // Bound in place of an absent color target in front of a present one.
   std::array<HostTexture*, kernel::xd3d::kRenderTargetCount> unread_targets{};
@@ -821,7 +824,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
                       .width = static_cast<nri::Dim_t>(scissor_width),
                       .height = static_cast<nri::Dim_t>(scissor_height)});
 
-    ShaderManager::Impl::PipelineDrawInfo draw_info;
+    PipelineDrawInfo draw_info;
     draw_info.topology = draw.topology;
     draw_info.rectangle_list = primitive == xenos::PrimitiveType::kRectangleList;
     draw_info.primitive_restart = draw.primitive_restart;
@@ -836,13 +839,22 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     draw_info.sample_count = static_cast<u8>(targets.GetMainTarget()->info.sample_count);
     draw_info.sample_mask =
         GetSampleMask(*targets.GetMainTarget(), draw.registers->multisample_mask);
-    const PipelineKey key =
-        ShaderManager::Impl::MakePipelineKey(state, *draw.declaration, draw_info);
     const u64 pipeline_generation = shaders.pipeline_generation.load(std::memory_order_acquire);
-    if (draws->pipeline == nullptr || draws->pipeline_generation != pipeline_generation ||
-        draws->pipeline_key != key) {
-      draws->pipeline = shaders.GetPipeline(key);
+    bool find_pipeline =
+        draws->pipeline == nullptr || draws->pipeline_generation != pipeline_generation;
+    if (draws->pipeline == nullptr || draws->key_declaration != draw.declaration->hash ||
+        draws->key_draw_info != draw_info ||
+        !ShaderManager::Impl::HasEqualKeyState(draws->key_state, state)) {
+      const PipelineKey key =
+          ShaderManager::Impl::MakePipelineKey(state, *draw.declaration, draw_info);
+      find_pipeline = find_pipeline || draws->pipeline_key != key;
       draws->pipeline_key = key;
+      draws->key_state = state;
+      draws->key_declaration = draw.declaration->hash;
+      draws->key_draw_info = draw_info;
+    }
+    if (find_pipeline) {
+      draws->pipeline = shaders.GetPipeline(draws->pipeline_key);
       draws->pipeline_generation = pipeline_generation;
     }
     if (draws->pipeline == nullptr) {

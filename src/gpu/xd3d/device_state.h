@@ -245,6 +245,19 @@ inline bool operator==(const PipelineKey& a, const PipelineKey& b) {
 // Returns the hash of the geometry shader of a draw, 0 for none.
 u64 GetGeometryShaderHash(nri::Topology topology, bool rectangle_list, bool clip_planes);
 
+struct PipelineDrawInfo {
+  nri::Topology topology = nri::Topology::TRIANGLE_LIST;
+  bool rectangle_list = false;
+  bool primitive_restart = false;
+  bool clip_planes = false;
+  std::array<u32, kernel::xd3d::kStreamCount> strides{};
+  std::array<nri::Format, kernel::xd3d::kRenderTargetCount> colors{};
+  nri::Format depth = nri::Format::UNKNOWN;
+  u8 sample_count = 1;
+  u8 sample_mask = 0;
+  bool operator==(const PipelineDrawInfo&) const = default;
+};
+
 struct TitleLoad;
 struct TextureManagerData;
 struct BufferManagerData;
@@ -786,20 +799,11 @@ struct ShaderManager::Impl {
   std::shared_ptr<const VertexDeclarationResource> GetDeclaration(u64 hash) const;
   void AddDeclaration(u64 hash, const std::array<u32, kVertexInputCount>& types,
                       const std::array<VertexInputLocation, kVertexInputCount>& sources) const;
-  struct PipelineDrawInfo {
-    nri::Topology topology = nri::Topology::TRIANGLE_LIST;
-    bool rectangle_list = false;
-    bool primitive_restart = false;
-    bool clip_planes = false;
-    std::array<u32, kernel::xd3d::kStreamCount> strides{};
-    std::array<nri::Format, kernel::xd3d::kRenderTargetCount> colors{};
-    nri::Format depth = nri::Format::UNKNOWN;
-    u8 sample_count = 1;
-    u8 sample_mask = 0;
-  };
   // Any thread. False when no plane clips the draw.
   bool UsesClipPlanes(const DrawCallState& state, xenos::PrimitiveType primitive,
                       nri::Topology topology) const;
+  // Compares the members that MakePipelineKey reads.
+  static bool HasEqualKeyState(const DrawCallState& first, const DrawCallState& second);
   static PipelineKey MakePipelineKey(const DrawCallState& state,
                                      const VertexDeclarationResource& declaration,
                                      const PipelineDrawInfo& draw_info);
