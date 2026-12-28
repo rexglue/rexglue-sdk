@@ -90,9 +90,29 @@ struct CachedSampler {
   u32 index = 0;
 };
 
-struct EmptyTextureSlot {
-  bool written = false;
-  std::array<u32, 6> fetch{};
+// The constants of a texture slot depend on these values.
+struct TextureSlotKey {
+  const HostTexture* texture = nullptr;
+  std::array<u32, 6> title_fetch{};  // in the byte order of the title
+  std::optional<u32> title_format;
+  std::optional<u32> min_mip_level;
+  std::optional<u32> max_mip_level;
+  bool selected_by_project = false;
+  bool fetch_constant = false;
+  bool cube = false;
+  bool linear_content = false;
+  u32 host_slot = 0;
+  u32 host_linear_slot = 0;
+  u32 host_title_format = 0;
+  i32 anisotropy = 0;
+  u64 pixel_shader = 0;
+  u64 texture_generation = 0;
+  bool operator==(const TextureSlotKey&) const = default;
+};
+
+struct WrittenTextureSlot {
+  bool valid = false;
+  TextureSlotKey key;
 };
 
 constexpr u32 kBooleanCount = 8;
@@ -116,7 +136,7 @@ struct ConstantBufferData {
   ConstantOffsets offsets;
   // The constants of the renderer, kept between draws. A draw changes them in place.
   std::vector<std::byte> shared;
-  std::array<EmptyTextureSlot, kernel::xd3d::kTextureCount> empty_slots;
+  std::array<WrittenTextureSlot, kernel::xd3d::kTextureCount> written_slots;
   // The booleans and loops that shared holds, in the byte order of the title.
   std::array<u32, kBooleanCount + kLoopCount> integers{};
   bool integers_written = false;
@@ -287,6 +307,15 @@ DrawTextureSlots FindTextureSlots(const xenos::ShaderCache* cache, u64 vertex_sh
   return slots;
 }
 
+// True when a draw can sample the texture without a copy, a clear or a transition.
+bool IsReadyForSampling(const HostTexture& texture) {
+  return texture.texture != nullptr && texture.slot != 0 && texture.resolve_source == nullptr &&
+         !texture.content_undefined && !texture.takes_content &&
+         texture.state.layout == kStateShaderRead.layout &&
+         std::ranges::all_of(texture.dimension_textures,
+                             [](const HostTexture* other) { return other == nullptr; });
+}
+
 u32 GetAnisotropy(xenos::AnisoFilter filter) {
   const u32 value = static_cast<u32>(filter);
   return value >= 1 && value <= 5 ? 1u << (value - 1) : 1u;
@@ -322,7 +351,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
                        block.size() != layout.shared_constants_size;
   if (rebuild) {
     block.assign(layout.shared_constants_size, std::byte{0});
-    manager_data.empty_slots = {};
+    manager_data.written_slots = {};
     manager_data.integers_written = false;
   }
 
@@ -393,29 +422,46 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
   };
   const u32 used_slots = std::min({table_slots, kSharedTableSlots, kernel::xd3d::kTextureCount});
   for (u32 slot = 0; slot < used_slots; ++slot) {
+    std::array<u32, 6> title_fetch{};
+    std::memcpy(title_fetch.data(), guest->texture_fetch[slot], sizeof(title_fetch));
+    HostTexture* texture = states.GetTexture(slot);
+    const bool fetch_constant_slot = ((texture_slots.fetch_constant >> slot) & 1) != 0;
+    // A change by another thread after this read is found by the next draw.
+    const u64 texture_generation = rs.texture_generation.load(std::memory_order_relaxed);
+    const auto make_key = [&] {
+      TextureSlotKey key;
+      key.texture = texture;
+      key.title_fetch = title_fetch;
+      if (texture != nullptr) {
+        key.title_format = states.GetTextureFormat(slot);
+        key.min_mip_level = states.min_mip_levels[slot];
+        key.max_mip_level = states.max_mip_levels[slot];
+        key.selected_by_project = states.project_textures[slot] != nullptr;
+        key.fetch_constant = fetch_constant_slot;
+        key.cube = ((texture_slots.cube >> slot) & 1) != 0;
+        key.linear_content = texture->linear_content;
+        key.host_slot = texture->slot;
+        key.host_linear_slot = texture->linear_slot;
+        key.host_title_format = texture->title_format;
+        key.anisotropy = anisotropy;
+        key.pixel_shader = state.pixel_shader;
+        key.texture_generation = texture_generation;
+      }
+      return key;
+    };
+    WrittenTextureSlot& written = manager_data.written_slots[slot];
+    if (written.valid && written.key.texture == texture && written.key.title_fetch == title_fetch &&
+        (texture == nullptr || (IsReadyForSampling(*texture) && written.key == make_key()))) {
+      continue;
+    }
     xenos::TextureFetch fetch{};
     u32* const words = &fetch.dword_0;
     for (u32 i = 0; i < 6; ++i) {
-      words[i] = guest->texture_fetch[slot][i];
+      words[i] = rex::byte_swap(title_fetch[i]);
     }
-    HostTexture* texture = states.GetTexture(slot);
-    EmptyTextureSlot& empty = manager_data.empty_slots[slot];
-    std::array<u32, 6> title_fetch{};
-    for (u32 i = 0; i < 6; ++i) {
-      title_fetch[i] = words[i];
-    }
-    if (texture == nullptr && empty.written && empty.fetch == title_fetch) {
-      continue;
-    }
-    empty = {.written = texture == nullptr, .fetch = title_fetch};
-    put_null(slot);
-    if (texture != nullptr) {
-      const bool fetch_constant_slot = ((texture_slots.fetch_constant >> slot) & 1) != 0;
-      const std::array<u32, 3> indices = find_indices(*texture, slot);
-      put_index(kTable2D, slot, indices[kTable2D]);
-      put_index(kTable3D, slot, indices[kTable3D]);
-      put_index(kTableCube, slot, indices[kTableCube]);
-
+    if (texture == nullptr) {
+      put_null(slot);
+    } else {
       const u32 last_level = std::max(texture->info.levels, 1u) - 1;
       u32 min_level = std::max<u32>(fetch.mip_min_level, states.max_mip_levels[slot].value_or(0));
       u32 max_level = fetch.mip_max_level;
@@ -485,7 +531,12 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
       }
       fetch.dword_0 = cached.dword_0;
       fetch.dword_4 = cached.dword_4;
-      put_index(kTableSampler, slot, cached.index);
+      const u32 sampler_index = cached.index;
+      const std::array<u32, 3> indices = find_indices(*texture, slot);
+      put_index(kTable2D, slot, indices[kTable2D]);
+      put_index(kTable3D, slot, indices[kTable3D]);
+      put_index(kTableCube, slot, indices[kTableCube]);
+      put_index(kTableSampler, slot, sampler_index);
       fetch =
           BuildTextureFetch(*texture, states.GetTextureFormat(slot).value_or(texture->title_format),
                             fetch, states.project_textures[slot] != nullptr);
@@ -495,6 +546,8 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
                     std::to_array<u32>({fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3,
                                         fetch.dword_4, fetch.dword_5}));
     }
+    written.key = make_key();
+    written.valid = texture == nullptr || IsReadyForSampling(*texture);
   }
 
   std::array<u32, kBooleanCount + kLoopCount> integers{};
