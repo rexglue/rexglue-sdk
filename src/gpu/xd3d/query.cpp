@@ -599,6 +599,10 @@ std::unique_ptr<OcclusionQuery> QueryManager::CreateOcclusionQuery() {
   state->issue = [this, query](bool begin) {
     RenderDevice& render_device = GetRenderDevice();
     RenderDevice::Impl& device = render_device.GetImpl();
+    // After a failed stop, a thread of the title holds the mutex forever.
+    if (!device.IsAttached()) {
+      return;
+    }
     std::lock_guard lock(device.mutex);
     Impl& self = GetImpl();
     if (device.IsRunning() && self.queries != nullptr) {
@@ -607,6 +611,9 @@ std::unique_ptr<OcclusionQuery> QueryManager::CreateOcclusionQuery() {
   };
   state->result = [this, query]() -> std::optional<u64> {
     RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+    if (!device.IsAttached()) {
+      return std::nullopt;
+    }
     std::lock_guard lock(device.mutex);
     Impl& self = GetImpl();
     if (!device.IsRunning() || self.queries == nullptr) {

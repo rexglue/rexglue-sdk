@@ -1762,6 +1762,9 @@ HostTexture* TextureManager::CreateHostTexture(std::string_view name, const Host
 
 void TextureManager::DestroyHostTexture(HostTexture* texture) {
   auto& render = GetRenderDevice().GetImpl();
+  if (!render.IsAttached()) {
+    return;
+  }
   std::lock_guard lock(render.mutex);
   if (texture == nullptr || !render.IsRunning()) {
     return;
