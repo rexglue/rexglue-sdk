@@ -536,8 +536,9 @@ class REX_GPU_XD3D_API ShaderManager : public kernel::xd3d::ShaderManager {
   RenderDevice& GetRenderDevice() const;
 
   /**
-   * Uses other bytecode for a vertex or pixel shader of the title. The bytes stay valid until the
-   * title ends. Call before the title creates the shader.
+   * Uses other bytecode for a vertex or pixel shader of the title until the title ends. The bytes
+   * stay valid for that time. Call it while a title is loaded, before the title creates the shader.
+   * The bytecode reads each texture slot with the same method as the shader of the title.
    */
   void ReplaceShader(u64 hash, const ShaderBytecode& shader);
 

@@ -7798,6 +7798,28 @@ REX_TEST_CASE("an XD3D draw uses the new bytecode of a replaced shader", "[gpu]"
   CHECK(CountTargetPixels(device) == kTargetPixels);
 }
 
+REX_TEST_CASE("the replacement of an XD3D shader after the renderer stopped logs an error",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  {
+    XD3DRendererFixture renderer(device);
+    const XD3DTitleImage library;
+    renderer.RequireAttach(library);
+  }
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  const rex::u64 last = sink.GetLatestSequence();
+  device.GetShaderManager().ReplaceShader(1, {});
+  sink_guard.Reset();
+  std::vector<rex::log::CapturedMessage> messages;
+  sink.CopySince(last, messages);
+  const bool logged = std::ranges::any_of(messages, [](const rex::log::CapturedMessage& message) {
+    return message.level == rex::log::Level::kError &&
+           message.text.contains("Shader 0000000000000001 was not replaced");
+  });
+  CHECK(logged);
+}
+
 REX_TEST_CASE("an XD3D draw covers the target after its missing shader is added", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

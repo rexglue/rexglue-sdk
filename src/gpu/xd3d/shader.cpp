@@ -220,6 +220,10 @@ ShaderManager::~ShaderManager() = default;
 void ShaderManager::ReplaceShader(u64 hash, const ShaderBytecode& shader) {
   Impl& impl = GetImpl();
   if (impl.shaders == nullptr) {
+    REXGPU_ERROR(
+        "Shader {:016X} was not replaced, the XD3D renderer is stopped. Call ReplaceShader while "
+        "a title is loaded",
+        hash);
     return;
   }
   {
