@@ -88,7 +88,11 @@ struct HostTextureInfo {
   HostFormat format = HostFormat::kUnknown;
   TextureDimension dimension = TextureDimension::k2D;
   bool render_target = false;
-  u32 title_width = 0; /**< The size the title reads, 0 for a texture of the project. */
+  /**
+   * The size that the shaders of the title read. With 0, a texture of the project has the size of
+   * the title texture that it replaces.
+   */
+  u32 title_width = 0;
   u32 title_height = 0;
   u32 title_sample_count = 1; /**< The samples the title requested. CreateHostTexture ignores it. */
   bool has_content = false;   /**< True after the first write. CreateHostTexture ignores it. */

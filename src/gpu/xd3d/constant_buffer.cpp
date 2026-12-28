@@ -195,8 +195,25 @@ union TitleFormat {
   };
 };
 
+bool HasTextureSize(const xenos::TextureFetch& fetch, TextureDimension dimension) {
+  if (fetch.type != xenos::FetchConstantType::kTexture) {
+    return false;
+  }
+  switch (dimension) {
+    case TextureDimension::k3D:
+      return fetch.dimension == xenos::DataDimension::k3D;
+    case TextureDimension::kCube:
+      return fetch.dimension == xenos::DataDimension::kCube;
+    default:
+      return fetch.dimension == xenos::DataDimension::k2DOrStacked &&
+             (fetch.stacked != 0) == (dimension == TextureDimension::k2DArray);
+  }
+}
+
 xenos::TextureFetch BuildTextureFetch(const HostTexture& texture, u32 title_format,
                                       xenos::TextureFetch fetch) {
+  const bool keeps_size = texture.info.title_width == 0 && texture.info.title_height == 0 &&
+                          HasTextureSize(fetch, texture.info.dimension);
   fetch.type = xenos::FetchConstantType::kTexture;
   if (title_format != 0) {
     const TitleFormat format{title_format};
@@ -214,6 +231,9 @@ xenos::TextureFetch BuildTextureFetch(const HostTexture& texture, u32 title_form
         fetch.dword_0 &= ~(kSignMask << shift);
       }
     }
+  }
+  if (keeps_size) {
+    return fetch;
   }
   const u32 width = texture.title_width != 0 ? texture.title_width : texture.info.width;
   const u32 height = texture.title_height != 0 ? texture.title_height : texture.info.height;

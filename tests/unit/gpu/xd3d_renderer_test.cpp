@@ -622,6 +622,27 @@ const rex::xenos::ShaderCache& GetUnshiftedLayoutCache() {
   return *kCache;
 }
 
+rex::u32 GetConstantOffset(std::string_view name) {
+  const auto& constants = GetDrawShaderCache().GetLayout().constants;
+  const auto found = std::ranges::find(constants, name, &rex::xenos::ShaderLayoutConstant::name);
+  REQUIRE(found != constants.end());
+  return found->offset;
+}
+
+template <typename T>
+T ReadConstant(std::span<const std::byte> constants, rex::u32 offset) {
+  REQUIRE(offset + sizeof(T) <= constants.size());
+  T value{};
+  std::memcpy(&value, constants.data() + offset, sizeof(T));
+  return value;
+}
+
+rex::xenos::TextureFetch ReadTextureFetch(std::span<const std::byte> constants, rex::u32 slot) {
+  constexpr rex::u32 kFetchBytes = sizeof(rex::xenos::TextureFetch);
+  return ReadConstant<rex::xenos::TextureFetch>(
+      constants, GetConstantOffset("g_TextureFetchConstants") + slot * kFetchBytes);
+}
+
 struct DrawTitleImage : XD3DTitleImage {
   DrawTitleImage() {
     GetDrawShaders();
@@ -3381,6 +3402,45 @@ REX_TEST_CASE("alpha to coverage replaces the alpha test of samples that the set
   CHECK(states.GetDrawState().alpha_to_coverage);
 }
 
+REX_TEST_CASE("an XD3D replacement texture without a title size has the size of the title texture",
+              "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  rex::xenos::TextureFetch fetch{};
+  device.draw_manager->fill_constants = [&fetch](std::span<std::byte> constants) {
+    fetch = ReadTextureFetch(constants, 0);
+  };
+  const auto create = [&device](rex::u32 title_width, rex::u32 title_height) {
+    xd3d::HostTexture* texture = device.GetTextureManager().CreateHostTexture(
+        "replacement", {.width = 4 * kWidth,
+                        .height = 4 * kHeight,
+                        .format = xd3d::HostFormat::kRGBA8,
+                        .title_width = title_width,
+                        .title_height = title_height});
+    REQUIRE(texture);
+    return texture;
+  };
+  const auto draw_size = [&](xd3d::HostTexture* texture) {
+    device.GetStateManager().SetHostTexture(0, texture);
+    const bool drawn =
+        DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip);
+    CHECK(drawn);
+    return xd3d::Size{rex::u32{fetch.size_2d.width} + 1, rex::u32{fetch.size_2d.height} + 1};
+  };
+  xd3d::HostTexture* replacement = create(0, 0);
+
+  xd3d::Size size = draw_size(replacement);
+  CHECK(size == xd3d::Size{4 * kWidth, 4 * kHeight});
+  device.GetStateManager().SetTexture(0, CreateColorTexture(device), 0);
+  size = draw_size(replacement);
+  CHECK(size == xd3d::Size{kWidth, kHeight});
+  size = draw_size(create(2 * kWidth, 2 * kHeight));
+  CHECK(size == xd3d::Size{2 * kWidth, 2 * kHeight});
+}
+
 REX_TEST_CASE("an XD3D texture stage samples its last texture after a null texture", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
@@ -4179,16 +4239,10 @@ REX_TEST_CASE(
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
-  const auto find_offset = [](std::string_view name) {
-    const auto& constants = GetDrawShaderCache().GetLayout().constants;
-    const auto found = std::ranges::find(constants, name, &rex::xenos::ShaderLayoutConstant::name);
-    REQUIRE(found != constants.end());
-    return found->offset;
-  };
-  const rex::u32 boolean_offset = find_offset("g_BooleansArray");
-  const rex::u32 loop_offset = find_offset("g_LoopConstants");
-  const rex::u32 fetch_offset = find_offset("g_TextureFetchConstants");
-  const rex::u32 plane_offset = find_offset("g_ClipPlanes");
+  const rex::u32 boolean_offset = GetConstantOffset("g_BooleansArray");
+  const rex::u32 loop_offset = GetConstantOffset("g_LoopConstants");
+  const rex::u32 fetch_offset = GetConstantOffset("g_TextureFetchConstants");
+  const rex::u32 plane_offset = GetConstantOffset("g_ClipPlanes");
   constexpr rex::u32 kSlot = 5;
   struct Values {
     rex::u32 boolean = 0;
@@ -4201,14 +4255,10 @@ REX_TEST_CASE(
   Values values;
   bool overwrite = false;
   device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
-    const auto read = [&]<typename T>(rex::u32 offset, T& value) {
-      REQUIRE(offset + sizeof(T) <= constants.size());
-      std::memcpy(&value, constants.data() + offset, sizeof(T));
-    };
-    read(boolean_offset, values.boolean);
-    read(loop_offset, values.loop_count);
-    read(fetch_offset + kSlot * 6 * 4, values.fetch);
-    read(plane_offset, values.plane);
+    values.boolean = ReadConstant<rex::u32>(constants, boolean_offset);
+    values.loop_count = ReadConstant<rex::u32>(constants, loop_offset);
+    values.fetch = ReadConstant<rex::u32>(constants, fetch_offset + kSlot * 6 * 4);
+    values.plane = ReadConstant<rex::f32>(constants, plane_offset);
     if (overwrite) {
       std::ranges::fill(constants, std::byte{0x5A});
     }
