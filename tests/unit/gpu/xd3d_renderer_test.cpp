@@ -4603,6 +4603,32 @@ REX_TEST_CASE("an XD3D full screen pass draws to each face of a cube", "[gpu]") 
   CHECK_FALSE(device.GetDrawManager().DrawFullscreenPass(pass));
 }
 
+REX_TEST_CASE("an XD3D full screen pass with the default blend state writes its target", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  xd3d::HostTexture* target =
+      textures.CreateHostTexture("pass target", {.width = kWidth,
+                                                 .height = kHeight,
+                                                 .format = xd3d::HostFormat::kRGBA8,
+                                                 .render_target = true});
+  REQUIRE(target);
+  textures.ClearTexture(*target, {0.0f, 0.0f, 0.0f, 1.0f});
+  xd3d::FullscreenPass pass;
+  pass.pixel = GetDrawShaders().GetPixelShader();
+  pass.vertex = GetDrawShaders().GetFullscreenVertexShader();
+  pass.target = target;
+  pass.blend = xd3d::BlendState{};
+  CHECK(device.GetDrawManager().DrawFullscreenPass(pass));
+  device.GetStateManager().SetHostTexture(0, target);
+  const rex::u64 pixels = CountTargetPixels(device);
+  CHECK(pixels == kTargetPixels);
+}
+
 REX_TEST_CASE("an XD3D occlusion query counts one host pixel of a scaled surface", "[gpu]") {
   ScalingRenderDevice device;
   device.texture_manager->scale = 4.0f;

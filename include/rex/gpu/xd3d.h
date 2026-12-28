@@ -134,7 +134,7 @@ struct BlendState {
   xenos::BlendFactor source_alpha;
   xenos::BlendFactor destination_alpha;
   xenos::BlendOp op_alpha;
-  u8 write_mask; /**< Red is bit 0 and alpha is bit 3. */
+  u8 write_mask = 0xF; /**< Red is bit 0 and alpha is bit 3. The default is all channels. */
 };
 
 struct StencilFace {
