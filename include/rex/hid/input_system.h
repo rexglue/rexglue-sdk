@@ -44,7 +44,7 @@ class InputSettings final : public SettingOwner {
               "Keep a button press that ends before the title reads the pad, and report it in the "
               "next read");
   REX_SETTING(bool, background_input, false,
-              "Pads deliver input while the window does not have focus");
+              "Pads deliver input and vibrate while the window does not have focus");
   REX_SETTING(f64, left_stick_deadzone, 0.0, "Left stick deadzone", Range{0.0, 0.99});
   REX_SETTING(f64, right_stick_deadzone, 0.0, "Right stick deadzone", Range{0.0, 0.99});
   REX_SETTING(bool, mnk_mode, false, "Keyboard and mouse act as a pad");
@@ -120,7 +120,8 @@ REX_DECLARE_INTERFACE(IInputSystem, 10)
   [[nodiscard]] virtual Result<PadCapabilities> GetCapabilities(u32 user) = 0;
 
   /**
-   * Sets a user's motors. Sends zero speeds while vibration is off.
+   * Sets a user's motors. Sends zero speeds while vibration is off. Without focus the motors stop
+   * until the window has focus again, unless background_input is on.
    *
    * @param user Slot 0 to 3.
    * @return Ok, or an error when no pad is assigned to the user.

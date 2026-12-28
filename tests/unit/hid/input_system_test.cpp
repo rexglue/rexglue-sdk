@@ -272,6 +272,36 @@ REX_TEST_CASE("vibration follows the setting", "[hid]") {
   });
 }
 
+REX_TEST_CASE("vibration stops while the window does not have focus", "[hid]") {
+  Run("fake_a", [](rex::hid::IInputSystem& input) {
+    using Type = rex::InputEvent::Type;
+    g_fake[0].devices = {MakePad(1, 0)};
+    g_fake[0].states[1] = Buttons(0);
+    const auto send = [&input](Type type) {
+      rex::InputEvent event{.type = type};
+      input.OnInputEvent(event);
+    };
+    const auto& sent = g_fake[0].vibrations;
+    REQUIRE(input.SetVibration(0, {.left_motor = 100, .right_motor = 200}).has_value());
+    send(Type::kFocusLost);
+    REQUIRE(sent.size() == 2);
+    CHECK(sent.back().left_motor == 0);
+    CHECK(sent.back().right_motor == 0);
+    REQUIRE(input.SetVibration(0, {.left_motor = 300, .right_motor = 400}).has_value());
+    CHECK(sent.back().left_motor == 0);
+    send(Type::kFocusGained);
+    CHECK(sent.back().left_motor == 300);
+    CHECK(sent.back().right_motor == 400);
+
+    REQUIRE(input.GetSettings().background_input.Set(true));
+    const size_t count = sent.size();
+    send(Type::kFocusLost);
+    CHECK(sent.size() == count);
+    REQUIRE(input.SetVibration(0, {.left_motor = 500, .right_motor = 600}).has_value());
+    CHECK(sent.back().left_motor == 500);
+  });
+}
+
 REX_TEST_CASE("API serves the input system only while the app runs", "[hid]") {
   g_fake = {};
   InputApp app("none");
