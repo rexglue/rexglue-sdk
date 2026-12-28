@@ -797,7 +797,11 @@ bool DrawManager::Impl::BindConstants(CommandList& list,
         CopyFloats(words.data(), sources[stage] + size_t{group} * kDirtyGroupWords,
                    kDirtyGroupWords);
         u32* const shadow = block.words.data() + size_t{group} * kDirtyGroupWords;
-        if (std::memcmp(shadow, words.data(), sizeof(words)) != 0) {
+        u32 difference = 0;
+        for (u32 i = 0; i < kDirtyGroupWords; ++i) {
+          difference |= shadow[i] ^ words[i];
+        }
+        if (difference != 0) {
           std::memcpy(shadow, words.data(), sizeof(words));
           changed = true;
         }
