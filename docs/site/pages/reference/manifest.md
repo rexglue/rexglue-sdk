@@ -348,15 +348,17 @@ layout = "config/shader_layout.toml"
 | `input` | string | Required. The file or folder to search for shaders. See [Shader Input](cli.md#shader-input). |
 | `out_directory_path` | string | Required. The folder for the shader cache and `shared_constants.h`. |
 | `layout` | string | The [shader binding layout](shader-layout.md) file. The default is the reference layout. |
-| `targets` | array of strings | `dxil` for Direct3D 12, `spirv` for Vulkan, or both. The default is both. |
-| `include_directories` | array of strings | Folders that DXC searches for include files. |
+| `targets` | array of strings | Any of `dxil` for Direct3D 12, `spirv` for Vulkan and `metal` for Metal. The default is `dxil` and `spirv`. The [`metal` target](cli.md#metal-target) needs macOS. An unknown name is an error. |
+| `include_directories` | array of strings | Folders that the compilers search for include files. |
 | `dxc_directory` | string | The folder to search first for `dxc`. |
 
-DXC must be installed for every codegen run, even if the cache is up to date. See [`shadergen build`](cli.md#shadergen-build) for where codegen searches for it.
+The compilers of the targets must be installed for every codegen run, even if the cache is up to date. This is DXC for `dxil` and `spirv`, and the Metal compiler for `metal`. A project with `metal` as its only target does not need DXC. See [`shadergen build`](cli.md#shadergen-build) for where codegen searches for the compilers.
 
-Codegen builds the cache again when a shader, the layout, an included file, a key of this section, DXC or the SDK changes. The project build runs codegen when one of these files or the manifest changes, or when you add a file to a shader folder. It does not detect a new version of DXC, so run `rexglue codegen` yourself after you update DXC.
+Codegen builds the cache again when a shader, the layout, an included file, a key of this section, a compiler or the SDK changes. It also builds the cache when `shader_cache.cpp`, one of the three `.bin` files or `shared_constants.h` is missing. Codegen stores the state of these inputs in `shader_cache.stamp` in the output folder. For each compiler of a target, the stamp contains the version, the path, the file size and the modification time. For the Metal compiler, it also contains the float arguments that `shadergen` always passes.
 
-A shader that cannot be translated gives a warning and is not in the cache. A shader that DXC cannot compile makes the run fail.
+The project build runs codegen when a shader, the layout, an included file or the manifest changes, or when you add a file to a shader folder. It does not detect a new version of a compiler, so run `rexglue codegen` yourself after you update DXC or Xcode.
+
+A shader that cannot be translated gives a warning and is not in the cache. A shader that a compiler cannot compile makes the run fail.
 
 ## Includes
 
