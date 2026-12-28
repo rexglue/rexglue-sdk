@@ -794,14 +794,15 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
   /**
    * Changes the sampler of a slot. Called after the texture of the slot, its sampler state or the
    * pixel shader changed. The result is used until the next such change. A slot that reads the
-   * fetch constant rounds the LOD bias to 1/32 and limits it to the range from -16 to 15.97.
+   * fetch constant rounds the LOD bias to 1/32 and limits it to the range from -16 to 15.97. The
+   * function cannot call a draw function.
    */
   virtual void OverrideSamplerState(u32 slot, SamplerState& sampler);
   /**
    * Fills the constants that the project added to its shader layout. Called for each draw. A draw
    * of title shaders that writes to no target skips the call while no occlusion query runs. The
    * renderer filled its own constants before the call. The targets are not bound yet, so the
-   * function can call GetTextureIndex and DrawFullscreenPass.
+   * function can call GetTextureIndex and DrawFullscreenPass. It cannot call another draw function.
    *
    * @param constants The shared constant block in the layout of the build.
    */

@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstring>
 #include <optional>
+#include <utility>
 
 #include <rex/logging/log_category.h>
 #include <rex/xenos/fetch.h>
@@ -642,7 +643,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
     }
   }
 
-  std::vector<std::byte>& filled = manager_data.project_constants;
+  std::vector<std::byte> filled = std::move(manager_data.project_constants);
   filled = block;
   const u64 texture_generation = rs.texture_generation.load(std::memory_order_relaxed);
   owner.FillSharedConstants(filled);
@@ -678,8 +679,9 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
     std::memcpy(upload.memory, filled.data(), filled.size());
     manager_data.shared_upload = upload;
     manager_data.shared_list_number = list_number;
-    manager_data.uploaded_constants = filled;
+    std::swap(manager_data.uploaded_constants, filled);
   }
+  manager_data.project_constants = std::move(filled);
   return true;
 }
 
