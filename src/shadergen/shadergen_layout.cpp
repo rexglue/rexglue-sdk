@@ -1707,8 +1707,8 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
     compile.comment =
         "The arguments rexglue shadergen build gives the compiler for each target. For DXC the "
         "tool fixes the entry point main, the profile, an include directory argument for each "
-        "include directory and, for SPIR-V, -spirv. The Metal target runs Apple's Metal compiler "
-        "through xcrun.";
+        "include directory and, for SPIR-V, -spirv. The Metal target runs Apple's Metal compiler, "
+        "which xcrun finds.";
     compile.is_table = true;
     compile.read = ReadCompile;
     compile.render = [comment = compile.comment](const ShaderBindingLayout& reference,
