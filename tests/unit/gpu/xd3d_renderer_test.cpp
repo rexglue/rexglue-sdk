@@ -5605,9 +5605,12 @@ REX_TEST_CASE("an XD3D draw uses the pipeline that the project prepared for it",
   request.render_target_formats[0] = device.GetTextureManager().GetTextureInfo(*target).format;
   request.primitive = rex::xenos::PrimitiveType::kTriangleStrip;
   for (int i = 0; i < 16; ++i) {
+    request.primitive_restart = i % 2 != 0;
     device.GetShaderManager().PreparePipeline(request);
   }
-  // The project prepared the strip with and without primitive reset.
+  // No draw uses this one.
+  request.primitive = rex::xenos::PrimitiveType::kLineStrip;
+  device.GetShaderManager().PreparePipeline(request);
   const rex::u32 mode_control = device.GetRegisters()->mode_control;
   rex::xenos::reg::PA_SU_SC_MODE_CNTL mode{};
   mode.value = mode_control;

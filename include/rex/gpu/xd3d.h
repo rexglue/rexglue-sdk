@@ -226,6 +226,8 @@ struct PipelineRequest {
   HostFormat depth_format = HostFormat::kUnknown;
   u32 sample_count = 1;
   xenos::PrimitiveType primitive = xenos::PrimitiveType::kTriangleList;
+  /** True when the draw uses primitive reset, which changes only the pipeline of a strip. */
+  bool primitive_restart = false;
 };
 
 /** Bytecode of one shader stage for each host API. */
@@ -498,8 +500,7 @@ class REX_GPU_XD3D_API ShaderManager : public kernel::xd3d::ShaderManager {
 
   /**
    * Builds a pipeline in the background. Unknown shader hashes are ignored. A strip that a draw
-   * converts to a list is not covered. A strip builds one pipeline with primitive reset and one
-   * without it.
+   * converts to a list is not covered. The saved pipeline list holds it only after a draw used it.
    */
   void PreparePipeline(const PipelineRequest& request);
 

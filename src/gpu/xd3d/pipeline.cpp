@@ -77,6 +77,7 @@ struct PipelineEntry {
   bool requested = false;  // in requested_keys
   bool prepared = false;   // in prepared_keys
   bool listed = false;     // in the pipeline list file
+  bool used = false;       // by a draw of this run
   bool shader_changed = false;
   bool awaited = false;
   u32 worker = 0;
@@ -305,9 +306,6 @@ void BuildEntry(HostDevice& host, Shaders& shaders, PipelineData& manager_data,
   if (pipeline != nullptr) {
     entry.state = BuildState::kBuilt;
     entry.retry_delay = {};
-    if (!entry.listed) {
-      manager_data.list_dirty = true;
-    }
     if (manager_data.cache != nullptr) {
       manager_data.cache_dirty = true;
     }
@@ -325,6 +323,15 @@ PipelineEntry& GetEntry(PipelineData& manager_data, const PipelineKey& key) {
     manager_data.ordered_entries.push_back(&*found);
   }
   return found->second;
+}
+
+// Needs the pipeline mutex. The list file holds the pipelines that a draw used.
+const nri::Pipeline* UseEntry(PipelineData& manager_data, PipelineEntry& entry) {
+  entry.used = true;
+  if (!entry.listed) {
+    manager_data.list_dirty = true;
+  }
+  return entry.pipeline.get();
 }
 
 // Needs the pipeline mutex.
@@ -420,7 +427,7 @@ void WritePipelineList(PipelineData& manager_data, Shaders& shaders) {
     keys.reserve(manager_data.ordered_entries.size());
     for (PipelineMap::value_type* const ordered : manager_data.ordered_entries) {
       auto& [key, entry] = *ordered;
-      entry.listed = entry.state != BuildState::kUnbuilt;
+      entry.listed = (entry.listed || entry.used) && entry.state != BuildState::kUnbuilt;
       if (entry.listed) {
         keys.push_back(key);
       }
@@ -623,7 +630,7 @@ const nri::Pipeline* ShaderManager::Impl::GetPipeline(const PipelineKey& key) {
   std::unique_lock lock(manager_data.mutex);
   PipelineEntry& entry = GetEntry(manager_data, key);
   if (entry.state == BuildState::kBuilt) {
-    return entry.pipeline.get();
+    return UseEntry(manager_data, entry);
   }
   const auto start = std::chrono::steady_clock::now();
   if (entry.state == BuildState::kUnbuilt && start < entry.retry_time) {
@@ -638,7 +645,7 @@ const nri::Pipeline* ShaderManager::Impl::GetPipeline(const PipelineKey& key) {
 #endif
     manager_data.built.wait(lock, [&entry] { return entry.state != BuildState::kBuilding; });
     if (entry.state == BuildState::kBuilt) {
-      const nri::Pipeline* const pipeline = entry.pipeline.get();
+      const nri::Pipeline* const pipeline = UseEntry(manager_data, entry);
       lock.unlock();
       REXGPU_INFO(
           "A draw waited {:.1f} ms for the pipeline of vertex shader {:016X} and pixel "
@@ -652,7 +659,8 @@ const nri::Pipeline* ShaderManager::Impl::GetPipeline(const PipelineKey& key) {
     REX_PROFILE_SCOPE_TEXT("ShaderManager::BuildPipeline", name.c_str());
     BuildEntry(owner.GetRenderDevice().GetImpl().host, *this, manager_data, key, entry, lock);
   }
-  const nri::Pipeline* const pipeline = entry.pipeline.get();
+  const nri::Pipeline* const pipeline =
+      entry.pipeline != nullptr ? UseEntry(manager_data, entry) : nullptr;
   const bool first_failure = pipeline == nullptr && entry.retry_delay == std::chrono::seconds(0);
   if (pipeline == nullptr) {
     entry.retry_delay = std::clamp(entry.retry_delay * 2, kFirstRetryDelay, kLastRetryDelay);
@@ -873,6 +881,7 @@ void ShaderManager::PreparePipeline(const PipelineRequest& request) {
     draw_info.topology = GetListTopology(request.primitive);
   }
   draw_info.rectangle_list = request.primitive == xenos::PrimitiveType::kRectangleList;
+  draw_info.primitive_restart = request.primitive_restart;
   draw_info.strides = request.strides;
   for (u32 i = 0; i < kernel::xd3d::kRenderTargetCount; ++i) {
     if (request.render_target_formats[i] != HostFormat::kUnknown) {
@@ -889,14 +898,11 @@ void ShaderManager::PreparePipeline(const PipelineRequest& request) {
     if (!manager_data.running) {
       return;
     }
-    for (const bool primitive_restart : {false, true}) {
-      draw_info.primitive_restart = primitive_restart;
-      const PipelineKey key = Impl::MakePipelineKey(request.state, *declaration, draw_info);
-      PipelineEntry& entry = GetEntry(manager_data, key);
-      if (entry.state != BuildState::kBuilding && entry.state != BuildState::kBuilt &&
-          std::chrono::steady_clock::now() >= entry.retry_time) {
-        QueueRequestedKey(manager_data, key, entry);
-      }
+    const PipelineKey key = Impl::MakePipelineKey(request.state, *declaration, draw_info);
+    PipelineEntry& entry = GetEntry(manager_data, key);
+    if (entry.state != BuildState::kBuilding && entry.state != BuildState::kBuilt &&
+        std::chrono::steady_clock::now() >= entry.retry_time) {
+      QueueRequestedKey(manager_data, key, entry);
     }
   }
   manager_data.wake.notify_all();
