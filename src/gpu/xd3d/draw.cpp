@@ -882,10 +882,18 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
           return false;
         }
       }
+      // The draws from one memory block keep the same binding.
+      const u32 index_size =
+          static_cast<u32>(draw.index_type == nri::IndexType::UINT16 ? sizeof(u16) : sizeof(u32));
+      u32 first_index = draw.first_index;
+      if (indices.offset % index_size == 0) {
+        first_index += static_cast<u32>(indices.offset / index_size);
+        indices.offset = 0;
+      }
       list->SetIndexBuffer(indices, draw.index_type);
       list->DrawIndexed({.indexNum = draw.index_count,
                          .instanceNum = 1,
-                         .baseIndex = draw.first_index,
+                         .baseIndex = first_index,
                          .baseVertex = host_base,
                          .baseInstance = {}});
     } else {

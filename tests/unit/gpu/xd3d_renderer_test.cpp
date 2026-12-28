@@ -1225,6 +1225,8 @@ rex::u32 CreateIndices(xd3d::RenderDevice& device, rex::u32 format,
 }
 
 constexpr rex::u32 kTitleIndex16 = 1;
+constexpr rex::u32 kTitleIndex16In32 = 2;
+constexpr rex::u32 kTitleIndex32 = 6;
 
 // Writes indices and a header for them that no create function returned.
 template <typename Index, size_t Count>
@@ -3940,6 +3942,60 @@ REX_TEST_CASE("an XD3D draw reads the indices past the size of its index buffer"
   };
   check_sizes(kIndex16, {0, 0, 1, 2, 1, 3, 2, 0});
   check_sizes(kIndex16In32, {0, 0, 2, 1, 3, 1, 0, 2});
+}
+
+REX_TEST_CASE("XD3D draws read each index buffer of a memory block", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  BindTargetStrip(device);
+  const rex::Result<rex::u32> address =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(address);
+  const std::array<rex::u32, 4> headers{*address, *address + 0x20, *address + 0x40,
+                                        *address + 0x60};
+  const rex::u32 data = *address + 0x100;
+  REQUIRE(device.GetBufferManager().TrackPhysicalMemory(data, 0x800));
+
+  SECTION("at several offsets") {
+    WriteTitleIndices(device, headers[0], data, kTitleIndex16,
+                      std::array<rex::be_u16, 6>{0, 1, 2, 2, 1, 3});
+    WriteTitleIndices(device, headers[1], data + 0x20, kTitleIndex16, std::array<rex::be_u16, 6>{});
+    WriteTitleIndices(device, headers[2], data + 0x44, kTitleIndex16,
+                      std::array<rex::be_u16, 6>{0, 1, 2, 2, 1, 3});
+    WriteTitleIndices(device, headers[3], data + 0x60, kTitleIndex32,
+                      std::array<rex::be_u32, 6>{0, 1, 2, 2, 1, 3});
+    const rex::u64 pixels = CountPixels(device, [&] {
+      for (const rex::u32 header : headers) {
+        DrawIndexedTriangles(device, header, 6);
+      }
+    });
+    CHECK(pixels == 3 * kTargetPixels);
+  }
+  SECTION("at one address with two byte orders") {
+    // The second byte order exchanges the indices of each pair, and the triangle has no area.
+    const std::array<rex::be_u16, 4> indices{0, 1, 2, 1};
+    WriteTitleIndices(device, headers[0], data, kTitleIndex16, indices);
+    WriteTitleIndices(device, headers[1], data, kTitleIndex16In32, indices);
+    const auto count_pixels = [&](std::initializer_list<rex::u32> drawn) {
+      return CountPixels(device, [&] {
+        for (const rex::u32 header : drawn) {
+          DrawIndexedTriangles(device, header, 3);
+        }
+      });
+    };
+    const rex::u64 triangle = count_pixels({headers[0]});
+    CHECK(triangle != 0);
+    for (int frame = 0; frame < 3; ++frame) {
+      CAPTURE(frame);
+      rex::u64 pixels = count_pixels({headers[1]});
+      CHECK(pixels == 0);
+      pixels = count_pixels({headers[0], headers[1], headers[0]});
+      CHECK(pixels == 2 * triangle);
+    }
+  }
 }
 
 REX_TEST_CASE("an XD3D rectangle list covers the whole rectangle", "[gpu]") {
