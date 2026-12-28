@@ -45,6 +45,7 @@
 #include <rex/kernel/shim.h>
 #include <rex/kernel/thread_state.h>
 #include <rex/kernel/title_runtime.h>
+#include <rex/logging/logger.h>
 #include <rex/module.h>
 #include <rex/path_settings.h>
 #include <rex/platform/file.h>
@@ -6187,6 +6188,47 @@ REX_TEST_CASE("a copy between XD3D textures of different sizes has the whole pic
     const rex::u64 pixels = texels.Count(texture, kGreen, kWidth, kHeight);
     CHECK(pixels == rex::u64{kWidth / 2 - 1} * kHeight);
   }
+}
+
+REX_TEST_CASE("a host write that an XD3D texture cannot take logs an error", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const std::vector<std::byte> texels(kTargetPixels * 4);
+  const auto count_errors = [&](const xd3d::HostTextureInfo& info, rex::u32 level, rex::u32 layer) {
+    xd3d::HostTexture* texture = textures.CreateHostTexture("written", info);
+    REQUIRE(texture);
+    rex::log::LogCaptureSink sink;
+    const auto sink_guard = REX_LOGGER().AddSink(sink);
+    const rex::u64 start = sink.GetLatestSequence();
+    textures.WriteHostTexture(*texture, level, layer, texels, 4 * kWidth);
+    std::vector<rex::log::CapturedMessage> messages;
+    sink.CopySince(start, messages);
+    return std::ranges::count(messages, rex::log::Level::kError, &rex::log::CapturedMessage::level);
+  };
+  const xd3d::HostTextureInfo color{
+      .width = kWidth, .height = kHeight, .format = xd3d::HostFormat::kRGBA8};
+  xd3d::HostTextureInfo volume = color;
+  volume.depth = 2;
+  volume.dimension = xd3d::TextureDimension::k3D;
+  xd3d::HostTextureInfo depth = color;
+  depth.format = xd3d::HostFormat::kD32F;
+  xd3d::HostTextureInfo multisample = color;
+  multisample.sample_count = 4;
+  multisample.render_target = true;
+
+  auto errors = count_errors(color, 0, 0);
+  CHECK(errors == 0);
+  errors = count_errors(color, 1, 0);
+  CHECK(errors == 1);
+  errors = count_errors(volume, 0, 1);
+  CHECK(errors == 1);
+  errors = count_errors(depth, 0, 0);
+  CHECK(errors == 1);
+  errors = count_errors(multisample, 0, 0);
+  CHECK(errors == 1);
 }
 
 REX_TEST_CASE("an XD3D resolve to a signed texture keeps red and blue in a reversed order",

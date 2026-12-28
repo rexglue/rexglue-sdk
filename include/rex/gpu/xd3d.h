@@ -317,7 +317,11 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
   HostTexture* CreateHostTexture(std::string_view name, const HostTextureInfo& info);
   /** Destroys a texture after the last frame that uses it. */
   void DestroyHostTexture(HostTexture* texture);
-  /** Writes one level. The rows are in the format of the texture, in host byte order. */
+  /**
+   * Writes one level of a layer. The rows are in the format of the texture, in host byte order. For
+   * a volume, layer is 0 and the data holds all slices of the level. A write with a wrong level,
+   * layer or size and a write to a depth or multisample texture log an error and change nothing.
+   */
   void WriteHostTexture(HostTexture& texture, u32 level, u32 layer, std::span<const std::byte> data,
                         u32 row_pitch);
   HostTextureInfo GetTextureInfo(const HostTexture& texture) const;

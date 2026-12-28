@@ -2593,8 +2593,20 @@ void TextureManager::WriteHostTexture(HostTexture& texture, u32 level, u32 layer
                                       std::span<const std::byte> data, u32 row_pitch) {
   auto& render = GetRenderDevice().GetImpl();
   std::lock_guard lock(render.mutex);
-  if (!render.IsRunning() || texture.texture == nullptr || level >= texture.info.levels ||
-      layer >= GetLayerCount(texture.info) || IsDepth(texture.info.format)) {
+  if (!render.IsRunning() || texture.texture == nullptr) {
+    return;
+  }
+  if (IsDepth(texture.info.format)) {
+    REXGPU_ERROR("WriteHostTexture cannot write a depth texture");
+    return;
+  }
+  if (texture.info.sample_count > 1) {
+    REXGPU_ERROR("WriteHostTexture cannot write a multisample texture");
+    return;
+  }
+  if (level >= texture.info.levels || layer >= GetLayerCount(texture.info)) {
+    REXGPU_ERROR("WriteHostTexture got level {} of {} and layer {} of {}", level,
+                 texture.info.levels, layer, GetLayerCount(texture.info));
     return;
   }
   const nri::FormatProps* props = nri::nriGetFormatProps(texture.format);
