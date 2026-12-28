@@ -136,8 +136,8 @@ u32 XenosGraphicsDriverBase::GetResolutionScaleY() const {
       1, graphics_settings_ != nullptr ? graphics_settings_->resolution_scale_y.Get() : 1));
 }
 
-i32 XenosGraphicsDriverBase::GetAnisotropicOverride() const {
-  return graphics_settings_ != nullptr ? graphics_settings_->anisotropic_override.Get() : 3;
+i32 XenosGraphicsDriverBase::GetAnisotropy() const {
+  return graphics_settings_ != nullptr ? graphics_settings_->anisotropy.Get() : 4;
 }
 
 Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,

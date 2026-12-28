@@ -107,7 +107,7 @@ bool ParseRenderSize(std::string_view text, u32& width_out, u32& height_out) {
 }
 
 // reported holds the last invalid value, which is logged once.
-f32 ParsePictureAspect(const std::string& setting, const VideoMode& video_mode,
+f32 ParsePictureAspect(const std::string& setting, const VideoMode& video_mode, Size window,
                        std::string& reported) {
   const f32 video = video_mode.height != 0
                         ? static_cast<f32>(video_mode.width) / static_cast<f32>(video_mode.height)
@@ -120,6 +120,12 @@ f32 ParsePictureAspect(const std::string& setting, const VideoMode& video_mode,
     reported.clear();
     return 0.0f;
   }
+  if (setting == "auto") {
+    reported.clear();
+    return window.width != 0 && window.height != 0
+               ? static_cast<f32>(window.width) / static_cast<f32>(window.height)
+               : video;
+  }
   u32 width = 0;
   u32 height = 0;
   if (TryParsePresentAspect(setting, width, height)) {
@@ -128,8 +134,8 @@ f32 ParsePictureAspect(const std::string& setting, const VideoMode& video_mode,
   }
   if (std::exchange(reported, setting) != setting) {
     REXGPU_WARN(
-        "gpu.xd3d.present_aspect must be empty, stretch or a ratio such as 16:9, and {} is none of "
-        "them. The ratio of the video mode is used",
+        "gpu.xd3d.present_aspect must be empty, auto, stretch or a ratio such as 16:9, and {} is "
+        "none of them. The ratio of the video mode is used",
         setting);
   }
   return video;
@@ -672,7 +678,7 @@ Size TextureManager::ComputeRenderSize(Size title, Size window) {
       render.settings != nullptr ? render.settings->render_size.Get() : std::string();
   std::string& reported = device.GetPresentManager().GetImpl().reported_render_size;
   Size size = title;
-  if (setting == "window") {
+  if (setting == "auto") {
     reported.clear();
     if (window.width != 0 && window.height != 0) {
       size = window;
@@ -685,7 +691,7 @@ Size TextureManager::ComputeRenderSize(Size title, Size window) {
     reported.clear();
   } else if (std::exchange(reported, setting) != setting) {
     REXGPU_WARN(
-        "gpu.xd3d.render_size must be title, window or a size such as 1920x1080, and {} is none of "
+        "gpu.xd3d.render_size must be title, auto or a size such as 1920x1080, and {} is none of "
         "them. The title size is used",
         setting);
   }
@@ -702,8 +708,8 @@ std::optional<f32> PresentManager::GetPictureAspect() {
   std::lock_guard lock(render.mutex);
   const std::string setting =
       render.settings != nullptr ? render.settings->present_aspect.Get() : std::string();
-  const f32 aspect =
-      ParsePictureAspect(setting, device.GetVideoMode(), GetImpl().reported_present_aspect);
+  const f32 aspect = ParsePictureAspect(setting, device.GetVideoMode(), GetImpl().used_window,
+                                        GetImpl().reported_present_aspect);
   if (aspect <= 0.0f) {
     return std::nullopt;
   }

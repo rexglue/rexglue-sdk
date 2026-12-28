@@ -305,7 +305,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
     }
   }
 
-  const i32 anisotropy = rs.graphics != nullptr ? rs.graphics->anisotropic_override.Get() : -1;
+  const i32 anisotropy = rs.graphics != nullptr ? rs.graphics->anisotropy.Get() : 0;
   if (constants_dirty) {
     manager_data.samplers = {};
   }
@@ -401,8 +401,8 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
         sampler.max_anisotropy = GetAnisotropy(fetch.aniso_filter);
         const bool linear_filters = sampler.mag_filter == xenos::TextureFilter::kLinear &&
                                     sampler.min_filter == xenos::TextureFilter::kLinear;
-        if (anisotropy >= 0) {
-          sampler.max_anisotropy = anisotropy > 0 && linear_filters ? 1u << (anisotropy - 1) : 1u;
+        if (anisotropy > 0) {
+          sampler.max_anisotropy = linear_filters ? static_cast<u32>(anisotropy) : 1u;
         }
         sampler.lod_bias = fetch_constant_slot ? 0.0f : static_cast<f32>(fetch.lod_bias) / 32.0f;
         sampler.min_lod = static_cast<f32>(min_level);

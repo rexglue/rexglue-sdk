@@ -143,11 +143,11 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   u32 GetResolutionScaleY() const;
 
   /**
-   * Reads gpu.anisotropic_override.
+   * Reads gpu.anisotropy.
    *
-   * @return The anisotropic filtering level, or a negative value to follow the title.
+   * @return The anisotropic filtering level, 1 for off, or 0 to follow the title.
    */
-  i32 GetAnisotropicOverride() const;
+  i32 GetAnisotropy() const;
 
   virtual void ClearCaches();
   virtual void InvalidateGPUMemory();

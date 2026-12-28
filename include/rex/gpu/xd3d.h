@@ -762,9 +762,10 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
  protected:
   /**
    * Returns width divided by height of the picture in the window, empty for a picture that fills
-   * the window. The base reads gpu.xd3d.present_aspect. Called for each swap on the thread that
-   * swaps. With gpu.xd3d.render_size at window, the base ComputeRenderSize calls it too, on the
-   * thread that ComputeRenderSize runs on.
+   * the window. The base reads gpu.xd3d.present_aspect, and with auto it returns the ratio of the
+   * window after its size stopped changing, or of the video mode with no window. Called for each
+   * swap on the thread that swaps. With gpu.xd3d.render_size at auto, the base ComputeRenderSize
+   * calls it too, on the thread that ComputeRenderSize runs on.
    */
   virtual std::optional<f32> GetPictureAspect();
   /**

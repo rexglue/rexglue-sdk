@@ -544,7 +544,7 @@ u32 D3D12TextureCache::GetActiveTextureBindlessSRVIndex(
 D3D12TextureCache::SamplerParameters D3D12TextureCache::GetSamplerParameters(
     const D3D12Shader::SamplerBinding& binding) const {
   return MakeSamplerParameters(binding, IsTextureBindingForcedFiltering(binding.fetch_constant),
-                               command_processor_.GetGraphicsDriver().GetAnisotropicOverride(),
+                               command_processor_.GetGraphicsDriver().GetAnisotropy(),
                                SamplerHostLimits{},
                                [](const xenos::TextureFetch&) { return true; });
 }

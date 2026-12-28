@@ -367,7 +367,7 @@ The layer of a value decides what happens to its entry in the file:
 
 A value that your code writes at the title layer is therefore not saved. In an app that does not run a game, write the choices of the user at the runtime layer. Settings with `kNoSave` are always removed.
 
-Saving removes the comments from the file. Entries with an unknown name or an [old name](#old-names) stay. If the file has a syntax error, saving fails and the file does not change.
+Saving removes the comments from the file. Entries with an unknown name stay, and so do entries with an [old name](#old-names), except `gpu.anisotropic_override`. If the file has a syntax error, saving fails and the file does not change.
 
 To apply settings that require a restart from code, save the settings and then call `rex::app::RequestRestart()`.
 
@@ -531,7 +531,7 @@ Graphics output. See [Graphics](../devices/graphics.md).
 | `gpu.vblank_rate` | `f64` | `0.0` |  | Guest vblank rate in Hz. When 0, it is the refresh rate that the game requests, or else the refresh rate of the video mode. A game that presents on vblank is capped to this rate, and the refresh rate the game reads does not change. 0.0 to 1000.0, and a value above 0 and below 1.0 counts as 1.0. |
 | `gpu.resolution_scale_x` | `i32` | `1` | requires restart | Horizontal draw resolution scale. 1 to 8. |
 | `gpu.resolution_scale_y` | `i32` | `1` | requires restart | Vertical draw resolution scale. 1 to 8. |
-| `gpu.anisotropic_override` | `i32` | `3` |  | Anisotropic filter. When -1, the game chooses the filter. When 0, the filter is off. Values 1 to 5 select 1x to 16x. |
+| `gpu.anisotropy` | `i32` | `4` |  | Anisotropic filtering level of textures, which is 2, 4, 8 or 16. With 1, textures have no anisotropic filtering. With 0, the game chooses the level. |
 
 ### gpu.xenos
 
@@ -616,9 +616,9 @@ The [XD3D renderer](../devices/xd3d.md). It uses the settings `gpu.d3d12.adapter
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `gpu.xd3d.host_api` | `string` | `"any"` | init only | Host graphics API of the XD3D renderer, which is `any`, `d3d12` or `vulkan`. `any` is Direct3D 12 on Windows and Vulkan on other systems. |
-| `gpu.xd3d.render_size` | `string` | `"title"` |  | Size at which the XD3D renderer draws a frame, which is `title`, `window` or a size such as `1920x1080`. `title` is the frame size of the game, and `window` is the size of the image in the window. `gpu.resolution_scale_x` and `gpu.resolution_scale_y` multiply the size. |
+| `gpu.xd3d.render_size` | `string` | `"title"` |  | Size at which the XD3D renderer draws a frame, which is `title`, `auto` or a size such as `1920x1080`. `title` is the frame size of the game, and `auto` is the size of the image in the window. `gpu.resolution_scale_x` and `gpu.resolution_scale_y` multiply the size. |
 | `gpu.xd3d.msaa` | `i32` | `0` |  | Samples per pixel of every surface, which is 1, 2, 4 or 8. When 0, the game chooses the count. |
-| `gpu.xd3d.present_aspect` | `string` | `""` |  | Aspect ratio of the image, such as `16:9`. When empty, it is the aspect ratio of the video mode. With `stretch`, the image fills the window. |
+| `gpu.xd3d.present_aspect` | `string` | `""` |  | Aspect ratio of the image, such as `16:9`. When empty, it is the aspect ratio of the video mode. With `auto`, it is the aspect ratio of the window. With `stretch`, the image fills the window. |
 
 ### gpu.vulkan
 
@@ -840,9 +840,22 @@ The older option `--modules` has no effect and logs a warning. Select modules wi
 
 ### Renamed Settings {#old-names}
 
-You can use the old names in the config file, on the command line and in the console, but not in the environment. The program logs a warning with the new name when it finds an old name in the config file or on the command line.
+You can use the old names in the config file, on the command line and in the console. In the environment, only the old name `REX_GPU_ANISOTROPIC_OVERRIDE` works. The program logs a warning with the new name when it finds an old name in the config file or on the command line.
 
-Rename the keys in your config file to remove the warnings. **Save to config** writes the new names but keeps the old entries, and an old entry can replace the saved value at the next start.
+Rename the keys in your config file to remove the warnings. **Save to config** writes the new names but keeps the old entries, and an old entry can replace the saved value at the next start. The entry `gpu.anisotropic_override` is different. Saving replaces it with `gpu.anisotropy` and converts its value.
+
+The values of `gpu.anisotropic_override` change with the name:
+
+| `gpu.anisotropic_override` | `gpu.anisotropy` |
+|---|---|
+| `-1` | `0` |
+| `0`, `1` | `1` |
+| `2` | `2` |
+| `3` | `4` |
+| `4` | `8` |
+| `5` | `16` |
+
+The other old names are:
 
 | Old name | New name |
 |---|---|

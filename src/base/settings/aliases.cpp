@@ -249,9 +249,31 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"xenos.allow_invalid_fetch_constants", ""},
 };
 
+// The old values are -1 for the choice of the title, 0 for off and 1 to 5 for 1x to 16x.
+std::optional<std::string> ConvertAnisotropicOverride(std::string_view text) {
+  constexpr std::array<std::string_view, 7> kLevels = {"0", "1", "1", "2", "4", "8", "16"};
+  i32 value = 0;
+  if (!detail::ParseSetting(text, value) || value < -1 || value > 5) {
+    return std::nullopt;
+  }
+  const i32 index = value + 1;
+  return std::string(kLevels[static_cast<size_t>(index)]);
+}
+
+constexpr ScaledAlias kScaledAliases[] = {
+    {"gpu.anisotropic_override", "gpu.anisotropy", ConvertAnisotropicOverride},
+};
+
 }  // namespace
 
+std::span<const ScaledAlias> GetScaledAliases() {
+  return kScaledAliases;
+}
+
 void RegisterAliases(SettingsRegistry& settings) {
+  for (const ScaledAlias& alias : kScaledAliases) {
+    settings.AddAlias(alias.old_name, alias.new_name);
+  }
   for (const auto& [old_name, new_name] : kAliases) {
     settings.AddAlias(old_name, new_name);
   }

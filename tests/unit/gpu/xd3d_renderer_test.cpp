@@ -3220,7 +3220,7 @@ REX_TEST_CASE("an anisotropic XD3D texture has a host sampler with each mip filt
   renderer.RequireAttach(library);
   PrepareDraws(device);
   SamplerReader samplers(device);
-  SetRuntimeSetting("gpu.anisotropic_override", "-1");
+  SetRuntimeSetting("gpu.anisotropy", "0");
   for (const TextureFilter mip : kMipFilters) {
     INFO(static_cast<rex::u32>(mip));
     const auto isotropic =
@@ -3235,8 +3235,7 @@ REX_TEST_CASE("an anisotropic XD3D texture has a host sampler with each mip filt
   }
 }
 
-REX_TEST_CASE("the anisotropic override applies to each XD3D texture with linear filters",
-              "[gpu]") {
+REX_TEST_CASE("the anisotropy setting applies to each XD3D texture with linear filters", "[gpu]") {
   using rex::xenos::AnisoFilter;
   using rex::xenos::TextureFilter;
   OverrideDrawRenderDevice device;
@@ -3251,14 +3250,14 @@ REX_TEST_CASE("the anisotropic override applies to each XD3D texture with linear
       const auto draw = [&](TextureFilter mag, TextureFilter min) {
         return samplers.Draw(mag, min, mip, title);
       };
-      SetRuntimeSetting("gpu.anisotropic_override", "0");
+      SetRuntimeSetting("gpu.anisotropy", "1");
       const auto off = draw(TextureFilter::kLinear, TextureFilter::kLinear);
       CHECK(off.max_anisotropy == 1);
-      SetRuntimeSetting("gpu.anisotropic_override", "1");
-      CHECK(draw(TextureFilter::kLinear, TextureFilter::kLinear).max_anisotropy == 1);
-      SetRuntimeSetting("gpu.anisotropic_override", "5");
+      SetRuntimeSetting("gpu.anisotropy", "2");
+      CHECK(draw(TextureFilter::kLinear, TextureFilter::kLinear).max_anisotropy == 2);
+      SetRuntimeSetting("gpu.anisotropy", "16");
       CHECK(draw(TextureFilter::kLinear, TextureFilter::kLinear).max_anisotropy == 16);
-      SetRuntimeSetting("gpu.anisotropic_override", "3");
+      SetRuntimeSetting("gpu.anisotropy", "4");
       const auto on = draw(TextureFilter::kLinear, TextureFilter::kLinear);
       CHECK(on.max_anisotropy == 4);
       CHECK(on.index != 0);
@@ -4273,9 +4272,13 @@ REX_TEST_CASE("the XD3D frame size follows its settings while the title runs", "
   SetRuntimeSetting("gpu.xd3d.present_aspect", "stretch");
   Swap(device);
   CHECK(device.present_manager->presented_aspect == 0.0f);
+  // Without a window auto is the ratio of the video mode.
+  SetRuntimeSetting("gpu.xd3d.present_aspect", "auto");
+  Swap(device);
+  CHECK(device.present_manager->presented_aspect == 1280.0f / 720.0f);
 
   // Without a window the window size is the title size.
-  SetRuntimeSetting("gpu.xd3d.render_size", "window");
+  SetRuntimeSetting("gpu.xd3d.render_size", "auto");
   Swap(device);
   CHECK(textures.GetRenderSize().width == 1280);
   CHECK(GetInfo(device, frame).width == 1280);
@@ -4286,7 +4289,7 @@ REX_TEST_CASE("the XD3D render size fits the picture into the window", "[gpu]") 
   XD3DRendererFixture renderer(device);
   const XD3DTitleImage library;
   renderer.RequireAttach(library);
-  SetRuntimeSetting("gpu.xd3d.render_size", "window");
+  SetRuntimeSetting("gpu.xd3d.render_size", "auto");
   Reset(device, 1280, 720);
   FrameTextureManager& textures = *device.texture_manager;
   constexpr xd3d::Size kTitle{1280, 720};
@@ -4294,6 +4297,29 @@ REX_TEST_CASE("the XD3D render size fits the picture into the window", "[gpu]") 
   CHECK(textures.ComputeRenderSize(kTitle, {1920, 1200}) == xd3d::Size{1920, 1080});
   SetRuntimeSetting("gpu.xd3d.present_aspect", "stretch");
   CHECK(textures.ComputeRenderSize(kTitle, {1920, 1200}) == xd3d::Size{1920, 1200});
+}
+
+REX_TEST_CASE("the XD3D picture takes the aspect ratio and the size of the window", "[gpu]") {
+  const TestWindow window;
+  if (window.Get().type == rex::NativeWindow::Type::kNone) {
+    SKIP("no window is available");
+  }
+  FrameRenderDevice device;
+  XD3DRendererFixture renderer(device, Presenter::kTest);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  if (!renderer.GetDriver()->SetSurface(window.Get())) {
+    SKIP("the graphics adapter cannot present to a window");
+  }
+  renderer.GetDriver()->ResizeSurface(256, 128);
+  SetRuntimeSetting("gpu.xd3d.present_aspect", "auto");
+  SetRuntimeSetting("gpu.xd3d.render_size", "auto");
+  Reset(device, 1280, 720);
+  CHECK(device.GetTextureManager().GetRenderSize() == xd3d::Size{256, 128});
+  BindTarget(device);
+  std::future<void> swap = StartSwap(device);
+  UnblockSwap(swap, device.GetPresentManager());
+  CHECK(device.present_manager->presented_aspect == 2.0f);
 }
 
 REX_TEST_CASE("the XD3D driver refuses a window without a handle", "[gpu]") {

@@ -49,9 +49,10 @@ class GraphicsSettings final : public SettingOwner {
               Range{0.0, 1000.0});
   REX_SETTING(i32, resolution_scale_x, 1, "Draw resolution scale X", Range{1, 8}, kRequiresRestart);
   REX_SETTING(i32, resolution_scale_y, 1, "Draw resolution scale Y", Range{1, 8}, kRequiresRestart);
-  REX_SETTING(i32, anisotropic_override, 3,
-              "Anisotropic filtering, -1 for the title's choice, 0 for off, 1 to 5 for 1x to 16x",
-              Range{-1, 5});
+  REX_SETTING(i32, anisotropy, 4,
+              "Anisotropic filtering level of textures, which is 2, 4, 8 or 16. With 1, textures "
+              "have no anisotropic filtering. With 0, the title chooses the level",
+              Allowed("0", "1", "2", "4", "8", "16"));
 };
 
 /** What a frame event carries. */

@@ -308,7 +308,7 @@ VulkanTextureCache::SamplerParameters VulkanTextureCache::GetSamplerParameters(
       command_processor_.GetVulkanDevice()->GetProperties().samplerMirrorClampToEdge};
   return MakeSamplerParameters(
       binding, ((forced_filtering_texture_mask >> binding.fetch_constant) & 1) != 0,
-      command_processor_.GetGraphicsDriver().GetAnisotropicOverride(), limits,
+      command_processor_.GetGraphicsDriver().GetAnisotropy(), limits,
       [this](const xenos::TextureFetch& fetch) {
         TextureKey texture_key;
         u8 texture_swizzled_signs;

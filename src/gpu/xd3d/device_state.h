@@ -63,18 +63,19 @@ class XD3DSettings : public SettingOwner {
               "Host graphics API of the XD3D renderer. The default is Direct3D 12 on "
               "Windows and Vulkan on other systems",
               Allowed("any", "d3d12", "vulkan"), kInitOnly);
-  REX_SETTING(
-      std::string, render_size, "title",
-      "Size at which the XD3D renderer draws a frame, which is title, window or a size such "
-      "as 1920x1080. title is the frame size of the title, and window is the size of the "
-      "image in the window. gpu.resolution_scale_x and gpu.resolution_scale_y multiply the "
-      "size");
+  REX_SETTING(std::string, render_size, "title",
+              "Size at which the XD3D renderer draws a frame, which is title, auto or a size such "
+              "as 1920x1080. title is the frame size of the title, and auto is the size of the "
+              "image in the window. gpu.resolution_scale_x and gpu.resolution_scale_y multiply the "
+              "size");
   REX_SETTING(i32, msaa, 0,
               "Samples per pixel of every surface. When 0, the title chooses the count",
               Allowed("0", "1", "2", "4", "8"));
-  REX_SETTING(std::string, present_aspect, "",
-              "Aspect ratio of the image, such as 16:9. When empty, it is the aspect ratio of the "
-              "video mode. With stretch, the image fills the window");
+  REX_SETTING(
+      std::string, present_aspect, "",
+      "Aspect ratio of the image, such as 16:9. When empty, it is the aspect ratio of the "
+      "video mode. With auto, it is the aspect ratio of the window. With stretch, the image "
+      "fills the window");
 };
 
 struct HostTextureBase : NonCopyable {

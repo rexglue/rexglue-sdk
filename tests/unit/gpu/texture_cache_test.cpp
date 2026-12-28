@@ -1128,13 +1128,13 @@ REX_TEST_CASE_METHOD(Fixture, "Sampler filters come from the instruction and ani
   rex::xenos::RegisterFile registers;
   SetTextureFetch(registers, 0, MakeMipmappedLinearFetch());
   TestTextureCache cache(registers, settings, shared);
-  const auto make = [&](const TestSamplerBinding& binding, rex::i32 anisotropic_override,
+  const auto make = [&](const TestSamplerBinding& binding, rex::i32 anisotropy,
                         const TestTextureCache::SamplerHostLimits& limits = {}) {
-    return cache.MakeSamplerParameters(binding, false, anisotropic_override, limits,
+    return cache.MakeSamplerParameters(binding, false, anisotropy, limits,
                                        [](const rex::xenos::TextureFetch&) { return true; });
   };
 
-  const auto from_fetch = make({}, -1);
+  const auto from_fetch = make({}, 0);
   CHECK(from_fetch.mag_linear == 1);
   CHECK(from_fetch.min_linear == 1);
   CHECK(from_fetch.mip_linear == 0);
@@ -1143,27 +1143,32 @@ REX_TEST_CASE_METHOD(Fixture, "Sampler filters come from the instruction and ani
   TestSamplerBinding binding;
   binding.mag_filter = TextureFilter::kPoint;
   binding.mip_filter = TextureFilter::kLinear;
-  const auto from_instruction = make(binding, -1);
+  const auto from_instruction = make(binding, 0);
   CHECK(from_instruction.mag_linear == 0);
   CHECK(from_instruction.min_linear == 1);
   CHECK(from_instruction.mip_linear == 1);
 
   binding.aniso_filter = AnisoFilter::kMax41;
-  const auto anisotropic = make(binding, -1);
+  const auto anisotropic = make(binding, 0);
   CHECK(anisotropic.aniso_filter == AnisoFilter::kMax41);
   CHECK(anisotropic.mag_linear == 1);
   CHECK(anisotropic.min_linear == 1);
   CHECK(anisotropic.mip_linear == 1);
-  CHECK(make(binding, -1, {AnisoFilter::kMax21, true}).aniso_filter == AnisoFilter::kMax21);
+  CHECK(make(binding, 0, {AnisoFilter::kMax21, true}).aniso_filter == AnisoFilter::kMax21);
 
-  CHECK(make({}, 4).aniso_filter == AnisoFilter::kMax81);
-  CHECK(make({}, 4, {AnisoFilter::kMax41, true}).aniso_filter == AnisoFilter::kMax41);
+  TestSamplerBinding requested;
+  requested.aniso_filter = AnisoFilter::kMax41;
+  CHECK(make(requested, 1).aniso_filter == AnisoFilter::kDisabled);
+  CHECK(make({}, 2).aniso_filter == AnisoFilter::kMax21);
+  CHECK(make({}, 16).aniso_filter == AnisoFilter::kMax161);
+  CHECK(make({}, 8).aniso_filter == AnisoFilter::kMax81);
+  CHECK(make({}, 8, {AnisoFilter::kMax41, true}).aniso_filter == AnisoFilter::kMax41);
   TestSamplerBinding point_magnification;
   point_magnification.mag_filter = TextureFilter::kPoint;
-  CHECK(make(point_magnification, 4).aniso_filter == AnisoFilter::kDisabled);
+  CHECK(make(point_magnification, 8).aniso_filter == AnisoFilter::kDisabled);
   TestSamplerBinding base_map;
   base_map.mip_filter = TextureFilter::kBaseMap;
-  const auto base_level = make(base_map, 4);
+  const auto base_level = make(base_map, 8);
   CHECK(base_level.aniso_filter == AnisoFilter::kDisabled);
   CHECK(base_level.mip_base_map == 1);
   CHECK(base_level.mip_min_level == 0);
@@ -1171,7 +1176,7 @@ REX_TEST_CASE_METHOD(Fixture, "Sampler filters come from the instruction and ani
   rex::xenos::TextureFetch one_level = MakeMipmappedLinearFetch();
   one_level.mip_max_level = 0;
   SetTextureFetch(registers, 0, one_level);
-  CHECK(make({}, 4).aniso_filter == AnisoFilter::kDisabled);
+  CHECK(make({}, 8).aniso_filter == AnisoFilter::kDisabled);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "A sampler of a format without linear filtering reads points",
@@ -1185,7 +1190,7 @@ REX_TEST_CASE_METHOD(Fixture, "A sampler of a format without linear filtering re
   TestTextureCache cache(registers, settings, shared);
   rex::u32 asked = 0;
   const auto make = [&](const TestSamplerBinding& binding) {
-    return cache.MakeSamplerParameters(binding, false, 4, {}, [&](const rex::xenos::TextureFetch&) {
+    return cache.MakeSamplerParameters(binding, false, 8, {}, [&](const rex::xenos::TextureFetch&) {
       ++asked;
       return false;
     });
@@ -1231,7 +1236,7 @@ REX_TEST_CASE_METHOD(Fixture, "Sampler clamp modes and border values follow the 
                         bool mirror_clamp_to_edge = true) {
     TestSamplerBinding binding;
     binding.fetch_constant = fetch_constant;
-    return cache.MakeSamplerParameters(binding, forced_filtering, -1,
+    return cache.MakeSamplerParameters(binding, forced_filtering, 0,
                                        {rex::xenos::AnisoFilter::kMax161, mirror_clamp_to_edge},
                                        [](const rex::xenos::TextureFetch&) { return true; });
   };

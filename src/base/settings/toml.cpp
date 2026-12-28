@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <format>
@@ -214,6 +215,30 @@ Result<void> SettingsRegistry::Save(const std::filesystem::path& file) const {
   toml::table root = std::move(*parsed);
   {
     std::lock_guard registry_lock(state_->mutex);
+    std::vector<std::pair<std::string, std::string>> leaves;
+    std::vector<std::string> unused_notices;
+    CollectLeaves(root, {}, file, leaves, unused_notices);
+    for (const ScaledAlias& alias : GetScaledAliases()) {
+      const auto old_leaf =
+          std::ranges::find(leaves, alias.old_name, &std::pair<std::string, std::string>::first);
+      const auto target = state_->settings.find(alias.new_name);
+      const auto mapped = state_->aliases.find(alias.old_name);
+      if (old_leaf == leaves.end() || target == state_->settings.end() ||
+          mapped == state_->aliases.end() || mapped->second != alias.new_name) {
+        continue;
+      }
+      const bool has_new_key =
+          std::ranges::find(leaves, alias.new_name, &std::pair<std::string, std::string>::first) !=
+          leaves.end();
+      if (const auto converted = alias.convert(old_leaf->second); converted && !has_new_key) {
+        auto table = TableFor(root, alias.new_name);
+        if (!table) {
+          return std::unexpected(table.error());
+        }
+        REX_TRY_VOID(InsertValue(**table, *target->second, *converted));
+      }
+      RemoveEntry(root, alias.old_name);
+    }
     for (auto& [name, setting] : state_->settings) {
       const SettingEntry entry = setting->GetEntry();
       if (setting->GetConstraints().no_save) {

@@ -39,7 +39,7 @@ The following settings change the image and the frame rate. See [Settings](../ap
 | Goal | Setting |
 |---|---|
 | Draw the game at a higher resolution | `gpu.resolution_scale_x` and `gpu.resolution_scale_y`, or `gpu.xd3d.render_size` |
-| Make textures sharper at steep angles | `gpu.anisotropic_override` |
+| Make textures sharper at steep angles | `gpu.anisotropy` |
 | Prevent tearing | `gpu.vsync` |
 | Limit the frame rate | `gpu.frame_limit` |
 | Change the display refresh rate that paces the game | `gpu.vblank_rate` |
