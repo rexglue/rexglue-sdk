@@ -55,6 +55,10 @@ struct DecodeFunction {
   bool is_block = false;
 };
 
+/** Keeps a function of a Metal library out of line and small. */
+constexpr std::string_view kMetalOutline =
+    "#ifdef __METAL_VERSION__\n[[clang::noinline, clang::minsize]]\n#endif\n";
+
 constexpr std::array<DecodeFunction, 18> kDecodeFunctions = {{
     {fetch::TextureDecodeClass::kFixed, "Fixed"},
     {fetch::TextureDecodeClass::kFixedQuotient, "FixedQuotient"},
@@ -334,13 +338,14 @@ std::string RenderLevelChannels(const DecodeFunction& function) {
   const std::array<Value, 4> channels =
       LevelBlender(e).GetChannels(function.decode_class, taps, kOffsets, field);
   return std::format(
-      "\nuint4 {}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint4 positionOffset, "
+      "\n{}uint4 {}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint4 positionOffset, "
       "uint width)\n"
       "{{\n"
       "{}"
       "\treturn {};\n"
       "}}\n",
-      GetClassFunctionName("rexGetLevelChannels", function), lines, GetVector4("uint4", channels));
+      kMetalOutline, GetClassFunctionName("rexGetLevelChannels", function), lines,
+      GetVector4("uint4", channels));
 }
 
 /**
@@ -373,7 +378,7 @@ std::string RenderLevelComponent(const DecodeFunction& function) {
       function.decode_class, taps, channels, kOffsets, field, Value("gammaCurve"),
       Value("component"), source, lanes, Value("numberMode"));
   return std::format(
-      "\nuint4 {}(REX_OUT(bool) isSigned, REX_OUT(uint2) laneBits, {}bool4 isBorder, uint word, "
+      "\n{}uint4 {}(REX_OUT(bool) isSigned, REX_OUT(uint2) laneBits, {}bool4 isBorder, uint word, "
       "uint offset, uint width, uint grid, uint gammaCurve, uint component, uint source, uint "
       "sign, bool isSingle, uint scaleSign, uint gammaLanes, uint signedBits, uint borderColor, "
       "uint fullBorder, uint packedBorder, uint numberMode)\n"
@@ -383,7 +388,7 @@ std::string RenderLevelComponent(const DecodeFunction& function) {
       "\tlaneBits = uint2({}, {});\n"
       "\treturn {};\n"
       "}}\n",
-      GetClassFunctionName("rexGetLevelComponent", function),
+      kMetalOutline, GetClassFunctionName("rexGetLevelComponent", function),
       function.is_block
           ? "uint4 channel, "
           : "uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint4 positionOffset, ",
@@ -406,14 +411,14 @@ std::string RenderLevelSum() {
       kSums, bytes, bits, {Value("levelWeight"), Value("tapWeightBits"), Value("isLevelBlended")},
       {Value("layerWeight"), Value("isLayerBlended")});
   return std::format(
-      "\nuint4 rexAddLevel(uint4 sum, uint4 operand, uint4 weight, bool isSigned, uint2 laneBits, "
-      "uint levelWeight, uint tapWeightBits, bool isLevelBlended, uint layerWeight, bool "
-      "isLayerBlended)\n"
+      "\n{}uint4 rexAddLevel(uint4 sum, uint4 operand, uint4 weight, bool isSigned, uint2 "
+      "laneBits, uint levelWeight, uint tapWeightBits, bool isLevelBlended, uint layerWeight, "
+      "bool isLayerBlended)\n"
       "{{\n"
       "{}"
       "\treturn {};\n"
       "}}\n",
-      lines, GetVector4("uint4", sums));
+      kMetalOutline, lines, GetVector4("uint4", sums));
 }
 
 /** The function that converts the byte blends of the decode classes of one rule. */
@@ -431,14 +436,14 @@ std::string RenderLevelResult(const LevelRule& level_rule) {
                                                    field, Value("gammaCurve"), source, lanes,
                                                    Value("isBlended"), Value("numberMode"));
   return std::format(
-      "\nuint rexConvertLevel{}(uint4 sum, bool isBlended, uint decodeClass, uint "
+      "\n{}uint rexConvertLevel{}(uint4 sum, bool isBlended, uint decodeClass, uint "
       "word, uint offset, uint width, uint grid, uint gammaCurve, uint sign, uint scaleSign, uint "
       "gammaLanes, uint numberMode)\n"
       "{{\n"
       "{}"
       "\treturn {};\n"
       "}}\n",
-      level_rule.name, lines, result);
+      kMetalOutline, level_rule.name, lines, result);
 }
 
 /** The function of the line of the anisotropic taps along one axis. */
@@ -497,7 +502,7 @@ std::string RenderLevelTaps() {
   const auto any_point = indices.Index(tap, Value("size"), Value("clampMode"), false);
   const auto point = indices.InBorder(any_point, Value("size"), Value("borderSize"));
   return std::format(
-      "\nvoid rexGetLevelTaps(uint anyCoordinate, bool isBelowAxis, uint size, uint clampMode, "
+      "\n{}void rexGetLevelTaps(uint anyCoordinate, bool isBelowAxis, uint size, uint clampMode, "
       "uint borderSize, bool isLinear, bool isFace, REX_OUT(uint2) texel, REX_OUT(bool2) isBorder, "
       "REX_OUT(uint2) weight)\n"
       "{{\n"
@@ -524,9 +529,9 @@ std::string RenderLevelTaps() {
       "\tweight = uint2(64u, 0u);\n"
       "\t}}\n"
       "}}\n",
-      face_lines, face_coordinate, linear_lines, taps.texels[0], taps.texels[1], taps.is_border[0],
-      taps.is_border[1], taps.weights[0], taps.weights[1], lines, point.index, point.index,
-      point.is_border, point.is_border);
+      kMetalOutline, face_lines, face_coordinate, linear_lines, taps.texels[0], taps.texels[1],
+      taps.is_border[0], taps.is_border[1], taps.weights[0], taps.weights[1], lines, point.index,
+      point.index, point.is_border, point.is_border);
 }
 
 /** The function of the layers that a fetch of a stacked or a 3D texture reads. */
@@ -571,7 +576,7 @@ std::string RenderLayerTaps() {
   const TapIndex::TapTexel point = indices.InBorder(any_point, Value("size"), Value("borderSize"));
   return std::format(
       "\n// The two layers count as one when both taps read the same layer or the border.\n"
-      "void rexGetLayerTaps(uint coordinate, bool isNegative, uint size, uint clampMode, uint "
+      "{11}void rexGetLayerTaps(uint coordinate, bool isNegative, uint size, uint clampMode, uint "
       "borderSize, bool isLinear, bool isVolume, REX_OUT(uint2) layer, REX_OUT(bool2) isBorder, "
       "REX_OUT(uint2) weight, REX_OUT(bool) isBlended)\n"
       "{{\n"
@@ -605,7 +610,7 @@ std::string RenderLayerTaps() {
       "\t}}\n"
       "}}\n",
       volume_lines, stack_lines, index_lines, first.index, second.index, first.is_border,
-      second.is_border, is_blended, lines, point.index, point.is_border);
+      second.is_border, is_blended, lines, point.index, point.is_border, kMetalOutline);
 }
 
 /** A table of views and the form of its texel address. */

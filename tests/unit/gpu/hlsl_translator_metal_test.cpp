@@ -349,6 +349,22 @@ REX_TEST_CASE("A cube map sample of Metal with gradients takes them through rexC
   CHECK(CountText(header, "gradientcube(gradientH, gradientV)") == 0);
 }
 
+REX_TEST_CASE("The large functions of an exact fetch are out of line in a Metal library",
+              "[gpu][shader][hlsl]") {
+  const std::string header = rex::test::GetReferenceShaderText();
+  const std::string_view outline =
+      "#ifdef __METAL_VERSION__\n[[clang::noinline, clang::minsize]]\n#endif\n";
+  for (const std::string_view function :
+       {"uint4 rexAddLevel(", "uint4 rexGetLevelChannelsDXT1(", "uint4 rexGetLevelComponentDXT1(",
+        "uint4 rexGetLevelComponentFixed(", "uint rexConvertLevelPacked(", "void rexGetLevelTaps(",
+        "void rexGetLayerTaps("}) {
+    INFO(function);
+    CHECK_HAS(header, std::format("{}{}", outline, function));
+  }
+  CHECK(CountText(header, outline) == 28);
+  CHECK_HAS(header, "\n\nuint4 rexGetFetchBits(");
+}
+
 REX_TEST_CASE("A Metal shader loads its constants through the addresses of the entry point",
               "[gpu][shader][hlsl]") {
   const std::string header = rex::test::GetReferenceShaderText();
