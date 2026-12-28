@@ -201,7 +201,7 @@ After the window changes size, the SDK calls `ResizeSurface` before the next fra
 The SDK presents frames in a loop on a thread of its own, the present thread. In each pass, it calls these functions of the module:
 
 1. `WaitForFrame` waits until the game finishes a frame or the time in `timeout_ms` is over. Set `new_frame` in the result when there is a new frame. The frame statistics count these frames.
-2. `BeginPresent` draws the latest frame into the next image of the swap chain. Return false when there is nothing to draw to, such as when the window is minimized. The SDK then skips the rest of the pass.
+2. `BeginPresent` draws the next frame of the game, or the last one again when there is no new frame, into the next image of the swap chain. Return false when there is nothing to draw to, such as when the window is minimized. The SDK then skips the rest of the pass.
 3. `RenderOverlays` draws the overlays of the SDK on top of the frame. The draw data comes from ImGui and is valid only during the call.
 4. `EndPresent` shows the image.
 

@@ -64,6 +64,7 @@ namespace spirv {
 namespace {
 
 constexpr u32 kPresentImageCount = 3;
+constexpr u32 kMaxWaitingPresents = 4;
 constexpr u32 kRampEntries = 256;
 constexpr u32 kPWLSegments = 128;
 constexpr u32 kRampBytes = sizeof(u16) * kRampEntries * 4;
@@ -172,6 +173,10 @@ struct PresentImage {
   PresentImageState use = PresentImageState::kFree;
   f32 aspect = 0.0f;
   f32 gamma = 1.0f;
+  u64 frame_number = 0;
+  bool title_paced = false;
+  GammaRamp ramp = IdentityRamp();
+  u64 ramp_version = 0;
 };
 
 struct SwapChainImage {
@@ -305,10 +310,12 @@ struct PresentManagerData {
   std::array<PresentImage, kPresentImageCount> images;
   u64 publish_count = 0;
   u64 last_publish_count = 0;
+  u64 replaced_count = 0;
+  bool queue_full = false;
+  u32 waiting_presents = 0;  // the presents in a row that left a frame waiting
   GammaRamp ramp = IdentityRamp();
   u64 ramp_version = 1;
   bool release_shown_image = false;
-  bool title_paced = false;
   bool has_window = false;
   bool takes_images = false;  // false after a failed present and after a wait that ran out of time
 
@@ -361,6 +368,9 @@ struct PresentManagerData {
   u32 target_index = 0;
   bool frame_open = false;
 
+  PresentImage* FindOldestReadyImage();
+  void KeepNewestReadyImage();
+  void ApplyRampToImages();
   void SetWindow(const std::optional<nri::Window>& new_window);
   void StopTakingImages();
   // Holds no lock of the renderer while it waits.
@@ -368,9 +378,36 @@ struct PresentManagerData {
   void SetOutputSize(u32 new_width, u32 new_height);
   void DestroySwapChain();
   bool CreateSwapChain(bool vsync);
-  bool UploadRamp(CommandList& list);
+  bool UploadRamp(CommandList& list, const GammaRamp& values, u64 version);
   const nri::Pipeline* GetPipeline();
 };
+
+PresentImage* PresentManagerData::FindOldestReadyImage() {
+  PresentImage* oldest = nullptr;
+  for (PresentImage& image : images) {
+    if (image.use == PresentImageState::kReady &&
+        (oldest == nullptr || image.frame_number < oldest->frame_number)) {
+      oldest = &image;
+    }
+  }
+  return oldest;
+}
+
+void PresentManagerData::KeepNewestReadyImage() {
+  for (PresentImage& image : images) {
+    if (image.use == PresentImageState::kReady && image.frame_number != publish_count) {
+      image.use = PresentImageState::kFree;
+      ++replaced_count;
+    }
+  }
+}
+
+void PresentManagerData::ApplyRampToImages() {
+  for (PresentImage& image : images) {
+    image.ramp = ramp;
+    image.ramp_version = ramp_version;
+  }
+}
 
 void PresentManagerData::SetWindow(const std::optional<nri::Window>& new_window) {
   window = new_window;
@@ -511,7 +548,7 @@ bool PresentManagerData::CreateSwapChain(bool vsync) {
   return true;
 }
 
-bool PresentManagerData::UploadRamp(CommandList& list) {
+bool PresentManagerData::UploadRamp(CommandList& list, const GammaRamp& values, u64 version) {
   if (ramp_texture == nullptr) {
     nri::TextureDesc desc{};
     desc.type = nri::TextureType::TEXTURE_2D;
@@ -547,15 +584,8 @@ bool PresentManagerData::UploadRamp(CommandList& list) {
     ramp_uploaded = 0;
   }
 
-  GammaRamp values;
-  u64 version = 0;
-  {
-    std::lock_guard lock(image_mutex);
-    if (ramp_version == ramp_uploaded) {
-      return true;
-    }
-    values = ramp;
-    version = ramp_version;
+  if (version == ramp_uploaded) {
+    return true;
   }
   const UploadAllocation upload = ring.Allocate(kRampBytes, kUploadPlacementAlignment);
   if (upload.memory == nullptr) {
@@ -708,13 +738,17 @@ void PresentManager::ShowFrame(HostTexture& frame) {
   list->UnbindTargets();
   {
     std::lock_guard images(manager_data.image_mutex);
-    for (const PresentImageState wanted : {PresentImageState::kFree, PresentImageState::kReady}) {
-      const auto found = std::ranges::find(manager_data.images, wanted, &PresentImage::use);
-      if (found != manager_data.images.end()) {
-        found->use = PresentImageState::kFilling;
-        manager_data.filled = &*found;
-        break;
+    const auto unused =
+        std::ranges::find(manager_data.images, PresentImageState::kFree, &PresentImage::use);
+    PresentImage* next =
+        unused != manager_data.images.end() ? &*unused : manager_data.FindOldestReadyImage();
+    if (next != nullptr) {
+      if (next->use == PresentImageState::kReady) {
+        manager_data.queue_full = true;
+        ++manager_data.replaced_count;
       }
+      next->use = PresentImageState::kFilling;
+      manager_data.filled = next;
     }
   }
   PresentImage* filled = manager_data.filled;
@@ -860,19 +894,23 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
           manager_data.uses_pwl_ramp = uses_pwl_ramp;
           ++manager_data.ramp_version;
           manager_data.ramp_changed = false;
+          if (filled == nullptr || !published) {
+            manager_data.ApplyRampToImages();
+          }
         }
         if (filled != nullptr) {
           if (published) {
-            for (PresentImage& image : manager_data.images) {
-              if (image.use == PresentImageState::kReady) {
-                image.use = PresentImageState::kFree;
-              }
-            }
             filled->use = PresentImageState::kReady;
             filled->aspect = aspect.value_or(0.0f);
             filled->gamma = gamma;
-            manager_data.title_paced = std::exchange(manager_data.limit_applied, false);
-            if (++manager_data.publish_count == 1) {
+            filled->title_paced = std::exchange(manager_data.limit_applied, false);
+            filled->frame_number = ++manager_data.publish_count;
+            filled->ramp = manager_data.ramp;
+            filled->ramp_version = manager_data.ramp_version;
+            if (std::exchange(manager_data.queue_full, false)) {
+              manager_data.KeepNewestReadyImage();
+            }
+            if (manager_data.publish_count == 1) {
               REXGPU_INFO("The first frame of the title is {} by {} pixels",
                           filled->texture->info.width, filled->texture->info.height);
             }
@@ -880,6 +918,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
             filled->use = PresentImageState::kFree;
           }
         }
+        REX_PROFILE_PLOT("gpu/xd3d/replaced_frames", manager_data.replaced_count);
       }
       if (published) {
         manager_data.image_ready.notify_all();
@@ -1102,6 +1141,8 @@ void PresentManager::OnDetachTitle() {
     manager_data.release_shown_image = true;
     manager_data.ramp = IdentityRamp();
     ++manager_data.ramp_version;
+    manager_data.ApplyRampToImages();
+    manager_data.queue_full = false;
   }
   manager_data.image_taken.notify_all();
   manager_data.next_ramp = IdentityRamp();
@@ -1168,10 +1209,14 @@ FrameStatus PresentManager::Impl::WaitForFrame(u32 timeout_ms) const {
   PresentManagerData& manager_data = *present;
   std::unique_lock lock(manager_data.image_mutex);
   const bool new_frame = manager_data.image_ready.wait_for(
-      lock, std::chrono::milliseconds(timeout_ms),
-      [&manager_data] { return manager_data.publish_count != manager_data.last_publish_count; });
+      lock, std::chrono::milliseconds(timeout_ms), [&manager_data] {
+        return manager_data.takes_images
+                   ? manager_data.FindOldestReadyImage() != nullptr
+                   : manager_data.publish_count != manager_data.last_publish_count;
+      });
   manager_data.last_publish_count = manager_data.publish_count;
-  return {.new_frame = new_frame, .title_paced = new_frame && manager_data.title_paced};
+  const PresentImage* next = manager_data.FindOldestReadyImage();
+  return {.new_frame = new_frame, .title_paced = new_frame && next != nullptr && next->title_paced};
 }
 
 bool PresentManager::Impl::BeginPresent() const {
@@ -1200,9 +1245,11 @@ bool PresentManager::Impl::BeginPresent() const {
     manager_data.ring_created = true;
   }
   const bool vsync = impl.graphics == nullptr || impl.graphics->vsync.Get();
+  bool new_chain = false;
   if (manager_data.swap_chain == nullptr || manager_data.swap_chain_outdated ||
       manager_data.chain_vsync != vsync || manager_data.requested_width != manager_data.width ||
       manager_data.requested_height != manager_data.height) {
+    new_chain = true;
     if (!manager_data.CreateSwapChain(vsync)) {
       return false;
     }
@@ -1216,8 +1263,11 @@ bool PresentManager::Impl::BeginPresent() const {
   const NRIFunctions& nri = GetNRI();
   bool acquired = false;
   for (u32 attempt = 0; attempt < kAcquireAttempts && !acquired; ++attempt) {
-    if (attempt != 0 && !manager_data.CreateSwapChain(vsync)) {
-      return false;
+    if (attempt != 0) {
+      new_chain = true;
+      if (!manager_data.CreateSwapChain(vsync)) {
+        return false;
+      }
     }
     const nri::Result result =
         nri.AcquireNextTexture(*manager_data.swap_chain,
@@ -1238,12 +1288,16 @@ bool PresentManager::Impl::BeginPresent() const {
   std::array<f32, 2> source_size{};
   f32 aspect = 0.0f;
   f32 gamma = 1.0f;
+  GammaRamp ramp;
+  u64 ramp_version = 0;
   {
     std::lock_guard images(manager_data.image_mutex);
-    const auto newest =
-        std::ranges::find(manager_data.images, PresentImageState::kReady, &PresentImage::use);
-    const bool replaced = newest != manager_data.images.end();
-    if (replaced || manager_data.release_shown_image) {
+    if (new_chain || !manager_data.takes_images ||
+        manager_data.waiting_presents >= kMaxWaitingPresents) {
+      manager_data.KeepNewestReadyImage();
+    }
+    PresentImage* next = manager_data.FindOldestReadyImage();
+    if (next != nullptr || manager_data.release_shown_image) {
       for (PresentImage& old : manager_data.images) {
         if (old.use == PresentImageState::kPresenting) {
           old.use = PresentImageState::kFree;
@@ -1251,9 +1305,11 @@ bool PresentManager::Impl::BeginPresent() const {
       }
       manager_data.release_shown_image = false;
     }
-    if (replaced) {
-      newest->use = PresentImageState::kPresenting;
+    if (next != nullptr) {
+      next->use = PresentImageState::kPresenting;
     }
+    manager_data.waiting_presents =
+        manager_data.FindOldestReadyImage() != nullptr ? manager_data.waiting_presents + 1 : 0;
     manager_data.takes_images = true;
     const auto shown =
         std::ranges::find(manager_data.images, PresentImageState::kPresenting, &PresentImage::use);
@@ -1264,12 +1320,14 @@ bool PresentManager::Impl::BeginPresent() const {
                      static_cast<f32>(shown->texture->info.height)};
       aspect = shown->aspect;
       gamma = shown->gamma;
+      ramp = shown->ramp;
+      ramp_version = shown->ramp_version;
     }
   }
   began = true;
   manager_data.image_taken.notify_all();
 
-  const bool ramp_ready = image != nullptr && manager_data.UploadRamp(*list);
+  const bool ramp_ready = image != nullptr && manager_data.UploadRamp(*list, ramp, ramp_version);
   const nri::Pipeline* pipeline = ramp_ready ? manager_data.GetPipeline() : nullptr;
 
   SwapChainImage& target = manager_data.targets[manager_data.target_index];

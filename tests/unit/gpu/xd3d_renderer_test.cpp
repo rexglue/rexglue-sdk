@@ -671,6 +671,17 @@ void UnblockSwap(std::future<void>& swap, kernel_xd3d::PresentManager& present) 
   }
 }
 
+// Swaps a frame and raises the vertical blanks that its wait needs.
+void SwapFrame(xd3d::RenderDevice& device) {
+  std::future<void> swap = StartSwap(device);
+  UnblockSwap(swap, device.GetPresentManager());
+}
+
+void PresentOnce(rex::gpu::IGraphicsDriver& driver) {
+  REQUIRE(driver.BeginPresent());
+  driver.EndPresent();
+}
+
 class FloatTextureManager final : public xd3d::TextureManager {
  public:
   using TextureManager::TextureManager;
@@ -1986,6 +1997,145 @@ REX_TEST_CASE("an XD3D title without an interval swaps once for each blank in a 
   });
   CHECK(without_window.wait_for(5s) == std::future_status::ready);
   UnblockSwap(without_window, present);
+}
+
+// The frame limit marks each frame after the first one as paced by the title.
+REX_TEST_CASE("XD3D shows two waiting frames in the order of their swaps", "[gpu]") {
+  const TestWindow window;
+  if (window.Get().type == rex::NativeWindow::Type::kNone) {
+    SKIP("no window is available");
+  }
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device, Presenter::kTest);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  BindTarget(device);
+  rex::gpu::IGraphicsDriver* driver = renderer.GetDriver();
+  if (!driver->SetSurface(window.Get())) {
+    SKIP("the graphics adapter cannot present to a window");
+  }
+  driver->ResizeSurface(TestWindow::kSize, TestWindow::kSize);
+  PresentOnce(*driver);
+
+  SetRuntimeSetting("gpu.frame_limit", "1000");
+  SwapFrame(device);
+  SwapFrame(device);
+
+  const rex::gpu::FrameStatus first = driver->WaitForFrame(0);
+  CHECK(first.new_frame);
+  CHECK_FALSE(first.title_paced);
+  PresentOnce(*driver);
+  const rex::gpu::FrameStatus second = driver->WaitForFrame(0);
+  CHECK(second.new_frame);
+  CHECK(second.title_paced);
+  PresentOnce(*driver);
+  CHECK_FALSE(driver->WaitForFrame(0).new_frame);
+}
+
+REX_TEST_CASE("a full XD3D frame queue shows only the newest frame", "[gpu]") {
+  const TestWindow window;
+  if (window.Get().type == rex::NativeWindow::Type::kNone) {
+    SKIP("no window is available");
+  }
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device, Presenter::kTest);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  BindTarget(device);
+  rex::gpu::IGraphicsDriver* driver = renderer.GetDriver();
+  if (!driver->SetSurface(window.Get())) {
+    SKIP("the graphics adapter cannot present to a window");
+  }
+  driver->ResizeSurface(TestWindow::kSize, TestWindow::kSize);
+
+  // The window holds one frame, and two more can wait.
+  SwapFrame(device);
+  PresentOnce(*driver);
+  SetRuntimeSetting("gpu.frame_limit", "1000");
+  SwapFrame(device);
+  SwapFrame(device);
+  SwapFrame(device);
+
+  const rex::gpu::FrameStatus newest = driver->WaitForFrame(0);
+  CHECK(newest.new_frame);
+  CHECK(newest.title_paced);
+  PresentOnce(*driver);
+  CHECK_FALSE(driver->WaitForFrame(0).new_frame);
+}
+
+REX_TEST_CASE("an XD3D frame does not wait for more than a few presents in a row", "[gpu]") {
+  const TestWindow window;
+  if (window.Get().type == rex::NativeWindow::Type::kNone) {
+    SKIP("no window is available");
+  }
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device, Presenter::kTest);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  BindTarget(device);
+  rex::gpu::IGraphicsDriver* driver = renderer.GetDriver();
+  if (!driver->SetSurface(window.Get())) {
+    SKIP("the graphics adapter cannot present to a window");
+  }
+  driver->ResizeSurface(TestWindow::kSize, TestWindow::kSize);
+  PresentOnce(*driver);
+
+  SwapFrame(device);
+  bool waits = true;
+  for (int i = 0; i < 8 && waits; ++i) {
+    SwapFrame(device);
+    PresentOnce(*driver);
+    waits = driver->WaitForFrame(0).new_frame;
+  }
+  CHECK_FALSE(waits);
+}
+
+REX_TEST_CASE("no XD3D frame waits after the first present of a restored window", "[gpu]") {
+  const TestWindow window;
+  if (window.Get().type == rex::NativeWindow::Type::kNone) {
+    SKIP("no window is available");
+  }
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device, Presenter::kTest);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  BindTarget(device);
+  rex::gpu::IGraphicsDriver* driver = renderer.GetDriver();
+  if (!driver->SetSurface(window.Get())) {
+    SKIP("the graphics adapter cannot present to a window");
+  }
+  driver->ResizeSurface(TestWindow::kSize, TestWindow::kSize);
+  PresentOnce(*driver);
+
+  driver->ResizeSurface(0, 0);
+  CHECK_FALSE(driver->BeginPresent());
+  SwapFrame(device);
+  SwapFrame(device);
+  driver->ResizeSurface(TestWindow::kSize, TestWindow::kSize);
+  PresentOnce(*driver);
+  CHECK_FALSE(driver->WaitForFrame(0).new_frame);
+}
+
+REX_TEST_CASE("XD3D swaps more frames than it keeps without a window", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device, Presenter::kTest);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::PresentManager& present = device.GetPresentManager();
+  present.SetPresentationInterval(kImmediate);
+  BindTarget(device);
+  rex::gpu::IGraphicsDriver* driver = renderer.GetDriver();
+
+  std::future<void> swaps = std::async(std::launch::async, [&device] {
+    for (int i = 0; i < 8; ++i) {
+      ClearAndSwap(device);
+    }
+  });
+  CHECK(swaps.wait_for(5s) == std::future_status::ready);
+  UnblockSwap(swaps, present);
+  CHECK(present.GetSwapCount() == 8);
+  CHECK(driver->WaitForFrame(0).new_frame);
+  CHECK_FALSE(driver->WaitForFrame(0).new_frame);
 }
 
 REX_TEST_CASE("the frame limit paces an XD3D title without an interval", "[gpu]") {

@@ -31,7 +31,7 @@ namespace rex::gpu {
 inline constexpr memory::Tag kGPUMemoryTag{3};
 
 struct FrameStatus {
-  bool new_frame = false; /**< The title finished a frame since the last call. */
+  bool new_frame = false; /**< A finished frame of the title waits for its present. */
   /**
    * The driver applied gpu.frame_limit to the title before this frame. The present thread then
    * presents without a wait for the limit.
@@ -142,8 +142,8 @@ class IGraphicsDriver : public IInterface, public IOverlayRenderer {
   virtual void ResizeSurface(u32 width, u32 height) = 0;
 
   /**
-   * Starts a present by drawing the latest title frame, scaled to the window, into the next swap
-   * chain image.
+   * Starts a present by drawing the next title frame, scaled to the window, into the next swap
+   * chain image. Without a new frame it draws the last one again.
    *
    * @return True when there is an image to draw to, false while minimized or the surface is lost,
    *         and the present is skipped.
