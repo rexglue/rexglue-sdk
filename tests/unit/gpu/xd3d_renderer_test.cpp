@@ -4660,7 +4660,9 @@ REX_TEST_CASE("a project uses the textures of an XD3D draw while it fills the co
 
   SECTION("the index of a resolved texture") {
     device.draw_manager->fill_constants = [&](std::span<std::byte>) {
-      CHECK(textures.GetTextureIndex(*resolved, xd3d::TextureDimension::k2D) != 0);
+      const rex::u32 index = textures.GetTextureIndex(*resolved, xd3d::TextureDimension::k2D);
+      CHECK(index != 0);
+      CHECK(index == textures.GetTextureIndex(*source, xd3d::TextureDimension::k2D));
     };
     CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
   }

@@ -317,8 +317,9 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
 
   /**
    * Returns the index of a texture in the texture table of the shaders, for a constant of the
-   * project. It finishes a pending resolve to the texture. Valid for the draw or pass in progress,
-   * in FillSharedConstants and before DrawFullscreenPass.
+   * project. After a resolve, it can be the index of the resolved surface. Valid for the draw or
+   * pass in progress, in FillSharedConstants and before DrawFullscreenPass, until that surface is
+   * written.
    */
   u32 GetTextureIndex(HostTexture& texture, TextureDimension dimension);
 

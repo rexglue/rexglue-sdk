@@ -1894,8 +1894,7 @@ u32 TextureManager::GetTextureIndex(HostTexture& texture, TextureDimension dimen
   }
   Impl& impl = GetImpl();
   HostTexture* other = texture.dimension_textures[static_cast<size_t>(dimension) % kViewCount];
-  HostTexture& used = other != nullptr ? *other : texture;
-  impl.CopyPendingResolve(used);
+  HostTexture& used = *impl.GetSampleSource(other != nullptr ? *other : texture);
   const u32 index = impl.GetTextureSlot(texture, dimension);
   // A clear that waits for its pass leaves the texture in the layout of a target.
   if (CommandList* list = render.GetCommandList()) {
