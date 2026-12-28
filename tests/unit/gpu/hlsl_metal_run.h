@@ -296,7 +296,8 @@ inline rex::u32 GetMetalCaptureValueCount(const rex::xenos::ShaderBindingLayout&
  *
  * @param text The Metal text of a vertex shader.
  * @param layout The layout with the function names, the interpolators and the buffer indexes.
- * @return The text with the function, or the text as it is when it has no point function.
+ * @return The text with the function, or the text as it is when it has no point function or its
+ *     point function lacks a value of the layout.
  */
 inline std::string MakeMetalCaptureText(const std::string& text,
                                         const rex::xenos::ShaderBindingLayout& layout) {
@@ -334,6 +335,7 @@ inline std::string MakeMetalCaptureText(const std::string& text,
   REQUIRE(struct_end != std::string::npos);
   const rex::u32 value_count = GetMetalCaptureValueCount(layout);
   std::string stores;
+  std::vector<bool> is_stored(value_count);
   for (size_t at = struct_at + struct_head.size(); at < struct_end;) {
     const size_t line_end = text.find('\n', at);
     const std::string_view member = std::string_view(text).substr(at, line_end - at);
@@ -378,6 +380,10 @@ inline std::string MakeMetalCaptureText(const std::string& text,
     }
     stores +=
         std::format("\ttestValues[{} * {}u + {}u] = {};\n", index_name, value_count, value, words);
+    is_stored[value] = true;
+  }
+  if (std::ranges::find(is_stored, false) != is_stored.end()) {
+    return text;
   }
   return std::format("{}\nvertex void {}(device uint4* testValues [[buffer({})]], {}{}{}}}\n", text,
                      kMetalCaptureEntry, GetMetalCaptureBuffer(layout), index_parameter, rest,
