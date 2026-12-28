@@ -31,6 +31,7 @@
 #include <rex/types.h>
 #include <rex/utility.h>
 #include <rex/xenos/fetch.h>
+#include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 
 namespace rex::gpu::xd3d {
@@ -118,9 +119,9 @@ struct TitleSurfaceInfo {
   u32 address; /**< The address of the header, 0 for a surface that is being created. */
   u32 width;   /**< The size the title requested. */
   u32 height;
-  u32 format;             /**< The format the title requested. */
-  u32 sample_count;       /**< The count the title requested, 1 for a texture. */
-  HostFormat host_format; /**< The host format that matches the title format. */
+  xenos::TextureFormat format; /**< The format the title requested. */
+  u32 sample_count;            /**< The count the title requested, 1 for a texture. */
+  HostFormat host_format;      /**< The host format that matches the title format. */
   /** The first EDRAM tile of a surface, 0 when the title gave none. */
   u32 edram_base;
   i32 exponent_bias; /**< The exponent bias of a color surface, 0 when the title gave none. */

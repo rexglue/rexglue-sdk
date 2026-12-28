@@ -1942,7 +1942,7 @@ Attachment TextureManager::Impl::GetAttachment(HostTexture& texture, const HostT
                                      .address = texture.title_address,
                                      .width = texture.title_width,
                                      .height = texture.title_height,
-                                     .format = texture.title_format,
+                                     .format = GetTitleFormat(texture.title_format),
                                      .sample_count = 1,
                                      .host_format = info.format,
                                      .edram_base = 0,
@@ -1988,16 +1988,17 @@ bool TextureManager::Impl::FollowSourceScale(HostTexture& destination,
   LimitScale(destination.title_width, destination.title_height, render.host.GetMaxTextureSize(),
              scale_x, scale_y);
   const HostFormat base_format = GetDefaultHostFormat(destination);
-  const HostFormat requested = owner.GetSurfaceFormat({.is_texture = true,
-                                                       .address = destination.title_address,
-                                                       .width = destination.title_width,
-                                                       .height = destination.title_height,
-                                                       .format = destination.title_format,
-                                                       .sample_count = 1,
-                                                       .host_format = base_format,
-                                                       .edram_base = 0,
-                                                       .exponent_bias = 0,
-                                                       .resolve_source = &source});
+  const HostFormat requested =
+      owner.GetSurfaceFormat({.is_texture = true,
+                              .address = destination.title_address,
+                              .width = destination.title_width,
+                              .height = destination.title_height,
+                              .format = GetTitleFormat(destination.title_format),
+                              .sample_count = 1,
+                              .host_format = base_format,
+                              .edram_base = 0,
+                              .exponent_bias = 0,
+                              .resolve_source = &source});
   const HostFormat format = GetAllowedTextureFormat(destination, requested, base_format, &source);
   destination.keeps_base_format =
       format == base_format && GetAllowedHostFormat(requested, base_format) != base_format;
@@ -2843,7 +2844,7 @@ void TextureManager::Impl::RecreateSurfaces() {
                                    .address = texture->title_address,
                                    .width = texture->title_width,
                                    .height = texture->title_height,
-                                   .format = texture->title_format,
+                                   .format = GetTitleFormat(texture->title_format),
                                    .sample_count = texture->title_sample_count,
                                    .host_format = GetDefaultHostFormat(*texture),
                                    .edram_base = texture->edram_base,
@@ -3056,7 +3057,7 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
                            .address = 0,
                            .width = width,
                            .height = height,
-                           .format = format,
+                           .format = GetTitleFormat(format),
                            .sample_count = GetSampleCount(multisample),
                            .host_format = base_format,
                            .edram_base = edram_base,

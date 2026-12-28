@@ -999,6 +999,7 @@ class FrameTextureManager final : public xd3d::TextureManager {
   std::optional<rex::u32> sample_override;
   xd3d::Size title;
   xd3d::Size window;
+  rex::xenos::TextureFormat format{};
   rex::u32 edram_base = 0;
   rex::i32 exponent_bias = 0;
   int resolve_copies = 0;
@@ -1022,6 +1023,7 @@ class FrameTextureManager final : public xd3d::TextureManager {
 
  protected:
   rex::Vec2 GetSurfaceScale(const xd3d::TitleSurfaceInfo& surface) override {
+    format = surface.format;
     edram_base = surface.edram_base;
     exponent_bias = surface.exponent_bias;
     return TextureManager::GetSurfaceScale(surface);
@@ -5324,6 +5326,22 @@ REX_TEST_CASE("an XD3D surface keeps the EDRAM base and the exponent bias of the
   CreateSurfaceOf(device, kWidth, kHeight);
   CHECK(device.texture_manager->edram_base == 0);
   CHECK(device.texture_manager->exponent_bias == 0);
+}
+
+REX_TEST_CASE("a project gets the format of an XD3D surface without the other format bits",
+              "[gpu]") {
+  FrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  const rex::u32 surface =
+      device.GetTextureManager().CreateSurface(kWidth, kHeight, kFormat | kColorSwizzle, 0, 0);
+  REQUIRE(surface != 0);
+  CHECK(device.texture_manager->format == rex::xenos::TextureFormat::k_8_8_8_8);
+  device.texture_manager->format = {};
+  device.GetTextureManager().RefreshSurfaces();
+  Swap(device);
+  CHECK(device.texture_manager->format == rex::xenos::TextureFormat::k_8_8_8_8);
 }
 
 REX_TEST_CASE("the header of an XD3D surface holds its EDRAM size in bytes", "[gpu]") {
