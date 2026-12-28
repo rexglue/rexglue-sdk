@@ -898,6 +898,7 @@ DrawCallState StateManager::Impl::GetDrawState(const RenderTargets& found,
   xenos::reg::PA_CL_CLIP_CNTL clip{};
   clip.value = registers->clip_control;
   draw.clip_plane_mask = clip.clip_disable ? 0 : clip.ucp_ena;
+  draw.clip_plane_cull_only = clip.ucp_cull_only_ena != 0;
   draw.depth_clamp = clip.clip_disable != 0;
   draw.clip_planes = clip_planes;
 

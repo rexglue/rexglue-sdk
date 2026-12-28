@@ -191,6 +191,8 @@ struct DrawCallState {
   f32 alpha_reference;
   bool alpha_to_coverage;
   u32 clip_plane_mask; /**< Bit n enables clip_planes[n]. Planes clip no rectangles. */
+  /** True removes a primitive only when all of it is outside of one plane, and cuts none. */
+  bool clip_plane_cull_only;
   std::array<std::array<f32, 4>, kernel::xd3d::kClipPlaneCount> clip_planes; /**< In clip space. */
   HostViewport viewport; /**< Zero with no bound target. */
 };

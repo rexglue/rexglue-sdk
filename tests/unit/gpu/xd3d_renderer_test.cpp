@@ -1975,6 +1975,10 @@ REX_TEST_CASE("a draw takes the user clip planes that the title enabled", "[gpu]
   const xd3d::DrawCallState draw = states.GetDrawState();
   CHECK(draw.clip_plane_mask == 1u << 2);
   CHECK(draw.clip_planes[2] == std::array{1.0f, 2.0f, 3.0f, 4.0f});
+  CHECK_FALSE(draw.clip_plane_cull_only);
+  clip.ucp_cull_only_ena = 1;
+  registers->clip_control = clip.value;
+  CHECK(states.GetDrawState().clip_plane_cull_only);
   clip.clip_disable = 1;
   registers->clip_control = clip.value;
   CHECK(states.GetDrawState().clip_plane_mask == 0);
@@ -2892,7 +2896,7 @@ REX_TEST_CASE("the user clip planes of the title clip XD3D lines and remove poin
 }
 
 REX_TEST_CASE("an XD3D user clip plane that only culls removes whole primitives", "[gpu]") {
-  xd3d::RenderDevice device;
+  OverrideDrawRenderDevice device;
   XD3DRendererFixture renderer(device);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
@@ -2909,6 +2913,15 @@ REX_TEST_CASE("an XD3D user clip plane that only culls removes whole primitives"
   CHECK(CountTargetPixels(device) == kTargetPixels);
   set_plane({1.0f, 0.0f, 0.0f, -3.0f});
   CHECK(CountTargetPixels(device) == 0);
+
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    draw.state.clip_plane_cull_only = false;
+    device.draw_manager->DrawBase(draw);
+  };
+  set_plane({1.0f, 0.0f, 0.0f, 0.0f});
+  const rex::u64 cut = CountTargetPixels(device);
+  CHECK(cut >= kTargetPixels / 2 - kHeight);
+  CHECK(cut <= kTargetPixels / 2);
 }
 
 REX_TEST_CASE("an XD3D shader reads the NaN that the title wrote to a float constant", "[gpu]") {

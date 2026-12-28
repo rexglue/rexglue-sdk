@@ -546,11 +546,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
   WriteConstant(block, offsets.position_scale, position_scale);
   WriteConstant(block, offsets.position_offset, position_offset);
   std::array<std::array<f32, 4>, kernel::xd3d::kClipPlaneCount> planes{};
-  u32 cull_only = 0;
   if (state.clip_plane_mask != 0) {
-    xenos::reg::PA_CL_CLIP_CNTL clip{};
-    clip.value = registers->clip_control;
-    cull_only = clip.ucp_cull_only_ena;
     const std::array<f32, 2> shader_offset =
         layout.half_pixel_offset ? half_pixel : std::array<f32, 2>{};
     // The geometry shader reads the position after the vertex shader has scaled and moved it, and
@@ -571,7 +567,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
     }
   }
   WriteConstant(block, offsets.clip_planes, planes);
-  WriteConstant(block, offsets.clip_plane_cull_only, cull_only);
+  WriteConstant(block, offsets.clip_plane_cull_only, u32{state.clip_plane_cull_only ? 1u : 0u});
   WriteConstant(block, offsets.pixel_scale_inv, std::array<f32, 2>{1.0f / scale_x, 1.0f / scale_y});
 
   WriteConstant(block, offsets.alpha_reference, state.alpha_reference);
