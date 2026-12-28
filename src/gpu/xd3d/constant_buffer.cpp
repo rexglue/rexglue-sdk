@@ -126,6 +126,7 @@ static_assert(sizeof(kernel::xd3d::DeviceConstants) -
 struct DrawTextureSlots {
   u64 vertex_shader = 0;
   u64 pixel_shader = 0;
+  u32 vertex_buffer_inputs = 0;  // of the vertex shader
   // Bit n is set for a slot that a shader reads by the fetch constant method or as a cube.
   u32 fetch_constant = 0;
   u32 cube = 0;
@@ -329,6 +330,9 @@ DrawTextureSlots FindTextureSlots(const xenos::ShaderCache* cache, u64 vertex_sh
             cache != nullptr ? cache->FindEntry(hash) : nullptr) {
       slots.fetch_constant |= entry->fetch_constant_textures;
       slots.cube |= entry->cube_textures;
+      if (hash == vertex_shader) {
+        slots.vertex_buffer_inputs = entry->vertex_buffer_inputs;
+      }
     }
   }
   return slots;
@@ -401,6 +405,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
   const i32 anisotropy = rs.graphics != nullptr ? rs.graphics->anisotropy.Get() : 0;
   if (constants_dirty) {
     manager_data.samplers = {};
+    manager_data.texture_slots = {};
   }
   DrawTextureSlots& texture_slots = manager_data.texture_slots;
   if (texture_slots.vertex_shader != state.vertex_shader ||
@@ -669,10 +674,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
                 std::array<std::array<u32, 4>, kVertexInputCount>{});
   if (input.declaration != nullptr) {
     WriteConstant(block, offsets.vertex_input_types, input.declaration->types);
-    const xenos::ShaderCache* cache = device.GetShaderCache();
-    const xenos::ShaderCacheEntry* entry =
-        cache != nullptr ? cache->FindEntry(state.vertex_shader) : nullptr;
-    u32 left = entry != nullptr ? entry->vertex_buffer_inputs : 0;
+    u32 left = texture_slots.vertex_buffer_inputs;
     for (; left != 0 && offsets.vertex_elements != kernel::xd3d::kNoOffset; left &= left - 1) {
       const u32 location = static_cast<u32>(std::countr_zero(left));
       if (location >= kVertexInputCount) {
