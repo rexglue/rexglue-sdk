@@ -1403,14 +1403,27 @@ bool TextureManager::Impl::FollowSourceScale(HostTexture& destination,
   f32 scale_y = source.scale_y;
   LimitScale(destination.title_width, destination.title_height, render.host.GetMaxTextureSize(),
              scale_x, scale_y);
-  if (scale_x == destination.scale_x && scale_y == destination.scale_y &&
+  const HostFormat base_format = GetDefaultHostFormat(destination);
+  const HostFormat format =
+      GetAllowedHostFormat(owner.GetSurfaceFormat({.is_texture = true,
+                                                   .address = destination.title_address,
+                                                   .width = destination.title_width,
+                                                   .height = destination.title_height,
+                                                   .format = destination.title_format,
+                                                   .sample_count = 1,
+                                                   .host_format = base_format,
+                                                   .edram_base = 0,
+                                                   .exponent_bias = 0,
+                                                   .resolve_source = &source}),
+                           base_format);
+  if (format == info.format && scale_x == destination.scale_x && scale_y == destination.scale_y &&
       GetScaledSize(destination.title_width, scale_x) == info.width &&
       GetScaledSize(destination.title_height, scale_y) == info.height) {
     return true;
   }
   // The resolve writes every pixel, so nothing of the old texture is kept.
   CancelPendingResolve(destination);
-  RecreateHostResources(render.host, render.frames, destination, scale_x, scale_y, info.format,
+  RecreateHostResources(render.host, render.frames, destination, scale_x, scale_y, format,
                         info.sample_count);
   StateManager::Impl& states = owner.GetRenderDevice().GetStateManager().GetImpl();
   states.targets_dirty = true;

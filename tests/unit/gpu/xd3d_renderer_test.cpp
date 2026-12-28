@@ -1661,6 +1661,9 @@ REX_TEST_CASE("a texture manager of the project selects the host format of color
     return textures.GetTextureInfo(*texture).format;
   };
   CHECK(get_format(BindTarget(device)) == xd3d::HostFormat::kRGBA16F);
+  const rex::u32 resolved = CreateColorTexture(device);
+  ResolveTarget(device, resolved);
+  CHECK(get_format(resolved) == xd3d::HostFormat::kRGBA16F);
   const rex::u32 depth = textures.CreateSurface(kWidth, kHeight, kDepthFormat, 0, 0);
   CHECK(get_format(depth) == xd3d::HostFormat::kD32FS8);
 }

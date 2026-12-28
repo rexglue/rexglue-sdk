@@ -112,8 +112,8 @@ struct TitleSurfaceInfo {
   u32 edram_base;
   i32 exponent_bias; /**< The exponent bias of a color surface, 0 when the title gave none. */
   /**
-   * The surface whose partial resolve is the first write to a texture, else null. It is the texture
-   * after that surface was released.
+   * The surface whose resolve covers a texture, or whose partial resolve is the first write to it,
+   * else null. It is the texture after that surface was released.
    */
   const HostTexture* resolve_source;
 };
@@ -408,7 +408,8 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
   virtual u32 GetSurfaceSampleCount(const TitleSurfaceInfo& surface);
   /**
    * Returns the host format. The base returns surface.host_format. Another uncompressed color
-   * format can replace a color format. A depth format is fixed.
+   * format can replace a color format. A depth format is fixed. A resolve that covers a texture
+   * with one level calls it each time.
    */
   virtual HostFormat GetSurfaceFormat(const TitleSurfaceInfo& surface);
   /** Copies a resolved surface to its texture. A project overrides it to use a pass of its own. */
