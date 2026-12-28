@@ -719,9 +719,14 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
    */
   bool DrawHostVertices(xenos::PrimitiveType type, std::span<const std::byte> vertices, u32 stride);
 
-  /** Writes pixel shader float constants to the device of the title and marks them dirty. */
+  /**
+   * Writes pixel shader float constants to the device of the title and marks them dirty.
+   *
+   * @param first The first constant.
+   * @param values Four values for each constant.
+   */
   void SetPixelConstants(u32 first, std::span<const f32> values);
-  /** Writes vertex shader float constants to the device of the title and marks them dirty. */
+  /** Writes vertex shader float constants in the same way as SetPixelConstants. */
   void SetVertexConstants(u32 first, std::span<const f32> values);
 
   i32 Clear(u32 rect_count, MappedPtr<const kernel::xd3d::Rect> rects, u32 flags, u32 color, f64 z,

@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include <rex/assert.h>
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
 #include <rex/logging/log_category.h>
@@ -969,6 +970,7 @@ bool DrawManager::DrawHostVertices(xenos::PrimitiveType type, std::span<const st
 // Mask index 0 is the vertex constants, 1 the pixel constants.
 void DrawManager::Impl::SetFloatConstants(u32 mask_index, u32 first,
                                           std::span<const f32> values) const {
+  REX_ASSERT(values.size() % 4 == 0, "A shader float constant has four values");
   RenderDevice& render_device = owner.GetRenderDevice();
   RenderDevice::Impl& device = render_device.GetImpl();
   std::lock_guard lock(device.mutex);
