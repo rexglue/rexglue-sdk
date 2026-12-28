@@ -216,6 +216,14 @@ enum class VertexInputClass : u8 {
 [[nodiscard]] bool IsVertexInputPacked(const VertexInputBinding& input);
 
 /**
+ * @param input A vertex input with a format the layout knows.
+ * @return True when the host binds the whole element as one 32 bit unsigned integer on Metal only,
+ *     and the Metal entry point takes it apart into the type GetVertexInputType returns. This is
+ *     the unsigned 2_10_10_10, which no Metal vertex format reads as integers.
+ */
+[[nodiscard]] bool IsVertexInputMetalWord(const VertexInputBinding& input);
+
+/**
  * Returns the HLSL type of the host attribute. A 32 bit float format is `float`. A 16 bit float
  * format is `uint` with the bits of each component, an unsigned format `uint` and a signed format
  * `int`, each with one component for each component of the format. A packed element is one `uint`.

@@ -327,6 +327,10 @@ bool IsVertexInputPacked(const VertexInputBinding& input) {
          (input.format == VertexFormat::k_2_10_10_10 && input.is_signed);
 }
 
+bool IsVertexInputMetalWord(const VertexInputBinding& input) {
+  return input.format == VertexFormat::k_2_10_10_10 && !input.is_signed;
+}
+
 std::string GetVertexInputType(const VertexInputBinding& input) {
   if (IsVertexInputPacked(input)) {
     return "uint";

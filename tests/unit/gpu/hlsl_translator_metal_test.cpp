@@ -284,6 +284,54 @@ REX_TEST_CASE("A vertex element of Metal is an attribute at the location of the 
   CHECK(CountText(moved.text, "[[attribute(") == 1);
 }
 
+REX_TEST_CASE(
+    "An unsigned 2_10_10_10 vertex element of Metal is one word that the entry point "
+    "takes apart",
+    "[gpu][shader][hlsl]") {
+  ShaderBindingLayout layout = MakeTestLayout();
+  for (rex::xenos::VertexInputBinding& input : layout.vertex_inputs) {
+    if (input.usage == rex::xenos::ShaderUsage::kPosition && input.usage_index == 0) {
+      input.format = rex::xenos::VertexFormat::k_2_10_10_10;
+      input.is_integer = true;
+      input.location = 5;
+    }
+  }
+  Fixture fixture;
+  fixture.elements = {{rex::xenos::ShaderUsage::kPosition, 0, 1}};
+  VtxFetchFields fetch;
+  fetch.destination = 1;
+  fetch.format = static_cast<rex::u32>(rex::xenos::VertexFormat::k_2_10_10_10);
+  fetch.is_integer = true;
+  Program program;
+  program.Add(Exec(0, 1, Sequence({true}), true));
+  program.AddBody(fetch);
+  const Emitted emitted = Emit(program, fixture, layout);
+  REQUIRE(emitted.ok);
+  INFO(emitted.text);
+  // The other targets and main read four components.
+  CHECK_HAS(emitted.text, "\t[[vk::location(5)]] in uint4 iPosition0 : POSITION0");
+  CHECK(InOrder(emitted.text, {"[[clang::always_inline]] void main(", "uint4 iPosition0,",
+                               "struct rexVertexInput", "uint iPosition0 [[attribute(5)]];"}));
+  CHECK(CountText(emitted.text,
+                  "\tprogram.main(uint4(input.iPosition0 & 0x3FFu, (input.iPosition0 >> 10u) & "
+                  "0x3FFu, (input.iPosition0 >> 20u) & 0x3FFu, input.iPosition0 >> 30u), ") == 2);
+
+  // The signed form is a word on every target, which main takes apart.
+  for (rex::xenos::VertexInputBinding& input : layout.vertex_inputs) {
+    if (input.usage == rex::xenos::ShaderUsage::kPosition && input.usage_index == 0) {
+      input.is_signed = true;
+    }
+  }
+  fetch.is_signed = true;
+  Program signed_program;
+  signed_program.Add(Exec(0, 1, Sequence({true}), true));
+  signed_program.AddBody(fetch);
+  const Emitted packed = Emit(signed_program, fixture, layout);
+  REQUIRE(packed.ok);
+  CHECK_HAS(packed.text, "\tuint iPosition0 [[attribute(5)]];");
+  CHECK_HAS(packed.text, "\tprogram.main(input.iPosition0, ");
+}
+
 REX_TEST_CASE("A Metal shader loads its constants through the addresses of the entry point",
               "[gpu][shader][hlsl]") {
   const std::string header = rex::test::GetReferenceShaderText();

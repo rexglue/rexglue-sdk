@@ -1145,7 +1145,7 @@ std::string HLSLShaderTranslator::BuildFile() {
           {"float4", std::format("{}{}{}", is_output ? 'o' : 'i', stem, signature.usage_index),
            std::format("user({}{}){}", semantic, signature.usage_index,
                        (!is_output && signature.centroid) ? ", centroid_perspective" : ""),
-           is_output, true});
+           is_output, true, false});
       parameters.push_back(std::format("\t{}{}{} float4 {}{}{} : {}{}", is_output ? "out" : "in",
                                        is_output && declares_precise_floats_ ? " precise" : "",
                                        (!is_output && signature.centroid) ? " centroid" : "",
@@ -1172,30 +1172,31 @@ std::string HLSLShaderTranslator::BuildFile() {
                                        xenos::GetVertexInputType(*use->binding), use->name,
                                        semantic, use->binding->usage_index));
       metal_values.push_back({xenos::GetVertexInputType(*use->binding), use->name,
-                              std::format("attribute({})", use->binding->location), false, true});
+                              std::format("attribute({})", use->binding->location), false, true,
+                              xenos::IsVertexInputMetalWord(*use->binding)});
     }
     if (DeclaresVertexIndex()) {
       parameters.push_back("\tin uint iVertexIndex : SV_VertexID");
-      metal_values.push_back({"uint", "iVertexIndex", "vertex_id", false, false});
+      metal_values.push_back({"uint", "iVertexIndex", "vertex_id", false, false, false});
     }
     // Two passes with the same steps give the same position. In SPIR-V precise on the position does
     // not reach every operation that feeds it, and fast vertex math declares its floats precise
     // too.
     parameters.push_back("\tout precise float4 oPos : SV_Position");
-    metal_values.push_back({"float4", "oPos", "position, invariant", true, true});
+    metal_values.push_back({"float4", "oPos", "position, invariant", true, true, false});
     interpolator_parameters(true);
     // Direct3D 12 matches the pixel shader inputs register for register, so this output is last.
     parameters.push_back(std::format("\tout {}rexPointSizeOutput oPointSize", precise));
-    metal_values.push_back({"float", "oPointSize", "point_size", true, true});
+    metal_values.push_back({"float", "oPointSize", "point_size", true, true, false});
   } else {
     // The inputs of a pixel shader take registers in declaration order and must match the outputs
     // of the vertex shader register for register. These are the position, then the interpolators
     // in layout order. The front face input comes after them, so it takes the next register and
     // moves none.
     parameters.push_back("\tin float4 iPos : SV_Position");
-    metal_values.push_back({"float4", "iPos", "position", false, true});
+    metal_values.push_back({"float4", "iPos", "position", false, true, false});
     interpolator_parameters(false);
-    metal_values.push_back({"bool", "iFace", "front_facing", false, false});
+    metal_values.push_back({"bool", "iFace", "front_facing", false, false, false});
     parameters.push_back(
         "#ifdef __spirv__\n\tin bool iFace : SV_IsFrontFace\n#else\n\tin uint iFace : "
         "SV_IsFrontFace\n#endif");
@@ -1204,12 +1205,12 @@ std::string HLSLShaderTranslator::BuildFile() {
       if (colors & (1u << i)) {
         parameters.push_back(std::format("\tout float4 oC{} : SV_Target{}", i, i));
         metal_values.push_back(
-            {"float4", std::format("oC{}", i), std::format("color({})", i), true, true});
+            {"float4", std::format("oC{}", i), std::format("color({})", i), true, true, false});
       }
     }
     if ((container_.GetPixelOutputs() & xenos::kPixelOutputDepth) || writes_depth_) {
       parameters.push_back("\tout float oDepth : SV_Depth");
-      metal_values.push_back({"float", "oDepth", "depth(any)", true, true});
+      metal_values.push_back({"float", "oDepth", "depth(any)", true, true, false});
     }
   }
 
@@ -1511,7 +1512,8 @@ std::string HLSLShaderTranslator::RenderMetalEntry(
     for (const MetalStageValue& value : values) {
       if (value.is_member && value.is_output == is_output &&
           (with_point_size || value.name != point_size_name)) {
-        add(std::format("\t{} {} [[{}]];", value.type, value.name, value.attribute));
+        add(std::format("\t{} {} [[{}]];", value.is_word ? std::string_view("uint") : value.type,
+                        value.name, value.attribute));
       }
     }
     add("};");
@@ -1571,6 +1573,11 @@ std::string HLSLShaderTranslator::RenderMetalEntry(
     arguments += arguments.empty() ? "" : ", ";
     if (value.name == point_size_name) {
       arguments += "pointSize";
+    } else if (value.is_word) {
+      arguments += std::format(
+          "uint4(input.{0} & 0x3FFu, (input.{0} >> 10u) & 0x3FFu, (input.{0} >> 20u) & 0x3FFu, "
+          "input.{0} >> 30u)",
+          value.name);
     } else if (value.is_member) {
       arguments += std::format("{}.{}", value.is_output ? "output" : "input", value.name);
     } else {
