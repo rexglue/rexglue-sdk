@@ -301,19 +301,6 @@ bool CreateHeaps(id<MTLDevice> device, const MetalDrawRun& run, Heaps& heaps, st
   return true;
 }
 
-MTLVertexFormat GetFloatFormat(uint32_t component_count) {
-  switch (component_count) {
-    case 1:
-      return MTLVertexFormatFloat;
-    case 2:
-      return MTLVertexFormatFloat2;
-    case 3:
-      return MTLVertexFormatFloat3;
-    default:
-      return MTLVertexFormatFloat4;
-  }
-}
-
 }  // namespace
 
 std::string GetMetalDeviceName() {
@@ -488,7 +475,8 @@ MetalDrawResult RunMetalDraws(const MetalDrawRun& run) {
     for (size_t i = 0; i < run.streams.size(); ++i) {
       const MetalVertexStream& stream = run.streams[i];
       const NSUInteger buffer_index = kLastBufferIndex - i;
-      vertex_descriptor.attributes[stream.location].format = GetFloatFormat(stream.component_count);
+      vertex_descriptor.attributes[stream.location].format =
+          static_cast<MTLVertexFormat>(stream.format);
       vertex_descriptor.attributes[stream.location].offset = 0;
       vertex_descriptor.attributes[stream.location].bufferIndex = buffer_index;
       vertex_descriptor.layouts[buffer_index].stride = stream.stride;

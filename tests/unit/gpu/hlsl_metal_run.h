@@ -358,8 +358,8 @@ class HLSLMetalCompiler {
 struct MetalVertexStream {
   /** The attribute index, which is the location of the vertex input in the layout. */
   rex::u32 location = 0;
-  /** The float components of one element, 1 to 4. */
-  rex::u32 component_count = 4;
+  /** The MTLVertexFormat value of the attribute. */
+  rex::u32 format = 0;
   rex::u32 stride = 16;
   std::span<const rex::u8> bytes;
 };
@@ -554,7 +554,7 @@ inline constexpr rex::f32 kMetalClearDepth = 0.75f;
 
 /**
  * The Metal device of the machine with the bindings of the reference shader header. It draws pixel
- * runs with float vertex inputs, textures and samplers.
+ * runs with vertex inputs, textures and samplers.
  */
 class HLSLMetalDevice {
  public:
@@ -608,72 +608,13 @@ class HLSLMetalDevice {
     REQUIRE(color_target_count <= 4);
     REQUIRE(IsMetalLibrary(run.vertex_shader));
     REQUIRE(IsMetalLibrary(run.pixel_shader));
-    REQUIRE(!run.draws.empty());
-    if (!run.vertex_buffers.empty()) {
-      SKIP("the Metal test device has no vertex buffers that a shader reads itself");
-    }
-
-    MetalDrawRun metal;
-    metal.vertex_library = run.vertex_shader;
+    std::vector<rex::u8> constants;
+    MetalDrawRun metal = MakeRun(run, constants);
     metal.pixel_library = run.pixel_shader;
-    metal.is_triangle_list = run.topology == HLSLTopology::kTriangleList;
     // Only the point function of a vertex shader writes the point size.
     metal.vertex_entry = metal.is_triangle_list ? layout_.metal.entry : layout_.metal.point_entry;
     REQUIRE(!metal.vertex_entry.empty());
     metal.pixel_entry = layout_.metal.entry;
-    metal.address_buffer = layout_.metal.address_buffer;
-    metal.heaps.texture_2d = layout_.metal.texture_2d_heap;
-    metal.heaps.texture_3d = layout_.metal.texture_3d_heap;
-    metal.heaps.texture_cube = layout_.metal.texture_cube_heap;
-    metal.heaps.texture_2d_array = layout_.metal.texture_2d_array_heap;
-    metal.heaps.sampler = layout_.metal.sampler_heap;
-    metal.heaps.exact_texture_2d = layout_.metal.exact_texture_2d_heap;
-    metal.heaps.exact_texture_3d = layout_.metal.exact_texture_3d_heap;
-    metal.heaps.exact_texture_cube = layout_.metal.exact_texture_cube_heap;
-    metal.heaps.exact_texture_2d_array = layout_.metal.exact_texture_2d_array_heap;
-    for (const HLSLVertexInput& input : run.vertex_inputs) {
-      const rex::xenos::VertexInputBinding* binding =
-          layout_.FindVertexInput(0, input.usage, input.usage_index);
-      REQUIRE(binding != nullptr);
-      MetalVertexStream& stream = metal.streams.emplace_back();
-      stream.location = binding->location;
-      stream.component_count = GetFloatComponentCount(binding->format);
-      if (stream.component_count == 0) {
-        SKIP("the Metal test device has float vertex inputs only");
-      }
-      REQUIRE(input.stride != 0);
-      for (const HLSLDraw& draw : run.draws) {
-        REQUIRE(rex::u64{input.stride} * (draw.first_vertex + draw.vertex_count) <=
-                input.bytes.size());
-      }
-      stream.stride = input.stride;
-      stream.bytes = input.bytes;
-    }
-    for (const HLSLTexture& texture : run.textures) {
-      metal.textures.push_back(MakeTexture(texture));
-    }
-    for (const HLSLSampler& sampler : run.samplers) {
-      metal.samplers.push_back(MakeSampler(sampler));
-    }
-
-    std::vector<rex::u8> constants(size_t{kDrawConstantsSize} * run.draws.size());
-    for (size_t i = 0; i < run.draws.size(); ++i) {
-      const HLSLDraw& draw = run.draws[i];
-      rex::u8* const block = constants.data() + size_t{kDrawConstantsSize} * i;
-      REQUIRE(sizeof(Float4) * draw.vertex_constants.size() <= kStageConstantsSize);
-      REQUIRE(sizeof(Float4) * draw.pixel_constants.size() <= kStageConstantsSize);
-      REQUIRE(draw.shared_constants.size() <= kStageConstantsSize);
-      std::memcpy(block, draw.vertex_constants.data(),
-                  sizeof(Float4) * draw.vertex_constants.size());
-      std::memcpy(block + kStageConstantsSize, draw.pixel_constants.data(),
-                  sizeof(Float4) * draw.pixel_constants.size());
-      std::memcpy(block + 2 * size_t{kStageConstantsSize}, draw.shared_constants.data(),
-                  draw.shared_constants.size());
-      metal.draws.push_back({draw.first_vertex, draw.vertex_count});
-    }
-    metal.constants = constants;
-    metal.stage_constants_size = kStageConstantsSize;
-    metal.draw_constants_size = kDrawConstantsSize;
     metal.width = width;
     metal.height = height;
     metal.clear_value = kHLSLClearValue;
@@ -721,20 +662,72 @@ class HLSLMetalDevice {
     return static_cast<rex::u32>(std::bit_width(count - 1)) - 1;
   }
 
-  /** @return The components of a float format, or 0 for a format that is not floats. */
-  static rex::u32 GetFloatComponentCount(rex::xenos::VertexFormat format) {
-    switch (format) {
-      case rex::xenos::VertexFormat::k_32_FLOAT:
-        return 1;
-      case rex::xenos::VertexFormat::k_32_32_FLOAT:
-        return 2;
-      case rex::xenos::VertexFormat::k_32_32_32_FLOAT:
-        return 3;
-      case rex::xenos::VertexFormat::k_32_32_32_32_FLOAT:
-        return 4;
-      default:
-        return 0;
+  /**
+   * The Metal form of a run without its functions and its targets.
+   *
+   * @param run The run.
+   * @param constants Receives the constants of every draw, which the result refers to.
+   */
+  MetalDrawRun MakeRun(const HLSLRun& run, std::vector<rex::u8>& constants) const {
+    REQUIRE(!run.draws.empty());
+    if (!run.vertex_buffers.empty()) {
+      SKIP("the Metal test device has no vertex buffers that a shader reads itself");
     }
+    MetalDrawRun metal;
+    metal.vertex_library = run.vertex_shader;
+    metal.is_triangle_list = run.topology == HLSLTopology::kTriangleList;
+    metal.address_buffer = layout_.metal.address_buffer;
+    metal.heaps.texture_2d = layout_.metal.texture_2d_heap;
+    metal.heaps.texture_3d = layout_.metal.texture_3d_heap;
+    metal.heaps.texture_cube = layout_.metal.texture_cube_heap;
+    metal.heaps.texture_2d_array = layout_.metal.texture_2d_array_heap;
+    metal.heaps.sampler = layout_.metal.sampler_heap;
+    metal.heaps.exact_texture_2d = layout_.metal.exact_texture_2d_heap;
+    metal.heaps.exact_texture_3d = layout_.metal.exact_texture_3d_heap;
+    metal.heaps.exact_texture_cube = layout_.metal.exact_texture_cube_heap;
+    metal.heaps.exact_texture_2d_array = layout_.metal.exact_texture_2d_array_heap;
+    for (const HLSLVertexInput& input : run.vertex_inputs) {
+      const rex::xenos::VertexInputBinding* binding =
+          layout_.FindVertexInput(0, input.usage, input.usage_index);
+      REQUIRE(binding != nullptr);
+      MetalVertexStream& stream = metal.streams.emplace_back();
+      stream.location = binding->location;
+      stream.format = rex::xenos::GetVertexInputMetalFormat(*binding);
+      REQUIRE(stream.format != 0);
+      REQUIRE(input.stride != 0);
+      for (const HLSLDraw& draw : run.draws) {
+        REQUIRE(rex::u64{input.stride} * (draw.first_vertex + draw.vertex_count) <=
+                input.bytes.size());
+      }
+      stream.stride = input.stride;
+      stream.bytes = input.bytes;
+    }
+    for (const HLSLTexture& texture : run.textures) {
+      metal.textures.push_back(MakeTexture(texture));
+    }
+    for (const HLSLSampler& sampler : run.samplers) {
+      metal.samplers.push_back(MakeSampler(sampler));
+    }
+
+    constants.assign(size_t{kDrawConstantsSize} * run.draws.size(), 0);
+    for (size_t i = 0; i < run.draws.size(); ++i) {
+      const HLSLDraw& draw = run.draws[i];
+      rex::u8* const block = constants.data() + size_t{kDrawConstantsSize} * i;
+      REQUIRE(sizeof(Float4) * draw.vertex_constants.size() <= kStageConstantsSize);
+      REQUIRE(sizeof(Float4) * draw.pixel_constants.size() <= kStageConstantsSize);
+      REQUIRE(draw.shared_constants.size() <= kStageConstantsSize);
+      std::memcpy(block, draw.vertex_constants.data(),
+                  sizeof(Float4) * draw.vertex_constants.size());
+      std::memcpy(block + kStageConstantsSize, draw.pixel_constants.data(),
+                  sizeof(Float4) * draw.pixel_constants.size());
+      std::memcpy(block + 2 * size_t{kStageConstantsSize}, draw.shared_constants.data(),
+                  draw.shared_constants.size());
+      metal.draws.push_back({draw.first_vertex, draw.vertex_count});
+    }
+    metal.constants = constants;
+    metal.stage_constants_size = kStageConstantsSize;
+    metal.draw_constants_size = kDrawConstantsSize;
+    return metal;
   }
 
   /** The Metal form of a texture. The format of a view is the format of its texture. */
