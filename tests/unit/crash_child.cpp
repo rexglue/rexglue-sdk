@@ -401,6 +401,10 @@ int Run(std::string_view mode) {
     WriteNull();
   } else if (mode == "abort") {
     std::abort();
+#if REX_PLATFORM_WIN32
+  } else if (mode == "invalid-argument") {
+    _invalid_parameter_noinfo();
+#endif
   } else if (mode == "stack-overflow") {
     return Recurse(0);
   } else if (mode == "mmio") {

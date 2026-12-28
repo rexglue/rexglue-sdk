@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <bit>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 
@@ -24,6 +25,7 @@ constexpr u32 kBacktraceFrames = 32;
 
 LPTOP_LEVEL_EXCEPTION_FILTER g_previous_filter = nullptr;
 _crt_signal_t g_previous_abort = SIG_DFL;
+_invalid_parameter_handler g_previous_invalid_parameter = nullptr;
 
 std::string_view ExceptionName(DWORD code) {
   switch (code) {
@@ -108,6 +110,21 @@ void AbortSignal(int) {
   }
 }
 
+void InvalidParameter(const wchar_t* expression, const wchar_t* function, const wchar_t* file,
+                      unsigned int line, uintptr_t reserved) {
+  if (detail::BeginReport()) {
+    detail::ReportMessage("invalid argument to a C runtime function");
+    detail::EndReport();
+  } else {
+    detail::WaitForOtherReport();
+  }
+  if (g_previous_invalid_parameter != nullptr) {
+    g_previous_invalid_parameter(expression, function, file, line, reserved);
+    return;
+  }
+  std::abort();
+}
+
 }  // namespace
 
 namespace detail {
@@ -162,12 +179,15 @@ void LogBacktrace() {
     g_previous_abort = SIG_DFL;
     return Err(ErrorCategory::kPlatform, "SIGABRT handler could not be installed");
   }
+  g_previous_invalid_parameter = _set_invalid_parameter_handler(InvalidParameter);
   return Ok();
 }
 
 void UninstallPlatform() {
   SetUnhandledExceptionFilter(g_previous_filter);
   g_previous_filter = nullptr;
+  _set_invalid_parameter_handler(g_previous_invalid_parameter);
+  g_previous_invalid_parameter = nullptr;
   std::signal(SIGABRT, g_previous_abort);
   g_previous_abort = SIG_DFL;
 }
