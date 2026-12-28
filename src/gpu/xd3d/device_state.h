@@ -550,8 +550,7 @@ struct StateManager::Impl {
   bool HasStreamData(u32 stream) const;
 };
 
-struct DrawCall;
-struct PendingDraw;
+struct DrawArguments;
 
 // False for a primitive type that is drawn as a list of converted indices.
 bool GetDirectTopology(xenos::PrimitiveType type, nri::Topology& topology);
@@ -570,10 +569,10 @@ struct DrawManager::Impl {
   void MarkAllDirty();
   // The next draw prepares its textures again.
   void ResetPreparedTextures() const;
-  bool Draw(const DrawCall& call);
-  // The draw that DrawWithState records, null outside of it.
-  PendingDraw* pending = nullptr;
-  bool RecordDraw(const PendingDraw& draw, const DrawCallState& state);
+  bool Draw(const DrawArguments& call);
+  // Draws from the memory of BeginVertices. A draw inside this one gets other memory.
+  void DrawStreamedVertices(const DrawArguments& call);
+  bool RecordDraw(DrawCall::Impl& draw, const DrawCallState& state);
   /**
    * Clears the bound targets that the flags select, the whole of them with no area. With clip, only
    * inside the viewport and the enabled scissor rectangle.

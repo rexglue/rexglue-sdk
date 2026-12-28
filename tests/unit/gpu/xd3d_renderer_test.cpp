@@ -12,6 +12,8 @@
 #include "rex_test.h"
 #include "object_app.h"
 
+#include <catch2/benchmark/catch_benchmark.hpp>
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -26,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -91,6 +94,9 @@ constexpr rex::u32 kImmediate = 0x80000000;
 constexpr bool kD3D12 = REX_PLATFORM_WIN32;
 constexpr rex::u32 kConstantNaN = 0x7FC12345;
 constexpr std::array<rex::f32, 8> kTargetStrip{-2.0f, 2.0f, 2.0f, 2.0f, -2.0f, -2.0f, 2.0f, -2.0f};
+// Covers the left half of the target with and without the half pixel shift.
+constexpr std::array<rex::f32, 8> kLeftStrip{-2.0f, 2.0f,  -0.0078125f, 2.0f,
+                                             -2.0f, -2.0f, -0.0078125f, -2.0f};
 
 // A zstd frame with one stored block, which holds the encoded header of an empty SPIR-V module.
 constexpr rex::u8 kSPIRVFrame[] = {
@@ -729,26 +735,18 @@ class OverrideDrawManager final : public xd3d::DrawManager {
  public:
   using xd3d::DrawManager::DrawManager;
 
-  std::function<void(const xd3d::DrawCallState&)> override_draw;
+  std::function<void(xd3d::DrawCall&)> override_draw;
   std::function<void(std::span<std::byte>)> fill_constants;
-  std::function<void(std::span<std::byte>)> override_vertices;
   std::function<void(rex::u32, const xd3d::SamplerState&)> read_sampler;
 
-  void DrawBase(const xd3d::DrawCallState& state) { xd3d::DrawManager::DrawWithState(state); }
+  void DrawBase(xd3d::DrawCall& draw) { xd3d::DrawManager::Draw(draw); }
 
  protected:
-  void DrawWithState(const xd3d::DrawCallState& state) override {
+  void Draw(xd3d::DrawCall& draw) override {
     if (override_draw) {
-      override_draw(state);
+      override_draw(draw);
     } else {
-      DrawBase(state);
-    }
-  }
-
-  void OverrideVertices(rex::xenos::PrimitiveType, std::span<std::byte> vertices,
-                        rex::u32) override {
-    if (override_vertices) {
-      override_vertices(vertices);
+      DrawBase(draw);
     }
   }
 
@@ -2373,9 +2371,9 @@ REX_TEST_CASE("a draw manager of the project skips an XD3D draw", "[gpu]") {
   PrepareDraws(device);
   int draws = 0;
   xd3d::DrawCallState::HostViewport viewport{};
-  device.draw_manager->override_draw = [&](const xd3d::DrawCallState& state) {
+  device.draw_manager->override_draw = [&](const xd3d::DrawCall& draw) {
     ++draws;
-    viewport = state.viewport;
+    viewport = draw.state.viewport;
   };
 
   const rex::u64 covered = CountPixels(device, [&] {
@@ -2396,10 +2394,9 @@ REX_TEST_CASE("a draw manager of the project changes the state of an XD3D draw",
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
-  device.draw_manager->override_draw = [&](const xd3d::DrawCallState& state) {
-    xd3d::DrawCallState changed = state;
-    changed.viewport.scissor_right = static_cast<rex::i32>(kWidth / 4);
-    device.draw_manager->DrawBase(changed);
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw_call) {
+    draw_call.state.viewport.scissor_right = static_cast<rex::i32>(kWidth / 4);
+    device.draw_manager->DrawBase(draw_call);
   };
   const auto draw = [&] {
     CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
@@ -2424,10 +2421,9 @@ REX_TEST_CASE("a draw manager of the project moves a viewport by half a host pix
   };
 
   CHECK(CountPixels(device, draw) == rex::u64{15} * kHeight);
-  device.draw_manager->override_draw = [&](const xd3d::DrawCallState& state) {
-    xd3d::DrawCallState moved = state;
-    moved.viewport.x += 0.5f;
-    device.draw_manager->DrawBase(moved);
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw_call) {
+    draw_call.state.viewport.x += 0.5f;
+    device.draw_manager->DrawBase(draw_call);
   };
   CHECK(CountPixels(device, draw) == rex::u64{16} * kHeight);
 }
@@ -2441,11 +2437,11 @@ REX_TEST_CASE("a draw manager of the project surrounds one XD3D draw", "[gpu]") 
   const std::unique_ptr<xd3d::OcclusionQuery> query =
       device.GetQueryManager().CreateOcclusionQuery();
   REQUIRE(query);
-  device.draw_manager->override_draw = [&](const xd3d::DrawCallState& state) {
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
     query->Begin();
-    device.draw_manager->DrawBase(state);
+    device.draw_manager->DrawBase(draw);
     // The second call draws nothing.
-    device.draw_manager->DrawBase(state);
+    device.draw_manager->DrawBase(draw);
     query->End();
   };
 
@@ -4171,18 +4167,188 @@ REX_TEST_CASE("each XD3D draw of pointer vertices uses the memory of its call", 
   };
   constexpr std::array<rex::f32, 8> kNothing{};
 
-  CHECK(CountPixels(device, [&] {
-          draw(kTargetStrip);
-          draw(kNothing);
-          draw(kTargetStrip);
-          device.draw_manager->override_vertices = [](std::span<std::byte> bytes) {
-            std::array<rex::be_f32, 8> strip{};
-            std::ranges::copy(kTargetStrip, strip.begin());
-            std::ranges::copy(std::as_bytes(std::span(strip)), bytes.begin());
-          };
-          draw(kNothing);
-        }) == 3 * kTargetPixels);
-  CHECK(vertices.positions[0].Get() == 0.0f);
+  const rex::u64 covered = CountPixels(device, [&] {
+    draw(kTargetStrip);
+    draw(kNothing);
+    draw(kTargetStrip);
+    device.draw_manager->override_draw = [&](xd3d::DrawCall& draw_call) {
+      CHECK(draw_call.GetPrimitiveType() == rex::xenos::PrimitiveType::kTriangleStrip);
+      CHECK(draw_call.GetVertexStride() == 2 * sizeof(rex::be_f32));
+      CHECK(draw_call.GetVertexAddress() == vertices.data);
+      const std::span<std::byte> bytes = draw_call.GetVertices();
+      CHECK(std::ranges::equal(bytes, std::as_bytes(std::span(kLeftStrip))));
+      REQUIRE(bytes.size() == sizeof(kTargetStrip));
+      std::ranges::copy(std::as_bytes(std::span(kTargetStrip)), bytes.begin());
+      device.draw_manager->DrawBase(draw_call);
+    };
+    draw(kLeftStrip);
+  });
+  CHECK(covered == 3 * kTargetPixels);
+  CHECK(std::ranges::equal(vertices.positions.first(kLeftStrip.size()), kLeftStrip, {},
+                           [](const rex::be_f32& value) { return value.Get(); }));
+
+  device.draw_manager->override_draw = [](xd3d::DrawCall& draw_call) {
+    std::ignore = draw_call.GetVertices();
+  };
+  CHECK(CountPixels(device, [&] { draw(kTargetStrip); }) == 0);
+}
+
+REX_TEST_CASE("an XD3D draw keeps its vertices when its override draws", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const auto stream = [&](std::span<const rex::f32> positions) {
+    constexpr rex::u32 kStride = 2 * sizeof(rex::be_f32);
+    const rex::u32 address = device.GetDrawManager().BeginVertices(
+        static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleStrip),
+        static_cast<rex::u32>(positions.size() / 2), kStride);
+    REQUIRE(address != 0);
+    std::ranges::copy(positions,
+                      device.GetMemory().GetView().TranslateVirtual<rex::be_f32*>(address));
+    device.GetDrawManager().EndVertices();
+  };
+  constexpr std::array<rex::f32, 8> kNothing{};
+  constexpr std::array<rex::f32, 16> kMoreNothing{};
+  constexpr rex::u32 kIndex16 = 1;
+  bool inner = false;
+
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    CHECK(draw.GetVertexAddress() == 0);
+    CHECK(draw.GetVertexStride() == 2 * sizeof(rex::be_f32));
+    if (!inner) {
+      inner = true;
+      stream(kNothing);
+      stream(kMoreNothing);
+      inner = false;
+    }
+    device.draw_manager->DrawBase(draw);
+  };
+  const rex::u64 streamed = CountPixels(device, [&] {
+    stream(kTargetStrip);
+    stream(kTargetStrip);
+  });
+  CHECK(streamed == 2 * kTargetPixels);
+
+  const rex::u64 indexed = CountPixels(device, [&] {
+    rex::be_u32 index_address = 0;
+    rex::be_u32 vertex_address = 0;
+    const rex::i32 result = device.GetDrawManager().BeginIndexedVertices(
+        static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleStrip), 0, 4, 4, kIndex16,
+        2 * sizeof(rex::be_f32), rex::memory::MappedPtr<rex::be_u32>::FromHost(&index_address),
+        rex::memory::MappedPtr<rex::be_u32>::FromHost(&vertex_address));
+    REQUIRE(result == 0);
+    const auto view = device.GetMemory().GetView();
+    std::ranges::copy(kTargetStrip, view.TranslateVirtual<rex::be_f32*>(vertex_address));
+    std::ranges::copy(std::array<rex::be_u16, 4>{0, 1, 2, 3},
+                      view.TranslateVirtual<rex::be_u16*>(index_address));
+    device.GetDrawManager().EndIndexedVertices();
+  });
+  CHECK(indexed == kTargetPixels);
+
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    const std::span<std::byte> bytes = draw.GetVertices();
+    REQUIRE(bytes.size() == sizeof(kTargetStrip));
+    if (inner) {
+      std::ranges::copy(std::as_bytes(std::span(kLeftStrip)), bytes.begin());
+    } else {
+      std::ranges::copy(std::as_bytes(std::span(kTargetStrip)), bytes.begin());
+      inner = true;
+      stream(kNothing);
+      inner = false;
+      CHECK(draw.GetVertices().data() == bytes.data());
+      CHECK(std::ranges::equal(bytes, std::as_bytes(std::span(kTargetStrip))));
+    }
+    device.draw_manager->DrawBase(draw);
+  };
+  const rex::u64 changed = CountPixels(device, [&] {
+    stream(kNothing);
+    stream(kNothing);
+  });
+  CHECK(changed == 2 * (kTargetPixels + kTargetPixels / 2));
+}
+
+REX_TEST_CASE("an XD3D draw without vertices of the title has the vertex stride 0", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  BindTargetStrip(device);
+  int draws = 0;
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    ++draws;
+    CHECK(draw.GetVertexStride() == 0);
+    CHECK(draw.GetVertexAddress() == 0);
+    CHECK(draw.GetVertices().empty());
+    device.draw_manager->DrawBase(draw);
+  };
+
+  bool drawn = false;
+  const rex::u64 covered = CountPixels(device, [&] {
+    DrawStrip(device);
+    drawn = DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip);
+  });
+  CHECK(drawn);
+  CHECK(covered == 2 * kTargetPixels);
+  CHECK(draws == 2);
+}
+
+REX_TEST_CASE("CPU cost of an XD3D draw", "[gpu][benchmark]") {
+  constexpr int kDraws = 1000;
+  constexpr rex::u32 kManyVertices = 512;
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  // Every position is zero, and the draws cover no pixel.
+  const TitleVertices vertices = BindTitleVertices(device);
+  const auto measure = [&](Catch::Benchmark::Chronometer& meter, const auto& draw) {
+    // Returns after the host finished the draws of the last run.
+    const rex::u64 covered = CountTargetPixels(device);
+    CHECK(covered == kTargetPixels);
+    meter.measure([&] {
+      for (int i = 0; i < kDraws; ++i) {
+        draw();
+      }
+    });
+  };
+  const auto draw_stream = [&] { DrawStrip(device); };
+  const auto draw_passed = [&](rex::u32 count) {
+    device.GetDrawManager().DrawVerticesUP(
+        static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleStrip), count, vertices.data,
+        2 * sizeof(rex::be_f32));
+  };
+
+  BENCHMARK_ADVANCED("1000 draws of a vertex buffer")(Catch::Benchmark::Chronometer meter) {
+    measure(meter, draw_stream);
+  };
+  BENCHMARK_ADVANCED("1000 draws of 4 passed vertices")(Catch::Benchmark::Chronometer meter) {
+    measure(meter, [&] { draw_passed(4); });
+  };
+  BENCHMARK_ADVANCED("1000 draws of 512 passed vertices")(Catch::Benchmark::Chronometer meter) {
+    measure(meter, [&] { draw_passed(kManyVertices); });
+  };
+
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    draw.state.alpha_reference = 0.5f;
+    std::ignore = draw.GetVertices();
+    device.draw_manager->DrawBase(draw);
+  };
+  BENCHMARK_ADVANCED("1000 overridden draws of a vertex buffer")
+  (Catch::Benchmark::Chronometer meter) {
+    measure(meter, draw_stream);
+  };
+  BENCHMARK_ADVANCED("1000 overridden draws of 4 passed vertices")
+  (Catch::Benchmark::Chronometer meter) {
+    measure(meter, [&] { draw_passed(4); });
+  };
+  BENCHMARK_ADVANCED("1000 overridden draws of 512 passed vertices")
+  (Catch::Benchmark::Chronometer meter) {
+    measure(meter, [&] { draw_passed(kManyVertices); });
+  };
 }
 
 REX_TEST_CASE("the XD3D title size comes from the back buffer or the video mode", "[gpu]") {

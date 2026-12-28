@@ -29,7 +29,7 @@
 
 namespace rex::gpu::xd3d {
 
-struct DrawCall {
+struct DrawArguments {
   xenos::PrimitiveType primitive = xenos::PrimitiveType::kTriangleList;
   u32 count = 0;
   u32 start = 0;
@@ -37,30 +37,10 @@ struct DrawCall {
   bool indexed = false;
   std::span<const std::byte> vertices;  // stream 0 in the byte order of the title, else empty
   u32 stride = 0;
+  u32 vertex_address = 0;              // the title address of DrawVerticesUP
+  bool project_vertices = false;       // the vertices are those of DrawHostVertices
   std::span<const std::byte> indices;  // in the byte order of the title, else empty
   bool wide_indices = false;           // the element size of indices
-};
-
-struct PendingDraw {
-  RenderTargets targets;
-  const VertexDeclarationResource* declaration = nullptr;
-  xenos::PrimitiveType primitive = xenos::PrimitiveType::kTriangleList;
-  nri::Topology topology = nri::Topology::TRIANGLE_LIST;
-  bool indexed = false;
-  u32 count = 0;
-  u32 start = 0;
-  i32 base_vertex = 0;
-  u32 stride = 0;
-  UploadAllocation vertices{};  // stream 0, empty for the bound stream
-  BufferRef indices{};          // empty for a draw without indices
-  u32 index_header = 0;         // the title buffer that holds indices, 0 for an upload
-  u64 index_submit = 0;         // the submit that index_header was looked up for
-  nri::IndexType index_type = nri::IndexType::UINT32;
-  u32 index_count = 0;
-  u32 first_index = 0;
-  bool primitive_restart = false;
-  bool apply_transform = false;
-  bool drawn = false;
 };
 
 struct DrawManagerData {
@@ -75,7 +55,8 @@ struct DrawManagerData {
   std::unordered_map<u32, NRIPtr<nri::Buffer>> patterns;
   // Bound in place of an absent color target in front of a present one.
   std::array<HostTexture*, kernel::xd3d::kRenderTargetCount> unread_targets{};
-  std::vector<std::byte> vertices;
+  // The unused memory of DrawCall::GetVertices. Each draw in progress takes one entry.
+  std::vector<std::vector<std::byte>> vertex_copies;
   std::vector<u16> short_indices;
   std::vector<u32> indices;
   std::vector<u32> converted_indices;
@@ -89,6 +70,34 @@ struct DrawManagerData {
   u32 pending_index_offset = 0;
   i32 pending_base_vertex = 0;
   bool pending_wide_indices = false;
+};
+
+struct DrawCall::Impl {
+  DrawManagerData& draws;
+  RenderTargets targets;
+  const VertexDeclarationResource* declaration = nullptr;
+  xenos::PrimitiveType primitive = xenos::PrimitiveType::kTriangleList;
+  nri::Topology topology = nri::Topology::TRIANGLE_LIST;
+  bool indexed = false;
+  u32 count = 0;
+  u32 start = 0;
+  i32 base_vertex = 0;
+  std::span<const std::byte> source_vertices;  // DrawArguments::vertices
+  u32 stride = 0;
+  u32 vertex_address = 0;
+  bool project_vertices = false;
+  std::vector<std::byte> vertex_copy;  // of GetVertices, empty before its first call
+  UploadAllocation vertices{};         // stream 0, empty for the bound stream
+  BufferRef indices{};                 // empty for a draw without indices
+  u32 index_header = 0;                // the title buffer that holds indices, 0 for an upload
+  u64 index_submit = 0;                // the submit that index_header was looked up for
+  nri::IndexType index_type = nri::IndexType::UINT32;
+  u32 index_count = 0;
+  u32 first_index = 0;
+  bool primitive_restart = false;
+  bool apply_transform = false;
+  bool base_called = false;
+  bool drawn = false;
 };
 
 void DataDeleter::operator()(DrawManagerData* manager_data) const {
@@ -387,7 +396,7 @@ bool DrawManager::Impl::BindTargets(CommandList& list, const RenderTargets& targ
   return list.BeginPass();
 }
 
-bool DrawManager::Impl::Draw(const DrawCall& call) {
+bool DrawManager::Impl::Draw(const DrawArguments& call) {
   RenderDevice& device = owner.GetRenderDevice();
   RenderDevice::Impl& rs = device.GetImpl();
   std::lock_guard lock(rs.mutex);
@@ -532,23 +541,21 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
     return true;
   }
 
-  PendingDraw draw{.targets = FindDrawTargets(),
-                   .declaration = declaration,
-                   .primitive = primitive,
-                   .topology = topology,
-                   .indexed = call.indexed,
-                   .count = call.count,
-                   .start = call.start,
-                   .base_vertex = call.base_vertex,
-                   .stride = call.stride,
-                   .primitive_restart = mode.multi_prim_ib_ena != 0};
-  if (!call.vertices.empty()) {
-    draw.vertices = rs.frames.Allocate(static_cast<u32>(call.vertices.size()), 4);
-    if (draw.vertices.memory == nullptr) {
-      return false;
-    }
-    CopySwappedWords(reinterpret_cast<std::byte*>(draw.vertices.memory), call.vertices);
-  }
+  DrawCall::Impl draw{.draws = *draws,
+                      .targets = FindDrawTargets(),
+                      .declaration = declaration,
+                      .primitive = primitive,
+                      .topology = topology,
+                      .indexed = call.indexed,
+                      .count = call.count,
+                      .start = call.start,
+                      .base_vertex = call.base_vertex,
+                      .source_vertices = call.vertices,
+                      .stride = call.stride,
+                      .vertex_address = call.vertex_address,
+                      .project_vertices = call.project_vertices,
+                      .vertex_copy = {},
+                      .primitive_restart = mode.multi_prim_ib_ena != 0};
   u32 first_index = call.start;
   if (upload_indices && !convert) {
     // A pair of 16 bit indices stays together, the byte order can exchange the two.
@@ -589,10 +596,25 @@ bool DrawManager::Impl::Draw(const DrawCall& call) {
   vte.value = registers->vertex_transform_control;
   draw.apply_transform = vte.vport_x_scale_ena != 0;
 
-  PendingDraw* const outer = std::exchange(pending, &draw);
-  owner.DrawWithState(states.GetDrawState(draw.targets));
-  pending = outer;
+  DrawCall draw_call(draw, device.GetStateManager());
+  owner.Draw(draw_call);
+  if (!draw.vertex_copy.empty()) {
+    draws->vertex_copies.push_back(std::move(draw.vertex_copy));
+  }
   return draw.drawn;
+}
+
+void DrawManager::Impl::DrawStreamedVertices(const DrawArguments& call) {
+  u32 address = std::exchange(draws->begin_vertices_address, 0);
+  u32 size = std::exchange(draws->begin_vertices_size, 0);
+  Draw(call);
+  if (draws->begin_vertices_size < size) {
+    std::swap(draws->begin_vertices_address, address);
+    std::swap(draws->begin_vertices_size, size);
+  }
+  if (address != 0) {
+    owner.GetRenderDevice().GetImpl().FreeGuestMemory(address);
+  }
 }
 
 namespace {
@@ -618,7 +640,7 @@ bool WritesTargets(const DrawCallState& state, const RenderTargets& targets) {
 
 }  // namespace
 
-bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState& state) {
+bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& state) {
   RenderDevice& device = owner.GetRenderDevice();
   RenderDevice::Impl& rs = device.GetImpl();
   const StateManager::Impl& states = device.GetStateManager().GetImpl();
@@ -706,6 +728,19 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
 
     if (reopened() && attempt == 0) {
       continue;
+    }
+
+    if (!draw.source_vertices.empty() && draw.vertices.memory == nullptr) {
+      draw.vertices = rs.frames.Allocate(static_cast<u32>(draw.source_vertices.size()), 4);
+      if (draw.vertices.memory == nullptr) {
+        return false;
+      }
+      auto* const memory = reinterpret_cast<std::byte*>(draw.vertices.memory);
+      if (draw.vertex_copy.empty()) {
+        CopySwappedWords(memory, draw.source_vertices);
+      } else {
+        std::memcpy(memory, draw.vertex_copy.data(), draw.vertex_copy.size());
+      }
     }
 
     input = {};
@@ -877,6 +912,38 @@ bool DrawManager::Impl::RecordDraw(const PendingDraw& draw, const DrawCallState&
   return true;
 }
 
+DrawCall::DrawCall(Impl& impl, const StateManager& states)
+    : state(states.GetImpl().GetDrawState(impl.targets)), impl_(impl) {}
+
+xenos::PrimitiveType DrawCall::GetPrimitiveType() const {
+  return impl_.primitive;
+}
+
+u32 DrawCall::GetVertexStride() const {
+  return impl_.project_vertices ? 0 : impl_.stride;
+}
+
+u32 DrawCall::GetVertexAddress() const {
+  return impl_.vertex_address;
+}
+
+std::span<std::byte> DrawCall::GetVertices() {
+  if (impl_.project_vertices || impl_.source_vertices.empty()) {
+    return {};
+  }
+  std::vector<std::byte>& copy = impl_.vertex_copy;
+  if (copy.empty()) {
+    std::vector<std::vector<std::byte>>& unused = impl_.draws.vertex_copies;
+    if (!unused.empty()) {
+      copy = std::move(unused.back());
+      unused.pop_back();
+    }
+    copy.resize(impl_.source_vertices.size());
+    CopySwappedWords(copy.data(), impl_.source_vertices);
+  }
+  return copy;
+}
+
 DrawManager::DrawManager(RenderDevice& device)
     : kernel::xd3d::DrawManager(device), impl_(std::make_unique<Impl>(*this)) {}
 
@@ -894,6 +961,7 @@ bool DrawManager::DrawHostVertices(xenos::PrimitiveType type, std::span<const st
                     .count = static_cast<u32>(vertices.size() / stride),
                     .vertices = vertices,
                     .stride = stride,
+                    .project_vertices = true,
                     .indices = {}});
 }
 
@@ -1157,15 +1225,12 @@ i32 DrawManager::DrawVerticesUP(u32 primitive_type, u32 vertex_count, u32 data, 
   if (!device.IsRunning() || impl.draws == nullptr || data == 0 || size == 0 || size > UINT32_MAX) {
     return 0;
   }
-  const auto type = static_cast<xenos::PrimitiveType>(primitive_type);
   const auto* source = render_device.GetMemory().GetView().TranslateVirtual<const std::byte*>(data);
-  std::vector<std::byte>& vertices = impl.draws->vertices;
-  vertices.assign(source, source + size);
-  OverrideVertices(type, vertices, stride);
-  impl.Draw({.primitive = type,
+  impl.Draw({.primitive = static_cast<xenos::PrimitiveType>(primitive_type),
              .count = vertex_count,
-             .vertices = vertices,
+             .vertices = {source, static_cast<size_t>(size)},
              .stride = stride,
+             .vertex_address = data,
              .indices = {}});
   return 0;
 }
@@ -1213,13 +1278,11 @@ i32 DrawManager::EndVertices() {
   const u32 stride = draws.pending_stride;
   const auto* source = render_device.GetMemory().GetView().TranslateVirtual<const std::byte*>(
       draws.begin_vertices_address);
-  draws.vertices.assign(source, source + u64{count} * stride);
-  OverrideVertices(draws.pending_primitive, draws.vertices, stride);
-  impl.Draw({.primitive = draws.pending_primitive,
-             .count = count,
-             .vertices = draws.vertices,
-             .stride = stride,
-             .indices = {}});
+  impl.DrawStreamedVertices({.primitive = draws.pending_primitive,
+                             .count = count,
+                             .vertices = {source, size_t{count} * stride},
+                             .stride = stride,
+                             .indices = {}});
   return 0;
 }
 
@@ -1284,17 +1347,16 @@ void DrawManager::EndIndexedVertices() {
   const u32 stride = draws.pending_stride;
   const auto* source = render_device.GetMemory().GetView().TranslateVirtual<const std::byte*>(
       draws.begin_vertices_address);
-  draws.vertices.assign(source, source + u64{vertex_count} * stride);
-  OverrideVertices(draws.pending_primitive, draws.vertices, stride);
   const size_t element = draws.pending_wide_indices ? sizeof(u32) : sizeof(u16);
-  impl.Draw({.primitive = draws.pending_primitive,
-             .count = index_count,
-             .base_vertex = draws.pending_base_vertex,
-             .indexed = true,
-             .vertices = draws.vertices,
-             .stride = stride,
-             .indices = {source + draws.pending_index_offset, index_count * element},
-             .wide_indices = draws.pending_wide_indices});
+  impl.DrawStreamedVertices(
+      {.primitive = draws.pending_primitive,
+       .count = index_count,
+       .base_vertex = draws.pending_base_vertex,
+       .indexed = true,
+       .vertices = {source, size_t{vertex_count} * stride},
+       .stride = stride,
+       .indices = {source + draws.pending_index_offset, index_count * element},
+       .wide_indices = draws.pending_wide_indices});
 }
 
 i32 DrawManager::BeginTiling(u32 flags, [[maybe_unused]] u32 count,
@@ -1375,10 +1437,9 @@ void DrawManager::OnDetachTitle() {
   }
 }
 
-void DrawManager::DrawWithState(const DrawCallState& state) {
-  Impl& impl = GetImpl();
-  if (PendingDraw* const draw = std::exchange(impl.pending, nullptr)) {
-    draw->drawn = impl.RecordDraw(*draw, state);
+void DrawManager::Draw(DrawCall& draw) {
+  if (!std::exchange(draw.impl_.base_called, true)) {
+    draw.impl_.drawn = GetImpl().RecordDraw(draw.impl_, draw.state);
   }
 }
 
@@ -1386,9 +1447,5 @@ void DrawManager::OverrideSamplerState([[maybe_unused]] u32 slot,
                                        [[maybe_unused]] SamplerState& sampler) {}
 
 void DrawManager::FillSharedConstants([[maybe_unused]] std::span<std::byte> constants) {}
-
-void DrawManager::OverrideVertices([[maybe_unused]] xenos::PrimitiveType type,
-                                   [[maybe_unused]] std::span<std::byte> vertices,
-                                   [[maybe_unused]] u32 stride) {}
 
 }  // namespace rex::gpu::xd3d

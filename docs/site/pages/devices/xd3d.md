@@ -67,7 +67,7 @@ The class `rex::gpu::xd3d::RenderDevice` represents the XD3D device of the game.
 | `QueryManager` | Occlusion queries |
 | `PresentManager` | Swaps, the window and gamma |
 
-Most functions of a manager run one Direct3D function of the game. The managers have further functions for common changes, such as `GetSurfaceScale` for the resolution of a surface and `DrawWithState` for a draw. To change the renderer, override functions in a class that derives from the manager. All other functions keep their behavior.
+Most functions of a manager run one Direct3D function of the game. The managers have further functions for common changes, such as `GetSurfaceScale` for the resolution of a surface and `Draw` for a draw. To change the renderer, override functions in a class that derives from the manager. All other functions keep their behavior.
 
 The following example draws surfaces with a width of 512 pixels or less, such as shadow maps, at twice their width and height:
 
@@ -127,8 +127,9 @@ An override can call the function of its base class to keep the original behavio
 | Apply a setting of your own that these functions read | `TextureManager::RefreshSurfaces` |
 | Use another texture in place of a texture of the game | `TextureManager::GetHostTexture` |
 | Change the filter of a texture | `DrawManager::OverrideSamplerState` |
-| Change the blend, depth or raster state or the viewport of a draw | `DrawManager::DrawWithState`. Call the function of the base class with a changed copy of the state. |
-| Skip a draw | `DrawManager::DrawWithState`. Return without a call to the function of the base class. |
+| Change the blend, depth or raster state or the viewport of a draw | `DrawManager::Draw`. Change `draw.state`, then call the function of the base class. |
+| Change the vertices that the game passes with a draw, such as those of `DrawVerticesUP` | `DrawManager::Draw`. Change the vertices that `draw.GetVertices` returns, then call the function of the base class. |
+| Skip a draw | `DrawManager::Draw`. Return without a call to the function of the base class. |
 | Fill constants that you added to the [shader layout](../reference/shader-layout.md#shared-constants) | `DrawManager::FillSharedConstants` |
 | Draw a full screen effect | `DrawManager::DrawFullscreenPass` with a [full screen shader](../reference/shader-layout.md#full-screen-shaders) |
 | Change the aspect ratio of the image in the window | `PresentManager::GetPictureAspect` |

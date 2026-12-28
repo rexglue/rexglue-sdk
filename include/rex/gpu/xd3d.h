@@ -38,6 +38,7 @@ namespace rex::gpu::xd3d {
 using memory::MappedPtr;
 
 class BufferManager;
+class DrawCall;
 class DrawManager;
 class PresentManager;
 class QueryManager;
@@ -600,6 +601,7 @@ class REX_GPU_XD3D_API StateManager : public kernel::xd3d::StateManager {
 
  private:
   friend class BufferManager;
+  friend class DrawCall;
   friend class DrawManager;
   friend class PresentManager;
   friend class QueryManager;
@@ -612,6 +614,43 @@ class REX_GPU_XD3D_API StateManager : public kernel::xd3d::StateManager {
   Impl& GetImpl() const { return *impl_; }
 
   std::unique_ptr<Impl> impl_;
+};
+
+/** One draw. Valid until DrawManager::Draw returns. */
+class REX_GPU_XD3D_API DrawCall : public NonCopyable {
+ public:
+  /** The state that the base of DrawManager::Draw draws with. An override can change it. */
+  DrawCallState state;
+
+  xenos::PrimitiveType GetPrimitiveType() const;
+  /**
+   * Returns the size in bytes of a vertex that the title passes with DrawVerticesUP, EndVertices or
+   * EndIndexedVertices, 0 for a draw that reads vertex buffers and for DrawHostVertices.
+   */
+  u32 GetVertexStride() const;
+  /** Returns the title address of the vertices of DrawVerticesUP, 0 for every other draw. */
+  u32 GetVertexAddress() const;
+  /**
+   * Returns a copy of the vertices that the title passes. The first call copies them. The draw uses
+   * changes that are made before the call of the base, and the memory of the title keeps its
+   * values. The span is valid until DrawManager::Draw returns, also after a draw that an override
+   * starts.
+   *
+   * Each 32 bit word is in host byte order. The two 16 bit elements of a word are in host byte
+   * order and exchange their places, and the four 8 bit elements of a word are in reverse order.
+   * Bytes after the last whole word are not swapped.
+   *
+   * @return The vertices, empty when GetVertexStride returns 0.
+   */
+  std::span<std::byte> GetVertices();
+
+ private:
+  friend class DrawManager;
+
+  struct Impl;
+  DrawCall(Impl& impl, const StateManager& states);
+
+  Impl& impl_;
 };
 
 /** Clears, draws, constants and full screen passes. */
@@ -664,11 +703,12 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
 
  protected:
   /**
-   * Draws the draw call in progress with a state. Called for each draw on the thread that draws.
-   * The base draws. An override calls the base with a changed state, or returns without the call
-   * to skip the draw. The base can be called once.
+   * Draws one draw call. Called for each draw on the thread that draws. The base draws. An override
+   * changes the draw and calls the base, or returns without the call to skip the draw. A second
+   * call of the base with the same draw does nothing. A draw that starts inside an override calls
+   * this function again with a DrawCall of its own.
    */
-  virtual void DrawWithState(const DrawCallState& state);
+  virtual void Draw(DrawCall& draw);
   /**
    * Changes the sampler of a slot. Called after the texture of the slot, its sampler state or the
    * pixel shader changed. The result is used until the next such change.
@@ -683,14 +723,6 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
    * @param constants The shared constant block in the layout of the build.
    */
   virtual void FillSharedConstants(std::span<std::byte> constants);
-  /**
-   * Changes the vertices of a DrawVerticesUP, EndVertices or EndIndexedVertices call before the
-   * upload.
-   *
-   * @param vertices The vertices in the byte order of the title.
-   */
-  virtual void OverrideVertices(xenos::PrimitiveType type, std::span<std::byte> vertices,
-                                u32 stride);
 
  private:
   friend class BufferManager;

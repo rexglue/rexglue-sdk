@@ -81,6 +81,12 @@ To see the name and tags of each benchmark, run the test program from the folder
 
 You can use a name from this list as the filter. A filter that matches no benchmark makes the run fail.
 
+The benchmark of the [XD3D renderer](../devices/xd3d.md) needs a graphics device and is in another test program. Run it from the same folder:
+
+```
+./cross_module_tests "[benchmark]"
+```
+
 These variables change how the benchmarks run:
 
 | Variable | Default | Purpose |
