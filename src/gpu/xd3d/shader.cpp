@@ -125,6 +125,7 @@ u32 GetUploadedElementType(u32 type) {
 
 void BuildAttributes(const xenos::ShaderLayout& layout, VertexDeclarationResource& declaration) {
   declaration.attributes.clear();
+  declaration.stream_mask = 0;
   for (const xenos::ShaderVertexInput& input : layout.inputs) {
     if (input.location >= kVertexInputCount || input.usage >= kSemantics.size()) {
       continue;
@@ -141,6 +142,9 @@ void BuildAttributes(const xenos::ShaderLayout& layout, VertexDeclarationResourc
       attribute.streamIndex = source.stream;
     }
     declaration.attributes.push_back(attribute);
+    if (attribute.streamIndex < kernel::xd3d::kStreamCount) {
+      declaration.stream_mask |= 1u << attribute.streamIndex;
+    }
   }
 }
 

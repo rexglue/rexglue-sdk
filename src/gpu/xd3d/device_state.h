@@ -180,6 +180,7 @@ struct VertexDeclarationResource {
   std::vector<nri::VertexAttributeDesc> attributes;
   std::array<u32, kVertexInputCount> types{};
   std::array<VertexInputLocation, kVertexInputCount> sources{};
+  u32 stream_mask = 0;  // bit n for an attribute that reads stream n
 };
 
 inline constexpr u32 kPipelineKeyVersion = 8;

@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -820,11 +821,9 @@ PipelineKey ShaderManager::Impl::MakePipelineKey(const DrawCallState& state,
   key.alpha_to_coverage = state.alpha_to_coverage;
   // The console clips no rectangle at the near and far planes.
   key.depth_clamp = state.depth_clamp || draw_info.rectangle_list;
-  for (const nri::VertexAttributeDesc& attribute : declaration.attributes) {
-    const u32 slot = attribute.streamIndex;
-    if (slot < kernel::xd3d::kStreamCount) {
-      key.vertex_strides[slot] = static_cast<u16>(draw_info.strides[slot]);
-    }
+  for (u32 left = declaration.stream_mask; left != 0; left &= left - 1) {
+    const u32 slot = static_cast<u32>(std::countr_zero(left));
+    key.vertex_strides[slot] = static_cast<u16>(draw_info.strides[slot]);
   }
 
   const bool polygonal = draw_info.topology == nri::Topology::TRIANGLE_LIST ||
