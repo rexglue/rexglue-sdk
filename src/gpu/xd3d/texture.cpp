@@ -849,6 +849,8 @@ bool AnyTitleHeader(const HostTexture& texture, const Predicate& predicate) {
          });
 }
 
+}  // namespace
+
 HostFormat GetDefaultHostFormat(const HostTexture& texture) {
   bool bgra = false;
   const HostFormat format = GetHostFormat(texture.title_format, bgra);
@@ -862,6 +864,8 @@ HostFormat GetDefaultHostFormat(const HostTexture& texture) {
                                               AnyTitleHeader(texture, needs_signed_view));
   return texture.bgra && !is_signed ? HostFormat::kBGRA8 : HostFormat::kRGBA8;
 }
+
+namespace {
 
 HostFormat GetAllowedHostFormat(HostFormat requested, HostFormat base) {
   if (requested == base) {
@@ -1773,7 +1777,7 @@ HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture,
       GetSampledFormat(sampled_format, texture.format) == texture.format &&
       GetLinearFormat(sampled_format, texture.format) == texture.format &&
       texture.resolve_exponent_scale == 1.0f && !texture.resolve_swaps_red_blue &&
-      GetTitleFormat(source->title_format) != xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM &&
+      !ClampsResolvedColor(*source, texture) &&
       texture.linear_content == HasLinearValues(*source) &&
       get_swizzle(*source, source->title_format) == get_swizzle(texture, sampled_format);
   if (same) {
@@ -2098,15 +2102,15 @@ void TextureManager::Impl::RecreateWithContents(HostTexture& texture, f32 scale_
          .source_y = 0,
          .source_width = previous.info.width,
          .source_height = previous.info.height,
-         .color_scale = 1.0f,
-         .clamp_color = false},
-        swap_red_blue);
+         .color_scale = 1.0f},
+        {.swap_red_blue = swap_red_blue});
     owner.GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
   }
   DestroyHostResources(render.frames, previous);
 }
 
-void TextureManager::Impl::CopyPixelsToVolume(const ResolveCopy& copy, bool swap_red_blue) const {
+void TextureManager::Impl::CopyPixelsToVolume(const ResolveCopy& copy,
+                                              const ColorConversion& conversion) const {
   auto& render = owner.GetRenderDevice().GetImpl();
   HostTexture& volume = *copy.destination;
   const u32 width = GetLevelSize(volume.info.width, copy.level);
@@ -2137,7 +2141,7 @@ void TextureManager::Impl::CopyPixelsToVolume(const ResolveCopy& copy, bool swap
     to_slice.destination = &slice;
     to_slice.level = 0;
     to_slice.layer = 0;
-    CopyPixels(to_slice, swap_red_blue);
+    CopyPixels(to_slice, conversion);
     if (!slice.content_undefined) {
       CopyPixels({.destination = &volume,
                   .level = copy.level,
@@ -2149,9 +2153,8 @@ void TextureManager::Impl::CopyPixelsToVolume(const ResolveCopy& copy, bool swap
                   .source_y = copy.destination_y,
                   .source_width = std::min(copied_width, width - copy.destination_x),
                   .source_height = std::min(copied_height, height - copy.destination_y),
-                  .color_scale = 1.0f,
-                  .clamp_color = false},
-                 false);
+                  .color_scale = 1.0f},
+                 {});
     }
   }
   DestroyHostResources(render.frames, slice);
@@ -2213,8 +2216,7 @@ bool TextureManager::Impl::CopyStartContent(HostTexture& target) const {
                 .source_y = 0,
                 .source_width = source->info.width,
                 .source_height = source->info.height,
-                .color_scale = 1.0f,
-                .clamp_color = false});
+                .color_scale = 1.0f});
   }
   source->takes_content = source_takes_content;
   if (!copied) {

@@ -222,8 +222,7 @@ struct ResolveCopy {
   u32 source_y;
   u32 source_width;
   u32 source_height;
-  f32 color_scale;  /**< The factor of the exponent bias. */
-  bool clamp_color; /**< True clamps the color to the range of the title format. */
+  f32 color_scale; /**< The factor of the exponent bias. */
   /**
    * The samples of the source that the copy averages, bit n for sample n. 0 selects all samples.
    */
@@ -473,6 +472,10 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * change the picture, it draws the source to a texture of the project and calls the base with
    * this texture as the source. It passes a depth surface to the base unchanged. The base writes
    * red and blue in the order that the texture stores.
+   *
+   * For a surface of format k_2_10_10_10_FLOAT_EDRAM, the base clamps the color to the range of the
+   * format and rounds alpha to two bits. A texture of the project and a texture whose format
+   * GetSurfaceFormat replaced get the exact values.
    *
    * The copy can run later than the resolve. There is no call when all draws read the surface in
    * place of the texture. Override Resolve for an effect that each resolve needs.

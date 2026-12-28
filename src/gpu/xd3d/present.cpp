@@ -772,8 +772,7 @@ void PresentManager::ShowFrame(HostTexture& frame) {
                          .source_y = 0,
                          .source_width = from.info.width,
                          .source_height = from.info.height,
-                         .color_scale = 1.0f,
-                         .clamp_color = false};
+                         .color_scale = 1.0f};
   manager_data.frame_copied = device.GetDrawManager().GetImpl().RunCopyPass(*list, copy);
 }
 

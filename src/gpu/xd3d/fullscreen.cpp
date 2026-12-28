@@ -272,7 +272,7 @@ u32 GetStencilSample(const HostTexture& source, u32 sample_mask) {
 }
 
 bool RecordCopy(CommandList& list, HostDevice& host, FrameRing& frames, FullscreenData& passes,
-                const ResolveCopy& copy, u32 source_slot, u32 stencil_slot) {
+                const ResolveCopy& copy, bool clamp, u32 source_slot, u32 stencil_slot) {
   HostTexture& source = *copy.source;
   HostTexture& destination = *copy.destination;
   const bool depth = IsDepth(destination.info.format);
@@ -304,7 +304,7 @@ bool RecordCopy(CommandList& list, HostDevice& host, FrameRing& frames, Fullscre
   constants.scale = copy.color_scale;
   constants.source_width = static_cast<f32>(source.info.width);
   constants.source_height = static_cast<f32>(source.info.height);
-  constants.clamp = copy.clamp_color ? 1 : 0;
+  constants.clamp = clamp ? 1 : 0;
   constants.count = 1;
   constants.float_depth =
       GetTitleFormat(source.title_format) == xenos::TextureFormat::k_24_8_FLOAT ? 1 : 0;
@@ -442,7 +442,7 @@ bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPas
 }
 
 bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy,
-                                    bool swap_red_blue) const {
+                                    const ColorConversion& conversion) const {
   RenderDevice::Impl& device = owner.GetRenderDevice().GetImpl();
   auto& textures = owner.GetRenderDevice().GetTextureManager().GetImpl();
   textures.CopyPendingResolve(*copy.source);
@@ -482,9 +482,9 @@ bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy,
   const bool color = !IsDepth(source.info.format) && !copies_values;
   NRIPtr<nri::Descriptor> stored_view;
   u32 stored_slot = 0;
-  if (color && copies_stored && !swap_red_blue && is_2d) {
+  if (color && copies_stored && !conversion.swap_red_blue && is_2d) {
     source_slot = textures.GetStoredSlot(source);
-  } else if (color && (copies_stored || swap_red_blue)) {
+  } else if (color && (copies_stored || conversion.swap_red_blue)) {
     nri::TextureViewDesc view{};
     view.texture = source.texture.get();
     view.type = nri::TextureView::TEXTURE;
@@ -492,7 +492,7 @@ bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy,
     view.mipNum = nri::REMAINING;
     view.layerNum = 1;
     view.sliceNum = nri::REMAINING;
-    if (swap_red_blue) {
+    if (conversion.swap_red_blue) {
       using Swizzle = nri::ComponentSwizzle;
       view.components = {Swizzle::B, Swizzle::G, Swizzle::R, Swizzle::A};
     }
@@ -502,8 +502,8 @@ bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy,
       source_slot = stored_slot != 0 ? stored_slot : source_slot;
     }
   }
-  const bool drawn =
-      RecordCopy(list, device.host, device.frames, *fullscreen, copy, source_slot, stencil_slot);
+  const bool drawn = RecordCopy(list, device.host, device.frames, *fullscreen, copy,
+                                conversion.clamp, source_slot, stencil_slot);
   if (stored_slot != 0) {
     device.frames.FreeTextureSlotDeferred(stored_slot);
   }

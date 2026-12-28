@@ -145,6 +145,18 @@ bool HasExchangedColors(const HostTexture& texture) {
   return reversed != texture.bgra;
 }
 
+bool ClampsResolvedColor(const HostTexture& surface, const HostTexture& texture) {
+  if (GetTitleFormat(surface.title_format) != xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM) {
+    return false;
+  }
+  const auto is_rgba8 = [](HostFormat format) {
+    return format == HostFormat::kRGBA8 || format == HostFormat::kBGRA8;
+  };
+  const HostFormat base_format = GetDefaultHostFormat(texture);
+  return texture.info.format == base_format ||
+         (is_rgba8(texture.info.format) && is_rgba8(base_format));
+}
+
 bool HasLinearValues(const HostTexture& texture) {
   return texture.linear_content || IsGammaSurface(texture);
 }
@@ -253,8 +265,6 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
                .source_width = GetScaledSize(width, source->scale_x),
                .source_height = GetScaledSize(height, source->scale_y),
                .color_scale = destination.resolve_exponent_scale,
-               .clamp_color = GetTitleFormat(source->title_format) ==
-                              xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM,
                .sample_mask = destination.resolve_sample_mask},
               destination.resolve_swaps_red_blue);
   SetLastWritten(destination);
@@ -412,8 +422,6 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
                           .source_width = GetScaledSize(static_cast<u32>(width), from->scale_x),
                           .source_height = GetScaledSize(static_cast<u32>(height), from->scale_y),
                           .color_scale = exponent,
-                          .clamp_color = GetTitleFormat(from->title_format) ==
-                                         xenos::TextureFormat::k_2_10_10_10_FLOAT_EDRAM,
                           .sample_mask = GetResolveSampleMask(flags, *from)},
                          swap_red_blue);
         impl.SetLastWritten(*to);
@@ -510,7 +518,8 @@ void TextureManager::ClearTexture(HostTexture& texture, const f32 (&color)[4]) {
   GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
 }
 
-void TextureManager::Impl::CopyPixels(const ResolveCopy& copy, bool swap_red_blue) const {
+void TextureManager::Impl::CopyPixels(const ResolveCopy& copy,
+                                      const ColorConversion& conversion) const {
   auto& render = owner.GetRenderDevice().GetImpl();
   if (!render.IsRunning() || copy.source == nullptr || copy.destination == nullptr) {
     return;
@@ -562,8 +571,8 @@ void TextureManager::Impl::CopyPixels(const ResolveCopy& copy, bool swap_red_blu
                      copy.source_height == from.info.height && copy.source_width == level_width &&
                      copy.source_height == level_height;
   const bool direct = from.info.sample_count == 1 && from.info.format == to.info.format &&
-                      same_scale && fits && copy.color_scale == 1.0f && !copy.clamp_color &&
-                      !swap_red_blue && (!depth || whole);
+                      same_scale && fits && copy.color_scale == 1.0f && !conversion.clamp &&
+                      !conversion.swap_red_blue && (!depth || whole);
 
   if (direct) {
     list->Transition(from, kStateCopySource);
@@ -601,7 +610,7 @@ void TextureManager::Impl::CopyPixels(const ResolveCopy& copy, bool swap_red_blu
       list->Transition(*slice, kStateShaderRead);
     }
   } else if (to.volume && !IsDepth(to.info.format)) {
-    CopyPixelsToVolume(copy, swap_red_blue);
+    CopyPixelsToVolume(copy, conversion);
     return;
   } else {
     if (to.attachment == nullptr) {
@@ -611,7 +620,7 @@ void TextureManager::Impl::CopyPixels(const ResolveCopy& copy, bool swap_red_blu
     }
     list->Transition(from, kStateShaderRead);
     auto& draw = owner.GetRenderDevice().GetDrawManager().GetImpl();
-    draw.RunCopyPass(*list, copy, swap_red_blue);
+    draw.RunCopyPass(*list, copy, conversion);
     draw.MarkAllDirty();
   }
   to.content_undefined = false;
@@ -645,14 +654,16 @@ void TextureManager::CopyResolve(const ResolveCopy& copy) {
   }
   HostTexture& source = *copy.source;
   const Vec2 source_scale{source.scale_x, source.scale_y};
-  if (const HostTexture* resolved = copy.destination->copy_source;
-      resolved != nullptr && !HasTitleSize(source)) {
+  const HostTexture* resolved = copy.destination->copy_source;
+  if (resolved != nullptr && !HasTitleSize(source)) {
     // The texture has the picture of the resolved surface.
     source.scale_x = static_cast<f32>(source.info.width) / static_cast<f32>(resolved->title_width);
     source.scale_y =
         static_cast<f32>(source.info.height) / static_cast<f32>(resolved->title_height);
   }
-  GetImpl().CopyPixels(copy, GetResolveSwap(*copy.destination, source).value_or(false));
+  GetImpl().CopyPixels(
+      copy, {.swap_red_blue = GetResolveSwap(*copy.destination, source).value_or(false),
+             .clamp = resolved != nullptr && ClampsResolvedColor(*resolved, *copy.destination)});
   source.scale_x = source_scale.x;
   source.scale_y = source_scale.y;
 }
@@ -687,7 +698,6 @@ void TextureManager::CopyTexture(HostTexture& destination, HostTexture& source) 
                    .source_width = std::max(GetScaledSize(width, source.scale_x), 1u),
                    .source_height = std::max(GetScaledSize(height, source.scale_y), 1u),
                    .color_scale = 1.0f,
-                   .clamp_color = false,
                    .sample_mask = GetResolveSampleMask(0, source)};
   const Vec2 destination_scale{destination.scale_x, destination.scale_y};
   const Vec2 source_scale{source.scale_x, source.scale_y};
@@ -700,7 +710,7 @@ void TextureManager::CopyTexture(HostTexture& destination, HostTexture& source) 
     source.scale_x = static_cast<f32>(source.info.width);
     source.scale_y = static_cast<f32>(source.info.height);
   }
-  impl.CopyPixels(copy, swap_red_blue);
+  impl.CopyPixels(copy, {.swap_red_blue = swap_red_blue});
   destination.scale_x = destination_scale.x;
   destination.scale_y = destination_scale.y;
   source.scale_x = source_scale.x;

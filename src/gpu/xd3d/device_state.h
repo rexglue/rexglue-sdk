@@ -306,9 +306,19 @@ bool HasTitleAddress(const HostTexture& texture, u32 address);
 bool IsGammaSurface(const HostTexture& texture);
 // True for a gamma surface and for a texture with a copy of one.
 bool HasLinearValues(const HostTexture& texture);
+// The host format of a title texture that no project replaced.
+HostFormat GetDefaultHostFormat(const HostTexture& texture);
+// True when a resolve of the surface to the texture stores the values of 2_10_10_10_FLOAT.
+bool ClampsResolvedColor(const HostTexture& surface, const HostTexture& texture);
 // True when red and blue are exchanged in the channels of the texture, after the title changed the
 // component order of its header.
 bool HasExchangedColors(const HostTexture& texture);
+
+// What a copy changes in a color.
+struct ColorConversion {
+  bool swap_red_blue = false;
+  bool clamp = false;  // to the values that 2_10_10_10_FLOAT stores
+};
 
 // The host samples in the area of each sample of the title, at the standard sample positions. Both
 // counts are above 1.
@@ -574,9 +584,9 @@ struct TextureManager::Impl {
   void QueueResolve(HostTexture& destination, u32 flags, u32 level, u32 layer, bool swap_red_blue);
   // Calls TextureManager::CopyResolve for a resolve.
   void CopyResolve(const ResolveCopy& copy, bool swap_red_blue) const;
-  void CopyPixels(const ResolveCopy& copy, bool swap_red_blue) const;
+  void CopyPixels(const ResolveCopy& copy, const ColorConversion& conversion) const;
   // Copies to a slice of a volume through a 2D texture, for a source that needs a copy pass.
-  void CopyPixelsToVolume(const ResolveCopy& copy, bool swap_red_blue) const;
+  void CopyPixelsToVolume(const ResolveCopy& copy, const ColorConversion& conversion) const;
   // Clears every level of a volume that has no content.
   void ClearUndefinedVolume(HostTexture& volume) const;
 };
@@ -730,7 +740,8 @@ struct DrawManager::Impl {
                              bool apply_transform, const std::array<u64, 2>& selected_shaders);
   bool BindConstants(CommandList& list);
   bool RunFullscreenPass(CommandList& list, const FullscreenPass& pass) const;
-  bool RunCopyPass(CommandList& list, const ResolveCopy& copy, bool swap_red_blue = false) const;
+  bool RunCopyPass(CommandList& list, const ResolveCopy& copy,
+                   const ColorConversion& conversion = {}) const;
 };
 
 struct ShaderManager::Impl {

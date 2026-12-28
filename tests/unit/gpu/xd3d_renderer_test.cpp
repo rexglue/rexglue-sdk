@@ -3242,7 +3242,20 @@ REX_TEST_CASE("an XD3D resolve writes one slice of a volume texture", "[gpu]") {
 }
 
 REX_TEST_CASE("an XD3D resolve of a target with two alpha bits rounds the alpha", "[gpu]") {
-  xd3d::RenderDevice device;
+  using rex::xenos::TextureFormat;
+  auto used = std::make_unique<xd3d::RenderDevice>();
+  TextureFormat format = TextureFormat::k_16_16_16_16_FLOAT;
+  bool rounds = true;
+  SECTION("a texture with the default format") {}
+  SECTION("a float texture that the project selected") {
+    used = std::make_unique<FloatRenderDevice>();
+    format = TextureFormat::k_8_8_8_8;
+    rounds = false;
+  }
+  SECTION("a float texture of the title in a renderer that selects this format") {
+    used = std::make_unique<FloatRenderDevice>();
+  }
+  xd3d::RenderDevice& device = *used;
   XD3DRendererFixture renderer(device);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
@@ -3257,9 +3270,8 @@ REX_TEST_CASE("an XD3D resolve of a target with two alpha bits rounds the alpha"
   constexpr rex::u32 kTextureType = 3;
   constexpr rex::u32 kAlphaInBlueSwizzle = 0x6C8u << 18;
   const rex::u32 texture = device.GetTextureManager().CreateTexture(
-      kWidth, kHeight, 1, 1, 0,
-      static_cast<rex::u32>(rex::xenos::TextureFormat::k_16_16_16_16_FLOAT) | kAlphaInBlueSwizzle,
-      0, kTextureType);
+      kWidth, kHeight, 1, 1, 0, static_cast<rex::u32>(format) | kAlphaInBlueSwizzle, 0,
+      kTextureType);
   REQUIRE(texture != 0);
   const auto count_pixels = [&](rex::u32 color) {
     states.SetRenderTarget(0, surface);
@@ -3271,7 +3283,7 @@ REX_TEST_CASE("an XD3D resolve of a target with two alpha bits rounds the alpha"
     return CountTargetPixels(device);
   };
   // An alpha of 0.2 becomes 1 / 3, which the resolve doubles.
-  CHECK(count_pixels(0x33000000) == kTargetPixels);
+  CHECK(count_pixels(0x33000000) == (rounds ? kTargetPixels : 0));
   CHECK(count_pixels(0x26000000) == 0);
 }
 
