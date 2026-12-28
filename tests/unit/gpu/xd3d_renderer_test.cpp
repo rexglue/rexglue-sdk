@@ -4262,6 +4262,32 @@ REX_TEST_CASE("an XD3D draw keeps its state after a full screen pass and a resol
   CHECK(WaitForPixels(device, *query) == kTargetPixels / 2);
 }
 
+REX_TEST_CASE("an XD3D full screen pass draws to each face of a cube", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::HostTexture* cube = device.GetTextureManager().CreateHostTexture(
+      "cube", {.width = kHeight,
+               .height = kHeight,
+               .format = xd3d::HostFormat::kRGBA8,
+               .dimension = xd3d::TextureDimension::kCube,
+               .render_target = true});
+  REQUIRE(cube);
+  xd3d::FullscreenPass pass;
+  pass.pixel = GetDrawShaders().GetPixelShader();
+  pass.vertex = GetDrawShaders().GetFullscreenVertexShader();
+  pass.target = cube;
+  constexpr rex::u32 kFaces = 6;
+  for (rex::u32 face = 0; face < kFaces; ++face) {
+    CAPTURE(face);
+    pass.target_layer = face;
+    CHECK(device.GetDrawManager().DrawFullscreenPass(pass));
+  }
+  pass.target_layer = kFaces;
+  CHECK_FALSE(device.GetDrawManager().DrawFullscreenPass(pass));
+}
+
 REX_TEST_CASE("an XD3D occlusion query counts one host pixel of a scaled surface", "[gpu]") {
   ScalingRenderDevice device;
   device.texture_manager->scale = 4.0f;

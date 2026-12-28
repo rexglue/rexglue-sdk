@@ -99,7 +99,8 @@ static_assert(sizeof(CopyConstants) <= kMaxPassConstantBytes);
 
 PassTarget GetPassTarget(HostDevice& host, HostTexture& texture, u32 level, u32 layer) {
   PassTarget target;
-  if (texture.texture == nullptr || level >= texture.info.levels || layer >= texture.info.depth) {
+  if (texture.texture == nullptr || level >= texture.info.levels ||
+      layer >= GetSliceCount(texture.info, level)) {
     return target;
   }
   target.depth = IsDepth(texture.info.format);

@@ -82,7 +82,7 @@ enum class TextureDimension : u8 { k2D, k2DArray, k3D, kCube };
 struct HostTextureInfo {
   u32 width = 0;
   u32 height = 0;
-  u32 depth = 1; /**< Slices of a volume or layers of an array. */
+  u32 depth = 1; /**< Slices of a volume or layers of an array. A cube ignores it. */
   u32 levels = 1;
   u32 sample_count = 1;
   HostFormat format = HostFormat::kUnknown;
