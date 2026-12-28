@@ -730,9 +730,9 @@ struct ShaderBindingLayout {
  * the rows of locations 0 to 15. A vertex shader computes the vertex
  * index of the console as `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to
  * the range from `g_VertexIndexMin` to `g_VertexIndexMax`. The host sets the three entries from the
- * index offset and the index limits of the draw, and draws with a base vertex of 0 and a first
- * vertex of 0 on Direct3D 12 and on Vulkan. `SV_VertexID` is then the value from the index buffer,
- * or the number of the vertex in a draw without an index buffer, on both.
+ * index offset and the index limits of the draw. On Vulkan `SV_VertexID` includes the base vertex
+ * and the first vertex of the host draw, and the host subtracts them from `g_VertexIndexOffset`. On
+ * Direct3D 12 `SV_VertexID` includes neither.
  *
  * The entries `g_PointSize`, `g_PointSizeMin` and `g_PointSizeMax` are point sizes in 1/8 pixel,
  * which the host copies from the point size registers of the draw. `g_PointSize` is the width field

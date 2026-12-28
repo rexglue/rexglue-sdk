@@ -14,6 +14,7 @@
 #include <cstring>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 
@@ -868,6 +869,33 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
       return false;
     }
 
+    i32 host_base = offset_bindings ? 0 : base;
+    // SV_VertexID of Direct3D 12 holds no base vertex, and that of Vulkan does.
+    if (offset_bindings && !rs.host.IsVulkan()) {
+      std::optional<u64> whole_vertices;
+      for (u32 slot = 0; slot < kernel::xd3d::kStreamCount; ++slot) {
+        const BufferRef& data = input.streams[slot].buffer;
+        const u32 stride = input.strides[slot];
+        if (stride == 0) {
+          continue;
+        }
+        // The offset of a vertex buffer view must be a multiple of 4.
+        if (data.buffer == nullptr || stride % sizeof(u32) != 0) {
+          whole_vertices.reset();
+          break;
+        }
+        const u64 vertex =
+            static_cast<u64>(static_cast<i64>(data.offset) + i64{base} * stride) / stride;
+        if (vertex > u64{std::numeric_limits<i32>::max()} ||
+            (whole_vertices && *whole_vertices != vertex)) {
+          whole_vertices.reset();
+          break;
+        }
+        whole_vertices = vertex;
+      }
+      host_base = static_cast<i32>(whole_vertices.value_or(0));
+    }
+
     u32 bound = 0;
     for (const nri::VertexAttributeDesc& attribute : draw.declaration->attributes) {
       const u32 slot = attribute.streamIndex;
@@ -879,8 +907,8 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
       nri::VertexBufferDesc view{
           .buffer = &rs.frames.GetZeroBuffer(), .offset = 0, .stride = input.strides[slot]};
       if (data.buffer != nullptr) {
-        const i64 offset =
-            static_cast<i64>(data.offset) + (offset_bindings ? i64{base} * input.strides[slot] : 0);
+        const i64 offset = static_cast<i64>(data.offset) +
+                           (offset_bindings ? (i64{base} - host_base) * input.strides[slot] : 0);
         view = {.buffer = data.buffer,
                 .offset = static_cast<u64>(offset),
                 .stride = input.strides[slot]};
@@ -888,7 +916,6 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
       list->SetVertexBuffers(slot, std::span<const nri::VertexBufferDesc>(&view, 1));
     }
 
-    const i32 host_base = offset_bindings ? 0 : base;
     if (draw.indices.buffer != nullptr) {
       BufferRef indices = draw.indices;
       if (draw.index_header != 0 && draw.index_submit != rs.frames.GetSubmitValue()) {

@@ -145,9 +145,9 @@ inline constexpr u32 kHLSLTranslatorRevision = 35;
  *
  * A vertex shader starts with the vertex index of the console in component x of register 0, as a
  * float. The index is `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to the
- * range from `g_VertexIndexMin` to `g_VertexIndexMax`. The host draws with a base vertex of 0 and
- * a first vertex of 0, which makes `SV_VertexID` the same number on both hosts. A vertex shader
- * with fast vertex math declares its float registers, its float locals and its outputs precise.
+ * range from `g_VertexIndexMin` to `g_VertexIndexMax`. `SV_VertexID` plus `g_VertexIndexOffset` is
+ * the same number on Vulkan and on Direct3D 12. A vertex shader with fast vertex math declares its
+ * float registers, its float locals and its outputs precise.
  *
  * A vertex fetch whose index is component x of register 0 with the vertex index in it reads the
  * host input of its vertex element. A fetch with another index, a fetch after a write to that
