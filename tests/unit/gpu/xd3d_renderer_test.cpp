@@ -1452,6 +1452,22 @@ void WriteTexels(xd3d::RenderDevice& device, const TitleTexture& texture,
   textures.WriteHostTexture(*written, 0, 0, std::as_bytes(std::span(texels)), 4 * kWidth);
 }
 
+// A texture of the project whose left half is green and whose right half is red.
+xd3d::HostTexture* CreateGreenAndRedTexture(xd3d::RenderDevice& device,
+                                            const xd3d::HostTextureInfo& info) {
+  constexpr std::array<rex::u8, 4> kGreenTexel{0, 0xFF, 0, 0xFF};
+  constexpr std::array<rex::u8, 4> kRedTexel{0xFF, 0, 0, 0xFF};
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  xd3d::HostTexture* texture = textures.CreateHostTexture("green and red", info);
+  REQUIRE(texture);
+  std::vector<std::array<rex::u8, 4>> texels(size_t{info.width} * info.height, kRedTexel);
+  for (size_t row = 0; row < info.height; ++row) {
+    std::ranges::fill(std::span(texels).subspan(row * info.width, info.width / 2), kGreenTexel);
+  }
+  textures.WriteHostTexture(*texture, 0, 0, std::as_bytes(std::span(texels)), 4 * info.width);
+  return texture;
+}
+
 rex::u64 CountTexturePixels(xd3d::RenderDevice& device, const TitleTexture& texture) {
   device.GetStateManager().SetTexture(0, texture.address, 0);
   return CountTargetPixels(device);
@@ -6097,6 +6113,53 @@ REX_TEST_CASE("a host write to an XD3D texture is visible through every header o
     CHECK(pixels == kHalf);
     pixels = counter.Count(written.address, kGreen, kWidth, kHeight);
     CHECK(pixels == kHalf);
+  }
+}
+
+REX_TEST_CASE("a copy between XD3D textures of different sizes has the whole picture", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const rex::u32 texture = texels.CreateTexture(kWidth, kHeight);
+  xd3d::HostTexture* destination = textures.GetHostTexture(texture);
+  REQUIRE(destination);
+  xd3d::HostTextureInfo info{.width = 2 * kWidth,
+                             .height = 2 * kHeight,
+                             .format = xd3d::HostFormat::kRGBA8,
+                             .render_target = true};
+  const auto check_copy = [&] {
+    CHECK(textures.GetTextureInfo(*destination).scale_x == 1.0f);
+    rex::u64 pixels = texels.Count(texture, kGreen, kWidth, kHeight);
+    CHECK(pixels == kTargetPixels / 2);
+    pixels = texels.Count(texture, kRed, kWidth, kHeight);
+    CHECK(pixels == kTargetPixels / 2);
+  };
+
+  SECTION("a larger source with the title size of the destination") {
+    info.title_width = kWidth;
+    info.title_height = kHeight;
+    xd3d::HostTexture* source = CreateGreenAndRedTexture(device, info);
+    CHECK(textures.GetTextureInfo(*source).scale_x == 2.0f);
+    CHECK(textures.GetTextureInfo(*source).scale_y == 2.0f);
+    textures.CopyTexture(*destination, *source);
+    check_copy();
+  }
+  SECTION("a larger source without a title size") {
+    xd3d::HostTexture* source = CreateGreenAndRedTexture(device, info);
+    textures.CopyTexture(*destination, *source);
+    check_copy();
+  }
+  SECTION("a smaller source without a title size") {
+    info.width = kWidth / 2;
+    info.height = kHeight / 2;
+    xd3d::HostTexture* source = CreateGreenAndRedTexture(device, info);
+    textures.CopyTexture(*destination, *source);
+    // The filter mixes the colors of the two columns in the middle.
+    const rex::u64 pixels = texels.Count(texture, kGreen, kWidth, kHeight);
+    CHECK(pixels == rex::u64{kWidth / 2 - 1} * kHeight);
   }
 }
 

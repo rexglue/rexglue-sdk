@@ -1369,6 +1369,8 @@ HostTexture* TextureManager::Impl::CreateTexture(std::string_view name, const Ho
   texture->format = format;
   texture->title_width = info.title_width != 0 ? info.title_width : info.width;
   texture->title_height = info.title_height != 0 ? info.title_height : info.height;
+  texture->scale_x = static_cast<f32>(info.width) / static_cast<f32>(texture->title_width);
+  texture->scale_y = static_cast<f32>(info.height) / static_cast<f32>(texture->title_height);
   texture->volume = IsVolume(info);
   if (!CreateHostResources(render.host, *texture, std::string(name))) {
     DestroyHostResources(render.frames, *texture);
@@ -2650,9 +2652,13 @@ void TextureManager::CopyTexture(HostTexture& destination, HostTexture& source) 
   impl.PrepareForSampling(source);
   impl.PrepareForRendering(destination);
   std::ignore = impl.LoadTitleLevels(destination, 0, destination.first_level);
+  const auto has_title_size = [](const HostTexture& texture) {
+    return texture.info.title_width != 0 && texture.info.title_height != 0;
+  };
+  const bool whole = !has_title_size(destination) || !has_title_size(source);
   const u32 width = std::min(destination.title_width, source.title_width);
   const u32 height = std::min(destination.title_height, source.title_height);
-  impl.CopyPixels({.destination = &destination,
+  ResolveCopy copy{.destination = &destination,
                    .level = 0,
                    .layer = 0,
                    .destination_x = 0,
@@ -2663,8 +2669,23 @@ void TextureManager::CopyTexture(HostTexture& destination, HostTexture& source) 
                    .source_width = GetScaledSize(width, source.scale_x),
                    .source_height = GetScaledSize(height, source.scale_y),
                    .color_scale = 1.0f,
-                   .clamp_color = false},
-                  destination.copy_swaps_red_blue);
+                   .clamp_color = false};
+  const Vec2 destination_scale{destination.scale_x, destination.scale_y};
+  const Vec2 source_scale{source.scale_x, source.scale_y};
+  if (whole) {
+    copy.source_width = source.info.width;
+    copy.source_height = source.info.height;
+    // The copy stretches its region by the ratio of the scales.
+    destination.scale_x = static_cast<f32>(destination.info.width);
+    destination.scale_y = static_cast<f32>(destination.info.height);
+    source.scale_x = static_cast<f32>(source.info.width);
+    source.scale_y = static_cast<f32>(source.info.height);
+  }
+  impl.CopyPixels(copy, destination.copy_swaps_red_blue);
+  destination.scale_x = destination_scale.x;
+  destination.scale_y = destination_scale.y;
+  source.scale_x = source_scale.x;
+  source.scale_y = source_scale.y;
   if (destination.info.sample_count == 1) {
     impl.SetLastWritten(destination);
   }

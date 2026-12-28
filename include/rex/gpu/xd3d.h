@@ -321,6 +321,11 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
   void WriteHostTexture(HostTexture& texture, u32 level, u32 layer, std::span<const std::byte> data,
                         u32 row_pitch);
   HostTextureInfo GetTextureInfo(const HostTexture& texture) const;
+  /**
+   * Copies the first level of the first layer. The copy has the size of the smaller texture in
+   * pixels of the title. When one of the textures has no title size, the whole picture is scaled to
+   * the destination.
+   */
   void CopyTexture(HostTexture& destination, HostTexture& source);
   void ClearTexture(HostTexture& texture, const f32 (&color)[4]);
 
