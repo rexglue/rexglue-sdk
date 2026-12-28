@@ -13,6 +13,7 @@
 #include <format>
 #include <utility>
 
+#include <rex/assert.h>
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
 #include <rex/logging/log_category.h>
@@ -66,32 +67,38 @@ kernel::xd3d::ResourceHeader* HeaderAt(const kernel::xd3d::Device& device, u32 a
 }
 
 template <typename Resource>
-Resource* FindResource(std::shared_mutex& mutex,
+Resource* FindResource(const RendererMutex& mutex,
                        const std::unordered_map<u32, std::unique_ptr<Resource>>& registry,
                        u32 address) {
-  std::shared_lock lock(mutex);
+  REX_ASSERT(mutex.IsHeldByCurrentThread(), "A resource lookup needs the renderer mutex");
   const auto found = registry.find(address);
   return found != registry.end() ? found->second.get() : nullptr;
 }
 
 }  // namespace
 
+#ifndef NDEBUG
+bool RendererMutex::IsHeldByCurrentThread() const {
+  return holder_.load(std::memory_order_relaxed) == std::this_thread::get_id();
+}
+#endif
+
 RenderDevice::Impl::Impl(RenderDevice& owner) : owner(owner) {}
 
-HostTexture* RenderDevice::Impl::FindTexture(u32 address) {
-  return FindResource(registry_mutex, textures, address);
+HostTexture* RenderDevice::Impl::FindTexture(u32 address) const {
+  return FindResource(mutex, textures, address);
 }
 
-BufferResource* RenderDevice::Impl::FindBuffer(u32 address) {
-  return FindResource(registry_mutex, buffers, address);
+BufferResource* RenderDevice::Impl::FindBuffer(u32 address) const {
+  return FindResource(mutex, buffers, address);
 }
 
-ShaderResource* RenderDevice::Impl::FindShader(u32 address) {
-  return FindResource(registry_mutex, shaders, address);
+ShaderResource* RenderDevice::Impl::FindShader(u32 address) const {
+  return FindResource(mutex, shaders, address);
 }
 
-VertexDeclarationResource* RenderDevice::Impl::FindDeclaration(u32 address) {
-  return FindResource(registry_mutex, declarations, address);
+VertexDeclarationResource* RenderDevice::Impl::FindDeclaration(u32 address) const {
+  return FindResource(mutex, declarations, address);
 }
 
 u32 RenderDevice::Impl::AllocateGuestMemory(u32 size, u32 alignment) {
@@ -176,11 +183,10 @@ void RenderDevice::Impl::DrainDestroyQueue() {
       }
       FreeGuestMemory(buffer->data_address);
       owner.GetBufferManager().GetImpl().ResetRecentRanges();
-      std::unique_lock lock(registry_mutex);
       buffers.erase(address);
-    } else {
+    } else if (shaders.erase(address) == 0) {
       std::unique_lock lock(registry_mutex);
-      if (shaders.erase(address) == 0 && declarations.erase(address) == 0) {
+      if (declarations.erase(address) == 0) {
         continue;
       }
     }
@@ -629,13 +635,13 @@ void RenderDevice::UnlockDeviceResource(u32 resource, u32 base_address, u32 mips
 }
 
 u32 RenderDevice::GetResourceType(u32 resource) {
-  if (HasOriginal("D3DResource_GetType")) {
-    return kernel::xd3d::Device::GetResourceType(resource);
-  }
   Impl& impl = GetImpl();
-  if (impl.FindTexture(resource) || impl.FindBuffer(resource) || impl.FindShader(resource) ||
-      impl.FindDeclaration(resource)) {
-    return HeaderAt(*this, resource)->common & kResourceTypeMask;
+  if (!HasOriginal("D3DResource_GetType") && impl.IsAttached()) {
+    std::lock_guard lock(impl.mutex);
+    if (impl.FindTexture(resource) || impl.FindBuffer(resource) || impl.FindShader(resource) ||
+        impl.FindDeclaration(resource)) {
+      return HeaderAt(*this, resource)->common & kResourceTypeMask;
+    }
   }
   return kernel::xd3d::Device::GetResourceType(resource);
 }

@@ -23,6 +23,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -397,29 +398,46 @@ class ProfileTimestamps {
 };
 #endif
 
-// A recursive mutex that gives its holder the number of its locks.
+// A recursive mutex that counts the locks of its holder.
 class RendererMutex : public NonCopyable {
  public:
   void lock() {
     mutex_.lock();
-    ++depth_;
+    CountLock();
   }
   bool try_lock() {
     if (!mutex_.try_lock()) {
       return false;
     }
-    ++depth_;
+    CountLock();
     return true;
   }
   void unlock() {
+#ifndef NDEBUG
+    if (depth_ == 1) {
+      holder_.store({}, std::memory_order_relaxed);
+    }
+#endif
     --depth_;
     mutex_.unlock();
   }
   // Only for the thread that holds the mutex.
   u32 GetDepth() const { return depth_; }
+  // Any thread. Only for assertions, it has no definition in Release.
+  bool IsHeldByCurrentThread() const;
 
  private:
+  void CountLock() {
+    ++depth_;
+#ifndef NDEBUG
+    holder_.store(std::this_thread::get_id(), std::memory_order_relaxed);
+#endif
+  }
+
   std::recursive_mutex mutex_;
+#ifndef NDEBUG
+  std::atomic<std::thread::id> holder_;
+#endif
   u32 depth_ = 0;
 };
 
@@ -438,7 +456,7 @@ struct RenderDevice::Impl {
   std::atomic<u32> references{0};
   bool abandoned = false;  // a stopped thread held the mutex, nothing is destroyed
   std::unique_ptr<kernel::GuestAllocator> heap;
-  std::shared_mutex registry_mutex;
+  std::shared_mutex registry_mutex;  // for declarations, which PreparePipeline reads
   std::unordered_map<u32, std::unique_ptr<HostTexture>> textures;
   std::unordered_map<u32, std::unique_ptr<BufferResource>> buffers;
   std::unordered_map<u32, std::unique_ptr<ShaderResource>> shaders;
@@ -461,10 +479,10 @@ struct RenderDevice::Impl {
   u32 frame_index = 0;
 #endif
 
-  HostTexture* FindTexture(u32 address);
-  BufferResource* FindBuffer(u32 address);
-  ShaderResource* FindShader(u32 address);
-  VertexDeclarationResource* FindDeclaration(u32 address);
+  HostTexture* FindTexture(u32 address) const;
+  BufferResource* FindBuffer(u32 address) const;
+  ShaderResource* FindShader(u32 address) const;
+  VertexDeclarationResource* FindDeclaration(u32 address) const;
   u32 AllocateGuestMemory(u32 size, u32 alignment);  // 0 when the heap is full
   void FreeGuestMemory(u32 address);
   u32 CreateResourceHeader(u32 size, u32 type);

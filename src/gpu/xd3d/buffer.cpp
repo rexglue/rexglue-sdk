@@ -777,10 +777,7 @@ u32 BufferManager::CreateVertexBuffer(u32 size, [[maybe_unused]] u32 usage,
   buffer->size = size;
   RemoveDynamicBuffer(render.frames, *GetImpl().buffers, address);
   GetImpl().ResetRecentRanges();
-  {
-    std::unique_lock registry(render.registry_mutex);
-    render.buffers[address] = std::move(buffer);
-  }
+  render.buffers[address] = std::move(buffer);
   return address;
 }
 
@@ -815,10 +812,7 @@ u32 BufferManager::CreateIndexBuffer(u32 size, [[maybe_unused]] u32 usage, u32 f
   buffer->encoding = GetIndexEncoding(format);
   RemoveDynamicBuffer(render.frames, *GetImpl().buffers, address);
   GetImpl().ResetRecentRanges();
-  {
-    std::unique_lock registry(render.registry_mutex);
-    render.buffers[address] = std::move(buffer);
-  }
+  render.buffers[address] = std::move(buffer);
   return address;
 }
 

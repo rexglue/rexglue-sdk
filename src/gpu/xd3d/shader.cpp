@@ -282,7 +282,6 @@ void SetShaderResource(Device& device, u32 address, u64 hash,
   auto resource = std::make_unique<ShaderResource>();
   resource->hash = hash;
   resource->literals = literals;
-  std::unique_lock lock(device.registry_mutex);
   device.shaders.insert_or_assign(address, std::move(resource));
 }
 
