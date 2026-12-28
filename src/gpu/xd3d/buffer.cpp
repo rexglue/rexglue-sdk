@@ -13,12 +13,14 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <optional>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
@@ -42,12 +44,15 @@ struct BufferRange {
   u64 address = 0;
 };
 
+constexpr size_t kMinRecentRanges = 4096;
+
 }  // namespace
 
 struct BufferManagerData {
   struct RecentRange {
-    u32 header = 0;
-    u64 generation = 0;
+    u32 header = 0;      // 0 for an unused entry
+    u64 generation = 0;  // 0 for an entry without a range
+    u64 last_use = 0;    // the submit value of the last draw that used it
     std::optional<kernel::xd3d::BufferHeader> title_header;  // null for a buffer of the renderer
     BufferRange range;
   };
@@ -79,7 +84,9 @@ struct BufferManagerData {
   std::unordered_map<u32, DynamicBuffer> dynamic_buffers;
   // Changes when a header can have another host buffer without a change of its words.
   u64 generation = 1;
-  std::array<RecentRange, 512> recent_ranges;
+  // A hash table with linear probing, at most half full. The size is a power of two.
+  std::vector<RecentRange> recent_ranges = std::vector<RecentRange>(kMinRecentRanges);
+  size_t recent_range_count = 0;
 };
 
 void DataDeleter::operator()(BufferManagerData* manager_data) const {
@@ -488,30 +495,60 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
           .last_use = &entry->last_use};
 }
 
+// Returns the entry of the header, or the unused entry where it belongs.
+BufferManagerData::RecentRange& FindRecentRange(std::vector<BufferManagerData::RecentRange>& ranges,
+                                                u32 header) {
+  constexpr u32 kHashFactor = 0x9E3779B1;
+  const size_t mask = ranges.size() - 1;
+  size_t index = (header * kHashFactor) >> (32 - std::countr_zero(ranges.size()));
+  while (ranges[index].header != 0 && ranges[index].header != header) {
+    index = (index + 1) & mask;
+  }
+  return ranges[index];
+}
+
+// Removes the entries that no draw can use or that no draw used for a while.
+void RebuildRecentRanges(BufferManagerData& manager_data, u64 submit_value) {
+  const auto is_live = [&](const BufferManagerData::RecentRange& entry) {
+    return entry.header != 0 && entry.generation == manager_data.generation &&
+           entry.last_use + kMaxIdleSubmits >= submit_value;
+  };
+  std::vector<BufferManagerData::RecentRange> previous = std::move(manager_data.recent_ranges);
+  const auto count = static_cast<size_t>(std::ranges::count_if(previous, is_live));
+  manager_data.recent_ranges = std::vector<BufferManagerData::RecentRange>(
+      std::max(previous.size(), std::bit_ceil(count * 4)));
+  manager_data.recent_range_count = count;
+  for (const BufferManagerData::RecentRange& entry : previous) {
+    if (is_live(entry)) {
+      FindRecentRange(manager_data.recent_ranges, entry.header) = entry;
+    }
+  }
+}
+
 template <typename Render>
 BufferRange UseBuffer(Render& render, BufferManagerData& manager_data,
                       const kernel::GuestMemory& memory, u32 header) {
   if (header == 0) {
     return {};
   }
-  BufferManagerData::RecentRange& recent =
-      manager_data.recent_ranges[(header >> 5) % manager_data.recent_ranges.size()];
-  bool found = recent.header == header && recent.generation == manager_data.generation;
-  if (found && recent.title_header) {
+  BufferManagerData::RecentRange* recent = &FindRecentRange(manager_data.recent_ranges, header);
+  bool found = recent->header == header && recent->generation == manager_data.generation;
+  if (found && recent->title_header) {
     const auto words = memory.Load<kernel::xd3d::BufferHeader>(header);
-    found = words && words->resource.common == recent.title_header->resource.common &&
-            words->address == recent.title_header->address &&
-            words->size == recent.title_header->size;
+    found = words && words->resource.common == recent->title_header->resource.common &&
+            words->address == recent->title_header->address &&
+            words->size == recent->title_header->size;
   }
   if (!found) {
+    recent->generation = 0;
     BufferResource* const registered = render.FindBuffer(header);
-    recent = {};
+    std::optional<kernel::xd3d::BufferHeader> title_header;
     if (registered == nullptr) {
       const auto words = memory.Load<kernel::xd3d::BufferHeader>(header);
       if (!words) {
         return {};
       }
-      recent.title_header = *words;
+      title_header = *words;
     }
     BufferRange range =
         GetBufferRange(render.host, render.frames, manager_data, memory, registered, header);
@@ -519,12 +556,21 @@ BufferRange UseBuffer(Render& render, BufferManagerData& manager_data,
       return range;
     }
     range.address = GetNRI().GetBufferDeviceAddress(*range.buffer) + range.offset;
-    recent.header = header;
-    recent.generation = manager_data.generation;
-    recent.range = range;
+    if (recent->header == 0) {
+      if ((manager_data.recent_range_count + 1) * 2 > manager_data.recent_ranges.size()) {
+        RebuildRecentRanges(manager_data, render.frames.GetSubmitValue());
+        recent = &FindRecentRange(manager_data.recent_ranges, header);
+      }
+      ++manager_data.recent_range_count;
+    }
+    *recent = {.header = header,
+               .generation = manager_data.generation,
+               .title_header = title_header,
+               .range = range};
   }
-  *recent.range.last_use = render.frames.GetSubmitValue();
-  return recent.range;
+  recent->last_use = render.frames.GetSubmitValue();
+  *recent->range.last_use = recent->last_use;
+  return recent->range;
 }
 
 }  // namespace
