@@ -7723,6 +7723,47 @@ REX_TEST_CASE("an XD3D draw uses the pipeline that the project prepared for it",
   CHECK(GetListedKeys(ReadPipelineList()).size() == GetListedKeys(list).size() + 1);
 }
 
+REX_TEST_CASE("a prepared XD3D pipeline has the user clip planes of its draw state", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const auto draw_without_planes = [&device] {
+    device.GetRegisters()->clip_control = 0;
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  };
+  const auto draw_with_plane = [&device] {
+    SetOnlyClipPlane(device, 0, {1.0f, 0.0f, 0.0f, 0.0f});
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  };
+  PrepareDraws(device);
+  draw_with_plane();
+  draw_without_planes();
+  renderer.Detach();
+  const std::vector<std::vector<rex::u8>> keys = GetListedKeys(ReadPipelineList());
+  REQUIRE(keys.size() == 2);
+  std::filesystem::remove(FindPipelineList());
+
+  // The list has the order in which the pipelines were requested.
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetOnlyClipPlane(device, 0, {1.0f, 0.0f, 0.0f, 0.0f});
+  xd3d::StateManager& states = device.GetStateManager();
+  const xd3d::HostTexture* target = states.GetHostRenderTarget(0);
+  REQUIRE(target);
+  xd3d::PipelineRequest request;
+  request.state = states.GetDrawState();
+  request.declaration = states.GetVertexDeclaration();
+  request.strides[0] = 2 * sizeof(rex::be_f32);
+  request.render_target_formats[0] = device.GetTextureManager().GetTextureInfo(*target).format;
+  request.primitive = rex::xenos::PrimitiveType::kTriangleStrip;
+  device.GetShaderManager().PreparePipeline(request);
+  draw_without_planes();
+  draw_with_plane();
+  renderer.Detach();
+  CHECK(GetListedKeys(ReadPipelineList()) == keys);
+}
+
 REX_TEST_CASE("an unfinished XD3D occlusion query returns one sample", "[gpu]") {
   constexpr rex::u32 kEnd = 1;
   constexpr rex::u32 kBegin = 2;

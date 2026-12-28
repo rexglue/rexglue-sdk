@@ -758,6 +758,20 @@ void ShaderManager::Impl::StopPipelineThreads() {
   manager_data.cache.reset();
 }
 
+bool ShaderManager::Impl::UsesClipPlanes(const DrawCallState& state, xenos::PrimitiveType primitive,
+                                         nri::Topology topology) const {
+  // The console clips no rectangle by the user clip planes.
+  if (state.clip_plane_mask == 0 || primitive == xenos::PrimitiveType::kRectangleList) {
+    return false;
+  }
+  if (!owner.GetRenderDevice().GetImpl().host.HasGeometryShader() ||
+      GetBytecode(GetGeometryShaderHash(topology, false, true), true).empty()) {
+    REXGPU_WARN_FIRST(1, "user clip planes need geometry shaders and are ignored");
+    return false;
+  }
+  return true;
+}
+
 PipelineKey ShaderManager::Impl::MakePipelineKey(const DrawCallState& state,
                                                  const VertexDeclarationResource& declaration,
                                                  const PipelineDrawInfo& draw_info) {
@@ -882,6 +896,7 @@ void ShaderManager::PreparePipeline(const PipelineRequest& request) {
   }
   draw_info.rectangle_list = request.primitive == xenos::PrimitiveType::kRectangleList;
   draw_info.primitive_restart = request.primitive_restart;
+  draw_info.clip_planes = impl.UsesClipPlanes(request.state, request.primitive, draw_info.topology);
   draw_info.strides = request.strides;
   for (u32 i = 0; i < kernel::xd3d::kRenderTargetCount; ++i) {
     if (request.render_target_formats[i] != HostFormat::kUnknown) {

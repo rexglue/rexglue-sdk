@@ -709,14 +709,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
       draws->transition_count = list->GetTransitionCount();
     }
 
-    // The console clips no rectangle by the user clip planes.
-    bool clip = state.clip_plane_mask != 0 && primitive != xenos::PrimitiveType::kRectangleList;
-    if (clip &&
-        (!rs.host.HasGeometryShader() ||
-         shaders.GetBytecode(GetGeometryShaderHash(draw.topology, false, true), true).empty())) {
-      REXGPU_WARN_FIRST(1, "user clip planes need geometry shaders and are ignored");
-      clip = false;
-    }
+    const bool clip = shaders.UsesClipPlanes(state, primitive, draw.topology);
     if (clip && draw.topology == nri::Topology::POINT_LIST) {
       xenos::reg::PA_CL_CLIP_CNTL clip_control{};
       clip_control.value = device.GetRegisters()->clip_control;

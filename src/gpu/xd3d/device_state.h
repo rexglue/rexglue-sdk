@@ -761,6 +761,9 @@ struct ShaderManager::Impl {
     u8 sample_count = 1;
     u8 sample_mask = 0;
   };
+  // Any thread. False when no plane clips the draw.
+  bool UsesClipPlanes(const DrawCallState& state, xenos::PrimitiveType primitive,
+                      nri::Topology topology) const;
   static PipelineKey MakePipelineKey(const DrawCallState& state,
                                      const VertexDeclarationResource& declaration,
                                      const PipelineDrawInfo& draw_info);
