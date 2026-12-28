@@ -96,6 +96,8 @@ struct DrawCall::Impl {
   u32 first_index = 0;
   bool primitive_restart = false;
   bool apply_transform = false;
+  u64 vertex_shader = 0;  // the shaders that the title bound
+  u64 pixel_shader = 0;
   bool base_called = false;
   bool drawn = false;
 };
@@ -771,8 +773,11 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     }
 
     const HostTexture& first_target = *targets.GetMainTarget();
+    const std::array<u64, 2> selected_shaders{
+        state.vertex_shader != draw.vertex_shader ? state.vertex_shader : 0,
+        state.pixel_shader != draw.pixel_shader ? state.pixel_shader : 0};
     if (!UpdateSharedConstants(state, first_target.scale_x, first_target.scale_y,
-                               draw.apply_transform)) {
+                               draw.apply_transform, selected_shaders)) {
       return false;
     }
     if (reopened() && attempt == 0) {
@@ -906,7 +911,10 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
 }
 
 DrawCall::DrawCall(Impl& impl, const StateManager& states)
-    : state(states.GetImpl().GetDrawState(impl.targets, impl.primitive)), impl_(impl) {}
+    : state(states.GetImpl().GetDrawState(impl.targets, impl.primitive)), impl_(impl) {
+  impl.vertex_shader = state.vertex_shader;
+  impl.pixel_shader = state.pixel_shader;
+}
 
 xenos::PrimitiveType DrawCall::GetPrimitiveType() const {
   return impl_.primitive;

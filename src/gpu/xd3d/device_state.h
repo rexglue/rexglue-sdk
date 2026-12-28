@@ -164,7 +164,7 @@ struct ShaderResource {
     u32 value = 0;
   };
   u64 hash = 0;
-  std::vector<Literal> literals;
+  const std::vector<Literal>* literals = nullptr;  // in ShaderManagerData, null for none
 };
 
 struct VertexInputLocation {
@@ -723,8 +723,9 @@ struct DrawManager::Impl {
   };
   VertexInput input;
   bool constants_dirty = true;
+  // The selected shaders are those in the state that the title did not bind, 0 for none.
   bool UpdateSharedConstants(const DrawCallState& state, f32 scale_x, f32 scale_y,
-                             bool apply_transform);
+                             bool apply_transform, const std::array<u64, 2>& selected_shaders);
   bool BindConstants(CommandList& list);
   bool RunFullscreenPass(CommandList& list, const FullscreenPass& pass) const;
   bool RunCopyPass(CommandList& list, const ResolveCopy& copy, bool swap_red_blue = false) const;
@@ -745,6 +746,8 @@ struct ShaderManager::Impl {
   void RegisterShader(xenos::ShaderType type, u32 shader, u32 physical_address) const;
   // Writes the bool and loop literals of a shader to the constants of the title.
   void ApplyLiterals(u32 shader) const;
+  // Empty for a shader that the title did not create.
+  std::span<const ShaderResource::Literal> FindLiterals(u64 hash) const;
   // Nothing, with a logged error, for bytes that are no shader container.
   std::optional<u64> FindHash(xenos::ShaderType type, u32 address, std::span<const u8> bytes) const;
   std::shared_ptr<const VertexDeclarationResource> GetDeclaration(u64 hash) const;

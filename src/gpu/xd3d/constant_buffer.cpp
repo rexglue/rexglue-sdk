@@ -290,7 +290,8 @@ u32 GetAnisotropy(xenos::AnisoFilter filter) {
 }  // namespace
 
 bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 scale_x, f32 scale_y,
-                                              bool apply_transform) {
+                                              bool apply_transform,
+                                              const std::array<u64, 2>& selected_shaders) {
   RenderDevice& device = owner.GetRenderDevice();
   RenderDevice::Impl& rs = device.GetImpl();
   const StateManager::Impl& states = device.GetStateManager().GetImpl();
@@ -476,6 +477,15 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state, f32 sc
               reinterpret_cast<const std::byte*>(guest) +
                   offsetof(kernel::xd3d::DeviceConstants, vertex_bools),
               sizeof(integers));
+  for (const u64 shader : selected_shaders) {
+    if (shader == 0) {
+      continue;
+    }
+    for (const ShaderResource::Literal& literal : shaders.FindLiterals(shader)) {
+      u32& word = integers[literal.word];
+      word = rex::byte_swap((rex::byte_swap(word) & literal.mask) | literal.value);
+    }
+  }
   if (!manager_data.integers_written || manager_data.integers != integers) {
     manager_data.integers = integers;
     manager_data.integers_written = true;

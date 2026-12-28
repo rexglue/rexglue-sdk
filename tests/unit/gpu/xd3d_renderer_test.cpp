@@ -2108,6 +2108,59 @@ REX_TEST_CASE("an XD3D shader sets its bool and loop literals each time the titl
   CHECK(constants->vertex_loops[1] == 0x103u);
 }
 
+REX_TEST_CASE("an XD3D draw has the bool and loop literals of the shader that its override selects",
+              "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  kernel_xd3d::DeviceConstants* constants = device.GetConstants();
+  shader_test::Fixture fixture;
+  fixture.vertex = false;
+  const auto create = [&](rex::u32 loop, rex::u32 bools) {
+    fixture.ints = {{0x2360, {loop}}};
+    fixture.bools = {{0x2310, {{0xFFFFFFF0, bools}}}};
+    const std::vector<rex::u8> container = shader_test::Build(fixture).bytes;
+    const rex::Result<rex::u64> hash = rex::xenos::GetShaderHash(container);
+    REQUIRE(hash);
+    device.GetShaderManager().ReplaceShader(*hash, GetDrawShaders().GetPixelShader());
+    states.SetPixelShader(CreateTitleShader(device, container, false));
+    return *hash;
+  };
+  const rex::u64 selected_hash = create(7, 0x2);
+  constants->pixel_bools[0] = 0x50;
+  const rex::u64 bound_hash = create(3, 0x1);
+
+  using Values = std::array<rex::u32, 2>;
+  Values values{};
+  const rex::u32 bool_offset = GetConstantOffset("g_BooleansArray") + 4 * 4;
+  const rex::u32 loop_offset = GetConstantOffset("g_LoopConstants") + 16 * 4 * 4;
+  device.draw_manager->fill_constants = [&](std::span<std::byte> shared) {
+    values = {ReadConstant<rex::u32>(shared, bool_offset),
+              ReadConstant<rex::u32>(shared, loop_offset)};
+  };
+  rex::u64 hash = selected_hash;
+  rex::u64 drawn_hash = 0;
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    drawn_hash = draw.state.pixel_shader;
+    draw.state.pixel_shader = hash;
+    device.draw_manager->DrawBase(draw);
+  };
+
+  bool drawn = DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip);
+  CHECK(drawn);
+  CHECK(drawn_hash == bound_hash);
+  CHECK(values == Values{0x52, 7});
+  CHECK(constants->pixel_bools[0] == 0x51u);
+  CHECK(constants->pixel_loops[0] == 3u);
+  hash = bound_hash;
+  drawn = DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip);
+  CHECK(drawn);
+  CHECK(values == Values{0x51, 3});
+}
+
 REX_TEST_CASE("XD3D swaps without a present thread do not block without an interval", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
