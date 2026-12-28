@@ -3986,6 +3986,29 @@ REX_TEST_CASE("an XD3D draw keeps its state after a full screen pass and a resol
   CHECK(WaitForPixels(device, *query) == kTargetPixels / 2);
 }
 
+REX_TEST_CASE("an XD3D occlusion query counts one host pixel of a scaled surface", "[gpu]") {
+  ScalingRenderDevice device;
+  device.texture_manager->scale = 4.0f;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  rex::xenos::reg::PA_SU_VTX_CNTL control{};
+  control.pix_center = rex::xenos::PixelCenter::kOGLHalf;
+  device.GetRegisters()->vertex_control = control.value;
+  constexpr rex::f32 kHostPixels = 1.2f;
+  constexpr rex::f32 kRight = -1.0f + 2.0f * kHostPixels / (4.0f * kWidth);
+  constexpr rex::f32 kBottom = 1.0f - 2.0f * kHostPixels / (4.0f * kHeight);
+  const auto draw = [&](rex::f32 right) {
+    return CountPixels(device, [&] {
+      CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip,
+                          std::array{-2.0f, 2.0f, right, 2.0f, -2.0f, kBottom, right, kBottom}));
+    });
+  };
+  CHECK(draw(kRight) == 1);
+  CHECK(draw(-1.5f) == 0);
+}
+
 REX_TEST_CASE("each XD3D draw of pointer vertices uses the memory of its call", "[gpu]") {
   OverrideDrawRenderDevice device;
   XD3DRendererFixture renderer(device);

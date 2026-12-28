@@ -263,7 +263,8 @@ class REX_GPU_XD3D_API OcclusionQuery : public NonCopyable {
   void End();
   /**
    * Returns the samples of the title that passed, empty until the host finished the query. A pixel
-   * of a surface with multiple samples counts once for each of its samples.
+   * of a surface with multiple samples counts once for each of its samples. The result is above 0
+   * when at least one host sample passed.
    */
   std::optional<u64> GetResult() const;
 

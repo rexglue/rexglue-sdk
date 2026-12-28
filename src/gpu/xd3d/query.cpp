@@ -418,8 +418,10 @@ void CollectResults(QueryManagerData& manager_data, Device& device) {
     }
     u64 samples = 0;
     std::memcpy(&samples, manager_data.mapped + host_query.index * kQueryBytes, sizeof(samples));
-    const u64 title_samples = static_cast<u64>(
-        std::llround(static_cast<f64>(samples) * host_query.title_samples_per_host_sample));
+    const u64 title_samples =
+        std::max<u64>(static_cast<u64>(std::llround(static_cast<f64>(samples) *
+                                                    host_query.title_samples_per_host_sample)),
+                      samples != 0 ? 1 : 0);
     for (const auto& result : host_query.results) {
       result->samples += title_samples;
       --result->pending;
