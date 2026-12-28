@@ -480,7 +480,7 @@ The `hid.keybind_` settings assign keys to the buttons and sticks of a gamepad a
 | `hid.vibration` | `bool` | `true` |  | Allow vibration of gamepads. |
 | `hid.guide_button` | `bool` | `false` |  | Pass the guide button to the game. |
 | `hid.keep_short_presses` | `bool` | `true` |  | Keep a button press that ends before the game reads the gamepad, and report it in the next read. See [Short Presses](../devices/input.md#short-presses). |
-| `hid.background_input` | `bool` | `false` |  | Gamepads deliver input while the window does not have focus. When off, every gamepad reads neutral without focus and its presses are discarded. The keyboard and mouse gamepad reads neutral without focus at either value. |
+| `hid.background_input` | `bool` | `false` |  | Gamepads deliver input and vibrate while the window does not have focus. When off, every gamepad reads neutral and does not vibrate without focus, and its presses are discarded. The keyboard and mouse gamepad reads neutral without focus at either value. |
 | `hid.left_stick_deadzone` | `f64` | `0.0` |  | Deadzone of the left stick, as a fraction of its full travel. The program ignores movement inside it. 0.0 to 0.99. |
 | `hid.right_stick_deadzone` | `f64` | `0.0` |  | Deadzone of the right stick, as a fraction of its full travel. The program ignores movement inside it. 0.0 to 0.99. |
 | `hid.mnk_mode` | `bool` | `false` |  | Keyboard and mouse act as a gamepad. |

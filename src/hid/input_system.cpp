@@ -4,6 +4,7 @@
 #include <cmath>
 #include <optional>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #include <rex/chrono.h>
@@ -85,6 +86,7 @@ struct InputSystem::State {
   std::array<u32, detail::kMaxUsers> packet{};
   std::array<rex::hid::PadState, detail::kMaxUsers> last_state{};
   std::array<u64, detail::kMaxUsers> last_signature{};
+  std::array<rex::hid::PadVibration, detail::kMaxUsers> vibration{};
   std::atomic<i32> ui_blocks{0};
 
   std::atomic<bool> focused{true};
@@ -128,6 +130,9 @@ struct InputSystem::State {
   const detail::Device* FindDeviceLocked(const detail::DeviceKey& key) const;
   bool ChooseDeviceLocked(u32 user, detail::DeviceKey& out) const;
   Result<rex::hid::PadState> ReadRawLocked(u32 user);
+  Result<void> SendVibrationLocked(u32 user, const rex::hid::PadVibration& motors);
+  void StopVibration();
+  void ResumeVibration();
   Result<InputSystem::PadReading> ReadUserLocked(u32 user, bool take_taps);
   void UpdateConnectionsLocked(std::vector<ConnectionEvent>& events);
   void Fire(const std::vector<ConnectionEvent>& events) const;
@@ -292,6 +297,62 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
   detail::ApplyDeadzones(merged, owner.GetSettings().left_stick_deadzone.Get(),
                          owner.GetSettings().right_stick_deadzone.Get());
   return merged;
+}
+
+Result<void> InputSystem::State::SendVibrationLocked(u32 user,
+                                                     const rex::hid::PadVibration& motors) {
+  if (user >= detail::kMaxUsers) {
+    return std::unexpected(NotFound("no pad is assigned to the user"));
+  }
+  bool any_pad = false;
+  bool any_synthetic = false;
+  bool pad_rumbled = false;
+  Error pad_error = NotFound("no pad is assigned to the user");
+  for (const detail::DeviceKey& key : users[user]) {
+    const detail::Device* device = FindDeviceLocked(key);
+    if (device == nullptr) {
+      continue;
+    }
+    auto set = sources[key.source]->SetDeviceVibration(key.id, motors);
+    if (device->synthetic) {
+      any_synthetic = true;
+      continue;
+    }
+    any_pad = true;
+    if (set) {
+      pad_rumbled = true;
+    } else {
+      pad_error = set.error();
+    }
+  }
+  if (any_pad ? pad_rumbled : any_synthetic) {
+    return {};
+  }
+  return std::unexpected(pad_error);
+}
+
+void InputSystem::State::StopVibration() {
+  std::lock_guard lock(mutex);
+  if (!started || owner.GetSettings().background_input.Get()) {
+    return;
+  }
+  for (u32 user = 0; user < detail::kMaxUsers; ++user) {
+    if (vibration[user].left_motor != 0 || vibration[user].right_motor != 0) {
+      std::ignore = SendVibrationLocked(user, {});
+    }
+  }
+}
+
+void InputSystem::State::ResumeVibration() {
+  std::lock_guard lock(mutex);
+  if (!started || !owner.GetSettings().vibration.Get()) {
+    return;
+  }
+  for (u32 user = 0; user < detail::kMaxUsers; ++user) {
+    if (vibration[user].left_motor != 0 || vibration[user].right_motor != 0) {
+      std::ignore = SendVibrationLocked(user, vibration[user]);
+    }
+  }
 }
 
 Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user, bool take_taps) {
@@ -460,6 +521,7 @@ void InputSystem::Stop() {
   state.active = {};
   state.revisions.clear();
   state.connected = {};
+  state.vibration = {};
   state.DropTaps();
   state.started = false;
 }
@@ -545,38 +607,12 @@ Result<void> InputSystem::SetVibration(u32 user, const rex::hid::PadVibration& m
     std::lock_guard lock(state.mutex);
     if (state.started) {
       state.RefreshDevicesLocked(events);
-      rex::hid::PadVibration applied = motors;
-      if (!settings_.vibration.Get()) {
-        applied = {};
-      }
-      bool any_pad = false;
-      bool any_synthetic = false;
-      bool pad_rumbled = false;
-      Error pad_error = NotFound("no pad is assigned to the user");
       if (user < detail::kMaxUsers) {
-        for (const detail::DeviceKey& key : state.users[user]) {
-          const detail::Device* device = state.FindDeviceLocked(key);
-          if (device == nullptr) {
-            continue;
-          }
-          auto set = state.sources[key.source]->SetDeviceVibration(key.id, applied);
-          if (device->synthetic) {
-            any_synthetic = true;
-            continue;
-          }
-          any_pad = true;
-          if (set) {
-            pad_rumbled = true;
-          } else {
-            pad_error = set.error();
-          }
-        }
+        state.vibration[user] = motors;
       }
-      if (any_pad) {
-        result = pad_rumbled ? Result<void>{} : Result<void>(std::unexpected(pad_error));
-      } else if (any_synthetic) {
-        result = {};
-      }
+      const bool plays =
+          settings_.vibration.Get() && (state.focused.load() || settings_.background_input.Get());
+      result = state.SendVibrationLocked(user, plays ? motors : rex::hid::PadVibration{});
     }
   }
   state.Fire(events);
@@ -760,11 +796,13 @@ void InputSystem::OnInputEvent(InputEvent& event) {
       break;
     }
     case Type::kFocusGained:
-      state.focused.store(true, std::memory_order_relaxed);
+      state.focused.store(true);
       state.DropTaps();
+      state.ResumeVibration();
       break;
     case Type::kFocusLost:
-      state.focused.store(false, std::memory_order_relaxed);
+      state.focused.store(false);
+      state.StopVibration();
       for (auto& word : state.keys) {
         word.store(0, std::memory_order_relaxed);
       }
