@@ -260,6 +260,7 @@ class DrawShaders {
     constexpr rex::u64 kCopyTexelHash = 11;
     constexpr rex::u64 kLastFaceHash = 12;
     constexpr rex::u64 kIndexedVertexHash = 13;
+    constexpr rex::u64 kConstantDepthVertexHash = 14;
     const rex::test::TempFolder work{"rex_xd3d_shaders_"};
     rexglue::cli::BuildInput input;
     input.layout = layout_;
@@ -343,6 +344,19 @@ float4 main() : SV_Target0
     return float4(1, 1, 1, 1);
 }
 )";
+    const std::string constant_depth_text =
+        "#ifdef __spirv__\n"
+        "#define VERTEX_DEPTH vk::RawBufferLoad<float>(g_PushConstants." +
+        layout_.vertex_constants.push_member +
+        ")\n"
+        "#else\n"
+        "cbuffer VertexConstants : register(" +
+        layout_.vertex_constants.cbuffer_register + R"()
+{
+    float VERTEX_DEPTH;
+};
+#endif
+)";
     const std::string pass_text = R"(
 #ifdef __spirv__
 struct PassConstants { [[vk::offset(24)]] uint texture_index; };
@@ -394,6 +408,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
          .name = "far_vertex",
          .type = ShaderContainerType::kVertex,
          .text = "#define VERTEX_DEPTH 2.0\n" + vertex_text},
+        {.hash = kConstantDepthVertexHash,
+         .name = "constant_depth_vertex",
+         .type = ShaderContainerType::kVertex,
+         .text = constant_depth_text + vertex_text},
         {.hash = kIndexedVertexHash,
          .name = "indexed_vertex",
          .type = ShaderContainerType::kVertex,
@@ -471,19 +489,20 @@ float4 main(float4 position : SV_Position) : SV_Target0
       if (shader.is_geometry_shader) {
         cached.push_back(std::move(shader));
       } else {
-        (shader.hash == kVertexHash             ? vertex_
-         : shader.hash == kFarVertexHash        ? far_vertex_
-         : shader.hash == kIndexedVertexHash    ? indexed_vertex_
-         : shader.hash == kFullscreenVertexHash ? fullscreen_vertex_
-         : shader.hash == kPixelHash            ? pixel_
-         : shader.hash == kBlueTexelHash        ? blue_texel_
-         : shader.hash == kSecondRowTexelHash   ? second_row_texel_
-         : shader.hash == kSecondLevelTexelHash ? second_level_texel_
-         : shader.hash == kCopyTexelHash        ? copy_texel_
-         : shader.hash == kLastFaceHash         ? last_face_
-         : shader.hash == kNaNConstantHash      ? nan_constant_
-         : shader.hash == kNegativeTexelHash    ? negative_texel_
-                                                : equal_texel_) = std::move(shader);
+        (shader.hash == kVertexHash                ? vertex_
+         : shader.hash == kFarVertexHash           ? far_vertex_
+         : shader.hash == kIndexedVertexHash       ? indexed_vertex_
+         : shader.hash == kConstantDepthVertexHash ? constant_depth_vertex_
+         : shader.hash == kFullscreenVertexHash    ? fullscreen_vertex_
+         : shader.hash == kPixelHash               ? pixel_
+         : shader.hash == kBlueTexelHash           ? blue_texel_
+         : shader.hash == kSecondRowTexelHash      ? second_row_texel_
+         : shader.hash == kSecondLevelTexelHash    ? second_level_texel_
+         : shader.hash == kCopyTexelHash           ? copy_texel_
+         : shader.hash == kLastFaceHash            ? last_face_
+         : shader.hash == kNaNConstantHash         ? nan_constant_
+         : shader.hash == kNegativeTexelHash       ? negative_texel_
+                                                   : equal_texel_) = std::move(shader);
       }
     }
     for (const bool vertex : {true, false}) {
@@ -539,6 +558,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
   xd3d::ShaderBytecode GetIndexedVertexShader() const {
     return {.d3d12 = indexed_vertex_.dxil, .vulkan = indexed_vertex_.spirv};
   }
+  /** Places every vertex at the depth in component x of vertex constant 0. */
+  xd3d::ShaderBytecode GetConstantDepthVertexShader() const {
+    return {.d3d12 = constant_depth_vertex_.dxil, .vulkan = constant_depth_vertex_.spirv};
+  }
   /** Covers the target of a full screen pass with one triangle. */
   xd3d::ShaderBytecode GetFullscreenVertexShader() const {
     return {.d3d12 = fullscreen_vertex_.dxil, .vulkan = fullscreen_vertex_.spirv};
@@ -589,6 +612,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
   rexglue::cli::CompiledShader vertex_;
   rexglue::cli::CompiledShader far_vertex_;
   rexglue::cli::CompiledShader indexed_vertex_;
+  rexglue::cli::CompiledShader constant_depth_vertex_;
   rexglue::cli::CompiledShader pixel_;
   rexglue::cli::CompiledShader negative_texel_;
   rexglue::cli::CompiledShader blue_texel_;
@@ -11375,4 +11399,202 @@ REX_TEST_CASE("XD3D draws fill the shared constants again after a change of a ve
   DrawStrip(device);
   CHECK(calls == last_calls + 1);
   CHECK(row != first_row);
+}
+
+REX_TEST_CASE(
+    "XD3D draws with equal state have the literals of the shader that the override selects",
+    "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  BindTargetStrip(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  kernel_xd3d::DeviceConstants* constants = device.GetConstants();
+  shader_test::Fixture fixture;
+  fixture.vertex = false;
+  const auto create = [&](rex::u32 loop, rex::u32 bools) {
+    fixture.ints = {{0x2360, {loop}}};
+    fixture.bools = {{0x2310, {{0xFFFFFFF0, bools}}}};
+    const std::vector<rex::u8> container = shader_test::Build(fixture).bytes;
+    const rex::Result<rex::u64> hash = rex::xenos::GetShaderHash(container);
+    REQUIRE(hash);
+    device.GetShaderManager().ReplaceShader(*hash, GetDrawShaders().GetPixelShader());
+    return std::pair(CreateTitleShader(device, container, false), *hash);
+  };
+  const auto [selected, selected_hash] = create(7, 0x2);
+  const auto [other, other_hash] = create(3, 0x1);
+
+  using Values = std::array<rex::u32, 2>;
+  Values values{};
+  const rex::u32 bool_offset = GetConstantOffset("g_BooleansArray") + 4 * 4;
+  const rex::u32 loop_offset = GetConstantOffset("g_LoopConstants") + 16 * 4 * 4;
+  device.draw_manager->fill_constants = [&](std::span<std::byte> shared) {
+    values = {ReadConstant<rex::u32>(shared, bool_offset),
+              ReadConstant<rex::u32>(shared, loop_offset)};
+  };
+  device.draw_manager->override_draw = [&, hash = selected_hash](xd3d::DrawCall& draw) {
+    draw.state.pixel_shader = hash;
+    device.draw_manager->DrawBase(draw);
+  };
+
+  constants->pixel_bools[0] = 0x50;
+  states.SetPixelShader(selected);
+  DrawStrip(device);
+  CHECK(values == Values{0x52, 7});
+  states.SetPixelShader(other);
+  CHECK(constants->pixel_loops[0] == 3u);
+  DrawStrip(device);
+  CHECK(values == Values{0x52, 7});
+}
+
+REX_TEST_CASE(
+    "an XD3D draw with the state of the last draw leaves a resolve of its target as it was",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  BindTargetStrip(device);
+  // Each draw adds a fifth to the target.
+  kernel_xd3d::DeviceRegisters* registers = device.GetRegisters();
+  rex::xenos::reg::RB_BLENDCONTROL blend{};
+  blend.color_srcblend = rex::xenos::BlendFactor::kConstantColor;
+  blend.color_destblend = rex::xenos::BlendFactor::kOne;
+  registers->blend_control0 = blend.value;
+  for (auto& factor : registers->blend_factor) {
+    factor = 0.2f;
+  }
+  const rex::u32 texture = CreateColorTexture(device);
+
+  DrawStrip(device);
+  ResolveTarget(device, texture);
+  DrawStrip(device);
+  ResolveTarget(device, texture);
+  DrawStrip(device);
+
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  device.GetStateManager().SetTexture(0, texture, 0);
+  CHECK(CountPixels(device, [&] { DrawStrip(device); }) == 0);
+  ResolveTarget(device, texture);
+  CHECK(CountPixels(device, [&] { DrawStrip(device); }) == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D draw with the state of the last draw binds it again after other commands",
+              "[gpu]") {
+  constexpr rex::u32 kEnd = 1;
+  constexpr rex::u32 kEventType = 8;
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  BindTargetStrip(device);
+
+  // A full screen pass of the project while it fills the constants.
+  xd3d::FullscreenPass pass;
+  pass.pixel = GetDrawShaders().GetPixelShader();
+  pass.vertex = GetDrawShaders().GetFullscreenVertexShader();
+  pass.target = device.GetTextureManager().GetHostTexture(CreateSurfaceOf(device, 8, 8));
+  REQUIRE(pass.target);
+  bool runs_pass = false;
+  int fills = 0;
+  device.draw_manager->fill_constants = [&](std::span<std::byte>) {
+    if (runs_pass) {
+      ++fills;
+      CHECK(device.GetDrawManager().DrawFullscreenPass(pass));
+    }
+  };
+  CHECK(CountPixels(device, [&] {
+          DrawStrip(device);
+          runs_pass = true;
+          device.draw_manager->MarkSharedConstantsDirty();
+          DrawStrip(device);
+          runs_pass = false;
+        }) == 2 * kTargetPixels);
+  CHECK(fills == 1);
+
+  // A draw of the override with another viewport.
+  bool draws_nested = false;
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    if (std::exchange(draws_nested, false)) {
+      SetTitleViewport(device, 0, 0, kWidth / 2, kHeight);
+      DrawStrip(device);
+      SetTitleViewport(device, 0, 0, kWidth, kHeight);
+    }
+    device.draw_manager->DrawBase(draw);
+  };
+  CHECK(CountPixels(device, [&] {
+          DrawStrip(device);
+          draws_nested = true;
+          DrawStrip(device);
+        }) == 2 * kTargetPixels + kTargetPixels / 2);
+
+  const rex::Result<rex::u32> query =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(query);
+  device.GetMemory().GetView().TranslateVirtual<rex::be_u32*>(*query)[1] = kEventType;
+  xd3d::QueryManager& queries = device.GetQueryManager();
+  {
+    FrameCounts counts(device);
+    const auto draw_once = [&] { counts.Count([&] { DrawStrip(device); }); };
+    draw_once();
+    // The poll of an open event query submits the command list.
+    queries.Issue(*query, kEnd);
+    CHECK(queries.GetData(*query, *query + 0x100, 4, 0) == 1);
+    draw_once();
+    CHECK(counts.Wait() == std::vector<rex::u64>{kTargetPixels, kTargetPixels});
+  }
+
+  DrawStrip(device);
+  renderer.Detach();
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  BindTargetStrip(device);
+  CHECK(CountPixels(device, [&] { DrawStrip(device); }) == kTargetPixels);
+}
+
+REX_TEST_CASE("XD3D draws with the bound state follow a vertex constant, a texture and a viewport",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  BindTargetStrip(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 vertex = device.GetShaderManager().CreateHostShader(
+      rex::xenos::ShaderType::kVertex, GetDrawShaders().GetConstantDepthVertexShader());
+  REQUIRE(vertex != 0);
+  states.SetVertexShader(vertex);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const rex::u32 white = CreateFilledTexture(device, kColorFormat, 255);
+  const rex::u32 black = CreateFilledTexture(device, kColorFormat, 0);
+  states.SetTexture(0, white, 0);
+  kernel_xd3d::DeviceConstants* constants = device.GetConstants();
+  rex::be_u64* masks = device.GetDirtyMasks();
+  REQUIRE(constants);
+  REQUIRE(masks);
+  const auto set_depth = [&](bool visible) {
+    constants->vertex_floats[0][0] = visible ? 0.0f : 2.0f;
+    masks[0] = ~rex::u64{0};
+  };
+  const auto alternate = [&](const auto& change) {
+    return CountPixels(device, [&] {
+      for (const bool visible : {false, true, false, true}) {
+        change(visible);
+        DrawStrip(device);
+      }
+    });
+  };
+
+  set_depth(true);
+  CHECK(alternate(set_depth) == 2 * kTargetPixels);
+  CHECK(alternate([&](bool visible) { states.SetTexture(0, visible ? white : black, 0); }) ==
+        2 * kTargetPixels);
+  CHECK(alternate([&](bool whole) {
+          SetTitleViewport(device, 0, 0, whole ? kWidth : kWidth / 2, kHeight);
+        }) == 3 * kTargetPixels);
 }
