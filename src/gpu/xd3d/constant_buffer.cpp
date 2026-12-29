@@ -432,7 +432,7 @@ u32 GetAnisotropy(xenos::AnisoFilter filter) {
 
 }  // namespace
 
-bool DrawManager::Impl::UpdateSharedConstants(
+DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
     const StateManager::Impl& states, TextureManager::Impl& textures, ShaderManager::Impl& shaders,
     const DrawCallState& state, const kernel::xd3d::DeviceConstants* guest,
     const kernel::xd3d::DeviceRegisters* registers, f32 scale_x, f32 scale_y, bool apply_transform,
@@ -440,7 +440,7 @@ bool DrawManager::Impl::UpdateSharedConstants(
   RenderDevice& device = owner.GetRenderDevice();
   RenderDevice::Impl& rs = device.GetImpl();
   if (constants == nullptr || guest == nullptr || registers == nullptr) {
-    return false;
+    return ConstantsUpdate::kFailed;
   }
   ConstantBufferData& manager_data = *constants;
 
@@ -499,7 +499,7 @@ bool DrawManager::Impl::UpdateSharedConstants(
                              .subspan(offsetof(kernel::xd3d::DeviceConstants, vertex_bools)));
   };
   if (has_equal_inputs()) {
-    return true;
+    return ConstantsUpdate::kUnchanged;
   }
   if (generation_before_copies != manager_data.texture_generation) {
     manager_data.dirty_slots |= bound_slots;
@@ -909,7 +909,7 @@ bool DrawManager::Impl::UpdateSharedConstants(
 
   const u64 texture_generation = read_generation();
   if (is_uploaded(texture_generation)) {
-    return true;
+    return ConstantsUpdate::kUpdated;
   }
   // A change during the call of FillSharedConstants counts for the next draw.
   const u64 change_serial = manager_data.change_serial;
@@ -939,7 +939,7 @@ bool DrawManager::Impl::UpdateSharedConstants(
 
   const u64 list_number = rs.frames.GetListNumber();
   if (!rs.frames.IsOpen()) {
-    return true;
+    return ConstantsUpdate::kUpdated;
   }
   if (manager_data.shared_upload.memory == nullptr ||
       manager_data.shared_list_number != list_number ||
@@ -947,7 +947,7 @@ bool DrawManager::Impl::UpdateSharedConstants(
     const UploadAllocation upload = rs.frames.Allocate(
         std::max(static_cast<u32>(filled.size()), kConstantAlignment), kConstantAlignment);
     if (upload.memory == nullptr) {
-      return false;
+      return ConstantsUpdate::kFailed;
     }
     std::memcpy(upload.memory, filled.data(), filled.size());
     manager_data.shared_upload = upload;
@@ -958,7 +958,7 @@ bool DrawManager::Impl::UpdateSharedConstants(
   manager_data.uploaded_change_serial = change_serial;
   manager_data.uploaded_texture_generation = texture_generation;
   manager_data.uploaded_input_serial = input_serial;
-  return true;
+  return ConstantsUpdate::kUpdated;
 }
 
 void DrawManager::Impl::ResetPreparedTextures() const {

@@ -939,14 +939,18 @@ struct DrawManager::Impl {
   };
   VertexInput input;
   bool constants_dirty = true;
+  // kUnchanged is the return for equal inputs, which calls no code of the project.
+  enum class ConstantsUpdate : u8 { kFailed, kUnchanged, kUpdated };
   // The selected shaders are those in the state that the title did not bind, 0 for none. An equal
   // state_serial means an equal state, declaration, scale, transform and register values.
-  bool UpdateSharedConstants(const StateManager::Impl& states, TextureManager::Impl& textures,
-                             ShaderManager::Impl& shaders, const DrawCallState& state,
-                             const kernel::xd3d::DeviceConstants* guest,
-                             const kernel::xd3d::DeviceRegisters* registers, f32 scale_x,
-                             f32 scale_y, bool apply_transform,
-                             const std::array<u64, 2>& selected_shaders, u64 state_serial);
+  ConstantsUpdate UpdateSharedConstants(const StateManager::Impl& states,
+                                        TextureManager::Impl& textures,
+                                        ShaderManager::Impl& shaders, const DrawCallState& state,
+                                        const kernel::xd3d::DeviceConstants* guest,
+                                        const kernel::xd3d::DeviceRegisters* registers, f32 scale_x,
+                                        f32 scale_y, bool apply_transform,
+                                        const std::array<u64, 2>& selected_shaders,
+                                        u64 state_serial);
   bool BindConstants(CommandList& list, const kernel::xd3d::DeviceConstants* guest);
   bool RunFullscreenPass(CommandList& list, const FullscreenPass& pass) const;
   bool RunCopyPass(CommandList& list, const ResolveCopy& copy,

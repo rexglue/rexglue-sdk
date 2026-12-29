@@ -995,13 +995,15 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     const bool offset_bindings = FillVertexInput(draw, states, buffers);
     if (draws->key_strides == input.strides) {
       const HostTexture& target = *draw.targets.GetMainTarget();
-      if (!UpdateSharedConstants(states, textures, shaders, state, draw.guest_constants,
-                                 draw.registers, target.scale_x, target.scale_y,
-                                 draw.apply_transform, selected_shaders, draws->state_serial)) {
+      const ConstantsUpdate update = UpdateSharedConstants(
+          states, textures, shaders, state, draw.guest_constants, draw.registers, target.scale_x,
+          target.scale_y, draw.apply_transform, selected_shaders, draws->state_serial);
+      if (update == ConstantsUpdate::kFailed) {
         return false;
       }
       // A call of the project can draw, resolve or submit.
-      if (draws->draw_count == draw_number && has_bound_state()) {
+      if (update == ConstantsUpdate::kUnchanged ||
+          (draws->draw_count == draw_number && has_bound_state())) {
         CommandList& list = *rs.frames.GetOpenList();
         return BindConstants(list, draw.guest_constants) &&
                RecordVertices(list, draw, state, draw.targets, textures, buffers, offset_bindings);
@@ -1092,9 +1094,10 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     const bool has_constants = constants_updated && list_number == draws->bound_list_number &&
                                list->GetTransitionCount() == updated_transition_count;
     if (!has_constants &&
-        !UpdateSharedConstants(states, textures, shaders, state, draw.guest_constants,
-                               draw.registers, first_target.scale_x, first_target.scale_y,
-                               draw.apply_transform, selected_shaders, serial)) {
+        UpdateSharedConstants(states, textures, shaders, state, draw.guest_constants,
+                              draw.registers, first_target.scale_x, first_target.scale_y,
+                              draw.apply_transform, selected_shaders,
+                              serial) == ConstantsUpdate::kFailed) {
       return false;
     }
     if (reopened() && attempt == 0) {
