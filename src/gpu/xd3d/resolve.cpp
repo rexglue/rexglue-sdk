@@ -73,6 +73,12 @@ u32 GetResolveSampleMask(u32 flags, const HostTexture& source) {
   return mask;
 }
 
+// The exponent of a resolve and that of the surface, which the draws to it do not apply.
+i32 GetResolveExponent(u32 flags, const HostTexture& source) {
+  return (static_cast<i32>(flags) >> static_cast<i32>(kResolveExponentBiasShift)) +
+         source.exponent_bias;
+}
+
 // The depth and the stencil of a surface become the bits of an 8_8_8_8 texture.
 bool CanResolve(const HostTexture& source, const HostTexture& destination) {
   const bool depth = IsDepth(source.info.format);
@@ -330,8 +336,7 @@ void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32
     std::erase(destination.resolve_source->resolve_destinations, &destination);
   }
   HashTitleMemory(destination);
-  const f32 exponent_scale =
-      std::ldexp(1.0f, static_cast<i32>(flags) >> static_cast<i32>(kResolveExponentBiasShift));
+  const f32 exponent_scale = std::ldexp(1.0f, GetResolveExponent(flags, *source));
   const bool changed = destination.resolve_source != source || destination.resolve_level != level ||
                        destination.resolve_layer != layer ||
                        destination.resolve_swaps_red_blue != swap_red_blue ||
@@ -419,8 +424,7 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
       const i32 height =
           std::min(bottom - top, static_cast<i32>(GetLevelSize(to->title_height, mip)) - y);
       if (width > 0 && height > 0) {
-        const f32 exponent = std::ldexp(
-            1.0f, static_cast<i32>(flags) >> static_cast<i32>(kResolveExponentBiasShift));
+        const f32 color_scale = std::ldexp(1.0f, GetResolveExponent(flags, *from));
         impl.CopyResolve({.destination = to,
                           .level = mip,
                           .layer = std::min(slice, GetSliceCount(to->info, mip) - 1),
@@ -431,7 +435,7 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
                           .source_y = GetScaledSize(static_cast<u32>(top), from->scale_y),
                           .source_width = GetScaledSize(static_cast<u32>(width), from->scale_x),
                           .source_height = GetScaledSize(static_cast<u32>(height), from->scale_y),
-                          .color_scale = exponent,
+                          .color_scale = color_scale,
                           .sample_mask = GetResolveSampleMask(flags, *from)},
                          swap_red_blue);
         impl.SetLastWritten(*to);
