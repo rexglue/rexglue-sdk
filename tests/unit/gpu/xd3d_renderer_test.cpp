@@ -6598,6 +6598,86 @@ REX_TEST_CASE("an XD3D title finds each of its surfaces after it destroyed half 
   CHECK(has_host_texture(texture));
 }
 
+REX_TEST_CASE("threads that use one XD3D resource together count each reference", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  constexpr rex::u32 kThreads = 4;
+  constexpr rex::u32 kReferences = 5000;
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const rex::u32 texture = CreateFilledTexture(device, kColorFormat, 0);
+  const rex::u32 surface = textures.GetSurfaceLevel(texture, 0);
+  REQUIRE(surface != 0);
+  const xd3d::HostTexture* const host_texture = textures.GetHostTexture(texture);
+  REQUIRE(host_texture != nullptr);
+  const rex::u32 count = device.AddResourceReference(texture);
+
+  std::vector<std::future<bool>> threads;
+  threads.reserve(kThreads);
+  for (rex::u32 i = 0; i < kThreads; ++i) {
+    threads.push_back(std::async(std::launch::async, [&] {
+      bool found = true;
+      for (rex::u32 reference = 0; reference < kReferences; ++reference) {
+        device.AddResourceReference(texture);
+        found = textures.GetHostTexture(surface) == host_texture && found;
+      }
+      return found;
+    }));
+  }
+  for (std::future<bool>& thread : threads) {
+    CHECK(thread.wait_for(std::chrono::seconds(60)) == std::future_status::ready);
+    CHECK(thread.get());
+  }
+  CHECK(device.AddResourceReference(texture) == count + kThreads * kReferences + 1);
+}
+
+REX_TEST_CASE("a thread that uses an XD3D resource waits for the draw of another thread", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const rex::u32 texture = CreateFilledTexture(device, kColorFormat, 0);
+  const rex::u32 count = device.AddResourceReference(texture);
+  std::future<rex::u32> other;
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    other = std::async(std::launch::async, [&] { return device.AddResourceReference(texture); });
+    CHECK(other.wait_for(50ms) == std::future_status::timeout);
+    CHECK(device.AddResourceReference(texture) == count + 1);
+    CHECK(other.wait_for(50ms) == std::future_status::timeout);
+    device.draw_manager->DrawBase(draw);
+  };
+
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+  REQUIRE(other.valid());
+  CHECK(other.wait_for(5s) == std::future_status::ready);
+  CHECK(other.get() == count + 2);
+}
+
+REX_TEST_CASE("the XD3D renderer detaches after the draw of another thread", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  std::future<void> detach;
+  device.draw_manager->override_draw = [&](const xd3d::DrawCall&) {
+    detach = std::async(std::launch::async, [&] { renderer.GetDriver()->DetachTitle(); });
+    CHECK(detach.wait_for(20ms) == std::future_status::timeout);
+  };
+  CHECK_FALSE(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  REQUIRE(detach.valid());
+  detach.get();
+  renderer.Detach();
+
+  device.draw_manager->override_draw = nullptr;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+}
+
 REX_TEST_CASE("threads that load the texels of one XD3D title texture share a host texture",
               "[gpu]") {
   ForwardingRenderDevice device;

@@ -23,7 +23,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
@@ -423,43 +422,65 @@ class ProfileTimestamps {
 class RendererMutex : public NonCopyable {
  public:
   void lock() {
-    mutex_.lock();
-    CountLock();
+    if (IsHeldByCurrentThread()) {
+      ++depth_;
+      return;
+    }
+    u32 expected = kFree;
+    if (!state_.compare_exchange_strong(expected, kHeld, std::memory_order_acquire,
+                                        std::memory_order_relaxed)) {
+      while (state_.exchange(kHeldWithWaiters, std::memory_order_acquire) != kFree) {
+        state_.wait(kHeldWithWaiters, std::memory_order_relaxed);
+      }
+    }
+    SetHolder();
   }
   bool try_lock() {
-    if (!mutex_.try_lock()) {
+    if (IsHeldByCurrentThread()) {
+      ++depth_;
+      return true;
+    }
+    u32 expected = kFree;
+    if (!state_.compare_exchange_strong(expected, kHeld, std::memory_order_acquire,
+                                        std::memory_order_relaxed)) {
       return false;
     }
-    CountLock();
+    SetHolder();
     return true;
   }
   void unlock() {
-#ifndef NDEBUG
-    if (depth_ == 1) {
-      holder_.store({}, std::memory_order_relaxed);
+    if (--depth_ != 0) {
+      return;
     }
-#endif
-    --depth_;
-    mutex_.unlock();
+    holder_.store(nullptr, std::memory_order_relaxed);
+    // One woken thread can be suspended before it takes the mutex, so every waiting thread wakes.
+    if (state_.exchange(kFree) == kHeldWithWaiters) {
+      state_.notify_all();
+    }
   }
   // Only for the thread that holds the mutex.
   u32 GetDepth() const { return depth_; }
-  // Any thread. Only for assertions, it has no definition in Release.
-  bool IsHeldByCurrentThread() const;
-
- private:
-  void CountLock() {
-    ++depth_;
-#ifndef NDEBUG
-    holder_.store(std::this_thread::get_id(), std::memory_order_relaxed);
-#endif
+  // Any thread.
+  bool IsHeldByCurrentThread() const {
+    return holder_.load(std::memory_order_relaxed) == &thread_tag;
   }
 
-  std::recursive_mutex mutex_;
-#ifndef NDEBUG
-  std::atomic<std::thread::id> holder_;
-#endif
+ private:
+  static constexpr u32 kFree = 0;
+  static constexpr u32 kHeld = 1;
+  static constexpr u32 kHeldWithWaiters = 2;
+
+  void SetHolder() {
+    holder_.store(&thread_tag, std::memory_order_relaxed);
+    depth_ = 1;
+  }
+
+  // Its address identifies the thread.
+  static constinit inline thread_local char thread_tag = 0;
+
+  std::atomic<u32> state_{kFree};
   u32 depth_ = 0;
+  std::atomic<const char*> holder_{nullptr};
 };
 
 struct TextureEntry {

@@ -90,12 +90,6 @@ size_t FindTextureEntry(const std::vector<TextureEntry>& entries, u32 address) {
 
 }  // namespace
 
-#ifndef NDEBUG
-bool RendererMutex::IsHeldByCurrentThread() const {
-  return holder_.load(std::memory_order_relaxed) == std::this_thread::get_id();
-}
-#endif
-
 RenderDevice::Impl::Impl(RenderDevice& owner) : owner(owner) {}
 
 HostTexture* RenderDevice::Impl::FindTexture(u32 address) const {
