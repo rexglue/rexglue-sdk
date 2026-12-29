@@ -1004,7 +1004,7 @@ Every shader can use these names of the arithmetic file:
 | Name | Purpose |
 |---|---|
 | `REX_FLT_MAX` | The largest finite float. |
-| `REX_OUT`, `REX_NOINLINE`, `REX_LOOP`, `REX_TABLE` | Four of the [macros](#shader-header-on-metal) for code that both compilers read. The translated shaders use them on every target. |
+| `REX_OUT`, `REX_BRANCH`, `REX_NOINLINE`, `REX_LOOP`, `REX_TABLE` | Five of the [macros](#shader-header-on-metal) for code that both compilers read. The translated shaders and the texture files use them on every target. Each one that a header does not define gets its HLSL form, so a header for Direct3D 12 and Vulkan can omit them. A header for Metal must define them. |
 | `g_PushConstants` | On Vulkan and Metal, a struct with one 64 bit address for each push constant member. Declare it before you include `shared_constants.hlsli`. |
 | `shared_constants.hlsli` | The file with the [shared constants](#shared-constants). Include it in your header. |
 | `g_Booleans(word)` | One 32 bit word of the bool constants. |

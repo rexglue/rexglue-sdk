@@ -41,6 +41,17 @@ inline constexpr std::string_view kReferenceShaderExactTextureName =
     "rexglue_shader_exact_texture.hlsli";
 
 /**
+ * The HLSL forms of the macros that the texture files and the translated shaders use, each for a
+ * project header that does not define it.
+ */
+inline constexpr std::string_view kShaderMacroDefaults =
+    "#ifndef REX_OUT\n#define REX_OUT(type) out type\n#endif\n"
+    "#ifndef REX_BRANCH\n#define REX_BRANCH [branch]\n#endif\n"
+    "#ifndef REX_LOOP\n#define REX_LOOP [loop]\n#endif\n"
+    "#ifndef REX_NOINLINE\n#define REX_NOINLINE [noinline]\n#endif\n"
+    "#ifndef REX_TABLE\n#define REX_TABLE static const\n#endif\n";
+
+/**
  * The file name of the HLSL include that `rexglue shadergen` writes from the shared constant
  * table. The arithmetic file of the reference header includes it.
  */

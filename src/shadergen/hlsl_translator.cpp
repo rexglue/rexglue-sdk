@@ -974,6 +974,7 @@ std::string HLSLShaderTranslator::BuildFile() {
   add(is_pixel_ ? "#define REX_PIXEL_SHADER" : "#define REX_VERTEX_SHADER");
   add("#endif");
   add(std::format("#include \"{}\"", header));
+  out += xenos::kShaderMacroDefaults;
   add("");
 
   // Stage float constants.

@@ -612,11 +612,11 @@ std::span<const ReferenceShaderFile> GetReferenceShaderFiles() {
                                          gpu::RenderTextureFetchFunctions();
   static const std::string kTexture =
       std::format("#include \"{}\"\n", kReferenceShaderArithmeticName) +
-      gpu::RenderTextureLODFunctions() + gpu::RenderTextureHostFunctions() +
+      std::string(kShaderMacroDefaults) + gpu::RenderTextureLODFunctions() + gpu::RenderTextureHostFunctions() +
       std::string(kReferenceShaderTexture);
   static const std::string kExactTexture =
       std::format("#include \"{}\"\n", kReferenceShaderTextureName) +
-      std::string(kExactTextureHeaps) + gpu::RenderTextureTapFunctions() +
+      std::string(kShaderMacroDefaults) + std::string(kExactTextureHeaps) + gpu::RenderTextureTapFunctions() +
       std::string(kReferenceShaderExactTexture);
   static const std::array<ReferenceShaderFile, 4> kFiles = {{
       {kReferenceShaderHeaderName, kHeader},
