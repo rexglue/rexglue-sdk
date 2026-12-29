@@ -81,29 +81,40 @@ Device& EnterShim(u32 address) {
   return device;
 }
 
-template <typename Class>
-Class& GetInstance(Device& device) {
-  if constexpr (std::is_same_v<Class, StateManager>) {
-    return device.GetStateManager();
-  } else if constexpr (std::is_same_v<Class, DrawManager>) {
-    return device.GetDrawManager();
-  } else if constexpr (std::is_same_v<Class, TextureManager>) {
-    return device.GetTextureManager();
-  } else if constexpr (std::is_same_v<Class, BufferManager>) {
-    return device.GetBufferManager();
-  } else if constexpr (std::is_same_v<Class, ShaderManager>) {
-    return device.GetShaderManager();
-  } else if constexpr (std::is_same_v<Class, QueryManager>) {
-    return device.GetQueryManager();
-  } else if constexpr (std::is_same_v<Class, PresentManager>) {
-    return device.GetPresentManager();
-  } else {
-    static_assert(std::is_same_v<Class, Device>);
-    return device;
-  }
-}
-
 }  // namespace
+
+struct ShimAccess {
+  template <typename Class>
+  static Class& GetInstance(Device& device) {
+    if constexpr (std::is_same_v<Class, StateManager>) {
+      return Resolve(device, device.attached_state_, &Device::GetStateManager);
+    } else if constexpr (std::is_same_v<Class, DrawManager>) {
+      return Resolve(device, device.attached_draw_, &Device::GetDrawManager);
+    } else if constexpr (std::is_same_v<Class, TextureManager>) {
+      return Resolve(device, device.attached_texture_, &Device::GetTextureManager);
+    } else if constexpr (std::is_same_v<Class, BufferManager>) {
+      return Resolve(device, device.attached_buffer_, &Device::GetBufferManager);
+    } else if constexpr (std::is_same_v<Class, ShaderManager>) {
+      return Resolve(device, device.attached_shader_, &Device::GetShaderManager);
+    } else if constexpr (std::is_same_v<Class, QueryManager>) {
+      return Resolve(device, device.attached_query_, &Device::GetQueryManager);
+    } else if constexpr (std::is_same_v<Class, PresentManager>) {
+      return Resolve(device, device.attached_present_, &Device::GetPresentManager);
+    } else {
+      static_assert(std::is_same_v<Class, Device>);
+      return device;
+    }
+  }
+
+ private:
+  // A thread that is in a shim while the title detaches calls the getter.
+  template <typename Class>
+  static Class& Resolve(Device& device, const std::atomic<Class*>& attached,
+                        Class& (Device::*get)() const) {
+    Class* const manager = attached.load(std::memory_order_relaxed);
+    return manager != nullptr ? *manager : (device.*get)();
+  }
+};
 
 }  // namespace rex::kernel::xd3d
 
@@ -125,10 +136,10 @@ void SetRunningDevice(xd3d::Device* device) {
     ::rex::ppc::GuestToHostThunk<&NAME##_shim>(ctx, base);                                  \
   }
 
-#define REX_XD3D_SHIM_FN(NAME, CLASS, METHOD, RET, PARAMS, ARGS)     \
-  static RET NAME##_shim(u32 device REX_XD3D_LEADING_COMMA PARAMS) { \
-    return GetInstance<CLASS>(EnterShim(device)).METHOD ARGS;        \
-  }                                                                  \
+#define REX_XD3D_SHIM_FN(NAME, CLASS, METHOD, RET, PARAMS, ARGS)          \
+  static RET NAME##_shim(u32 device REX_XD3D_LEADING_COMMA PARAMS) {      \
+    return ShimAccess::GetInstance<CLASS>(EnterShim(device)).METHOD ARGS; \
+  }                                                                       \
   REX_XD3D_SHIM(NAME)
 
 #define REX_XD3D_FN(NAME, CLASS, METHOD, RET, PARAMS, ARGS)                 \
@@ -138,10 +149,10 @@ void SetRunningDevice(xd3d::Device* device) {
   }                                                                         \
   REX_XD3D_SHIM_FN(NAME, CLASS, METHOD, RET, PARAMS, ARGS)
 
-#define REX_XD3D_NO_DEVICE_SHIM_FN(NAME, CLASS, METHOD, RET, PARAMS, ARGS) \
-  static RET NAME##_shim PARAMS {                                          \
-    return GetInstance<CLASS>(RequireTitleDevice()).METHOD ARGS;           \
-  }                                                                        \
+#define REX_XD3D_NO_DEVICE_SHIM_FN(NAME, CLASS, METHOD, RET, PARAMS, ARGS)   \
+  static RET NAME##_shim PARAMS {                                            \
+    return ShimAccess::GetInstance<CLASS>(RequireTitleDevice()).METHOD ARGS; \
+  }                                                                          \
   REX_XD3D_SHIM(NAME)
 
 #define REX_XD3D_NO_DEVICE_FN(NAME, CLASS, METHOD, RET, PARAMS, ARGS)        \
@@ -293,11 +304,26 @@ Result<void> Device::AttachTitle(const TitleLaunchInfo& title) {
   }
   if (!attached) {
     DetachTitle();
+    return attached;
   }
+  attached_state_.store(&GetStateManager(), std::memory_order_relaxed);
+  attached_draw_.store(&GetDrawManager(), std::memory_order_relaxed);
+  attached_texture_.store(&GetTextureManager(), std::memory_order_relaxed);
+  attached_buffer_.store(&GetBufferManager(), std::memory_order_relaxed);
+  attached_shader_.store(&GetShaderManager(), std::memory_order_relaxed);
+  attached_query_.store(&GetQueryManager(), std::memory_order_relaxed);
+  attached_present_.store(&GetPresentManager(), std::memory_order_relaxed);
   return attached;
 }
 
 void Device::DetachTitle() {
+  attached_state_.store(nullptr, std::memory_order_relaxed);
+  attached_draw_.store(nullptr, std::memory_order_relaxed);
+  attached_texture_.store(nullptr, std::memory_order_relaxed);
+  attached_buffer_.store(nullptr, std::memory_order_relaxed);
+  attached_shader_.store(nullptr, std::memory_order_relaxed);
+  attached_query_.store(nullptr, std::memory_order_relaxed);
+  attached_present_.store(nullptr, std::memory_order_relaxed);
   std::array<ManagerBase*, 7> managers = GetAttachOrder();
   std::ranges::reverse(managers);
   for (ManagerBase* manager : managers) {
@@ -565,27 +591,29 @@ void StateManager::SetSamplerState(u32 sampler, SamplerStateType state, u32 valu
   GetDevice().CallOriginal<void>(set, GetDevice().GetDeviceAddress(), sampler, value);
 }
 
-#define REX_XD3D_RENDER_STATE_SHIMS(NAME)                                                \
-  static u32 D3DDevice_GetRenderState_##NAME##_shim(u32 device) {                        \
-    return EnterShim(device).GetStateManager().GetRenderState(RenderStateType::k##NAME); \
-  }                                                                                      \
-  REX_XD3D_SHIM(D3DDevice_GetRenderState_##NAME)                                         \
-  static void D3DDevice_SetRenderState_##NAME##_shim(u32 device, u32 value) {            \
-    EnterShim(device).GetStateManager().SetRenderState(RenderStateType::k##NAME, value); \
-  }                                                                                      \
+#define REX_XD3D_RENDER_STATE_SHIMS(NAME)                                     \
+  static u32 D3DDevice_GetRenderState_##NAME##_shim(u32 device) {             \
+    return ShimAccess::GetInstance<StateManager>(EnterShim(device))           \
+        .GetRenderState(RenderStateType::k##NAME);                            \
+  }                                                                           \
+  REX_XD3D_SHIM(D3DDevice_GetRenderState_##NAME)                              \
+  static void D3DDevice_SetRenderState_##NAME##_shim(u32 device, u32 value) { \
+    ShimAccess::GetInstance<StateManager>(EnterShim(device))                  \
+        .SetRenderState(RenderStateType::k##NAME, value);                     \
+  }                                                                           \
   REX_XD3D_SHIM(D3DDevice_SetRenderState_##NAME)
 REX_DETAIL_XD3D_RENDER_STATES(REX_XD3D_RENDER_STATE_SHIMS)
 #undef REX_XD3D_RENDER_STATE_SHIMS
 
 #define REX_XD3D_SAMPLER_STATE_SHIMS(NAME)                                                  \
   static u32 D3DDevice_GetSamplerState_##NAME##_shim(u32 device, u32 sampler) {             \
-    return EnterShim(device).GetStateManager().GetSamplerState(sampler,                     \
-                                                               SamplerStateType::k##NAME);  \
+    return ShimAccess::GetInstance<StateManager>(EnterShim(device))                         \
+        .GetSamplerState(sampler, SamplerStateType::k##NAME);                               \
   }                                                                                         \
   REX_XD3D_SHIM(D3DDevice_GetSamplerState_##NAME)                                           \
   static void D3DDevice_SetSamplerState_##NAME##_shim(u32 device, u32 sampler, u32 value) { \
-    EnterShim(device).GetStateManager().SetSamplerState(sampler, SamplerStateType::k##NAME, \
-                                                        value);                             \
+    ShimAccess::GetInstance<StateManager>(EnterShim(device))                                \
+        .SetSamplerState(sampler, SamplerStateType::k##NAME, value);                        \
   }                                                                                         \
   REX_XD3D_SHIM(D3DDevice_SetSamplerState_##NAME)
 REX_DETAIL_XD3D_SAMPLER_STATES(REX_XD3D_SAMPLER_STATE_SHIMS)

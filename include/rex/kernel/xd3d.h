@@ -767,6 +767,8 @@ class REX_KERNEL_API Device : public IInterface {
   [[nodiscard]] Result<void> SetGlobalDevice(u32 address) const;
 
  private:
+  friend struct ShimAccess;
+
   Device& GetDevice() { return *this; }
   template <typename T>
   T* TranslateDeviceMember(u32 offset) const {
@@ -789,6 +791,14 @@ class REX_KERNEL_API Device : public IInterface {
   std::unique_ptr<ShaderManager> shader_;
   std::unique_ptr<QueryManager> query_;
   std::unique_ptr<PresentManager> present_;
+  // What the getters return, for the shims. Null while no title is loaded.
+  std::atomic<StateManager*> attached_state_{nullptr};
+  std::atomic<DrawManager*> attached_draw_{nullptr};
+  std::atomic<TextureManager*> attached_texture_{nullptr};
+  std::atomic<BufferManager*> attached_buffer_{nullptr};
+  std::atomic<ShaderManager*> attached_shader_{nullptr};
+  std::atomic<QueryManager*> attached_query_{nullptr};
+  std::atomic<PresentManager*> attached_present_{nullptr};
   std::array<PPCFunc*, shim::kRegistry.size()> originals_{};
   std::array<std::atomic<bool>, shim::kRegistry.size()> reported_{};
   std::array<bool, shim::kRegistry.size()> missing_from_title_{};
