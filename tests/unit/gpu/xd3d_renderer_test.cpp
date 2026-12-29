@@ -10198,3 +10198,475 @@ REX_TEST_CASE("XD3D draws after a new attach sample the textures that the title 
   device.GetStateManager().SetTexture(0, title.address, 0);
   CHECK(CountPixels(device, draw) == kTargetPixels);
 }
+
+REX_TEST_CASE("XD3D draws of one frame have the state of the registers that the title writes last",
+              "[gpu]") {
+  using Registers = kernel_xd3d::DeviceRegisters;
+  using State = xd3d::DrawCallState;
+  struct RegisterChange {
+    void (*write)(Registers&);
+    bool (*is_applied)(const State&);
+  };
+  constexpr std::array<RegisterChange, 8> kChanges{
+      {{.write = [](Registers& registers) { registers.color_mask = 3; },
+        .is_applied = [](const State& state) { return state.blend[0].write_mask == 3; }},
+       {.write =
+            [](Registers& registers) {
+              rex::xenos::reg::RB_BLENDCONTROL control{};
+              control.color_destblend = rex::xenos::BlendFactor::kOne;
+              registers.blend_control0 = control.value;
+            },
+        .is_applied =
+            [](const State& state) {
+              return state.blend[0].destination == rex::xenos::BlendFactor::kOne;
+            }},
+       {.write = [](Registers& registers) { registers.blend_factor[2] = 0.25f; },
+        .is_applied = [](const State& state) { return state.blend_factor[2] == 0.25f; }},
+       {.write =
+            [](Registers& registers) {
+              rex::xenos::reg::RB_DEPTHCONTROL control{};
+              control.zfunc = rex::xenos::CompareFunction::kGreater;
+              registers.depth_control = control.value;
+            },
+        .is_applied =
+            [](const State& state) {
+              return state.depth_function == rex::xenos::CompareFunction::kGreater;
+            }},
+       {.write = [](Registers& registers) { registers.alpha_ref = 0.5f; },
+        .is_applied = [](const State& state) { return state.alpha_reference == 0.5f; }},
+       {.write =
+            [](Registers& registers) {
+              rex::xenos::reg::RB_COLORCONTROL control{};
+              control.alpha_test_enable = 1;
+              registers.color_control = control.value;
+            },
+        .is_applied = [](const State& state) { return state.alpha_test; }},
+       {.write =
+            [](Registers& registers) {
+              rex::xenos::reg::PA_CL_CLIP_CNTL control{};
+              control.clip_disable = 1;
+              registers.clip_control = control.value;
+            },
+        .is_applied = [](const State& state) { return state.depth_clamp; }},
+       {.write =
+            [](Registers& registers) {
+              rex::xenos::reg::PA_SU_SC_MODE_CNTL control{};
+              control.cull_back = 1;
+              registers.mode_control = control.value;
+            },
+        .is_applied = [](const State& state) { return state.cull_back; }}}};
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  State drawn{};
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    drawn = draw.state;
+    device.draw_manager->DrawBase(draw);
+  };
+
+  Registers& title_registers = *device.GetRegisters();
+  for (const RegisterChange& change : kChanges) {
+    INFO("change " << &change - kChanges.data());
+    const Registers original = title_registers;
+    DrawWholeTarget(device);
+    CHECK_FALSE(change.is_applied(drawn));
+    change.write(title_registers);
+    DrawWholeTarget(device);
+    CHECK(change.is_applied(drawn));
+    title_registers = original;
+    DrawWholeTarget(device);
+    CHECK_FALSE(change.is_applied(drawn));
+  }
+}
+
+REX_TEST_CASE("XD3D draws of one frame use the viewport and the scissor that the title sets last",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const auto set_scissor_width = [&states](rex::u32 width) {
+    kernel_xd3d::Rect rect{};
+    rect.right = static_cast<rex::i32>(width);
+    rect.bottom = static_cast<rex::i32>(kHeight);
+    states.SetScissorRect(rex::memory::MappedPtr<const kernel_xd3d::Rect>::FromHost(&rect));
+  };
+  constexpr auto kScissorState = kernel_xd3d::RenderStateType::kScissorTestEnable;
+
+  CHECK(CountPixels(device, [&] {
+          DrawWholeTarget(device);
+          SetTitleViewport(device, 0, 0, kWidth / 2, kHeight);
+          DrawWholeTarget(device);
+          DrawWholeTarget(device);
+          SetTitleViewport(device, 0, 0, kWidth, kHeight);
+          DrawWholeTarget(device);
+          SetTitleViewport(device, 0, 0, 0, kHeight);
+          DrawWholeTarget(device);
+          SetTitleViewport(device, 0, 0, kWidth, kHeight);
+          DrawWholeTarget(device);
+          set_scissor_width(kWidth / 8);
+          DrawWholeTarget(device);
+          states.SetRenderState(kScissorState, 1);
+          DrawWholeTarget(device);
+          set_scissor_width(kWidth / 4);
+          DrawWholeTarget(device);
+          states.SetRenderState(kScissorState, 0);
+          DrawWholeTarget(device);
+        }) == 6 * kTargetPixels + kTargetPixels / 8 + kTargetPixels / 4);
+}
+
+REX_TEST_CASE(
+    "an override that changes one XD3D draw leaves the other draws of the frame as they are",
+    "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  constexpr int kChangedDraw = 1;
+  constexpr int kSkippedDraw = 3;
+  int index = 0;
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    CHECK(draw.state.viewport.scissor_right == static_cast<rex::i32>(kWidth));
+    if (index == kChangedDraw) {
+      draw.state.viewport.scissor_right = static_cast<rex::i32>(kWidth / 4);
+    }
+    if (index != kSkippedDraw) {
+      device.draw_manager->DrawBase(draw);
+    }
+  };
+
+  const rex::u64 pixels = CountPixels(device, [&] {
+    for (index = 0; index < 6; ++index) {
+      const bool drawn =
+          DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip);
+      CHECK(drawn == (index != kSkippedDraw));
+    }
+  });
+  CHECK(pixels == 4 * kTargetPixels + kTargetPixels / 4);
+}
+
+REX_TEST_CASE("an XD3D draw keeps its state when its override draws with another viewport",
+              "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  bool inner = false;
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    if (!inner) {
+      inner = true;
+      SetTitleViewport(device, 0, 0, kWidth / 2, kHeight);
+      DrawWholeTarget(device);
+      SetTitleViewport(device, 0, 0, kWidth, kHeight);
+      inner = false;
+      CHECK(draw.state.viewport.width == static_cast<rex::f32>(kWidth));
+    }
+    device.draw_manager->DrawBase(draw);
+  };
+
+  CHECK(CountPixels(device, [&] {
+          DrawWholeTarget(device);
+          DrawWholeTarget(device);
+        }) == 3 * kTargetPixels);
+}
+
+REX_TEST_CASE("XD3D draws of one frame test the depth of the last clear and the bound depth target",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 depth = states.GetDepthStencilSurface();
+  const auto clear_depth = [&device](rex::f64 z) {
+    device.GetDrawManager().Clear(0, {}, kClearDepth, 0, z, 0, 0);
+  };
+  clear_depth(1.0);
+
+  CHECK(CountPixels(device, [&] {
+          DrawWholeTarget(device);
+          clear_depth(0.0);
+          DrawWholeTarget(device);
+          states.SetDepthStencilSurface(0);
+          DrawWholeTarget(device);
+          DrawWholeTarget(device);
+          states.SetDepthStencilSurface(depth);
+          DrawWholeTarget(device);
+          clear_depth(1.0);
+          DrawWholeTarget(device);
+        }) == 4 * kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D target that is set again is the texture that GetHostTexture returns then",
+              "[gpu]") {
+  OverrideTextureRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  OverrideTextureManager& textures = *device.texture_manager;
+  xd3d::StateManager& states = device.GetStateManager();
+
+  SECTION("a color target") {
+    PrepareDraws(device);
+    rex::xenos::reg::RB_BLENDCONTROL blend{};
+    blend.color_srcblend = rex::xenos::BlendFactor::kOne;
+    blend.alpha_srcblend = rex::xenos::BlendFactor::kOne;
+    device.GetRegisters()->blend_control0 = blend.value;
+    const rex::u32 surface = CreateSurfaceOf(device, kWidth, kHeight);
+    ClearSurface(device, surface, 0xFF000000);
+    xd3d::HostTexture* const original = textures.GetHostTexture(surface);
+    REQUIRE(original);
+    textures.replacement =
+        textures.CreateHostTexture("replaced target", {.width = kWidth,
+                                                       .height = kHeight,
+                                                       .format = xd3d::HostFormat::kRGBA8,
+                                                       .render_target = true,
+                                                       .title_width = kWidth,
+                                                       .title_height = kHeight});
+    REQUIRE(textures.replacement);
+    textures.ClearTexture(*textures.replacement, {0.0f, 0.0f, 0.0f, 1.0f});
+    const auto draw = [&](bool replaced) {
+      textures.replaced_address = replaced ? surface : 0;
+      states.SetRenderTarget(0, surface);
+      DrawWholeTarget(device);
+    };
+    xd3d::HostTexture* last_target = nullptr;
+    SECTION("the replacement after the surface") {
+      draw(false);
+      draw(true);
+      last_target = textures.replacement;
+    }
+    SECTION("the surface after the replacement") {
+      draw(true);
+      draw(false);
+      last_target = original;
+    }
+    REQUIRE(last_target);
+    SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+    BindTarget(device);
+    states.SetHostTexture(0, last_target);
+    const rex::u64 pixels = CountTargetPixels(device);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("a depth target") {
+    PrepareDepthDraws(device);
+    const rex::u32 far_depth = states.GetDepthStencilSurface();
+    const rex::u32 near_depth = textures.CreateSurface(kWidth, kHeight, kDepthFormat, 0, 0);
+    REQUIRE(near_depth != 0);
+    const auto clear_depth = [&](rex::u32 surface, rex::f64 z) {
+      states.SetDepthStencilSurface(surface);
+      device.GetDrawManager().Clear(0, {}, kClearDepth, 0, z, 0, 0);
+    };
+    clear_depth(near_depth, 0.0);
+    clear_depth(far_depth, 1.0);
+    textures.replacement = textures.GetHostTexture(near_depth);
+    REQUIRE(textures.replacement);
+    const auto draw = [&](bool replaced) {
+      textures.replaced_address = replaced ? far_depth : 0;
+      states.SetDepthStencilSurface(far_depth);
+      DrawWholeTarget(device);
+    };
+    CHECK(CountPixels(device, [&] {
+            draw(false);
+            draw(true);
+            draw(false);
+          }) == 2 * kTargetPixels);
+  }
+}
+
+REX_TEST_CASE("XD3D draws that differ only in the stride of a stream keep the stencil reference",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  constexpr rex::u32 kClearStencil = 0x20;
+  constexpr rex::u32 kReference = 5;
+  constexpr rex::u32 kPositionSize = 2 * sizeof(rex::be_f32);
+  device.GetDrawManager().Clear(0, {}, kClearDepth | kClearStencil, 0, 1.0, kReference, 0);
+  rex::xenos::reg::RB_DEPTHCONTROL control{};
+  control.stencil_enable = 1;
+  control.stencilfunc = rex::xenos::CompareFunction::kEqual;
+  device.GetRegisters()->depth_control = control.value;
+  rex::xenos::reg::RB_STENCILREFMASK masks{};
+  masks.stencilref = kReference;
+  masks.stencilmask = 0xFF;
+  device.GetRegisters()->stencil_ref_mask = masks.value;
+
+  // The strip has a stride of 8 at the start and a stride of 16 after it.
+  constexpr rex::u32 kWideOffset = 4 * kPositionSize;
+  std::array<rex::be_f32, 24> positions{};
+  for (size_t i = 0; i < 4; ++i) {
+    for (size_t axis = 0; axis < 2; ++axis) {
+      positions[2 * i + axis] = kTargetStrip[2 * i + axis];
+      positions[8 + 4 * i + axis] = kTargetStrip[2 * i + axis];
+    }
+  }
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  const rex::u32 vertices = buffers.CreateVertexBuffer(sizeof(positions), 0, 0);
+  REQUIRE(vertices != 0);
+  std::ranges::copy(positions, device.GetMemory().GetView().TranslateVirtual<rex::be_f32*>(
+                                   buffers.LockVertexBuffer(vertices, 0, 0, 0)));
+  buffers.UnlockVertexBuffer(vertices);
+  xd3d::StateManager& states = device.GetStateManager();
+
+  CHECK(CountPixels(device, [&] {
+          states.SetStreamSource(0, vertices, 0, kPositionSize, 0);
+          DrawStrip(device);
+          states.SetStreamSource(0, vertices, kWideOffset, 2 * kPositionSize, 0);
+          DrawStrip(device);
+          states.SetStreamSource(0, vertices, 0, kPositionSize, 0);
+          DrawStrip(device);
+        }) == 3 * kTargetPixels);
+}
+
+REX_TEST_CASE("XD3D draws of one frame keep their viewport around a full screen pass", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::HostTexture* const pass_target =
+      device.GetTextureManager().GetHostTexture(CreateSurfaceOf(device, kWidth, kHeight));
+  REQUIRE(pass_target);
+  const std::array<rex::f32, 4> constants{0.5f, 0.5f, 0.5f, 0.5f};
+  xd3d::FullscreenPass pass;
+  pass.pixel = GetDrawShaders().GetPixelShader();
+  pass.vertex = GetDrawShaders().GetFullscreenVertexShader();
+  pass.target = pass_target;
+  pass.constants = std::as_bytes(std::span(constants));
+  SetTitleViewport(device, 0, 0, kWidth / 2, kHeight);
+  const auto draw_with_pass = [&] {
+    DrawWholeTarget(device);
+    CHECK(device.GetDrawManager().DrawFullscreenPass(pass));
+  };
+
+  // The query can count the pixels of the pass.
+  const rex::u64 first_pixels = CountPixels(device, draw_with_pass);
+  CHECK(CountPixels(device, [&] {
+          draw_with_pass();
+          DrawWholeTarget(device);
+        }) == first_pixels + kTargetPixels / 2);
+}
+
+REX_TEST_CASE("XD3D draws of one frame use the shader that the project replaced last", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const xd3d::ShaderBytecode pixel = GetDrawShaders().GetPixelShader();
+  const rex::u64 hash = rex::HashXXH3(kD3D12 ? pixel.d3d12 : pixel.vulkan);
+
+  CHECK(CountPixels(device, [&] {
+          DrawWholeTarget(device);
+          device.GetShaderManager().ReplaceShader(hash, GetDrawShaders().GetNegativeTexelShader());
+          DrawWholeTarget(device);
+          device.GetShaderManager().ReplaceShader(hash, pixel);
+          DrawWholeTarget(device);
+        }) == 2 * kTargetPixels);
+}
+
+REX_TEST_CASE("XD3D draws of one frame use the shader that the title registers last at an address",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  constexpr rex::u32 kHeaderBytes = 40;
+  constexpr rex::u32 kVirtualSize = 0x30;
+  constexpr rex::u32 kPhysicalSize = 0x10;
+  constexpr rex::u32 kPhysical = 0x800;
+  const rex::Result<rex::u32> shader =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(shader);
+  xd3d::ShaderManager& shaders = device.GetShaderManager();
+  const auto register_shader = [&](rex::u8 value) {
+    std::array<rex::u8, kVirtualSize + kPhysicalSize> container{};
+    const std::array<rex::be_u32, 3> words{0x102A1100, kVirtualSize, kPhysicalSize};
+    std::memcpy(container.data(), words.data(), sizeof(words));
+    std::ranges::fill(std::span(container).subspan(kVirtualSize), value);
+    const rex::kernel::MemoryView view = device.GetMemory().GetView();
+    std::memcpy(view.TranslateVirtual(*shader + kHeaderBytes), container.data(), kVirtualSize);
+    std::memcpy(view.TranslateVirtual(*shader + kPhysical), container.data() + kVirtualSize,
+                kPhysicalSize);
+    shaders.RegisterPixelShader(*shader, *shader + kPhysical);
+    const rex::Result<rex::u64> hash = rex::xenos::GetShaderHash(container);
+    REQUIRE(hash);
+    return *hash;
+  };
+  constexpr rex::u8 kDiscarding = 1;
+  constexpr rex::u8 kCovering = 2;
+  shaders.ReplaceShader(register_shader(kDiscarding), GetDrawShaders().GetNegativeTexelShader());
+  shaders.ReplaceShader(register_shader(kCovering), GetDrawShaders().GetPixelShader());
+  device.GetStateManager().SetPixelShader(*shader);
+
+  CHECK(CountPixels(device, [&] {
+          DrawWholeTarget(device);
+          register_shader(kDiscarding);
+          DrawWholeTarget(device);
+          register_shader(kCovering);
+          DrawWholeTarget(device);
+        }) == 2 * kTargetPixels);
+}
+
+REX_TEST_CASE("XD3D draws of one frame use the vertex declaration that the title sets last",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  constexpr rex::u32 kPositionSize = 2 * sizeof(rex::be_f32);
+  std::array<rex::be_f32, 16> positions{};
+  for (size_t i = 0; i < 4; ++i) {
+    for (size_t axis = 0; axis < 2; ++axis) {
+      positions[4 * i + axis] = kTargetStrip[2 * i + axis];
+      positions[4 * i + 2 + axis] = kLeftStrip[2 * i + axis];
+    }
+  }
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  const rex::u32 vertices = buffers.CreateVertexBuffer(sizeof(positions), 0, 0);
+  REQUIRE(vertices != 0);
+  std::ranges::copy(positions, device.GetMemory().GetView().TranslateVirtual<rex::be_f32*>(
+                                   buffers.LockVertexBuffer(vertices, 0, 0, 0)));
+  buffers.UnlockVertexBuffer(vertices);
+  xd3d::StateManager& states = device.GetStateManager();
+  states.SetStreamSource(0, vertices, 0, 2 * kPositionSize, 0);
+  const rex::u32 first = states.GetVertexDeclaration();
+  const std::array<kernel_xd3d::VertexElement, 2> elements{
+      {{.stream = 0,
+        .offset = kPositionSize,
+        .type = static_cast<rex::u32>(rex::xenos::VertexFormat::k_32_32_FLOAT),
+        .method = 0,
+        .usage = 0,
+        .usage_index = 0,
+        .padding = 0},
+       {.stream = 0xFF,
+        .offset = 0,
+        .type = 0,
+        .method = 0,
+        .usage = 0,
+        .usage_index = 0,
+        .padding = 0}}};
+  const rex::u32 second = device.GetShaderManager().CreateVertexDeclaration(
+      rex::memory::MappedPtr<const kernel_xd3d::VertexElement>::FromHost(elements.data()));
+  REQUIRE(second != 0);
+
+  CHECK(CountPixels(device, [&] {
+          DrawStrip(device);
+          states.SetVertexDeclaration(second);
+          DrawStrip(device);
+          states.SetVertexDeclaration(first);
+          DrawStrip(device);
+        }) == 2 * kTargetPixels + kTargetPixels / 2);
+}
