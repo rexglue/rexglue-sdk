@@ -904,6 +904,20 @@ class ForwardingRenderDevice final : public xd3d::RenderDevice {
   ForwardingRenderDevice() { SetTextureManager(std::make_unique<ForwardingTextureManager>(*this)); }
 };
 
+// Returns the texture a test gives for one address without a call of the renderer.
+class OverrideTextureManager final : public xd3d::TextureManager {
+ public:
+  using TextureManager::TextureManager;
+
+  rex::u32 replaced_address = 0;
+  xd3d::HostTexture* replacement = nullptr;
+
+  xd3d::HostTexture* GetHostTexture(rex::u32 address) override {
+    return address != 0 && address == replaced_address ? replacement
+                                                       : TextureManager::GetHostTexture(address);
+  }
+};
+
 // Runs the function a test gives in place of each draw.
 class OverrideDrawManager final : public xd3d::DrawManager {
  public:
@@ -945,6 +959,21 @@ class OverrideDrawRenderDevice final : public xd3d::RenderDevice {
     SetDrawManager(std::move(manager));
   }
 
+  OverrideDrawManager* draw_manager = nullptr;
+};
+
+class OverrideTextureRenderDevice final : public xd3d::RenderDevice {
+ public:
+  OverrideTextureRenderDevice() {
+    auto textures = std::make_unique<OverrideTextureManager>(*this);
+    texture_manager = textures.get();
+    SetTextureManager(std::move(textures));
+    auto draws = std::make_unique<OverrideDrawManager>(*this);
+    draw_manager = draws.get();
+    SetDrawManager(std::move(draws));
+  }
+
+  OverrideTextureManager* texture_manager = nullptr;
   OverrideDrawManager* draw_manager = nullptr;
 };
 
@@ -7439,6 +7468,30 @@ REX_TEST_CASE("an XD3D host texture has the swizzle of the title header that ret
   CHECK(index == second_index);
 }
 
+REX_TEST_CASE("an XD3D texture stage follows two title headers of one texture that alternate",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const rex::u32 texels = AllocateTitleTexels(device, 160);
+  const TitleTexture first = CreateTitleTexture(device, texels);
+  const TitleTexture second = CreateTitleTexture(device, texels);
+  constexpr rex::u32 kZeroColors = 4 | (4 << 3) | (4 << 6) | (4 << 9);
+  ChangeHeader(second, [](rex::xenos::TextureFetch& fetch) { fetch.swizzle = kZeroColors; });
+  REQUIRE(textures.GetHostTexture(first.address) == textures.GetHostTexture(second.address));
+
+  for (int i = 0; i < 2; ++i) {
+    rex::u64 pixels = CountTexturePixels(device, first);
+    CHECK(pixels == kTargetPixels);
+    pixels = CountTexturePixels(device, second);
+    CHECK(pixels == 0);
+  }
+}
+
 REX_TEST_CASE("two XD3D texture stages sample one texture with two swizzles", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
@@ -8566,6 +8619,126 @@ void ChangeFetchConstant(xd3d::RenderDevice& device, rex::u32 slot, const Change
   auto fetch = std::bit_cast<rex::xenos::TextureFetch>(host);
   change(fetch);
   std::ranges::copy(std::bit_cast<std::array<rex::u32, 6>>(fetch), words);
+}
+
+REX_TEST_CASE("an XD3D texture that is set again keeps the sampler state in its fetch constant",
+              "[gpu]") {
+  using rex::xenos::TextureFetch;
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const TitleTexture title = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+  const auto read_words = [&device] {
+    std::array<rex::u32, 6> words{};
+    std::ranges::copy(device.GetConstants()->texture_fetch[0], words.begin());
+    return words;
+  };
+  const auto change_sampler = [](TextureFetch& fetch) {
+    fetch.clamp_x = rex::xenos::ClampMode::kClampToEdge;
+    fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
+    fetch.lod_bias = -32;
+    fetch.border_color = rex::xenos::BorderColor::k_ABGR_White;
+  };
+  constexpr rex::u32 kZeroColors = 4 | (4 << 3) | (4 << 6) | (4 << 9);
+  device.GetStateManager().SetTexture(0, title.address, 0);
+  auto expected = std::bit_cast<TextureFetch>(read_words());
+  change_sampler(expected);
+
+  ChangeFetchConstant(device, 0, [&change_sampler](TextureFetch& fetch) {
+    change_sampler(fetch);
+    fetch.pitch = 0;
+    fetch.base_address = 0;
+    fetch.size_2d.width = 0;
+    fetch.swizzle = 0;
+    fetch.mip_max_level = 1;
+    fetch.mip_address = 1;
+  });
+  device.GetStateManager().SetTexture(0, title.address, 0);
+  CHECK(read_words() == std::bit_cast<std::array<rex::u32, 6>>(expected));
+
+  ChangeHeader(title, [](TextureFetch& fetch) { fetch.swizzle = kZeroColors; });
+  expected.swizzle = kZeroColors;
+  device.GetStateManager().SetTexture(0, title.address, 0);
+  CHECK(read_words() == std::bit_cast<std::array<rex::u32, 6>>(expected));
+}
+
+REX_TEST_CASE(
+    "an XD3D texture stage samples the texture that an override of GetHostTexture returns",
+    "[gpu]") {
+  OverrideTextureRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const xd3d::StateManager& states = device.GetStateManager();
+  OverrideTextureManager& textures = *device.texture_manager;
+  const TitleTexture title = CreateTitleTexture(device, AllocateTitleTexels(device, 160));
+  const auto set_swizzle = [&title](rex::u32 swizzle) {
+    ChangeHeader(title, [swizzle](rex::xenos::TextureFetch& fetch) { fetch.swizzle = swizzle; });
+  };
+  constexpr rex::u32 kColors = kColorSwizzle >> 18;
+  constexpr rex::u32 kZeroColors = 4 | (4 << 3) | (4 << 6) | (4 << 9);
+  rex::u64 pixels = CountTexturePixels(device, title);
+  CHECK(pixels == kTargetPixels);
+  textures.replacement = states.GetHostTexture(0);
+  REQUIRE(textures.replacement);
+  textures.replaced_address = title.address;
+
+  SECTION("the texture of the header without a read of the header") {
+    const auto get_index = [&textures] {
+      return textures.GetTextureIndex(*textures.replacement, xd3d::TextureDimension::k2D);
+    };
+    const rex::u32 first_index = get_index();
+    set_swizzle(kZeroColors);
+    pixels = CountTexturePixels(device, title);
+    CHECK(pixels == 0);
+    rex::u32 index = get_index();
+    CHECK(index != first_index);
+    set_swizzle(kColors);
+    pixels = CountTexturePixels(device, title);
+    CHECK(pixels == kTargetPixels);
+    index = get_index();
+    CHECK(index == first_index);
+  }
+  SECTION("the texture of the header after a change to another base format") {
+    using rex::xenos::TextureFormat;
+    TextureFormat format{};
+    device.draw_manager->fill_constants = [&format](std::span<std::byte> constants) {
+      format = ReadTextureFetch(constants, 0).format;
+    };
+    ChangeHeader(title,
+                 [](rex::xenos::TextureFetch& fetch) { fetch.format = TextureFormat::k_5_6_5; });
+    pixels = CountTexturePixels(device, title);
+    CHECK(pixels == kTargetPixels);
+    CHECK(format == TextureFormat::k_8_8_8_8);
+  }
+  SECTION("a texture of another header") {
+    const TitleTexture other = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+    textures.replacement = textures.GetHostTexture(other.address);
+    REQUIRE(textures.replacement);
+    pixels = CountTexturePixels(device, title);
+    CHECK(pixels == 0);
+    CHECK(states.GetHostTexture(0) == textures.replacement);
+  }
+  SECTION("a texture of the project, which keeps its component order") {
+    textures.replacement = CreateProjectTexture(device, 255);
+    set_swizzle(kZeroColors);
+    pixels = CountTexturePixels(device, title);
+    CHECK(pixels == kTargetPixels);
+    CHECK(states.GetHostTexture(0) == textures.replacement);
+  }
+  SECTION("no texture") {
+    textures.replacement = nullptr;
+    pixels = CountTexturePixels(device, title);
+    CHECK(pixels == 0);
+    CHECK_FALSE(states.GetHostTexture(0));
+    textures.replaced_address = 0;
+    pixels = CountTexturePixels(device, title);
+    CHECK(pixels == kTargetPixels);
+  }
 }
 
 struct SlotConstants {
