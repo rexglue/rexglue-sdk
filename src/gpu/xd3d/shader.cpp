@@ -518,20 +518,16 @@ void ShaderManager::Impl::ReadTitleDeclaration(u32 address) const {
   }
   std::array<kernel::xd3d::VertexElement, kMaxElements> elements;
   std::memcpy(elements.data(), bytes->data(), bytes->size());
-  const std::span<kernel::xd3d::VertexElement> used(elements.data(), *count);
-  for (kernel::xd3d::VertexElement& element : used) {
-    element.padding = 0;
-  }
   // The title can load another declaration to the same memory.
+  const u64 elements_hash =
+      HashXXH3(std::span<const u8>(reinterpret_cast<const u8*>(bytes->data()), bytes->size()));
   std::unique_ptr<VertexDeclarationResource>& resource = device.title_declarations[address];
-  const std::span<const std::byte> used_bytes = std::as_bytes(used);
-  if (resource != nullptr &&
-      resource->hash == HashXXH3(std::span<const u8>(reinterpret_cast<const u8*>(used_bytes.data()),
-                                                     used_bytes.size()))) {
+  if (resource != nullptr && resource->title_elements_hash == elements_hash) {
     return;
   }
-  resource =
-      std::make_unique<VertexDeclarationResource>(*GetDeclaration(AddElementDeclaration(used)));
+  resource = std::make_unique<VertexDeclarationResource>(
+      *GetDeclaration(AddElementDeclaration({elements.data(), *count})));
+  resource->title_elements_hash = elements_hash;
   device.texture_generation.fetch_add(1, std::memory_order_relaxed);
 }
 

@@ -183,6 +183,8 @@ struct VertexDeclarationResource {
   std::array<u32, kVertexInputCount> types{};
   std::array<VertexInputLocation, kVertexInputCount> sources{};
   u32 stream_mask = 0;  // bit n for an attribute that reads stream n
+  // Of the element bytes in the memory of the title, for a declaration that the title built.
+  u64 title_elements_hash = 0;
 };
 
 inline constexpr u32 kPipelineKeyVersion = 9;

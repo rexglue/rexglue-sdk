@@ -1802,14 +1802,14 @@ rex::u32 AllocateTitleHeader(xd3d::RenderDevice& device) {
 
 // Writes the header of a declaration as XGSetVertexDeclaration does.
 void WriteTitleDeclaration(xd3d::RenderDevice& device, rex::u32 address,
-                           const kernel_xd3d::VertexElement& element) {
+                           std::span<const kernel_xd3d::VertexElement> elements) {
   constexpr rex::u32 kDeclarationType = 0x100005;
   const rex::kernel::MemoryView view = device.GetMemory().GetView();
   auto* words = view.TranslateVirtual<rex::be_u32*>(address);
   words[0] = kDeclarationType;
   words[1] = 1;
-  words[6] = 1;
-  std::memcpy(&words[13], &element, sizeof(element));
+  words[6] = static_cast<rex::u32>(elements.size());
+  std::memcpy(&words[13], elements.data(), elements.size_bytes());
 }
 
 // Writes the header of a render target as XGSetSurfaceHeader does.
@@ -11151,7 +11151,7 @@ REX_TEST_CASE("XD3D draws of one frame use the vertex declaration that the title
 
 REX_TEST_CASE("XD3D draws read a vertex declaration that the title built in its own memory",
               "[gpu]") {
-  xd3d::RenderDevice device;
+  OverrideDrawRenderDevice device;
   XD3DRendererFixture renderer(device);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
@@ -11182,15 +11182,29 @@ REX_TEST_CASE("XD3D draws read a vertex declaration that the title built in its 
       .usage_index = 0,
       .padding = 0};
   const rex::u32 declaration = AllocateTitleHeader(device);
-  WriteTitleDeclaration(device, declaration, element);
+  WriteTitleDeclaration(device, declaration, std::span(&element, 1));
   states.SetVertexDeclaration(declaration);
   CHECK(CountPixels(device, [&] { DrawStrip(device); }) == kTargetPixels / 2);
 
   // The title loads another declaration to the same memory.
   element.offset = 0;
-  WriteTitleDeclaration(device, declaration, element);
+  WriteTitleDeclaration(device, declaration, std::span(&element, 1));
   states.SetVertexDeclaration(declaration);
   CHECK(CountPixels(device, [&] { DrawStrip(device); }) == kTargetPixels);
+
+  // The element count of the title includes the end element.
+  const std::array<kernel_xd3d::VertexElement, 2> ended{element, GetPositionElements()[1]};
+  WriteTitleDeclaration(device, declaration, ended);
+  states.SetVertexDeclaration(declaration);
+  int calls = 0;
+  device.draw_manager->fill_constants = [&calls](std::span<std::byte>) { ++calls; };
+  DrawStrip(device);
+  DrawStrip(device);
+  CHECK(calls > 0);
+  const int last_calls = calls;
+  states.SetVertexDeclaration(declaration);
+  DrawStrip(device);
+  CHECK(calls == last_calls);
 }
 
 REX_TEST_CASE("XD3D draws of one frame fill the shared constants again only after a change",
