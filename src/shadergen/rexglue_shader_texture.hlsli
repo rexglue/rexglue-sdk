@@ -593,9 +593,9 @@ float4 tfetch2DLinearGrad(uint textureIndex, uint samplerIndex, float2 texCoord,
     float2 weights;
     float4 texels = rexHostLinearCoordinates2D(textureIndex, texCoord, gradientH, gradientV, 0.0, weights);
     Texture2D<float4> source = g_Texture2DDescriptorHeap[textureIndex];
-    SamplerState nearest = g_SamplerDescriptorHeap[samplerIndex];
-    float4 upper = lerp(source.SampleGrad(nearest, texels.xy, gradientH, gradientV), source.SampleGrad(nearest, texels.zy, gradientH, gradientV), weights.x);
-    float4 lower = lerp(source.SampleGrad(nearest, texels.xw, gradientH, gradientV), source.SampleGrad(nearest, texels.zw, gradientH, gradientV), weights.x);
+    SamplerState slotSampler = g_SamplerDescriptorHeap[samplerIndex];
+    float4 upper = lerp(source.SampleGrad(slotSampler, texels.xy, gradientH, gradientV), source.SampleGrad(slotSampler, texels.zy, gradientH, gradientV), weights.x);
+    float4 lower = lerp(source.SampleGrad(slotSampler, texels.xw, gradientH, gradientV), source.SampleGrad(slotSampler, texels.zw, gradientH, gradientV), weights.x);
     return lerp(upper, lower, weights.y);
 }
 
@@ -616,9 +616,9 @@ float4 tfetch2DLinearLevel(uint textureIndex, uint samplerIndex, float2 texCoord
     float2 weights;
     float4 texels = rexHostLinearCoordinates2D(textureIndex, texCoord, gradientH, gradientV, level, weights);
     Texture2D<float4> source = g_Texture2DDescriptorHeap[textureIndex];
-    SamplerState nearest = g_SamplerDescriptorHeap[samplerIndex];
-    float4 upper = lerp(source.SampleLevel(nearest, texels.xy, level), source.SampleLevel(nearest, texels.zy, level), weights.x);
-    float4 lower = lerp(source.SampleLevel(nearest, texels.xw, level), source.SampleLevel(nearest, texels.zw, level), weights.x);
+    SamplerState slotSampler = g_SamplerDescriptorHeap[samplerIndex];
+    float4 upper = lerp(source.SampleLevel(slotSampler, texels.xy, level), source.SampleLevel(slotSampler, texels.zy, level), weights.x);
+    float4 lower = lerp(source.SampleLevel(slotSampler, texels.xw, level), source.SampleLevel(slotSampler, texels.zw, level), weights.x);
     return lerp(upper, lower, weights.y);
 }
 
