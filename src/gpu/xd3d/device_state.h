@@ -183,7 +183,7 @@ struct VertexDeclarationResource {
   u32 stream_mask = 0;  // bit n for an attribute that reads stream n
 };
 
-inline constexpr u32 kPipelineKeyVersion = 8;
+inline constexpr u32 kPipelineKeyVersion = 9;
 
 struct BlendKey {
   bool enable = false;

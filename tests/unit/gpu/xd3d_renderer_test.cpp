@@ -1412,7 +1412,10 @@ std::vector<rex::u8> ReadPipelineList() {
   return *list;
 }
 
-// The bytes of each pipeline key at the end of a pipeline list, in the order of the list.
+constexpr size_t kListRunOffset = 28;
+
+// The bytes of each pipeline key at the end of a pipeline list, in the order of the list. The run
+// of its last use follows each key.
 std::vector<std::vector<rex::u8>> GetListedKeys(const std::vector<rex::u8>& list) {
   constexpr size_t kKeySizeOffset = 8;
   constexpr size_t kKeyCountOffset = 24;
@@ -1421,14 +1424,35 @@ std::vector<std::vector<rex::u8>> GetListedKeys(const std::vector<rex::u8>& list
   rex::u32 key_count = 0;
   std::memcpy(&key_size, list.data() + kKeySizeOffset, sizeof(key_size));
   std::memcpy(&key_count, list.data() + kKeyCountOffset, sizeof(key_count));
-  const size_t keys_size = size_t{key_size} * key_count;
+  const size_t record_size = key_size + sizeof(rex::u32);
+  const size_t keys_size = record_size * key_count;
   REQUIRE(list.size() >= keys_size);
   std::vector<std::vector<rex::u8>> keys;
   auto at = list.end() - static_cast<std::ptrdiff_t>(keys_size);
-  for (rex::u32 i = 0; i < key_count; ++i, at += key_size) {
+  for (rex::u32 i = 0; i < key_count; ++i, at += static_cast<std::ptrdiff_t>(record_size)) {
     keys.emplace_back(at, at + key_size);
   }
   return keys;
+}
+
+// The position of the last run of one key in a pipeline list.
+size_t GetListedRunOffset(const std::vector<rex::u8>& list, size_t index) {
+  const std::vector<std::vector<rex::u8>> keys = GetListedKeys(list);
+  REQUIRE(index < keys.size());
+  const size_t record_size = keys[index].size() + sizeof(rex::u32);
+  return list.size() - (keys.size() - index) * record_size + keys[index].size();
+}
+
+rex::u32 GetListWord(const std::vector<rex::u8>& list, size_t offset) {
+  rex::u32 word = 0;
+  REQUIRE(list.size() >= offset + sizeof(word));
+  std::memcpy(&word, list.data() + offset, sizeof(word));
+  return word;
+}
+
+void SetListWord(std::vector<rex::u8>& list, size_t offset, rex::u32 word) {
+  REQUIRE(list.size() >= offset + sizeof(word));
+  std::memcpy(list.data() + offset, &word, sizeof(word));
 }
 
 // The number of pipelines in the only pipeline list of the cache folder.
@@ -8531,7 +8555,7 @@ REX_TEST_CASE("XD3D UnsetAll binds the automatic surfaces again", "[gpu]") {
   CHECK(GetInfo(device, g_title_device.back_buffer).has_content);
 }
 
-REX_TEST_CASE("the XD3D renderer writes its pipeline list only for a new pipeline", "[gpu]") {
+REX_TEST_CASE("the XD3D renderer saves its pipeline list again at the next start", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
   const DrawTitleImage library;
@@ -8546,7 +8570,9 @@ REX_TEST_CASE("the XD3D renderer writes its pipeline list only for a new pipelin
   PrepareDraws(device);
   CHECK(CountTargetPixels(device) == kTargetPixels);
   renderer.Detach();
-  CHECK(FindPipelineList().empty());
+  CHECK(GetListedKeys(ReadPipelineList()) == GetListedKeys(list));
+  CHECK(GetListWord(ReadPipelineList(), kListRunOffset) == GetListWord(list, kListRunOffset) + 1);
+  std::filesystem::remove(FindPipelineList());
 
   renderer.RequireAttach(library);
   REQUIRE(device.GetShaderManager().PreparePipelines(std::as_bytes(std::span(list))));
@@ -8596,6 +8622,47 @@ REX_TEST_CASE("the XD3D pipeline list keeps the order in which the pipelines wer
   CHECK(extended == keys);
 }
 
+REX_TEST_CASE("an XD3D pipeline that no draw uses for 64 runs leaves the pipeline list", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  const auto draw_mask = [&device](rex::u32 mask) {
+    device.GetRegisters()->color_mask = mask;
+    CHECK(CountTargetPixels(device) == kTargetPixels);
+  };
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  draw_mask(1);
+  draw_mask(2);
+  renderer.Detach();
+  std::vector<rex::u8> list = ReadPipelineList();
+  const std::vector<std::vector<rex::u8>> keys = GetListedKeys(list);
+  REQUIRE(keys.size() == 2);
+  CHECK(GetListWord(list, kListRunOffset) == 1);
+  // The next start is run 101, the last one that keeps a pipeline of run 37.
+  SetListWord(list, kListRunOffset, 100);
+  SetListWord(list, GetListedRunOffset(list, 0), 37);
+  SetListWord(list, GetListedRunOffset(list, 1), 37);
+  REQUIRE(rex::platform::WriteHostFile(FindPipelineList(), list));
+
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  draw_mask(1);
+  renderer.Detach();
+  list = ReadPipelineList();
+  CHECK(GetListedKeys(list) == keys);
+  CHECK(GetListWord(list, kListRunOffset) == 101);
+  CHECK(GetListWord(list, GetListedRunOffset(list, 0)) == 101);
+  CHECK(GetListWord(list, GetListedRunOffset(list, 1)) == 37);
+
+  renderer.RequireAttach(library);
+  renderer.Detach();
+  list = ReadPipelineList();
+  CHECK(GetListedKeys(list) == std::vector<std::vector<rex::u8>>{keys[0]});
+  CHECK(GetListWord(list, kListRunOffset) == 102);
+  CHECK(GetListWord(list, GetListedRunOffset(list, 0)) == 101);
+}
+
 REX_TEST_CASE("the XD3D renderer keeps its pipeline list when the shader cache changes", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
@@ -8613,7 +8680,7 @@ REX_TEST_CASE("the XD3D renderer keeps its pipeline list when the shader cache c
   PrepareDraws(device);
   CHECK(CountTargetPixels(device) == kTargetPixels);
   renderer.Detach();
-  CHECK(FindPipelineList().empty());
+  CHECK(GetListedKeys(ReadPipelineList()) == GetListedKeys(list));
 
   other.image.shader_cache = &GetOtherLayoutCache;
   renderer.RequireAttach(other);

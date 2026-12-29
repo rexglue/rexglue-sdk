@@ -49,6 +49,7 @@ namespace rex::gpu::xd3d {
 namespace {
 
 constexpr u32 kPipelineListMagic = 0x4C504452;
+constexpr u32 kMaxUnusedRuns = 64;
 constexpr auto kSaveInterval = std::chrono::seconds(10);
 constexpr std::chrono::seconds kFirstRetryDelay{1};
 constexpr std::chrono::seconds kLastRetryDelay{64};
@@ -61,8 +62,14 @@ struct PipelineListHeader {
   u32 declaration_count;
   u64 layout_hash;
   u32 key_count;
-  u32 reserved;
+  u32 run;  // raised by each start that reads the list
 };
+
+REX_PACKED_STRUCT(PipelineListKey, {
+  PipelineKey key;
+  u32 last_run = 0;  // the last run in which a draw used the pipeline
+});
+static_assert(sizeof(PipelineListKey) == sizeof(PipelineKey) + sizeof(u32));
 
 struct PipelineListDeclaration {
   u64 hash;
@@ -79,6 +86,7 @@ struct PipelineEntry {
   bool prepared = false;   // in prepared_keys
   bool listed = false;     // in the pipeline list file
   bool used = false;       // by a draw of this run
+  u32 last_run = 0;        // as in PipelineListKey
   bool shader_changed = false;
   bool awaited = false;
   u32 worker = 0;
@@ -108,6 +116,7 @@ struct PipelineData {
   bool list_dirty = false;
   bool cache_dirty = false;
   bool save_requested = false;
+  u32 run = 1;  // as in PipelineListHeader
   std::chrono::steady_clock::time_point last_save;
 
   NRIPtr<nri::PipelineCache> cache;
@@ -329,9 +338,10 @@ PipelineEntry& GetEntry(PipelineData& manager_data, const PipelineKey& key) {
 // Needs the pipeline mutex. The list file holds the pipelines that a draw used.
 const nri::Pipeline* UseEntry(PipelineData& manager_data, PipelineEntry& entry) {
   entry.used = true;
-  if (!entry.listed) {
+  if (!entry.listed || entry.last_run != manager_data.run) {
     manager_data.list_dirty = true;
   }
+  entry.last_run = manager_data.run;
   return entry.pipeline.get();
 }
 
@@ -374,7 +384,7 @@ Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
   }
   const u64 size = sizeof(header) +
                    u64{header.declaration_count} * sizeof(PipelineListDeclaration) +
-                   u64{header.key_count} * sizeof(PipelineKey);
+                   u64{header.key_count} * sizeof(PipelineListKey);
   if (list.size() != size) {
     return Err(ErrorCategory::kFormat, "the pipeline list has the wrong size");
   }
@@ -384,25 +394,39 @@ Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
     std::memcpy(&declaration, at, sizeof(declaration));
     shaders.AddDeclaration(declaration.hash, declaration.types, declaration.sources);
   }
-  std::vector<PipelineKey> keys;
-  keys.reserve(header.key_count);
-  for (u32 i = 0; i < header.key_count; ++i, at += sizeof(PipelineKey)) {
-    PipelineKey key;
-    std::memcpy(&key, at, sizeof(key));
-    NormalizeKey(key);
-    if (shaders.GetDeclaration(key.declaration) != nullptr) {
-      keys.push_back(key);
+  const u32 run = header.run + 1;
+  std::vector<PipelineListKey> listed_keys;
+  listed_keys.reserve(header.key_count);
+  for (u32 i = 0; i < header.key_count; ++i, at += sizeof(PipelineListKey)) {
+    PipelineListKey listed_key;
+    std::memcpy(&listed_key, at, sizeof(listed_key));
+    // Unsigned, a last run above the present one counts as old.
+    if (saved && run - listed_key.last_run > kMaxUnusedRuns) {
+      continue;
+    }
+    NormalizeKey(listed_key.key);
+    if (shaders.GetDeclaration(listed_key.key.declaration) != nullptr) {
+      listed_keys.push_back(listed_key);
     }
   }
   {
     std::lock_guard lock(manager_data.mutex);
-    for (const PipelineKey& key : keys) {
+    if (saved) {
+      manager_data.run = run;
+      manager_data.list_dirty = true;
+    }
+    std::vector<PipelineKey> saved_keys;
+    for (const PipelineListKey& listed_key : listed_keys) {
+      const PipelineKey& key = listed_key.key;
       PipelineEntry& entry = GetEntry(manager_data, key);
       if (saved) {
+        if (!entry.listed || run - listed_key.last_run < run - entry.last_run) {
+          entry.last_run = listed_key.last_run;
+        }
         entry.listed = true;
         if (entry.state == BuildState::kUnbuilt) {
           entry.state = BuildState::kQueued;
-          manager_data.saved_keys.push_back(key);
+          saved_keys.push_back(key);
         }
       } else if (entry.state == BuildState::kUnbuilt || entry.state == BuildState::kQueued) {
         entry.state = BuildState::kQueued;
@@ -412,6 +436,11 @@ Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
         }
       }
     }
+    std::ranges::stable_sort(saved_keys, {}, [&manager_data, run](const PipelineKey& key) {
+      return run - manager_data.entries.at(key).last_run;
+    });
+    manager_data.saved_keys.insert(manager_data.saved_keys.end(), saved_keys.begin(),
+                                   saved_keys.end());
   }
   manager_data.wake.notify_all();
   return Ok();
@@ -419,24 +448,27 @@ Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
 
 template <typename Shaders>
 void WritePipelineList(PipelineData& manager_data, Shaders& shaders) {
-  std::vector<PipelineKey> keys;
+  std::vector<PipelineListKey> listed_keys;
+  u32 run = 0;
   {
     std::lock_guard lock(manager_data.mutex);
     if (!std::exchange(manager_data.list_dirty, false) || manager_data.folder.empty()) {
       return;
     }
-    keys.reserve(manager_data.ordered_entries.size());
+    run = manager_data.run;
+    listed_keys.reserve(manager_data.ordered_entries.size());
     for (PipelineMap::value_type* const ordered : manager_data.ordered_entries) {
       auto& [key, entry] = *ordered;
-      entry.listed = (entry.listed || entry.used) && entry.state != BuildState::kUnbuilt;
+      // A listed pipeline stays when it cannot be built, the shaders of the project can be later.
+      entry.listed = entry.listed || (entry.used && entry.state != BuildState::kUnbuilt);
       if (entry.listed) {
-        keys.push_back(key);
+        listed_keys.push_back({.key = key, .last_run = entry.last_run});
       }
     }
   }
   std::unordered_map<u64, PipelineListDeclaration> declarations;
-  for (const PipelineKey& key : keys) {
-    const u64 hash = key.declaration;
+  for (const PipelineListKey& listed_key : listed_keys) {
+    const u64 hash = listed_key.key.declaration;
     if (declarations.contains(hash)) {
       continue;
     }
@@ -451,8 +483,8 @@ void WritePipelineList(PipelineData& manager_data, Shaders& shaders) {
                                   .key_size = sizeof(PipelineKey),
                                   .declaration_count = static_cast<u32>(declarations.size()),
                                   .layout_hash = manager_data.layout_hash,
-                                  .key_count = static_cast<u32>(keys.size()),
-                                  .reserved = 0};
+                                  .key_count = static_cast<u32>(listed_keys.size()),
+                                  .run = run};
   std::vector<u8> data;
   const auto append = [&data](const void* source, size_t size) {
     const auto* bytes = static_cast<const u8*>(source);
@@ -462,7 +494,7 @@ void WritePipelineList(PipelineData& manager_data, Shaders& shaders) {
   for (const auto& [hash, declaration] : declarations) {
     append(&declaration, sizeof(declaration));
   }
-  append(keys.data(), keys.size() * sizeof(PipelineKey));
+  append(listed_keys.data(), listed_keys.size() * sizeof(PipelineListKey));
   if (const Result<void> written =
           rex::platform::WriteHostFile(GetPipelineListPath(manager_data), data);
       !written) {
@@ -537,6 +569,7 @@ Result<void> ShaderManager::Impl::StartPipelineThreads() {
   {
     std::lock_guard lock(manager_data.mutex);
     manager_data.last_save = std::chrono::steady_clock::now();
+    manager_data.run = 1;
     manager_data.running = true;
   }
 
