@@ -137,10 +137,10 @@ float4 rexHostResult(float4 value, rexTextureFetch fetch)
 float rexHostSwizzled(float4 color, rexTextureFetch fetch, uint component)
 {
     uint source = rexGetTextureSwizzle(fetch, component);
-    if (source < 4u)
-    {
-        return color[source];
-    }
+    if (source == 0u) return color.x;
+    if (source == 1u) return color.y;
+    if (source == 2u) return color.z;
+    if (source == 3u) return color.w;
     return source == 5u ? 1.0 : 0.0;
 }
 
