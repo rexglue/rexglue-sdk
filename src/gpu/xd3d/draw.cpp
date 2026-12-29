@@ -1210,8 +1210,18 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
   return true;
 }
 
-DrawCall::DrawCall(Impl& impl, [[maybe_unused]] const StateManager& states)
-    : state(impl.derived_state), impl_(impl) {
+DrawCall::DrawCall(Impl& impl, [[maybe_unused]] const StateManager& states) : impl_(impl) {
+  // A copy of all bytes without a library call. HasEqualBytes reads the padding of a state too.
+  static_assert(std::is_trivially_copyable_v<DrawCallState>);
+  constexpr size_t kBlock = 128;
+  constexpr size_t kBlocks = sizeof(DrawCallState) / kBlock;
+  auto* const to = reinterpret_cast<std::byte*>(&state);
+  const auto* const from = reinterpret_cast<const std::byte*>(&impl.derived_state);
+  [to, from]<size_t... Index>(std::index_sequence<Index...>) {
+    (__builtin_memcpy_inline(to + Index * kBlock, from + Index * kBlock, kBlock), ...);
+  }(std::make_index_sequence<kBlocks>{});
+  __builtin_memcpy_inline(to + kBlocks * kBlock, from + kBlocks * kBlock,
+                          sizeof(DrawCallState) % kBlock);
   impl.vertex_shader = state.vertex_shader;
   impl.pixel_shader = state.pixel_shader;
 }
