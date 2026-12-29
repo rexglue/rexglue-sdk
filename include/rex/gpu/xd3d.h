@@ -548,6 +548,12 @@ class REX_GPU_XD3D_API BufferManager : public kernel::xd3d::BufferManager {
   std::unique_ptr<Impl> impl_;
 };
 
+/** Counts of the pipelines that were queued since the title was loaded. */
+struct PipelineProgress {
+  u32 built = 0; /**< The pipelines that are built or failed to build. */
+  u32 total = 0; /**< All queued pipelines, from the saved list and from the project. */
+};
+
 /** Shaders, vertex declarations and pipelines. */
 class REX_GPU_XD3D_API ShaderManager : public kernel::xd3d::ShaderManager {
  public:
@@ -592,6 +598,12 @@ class REX_GPU_XD3D_API ShaderManager : public kernel::xd3d::ShaderManager {
    * @param list The bytes of a pipeline list file.
    */
   Result<void> PreparePipelines(std::span<const std::byte> list);
+
+  /**
+   * Returns how many of the queued pipelines are built. The total rises when more pipelines are
+   * queued. Both counts are 0 without a title. Any thread.
+   */
+  PipelineProgress GetPipelineProgress() const;
 
   u32 CreateVertexShader(u32 function) override;
   u32 CreatePixelShader(u32 function) override;

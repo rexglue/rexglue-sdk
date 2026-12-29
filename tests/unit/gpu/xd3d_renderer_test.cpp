@@ -1465,6 +1465,17 @@ rex::u32 CountListedPipelines() {
   return count;
 }
 
+// Returns the progress after no pipeline is left to build, or after 10 seconds.
+xd3d::PipelineProgress WaitForPipelines(const xd3d::ShaderManager& shaders) {
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  xd3d::PipelineProgress progress = shaders.GetPipelineProgress();
+  while (progress.built != progress.total && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(1ms);
+    progress = shaders.GetPipelineProgress();
+  }
+  return progress;
+}
+
 constexpr auto kDepthFormat = static_cast<rex::u32>(rex::xenos::TextureFormat::k_24_8);
 constexpr rex::u32 kClearDepth = 0x10;
 
@@ -8839,6 +8850,44 @@ REX_TEST_CASE("a prepared XD3D pipeline has the user clip planes of its draw sta
   draw_with_plane();
   renderer.Detach();
   CHECK(GetListedKeys(ReadPipelineList()) == keys);
+}
+
+REX_TEST_CASE("the XD3D pipeline progress counts the saved and the prepared pipelines", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  xd3d::ShaderManager& shaders = device.GetShaderManager();
+  CHECK(shaders.GetPipelineProgress().total == 0);
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  for (const rex::u32 mask : {1u, 2u}) {
+    device.GetRegisters()->color_mask = mask;
+    CHECK(CountTargetPixels(device) == kTargetPixels);
+  }
+  renderer.Detach();
+  CHECK(shaders.GetPipelineProgress().built == 0);
+  CHECK(shaders.GetPipelineProgress().total == 0);
+
+  renderer.RequireAttach(library);
+  const xd3d::PipelineProgress saved = WaitForPipelines(shaders);
+  CHECK(saved.total == 2);
+  CHECK(saved.built == 2);
+
+  PrepareDraws(device);
+  const rex::u32 before = WaitForPipelines(shaders).total;
+  xd3d::StateManager& states = device.GetStateManager();
+  const xd3d::HostTexture* target = states.GetHostRenderTarget(0);
+  REQUIRE(target);
+  xd3d::PipelineRequest request;
+  request.state = states.GetDrawState();
+  request.declaration = states.GetVertexDeclaration();
+  request.strides[0] = 2 * sizeof(rex::be_f32);
+  request.render_target_formats[0] = device.GetTextureManager().GetTextureInfo(*target).format;
+  // No pipeline of the list is for lines.
+  request.primitive = rex::xenos::PrimitiveType::kLineStrip;
+  shaders.PreparePipeline(request);
+  CHECK(shaders.GetPipelineProgress().total == before + 1);
+  CHECK(WaitForPipelines(shaders).built == before + 1);
 }
 
 REX_TEST_CASE("an unfinished XD3D occlusion query returns one sample", "[gpu]") {

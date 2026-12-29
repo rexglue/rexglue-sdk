@@ -132,6 +132,7 @@ An override can call the function of its base class to keep the original behavio
 | Change the vertices that the game passes with a draw, such as those of `DrawVerticesUP` | `DrawManager::Draw`. Change the vertices that `draw.GetVertices` returns, which are in the byte order of the game, then call the function of the base class. |
 | Replace a shader of the game in every draw | `ShaderManager::ReplaceShader` with a [replacement shader](../reference/shader-layout.md#replacement-shaders). Call it before the game creates the shader. |
 | Draw with a pixel shader of your own | `ShaderManager::CreateHostShader` once with a [replacement shader](../reference/shader-layout.md#replacement-shaders), then `DrawManager::Draw`. Set `draw.state.pixel_shader` to the hash that `ShaderManager::GetShaderHash` returns for the shader, then call the function of the base class. |
+| Show the progress of the pipelines that are built in the background, for example on a loading screen | `ShaderManager::GetPipelineProgress`. The work is finished when `built` equals `total`. |
 | Skip a draw | `DrawManager::Draw`. Return without a call to the function of the base class. |
 | Fill constants that you added to the [shader layout](../reference/shader-layout.md#shared-constants) | `DrawManager::FillSharedConstants`. Call `DrawManager::MarkSharedConstantsDirty` when a value that this function reads changes, such as a setting of your own. |
 | Draw a full screen effect | `DrawManager::DrawFullscreenPass` with a [full screen shader](../reference/shader-layout.md#full-screen-shaders) |

@@ -50,6 +50,7 @@ namespace {
 
 constexpr u32 kPipelineListMagic = 0x4C504452;
 constexpr u32 kMaxUnusedRuns = 64;
+constexpr u64 kQueuedPipeline = u64{1} << 32;  // in pipeline_progress
 constexpr auto kSaveInterval = std::chrono::seconds(10);
 constexpr std::chrono::seconds kFirstRetryDelay{1};
 constexpr std::chrono::seconds kLastRetryDelay{64};
@@ -87,6 +88,7 @@ struct PipelineEntry {
   bool listed = false;     // in the pipeline list file
   bool used = false;       // by a draw of this run
   u32 last_run = 0;        // as in PipelineListKey
+  bool pending = false;    // in the total of pipeline_progress and not in its built count
   bool shader_changed = false;
   bool awaited = false;
   u32 worker = 0;
@@ -323,6 +325,9 @@ void BuildEntry(HostDevice& host, Shaders& shaders, PipelineData& manager_data,
     entry.state = host.IsLost() ? BuildState::kQueued : BuildState::kUnbuilt;
   }
   entry.pipeline = std::move(pipeline);
+  if (std::exchange(entry.pending, false)) {
+    shaders.pipeline_progress.fetch_add(1, std::memory_order_relaxed);
+  }
   manager_data.built.notify_all();
 }
 
@@ -346,8 +351,18 @@ const nri::Pipeline* UseEntry(PipelineData& manager_data, PipelineEntry& entry) 
 }
 
 // Needs the pipeline mutex.
-void QueueRequestedKey(PipelineData& manager_data, const PipelineKey& key, PipelineEntry& entry) {
+void SetQueued(std::atomic<u64>& progress, PipelineEntry& entry) {
   entry.state = BuildState::kQueued;
+  if (!entry.pending) {
+    entry.pending = true;
+    progress.fetch_add(kQueuedPipeline, std::memory_order_relaxed);
+  }
+}
+
+// Needs the pipeline mutex.
+void QueueRequestedKey(std::atomic<u64>& progress, PipelineData& manager_data,
+                       const PipelineKey& key, PipelineEntry& entry) {
+  SetQueued(progress, entry);
   if (!entry.requested) {
     entry.requested = true;
     manager_data.requested_keys.push_back(key);
@@ -425,11 +440,11 @@ Result<void> ReadPipelineList(PipelineData& manager_data, Shaders& shaders,
         }
         entry.listed = true;
         if (entry.state == BuildState::kUnbuilt) {
-          entry.state = BuildState::kQueued;
+          SetQueued(shaders.pipeline_progress, entry);
           saved_keys.push_back(key);
         }
       } else if (entry.state == BuildState::kUnbuilt || entry.state == BuildState::kQueued) {
-        entry.state = BuildState::kQueued;
+        SetQueued(shaders.pipeline_progress, entry);
         if (!entry.requested && !entry.prepared) {
           entry.prepared = true;
           manager_data.prepared_keys.push_back(key);
@@ -740,7 +755,7 @@ void ShaderManager::Impl::RebuildPipelines(u64 shader) {
       }
       entry.retry_delay = {};
       entry.retry_time = {};
-      QueueRequestedKey(manager_data, key, entry);
+      QueueRequestedKey(pipeline_progress, manager_data, key, entry);
     }
     pipeline_generation.fetch_add(1, std::memory_order_release);
   }
@@ -786,6 +801,7 @@ void ShaderManager::Impl::StopPipelineThreads() {
   manager_data.saved_keys.clear();
   manager_data.ordered_entries.clear();
   manager_data.entries.clear();
+  pipeline_progress.store(0, std::memory_order_relaxed);
   manager_data.replaced_pipelines.clear();
   manager_data.list_dirty = false;
   manager_data.cache_dirty = false;
@@ -949,7 +965,7 @@ void ShaderManager::PreparePipeline(const PipelineRequest& request) {
     PipelineEntry& entry = GetEntry(manager_data, key);
     if (entry.state != BuildState::kBuilding && entry.state != BuildState::kBuilt &&
         std::chrono::steady_clock::now() >= entry.retry_time) {
-      QueueRequestedKey(manager_data, key, entry);
+      QueueRequestedKey(impl.pipeline_progress, manager_data, key, entry);
     }
   }
   manager_data.wake.notify_all();
@@ -963,6 +979,15 @@ Result<void> ShaderManager::PreparePipelines(std::span<const std::byte> list) {
     return Err(ErrorCategory::kRuntime, "PreparePipelines works only while a title is loaded");
   }
   return ReadPipelineList(*impl.pipelines, impl, list, false);
+}
+
+PipelineProgress ShaderManager::GetPipelineProgress() const {
+  // A renderer that did not stop keeps its workers after the title.
+  if (!GetRenderDevice().GetImpl().IsAttached()) {
+    return {};
+  }
+  const u64 progress = GetImpl().pipeline_progress.load(std::memory_order_relaxed);
+  return {.built = static_cast<u32>(progress), .total = static_cast<u32>(progress >> 32)};
 }
 
 }  // namespace rex::gpu::xd3d
