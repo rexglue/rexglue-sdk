@@ -268,7 +268,7 @@ void CopyFloats(u32* destination, const be_f32* source, u32 count) {
 }
 
 // Returns true when the block changed.
-bool CopyAllFloats(FloatBlock& block, const be_f32* source) {
+__attribute__((noinline)) bool CopyAllFloats(FloatBlock& block, const be_f32* source) {
   std::array<u32, kFloatCount> words{};
   CopyFloats(words.data(), source, kFloatCount);
   if (block.words == words) {
