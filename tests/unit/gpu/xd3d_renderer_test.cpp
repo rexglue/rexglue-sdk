@@ -1886,14 +1886,14 @@ void WriteTitleDeclaration(xd3d::RenderDevice& device, rex::u32 address,
 
 // Writes the header of a render target as XGSetSurfaceHeader does.
 void WriteTitleSurface(xd3d::RenderDevice& device, rex::u32 address, rex::u32 base, rex::u32 width,
-                       rex::u32 height) {
+                       rex::u32 height, rex::u32 multisample = 0) {
   constexpr rex::u32 kSurfaceType = 4;
   auto* header =
       device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::SurfaceHeader*>(address);
   *header = {};
   header->resource.common = kSurfaceType;
   header->resource.reference_count = 1;
-  header->surface_info = width;
+  header->surface_info = width | (multisample << 16);
   header->depth_info = base;
   header->size_bits = ((width - 1) << 18) | ((height - 1) << 3);
   header->format = kColorFormat;
@@ -6503,6 +6503,31 @@ REX_TEST_CASE("XD3D keeps a texture whose header replaces a destroyed surface be
   device.GetStateManager().SetTexture(0, title, 0);
   Swap(device);
   CHECK(device.GetStateManager().GetTexture(0) == title);
+}
+
+REX_TEST_CASE("an XD3D surface with more samples has the pixels of a larger one as its samples",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  constexpr rex::u32 kFourSamples = 2;
+  const rex::u32 large = AllocateTitleHeader(device);
+  const rex::u32 small = AllocateTitleHeader(device);
+  WriteTitleSurface(device, large, 0, 2 * kWidth, 2 * kHeight);
+  WriteTitleSurface(device, small, 0, kWidth, kHeight, kFourSamples);
+  const kernel_xd3d::Rect column{.left = 0, .top = 0, .right = 1, .bottom = 2 * kHeight};
+  for (int frame = 0; frame < 2; ++frame) {
+    CAPTURE(frame);
+    ClearSurface(device, large, frame == 0 ? kGreenClear : kRedClear);
+    device.GetDrawManager().Clear(
+        1, rex::memory::MappedPtr<const kernel_xd3d::Rect>::FromHost(&column), kClearTarget,
+        frame == 0 ? kRedClear : kGreenClear, 1.0, 0, 0);
+    const Color& color = frame == 0 ? kGreen : kRed;
+    CHECK(texels.CountResolved(small, color, kWidth, kHeight) == kTargetPixels - kHeight);
+    CHECK(texels.CountResolved(small, {0.5f, 0.5f, 0.0f, 1.0f}, kWidth, kHeight) == kHeight);
+  }
 }
 
 REX_TEST_CASE("an XD3D resolve applies the exponent bias of the surface", "[gpu]") {

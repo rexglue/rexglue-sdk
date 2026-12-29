@@ -1446,13 +1446,25 @@ u32 GetSampleCount(u32 multisample) {
   return multisample == 0 ? 1u : multisample == 1 ? 2u : 4u;
 }
 
-// True when a color surface can start with the pixels of another one.
-bool HasSamePixels(const HostTexture& a, const HostTexture& b) {
-  return !IsDepth(a.info.format) && !IsDepth(b.info.format) && a.title_width == b.title_width &&
-         a.title_height == b.title_height && a.bgra == b.bgra &&
-         rex::xenos::GetBaseFormat(GetTitleFormat(a.title_format)) ==
-             rex::xenos::GetBaseFormat(GetTitleFormat(b.title_format)) &&
-         IsGammaSurface(a) == IsGammaSurface(b);
+// True when the pixels of the source are the samples of the target.
+bool HasPixelsAsSamples(const HostTexture& source, const HostTexture& target) {
+  const u32 columns = target.title_sample_count >= 4 ? 2 : 1;
+  const u32 rows = target.title_sample_count >= 2 ? 2 : 1;
+  return source.title_sample_count == 1 && target.title_sample_count > 1 &&
+         source.title_width == target.title_width * columns &&
+         source.title_height == target.title_height * rows;
+}
+
+// True when a color surface can start with the pixels of the source.
+bool HasSamePixels(const HostTexture& source, const HostTexture& target) {
+  return !IsDepth(source.info.format) && !IsDepth(target.info.format) &&
+         ((source.title_width == target.title_width &&
+           source.title_height == target.title_height) ||
+          HasPixelsAsSamples(source, target)) &&
+         source.bgra == target.bgra &&
+         rex::xenos::GetBaseFormat(GetTitleFormat(source.title_format)) ==
+             rex::xenos::GetBaseFormat(GetTitleFormat(target.title_format)) &&
+         IsGammaSurface(source) == IsGammaSurface(target);
 }
 
 bool HasSamePlace(const HostTexture& a, const HostTexture& b) {
@@ -2323,17 +2335,19 @@ bool TextureManager::Impl::CopyStartContent(HostTexture& target) const {
     list->CopyTexture(target.texture.get(), source->texture.get());
   } else {
     copied = owner.GetRenderDevice().GetDrawManager().GetImpl().RunCopyPass(
-        *list, {.destination = &target,
-                .level = 0,
-                .layer = 0,
-                .destination_x = 0,
-                .destination_y = 0,
-                .source = source,
-                .source_x = 0,
-                .source_y = 0,
-                .source_width = source->info.width,
-                .source_height = source->info.height,
-                .color_scale = 1.0f});
+        *list,
+        {.destination = &target,
+         .level = 0,
+         .layer = 0,
+         .destination_x = 0,
+         .destination_y = 0,
+         .source = source,
+         .source_x = 0,
+         .source_y = 0,
+         .source_width = source->info.width,
+         .source_height = source->info.height,
+         .color_scale = 1.0f},
+        {}, HasPixelsAsSamples(*source, target));
   }
   source->takes_content = source_takes_content;
   if (!copied) {

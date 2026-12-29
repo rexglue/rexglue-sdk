@@ -272,7 +272,8 @@ u32 GetStencilSample(const HostTexture& source, u32 sample_mask) {
 }
 
 bool RecordCopy(CommandList& list, HostDevice& host, FrameRing& frames, FullscreenData& passes,
-                const ResolveCopy& copy, bool clamp, u32 source_slot, u32 stencil_slot) {
+                const ResolveCopy& copy, bool clamp, bool pixels_are_samples, u32 source_slot,
+                u32 stencil_slot) {
   HostTexture& source = *copy.source;
   HostTexture& destination = *copy.destination;
   const bool depth = IsDepth(destination.info.format);
@@ -287,12 +288,14 @@ bool RecordCopy(CommandList& list, HostDevice& host, FrameRing& frames, Fullscre
     return false;
   }
 
-  const u32 width = std::max(static_cast<u32>(std::lround(static_cast<f32>(copy.source_width) *
-                                                          destination.scale_x / source.scale_x)),
-                             1u);
-  const u32 height = std::max(static_cast<u32>(std::lround(static_cast<f32>(copy.source_height) *
-                                                           destination.scale_y / source.scale_y)),
-                              1u);
+  const u32 columns = pixels_are_samples && destination.title_sample_count >= 4 ? 2 : 1;
+  const u32 rows = pixels_are_samples && destination.title_sample_count >= 2 ? 2 : 1;
+  const f32 ratio_x = destination.scale_x / (source.scale_x * static_cast<f32>(columns));
+  const f32 ratio_y = destination.scale_y / (source.scale_y * static_cast<f32>(rows));
+  const u32 width =
+      std::max(static_cast<u32>(std::lround(static_cast<f32>(copy.source_width) * ratio_x)), 1u);
+  const u32 height =
+      std::max(static_cast<u32>(std::lround(static_cast<f32>(copy.source_height) * ratio_y)), 1u);
 
   CopyConstants constants{};
   constants.origin_x = static_cast<i32>(copy.source_x);
@@ -443,7 +446,8 @@ bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPas
 }
 
 bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy,
-                                    const ColorConversion& conversion) const {
+                                    const ColorConversion& conversion,
+                                    bool pixels_are_samples) const {
   RenderDevice::Impl& device = owner.GetRenderDevice().GetImpl();
   auto& textures = owner.GetRenderDevice().GetTextureManager().GetImpl();
   textures.CopyPendingResolve(*copy.source);
@@ -504,7 +508,7 @@ bool DrawManager::Impl::RunCopyPass(CommandList& list, const ResolveCopy& copy,
     }
   }
   const bool drawn = RecordCopy(list, device.host, device.frames, *fullscreen, copy,
-                                conversion.clamp, source_slot, stencil_slot);
+                                conversion.clamp, pixels_are_samples, source_slot, stencil_slot);
   if (stored_slot != 0) {
     device.frames.FreeTextureSlotDeferred(stored_slot);
   }

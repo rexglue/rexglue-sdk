@@ -968,8 +968,9 @@ struct DrawManager::Impl {
                                         u64 state_serial);
   bool BindConstants(CommandList& list, const kernel::xd3d::DeviceConstants* guest);
   bool RunFullscreenPass(CommandList& list, const FullscreenPass& pass) const;
+  // With pixels_are_samples, the pixels of the source are the samples of the destination.
   bool RunCopyPass(CommandList& list, const ResolveCopy& copy,
-                   const ColorConversion& conversion = {}) const;
+                   const ColorConversion& conversion = {}, bool pixels_are_samples = false) const;
 };
 
 struct ShaderManager::Impl {
