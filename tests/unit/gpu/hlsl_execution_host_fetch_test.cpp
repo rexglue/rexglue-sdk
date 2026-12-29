@@ -1766,11 +1766,11 @@ REX_TEST_CASE("A fetch with the filter of its instruction does not use that of t
                                                {0.34375f, 0.5625f, 1, 0, 2.25f, 4},
                                                {0.3125f, 0.625f, 1, 1, 0.75f, 2},
                                                {-0.1875f, 0.5625f, 0, 0, 6, 4}}};
-  const std::array<Point, 8>& kPoints = linear ? kFiltered : kNearest;
+  const std::array<Point, 8>& points = linear ? kFiltered : kNearest;
   TextureFetch constant = std::bit_cast<TextureFetch>(MakeConstant(
       TextureFormat::k_8_8_8_8, kSize, kSize, ClampMode::kRepeat, TextureSign::kUnsigned));
   constexpr u32 kFunctionCount = 3;
-  for (const Point& point : kPoints) {
+  for (const Point& point : points) {
     constant.mip_max_level = point.texture;
     const auto words = std::bit_cast<std::array<u32, 6>>(constant);
     for (u32 function = 0; function < kFunctionCount; ++function) {
@@ -1784,9 +1784,9 @@ REX_TEST_CASE("A fetch with the filter of its instruction does not use that of t
     }
   }
   const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
-  REQUIRE(vertices.size() == kFunctionCount * kPoints.size());
+  REQUIRE(vertices.size() == kFunctionCount * points.size());
   for (size_t i = 0; i < vertices.size(); ++i) {
-    const Point& point = kPoints[i / kFunctionCount];
+    const Point& point = points[i / kFunctionCount];
     CAPTURE(i / kFunctionCount, i % kFunctionCount);
     // Entry 0 of a captured vertex is the position.
     const Float4& value = vertices[i][1];

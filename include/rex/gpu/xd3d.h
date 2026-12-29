@@ -238,7 +238,7 @@ struct PipelineRequest {
   /** The address that CreateVertexDeclaration returned, not used with elements. */
   u32 declaration = 0;
   /** The elements of a vertex declaration that the title builds itself or has not created yet. */
-  std::span<const kernel::xd3d::VertexElement> elements{};
+  std::span<const kernel::xd3d::VertexElement> elements;
   std::array<u32, kernel::xd3d::kStreamCount> strides{};
   std::array<HostFormat, kernel::xd3d::kRenderTargetCount> render_target_formats{};
   HostFormat depth_format = HostFormat::kUnknown;

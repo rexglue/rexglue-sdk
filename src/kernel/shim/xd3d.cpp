@@ -309,7 +309,9 @@ void Device::DetachTitle() {
   layout_ = {};
   if (const u32 ring = unread_ring_.exchange(0, std::memory_order_relaxed);
       ring != 0 && memory_ != nullptr) {
-    static_cast<void>(memory_->Free(ring));
+    if (auto freed = memory_->Free(ring); !freed) {
+      REXSYS_ERROR("the XD3D command ring was not freed, {}", freed.error().message);
+    }
   }
   shader_cache_ = nullptr;
   device_address_.store(0, std::memory_order_relaxed);

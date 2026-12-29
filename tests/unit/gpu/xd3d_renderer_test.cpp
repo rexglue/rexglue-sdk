@@ -4485,9 +4485,9 @@ REX_TEST_CASE("an XD3D draw reads a vertex buffer header that crosses a page", "
   constexpr rex::u32 kStrip = static_cast<rex::u32>(kTargetStrip.size() * sizeof(rex::be_f32));
   // The header starts 0x10 bytes before the end of a page, so it spans two pages.
   constexpr rex::u32 kHeaderOffset = kPageSize - 0x10;
-  const rex::Result<rex::u32> address =
-      device.GetMemory().Allocate(kHeaderOffset + sizeof(kernel_xd3d::BufferHeader) + 2 * kStrip,
-                                  0x1000, rex::kernel::GuestProtect::kReadWrite);
+  const rex::Result<rex::u32> address = device.GetMemory().Allocate(
+      kHeaderOffset + sizeof(kernel_xd3d::BufferHeader) + size_t{2} * kStrip, 0x1000,
+      rex::kernel::GuestProtect::kReadWrite);
   REQUIRE(address);
   const rex::u32 header_address = *address + kHeaderOffset;
   const rex::u32 full_data = header_address + sizeof(kernel_xd3d::BufferHeader);
@@ -5185,7 +5185,7 @@ REX_TEST_CASE("an XD3D draw of pointer vertices reads its indices from memory of
   const rex::u32 index_data = vertices.data + 0x100;
   const rex::kernel::MemoryView view = device.GetMemory().GetView();
   std::ranges::fill(vertices.positions, rex::be_f32(100.0f));
-  std::ranges::copy(kTargetStrip, vertices.positions.begin() + 2 * kFirstVertex);
+  std::ranges::copy(kTargetStrip, vertices.positions.begin() + ptrdiff_t{2} * kFirstVertex);
   const auto count_pixels = [&](rex::u32 format) {
     return CountPixels(device, [&] {
       device.GetDrawManager().DrawIndexedVerticesUP(
