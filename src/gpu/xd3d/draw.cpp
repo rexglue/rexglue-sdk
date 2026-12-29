@@ -760,10 +760,6 @@ auto GetMembers(const DrawCallState& state) {
 }
 
 bool HasEqualState(const DrawCallState& first, const DrawCallState& second) {
-  // Equal members can have different padding, so different bytes need the compare of the members.
-  if (HasEqualBytes(std::as_bytes(std::span(&first, 1)), std::as_bytes(std::span(&second, 1)))) {
-    return true;
-  }
   const auto equal_blends = [](const BlendState& a, const BlendState& b) {
     return GetMembers(a) == GetMembers(b);
   };
@@ -776,12 +772,19 @@ bool HasEqualState(const DrawCallState& first, const DrawCallState& second) {
 u64 UpdateStateSerial(DrawManagerData& draws, const DrawCallState& state,
                       const RenderTargets& targets, const RecordedState::Values& values) {
   RecordedState& recorded = draws.recorded;
-  if (recorded.values != values || recorded.targets != targets ||
-      !HasEqualState(recorded.state, state)) {
-    recorded = {.values = values, .targets = targets, .state = state};
-    ++draws.state_serial;
+  if (recorded.values == values && recorded.targets == targets) {
+    if (HasEqualBytes(std::as_bytes(std::span(&recorded.state, 1)),
+                      std::as_bytes(std::span(&state, 1)))) {
+      return draws.state_serial;
+    }
+    if (HasEqualState(recorded.state, state)) {
+      // The copy has the same padding, so the next draw with this state has equal bytes.
+      recorded.state = state;
+      return draws.state_serial;
+    }
   }
-  return draws.state_serial;
+  recorded = {.values = values, .targets = targets, .state = state};
+  return ++draws.state_serial;
 }
 
 }  // namespace
@@ -854,7 +857,12 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
       CopySwappedWords(memory, draw.vertex_copy.empty() ? draw.source_vertices : draw.vertex_copy);
     }
 
-    input = {};
+    for (u32 left = input.stream_mask; left != 0; left &= left - 1) {
+      const u32 slot = static_cast<u32>(std::countr_zero(left));
+      input.streams[slot] = {};
+      input.strides[slot] = 0;
+    }
+    input.stream_mask = draw.declaration->stream_mask;
     input.declaration = draw.declaration;
     for (u32 left = draw.declaration->stream_mask; left != 0; left &= left - 1) {
       const u32 slot = static_cast<u32>(std::countr_zero(left));

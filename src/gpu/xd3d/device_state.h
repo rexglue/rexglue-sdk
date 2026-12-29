@@ -883,6 +883,7 @@ struct DrawManager::Impl {
   struct VertexInput {
     std::array<BufferManager::Impl::Binding, kernel::xd3d::kStreamCount> streams{};
     std::array<u32, kernel::xd3d::kStreamCount> strides{};
+    u32 stream_mask = 0;  // the streams that can have a value above
     const VertexDeclarationResource* declaration = nullptr;
     i32 vertex_index_offset = 0;
   };
