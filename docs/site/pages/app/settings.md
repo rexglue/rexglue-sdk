@@ -618,7 +618,6 @@ The [XD3D renderer](../devices/xd3d.md). It uses the settings `gpu.d3d12.adapter
 |---|---|---|---|---|
 | `gpu.xd3d.host_api` | `string` | `"any"` | init only | Host graphics API of the XD3D renderer, which is `any`, `d3d12` or `vulkan`. `any` is Direct3D 12 on Windows and Vulkan on other systems. |
 | `gpu.xd3d.render_size` | `string` | `"title"` |  | Size at which the XD3D renderer draws a frame, which is `title`, `auto` or a size such as `1920x1080`. `title` is the frame size of the game, and `auto` is the size of the image in the window. `gpu.resolution_scale_x` and `gpu.resolution_scale_y` multiply the size. |
-| `gpu.xd3d.msaa` | `i32` | `0` |  | Samples per pixel of every surface, which is 1, 2, 4 or 8. When 0, the game chooses the count. |
 | `gpu.xd3d.present_aspect` | `string` | `""` |  | Aspect ratio of the image, such as `16:9`. When empty, it is the aspect ratio of the video mode. With `auto`, it is the aspect ratio of the window. With `stretch`, the image fills the window. |
 
 ### gpu.vulkan

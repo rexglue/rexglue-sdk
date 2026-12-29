@@ -162,7 +162,7 @@ The renderer does not support these features:
 - Reading a render target on the CPU
 - Drawing to a mip level other than the first
 - Filling cube and volume textures with a function
-- The display settings of `gpu.xenos`. The settings of [`gpu.xd3d`](../app/settings.md#gpu-xd3d) set the render size, the multisampling and the aspect ratio.
+- The display settings of `gpu.xenos`. The settings of [`gpu.xd3d`](../app/settings.md#gpu-xd3d) set the render size and the aspect ratio.
 
 The renderer reads the memory of a texture or a buffer again when the game unlocks it. If the game writes to a texture without a call to Direct3D, call `TextureManager::RefreshTexture`.
 

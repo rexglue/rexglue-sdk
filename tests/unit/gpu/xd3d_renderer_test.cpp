@@ -862,8 +862,12 @@ class ScalingTextureManager final : public xd3d::TextureManager {
 
   rex::f32 scale = 2.0f;
   xd3d::HostTexture* resolve_source = nullptr;
+  std::optional<rex::u32> sample_override;
 
  protected:
+  rex::u32 GetSurfaceSampleCount(const xd3d::TitleSurfaceInfo& surface) override {
+    return sample_override ? *sample_override : TextureManager::GetSurfaceSampleCount(surface);
+  }
   void CopyResolve(const xd3d::ResolveCopy& copy) override {
     xd3d::ResolveCopy changed = copy;
     if (resolve_source != nullptr) {
@@ -3670,9 +3674,8 @@ REX_TEST_CASE("an XD3D blend over a target with two alpha bits keeps the larger 
   CHECK(blend.source == BlendFactor::kSrcAlpha);
 }
 
-REX_TEST_CASE("alpha to coverage replaces the alpha test of samples that the setting adds",
-              "[gpu]") {
-  xd3d::RenderDevice device;
+REX_TEST_CASE("alpha to coverage replaces the alpha test of samples that a project adds", "[gpu]") {
+  FrameRenderDevice device;
   XD3DRendererFixture renderer(device);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
@@ -3700,8 +3703,7 @@ REX_TEST_CASE("alpha to coverage replaces the alpha test of samples that the set
   REQUIRE(GetInfo(device, title_samples).sample_count == 4);
   CHECK_FALSE(states.GetDrawState().alpha_to_coverage);
 
-  SetRuntimeSetting("gpu.xd3d.msaa", "4");
-  Swap(device);
+  device.texture_manager->sample_override = 4;
   const rex::u32 added_samples = CreateSurfaceOf(device, kWidth, kHeight);
   states.SetRenderTarget(0, added_samples);
   REQUIRE(GetInfo(device, added_samples).sample_count == 4);
@@ -5370,9 +5372,7 @@ REX_TEST_CASE("the XD3D frame size follows its settings while the title runs", "
   Reset(device, 1280, 720);
   const rex::u32 frame = CreateSurfaceOf(device, 1280, 720);
   const rex::u32 small = CreateSurfaceOf(device, kWidth, kHeight);
-  const rex::u32 multisampled = CreateSurfaceOf(device, kWidth, kHeight, 1);
   CHECK(GetInfo(device, frame).width == 1280);
-  CHECK(GetInfo(device, frame).sample_count == 1);
   CHECK(GetInfo(device, frame).scale_x == 1.0f);
   Swap(device);
   CHECK(device.present_manager->presented_aspect == 1280.0f / 720.0f);
@@ -5384,18 +5384,6 @@ REX_TEST_CASE("the XD3D frame size follows its settings while the title runs", "
   CHECK(GetInfo(device, frame).height == 1080);
   CHECK(GetInfo(device, frame).scale_y == 1.5f);
   CHECK(GetInfo(device, small).width == kWidth * 3 / 2);
-
-  SetRuntimeSetting("gpu.xd3d.msaa", "4");
-  const rex::u32 before_swap = CreateSurfaceOf(device, kWidth, kHeight);
-  CHECK(GetInfo(device, before_swap).sample_count == 1);
-  Swap(device);
-  CHECK(GetInfo(device, before_swap).sample_count == 4);
-  CHECK(GetInfo(device, frame).sample_count == 4);
-  CHECK(GetInfo(device, small).sample_count == 4);
-  CHECK(GetInfo(device, multisampled).sample_count == 4);
-  SetRuntimeSetting("gpu.xd3d.msaa", "1");
-  Swap(device);
-  CHECK(GetInfo(device, multisampled).sample_count == 1);
 
   SetRuntimeSetting("gpu.xd3d.present_aspect", "4:3");
   Swap(device);
@@ -5454,11 +5442,11 @@ REX_TEST_CASE("the XD3D settings exist while the XD3D driver is loaded", "[gpu]"
 }
 
 REX_TEST_CASE("XD3D texture info holds the sample count the title requested", "[gpu]") {
-  xd3d::RenderDevice device;
+  FrameRenderDevice device;
   XD3DRendererFixture renderer(device);
   const XD3DTitleImage library;
   renderer.RequireAttach(library);
-  SetRuntimeSetting("gpu.xd3d.msaa", "4");
+  device.texture_manager->sample_override = 4;
   Reset(device, 1280, 720);
   const rex::u32 single = CreateSurfaceOf(device, kWidth, kHeight);
   const rex::u32 multisampled = CreateSurfaceOf(device, kWidth, kHeight, 1);
@@ -5544,6 +5532,7 @@ REX_TEST_CASE("a project changes the XD3D render size, aspect ratio and sample c
   CHECK(textures.GetRenderSize() == xd3d::Size{2560, 1440});
   const rex::u32 frame = CreateSurfaceOf(device, 1280, 720);
   const rex::u32 scene = CreateSurfaceOf(device, 1024, 576);
+  const rex::u32 multisampled = CreateSurfaceOf(device, kWidth, kHeight, 1);
   CHECK(GetInfo(device, frame).width == 2560);
   CHECK(GetInfo(device, scene).width == 2048);
   CHECK(GetInfo(device, scene).height == 1152);
@@ -5563,6 +5552,11 @@ REX_TEST_CASE("a project changes the XD3D render size, aspect ratio and sample c
   Swap(device);
   CHECK(GetInfo(device, scene).sample_count == 4);
   CHECK(GetInfo(device, frame).sample_count == 4);
+  CHECK(GetInfo(device, multisampled).sample_count == 4);
+  textures.sample_override = 1;
+  textures.RefreshSurfaces();
+  Swap(device);
+  CHECK(GetInfo(device, multisampled).sample_count == 1);
 }
 
 REX_TEST_CASE("the XD3D picture aspect uses the window of the render size", "[gpu]") {
@@ -5585,7 +5579,7 @@ REX_TEST_CASE("XD3D samples of a small target keep the depth test of a frame sur
   XD3DRendererFixture renderer(device);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
-  SetRuntimeSetting("gpu.xd3d.msaa", "4");
+  device.texture_manager->sample_override = 4;
   Reset(device, 2 * kWidth, 2 * kHeight);
   PrepareDraws(device);
   xd3d::StateManager& states = device.GetStateManager();

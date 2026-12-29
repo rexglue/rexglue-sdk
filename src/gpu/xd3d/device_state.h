@@ -966,7 +966,6 @@ struct PresentManager::Impl {
 
   // Under the renderer mutex.
   bool frame_size_computed = false;
-  i32 msaa = 0;
   Size used_window;     // the size that ComputeRenderSize and GetPictureAspect get
   Size pending_window;  // a window size that is not used yet
   std::chrono::steady_clock::time_point pending_since;

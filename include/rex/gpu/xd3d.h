@@ -462,8 +462,7 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
   virtual Vec2 GetSurfaceScale(const TitleSurfaceInfo& surface);
   /**
    * Returns the samples of a surface, which the renderer reduces to what the host supports. The
-   * base returns gpu.xd3d.msaa when it is not 0, else the count of the title. A change of the
-   * setting takes effect at the end of the next swap. Not called for a texture.
+   * base returns surface.sample_count. Not called for a texture.
    */
   virtual u32 GetSurfaceSampleCount(const TitleSurfaceInfo& surface);
   /**
@@ -1089,9 +1088,6 @@ class XD3DSettings : public SettingOwner {
               "as 1920x1080. title is the frame size of the title, and auto is the size of the "
               "image in the window. gpu.resolution_scale_x and gpu.resolution_scale_y multiply the "
               "size");
-  REX_SETTING(i32, msaa, 0,
-              "Samples per pixel of every surface. When 0, the title chooses the count",
-              Allowed("0", "1", "2", "4", "8"));
   REX_SETTING(
       std::string, present_aspect, "",
       "Aspect ratio of the image, such as 16:9. When empty, it is the aspect ratio of the "

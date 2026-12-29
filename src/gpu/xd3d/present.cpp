@@ -795,7 +795,6 @@ void PresentManager::Impl::ResetFrameSize() {
 
 void PresentManager::Impl::UpdateFrameSize(bool at_swap, std::optional<f32> aspect) {
   RenderDevice& device = owner.GetRenderDevice();
-  const RenderDevice::Impl& render = device.GetImpl();
   const VideoMode& video_mode = device.GetVideoMode();
 
   Size title{owner.GetBackBufferWidth(), owner.GetBackBufferHeight()};
@@ -826,10 +825,8 @@ void PresentManager::Impl::UpdateFrameSize(bool at_swap, std::optional<f32> aspe
 
   const Size previous_title = title_size;
   const Size previous_render = render_size;
-  const i32 samples = render.settings != nullptr ? render.settings->msaa.Get() : 0;
-  // An override that creates a surface reads the title size and the sample count.
+  // An override that creates a surface reads the title size.
   if (first) {
-    msaa = samples;
     frame_size_computed = true;
     std::lock_guard lock(frame_size_mutex);
     title_size = title;
@@ -847,9 +844,7 @@ void PresentManager::Impl::UpdateFrameSize(bool at_swap, std::optional<f32> aspe
     }
   }
 
-  const bool changed =
-      !first && (title != previous_title || size != previous_render || samples != msaa);
-  msaa = samples;
+  const bool changed = !first && (title != previous_title || size != previous_render);
   const bool requested = at_swap && surfaces_requested.exchange(false, std::memory_order_acq_rel);
   if (changed || requested) {
     device.GetTextureManager().GetImpl().RecreateSurfaces();

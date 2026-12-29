@@ -2965,10 +2965,7 @@ Vec2 TextureManager::GetSurfaceScale(const TitleSurfaceInfo& surface) {
 }
 
 u32 TextureManager::GetSurfaceSampleCount(const TitleSurfaceInfo& surface) {
-  RenderDevice& device = GetRenderDevice();
-  std::lock_guard lock(device.GetImpl().mutex);
-  const i32 msaa = device.GetPresentManager().GetImpl().msaa;
-  return msaa != 0 ? static_cast<u32>(msaa) : surface.sample_count;
+  return surface.sample_count;
 }
 
 HostFormat TextureManager::GetSurfaceFormat(const TitleSurfaceInfo& surface) {

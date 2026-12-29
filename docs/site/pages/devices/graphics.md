@@ -43,7 +43,7 @@ The following settings change the image and the frame rate. See [Settings](../ap
 | Prevent tearing | `gpu.vsync` |
 | Limit the frame rate | `gpu.frame_limit` |
 | Change the display refresh rate that paces the game | `gpu.vblank_rate` |
-| Smooth jagged edges | `gpu.xenos.swap_post_effect` or `gpu.xd3d.msaa` |
+| Smooth jagged edges | `gpu.xenos.swap_post_effect` |
 | Fill the window instead of adding black bars | `gpu.xenos.present_letterbox` |
 | Change the aspect ratio of the image | `gpu.xenos.present_aspect` or `gpu.xd3d.present_aspect` |
 | Follow the calculations of the console more closely | `gpu.xenos.vertex_math`, `gpu.xenos.pixel_math` and `gpu.xenos.texture_fetch` |
