@@ -239,9 +239,13 @@ float4 tfetch2DFetchConstant(uint textureIndex, uint samplerIndex, rexTextureFet
     }
     float2 size = rexHostSize2D(fetch, isUnnormalized);
     uint2 clampMode = uint2(rexGetTextureClampMode(fetch, 0u), rexGetTextureClampMode(fetch, 1u));
+    // A filter of the instruction, which the sampler of the fetch constant can lack.
+    bool isPoint = filters.x == 0u && filters.y == 0u;
+    bool isLinear = filters.x == 1u && filters.y == 1u;
+    bool hasOwnFilter = isPoint || isLinear;
     float2 uv;
-    uv.x = rexHostAxis(texCoord.x, size.x, isUnnormalized, offset.x, clampMode.x);
-    uv.y = rexHostAxis(texCoord.y, size.y, isUnnormalized, offset.y, clampMode.y);
+    uv.x = hasOwnFilter ? rexHostNormalized(texCoord.x, size.x, isUnnormalized, offset.x, clampMode.x) : rexHostAxis(texCoord.x, size.x, isUnnormalized, offset.x, clampMode.x);
+    uv.y = hasOwnFilter ? rexHostNormalized(texCoord.y, size.y, isUnnormalized, offset.y, clampMode.y) : rexHostAxis(texCoord.y, size.y, isUnnormalized, offset.y, clampMode.y);
     REX_BRANCH if (((clampMode.x | clampMode.y) & 4u) != 0u)
     {
         uv.x = rexHostHalfwayClamp(uv.x, size.x, clampMode.x);
@@ -250,10 +254,7 @@ float4 tfetch2DFetchConstant(uint textureIndex, uint samplerIndex, rexTextureFet
     float2 scale = float2(rexHostGradientScale(size.x, isUnnormalized, clampMode.x), rexHostGradientScale(size.y, isUnnormalized, clampMode.y));
     float2 gradientH = asfloat(gradients.horizontal.xy) * scale;
     float2 gradientV = asfloat(gradients.vertical.xy) * scale;
-    // A filter of the instruction, which the sampler of the fetch constant can lack.
-    bool isPoint = filters.x == 0u && filters.y == 0u;
-    bool isLinear = filters.x == 1u && filters.y == 1u;
-    if (isPoint || isLinear)
+    if (hasOwnFilter)
     {
         float level = filters.z == 2u ? 0.0 : rexHostLOD(fetch, hasRegisterLOD, registerLOD, instructionBias);
         bool hasGradients = hasComputedLOD && filters.z != 2u;

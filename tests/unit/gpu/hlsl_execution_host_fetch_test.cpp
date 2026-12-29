@@ -1750,21 +1750,23 @@ REX_TEST_CASE("A fetch with the filter of its instruction does not use that of t
     f32 y;
   };
   // Texel corners belong to the texel after them, as in the weights of getWeights.
-  constexpr std::array<Point, 7> kNearest = {{{0.26f, 0.62f, 0, 0, 2, 4},
+  constexpr std::array<Point, 8> kNearest = {{{0.26f, 0.62f, 0, 0, 2, 4},
                                               {0.37f, 0.51f, 0, 0, 2, 4},
                                               {0.25f, 0.5f, 0, 0, 2, 4},
                                               {1.26f, 0.99f, 0, 0, 2, 7},
                                               {0.37f, -0.3f, 0, 0, 2, 0},
                                               {0.37f, 0.62f, 1, 0, 2, 4},
-                                              {0.27f, 0.74f, 1, 1, 1, 2}}};
-  constexpr std::array<Point, 7> kFiltered = {{{0.3125f, 0.5625f, 0, 0, 2, 4},
+                                              {0.27f, 0.74f, 1, 1, 1, 2},
+                                              {-193.5f / 512.0f, 0.62f, 0, 0, 4, 4}}};
+  constexpr std::array<Point, 8> kFiltered = {{{0.3125f, 0.5625f, 0, 0, 2, 4},
                                                {0.34375f, 0.5625f, 0, 0, 2.25f, 4},
                                                {0.25f, 0.609375f, 0, 0, 1.5f, 4.375f},
                                                {1.0f, 0.5f, 0, 0, 3.5f, 3.5f},
                                                {0.5f, -0.3f, 0, 0, 3.5f, 0},
                                                {0.34375f, 0.5625f, 1, 0, 2.25f, 4},
-                                               {0.3125f, 0.625f, 1, 1, 0.75f, 2}}};
-  const std::array<Point, 7>& kPoints = linear ? kFiltered : kNearest;
+                                               {0.3125f, 0.625f, 1, 1, 0.75f, 2},
+                                               {-0.1875f, 0.5625f, 0, 0, 6, 4}}};
+  const std::array<Point, 8>& kPoints = linear ? kFiltered : kNearest;
   TextureFetch constant = std::bit_cast<TextureFetch>(MakeConstant(
       TextureFormat::k_8_8_8_8, kSize, kSize, ClampMode::kRepeat, TextureSign::kUnsigned));
   constexpr u32 kFunctionCount = 3;
