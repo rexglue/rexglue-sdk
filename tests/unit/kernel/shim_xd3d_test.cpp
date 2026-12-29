@@ -37,6 +37,7 @@ REX_EXTERN(rexshim_D3DDevice_SetVerticalBlankCallback);
 REX_EXTERN(rexshim_D3D__CDevice__BlockOnSecondaryPosition);
 REX_EXTERN(rexshim_D3D__CDevice__BlockOnFence);
 REX_EXTERN(rexshim_D3DDevice_BeginIndexedVertices);
+REX_EXTERN(rexshim_D3DDevice_DrawIndexedVerticesUP);
 REX_EXTERN(rexshim_D3DDevice_BlockOnFence);
 REX_EXTERN(rexshim_D3DDevice_EndZPass);
 REX_EXTERN(rexshim_D3DDevice_GetPixelShader);
@@ -116,6 +117,7 @@ const rex::ppc::PPCOriginalFunction kOriginals[] = {
     {"D3D__CDevice__BlockOnFence", OriginalDeviceBlockOnFence},
     {"D3D__CDevice__BlockOnSecondaryPosition", OriginalRecord},
     {"D3DDevice_BeginIndexedVertices", OriginalBeginIndexedVertices},
+    {"D3DDevice_DrawIndexedVerticesUP", OriginalBeginIndexedVertices},
     {"D3DDevice_BlockOnFence", OriginalBlockOnFence},
     {"D3DDevice_EndZPass", OriginalRecord},
     {"D3DDevice_GetPixelShader", OriginalRecord},
@@ -342,6 +344,14 @@ REX_TEST_CASE("The XD3D shim of indexed vertices passes the argument on the stac
   CHECK(g_forwarded.arguments[2] == 5);
   CHECK(g_forwarded.arguments[3] == 8);
   CHECK(g_forwarded.arguments[4] == kTexture);
+  CHECK(g_stack_argument == kCallback);
+
+  g_stack_argument = 0;
+  ctx.r3.u64 = kDeviceAddress;
+  ctx.r10.u64 = kTexture + 4;
+  rexshim_D3DDevice_DrawIndexedVerticesUP(ctx, base);
+  CHECK(ctx.r3.u32 == 7);
+  CHECK(g_forwarded.arguments[4] == kTexture + 4);
   CHECK(g_stack_argument == kCallback);
 }
 

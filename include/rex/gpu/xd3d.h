@@ -788,6 +788,8 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
   i32 DrawIndexedVertices(u32 primitive_type, i32 base_vertex, u32 start_index,
                           u32 index_count) override;
   i32 DrawVerticesUP(u32 primitive_type, u32 vertex_count, u32 data, u32 stride) override;
+  i32 DrawIndexedVerticesUP(u32 primitive_type, u32 first_vertex, u32 vertex_count, u32 index_count,
+                            u32 index_data, u32 index_format, u32 vertex_data, u32 stride) override;
   u32 BeginVertices(u32 primitive_type, u32 vertex_count, u32 stride) override;
   i32 EndVertices() override;
   i32 BeginIndexedVertices(u32 primitive_type, i32 base_vertex, u32 vertex_count, u32 index_count,

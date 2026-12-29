@@ -596,6 +596,11 @@ REX_XD3D_FN(D3DDevice_DrawIndexedVertices, DrawManager, DrawIndexedVertices, i32
 REX_XD3D_FN(D3DDevice_DrawVerticesUP, DrawManager, DrawVerticesUP, i32,
             (u32 primitive_type, u32 vertex_count, u32 data, u32 stride),
             (primitive_type, vertex_count, data, stride))
+REX_XD3D_FN(D3DDevice_DrawIndexedVerticesUP, DrawManager, DrawIndexedVerticesUP, i32,
+            (u32 primitive_type, u32 first_vertex, u32 vertex_count, u32 index_count,
+             u32 index_data, u32 index_format, u32 vertex_data, u32 stride),
+            (primitive_type, first_vertex, vertex_count, index_count, index_data, index_format,
+             vertex_data, stride))
 REX_XD3D_FN(D3DDevice_BeginVertices, DrawManager, BeginVertices, u32,
             (u32 primitive_type, u32 vertex_count, u32 stride),
             (primitive_type, vertex_count, stride))

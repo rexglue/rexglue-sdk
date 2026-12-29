@@ -5127,6 +5127,36 @@ REX_TEST_CASE("an XD3D occlusion query counts one host pixel of a scaled surface
   CHECK(draw(-1.5f) == 0);
 }
 
+REX_TEST_CASE("an XD3D draw of pointer vertices reads its indices from memory of the title",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const TitleVertices vertices = BindTitleVertices(device);
+  constexpr rex::u32 kFirstVertex = 3;
+  constexpr rex::u32 kIndex16 = 1;
+  constexpr rex::u32 kIndex32 = 6;
+  const rex::u32 index_data = vertices.data + 0x100;
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  std::ranges::fill(vertices.positions, rex::be_f32(100.0f));
+  std::ranges::copy(kTargetStrip, vertices.positions.begin() + 2 * kFirstVertex);
+  const auto count_pixels = [&](rex::u32 format) {
+    return CountPixels(device, [&] {
+      device.GetDrawManager().DrawIndexedVerticesUP(
+          static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleStrip), kFirstVertex, 4, 4,
+          index_data, format, vertices.data, 2 * sizeof(rex::be_f32));
+    });
+  };
+  std::ranges::copy(std::array<rex::be_u16, 4>{3, 4, 5, 6},
+                    view.TranslateVirtual<rex::be_u16*>(index_data));
+  CHECK(count_pixels(kIndex16) == kTargetPixels);
+  std::ranges::copy(std::array<rex::be_u32, 4>{3, 4, 5, 6},
+                    view.TranslateVirtual<rex::be_u32*>(index_data));
+  CHECK(count_pixels(kIndex32) == kTargetPixels);
+}
+
 REX_TEST_CASE("each XD3D draw of pointer vertices uses the memory of its call", "[gpu]") {
   OverrideDrawRenderDevice device;
   XD3DRendererFixture renderer(device);

@@ -341,6 +341,8 @@ inline constexpr auto kRegistry = std::to_array<Entry>(
       0x1F},
      {"D3DDevice_DrawVerticesUP", Group::kXD3D, Flag::kNone, "Draws vertices from guest memory", "",
       0x1F},
+     {"D3DDevice_DrawIndexedVerticesUP", Group::kXD3D, Flag::kNone,
+      "Draws indexed vertices from guest memory", "", 0xFF},
      {"D3DDevice_BeginVertices", Group::kXD3D, Flag::kNone, "Returns memory for streamed vertices",
       "StreamedVertices", 0x0F},
      {"D3DDevice_EndVertices", Group::kXD3D, Flag::kNone, "Draws the streamed vertices",

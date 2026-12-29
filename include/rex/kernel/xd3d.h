@@ -425,6 +425,18 @@ class REX_KERNEL_API DrawManager : public ManagerBase {
   virtual i32 DrawIndexedVertices(u32 primitive_type, i32 base_vertex, u32 start_index,
                                   u32 index_count);
   virtual i32 DrawVerticesUP(u32 primitive_type, u32 vertex_count, u32 data, u32 stride);
+  /**
+   * Draws indexed vertices from guest memory.
+   *
+   * @param first_vertex The first vertex that the indices use.
+   * @param vertex_count The number of vertices from there.
+   * @param index_data The address of the indices, which count from the start of `vertex_data`.
+   * @param index_format The format of the indices, as for CreateIndexBuffer.
+   * @return An HRESULT.
+   */
+  virtual i32 DrawIndexedVerticesUP(u32 primitive_type, u32 first_vertex, u32 vertex_count,
+                                    u32 index_count, u32 index_data, u32 index_format,
+                                    u32 vertex_data, u32 stride);
   /** Returns guest memory for the vertices, 0 on failure. */
   virtual u32 BeginVertices(u32 primitive_type, u32 vertex_count, u32 stride);
   virtual i32 EndVertices();

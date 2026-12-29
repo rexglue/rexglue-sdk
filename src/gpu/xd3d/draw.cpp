@@ -1528,6 +1528,36 @@ i32 DrawManager::DrawVerticesUP(u32 primitive_type, u32 vertex_count, u32 data, 
   return 0;
 }
 
+i32 DrawManager::DrawIndexedVerticesUP(u32 primitive_type, u32 first_vertex, u32 vertex_count,
+                                       u32 index_count, u32 index_data, u32 index_format,
+                                       u32 vertex_data, u32 stride) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  const bool wide = index_format == kIndexFormat32;
+  const u64 vertex_size = u64{vertex_count} * stride;
+  const u64 index_size = u64{index_count} * (wide ? sizeof(u32) : sizeof(u16));
+  if (!device.IsRunning() || impl.draws == nullptr || index_data == 0 || vertex_data == 0 ||
+      vertex_size == 0 || index_size == 0 || std::max(vertex_size, index_size) > UINT32_MAX) {
+    return 0;
+  }
+  const kernel::MemoryView view = render_device.GetMemory().GetView();
+  const u32 vertices = vertex_data + first_vertex * stride;
+  impl.Draw({.primitive = static_cast<xenos::PrimitiveType>(primitive_type),
+             .count = index_count,
+             .base_vertex = -static_cast<i32>(first_vertex),
+             .indexed = true,
+             .vertices = {view.TranslateVirtual<const std::byte*>(vertices),
+                          static_cast<size_t>(vertex_size)},
+             .stride = stride,
+             .vertex_address = vertices,
+             .indices = {view.TranslateVirtual<const std::byte*>(index_data),
+                         static_cast<size_t>(index_size)},
+             .wide_indices = wide});
+  return 0;
+}
+
 u32 DrawManager::BeginVertices(u32 primitive_type, u32 vertex_count, u32 stride) {
   RenderDevice::Impl& device = GetRenderDevice().GetImpl();
   std::lock_guard lock(device.mutex);
