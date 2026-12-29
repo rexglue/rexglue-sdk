@@ -104,7 +104,10 @@ When the mip filter field of the fetch constant is 2 (base map), the GPU reads o
 | Lowest level | 0 for a texture with a base address other than 0. Otherwise, the lowest mip level limit. |
 | Highest level | 0 with an anisotropic filter and 0.25 with any other filter, but never less than the lowest level |
 
-A slot has one sampler. `shadergen` refuses a shader in which an instruction sets its own filter or anisotropy for one of these slots, except for the mip filter base map. The message names the slot to list in [`[[exact_texture]]`](shader-layout.md#accuracy).
+A slot has one sampler. `shadergen` refuses a shader in which an instruction sets its own filter or anisotropy for one of these slots. The message names the slot to list in [`[[exact_texture]]`](shader-layout.md#accuracy). These settings of an instruction are accepted:
+
+- The mip filter base map.
+- The same point or linear filter for magnification and minification of a 2D texture. The shader reads the centers of one or four texels, where every filter gives the value of that texel. In a texture with mip levels and a linear mip filter, the second level is filtered.
 
 ### Unsupported Textures
 

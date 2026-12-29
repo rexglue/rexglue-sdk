@@ -1885,6 +1885,11 @@ REX_TEST_CASE("Every texture function of a fast slot compiles to DXIL and SPIR-V
         "rexScaleHostGradients(rexGetHostGradients({4}), uv.w));\n",
         d.name, d.fetch, d.coordinate, d.offset, d.direction);
   }
+  body +=
+      "\tresult += tfetch2DPoint(index, index, uv.xy);\n"
+      "\tresult += tfetch2DPointBias(index, index, uv.xy, uv.w);\n"
+      "\tresult += tfetch2DPointLevel(index, index, uv.xy, uv.w);\n"
+      "\tresult += tfetch2DPointGrad(index, index, uv.xy, rexGetHostGradients(uv.xyz));\n";
   for (const std::string_view name : {"1D", "2D", "3D"}) {
     body += std::format(
         "\tresult += tfetch2DGrad(index, index, uv.xy, "

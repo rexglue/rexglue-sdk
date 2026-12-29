@@ -144,6 +144,50 @@ float rexHostSwizzled(float4 color, rexTextureFetch fetch, uint component)
     return source == 5u ? 1.0 : 0.0;
 }
 
+// The size of the nearest level of a fetch. A texture with one level needs no gradients.
+float2 rexHostLevelSize2D(uint textureIndex, inout float2 gradientH, inout float2 gradientV, float level)
+{
+    uint2 size;
+    uint levelCount;
+    g_Texture2DDescriptorHeap[textureIndex].GetDimensions(0u, size.x, size.y, levelCount);
+    if (levelCount == 1u)
+    {
+        gradientH = float2(0.0, 0.0);
+        gradientV = float2(0.0, 0.0);
+    }
+    else
+    {
+        float2 texelsH = gradientH * (float2)size;
+        float2 texelsV = gradientV * (float2)size;
+        level += 0.5 * log2(max(max(dot(texelsH, texelsH), dot(texelsV, texelsV)), 1.0));
+        uint nearest = (uint)clamp(round(level), 0.0, (float)(levelCount - 1u));
+        g_Texture2DDescriptorHeap[textureIndex].GetDimensions(nearest, size.x, size.y, levelCount);
+    }
+    return (float2)size;
+}
+
+// The center of the texel that a point filter reads, where every filter of a sampler gives that texel.
+float2 rexHostPointCoordinate2D(uint textureIndex, float2 texCoord, inout float2 gradientH, inout float2 gradientV, float level)
+{
+    float2 size = rexHostLevelSize2D(textureIndex, gradientH, gradientV, level);
+    float2 texel;
+    texel.x = floor(rexHostCut(texCoord.x, size.x) / 64.0);
+    texel.y = floor(rexHostCut(texCoord.y, size.y) / 64.0);
+    return (texel + 0.5) / size;
+}
+
+// The centers of the first and the last of the four texels that a linear filter reads.
+float4 rexHostLinearCoordinates2D(uint textureIndex, float2 texCoord, inout float2 gradientH, inout float2 gradientV, float level, out float2 weights)
+{
+    float2 size = rexHostLevelSize2D(textureIndex, gradientH, gradientV, level);
+    float2 texels;
+    texels.x = rexHostCut(texCoord.x, size.x) / 64.0 - 0.5;
+    texels.y = rexHostCut(texCoord.y, size.y) / 64.0 - 0.5;
+    float2 first = floor(texels);
+    weights = texels - first;
+    return float4((first + 0.5) / size, (first + 1.5) / size);
+}
+
 float4 rexHostSample2D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float2 coordinate, float2 gradientH, float2 gradientV, uint mipFilter, bool hasComputedLOD, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
 {
     float4 value;
@@ -199,7 +243,34 @@ float4 tfetch2DFetchConstant(uint textureIndex, uint samplerIndex, rexTextureFet
         uv.y = rexHostHalfwayClamp(uv.y, size.y, clampMode.y);
     }
     float2 scale = float2(rexHostGradientScale(size.x, isUnnormalized, clampMode.x), rexHostGradientScale(size.y, isUnnormalized, clampMode.y));
-    return rexHostSample2D(textureIndex, samplerIndex, fetch, uv, asfloat(gradients.horizontal.xy) * scale, asfloat(gradients.vertical.xy) * scale, filters.z, hasComputedLOD, hasRegisterLOD, registerLOD, instructionBias);
+    float2 gradientH = asfloat(gradients.horizontal.xy) * scale;
+    float2 gradientV = asfloat(gradients.vertical.xy) * scale;
+    // A filter of the instruction, which the sampler of the fetch constant can lack.
+    bool isPoint = filters.x == 0u && filters.y == 0u;
+    bool isLinear = filters.x == 1u && filters.y == 1u;
+    if (isPoint || isLinear)
+    {
+        float level = filters.z == 2u ? 0.0 : rexHostLOD(fetch, hasRegisterLOD, registerLOD, instructionBias);
+        if (!hasComputedLOD || filters.z == 2u)
+        {
+            gradientH = float2(0.0, 0.0);
+            gradientV = float2(0.0, 0.0);
+        }
+        if (isLinear)
+        {
+            float2 weights;
+            float4 texels = rexHostLinearCoordinates2D(textureIndex, uv, gradientH, gradientV, level, weights);
+            float4 upper = lerp(
+                rexHostSample2D(textureIndex, samplerIndex, fetch, texels.xy, gradientH, gradientV, filters.z, hasComputedLOD, hasRegisterLOD, registerLOD, instructionBias),
+                rexHostSample2D(textureIndex, samplerIndex, fetch, texels.zy, gradientH, gradientV, filters.z, hasComputedLOD, hasRegisterLOD, registerLOD, instructionBias), weights.x);
+            float4 lower = lerp(
+                rexHostSample2D(textureIndex, samplerIndex, fetch, texels.xw, gradientH, gradientV, filters.z, hasComputedLOD, hasRegisterLOD, registerLOD, instructionBias),
+                rexHostSample2D(textureIndex, samplerIndex, fetch, texels.zw, gradientH, gradientV, filters.z, hasComputedLOD, hasRegisterLOD, registerLOD, instructionBias), weights.x);
+            return lerp(upper, lower, weights.y);
+        }
+        uv = rexHostPointCoordinate2D(textureIndex, uv, gradientH, gradientV, level);
+    }
+    return rexHostSample2D(textureIndex, samplerIndex, fetch, uv, gradientH, gradientV, filters.z, hasComputedLOD, hasRegisterLOD, registerLOD, instructionBias);
 }
 
 float4 tfetch3DFetchConstant(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 offset, uint4 filters, uint2 volumeFilters, bool hasComputedLOD, rexGradients gradients, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
@@ -487,6 +558,68 @@ float4 tfetch2DLevel(uint textureIndex, uint samplerIndex, float2 texCoord, floa
 float4 tfetch2DGrad(uint textureIndex, uint samplerIndex, float2 texCoord, rexGradients gradients)
 {
     return g_Texture2DDescriptorHeap[textureIndex].SampleGrad(g_SamplerDescriptorHeap[samplerIndex], texCoord, asfloat(gradients.horizontal.xy), asfloat(gradients.vertical.xy));
+}
+
+float4 tfetch2DPointGrad(uint textureIndex, uint samplerIndex, float2 texCoord, rexGradients gradients)
+{
+    float2 gradientH = asfloat(gradients.horizontal.xy);
+    float2 gradientV = asfloat(gradients.vertical.xy);
+    float2 center = rexHostPointCoordinate2D(textureIndex, texCoord, gradientH, gradientV, 0.0);
+    return g_Texture2DDescriptorHeap[textureIndex].SampleGrad(g_SamplerDescriptorHeap[samplerIndex], center, gradientH, gradientV);
+}
+
+float4 tfetch2DPoint(uint textureIndex, uint samplerIndex, float2 texCoord)
+{
+    return tfetch2DPointGrad(textureIndex, samplerIndex, texCoord, rexGetHostGradients(float3(texCoord, 0.0)));
+}
+
+float4 tfetch2DPointBias(uint textureIndex, uint samplerIndex, float2 texCoord, float bias)
+{
+    return tfetch2DPointGrad(textureIndex, samplerIndex, texCoord, rexScaleHostGradients(rexGetHostGradients(float3(texCoord, 0.0)), bias));
+}
+
+float4 tfetch2DPointLevel(uint textureIndex, uint samplerIndex, float2 texCoord, float level)
+{
+    float2 gradientH = float2(0.0, 0.0);
+    float2 gradientV = float2(0.0, 0.0);
+    float2 center = rexHostPointCoordinate2D(textureIndex, texCoord, gradientH, gradientV, level);
+    return g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], center, level);
+}
+
+float4 tfetch2DLinearGrad(uint textureIndex, uint samplerIndex, float2 texCoord, rexGradients gradients)
+{
+    float2 gradientH = asfloat(gradients.horizontal.xy);
+    float2 gradientV = asfloat(gradients.vertical.xy);
+    float2 weights;
+    float4 texels = rexHostLinearCoordinates2D(textureIndex, texCoord, gradientH, gradientV, 0.0, weights);
+    Texture2D<float4> source = g_Texture2DDescriptorHeap[textureIndex];
+    SamplerState nearest = g_SamplerDescriptorHeap[samplerIndex];
+    float4 upper = lerp(source.SampleGrad(nearest, texels.xy, gradientH, gradientV), source.SampleGrad(nearest, texels.zy, gradientH, gradientV), weights.x);
+    float4 lower = lerp(source.SampleGrad(nearest, texels.xw, gradientH, gradientV), source.SampleGrad(nearest, texels.zw, gradientH, gradientV), weights.x);
+    return lerp(upper, lower, weights.y);
+}
+
+float4 tfetch2DLinear(uint textureIndex, uint samplerIndex, float2 texCoord)
+{
+    return tfetch2DLinearGrad(textureIndex, samplerIndex, texCoord, rexGetHostGradients(float3(texCoord, 0.0)));
+}
+
+float4 tfetch2DLinearBias(uint textureIndex, uint samplerIndex, float2 texCoord, float bias)
+{
+    return tfetch2DLinearGrad(textureIndex, samplerIndex, texCoord, rexScaleHostGradients(rexGetHostGradients(float3(texCoord, 0.0)), bias));
+}
+
+float4 tfetch2DLinearLevel(uint textureIndex, uint samplerIndex, float2 texCoord, float level)
+{
+    float2 gradientH = float2(0.0, 0.0);
+    float2 gradientV = float2(0.0, 0.0);
+    float2 weights;
+    float4 texels = rexHostLinearCoordinates2D(textureIndex, texCoord, gradientH, gradientV, level, weights);
+    Texture2D<float4> source = g_Texture2DDescriptorHeap[textureIndex];
+    SamplerState nearest = g_SamplerDescriptorHeap[samplerIndex];
+    float4 upper = lerp(source.SampleLevel(nearest, texels.xy, level), source.SampleLevel(nearest, texels.zy, level), weights.x);
+    float4 lower = lerp(source.SampleLevel(nearest, texels.xw, level), source.SampleLevel(nearest, texels.zw, level), weights.x);
+    return lerp(upper, lower, weights.y);
 }
 
 float4 tfetchCube(uint textureIndex, uint samplerIndex, float3 texCoord)

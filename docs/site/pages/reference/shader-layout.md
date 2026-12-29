@@ -1291,7 +1291,7 @@ A change to the layout can make these shaders work:
 
 | Reason for the refusal | Solution |
 |---|---|
-| A fast or fetch constant slot has an instruction that sets a filter or the anisotropy. The mip filter base map and the `getWeights` instruction are accepted. | List the slot in [`[[exact_texture]]`](#accuracy). |
+| A fast or fetch constant slot has an instruction that sets a filter or the anisotropy. The mip filter base map, the same point or linear filter for magnification and minification of a 2D texture and the `getWeights` instruction are accepted. | List the slot in [`[[exact_texture]]`](#accuracy). |
 | A fast or fetch constant slot has a `getCompTexLOD` in a vertex shader or with `UseRegisterGradients`. | List the slot in `[[exact_texture]]`. |
 | A texture slot is past the end of the index tables, which is slot 16 and above by default. | Increase `descriptor_table_bytes`. |
 | `g_TextureFetchConstants`, `g_ExactTextureIndexes` or `g_VertexElements` is missing or has too few rows. | Add the entry or increase its `count` in the [shared constants](#shared-constants). |
