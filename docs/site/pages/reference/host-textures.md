@@ -277,7 +277,6 @@ Create the views and samplers as follows:
 Metal differs from the other hosts in these cases:
 
 - A Metal sampler has only three border colors, which are transparent black, opaque black and opaque white. A fast or fetch constant slot cannot use another border color of a fetch constant. List such a slot in [`[[exact_texture]]`](shader-layout.md#accuracy), or accept the nearest of the three colors.
-- A fetch from a stacked texture in a fast or fetch constant slot rounds the layer coordinate to the nearest layer. A negative coordinate reads layer 0.
 - Metal has one form of the screen space derivatives, `dfdx` and `dfdy`. The shaders use it for the fine and the coarse derivatives.
 - Metal does not report the precision of the filter weights. A test on an Apple M2 found 8 bits for the weight between two texels and 6 bits for the weight between two mip levels.
 
