@@ -170,8 +170,9 @@ class REX_KERNEL_API GuestMemory {
 template <typename T>
   requires std::is_trivially_copyable_v<T>
 [[nodiscard]] Result<T> GuestMemory::Load(u32 address) const {
+  REX_TRY(const std::span<const std::byte> bytes, GetReadOnlySpan(address, sizeof(T)));
   T value;
-  REX_TRY_VOID(CopyFrom(address, std::as_writable_bytes(std::span(&value, 1))));
+  std::memcpy(&value, bytes.data(), sizeof(T));
   return value;
 }
 
