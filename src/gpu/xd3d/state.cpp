@@ -10,6 +10,8 @@
  */
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 
 #include <rex/kernel/guest_memory.h>
@@ -615,29 +617,36 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
     impl.UpdateSlotBinding(sampler);
     return;
   }
-  impl.title_textures[sampler] = render_device.GetTextureManager().GetHostTexture(texture);
+  TextureManager& textures = render_device.GetTextureManager();
+  HostTexture* const host_texture = textures.GetHostTexture(texture);
+  impl.title_textures[sampler] = host_texture;
   impl.title_formats[sampler] = std::nullopt;
-  impl.UpdateSlotBinding(sampler);
   kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
   if (constants == nullptr) {
+    impl.UpdateSlotBinding(sampler);
     return;
   }
   const auto* header =
       render_device.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::TextureHeader*>(
           texture);
+  std::array<u32, 6> words{};
   for (u32 i = 0; i < 6; ++i) {
     const u32 old = constants->texture_fetch[sampler][i];
-    const u32 fetch = header->fetch[i];
+    words[i] = header->fetch[i];
     constants->texture_fetch[sampler][i] =
-        (old & kSamplerFetchBits[i]) | (fetch & ~kSamplerFetchBits[i]);
+        (old & kSamplerFetchBits[i]) | (words[i] & ~kSamplerFetchBits[i]);
   }
-  const u32 sign_modes = (u32{header->fetch[0]} >> 2) & 0xFF;
-  const i32 exponent_bias = static_cast<i32>(u32{header->fetch[3]} << 13) >> 26;
-  HostTexture* host_texture = impl.title_textures[sampler];
-  if (host_texture != nullptr && !host_texture->surface &&
-      HasTitleAddress(*host_texture, texture)) {
+  const u32 sign_modes = (words[0] >> 2) & 0xFF;
+  const i32 exponent_bias = static_cast<i32>(words[3] << 13) >> 26;
+  const bool has_header =
+      host_texture != nullptr && !host_texture->surface && HasTitleAddress(*host_texture, texture);
+  if (has_header) {
     impl.title_formats[sampler] =
-        render_device.GetTextureManager().GetImpl().ReadHeaderFormat(*host_texture, *header);
+        GetCurrentViewFormat(*host_texture, std::bit_cast<xenos::TextureFetch>(words));
+  }
+  impl.UpdateSlotBinding(sampler);
+  if (has_header && !impl.title_formats[sampler]) {
+    impl.title_formats[sampler] = textures.GetImpl().ReadHeaderFormat(*host_texture, *header);
     impl.UpdateSlotBinding(sampler);
   }
   if (host_texture != nullptr &&
@@ -646,8 +655,7 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
         8,
         "The texture 0x{:08X} of format {} has the sign modes 0x{:02X}, the number format {} and "
         "the exponent bias {}, which a fast texture fetch does not apply",
-        texture, u32{header->fetch[1]} & kFormatMask, sign_modes, u32{header->fetch[3]} & 1,
-        exponent_bias);
+        texture, words[1] & kFormatMask, sign_modes, words[3] & 1, exponent_bias);
   }
 }
 

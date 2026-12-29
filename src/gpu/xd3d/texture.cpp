@@ -1464,6 +1464,14 @@ bool HasTitleAddress(const HostTexture& texture, u32 address) {
       texture, [address](const HostTexture& header) { return header.title_address == address; });
 }
 
+std::optional<u32> GetCurrentViewFormat(const HostTexture& texture,
+                                        const xenos::TextureFetch& fetch) {
+  const u32 format = TitleFormatOfFetch(fetch);
+  const bool is_current = ((format ^ texture.title_format) & (kFormatMask | kViewFields)) == 0 &&
+                          texture.first_slice == nullptr && !LacksSignedView(texture, format);
+  return is_current ? std::optional(format) : std::nullopt;
+}
+
 TextureManager::Impl::Impl(TextureManager& owner)
     : owner(owner), textures(CreateTextureManagerData()) {}
 

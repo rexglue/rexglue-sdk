@@ -318,6 +318,10 @@ void SetLinearContent(HostTexture& texture, bool linear_content,
 
 // True when a header of the title at the address has the texture.
 bool HasTitleAddress(const HostTexture& texture, u32 address);
+// Returns the title format in the words of a header when the texture has the view of that format,
+// none when ReadHeaderFormat has to select the view.
+std::optional<u32> GetCurrentViewFormat(const HostTexture& texture,
+                                        const xenos::TextureFetch& fetch);
 
 /** True for a surface that holds linear values, which the title stores with the gamma curve. */
 bool IsGammaSurface(const HostTexture& texture);
