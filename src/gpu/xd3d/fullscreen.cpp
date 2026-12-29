@@ -431,10 +431,11 @@ bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPas
     const bool replaces_color =
         !pass.blend || (!pass.blend->enable && (pass.blend->write_mask & kColorMask) == kColorMask);
     if (replaces_color && !pass.target->surface) {
-      pass.target->linear_content =
+      const bool linear_content =
           std::ranges::any_of(pass.textures, [](const HostTexture* texture) {
             return texture != nullptr && HasLinearValues(*texture);
           });
+      SetLinearContent(*pass.target, linear_content, device.texture_generation);
     }
   }
   ResetPreparedTextures();

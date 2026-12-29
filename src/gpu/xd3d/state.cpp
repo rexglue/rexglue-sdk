@@ -292,7 +292,7 @@ HostTexture* StateManager::GetHostTexture(u32 sampler) const {
   HostTexture* texture = impl.GetTexture(sampler);
   if (const std::optional<u32> title_format = impl.GetTextureFormat(sampler);
       texture != nullptr && title_format && !texture->surface) {
-    SetViewFields(device.host, *texture, *title_format);
+    SetViewFields(device.host, *texture, *title_format, device.texture_generation);
   }
   return texture;
 }

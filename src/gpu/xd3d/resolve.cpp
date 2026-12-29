@@ -256,6 +256,7 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
   auto& render = owner.GetRenderDevice().GetImpl();
   std::erase(source->resolve_destinations, &destination);
   destination.resolve_source = nullptr;
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
   CopyPendingResolve(*source);
   if (source->texture == nullptr || destination.texture == nullptr || source->content_undefined) {
     return;
@@ -278,7 +279,6 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
                .sample_mask = destination.resolve_sample_mask},
               destination.resolve_swaps_red_blue);
   SetLastWritten(destination);
-  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool TextureManager::Impl::PrepareResolveDestination(HostTexture& texture,
@@ -337,15 +337,22 @@ void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32
     std::erase(destination.resolve_source->resolve_destinations, &destination);
   }
   HashTitleMemory(destination);
+  const f32 exponent_scale =
+      std::ldexp(1.0f, static_cast<i32>(flags) >> static_cast<i32>(kResolveExponentBiasShift));
+  const bool changed = destination.resolve_source != source || destination.resolve_level != level ||
+                       destination.resolve_layer != layer ||
+                       destination.resolve_swaps_red_blue != swap_red_blue ||
+                       destination.resolve_exponent_scale != exponent_scale;
   destination.resolve_source = source;
   source->resolve_destinations.push_back(&destination);
   destination.resolve_level = level;
   destination.resolve_layer = layer;
   destination.resolve_swaps_red_blue = swap_red_blue;
   destination.resolve_sample_mask = GetResolveSampleMask(flags, *source);
-  destination.resolve_exponent_scale =
-      std::ldexp(1.0f, static_cast<i32>(flags) >> static_cast<i32>(kResolveExponentBiasShift));
-  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  destination.resolve_exponent_scale = exponent_scale;
+  if (changed) {
+    render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  }
 }
 
 i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> source, u32 texture,
@@ -521,7 +528,7 @@ void TextureManager::ClearTexture(HostTexture& texture, const f32 (&color)[4]) {
   ClearLevels(render.host, render.frames, *list, texture, {color[0], color[1], color[2], color[3]},
               color[0]);
   texture.content_undefined = false;
-  texture.linear_content = false;
+  SetLinearContent(texture, false, render.texture_generation);
   texture.first_level = 0;
   impl.SetLastWritten(texture);
   list->Transition(texture, kStateShaderRead);
@@ -634,7 +641,7 @@ void TextureManager::Impl::CopyPixels(const ResolveCopy& copy,
     draw.MarkAllDirty();
   }
   to.content_undefined = false;
-  to.linear_content = HasLinearValues(from);
+  SetLinearContent(to, HasLinearValues(from), render.texture_generation);
   if (to.linear_content && to.linear_view == nullptr &&
       GetTitleFormat(to.title_format) == xenos::TextureFormat::k_8_8_8_8) {
     REXGPU_WARN_FIRST(1,
@@ -653,7 +660,8 @@ void TextureManager::Impl::CopyResolve(const ResolveCopy& copy, bool swap_red_bl
   copy.destination->copy_source = nullptr;
   if (CanResolve(*copy.source, *copy.destination)) {
     // An override can write the destination from a texture of its own.
-    copy.destination->linear_content = HasLinearValues(*copy.source);
+    SetLinearContent(*copy.destination, HasLinearValues(*copy.source),
+                     owner.GetRenderDevice().GetImpl().texture_generation);
   }
 }
 

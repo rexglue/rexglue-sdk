@@ -311,7 +311,10 @@ PassTarget GetPassTarget(HostDevice& host, HostTexture& texture, u32 level, u32 
 Attachment GetExistingAttachment(HostTexture& texture);
 
 // Selects the view for the signs, the number format and the swizzle of a title format.
-void SetViewFields(HostDevice& host, HostTexture& texture, u32 title_format);
+void SetViewFields(HostDevice& host, HostTexture& texture, u32 title_format,
+                   std::atomic<u64>& texture_generation);
+void SetLinearContent(HostTexture& texture, bool linear_content,
+                      std::atomic<u64>& texture_generation);
 
 // True when a header of the title at the address has the texture.
 bool HasTitleAddress(const HostTexture& texture, u32 address);
