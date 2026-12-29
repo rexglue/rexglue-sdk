@@ -1707,12 +1707,23 @@ REX_TEST_CASE("A fetch with the filter of its instruction does not use that of t
   HLSLSampler& sampler = run.samplers.emplace_back();
   sampler.clamp_x = ClampMode::kRepeat;
   bool linear = false;
+  bool anisotropic = false;
   SECTION("a point filter with a linear sampler") {}
   SECTION("a linear filter with a point sampler") {
     linear = true;
   }
-  sampler.mag_linear = !linear;
-  sampler.min_linear = !linear;
+  SECTION("a point filter with an anisotropic sampler") {
+    anisotropic = true;
+  }
+  SECTION("a linear filter with an anisotropic sampler") {
+    linear = true;
+    anisotropic = true;
+  }
+  sampler.mag_linear = !linear || anisotropic;
+  sampler.min_linear = !linear || anisotropic;
+  if (anisotropic) {
+    sampler.aniso_filter = rex::xenos::AnisoFilter::kMax161;
+  }
   for (u32 i = 0; i < 2; ++i) {
     HLSLTexture& texture = run.textures.emplace_back();
     texture.descriptor_index = i;
