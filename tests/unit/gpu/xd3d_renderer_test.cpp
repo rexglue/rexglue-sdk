@@ -11029,6 +11029,80 @@ REX_TEST_CASE("XD3D draws of one frame fill the shared constants again only afte
                                                2 * kTargetPixels, 2 * kTargetPixels});
 }
 
+REX_TEST_CASE("XD3D draws of one frame follow each value that the shared constants hold", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  BindTargetStrip(device);
+  device.GetStateManager().SetTexture(0, CreateFilledTexture(device, kColorFormat, 0), 0);
+  ChangeFetchConstant(device, 0, [](rex::xenos::TextureFetch& fetch) {
+    fetch.mag_filter = rex::xenos::TextureFilter::kLinear;
+    fetch.min_filter = rex::xenos::TextureFilter::kLinear;
+  });
+  SetRuntimeSetting("gpu.anisotropy", "2");
+
+  std::vector<std::byte> block;
+  int calls = 0;
+  device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
+    ++calls;
+    block.assign(constants.begin(), constants.end());
+  };
+  rex::f32 alpha_reference = 0.25f;
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    draw.state.alpha_reference = alpha_reference;
+    device.draw_manager->DrawBase(draw);
+  };
+  rex::u32 max_anisotropy = 0;
+  device.draw_manager->override_sampler = [&](rex::u32, xd3d::SamplerState& sampler) {
+    max_anisotropy = sampler.max_anisotropy;
+  };
+  rex::u32 start = 0;
+  const auto draw_twice = [&] {
+    for (int i = 0; i < 2; ++i) {
+      device.GetDrawManager().DrawVertices(
+          static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleStrip), start, 3);
+    }
+  };
+
+  draw_twice();
+  CHECK(max_anisotropy == 2);
+  int last_calls = calls;
+  draw_twice();
+  CHECK(calls == last_calls);
+
+  start = 1;
+  draw_twice();
+  CHECK(calls == last_calls + 1);
+  CHECK(ReadConstant<rex::u32>(block, GetConstantOffset("g_VertexIndexOffset")) == 1);
+
+  last_calls = calls;
+  alpha_reference = 0.75f;
+  draw_twice();
+  CHECK(calls == last_calls + 1);
+  CHECK(ReadConstant<rex::f32>(block, GetConstantOffset("g_AlphaTestReference")) == 0.75f);
+
+  constexpr rex::u32 kBooleanBytes = 4;
+  constexpr rex::u32 kLoopBytes = 16;
+  last_calls = calls;
+  device.GetConstants()->pixel_bools[3] = 0x20;
+  draw_twice();
+  CHECK(calls == last_calls + 1);
+  CHECK(ReadConstant<rex::u32>(block, GetConstantOffset("g_BooleansArray") + 7 * kBooleanBytes) ==
+        0x20);
+
+  last_calls = calls;
+  device.GetConstants()->pixel_loops[15] = 3;
+  draw_twice();
+  CHECK(calls == last_calls + 1);
+  CHECK(ReadConstant<rex::u32>(block, GetConstantOffset("g_LoopConstants") + 31 * kLoopBytes) == 3);
+
+  SetRuntimeSetting("gpu.anisotropy", "8");
+  draw_twice();
+  CHECK(max_anisotropy == 8);
+}
+
 REX_TEST_CASE("XD3D draws follow a resolve to a texture that only the shared constants sample",
               "[gpu]") {
   OverrideDrawRenderDevice device;

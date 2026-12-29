@@ -96,6 +96,7 @@ struct TextureSlotInputs {
   using Fetch = std::array<u32, 6>;
   std::array<Fetch, kernel::xd3d::kTextureCount> fetches{};  // in the byte order of the title
   std::array<TextureSlotBinding, kernel::xd3d::kTextureCount> bindings{};
+  u64 binding_serial = 0;
   u32 bound = 0;  // bit n is set for a slot with a texture
 };
 static_assert(sizeof(TextureSlotInputs::fetches) ==
@@ -139,6 +140,7 @@ struct ConstantBufferData {
   std::array<u32, kBooleanCount + kLoopCount> integers{};
   bool integers_written = false;
   u64 state_serial = 0;                      // of the state that shared holds
+  i32 vertex_index_offset = 0;               // that shared holds
   std::vector<std::byte> project_constants;  // shared with the constants of the project
   std::vector<std::byte> uploaded_constants;
   UploadAllocation shared_upload;
@@ -377,10 +379,12 @@ bool AreReadyForSampling(const SampledTextures& sampled) {
 // Returns the slots whose inputs changed.
 u32 CompareTextureSlots(const kernel::xd3d::DeviceConstants& guest,
                         const std::array<TextureSlotBinding, kernel::xd3d::kTextureCount>& bindings,
-                        TextureSlotInputs& inputs) {
+                        u64 binding_serial, TextureSlotInputs& inputs) {
   const auto get_bytes = [](const auto& values) { return std::as_bytes(std::span(values)); };
-  if (HasEqualBytes(get_bytes(guest.texture_fetch), get_bytes(inputs.fetches)) &&
-      HasEqualBytes(get_bytes(bindings), get_bytes(inputs.bindings))) {
+  const bool equal_bindings =
+      std::exchange(inputs.binding_serial, binding_serial) == binding_serial ||
+      HasEqualBytes(get_bytes(bindings), get_bytes(inputs.bindings));
+  if (equal_bindings && HasEqualBytes(get_bytes(guest.texture_fetch), get_bytes(inputs.fetches))) {
     return 0;
   }
   using FetchWords = std::array<u64, sizeof(TextureSlotInputs::Fetch) / sizeof(u64)>;
@@ -444,7 +448,8 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
   };
   u32 bound_slots = 0;
   const auto compare_slots = [&] {
-    const u32 changed = CompareTextureSlots(*guest, states.slot_bindings, manager_data.slot_inputs);
+    const u32 changed = CompareTextureSlots(*guest, states.slot_bindings,
+                                            states.slot_binding_serial, manager_data.slot_inputs);
     bound_slots = manager_data.slot_inputs.bound;
     manager_data.dirty_slots |= changed;
     if (changed != 0) {
@@ -453,6 +458,40 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
   };
   compare_slots();
   const u64 generation_before_copies = read_generation();
+  const u32 table_slots = layout.texture_slots;
+  const u32 used_slots = std::min({table_slots, kSharedTableSlots, kernel::xd3d::kTextureCount});
+  const u32 used_mask = (1u << used_slots) - 1;
+  const i32 anisotropy = rs.graphics != nullptr ? rs.graphics->anisotropy.Get() : 0;
+  const auto needs_preparation = [&rs, &manager_data](CommandList& list) {
+    return manager_data.prepare_textures ||
+           manager_data.prepared_list_number != rs.frames.GetListNumber() ||
+           manager_data.prepared_transition_count != list.GetTransitionCount();
+  };
+  const auto is_uploaded = [&rs, &states, &manager_data](u64 generation) {
+    return manager_data.uploaded_change_serial == manager_data.change_serial &&
+           manager_data.uploaded_texture_generation == generation &&
+           manager_data.uploaded_input_serial == states.draw_input_serial &&
+           manager_data.shared_upload.memory != nullptr &&
+           manager_data.shared_list_number == rs.frames.GetListNumber();
+  };
+  const auto has_equal_inputs = [&] {
+    if (constants_dirty || manager_data.state_serial != state_serial ||
+        manager_data.texture_generation != generation_before_copies ||
+        (manager_data.dirty_slots & used_mask) != 0 || manager_data.anisotropy != anisotropy ||
+        manager_data.vertex_index_offset != input.vertex_index_offset ||
+        manager_data.texture_slots.vertex_buffer_inputs != 0 ||
+        selected_shaders != std::array<u64, 2>{} || !is_uploaded(generation_before_copies)) {
+      return false;
+    }
+    CommandList* const list = rs.GetCommandList();
+    return list != nullptr && !needs_preparation(*list) &&
+           HasEqualBytes(std::as_bytes(std::span(manager_data.integers)),
+                         std::as_bytes(std::span(guest, 1))
+                             .subspan(offsetof(kernel::xd3d::DeviceConstants, vertex_bools)));
+  };
+  if (has_equal_inputs()) {
+    return true;
+  }
   if (generation_before_copies != manager_data.texture_generation) {
     manager_data.dirty_slots |= bound_slots;
   }
@@ -483,7 +522,6 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
     }
   };
 
-  const u32 table_slots = layout.texture_slots;
   const auto put_index = [&write_constant, table_slots](u32 table, u32 slot, u32 index) {
     write_constant((table * table_slots + slot) * static_cast<u32>(sizeof(u32)), index);
   };
@@ -499,7 +537,6 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
     }
   }
 
-  const i32 anisotropy = rs.graphics != nullptr ? rs.graphics->anisotropy.Get() : 0;
   if (constants_dirty) {
     manager_data.samplers = {};
     manager_data.texture_slots = {};
@@ -564,8 +601,6 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
     }
     return indices;
   };
-  const u32 used_slots = std::min({table_slots, kSharedTableSlots, kernel::xd3d::kTextureCount});
-  const u32 used_mask = (1u << used_slots) - 1;
   const auto write_slot = [&](u32 slot) {
     HostTexture* texture = states.GetTexture(slot);
     const bool fetch_constant_slot = ((texture_slots.fetch_constant >> slot) & 1) != 0;
@@ -680,10 +715,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
   }
   manager_data.texture_generation = slot_generation;
 
-  if (CommandList* const list = rs.GetCommandList();
-      list != nullptr && (manager_data.prepare_textures ||
-                          manager_data.prepared_list_number != rs.frames.GetListNumber() ||
-                          manager_data.prepared_transition_count != list->GetTransitionCount())) {
+  if (CommandList* const list = rs.GetCommandList(); list != nullptr && needs_preparation(*list)) {
     manager_data.prepare_textures = false;
     // FillSharedConstants can sample a texture that needs a transition, a clear or a copy again.
     ++manager_data.change_serial;
@@ -797,6 +829,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
       write_constant(offsets.vertex_input_types, input.declaration->types);
     }
   }
+  manager_data.vertex_index_offset = input.vertex_index_offset;
   write_constant(offsets.vertex_index_offset, input.vertex_index_offset);
 
   // One write of all rows, to count equal rows as no change.
@@ -857,11 +890,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
   }
 
   const u64 texture_generation = read_generation();
-  if (manager_data.uploaded_change_serial == manager_data.change_serial &&
-      manager_data.uploaded_texture_generation == texture_generation &&
-      manager_data.uploaded_input_serial == states.draw_input_serial &&
-      manager_data.shared_upload.memory != nullptr &&
-      manager_data.shared_list_number == rs.frames.GetListNumber()) {
+  if (is_uploaded(texture_generation)) {
     return true;
   }
   // A change during the call of FillSharedConstants counts for the next draw.

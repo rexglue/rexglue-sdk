@@ -828,6 +828,7 @@ struct StateManager::Impl {
     return project_textures[slot] != nullptr ? project_formats[slot] : title_formats[slot];
   }
   std::array<TextureSlotBinding, kernel::xd3d::kTextureCount> slot_bindings{};
+  u64 slot_binding_serial = 0;  // raised by UpdateSlotBinding
   // Call after each change of the texture, the format or the mip limits of a slot.
   void UpdateSlotBinding(u32 slot);
   RenderTargets FindTargets() const;

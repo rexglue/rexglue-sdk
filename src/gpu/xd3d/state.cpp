@@ -286,6 +286,7 @@ void StateManager::Impl::UpdateSlotBinding(u32 slot) {
                          .flags = static_cast<u16>(flags),
                          .min_mip_level = to_byte(min_level),
                          .max_mip_level = to_byte(max_level)};
+  ++slot_binding_serial;
 }
 
 StateManager::StateManager(RenderDevice& device)
