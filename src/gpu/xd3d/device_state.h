@@ -649,6 +649,8 @@ struct BufferManager::Impl {
   bool UploadRendererBuffer(u32 buffer) const;
   // After the host buffer of a header was destroyed or replaced.
   void ResetRecentRanges() const;
+  // Loads the table entry that a draw with the buffer reads into the cache.
+  void PrefetchBuffer(u32 header) const;
 };
 
 struct RenderTargets {

@@ -4628,6 +4628,52 @@ REX_TEST_CASE("an XD3D draw follows a buffer header that the title changes in me
   CHECK(CountPixels(device, [&] { draw(full); }) == kTargetPixels);
 }
 
+REX_TEST_CASE("each XD3D draw uses its own buffer when a title has thousands of them", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  constexpr rex::u32 kBuffers = 2400;
+  constexpr rex::u32 kFullDistance = 8;
+  constexpr rex::u32 kHeaderBytes = sizeof(kernel_xd3d::BufferHeader);
+  constexpr rex::u32 kDataOffset = 0x13000;
+  static_assert(kBuffers * kHeaderBytes <= kDataOffset);
+  const rex::Result<rex::u32> headers = device.GetMemory().Allocate(
+      kDataOffset + 0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(headers);
+  const rex::u32 full = *headers + kDataOffset;
+  const rex::u32 empty = full + static_cast<rex::u32>(sizeof(kTargetStrip));
+  for (rex::u32 i = 0; i < kBuffers; ++i) {
+    const bool is_full = i % kFullDistance == 0;
+    WriteTitleVertices(device, *headers + i * kHeaderBytes, is_full ? full : empty,
+                       is_full ? MakeTitleStrip(kTargetStrip) : std::array<rex::be_f32, 8>{});
+  }
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  REQUIRE(buffers.TrackPhysicalMemory(full, 0x1000));
+  const auto draw_from = [&](rex::u32 first) {
+    return CountPixels(device, [&] {
+      for (rex::u32 i = first; i < kBuffers; ++i) {
+        device.GetStateManager().SetStreamSource(0, *headers + i * kHeaderBytes, 0,
+                                                 2 * sizeof(rex::be_f32), 0);
+        DrawStrip(device);
+      }
+    });
+  };
+
+  const rex::u32 renderer_buffer = buffers.CreateVertexBuffer(sizeof(kTargetStrip), 0, 0);
+  REQUIRE(renderer_buffer != 0);
+  device.GetStateManager().SetStreamSource(0, renderer_buffer, 0, 2 * sizeof(rex::be_f32), 0);
+  DrawStrip(device);
+  CHECK(device.ReleaseResource(renderer_buffer) == 0);
+  CHECK(draw_from(kBuffers / 2) == kBuffers / 2 / kFullDistance * kTargetPixels);
+  buffers.UntrackPhysicalMemory(full);
+  REQUIRE(buffers.TrackPhysicalMemory(full, 0x1000));
+  for (int pass = 0; pass < 2; ++pass) {
+    CHECK(draw_from(0) == kBuffers / kFullDistance * kTargetPixels);
+  }
+}
+
 REX_TEST_CASE("an XD3D draw reads the last buffer of a stream that the title set to null",
               "[gpu]") {
   xd3d::RenderDevice device;

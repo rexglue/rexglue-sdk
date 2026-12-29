@@ -694,6 +694,7 @@ void StateManager::SetStreamSource(u32 stream, u32 buffer, u32 offset, u32 strid
   const auto* header =
       render_device.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::BufferHeader*>(
           buffer);
+  render_device.GetBufferManager().GetImpl().PrefetchBuffer(buffer);
   constants->vertex_fetch[kStreamZeroFetchConstant - stream][0] = header->address + offset;
   constants->vertex_fetch[kStreamZeroFetchConstant - stream][1] = header->size - offset;
 }
@@ -721,10 +722,15 @@ u32 StateManager::GetStreamSource(u32 stream, MappedPtr<be_u32> offset, MappedPt
 }
 
 void StateManager::SetIndices(u32 buffer) {
-  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
   std::lock_guard lock(device.mutex);
-  if (device.IsRunning()) {
-    GetImpl().indices = buffer;
+  if (!device.IsRunning()) {
+    return;
+  }
+  GetImpl().indices = buffer;
+  if (buffer != 0) {
+    render_device.GetBufferManager().GetImpl().PrefetchBuffer(buffer);
   }
 }
 
