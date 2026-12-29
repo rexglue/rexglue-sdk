@@ -145,20 +145,29 @@ NRIPtr<nri::Buffer> CreateGeometryBuffer(HostDevice& host, u32 size, nri::Buffer
                                          nri::MemoryLocation location, const char* name,
                                          u32& vertex_buffer_slot) {
   const bool vertex = (usage & nri::BufferUsageBits::VERTEX) != 0;
-  const nri::BufferDesc desc{.size = rex::RoundUpPow2(std::max(size, 4u), 4u),
+  const u32 used_size = rex::RoundUpPow2(std::max(size, 4u), 4u);
+  const nri::BufferDesc desc{.size = std::max(used_size, host.GetSharedBufferSize()),
                              .structureStride = {},
                              .usage = usage,
                              .byteAddress = vertex,
                              .shared = {}};
   NRIPtr<nri::Buffer> buffer = host.CreateBuffer(desc, location, name);
   vertex_buffer_slot = 0;
+  if (buffer != nullptr && desc.size > used_size) {
+    // A draw can read past the data, up to the end of the buffer.
+    const u64 unused_size = desc.size - used_size;
+    if (void* const unused = GetNRI().MapBuffer(*buffer, used_size, unused_size)) {
+      std::memset(unused, 0, unused_size);
+      GetNRI().UnmapBuffer(*buffer);
+    }
+  }
   if (buffer == nullptr || !vertex || host.IsVulkan()) {
     return buffer;
   }
   const nri::BufferViewDesc view{.buffer = buffer.get(),
                                  .type = nri::BufferView::BYTE_ADDRESS_BUFFER,
                                  .offset = 0,
-                                 .size = nri::WHOLE_SIZE,
+                                 .size = used_size,
                                  .format = {},
                                  .structureStride = {}};
   const NRIPtr<nri::Descriptor> descriptor = host.CreateBufferView(view, name);
