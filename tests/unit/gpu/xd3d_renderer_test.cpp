@@ -3859,7 +3859,6 @@ REX_TEST_CASE("an XD3D sampler override applies to a slot whose shader reads the
     fetch = ReadTextureFetch(constants, 0);
   };
   for (int i = 0; i < 2; ++i) {
-    fetch = {};
     const bool drawn =
         DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip);
     CHECK(drawn);
@@ -4757,6 +4756,7 @@ REX_TEST_CASE(
   overwrite = true;
   CHECK(draw() == Values{.boolean = 0x10, .loop_count = 7, .fetch = 0x20});
   overwrite = false;
+  device.draw_manager->MarkSharedConstantsDirty();
   CHECK(draw() == Values{.boolean = 0x10, .loop_count = 7, .fetch = 0x20});
   SetOnlyClipPlane(device, 0, {1.0f, 0.0f, 0.0f, 0.0f});
   CHECK(draw().plane == 1.0f);
@@ -8944,7 +8944,6 @@ REX_TEST_CASE("XD3D draws of one frame use the fetch constant that the title wri
   ChangeFetchConstant(
       device, 0, [](rex::xenos::TextureFetch& fetch) { fetch.clamp_x = ClampMode::kClampToEdge; });
   for (int i = 0; i < 2; ++i) {
-    values = {};
     DrawWholeTarget(device);
     clamp = values.fetch.clamp_x;
     CHECK(clamp == ClampMode::kClampToEdge);
@@ -8956,7 +8955,6 @@ REX_TEST_CASE("XD3D draws of one frame use the fetch constant that the title wri
     fetch.mag_filter = TextureFilter::kLinear;
   });
   for (int i = 0; i < 2; ++i) {
-    values = {};
     DrawWholeTarget(device);
     const TextureFilter filter = values.fetch.mag_filter;
     CHECK(filter == TextureFilter::kLinear);
@@ -8966,7 +8964,6 @@ REX_TEST_CASE("XD3D draws of one frame use the fetch constant that the title wri
   ChangeFetchConstant(device, 0,
                       [](rex::xenos::TextureFetch& fetch) { fetch.sign_x = TextureSign::kGamma; });
   for (int i = 0; i < 2; ++i) {
-    values = {};
     DrawWholeTarget(device);
     const TextureSign sign = values.fetch.sign_x;
     CHECK(sign == TextureSign::kGamma);
@@ -8975,7 +8972,6 @@ REX_TEST_CASE("XD3D draws of one frame use the fetch constant that the title wri
   ChangeFetchConstant(device, 0,
                       [](rex::xenos::TextureFetch& fetch) { fetch.clamp_x = ClampMode::kRepeat; });
   for (int i = 0; i < 2; ++i) {
-    values = {};
     DrawWholeTarget(device);
     clamp = values.fetch.clamp_x;
     CHECK(clamp == ClampMode::kRepeat);
@@ -9019,7 +9015,6 @@ REX_TEST_CASE("an XD3D project texture follows the signs and the swizzle of the 
   ChangeFetchConstant(device, 0,
                       [](rex::xenos::TextureFetch& fetch) { fetch.swizzle = kZeroComponents; });
   for (int i = 0; i < 2; ++i) {
-    swizzle = 0;
     DrawWholeTarget(device);
     CHECK(swizzle == kZeroComponents);
   }
@@ -9048,7 +9043,6 @@ REX_TEST_CASE("XD3D draws of one frame use the mip limits that the title sets", 
   rex::u32 last_sampler = values.sampler;
   const auto check_levels = [&](rex::u32 min_level, rex::u32 max_level) {
     for (int i = 0; i < 2; ++i) {
-      values = {};
       DrawWholeTarget(device);
       const rex::u32 first_used = values.fetch.mip_min_level;
       const rex::u32 last_used = values.fetch.mip_max_level;
@@ -9116,7 +9110,6 @@ REX_TEST_CASE("XD3D draws of one frame follow a title texture that the project s
   ChangeFetchConstant(device, 0,
                       [](rex::xenos::TextureFetch& fetch) { fetch.sign_x = TextureSign::kGamma; });
   const auto draw = [&](TextureSign expected) {
-    values = {};
     DrawWholeTarget(device);
     const TextureSign sign = values.fetch.sign_x;
     CHECK(sign == expected);
@@ -9158,7 +9151,6 @@ REX_TEST_CASE("XD3D draws of one frame follow a shader that reads the fetch cons
   };
   // Only a slot of the fetch constant method has the clamp mode of the override in its constant.
   const auto draw = [&](ClampMode expected) {
-    values = {};
     DrawWholeTarget(device);
     const ClampMode clamp = values.fetch.clamp_x;
     CHECK(clamp == expected);
@@ -9198,7 +9190,6 @@ REX_TEST_CASE("XD3D draws of one frame override the sampler again for another pi
     values = ReadSlotConstants(constants, 0);
   };
   const auto draw = [&] {
-    values = {};
     DrawWholeTarget(device);
     return values.sampler;
   };
@@ -9674,7 +9665,6 @@ REX_TEST_CASE("XD3D draws follow a shader that reads a vertex buffer", "[gpu]") 
     stride = ReadConstant<rex::u32>(constants, stride_offset);
   };
   const auto draw = [&] {
-    stride = 0;
     DrawStrip(device);
     return stride;
   };
@@ -9961,6 +9951,7 @@ REX_TEST_CASE("XD3D draws keep the picture of a pending resolve when its source 
         textures.WriteHostTexture(*source, 0, 0, std::as_bytes(std::span(texels)), 4 * info.width);
       }
     };
+    device.draw_manager->MarkSharedConstantsDirty();
     counts.DrawTwice();
     CHECK(copies == 1);
     device.draw_manager->fill_constants = nullptr;
@@ -10669,4 +10660,302 @@ REX_TEST_CASE("XD3D draws of one frame use the vertex declaration that the title
           states.SetVertexDeclaration(first);
           DrawStrip(device);
         }) == 2 * kTargetPixels + kTargetPixels / 2);
+}
+
+REX_TEST_CASE("XD3D draws of one frame fill the shared constants again only after a change",
+              "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  states.SetTexture(0, CreateFilledTexture(device, kColorFormat, 0), 0);
+  xd3d::HostTexture* black = CreateProjectTexture(device, 0);
+  xd3d::HostTexture* white = CreateProjectTexture(device, 255);
+  const rex::u32 boolean_offset = GetConstantOffset("g_BooleansArray");
+  xd3d::HostTexture* chosen = black;
+  rex::u32 boolean = 0;
+  int calls = 0;
+  bool marks = false;
+  device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
+    ++calls;
+    boolean = ReadConstant<rex::u32>(constants, boolean_offset);
+    // The first entry is the 2D texture of slot 0.
+    const rex::u32 index = textures.GetTextureIndex(*chosen, xd3d::TextureDimension::k2D);
+    REQUIRE(sizeof(index) <= constants.size());
+    std::memcpy(constants.data(), &index, sizeof(index));
+    if (std::exchange(marks, false)) {
+      device.draw_manager->MarkSharedConstantsDirty();
+    }
+  };
+
+  FrameCounts counts(device);
+  counts.DrawTwice();
+  int last_calls = calls;
+  chosen = white;
+  counts.DrawTwice();
+  CHECK(calls == last_calls);
+
+  device.draw_manager->MarkSharedConstantsDirty();
+  counts.DrawTwice();
+  CHECK(calls == last_calls + 1);
+
+  last_calls = calls;
+  states.SetHostTexture(5, black);
+  counts.DrawTwice();
+  CHECK(calls == last_calls + 1);
+
+  last_calls = calls;
+  device.GetConstants()->vertex_bools[0] = 0x10;
+  counts.DrawTwice();
+  CHECK(calls == last_calls + 1);
+  CHECK(boolean == 0x10u);
+
+  last_calls = calls;
+  marks = true;
+  device.draw_manager->MarkSharedConstantsDirty();
+  counts.DrawTwice();
+  CHECK(calls == last_calls + 2);
+  CHECK(counts.Wait() == std::vector<rex::u64>{0, 0, 2 * kTargetPixels, 2 * kTargetPixels,
+                                               2 * kTargetPixels, 2 * kTargetPixels});
+}
+
+REX_TEST_CASE("XD3D draws follow a resolve to a texture that only the shared constants sample",
+              "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  states.SetTexture(0, CreateFilledTexture(device, kColorFormat, 0), 0);
+  const rex::u32 target = states.GetRenderTarget(0);
+  const rex::u32 surface = textures.CreateSurface(kWidth, kHeight, kColorFormat, 0, 0);
+  REQUIRE(surface != 0);
+  const rex::u32 texture = CreateFilledTexture(device, kColorFormat, 0);
+  xd3d::HostTexture* resolved = textures.GetHostTexture(texture);
+  REQUIRE(resolved);
+  const auto render = [&](rex::u32 color) {
+    ClearSurface(device, surface, color);
+    ResolveTarget(device, texture);
+    states.SetRenderTarget(0, target);
+  };
+  render(0xFF000000);
+  int calls = 0;
+  device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
+    ++calls;
+    const rex::u32 index = textures.GetTextureIndex(*resolved, xd3d::TextureDimension::k2D);
+    REQUIRE(sizeof(index) <= constants.size());
+    std::memcpy(constants.data(), &index, sizeof(index));
+  };
+
+  FrameCounts counts(device);
+  counts.DrawTwice();
+  const int last_calls = calls;
+  render(0xFFFFFFFF);
+  counts.DrawTwice();
+  CHECK(calls > last_calls);
+  CHECK(counts.Wait() == std::vector<rex::u64>{0, 2 * kTargetPixels});
+}
+
+REX_TEST_CASE("XD3D draws follow a register that is in no draw state", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  rex::u32 reset_index = 0;
+  device.draw_manager->fill_constants = [&](std::span<std::byte>) {
+    reset_index = device.GetRegisters()->primitive_reset_index;
+  };
+  for (const rex::u32 written : {1u, 2u}) {
+    device.GetRegisters()->primitive_reset_index = written;
+    DrawWholeTarget(device);
+    CHECK(reset_index == written);
+  }
+}
+
+REX_TEST_CASE("XD3D draws fill the shared constants again after a change of a project texture",
+              "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  device.GetStateManager().SetTexture(0, CreateFilledTexture(device, kColorFormat, 0), 0);
+  xd3d::HostTexture* black = CreateProjectTexture(device, 0);
+  xd3d::HostTexture* white = CreateProjectTexture(device, 255);
+  xd3d::HostTexture* target =
+      textures.CreateHostTexture("sampled", {.width = kWidth,
+                                             .height = kHeight,
+                                             .format = xd3d::HostFormat::kRGBA8,
+                                             .render_target = true});
+  REQUIRE(target);
+  const std::vector<rex::u8> texels(4 * kTargetPixels, 0);
+  textures.WriteHostTexture(*target, 0, 0, std::as_bytes(std::span(texels)), 4 * kWidth);
+  xd3d::HostTexture* sampled = target;
+  int calls = 0;
+  device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
+    ++calls;
+    // The first entry is the 2D texture of slot 0.
+    const rex::u32 index = textures.GetTextureIndex(*sampled, xd3d::TextureDimension::k2D);
+    REQUIRE(sizeof(index) <= constants.size());
+    std::memcpy(constants.data(), &index, sizeof(index));
+  };
+
+  FrameCounts counts(device);
+  counts.DrawTwice();
+  int last_calls = calls;
+  const std::array<xd3d::HostTexture*, 1> sources{white};
+  xd3d::FullscreenPass pass;
+  pass.pixel = GetDrawShaders().GetCopyTexelShader();
+  pass.vertex = GetDrawShaders().GetFullscreenVertexShader();
+  pass.target = target;
+  pass.textures = sources;
+  CHECK(device.GetDrawManager().DrawFullscreenPass(pass));
+  counts.DrawTwice();
+  CHECK(calls == last_calls + 1);
+
+  sampled = black;
+  device.draw_manager->MarkSharedConstantsDirty();
+  counts.DrawTwice();
+  last_calls = calls;
+  textures.SetTextureForDimension(*black, xd3d::TextureDimension::k2D, white);
+  counts.DrawTwice();
+  CHECK(calls == last_calls + 1);
+  CHECK(counts.Wait() == std::vector<rex::u64>{0, 2 * kTargetPixels, 0, 2 * kTargetPixels});
+}
+
+REX_TEST_CASE("XD3D draws fill the shared constants in each draw that follows a full screen pass",
+              "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  device.GetStateManager().SetTexture(0, CreateFilledTexture(device, kColorFormat, 0), 0);
+  xd3d::HostTexture* white = CreateProjectTexture(device, 255);
+  xd3d::HostTexture* target =
+      textures.CreateHostTexture("sampled", {.width = kWidth,
+                                             .height = kHeight,
+                                             .format = xd3d::HostFormat::kRGBA8,
+                                             .render_target = true});
+  REQUIRE(target);
+  const std::array<xd3d::HostTexture*, 1> sources{white};
+  int calls = 0;
+  device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
+    ++calls;
+    xd3d::FullscreenPass pass;
+    pass.pixel = GetDrawShaders().GetCopyTexelShader();
+    pass.vertex = GetDrawShaders().GetFullscreenVertexShader();
+    pass.target = target;
+    pass.textures = sources;
+    CHECK(device.GetDrawManager().DrawFullscreenPass(pass));
+    const rex::u32 index = textures.GetTextureIndex(*target, xd3d::TextureDimension::k2D);
+    REQUIRE(sizeof(index) <= constants.size());
+    std::memcpy(constants.data(), &index, sizeof(index));
+  };
+
+  FrameCounts counts(device);
+  counts.DrawOnce();
+  const int last_calls = calls;
+  counts.DrawTwice();
+  CHECK(calls == last_calls + 2);
+  CHECK(counts.Wait() == std::vector<rex::u64>{kTargetPixels, 2 * kTargetPixels});
+}
+
+REX_TEST_CASE("XD3D draws fill the shared constants again in another command list", "[gpu]") {
+  constexpr rex::u32 kEnd = 1;
+  constexpr rex::u32 kEventType = 8;
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  device.GetStateManager().SetTexture(0, CreateFilledTexture(device, kColorFormat, 0), 0);
+  xd3d::HostTexture* white = CreateProjectTexture(device, 255);
+  int calls = 0;
+  device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
+    ++calls;
+    const rex::u32 index = textures.GetTextureIndex(*white, xd3d::TextureDimension::k2D);
+    REQUIRE(sizeof(index) <= constants.size());
+    std::memcpy(constants.data(), &index, sizeof(index));
+  };
+  const auto draw = [&device] { DrawWholeTarget(device); };
+
+  CHECK(CountPixels(device, draw) == kTargetPixels);
+  int last_calls = calls;
+  SwapFrame(device);
+  CHECK(CountPixels(device, draw) == kTargetPixels);
+  CHECK(calls == last_calls + 1);
+
+  const rex::Result<rex::u32> query =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(query);
+  device.GetMemory().GetView().TranslateVirtual<rex::be_u32*>(*query)[1] = kEventType;
+  xd3d::QueryManager& queries = device.GetQueryManager();
+  FrameCounts counts(device);
+  counts.DrawTwice();
+  last_calls = calls;
+  // The poll of an open event query submits the command list.
+  queries.Issue(*query, kEnd);
+  CHECK(queries.GetData(*query, *query + 0x100, 4, 0) == 1);
+  counts.DrawTwice();
+  CHECK(calls == last_calls + 1);
+  CHECK(counts.Wait() == std::vector<rex::u64>{2 * kTargetPixels, 2 * kTargetPixels});
+}
+
+REX_TEST_CASE("XD3D draws fill the shared constants again after a change of a vertex stream",
+              "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  DrawTitleImage library;
+  library.image.shader_cache = &GetVertexBufferInputCache;
+  const rex::u32 elements_offset = GetConstantOffset("g_VertexElements");
+  std::array<rex::u32, 4> row{};
+  int calls = 0;
+  device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
+    ++calls;
+    row = ReadConstant<std::array<rex::u32, 4>>(constants, elements_offset);
+  };
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  states.SetVertexShader(CreateTitleShader(device, GetTitleShaderContainer(true), true));
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  // Two strips, to read from either one.
+  const rex::u32 vertices = buffers.CreateVertexBuffer(2 * sizeof(kTargetStrip), 0, 0);
+  REQUIRE(vertices != 0);
+  auto* const positions = device.GetMemory().GetView().TranslateVirtual<rex::be_f32*>(
+      buffers.LockVertexBuffer(vertices, 0, 0, 0));
+  std::ranges::copy(kTargetStrip, positions);
+  std::ranges::copy(kTargetStrip, positions + kTargetStrip.size());
+  buffers.UnlockVertexBuffer(vertices);
+  const auto bind = [&](rex::u32 offset) {
+    states.SetStreamSource(0, vertices, offset, 2 * sizeof(rex::be_f32), 0);
+  };
+
+  bind(0);
+  DrawStrip(device);
+  DrawStrip(device);
+  const int last_calls = calls;
+  const std::array<rex::u32, 4> first_row = row;
+  bind(0);
+  DrawStrip(device);
+  CHECK(calls == last_calls);
+  bind(sizeof(kTargetStrip));
+  DrawStrip(device);
+  CHECK(calls == last_calls + 1);
+  CHECK(row != first_row);
 }
