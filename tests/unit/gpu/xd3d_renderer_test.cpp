@@ -11379,6 +11379,42 @@ REX_TEST_CASE("XD3D draws fill the shared constants again in another command lis
   CHECK(counts.Wait() == std::vector<rex::u64>{2 * kTargetPixels, 2 * kTargetPixels});
 }
 
+REX_TEST_CASE("XD3D uses the descriptors of buffers again whose title headers are gone", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  DrawTitleImage library;
+  library.image.shader_cache = &GetVertexBufferInputCache;
+  const rex::u32 elements_offset = GetConstantOffset("g_VertexElements");
+  std::set<rex::u32> descriptors;
+  device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
+    descriptors.insert(ReadConstant<rex::u32>(constants, elements_offset));
+  };
+  renderer.RequireAttach(library);
+  if (device.IsVulkan()) {
+    SKIP("The shaders read vertices through an address on Vulkan");
+  }
+  device.GetPresentManager().SetPresentationInterval(kImmediate);
+  PrepareDraws(device);
+  device.GetStateManager().SetVertexShader(
+      CreateTitleShader(device, GetTitleShaderContainer(true), true));
+  constexpr rex::u32 kFrames = 1200;
+  constexpr rex::u32 kHeaderBytes = sizeof(kernel_xd3d::BufferHeader);
+  const rex::Result<rex::u32> headers =
+      device.GetMemory().Allocate(0x10000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(headers);
+  static_assert(kFrames * kHeaderBytes < 0xF000);
+  for (rex::u32 frame = 0; frame < kFrames; ++frame) {
+    const rex::u32 header = *headers + frame * kHeaderBytes;
+    WriteTitleVertices(device, header, *headers + 0xF000, MakeTitleStrip(kTargetStrip));
+    device.GetStateManager().SetStreamSource(0, header, 0, 2 * sizeof(rex::be_f32), 0);
+    DrawStrip(device);
+    Swap(device);
+    std::memset(device.GetMemory().GetView().TranslateVirtual<rex::u8*>(header), 0, kHeaderBytes);
+  }
+  CHECK(descriptors.size() > 1);
+  CHECK(descriptors.size() < kFrames / 2);
+}
+
 REX_TEST_CASE("XD3D draws fill the shared constants again after a change of a vertex stream",
               "[gpu]") {
   OverrideDrawRenderDevice device;

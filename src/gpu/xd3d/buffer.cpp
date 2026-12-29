@@ -94,6 +94,7 @@ struct BufferManagerData {
   std::map<u32, MemoryBlock> blocks;
   std::unordered_map<u32, std::unique_ptr<BufferResource>> title_buffers;
   std::unordered_map<u32, DynamicBuffer> dynamic_buffers;
+  u64 last_cleanup = 0;  // the submit of the last search for idle buffers
   // Changes when a header can have another host buffer without a change of its words.
   u64 generation = 1;
   // A hash table with linear probing, at most half full. The size is a power of two.
@@ -124,6 +125,8 @@ constexpr u32 kVertexFetchSizeMask = 0x3FFFFFC;
 constexpr u32 kVertexFetchSizeFlags = 0x10000002;
 constexpr u32 kIndexFormatShift = 29;
 constexpr u64 kMaxIdleSubmits = 256;
+// Above this count, idle buffers are destroyed even when their header has not changed.
+constexpr size_t kMaxTitleBuffers = 16384;
 
 // The format has the byte order in the low two bits and a flag for 32 bit indices above them.
 BufferEncoding GetIndexEncoding(u32 format) {
@@ -714,6 +717,31 @@ std::span<const std::byte> BufferManager::Impl::GetIndexMemory(u32 header, u64 s
 
 void BufferManager::Impl::ResetRecentRanges() const {
   ++buffers->generation;
+}
+
+void BufferManager::Impl::DestroyIdleBuffers() const {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  const kernel::GuestMemory& memory = owner.GetDevice().GetMemory();
+  const u64 submit = render.frames.GetSubmitValue();
+  if (submit - buffers->last_cleanup < kMaxIdleSubmits) {
+    return;
+  }
+  buffers->last_cleanup = submit;
+  const bool crowded = buffers->title_buffers.size() > kMaxTitleBuffers;
+  const size_t destroyed = std::erase_if(buffers->title_buffers, [&](auto& entry) {
+    auto& [header, buffer] = entry;
+    BufferResource current;
+    if (buffer->last_use + kMaxIdleSubmits >= submit ||
+        (!crowded && ReadHeader(memory, header, current) && HasSameData(*buffer, current))) {
+      return false;
+    }
+    RemoveDynamicBuffer(render.frames, *buffers, header);
+    DestroyBufferDeferred(render.frames, buffer->buffer, buffer->vertex_buffer_slot);
+    return true;
+  });
+  if (destroyed != 0) {
+    ResetRecentRanges();
+  }
 }
 
 void BufferManager::Impl::PrefetchBuffer(u32 header) const {
