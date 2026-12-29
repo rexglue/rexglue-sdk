@@ -212,7 +212,7 @@ offset = 288
 | `offset` | required | The offset in bytes from the start of the block. |
 | `count` | a single value | The number of rows of an array, each 16 bytes. |
 
-With `base = "xd3d"`, your entries are added to the values of that layout, which the [XD3D renderer](../devices/xd3d.md) fills. Use a new name and an offset of 2520 or higher. Your renderer class fills the added values in `DrawManager::FillSharedConstants`.
+With `base = "xd3d"`, your entries are added to the values of that layout, which the [XD3D renderer](../devices/xd3d.md) fills. Use a new name and an offset of 2520 or higher. Your renderer class fills the added values in `DrawManager::FillSharedConstants`. [Common Changes](../devices/xd3d.md#common-changes) shows how to change them while the game runs.
 
 With `base = "reference"`, your entries replace the whole reference table. Include every value that your shaders need:
 

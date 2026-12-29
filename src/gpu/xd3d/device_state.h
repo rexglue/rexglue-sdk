@@ -837,6 +837,8 @@ struct DrawManager::Impl {
   void MarkAllDirty();
   // The next draw prepares its textures again.
   void ResetPreparedTextures() const;
+  // The next draw fills the shared constants again.
+  void RaiseSharedConstantsSerial() const;
   bool Draw(const DrawArguments& call);
   // Draws from the memory of BeginVertices. A draw inside this one gets other memory.
   void DrawStreamedVertices(const DrawArguments& call);

@@ -141,6 +141,12 @@ struct ConstantBufferData {
   std::vector<std::byte> uploaded_constants;
   UploadAllocation shared_upload;
   u64 shared_list_number = 0;
+  // Raised when a change needs a new call of FillSharedConstants.
+  u64 change_serial = 1;
+  // Each as it was before the call of FillSharedConstants that filled the upload.
+  u64 uploaded_change_serial = 0;
+  u64 uploaded_texture_generation = 0;
+  u64 uploaded_input_serial = 0;
   std::array<FloatBlock, 2> floats;
   RawBufferView raw_view;
   std::array<CachedSampler, kernel::xd3d::kTextureCount> samplers;
@@ -222,11 +228,16 @@ bool HasEqualBytes(std::span<const std::byte> first, std::span<const std::byte> 
 
 namespace {
 
+// Returns true when the bytes of the block changed.
 template <typename T>
-void WriteConstant(std::vector<std::byte>& block, u32 offset, const T& value) {
-  if (offset != kernel::xd3d::kNoOffset && u64{offset} + sizeof(T) <= block.size()) {
-    std::memcpy(block.data() + offset, &value, sizeof(T));
+bool WriteConstant(std::vector<std::byte>& block, u32 offset, const T& value) {
+  const auto bytes = std::bit_cast<std::array<std::byte, sizeof(T)>>(value);
+  if (offset == kernel::xd3d::kNoOffset || u64{offset} + sizeof(T) > block.size() ||
+      std::memcmp(block.data() + offset, bytes.data(), sizeof(T)) == 0) {
+    return false;
   }
+  std::memcpy(block.data() + offset, bytes.data(), sizeof(T));
+  return true;
 }
 
 void CopyFloats(u32* destination, const be_f32* source, u32 count) {
@@ -404,8 +415,12 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
   };
   u32 bound_slots = 0;
   const auto compare_slots = [&] {
-    manager_data.dirty_slots |=
+    const u32 changed =
         CompareTextureSlots(*guest, states.slot_bindings, manager_data.slot_inputs, bound_slots);
+    manager_data.dirty_slots |= changed;
+    if (changed != 0) {
+      ++manager_data.change_serial;
+    }
   };
   compare_slots();
   const u64 generation_before_copies = read_generation();
@@ -431,11 +446,17 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
   if (rebuild) {
     block.assign(layout.shared_constants_size, std::byte{0});
     manager_data.integers_written = false;
+    ++manager_data.change_serial;
   }
+  const auto write_constant = [&block, &manager_data](u32 offset, const auto& value) {
+    if (WriteConstant(block, offset, value)) {
+      ++manager_data.change_serial;
+    }
+  };
 
   const u32 table_slots = layout.texture_slots;
-  const auto put_index = [&block, table_slots](u32 table, u32 slot, u32 index) {
-    WriteConstant(block, (table * table_slots + slot) * static_cast<u32>(sizeof(u32)), index);
+  const auto put_index = [&write_constant, table_slots](u32 table, u32 slot, u32 index) {
+    write_constant((table * table_slots + slot) * static_cast<u32>(sizeof(u32)), index);
   };
   const auto put_null = [&put_index](u32 slot) {
     put_index(kTable2D, slot, kNull2DSlot);
@@ -608,9 +629,9 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
                             fetch, states.project_textures[slot] != nullptr);
     }
     if (offsets.texture_fetch != kernel::xd3d::kNoOffset) {
-      WriteConstant(block, offsets.texture_fetch + slot * 6 * static_cast<u32>(sizeof(u32)),
-                    std::to_array<u32>({fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3,
-                                        fetch.dword_4, fetch.dword_5}));
+      write_constant(offsets.texture_fetch + slot * 6 * static_cast<u32>(sizeof(u32)),
+                     std::to_array<u32>({fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3,
+                                         fetch.dword_4, fetch.dword_5}));
     }
   };
   const auto write_dirty_slots = [&] {
@@ -635,6 +656,8 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
                           manager_data.prepared_list_number != rs.frames.GetListNumber() ||
                           manager_data.prepared_transition_count != list->GetTransitionCount())) {
     manager_data.prepare_textures = false;
+    // FillSharedConstants can sample a texture that needs a transition, a clear or a copy again.
+    ++manager_data.change_serial;
     for (u32 left = bound_slots & used_mask; left != 0; left &= left - 1) {
       const u32 slot = static_cast<u32>(std::countr_zero(left));
       for (HostTexture* texture : manager_data.sampled[slot]) {
@@ -670,19 +693,20 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
     for (u32 i = 0; i < kBooleanCount; ++i) {
       booleans[i] = rex::byte_swap(integers[i]);
     }
-    WriteConstant(block, offsets.booleans, booleans);
+    write_constant(offsets.booleans, booleans);
     std::array<std::array<i32, 4>, kLoopCount> loops{};
     for (u32 i = 0; i < kLoopCount; ++i) {
       xenos::LoopConstant loop{};
       loop.value = rex::byte_swap(integers[kBooleanCount + i]);
       loops[i] = {static_cast<i32>(loop.count), static_cast<i32>(loop.start), loop.step, 0};
     }
-    WriteConstant(block, offsets.loop_constants, loops);
+    write_constant(offsets.loop_constants, loops);
   }
 
   const bool write_state = rebuild || manager_data.state_serial != state_serial;
   if (write_state) {
     manager_data.state_serial = state_serial;
+    ++manager_data.change_serial;
     const f32 width = state.viewport.width / scale_x;
     const f32 height = state.viewport.height / scale_y;
     const bool sized = width > 0.0f && height > 0.0f;
@@ -697,10 +721,10 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
     const std::array<f32, 2> position_scale{scale ? 2.0f / width : 1.0f,
                                             scale ? -2.0f / height : 1.0f};
     const std::array<f32, 2> position_offset{scale ? -1.0f : 0.0f, scale ? 1.0f : 0.0f};
-    WriteConstant(block, offsets.half_pixel, half_pixel);
-    WriteConstant(block, offsets.half_pixel_size, half_pixel_size);
-    WriteConstant(block, offsets.position_scale, position_scale);
-    WriteConstant(block, offsets.position_offset, position_offset);
+    write_constant(offsets.half_pixel, half_pixel);
+    write_constant(offsets.half_pixel_size, half_pixel_size);
+    write_constant(offsets.position_scale, position_scale);
+    write_constant(offsets.position_offset, position_offset);
     std::array<std::array<f32, 4>, kernel::xd3d::kClipPlaneCount> planes{};
     if (state.clip_plane_mask != 0) {
       const std::array<f32, 2> shader_offset =
@@ -722,33 +746,30 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
         planes[i] = plane;
       }
     }
-    WriteConstant(block, offsets.clip_planes, planes);
-    WriteConstant(block, offsets.clip_plane_cull_only, u32{state.clip_plane_cull_only ? 1u : 0u});
-    WriteConstant(block, offsets.pixel_scale_inv,
-                  std::array<f32, 2>{1.0f / scale_x, 1.0f / scale_y});
+    write_constant(offsets.clip_planes, planes);
+    write_constant(offsets.clip_plane_cull_only, u32{state.clip_plane_cull_only ? 1u : 0u});
+    write_constant(offsets.pixel_scale_inv, std::array<f32, 2>{1.0f / scale_x, 1.0f / scale_y});
 
-    WriteConstant(block, offsets.alpha_reference, state.alpha_reference);
-    WriteConstant(block, offsets.alpha_function,
-                  static_cast<u32>(state.alpha_test ? state.alpha_function
-                                                    : xenos::CompareFunction::kAlways));
-    WriteConstant(block, offsets.alpha_to_coverage, u32{state.alpha_to_coverage ? 1u : 0u});
-    WriteConstant(block, offsets.vertex_index_min, u32{0});
-    WriteConstant(block, offsets.vertex_index_max, u32{0xFFFFFF});
+    write_constant(offsets.alpha_reference, state.alpha_reference);
+    write_constant(offsets.alpha_function,
+                   static_cast<u32>(state.alpha_test ? state.alpha_function
+                                                     : xenos::CompareFunction::kAlways));
+    write_constant(offsets.alpha_to_coverage, u32{state.alpha_to_coverage ? 1u : 0u});
+    write_constant(offsets.vertex_index_min, u32{0});
+    write_constant(offsets.vertex_index_max, u32{0xFFFFFF});
     const u32 point_size = registers->point_size;
     const u32 point_range = registers->point_size_range;
-    WriteConstant(block, offsets.point_size, point_size & 0xFFFF);
-    WriteConstant(block, offsets.point_size_min, point_range & 0xFFFF);
-    WriteConstant(block, offsets.point_size_max, point_range >> 16);
+    write_constant(offsets.point_size, point_size & 0xFFFF);
+    write_constant(offsets.point_size_min, point_range & 0xFFFF);
+    write_constant(offsets.point_size_max, point_range >> 16);
     if (input.declaration != nullptr) {
-      WriteConstant(block, offsets.vertex_input_types, input.declaration->types);
+      write_constant(offsets.vertex_input_types, input.declaration->types);
     }
   }
-  WriteConstant(block, offsets.vertex_index_offset, input.vertex_index_offset);
+  write_constant(offsets.vertex_index_offset, input.vertex_index_offset);
 
-  if (write_state || texture_slots.vertex_buffer_inputs != 0) {
-    WriteConstant(block, offsets.vertex_elements,
-                  std::array<std::array<u32, 4>, kVertexInputCount>{});
-  }
+  // One write of all rows, to count equal rows as no change.
+  std::array<std::array<u32, 4>, kVertexInputCount> element_rows{};
   if (input.declaration != nullptr) {
     u32 left = texture_slots.vertex_buffer_inputs;
     for (; left != 0 && offsets.vertex_elements != kernel::xd3d::kNoOffset; left &= left - 1) {
@@ -797,16 +818,30 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
         }
         row = {raw_slot, static_cast<u32>(binding.buffer.offset), fetch.dword_1, element};
       }
-      WriteConstant(block, offsets.vertex_elements + location * static_cast<u32>(sizeof(row)), row);
+      element_rows[location] = row;
     }
   }
+  if (write_state || texture_slots.vertex_buffer_inputs != 0) {
+    write_constant(offsets.vertex_elements, element_rows);
+  }
+
+  const u64 texture_generation = read_generation();
+  if (manager_data.uploaded_change_serial == manager_data.change_serial &&
+      manager_data.uploaded_texture_generation == texture_generation &&
+      manager_data.uploaded_input_serial == states.draw_input_serial &&
+      manager_data.shared_upload.memory != nullptr &&
+      manager_data.shared_list_number == rs.frames.GetListNumber()) {
+    return true;
+  }
+  // A change during the call of FillSharedConstants counts for the next draw.
+  const u64 change_serial = manager_data.change_serial;
+  const u64 input_serial = states.draw_input_serial;
 
   std::vector<std::byte> filled = std::move(manager_data.project_constants);
   filled = block;
-  const u64 texture_generation = rs.texture_generation.load(std::memory_order_relaxed);
   owner.FillSharedConstants(filled);
   // The project can finish a pending resolve, whose source the renderer selected for a slot.
-  if (rs.texture_generation.load(std::memory_order_relaxed) != texture_generation) {
+  if (read_generation() != texture_generation) {
     for (u32 slot = 0; slot < used_slots; ++slot) {
       HostTexture* texture = states.GetTexture(slot);
       if (texture == nullptr || texture != manager_data.samplers[slot].texture) {
@@ -842,12 +877,29 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
     std::swap(manager_data.uploaded_constants, filled);
   }
   manager_data.project_constants = std::move(filled);
+  manager_data.uploaded_change_serial = change_serial;
+  manager_data.uploaded_texture_generation = texture_generation;
+  manager_data.uploaded_input_serial = input_serial;
   return true;
 }
 
 void DrawManager::Impl::ResetPreparedTextures() const {
   if (constants != nullptr) {
     constants->prepare_textures = true;
+  }
+}
+
+void DrawManager::Impl::RaiseSharedConstantsSerial() const {
+  if (constants != nullptr) {
+    ++constants->change_serial;
+  }
+}
+
+void DrawManager::MarkSharedConstantsDirty() {
+  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
+  std::lock_guard lock(device.mutex);
+  if (device.IsRunning()) {
+    GetImpl().RaiseSharedConstantsSerial();
   }
 }
 

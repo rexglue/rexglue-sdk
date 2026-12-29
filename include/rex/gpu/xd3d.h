@@ -366,9 +366,10 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
 
   /**
    * Returns the index of a texture in the texture table of the shaders, for a constant of the
-   * project. After a resolve, it can be the index of the resolved surface. Valid for the draw or
-   * pass in progress, in FillSharedConstants and before DrawFullscreenPass, until that surface is
-   * written. The shader reads the same values as from FullscreenPass::textures.
+   * project. After a resolve, it can be the index of the resolved surface. An index from
+   * FillSharedConstants is valid until the next call of that function. An index for
+   * DrawFullscreenPass is valid for that pass, until the resolved surface is written. The shader
+   * reads the same values as from FullscreenPass::textures.
    */
   u32 GetTextureIndex(HostTexture& texture, TextureDimension dimension);
 
@@ -757,6 +758,14 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
   void SetPixelConstants(u32 first, std::span<const f32> values);
   /** Writes vertex shader float constants in the same way as SetPixelConstants. */
   void SetVertexConstants(u32 first, std::span<const f32> values);
+  /**
+   * Requests a call of FillSharedConstants for the next draw. Use it after a change of a value that
+   * the function reads, such as a setting of the project. The renderer finds a change of the
+   * registers, the targets, the shaders and the bound textures. It does not find a change of the
+   * float constants, the stream sources, the index buffer or the header of a texture that is not
+   * bound.
+   */
+  void MarkSharedConstantsDirty();
 
   i32 Clear(u32 rect_count, MappedPtr<const kernel::xd3d::Rect> rects, u32 flags, u32 color, f64 z,
             u32 stencil, u32 edram_clear) override;
@@ -799,10 +808,12 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
    */
   virtual void OverrideSamplerState(u32 slot, SamplerState& sampler);
   /**
-   * Fills the constants that the project added to its shader layout. Called for each draw. A draw
-   * of title shaders that writes to no target skips the call while no occlusion query runs. The
-   * renderer filled its own constants before the call. The targets are not bound yet, so the
-   * function can call GetTextureIndex and DrawFullscreenPass. It cannot call another draw function.
+   * Fills the constants that the project added to its shader layout. Called for the first draw of a
+   * frame, for the draw after MarkSharedConstantsDirty and for a draw after a change that the
+   * renderer finds. Other draws use the constants of the last call. A draw of title shaders that
+   * writes to no target skips the call while no occlusion query runs. The renderer filled its own
+   * constants before the call. The targets are not bound yet, so the function can call
+   * GetTextureIndex and DrawFullscreenPass. It cannot call another draw function.
    *
    * @param constants The shared constant block in the layout of the build.
    */

@@ -443,6 +443,10 @@ void DrawManager::Impl::UpdateDerivedDraw(xenos::PrimitiveType primitive,
   derived.primitive = primitive;
   derived.input_serial = states.draw_input_serial;
   derived.list_number = frames.GetListNumber();
+  // FillSharedConstants can read a register that no value of the draw state holds.
+  if (!HasEqualBytes(std::as_bytes(std::span(&derived.registers, 1)), title_bytes)) {
+    RaiseSharedConstantsSerial();
+  }
   derived.registers = registers;
   // GetHostTexture reads the header of any other target in each draw.
   const auto is_registered = [](u32 address, const HostTexture* texture) {
