@@ -4404,6 +4404,43 @@ REX_TEST_CASE("an XD3D draw keeps the vertices it had when the title syncs its m
   CHECK(CountPixels(device, [&] { DrawStrip(device); }) == 0);
 }
 
+REX_TEST_CASE("an XD3D draw reads a vertex buffer header that crosses a page", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+
+  constexpr rex::u32 kVertexBufferType = 1;
+  constexpr rex::u32 kVertexFetchType = 3;
+  constexpr rex::u32 kPageSize = 0x1000;
+  constexpr rex::u32 kStrip = static_cast<rex::u32>(kTargetStrip.size() * sizeof(rex::be_f32));
+  // The header starts 0x10 bytes before the end of a page, so it spans two pages.
+  constexpr rex::u32 kHeaderOffset = kPageSize - 0x10;
+  const rex::Result<rex::u32> address =
+      device.GetMemory().Allocate(kHeaderOffset + sizeof(kernel_xd3d::BufferHeader) + 2 * kStrip,
+                                  0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(address);
+  const rex::u32 header_address = *address + kHeaderOffset;
+  const rex::u32 full_data = header_address + sizeof(kernel_xd3d::BufferHeader);
+  const rex::u32 empty_data = full_data + kStrip;
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  std::ranges::fill(
+      std::span(view.TranslateVirtual<rex::be_f32*>(full_data), 2 * kTargetStrip.size()),
+      rex::be_f32(0.0f));
+  std::ranges::copy(kTargetStrip, view.TranslateVirtual<rex::be_f32*>(full_data));
+  auto* header = view.TranslateVirtual<kernel_xd3d::BufferHeader*>(header_address);
+  header->resource.common = kVertexBufferType;
+  header->address = full_data | kVertexFetchType;
+  header->size = kStrip;
+  device.GetStateManager().SetStreamSource(0, header_address, 0, 2 * sizeof(rex::be_f32), 0);
+
+  CHECK(CountPixels(device, [&] { DrawStrip(device); }) == kTargetPixels);
+  // The header changes in place, still through the address that crosses the page.
+  header->address = empty_data | kVertexFetchType;
+  CHECK(CountPixels(device, [&] { DrawStrip(device); }) == 0);
+}
+
 REX_TEST_CASE("an XD3D unlock uploads a buffer in tracked memory again", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
