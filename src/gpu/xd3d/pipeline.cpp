@@ -773,35 +773,6 @@ bool ShaderManager::Impl::UsesClipPlanes(const DrawCallState& state, xenos::Prim
   return true;
 }
 
-bool ShaderManager::Impl::HasEqualKeyState(const DrawCallState& first,
-                                           const DrawCallState& second) {
-  const auto equal_blends = [](const BlendState& a, const BlendState& b) {
-    return a.enable == b.enable && a.source == b.source && a.destination == b.destination &&
-           a.op == b.op && a.source_alpha == b.source_alpha &&
-           a.destination_alpha == b.destination_alpha && a.op_alpha == b.op_alpha &&
-           a.write_mask == b.write_mask;
-  };
-  const auto equal_faces = [](const StencilFace& a, const StencilFace& b) {
-    return a.function == b.function && a.fail == b.fail && a.depth_fail == b.depth_fail &&
-           a.pass == b.pass;
-  };
-  return first.vertex_shader == second.vertex_shader && first.pixel_shader == second.pixel_shader &&
-         std::ranges::equal(first.blend, second.blend, equal_blends) &&
-         first.depth_test == second.depth_test && first.depth_write == second.depth_write &&
-         first.depth_function == second.depth_function &&
-         first.stencil_test == second.stencil_test &&
-         equal_faces(first.stencil_front, second.stencil_front) &&
-         equal_faces(first.stencil_back, second.stencil_back) &&
-         first.stencil_read_mask == second.stencil_read_mask &&
-         first.stencil_write_mask == second.stencil_write_mask &&
-         first.cull_front == second.cull_front && first.cull_back == second.cull_back &&
-         first.front_clockwise == second.front_clockwise && first.wireframe == second.wireframe &&
-         first.depth_clamp == second.depth_clamp && first.depth_bias == second.depth_bias &&
-         first.depth_bias_slope == second.depth_bias_slope &&
-         first.alpha_test == second.alpha_test &&
-         first.alpha_to_coverage == second.alpha_to_coverage;
-}
-
 PipelineKey ShaderManager::Impl::MakePipelineKey(const DrawCallState& state,
                                                  const VertexDeclarationResource& declaration,
                                                  const PipelineDrawInfo& draw_info) {

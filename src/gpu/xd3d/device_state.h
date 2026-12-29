@@ -256,7 +256,6 @@ struct PipelineDrawInfo {
   nri::Format depth = nri::Format::UNKNOWN;
   u8 sample_count = 1;
   u8 sample_mask = 0;
-  bool operator==(const PipelineDrawInfo&) const = default;
 };
 
 struct TitleLoad;
@@ -703,6 +702,7 @@ struct RenderTargets {
   u32 depth_address = 0;
   u64 texture_generation = 0;
 
+  bool operator==(const RenderTargets&) const = default;
   // Returns color target 0, else the depth target, else the first other color target.
   HostTexture* GetMainTarget() const {
     return first_color != nullptr && (first_color == colors[0] || depth == nullptr) ? first_color
@@ -856,11 +856,12 @@ struct DrawManager::Impl {
   };
   VertexInput input;
   bool constants_dirty = true;
-  // The selected shaders are those in the state that the title did not bind, 0 for none.
+  // The selected shaders are those in the state that the title did not bind, 0 for none. An equal
+  // state_serial means an equal state, declaration, scale, transform and register values.
   bool UpdateSharedConstants(const DrawCallState& state, const kernel::xd3d::DeviceConstants* guest,
                              const kernel::xd3d::DeviceRegisters* registers, f32 scale_x,
                              f32 scale_y, bool apply_transform,
-                             const std::array<u64, 2>& selected_shaders);
+                             const std::array<u64, 2>& selected_shaders, u64 state_serial);
   bool BindConstants(CommandList& list, const kernel::xd3d::DeviceConstants* guest);
   bool RunFullscreenPass(CommandList& list, const FullscreenPass& pass) const;
   bool RunCopyPass(CommandList& list, const ResolveCopy& copy,
@@ -892,8 +893,6 @@ struct ShaderManager::Impl {
   // Any thread. False when no plane clips the draw.
   bool UsesClipPlanes(const DrawCallState& state, xenos::PrimitiveType primitive,
                       nri::Topology topology) const;
-  // Compares the members that MakePipelineKey reads.
-  static bool HasEqualKeyState(const DrawCallState& first, const DrawCallState& second);
   static PipelineKey MakePipelineKey(const DrawCallState& state,
                                      const VertexDeclarationResource& declaration,
                                      const PipelineDrawInfo& draw_info);

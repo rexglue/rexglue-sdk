@@ -87,6 +87,7 @@ void CommandList::SetTargets(std::span<const Attachment> colors, const Attachmen
   colors_ = bound;
   color_count_ = count;
   depth_ = depth;
+  ++bind_count_;
 }
 
 void CommandList::UnbindTarget(const nri::Texture* texture) {
@@ -271,6 +272,7 @@ void CommandList::SetPipeline(const nri::Pipeline& pipeline) {
     return;
   }
   pipeline_ = &pipeline;
+  ++bind_count_;
   if (vulkan_) {
     stencil_reference_.reset();
     blend_constants_.reset();
@@ -286,6 +288,7 @@ void CommandList::SetViewport(const nri::Viewport& viewport) {
     return;
   }
   viewport_ = viewport;
+  ++bind_count_;
   nri::Viewport adjusted = viewport;
   adjusted.originBottomLeft = vulkan_;
   GetNRI().CmdSetViewports(*buffer_, &adjusted, 1);
@@ -297,6 +300,7 @@ void CommandList::SetScissor(const nri::Rect& rect) {
     return;
   }
   scissor_ = rect;
+  ++bind_count_;
   GetNRI().CmdSetScissors(*buffer_, &rect, 1);
 }
 
@@ -319,6 +323,7 @@ void CommandList::SetStencilReference(u8 reference) {
     return;
   }
   stencil_reference_ = reference;
+  ++bind_count_;
   GetNRI().CmdSetStencilReference(*buffer_, reference, reference);
 }
 
@@ -328,6 +333,7 @@ void CommandList::SetBlendConstants(const nri::Color32f& color) {
     return;
   }
   blend_constants_ = color;
+  ++bind_count_;
   GetNRI().CmdSetBlendConstants(*buffer_, color);
 }
 
@@ -482,6 +488,7 @@ void CommandList::ClosePass() {
   }
   GetNRI().CmdEndRendering(*buffer_);
   pass_open_ = false;
+  ++bind_count_;
 }
 
 void CommandList::FlushClears() {

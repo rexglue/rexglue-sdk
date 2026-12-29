@@ -16,6 +16,7 @@
 #include <limits>
 #include <numeric>
 #include <optional>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -60,15 +61,40 @@ struct DerivedDraw {
   DrawCallState state{};
 };
 
+// The bound state, the pipeline key without its strides and most shared constants derive from this.
+struct RecordedState {
+  struct Values {
+    u64 declaration = 0;
+    nri::Topology topology = nri::Topology::TRIANGLE_LIST;
+    bool rectangle_list = false;
+    bool primitive_restart = false;
+    bool clip_planes = false;
+    bool apply_transform = false;
+    u32 vertex_control = 0;
+    u32 point_size = 0;
+    u32 point_size_range = 0;
+    u32 multisample_mask = 0;
+    bool operator==(const Values&) const = default;
+  };
+  Values values;
+  RenderTargets targets;
+  DrawCallState state{};
+};
+
 struct DrawManagerData {
   DerivedDraw derived;
+  RecordedState recorded;
+  u64 state_serial = 0;  // raised when recorded changes
+  // The command list state after the last draw that was recorded.
+  u64 bound_serial = 0;
+  u64 bound_list_number = 0;
+  u64 bound_count = 0;
   // The key and pipeline of the last draw, null for none.
   PipelineKey pipeline_key;
   const nri::Pipeline* pipeline = nullptr;
   u64 pipeline_generation = 0;
-  DrawCallState key_state{};
-  u64 key_declaration = 0;
-  PipelineDrawInfo key_draw_info;
+  u64 key_serial = 0;
+  std::array<u32, kernel::xd3d::kStreamCount> key_strides{};
   std::unordered_map<u32, NRIPtr<nri::Buffer>> patterns;
   // Bound in place of an absent color target in front of a present one.
   std::array<HostTexture*, kernel::xd3d::kRenderTargetCount> unread_targets{};
@@ -695,6 +721,61 @@ bool WritesTargets(const DrawCallState& state, const RenderTargets& targets) {
   return targets.depth != nullptr && WritesDepthStencil(state);
 }
 
+auto GetMembers(const BlendState& blend) {
+  const auto& [enable, source, destination, op, source_alpha, destination_alpha, op_alpha,
+               write_mask] = blend;
+  return std::tie(enable, source, destination, op, source_alpha, destination_alpha, op_alpha,
+                  write_mask);
+}
+
+auto GetMembers(const StencilFace& face) {
+  const auto& [function, fail, depth_fail, pass] = face;
+  return std::tie(function, fail, depth_fail, pass);
+}
+
+auto GetMembers(const DrawCallState::HostViewport& viewport) {
+  const auto& [x, y, width, height, min_depth, max_depth, left, top, right, bottom] = viewport;
+  return std::tie(x, y, width, height, min_depth, max_depth, left, top, right, bottom);
+}
+
+// Without the arrays, which HasEqualState compares.
+auto GetMembers(const DrawCallState& state) {
+  const auto& [vertex_shader, pixel_shader, blend, blend_factor, depth_test, depth_write,
+               depth_function, stencil_test, stencil_front, stencil_back, stencil_read_mask,
+               stencil_write_mask, stencil_reference, cull_front, cull_back, front_clockwise,
+               wireframe, depth_clamp, depth_bias, depth_bias_slope, alpha_test, alpha_function,
+               alpha_reference, alpha_to_coverage, clip_plane_mask, clip_plane_cull_only,
+               clip_planes, viewport] = state;
+  return std::tuple_cat(
+      std::tie(vertex_shader, pixel_shader, depth_test, depth_write, depth_function, stencil_test,
+               stencil_read_mask, stencil_write_mask, stencil_reference, cull_front, cull_back,
+               front_clockwise, wireframe, depth_clamp, depth_bias, depth_bias_slope, alpha_test,
+               alpha_function, alpha_reference, alpha_to_coverage, clip_plane_mask,
+               clip_plane_cull_only),
+      GetMembers(stencil_front), GetMembers(stencil_back), GetMembers(viewport));
+}
+
+bool HasEqualState(const DrawCallState& first, const DrawCallState& second) {
+  const auto equal_blends = [](const BlendState& a, const BlendState& b) {
+    return GetMembers(a) == GetMembers(b);
+  };
+  return GetMembers(first) == GetMembers(second) &&
+         std::ranges::equal(first.blend, second.blend, equal_blends) &&
+         std::ranges::equal(first.blend_factor, second.blend_factor) &&
+         (first.clip_plane_mask == 0 || first.clip_planes == second.clip_planes);
+}
+
+u64 UpdateStateSerial(DrawManagerData& draws, const DrawCallState& state,
+                      const RenderTargets& targets, const RecordedState::Values& values) {
+  RecordedState& recorded = draws.recorded;
+  if (recorded.values != values || recorded.targets != targets ||
+      !HasEqualState(recorded.state, state)) {
+    recorded = {.values = values, .targets = targets, .state = state};
+    ++draws.state_serial;
+  }
+  return draws.state_serial;
+}
+
 }  // namespace
 
 bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& state) {
@@ -797,12 +878,25 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
       input.vertex_index_offset = 0;
     }
 
+    const RecordedState::Values values{
+        .declaration = draw.declaration->hash,
+        .topology = draw.topology,
+        .rectangle_list = primitive == xenos::PrimitiveType::kRectangleList,
+        .primitive_restart = draw.primitive_restart,
+        .clip_planes = clip,
+        .apply_transform = draw.apply_transform,
+        .vertex_control = draw.registers->vertex_control,
+        .point_size = draw.registers->point_size,
+        .point_size_range = draw.registers->point_size_range,
+        .multisample_mask = draw.registers->multisample_mask};
+    u64 serial = UpdateStateSerial(*draws, state, targets, values);
     const HostTexture& first_target = *targets.GetMainTarget();
     const std::array<u64, 2> selected_shaders{
         state.vertex_shader != draw.vertex_shader ? state.vertex_shader : 0,
         state.pixel_shader != draw.pixel_shader ? state.pixel_shader : 0};
     if (!UpdateSharedConstants(state, draw.guest_constants, draw.registers, first_target.scale_x,
-                               first_target.scale_y, draw.apply_transform, selected_shaders)) {
+                               first_target.scale_y, draw.apply_transform, selected_shaders,
+                               serial)) {
       return false;
     }
     if (reopened() && attempt == 0) {
@@ -811,8 +905,18 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     list = rs.GetCommandList();
     if (!states.IsCurrent(targets)) {
       targets = FindDrawTargets();
+      serial = UpdateStateSerial(*draws, state, targets, values);
     }
-    if (list == nullptr || targets.GetMainTarget() == nullptr || !BindTargets(*list, targets)) {
+    if (list == nullptr || targets.GetMainTarget() == nullptr) {
+      return false;
+    }
+    const u64 bound_list_number = rs.frames.GetListNumber();
+    const auto is_bound = [&] {
+      return draws->bound_serial == serial && draws->bound_list_number == bound_list_number &&
+             draws->bound_count == list->GetBindCount();
+    };
+    const bool bound = is_bound();
+    if (!bound && !BindTargets(*list, targets)) {
       return false;
     }
     if (reopened()) {
@@ -825,54 +929,52 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
       }
     }
 
-    const DrawCallState::HostViewport& viewport = state.viewport;
-    const i32 scissor_width = std::max(viewport.scissor_right - viewport.scissor_left, 0);
-    const i32 scissor_height = std::max(viewport.scissor_bottom - viewport.scissor_top, 0);
-    // Vulkan has no empty viewport.
-    if (!(viewport.width > 0.0f) || !(viewport.height > 0.0f) || scissor_width == 0 ||
-        scissor_height == 0) {
-      return true;
+    if (!bound) {
+      const DrawCallState::HostViewport& viewport = state.viewport;
+      const i32 scissor_width = std::max(viewport.scissor_right - viewport.scissor_left, 0);
+      const i32 scissor_height = std::max(viewport.scissor_bottom - viewport.scissor_top, 0);
+      // Vulkan has no empty viewport.
+      if (!(viewport.width > 0.0f) || !(viewport.height > 0.0f) || scissor_width == 0 ||
+          scissor_height == 0) {
+        return true;
+      }
+      list->SetViewport({.x = viewport.x,
+                         .y = viewport.y,
+                         .width = viewport.width,
+                         .height = viewport.height,
+                         .depthMin = viewport.min_depth,
+                         .depthMax = viewport.max_depth,
+                         .originBottomLeft = {}});
+      list->SetScissor({.x = static_cast<i16>(viewport.scissor_left),
+                        .y = static_cast<i16>(viewport.scissor_top),
+                        .width = static_cast<nri::Dim_t>(scissor_width),
+                        .height = static_cast<nri::Dim_t>(scissor_height)});
     }
-    list->SetViewport({.x = viewport.x,
-                       .y = viewport.y,
-                       .width = viewport.width,
-                       .height = viewport.height,
-                       .depthMin = viewport.min_depth,
-                       .depthMax = viewport.max_depth,
-                       .originBottomLeft = {}});
-    list->SetScissor({.x = static_cast<i16>(viewport.scissor_left),
-                      .y = static_cast<i16>(viewport.scissor_top),
-                      .width = static_cast<nri::Dim_t>(scissor_width),
-                      .height = static_cast<nri::Dim_t>(scissor_height)});
 
-    PipelineDrawInfo draw_info;
-    draw_info.topology = draw.topology;
-    draw_info.rectangle_list = primitive == xenos::PrimitiveType::kRectangleList;
-    draw_info.primitive_restart = draw.primitive_restart;
-    draw_info.clip_planes = clip;
-    draw_info.strides = input.strides;
-    for (u32 i = 0; i < targets.color_count; ++i) {
-      draw_info.colors[i] = targets.colors[i]->format;
-    }
-    if (targets.depth != nullptr) {
-      draw_info.depth = targets.depth->format;
-    }
-    draw_info.sample_count = static_cast<u8>(targets.GetMainTarget()->info.sample_count);
-    draw_info.sample_mask =
-        GetSampleMask(*targets.GetMainTarget(), draw.registers->multisample_mask);
     const u64 pipeline_generation = shaders.pipeline_generation.load(std::memory_order_acquire);
     bool find_pipeline =
         draws->pipeline == nullptr || draws->pipeline_generation != pipeline_generation;
-    if (draws->pipeline == nullptr || draws->key_declaration != draw.declaration->hash ||
-        draws->key_draw_info != draw_info ||
-        !ShaderManager::Impl::HasEqualKeyState(draws->key_state, state)) {
+    if (draws->key_serial != serial || draws->key_strides != input.strides) {
+      PipelineDrawInfo draw_info;
+      draw_info.topology = values.topology;
+      draw_info.rectangle_list = values.rectangle_list;
+      draw_info.primitive_restart = values.primitive_restart;
+      draw_info.clip_planes = values.clip_planes;
+      draw_info.strides = input.strides;
+      for (u32 i = 0; i < targets.color_count; ++i) {
+        draw_info.colors[i] = targets.colors[i]->format;
+      }
+      if (targets.depth != nullptr) {
+        draw_info.depth = targets.depth->format;
+      }
+      draw_info.sample_count = static_cast<u8>(targets.GetMainTarget()->info.sample_count);
+      draw_info.sample_mask = GetSampleMask(*targets.GetMainTarget(), values.multisample_mask);
       const PipelineKey key =
           ShaderManager::Impl::MakePipelineKey(state, *draw.declaration, draw_info);
       find_pipeline = find_pipeline || draws->pipeline_key != key;
       draws->pipeline_key = key;
-      draws->key_state = state;
-      draws->key_declaration = draw.declaration->hash;
-      draws->key_draw_info = draw_info;
+      draws->key_serial = serial;
+      draws->key_strides = input.strides;
     }
     if (find_pipeline) {
       draws->pipeline = shaders.GetPipeline(draws->pipeline_key);
@@ -882,9 +984,11 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
       return false;
     }
     list->SetPipeline(*draws->pipeline);
-    list->SetStencilReference(state.stencil_reference);
-    list->SetBlendConstants({state.blend_factor[0], state.blend_factor[1], state.blend_factor[2],
-                             state.blend_factor[3]});
+    if (!is_bound()) {
+      list->SetStencilReference(state.stencil_reference);
+      list->SetBlendConstants({state.blend_factor[0], state.blend_factor[1], state.blend_factor[2],
+                               state.blend_factor[3]});
+    }
     if (!BindConstants(*list, draw.guest_constants)) {
       return false;
     }
@@ -961,6 +1065,9 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
                   .baseVertex = static_cast<u32>(host_base),
                   .baseInstance = {}});
     }
+    draws->bound_serial = serial;
+    draws->bound_list_number = bound_list_number;
+    draws->bound_count = list->GetBindCount();
     for (u32 i = 0; i < targets.color_count; ++i) {
       if (targets.colors[i] != nullptr && state.blend[i].write_mask != 0) {
         textures.SetLastWritten(*targets.colors[i]);

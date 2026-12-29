@@ -136,6 +136,7 @@ struct ConstantBufferData {
   // The booleans and loops that shared holds, in the byte order of the title.
   std::array<u32, kBooleanCount + kLoopCount> integers{};
   bool integers_written = false;
+  u64 state_serial = 0;                      // of the state that shared holds
   std::vector<std::byte> project_constants;  // shared with the constants of the project
   std::vector<std::byte> uploaded_constants;
   UploadAllocation shared_upload;
@@ -379,7 +380,8 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
                                               const kernel::xd3d::DeviceConstants* guest,
                                               const kernel::xd3d::DeviceRegisters* registers,
                                               f32 scale_x, f32 scale_y, bool apply_transform,
-                                              const std::array<u64, 2>& selected_shaders) {
+                                              const std::array<u64, 2>& selected_shaders,
+                                              u64 state_serial) {
   RenderDevice& device = owner.GetRenderDevice();
   RenderDevice::Impl& rs = device.GetImpl();
   const StateManager::Impl& states = device.GetStateManager().GetImpl();
@@ -678,67 +680,76 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
     WriteConstant(block, offsets.loop_constants, loops);
   }
 
-  const f32 width = state.viewport.width / scale_x;
-  const f32 height = state.viewport.height / scale_y;
-  const bool sized = width > 0.0f && height > 0.0f;
-  const bool scale = !apply_transform && sized;
-  const std::array<f32, 2> half_pixel_size{sized ? 1.0f / width : 0.0f,
-                                           sized ? 1.0f / height : 0.0f};
-  xenos::reg::PA_SU_VTX_CNTL vertex_control{};
-  vertex_control.value = registers->vertex_control;
-  const bool shifted = vertex_control.pix_center == xenos::PixelCenter::kD3DZero;
-  const std::array<f32, 2> half_pixel{shifted ? half_pixel_size[0] : 0.0f,
-                                      shifted ? -half_pixel_size[1] : 0.0f};
-  const std::array<f32, 2> position_scale{scale ? 2.0f / width : 1.0f,
-                                          scale ? -2.0f / height : 1.0f};
-  const std::array<f32, 2> position_offset{scale ? -1.0f : 0.0f, scale ? 1.0f : 0.0f};
-  WriteConstant(block, offsets.half_pixel, half_pixel);
-  WriteConstant(block, offsets.half_pixel_size, half_pixel_size);
-  WriteConstant(block, offsets.position_scale, position_scale);
-  WriteConstant(block, offsets.position_offset, position_offset);
-  std::array<std::array<f32, 4>, kernel::xd3d::kClipPlaneCount> planes{};
-  if (state.clip_plane_mask != 0) {
-    const std::array<f32, 2> shader_offset =
-        layout.half_pixel_offset ? half_pixel : std::array<f32, 2>{};
-    // The geometry shader reads the position after the vertex shader has scaled and moved it, and
-    // the vertex shaders of Vulkan negate y last.
-    for (u32 i = 0; i < kernel::xd3d::kClipPlaneCount; ++i) {
-      if ((state.clip_plane_mask & (1u << i)) == 0) {
-        continue;
+  const bool write_state = rebuild || manager_data.state_serial != state_serial;
+  if (write_state) {
+    manager_data.state_serial = state_serial;
+    const f32 width = state.viewport.width / scale_x;
+    const f32 height = state.viewport.height / scale_y;
+    const bool sized = width > 0.0f && height > 0.0f;
+    const bool scale = !apply_transform && sized;
+    const std::array<f32, 2> half_pixel_size{sized ? 1.0f / width : 0.0f,
+                                             sized ? 1.0f / height : 0.0f};
+    xenos::reg::PA_SU_VTX_CNTL vertex_control{};
+    vertex_control.value = registers->vertex_control;
+    const bool shifted = vertex_control.pix_center == xenos::PixelCenter::kD3DZero;
+    const std::array<f32, 2> half_pixel{shifted ? half_pixel_size[0] : 0.0f,
+                                        shifted ? -half_pixel_size[1] : 0.0f};
+    const std::array<f32, 2> position_scale{scale ? 2.0f / width : 1.0f,
+                                            scale ? -2.0f / height : 1.0f};
+    const std::array<f32, 2> position_offset{scale ? -1.0f : 0.0f, scale ? 1.0f : 0.0f};
+    WriteConstant(block, offsets.half_pixel, half_pixel);
+    WriteConstant(block, offsets.half_pixel_size, half_pixel_size);
+    WriteConstant(block, offsets.position_scale, position_scale);
+    WriteConstant(block, offsets.position_offset, position_offset);
+    std::array<std::array<f32, 4>, kernel::xd3d::kClipPlaneCount> planes{};
+    if (state.clip_plane_mask != 0) {
+      const std::array<f32, 2> shader_offset =
+          layout.half_pixel_offset ? half_pixel : std::array<f32, 2>{};
+      // The geometry shader reads the position after the vertex shader has scaled and moved it, and
+      // the vertex shaders of Vulkan negate y last.
+      for (u32 i = 0; i < kernel::xd3d::kClipPlaneCount; ++i) {
+        if ((state.clip_plane_mask & (1u << i)) == 0) {
+          continue;
+        }
+        std::array<f32, 4> plane = state.clip_planes[i];
+        for (u32 axis = 0; axis < 2; ++axis) {
+          plane[axis] /= position_scale[axis];
+          plane[3] -= plane[axis] * (position_offset[axis] + shader_offset[axis]);
+        }
+        if (rs.host.IsVulkan()) {
+          plane[1] = -plane[1];
+        }
+        planes[i] = plane;
       }
-      std::array<f32, 4> plane = state.clip_planes[i];
-      for (u32 axis = 0; axis < 2; ++axis) {
-        plane[axis] /= position_scale[axis];
-        plane[3] -= plane[axis] * (position_offset[axis] + shader_offset[axis]);
-      }
-      if (rs.host.IsVulkan()) {
-        plane[1] = -plane[1];
-      }
-      planes[i] = plane;
+    }
+    WriteConstant(block, offsets.clip_planes, planes);
+    WriteConstant(block, offsets.clip_plane_cull_only, u32{state.clip_plane_cull_only ? 1u : 0u});
+    WriteConstant(block, offsets.pixel_scale_inv,
+                  std::array<f32, 2>{1.0f / scale_x, 1.0f / scale_y});
+
+    WriteConstant(block, offsets.alpha_reference, state.alpha_reference);
+    WriteConstant(block, offsets.alpha_function,
+                  static_cast<u32>(state.alpha_test ? state.alpha_function
+                                                    : xenos::CompareFunction::kAlways));
+    WriteConstant(block, offsets.alpha_to_coverage, u32{state.alpha_to_coverage ? 1u : 0u});
+    WriteConstant(block, offsets.vertex_index_min, u32{0});
+    WriteConstant(block, offsets.vertex_index_max, u32{0xFFFFFF});
+    const u32 point_size = registers->point_size;
+    const u32 point_range = registers->point_size_range;
+    WriteConstant(block, offsets.point_size, point_size & 0xFFFF);
+    WriteConstant(block, offsets.point_size_min, point_range & 0xFFFF);
+    WriteConstant(block, offsets.point_size_max, point_range >> 16);
+    if (input.declaration != nullptr) {
+      WriteConstant(block, offsets.vertex_input_types, input.declaration->types);
     }
   }
-  WriteConstant(block, offsets.clip_planes, planes);
-  WriteConstant(block, offsets.clip_plane_cull_only, u32{state.clip_plane_cull_only ? 1u : 0u});
-  WriteConstant(block, offsets.pixel_scale_inv, std::array<f32, 2>{1.0f / scale_x, 1.0f / scale_y});
-
-  WriteConstant(block, offsets.alpha_reference, state.alpha_reference);
-  WriteConstant(
-      block, offsets.alpha_function,
-      static_cast<u32>(state.alpha_test ? state.alpha_function : xenos::CompareFunction::kAlways));
-  WriteConstant(block, offsets.alpha_to_coverage, u32{state.alpha_to_coverage ? 1u : 0u});
   WriteConstant(block, offsets.vertex_index_offset, input.vertex_index_offset);
-  WriteConstant(block, offsets.vertex_index_min, u32{0});
-  WriteConstant(block, offsets.vertex_index_max, u32{0xFFFFFF});
-  const u32 point_size = registers->point_size;
-  const u32 point_range = registers->point_size_range;
-  WriteConstant(block, offsets.point_size, point_size & 0xFFFF);
-  WriteConstant(block, offsets.point_size_min, point_range & 0xFFFF);
-  WriteConstant(block, offsets.point_size_max, point_range >> 16);
 
-  WriteConstant(block, offsets.vertex_elements,
-                std::array<std::array<u32, 4>, kVertexInputCount>{});
+  if (write_state || texture_slots.vertex_buffer_inputs != 0) {
+    WriteConstant(block, offsets.vertex_elements,
+                  std::array<std::array<u32, 4>, kVertexInputCount>{});
+  }
   if (input.declaration != nullptr) {
-    WriteConstant(block, offsets.vertex_input_types, input.declaration->types);
     u32 left = texture_slots.vertex_buffer_inputs;
     for (; left != 0 && offsets.vertex_elements != kernel::xd3d::kNoOffset; left &= left - 1) {
       const u32 location = static_cast<u32>(std::countr_zero(left));

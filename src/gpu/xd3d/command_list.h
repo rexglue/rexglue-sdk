@@ -73,6 +73,9 @@ class CommandList : public NonCopyable {
   nri::CommandBuffer* Buffer() const { return buffer_.get(); }
 
   u64 GetTransitionCount() const { return transition_count_; }
+  // Raised when a target, the pipeline, the viewport, the scissor rectangle, the stencil reference
+  // or the blend constants change, and when a pass ends.
+  u64 GetBindCount() const { return bind_count_; }
 
   void SetTargets(const Attachment& color, const Attachment& depth);
   void SetTargets(std::span<const Attachment> colors, const Attachment& depth);
@@ -147,6 +150,7 @@ class CommandList : public NonCopyable {
   nri::Buffer* zero_buffer_ = nullptr;
   bool vulkan_ = false;
   u64 transition_count_ = 0;
+  u64 bind_count_ = 0;
 
   std::array<Attachment, kMaxColorTargets> colors_{};
   u32 color_count_ = 0;
