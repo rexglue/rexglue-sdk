@@ -911,10 +911,17 @@ class OverrideTextureManager final : public xd3d::TextureManager {
 
   rex::u32 replaced_address = 0;
   xd3d::HostTexture* replacement = nullptr;
+  std::function<void()> after_base;
 
   xd3d::HostTexture* GetHostTexture(rex::u32 address) override {
-    return address != 0 && address == replaced_address ? replacement
-                                                       : TextureManager::GetHostTexture(address);
+    if (address != 0 && address == replaced_address) {
+      return replacement;
+    }
+    xd3d::HostTexture* texture = TextureManager::GetHostTexture(address);
+    if (after_base) {
+      after_base();
+    }
+    return texture;
   }
 };
 
@@ -7677,6 +7684,7 @@ REX_TEST_CASE("an XD3D stage that gets its texture again follows changes of the 
   PrepareDraws(device);
   SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
   xd3d::StateManager& states = device.GetStateManager();
+  xd3d::TextureManager& textures = device.GetTextureManager();
   const TitleTexture title = CreateTitleTexture(device, AllocateTitleTexels(device, 160));
   const auto set_swizzle = [&title](rex::u32 swizzle) {
     ChangeHeader(title, [swizzle](rex::xenos::TextureFetch& fetch) { fetch.swizzle = swizzle; });
@@ -7696,11 +7704,20 @@ REX_TEST_CASE("an XD3D stage that gets its texture again follows changes of the 
     CHECK(pixels == kTargetPixels);
   }
   SECTION("in a call for another stage in between") {
+    xd3d::HostTexture* const texture = textures.GetHostTexture(title.address);
+    REQUIRE(texture);
+    const auto get_index = [&textures, texture] {
+      return textures.GetTextureIndex(*texture, xd3d::TextureDimension::k2D);
+    };
+    const rex::u32 first_index = get_index();
     set_swizzle(kZeroColors);
     states.SetTexture(1, title.address, 0);
+    rex::u32 index = get_index();
+    CHECK(index != first_index);
     set_swizzle(kColors);
-    pixels = CountTexturePixels(device, title);
-    CHECK(pixels == kTargetPixels);
+    states.SetTexture(0, title.address, 0);
+    index = get_index();
+    CHECK(index == first_index);
   }
   SECTION("after a texture of the project") {
     states.SetHostTexture(0, CreateProjectTexture(device, 0));
@@ -7709,15 +7726,40 @@ REX_TEST_CASE("an XD3D stage that gets its texture again follows changes of the 
     pixels = CountTexturePixels(device, title);
     CHECK(pixels == kTargetPixels);
   }
-  SECTION("after no texture") {
-    states.SetTexture(0, 0, 0);
-    set_swizzle(kZeroColors);
+  SECTION("after its host texture was destroyed") {
+    std::ranges::fill(title.texels, rex::u8{0});
+    textures.EvictTexture(title.address);
     pixels = CountTexturePixels(device, title);
     CHECK(pixels == 0);
-    set_swizzle(kColors);
+    std::ranges::fill(title.texels, rex::u8{160});
+    textures.EvictTexture(title.address);
     pixels = CountTexturePixels(device, title);
     CHECK(pixels == kTargetPixels);
   }
+}
+
+REX_TEST_CASE("an XD3D stage follows a header that an override of GetHostTexture changes",
+              "[gpu]") {
+  OverrideTextureRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  OverrideTextureManager& textures = *device.texture_manager;
+  const TitleTexture title = CreateTitleTexture(device, AllocateTitleTexels(device, 160));
+  device.GetStateManager().SetTexture(0, title.address, 0);
+  rex::u64 pixels = CountTexturePixels(device, title);
+  CHECK(pixels == kTargetPixels);
+
+  textures.after_base = [&title] {
+    constexpr rex::u32 kZeroColors = 4 | (4 << 3) | (4 << 6) | (4 << 9);
+    ChangeHeader(title, [](rex::xenos::TextureFetch& fetch) { fetch.swizzle = kZeroColors; });
+  };
+  device.GetStateManager().SetTexture(0, title.address, 0);
+  textures.after_base = nullptr;
+  pixels = CountTargetPixels(device);
+  CHECK(pixels == 0);
 }
 
 REX_TEST_CASE("an override of GetHostTexture runs each time an XD3D stage gets its texture again",
