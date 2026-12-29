@@ -691,10 +691,10 @@ class REX_KERNEL_API Device : public IInterface {
 
   const DeviceLayout& GetLayout() const { return layout_; }
   /** Returns null when the offset is unknown or the title has no device. */
-  DeviceConstants* GetConstants() const {
+  [[gnu::always_inline]] DeviceConstants* GetConstants() const {
     return TranslateDeviceMember<DeviceConstants>(layout_.constants_offset);
   }
-  DeviceRegisters* GetRegisters() const {
+  [[gnu::always_inline]] DeviceRegisters* GetRegisters() const {
     return TranslateDeviceMember<DeviceRegisters>(layout_.registers_offset);
   }
   /**
@@ -702,7 +702,7 @@ class REX_KERNEL_API Device : public IInterface {
    * second. Bit 63 - n covers the constants from 4n to 4n + 3. Set the bit of each float constant
    * that you write through GetConstants.
    */
-  be_u64* GetDirtyMasks() const {
+  [[gnu::always_inline]] be_u64* GetDirtyMasks() const {
     return TranslateDeviceMember<be_u64>(layout_.dirty_masks_offset);
   }
 

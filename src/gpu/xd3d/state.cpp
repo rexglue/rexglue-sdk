@@ -641,11 +641,10 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
     impl.UpdateSlotBinding(sampler);
     return;
   }
-  TextureManager& textures = render_device.GetTextureManager();
-  TextureManager::Impl& manager = textures.GetImpl();
+  TextureManager::Impl& manager = *device.texture_manager;
   manager.repeated_texture = can_repeat ? &repeated : nullptr;
   manager.returned_repeated_texture = false;
-  HostTexture* const host_texture = textures.GetHostTexture(texture);
+  HostTexture* const host_texture = manager.owner.GetHostTexture(texture);
   manager.repeated_texture = nullptr;
   const bool returned_repeated = std::exchange(manager.returned_repeated_texture, false);
   kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
@@ -735,7 +734,7 @@ void StateManager::SetStreamSource(u32 stream, u32 buffer, u32 offset, u32 strid
   const auto* header =
       render_device.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::BufferHeader*>(
           buffer);
-  render_device.GetBufferManager().GetImpl().PrefetchBuffer(buffer);
+  device.buffer_manager->PrefetchBuffer(buffer);
   constants->vertex_fetch[kStreamZeroFetchConstant - stream][0] = header->address + offset;
   constants->vertex_fetch[kStreamZeroFetchConstant - stream][1] = header->size - offset;
 }
@@ -771,7 +770,7 @@ void StateManager::SetIndices(u32 buffer) {
   }
   GetImpl().indices = buffer;
   if (buffer != 0) {
-    render_device.GetBufferManager().GetImpl().PrefetchBuffer(buffer);
+    device.buffer_manager->PrefetchBuffer(buffer);
   }
 }
 

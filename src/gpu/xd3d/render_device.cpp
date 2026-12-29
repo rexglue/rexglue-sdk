@@ -743,6 +743,11 @@ Result<void> RenderDevice::OnAttachTitle() {
     impl.open_events.clear();
     impl.texture_generation.fetch_add(1, std::memory_order_relaxed);
     impl.frames.EnableLists();
+    impl.state_manager = &GetStateManager().GetImpl();
+    impl.texture_manager = &GetTextureManager().GetImpl();
+    impl.buffer_manager = &GetBufferManager().GetImpl();
+    impl.shader_manager = &GetShaderManager().GetImpl();
+    impl.query_manager = &GetQueryManager().GetImpl();
 #ifdef REXGLUE_ENABLE_PROFILING
     impl.frame_last_lists = {};
     impl.profile_zones.Initialize("XD3D renderer", impl.host);
@@ -759,6 +764,11 @@ void RenderDevice::OnDetachTitle() {
     return;
   }
   std::lock_guard lock(impl.mutex);
+  impl.state_manager = nullptr;
+  impl.texture_manager = nullptr;
+  impl.buffer_manager = nullptr;
+  impl.shader_manager = nullptr;
+  impl.query_manager = nullptr;
   impl.ClearTextures();
   impl.buffers.clear();
   impl.shaders.clear();

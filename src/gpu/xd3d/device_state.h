@@ -519,6 +519,13 @@ struct RenderDevice::Impl {
   std::unordered_map<u32, u32> aligned_allocations;
   const GraphicsSettings* graphics = nullptr;
   const XD3DSettings* settings = nullptr;
+  // Of the managers that the getters of the owner return, null while no title is attached. An
+  // abandoned device keeps them for the thread that still runs.
+  StateManager::Impl* state_manager = nullptr;
+  TextureManager::Impl* texture_manager = nullptr;
+  BufferManager::Impl* buffer_manager = nullptr;
+  ShaderManager::Impl* shader_manager = nullptr;
+  QueryManager::Impl* query_manager = nullptr;
   std::atomic<bool> stopped{true};
   std::atomic<u32> references{0};
   bool abandoned = false;  // a stopped thread held the mutex, nothing is destroyed

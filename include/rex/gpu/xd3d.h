@@ -969,6 +969,9 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
  * The renderer holds its lock while it calls TextureManager::GetHostTexture and the protected
  * virtual functions of the managers, except PresentManager::WaitAfterSwap. An override must not
  * wait for a thread that calls the renderer.
+ *
+ * An override of a function that returns a manager must return the same manager while a title is
+ * loaded.
  */
 class REX_GPU_XD3D_API RenderDevice : public kernel::xd3d::Device {
  public:

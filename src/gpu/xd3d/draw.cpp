@@ -486,9 +486,9 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
   if (list == nullptr) {
     return false;
   }
-  StateManager::Impl& states = device.GetStateManager().GetImpl();
-  BufferManager::Impl& buffers = device.GetBufferManager().GetImpl();
-  ShaderManager::Impl& shaders = device.GetShaderManager().GetImpl();
+  StateManager::Impl& states = *rs.state_manager;
+  BufferManager::Impl& buffers = *rs.buffer_manager;
+  ShaderManager::Impl& shaders = *rs.shader_manager;
 
   DerivedDraw& derived = draws->derived;
   if (derived.declaration == nullptr || derived.declaration_address != states.declaration ||
@@ -944,12 +944,11 @@ bool DrawManager::Impl::RecordVertices(CommandList& list, const DrawCall::Impl& 
 }
 
 bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& state) {
-  RenderDevice& device = owner.GetRenderDevice();
-  RenderDevice::Impl& rs = device.GetImpl();
-  const StateManager::Impl& states = device.GetStateManager().GetImpl();
-  TextureManager::Impl& textures = device.GetTextureManager().GetImpl();
-  BufferManager::Impl& buffers = device.GetBufferManager().GetImpl();
-  ShaderManager::Impl& shaders = device.GetShaderManager().GetImpl();
+  RenderDevice::Impl& rs = owner.GetRenderDevice().GetImpl();
+  const StateManager::Impl& states = *rs.state_manager;
+  TextureManager::Impl& textures = *rs.texture_manager;
+  BufferManager::Impl& buffers = *rs.buffer_manager;
+  ShaderManager::Impl& shaders = *rs.shader_manager;
   const xenos::PrimitiveType primitive = draw.primitive;
   if (draw_state::IsPrimitivePolygonal(false, primitive) && state.cull_front && state.cull_back) {
     return true;
@@ -1046,7 +1045,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     }
     // A shader of the project can write to other resources.
     const bool writes_targets = WritesTargets(state, targets);
-    if (!writes_targets && !device.GetQueryManager().GetImpl().HasRunningQueries() &&
+    if (!writes_targets && !rs.query_manager->HasRunningQueries() &&
         shaders.IsCachedShader(state.vertex_shader) &&
         (state.pixel_shader == 0 || shaders.IsCachedShader(state.pixel_shader))) {
       break;
