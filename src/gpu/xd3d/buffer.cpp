@@ -45,6 +45,7 @@ struct BufferRange {
 
 constexpr size_t kMinRecentRanges = 4096;
 constexpr size_t kCacheLineSize = 64;
+constexpr u32 kPageSize = 0x1000;
 
 }  // namespace
 
@@ -97,6 +98,7 @@ struct BufferManagerData {
   // A hash table with linear probing, at most half full. The size is a power of two.
   std::vector<RecentRange> recent_ranges = std::vector<RecentRange>(kMinRecentRanges);
   size_t recent_range_count = 0;
+  RecentRange missing_range;  // the result of a lookup without a buffer
 };
 static_assert(sizeof(BufferManagerData::RecentRange) == kCacheLineSize);
 
@@ -541,18 +543,40 @@ void RebuildRecentRanges(BufferManagerData& manager_data, u64 submit_value) {
   }
 }
 
+bool HasEqualWords(const kernel::GuestMemory& memory, const BufferManagerData::RecentRange& entry) {
+  const auto is_equal = [&entry](const kernel::xd3d::BufferHeader& words) {
+    return words.resource.common == entry.title_common && words.address == entry.title_address &&
+           words.size == entry.title_size;
+  };
+  // The protection of one page covers the whole header.
+  if (entry.header % kPageSize <= kPageSize - sizeof(kernel::xd3d::BufferHeader)) {
+    if (const auto* words =
+            memory.GetView().TryTranslateVirtual<const kernel::xd3d::BufferHeader*>(entry.header)) {
+      return is_equal(*words);
+    }
+  }
+  const auto words = memory.Load<kernel::xd3d::BufferHeader>(entry.header);
+  return words && is_equal(*words);
+}
+
+const BufferManagerData::RecentRange& GetMissingRange(BufferManagerData& manager_data,
+                                                      const BufferEncoding& encoding) {
+  manager_data.missing_range.endian = static_cast<u8>(encoding.endian);
+  manager_data.missing_range.index_32bit = encoding.index_32bit;
+  return manager_data.missing_range;
+}
+
+// The entry is valid until the next call.
 template <typename Render>
-BufferRange UseBuffer(Render& render, BufferManagerData& manager_data,
-                      const kernel::GuestMemory& memory, u32 header) {
+const BufferManagerData::RecentRange& UseBuffer(Render& render, BufferManagerData& manager_data,
+                                                const kernel::GuestMemory& memory, u32 header) {
   if (header == 0) {
-    return {};
+    return GetMissingRange(manager_data, {});
   }
   BufferManagerData::RecentRange* recent = &FindRecentRange(manager_data.recent_ranges, header);
   bool found = recent->header == header && recent->generation == manager_data.generation;
   if (found && recent->from_title_header) {
-    const auto words = memory.Load<kernel::xd3d::BufferHeader>(header);
-    found = words && words->resource.common == recent->title_common &&
-            words->address == recent->title_address && words->size == recent->title_size;
+    found = HasEqualWords(memory, *recent);
   }
   if (!found) {
     recent->generation = 0;
@@ -561,14 +585,14 @@ BufferRange UseBuffer(Render& render, BufferManagerData& manager_data,
     if (registered == nullptr) {
       const auto words = memory.Load<kernel::xd3d::BufferHeader>(header);
       if (!words) {
-        return {};
+        return GetMissingRange(manager_data, {});
       }
       title_header = *words;
     }
     BufferRange range =
         GetBufferRange(render.host, render.frames, manager_data, memory, registered, header);
     if (range.buffer == nullptr) {
-      return range;
+      return GetMissingRange(manager_data, range.encoding);
     }
     range.address = GetNRI().GetBufferDeviceAddress(*range.buffer) + range.offset;
     if (recent->header == 0) {
@@ -594,14 +618,7 @@ BufferRange UseBuffer(Render& render, BufferManagerData& manager_data,
                .from_title_header = registered == nullptr};
   }
   *recent->last_use = render.frames.GetSubmitValue();
-  return {.buffer = recent->buffer,
-          .offset = recent->offset,
-          .size = recent->size,
-          .vertex_buffer_slot = recent->vertex_buffer_slot,
-          .encoding = {.endian = static_cast<xenos::Endian>(recent->endian),
-                       .index_32bit = recent->index_32bit},
-          .last_use = recent->last_use,
-          .address = recent->address};
+  return *recent;
 }
 
 }  // namespace
@@ -631,7 +648,8 @@ BufferManager::Impl::Impl(BufferManager& owner)
 
 BufferManager::Impl::Binding BufferManager::Impl::GetVertexBinding(u32 header, u32 offset) const {
   auto& render = owner.GetRenderDevice().GetImpl();
-  const BufferRange range = UseBuffer(render, *buffers, owner.GetDevice().GetMemory(), header);
+  const BufferManagerData::RecentRange& range =
+      UseBuffer(render, *buffers, owner.GetDevice().GetMemory(), header);
   if (range.buffer == nullptr || offset >= range.size) {
     return {};
   }
@@ -644,8 +662,9 @@ BufferManager::Impl::Binding BufferManager::Impl::GetVertexBinding(u32 header, u
 BufferManager::Impl::Binding BufferManager::Impl::GetIndexBinding(u32 header,
                                                                   BufferEncoding& encoding) const {
   auto& render = owner.GetRenderDevice().GetImpl();
-  const BufferRange range = UseBuffer(render, *buffers, owner.GetDevice().GetMemory(), header);
-  encoding = range.encoding;
+  const BufferManagerData::RecentRange& range =
+      UseBuffer(render, *buffers, owner.GetDevice().GetMemory(), header);
+  encoding = {.endian = static_cast<xenos::Endian>(range.endian), .index_32bit = range.index_32bit};
   if (range.buffer == nullptr) {
     return {};
   }
