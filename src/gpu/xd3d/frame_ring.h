@@ -48,6 +48,7 @@ class FrameRing : public NonCopyable {
   void Destroy();
 
   CommandList* GetList();
+  CommandList* GetOpenList() const { return open_; }
   bool IsOpen() const { return open_ != nullptr; }
   u64 GetListNumber() const { return list_number_; }
   u64 Submit(const nri::FenceSubmitDesc* wait = nullptr,

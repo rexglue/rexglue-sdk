@@ -100,14 +100,6 @@ Class& GetInstance(Device& device) {
   }
 }
 
-template <typename T>
-T* TranslateDeviceMember(const GuestMemory* memory, u32 device, u32 offset) {
-  if (memory == nullptr || device == 0 || offset == kNoOffset) {
-    return nullptr;
-  }
-  return memory->GetView().TranslateVirtual<T*>(device + offset);
-}
-
 }  // namespace
 
 }  // namespace rex::kernel::xd3d
@@ -231,20 +223,6 @@ void Device::SetPresentManager(std::unique_ptr<PresentManager> manager) {
   present_ = std::move(manager);
 }
 
-DeviceConstants* Device::GetConstants() const {
-  return TranslateDeviceMember<DeviceConstants>(memory_, GetDeviceAddress(),
-                                                layout_.constants_offset);
-}
-
-DeviceRegisters* Device::GetRegisters() const {
-  return TranslateDeviceMember<DeviceRegisters>(memory_, GetDeviceAddress(),
-                                                layout_.registers_offset);
-}
-
-be_u64* Device::GetDirtyMasks() const {
-  return TranslateDeviceMember<be_u64>(memory_, GetDeviceAddress(), layout_.dirty_masks_offset);
-}
-
 GuestMemory& Device::GetMemory() const {
   REX_ASSERT(memory_ != nullptr,
              "GetMemory of the XD3D device was called while no title is loaded");
@@ -294,6 +272,7 @@ Result<void> Device::ReadTitleImage(const ppc::PPCImage& image) {
 
 Result<void> Device::AttachTitle(const TitleLaunchInfo& title) {
   memory_ = &title.memory;
+  membase_ = rex::memory::GuestMembase(title.memory.GetView().GetVirtualMembase());
   graphics_ = title.graphics;
   video_mode_ = title.video_mode;
   for (std::atomic<bool>& reported : reported_) {
@@ -329,6 +308,7 @@ void Device::DetachTitle() {
   device_address_.store(0, std::memory_order_relaxed);
   graphics_ = nullptr;
   memory_ = nullptr;
+  membase_ = {};
 }
 
 Result<void> Device::OnAttachTitle() {

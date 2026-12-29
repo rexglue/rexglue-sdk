@@ -679,14 +679,20 @@ class REX_KERNEL_API Device : public IInterface {
 
   const DeviceLayout& GetLayout() const { return layout_; }
   /** Returns null when the offset is unknown or the title has no device. */
-  DeviceConstants* GetConstants() const;
-  DeviceRegisters* GetRegisters() const;
+  DeviceConstants* GetConstants() const {
+    return TranslateDeviceMember<DeviceConstants>(layout_.constants_offset);
+  }
+  DeviceRegisters* GetRegisters() const {
+    return TranslateDeviceMember<DeviceRegisters>(layout_.registers_offset);
+  }
   /**
    * Returns the masks of the changed float constants, the vertex shader first and the pixel shader
    * second. Bit 63 - n covers the constants from 4n to 4n + 3. Set the bit of each float constant
    * that you write through GetConstants.
    */
-  be_u64* GetDirtyMasks() const;
+  be_u64* GetDirtyMasks() const {
+    return TranslateDeviceMember<be_u64>(layout_.dirty_masks_offset);
+  }
 
   /** Returns the generated shaders of the project, null without a [shaders] section. */
   const xenos::ShaderCache* GetShaderCache() const { return shader_cache_; }
@@ -743,6 +749,14 @@ class REX_KERNEL_API Device : public IInterface {
 
  private:
   Device& GetDevice() { return *this; }
+  template <typename T>
+  T* TranslateDeviceMember(u32 offset) const {
+    const u32 device = GetDeviceAddress();
+    if (membase_.GetBase() == nullptr || device == 0 || offset == kNoOffset) {
+      return nullptr;
+    }
+    return membase_.TranslateVirtual<T*>(device + offset);
+  }
   [[nodiscard]] Result<void> ReadTitleImage(const ppc::PPCImage& image);
   [[nodiscard]] std::array<ManagerBase*, 7> GetAttachOrder() const;
   static ppc::detail::DetourFrame* FindShimFrame(FunctionID function);
@@ -762,6 +776,7 @@ class REX_KERNEL_API Device : public IInterface {
   std::atomic<u32> device_address_{0};
   DeviceLayout layout_;
   GuestMemory* memory_ = nullptr;
+  rex::memory::GuestMembase membase_;
   gpu::IGraphicsControl* graphics_ = nullptr;
   const xenos::ShaderCache* shader_cache_ = nullptr;
   VideoMode video_mode_{};

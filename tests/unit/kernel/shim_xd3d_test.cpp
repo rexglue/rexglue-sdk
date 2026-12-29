@@ -20,6 +20,7 @@
 #include <rex/guest.h>
 #include <rex/kernel/xd3d.h>
 #include <rex/kernel/guest_memory.h>
+#include <rex/kernel/memory_view.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/image.h>
@@ -416,6 +417,55 @@ REX_TEST_CASE("An XD3D device attaches without recompiled code", "[kernel][shim]
   REQUIRE(device != nullptr);
   CHECK_FALSE(device->HasOriginal("D3DDevice_Swap"));
   CHECK(device->GetLayout().ring_buffer_offset == xd3d::kNoOffset);
+}
+
+REX_TEST_CASE("The XD3D device returns its structures only for a title and a device address",
+              "[kernel][shim]") {
+  const rex::ppc::PPCShimConfigValue first_values[] = {
+      {"xd3d.constants_offset", 0x40},
+      {"xd3d.registers_offset", 0x80},
+      {"xd3d.dirty_masks_offset", 0xC0},
+      {nullptr, 0},
+  };
+  const rex::ppc::PPCShimConfigValue second_values[] = {
+      {"xd3d.constants_offset", 0x100},
+      {"xd3d.registers_offset", 0x140},
+      {"xd3d.dirty_masks_offset", 0x180},
+      {nullptr, 0},
+  };
+  rex::ppc::PPCImage image = MakeImage();
+  rex::test::LoadedTitle title;
+  auto& memory = StateOf(title.runtime).GetGuestMemory();
+  const rex::kernel::MemoryView view = memory.GetView();
+  xd3d::Device device;
+  const auto check_null = [&device] {
+    CHECK(device.GetConstants() == nullptr);
+    CHECK(device.GetRegisters() == nullptr);
+    CHECK(device.GetDirtyMasks() == nullptr);
+  };
+  const auto check_offsets = [&device, &view](u32 constants, u32 registers, u32 masks) {
+    CHECK(reinterpret_cast<const u8*>(device.GetConstants()) ==
+          view.TranslateVirtual<const u8*>(kDeviceAddress + constants));
+    CHECK(reinterpret_cast<const u8*>(device.GetRegisters()) ==
+          view.TranslateVirtual<const u8*>(kDeviceAddress + registers));
+    CHECK(reinterpret_cast<const u8*>(device.GetDirtyMasks()) ==
+          view.TranslateVirtual<const u8*>(kDeviceAddress + masks));
+  };
+  device.SetDeviceAddress(kDeviceAddress);
+  check_null();
+
+  image.shim_values = first_values;
+  REQUIRE(device.AttachTitle({memory, &image, nullptr, rex::VideoMode{}}));
+  check_offsets(0x40, 0x80, 0xC0);
+  device.DetachTitle();
+  check_null();
+
+  image.shim_values = second_values;
+  REQUIRE(device.AttachTitle({memory, &image, nullptr, rex::VideoMode{}}));
+  check_null();
+  device.SetDeviceAddress(kDeviceAddress);
+  check_offsets(0x100, 0x140, 0x180);
+  device.DetachTitle();
 }
 
 REX_TEST_CASE("An XD3D attach reports a function the runtime does not have", "[kernel][shim]") {

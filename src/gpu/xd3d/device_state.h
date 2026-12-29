@@ -559,7 +559,15 @@ struct RenderDevice::Impl {
   void DrainDestroyQueue();
   bool IsRunning() const;
   bool IsAttached() const { return !stopped.load(std::memory_order_acquire); }
-  CommandList* GetCommandList();
+  CommandList* GetCommandList() {
+    CommandList* const list = frames.GetOpenList();
+    if (list != nullptr && frames.GetListNumber() == open_list_number && !host.IsLost()) {
+      return list;
+    }
+    return BeginCommandList();
+  }
+  // Also does the work of the first call for a list.
+  CommandList* BeginCommandList();
   u64 SubmitList();
   void AdvanceFrame();
 };
@@ -860,11 +868,12 @@ struct DrawManager::Impl {
   DataPtr<ConstantBufferData> constants;
   DataPtr<FullscreenData> fullscreen;
   // Returns the bound targets with a texture in each empty slot in front of a color target.
-  RenderTargets FindDrawTargets() const;
+  RenderTargets FindDrawTargets(const StateManager::Impl& states) const;
   // Finds the targets and the state of a draw again when a value they derive from changed.
-  void UpdateDerivedDraw(xenos::PrimitiveType primitive,
+  void UpdateDerivedDraw(StateManager::Impl& states, xenos::PrimitiveType primitive,
                          const kernel::xd3d::DeviceRegisters& registers) const;
-  bool BindTargets(CommandList& list, const RenderTargets& targets) const;
+  bool BindTargets(TextureManager::Impl& textures, CommandList& list,
+                   const RenderTargets& targets) const;
   void MarkAllDirty();
   // The next draw prepares its textures again.
   void ResetPreparedTextures() const;
@@ -892,7 +901,9 @@ struct DrawManager::Impl {
   bool constants_dirty = true;
   // The selected shaders are those in the state that the title did not bind, 0 for none. An equal
   // state_serial means an equal state, declaration, scale, transform and register values.
-  bool UpdateSharedConstants(const DrawCallState& state, const kernel::xd3d::DeviceConstants* guest,
+  bool UpdateSharedConstants(const StateManager::Impl& states, TextureManager::Impl& textures,
+                             ShaderManager::Impl& shaders, const DrawCallState& state,
+                             const kernel::xd3d::DeviceConstants* guest,
                              const kernel::xd3d::DeviceRegisters* registers, f32 scale_x,
                              f32 scale_y, bool apply_transform,
                              const std::array<u64, 2>& selected_shaders, u64 state_serial);

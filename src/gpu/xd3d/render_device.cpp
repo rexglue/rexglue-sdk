@@ -247,7 +247,7 @@ bool RenderDevice::Impl::IsRunning() const {
   return !stopped.load(std::memory_order_acquire) && !host.IsLost();
 }
 
-CommandList* RenderDevice::Impl::GetCommandList() {
+CommandList* RenderDevice::Impl::BeginCommandList() {
   CommandList* list = frames.GetList();
   if (list != nullptr && frames.GetListNumber() != open_list_number) {
     open_list_number = frames.GetListNumber();

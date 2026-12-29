@@ -387,9 +387,9 @@ void DrawManager::Impl::MarkAllDirty() {
 }
 
 // A host pass takes no gap between its color targets.
-RenderTargets DrawManager::Impl::FindDrawTargets() const {
+RenderTargets DrawManager::Impl::FindDrawTargets(const StateManager::Impl& states) const {
   RenderDevice& device = owner.GetRenderDevice();
-  RenderTargets targets = device.GetStateManager().GetImpl().FindTargets();
+  RenderTargets targets = states.FindTargets();
   for (u32 i = 0; i < targets.color_count; ++i) {
     if (targets.colors[i] != nullptr) {
       continue;
@@ -423,11 +423,10 @@ RenderTargets DrawManager::Impl::FindDrawTargets() const {
   return targets;
 }
 
-void DrawManager::Impl::UpdateDerivedDraw(xenos::PrimitiveType primitive,
+void DrawManager::Impl::UpdateDerivedDraw(StateManager::Impl& states,
+                                          xenos::PrimitiveType primitive,
                                           const kernel::xd3d::DeviceRegisters& registers) const {
-  RenderDevice& device = owner.GetRenderDevice();
-  StateManager::Impl& states = device.GetStateManager().GetImpl();
-  const FrameRing& frames = device.GetImpl().frames;
+  const FrameRing& frames = owner.GetRenderDevice().GetImpl().frames;
   const std::span<const std::byte> title_bytes = std::as_bytes(std::span(&registers, 1));
   DerivedDraw& derived = draws->derived;
   if (derived.valid && derived.primitive == primitive &&
@@ -437,7 +436,7 @@ void DrawManager::Impl::UpdateDerivedDraw(xenos::PrimitiveType primitive,
     return;
   }
   // The calls of the project can draw, so the values change only after them.
-  const RenderTargets targets = FindDrawTargets();
+  const RenderTargets targets = FindDrawTargets(states);
   derived.state = states.GetDrawState(targets, primitive, &registers);
   derived.targets = targets;
   derived.primitive = primitive;
@@ -457,8 +456,8 @@ void DrawManager::Impl::UpdateDerivedDraw(xenos::PrimitiveType primitive,
                   std::ranges::equal(targets.color_addresses, targets.colors, is_registered);
 }
 
-bool DrawManager::Impl::BindTargets(CommandList& list, const RenderTargets& targets) const {
-  TextureManager::Impl& textures = owner.GetRenderDevice().GetTextureManager().GetImpl();
+bool DrawManager::Impl::BindTargets(TextureManager::Impl& textures, CommandList& list,
+                                    const RenderTargets& targets) const {
   std::array<Attachment, kernel::xd3d::kRenderTargetCount> colors{};
   for (u32 i = 0; i < targets.color_count; ++i) {
     colors[i] = textures.GetAttachment(*targets.colors[i]);
@@ -624,7 +623,7 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
     return true;
   }
 
-  UpdateDerivedDraw(primitive, *registers);
+  UpdateDerivedDraw(states, primitive, *registers);
   DrawCall::Impl draw{.draws = *draws,
                       .derived_state = derived.state,
                       .targets = derived.targets,
@@ -683,7 +682,7 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
   vte.value = registers->vertex_transform_control;
   draw.apply_transform = vte.vport_x_scale_ena != 0;
 
-  DrawCall draw_call(draw, device.GetStateManager());
+  DrawCall draw_call(draw, states.owner);
   owner.Draw(draw_call);
   if (!draw.vertex_copy.empty()) {
     draws->vertex_copies.push_back(std::move(draw.vertex_copy));
@@ -815,7 +814,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     list_number = rs.frames.GetListNumber();
 
     if (!states.IsCurrent(targets)) {
-      targets = FindDrawTargets();
+      targets = FindDrawTargets(states);
     }
     if (targets.GetMainTarget() == nullptr) {
       REXGPU_WARN_FIRST(1, "a draw with no color target and no depth target is skipped");
@@ -910,9 +909,9 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     const std::array<u64, 2> selected_shaders{
         state.vertex_shader != draw.vertex_shader ? state.vertex_shader : 0,
         state.pixel_shader != draw.pixel_shader ? state.pixel_shader : 0};
-    if (!UpdateSharedConstants(state, draw.guest_constants, draw.registers, first_target.scale_x,
-                               first_target.scale_y, draw.apply_transform, selected_shaders,
-                               serial)) {
+    if (!UpdateSharedConstants(states, textures, shaders, state, draw.guest_constants,
+                               draw.registers, first_target.scale_x, first_target.scale_y,
+                               draw.apply_transform, selected_shaders, serial)) {
       return false;
     }
     if (reopened() && attempt == 0) {
@@ -920,7 +919,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     }
     list = rs.GetCommandList();
     if (!states.IsCurrent(targets)) {
-      targets = FindDrawTargets();
+      targets = FindDrawTargets(states);
       serial = UpdateStateSerial(*draws, state, targets, values);
     }
     if (list == nullptr || targets.GetMainTarget() == nullptr) {
@@ -932,7 +931,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
              draws->bound_count == list->GetBindCount();
     };
     const bool bound = is_bound();
-    if (!bound && !BindTargets(*list, targets)) {
+    if (!bound && !BindTargets(textures, *list, targets)) {
       return false;
     }
     if (reopened()) {
