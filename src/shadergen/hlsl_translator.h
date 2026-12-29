@@ -39,7 +39,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 36;
+inline constexpr u32 kHLSLTranslatorRevision = 37;
 
 /**
  * Returns the HLSL function rexDecodeVertexInput, which converts the words of a vertex element by
