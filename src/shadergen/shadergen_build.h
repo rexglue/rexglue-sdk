@@ -169,4 +169,7 @@ class ShaderInputs {
   std::map<rex::u64, Entry> entries_;
 };
 
+/** Reports whether a path is inside a folder, comparing the paths as written. */
+[[nodiscard]] bool IsInside(const std::filesystem::path& path, const std::filesystem::path& folder);
+
 }  // namespace rexglue::cli

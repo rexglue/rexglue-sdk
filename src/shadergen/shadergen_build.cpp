@@ -178,13 +178,12 @@ bool WriteFile(const fs::path& path, std::string_view text) {
   return static_cast<bool>(out);
 }
 
-/** Reports whether a path is inside a folder, comparing the paths as written. */
+}  // namespace
+
 bool IsInside(const fs::path& path, const fs::path& folder) {
   const fs::path relative = path.lexically_normal().lexically_relative(folder.lexically_normal());
   return !relative.empty() && *relative.begin() != "..";
 }
-
-}  // namespace
 
 rex::Result<bool> ShaderInputs::Add(rex::u64 hash, const std::string& file,
                                     const std::string& text) {

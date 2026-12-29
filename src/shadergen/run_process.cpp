@@ -246,4 +246,25 @@ ProcessResult RunProcess(const std::filesystem::path& executable,
 
 #endif
 
+std::string DescribeFailure(std::string_view name, const ProcessResult& run,
+                            std::chrono::milliseconds timeout) {
+  if (!run.started) {
+    return run.error;
+  }
+  if (run.timed_out) {
+    return std::format("{} did not finish within {} seconds and was stopped\n{}", name,
+                       std::chrono::duration_cast<std::chrono::seconds>(timeout).count(),
+                       run.output);
+  }
+  if (run.crashed) {
+    return std::format("{} crashed with status {}\n{}", name, run.status, run.output);
+  }
+  if (run.status != 0) {
+    return run.output.empty()
+               ? std::format("{} exited with status {} and printed nothing", name, run.status)
+               : run.output;
+  }
+  return {};
+}
+
 }  // namespace rexglue::cli

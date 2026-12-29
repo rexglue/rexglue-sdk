@@ -10,7 +10,6 @@
 
 #include "metal_tool.h"
 
-#include <cctype>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -21,6 +20,7 @@
 #include "codegen/file_io.h"
 #include "dxc_tool.h"
 #include "run_process.h"
+#include "shadergen_build.h"
 
 namespace rexglue::cli {
 
@@ -33,18 +33,6 @@ using rex::codegen::PathToGenericUTF8;
 
 constexpr const char* kXcrun = "/usr/bin/xcrun";
 constexpr std::chrono::seconds kVersionTimeout{60};
-
-std::string Trim(std::string text) {
-  const auto is_space = [](unsigned char c) { return std::isspace(c) != 0; };
-  while (!text.empty() && is_space(static_cast<unsigned char>(text.back()))) {
-    text.pop_back();
-  }
-  size_t first = 0;
-  while (first < text.size() && is_space(static_cast<unsigned char>(text[first]))) {
-    ++first;
-  }
-  return text.substr(first);
-}
 
 /** Runs xcrun for a query and returns what it printed, or an error with the reason. */
 rex::Result<std::string> Query(const std::string& sdk, const std::vector<std::string>& query) {
@@ -61,11 +49,11 @@ rex::Result<std::string> Query(const std::string& sdk, const std::vector<std::st
   } else if (run.timed_out) {
     reason = "it did not finish";
   } else if (run.crashed || run.status != 0) {
-    reason = Trim(run.output);
-  } else if (Trim(run.output).empty()) {
+    reason = rex::string::TrimString(run.output);
+  } else if (rex::string::TrimString(run.output).empty()) {
     reason = "it printed nothing";
   } else {
-    return Trim(run.output);
+    return rex::string::TrimString(run.output);
   }
   return rex::Err<std::string>(
       rex::ErrorCategory::kNotFound,
@@ -74,36 +62,8 @@ rex::Result<std::string> Query(const std::string& sdk, const std::vector<std::st
 
 #endif  // __APPLE__
 
-/** States why a finished process did not succeed, or returns an empty string. */
-std::string DescribeFailure(std::string_view name, const ProcessResult& run,
-                            std::chrono::milliseconds timeout) {
-  if (!run.started) {
-    return run.error;
-  }
-  if (run.timed_out) {
-    return std::format("{} did not finish within {} seconds and was stopped\n{}", name,
-                       std::chrono::duration_cast<std::chrono::seconds>(timeout).count(),
-                       run.output);
-  }
-  if (run.crashed) {
-    return std::format("{} crashed with status {}\n{}", name, run.status, run.output);
-  }
-  if (run.status != 0) {
-    return run.output.empty()
-               ? std::format("{} exited with status {} and printed nothing", name, run.status)
-               : run.output;
-  }
-  return {};
-}
-
 bool Succeeded(const ProcessResult& run) {
   return run.started && !run.timed_out && !run.crashed && run.status == 0;
-}
-
-/** Reports whether a path is inside a folder, comparing the paths as written. */
-bool IsInside(const fs::path& path, const fs::path& folder) {
-  const fs::path relative = path.lexically_normal().lexically_relative(folder.lexically_normal());
-  return !relative.empty() && *relative.begin() != "..";
 }
 
 /** The folder of the toolchain that holds a compiler at usr/bin, or empty. */
