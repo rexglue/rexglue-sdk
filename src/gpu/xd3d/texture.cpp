@@ -1810,7 +1810,8 @@ HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture,
 }
 
 u32 TextureManager::Impl::GetTextureSlot(HostTexture& texture, TextureDimension dimension,
-                                         bool linear, std::optional<u32> title_format) {
+                                         bool linear, std::optional<u32> title_format,
+                                         const HostTexture** sampled) {
   HostTexture* used = &texture;
   if (HostTexture* other =
           texture.dimension_textures[static_cast<size_t>(dimension) % kViewCount]) {
@@ -1821,6 +1822,9 @@ u32 TextureManager::Impl::GetTextureSlot(HostTexture& texture, TextureDimension 
   }
   used = GetSampleSource(*used, title_format);
   PrepareForSampling(*used);
+  if (sampled != nullptr) {
+    *sampled = used;
+  }
   if (used->slot != 0 &&
       (used->info.dimension == dimension || (dimension == TextureDimension::k3D &&
                                              used->info.dimension == TextureDimension::k2DArray))) {

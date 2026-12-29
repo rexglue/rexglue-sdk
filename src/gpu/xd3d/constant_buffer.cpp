@@ -103,18 +103,19 @@ struct TextureSlotKey {
   bool fetch_constant = false;
   bool cube = false;
   bool linear_content = false;
-  u32 host_slot = 0;
-  u32 host_linear_slot = 0;
-  u32 host_title_format = 0;
   i32 anisotropy = 0;
   u64 pixel_shader = 0;
   u64 texture_generation = 0;
   bool operator==(const TextureSlotKey&) const = default;
 };
 
+// The texture that each table of a slot samples, null for a table without one.
+using SampledTextures = std::array<const HostTexture*, 3>;
+
 struct WrittenTextureSlot {
   bool valid = false;
   TextureSlotKey key;
+  SampledTextures sampled{};
 };
 
 constexpr u32 kBooleanCount = 8;
@@ -338,13 +339,13 @@ DrawTextureSlots FindTextureSlots(const xenos::ShaderCache* cache, u64 vertex_sh
   return slots;
 }
 
-// True when a draw can sample the texture without a copy, a clear or a transition.
-bool IsReadyForSampling(const HostTexture& texture) {
-  return texture.texture != nullptr && texture.slot != 0 && texture.resolve_source == nullptr &&
-         !texture.content_undefined && !texture.takes_content &&
-         texture.state.layout == kStateShaderRead.layout &&
-         std::ranges::all_of(texture.dimension_textures,
-                             [](const HostTexture* other) { return other == nullptr; });
+// True when a draw can sample each texture without a copy, a clear or a transition.
+bool AreReadyForSampling(const SampledTextures& sampled) {
+  return std::ranges::all_of(sampled, [](const HostTexture* texture) {
+    return texture == nullptr ||
+           (texture->slot != 0 && !texture->content_undefined && !texture->takes_content &&
+            texture->state.layout == kStateShaderRead.layout);
+  });
 }
 
 u32 GetAnisotropy(xenos::AnisoFilter filter) {
@@ -413,8 +414,8 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
     texture_slots =
         FindTextureSlots(device.GetShaderCache(), state.vertex_shader, state.pixel_shader);
   }
-  const auto find_indices = [guest, &states, &textures, &texture_slots](HostTexture& texture,
-                                                                        u32 slot) {
+  const auto find_indices = [guest, &states, &textures, &texture_slots](
+                                HostTexture& texture, u32 slot, SampledTextures& sampled) {
     std::array<u32, 3> indices{kNull2DSlot, kNull3DSlot, kNullCubeSlot};
     // The shader applies the gamma curve to a fetch constant slot.
     const bool linear = ((texture_slots.fetch_constant >> slot) & 1) == 0;
@@ -423,27 +424,27 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
       return texture.info.dimension == dimension ||
              texture.dimension_textures[static_cast<size_t>(dimension)] != nullptr;
     };
-    const auto get_slot = [&](TextureDimension dimension) {
+    const auto get_slot = [&](u32 table, TextureDimension dimension) {
       HostTexture* other = texture.dimension_textures[static_cast<size_t>(dimension)];
       HostTexture& used = other != nullptr ? *other : texture;
       // A texture of the project takes the gamma sign mode of the title.
       if (linear && used.title_format == 0 &&
           GetLinearFormat(kGammaView, used.format) != used.format &&
           HasGammaColors(guest->texture_fetch[slot])) {
-        return textures.GetTextureSlot(used, dimension, linear, kGammaView);
+        return textures.GetTextureSlot(used, dimension, linear, kGammaView, &sampled[table]);
       }
-      return textures.GetTextureSlot(texture, dimension, linear, title_format);
+      return textures.GetTextureSlot(texture, dimension, linear, title_format, &sampled[table]);
     };
     if (has_dimension(TextureDimension::k2D)) {
-      indices[kTable2D] = get_slot(TextureDimension::k2D);
+      indices[kTable2D] = get_slot(kTable2D, TextureDimension::k2D);
     }
     if (has_dimension(TextureDimension::k3D)) {
-      indices[kTable3D] = get_slot(TextureDimension::k3D);
+      indices[kTable3D] = get_slot(kTable3D, TextureDimension::k3D);
     } else if (has_dimension(TextureDimension::k2DArray)) {
-      indices[kTable3D] = get_slot(TextureDimension::k2DArray);
+      indices[kTable3D] = get_slot(kTable3D, TextureDimension::k2DArray);
     }
     if (has_dimension(TextureDimension::kCube)) {
-      indices[kTableCube] = get_slot(TextureDimension::kCube);
+      indices[kTableCube] = get_slot(kTableCube, TextureDimension::kCube);
     } else if (((texture_slots.cube >> slot) & 1) != 0) {
       REXGPU_WARN_FIRST(4,
                         "The {}x{} texture 0x{:08X} in slot {} has no cube, which the shader "
@@ -472,9 +473,6 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
         key.fetch_constant = fetch_constant_slot;
         key.cube = ((texture_slots.cube >> slot) & 1) != 0;
         key.linear_content = texture->linear_content;
-        key.host_slot = texture->slot;
-        key.host_linear_slot = texture->linear_slot;
-        key.host_title_format = texture->title_format;
         key.anisotropy = anisotropy;
         key.pixel_shader = state.pixel_shader;
         key.texture_generation = texture_generation;
@@ -483,9 +481,11 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
     };
     WrittenTextureSlot& written = manager_data.written_slots[slot];
     if (written.valid && written.key.texture == texture && written.key.title_fetch == title_fetch &&
-        (texture == nullptr || (IsReadyForSampling(*texture) && written.key == make_key()))) {
+        (texture == nullptr ||
+         (written.key == make_key() && AreReadyForSampling(written.sampled)))) {
       continue;
     }
+    written.sampled = {};
     xenos::TextureFetch fetch{};
     u32* const words = &fetch.dword_0;
     for (u32 i = 0; i < 6; ++i) {
@@ -564,7 +564,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
       fetch.dword_0 = cached.dword_0;
       fetch.dword_4 = cached.dword_4;
       const u32 sampler_index = cached.index;
-      const std::array<u32, 3> indices = find_indices(*texture, slot);
+      const std::array<u32, 3> indices = find_indices(*texture, slot, written.sampled);
       put_index(kTable2D, slot, indices[kTable2D]);
       put_index(kTable3D, slot, indices[kTable3D]);
       put_index(kTableCube, slot, indices[kTableCube]);
@@ -579,7 +579,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
                                         fetch.dword_4, fetch.dword_5}));
     }
     written.key = make_key();
-    written.valid = texture == nullptr || IsReadyForSampling(*texture);
+    written.valid = AreReadyForSampling(written.sampled);
   }
 
   std::array<u32, kBooleanCount + kLoopCount> integers{};
@@ -736,7 +736,8 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
       if (texture == nullptr || texture != manager_data.samplers[slot].texture) {
         continue;
       }
-      const std::array<u32, 3> indices = find_indices(*texture, slot);
+      SampledTextures sampled{};
+      const std::array<u32, 3> indices = find_indices(*texture, slot, sampled);
       for (u32 table = 0; table < indices.size(); ++table) {
         const u32 offset = (table * table_slots + slot) * static_cast<u32>(sizeof(u32));
         if (u64{offset} + sizeof(u32) <= filled.size() &&

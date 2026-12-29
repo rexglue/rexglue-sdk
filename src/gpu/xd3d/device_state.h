@@ -545,9 +545,10 @@ struct TextureManager::Impl {
                                std::optional<u32> title_format = std::nullopt);
   // `linear` selects the values after the gamma curve of a texture with the gamma sign mode. The
   // signs, the number format and the swizzle are those of `title_format`, or without it those of
-  // the texture.
+  // the texture. `sampled` receives the prepared texture.
   u32 GetTextureSlot(HostTexture& texture, TextureDimension dimension, bool linear = false,
-                     std::optional<u32> title_format = std::nullopt);
+                     std::optional<u32> title_format = std::nullopt,
+                     const HostTexture** sampled = nullptr);
   // Returns the slot of a view with the stored channels of a color texture, without the swizzle and
   // the signs of its title format.
   u32 GetStoredSlot(HostTexture& texture) const;
