@@ -728,6 +728,14 @@ struct BufferManager::Impl {
 
 bool HasEqualBytes(std::span<const std::byte> first, std::span<const std::byte> second);
 
+// True when a pass can render to the texture without a copy or a clear before it.
+inline bool IsReadyForRendering(const HostTexture& target) {
+  return target.attachment != nullptr &&
+         (target.scale_decided || target.surface || target.from_title_header) &&
+         target.resolve_source == nullptr && target.resolve_destinations.empty() &&
+         !target.takes_content && target.content_source == nullptr && !target.content_undefined;
+}
+
 struct RenderTargets {
   std::array<HostTexture*, kernel::xd3d::kRenderTargetCount> colors{};
   u32 color_count = 0;  // up to the last present color target
@@ -883,6 +891,13 @@ struct DrawManager::Impl {
   // Draws from the memory of BeginVertices. A draw inside this one gets other memory.
   void DrawStreamedVertices(const DrawArguments& call);
   bool RecordDraw(DrawCall::Impl& draw, const DrawCallState& state);
+  // Returns false when a vertex buffer view would start before its buffer.
+  bool FillVertexInput(const DrawCall::Impl& draw, const StateManager::Impl& states,
+                       const BufferManager::Impl& buffers);
+  // Records the draw with the bound state and the filled vertex input.
+  bool RecordVertices(CommandList& list, const DrawCall::Impl& draw, const DrawCallState& state,
+                      const RenderTargets& targets, TextureManager::Impl& textures,
+                      const BufferManager::Impl& buffers, bool offset_bindings);
   /**
    * Clears the bound targets that the flags select, the whole of them with no area. With clip, only
    * inside the viewport and the enabled scissor rectangle.

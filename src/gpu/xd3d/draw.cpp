@@ -95,6 +95,10 @@ struct DrawManagerData {
   u64 pipeline_generation = 0;
   u64 key_serial = 0;
   std::array<u32, kernel::xd3d::kStreamCount> key_strides{};
+  // The last draw that wrote its targets, null after any other draw.
+  const VertexDeclarationResource* last_declaration = nullptr;
+  xenos::PrimitiveType last_primitive = xenos::PrimitiveType::kNone;
+  u64 draw_count = 0;
   std::unordered_map<u32, NRIPtr<nri::Buffer>> patterns;
   // Bound in place of an absent color target in front of a present one.
   std::array<HostTexture*, kernel::xd3d::kRenderTargetCount> unread_targets{};
@@ -788,6 +792,135 @@ u64 UpdateStateSerial(DrawManagerData& draws, const DrawCallState& state,
 
 }  // namespace
 
+bool DrawManager::Impl::FillVertexInput(const DrawCall::Impl& draw,
+                                        const StateManager::Impl& states,
+                                        const BufferManager::Impl& buffers) {
+  for (u32 left = input.stream_mask; left != 0; left &= left - 1) {
+    const u32 slot = static_cast<u32>(std::countr_zero(left));
+    input.streams[slot] = {};
+    input.strides[slot] = 0;
+  }
+  input.stream_mask = draw.declaration->stream_mask;
+  input.declaration = draw.declaration;
+  for (u32 left = draw.declaration->stream_mask; left != 0; left &= left - 1) {
+    const u32 slot = static_cast<u32>(std::countr_zero(left));
+    const StateManager::Impl::Stream& stream = states.streams[slot];
+    if (slot == 0 && draw.vertices.memory != nullptr) {
+      input.streams[0] = {.buffer = draw.vertices.buffer,
+                          .size = draw.vertices.size,
+                          .vertex_buffer_slot = 0,
+                          .address = draw.vertices.address};
+      input.strides[0] = draw.stride;
+    } else if (states.HasStreamData(slot)) {
+      input.streams[slot] = buffers.GetVertexBinding(stream.buffer, stream.offset);
+      input.strides[slot] = stream.stride;
+    }
+  }
+  input.vertex_index_offset = draw.indexed ? draw.base_vertex : static_cast<i32>(draw.start);
+  bool offset_bindings = true;
+  for (u32 left = draw.declaration->stream_mask; left != 0; left &= left - 1) {
+    const u32 slot = static_cast<u32>(std::countr_zero(left));
+    if (input.streams[slot].buffer.buffer != nullptr &&
+        static_cast<i64>(input.streams[slot].buffer.offset) +
+                i64{input.vertex_index_offset} * input.strides[slot] <
+            0) {
+      offset_bindings = false;
+    }
+  }
+  if (!offset_bindings && owner.GetRenderDevice().GetImpl().host.IsVulkan()) {
+    input.vertex_index_offset = 0;
+  }
+  return offset_bindings;
+}
+
+bool DrawManager::Impl::RecordVertices(CommandList& list, const DrawCall::Impl& draw,
+                                       const DrawCallState& state, const RenderTargets& targets,
+                                       TextureManager::Impl& textures,
+                                       const BufferManager::Impl& buffers, bool offset_bindings) {
+  RenderDevice::Impl& rs = owner.GetRenderDevice().GetImpl();
+  const i32 base = draw.indexed ? draw.base_vertex : static_cast<i32>(draw.start);
+  i32 host_base = offset_bindings ? 0 : base;
+  // SV_VertexID of Direct3D 12 holds no base vertex, and that of Vulkan does.
+  if (offset_bindings && !rs.host.IsVulkan()) {
+    std::optional<u64> whole_vertices;
+    for (u32 left = draw.declaration->stream_mask; left != 0; left &= left - 1) {
+      const u32 slot = static_cast<u32>(std::countr_zero(left));
+      const BufferRef& data = input.streams[slot].buffer;
+      const u32 stride = input.strides[slot];
+      if (stride == 0) {
+        continue;
+      }
+      // The offset of a vertex buffer view must be a multiple of 4.
+      if (data.buffer == nullptr || stride % sizeof(u32) != 0) {
+        whole_vertices.reset();
+        break;
+      }
+      const u64 vertex =
+          static_cast<u64>(static_cast<i64>(data.offset) + i64{base} * stride) / stride;
+      if (vertex > u64{std::numeric_limits<i32>::max()} ||
+          (whole_vertices && *whole_vertices != vertex)) {
+        whole_vertices.reset();
+        break;
+      }
+      whole_vertices = vertex;
+    }
+    host_base = static_cast<i32>(whole_vertices.value_or(0));
+  }
+
+  for (u32 left = draw.declaration->stream_mask; left != 0; left &= left - 1) {
+    const u32 slot = static_cast<u32>(std::countr_zero(left));
+    const BufferRef& data = input.streams[slot].buffer;
+    nri::VertexBufferDesc view{
+        .buffer = &rs.frames.GetZeroBuffer(), .offset = 0, .stride = input.strides[slot]};
+    if (data.buffer != nullptr) {
+      const i64 offset = static_cast<i64>(data.offset) +
+                         (offset_bindings ? (i64{base} - host_base) * input.strides[slot] : 0);
+      view = {
+          .buffer = data.buffer, .offset = static_cast<u64>(offset), .stride = input.strides[slot]};
+    }
+    list.SetVertexBuffers(slot, std::span<const nri::VertexBufferDesc>(&view, 1));
+  }
+
+  if (draw.indices.buffer != nullptr) {
+    BufferRef indices = draw.indices;
+    if (draw.index_header != 0 && draw.index_submit != rs.frames.GetSubmitValue()) {
+      BufferEncoding encoding;
+      indices = buffers.GetIndexBinding(draw.index_header, encoding).buffer;
+      if (indices.buffer == nullptr) {
+        return false;
+      }
+    }
+    // The draws from one memory block keep the same binding.
+    const u32 index_size =
+        static_cast<u32>(draw.index_type == nri::IndexType::UINT16 ? sizeof(u16) : sizeof(u32));
+    u32 first_index = draw.first_index;
+    if (indices.offset % index_size == 0) {
+      first_index += static_cast<u32>(indices.offset / index_size);
+      indices.offset = 0;
+    }
+    list.SetIndexBuffer(indices, draw.index_type);
+    list.DrawIndexed({.indexNum = draw.index_count,
+                      .instanceNum = 1,
+                      .baseIndex = first_index,
+                      .baseVertex = host_base,
+                      .baseInstance = {}});
+  } else {
+    list.Draw({.vertexNum = draw.count,
+               .instanceNum = 1,
+               .baseVertex = static_cast<u32>(host_base),
+               .baseInstance = {}});
+  }
+  for (u32 i = 0; i < targets.color_count; ++i) {
+    if (targets.colors[i] != nullptr && state.blend[i].write_mask != 0) {
+      textures.SetLastWritten(*targets.colors[i]);
+    }
+  }
+  if (targets.depth != nullptr && WritesDepthStencil(state)) {
+    textures.SetLastWritten(*targets.depth);
+  }
+  return true;
+}
+
 bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& state) {
   RenderDevice& device = owner.GetRenderDevice();
   RenderDevice::Impl& rs = device.GetImpl();
@@ -799,6 +932,67 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
   if (draw_state::IsPrimitivePolygonal(false, primitive) && state.cull_front && state.cull_back) {
     return true;
   }
+
+  const std::array<u64, 2> selected_shaders{
+      state.vertex_shader != draw.vertex_shader ? state.vertex_shader : 0,
+      state.pixel_shader != draw.pixel_shader ? state.pixel_shader : 0};
+  const auto is_ready = [](const HostTexture* target) {
+    return target == nullptr || IsReadyForRendering(*target);
+  };
+  // True when the list holds the targets, viewport and pipeline of the last draw and this draw has
+  // the same targets.
+  const auto has_bound_state = [&] {
+    const CommandList* const open_list = rs.frames.GetOpenList();
+    return open_list != nullptr && !rs.host.IsLost() &&
+           draws->bound_list_number == rs.frames.GetListNumber() &&
+           draws->bound_count == open_list->GetBindCount() &&
+           draws->bound_serial == draws->state_serial && draws->key_serial == draws->state_serial &&
+           draws->pipeline != nullptr &&
+           draws->pipeline_generation ==
+               shaders.pipeline_generation.load(std::memory_order_acquire) &&
+           states.IsCurrent(draw.targets) && draws->recorded.targets == draw.targets &&
+           std::ranges::all_of(draw.targets.colors, is_ready) && is_ready(draw.targets.depth);
+  };
+  const auto has_last_values = [&] {
+    const RecordedState::Values& last = draws->recorded.values;
+    return draws->last_declaration == draw.declaration && draws->last_primitive == primitive &&
+           draw.source_vertices.empty() && last.topology == draw.topology &&
+           last.primitive_restart == draw.primitive_restart &&
+           last.apply_transform == draw.apply_transform &&
+           last.vertex_control == draw.registers->vertex_control &&
+           last.point_size == draw.registers->point_size &&
+           last.point_size_range == draw.registers->point_size_range &&
+           last.multisample_mask == draw.registers->multisample_mask &&
+           HasEqualBytes(std::as_bytes(std::span(&draws->recorded.state, 1)),
+                         std::as_bytes(std::span(&state, 1)));
+  };
+  const u64 draw_number = ++draws->draw_count;
+  bool constants_updated = false;
+  u64 updated_transition_count = 0;
+  if (has_last_values() && has_bound_state()) {
+    const bool offset_bindings = FillVertexInput(draw, states, buffers);
+    if (draws->key_strides == input.strides) {
+      const HostTexture& target = *draw.targets.GetMainTarget();
+      if (!UpdateSharedConstants(states, textures, shaders, state, draw.guest_constants,
+                                 draw.registers, target.scale_x, target.scale_y,
+                                 draw.apply_transform, selected_shaders, draws->state_serial)) {
+        return false;
+      }
+      // A call of the project can draw, resolve or submit.
+      if (draws->draw_count == draw_number && has_bound_state()) {
+        CommandList& list = *rs.frames.GetOpenList();
+        return BindConstants(list, draw.guest_constants) &&
+               RecordVertices(list, draw, state, draw.targets, textures, buffers, offset_bindings);
+      }
+      if (const CommandList* const open_list = rs.frames.GetOpenList();
+          draws->draw_count == draw_number && open_list != nullptr &&
+          draws->bound_list_number == rs.frames.GetListNumber()) {
+        constants_updated = true;
+        updated_transition_count = open_list->GetTransitionCount();
+      }
+    }
+  }
+  draws->last_declaration = nullptr;
 
   CommandList* list = nullptr;
   RenderTargets targets = draw.targets;
@@ -827,7 +1021,8 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
       textures.PrepareForRendering(*targets.depth);
     }
     // A shader of the project can write to other resources.
-    if (!WritesTargets(state, targets) && !device.GetQueryManager().GetImpl().HasRunningQueries() &&
+    const bool writes_targets = WritesTargets(state, targets);
+    if (!writes_targets && !device.GetQueryManager().GetImpl().HasRunningQueries() &&
         shaders.IsCachedShader(state.vertex_shader) &&
         (state.pixel_shader == 0 || shaders.IsCachedShader(state.pixel_shader))) {
       break;
@@ -856,42 +1051,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
       CopySwappedWords(memory, draw.vertex_copy.empty() ? draw.source_vertices : draw.vertex_copy);
     }
 
-    for (u32 left = input.stream_mask; left != 0; left &= left - 1) {
-      const u32 slot = static_cast<u32>(std::countr_zero(left));
-      input.streams[slot] = {};
-      input.strides[slot] = 0;
-    }
-    input.stream_mask = draw.declaration->stream_mask;
-    input.declaration = draw.declaration;
-    for (u32 left = draw.declaration->stream_mask; left != 0; left &= left - 1) {
-      const u32 slot = static_cast<u32>(std::countr_zero(left));
-      const StateManager::Impl::Stream& stream = states.streams[slot];
-      if (slot == 0 && draw.vertices.memory != nullptr) {
-        input.streams[0] = {.buffer = draw.vertices.buffer,
-                            .size = draw.vertices.size,
-                            .vertex_buffer_slot = 0,
-                            .address = draw.vertices.address};
-        input.strides[0] = draw.stride;
-      } else if (states.HasStreamData(slot)) {
-        input.streams[slot] = buffers.GetVertexBinding(stream.buffer, stream.offset);
-        input.strides[slot] = stream.stride;
-      }
-    }
-    input.vertex_index_offset = draw.indexed ? draw.base_vertex : static_cast<i32>(draw.start);
-    bool offset_bindings = true;
-    for (u32 left = draw.declaration->stream_mask; left != 0; left &= left - 1) {
-      const u32 slot = static_cast<u32>(std::countr_zero(left));
-      if (input.streams[slot].buffer.buffer != nullptr &&
-          static_cast<i64>(input.streams[slot].buffer.offset) +
-                  i64{input.vertex_index_offset} * input.strides[slot] <
-              0) {
-        offset_bindings = false;
-      }
-    }
-    const i32 base = input.vertex_index_offset;
-    if (!offset_bindings && rs.host.IsVulkan()) {
-      input.vertex_index_offset = 0;
-    }
+    const bool offset_bindings = FillVertexInput(draw, states, buffers);
 
     const RecordedState::Values values{
         .declaration = draw.declaration->hash,
@@ -906,10 +1066,11 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
         .multisample_mask = draw.registers->multisample_mask};
     u64 serial = UpdateStateSerial(*draws, state, targets, values);
     const HostTexture& first_target = *targets.GetMainTarget();
-    const std::array<u64, 2> selected_shaders{
-        state.vertex_shader != draw.vertex_shader ? state.vertex_shader : 0,
-        state.pixel_shader != draw.pixel_shader ? state.pixel_shader : 0};
-    if (!UpdateSharedConstants(states, textures, shaders, state, draw.guest_constants,
+    // A second update can call FillSharedConstants again, which can draw its pass twice.
+    const bool has_constants = constants_updated && list_number == draws->bound_list_number &&
+                               list->GetTransitionCount() == updated_transition_count;
+    if (!has_constants &&
+        !UpdateSharedConstants(states, textures, shaders, state, draw.guest_constants,
                                draw.registers, first_target.scale_x, first_target.scale_y,
                                draw.apply_transform, selected_shaders, serial)) {
       return false;
@@ -1008,88 +1169,15 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
       return false;
     }
 
-    i32 host_base = offset_bindings ? 0 : base;
-    // SV_VertexID of Direct3D 12 holds no base vertex, and that of Vulkan does.
-    if (offset_bindings && !rs.host.IsVulkan()) {
-      std::optional<u64> whole_vertices;
-      for (u32 left = draw.declaration->stream_mask; left != 0; left &= left - 1) {
-        const u32 slot = static_cast<u32>(std::countr_zero(left));
-        const BufferRef& data = input.streams[slot].buffer;
-        const u32 stride = input.strides[slot];
-        if (stride == 0) {
-          continue;
-        }
-        // The offset of a vertex buffer view must be a multiple of 4.
-        if (data.buffer == nullptr || stride % sizeof(u32) != 0) {
-          whole_vertices.reset();
-          break;
-        }
-        const u64 vertex =
-            static_cast<u64>(static_cast<i64>(data.offset) + i64{base} * stride) / stride;
-        if (vertex > u64{std::numeric_limits<i32>::max()} ||
-            (whole_vertices && *whole_vertices != vertex)) {
-          whole_vertices.reset();
-          break;
-        }
-        whole_vertices = vertex;
-      }
-      host_base = static_cast<i32>(whole_vertices.value_or(0));
-    }
-
-    for (u32 left = draw.declaration->stream_mask; left != 0; left &= left - 1) {
-      const u32 slot = static_cast<u32>(std::countr_zero(left));
-      const BufferRef& data = input.streams[slot].buffer;
-      nri::VertexBufferDesc view{
-          .buffer = &rs.frames.GetZeroBuffer(), .offset = 0, .stride = input.strides[slot]};
-      if (data.buffer != nullptr) {
-        const i64 offset = static_cast<i64>(data.offset) +
-                           (offset_bindings ? (i64{base} - host_base) * input.strides[slot] : 0);
-        view = {.buffer = data.buffer,
-                .offset = static_cast<u64>(offset),
-                .stride = input.strides[slot]};
-      }
-      list->SetVertexBuffers(slot, std::span<const nri::VertexBufferDesc>(&view, 1));
-    }
-
-    if (draw.indices.buffer != nullptr) {
-      BufferRef indices = draw.indices;
-      if (draw.index_header != 0 && draw.index_submit != rs.frames.GetSubmitValue()) {
-        BufferEncoding encoding;
-        indices = buffers.GetIndexBinding(draw.index_header, encoding).buffer;
-        if (indices.buffer == nullptr) {
-          return false;
-        }
-      }
-      // The draws from one memory block keep the same binding.
-      const u32 index_size =
-          static_cast<u32>(draw.index_type == nri::IndexType::UINT16 ? sizeof(u16) : sizeof(u32));
-      u32 first_index = draw.first_index;
-      if (indices.offset % index_size == 0) {
-        first_index += static_cast<u32>(indices.offset / index_size);
-        indices.offset = 0;
-      }
-      list->SetIndexBuffer(indices, draw.index_type);
-      list->DrawIndexed({.indexNum = draw.index_count,
-                         .instanceNum = 1,
-                         .baseIndex = first_index,
-                         .baseVertex = host_base,
-                         .baseInstance = {}});
-    } else {
-      list->Draw({.vertexNum = draw.count,
-                  .instanceNum = 1,
-                  .baseVertex = static_cast<u32>(host_base),
-                  .baseInstance = {}});
+    if (!RecordVertices(*list, draw, state, targets, textures, buffers, offset_bindings)) {
+      return false;
     }
     draws->bound_serial = serial;
     draws->bound_list_number = bound_list_number;
     draws->bound_count = list->GetBindCount();
-    for (u32 i = 0; i < targets.color_count; ++i) {
-      if (targets.colors[i] != nullptr && state.blend[i].write_mask != 0) {
-        textures.SetLastWritten(*targets.colors[i]);
-      }
-    }
-    if (targets.depth != nullptr && WritesDepthStencil(state)) {
-      textures.SetLastWritten(*targets.depth);
+    if (writes_targets) {
+      draws->last_declaration = draw.declaration;
+      draws->last_primitive = primitive;
     }
     break;
   }
@@ -1598,6 +1686,7 @@ Result<void> DrawManager::OnAttachTitle() {
     impl.fullscreen = CreateFullscreenData();
   }
   impl.draws->pipeline = nullptr;
+  impl.draws->last_declaration = nullptr;
   impl.draws->derived = {};
   impl.input = {};
   impl.MarkAllDirty();
