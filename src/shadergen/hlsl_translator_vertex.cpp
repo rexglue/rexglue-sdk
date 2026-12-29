@@ -504,12 +504,21 @@ std::string HLSLShaderTranslator::GetVertexElementValue(
 }
 
 std::string BuildVertexInputDecoder() {
-  // The type word of a declaration: format in bits 0 to 5, signed in bit 8, integer in bit 9.
-  constexpr u32 kSigned = 1u << 8;
-  constexpr u32 kInteger = 1u << 9;
   constexpr u32 kFormatCount = 64;
 
-  std::string functions;
+  std::string constants;
+  for (u32 bits = 0; bits <= 32; ++bits) {
+    fetch::NormConstants norm;
+    if (bits >= 1 && bits <= 16) {
+      norm = fetch::GetNormConstants(bits);
+    } else if (bits >= 31) {
+      norm.scale = std::ldexp(1.0f, -static_cast<i32>(bits));
+    }
+    constants +=
+        std::format("    uint3(0x{:08X}u, 0x{:08X}u, 0x{:08X}u),\n", std::bit_cast<u32>(norm.scale),
+                    std::bit_cast<u32>(norm.rest_scale), norm.rest_mask);
+  }
+
   std::string cases;
   for (u32 format = 0; format < kFormatCount; ++format) {
     xenos::VertexInputBinding binding;
@@ -519,56 +528,97 @@ std::string BuildVertexInputDecoder() {
     }
     const bool is_float = xenos::GetVertexInputClass(binding) == xenos::VertexInputClass::kFloat;
     const u32 count = xenos::GetVertexInputComponentCount(binding);
-    for (const u32 flags : {0u, kSigned, kInteger, kSigned | kInteger}) {
-      cases += std::format("    case 0x{:03X}u:\n", format | flags);
-      // A float format reads the same with any flag.
-      if (is_float && flags != (kSigned | kInteger)) {
+    const std::array<u32, 4> widths = GetElementComponentWidths(binding);
+    const std::array<u32, 4> packed_offsets = GetPackedComponentOffsets(binding.format);
+    std::string raw;
+    for (u32 i = 0; i < 4; ++i) {
+      raw += i ? ", " : "";
+      if (i >= count) {
+        raw += "0u";
         continue;
       }
-      binding.is_signed = !is_float && (flags & kSigned) != 0;
-      binding.is_integer = !is_float && (flags & kInteger) != 0;
-      const u32 key = format | flags;
-      const std::string value_type = xenos::GetVertexInputType(binding);
-      functions += std::format("{} rexUnpackElement{}(uint4 words)\n{{\n", value_type, key);
-      const u32 dwords = GetElementDwordCount(binding.format);
-      for (u32 i = 0; i < dwords; ++i) {
-        functions += std::format("\tconst uint word{} = words.{};\n", i, kElementComponents[i]);
+      const u32 offset =
+          xenos::GetVertexInputComponentBits(binding) ? i * widths[i] : packed_offsets[i];
+      const std::string word = std::format("words.{}", kElementComponents[offset / 32]);
+      const u32 shift = offset % 32;
+      if (widths[i] == 32) {
+        raw += word;
+      } else if (is_float) {
+        raw += std::format("({} >> {}u) & 0xFFFFu", word, shift);
+      } else {
+        raw += std::format("{} << {}u", word, 32 - shift - widths[i]);
       }
-      functions += std::format("\treturn {};\n}}\n\n", BuildVertexDwordExpression(binding));
-      functions += std::format(
-          "{} rexDecodeElement{}({} input)\n{{\n{}}}\n\n",
-          count == 1 ? std::string("float") : std::format("float{}", count), key, value_type,
-          HLSLShaderTranslator::BuildVertexElementBody(binding, 0, "precise "));
-      cases += std::format(
-          "        value.{} = rexDecodeElement{}(rexUnpackElement{}(words));\n        break;\n",
-          std::string_view("xyzw").substr(0, count), key, key);
     }
+    cases += std::format("    case {}u:\n        raw = uint4({});\n", format, raw);
+    if (is_float) {
+      if (widths[0] == 16) {
+        cases += "        isHalf = true;\n";
+      }
+    } else {
+      const u32 main_width = std::max(widths[0], widths[1]);
+      cases += std::format("        mainWidth = {}u;\n", main_width);
+      for (u32 i = 0; i < count; ++i) {
+        if (widths[i] != main_width) {
+          cases += std::format("        otherWidth = {}u;\n        isOther.{} = true;\n", widths[i],
+                               kElementComponents[i]);
+        }
+      }
+    }
+    cases += "        break;\n";
   }
 
-  return functions +
-         "float rexSelectComponent(float4 value, uint selector)\n"
-         "{\n"
-         "\treturn selector < 4u ? value[selector] : (selector == 5u ? 1.0 : 0.0);\n"
-         "}\n\n" +
-         std::format(
-             "float4 {}(uint type, uint4 words)\n"
-             "{{\n"
-             "\tif (type == 0u)\n"
-             "\t{{\n"
-             "\t\treturn float4(0.0, 0.0, 0.0, 1.0);\n"
-             "\t}}\n"
-             "\tfloat4 value = float4(0.0, 0.0, 0.0, 0.0);\n"
-             "\tswitch (type & 0x33Fu)\n"
-             "\t{{\n"
-             "{}"
-             "\t}}\n"
-             "\tconst uint4 order = (type >> uint4(10u, 13u, 16u, 19u)) & 7u;\n"
-             "\treturn float4(rexSelectComponent(value, order.x), rexSelectComponent(value, "
-             "order.y),\n"
-             "\t              rexSelectComponent(value, order.z), rexSelectComponent(value, "
-             "order.w));\n"
-             "}}\n",
-             xenos::kVertexInputDecoderName, cases);
+  return "static const uint3 rexNormConstants[33] =\n{\n" + constants + "};\n\n" +
+         std::format("float4 {}(uint type, uint4 words)\n", xenos::kVertexInputDecoderName) +
+         R"({
+    if (type == 0u)
+    {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    uint4 raw = uint4(0u, 0u, 0u, 0u);
+    uint mainWidth = 0u;
+    uint otherWidth = 32u;
+    bool4 isOther = bool4(false, false, false, false);
+    bool isHalf = false;
+    switch (type & 0x3Fu)
+    {
+)" + cases +
+         R"(    }
+    uint4 bits = raw;
+    if (mainWidth != 0u)
+    {
+        const uint isSigned = (type >> 8u) & 1u;
+        const uint4 width = select(isOther, uint4(otherWidth, otherWidth, otherWidth, otherWidth),
+                                   uint4(mainWidth, mainWidth, mainWidth, mainWidth));
+        const uint4 negative = raw & (isSigned << 31u);
+        const uint4 value =
+            isSigned != 0u ? (uint4)((int4)raw >> (32u - width)) : raw >> (32u - width);
+        const uint4 magnitude = select(negative != 0u, uint4(0u, 0u, 0u, 0u) - value, value);
+        precise float4 number = (float4)(magnitude & ~(magnitude >> 24u));
+        if ((type & 0x200u) == 0u)
+        {
+            const uint3 mainNorm = rexNormConstants[mainWidth - isSigned];
+            const uint3 otherNorm = rexNormConstants[otherWidth - isSigned];
+            const float4 scale = asfloat(select(isOther, otherNorm.xxxx, mainNorm.xxxx));
+            const float4 restScale = asfloat(select(isOther, otherNorm.yyyy, mainNorm.yyyy));
+            const uint4 restMask = select(isOther, otherNorm.zzzz, mainNorm.zzzz);
+            const uint4 largest = 0xFFFFFFFFu >> (32u + isSigned - width);
+            number = number * scale + asfloat(asuint(number) & restMask) * restScale;
+            number = select(magnitude >= largest, float4(1.0, 1.0, 1.0, 1.0), number);
+        }
+        bits = asuint(number) | negative;
+    }
+    else if (isHalf)
+    {
+        bits = rexFloat16DecodeBits(raw);
+    }
+    const uint4 order = (type >> uint4(10u, 13u, 16u, 19u)) & 7u;
+    const uint4 low = select((order & 1u) != 0u, bits.yyyy, bits.xxxx);
+    const uint4 high = select((order & 1u) != 0u, bits.wwww, bits.zzzz);
+    const uint4 component = select((order & 2u) != 0u, high, low);
+    const uint4 constant = (uint4)(order == 5u) * 0x3F800000u;
+    return asfloat(select(order >= 4u, constant, component));
+}
+)";
 }
 
 }  // namespace rex::gpu

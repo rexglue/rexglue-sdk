@@ -39,7 +39,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 35;
+inline constexpr u32 kHLSLTranslatorRevision = 36;
 
 /**
  * Returns the HLSL function rexDecodeVertexInput, which converts the words of a vertex element by
@@ -318,7 +318,6 @@ class HLSLShaderTranslator final : public ShaderTranslator {
 
   /** Writes the shared ALU code steps as HLSL statements, see hlsl_alu_code_emitter.h. */
   class ALUCodeEmitter;
-  friend std::string BuildVertexInputDecoder();
 
   /**
    * Returns the statements of a function that converts its argument `input`, a vertex element of
