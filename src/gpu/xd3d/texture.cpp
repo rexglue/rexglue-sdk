@@ -2420,7 +2420,8 @@ void TextureManager::Impl::LoadTitleMemory(HostTexture& texture) {
   if (texture.texture == nullptr) {
     return;
   }
-  u32 first_level = GetFirstLevel(std::bit_cast<xenos::TextureFetch>(texture.fetch));
+  u32 first_level = std::min(texture.first_level,
+                             GetFirstLevel(std::bit_cast<xenos::TextureFetch>(texture.fetch)));
   for (const HostTexture* header : texture.sharing_headers) {
     first_level =
         std::min(first_level, GetFirstLevel(std::bit_cast<xenos::TextureFetch>(header->fetch)));

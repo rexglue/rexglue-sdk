@@ -9689,6 +9689,34 @@ REX_TEST_CASE("XD3D draws of one frame use the mip limits that the title sets", 
   check_levels(0, 1);
 }
 
+REX_TEST_CASE("an XD3D base map reads level 0 below the lowest mip level", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  constexpr rex::u32 kMipOffset = 0x4000;
+  const rex::u32 texels = AllocateTitleTexels(device, 160);
+  const TitleTexture texture = CreateTitleTexture(device, texels);
+  ChangeHeader(texture, [texels](rex::xenos::TextureFetch& fetch) {
+    fetch.mip_min_level = 1;
+    fetch.mip_max_level = 1;
+    fetch.mip_address = (texels + kMipOffset) >> 12;
+  });
+  rex::f32 min_lod = -1.0f;
+  device.draw_manager->override_sampler = [&min_lod](rex::u32, const xd3d::SamplerState& sampler) {
+    min_lod = sampler.min_lod;
+  };
+  device.GetStateManager().SetTexture(0, texture.address, 0);
+  ChangeFetchConstant(device, 0, [](rex::xenos::TextureFetch& fetch) {
+    fetch.mip_filter = rex::xenos::TextureFilter::kBaseMap;
+  });
+  const rex::u64 pixels = CountTargetPixels(device);
+  CHECK(pixels == kTargetPixels);
+  CHECK(min_lod == 0.0f);
+}
+
 REX_TEST_CASE("XD3D draws of one frame follow a project texture that is set and removed", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

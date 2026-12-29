@@ -262,6 +262,10 @@ float4 tfetch2DFetchConstant(uint textureIndex, uint samplerIndex, rexTextureFet
         // The sampler of a base map reads the lowest level alone.
         if (rexGetTextureFilter(fetch, 2u) == 2u)
         {
+            if (rexGetTextureBasePage(fetch) != 0u)
+            {
+                levelLimits.x = 0u;
+            }
             levelLimits.y = levelLimits.x;
         }
         Texture2D<float4> source = g_Texture2DDescriptorHeap[textureIndex];

@@ -1824,17 +1824,23 @@ REX_TEST_CASE("A fetch constant slot with its own filter reads the level of its 
     u32 level;
   };
   std::vector<Read> reads;
+  TextureFetch constant = std::bit_cast<TextureFetch>(MakeConstant(
+      TextureFormat::k_8_8_8_8, kSize, kSize, ClampMode::kRepeat, TextureSign::kUnsigned));
+  constant.mip_max_level = 1;
   SECTION("a LOD bias") {
     reads = {{32, 0.0f, 1}, {32, -2.0f, 0}, {-32, 1.0f, 0}};
   }
   SECTION("a lowest level") {
     sampler.mip_min_level = 1;
+    constant.mip_min_level = 1;
     reads = {{0, 0.0f, 1}, {0, -2.0f, 1}};
   }
-  TextureFetch constant = std::bit_cast<TextureFetch>(MakeConstant(
-      TextureFormat::k_8_8_8_8, kSize, kSize, ClampMode::kRepeat, TextureSign::kUnsigned));
-  constant.mip_min_level = sampler.mip_min_level;
-  constant.mip_max_level = 1;
+  SECTION("a base map with a base address and a lowest level") {
+    constant.mip_filter = rex::xenos::TextureFilter::kBaseMap;
+    constant.base_address = 1;
+    constant.mip_min_level = 1;
+    reads = {{0, 0.0f, 0}, {0, -2.0f, 0}};
+  }
   // The point and the linear fetch of a fetch constant slot in kPointFetchShader.
   constexpr std::array<u32, 2> kFunctions = {2, 5};
   for (const Read& read : reads) {

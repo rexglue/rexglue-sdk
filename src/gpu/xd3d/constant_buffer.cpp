@@ -17,6 +17,7 @@
 #include <cstring>
 #include <optional>
 #include <span>
+#include <tuple>
 #include <utility>
 
 #include <rex/logging/log_category.h>
@@ -630,6 +631,11 @@ bool DrawManager::Impl::UpdateSharedConstants(
       min_level = std::min(min_level, max_level);
       fetch.mip_min_level = min_level;
       fetch.mip_max_level = max_level;
+      const bool reads_base_level =
+          fetch.mip_filter == xenos::TextureFilter::kBaseMap && fetch.base_address != 0;
+      if (reads_base_level && texture->from_title_header) {
+        std::ignore = textures.LoadTitleLevels(*texture, 0, texture->first_level);
+      }
 
       CachedSampler& cached = manager_data.samplers[slot];
       const std::array<u32, 6> source = {fetch.dword_0, fetch.dword_1, fetch.dword_2,
@@ -653,9 +659,13 @@ bool DrawManager::Impl::UpdateSharedConstants(
           sampler.max_anisotropy = linear_filters ? static_cast<u32>(anisotropy) : 1u;
         }
         sampler.lod_bias = static_cast<f32>(fetch.lod_bias) / kLODBiasSteps;
-        sampler.min_lod = static_cast<f32>(min_level);
+        sampler.min_lod = reads_base_level ? 0.0f : static_cast<f32>(min_level);
         sampler.max_lod = static_cast<f32>(max_level);
         owner.OverrideSamplerState(slot, sampler);
+        if (reads_base_level && sampler.mip_filter != xenos::TextureFilter::kBaseMap &&
+            sampler.min_lod == 0.0f) {
+          sampler.min_lod = static_cast<f32>(min_level);
+        }
         if (fetch_constant_slot) {
           // The shader applies the halfway and border modes, the mode of an array layer and the LOD
           // bias. The clamp mode of the title gives the unit of an unnormalized coordinate.
