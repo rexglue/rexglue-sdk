@@ -919,7 +919,7 @@ REX_TEST_CASE(
   const Emitted emitted = EmitRules(program, Pixel(), MakeTextureClassLayout({0}), report);
   REQUIRE(emitted.ok);
   CHECK(report.texture_class == std::vector<u32>{5});
-  CHECK(CountText(emitted.text, "REX_NOINLINE") == 1);
+  CHECK(CountText(emitted.text, "\nREX_NOINLINE\n") == 1);
   CHECK(CountText(emitted.text, "void rexFetchClass") == 3);
   CHECK(CountText(emitted.text, "void rexFetchClass2(") == 1);
   CHECK(CountText(emitted.text, "bool slot0Class0 = ") == 1);
