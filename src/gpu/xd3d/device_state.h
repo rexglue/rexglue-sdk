@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -690,6 +691,8 @@ struct BufferManager::Impl {
   void PrefetchBuffer(u32 header) const;
 };
 
+bool HasEqualBytes(std::span<const std::byte> first, std::span<const std::byte> second);
+
 struct RenderTargets {
   std::array<HostTexture*, kernel::xd3d::kRenderTargetCount> colors{};
   u32 color_count = 0;  // up to the last present color target
@@ -759,6 +762,29 @@ struct StateManager::Impl {
   bool viewport_dirty = true;
   bool streams_dirty = true;
   bool scissor_enable = false;
+  u64 draw_input_serial = 0;
+  // Raises the serial after a change. The only way to write the shaders, the viewport, the scissor
+  // rectangle, the clip planes and the render states.
+  template <typename T>
+  void SetDrawInput(T& member, const std::type_identity_t<T>& value) {
+    bool equal = false;
+    if constexpr (std::equality_comparable<T>) {
+      equal = member == value;
+    } else {
+      equal =
+          HasEqualBytes(std::as_bytes(std::span(&member, 1)), std::as_bytes(std::span(&value, 1)));
+    }
+    if (!equal) {
+      member = value;
+      ++draw_input_serial;
+    }
+  }
+  // An override of GetHostTexture can return another texture for an address that is set again.
+  void SetTargetAddress(u32& target, u32 surface) {
+    target = surface;
+    targets_dirty = true;
+    ++draw_input_serial;
+  }
   // The viewport of the last GetDrawState.
   DrawCallState::HostViewport host_viewport{};
   bool apply_transform = false;
@@ -804,6 +830,9 @@ struct DrawManager::Impl {
   DataPtr<FullscreenData> fullscreen;
   // Returns the bound targets with a texture in each empty slot in front of a color target.
   RenderTargets FindDrawTargets() const;
+  // Finds the targets and the state of a draw again when a value they derive from changed.
+  void UpdateDerivedDraw(xenos::PrimitiveType primitive,
+                         const kernel::xd3d::DeviceRegisters& registers) const;
   bool BindTargets(CommandList& list, const RenderTargets& targets) const;
   void MarkAllDirty();
   // The next draw prepares its textures again.

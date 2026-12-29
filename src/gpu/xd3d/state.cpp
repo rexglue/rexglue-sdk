@@ -145,16 +145,15 @@ void StateManager::Impl::SetDefaultViewport() {
   }
   const u32 width = GetTitleWidth(*target);
   const u32 height = GetTitleHeight(*target);
-  viewport.x = 0u;
-  viewport.y = 0u;
-  viewport.width = width;
-  viewport.height = height;
-  viewport.min_z = 0.0f;
-  viewport.max_z = 1.0f;
-  scissor.left = 0;
-  scissor.top = 0;
-  scissor.right = static_cast<i32>(width);
-  scissor.bottom = static_cast<i32>(height);
+  kernel::xd3d::Viewport target_viewport{};
+  target_viewport.width = width;
+  target_viewport.height = height;
+  target_viewport.max_z = 1.0f;
+  kernel::xd3d::Rect target_area{};
+  target_area.right = static_cast<i32>(width);
+  target_area.bottom = static_cast<i32>(height);
+  SetDrawInput(viewport, target_viewport);
+  SetDrawInput(scissor, target_area);
   viewport_dirty = true;
 }
 
@@ -348,9 +347,9 @@ void StateManager::SetRenderState(kernel::xd3d::RenderStateType state, u32 value
       return;
     }
     Impl& self = GetImpl();
-    self.render_states[static_cast<size_t>(state)] = value;
+    self.SetDrawInput(self.render_states[static_cast<size_t>(state)], value);
     if (state == kernel::xd3d::RenderStateType::kScissorTestEnable) {
-      self.scissor_enable = value != 0;
+      self.SetDrawInput(self.scissor_enable, value != 0);
       self.viewport_dirty = true;
       return;
     }
@@ -407,15 +406,15 @@ void StateManager::SetViewport(MappedPtr<const kernel::xd3d::Viewport> viewport)
     return;
   }
   Impl& impl = GetImpl();
-  impl.viewport = *viewport;
+  kernel::xd3d::Viewport clamped = *viewport;
   const u32 address = impl.targets[0] != 0 ? impl.targets[0] : impl.depth;
   const HostTexture* target =
       address != 0 ? render_device.GetTextureManager().GetHostTexture(address) : nullptr;
   if (target != nullptr) {
-    impl.viewport.width = ClampExtent(impl.viewport.x, impl.viewport.width, GetTitleWidth(*target));
-    impl.viewport.height =
-        ClampExtent(impl.viewport.y, impl.viewport.height, GetTitleHeight(*target));
+    clamped.width = ClampExtent(clamped.x, clamped.width, GetTitleWidth(*target));
+    clamped.height = ClampExtent(clamped.y, clamped.height, GetTitleHeight(*target));
   }
+  impl.SetDrawInput(impl.viewport, clamped);
   impl.viewport_dirty = true;
 }
 
@@ -434,7 +433,7 @@ void StateManager::SetScissorRect(MappedPtr<const kernel::xd3d::Rect> rect) {
     return;
   }
   Impl& impl = GetImpl();
-  impl.scissor = *rect;
+  impl.SetDrawInput(impl.scissor, *rect);
   impl.viewport_dirty = true;
 }
 
@@ -453,9 +452,12 @@ void StateManager::SetClipPlane(u32 index, MappedPtr<const be_f32> plane) {
     return;
   }
   const be_f32* const source = plane.GetHostPtr();
+  std::array<f32, 4> values{};
   for (u32 i = 0; i < 4; ++i) {
-    GetImpl().clip_planes[index][i] = source[i];
+    values[i] = source[i];
   }
+  Impl& impl = GetImpl();
+  impl.SetDrawInput(impl.clip_planes[index], values);
 }
 
 void StateManager::GetClipPlane(u32 index, MappedPtr<be_f32> plane) {
@@ -476,8 +478,7 @@ void StateManager::SetRenderTarget(u32 index, u32 surface) {
     return;
   }
   Impl& impl = GetImpl();
-  impl.targets[index] = surface;
-  impl.targets_dirty = true;
+  impl.SetTargetAddress(impl.targets[index], surface);
   if (index == 0) {
     impl.SetDefaultViewport();
   }
@@ -508,8 +509,7 @@ void StateManager::SetDepthStencilSurface(u32 surface) {
     return;
   }
   Impl& impl = GetImpl();
-  impl.depth = surface;
-  impl.targets_dirty = true;
+  impl.SetTargetAddress(impl.depth, surface);
   if (impl.targets[0] == 0) {
     impl.SetDefaultViewport();
   }
@@ -537,7 +537,8 @@ void StateManager::SetVertexShader(u32 shader) {
   RenderDevice::Impl& device = GetRenderDevice().GetImpl();
   std::lock_guard lock(device.mutex);
   if (device.IsRunning()) {
-    GetImpl().vertex_shader = shader;
+    Impl& impl = GetImpl();
+    impl.SetDrawInput(impl.vertex_shader, shader);
     GetRenderDevice().GetShaderManager().GetImpl().ApplyLiterals(shader);
   }
 }
@@ -565,7 +566,8 @@ void StateManager::SetPixelShader(u32 shader) {
   RenderDevice::Impl& device = GetRenderDevice().GetImpl();
   std::lock_guard lock(device.mutex);
   if (device.IsRunning()) {
-    GetImpl().pixel_shader = shader;
+    Impl& impl = GetImpl();
+    impl.SetDrawInput(impl.pixel_shader, shader);
     GetRenderDevice().GetShaderManager().GetImpl().ApplyLiterals(shader);
   }
 }
@@ -957,8 +959,8 @@ Result<void> StateManager::OnAttachTitle() {
   impl.depth = 0;
   impl.auto_back_buffer = 0;
   impl.auto_depth = 0;
-  impl.vertex_shader = 0;
-  impl.pixel_shader = 0;
+  impl.SetDrawInput(impl.vertex_shader, 0);
+  impl.SetDrawInput(impl.pixel_shader, 0);
   impl.declaration = 0;
   impl.indices = 0;
   impl.textures = {};
@@ -967,16 +969,16 @@ Result<void> StateManager::OnAttachTitle() {
   impl.title_formats = {};
   impl.stream_sources = {};
   impl.streams = {};
-  impl.viewport = {};
-  impl.scissor = {};
-  impl.clip_planes = {};
-  impl.render_states = {};
+  impl.SetDrawInput(impl.viewport, {});
+  impl.SetDrawInput(impl.scissor, {});
+  impl.SetDrawInput(impl.clip_planes, {});
+  impl.SetDrawInput(impl.render_states, {});
   impl.min_mip_levels = {};
   impl.max_mip_levels = {};
   impl.targets_dirty = true;
   impl.viewport_dirty = true;
   impl.streams_dirty = true;
-  impl.scissor_enable = false;
+  impl.SetDrawInput(impl.scissor_enable, false);
   for (u32 slot = 0; slot < kernel::xd3d::kTextureCount; ++slot) {
     impl.UpdateSlotBinding(slot);
   }

@@ -46,7 +46,22 @@ struct DrawArguments {
   bool wide_indices = false;           // the element size of indices
 };
 
+// The declaration, the targets and the state of the last draw, with the values they derive from.
+struct DerivedDraw {
+  const VertexDeclarationResource* declaration = nullptr;
+  u32 declaration_address = 0;
+  u64 declaration_generation = 0;
+  bool valid = false;  // for all below
+  xenos::PrimitiveType primitive = xenos::PrimitiveType::kNone;
+  u64 input_serial = 0;
+  u64 list_number = 0;
+  kernel::xd3d::DeviceRegisters registers{};
+  RenderTargets targets;
+  DrawCallState state{};
+};
+
 struct DrawManagerData {
+  DerivedDraw derived;
   // The key and pipeline of the last draw, null for none.
   PipelineKey pipeline_key;
   const nri::Pipeline* pipeline = nullptr;
@@ -76,6 +91,7 @@ struct DrawManagerData {
 
 struct DrawCall::Impl {
   DrawManagerData& draws;
+  const DrawCallState& derived_state;
   RenderTargets targets;
   const VertexDeclarationResource* declaration = nullptr;
   const kernel::xd3d::DeviceRegisters* registers = nullptr;
@@ -381,6 +397,36 @@ RenderTargets DrawManager::Impl::FindDrawTargets() const {
   return targets;
 }
 
+void DrawManager::Impl::UpdateDerivedDraw(xenos::PrimitiveType primitive,
+                                          const kernel::xd3d::DeviceRegisters& registers) const {
+  RenderDevice& device = owner.GetRenderDevice();
+  StateManager::Impl& states = device.GetStateManager().GetImpl();
+  const FrameRing& frames = device.GetImpl().frames;
+  const std::span<const std::byte> title_bytes = std::as_bytes(std::span(&registers, 1));
+  DerivedDraw& derived = draws->derived;
+  if (derived.valid && derived.primitive == primitive &&
+      derived.input_serial == states.draw_input_serial &&
+      derived.list_number == frames.GetListNumber() && states.IsCurrent(derived.targets) &&
+      HasEqualBytes(std::as_bytes(std::span(&derived.registers, 1)), title_bytes)) {
+    return;
+  }
+  // The calls of the project can draw, so the values change only after them.
+  const RenderTargets targets = FindDrawTargets();
+  derived.state = states.GetDrawState(targets, primitive, &registers);
+  derived.targets = targets;
+  derived.primitive = primitive;
+  derived.input_serial = states.draw_input_serial;
+  derived.list_number = frames.GetListNumber();
+  derived.registers = registers;
+  // GetHostTexture reads the header of any other target in each draw.
+  const auto is_registered = [](u32 address, const HostTexture* texture) {
+    return address == 0 ||
+           (texture != nullptr && texture->title_address == address && !texture->from_title_header);
+  };
+  derived.valid = is_registered(targets.depth_address, targets.bound_depth) &&
+                  std::ranges::equal(targets.color_addresses, targets.colors, is_registered);
+}
+
 bool DrawManager::Impl::BindTargets(CommandList& list, const RenderTargets& targets) const {
   TextureManager::Impl& textures = owner.GetRenderDevice().GetTextureManager().GetImpl();
   std::array<Attachment, kernel::xd3d::kRenderTargetCount> colors{};
@@ -410,7 +456,15 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
   BufferManager::Impl& buffers = device.GetBufferManager().GetImpl();
   ShaderManager::Impl& shaders = device.GetShaderManager().GetImpl();
 
-  const VertexDeclarationResource* declaration = rs.FindDeclaration(states.declaration);
+  DerivedDraw& derived = draws->derived;
+  const u64 generation = rs.texture_generation.load(std::memory_order_relaxed);
+  if (derived.declaration == nullptr || derived.declaration_address != states.declaration ||
+      derived.declaration_generation != generation) {
+    derived.declaration = rs.FindDeclaration(states.declaration);
+    derived.declaration_address = states.declaration;
+    derived.declaration_generation = generation;
+  }
+  const VertexDeclarationResource* declaration = derived.declaration;
   if (declaration == nullptr) {
     REXGPU_WARN_FIRST(1, "a draw without a vertex declaration is skipped");
     return false;
@@ -540,8 +594,10 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
     return true;
   }
 
+  UpdateDerivedDraw(primitive, *registers);
   DrawCall::Impl draw{.draws = *draws,
-                      .targets = FindDrawTargets(),
+                      .derived_state = derived.state,
+                      .targets = derived.targets,
                       .declaration = declaration,
                       .registers = registers,
                       .guest_constants = device.GetConstants(),
@@ -918,9 +974,8 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
   return true;
 }
 
-DrawCall::DrawCall(Impl& impl, const StateManager& states)
-    : state(states.GetImpl().GetDrawState(impl.targets, impl.primitive, impl.registers)),
-      impl_(impl) {
+DrawCall::DrawCall(Impl& impl, [[maybe_unused]] const StateManager& states)
+    : state(impl.derived_state), impl_(impl) {
   impl.vertex_shader = state.vertex_shader;
   impl.pixel_shader = state.pixel_shader;
 }
@@ -1421,6 +1476,7 @@ Result<void> DrawManager::OnAttachTitle() {
     impl.fullscreen = CreateFullscreenData();
   }
   impl.draws->pipeline = nullptr;
+  impl.draws->derived = {};
   impl.input = {};
   impl.MarkAllDirty();
   return Ok();

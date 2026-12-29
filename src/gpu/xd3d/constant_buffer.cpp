@@ -192,6 +192,8 @@ ConstantOffsets FindOffsets(const xenos::ShaderLayout& layout) {
   return offsets;
 }
 
+}  // namespace
+
 bool HasEqualBytes(std::span<const std::byte> first, std::span<const std::byte> second) {
   const size_t size = first.size();
   if (second.size() != size) {
@@ -216,6 +218,8 @@ bool HasEqualBytes(std::span<const std::byte> first, std::span<const std::byte> 
   return offset == size ||
          std::memcmp(first_bytes + offset, second_bytes + offset, size - offset) == 0;
 }
+
+namespace {
 
 template <typename T>
 void WriteConstant(std::vector<std::byte>& block, u32 offset, const T& value) {

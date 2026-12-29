@@ -287,6 +287,7 @@ void SetShaderResource(Device& device, u32 address, u64 hash,
   resource->hash = hash;
   resource->literals = literals;
   device.shaders.insert_or_assign(address, std::move(resource));
+  device.texture_generation.fetch_add(1, std::memory_order_relaxed);
 }
 
 template <typename Device>
@@ -503,7 +504,9 @@ u32 ShaderManager::CreateVertexDeclaration(MappedPtr<const kernel::xd3d::VertexE
   const std::shared_ptr<const VertexDeclarationResource> shared = impl.GetDeclaration(hash);
   auto resource = std::make_unique<VertexDeclarationResource>(*shared);
   std::unique_lock registry_lock(device.registry_mutex);
-  device.declarations.insert_or_assign(address, std::move(resource));
+  if (!device.declarations.insert_or_assign(address, std::move(resource)).second) {
+    device.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  }
   return address;
 }
 
