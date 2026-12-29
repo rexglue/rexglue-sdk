@@ -467,7 +467,8 @@ bool DrawManager::Impl::UpdateSharedConstants(
   compare_slots();
   const u64 generation_before_copies = read_generation();
   const u32 table_slots = layout.texture_slots;
-  const u32 used_slots = std::min({table_slots, kSharedTableSlots, kernel::xd3d::kTextureCount});
+  const u32 used_slots =
+      std::min(std::min(table_slots, kSharedTableSlots), kernel::xd3d::kTextureCount);
   const u32 used_mask = (1u << used_slots) - 1;
   const i32 anisotropy = rs.graphics != nullptr ? rs.graphics->anisotropy.Get() : 0;
   const auto needs_preparation = [&rs, &manager_data](CommandList& list) {
