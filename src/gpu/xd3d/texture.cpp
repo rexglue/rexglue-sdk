@@ -1502,7 +1502,7 @@ bool TextureManager::Impl::RemoveSharingHeader(HostTexture& header) const {
     return false;
   }
   auto& render = owner.GetRenderDevice().GetImpl();
-  auto entry = render.textures.extract(header.title_address);
+  std::unique_ptr<HostTexture> holder = render.RemoveTexture(header.title_address);
   if (header.shared != nullptr) {
     std::erase(header.shared->sharing_headers, &header);
   } else {
@@ -1511,7 +1511,7 @@ bool TextureManager::Impl::RemoveSharingHeader(HostTexture& header) const {
     header.title_address = next->title_address;
     header.fetch = next->fetch;
     header.released = next->released;
-    render.textures[header.title_address] = std::move(entry.mapped());
+    render.AddTexture(header.title_address, std::move(holder));
   }
   render.texture_generation.fetch_add(1, std::memory_order_relaxed);
   return true;
@@ -1581,10 +1581,8 @@ void TextureManager::Impl::Destroy(HostTexture& texture) {
   render.texture_generation.fetch_add(1, std::memory_order_relaxed);
 
   std::unique_ptr<HostTexture> holder;
-  const auto found = render.textures.find(texture.title_address);
-  if (found != render.textures.end() && found->second.get() == &texture) {
-    holder = std::move(found->second);
-    render.textures.erase(found);
+  if (render.FindTexture(texture.title_address) == &texture) {
+    holder = render.RemoveTexture(texture.title_address);
   }
   if (holder == nullptr) {
     holder = ExtractTexture(textures->project_textures, texture);
@@ -2422,7 +2420,7 @@ HostTexture* TextureManager::Impl::ShareTitleTexture(u32 address, const xenos::T
   header->fetch = std::bit_cast<std::array<u32, 6>>(fetch);
   header->shared = &texture;
   texture.sharing_headers.push_back(header.get());
-  render.textures[address] = std::move(header);
+  render.AddTexture(address, std::move(header));
   if (keeps_content) {
     if (LacksSignedView(texture, title_format)) {
       MakeRenderTarget(texture, texture.bgra);
@@ -2480,7 +2478,7 @@ HostTexture* TextureManager::Impl::CreateTitleTexture(u32 address, const xenos::
   }
   HostTexture* result = texture.get();
   textures->textures_by_layout.emplace(layout, result);
-  render.textures[address] = std::move(texture);
+  render.AddTexture(address, std::move(texture));
   render.texture_generation.fetch_add(1, std::memory_order_relaxed);
   return result;
 }
@@ -3056,7 +3054,7 @@ u32 TextureManager::CreateTexture(u32 width, u32 height, u32 depth, u32 levels, 
       return 0;
     }
   }
-  render.textures[address] = std::move(texture);
+  render.AddTexture(address, std::move(texture));
   render.texture_generation.fetch_add(1, std::memory_order_relaxed);
   return address;
 }
@@ -3200,7 +3198,7 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
       surface.edram_base.value_or(0) |
       ((static_cast<u32>(exponent_bias) << kExponentBiasShift) & kExponentBiasMask);
   if (texture != nullptr) {
-    render.textures[address] = std::move(texture);
+    render.AddTexture(address, std::move(texture));
   }
   GetRenderDevice().GetStateManager().GetImpl().targets_dirty = true;
   render.texture_generation.fetch_add(1, std::memory_order_relaxed);
@@ -3355,7 +3353,7 @@ u32 TextureManager::GetSurfaceLevel(u32 texture, u32 level) {
   surface->title_height = height;
   surface->title_format = parent->title_format;
   surface->surface = true;
-  render.textures[address] = std::move(surface);
+  render.AddTexture(address, std::move(surface));
   auto* resource = view.TranslateVirtual<kernel::xd3d::ResourceHeader*>(texture);
   resource->reference_count = resource->reference_count + 1;
   return address;

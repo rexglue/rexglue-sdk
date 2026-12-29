@@ -9,6 +9,8 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <algorithm>
+#include <bit>
 #include <cstring>
 #include <format>
 #include <utility>
@@ -75,6 +77,17 @@ Resource* FindResource(const RendererMutex& mutex,
   return found != registry.end() ? found->second.get() : nullptr;
 }
 
+// Returns the index of the entry of the address, or of the unused entry where it belongs.
+size_t FindTextureEntry(const std::vector<TextureEntry>& entries, u32 address) {
+  constexpr u32 kHashFactor = 0x9E3779B1;
+  const size_t mask = entries.size() - 1;
+  size_t index = (address * kHashFactor) >> (32 - std::countr_zero(entries.size()));
+  while (entries[index].address != 0 && entries[index].address != address) {
+    index = (index + 1) & mask;
+  }
+  return index;
+}
+
 }  // namespace
 
 #ifndef NDEBUG
@@ -86,7 +99,45 @@ bool RendererMutex::IsHeldByCurrentThread() const {
 RenderDevice::Impl::Impl(RenderDevice& owner) : owner(owner) {}
 
 HostTexture* RenderDevice::Impl::FindTexture(u32 address) const {
-  return FindResource(mutex, textures, address);
+  REX_ASSERT(mutex.IsHeldByCurrentThread(), "A resource lookup needs the renderer mutex");
+  return texture_entries[FindTextureEntry(texture_entries, address)].texture;
+}
+
+void RenderDevice::Impl::AddTexture(u32 address, std::unique_ptr<HostTexture> texture) {
+  HostTexture* const added = texture.get();
+  textures[address] = std::move(texture);
+  const size_t index = FindTextureEntry(texture_entries, address);
+  if (texture_entries[index].address == 0) {
+    if ((texture_entry_count + 1) * 2 > texture_entries.size()) {
+      texture_entries = std::vector<TextureEntry>(
+          std::max(texture_entries.size(), std::bit_ceil(textures.size() * 4)));
+      for (const auto& [title_address, other] : textures) {
+        texture_entries[FindTextureEntry(texture_entries, title_address)] = {
+            .address = title_address, .texture = other.get()};
+      }
+      texture_entry_count = textures.size();
+      return;
+    }
+    ++texture_entry_count;
+  }
+  texture_entries[index] = {.address = address, .texture = added};
+}
+
+std::unique_ptr<HostTexture> RenderDevice::Impl::RemoveTexture(u32 address) {
+  const auto found = textures.find(address);
+  if (found == textures.end()) {
+    return nullptr;
+  }
+  std::unique_ptr<HostTexture> texture = std::move(found->second);
+  textures.erase(found);
+  texture_entries[FindTextureEntry(texture_entries, address)].texture = nullptr;
+  return texture;
+}
+
+void RenderDevice::Impl::ClearTextures() {
+  textures.clear();
+  std::ranges::fill(texture_entries, TextureEntry{});
+  texture_entry_count = 0;
 }
 
 BufferResource* RenderDevice::Impl::FindBuffer(u32 address) const {
@@ -683,7 +734,7 @@ Result<void> RenderDevice::OnAttachTitle() {
     std::lock_guard lock(impl.mutex);
     impl.heap = std::move(heap);
     impl.aligned_allocations.clear();
-    impl.textures.clear();
+    impl.ClearTextures();
     impl.buffers.clear();
     impl.shaders.clear();
     {
@@ -710,7 +761,7 @@ void RenderDevice::OnDetachTitle() {
     return;
   }
   std::lock_guard lock(impl.mutex);
-  impl.textures.clear();
+  impl.ClearTextures();
   impl.buffers.clear();
   impl.shaders.clear();
   {

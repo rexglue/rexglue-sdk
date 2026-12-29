@@ -6558,6 +6558,46 @@ REX_TEST_CASE("a new XD3D title header reads the texels that the title wrote aft
   }
 }
 
+REX_TEST_CASE("an XD3D title finds each of its surfaces after it destroyed half of them", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  constexpr size_t kSurfaces = 1500;
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const rex::u32 texture = CreateFilledTexture(device, kColorFormat, 0);
+  const xd3d::HostTexture* const host_texture = textures.GetHostTexture(texture);
+  REQUIRE(host_texture != nullptr);
+  std::vector<rex::u32> surfaces;
+  const auto create = [&] {
+    for (size_t i = 0; i < kSurfaces; ++i) {
+      surfaces.push_back(textures.GetSurfaceLevel(texture, 0));
+      REQUIRE(surfaces.back() != 0);
+    }
+  };
+  const auto has_host_texture = [&](rex::u32 surface) {
+    return textures.GetHostTexture(surface) == host_texture;
+  };
+
+  create();
+  CHECK(std::ranges::all_of(surfaces, has_host_texture));
+  std::vector<rex::u32> kept;
+  for (size_t i = 0; i < surfaces.size(); ++i) {
+    if (i % 2 == 0) {
+      kept.push_back(surfaces[i]);
+    } else {
+      device.ReleaseResource(surfaces[i]);
+    }
+  }
+  Swap(device);
+  CHECK(std::ranges::all_of(kept, has_host_texture));
+  surfaces = std::move(kept);
+  create();
+  CHECK(std::ranges::all_of(surfaces, has_host_texture));
+  CHECK(has_host_texture(texture));
+}
+
 REX_TEST_CASE("threads that load the texels of one XD3D title texture share a host texture",
               "[gpu]") {
   ForwardingRenderDevice device;

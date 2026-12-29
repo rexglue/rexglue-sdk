@@ -462,6 +462,13 @@ class RendererMutex : public NonCopyable {
   u32 depth_ = 0;
 };
 
+struct TextureEntry {
+  u32 address = 0;                 // 0 for an unused entry
+  HostTexture* texture = nullptr;  // null after the texture was removed
+};
+
+inline constexpr size_t kMinTextureEntries = 1024;
+
 struct RenderDevice::Impl {
   explicit Impl(RenderDevice& owner);
 
@@ -478,7 +485,11 @@ struct RenderDevice::Impl {
   bool abandoned = false;  // a stopped thread held the mutex, nothing is destroyed
   std::unique_ptr<kernel::GuestAllocator> heap;
   std::shared_mutex registry_mutex;  // for declarations, which PreparePipeline reads
+  // Only AddTexture, RemoveTexture and ClearTextures change the textures and their entries.
   std::unordered_map<u32, std::unique_ptr<HostTexture>> textures;
+  // A hash table with linear probing, at most half full. The size is a power of two.
+  std::vector<TextureEntry> texture_entries = std::vector<TextureEntry>(kMinTextureEntries);
+  size_t texture_entry_count = 0;  // with the entries of removed textures
   std::unordered_map<u32, std::unique_ptr<BufferResource>> buffers;
   std::unordered_map<u32, std::unique_ptr<ShaderResource>> shaders;
   std::unordered_map<u32, std::unique_ptr<VertexDeclarationResource>> declarations;
@@ -501,6 +512,11 @@ struct RenderDevice::Impl {
 #endif
 
   HostTexture* FindTexture(u32 address) const;
+  // Destroys the texture that the address had.
+  void AddTexture(u32 address, std::unique_ptr<HostTexture> texture);
+  // Null for an address without a texture.
+  std::unique_ptr<HostTexture> RemoveTexture(u32 address);
+  void ClearTextures();
   BufferResource* FindBuffer(u32 address) const;
   ShaderResource* FindShader(u32 address) const;
   VertexDeclarationResource* FindDeclaration(u32 address) const;
