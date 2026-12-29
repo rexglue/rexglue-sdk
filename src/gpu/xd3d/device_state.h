@@ -556,8 +556,6 @@ struct RenderDevice::Impl {
   BufferResource* FindBuffer(u32 address) const;
   ShaderResource* FindShader(u32 address) const;
   VertexDeclarationResource* FindDeclaration(u32 address) const;
-  // Also finds a declaration of the title.
-  VertexDeclarationResource* FindAnyDeclaration(u32 address) const;
   u32 AllocateGuestMemory(u32 size, u32 alignment);  // 0 when the heap is full
   void FreeGuestMemory(u32 address);
   u32 CreateResourceHeader(u32 size, u32 type);
@@ -790,6 +788,8 @@ struct StateManager::Impl {
   u32 vertex_shader = 0;
   u32 pixel_shader = 0;
   u32 declaration = 0;
+  // Set by SetVertexDeclaration. A draw with a declaration of the title reads it again.
+  bool declaration_unread = false;
   u32 indices = 0;
   std::array<u32, kernel::xd3d::kTextureCount> textures{};
   std::array<HostTexture*, kernel::xd3d::kTextureCount> title_textures{};
@@ -962,8 +962,9 @@ struct ShaderManager::Impl {
   std::shared_ptr<const VertexDeclarationResource> GetDeclaration(u64 hash) const;
   // Reads up to the end element or the end of the span. Returns the hash of the declaration.
   u64 AddElementDeclaration(std::span<const kernel::xd3d::VertexElement> elements) const;
-  // Reads a declaration that the title built or loaded without CreateVertexDeclaration.
-  void ReadTitleDeclaration(u32 address) const;
+  // Reads a declaration that the title built or loaded without CreateVertexDeclaration. Returns
+  // nothing when the memory holds none.
+  const VertexDeclarationResource* ReadTitleDeclaration(u32 address) const;
   void AddDeclaration(u64 hash, const std::array<u32, kVertexInputCount>& types,
                       const std::array<VertexInputLocation, kVertexInputCount>& sources) const;
   // Any thread. False when no plane clips the draw.

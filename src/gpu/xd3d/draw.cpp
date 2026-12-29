@@ -52,7 +52,8 @@ struct DerivedDraw {
   const VertexDeclarationResource* declaration = nullptr;
   u32 declaration_address = 0;
   u64 declaration_generation = 0;
-  bool valid = false;  // for all below
+  bool title_declaration = false;  // the renderer did not create the declaration
+  bool valid = false;              // for all below
   xenos::PrimitiveType primitive = xenos::PrimitiveType::kNone;
   u64 input_serial = 0;
   u64 list_number = 0;
@@ -490,12 +491,18 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
   ShaderManager::Impl& shaders = device.GetShaderManager().GetImpl();
 
   DerivedDraw& derived = draws->derived;
-  const u64 generation = rs.texture_generation.load(std::memory_order_relaxed);
   if (derived.declaration == nullptr || derived.declaration_address != states.declaration ||
-      derived.declaration_generation != generation) {
-    derived.declaration = rs.FindAnyDeclaration(states.declaration);
+      derived.declaration_generation != rs.texture_generation.load(std::memory_order_relaxed) ||
+      (derived.title_declaration && states.declaration_unread)) {
+    derived.declaration = rs.FindDeclaration(states.declaration);
+    derived.title_declaration = derived.declaration == nullptr;
+    if (derived.title_declaration) {
+      states.declaration_unread = false;
+      derived.declaration = shaders.ReadTitleDeclaration(states.declaration);
+    }
     derived.declaration_address = states.declaration;
-    derived.declaration_generation = generation;
+    // A changed declaration of the title raises the generation.
+    derived.declaration_generation = rs.texture_generation.load(std::memory_order_relaxed);
   }
   const VertexDeclarationResource* declaration = derived.declaration;
   if (declaration == nullptr) {

@@ -495,26 +495,26 @@ void ShaderManager::RegisterPixelShader(u32 shader, u32 physical_address) {
   GetImpl().RegisterShader(xenos::ShaderType::kPixel, shader, physical_address);
 }
 
-void ShaderManager::Impl::ReadTitleDeclaration(u32 address) const {
+const VertexDeclarationResource* ShaderManager::Impl::ReadTitleDeclaration(u32 address) const {
   // XGSetVertexDeclaration writes the count of the elements and the elements to these offsets.
   constexpr u32 kCountOffset = 0x18;
   constexpr u32 kElementsOffset = 0x34;
   RenderDevice& render_device = owner.GetRenderDevice();
   RenderDevice::Impl& device = render_device.GetImpl();
-  if (address == 0 || shaders == nullptr || device.FindDeclaration(address) != nullptr) {
-    return;
+  if (address == 0 || shaders == nullptr) {
+    return nullptr;
   }
   const kernel::GuestMemory& memory = render_device.GetMemory();
   const auto type = memory.Load<be_u32>(address);
   const auto count = memory.Load<be_u32>(address + kCountOffset);
   if (!type || !count || (*type & kResourceTypeMask) != kTypeVertexDeclaration ||
       *count > kMaxElements) {
-    return;
+    return nullptr;
   }
   const auto bytes = memory.GetReadOnlySpan(
       address + kElementsOffset, *count * static_cast<u32>(sizeof(kernel::xd3d::VertexElement)));
   if (!bytes) {
-    return;
+    return nullptr;
   }
   std::array<kernel::xd3d::VertexElement, kMaxElements> elements;
   std::memcpy(elements.data(), bytes->data(), bytes->size());
@@ -523,12 +523,13 @@ void ShaderManager::Impl::ReadTitleDeclaration(u32 address) const {
       HashXXH3(std::span<const u8>(reinterpret_cast<const u8*>(bytes->data()), bytes->size()));
   std::unique_ptr<VertexDeclarationResource>& resource = device.title_declarations[address];
   if (resource != nullptr && resource->title_elements_hash == elements_hash) {
-    return;
+    return resource.get();
   }
   resource = std::make_unique<VertexDeclarationResource>(
       *GetDeclaration(AddElementDeclaration({elements.data(), *count})));
   resource->title_elements_hash = elements_hash;
   device.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  return resource.get();
 }
 
 u32 ShaderManager::CreateVertexDeclaration(MappedPtr<const kernel::xd3d::VertexElement> elements) {
