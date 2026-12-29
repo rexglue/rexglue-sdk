@@ -51,6 +51,7 @@ These keys are at the top level of the file:
 | `shared_cbuffer_register` | `b2, space4` | The register and space of that constant buffer on Direct3D 12. |
 | `descriptor_table_bytes` | `64` | The size in bytes of one table of texture or sampler indexes in the [shared constants](#shared-constants). It is a multiple of 16 and at least 16. Each texture slot takes 4 bytes, so the default holds 16 slots. |
 | `texture_class_limit` | `4` | The highest number of [texture classes](#texture-classes) that one texture slot of one shader uses. |
+| `vertex_formats` | `[]` | The vertex formats that `rexDecodeVertexInput` converts. An empty list converts every format. See [Vertex Formats of the XD3D Layout](#vertex-formats-of-the-xd3d-layout). |
 
 The keys `vertex_profile` and `pixel_profile` are in [Compiler Arguments](#compile). The `[metal]` table is in [Metal](#metal).
 
@@ -339,6 +340,19 @@ location = 12
 ```
 
 These entries have only the keys `usage`, `index` and `location`. The renderer takes the format of each element from the vertex declaration of the game.
+
+### Vertex Formats of the XD3D Layout
+
+By default, each vertex shader of the XD3D layout contains the conversion of every vertex format. If you know the formats that your game declares, list them in `vertex_formats`. The shaders are then smaller, and the graphics driver compiles them in less time:
+
+```toml
+base = "xd3d"
+vertex_formats = ["8_8_8_8", "16_16_16_16", "32_32_FLOAT", "32_32_32_FLOAT"]
+```
+
+The names are the same as for the `format` key of a `[[vertex_input]]` entry.
+
+The renderer logs an error with the name of the format when the game declares a format that is missing from the list. The shaders then read `(0, 0, 0, 1)` for that element. Add the format to the list and build the shaders again.
 
 ### Vertex Attributes {#host-attributes}
 

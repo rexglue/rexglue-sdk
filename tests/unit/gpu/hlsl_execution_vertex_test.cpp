@@ -140,11 +140,13 @@ class VertexFetchRunner {
    *     elements from vertex buffers in place of the host inputs.
    * @param decodes The fetches name no format, and each input is the four words of the element,
    *     which rexDecodeVertexInput of the XD3D header converts.
+   * @param formats The formats that rexDecodeVertexInput converts, or empty for every format.
    */
-  explicit VertexFetchRunner(bool from_buffer = false, bool decodes = false)
+  explicit VertexFetchRunner(bool from_buffer = false, bool decodes = false,
+                             const std::vector<VertexFormat>& formats = {})
       : from_buffer_(from_buffer),
         decodes_(decodes),
-        layout_(MakeLayout(decodes)),
+        layout_(MakeLayout(decodes, formats)),
         device_(layout_),
         compiler_(layout_) {}
 
@@ -364,8 +366,10 @@ class VertexFetchRunner {
   }
 
   /** @return The reference layout with the bit keeping moves of the console arithmetic. */
-  static rex::xenos::ShaderBindingLayout MakeLayout(bool decodes) {
+  static rex::xenos::ShaderBindingLayout MakeLayout(bool decodes,
+                                                    const std::vector<VertexFormat>& formats) {
     rex::xenos::ShaderBindingLayout layout = shader_test::MakeTestLayout();
+    layout.vertex_formats = formats;
     if (decodes) {
       u32 end = 0;
       for (const rex::xenos::SharedConstant& constant : layout.shared_constants) {
@@ -485,6 +489,21 @@ REX_TEST_CASE("rexDecodeVertexInput gives the value of the fetch for every forma
     CHECK(score.total == records.size());
     CHECK(score.matched == score.total);
   }
+
+  const std::vector<VertexFormat> formats = {VertexFormat::k_8_8_8_8, VertexFormat::k_2_10_10_10,
+                                             VertexFormat::k_16_16, VertexFormat::k_16_16_FLOAT,
+                                             VertexFormat::k_32_32_32_32_FLOAT};
+  std::vector<FetchRecord> selected;
+  for (const FetchRecord& record : records) {
+    if (std::ranges::find(formats, record.fetch.format) != formats.end()) {
+      selected.push_back(record);
+    }
+  }
+  VertexFetchRunner decoder(false, true, formats);
+  const Score score = decoder.ScoreRecords(selected);
+  INFO(score.misses);
+  CHECK(score.total == selected.size());
+  CHECK(score.matched == score.total);
 }
 
 REX_TEST_CASE("V-HALF: an emitted 16_16_FLOAT fetch gives the console bits",

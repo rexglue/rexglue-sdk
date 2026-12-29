@@ -894,9 +894,9 @@ REX_TEST_CASE("The generated source holds the shader layout and marks geometry s
   CHECK(files->entries.back().is_geometry_shader);
   CHECK(Mentions(files->source, "{\"g_AlphaToCoverage\", 2408, 4},"));
   CHECK(Mentions(files->source, "constexpr rex::xenos::ShaderVertexInput kInputs[16] = {"));
-  CHECK(Mentions(
-      files->source,
-      "constexpr rex::xenos::ShaderLayout kLayout = {kConstants, kInputs, 2528, 32, 10, true};"));
+  CHECK(Mentions(files->source,
+                 "constexpr rex::xenos::ShaderLayout kLayout = {kConstants, kInputs, 2528, 32, 10, "
+                 "true, 0x0};"));
   CHECK(Mentions(files->source, ", kLayout);"));
 }
 

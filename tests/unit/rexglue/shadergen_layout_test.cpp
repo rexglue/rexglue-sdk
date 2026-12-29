@@ -1008,6 +1008,23 @@ expression = "{value}"
   CHECK_FALSE(rexglue::cli::ParseShaderBindingLayout("shader_names = 1"));
 }
 
+REX_TEST_CASE("The vertex formats of the layout are read by their names", "[rexglue][shadergen]") {
+  using rex::xenos::VertexFormat;
+  auto layout = rexglue::cli::ParseShaderBindingLayout(
+      "base = \"xd3d\"\nvertex_formats = [\"8_8_8_8\", \"32_32_32_FLOAT\"]\n");
+  REQUIRE(layout);
+  CHECK(layout->vertex_formats ==
+        std::vector<VertexFormat>{VertexFormat::k_8_8_8_8, VertexFormat::k_32_32_32_FLOAT});
+
+  auto unknown = rexglue::cli::ParseShaderBindingLayout("vertex_formats = [\"8_8\"]\n");
+  REQUIRE_FALSE(unknown);
+  CHECK(Mentions(unknown.error().message, "'vertex_formats'"));
+  CHECK(Mentions(unknown.error().message, "not '8_8'"));
+  CHECK(Mentions(unknown.error().message, "16_16_16_16_FLOAT"));
+
+  CHECK_FALSE(rexglue::cli::ParseShaderBindingLayout("vertex_formats = \"8_8_8_8\"\n"));
+}
+
 REX_TEST_CASE("A texture class is read with its words, shaders and slots", "[rexglue][shadergen]") {
   auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
 texture_class_limit = 3

@@ -657,6 +657,8 @@ struct ShaderBindingLayout {
    * that a shader fetches each entry of a declared table.
    */
   bool declares_vertex_inputs = false;
+  /** The formats that rexDecodeVertexInput converts. Empty converts every vertex format. */
+  std::vector<VertexFormat> vertex_formats;
   /** Per shader replacements of entries of `vertex_inputs`. */
   std::vector<VertexInputOverride> vertex_input_overrides;
 

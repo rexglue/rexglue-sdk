@@ -26,6 +26,7 @@
 #include "shadergen/hlsl_texture_tap.h"
 #include "shadergen/hlsl_translator.h"
 #include "xenos/shader/texture_format_row.h"
+#include "xenos/shader/vertex_fetch_code.h"
 
 namespace rex::xenos {
 
@@ -36,41 +37,9 @@ constexpr std::array<std::string_view, 12> kSharedConstantTypes = {
     "uint3", "uint4",  "int",    "int2",   "int3", "int4",
 };
 
-struct VertexFormatInfo {
-  VertexFormat format;
-  std::string_view name;
-  u32 component_count;
-  /** The bits of one component, or 0 for a format whose components differ in bits. */
-  u32 component_bits;
-  bool is_float;
-};
-
-constexpr std::array<VertexFormatInfo, 15> kVertexFormats = {{
-    {VertexFormat::k_8_8_8_8, "8_8_8_8", 4, 8, false},
-    {VertexFormat::k_2_10_10_10, "2_10_10_10", 4, 0, false},
-    {VertexFormat::k_10_11_11, "10_11_11", 3, 0, false},
-    {VertexFormat::k_11_11_10, "11_11_10", 3, 0, false},
-    {VertexFormat::k_16_16, "16_16", 2, 16, false},
-    {VertexFormat::k_16_16_16_16, "16_16_16_16", 4, 16, false},
-    {VertexFormat::k_16_16_FLOAT, "16_16_FLOAT", 2, 16, true},
-    {VertexFormat::k_16_16_16_16_FLOAT, "16_16_16_16_FLOAT", 4, 16, true},
-    {VertexFormat::k_32, "32", 1, 32, false},
-    {VertexFormat::k_32_32, "32_32", 2, 32, false},
-    {VertexFormat::k_32_32_32_32, "32_32_32_32", 4, 32, false},
-    {VertexFormat::k_32_FLOAT, "32_FLOAT", 1, 32, true},
-    {VertexFormat::k_32_32_FLOAT, "32_32_FLOAT", 2, 32, true},
-    {VertexFormat::k_32_32_32_32_FLOAT, "32_32_32_32_FLOAT", 4, 32, true},
-    {VertexFormat::k_32_32_32_FLOAT, "32_32_32_FLOAT", 3, 32, true},
-}};
-
-const VertexFormatInfo* FindVertexFormatInfo(VertexFormat format) {
-  for (const VertexFormatInfo& info : kVertexFormats) {
-    if (info.format == format) {
-      return &info;
-    }
-  }
-  return nullptr;
-}
+using gpu::fetch::FindVertexFormatInfo;
+using gpu::fetch::kVertexFormats;
+using gpu::fetch::VertexFormatInfo;
 
 struct UsageNames {
   std::string_view semantic;

@@ -663,6 +663,20 @@ Result<void> ReadMetal(const toml::table& root, ShaderBindingLayout& layout) {
   return {};
 }
 
+Result<void> ReadVertexFormats(const toml::table& root, ShaderBindingLayout& layout) {
+  std::vector<std::string> names;
+  REX_TRY_VOID(ReadStringArray(root, "vertex_formats", std::string(), names));
+  for (const std::string& name : names) {
+    rex::xenos::VertexFormat format{};
+    if (!rex::xenos::FindVertexFormat(name, format)) {
+      return Fail(std::format("'vertex_formats' takes the formats {}, not '{}'",
+                              rex::xenos::GetVertexFormatNames(), name));
+    }
+    layout.vertex_formats.push_back(format);
+  }
+  return {};
+}
+
 Result<void> ReadVertexInput(const toml::table& table, const std::string& context,
                              VertexInputBinding& input) {
   REX_TRY_VOID(CheckKeys(table, context, GetVertexInputKeys()));
@@ -1541,6 +1555,20 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
                           "The highest number of texture classes that one fetch constant of one "
                           "shader gets functions for, in the order of the file.",
                           &ShaderBindingLayout::texture_class_limit));
+
+    LayoutKey vertex_formats;
+    vertex_formats.name = "vertex_formats";
+    vertex_formats.comment =
+        "The vertex formats that rexDecodeVertexInput converts, with the names that the format of "
+        "a [[vertex_input]] entry takes. A shorter list makes the vertex shaders smaller. An "
+        "empty list converts every format.";
+    vertex_formats.read = ReadVertexFormats;
+    vertex_formats.render = [comment = vertex_formats.comment](const ShaderBindingLayout&,
+                                                               std::string& out) {
+      AddComment(out, comment);
+      out += "vertex_formats = []\n\n";
+    };
+    list.push_back(std::move(vertex_formats));
 
     list.push_back(StringKey("vertex_profile", "The DXC profile of a vertex shader.",
                              &ShaderBindingLayout::vertex_profile));

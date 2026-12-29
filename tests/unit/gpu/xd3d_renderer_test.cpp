@@ -533,7 +533,8 @@ float4 main(float4 position : SV_Position) : SV_Target0
 
   std::unique_ptr<const rex::xenos::ShaderCache> CreateCache(
       std::span<const rex::xenos::ShaderCacheEntry> entries,
-      std::span<const rex::xenos::ShaderVertexInput> inputs, bool half_pixel_offset = true) const {
+      std::span<const rex::xenos::ShaderVertexInput> inputs, bool half_pixel_offset = true,
+      rex::u64 vertex_formats = 0) const {
     return std::make_unique<const rex::xenos::ShaderCache>(
         entries, rex::xenos::ShaderBlock{.bytes = files_.dxil, .size = files_.dxil_size},
         rex::xenos::ShaderBlock{.bytes = files_.spirv, .size = files_.spirv_size},
@@ -543,7 +544,8 @@ float4 main(float4 position : SV_Position) : SV_Target0
                                  .shared_constants_size = shared_constants_size_,
                                  .texture_slots = layout_.descriptor_table_bytes / 4,
                                  .constant_space = 10,
-                                 .half_pixel_offset = half_pixel_offset});
+                                 .half_pixel_offset = half_pixel_offset,
+                                 .vertex_formats = vertex_formats});
   }
 
   const rex::xenos::ShaderCache& GetCache() const { return *cache_; }
@@ -709,6 +711,14 @@ const rex::xenos::ShaderCache& GetVertexBufferInputCache() {
 const rex::xenos::ShaderCache& GetUnshiftedLayoutCache() {
   static const auto kCache = GetDrawShaders().CreateCache(
       GetDrawShaderCache().GetEntries(), GetDrawShaderCache().GetLayout().inputs, false);
+  return *kCache;
+}
+
+// The layout of the draw shaders with a format list that has only 8_8_8_8.
+const rex::xenos::ShaderCache& GetOneFormatCache() {
+  static const auto kCache = GetDrawShaders().CreateCache(
+      GetDrawShaderCache().GetEntries(), GetDrawShaderCache().GetLayout().inputs, true,
+      rex::u64{1} << static_cast<rex::u32>(rex::xenos::VertexFormat::k_8_8_8_8));
   return *kCache;
 }
 
@@ -9076,6 +9086,33 @@ REX_TEST_CASE("the replacement of an XD3D shader after the renderer stopped logs
            message.text.contains("Shader 0000000000000001 was not replaced");
   });
   CHECK(logged);
+}
+
+REX_TEST_CASE("XD3D logs a vertex format that is missing from the shader layout", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  DrawTitleImage library;
+  library.image.shader_cache = &GetOneFormatCache;
+  renderer.RequireAttach(library);
+  const auto logs_error = [&device](rex::xenos::VertexFormat format) {
+    std::array<kernel_xd3d::VertexElement, 2> elements = GetPositionElements();
+    elements[0].type = static_cast<rex::u32>(format);
+    rex::log::LogCaptureSink sink;
+    auto sink_guard = REX_LOGGER().AddSink(sink);
+    const rex::u64 last = sink.GetLatestSequence();
+    CHECK(device.GetShaderManager().CreateVertexDeclaration(
+              rex::memory::MappedPtr<const kernel_xd3d::VertexElement>::FromHost(
+                  elements.data())) != 0);
+    sink_guard.Reset();
+    std::vector<rex::log::CapturedMessage> messages;
+    sink.CopySince(last, messages);
+    return std::ranges::any_of(messages, [](const rex::log::CapturedMessage& message) {
+      return message.level == rex::log::Level::kError &&
+             message.text.contains("(32_32_FLOAT) is missing from vertex_formats");
+    });
+  };
+  CHECK_FALSE(logs_error(rex::xenos::VertexFormat::k_8_8_8_8));
+  CHECK(logs_error(rex::xenos::VertexFormat::k_32_32_FLOAT));
 }
 
 REX_TEST_CASE("an XD3D draw covers the target after its missing shader is added", "[gpu]") {

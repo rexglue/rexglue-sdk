@@ -24,6 +24,7 @@
 
 #include "gpu/xd3d/device_state.h"
 #include "xenos/shader/shader_container.h"
+#include "xenos/shader/vertex_fetch_code.h"
 
 namespace rex::gpu::xd3d {
 
@@ -248,6 +249,16 @@ u64 ShaderManager::Impl::AddElementDeclaration(
     if (stream >= kernel::xd3d::kStreamCount || GetElementFormat(type) == nri::Format::UNKNOWN) {
       REXGPU_WARN_FIRST(8, "vertex element type {:08X} on stream {} is not supported", type,
                         stream);
+      continue;
+    }
+    const u32 format = type & 0x3F;
+    if (input->decode_in_shader && layout.vertex_formats != 0 &&
+        ((layout.vertex_formats >> format) & 1) == 0) {
+      const fetch::VertexFormatInfo* info =
+          fetch::FindVertexFormatInfo(static_cast<xenos::VertexFormat>(format));
+      REXLOG_CAT_FIRST(::rex::log::gpu, ::rex::log::Level::kError, 16,
+                       "vertex format {} ({}) is missing from vertex_formats in the shader layout",
+                       format, info != nullptr ? info->name : "unknown");
       continue;
     }
     types[input->location] = GetUploadedElementType(type);

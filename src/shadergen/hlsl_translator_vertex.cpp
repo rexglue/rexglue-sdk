@@ -549,7 +549,10 @@ std::string BuildVertexInputDecoder() {
         raw += std::format("{} << {}u", word, 32 - shift - widths[i]);
       }
     }
-    cases += std::format("    case {}u:\n        raw = uint4({});\n", format, raw);
+    cases += std::format(
+        "#if !defined(REX_VERTEX_FORMATS) || defined(REX_VERTEX_FORMAT_{})\n"
+        "    case {}u:\n        raw = uint4({});\n",
+        format, format, raw);
     if (is_float) {
       if (widths[0] == 16) {
         cases += "        isHalf = true;\n";
@@ -564,7 +567,7 @@ std::string BuildVertexInputDecoder() {
         }
       }
     }
-    cases += "        break;\n";
+    cases += "        break;\n#endif\n";
   }
 
   return "static const uint3 rexNormConstants[33] =\n{\n" + constants + "};\n\n" +
