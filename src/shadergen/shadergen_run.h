@@ -45,6 +45,8 @@ struct ShaderRunOptions {
   std::vector<std::string> include_directories;
   /** The targets to compile for, or empty for every target. */
   std::vector<std::string> targets;
+  /** Builds no Metal libraries when the targets hold metal. */
+  bool skip_metal = false;
   std::string dxc_directory;
   /** The folder that keeps the translated HLSL during kBuild, or empty to keep none. */
   std::string emit_hlsl;

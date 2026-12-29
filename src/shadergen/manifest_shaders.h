@@ -38,6 +38,8 @@ struct ShaderBuildJob {
   std::filesystem::path layout;
   std::vector<std::filesystem::path> include_directories;
   std::vector<std::string> targets;
+  /** True when the targets hold metal and the system cannot build it. */
+  bool skip_metal = false;
   std::filesystem::path dxc_directory;
 };
 
@@ -64,6 +66,12 @@ struct ShaderBuildHooks {
    * targets hold metal.
    */
   std::function<rex::Result<std::string>(const ShaderBuildJob& job)> get_metal_version;
+  /** False on a system without the Metal compiler, where the step skips the metal target. */
+#ifdef __APPLE__
+  bool has_metal = true;
+#else
+  bool has_metal = false;
+#endif
   /** Translates and compiles the shaders and writes the cache file into `job.output`. */
   std::function<rex::Result<void>(const ShaderBuildJob& job, ShaderBuildReport& report)> build;
 };

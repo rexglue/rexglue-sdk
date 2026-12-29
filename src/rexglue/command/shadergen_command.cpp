@@ -62,6 +62,7 @@ rex::Result<void> BuildShaderCache(const ShaderBuildJob& job, ShaderBuildReport&
     options.include_directories.push_back(PathToGenericUTF8(directory));
   }
   options.targets = job.targets;
+  options.skip_metal = job.skip_metal;
   options.dxc_directory = PathToGenericUTF8(job.dxc_directory);
   return RunShadergen(ShaderRunMode::kBuild, options, Print, &report);
 }

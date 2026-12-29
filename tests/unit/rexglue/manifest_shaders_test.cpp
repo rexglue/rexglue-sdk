@@ -39,6 +39,7 @@ struct Project {
   std::string metal_version = "32023.921";
   int dxc_queries = 0;
   int metal_queries = 0;
+  bool has_metal = true;
   std::string tool_version = "0.11.0-dev";
   rex::u32 cache_format = 2;
   rex::u32 translator_revision = 1;
@@ -63,6 +64,7 @@ struct Project {
 
   ShaderBuildHooks Hooks() {
     ShaderBuildHooks hooks;
+    hooks.has_metal = has_metal;
     hooks.get_dxc_version = [this](const fs::path&) -> rex::Result<std::string> {
       ++dxc_queries;
       return dxc_version;
@@ -288,6 +290,38 @@ REX_TEST_CASE("The version of a compiler builds again only for the targets that 
   CHECK(project.builds == 6);
   REQUIRE(project.Run());
   CHECK(project.builds == 6);
+}
+
+REX_TEST_CASE("A system without the Metal compiler builds the other targets of a manifest",
+              "[rexglue][shadergen][manifest]") {
+  Project project;
+  project.has_metal = false;
+  project.config.targets = {"dxil", "metal"};
+  auto first = project.Run();
+  REQUIRE(first);
+  CHECK(first->built);
+  CHECK(project.last_job.skip_metal);
+  CHECK(project.last_job.targets == std::vector<std::string>{"dxil", "metal"});
+  CHECK(project.metal_queries == 0);
+  project.metal_version = "32024.1";
+  auto second = project.Run();
+  REQUIRE(second);
+  CHECK_FALSE(second->built);
+
+  // The stamp is the one of the manifest without the target.
+  project.config.targets = {"dxil"};
+  auto third = project.Run();
+  REQUIRE(third);
+  CHECK_FALSE(third->built);
+  CHECK(project.builds == 1);
+
+  project.config.targets = {"metal"};
+  auto fourth = project.Run();
+  REQUIRE(fourth);
+  CHECK(fourth->built);
+  CHECK(project.last_job.skip_metal);
+  CHECK(project.dxc_queries == 3);
+  CHECK(project.metal_queries == 0);
 }
 
 REX_TEST_CASE("A failed query for the Metal compiler is the error of the step",

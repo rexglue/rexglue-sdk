@@ -918,6 +918,9 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
       return rex::Err<void>(targets.error());
     }
     build_input.targets = std::move(*targets);
+    if (options.skip_metal) {
+      std::erase(build_input.targets, ShaderTarget::kMetal);
+    }
     for (const std::string& directory : options.include_directories) {
       build_input.include_directories.push_back(rex::string::to_path(directory));
     }

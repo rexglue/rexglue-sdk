@@ -144,8 +144,15 @@ rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::Shad
   if (!targets) {
     return rex::Err<ManifestShadersResult>(targets.error());
   }
-  const auto builds = [&targets](ShaderTarget target) {
-    return std::find(targets->begin(), targets->end(), target) != targets->end();
+  auto targets_of_system = *targets;
+  std::vector<std::string> target_names = job.targets;
+  if (!hooks.has_metal && std::erase(targets_of_system, ShaderTarget::kMetal) != 0) {
+    job.skip_metal = true;
+    std::erase(target_names, "metal");
+  }
+  const auto builds = [&targets_of_system](ShaderTarget target) {
+    return std::find(targets_of_system.begin(), targets_of_system.end(), target) !=
+           targets_of_system.end();
   };
   // The version of a compiler is part of the stamp only when a target runs it.
   std::string dxc_version;
@@ -170,7 +177,7 @@ rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::Shad
                                     std::format("translator revision {}", translator_revision),
                                     dxc_version,
                                     metal_version,
-                                    Join(job.targets)};
+                                    Join(target_names)};
   for (const fs::path& directory : job.include_directories) {
     flags.push_back(PathToGenericUTF8(directory));
   }
