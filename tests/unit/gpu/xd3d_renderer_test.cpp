@@ -4739,6 +4739,28 @@ REX_TEST_CASE("an XD3D draw follows a buffer header that the title changes in me
   CHECK(CountPixels(device, [&] { draw(full); }) == kTargetPixels);
 }
 
+REX_TEST_CASE("an XD3D draw reads the vertices that the title wrote after it set their address",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const TitleVertices vertices = BindTitleVertices(device);
+  const auto count_pixels = [&](const auto& positions) {
+    // The library of the test does not change the address, which the header has already.
+    device.GetBufferManager().OffsetResourceAddress(vertices.header, 0);
+    std::ranges::copy(positions, vertices.positions.begin());
+    return CountPixels(device, [&] { DrawStrip(device); });
+  };
+  constexpr std::array<rex::f32, kTargetStrip.size()> kNoArea{};
+  for (int frame = 0; frame < 3; ++frame) {
+    CAPTURE(frame);
+    CHECK(count_pixels(kTargetStrip) == kTargetPixels);
+    CHECK(count_pixels(kNoArea) == 0);
+  }
+}
+
 REX_TEST_CASE("each XD3D draw uses its own buffer when a title has thousands of them", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

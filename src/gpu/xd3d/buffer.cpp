@@ -22,6 +22,7 @@
 #include <vector>
 
 #include <rex/kernel/guest_memory.h>
+#include <rex/hash.h>
 #include <rex/kernel/memory_view.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
@@ -459,9 +460,20 @@ BufferRange UseBlock(HostDevice& host, FrameRing& frames, BufferManagerData& man
           .last_use = &range.last_use};
 }
 
+bool HasSameData(const BufferResource& first, const BufferResource& second) {
+  return first.data_address == second.data_address && first.size == second.size &&
+         first.is_index_buffer == second.is_index_buffer && first.encoding == second.encoding;
+}
+
+u64 HashBuffer(const kernel::GuestMemory& memory, const BufferResource& buffer) {
+  const auto data = memory.GetReadOnlySpan(buffer.data_address, buffer.size);
+  return data ? HashXXH3({reinterpret_cast<const u8*>(data->data()), data->size()}) : 0;
+}
+
+// With `preload`, the title set the address of the data, which it can write until the first draw.
 BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerData& manager_data,
                            const kernel::GuestMemory& memory, BufferResource* registered,
-                           u32 header) {
+                           u32 header, bool preload = false) {
   if (registered != nullptr) {
     if (registered->buffer == nullptr) {
       UploadBuffer(host, frames, memory, *registered, manager_data.dynamic_buffers[header]);
@@ -485,9 +497,11 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
     return UseBlock(host, frames, manager_data, memory, block->first, block->second, current);
   }
   std::unique_ptr<BufferResource>& entry = manager_data.title_buffers[header];
-  if (entry == nullptr || entry->data_address != current.data_address ||
-      entry->size != current.size || entry->is_index_buffer != current.is_index_buffer ||
-      entry->encoding != current.encoding) {
+  if (preload && entry != nullptr) {
+    entry->preloaded = true;
+    entry->preloaded_hash = 0;
+  }
+  if (entry == nullptr || !HasSameData(*entry, current)) {
     if (entry != nullptr) {
       DestroyBufferDeferred(frames, entry->buffer, entry->vertex_buffer_slot);
     }
@@ -498,6 +512,13 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
     entry->size = current.size;
     entry->is_index_buffer = current.is_index_buffer;
     entry->encoding = current.encoding;
+    if (preload) {
+      entry->preloaded = true;
+      entry->preloaded_hash = HashBuffer(memory, *entry);
+    }
+    UploadBuffer(host, frames, memory, *entry, manager_data.dynamic_buffers[header]);
+  } else if (!preload && std::exchange(entry->preloaded, false) &&
+             (entry->preloaded_hash == 0 || entry->preloaded_hash != HashBuffer(memory, *entry))) {
     UploadBuffer(host, frames, memory, *entry, manager_data.dynamic_buffers[header]);
   }
   return {.buffer = entry->buffer.get(),
@@ -919,7 +940,7 @@ void BufferManager::OffsetResourceAddress(u32 resource, u32 base_address) {
     return;
   }
   GetBufferRange(render.host, render.frames, *GetImpl().buffers, GetDevice().GetMemory(), nullptr,
-                 resource);
+                 resource, true);
   GetImpl().ResetRecentRanges();
 }
 

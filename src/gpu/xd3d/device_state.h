@@ -153,6 +153,8 @@ struct BufferResource : NonCopyable {
   bool is_index_buffer = false;
   BufferEncoding encoding;
   bool rewritten = false;
+  bool preloaded = false;  // no draw used the data since the title set its address
+  u64 preloaded_hash = 0;  // of the data at that time, 0 when it is not known
   NRIPtr<nri::Buffer> buffer;
   u32 vertex_buffer_slot = 0;  // Direct3D 12 raw view, 0 for none
   u64 last_use = 0;            // the last submit that reads the buffer, 0 for none
