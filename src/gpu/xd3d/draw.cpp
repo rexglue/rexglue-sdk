@@ -1174,7 +1174,6 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     }
     list->SetPipeline(*draws->pipeline);
     if (!is_bound()) {
-      // Vulkan allows both only after a pipeline that reads them.
       if (draws->pipeline_key.stencil_test) {
         list->SetStencilReference(state.stencil_reference);
       }

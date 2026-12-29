@@ -21,8 +21,8 @@
 #include <utility>
 #include <vector>
 
-#include <rex/kernel/guest_memory.h>
 #include <rex/hash.h>
+#include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
