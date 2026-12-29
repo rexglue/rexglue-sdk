@@ -307,7 +307,10 @@ void Device::DetachTitle() {
   originals_.fill(nullptr);
   missing_from_title_.fill(false);
   layout_ = {};
-  unread_ring_.store(0, std::memory_order_relaxed);
+  if (const u32 ring = unread_ring_.exchange(0, std::memory_order_relaxed);
+      ring != 0 && memory_ != nullptr) {
+    static_cast<void>(memory_->Free(ring));
+  }
   shader_cache_ = nullptr;
   device_address_.store(0, std::memory_order_relaxed);
   graphics_ = nullptr;

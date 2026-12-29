@@ -562,7 +562,7 @@ i32 RenderDevice::SetRingBufferParameters([[maybe_unused]] u32 parameters) {
 
 u32 RenderDevice::AllocateRingBuffer([[maybe_unused]] u32 argument1, [[maybe_unused]] u32 argument2,
                                      [[maybe_unused]] u32 argument3) {
-  return RewindRing();
+  return 0;
 }
 
 u32 RenderDevice::KickOff() {

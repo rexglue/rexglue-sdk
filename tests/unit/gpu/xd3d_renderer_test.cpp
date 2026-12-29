@@ -6444,6 +6444,17 @@ REX_TEST_CASE("the XD3D renderer gives the title a command ring that nothing rea
   ring[0] = ring[2] + 4;
   CHECK(device.KickOff() == start);
   CHECK(ring[0] == start);
+
+  const rex::Result<rex::u32> size =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(size);
+  REQUIRE(device.GetMemory().Store(*size, rex::be_u32(0x100000)));
+  CHECK(device.AllocateRingBuffer(0, *size, 0) == 0);
+
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  CHECK(view.TryTranslateVirtual<const rex::be_u32*>(start) != nullptr);
+  renderer.Detach();
+  CHECK(view.TryTranslateVirtual<const rex::be_u32*>(start) == nullptr);
 }
 
 REX_TEST_CASE("XD3D Present shows the back buffer and counts one swap", "[gpu]") {
