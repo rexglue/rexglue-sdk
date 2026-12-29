@@ -6241,6 +6241,30 @@ REX_TEST_CASE("an XD3D surface of the title shares the picture at its EDRAM base
   CHECK(texels.CountResolved(title, kRed, kWidth, kHeight) == kTargetPixels);
 }
 
+REX_TEST_CASE("an XD3D surface takes the picture of a pooled surface of the title", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  const rex::u32 title = AllocateTitleHeader(device);
+  WriteTitleSurface(device, title, 0, kWidth, kHeight);
+  const rex::u32 back_buffer = CreateSurfaceAt(device, 0, kWidth, kHeight);
+  ClearSurface(device, back_buffer, kRedClear);
+  ClearSurface(device, title, kGreenClear);
+
+  SECTION("the header gets another base") {
+    WriteTitleSurface(device, title, 100, kWidth, kHeight);
+    device.GetStateManager().SetRenderTarget(0, title);
+    CHECK(texels.CountResolved(back_buffer, kGreen, kWidth, kHeight) == kTargetPixels);
+  }
+  SECTION("the title destroys its surface") {
+    device.DestroyResource(title);
+    Swap(device);
+    CHECK(texels.CountResolved(back_buffer, kGreen, kWidth, kHeight) == kTargetPixels);
+  }
+}
+
 REX_TEST_CASE("an XD3D resolve applies the exponent bias of the surface", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

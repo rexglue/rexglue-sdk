@@ -74,7 +74,7 @@ struct TextureManagerData {
   std::vector<std::unique_ptr<HostTexture>> project_textures;
   std::vector<PooledTexture> pool;
   std::vector<HostTexture*> surfaces;  // every surface that the title created, pooled or not
-  u32 title_surface_count = 0;         // the surfaces with a header of the title
+  u32 title_surface_count = 0;         // the surfaces with title_surface
   u64 last_write_serial = 0;
   std::unordered_map<u64, u32> sampler_slots;
   std::vector<NRIPtr<nri::Descriptor>> samplers;
@@ -1612,7 +1612,6 @@ void TextureManager::Impl::Destroy(HostTexture& texture) {
     return;
   }
   if (pooled) {
-    textures->ResetTitleSurface(*holder);
     holder->title_address = 0;
     holder->resolve_exponent_scale = 1.0f;
     textures->pool.push_back({std::move(holder), 0});
@@ -3245,6 +3244,7 @@ HostTexture* TextureManager::Impl::CreateSurface(u32 title_surface, u32 width, u
   }
 
   if (released != nullptr) {
+    textures->ResetTitleSurface(*released);
     // The copy of the stencil selects a sample by the count of the title.
     if (IsDepth(host_format) && released->title_sample_count != surface.sample_count) {
       CopyPendingResolvesFrom(*released);
@@ -3559,8 +3559,10 @@ void TextureManager::OnDetachTitle() {
   if (!render.abandoned) {
     std::lock_guard lock(render.mutex);
     Impl& impl = GetImpl();
+    for (HostTexture* surface : impl.textures->surfaces) {
+      impl.textures->ResetTitleSurface(*surface);
+    }
     impl.textures->surfaces.clear();
-    impl.textures->title_surface_count = 0;
     impl.textures->textures_by_layout.clear();
     impl.textures->loads.clear();
     if (render.host.IsCreated()) {
