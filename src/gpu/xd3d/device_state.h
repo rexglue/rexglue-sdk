@@ -81,6 +81,8 @@ struct HostTextureBase : NonCopyable {
   bool volume = false;
   bool packed_mips = false;  // the levels of 16 texels or less share tiles
   bool from_title_header = false;
+  // The words of the header of a surface that the title built without CreateSurface.
+  std::optional<std::array<u32, 4>> title_surface;
   NRIPtr<nri::Texture> texture;
   NRIPtr<nri::Descriptor> view;
   NRIPtr<nri::Descriptor> linear_view;  // the values after the gamma curve, null without one
@@ -133,6 +135,11 @@ class HostTexture : public HostTextureBase {
  public:
   std::unique_ptr<HostTexture> first_slice;  // the first slice of a volume, for a 2D fetch
 };
+
+// True when the title owns the header.
+inline bool IsTitleHeader(const HostTexture& texture) {
+  return texture.from_title_header || texture.title_surface.has_value();
+}
 
 // How the bytes of a guest buffer become host data.
 struct BufferEncoding {
@@ -602,6 +609,9 @@ struct TextureManager::Impl {
   // The color surface with the picture that the target starts with, null when the target has the
   // newest one. With a base of the title, it is a surface at the base, else a released surface.
   HostTexture* FindContentSource(const HostTexture& target) const;
+  // Lets a render target that the title sets start with a later picture at its EDRAM base. Only
+  // for surfaces with a header of the title, which it makes to share the base.
+  void ShareTitleContent(u32 address) const;
   void CopyPendingResolvesFrom(HostTexture& source);
   // The caller removed the surface from the registry and from the pool.
   void DestroyReleasedSurface(HostTexture& surface);
@@ -664,6 +674,10 @@ struct TextureManager::Impl {
   // texels are read. A call for a header that another thread loads waits for that load. Null after
   // CancelLoad.
   HostTexture* LoadTexture(u32 address, std::unique_lock<RendererMutex>& lock);
+  // Creates a surface with the header at `title_surface`, or with a new header when it is 0.
+  HostTexture* CreateSurface(u32 title_surface, u32 width, u32 height, u32 format, u32 multisample,
+                             std::optional<u32> edram_base, i32 exponent_bias);
+  HostTexture* CreateTitleSurface(u32 address);
   // Null for a header whose texture has to be created with the mutex.
   std::shared_ptr<TitleLoad> StartLoad(u32 address, const xenos::TextureFetch& fetch) const;
   // Creates the texture of a ready load, unless another thread did or the header has one.

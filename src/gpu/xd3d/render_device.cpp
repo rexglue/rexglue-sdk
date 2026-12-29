@@ -590,7 +590,7 @@ u32 RenderDevice::AddResourceReference(u32 resource) {
   Impl& impl = GetImpl();
   std::unique_lock lock(impl.mutex);
   const HostTexture* texture = impl.FindTexture(resource);
-  const bool known = (texture != nullptr && !texture->from_title_header) ||
+  const bool known = (texture != nullptr && !IsTitleHeader(*texture)) ||
                      impl.FindBuffer(resource) || impl.FindShader(resource) ||
                      impl.FindDeclaration(resource);
   if (!known) {
@@ -607,7 +607,7 @@ u32 RenderDevice::ReleaseResource(u32 resource) {
   Impl& impl = GetImpl();
   std::unique_lock lock(impl.mutex);
   HostTexture* texture = impl.FindTexture(resource);
-  const bool known = (texture != nullptr && !texture->from_title_header) ||
+  const bool known = (texture != nullptr && !IsTitleHeader(*texture)) ||
                      impl.FindBuffer(resource) || impl.FindShader(resource) ||
                      impl.FindDeclaration(resource);
   if (!known) {
@@ -634,7 +634,7 @@ void RenderDevice::DestroyResource(u32 resource) {
   std::unique_lock lock(impl.mutex);
   GetTextureManager().GetImpl().CancelLoad(resource);
   HostTexture* texture = impl.FindTexture(resource);
-  const bool mirror = texture != nullptr && texture->from_title_header;
+  const bool mirror = texture != nullptr && IsTitleHeader(*texture);
   const bool known = texture != nullptr || impl.FindBuffer(resource) || impl.FindShader(resource) ||
                      impl.FindDeclaration(resource);
   if (known) {

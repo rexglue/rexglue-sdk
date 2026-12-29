@@ -150,6 +150,7 @@ constexpr u32 kDefaultMipPacking = 2;
 
 constexpr u32 kSizeWidthShift = 18;
 constexpr u32 kSizeHeightShift = 3;
+constexpr u32 kSizeHeightMask = 0x7FFF;
 constexpr u32 kLevelShift = 28;
 constexpr u32 kLayerShift = 22;
 constexpr u32 kLayerMask = 0x3F;
@@ -1398,6 +1399,17 @@ u32 GetLockOffset(u32 title_format, const LevelLayout& layout, u32 left, u32 top
   return front * layout.slice_pitch + top * layout.row_pitch + ((left * texel_bits) >> 3);
 }
 
+// None for an address without the header of a render target.
+std::optional<std::array<u32, 4>> LoadTitleSurface(const kernel::GuestMemory& memory, u32 address) {
+  const auto header = memory.Load<kernel::xd3d::SurfaceHeader>(address);
+  if (!header ||
+      (header->resource.common & (kResourceTypeMask | kLevelSurfaceFlag)) != kTypeSurface) {
+    return std::nullopt;
+  }
+  return std::array<u32, 4>{header->surface_info, header->depth_info, header->size_bits,
+                            header->format};
+}
+
 void FillSurfaceHeader(kernel::xd3d::SurfaceHeader& header, u32 width, u32 height, u32 format) {
   header.size_bits = ((width - 1) << kSizeWidthShift) | ((height - 1) << kSizeHeightShift);
   header.format = format;
@@ -1601,7 +1613,8 @@ void TextureManager::Impl::Destroy(HostTexture& texture) {
 }
 
 void TextureManager::Impl::ReleaseSurface(HostTexture& surface) const {
-  if (!surface.surface || IsLevelSurface(surface) || std::exchange(surface.released, true)) {
+  if (!surface.surface || IsLevelSurface(surface) || std::exchange(surface.released, true) ||
+      surface.title_surface) {
     return;
   }
   owner.GetRenderDevice()
@@ -1632,6 +1645,10 @@ HostTexture* TextureManager::Impl::FindReleasedSurface(const HostTexture& wanted
   };
   HostTexture* result = nullptr;
   for (HostTexture* surface : textures->surfaces) {
+    // A surface in the pool has no header, and the title owns the header of its own surface.
+    if ((surface->title_surface || wanted.title_surface) && surface->title_address != 0) {
+      continue;
+    }
     if (surface->texture != nullptr && HasSamePlace(*surface, wanted) &&
         surface->title_width == wanted.title_width &&
         surface->title_height == wanted.title_height &&
@@ -1659,6 +1676,18 @@ HostTexture* TextureManager::Impl::FindContentSource(const HostTexture& target) 
     }
   }
   return result;
+}
+
+void TextureManager::Impl::ShareTitleContent(u32 address) const {
+  HostTexture* const target = address != 0 ? owner.GetHostTexture(address) : nullptr;
+  if (target == nullptr || !target->edram_base || target->takes_content) {
+    return;
+  }
+  const HostTexture* const source = FindContentSource(*target);
+  if (source != nullptr && (source->title_surface || target->title_surface)) {
+    target->takes_content = true;
+    owner.GetRenderDevice().GetImpl().texture_generation.fetch_add(1, std::memory_order_relaxed);
+  }
 }
 
 void TextureManager::Impl::CopyPendingResolvesFrom(HostTexture& source) {
@@ -2688,6 +2717,14 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
       }
       return GetHostTexture(header->surface_info);
     }
+    if (texture->title_surface) {
+      if (LoadTitleSurface(GetDevice().GetMemory(), address) == texture->title_surface) {
+        return texture;
+      }
+      GetRenderDevice().GetStateManager().GetImpl().UnbindTexture(*texture, true);
+      impl.Destroy(*texture);
+      return GetHostTexture(address);
+    }
     if (!texture->from_title_header ||
         impl.ChangeTitleHeader(
             *texture,
@@ -2718,7 +2755,28 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
     return created;
   }
 
+  if (HostTexture* const surface = impl.CreateTitleSurface(address)) {
+    return surface;
+  }
   return impl.LoadTexture(address, lock);
+}
+
+HostTexture* TextureManager::Impl::CreateTitleSurface(u32 address) {
+  const auto words = LoadTitleSurface(owner.GetDevice().GetMemory(), address);
+  if (!words) {
+    return nullptr;
+  }
+  const auto [surface_info, depth_info, size_bits, format] = *words;
+  const u32 width = (size_bits >> kSizeWidthShift) + 1;
+  const u32 height = ((size_bits >> kSizeHeightShift) & kSizeHeightMask) + 1;
+  constexpr u32 kUnusedBits = 32 - kExponentBiasShift - kExponentBiasBits;
+  bool bgra = false;
+  const i32 exponent_bias =
+      IsDepth(GetHostFormat(format, bgra))
+          ? 0
+          : static_cast<i32>(depth_info << kUnusedBits) >> (32 - kExponentBiasBits);
+  return CreateSurface(address, width, height, format, (surface_info >> kMultisampleShift) & 3,
+                       depth_info & kEdramBaseMask, exponent_bias);
 }
 
 HostTexture* TextureManager::CreateHostTexture(std::string_view name, const HostTextureInfo& info) {
@@ -3093,43 +3151,16 @@ u32 TextureManager::CreateTexture(u32 width, u32 height, u32 depth, u32 levels, 
   return address;
 }
 
-u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisample,
-                                  u32 parameters) {
-  auto& render = GetRenderDevice().GetImpl();
-  if (width == 0 || height == 0) {
-    return 0;
-  }
-  // Can run a function of the title, called without the lock.
-  const u32 tiles = GetSurfaceSize(width, height, format, multisample);
-  std::lock_guard lock(render.mutex);
-  if (!render.IsAttached()) {
-    return 0;
-  }
-  Impl& impl = GetImpl();
+HostTexture* TextureManager::Impl::CreateSurface(u32 title_surface, u32 width, u32 height,
+                                                 u32 format, u32 multisample,
+                                                 std::optional<u32> edram_base, i32 exponent_bias) {
+  auto& render = owner.GetRenderDevice().GetImpl();
   bool bgra = false;
   const HostFormat base_format = GetHostFormat(format, bgra);
   if (base_format == HostFormat::kUnknown || IsBlockCompressed(base_format)) {
-    REXGPU_WARN_ONCE(impl.textures->unsupported_formats, format & kFormatMask,
+    REXGPU_WARN_ONCE(textures->unsupported_formats, format & kFormatMask,
                      "surface format {} (0x{:08X}) is not supported", format & kFormatMask, format);
-    return 0;
-  }
-  std::optional<u32> edram_base;
-  i32 exponent_bias = 0;
-  // The base, the hierarchical Z base and the color exponent bias of the title.
-  const be_u32* values =
-      parameters != 0
-          ? GetDevice().GetMemory().GetView().TryTranslateVirtual<const be_u32*>(parameters)
-          : nullptr;
-  if (values != nullptr) {
-    edram_base = values[0] & kEdramBaseMask;
-    exponent_bias = IsDepth(base_format) ? 0 : static_cast<i32>(u32{values[2]});
-    if (exponent_bias != 0) {
-      REXGPU_WARN_FIRST(
-          4,
-          "A {}x{} surface has the exponent bias {}, and draws to it do not apply the "
-          "bias",
-          width, height, exponent_bias);
-    }
+    return nullptr;
   }
   TitleSurfaceInfo surface{.is_texture = false,
                            .address = 0,
@@ -3141,16 +3172,16 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
                            .edram_base = edram_base,
                            .exponent_bias = exponent_bias,
                            .resolve_source = nullptr};
-  GetRenderDevice().GetPresentManager().GetImpl().EnsureFrameSize();
-  Vec2 scale = GetSurfaceScale(surface);
+  owner.GetRenderDevice().GetPresentManager().GetImpl().EnsureFrameSize();
+  Vec2 scale = owner.GetSurfaceScale(surface);
   LimitScale(width, height, render.host.GetMaxTextureSize(), scale.x, scale.y);
-  const HostFormat host_format = GetAllowedHostFormat(GetSurfaceFormat(surface), base_format);
+  const HostFormat host_format = GetAllowedHostFormat(owner.GetSurfaceFormat(surface), base_format);
 
   auto texture = std::make_unique<HostTexture>();
   texture->info.width = GetScaledSize(width, scale.x);
   texture->info.height = GetScaledSize(height, scale.y);
-  texture->info.sample_count =
-      SupportedSampleCount(GetSurfaceSampleCount(surface), render.host.GetSupportedSampleCounts());
+  texture->info.sample_count = SupportedSampleCount(owner.GetSurfaceSampleCount(surface),
+                                                    render.host.GetSupportedSampleCounts());
   texture->info.format = host_format;
   texture->info.render_target = !IsDepth(host_format);
   texture->info.title_width = width;
@@ -3168,9 +3199,16 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
   texture->scale_decided = true;
   texture->surface = true;
 
-  HostTexture* const released = impl.FindReleasedSurface(*texture);
+  if (title_surface != 0) {
+    texture->title_surface = LoadTitleSurface(owner.GetDevice().GetMemory(), title_surface);
+  }
+
+  const auto title_words = texture->title_surface;
+  HostTexture* const released = FindReleasedSurface(*texture);
   u32 address = released != nullptr ? released->title_address : 0;
-  if (address != 0) {
+  if (title_surface != 0) {
+    address = title_surface;
+  } else if (address != 0) {
     render.CancelDestroy(address);
     render.ResetResourceHeader(address, sizeof(kernel::xd3d::SurfaceHeader), kTypeSurface);
   } else {
@@ -3183,18 +3221,20 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
     if (!render.host.IsLost()) {
       REXGPU_ERROR("Creating a surface of {} by {} with {} samples failed", texture->info.width,
                    texture->info.height, texture->info.sample_count);
-      render.FreeGuestMemory(address);
+      if (title_surface == 0) {
+        render.FreeGuestMemory(address);
+      }
       created = false;
     }
   }
   if (!created) {
-    return 0;
+    return nullptr;
   }
 
   if (released != nullptr) {
     // The copy of the stencil selects a sample by the count of the title.
     if (IsDepth(host_format) && released->title_sample_count != surface.sample_count) {
-      impl.CopyPendingResolvesFrom(*released);
+      CopyPendingResolvesFrom(*released);
     }
     released->released = false;
     released->exponent_bias = exponent_bias;
@@ -3203,39 +3243,73 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
     texture.reset();
     if (released->title_address == 0) {
       const auto pooled = std::ranges::find_if(
-          impl.textures->pool, [released](const TextureManagerData::PooledTexture& entry) {
+          textures->pool, [released](const TextureManagerData::PooledTexture& entry) {
             return entry.texture.get() == released;
           });
       texture = std::move(pooled->texture);
-      impl.textures->pool.erase(pooled);
+      textures->pool.erase(pooled);
     }
   } else {
-    impl.textures->surfaces.push_back(texture.get());
+    textures->surfaces.push_back(texture.get());
   }
   HostTexture& result = released != nullptr ? *released : *texture;
   result.title_address = address;
-  HostTexture* const content_source = impl.FindContentSource(result);
+  result.title_surface = title_words;
+  HostTexture* const content_source = FindContentSource(result);
   if (released != nullptr && content_source != nullptr) {
-    impl.CopyPendingResolvesFrom(result);
+    CopyPendingResolvesFrom(result);
   }
   result.content_source = content_source;
   result.content_serial = content_source != nullptr ? content_source->write_serial : 0;
   result.takes_content = content_source != nullptr ||
                          (released == nullptr && result.edram_base && !IsDepth(result.info.format));
 
+  if (texture != nullptr) {
+    render.AddTexture(address, std::move(texture));
+  }
+  owner.GetRenderDevice().GetStateManager().GetImpl().targets_dirty = true;
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+  return &result;
+}
+
+u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisample,
+                                  u32 parameters) {
+  auto& render = GetRenderDevice().GetImpl();
+  if (width == 0 || height == 0) {
+    return 0;
+  }
+  // Can run a function of the title, called without the lock.
+  const u32 tiles = GetSurfaceSize(width, height, format, multisample);
+  std::lock_guard lock(render.mutex);
+  if (!render.IsAttached()) {
+    return 0;
+  }
+  std::optional<u32> edram_base;
+  i32 exponent_bias = 0;
+  // The base, the hierarchical Z base and the color exponent bias of the title.
+  const be_u32* values =
+      parameters != 0
+          ? GetDevice().GetMemory().GetView().TryTranslateVirtual<const be_u32*>(parameters)
+          : nullptr;
+  if (values != nullptr) {
+    edram_base = values[0] & kEdramBaseMask;
+    bool bgra = false;
+    exponent_bias = IsDepth(GetHostFormat(format, bgra)) ? 0 : static_cast<i32>(u32{values[2]});
+  }
+  const HostTexture* const created =
+      GetImpl().CreateSurface(0, width, height, format, multisample, edram_base, exponent_bias);
+  if (created == nullptr) {
+    return 0;
+  }
+  const u32 address = created->title_address;
   const kernel::MemoryView view = GetDevice().GetMemory().GetView();
   auto* header = view.TranslateVirtual<kernel::xd3d::SurfaceHeader*>(address);
   FillSurfaceHeader(*header, width, height, format);
   header->surface_info = (multisample & 3) << kMultisampleShift;
   header->size = tiles * kEdramTileBytes;
   header->depth_info =
-      surface.edram_base.value_or(0) |
+      edram_base.value_or(0) |
       ((static_cast<u32>(exponent_bias) << kExponentBiasShift) & kExponentBiasMask);
-  if (texture != nullptr) {
-    render.AddTexture(address, std::move(texture));
-  }
-  GetRenderDevice().GetStateManager().GetImpl().targets_dirty = true;
-  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
   return address;
 }
 

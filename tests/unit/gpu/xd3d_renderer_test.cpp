@@ -6168,6 +6168,70 @@ REX_TEST_CASE("an XD3D surface at a base takes the picture that is drawn after i
   CHECK(texels.CountResolved(other, kNoColor, kWidth, kHeight) == kTargetPixels);
 }
 
+REX_TEST_CASE("XD3D draws to a surface that the title built in its own memory", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  const rex::u32 surface = AllocateTitleHeader(device);
+  WriteTitleSurface(device, surface, 0, kWidth, kHeight);
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const auto* header =
+      device.GetMemory().GetView().TranslateVirtual<const kernel_xd3d::SurfaceHeader*>(surface);
+
+  ClearSurface(device, surface, kGreenClear);
+  CHECK(texels.CountResolved(surface, kGreen, kWidth, kHeight) == kTargetPixels);
+
+  SECTION("a surface of the renderer at the same place takes the picture") {
+    CHECK(texels.CountResolved(CreateSurfaceAt(device, 0, kWidth, kHeight), kGreen, kWidth,
+                               kHeight) == kTargetPixels);
+  }
+  SECTION("a header with another size makes another surface") {
+    WriteTitleSurface(device, surface, 0, kWidth, 2 * kHeight);
+    xd3d::HostTexture* changed = textures.GetHostTexture(surface);
+    REQUIRE(changed);
+    CHECK(textures.GetTextureInfo(*changed).height == 2 * kHeight);
+    ClearSurface(device, surface, kGreenClear);
+    CHECK(texels.CountResolved(surface, kGreen, kWidth, 2 * kHeight) == 2 * kTargetPixels);
+  }
+  SECTION("a destroyed surface is not the next surface of the renderer") {
+    device.DestroyResource(surface);
+    CHECK(header->resource.reference_count == 1);
+    CHECK(CreateSurfaceAt(device, 0, kWidth, kHeight) != surface);
+    Swap(device);
+    CHECK(textures.GetHostTexture(surface) != nullptr);
+  }
+  SECTION("a header that is no surface any more has no texture") {
+    WriteTitleSurface(device, surface, 0, kWidth, kHeight);
+    device.GetMemory()
+        .GetView()
+        .TranslateVirtual<kernel_xd3d::SurfaceHeader*>(surface)
+        ->resource.common = 1;
+    CHECK(textures.GetHostTexture(surface) == nullptr);
+  }
+}
+
+REX_TEST_CASE("an XD3D surface of the title shares the picture at its EDRAM base in each frame",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  const rex::u32 title = AllocateTitleHeader(device);
+  WriteTitleSurface(device, title, 0, kWidth, kHeight);
+  const rex::u32 back_buffer = CreateSurfaceAt(device, 0, kWidth, kHeight);
+  for (int frame = 0; frame < 2; ++frame) {
+    CAPTURE(frame);
+    ClearSurface(device, back_buffer, kRedClear);
+    ClearSurface(device, title, kGreenClear);
+    CHECK(texels.CountResolved(back_buffer, kGreen, kWidth, kHeight) == kTargetPixels);
+    ClearSurface(device, back_buffer, kRedClear);
+    CHECK(texels.CountResolved(title, kRed, kWidth, kHeight) == kTargetPixels);
+  }
+}
+
 REX_TEST_CASE("an XD3D surface with other samples does not take the memory of a released one",
               "[gpu]") {
   xd3d::RenderDevice device;

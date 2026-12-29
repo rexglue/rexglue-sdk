@@ -493,6 +493,7 @@ void StateManager::SetRenderTarget(u32 index, u32 surface) {
   }
   Impl& impl = GetImpl();
   impl.SetTargetAddress(impl.targets[index], surface);
+  GetRenderDevice().GetTextureManager().GetImpl().ShareTitleContent(surface);
   if (index == 0) {
     impl.SetDefaultViewport();
   }
