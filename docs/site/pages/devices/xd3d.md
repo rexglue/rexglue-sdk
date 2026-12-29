@@ -123,6 +123,7 @@ An override can call the function of its base class to keep the original behavio
 | Choose the resolution of a frame | `TextureManager::ComputeRenderSize` |
 | Change the resolution of one surface | `TextureManager::GetSurfaceScale` |
 | Change the multisampling of one surface | `TextureManager::GetSurfaceSampleCount`. Give a color surface and its depth surface the same count, because a draw leaves out a depth surface with another count. |
+| Smooth the edges of an alpha test, such as those of leaves, with samples that you added | `DrawManager::Draw`. Set `draw.state.alpha_to_coverage` for a draw that has an alpha test, does not blend and does not write alpha, then call the function of the base class. |
 | Change the host format of a surface | `TextureManager::GetSurfaceFormat` |
 | Apply a setting of your own that these functions read | `TextureManager::RefreshSurfaces` |
 | Use another texture in place of a texture of the game | `TextureManager::GetHostTexture` |

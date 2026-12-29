@@ -3674,7 +3674,7 @@ REX_TEST_CASE("an XD3D blend over a target with two alpha bits keeps the larger 
   CHECK(blend.source == BlendFactor::kSrcAlpha);
 }
 
-REX_TEST_CASE("alpha to coverage replaces the alpha test of samples that a project adds", "[gpu]") {
+REX_TEST_CASE("XD3D keeps the alpha test of the title with samples that a project adds", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);
   const DrawTitleImage library;
@@ -3707,7 +3707,10 @@ REX_TEST_CASE("alpha to coverage replaces the alpha test of samples that a proje
   const rex::u32 added_samples = CreateSurfaceOf(device, kWidth, kHeight);
   states.SetRenderTarget(0, added_samples);
   REQUIRE(GetInfo(device, added_samples).sample_count == 4);
-  CHECK(states.GetDrawState().alpha_to_coverage);
+  CHECK_FALSE(states.GetDrawState().alpha_to_coverage);
+  depth.z_write_enable = 0;
+  registers->depth_control = depth.value;
+  CHECK(states.GetDrawState().depth_function == rex::xenos::CompareFunction::kGreaterEqual);
 }
 
 REX_TEST_CASE("the XD3D draw state does not depend on the primitive type of the last draw",

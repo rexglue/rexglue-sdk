@@ -943,18 +943,7 @@ DrawCallState StateManager::Impl::GetDrawState(const RenderTargets& found,
     REXGPU_WARN_FIRST(1, "Alpha to mask is not supported, the draws cover all samples");
   }
 
-  const bool cutout =
-      draw.alpha_test && (draw.alpha_function == xenos::CompareFunction::kGreater ||
-                          draw.alpha_function == xenos::CompareFunction::kGreaterEqual);
   draw.alpha_to_coverage = false;
-  if (target != nullptr && target->info.sample_count > target->title_sample_count &&
-      draw.depth_test && !draw.blend[0].enable &&
-      draw.depth_function == xenos::CompareFunction::kGreaterEqual && cutout) {
-    draw.alpha_to_coverage = draw.depth_write && (draw.blend[0].write_mask & 8) == 0;
-    if (!draw.depth_write) {
-      draw.depth_function = xenos::CompareFunction::kEqual;
-    }
-  }
 
   xenos::reg::PA_CL_CLIP_CNTL clip{};
   clip.value = registers->clip_control;
