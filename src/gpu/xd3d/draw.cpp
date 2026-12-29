@@ -772,6 +772,19 @@ bool HasEqualState(const DrawCallState& first, const DrawCallState& second) {
          (first.clip_plane_mask == 0 || first.clip_planes == second.clip_planes);
 }
 
+bool ReadsBlendConstants(const PipelineKey& key) {
+  const auto is_constant = [](nri::BlendFactor factor) {
+    return factor == nri::BlendFactor::CONSTANT_COLOR ||
+           factor == nri::BlendFactor::ONE_MINUS_CONSTANT_COLOR ||
+           factor == nri::BlendFactor::CONSTANT_ALPHA ||
+           factor == nri::BlendFactor::ONE_MINUS_CONSTANT_ALPHA;
+  };
+  return std::ranges::any_of(key.blend, [&](const BlendKey& blend) {
+    return is_constant(blend.source) || is_constant(blend.destination) ||
+           is_constant(blend.source_alpha) || is_constant(blend.destination_alpha);
+  });
+}
+
 u64 UpdateStateSerial(DrawManagerData& draws, const DrawCallState& state,
                       const RenderTargets& targets, const RecordedState::Values& values) {
   RecordedState& recorded = draws.recorded;
@@ -1161,9 +1174,14 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     }
     list->SetPipeline(*draws->pipeline);
     if (!is_bound()) {
-      list->SetStencilReference(state.stencil_reference);
-      list->SetBlendConstants({state.blend_factor[0], state.blend_factor[1], state.blend_factor[2],
-                               state.blend_factor[3]});
+      // Vulkan allows both only after a pipeline that reads them.
+      if (draws->pipeline_key.stencil_test) {
+        list->SetStencilReference(state.stencil_reference);
+      }
+      if (ReadsBlendConstants(draws->pipeline_key)) {
+        list->SetBlendConstants({state.blend_factor[0], state.blend_factor[1],
+                                 state.blend_factor[2], state.blend_factor[3]});
+      }
     }
     if (!BindConstants(*list, draw.guest_constants)) {
       return false;
