@@ -182,7 +182,8 @@ MetalOutput RunMetal(const MetalTool& tool, const MetalRequest& request,
     return RunProcess(tool.compiler, compile, timeout);
   };
   ProcessResult compiled = compile_with(request.precompiled);
-  if (!request.precompiled.empty() && !Succeeded(compiled)) {
+  if (!request.precompiled.empty() && compiled.started && !compiled.timed_out &&
+      !compiled.crashed && compiled.status != 0) {
     compiled = compile_with({});
   }
   output.diagnostics = DescribeFailure("the Metal compiler", compiled, timeout);
