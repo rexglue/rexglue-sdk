@@ -493,7 +493,7 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
   const u64 generation = rs.texture_generation.load(std::memory_order_relaxed);
   if (derived.declaration == nullptr || derived.declaration_address != states.declaration ||
       derived.declaration_generation != generation) {
-    derived.declaration = rs.FindDeclaration(states.declaration);
+    derived.declaration = rs.FindAnyDeclaration(states.declaration);
     derived.declaration_address = states.declaration;
     derived.declaration_generation = generation;
   }

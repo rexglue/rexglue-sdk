@@ -1793,6 +1793,40 @@ void ClearToGray(xd3d::RenderDevice& device) {
   device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFFA0A0A0, 1.0, 0, 0);
 }
 
+rex::u32 AllocateTitleHeader(xd3d::RenderDevice& device) {
+  const rex::Result<rex::u32> address =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(address);
+  return *address;
+}
+
+// Writes the header of a declaration as XGSetVertexDeclaration does.
+void WriteTitleDeclaration(xd3d::RenderDevice& device, rex::u32 address,
+                           const kernel_xd3d::VertexElement& element) {
+  constexpr rex::u32 kDeclarationType = 0x100005;
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  auto* words = view.TranslateVirtual<rex::be_u32*>(address);
+  words[0] = kDeclarationType;
+  words[1] = 1;
+  words[6] = 1;
+  std::memcpy(&words[13], &element, sizeof(element));
+}
+
+// Writes the header of a render target as XGSetSurfaceHeader does.
+void WriteTitleSurface(xd3d::RenderDevice& device, rex::u32 address, rex::u32 base, rex::u32 width,
+                       rex::u32 height) {
+  constexpr rex::u32 kSurfaceType = 4;
+  auto* header =
+      device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::SurfaceHeader*>(address);
+  *header = {};
+  header->resource.common = kSurfaceType;
+  header->resource.reference_count = 1;
+  header->surface_info = width;
+  header->depth_info = base;
+  header->size_bits = ((width - 1) << 18) | ((height - 1) << 3);
+  header->format = kColorFormat;
+}
+
 constexpr rex::u32 kLockCountStep = 0x100;
 constexpr rex::u32 kRingBufferOffset = 0x30;
 
@@ -11113,6 +11147,50 @@ REX_TEST_CASE("XD3D draws of one frame use the vertex declaration that the title
           states.SetVertexDeclaration(first);
           DrawStrip(device);
         }) == 2 * kTargetPixels + kTargetPixels / 2);
+}
+
+REX_TEST_CASE("XD3D draws read a vertex declaration that the title built in its own memory",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  constexpr rex::u32 kPositionSize = 2 * sizeof(rex::be_f32);
+  std::array<rex::be_f32, 16> positions{};
+  for (size_t i = 0; i < 4; ++i) {
+    for (size_t axis = 0; axis < 2; ++axis) {
+      positions[4 * i + axis] = kTargetStrip[2 * i + axis];
+      positions[4 * i + 2 + axis] = kLeftStrip[2 * i + axis];
+    }
+  }
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  const rex::u32 vertices = buffers.CreateVertexBuffer(sizeof(positions), 0, 0);
+  REQUIRE(vertices != 0);
+  std::ranges::copy(positions, device.GetMemory().GetView().TranslateVirtual<rex::be_f32*>(
+                                   buffers.LockVertexBuffer(vertices, 0, 0, 0)));
+  buffers.UnlockVertexBuffer(vertices);
+  xd3d::StateManager& states = device.GetStateManager();
+  states.SetStreamSource(0, vertices, 0, 2 * kPositionSize, 0);
+
+  kernel_xd3d::VertexElement element{
+      .stream = 0,
+      .offset = kPositionSize,
+      .type = static_cast<rex::u32>(rex::xenos::VertexFormat::k_32_32_FLOAT),
+      .method = 0,
+      .usage = 0,
+      .usage_index = 0,
+      .padding = 0};
+  const rex::u32 declaration = AllocateTitleHeader(device);
+  WriteTitleDeclaration(device, declaration, element);
+  states.SetVertexDeclaration(declaration);
+  CHECK(CountPixels(device, [&] { DrawStrip(device); }) == kTargetPixels / 2);
+
+  // The title loads another declaration to the same memory.
+  element.offset = 0;
+  WriteTitleDeclaration(device, declaration, element);
+  states.SetVertexDeclaration(declaration);
+  CHECK(CountPixels(device, [&] { DrawStrip(device); }) == kTargetPixels);
 }
 
 REX_TEST_CASE("XD3D draws of one frame fill the shared constants again only after a change",

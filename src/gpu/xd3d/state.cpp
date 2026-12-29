@@ -610,6 +610,7 @@ void StateManager::SetVertexDeclaration(u32 declaration) {
   std::lock_guard lock(device.mutex);
   if (device.IsRunning()) {
     GetImpl().declaration = declaration;
+    GetRenderDevice().GetShaderManager().GetImpl().ReadTitleDeclaration(declaration);
   }
 }
 

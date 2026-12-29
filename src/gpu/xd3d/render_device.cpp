@@ -149,6 +149,11 @@ VertexDeclarationResource* RenderDevice::Impl::FindDeclaration(u32 address) cons
   return FindResource(mutex, declarations, address);
 }
 
+VertexDeclarationResource* RenderDevice::Impl::FindAnyDeclaration(u32 address) const {
+  VertexDeclarationResource* const declaration = FindDeclaration(address);
+  return declaration != nullptr ? declaration : FindResource(mutex, title_declarations, address);
+}
+
 u32 RenderDevice::Impl::AllocateGuestMemory(u32 size, u32 alignment) {
   std::lock_guard lock(heap_mutex);
   if (heap == nullptr) {
@@ -737,6 +742,7 @@ Result<void> RenderDevice::OnAttachTitle() {
     {
       std::unique_lock registry_lock(impl.registry_mutex);
       impl.declarations.clear();
+      impl.title_declarations.clear();
     }
     impl.destroy_queue.clear();
     impl.open_events.clear();
@@ -764,6 +770,7 @@ void RenderDevice::OnDetachTitle() {
   {
     std::unique_lock registry_lock(impl.registry_mutex);
     impl.declarations.clear();
+    impl.title_declarations.clear();
   }
   impl.destroy_queue.clear();
   impl.aligned_allocations.clear();
