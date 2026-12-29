@@ -47,10 +47,6 @@ struct DrawArguments {
 };
 
 struct DrawManagerData {
-  u64 list_number = 0;
-  u64 texture_generation = 0;
-  u64 transition_count = 0;
-  std::array<HostTexture*, kernel::xd3d::kTextureCount> prepared_textures{};
   // The key and pipeline of the last draw, null for none.
   PipelineKey pipeline_key;
   const nri::Pipeline* pipeline = nullptr;
@@ -346,13 +342,6 @@ DrawManager::Impl::Impl(DrawManager& owner)
 void DrawManager::Impl::MarkAllDirty() {
   constants_dirty = true;
   ResetPreparedTextures();
-}
-
-void DrawManager::Impl::ResetPreparedTextures() const {
-  if (draws != nullptr) {
-    draws->texture_generation = 0;
-    draws->prepared_textures = {};
-  }
 }
 
 // A host pass takes no gap between its color targets.
@@ -676,10 +665,6 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
       return false;
     }
     list_number = rs.frames.GetListNumber();
-    if (list_number != draws->list_number) {
-      draws->list_number = list_number;
-      draws->texture_generation = 0;
-    }
 
     if (!states.IsCurrent(targets)) {
       targets = FindDrawTargets();
@@ -699,26 +684,6 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
         shaders.IsCachedShader(state.vertex_shader) &&
         (state.pixel_shader == 0 || shaders.IsCachedShader(state.pixel_shader))) {
       break;
-    }
-
-    std::array<HostTexture*, kernel::xd3d::kTextureCount> sampled{};
-    for (u32 i = 0; i < kernel::xd3d::kTextureCount; ++i) {
-      sampled[i] = states.GetTexture(i);
-    }
-    if (draws->texture_generation != rs.texture_generation.load(std::memory_order_relaxed) ||
-        draws->transition_count != list->GetTransitionCount() ||
-        draws->prepared_textures != sampled) {
-      for (u32 i = 0; i < kernel::xd3d::kTextureCount; ++i) {
-        if (sampled[i] != nullptr) {
-          HostTexture& source = *textures.GetSampleSource(*sampled[i], states.GetTextureFormat(i));
-          textures.PrepareForSampling(source);
-          // A clear that waits for its pass leaves the texture in the layout of a target.
-          list->Transition(source.texture.get(), source.state, kStateShaderRead);
-        }
-      }
-      draws->prepared_textures = sampled;
-      draws->texture_generation = rs.texture_generation.load(std::memory_order_relaxed);
-      draws->transition_count = list->GetTransitionCount();
     }
 
     const bool clip = shaders.UsesClipPlanes(state, primitive, draw.topology);

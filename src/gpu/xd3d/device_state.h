@@ -548,7 +548,7 @@ struct TextureManager::Impl {
   // the texture. `sampled` receives the prepared texture.
   u32 GetTextureSlot(HostTexture& texture, TextureDimension dimension, bool linear = false,
                      std::optional<u32> title_format = std::nullopt,
-                     const HostTexture** sampled = nullptr);
+                     HostTexture** sampled = nullptr);
   // Returns the slot of a view with the stored channels of a color texture, without the swizzle and
   // the signs of its title format.
   u32 GetStoredSlot(HostTexture& texture) const;
@@ -664,6 +664,20 @@ struct RenderTargets {
   }
 };
 
+// The texture, format and mip limits of a slot, which a draw compares as words.
+struct TextureSlotBinding {
+  static constexpr u16 kProjectTexture = 1;
+  static constexpr u16 kTitleFormat = 2;
+  static constexpr u16 kMinMipLevel = 4;
+  static constexpr u16 kMaxMipLevel = 8;
+  const HostTexture* texture = nullptr;
+  u32 format = 0;
+  u16 flags = 0;
+  u8 min_mip_level = 0;
+  u8 max_mip_level = 0;
+};
+static_assert(std::has_unique_object_representations_v<TextureSlotBinding>);
+
 struct StateManager::Impl {
   explicit Impl(StateManager& owner);
   StateManager& owner;
@@ -714,6 +728,9 @@ struct StateManager::Impl {
   std::optional<u32> GetTextureFormat(u32 slot) const {
     return project_textures[slot] != nullptr ? project_formats[slot] : title_formats[slot];
   }
+  std::array<TextureSlotBinding, kernel::xd3d::kTextureCount> slot_bindings{};
+  // Call after each change of the texture, the format or the mip limits of a slot.
+  void UpdateSlotBinding(u32 slot);
   // After a change of a slot. A draw selects the source of a pending resolve by the format of the
   // slot.
   void UpdateTextureGeneration(u32 slot, const HostTexture* previous_texture,

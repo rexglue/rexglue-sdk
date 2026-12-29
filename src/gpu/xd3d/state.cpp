@@ -204,6 +204,7 @@ void StateManager::Impl::UnbindTexture(HostTexture& texture, bool keep_bindings)
     if (!keep_bindings && texture.title_address != 0 && textures[i] == texture.title_address) {
       textures[i] = 0;
     }
+    UpdateSlotBinding(i);
   }
   if (texture.title_address != 0) {
     for (u32& target : targets) {
@@ -254,6 +255,25 @@ bool StateManager::Impl::HasStreamData(u32 stream) const {
          u32{fetch[1]} == header->size - last.offset;
 }
 
+void StateManager::Impl::UpdateSlotBinding(u32 slot) {
+  const std::optional<u32> format = GetTextureFormat(slot);
+  const std::optional<u32> min_level = min_mip_levels[slot];
+  const std::optional<u32> max_level = max_mip_levels[slot];
+  // A fetch constant has 4 bits for a level, so all limits from 255 up have one effect.
+  const auto to_byte = [](std::optional<u32> level) {
+    return static_cast<u8>(std::min(level.value_or(0), u32{0xFF}));
+  };
+  const u32 flags = (project_textures[slot] != nullptr ? TextureSlotBinding::kProjectTexture : 0u) |
+                    (format ? TextureSlotBinding::kTitleFormat : 0u) |
+                    (min_level ? TextureSlotBinding::kMinMipLevel : 0u) |
+                    (max_level ? TextureSlotBinding::kMaxMipLevel : 0u);
+  slot_bindings[slot] = {.texture = GetTexture(slot),
+                         .format = format.value_or(0),
+                         .flags = static_cast<u16>(flags),
+                         .min_mip_level = to_byte(min_level),
+                         .max_mip_level = to_byte(max_level)};
+}
+
 void StateManager::Impl::UpdateTextureGeneration(u32 slot, const HostTexture* previous_texture,
                                                  std::optional<u32> previous_format) const {
   const HostTexture* texture = GetTexture(slot);
@@ -279,6 +299,7 @@ void StateManager::SetHostTexture(u32 sampler, HostTexture* texture) {
   const std::optional<u32> previous_format = impl.GetTextureFormat(sampler);
   impl.project_textures[sampler] = texture;
   impl.project_formats[sampler] = texture != nullptr ? texture->title_format : 0;
+  impl.UpdateSlotBinding(sampler);
   impl.UpdateTextureGeneration(sampler, previous_texture, previous_format);
 }
 
@@ -361,8 +382,10 @@ void StateManager::SetSamplerState(u32 sampler, kernel::xd3d::SamplerStateType s
       Impl& self = GetImpl();
       if (state == kernel::xd3d::SamplerStateType::kMinMipLevel) {
         self.min_mip_levels[sampler] = value;
+        self.UpdateSlotBinding(sampler);
       } else if (state == kernel::xd3d::SamplerStateType::kMaxMipLevel) {
         self.max_mip_levels[sampler] = value;
+        self.UpdateSlotBinding(sampler);
       }
     }
   }
@@ -603,11 +626,13 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
   impl.textures[sampler] = texture;
   impl.project_textures[sampler] = nullptr;
   if (texture == 0) {
+    impl.UpdateSlotBinding(sampler);
     impl.UpdateTextureGeneration(sampler, previous_texture, previous_format);
     return;
   }
   impl.title_textures[sampler] = render_device.GetTextureManager().GetHostTexture(texture);
   impl.title_formats[sampler] = std::nullopt;
+  impl.UpdateSlotBinding(sampler);
   kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
   if (constants == nullptr) {
     return;
@@ -628,6 +653,7 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
       HasTitleAddress(*host_texture, texture)) {
     impl.title_formats[sampler] =
         render_device.GetTextureManager().GetImpl().ReadHeaderFormat(*host_texture, *header);
+    impl.UpdateSlotBinding(sampler);
   }
   impl.UpdateTextureGeneration(sampler, previous_texture, previous_format);
   if (host_texture != nullptr &&
@@ -953,6 +979,9 @@ Result<void> StateManager::OnAttachTitle() {
   impl.viewport_dirty = true;
   impl.streams_dirty = true;
   impl.scissor_enable = false;
+  for (u32 slot = 0; slot < kernel::xd3d::kTextureCount; ++slot) {
+    impl.UpdateSlotBinding(slot);
+  }
   return Ok();
 }
 
@@ -965,6 +994,9 @@ void StateManager::OnDetachTitle() {
   Impl& impl = GetImpl();
   impl.title_textures = {};
   impl.project_textures = {};
+  for (u32 slot = 0; slot < kernel::xd3d::kTextureCount; ++slot) {
+    impl.UpdateSlotBinding(slot);
+  }
 }
 
 }  // namespace rex::gpu::xd3d

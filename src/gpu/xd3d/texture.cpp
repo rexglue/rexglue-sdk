@@ -1811,7 +1811,7 @@ HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture,
 
 u32 TextureManager::Impl::GetTextureSlot(HostTexture& texture, TextureDimension dimension,
                                          bool linear, std::optional<u32> title_format,
-                                         const HostTexture** sampled) {
+                                         HostTexture** sampled) {
   HostTexture* used = &texture;
   if (HostTexture* other =
           texture.dimension_textures[static_cast<size_t>(dimension) % kViewCount]) {
@@ -2669,6 +2669,7 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
           states.textures[slot] == address) {
         states.title_textures[slot] = created;
         states.title_formats[slot] = title_format;
+        states.UpdateSlotBinding(slot);
       }
     }
     return created;
