@@ -6288,6 +6288,25 @@ REX_TEST_CASE("XD3D keeps a surface of the title that it sets again before the s
   CHECK(texels.CountResolved(title, kGreen, kWidth, kHeight) == kTargetPixels);
 }
 
+REX_TEST_CASE("XD3D keeps a texture whose header replaces a destroyed surface before the swap",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const rex::u32 title = AllocateTitleHeader(device);
+  WriteTitleSurface(device, title, 0, kWidth, kHeight);
+  ClearSurface(device, title, kRedClear);
+  device.DestroyResource(title);
+
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  *view.TranslateVirtual<kernel_xd3d::TextureHeader*>(title) =
+      *view.TranslateVirtual<const kernel_xd3d::TextureHeader*>(CreateColorTexture(device));
+  device.GetStateManager().SetTexture(0, title, 0);
+  Swap(device);
+  CHECK(device.GetStateManager().GetTexture(0) == title);
+}
+
 REX_TEST_CASE("an XD3D resolve applies the exponent bias of the surface", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

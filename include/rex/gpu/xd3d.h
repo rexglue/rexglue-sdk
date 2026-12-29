@@ -235,8 +235,9 @@ struct ResolveCopy {
 /** A pipeline that the project expects. */
 struct PipelineRequest {
   DrawCallState state{};
-  u32 declaration = 0; /**< The address of the vertex declaration, not used with elements. */
-  /** The elements of a vertex declaration that the title has not created yet. */
+  /** The address that CreateVertexDeclaration returned, not used with elements. */
+  u32 declaration = 0;
+  /** The elements of a vertex declaration that the title builds itself or has not created yet. */
   std::span<const kernel::xd3d::VertexElement> elements{};
   std::array<u32, kernel::xd3d::kStreamCount> strides{};
   std::array<HostFormat, kernel::xd3d::kRenderTargetCount> render_target_formats{};
@@ -820,6 +821,10 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
    * pixel shader changed. The result is used until the next such change. A slot that reads the
    * fetch constant rounds the LOD bias to 1/32 and limits it to the range from -16 to 15.97. The
    * function cannot call a draw function.
+   *
+   * min_lod is 0 for a texture with a base address and the mip filter kBaseMap. When the function
+   * selects another mip filter and leaves min_lod at 0, the renderer uses the lowest level of the
+   * title. A 2D fetch with a filter of its own needs the mip filter and the levels of the title.
    */
   virtual void OverrideSamplerState(u32 slot, SamplerState& sampler);
   /**

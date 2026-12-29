@@ -1703,6 +1703,9 @@ void TextureManager::Impl::ShareTitleContent(u32 address) const {
 }
 
 void TextureManager::Impl::CancelSurfaceDestroy(u32 address) const {
+  if (textures->title_surface_count == 0) {
+    return;
+  }
   auto& render = owner.GetRenderDevice().GetImpl();
   HostTexture* const surface = address != 0 ? render.FindTexture(address) : nullptr;
   if (surface != nullptr && surface->title_surface && std::exchange(surface->released, false)) {
@@ -2744,6 +2747,7 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
       }
       GetRenderDevice().GetStateManager().GetImpl().UnbindTexture(*texture, true);
       impl.Destroy(*texture);
+      render.CancelDestroy(address);
       return GetHostTexture(address);
     }
     if (!texture->from_title_header ||
@@ -2759,6 +2763,7 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
     }
     states.UnbindTexture(*texture, true);
     impl.Destroy(*texture);
+    render.CancelDestroy(address);
     HostTexture* created = GetHostTexture(address);
     std::optional<u32> title_format;
     if (created != nullptr && HasTitleAddress(*created, address)) {
