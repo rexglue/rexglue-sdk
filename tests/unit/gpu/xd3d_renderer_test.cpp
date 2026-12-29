@@ -259,6 +259,7 @@ class DrawShaders {
     constexpr rex::u64 kSecondLevelTexelHash = 10;
     constexpr rex::u64 kCopyTexelHash = 11;
     constexpr rex::u64 kLastFaceHash = 12;
+    constexpr rex::u64 kIndexedVertexHash = 13;
     const rex::test::TempFolder work{"rex_xd3d_shaders_"};
     rexglue::cli::BuildInput input;
     input.layout = layout_;
@@ -266,14 +267,26 @@ class DrawShaders {
                             : rexglue::cli::ShaderTarget::kSPIRV};
     input.work_directory = work.path;
 
-    std::string vertex_text =
+    std::string declarations =
         rex::xenos::RenderGeometryShader(layout_, GeometryShaderType::kClipPlane);
-    vertex_text.erase(vertex_text.rfind("#include"));
-    vertex_text += R"(
+    declarations.erase(declarations.rfind("#include"));
+    const std::string vertex_text = declarations + R"(
 rexGeometryInput main([[vk::location(0)]] uint2 position : POSITION0)
 {
     rexGeometryInput output = (rexGeometryInput)0;
     output.position = float4(asfloat(position), VERTEX_DEPTH, 1.0);
+    output.position.xy += g_HalfPixelOffset * output.position.w;
+    return output;
+}
+)";
+    const std::string indexed_vertex_text = declarations + R"(
+rexGeometryInput main([[vk::location(0)]] uint2 position : POSITION0,
+                      [[vk::location(5)]] uint expectedIndex : TEXCOORD0,
+                      uint vertexIndex : SV_VertexID)
+{
+    rexGeometryInput output = (rexGeometryInput)0;
+    const bool isExpected = int(vertexIndex) + g_VertexIndexOffset == asint(expectedIndex);
+    output.position = float4(asfloat(position), isExpected ? 0.0 : 2.0, 1.0);
     output.position.xy += g_HalfPixelOffset * output.position.w;
     return output;
 }
@@ -381,6 +394,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
          .name = "far_vertex",
          .type = ShaderContainerType::kVertex,
          .text = "#define VERTEX_DEPTH 2.0\n" + vertex_text},
+        {.hash = kIndexedVertexHash,
+         .name = "indexed_vertex",
+         .type = ShaderContainerType::kVertex,
+         .text = indexed_vertex_text},
         {.hash = kFullscreenVertexHash,
          .name = "fullscreen_vertex",
          .type = ShaderContainerType::kVertex,
@@ -456,6 +473,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
       } else {
         (shader.hash == kVertexHash             ? vertex_
          : shader.hash == kFarVertexHash        ? far_vertex_
+         : shader.hash == kIndexedVertexHash    ? indexed_vertex_
          : shader.hash == kFullscreenVertexHash ? fullscreen_vertex_
          : shader.hash == kPixelHash            ? pixel_
          : shader.hash == kBlueTexelHash        ? blue_texel_
@@ -517,6 +535,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
   xd3d::ShaderBytecode GetFarVertexShader() const {
     return {.d3d12 = far_vertex_.dxil, .vulkan = far_vertex_.spirv};
   }
+  /** Places a vertex behind the far plane when TEXCOORD0 does not hold its vertex index. */
+  xd3d::ShaderBytecode GetIndexedVertexShader() const {
+    return {.d3d12 = indexed_vertex_.dxil, .vulkan = indexed_vertex_.spirv};
+  }
   /** Covers the target of a full screen pass with one triangle. */
   xd3d::ShaderBytecode GetFullscreenVertexShader() const {
     return {.d3d12 = fullscreen_vertex_.dxil, .vulkan = fullscreen_vertex_.spirv};
@@ -566,6 +588,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
   std::unique_ptr<const rex::xenos::ShaderCache> cache_;
   rexglue::cli::CompiledShader vertex_;
   rexglue::cli::CompiledShader far_vertex_;
+  rexglue::cli::CompiledShader indexed_vertex_;
   rexglue::cli::CompiledShader pixel_;
   rexglue::cli::CompiledShader negative_texel_;
   rexglue::cli::CompiledShader blue_texel_;
@@ -616,22 +639,27 @@ const rex::xenos::ShaderCache& GetOtherLayoutCache() {
   return *kCache;
 }
 
-// The entries of the draw shaders, where one shader of the title reads texture 0 by the fetch
-// constant method.
-std::vector<rex::xenos::ShaderCacheEntry> CreateFetchConstantEntries(bool vertex) {
+// The entries of the draw shaders with a change in the entry of one shader of the title.
+template <typename Change>
+std::vector<rex::xenos::ShaderCacheEntry> CreateChangedEntries(bool vertex, const Change& change) {
   const auto source = GetDrawShaderCache().GetEntries();
   std::vector<rex::xenos::ShaderCacheEntry> entries(source.begin(), source.end());
   const rex::Result<rex::u64> hash = rex::xenos::GetShaderHash(GetTitleShaderContainer(vertex));
   REQUIRE(hash);
   const auto shader = std::ranges::find(entries, *hash, &rex::xenos::ShaderCacheEntry::hash);
   REQUIRE(shader != entries.end());
-  shader->fetch_constant_textures = 1;
+  change(*shader);
   return entries;
+}
+
+// A shader of the title that reads texture 0 by the fetch constant method.
+void ReadFetchConstant(rex::xenos::ShaderCacheEntry& entry) {
+  entry.fetch_constant_textures = 1;
 }
 
 const rex::xenos::ShaderCache& GetFetchConstantCache() {
   static const std::vector<rex::xenos::ShaderCacheEntry> kEntries =
-      CreateFetchConstantEntries(false);
+      CreateChangedEntries(false, ReadFetchConstant);
   static const auto kCache =
       GetDrawShaders().CreateCache(kEntries, GetDrawShaderCache().GetLayout().inputs);
   return *kCache;
@@ -639,7 +667,16 @@ const rex::xenos::ShaderCache& GetFetchConstantCache() {
 
 const rex::xenos::ShaderCache& GetVertexFetchConstantCache() {
   static const std::vector<rex::xenos::ShaderCacheEntry> kEntries =
-      CreateFetchConstantEntries(true);
+      CreateChangedEntries(true, ReadFetchConstant);
+  static const auto kCache =
+      GetDrawShaders().CreateCache(kEntries, GetDrawShaderCache().GetLayout().inputs);
+  return *kCache;
+}
+
+// The vertex shader of the title reads the vertex buffer of location 0.
+const rex::xenos::ShaderCache& GetVertexBufferInputCache() {
+  static const std::vector<rex::xenos::ShaderCacheEntry> kEntries = CreateChangedEntries(
+      true, [](rex::xenos::ShaderCacheEntry& entry) { entry.vertex_buffer_inputs = 1; });
   static const auto kCache =
       GetDrawShaders().CreateCache(kEntries, GetDrawShaderCache().GetLayout().inputs);
   return *kCache;
@@ -1254,13 +1291,13 @@ void WriteTitleIndices(xd3d::RenderDevice& device, rex::u32 header_address, rex:
 }
 
 // As WriteTitleIndices, for vertices.
-template <size_t Count>
+template <typename Word, size_t Count>
 void WriteTitleVertices(xd3d::RenderDevice& device, rex::u32 header_address, rex::u32 data,
-                        const std::array<rex::be_f32, Count>& vertices) {
+                        const std::array<Word, Count>& vertices) {
   constexpr rex::u32 kVertexBufferType = 1;
   constexpr rex::u32 kVertexFetchType = 3;
   const rex::kernel::MemoryView view = device.GetMemory().GetView();
-  std::ranges::copy(vertices, view.TranslateVirtual<rex::be_f32*>(data));
+  std::ranges::copy(vertices, view.TranslateVirtual<Word*>(data));
   auto* header = view.TranslateVirtual<kernel_xd3d::BufferHeader*>(header_address);
   header->resource.common = kVertexBufferType;
   header->address = data | kVertexFetchType;
@@ -9182,4 +9219,313 @@ REX_TEST_CASE("an XD3D draw reads the indices at one address in the width of its
   const rex::u64 triangle = pixels.front();
   CHECK(triangle != 0);
   CHECK(pixels == std::vector<rex::u64>{triangle, 0, 2 * triangle, 0, 2 * triangle});
+}
+
+REX_TEST_CASE("XD3D draws read two streams at the vertex index of the title", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  constexpr rex::u32 kIndexStream = 3;
+  const std::array<kernel_xd3d::VertexElement, 3> elements{
+      {{.stream = 0,
+        .offset = 0,
+        .type = static_cast<rex::u32>(rex::xenos::VertexFormat::k_32_32_FLOAT),
+        .method = 0,
+        .usage = static_cast<rex::u8>(rex::xenos::ShaderUsage::kPosition),
+        .usage_index = 0,
+        .padding = 0},
+       {.stream = kIndexStream,
+        .offset = 0,
+        .type = static_cast<rex::u32>(rex::xenos::VertexFormat::k_32),
+        .method = 0,
+        .usage = static_cast<rex::u8>(rex::xenos::ShaderUsage::kTexCoord),
+        .usage_index = 0,
+        .padding = 0},
+       {.stream = 0xFF,
+        .offset = 0,
+        .type = 0,
+        .method = 0,
+        .usage = 0,
+        .usage_index = 0,
+        .padding = 0}}};
+  xd3d::ShaderManager& shaders = device.GetShaderManager();
+  const rex::u32 declaration = shaders.CreateVertexDeclaration(
+      rex::memory::MappedPtr<const kernel_xd3d::VertexElement>::FromHost(elements.data()));
+  const rex::u32 vertex_shader = shaders.CreateHostShader(
+      rex::xenos::ShaderType::kVertex, GetDrawShaders().GetIndexedVertexShader());
+  REQUIRE(declaration != 0);
+  REQUIRE(vertex_shader != 0);
+  xd3d::StateManager& states = device.GetStateManager();
+  states.SetVertexDeclaration(declaration);
+  states.SetVertexShader(vertex_shader);
+
+  struct Streams {
+    std::array<rex::u32, 2> offsets;
+    std::array<rex::u32, 2> strides;
+    rex::i32 base_vertex;
+    rex::u32 first_index;
+  };
+  // A base vertex moves the streams by equal or different numbers of whole vertices from the start
+  // of their buffer. The last one is below the start for index 0.
+  constexpr std::array<Streams, 4> kStreams{
+      {{.offsets = {8, 16}, .strides = {12, 24}, .base_vertex = 5, .first_index = 0},
+       {.offsets = {8, 40}, .strides = {12, 24}, .base_vertex = 5, .first_index = 0},
+       {.offsets = {120, 248}, .strides = {12, 24}, .base_vertex = -5, .first_index = 0},
+       {.offsets = {120, 248}, .strides = {12, 24}, .base_vertex = -11, .first_index = 11}}};
+  constexpr auto kStripType = static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleStrip);
+  FrameCounts counts(device);
+  std::vector<rex::u64> expected;
+  for (const Streams& streams : kStreams) {
+    const rex::i32 first_vertex = static_cast<rex::i32>(streams.first_index) + streams.base_vertex;
+    std::array<rex::be_u32, 128> words{};
+    std::array<rex::be_u16, 4> indices16{};
+    std::array<rex::be_u32, 4> indices32{};
+    for (rex::u32 i = 0; i < 4; ++i) {
+      const rex::i32 vertex = first_vertex + static_cast<rex::i32>(i);
+      const auto find_word = [&streams, vertex](size_t stream) {
+        const rex::i64 offset =
+            rex::i64{streams.offsets[stream]} + rex::i64{vertex} * streams.strides[stream];
+        return static_cast<size_t>(offset) / sizeof(rex::be_u32);
+      };
+      const size_t corner = size_t{i} * 2;
+      words[find_word(0)] = std::bit_cast<rex::u32>(kTargetStrip[corner]);
+      words[find_word(0) + 1] = std::bit_cast<rex::u32>(kTargetStrip[corner + 1]);
+      words[find_word(1)] = static_cast<rex::u32>(vertex);
+      indices16[i] = static_cast<rex::u16>(streams.first_index + i);
+      indices32[i] = streams.first_index + i;
+    }
+    const rex::Result<rex::u32> header =
+        device.GetMemory().Allocate(0x2000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+    REQUIRE(header);
+    const rex::u32 data = *header + kVertexDataOffset;
+    WriteTitleVertices(device, *header, data, words);
+    REQUIRE(device.GetBufferManager().TrackPhysicalMemory(data, 0x1000));
+    states.SetStreamSource(0, *header, streams.offsets[0], streams.strides[0], 0);
+    states.SetStreamSource(kIndexStream, *header, streams.offsets[1], streams.strides[1], 0);
+
+    for (const rex::u32 indices : {CreateIndices(device, kTitleIndex16, indices16),
+                                   CreateIndices(device, kTitleIndex32, indices32)}) {
+      states.SetIndices(indices);
+      counts.Count([&] {
+        device.GetDrawManager().DrawIndexedVertices(kStripType, streams.base_vertex, 0, 4);
+      });
+      expected.push_back(kTargetPixels);
+    }
+    if (first_vertex >= 0) {
+      counts.Count([&] {
+        device.GetDrawManager().DrawVertices(kStripType, static_cast<rex::u32>(first_vertex), 4);
+      });
+      expected.push_back(kTargetPixels);
+    }
+  }
+  CHECK(counts.Wait() == expected);
+}
+
+REX_TEST_CASE("XD3D draws follow a shader that reads a vertex buffer", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  DrawTitleImage library;
+  library.image.shader_cache = &GetVertexBufferInputCache;
+  // The upper half of the last word is the element offset and the lower half the stride, in words.
+  const rex::u32 stride_offset = GetConstantOffset("g_VertexElements") + 3 * 4;
+  rex::u32 stride = 0;
+  device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
+    stride = ReadConstant<rex::u32>(constants, stride_offset);
+  };
+  const auto draw = [&] {
+    stride = 0;
+    DrawStrip(device);
+    return stride;
+  };
+  xd3d::StateManager& states = device.GetStateManager();
+
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  BindTargetStrip(device);
+  rex::be_u32 host_vertex = 0;
+  states.GetVertexShader(rex::memory::MappedPtr<rex::be_u32>::FromHost(&host_vertex));
+  const rex::u32 title_vertex = CreateTitleShader(device, GetTitleShaderContainer(true), true);
+  CHECK(draw() == 0);
+  states.SetVertexShader(title_vertex);
+  CHECK(draw() == 2);
+  CHECK(draw() == 2);
+  states.SetVertexShader(host_vertex);
+  CHECK(draw() == 0);
+  states.SetVertexShader(title_vertex);
+  CHECK(draw() == 2);
+  renderer.Detach();
+
+  // The shader of the next title has the same hash and reads no vertex buffer.
+  const DrawTitleImage next;
+  renderer.RequireAttach(next);
+  PrepareDraws(device);
+  BindTargetStrip(device);
+  states.SetVertexShader(CreateTitleShader(device, GetTitleShaderContainer(true), true));
+  CHECK(draw() == 0);
+}
+
+REX_TEST_CASE(
+    "XD3D draws that differ in one member of their pipeline state have different pipelines",
+    "[gpu]") {
+  using rex::xenos::BlendFactor;
+  using rex::xenos::BlendOp;
+  using rex::xenos::CompareFunction;
+  using rex::xenos::StencilOp;
+  using State = xd3d::DrawCallState;
+  using Change = void (*)(State&);
+  const std::vector<Change> changes{
+      [](State& state) { state.blend[0].enable = false; },
+      [](State& state) { state.blend[0].source = BlendFactor::kOne; },
+      [](State& state) { state.blend[0].destination = BlendFactor::kOne; },
+      [](State& state) { state.blend[0].op = BlendOp::kSubtract; },
+      [](State& state) { state.blend[0].source_alpha = BlendFactor::kZero; },
+      [](State& state) { state.blend[0].destination_alpha = BlendFactor::kOne; },
+      [](State& state) { state.blend[0].op_alpha = BlendOp::kSubtract; },
+      [](State& state) { state.blend[0].write_mask = 7; },
+      [](State& state) { state.depth_test = false; },
+      [](State& state) { state.depth_write = true; },
+      [](State& state) { state.depth_function = CompareFunction::kAlways; },
+      [](State& state) { state.stencil_test = false; },
+      [](State& state) { state.stencil_front.function = CompareFunction::kAlways; },
+      [](State& state) { state.stencil_front.fail = StencilOp::kReplace; },
+      [](State& state) { state.stencil_front.depth_fail = StencilOp::kReplace; },
+      [](State& state) { state.stencil_front.pass = StencilOp::kReplace; },
+      [](State& state) { state.stencil_back.function = CompareFunction::kAlways; },
+      [](State& state) { state.stencil_back.fail = StencilOp::kReplace; },
+      [](State& state) { state.stencil_back.depth_fail = StencilOp::kReplace; },
+      [](State& state) { state.stencil_back.pass = StencilOp::kReplace; },
+      [](State& state) { state.stencil_read_mask = 0x0F; },
+      [](State& state) { state.stencil_write_mask = 0x0F; },
+      [](State& state) { state.cull_front = true; },
+      [](State& state) { state.cull_back = true; },
+      [](State& state) { state.front_clockwise = true; },
+      [](State& state) { state.wireframe = true; },
+      [](State& state) { state.depth_clamp = true; },
+      [](State& state) { state.depth_bias = 0.25f; },
+      [](State& state) { state.depth_bias_slope = 1.0f; },
+      [](State& state) { state.alpha_test = true; },
+      [](State& state) { state.alpha_to_coverage = true; }};
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  Change change = nullptr;
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    State& state = draw.state;
+    state.blend[0] = {.enable = true,
+                      .source = BlendFactor::kSrcAlpha,
+                      .destination = BlendFactor::kOneMinusSrcAlpha,
+                      .op = BlendOp::kAdd,
+                      .source_alpha = BlendFactor::kOne,
+                      .destination_alpha = BlendFactor::kZero,
+                      .op_alpha = BlendOp::kAdd,
+                      .write_mask = 0xF};
+    state.stencil_test = true;
+    state.stencil_front = {.function = CompareFunction::kEqual,
+                           .fail = StencilOp::kKeep,
+                           .depth_fail = StencilOp::kKeep,
+                           .pass = StencilOp::kKeep};
+    state.stencil_back = state.stencil_front;
+    state.stencil_read_mask = 0xFF;
+    state.stencil_write_mask = 0xFF;
+    state.front_clockwise = false;
+    if (change != nullptr) {
+      change(state);
+    }
+    device.draw_manager->DrawBase(draw);
+  };
+
+  for (const Change next : changes) {
+    change = nullptr;
+    DrawWholeTarget(device);
+    change = next;
+    DrawWholeTarget(device);
+  }
+  renderer.Detach();
+  CHECK(CountListedPipelines() == changes.size() + 1);
+}
+
+REX_TEST_CASE("the XD3D draw state without a target and shaders has no viewport and no hashes",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const xd3d::DrawCallState bound = states.GetDrawState();
+  CHECK(bound.vertex_shader != 0);
+  CHECK(bound.pixel_shader != 0);
+  CHECK(bound.viewport.width > 0.0f);
+
+  states.SetVertexShader(0);
+  states.SetPixelShader(0);
+  states.SetRenderTarget(0, 0);
+  const xd3d::DrawCallState unbound = states.GetDrawState();
+  CHECK(unbound.vertex_shader == 0);
+  CHECK(unbound.pixel_shader == 0);
+  CHECK_FALSE(unbound.alpha_to_coverage);
+  CHECK(unbound.viewport.width == 0.0f);
+  CHECK(unbound.viewport.height == 0.0f);
+  CHECK(unbound.viewport.scissor_right == 0);
+  CHECK(unbound.viewport.scissor_bottom == 0);
+}
+
+REX_TEST_CASE("XD3D draws of one frame use the clip plane that the title sets", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  // The last plane is near the end of the shared constants.
+  constexpr rex::u32 kLastPlane = kernel_xd3d::kClipPlaneCount - 1;
+  FrameCounts counts(device);
+  SetOnlyClipPlane(device, kLastPlane, {0.0f, 0.0f, 0.0f, 1.0f});
+  counts.DrawOnce();
+  SetOnlyClipPlane(device, kLastPlane, {0.0f, 0.0f, 0.0f, -1.0f});
+  counts.DrawTwice();
+  SetOnlyClipPlane(device, kLastPlane, {0.0f, 0.0f, 0.0f, 1.0f});
+  counts.DrawTwice();
+  CHECK(counts.Wait() == std::vector<rex::u64>{kTargetPixels, 0, 2 * kTargetPixels});
+}
+
+REX_TEST_CASE("the XD3D renderer returns the type of a resource on each thread", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  rex::be_u32 vertex_shader = 0;
+  rex::be_u32 pixel_shader = 0;
+  states.GetVertexShader(rex::memory::MappedPtr<rex::be_u32>::FromHost(&vertex_shader));
+  states.GetPixelShader(rex::memory::MappedPtr<rex::be_u32>::FromHost(&pixel_shader));
+  const std::array<rex::u32, 7> resources{
+      device.GetBufferManager().CreateVertexBuffer(0x100, 0, 0),
+      device.GetBufferManager().CreateIndexBuffer(0x100, 0, kTitleIndex16, 0),
+      CreateColorTexture(device),
+      states.GetRenderTarget(0),
+      states.GetVertexDeclaration(),
+      vertex_shader,
+      pixel_shader};
+  const auto get_types = [&device, &resources] {
+    std::array<rex::u32, 7> types{};
+    std::ranges::transform(resources, types.begin(), [&device](rex::u32 resource) {
+      return device.GetResourceType(resource);
+    });
+    return types;
+  };
+  constexpr std::array<rex::u32, 7> kTypes{1, 2, 3, 4, 5, 6, 7};
+  const TitleTexture texture = CreateLargeTexture(device, rex::u8{160});
+  std::future<xd3d::HostTexture*> load = StartTextureLoad(device, texture.address);
+  CHECK(get_types() == kTypes);
+  CHECK(std::async(std::launch::async, get_types).get() == kTypes);
+  CHECK(load.get() != nullptr);
+  CHECK(device.GetResourceType(texture.address) == 3);
+
+  renderer.Detach();
+  CHECK(get_types() == std::array<rex::u32, 7>{});
 }
