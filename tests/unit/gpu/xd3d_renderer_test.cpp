@@ -8787,6 +8787,34 @@ void ChangeFetchConstant(xd3d::RenderDevice& device, rex::u32 slot, const Change
   std::ranges::copy(std::bit_cast<std::array<rex::u32, 6>>(fetch), words);
 }
 
+REX_TEST_CASE("an XD3D draw finds a change of each word of each fetch constant in title memory",
+              "[gpu]") {
+  constexpr rex::u32 kSlots = 16;
+  constexpr rex::u32 kWords = 6;
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  std::vector<std::byte> constants;
+  device.draw_manager->fill_constants = [&constants](std::span<std::byte> filled) {
+    constants.assign(filled.begin(), filled.end());
+  };
+  DrawWholeTarget(device);
+  for (rex::u32 slot = 0; slot < kSlots; ++slot) {
+    for (rex::u32 word = 0; word < kWords; ++word) {
+      CAPTURE(slot, word);
+      auto& value = device.GetConstants()->texture_fetch[slot][word];
+      const rex::u32 expected = value ^ 0x100u;
+      value = expected;
+      DrawWholeTarget(device);
+      const auto words =
+          std::bit_cast<std::array<rex::u32, kWords>>(ReadTextureFetch(constants, slot));
+      CHECK(words[word] == expected);
+    }
+  }
+}
+
 REX_TEST_CASE("an XD3D texture that is set again keeps the sampler state in its fetch constant",
               "[gpu]") {
   using rex::xenos::TextureFetch;

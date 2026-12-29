@@ -34,7 +34,6 @@ constexpr u32 kFloatBlockBytes = kFloatCount * sizeof(f32);
 constexpr u32 kConstantAlignment = 256;
 constexpr u32 kDirtyGroupWords = 16;
 constexpr u32 kSharedTableSlots = 32;
-constexpr size_t kCompareStepBytes = 256;
 constexpr u32 kTable2D = 0;
 constexpr u32 kTable3D = 1;
 constexpr u32 kTableCube = 2;
@@ -92,12 +91,15 @@ struct CachedSampler {
   u32 index = 0;
 };
 
-// The values of a slot that each draw compares with those of the last draw.
+// The values of the slots that each draw compares with those of the last draw.
 struct TextureSlotInputs {
-  std::array<u32, 6> fetch{};  // in the byte order of the title
-  TextureSlotBinding binding;
+  using Fetch = std::array<u32, 6>;
+  std::array<Fetch, kernel::xd3d::kTextureCount> fetches{};  // in the byte order of the title
+  std::array<TextureSlotBinding, kernel::xd3d::kTextureCount> bindings{};
+  u32 bound = 0;  // bit n is set for a slot with a texture
 };
-static_assert(std::has_unique_object_representations_v<TextureSlotInputs>);
+static_assert(sizeof(TextureSlotInputs::fetches) ==
+              sizeof(kernel::xd3d::DeviceConstants::texture_fetch));
 
 // The texture that each table of a slot samples, null for a table without one.
 using SampledTextures = std::array<HostTexture*, 3>;
@@ -124,7 +126,7 @@ struct ConstantBufferData {
   ConstantOffsets offsets;
   // The constants of the renderer, kept between draws. A draw changes them in place.
   std::vector<std::byte> shared;
-  std::array<TextureSlotInputs, kernel::xd3d::kTextureCount> slot_inputs;
+  TextureSlotInputs slot_inputs;
   std::array<SampledTextures, kernel::xd3d::kTextureCount> sampled{};
   // Bit n is set for a slot whose constants a draw writes again.
   u32 dirty_slots = 0;
@@ -199,31 +201,47 @@ ConstantOffsets FindOffsets(const xenos::ShaderLayout& layout) {
   return offsets;
 }
 
+template <size_t Size>
+bool HasEqualBlock(const std::byte* first, const std::byte* second) {
+  u64 difference = 0;
+  for (size_t i = 0; i < Size; i += sizeof(u64)) {
+    u64 first_word = 0;
+    u64 second_word = 0;
+    std::memcpy(&first_word, first + i, sizeof(u64));
+    std::memcpy(&second_word, second + i, sizeof(u64));
+    difference |= first_word ^ second_word;
+  }
+  return difference == 0;
+}
+
+// The size is at least one block. The last block can overlap the one before it.
+template <size_t Size>
+bool HasEqualBlocks(const std::byte* first, const std::byte* second, size_t size) {
+  const size_t last = size - Size;
+  for (size_t offset = 0; offset < last; offset += Size) {
+    if (!HasEqualBlock<Size>(first + offset, second + offset)) {
+      return false;
+    }
+  }
+  return HasEqualBlock<Size>(first + last, second + last);
+}
+
 }  // namespace
 
 bool HasEqualBytes(std::span<const std::byte> first, std::span<const std::byte> second) {
+  constexpr size_t kSmallBlock = 64;
+  constexpr size_t kLargeBlock = 256;
   const size_t size = first.size();
   if (second.size() != size) {
     return false;
   }
-  const std::byte* const first_bytes = first.data();
-  const std::byte* const second_bytes = second.data();
-  size_t offset = 0;
-  for (; size - offset >= kCompareStepBytes; offset += kCompareStepBytes) {
-    u64 difference = 0;
-    for (size_t i = 0; i < kCompareStepBytes; i += sizeof(u64)) {
-      u64 first_word = 0;
-      u64 second_word = 0;
-      std::memcpy(&first_word, first_bytes + offset + i, sizeof(u64));
-      std::memcpy(&second_word, second_bytes + offset + i, sizeof(u64));
-      difference |= first_word ^ second_word;
-    }
-    if (difference != 0) {
-      return false;
-    }
+  if (size >= kLargeBlock) {
+    return HasEqualBlocks<kLargeBlock>(first.data(), second.data(), size);
   }
-  return offset == size ||
-         std::memcmp(first_bytes + offset, second_bytes + offset, size - offset) == 0;
+  if (size >= kSmallBlock) {
+    return HasEqualBlocks<kSmallBlock>(first.data(), second.data(), size);
+  }
+  return std::memcmp(first.data(), second.data(), size) == 0;
 }
 
 namespace {
@@ -356,27 +374,38 @@ bool AreReadyForSampling(const SampledTextures& sampled) {
   });
 }
 
-// Returns the slots whose inputs changed, and in `bound` the slots with a texture.
+// Returns the slots whose inputs changed.
 u32 CompareTextureSlots(const kernel::xd3d::DeviceConstants& guest,
                         const std::array<TextureSlotBinding, kernel::xd3d::kTextureCount>& bindings,
-                        std::array<TextureSlotInputs, kernel::xd3d::kTextureCount>& inputs,
-                        u32& bound) {
-  using Words = std::array<u64, sizeof(TextureSlotInputs) / sizeof(u64)>;
+                        TextureSlotInputs& inputs) {
+  const auto get_bytes = [](const auto& values) { return std::as_bytes(std::span(values)); };
+  if (HasEqualBytes(get_bytes(guest.texture_fetch), get_bytes(inputs.fetches)) &&
+      HasEqualBytes(get_bytes(bindings), get_bytes(inputs.bindings))) {
+    return 0;
+  }
+  using FetchWords = std::array<u64, sizeof(TextureSlotInputs::Fetch) / sizeof(u64)>;
+  using BindingWords = std::array<u64, sizeof(TextureSlotBinding) / sizeof(u64)>;
   u32 changed = 0;
-  bound = 0;
+  inputs.bound = 0;
   for (u32 slot = 0; slot < kernel::xd3d::kTextureCount; ++slot) {
-    TextureSlotInputs current{.binding = bindings[slot]};
-    std::memcpy(current.fetch.data(), guest.texture_fetch[slot], sizeof(current.fetch));
-    const Words words = std::bit_cast<Words>(current);
-    const Words previous = std::bit_cast<Words>(inputs[slot]);
+    TextureSlotInputs::Fetch fetch;
+    std::memcpy(fetch.data(), guest.texture_fetch[slot], sizeof(fetch));
+    const auto fetch_words = std::bit_cast<FetchWords>(fetch);
+    const auto last_fetch_words = std::bit_cast<FetchWords>(inputs.fetches[slot]);
+    const auto binding_words = std::bit_cast<BindingWords>(bindings[slot]);
+    const auto last_binding_words = std::bit_cast<BindingWords>(inputs.bindings[slot]);
     u64 difference = 0;
-    for (size_t i = 0; i < words.size(); ++i) {
-      difference |= words[i] ^ previous[i];
+    for (size_t i = 0; i < fetch_words.size(); ++i) {
+      difference |= fetch_words[i] ^ last_fetch_words[i];
+    }
+    for (size_t i = 0; i < binding_words.size(); ++i) {
+      difference |= binding_words[i] ^ last_binding_words[i];
     }
     changed |= static_cast<u32>(difference != 0) << slot;
-    bound |= static_cast<u32>(current.binding.texture != nullptr) << slot;
-    inputs[slot] = current;
+    inputs.bound |= static_cast<u32>(bindings[slot].texture != nullptr) << slot;
+    inputs.fetches[slot] = fetch;
   }
+  inputs.bindings = bindings;
   return changed;
 }
 
@@ -415,8 +444,8 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
   };
   u32 bound_slots = 0;
   const auto compare_slots = [&] {
-    const u32 changed =
-        CompareTextureSlots(*guest, states.slot_bindings, manager_data.slot_inputs, bound_slots);
+    const u32 changed = CompareTextureSlots(*guest, states.slot_bindings, manager_data.slot_inputs);
+    bound_slots = manager_data.slot_inputs.bound;
     manager_data.dirty_slots |= changed;
     if (changed != 0) {
       ++manager_data.change_serial;
@@ -544,7 +573,7 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
     xenos::TextureFetch fetch{};
     u32* const words = &fetch.dword_0;
     for (u32 i = 0; i < 6; ++i) {
-      words[i] = rex::byte_swap(manager_data.slot_inputs[slot].fetch[i]);
+      words[i] = rex::byte_swap(manager_data.slot_inputs.fetches[slot][i]);
     }
     if (texture == nullptr) {
       put_null(slot);
@@ -686,7 +715,9 @@ bool DrawManager::Impl::UpdateSharedConstants(const DrawCallState& state,
       word = rex::byte_swap((rex::byte_swap(word) & literal.mask) | literal.value);
     }
   }
-  if (!manager_data.integers_written || manager_data.integers != integers) {
+  if (!manager_data.integers_written ||
+      !HasEqualBytes(std::as_bytes(std::span(manager_data.integers)),
+                     std::as_bytes(std::span(integers)))) {
     manager_data.integers = integers;
     manager_data.integers_written = true;
     std::array<u32, kBooleanCount> booleans{};

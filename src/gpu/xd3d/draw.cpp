@@ -760,6 +760,10 @@ auto GetMembers(const DrawCallState& state) {
 }
 
 bool HasEqualState(const DrawCallState& first, const DrawCallState& second) {
+  // Equal members can have different padding, so different bytes need the compare of the members.
+  if (HasEqualBytes(std::as_bytes(std::span(&first, 1)), std::as_bytes(std::span(&second, 1)))) {
+    return true;
+  }
   const auto equal_blends = [](const BlendState& a, const BlendState& b) {
     return GetMembers(a) == GetMembers(b);
   };
