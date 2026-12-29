@@ -285,10 +285,11 @@ SampleCase MakeLevelCase(u32 texture, u32 sampler, f32 u, f32 v, f32 level = 0.0
  * Checks samplers of fetch constants with every clamp mode, with border colors and with a linear
  * filter on a row of four texels.
  *
- * @param color_count The border colors from 0. The first two are black and white, which every host
- *     has, and the next two are the blacks of the video formats.
+ * The first two border colors are black and white, which every host has. The next two are the blacks
+ * of the video formats, which a Metal sampler lacks.
  */
-void CheckClampAndBorderSamplers(u32 color_count) {
+void CheckClampAndBorderSamplers() {
+  const u32 color_count = rex::test::kHLSLRunTarget == rexglue::cli::ShaderTarget::kMetal ? 2 : 4;
   constexpr std::array<u8, 4> kReds = {40, 80, 120, 160};
   ConsoleTexture texture;
   texture.width = static_cast<u32>(kReds.size());
@@ -550,13 +551,7 @@ REX_TEST_CASE("The HLSL harness builds float views of console memory in the host
 REX_TEST_CASE(
     "The HLSL harness samplers follow the clamp modes and border colors of a fetch constant",
     "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
-  CheckClampAndBorderSamplers(4);
-}
-
-REX_TEST_CASE(
-    "The HLSL harness samplers follow the clamp modes and the black and white border colors",
-    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
-  CheckClampAndBorderSamplers(2);
+  CheckClampAndBorderSamplers();
 }
 
 REX_TEST_CASE("The HLSL harness sampler of a fetch constant reads no level below its mip limit",
