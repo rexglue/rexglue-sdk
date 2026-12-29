@@ -731,10 +731,6 @@ struct StateManager::Impl {
   std::array<TextureSlotBinding, kernel::xd3d::kTextureCount> slot_bindings{};
   // Call after each change of the texture, the format or the mip limits of a slot.
   void UpdateSlotBinding(u32 slot);
-  // After a change of a slot. A draw selects the source of a pending resolve by the format of the
-  // slot.
-  void UpdateTextureGeneration(u32 slot, const HostTexture* previous_texture,
-                               std::optional<u32> previous_format) const;
   RenderTargets FindTargets() const;
   // False after the title bound another target or a texture was created or destroyed.
   bool IsCurrent(const RenderTargets& found) const;

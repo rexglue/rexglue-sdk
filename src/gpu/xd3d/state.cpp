@@ -274,15 +274,6 @@ void StateManager::Impl::UpdateSlotBinding(u32 slot) {
                          .max_mip_level = to_byte(max_level)};
 }
 
-void StateManager::Impl::UpdateTextureGeneration(u32 slot, const HostTexture* previous_texture,
-                                                 std::optional<u32> previous_format) const {
-  const HostTexture* texture = GetTexture(slot);
-  if (texture != nullptr && texture->resolve_source != nullptr &&
-      (texture != previous_texture || GetTextureFormat(slot) != previous_format)) {
-    owner.GetRenderDevice().GetImpl().texture_generation.fetch_add(1, std::memory_order_relaxed);
-  }
-}
-
 StateManager::StateManager(RenderDevice& device)
     : kernel::xd3d::StateManager(device), impl_(std::make_unique<Impl>(*this)) {}
 
@@ -295,12 +286,9 @@ void StateManager::SetHostTexture(u32 sampler, HostTexture* texture) {
     return;
   }
   Impl& impl = GetImpl();
-  const HostTexture* previous_texture = impl.GetTexture(sampler);
-  const std::optional<u32> previous_format = impl.GetTextureFormat(sampler);
   impl.project_textures[sampler] = texture;
   impl.project_formats[sampler] = texture != nullptr ? texture->title_format : 0;
   impl.UpdateSlotBinding(sampler);
-  impl.UpdateTextureGeneration(sampler, previous_texture, previous_format);
 }
 
 HostTexture* StateManager::GetHostTexture(u32 sampler) const {
@@ -621,13 +609,10 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
     return;
   }
   Impl& impl = GetImpl();
-  const HostTexture* previous_texture = impl.GetTexture(sampler);
-  const std::optional<u32> previous_format = impl.GetTextureFormat(sampler);
   impl.textures[sampler] = texture;
   impl.project_textures[sampler] = nullptr;
   if (texture == 0) {
     impl.UpdateSlotBinding(sampler);
-    impl.UpdateTextureGeneration(sampler, previous_texture, previous_format);
     return;
   }
   impl.title_textures[sampler] = render_device.GetTextureManager().GetHostTexture(texture);
@@ -655,7 +640,6 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
         render_device.GetTextureManager().GetImpl().ReadHeaderFormat(*host_texture, *header);
     impl.UpdateSlotBinding(sampler);
   }
-  impl.UpdateTextureGeneration(sampler, previous_texture, previous_format);
   if (host_texture != nullptr &&
       (exponent_bias != 0 || !HasTitleValues(host_texture->title_format, host_texture->format))) {
     REXGPU_WARN_FIRST(
