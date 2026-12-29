@@ -238,14 +238,7 @@ void CommandList::SetDescriptorSet(u32 index, const nri::DescriptorSet* set) {
                                {.setIndex = index, .descriptorSet = set, .bindPoint = {}});
 }
 
-void CommandList::SetRootDescriptor(u32 index, nri::Descriptor* view, u32 offset) {
-  if (index < kMaxRootDescriptors) {
-    const RootDescriptor root{.view = view, .offset = offset};
-    if (view != nullptr && root_descriptors_[index] == root) {
-      return;
-    }
-    root_descriptors_[index] = root;
-  }
+void CommandList::BindRootDescriptor(u32 index, nri::Descriptor* view, u32 offset) {
   GetNRI().CmdSetRootDescriptor(
       *buffer_,
       {.rootDescriptorIndex = index, .descriptor = view, .offset = offset, .bindPoint = {}});

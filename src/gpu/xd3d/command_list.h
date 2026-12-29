@@ -103,7 +103,16 @@ class CommandList : public NonCopyable {
 
   void SetPipelineLayout(const nri::PipelineLayout& layout);
   void SetDescriptorSet(u32 index, const nri::DescriptorSet* set);
-  void SetRootDescriptor(u32 index, nri::Descriptor* view, u32 offset);
+  void SetRootDescriptor(u32 index, nri::Descriptor* view, u32 offset) {
+    if (index < kMaxRootDescriptors) {
+      const RootDescriptor root{.view = view, .offset = offset};
+      if (view != nullptr && root_descriptors_[index] == root) {
+        return;
+      }
+      root_descriptors_[index] = root;
+    }
+    BindRootDescriptor(index, view, offset);
+  }
   void SetRootConstants(u32 index, const void* data, u32 size, u32 offset);
   void SetPipeline(const nri::Pipeline& pipeline);
   void SetViewport(const nri::Viewport& viewport);
@@ -137,6 +146,7 @@ class CommandList : public NonCopyable {
     bool operator==(const RootDescriptor&) const = default;
   };
 
+  void BindRootDescriptor(u32 index, nri::Descriptor* view, u32 offset);
   void QueueBarrier(nri::Texture* texture, nri::AccessLayoutStage& state,
                     const nri::AccessLayoutStage& after);
   bool IsContentUndefined(const Attachment& target) const;

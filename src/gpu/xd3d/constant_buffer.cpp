@@ -267,6 +267,17 @@ void CopyFloats(u32* destination, const be_f32* source, u32 count) {
   }
 }
 
+// Returns true when the block changed.
+bool CopyAllFloats(FloatBlock& block, const be_f32* source) {
+  std::array<u32, kFloatCount> words{};
+  CopyFloats(words.data(), source, kFloatCount);
+  if (block.words == words) {
+    return false;
+  }
+  block.words = words;
+  return true;
+}
+
 union TitleFormat {
   u32 value;
   struct {
@@ -970,47 +981,50 @@ bool DrawManager::Impl::BindConstants(CommandList& list,
   }
   ConstantBufferData& manager_data = *constants;
   const u64 list_number = rs.frames.GetListNumber();
-  const be_f32* const sources[2] = {&guest->vertex_floats[0][0], &guest->pixel_floats[0][0]};
-  for (u32 stage = 0; stage < 2; ++stage) {
-    FloatBlock& block = manager_data.floats[stage];
-    u64 groups = masks[stage];
-    masks[stage] = 0;
-    bool changed = false;
-    if (constants_dirty) {
-      std::array<u32, kFloatCount> words{};
-      CopyFloats(words.data(), sources[stage], kFloatCount);
-      if (block.words != words) {
-        block.words = words;
-        changed = true;
+  const auto has_upload = [list_number](const FloatBlock& block) {
+    return block.upload.memory != nullptr && block.list_number == list_number;
+  };
+  if (constants_dirty || u64{masks[0]} != 0 || u64{masks[1]} != 0 ||
+      !std::ranges::all_of(manager_data.floats, has_upload)) {
+    const be_f32* const sources[2] = {&guest->vertex_floats[0][0], &guest->pixel_floats[0][0]};
+    for (u32 stage = 0; stage < 2; ++stage) {
+      FloatBlock& block = manager_data.floats[stage];
+      u64 groups = masks[stage];
+      if (groups != 0) {
+        masks[stage] = 0;
       }
-    } else {
-      while (groups != 0) {
-        const u32 group = static_cast<u32>(std::countl_zero(groups));
-        std::array<u32, kDirtyGroupWords> words;
-        CopyFloats(words.data(), sources[stage] + size_t{group} * kDirtyGroupWords,
-                   kDirtyGroupWords);
-        u32* const shadow = block.words.data() + size_t{group} * kDirtyGroupWords;
-        u32 difference = 0;
-        for (u32 i = 0; i < kDirtyGroupWords; ++i) {
-          difference |= shadow[i] ^ words[i];
+      bool changed = false;
+      if (constants_dirty) {
+        changed = CopyAllFloats(block, sources[stage]);
+      } else {
+        while (groups != 0) {
+          const u32 group = static_cast<u32>(std::countl_zero(groups));
+          std::array<u32, kDirtyGroupWords> words;
+          CopyFloats(words.data(), sources[stage] + size_t{group} * kDirtyGroupWords,
+                     kDirtyGroupWords);
+          u32* const shadow = block.words.data() + size_t{group} * kDirtyGroupWords;
+          u32 difference = 0;
+          for (u32 i = 0; i < kDirtyGroupWords; ++i) {
+            difference |= shadow[i] ^ words[i];
+          }
+          if (difference != 0) {
+            std::memcpy(shadow, words.data(), sizeof(words));
+            changed = true;
+          }
+          groups &= ~(u64{1} << (63 - group));
         }
-        if (difference != 0) {
-          std::memcpy(shadow, words.data(), sizeof(words));
-          changed = true;
+      }
+      if (changed || !has_upload(block)) {
+        block.upload = rs.frames.Allocate(kFloatBlockBytes, kConstantAlignment);
+        if (block.upload.memory == nullptr) {
+          return false;
         }
-        groups &= ~(u64{1} << (63 - group));
+        std::memcpy(block.upload.memory, block.words.data(), kFloatBlockBytes);
+        block.list_number = list_number;
       }
     }
-    if (changed || block.upload.memory == nullptr || block.list_number != list_number) {
-      block.upload = rs.frames.Allocate(kFloatBlockBytes, kConstantAlignment);
-      if (block.upload.memory == nullptr) {
-        return false;
-      }
-      std::memcpy(block.upload.memory, block.words.data(), kFloatBlockBytes);
-      block.list_number = list_number;
-    }
+    constants_dirty = false;
   }
-  constants_dirty = false;
 
   const UploadAllocation* const blocks[kConstantRootCount] = {
       &manager_data.floats[0].upload, &manager_data.floats[1].upload, &manager_data.shared_upload};
