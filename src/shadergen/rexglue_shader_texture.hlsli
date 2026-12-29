@@ -172,12 +172,14 @@ float2 rexHostLevelSize2D(uint textureIndex, float2 gradientH, float2 gradientV,
 }
 
 // The center of the texel that a point filter reads, where every filter of a sampler gives that texel.
-float2 rexHostPointCoordinate2D(uint textureIndex, float2 texCoord, float2 gradientH, float2 gradientV, bool hasGradients, uint2 levelLimits, inout float level)
+// isHalfway is true for an axis whose clamp mode ends halfway to the border.
+float2 rexHostPointCoordinate2D(uint textureIndex, float2 texCoord, bool2 isHalfway, float2 gradientH, float2 gradientV, bool hasGradients, uint2 levelLimits, inout float level)
 {
     float2 size = rexHostLevelSize2D(textureIndex, gradientH, gradientV, hasGradients, levelLimits, level);
     float2 texel;
     texel.x = floor(rexHostCut(texCoord.x, size.x) / 64.0);
     texel.y = floor(rexHostCut(texCoord.y, size.y) / 64.0);
+    texel = select(isHalfway, min(texel, size - 1.0), texel);
     return (texel + 0.5) / size;
 }
 
@@ -278,7 +280,7 @@ float4 tfetch2DFetchConstant(uint textureIndex, uint samplerIndex, rexTextureFet
             float4 lower = lerp(rexHostResult(source.SampleLevel(slotSampler, texels.xw, level), fetch), rexHostResult(source.SampleLevel(slotSampler, texels.zw, level), fetch), weights.x);
             return lerp(upper, lower, weights.y);
         }
-        float2 center = rexHostPointCoordinate2D(textureIndex, uv, gradientH, gradientV, hasGradients, levelLimits, level);
+        float2 center = rexHostPointCoordinate2D(textureIndex, uv, (clampMode & 6u) == 4u, gradientH, gradientV, hasGradients, levelLimits, level);
         return rexHostResult(source.SampleLevel(slotSampler, center, level), fetch);
     }
     return rexHostSample2D(textureIndex, samplerIndex, fetch, uv, gradientH, gradientV, filters.z, hasComputedLOD, hasRegisterLOD, registerLOD, instructionBias);
@@ -574,7 +576,7 @@ float4 tfetch2DGrad(uint textureIndex, uint samplerIndex, float2 texCoord, rexGr
 float4 tfetch2DPointGrad(uint textureIndex, uint samplerIndex, float2 texCoord, rexGradients gradients)
 {
     float level = 0.0;
-    float2 center = rexHostPointCoordinate2D(textureIndex, texCoord, asfloat(gradients.horizontal.xy), asfloat(gradients.vertical.xy), true, uint2(0u, 15u), level);
+    float2 center = rexHostPointCoordinate2D(textureIndex, texCoord, bool2(false, false), asfloat(gradients.horizontal.xy), asfloat(gradients.vertical.xy), true, uint2(0u, 15u), level);
     return g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], center, level);
 }
 
@@ -590,7 +592,7 @@ float4 tfetch2DPointBias(uint textureIndex, uint samplerIndex, float2 texCoord, 
 
 float4 tfetch2DPointLevel(uint textureIndex, uint samplerIndex, float2 texCoord, float level)
 {
-    float2 center = rexHostPointCoordinate2D(textureIndex, texCoord, float2(0.0, 0.0), float2(0.0, 0.0), false, uint2(0u, 15u), level);
+    float2 center = rexHostPointCoordinate2D(textureIndex, texCoord, bool2(false, false), float2(0.0, 0.0), float2(0.0, 0.0), false, uint2(0u, 15u), level);
     return g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], center, level);
 }
 

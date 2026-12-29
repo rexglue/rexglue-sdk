@@ -1247,9 +1247,9 @@ The LOD (level of detail) of a texture fetch selects the mip level. It is the su
 | The LOD bias of the instruction | Every fetch |
 | The LOD bias of the fetch constant | Every fetch. For a fast slot, the [sampler](host-textures.md#samplers-of-fast-and-fetch-constant-slots) applies it. |
 
-The mip level limits of the fetch constant and the level count of the view then limit the LOD. For an [exact slot](#accuracy), the shader computes the LOD in the steps of the console. For the other slots, the host GPU computes the LOD of the gradients.
+The mip level limits of the fetch constant and the level count of the view then limit the LOD. For an [exact slot](#accuracy), the shader computes the LOD in the steps of the console. For the other slots, the host GPU computes the LOD of the gradients, except in a 2D fetch with a point or linear filter of its own, where the shader computes it.
 
-The filters and the anisotropy of an exact slot come from the instruction when it sets them, and from the fetch constant otherwise. For the other slots, they come from the sampler.
+The filters and the anisotropy of an exact slot come from the instruction when it sets them, and from the fetch constant otherwise. For the other slots, they come from the sampler, except for the [filters of an instruction that these slots accept](host-textures.md#samplers-of-fast-and-fetch-constant-slots).
 
 The gradients and registers follow these rules:
 

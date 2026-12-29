@@ -1796,6 +1796,41 @@ REX_TEST_CASE("A fetch with the filter of its instruction does not use that of t
   }
 }
 
+REX_TEST_CASE(
+    "A point filter of a fetch reads the last texel of a large texture that clamps halfway",
+    "[gpu][hlsl][dxc]") {
+  constexpr u32 kWidth = 4096;
+  const rex::xenos::ShaderBindingLayout layout = MakeLayout();
+  HLSLDevice device(layout);
+  HLSLCompiler compiler(layout);
+  const std::vector<u8> shader = compiler.Compile(kPointFetchShader, ShaderContainerType::kVertex);
+  HLSLRun run;
+  run.vertex_shader = shader;
+  HLSLSampler& sampler = run.samplers.emplace_back();
+  sampler.clamp_x = ClampMode::kClampToBorder;
+  HLSLTexture& texture = run.textures.emplace_back();
+  texture.is_float = true;
+  texture.format = rex::test::kHLSLR8G8B8A8Unorm;
+  texture.view_dimension = rex::test::HLSLViewDimension::k2D;
+  texture.width = kWidth;
+  texture.height = 1;
+  texture.mip_count = 1;
+  std::vector<u8> texels(size_t{kWidth} * 4);
+  std::ranges::fill(std::span(texels).last(4), u8{255});
+  texture.subresources = {texels};
+
+  const std::array<u32, 6> words = MakeConstant(TextureFormat::k_8_8_8_8, kWidth, 1,
+                                                ClampMode::kClampToHalfway, TextureSign::kUnsigned);
+  HLSLDraw& draw = run.draws.emplace_back();
+  draw.vertex_constants = {Float4{1.5f, 0.5f, 0.0f, 0.0f},
+                           std::bit_cast<Float4>(Bits4{words[0], words[1], words[2], words[3]}),
+                           std::bit_cast<Float4>(Bits4{words[4], words[5], 2, 0})};
+  draw.shared_constants = rex::test::HLSLSharedConstants(layout).GetBytes();
+  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
+  REQUIRE(vertices.size() == 1);
+  CHECK(vertices[0][1][0] == 1.0f);
+}
+
 REX_TEST_CASE("A fetch constant slot with its own filter reads the level of its bias and limits",
               "[gpu][hlsl][dxc]") {
   constexpr u32 kSize = 8;

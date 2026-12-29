@@ -107,7 +107,7 @@ When the mip filter field of the fetch constant is 2 (base map), the GPU reads o
 A slot has one sampler. `shadergen` refuses a shader in which an instruction sets its own filter or anisotropy for one of these slots. The message names the slot to list in [`[[exact_texture]]`](shader-layout.md#accuracy). These settings of an instruction are accepted:
 
 - The mip filter base map.
-- The same point or linear filter for magnification and minification of a 2D texture. The shader reads the centers of one or four texels, where every filter gives the value of that texel. In a texture with mip levels and a linear mip filter, the second level is filtered.
+- The same point or linear filter for magnification and minification of a 2D texture. The shader reads the centers of one or four texels, where every filter gives the value of that texel. In a texture with mip levels and a linear mip filter, the second level is filtered. A fast slot can blend texels when its fetch constant has a LOD bias or a mip level limit. List the slot in [`[[fetch_constant_texture]]`](shader-layout.md#accuracy) to prevent this.
 
 ### Unsupported Textures
 
@@ -123,7 +123,7 @@ Fast and fetch constant slots do not support the following textures. List their 
 The results of both methods differ from the console in these cases:
 
 - The weights of a filter have the precision of the host GPU.
-- The host GPU computes the LOD of implicit gradients and the anisotropic filter.
+- The host GPU computes the LOD of implicit gradients and the anisotropic filter. For a 2D fetch with a point or linear filter of its own, the shader computes the LOD, and no anisotropic filter applies.
 - A cube map filter blends across the edges of the faces.
 - A stacked texture has no filter between its layers.
 - A 3D texture has one filter for all three axes.
