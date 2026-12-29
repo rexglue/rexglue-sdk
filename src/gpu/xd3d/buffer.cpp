@@ -567,7 +567,8 @@ void RebuildRecentRanges(BufferManagerData& manager_data, u64 submit_value) {
   }
 }
 
-bool HasEqualWords(const kernel::GuestMemory& memory, const BufferManagerData::RecentRange& entry) {
+bool HasEqualWords(const kernel::MemoryView& view, const kernel::GuestMemory& memory,
+                   const BufferManagerData::RecentRange& entry) {
   const auto is_equal = [&entry](const kernel::xd3d::BufferHeader& words) {
     return words.resource.common == entry.title_common && words.address == entry.title_address &&
            words.size == entry.title_size;
@@ -575,7 +576,7 @@ bool HasEqualWords(const kernel::GuestMemory& memory, const BufferManagerData::R
   // The protection of one page covers the whole header.
   if (entry.header % kPageSize <= kPageSize - sizeof(kernel::xd3d::BufferHeader)) {
     if (const auto* words =
-            memory.GetView().TryTranslateVirtual<const kernel::xd3d::BufferHeader*>(entry.header)) {
+            view.TryTranslateVirtual<const kernel::xd3d::BufferHeader*>(entry.header)) {
       return is_equal(*words);
     }
   }
@@ -593,28 +594,28 @@ const BufferManagerData::RecentRange& GetMissingRange(BufferManagerData& manager
 // The entry is valid until the next call.
 template <typename Render>
 const BufferManagerData::RecentRange& UseBuffer(Render& render, BufferManagerData& manager_data,
-                                                const kernel::GuestMemory& memory, u32 header) {
+                                                u32 header) {
   if (header == 0) {
     return GetMissingRange(manager_data, {});
   }
   BufferManagerData::RecentRange* recent = &FindRecentRange(manager_data.recent_ranges, header);
   bool found = recent->header == header && recent->generation == manager_data.generation;
   if (found && recent->from_title_header) {
-    found = HasEqualWords(memory, *recent);
+    found = HasEqualWords(*render.title_view, *render.title_memory, *recent);
   }
   if (!found) {
     recent->generation = 0;
     BufferResource* const registered = render.FindBuffer(header);
     kernel::xd3d::BufferHeader title_header{};
     if (registered == nullptr) {
-      const auto words = memory.Load<kernel::xd3d::BufferHeader>(header);
+      const auto words = render.title_memory->template Load<kernel::xd3d::BufferHeader>(header);
       if (!words) {
         return GetMissingRange(manager_data, {});
       }
       title_header = *words;
     }
-    BufferRange range =
-        GetBufferRange(render.host, render.frames, manager_data, memory, registered, header);
+    BufferRange range = GetBufferRange(render.host, render.frames, manager_data,
+                                       *render.title_memory, registered, header);
     if (range.buffer == nullptr) {
       return GetMissingRange(manager_data, range.encoding);
     }
@@ -672,8 +673,7 @@ BufferManager::Impl::Impl(BufferManager& owner)
 
 void BufferManager::Impl::GetVertexBinding(u32 header, u32 offset, Binding& binding) const {
   auto& render = owner.GetRenderDevice().GetImpl();
-  const BufferManagerData::RecentRange& range =
-      UseBuffer(render, *buffers, owner.GetDevice().GetMemory(), header);
+  const BufferManagerData::RecentRange& range = UseBuffer(render, *buffers, header);
   if (range.buffer == nullptr || offset >= range.size) {
     binding = {};
     return;
@@ -687,8 +687,7 @@ void BufferManager::Impl::GetVertexBinding(u32 header, u32 offset, Binding& bind
 void BufferManager::Impl::GetIndexBinding(u32 header, BufferEncoding& encoding,
                                           Binding& binding) const {
   auto& render = owner.GetRenderDevice().GetImpl();
-  const BufferManagerData::RecentRange& range =
-      UseBuffer(render, *buffers, owner.GetDevice().GetMemory(), header);
+  const BufferManagerData::RecentRange& range = UseBuffer(render, *buffers, header);
   encoding = {.endian = static_cast<xenos::Endian>(range.endian), .index_32bit = range.index_32bit};
   if (range.buffer == nullptr) {
     binding = {};

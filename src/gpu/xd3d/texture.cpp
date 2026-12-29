@@ -2731,7 +2731,7 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
     return nullptr;
   }
   Impl& impl = GetImpl();
-  const kernel::MemoryView view = GetDevice().GetMemory().GetView();
+  const kernel::MemoryView view = *render.title_view;
   if (HostTexture* texture = render.FindTexture(address)) {
     if (IsLevelSurface(*texture)) {
       const auto* header = view.TranslateVirtual<const kernel::xd3d::SurfaceHeader*>(address);
@@ -2742,7 +2742,7 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
       return GetHostTexture(header->surface_info);
     }
     if (texture->title_surface) {
-      if (LoadTitleSurface(GetDevice().GetMemory(), address) == texture->title_surface) {
+      if (LoadTitleSurface(*render.title_memory, address) == texture->title_surface) {
         return texture;
       }
       GetRenderDevice().GetStateManager().GetImpl().UnbindTexture(*texture, true);
@@ -2788,7 +2788,7 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
 }
 
 HostTexture* TextureManager::Impl::CreateTitleSurface(u32 address) {
-  const auto words = LoadTitleSurface(owner.GetDevice().GetMemory(), address);
+  const auto words = LoadTitleSurface(*owner.GetRenderDevice().GetImpl().title_memory, address);
   if (!words) {
     return nullptr;
   }

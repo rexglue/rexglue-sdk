@@ -32,6 +32,7 @@
 #include <rex/gpu/graphics_driver.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/kernel/guest_allocator.h>
+#include <rex/kernel/memory_view.h>
 #include <rex/platform.h>
 #include <rex/setting.h>
 #include <rex/types.h>
@@ -526,6 +527,8 @@ struct RenderDevice::Impl {
   BufferManager::Impl* buffer_manager = nullptr;
   ShaderManager::Impl* shader_manager = nullptr;
   QueryManager::Impl* query_manager = nullptr;
+  const kernel::GuestMemory* title_memory = nullptr;
+  std::optional<kernel::MemoryView> title_view;
   std::atomic<bool> stopped{true};
   std::atomic<u32> references{0};
   bool abandoned = false;  // a stopped thread held the mutex, nothing is destroyed

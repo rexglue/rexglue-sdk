@@ -748,6 +748,8 @@ Result<void> RenderDevice::OnAttachTitle() {
     impl.buffer_manager = &GetBufferManager().GetImpl();
     impl.shader_manager = &GetShaderManager().GetImpl();
     impl.query_manager = &GetQueryManager().GetImpl();
+    impl.title_memory = &GetMemory();
+    impl.title_view.emplace(GetMemory().GetView());
 #ifdef REXGLUE_ENABLE_PROFILING
     impl.frame_last_lists = {};
     impl.profile_zones.Initialize("XD3D renderer", impl.host);
@@ -769,6 +771,8 @@ void RenderDevice::OnDetachTitle() {
   impl.buffer_manager = nullptr;
   impl.shader_manager = nullptr;
   impl.query_manager = nullptr;
+  impl.title_memory = nullptr;
+  impl.title_view.reset();
   impl.ClearTextures();
   impl.buffers.clear();
   impl.shaders.clear();

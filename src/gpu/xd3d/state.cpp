@@ -665,8 +665,7 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
     return;
   }
   const auto* header =
-      render_device.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::TextureHeader*>(
-          texture);
+      device.title_view->TranslateVirtual<const kernel::xd3d::TextureHeader*>(texture);
   const std::array<u32, 6> header_words = CopyFetchWords(header->fetch);
   WriteTextureFetch(*constants, sampler, header_words);
   std::array<u32, 6> words{};
@@ -732,8 +731,7 @@ void StateManager::SetStreamSource(u32 stream, u32 buffer, u32 offset, u32 strid
     return;
   }
   const auto* header =
-      render_device.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::BufferHeader*>(
-          buffer);
+      device.title_view->TranslateVirtual<const kernel::xd3d::BufferHeader*>(buffer);
   device.buffer_manager->PrefetchBuffer(buffer);
   constants->vertex_fetch[kStreamZeroFetchConstant - stream][0] = header->address + offset;
   constants->vertex_fetch[kStreamZeroFetchConstant - stream][1] = header->size - offset;
