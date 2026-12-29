@@ -74,6 +74,7 @@ struct TextureManagerData {
   std::vector<std::unique_ptr<HostTexture>> project_textures;
   std::vector<PooledTexture> pool;
   std::vector<HostTexture*> surfaces;  // every surface that the title created, pooled or not
+  u32 title_surface_count = 0;         // the surfaces with a header of the title
   u64 last_write_serial = 0;
   std::unordered_map<u64, u32> sampler_slots;
   std::vector<NRIPtr<nri::Descriptor>> samplers;
@@ -91,7 +92,15 @@ struct TextureManagerData {
     return found != loads.end() ? *found : nullptr;
   }
 
-  void RemoveSurface(const HostTexture& surface) {
+  void ResetTitleSurface(HostTexture& surface) {
+    if (surface.title_surface) {
+      surface.title_surface.reset();
+      --title_surface_count;
+    }
+  }
+
+  void RemoveSurface(HostTexture& surface) {
+    ResetTitleSurface(surface);
     std::erase(surfaces, &surface);
     for (HostTexture* other : surfaces) {
       if (other->content_source == &surface) {
@@ -1603,6 +1612,7 @@ void TextureManager::Impl::Destroy(HostTexture& texture) {
     return;
   }
   if (pooled) {
+    textures->ResetTitleSurface(*holder);
     holder->title_address = 0;
     holder->resolve_exponent_scale = 1.0f;
     textures->pool.push_back({std::move(holder), 0});
@@ -1679,6 +1689,9 @@ HostTexture* TextureManager::Impl::FindContentSource(const HostTexture& target) 
 }
 
 void TextureManager::Impl::ShareTitleContent(u32 address) const {
+  if (textures->title_surface_count == 0) {
+    return;
+  }
   HostTexture* const target = address != 0 ? owner.GetHostTexture(address) : nullptr;
   if (target == nullptr || !target->edram_base || target->takes_content) {
     return;
@@ -3255,6 +3268,9 @@ HostTexture* TextureManager::Impl::CreateSurface(u32 title_surface, u32 width, u
   HostTexture& result = released != nullptr ? *released : *texture;
   result.title_address = address;
   result.title_surface = title_words;
+  if (title_words) {
+    ++textures->title_surface_count;
+  }
   HostTexture* const content_source = FindContentSource(result);
   if (released != nullptr && content_source != nullptr) {
     CopyPendingResolvesFrom(result);
@@ -3544,6 +3560,7 @@ void TextureManager::OnDetachTitle() {
     std::lock_guard lock(render.mutex);
     Impl& impl = GetImpl();
     impl.textures->surfaces.clear();
+    impl.textures->title_surface_count = 0;
     impl.textures->textures_by_layout.clear();
     impl.textures->loads.clear();
     if (render.host.IsCreated()) {

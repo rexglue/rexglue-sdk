@@ -6230,6 +6230,15 @@ REX_TEST_CASE("an XD3D surface of the title shares the picture at its EDRAM base
     ClearSurface(device, back_buffer, kRedClear);
     CHECK(texels.CountResolved(title, kRed, kWidth, kHeight) == kTargetPixels);
   }
+
+  // The title destroys its surface and sets the header again.
+  device.DestroyResource(title);
+  Swap(device);
+  ClearSurface(device, back_buffer, kRedClear);
+  ClearSurface(device, title, kGreenClear);
+  CHECK(texels.CountResolved(back_buffer, kGreen, kWidth, kHeight) == kTargetPixels);
+  ClearSurface(device, back_buffer, kRedClear);
+  CHECK(texels.CountResolved(title, kRed, kWidth, kHeight) == kTargetPixels);
 }
 
 REX_TEST_CASE("an XD3D surface with other samples does not take the memory of a released one",
