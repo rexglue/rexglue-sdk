@@ -315,6 +315,13 @@ void SetViewFields(HostDevice& host, HostTexture& texture, u32 title_format,
 void SetLinearContent(HostTexture& texture, bool linear_content,
                       std::atomic<u64>& texture_generation);
 
+// Keeps the byte order of the title.
+inline std::array<u32, 6> CopyFetchWords(std::span<const be_u32, 6> fetch) {
+  std::array<u32, 6> words{};
+  std::memcpy(words.data(), fetch.data(), sizeof(words));
+  return words;
+}
+
 // True when a header of the title at the address has the texture.
 bool HasTitleAddress(const HostTexture& texture, u32 address);
 // Returns the title format in the words of a header when the texture has the view of that format,
@@ -511,6 +518,8 @@ struct RenderDevice::Impl {
   // A hash table with linear probing, at most half full. The size is a power of two.
   std::vector<TextureEntry> texture_entries = std::vector<TextureEntry>(kMinTextureEntries);
   size_t texture_entry_count = 0;  // with the entries of removed textures
+  // Raised when an address gets or loses a texture and when HostTexture::fetch changes.
+  u64 title_header_serial = 1;
   std::unordered_map<u32, std::unique_ptr<BufferResource>> buffers;
   std::unordered_map<u32, std::unique_ptr<ShaderResource>> shaders;
   std::unordered_map<u32, std::unique_ptr<VertexDeclarationResource>> declarations;
@@ -553,6 +562,16 @@ struct RenderDevice::Impl {
   CommandList* GetCommandList();
   u64 SubmitList();
   void AdvanceFrame();
+};
+
+// A texture that GetHostTexture returns again for the same header while both serials are equal.
+struct RepeatedTexture {
+  u32 address = 0;
+  const kernel::xd3d::TextureHeader* header = nullptr;
+  std::array<u32, 6> fetch{};  // of the header, in the byte order of the title
+  HostTexture* texture = nullptr;
+  u64 texture_generation = 0;
+  u64 title_header_serial = 0;
 };
 
 struct TextureManager::Impl {
@@ -616,6 +635,15 @@ struct TextureManager::Impl {
   // swizzle the texture takes. None for a format with other texels.
   std::optional<u32> ReadHeaderFormat(HostTexture& texture,
                                       const kernel::xd3d::TextureHeader& header);
+  // Of the slot that SetTexture sets, null outside that call.
+  const RepeatedTexture* repeated_texture = nullptr;
+  bool returned_repeated_texture = false;  // by GetHostTexture
+  bool HasEqualSerials(const RepeatedTexture& last) const;
+  // The words are those of the header, in host byte order. Without a texture when the next
+  // GetHostTexture for the address can change a view.
+  RepeatedTexture MakeRepeatedTexture(HostTexture& texture, u32 address,
+                                      const kernel::xd3d::TextureHeader& header,
+                                      const std::array<u32, 6>& words) const;
   // Applies a changed header that has the same texels. False when the texture must be loaded again.
   bool ChangeTitleHeader(HostTexture& header, const xenos::TextureFetch& fetch);
   // Returns the texture of a title header that has none. The outermost lock is released while the
@@ -744,6 +772,8 @@ struct StateManager::Impl {
   std::array<u32, kernel::xd3d::kTextureCount> project_formats{};
   // The title format in the header that the title set last, for a texture that has a header.
   std::array<std::optional<u32>, kernel::xd3d::kTextureCount> title_formats{};
+  // Of the last SetTexture of each slot, without a texture when the next call can change a view.
+  std::array<RepeatedTexture, kernel::xd3d::kTextureCount> repeated_textures{};
   struct Stream {
     u32 buffer = 0;
     u32 offset = 0;

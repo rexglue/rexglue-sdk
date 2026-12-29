@@ -13,6 +13,8 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstring>
+#include <utility>
 
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
@@ -29,6 +31,17 @@ namespace {
 constexpr u32 kSamplerFetchBits[6] = {0x003FFC00, 0x00000800, 0,
                                       0x7FF80000, 0xFFFFFC03, 0x000001FF};
 constexpr u32 kStreamZeroFetchConstant = 17;
+
+// Keeps the bits of the sampler states. The words are in the byte order of the title.
+void WriteTextureFetch(kernel::xd3d::DeviceConstants& constants, u32 slot,
+                       const std::array<u32, 6>& header_words) {
+  std::array<u32, 6> words = CopyFetchWords(constants.texture_fetch[slot]);
+  for (u32 i = 0; i < words.size(); ++i) {
+    const u32 sampler_bits = rex::byte_swap(kSamplerFetchBits[i]);
+    words[i] = (words[i] & sampler_bits) | (header_words[i] & ~sampler_bits);
+  }
+  std::memcpy(constants.texture_fetch[slot], words.data(), sizeof(words));
+}
 
 u32 GetTitleWidth(const HostTexture& texture) {
   if (texture.title_width != 0) {
@@ -613,6 +626,9 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
     return;
   }
   Impl& impl = GetImpl();
+  RepeatedTexture& repeated = impl.repeated_textures[sampler];
+  const bool can_repeat = impl.textures[sampler] == texture &&
+                          impl.project_textures[sampler] == nullptr && repeated.texture != nullptr;
   impl.textures[sampler] = texture;
   impl.project_textures[sampler] = nullptr;
   if (texture == 0) {
@@ -620,10 +636,25 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
     return;
   }
   TextureManager& textures = render_device.GetTextureManager();
+  TextureManager::Impl& manager = textures.GetImpl();
+  manager.repeated_texture = can_repeat ? &repeated : nullptr;
+  manager.returned_repeated_texture = false;
   HostTexture* const host_texture = textures.GetHostTexture(texture);
+  manager.repeated_texture = nullptr;
+  const bool returned_repeated = std::exchange(manager.returned_repeated_texture, false);
+  kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
+  if (returned_repeated && constants != nullptr && host_texture == repeated.texture &&
+      host_texture == impl.title_textures[sampler] && manager.HasEqualSerials(repeated)) {
+    // An override can have changed the header after the call of the base.
+    const std::array<u32, 6> header_words = CopyFetchWords(repeated.header->fetch);
+    if (header_words == repeated.fetch) {
+      WriteTextureFetch(*constants, sampler, header_words);
+      return;
+    }
+  }
+  repeated = {};
   impl.title_textures[sampler] = host_texture;
   impl.title_formats[sampler] = std::nullopt;
-  kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
   if (constants == nullptr) {
     impl.UpdateSlotBinding(sampler);
     return;
@@ -631,13 +662,11 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
   const auto* header =
       render_device.GetMemory().GetView().TranslateVirtual<const kernel::xd3d::TextureHeader*>(
           texture);
+  const std::array<u32, 6> header_words = CopyFetchWords(header->fetch);
+  WriteTextureFetch(*constants, sampler, header_words);
   std::array<u32, 6> words{};
-  for (u32 i = 0; i < 6; ++i) {
-    const u32 old = constants->texture_fetch[sampler][i];
-    words[i] = header->fetch[i];
-    constants->texture_fetch[sampler][i] =
-        (old & kSamplerFetchBits[i]) | (words[i] & ~kSamplerFetchBits[i]);
-  }
+  std::ranges::transform(header_words, words.begin(),
+                         [](u32 word) { return rex::byte_swap(word); });
   const u32 sign_modes = (words[0] >> 2) & 0xFF;
   const i32 exponent_bias = static_cast<i32>(words[3] << 13) >> 26;
   const bool has_header =
@@ -648,8 +677,11 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
   }
   impl.UpdateSlotBinding(sampler);
   if (has_header && !impl.title_formats[sampler]) {
-    impl.title_formats[sampler] = textures.GetImpl().ReadHeaderFormat(*host_texture, *header);
+    impl.title_formats[sampler] = manager.ReadHeaderFormat(*host_texture, *header);
     impl.UpdateSlotBinding(sampler);
+  }
+  if (has_header && impl.title_formats[sampler]) {
+    repeated = manager.MakeRepeatedTexture(*host_texture, texture, *header, words);
   }
   if (host_texture != nullptr &&
       (exponent_bias != 0 || !HasTitleValues(host_texture->title_format, host_texture->format))) {

@@ -99,6 +99,7 @@ HostTexture* RenderDevice::Impl::FindTexture(u32 address) const {
 
 void RenderDevice::Impl::AddTexture(u32 address, std::unique_ptr<HostTexture> texture) {
   HostTexture* const added = texture.get();
+  ++title_header_serial;
   textures[address] = std::move(texture);
   const size_t index = FindTextureEntry(texture_entries, address);
   if (texture_entries[index].address == 0) {
@@ -125,11 +126,13 @@ std::unique_ptr<HostTexture> RenderDevice::Impl::RemoveTexture(u32 address) {
   std::unique_ptr<HostTexture> texture = std::move(found->second);
   textures.erase(found);
   texture_entries[FindTextureEntry(texture_entries, address)].texture = nullptr;
+  ++title_header_serial;
   return texture;
 }
 
 void RenderDevice::Impl::ClearTextures() {
   textures.clear();
+  ++title_header_serial;
   std::ranges::fill(texture_entries, TextureEntry{});
   texture_entry_count = 0;
 }

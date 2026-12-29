@@ -7658,6 +7658,93 @@ REX_TEST_CASE("an XD3D texture stage follows two title headers of one texture th
   }
 }
 
+// A texture of the project whose bytes all have one value.
+xd3d::HostTexture* CreateProjectTexture(xd3d::RenderDevice& device, rex::u8 value) {
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  xd3d::HostTexture* texture = textures.CreateHostTexture(
+      "project", {.width = kWidth, .height = kHeight, .format = xd3d::HostFormat::kRGBA8});
+  REQUIRE(texture);
+  const std::vector<rex::u8> texels(4 * kTargetPixels, value);
+  textures.WriteHostTexture(*texture, 0, 0, std::as_bytes(std::span(texels)), 4 * kWidth);
+  return texture;
+}
+
+REX_TEST_CASE("an XD3D stage that gets its texture again follows changes of the header", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  const TitleTexture title = CreateTitleTexture(device, AllocateTitleTexels(device, 160));
+  const auto set_swizzle = [&title](rex::u32 swizzle) {
+    ChangeHeader(title, [swizzle](rex::xenos::TextureFetch& fetch) { fetch.swizzle = swizzle; });
+  };
+  constexpr rex::u32 kColors = kColorSwizzle >> 18;
+  constexpr rex::u32 kZeroColors = 4 | (4 << 3) | (4 << 6) | (4 << 9);
+  states.SetTexture(0, title.address, 0);
+  rex::u64 pixels = CountTexturePixels(device, title);
+  CHECK(pixels == kTargetPixels);
+
+  SECTION("in its own calls") {
+    set_swizzle(kZeroColors);
+    pixels = CountTexturePixels(device, title);
+    CHECK(pixels == 0);
+    set_swizzle(kColors);
+    pixels = CountTexturePixels(device, title);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("in a call for another stage in between") {
+    set_swizzle(kZeroColors);
+    states.SetTexture(1, title.address, 0);
+    set_swizzle(kColors);
+    pixels = CountTexturePixels(device, title);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("after a texture of the project") {
+    states.SetHostTexture(0, CreateProjectTexture(device, 0));
+    pixels = CountTargetPixels(device);
+    CHECK(pixels == 0);
+    pixels = CountTexturePixels(device, title);
+    CHECK(pixels == kTargetPixels);
+  }
+  SECTION("after no texture") {
+    states.SetTexture(0, 0, 0);
+    set_swizzle(kZeroColors);
+    pixels = CountTexturePixels(device, title);
+    CHECK(pixels == 0);
+    set_swizzle(kColors);
+    pixels = CountTexturePixels(device, title);
+    CHECK(pixels == kTargetPixels);
+  }
+}
+
+REX_TEST_CASE("an override of GetHostTexture runs each time an XD3D stage gets its texture again",
+              "[gpu]") {
+  OverrideTextureRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  OverrideTextureManager& textures = *device.texture_manager;
+  const TitleTexture title = CreateTitleTexture(device, AllocateTitleTexels(device, 160));
+  textures.replacement = CreateProjectTexture(device, 255);
+  for (int i = 0; i < 3; ++i) {
+    states.SetTexture(0, title.address, 0);
+  }
+  xd3d::HostTexture* const texture = states.GetHostTexture(0);
+  REQUIRE(texture);
+  CHECK(texture != textures.replacement);
+  textures.replaced_address = title.address;
+  states.SetTexture(0, title.address, 0);
+  CHECK(states.GetHostTexture(0) == textures.replacement);
+  textures.replaced_address = 0;
+  states.SetTexture(0, title.address, 0);
+  CHECK(states.GetHostTexture(0) == texture);
+}
+
 REX_TEST_CASE("two XD3D texture stages sample one texture with two swizzles", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
@@ -8764,17 +8851,6 @@ class FrameCounts {
   xd3d::RenderDevice& device_;
   std::vector<std::unique_ptr<xd3d::OcclusionQuery>> queries_;
 };
-
-// A texture of the project whose bytes all have one value.
-xd3d::HostTexture* CreateProjectTexture(xd3d::RenderDevice& device, rex::u8 value) {
-  xd3d::TextureManager& textures = device.GetTextureManager();
-  xd3d::HostTexture* texture = textures.CreateHostTexture(
-      "project", {.width = kWidth, .height = kHeight, .format = xd3d::HostFormat::kRGBA8});
-  REQUIRE(texture);
-  const std::vector<rex::u8> texels(4 * kTargetPixels, value);
-  textures.WriteHostTexture(*texture, 0, 0, std::as_bytes(std::span(texels)), 4 * kWidth);
-  return texture;
-}
 
 // Writes a fetch constant in the memory of the title, without a call of the renderer.
 template <typename Change>

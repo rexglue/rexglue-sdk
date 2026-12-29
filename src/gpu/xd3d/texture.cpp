@@ -2279,6 +2279,33 @@ std::optional<u32> TextureManager::Impl::ReadHeaderFormat(
   return format;
 }
 
+bool TextureManager::Impl::HasEqualSerials(const RepeatedTexture& last) const {
+  const auto& render = owner.GetRenderDevice().GetImpl();
+  return last.title_header_serial == render.title_header_serial &&
+         last.texture_generation == render.texture_generation.load(std::memory_order_relaxed);
+}
+
+RepeatedTexture TextureManager::Impl::MakeRepeatedTexture(HostTexture& texture, u32 address,
+                                                          const kernel::xd3d::TextureHeader& header,
+                                                          const std::array<u32, 6>& words) const {
+  const auto& render = owner.GetRenderDevice().GetImpl();
+  HostTexture* const entry = render.FindTexture(address);
+  if (entry == nullptr || &GetSharedTexture(*entry) != &texture || texture.surface ||
+      (entry->from_title_header && entry->fetch != words) ||
+      !GetCurrentViewFormat(texture, std::bit_cast<xenos::TextureFetch>(words))) {
+    return {};
+  }
+  RepeatedTexture repeated{
+      .address = address,
+      .header = &header,
+      .texture = &texture,
+      .texture_generation = render.texture_generation.load(std::memory_order_relaxed),
+      .title_header_serial = render.title_header_serial};
+  std::ranges::transform(words, repeated.fetch.begin(),
+                         [](u32 word) { return rex::byte_swap(word); });
+  return repeated;
+}
+
 bool TextureManager::Impl::ChangeTitleHeader(HostTexture& header,
                                              const xenos::TextureFetch& fetch) {
   const auto words = std::bit_cast<std::array<u32, 6>>(fetch);
@@ -2308,6 +2335,7 @@ bool TextureManager::Impl::ChangeTitleHeader(HostTexture& header,
     return false;
   }
   header.fetch = words;
+  ++render.title_header_serial;
   if (add_signed_view) {
     MakeRenderTarget(texture, texture.bgra);
   }
@@ -2636,6 +2664,15 @@ TextureManager::~TextureManager() = default;
 
 HostTexture* TextureManager::GetHostTexture(u32 address) {
   auto& render = GetRenderDevice().GetImpl();
+  if (render.mutex.IsHeldByCurrentThread()) {
+    Impl& impl = GetImpl();
+    const RepeatedTexture* const repeated = impl.repeated_texture;
+    if (repeated != nullptr && repeated->address == address && impl.HasEqualSerials(*repeated) &&
+        repeated->fetch == CopyFetchWords(repeated->header->fetch)) {
+      impl.returned_repeated_texture = true;
+      return repeated->texture;
+    }
+  }
   std::unique_lock lock(render.mutex);
   if (address == 0 || !render.IsRunning()) {
     return nullptr;
