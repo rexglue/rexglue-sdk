@@ -1889,7 +1889,11 @@ REX_TEST_CASE("Every texture function of a fast slot compiles to DXIL and SPIR-V
       "\tresult += tfetch2DPoint(index, index, uv.xy);\n"
       "\tresult += tfetch2DPointBias(index, index, uv.xy, uv.w);\n"
       "\tresult += tfetch2DPointLevel(index, index, uv.xy, uv.w);\n"
-      "\tresult += tfetch2DPointGrad(index, index, uv.xy, rexGetHostGradients(uv.xyz));\n";
+      "\tresult += tfetch2DPointGrad(index, index, uv.xy, rexGetHostGradients(uv.xyz));\n"
+      "\tresult += tfetch2DLinear(index, index, uv.xy);\n"
+      "\tresult += tfetch2DLinearBias(index, index, uv.xy, uv.w);\n"
+      "\tresult += tfetch2DLinearLevel(index, index, uv.xy, uv.w);\n"
+      "\tresult += tfetch2DLinearGrad(index, index, uv.xy, rexGetHostGradients(uv.xyz));\n";
   for (const std::string_view name : {"1D", "2D", "3D"}) {
     body += std::format(
         "\tresult += tfetch2DGrad(index, index, uv.xy, "
