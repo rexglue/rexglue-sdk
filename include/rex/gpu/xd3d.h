@@ -879,6 +879,8 @@ class REX_GPU_XD3D_API QueryManager : public kernel::xd3d::QueryManager {
 
   i32 Issue(u32 query, u32 flags) override;
   i32 GetData(u32 query, u32 data, u32 size, u32 flags) override;
+  void IssueBatch(u32 batch) override;
+  void LockBatch(u32 batch) override;
   void SetScreenExtentMode(u32 mode) override;
 
   Result<void> OnAttachTitle() override;

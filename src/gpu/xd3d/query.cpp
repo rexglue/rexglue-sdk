@@ -14,6 +14,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <ranges>
 
 #include <NRI.h>
 
@@ -371,12 +372,21 @@ class OcclusionQueries : public NonCopyable {
 
 }  // namespace
 
+// The draws between two calls of D3DOcclusionQueryBatch_Issue.
+struct QuerySlot {
+  std::shared_ptr<Query> passed = std::make_shared<Query>();
+  std::shared_ptr<Query> covered = std::make_shared<Query>();
+};
+
 struct QueryManagerData {
   OcclusionQueries host_queries;
   NRIPtr<nri::Buffer> readback;
   const u8* mapped = nullptr;
   std::unordered_map<u32, std::shared_ptr<Query>> queries;
   std::vector<std::shared_ptr<Query>> running_queries;
+  std::vector<std::shared_ptr<Query>> suspended_queries;    // during a covered draw
+  std::unordered_map<u32, std::vector<QuerySlot>> batches;  // the closed slots and the open one
+  std::optional<QuerySlot> open_slot;
   std::optional<HostQuery> open_query;
   std::deque<HostQuery> closed_queries;
   u32 next = 0;
@@ -545,6 +555,33 @@ void QueryManager::Impl::SuspendQueries(CommandList& list) const {
   if (queries != nullptr) {
     EndHostQuery(*queries, list);
   }
+}
+
+bool QueryManager::Impl::HasOpenSlot() const {
+  return queries != nullptr && queries->open_slot.has_value();
+}
+
+void QueryManager::Impl::BeginCoveredDraw(CommandList& list) const {
+  EndHostQuery(*queries, list);
+  queries->suspended_queries =
+      std::exchange(queries->running_queries, {queries->open_slot->covered});
+  ResumeQueries(list);
+}
+
+void QueryManager::Impl::EndCoveredDraw(CommandList& list) const {
+  EndHostQuery(*queries, list);
+  queries->running_queries = std::exchange(queries->suspended_queries, {});
+  ResumeQueries(list);
+}
+
+void QueryManager::Impl::CloseSlot() const {
+  if (!HasOpenSlot()) {
+    return;
+  }
+  RenderDevice& device = owner.GetRenderDevice();
+  const std::shared_ptr<Query> passed = queries->open_slot->passed;
+  queries->open_slot.reset();
+  IssueQuery(*queries, device.GetImpl(), device.GetStateManager().GetImpl(), passed, false);
 }
 
 bool QueryManager::Impl::HasRunningQueries() const {
@@ -742,6 +779,83 @@ i32 QueryManager::GetData(u32 query, u32 data, u32 size, [[maybe_unused]] u32 fl
   return finished ? 0 : 1;
 }
 
+void QueryManager::IssueBatch(u32 batch) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  auto* const header = render_device.GetMemory()
+                           .GetView()
+                           .TryTranslateVirtual<kernel::xd3d::OcclusionQueryBatchHeader*>(batch);
+  if (!device.IsRunning() || impl.queries == nullptr || header == nullptr) {
+    return;
+  }
+  impl.CloseSlot();
+  const u32 issued = header->issued_count;
+  if (issued >= header->slot_count) {
+    return;
+  }
+  // The first issue only begins the first slot.
+  std::vector<QuerySlot>& slots = impl.queries->batches[batch];
+  slots.resize(std::min<size_t>(slots.size(), issued));
+  if (issued + 1 < header->slot_count) {
+    const QuerySlot& slot = slots.emplace_back();
+    IssueQuery(*impl.queries, device, render_device.GetStateManager().GetImpl(), slot.passed, true);
+    impl.queries->open_slot = slot;
+  }
+  header->issued_count = issued + 1;
+  header->next_slot = header->next_slot + header->slot_size;
+}
+
+void QueryManager::LockBatch(u32 batch) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  std::lock_guard lock(device.mutex);
+  Impl& impl = GetImpl();
+  const kernel::MemoryView view = render_device.GetMemory().GetView();
+  const auto* const header =
+      view.TryTranslateVirtual<const kernel::xd3d::OcclusionQueryBatchHeader*>(batch);
+  if (!device.IsAttached() || impl.queries == nullptr || header == nullptr || batch == 0) {
+    return;
+  }
+  QueryManagerData& manager_data = *impl.queries;
+  const u32 issued = std::min(u32{header->issued_count}, u32{header->slot_count});
+  std::vector<QuerySlot>& slots = manager_data.batches[batch];
+  const auto is_finished = [&slots, issued] {
+    return std::ranges::all_of(
+        slots | std::views::take(issued == 0 ? 0 : issued - 1), [](const QuerySlot& slot) {
+          return slot.passed->result->pending == 0 && slot.covered->result->pending == 0;
+        });
+  };
+  if (device.IsRunning()) {
+    impl.CloseSlot();
+    CollectResults(manager_data, device);
+    if (!is_finished()) {
+      if (device.frames.IsOpen()) {
+        device.SubmitList();
+      }
+      device.frames.WaitIdle();
+      CollectResults(manager_data, device);
+    }
+  }
+  const bool finished = device.IsRunning() && is_finished();
+  kernel::xd3d::OcclusionQueryCounts counts{};
+  for (u32 i = 0; i < issued; ++i) {
+    if (finished && i != 0 && i <= slots.size()) {
+      const u64 passed = slots[i - 1].passed->result->samples;
+      counts.passed[0] += static_cast<u32>(passed);
+      counts.total[0] += static_cast<u32>(std::max(passed, slots[i - 1].covered->result->samples));
+    }
+    auto* const memory = view.TryTranslateVirtual<u8*>(header->counts + i * header->slot_size);
+    if (memory == nullptr) {
+      return;
+    }
+    // The first tile has the counts of the whole target.
+    std::memset(memory, 0, header->slot_size);
+    std::memcpy(memory, &counts, std::min<size_t>(sizeof(counts), header->slot_size));
+  }
+}
+
 void QueryManager::SetScreenExtentMode([[maybe_unused]] u32 mode) {}
 
 Result<void> QueryManager::OnAttachTitle() {
@@ -782,6 +896,9 @@ void QueryManager::OnDetachTitle() {
   QueryManagerData& manager_data = *impl.queries;
   manager_data.queries.clear();
   manager_data.running_queries.clear();
+  manager_data.suspended_queries.clear();
+  manager_data.batches.clear();
+  manager_data.open_slot.reset();
   manager_data.open_query.reset();
   manager_data.closed_queries.clear();
 }

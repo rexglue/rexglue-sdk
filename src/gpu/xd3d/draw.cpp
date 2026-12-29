@@ -1302,6 +1302,27 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
   return true;
 }
 
+void DrawManager::Impl::CountCoveredSamples(DrawCall::Impl& draw, const DrawCallState& state) {
+  RenderDevice& device = owner.GetRenderDevice();
+  const QueryManager::Impl& queries = *device.GetImpl().query_manager;
+  if (!queries.HasOpenSlot() || WritesTargets(state, draw.targets)) {
+    return;
+  }
+  CommandList* list = device.GetImpl().GetCommandList();
+  if (list == nullptr) {
+    return;
+  }
+  DrawCallState covered = state;
+  covered.depth_test = false;
+  covered.stencil_test = false;
+  queries.BeginCoveredDraw(*list);
+  std::ignore = RecordDraw(draw, covered);
+  list = device.GetImpl().GetCommandList();
+  if (list != nullptr) {
+    queries.EndCoveredDraw(*list);
+  }
+}
+
 DrawCall::DrawCall(Impl& impl, [[maybe_unused]] const StateManager& states)
     : state(impl.derived_state), impl_(impl) {}
 
@@ -1861,7 +1882,11 @@ void DrawManager::OnDetachTitle() {
 
 void DrawManager::Draw(DrawCall& draw) {
   if (!std::exchange(draw.impl_.base_called, true)) {
-    draw.impl_.drawn = GetImpl().RecordDraw(draw.impl_, draw.state);
+    Impl& impl = GetImpl();
+    draw.impl_.drawn = impl.RecordDraw(draw.impl_, draw.state);
+    if (draw.impl_.drawn) {
+      impl.CountCoveredSamples(draw.impl_, draw.state);
+    }
   }
 }
 

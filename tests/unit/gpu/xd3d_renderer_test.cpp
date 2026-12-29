@@ -9499,6 +9499,80 @@ REX_TEST_CASE("the XD3D pipeline progress counts the saved and the prepared pipe
   CHECK(WaitForPipelines(shaders).built == before + 1);
 }
 
+REX_TEST_CASE("an XD3D query batch counts the passed and all samples of its slots", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  constexpr rex::u32 kAllColors = 0xF;
+  constexpr rex::u32 kSlotCount = 5;
+  constexpr rex::u32 kCountsOffset = 0x100;
+  const rex::u32 batch = AllocateTitleHeader(device);
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  auto* const header = view.TranslateVirtual<kernel_xd3d::OcclusionQueryBatchHeader*>(batch);
+  const auto* const counts =
+      view.TranslateVirtual<const kernel_xd3d::OcclusionQueryCounts*>(batch + kCountsOffset);
+  header->slot_count = kSlotCount;
+  header->tile_count = 1;
+  header->slot_size = static_cast<rex::u32>(sizeof(kernel_xd3d::OcclusionQueryCounts));
+  header->counts = batch + kCountsOffset;
+  xd3d::QueryManager& queries = device.GetQueryManager();
+  int draws = 0;
+  int override_calls = 0;
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& call) {
+    ++override_calls;
+    device.draw_manager->DrawBase(call);
+  };
+  const auto draw = [&](const auto& positions) {
+    ++draws;
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, positions));
+  };
+  const auto clear_depth = [&device](rex::f64 depth) {
+    device.GetDrawManager().Clear(0, {}, kClearDepth, 0, depth, 0, 0);
+  };
+
+  for (int frame = 0; frame < 2; ++frame) {
+    CAPTURE(frame);
+    header->issued_count = 0;
+    header->next_slot = header->counts;
+    std::memset(view.TranslateVirtual<rex::u8*>(batch + kCountsOffset), 0xED,
+                kSlotCount * sizeof(kernel_xd3d::OcclusionQueryCounts));
+    device.GetRegisters()->color_mask = 0;
+    clear_depth(1.0);
+    draw(kTargetStrip);
+    queries.IssueBatch(batch);
+    draw(kTargetStrip);
+    queries.IssueBatch(batch);
+    clear_depth(0.0);
+    draw(kLeftStrip);
+    queries.IssueBatch(batch);
+    // The failed samples of a draw that writes to a target are not counted.
+    device.GetRegisters()->color_mask = kAllColors;
+    draw(kLeftStrip);
+    queries.IssueBatch(batch);
+    clear_depth(1.0);
+    draw(kLeftStrip);
+    Swap(device);
+    draw(kTargetStrip);
+    CHECK(override_calls == draws);
+    CHECK(header->issued_count == 4);
+    CHECK(header->next_slot == header->counts + 4 * header->slot_size);
+    queries.LockBatch(batch);
+
+    constexpr std::array<rex::u64, 4> kPassed{0, kTargetPixels, kTargetPixels, kTargetPixels};
+    constexpr std::array<rex::u64, 4> kTotal{0, kTargetPixels, 3 * kTargetPixels / 2,
+                                             3 * kTargetPixels / 2};
+    for (size_t slot = 0; slot < kPassed.size(); ++slot) {
+      CAPTURE(slot);
+      CHECK(counts[slot].passed[0] == kPassed[slot]);
+      CHECK(counts[slot].total[0] == kTotal[slot]);
+      CHECK(counts[slot].passed[1] == 0);
+      CHECK(counts[slot].total[1] == 0);
+    }
+  }
+}
+
 REX_TEST_CASE("an unfinished XD3D occlusion query returns one sample", "[gpu]") {
   constexpr rex::u32 kEnd = 1;
   constexpr rex::u32 kBegin = 2;

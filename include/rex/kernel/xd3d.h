@@ -105,6 +105,29 @@ struct SurfaceHeader {
 };
 REX_STATIC_ASSERT_SIZE(SurfaceHeader, 0x30);
 
+/** A batch of occlusion queries. Slots of sample counts follow each other in its memory. */
+struct OcclusionQueryBatchHeader {
+  ResourceHeader resource;
+  be_u32 slot_count;
+  be_u32 tile_count;
+  be_u32 slot_size; /**< An OcclusionQueryCounts for each tile. */
+  be_u32 issued_count;
+  be_u32 counts;
+  be_u32 uncached_counts; /**< The address that the title reads. */
+  be_u32 device;
+  be_u32 next_slot;
+};
+REX_STATIC_ASSERT_SIZE(OcclusionQueryBatchHeader, 0x38);
+
+/** The running totals that the GPU writes for a slot, in little endian order. */
+struct OcclusionQueryCounts {
+  u32 total[2];
+  u32 depth_failed[2];
+  u32 passed[2];
+  u32 stencil_failed[2];
+};
+REX_STATIC_ASSERT_SIZE(OcclusionQueryCounts, 0x20);
+
 /** A vertex or index buffer. */
 struct BufferHeader {
   ResourceHeader resource;
@@ -545,6 +568,14 @@ class REX_KERNEL_API QueryManager : public ManagerBase {
   /** @param flags 1 ends the query, 2 begins it. */
   virtual i32 Issue(u32 query, u32 flags);
   virtual i32 GetData(u32 query, u32 data, u32 size, u32 flags);
+  /** Ends the draws of one slot of a batch and begins those of the next. */
+  virtual void IssueBatch(u32 batch);
+  /**
+   * Waits for the sample counts of the issued slots, which the title then reads. With the XD3D
+   * renderer, the total count of a slot includes failed samples only of draws that write to no
+   * target.
+   */
+  virtual void LockBatch(u32 batch);
   virtual void SetScreenExtentMode(u32 mode);
 };
 

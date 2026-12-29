@@ -928,6 +928,9 @@ struct DrawManager::Impl {
   // Draws from the memory of BeginVertices. A draw inside this one gets other memory.
   void DrawStreamedVertices(const DrawArguments& call);
   bool RecordDraw(DrawCall::Impl& draw, const DrawCallState& state);
+  // Records the draw a second time in a slot of a query batch, to count the samples that fail. A
+  // draw that writes to a target is not recorded again.
+  void CountCoveredSamples(DrawCall::Impl& draw, const DrawCallState& state);
   // Returns false when a vertex buffer view would start before its buffer.
   bool FillVertexInput(const DrawCall::Impl& draw, const StateManager::Impl& states,
                        const BufferManager::Impl& buffers);
@@ -1020,6 +1023,13 @@ struct QueryManager::Impl {
   void OnListClosing(CommandList& list) const;
   void OnSubmitted(u64 value) const;
   bool HasRunningQueries() const;
+  // True while the draws belong to a slot of a query batch, which also counts the samples that
+  // fail.
+  bool HasOpenSlot() const;
+  // Counts the next draw as all samples of the last one, instead of as passed samples.
+  void BeginCoveredDraw(CommandList& list) const;
+  void EndCoveredDraw(CommandList& list) const;
+  void CloseSlot() const;
 };
 
 struct OverlayTarget {

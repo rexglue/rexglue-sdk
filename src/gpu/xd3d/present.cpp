@@ -864,6 +864,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
     waits = impl.IsRunning();
     if (waits) {
       auto& textures = device.GetTextureManager().GetImpl();
+      device.GetQueryManager().GetImpl().CloseSlot();
       CommandList* list = impl.GetCommandList();
       GetImpl().EnsureFrameSize();
       const std::optional<f32> aspect = GetPictureAspect(GetImpl().used_window);
