@@ -37,7 +37,7 @@ enum class HostAPI : u8 { kD3D12, kVulkan };
 
 inline constexpr u32 kTextureSlots = 65536;
 inline constexpr u32 kSamplerSlots = 1024;
-inline constexpr u32 kVertexBufferSlots = 4096;
+inline constexpr u32 kVertexBufferSlots = 65536;
 inline constexpr u32 kNull2DSlot = 0;
 inline constexpr u32 kNull3DSlot = 1;
 inline constexpr u32 kNullCubeSlot = 2;
