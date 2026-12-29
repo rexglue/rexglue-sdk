@@ -1702,6 +1702,14 @@ void TextureManager::Impl::ShareTitleContent(u32 address) const {
   }
 }
 
+void TextureManager::Impl::CancelSurfaceDestroy(u32 address) const {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  HostTexture* const surface = address != 0 ? render.FindTexture(address) : nullptr;
+  if (surface != nullptr && surface->title_surface && std::exchange(surface->released, false)) {
+    render.CancelDestroy(address);
+  }
+}
+
 void TextureManager::Impl::CopyPendingResolvesFrom(HostTexture& source) {
   const std::vector<HostTexture*> destinations = source.resolve_destinations;
   for (HostTexture* destination : destinations) {
@@ -3220,6 +3228,7 @@ HostTexture* TextureManager::Impl::CreateSurface(u32 title_surface, u32 width, u
   u32 address = released != nullptr ? released->title_address : 0;
   if (title_surface != 0) {
     address = title_surface;
+    render.CancelDestroy(address);
   } else if (address != 0) {
     render.CancelDestroy(address);
     render.ResetResourceHeader(address, sizeof(kernel::xd3d::SurfaceHeader), kTypeSurface);

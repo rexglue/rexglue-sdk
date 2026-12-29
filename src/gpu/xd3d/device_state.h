@@ -612,6 +612,7 @@ struct TextureManager::Impl {
   // Lets a render target that the title sets start with a later picture at its EDRAM base. Only
   // for surfaces with a header of the title, which it makes to share the base.
   void ShareTitleContent(u32 address) const;
+  void CancelSurfaceDestroy(u32 address) const;
   void CopyPendingResolvesFrom(HostTexture& source);
   // The caller removed the surface from the registry and from the pool.
   void DestroyReleasedSurface(HostTexture& surface);
