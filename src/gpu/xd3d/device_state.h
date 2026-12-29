@@ -734,8 +734,8 @@ struct BufferManager::Impl {
     u32 vertex_buffer_slot = 0;
     u64 address = 0;
   };
-  Binding GetVertexBinding(u32 header, u32 offset) const;
-  Binding GetIndexBinding(u32 header, BufferEncoding& encoding) const;
+  void GetVertexBinding(u32 header, u32 offset, Binding& binding) const;
+  void GetIndexBinding(u32 header, BufferEncoding& encoding, Binding& binding) const;
   // Returns at least size bytes, which can end past the size in the header, or an empty span.
   std::span<const std::byte> GetIndexMemory(u32 header, u64 size) const;
   // Uploads a buffer again. Returns true when the renderer created the buffer. The unlock function

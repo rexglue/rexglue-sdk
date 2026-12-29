@@ -725,8 +725,9 @@ void StateManager::SetStreamSource(u32 stream, u32 buffer, u32 offset, u32 strid
     }
     return;
   }
-  impl.stream_sources[stream] = {.buffer = buffer, .offset = offset, .stride = stride};
-  impl.streams[stream] = impl.stream_sources[stream];
+  const Impl::Stream source{.buffer = buffer, .offset = offset, .stride = stride};
+  impl.stream_sources[stream] = source;
+  impl.streams[stream] = source;
   kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
   if (constants == nullptr) {
     return;

@@ -670,32 +670,34 @@ void CopyBufferData(const BufferEncoding& encoding, void* output, std::span<cons
 BufferManager::Impl::Impl(BufferManager& owner)
     : owner(owner), buffers(CreateBufferManagerData()) {}
 
-BufferManager::Impl::Binding BufferManager::Impl::GetVertexBinding(u32 header, u32 offset) const {
+void BufferManager::Impl::GetVertexBinding(u32 header, u32 offset, Binding& binding) const {
   auto& render = owner.GetRenderDevice().GetImpl();
   const BufferManagerData::RecentRange& range =
       UseBuffer(render, *buffers, owner.GetDevice().GetMemory(), header);
   if (range.buffer == nullptr || offset >= range.size) {
-    return {};
+    binding = {};
+    return;
   }
-  return {.buffer = {range.buffer, u64{range.offset} + offset},
-          .size = range.size - offset,
-          .vertex_buffer_slot = range.vertex_buffer_slot,
-          .address = range.address + offset};
+  binding = {.buffer = {range.buffer, u64{range.offset} + offset},
+             .size = range.size - offset,
+             .vertex_buffer_slot = range.vertex_buffer_slot,
+             .address = range.address + offset};
 }
 
-BufferManager::Impl::Binding BufferManager::Impl::GetIndexBinding(u32 header,
-                                                                  BufferEncoding& encoding) const {
+void BufferManager::Impl::GetIndexBinding(u32 header, BufferEncoding& encoding,
+                                          Binding& binding) const {
   auto& render = owner.GetRenderDevice().GetImpl();
   const BufferManagerData::RecentRange& range =
       UseBuffer(render, *buffers, owner.GetDevice().GetMemory(), header);
   encoding = {.endian = static_cast<xenos::Endian>(range.endian), .index_32bit = range.index_32bit};
   if (range.buffer == nullptr) {
-    return {};
+    binding = {};
+    return;
   }
-  return {.buffer = {range.buffer, range.offset},
-          .size = range.size,
-          .vertex_buffer_slot = range.vertex_buffer_slot,
-          .address = range.address};
+  binding = {.buffer = {range.buffer, range.offset},
+             .size = range.size,
+             .vertex_buffer_slot = range.vertex_buffer_slot,
+             .address = range.address};
 }
 
 std::span<const std::byte> BufferManager::Impl::GetIndexMemory(u32 header, u64 size) const {

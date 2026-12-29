@@ -541,7 +541,7 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
   if (call.indexed) {
     if (call.indices.empty()) {
       index_submit = rs.frames.GetSubmitValue();
-      index_data = buffers.GetIndexBinding(states.indices, encoding);
+      buffers.GetIndexBinding(states.indices, encoding, index_data);
     } else {
       encoding = {.endian = call.wide_indices ? xenos::Endian::k8in32 : xenos::Endian::k8in16,
                   .index_32bit = call.wide_indices};
@@ -832,7 +832,7 @@ bool DrawManager::Impl::FillVertexInput(const DrawCall::Impl& draw,
                           .address = draw.vertices.address};
       input.strides[0] = draw.stride;
     } else if (states.HasStreamData(slot)) {
-      input.streams[slot] = buffers.GetVertexBinding(stream.buffer, stream.offset);
+      buffers.GetVertexBinding(stream.buffer, stream.offset, input.streams[slot]);
       input.strides[slot] = stream.stride;
     }
   }
@@ -905,7 +905,9 @@ bool DrawManager::Impl::RecordVertices(CommandList& list, const DrawCall::Impl& 
     BufferRef indices = draw.indices;
     if (draw.index_header != 0 && draw.index_submit != rs.frames.GetSubmitValue()) {
       BufferEncoding encoding;
-      indices = buffers.GetIndexBinding(draw.index_header, encoding).buffer;
+      BufferManager::Impl::Binding binding;
+      buffers.GetIndexBinding(draw.index_header, encoding, binding);
+      indices = binding.buffer;
       if (indices.buffer == nullptr) {
         return false;
       }
@@ -1120,7 +1122,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
         const StateManager::Impl::Stream& stream = states.streams[slot];
         if (input.streams[slot].buffer.buffer != nullptr &&
             input.streams[slot].buffer.buffer != draw.vertices.buffer.buffer) {
-          input.streams[slot] = buffers.GetVertexBinding(stream.buffer, stream.offset);
+          buffers.GetVertexBinding(stream.buffer, stream.offset, input.streams[slot]);
         }
       }
     }
