@@ -6423,6 +6423,29 @@ REX_TEST_CASE("the XD3D renderer leaves the device without an owner thread", "[g
   CHECK(g_ownership_released == 1);
 }
 
+REX_TEST_CASE("the XD3D renderer gives the title a command ring that nothing reads", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const SetupTitleImage library;
+  renderer.RequireAttach(library);
+  AllocateDevice(device);
+  const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
+  CHECK(device.KickOff() == 0);
+  REQUIRE(device.InitializeHardwareDevice(nullptr) == 1);
+
+  auto* ring = device.GetMemory().GetView().TranslateVirtual<rex::be_u32*>(
+      device.GetDeviceAddress() + kRingBufferOffset);
+  const rex::u32 start = ring[0];
+  CHECK(start != 0);
+  CHECK(ring[2] > start);
+  CHECK(ring[1] > ring[2]);
+
+  // The title asks for a new part of the ring when it is behind the last word.
+  ring[0] = ring[2] + 4;
+  CHECK(device.KickOff() == start);
+  CHECK(ring[0] == start);
+}
+
 REX_TEST_CASE("XD3D Present shows the back buffer and counts one swap", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);

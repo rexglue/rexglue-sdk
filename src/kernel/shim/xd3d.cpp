@@ -37,6 +37,9 @@ namespace rex::kernel::xd3d {
 
 namespace {
 
+constexpr u32 kRingSize = 0x10000;
+constexpr u32 kRingMargin = 0x1000;
+
 struct ShimFrame {
   FunctionID function;
   ppc::detail::DetourFrame* frame;
@@ -304,6 +307,7 @@ void Device::DetachTitle() {
   originals_.fill(nullptr);
   missing_from_title_.fill(false);
   layout_ = {};
+  unread_ring_.store(0, std::memory_order_relaxed);
   shader_cache_ = nullptr;
   device_address_.store(0, std::memory_order_relaxed);
   graphics_ = nullptr;
@@ -338,9 +342,6 @@ void Device::ReportNoTitleThread(FunctionID function) {
 }
 
 Result<void> Device::InitializeWithoutRing(MappedPtr<const PresentParameters> parameters) {
-  constexpr u32 kRingSize = 0x400;
-  constexpr u32 kRingMargin = 0x100;
-
   if (layout_.ring_buffer_offset == kNoOffset) {
     return Err(ErrorCategory::kRuntime,
                "the offset of the ring buffer in the device of the title is unknown. Set "
@@ -363,29 +364,35 @@ Result<void> Device::InitializeWithoutRing(MappedPtr<const PresentParameters> pa
   const u32 address = GetDeviceAddress();
   REX_TRY_VOID(SetGlobalDevice(address));
 
-  REX_TRY(const u32 ring,
-          memory.Allocate(kRingSize, 0x100, GuestProtect::kReadWrite, GuestHeap::kSystem));
-  const u32 ring_words = address + layout_.ring_buffer_offset;
-  Result<void> result =
-      memory.Store(ring_words, std::array<be_u32, 3>{be_u32(ring), be_u32(ring + kRingSize),
-                                                     be_u32(ring + kRingSize - kRingMargin)});
-  if (result) {
-    CallOriginal<u32>("D3D__XenonGpu_Initialize", address);
-    if (CallOriginal<u32>("D3D__InitializePresentationParameters", address, parameters) == 0) {
-      result =
-          Err(ErrorCategory::kRuntime, "D3D__InitializePresentationParameters of the title failed");
-    } else {
-      CallOriginal<u32>("D3D__InitializeApiState", address);
-    }
+  if (unread_ring_.load(std::memory_order_relaxed) == 0) {
+    REX_TRY(const u32 ring,
+            memory.Allocate(kRingSize, 0x100, GuestProtect::kReadWrite, GuestHeap::kSystem));
+    unread_ring_.store(ring, std::memory_order_relaxed);
   }
-  if (Result<void> cleared = memory.Store(ring_words, std::array<be_u32, 3>{});
-      !cleared && result) {
-    result = cleared;
+  if (RewindRing() == 0) {
+    return Err(ErrorCategory::kRuntime, "the command ring of the title cannot be set");
   }
-  if (Result<void> freed = memory.Free(ring); !freed && result) {
-    result = freed;
+  CallOriginal<u32>("D3D__XenonGpu_Initialize", address);
+  if (CallOriginal<u32>("D3D__InitializePresentationParameters", address, parameters) == 0) {
+    return Err(ErrorCategory::kRuntime,
+               "D3D__InitializePresentationParameters of the title failed");
   }
-  return result;
+  CallOriginal<u32>("D3D__InitializeApiState", address);
+  RewindRing();
+  return Ok();
+}
+
+u32 Device::RewindRing() {
+  const u32 ring = unread_ring_.load(std::memory_order_relaxed);
+  const u32 address = GetDeviceAddress();
+  if (ring == 0 || address == 0 || layout_.ring_buffer_offset == kNoOffset) {
+    return 0;
+  }
+  const Result<void> stored =
+      GetMemory().Store(address + layout_.ring_buffer_offset,
+                        std::array<be_u32, 3>{be_u32(ring), be_u32(ring + kRingSize),
+                                              be_u32(ring + kRingSize - kRingMargin)});
+  return stored ? ring : 0;
 }
 
 Result<void> Device::SetGlobalDevice(u32 address) const {

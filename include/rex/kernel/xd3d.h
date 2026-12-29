@@ -746,10 +746,17 @@ class REX_KERNEL_API Device : public IInterface {
   virtual void OnDetachTitle();
 
   /**
-   * Runs the setup functions of the title on temporary ring memory and then clears the ring
-   * pointers, for a device that writes no ring.
+   * Runs the setup functions of the title on ring memory that nothing reads, for a device that
+   * writes no ring. RewindRing gives the same memory to the title afterwards.
    */
   [[nodiscard]] Result<void> InitializeWithoutRing(MappedPtr<const PresentParameters> parameters);
+  /**
+   * Sets the command ring of the title to the start of memory that nothing reads, for functions of
+   * the title that write commands and have no shim.
+   *
+   * @return The start of the memory, 0 before InitializeWithoutRing.
+   */
+  u32 RewindRing();
 
   /**
    * Stores the device address in the kernel variable that the title reads.
@@ -787,6 +794,7 @@ class REX_KERNEL_API Device : public IInterface {
   std::array<bool, shim::kRegistry.size()> missing_from_title_{};
   std::atomic<u32> device_address_{0};
   DeviceLayout layout_;
+  std::atomic<u32> unread_ring_{0};
   GuestMemory* memory_ = nullptr;
   rex::memory::GuestMembase membase_;
   gpu::IGraphicsControl* graphics_ = nullptr;
