@@ -1578,6 +1578,18 @@ void main(
 }
 )";
 
+/** Returns a level of texels that hold the column, the row and the level. */
+std::vector<u8> GetLevelBytes(u32 size, u32 level) {
+  std::vector<u8> bytes;
+  for (u32 y = 0; y < size >> level; ++y) {
+    for (u32 x = 0; x < size >> level; ++x) {
+      bytes.insert(bytes.end(), {static_cast<u8>(30 * x), static_cast<u8>(30 * y),
+                                 static_cast<u8>(40 * level), 255});
+    }
+  }
+  return bytes;
+}
+
 }  // namespace
 
 REX_TEST_CASE("A fetch of a fast slot gives the sample of its view and sampler",
@@ -1688,16 +1700,6 @@ REX_TEST_CASE("A fetch of a fast slot gives the sample of its view and sampler",
 REX_TEST_CASE("A fetch with the filter of its instruction does not use that of the sampler",
               "[gpu][hlsl][dxc]") {
   constexpr u32 kSize = 8;
-  const auto get_level = [](u32 level) {
-    std::vector<u8> bytes;
-    for (u32 y = 0; y < kSize >> level; ++y) {
-      for (u32 x = 0; x < kSize >> level; ++x) {
-        bytes.insert(bytes.end(), {static_cast<u8>(30 * x), static_cast<u8>(30 * y),
-                                   static_cast<u8>(40 * level), 255});
-      }
-    }
-    return bytes;
-  };
   const rex::xenos::ShaderBindingLayout layout = MakeLayout();
   HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
@@ -1732,10 +1734,10 @@ REX_TEST_CASE("A fetch with the filter of its instruction does not use that of t
     texture.view_dimension = rex::test::HLSLViewDimension::k2D;
     texture.width = kSize;
     texture.height = kSize;
-    texture.subresources = {get_level(0)};
+    texture.subresources = {GetLevelBytes(kSize, 0)};
     if (i == 1) {
       texture.mip_count = 2;
-      texture.subresources.push_back(get_level(1));
+      texture.subresources.push_back(GetLevelBytes(kSize, 1));
     }
   }
 
@@ -1763,10 +1765,12 @@ REX_TEST_CASE("A fetch with the filter of its instruction does not use that of t
                                                {0.34375f, 0.5625f, 1, 0, 2.25f, 4},
                                                {0.3125f, 0.625f, 1, 1, 0.75f, 2}}};
   const std::array<Point, 7>& kPoints = linear ? kFiltered : kNearest;
-  const auto words = MakeConstant(TextureFormat::k_8_8_8_8, kSize, kSize, ClampMode::kRepeat,
-                                  TextureSign::kUnsigned);
+  TextureFetch constant = std::bit_cast<TextureFetch>(MakeConstant(
+      TextureFormat::k_8_8_8_8, kSize, kSize, ClampMode::kRepeat, TextureSign::kUnsigned));
   constexpr u32 kFunctionCount = 3;
   for (const Point& point : kPoints) {
+    constant.mip_max_level = point.texture;
+    const auto words = std::bit_cast<std::array<u32, 6>>(constant);
     for (u32 function = 0; function < kFunctionCount; ++function) {
       HLSLDraw& draw = run.draws.emplace_back();
       draw.vertex_constants = {
@@ -1790,3 +1794,71 @@ REX_TEST_CASE("A fetch with the filter of its instruction does not use that of t
   }
 }
 
+REX_TEST_CASE("A fetch constant slot with its own filter reads the level of its bias and limits",
+              "[gpu][hlsl][dxc]") {
+  constexpr u32 kSize = 8;
+  const rex::xenos::ShaderBindingLayout layout = MakeLayout();
+  HLSLDevice device(layout);
+  HLSLCompiler compiler(layout);
+  const std::vector<u8> shader = compiler.Compile(kPointFetchShader, ShaderContainerType::kVertex);
+  HLSLRun run;
+  run.vertex_shader = shader;
+  HLSLSampler& sampler = run.samplers.emplace_back();
+  sampler.clamp_x = ClampMode::kRepeat;
+  HLSLTexture& texture = run.textures.emplace_back();
+  texture.is_float = true;
+  texture.format = rex::test::kHLSLR8G8B8A8Unorm;
+  texture.view_dimension = rex::test::HLSLViewDimension::k2D;
+  texture.width = kSize;
+  texture.height = kSize;
+  texture.mip_count = 2;
+  texture.subresources = {GetLevelBytes(kSize, 0), GetLevelBytes(kSize, 1)};
+
+  struct Read {
+    /** In 32nds of a level. */
+    rex::i32 lod_bias;
+    /** The gradients of the fetch cover 2 to the power of this count of texels. */
+    f32 exponent;
+    u32 level;
+  };
+  std::vector<Read> reads;
+  SECTION("a LOD bias") {
+    reads = {{32, 0.0f, 1}, {32, -2.0f, 0}, {-32, 1.0f, 0}};
+  }
+  SECTION("a lowest level") {
+    sampler.mip_min_level = 1;
+    reads = {{0, 0.0f, 1}, {0, -2.0f, 1}};
+  }
+  TextureFetch constant = std::bit_cast<TextureFetch>(MakeConstant(
+      TextureFormat::k_8_8_8_8, kSize, kSize, ClampMode::kRepeat, TextureSign::kUnsigned));
+  constant.mip_min_level = sampler.mip_min_level;
+  constant.mip_max_level = 1;
+  // The point and the linear fetch of a fetch constant slot in kPointFetchShader.
+  constexpr std::array<u32, 2> kFunctions = {2, 5};
+  for (const Read& read : reads) {
+    constant.lod_bias = read.lod_bias;
+    const auto words = std::bit_cast<std::array<u32, 6>>(constant);
+    for (const u32 function : kFunctions) {
+      HLSLDraw& draw = run.draws.emplace_back();
+      draw.vertex_constants = {Float4{0.3125f, 0.625f, 0.0f, read.exponent},
+                               std::bit_cast<Float4>(Bits4{words[0], words[1], words[2], words[3]}),
+                               std::bit_cast<Float4>(Bits4{words[4], words[5], function, 0})};
+      draw.shared_constants = rex::test::HLSLSharedConstants(layout).GetBytes();
+    }
+  }
+  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
+  REQUIRE(vertices.size() == kFunctions.size() * reads.size());
+  for (size_t i = 0; i < vertices.size(); ++i) {
+    const u32 level = reads[i / kFunctions.size()].level;
+    const bool linear = i % kFunctions.size() == 1;
+    CAPTURE(i / kFunctions.size(), linear);
+    const f32 size = static_cast<f32>(kSize >> level);
+    const f32 x = linear ? 0.3125f * size - 0.5f : std::floor(0.3125f * size);
+    const f32 y = linear ? 0.625f * size - 0.5f : std::floor(0.625f * size);
+    // Entry 0 of a captured vertex is the position.
+    const Float4& value = vertices[i][1];
+    CHECK(std::abs(value[0] - 30.0f * x / 255.0f) <= 1.0e-6f);
+    CHECK(std::abs(value[1] - 30.0f * y / 255.0f) <= 1.0e-6f);
+    CHECK(std::abs(value[2] - static_cast<f32>(40 * level) / 255.0f) <= 1.0e-6f);
+  }
+}
