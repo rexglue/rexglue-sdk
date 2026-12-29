@@ -725,7 +725,7 @@ Result<void> RenderDevice::OnAttachTitle() {
         "the XD3D renderer did not stop when the last title was unloaded. Restart the program");
   }
   REX_TRY(auto heap, kernel::GuestAllocator::Create(GetMemory(), kGuestHeapSize, kGuestHeapPageSize,
-                                                    /*physical=*/true, kGuestHeapPageSize, 0,
+                                                    /*physical=*/false, kGuestHeapPageSize, 0,
                                                     kernel::GuestPool::kTitle));
   {
     std::lock_guard lock(impl.mutex);
