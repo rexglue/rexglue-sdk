@@ -235,7 +235,9 @@ struct ResolveCopy {
 /** A pipeline that the project expects. */
 struct PipelineRequest {
   DrawCallState state{};
-  u32 declaration = 0; /**< The address of the vertex declaration. */
+  u32 declaration = 0; /**< The address of the vertex declaration, not used with elements. */
+  /** The elements of a vertex declaration that the title has not created yet. */
+  std::span<const kernel::xd3d::VertexElement> elements{};
   std::array<u32, kernel::xd3d::kStreamCount> strides{};
   std::array<HostFormat, kernel::xd3d::kRenderTargetCount> render_target_formats{};
   HostFormat depth_format = HostFormat::kUnknown;

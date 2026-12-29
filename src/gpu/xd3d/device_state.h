@@ -922,6 +922,8 @@ struct ShaderManager::Impl {
   // Nothing, with a logged error, for bytes that are no shader container.
   std::optional<u64> FindHash(xenos::ShaderType type, u32 address, std::span<const u8> bytes) const;
   std::shared_ptr<const VertexDeclarationResource> GetDeclaration(u64 hash) const;
+  // Reads up to the end element or the end of the span. Returns the hash of the declaration.
+  u64 AddElementDeclaration(std::span<const kernel::xd3d::VertexElement> elements) const;
   void AddDeclaration(u64 hash, const std::array<u32, kVertexInputCount>& types,
                       const std::array<VertexInputLocation, kVertexInputCount>& sources) const;
   // Any thread. False when no plane clips the draw.

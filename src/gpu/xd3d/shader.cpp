@@ -216,6 +216,48 @@ void ShaderManager::Impl::AddDeclaration(
   shaders->declarations.try_emplace(hash, std::move(declaration));
 }
 
+u64 ShaderManager::Impl::AddElementDeclaration(
+    std::span<const kernel::xd3d::VertexElement> elements) const {
+  std::vector<kernel::xd3d::VertexElement> read;
+  for (const kernel::xd3d::VertexElement& element :
+       elements.first(std::min<size_t>(elements.size(), kMaxElements))) {
+    if (element.stream == 0xFF || element.type == 0xFFFFFFFFu) {
+      break;
+    }
+    read.push_back(element);
+    read.back().padding = 0;
+  }
+  const u64 hash = HashXXH3(
+      std::span<const u8>(reinterpret_cast<const u8*>(read.data()), read.size() * sizeof(read[0])));
+
+  const xenos::ShaderLayout& layout = GetLayout();
+  std::array<u32, kVertexInputCount> types{};
+  std::array<VertexInputLocation, kVertexInputCount> sources{};
+  for (const kernel::xd3d::VertexElement& element : read) {
+    const auto input = std::ranges::find_if(layout.inputs, [&element](const auto& candidate) {
+      return candidate.usage == element.usage && candidate.usage_index == element.usage_index;
+    });
+    if (input == layout.inputs.end() || input->location >= kVertexInputCount) {
+      REXGPU_WARN_FIRST(8, "vertex element usage {} index {} has no location in the shader layout",
+                        static_cast<u32>(element.usage), static_cast<u32>(element.usage_index));
+      continue;
+    }
+    const u32 type = element.type;
+    const u32 stream = element.stream;
+    if (stream >= kernel::xd3d::kStreamCount || GetElementFormat(type) == nri::Format::UNKNOWN) {
+      REXGPU_WARN_FIRST(8, "vertex element type {:08X} on stream {} is not supported", type,
+                        stream);
+      continue;
+    }
+    types[input->location] = GetUploadedElementType(type);
+    sources[input->location] = {.declared = true,
+                                .stream = static_cast<u8>(stream),
+                                .offset = static_cast<u16>(element.offset)};
+  }
+  AddDeclaration(hash, types, sources);
+  return hash;
+}
+
 ShaderManager::ShaderManager(RenderDevice& device)
     : kernel::xd3d::ShaderManager(device), impl_(std::make_unique<Impl>(*this)) {}
 
@@ -461,40 +503,8 @@ u32 ShaderManager::CreateVertexDeclaration(MappedPtr<const kernel::xd3d::VertexE
     return 0;
   }
   const kernel::xd3d::VertexElement* source = elements;
-  std::vector<kernel::xd3d::VertexElement> read;
-  for (u32 i = 0; i < kMaxElements && source[i].stream != 0xFF && source[i].type != 0xFFFFFFFFu;
-       ++i) {
-    read.push_back(source[i]);
-    read.back().padding = 0;
-  }
-  const u64 hash = HashXXH3(
-      std::span<const u8>(reinterpret_cast<const u8*>(read.data()), read.size() * sizeof(read[0])));
-
-  const xenos::ShaderLayout& layout = impl.GetLayout();
-  std::array<u32, kVertexInputCount> types{};
-  std::array<VertexInputLocation, kVertexInputCount> sources{};
-  for (const kernel::xd3d::VertexElement& element : read) {
-    const auto input = std::ranges::find_if(layout.inputs, [&element](const auto& candidate) {
-      return candidate.usage == element.usage && candidate.usage_index == element.usage_index;
-    });
-    if (input == layout.inputs.end() || input->location >= kVertexInputCount) {
-      REXGPU_WARN_FIRST(8, "vertex element usage {} index {} has no location in the shader layout",
-                        static_cast<u32>(element.usage), static_cast<u32>(element.usage_index));
-      continue;
-    }
-    const u32 type = element.type;
-    const u32 stream = element.stream;
-    if (stream >= kernel::xd3d::kStreamCount || GetElementFormat(type) == nri::Format::UNKNOWN) {
-      REXGPU_WARN_FIRST(8, "vertex element type {:08X} on stream {} is not supported", type,
-                        stream);
-      continue;
-    }
-    types[input->location] = GetUploadedElementType(type);
-    sources[input->location] = {.declared = true,
-                                .stream = static_cast<u8>(stream),
-                                .offset = static_cast<u16>(element.offset)};
-  }
-  impl.AddDeclaration(hash, types, sources);
+  // The array of the title ends at its end element.
+  const u64 hash = impl.AddElementDeclaration({source, kMaxElements});
 
   const u32 address =
       device.CreateResourceHeader(sizeof(kernel::xd3d::ResourceHeader), kTypeVertexDeclaration);

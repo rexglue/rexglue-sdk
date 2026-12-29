@@ -926,17 +926,13 @@ void ShaderManager::PreparePipeline(const PipelineRequest& request) {
     return;
   }
   u64 hash = 0;
-  {
+  if (request.elements.empty()) {
     std::shared_lock registry_lock(device.registry_mutex);
     const auto found = device.declarations.find(request.declaration);
     if (found == device.declarations.end()) {
       return;
     }
     hash = found->second->hash;
-  }
-  const std::shared_ptr<const VertexDeclarationResource> declaration = impl.GetDeclaration(hash);
-  if (declaration == nullptr) {
-    return;
   }
   PipelineDrawInfo draw_info;
   if (!GetDirectTopology(request.primitive, draw_info.topology)) {
@@ -959,6 +955,14 @@ void ShaderManager::PreparePipeline(const PipelineRequest& request) {
   {
     std::lock_guard lock(manager_data.mutex);
     if (!manager_data.running) {
+      return;
+    }
+    // Under the lock, the end of the title clears the declarations after this one is added.
+    if (!request.elements.empty()) {
+      hash = impl.AddElementDeclaration(request.elements);
+    }
+    const std::shared_ptr<const VertexDeclarationResource> declaration = impl.GetDeclaration(hash);
+    if (declaration == nullptr) {
       return;
     }
     const PipelineKey key = Impl::MakePipelineKey(request.state, *declaration, draw_info);

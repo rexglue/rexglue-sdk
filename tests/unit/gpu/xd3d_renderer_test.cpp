@@ -1173,6 +1173,24 @@ rex::u32 CreateSurfaceOf(xd3d::RenderDevice& device, rex::u32 width, rex::u32 he
   return surface;
 }
 
+// A position of two floats on stream 0, and the end element.
+std::array<kernel_xd3d::VertexElement, 2> GetPositionElements() {
+  return {{{.stream = 0,
+            .offset = 0,
+            .type = static_cast<rex::u32>(rex::xenos::VertexFormat::k_32_32_FLOAT),
+            .method = 0,
+            .usage = 0,
+            .usage_index = 0,
+            .padding = 0},
+           {.stream = 0xFF,
+            .offset = 0,
+            .type = 0,
+            .method = 0,
+            .usage = 0,
+            .usage_index = 0,
+            .padding = 0}}};
+}
+
 void PrepareDraws(xd3d::RenderDevice& device) {
   const rex::Result<rex::u32> address =
       device.GetMemory().Allocate(0x4000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
@@ -1189,21 +1207,7 @@ void PrepareDraws(xd3d::RenderDevice& device) {
   BindTarget(device);
   device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFF000000, 1.0, 0, 0);
 
-  const std::array<kernel_xd3d::VertexElement, 2> elements{
-      {{.stream = 0,
-        .offset = 0,
-        .type = static_cast<rex::u32>(rex::xenos::VertexFormat::k_32_32_FLOAT),
-        .method = 0,
-        .usage = 0,
-        .usage_index = 0,
-        .padding = 0},
-       {.stream = 0xFF,
-        .offset = 0,
-        .type = 0,
-        .method = 0,
-        .usage = 0,
-        .usage_index = 0,
-        .padding = 0}}};
+  const std::array<kernel_xd3d::VertexElement, 2> elements = GetPositionElements();
   xd3d::ShaderManager& shaders = device.GetShaderManager();
   const rex::u32 declaration = shaders.CreateVertexDeclaration(
       rex::memory::MappedPtr<const kernel_xd3d::VertexElement>::FromHost(elements.data()));
@@ -8809,6 +8813,49 @@ REX_TEST_CASE("an XD3D draw uses the pipeline that the project prepared for it",
   draw_both_shaders();
   renderer.Detach();
   CHECK(GetListedKeys(ReadPipelineList()).size() == GetListedKeys(list).size() + 1);
+}
+
+REX_TEST_CASE("an XD3D draw uses the pipeline of a request with vertex elements", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  // True when a draw of the target needs a pipeline that nothing queued.
+  const auto builds_unknown_pipeline = [&device] {
+    rex::log::LogCaptureSink sink;
+    auto sink_guard = REX_LOGGER().AddSink(sink);
+    const rex::u64 last = sink.GetLatestSequence();
+    CHECK(CountTargetPixels(device) == kTargetPixels);
+    sink_guard.Reset();
+    std::vector<rex::log::CapturedMessage> messages;
+    sink.CopySince(last, messages);
+    return std::ranges::any_of(messages, [](const rex::log::CapturedMessage& message) {
+      return message.text.contains("A draw built the unknown pipeline");
+    });
+  };
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  CHECK(builds_unknown_pipeline());
+  renderer.Detach();
+
+  const std::array<kernel_xd3d::VertexElement, 2> elements = GetPositionElements();
+  // Without and with the end element.
+  for (const size_t count : {size_t{1}, size_t{2}}) {
+    std::filesystem::remove(FindPipelineList());
+    renderer.RequireAttach(library);
+    PrepareDraws(device);
+    xd3d::StateManager& states = device.GetStateManager();
+    const xd3d::HostTexture* target = states.GetHostRenderTarget(0);
+    REQUIRE(target);
+    xd3d::PipelineRequest request;
+    request.state = states.GetDrawState();
+    request.elements = std::span(elements).first(count);
+    request.strides[0] = 2 * sizeof(rex::be_f32);
+    request.render_target_formats[0] = device.GetTextureManager().GetTextureInfo(*target).format;
+    request.primitive = rex::xenos::PrimitiveType::kTriangleStrip;
+    device.GetShaderManager().PreparePipeline(request);
+    CHECK_FALSE(builds_unknown_pipeline());
+    renderer.Detach();
+  }
 }
 
 REX_TEST_CASE("a prepared XD3D pipeline has the user clip planes of its draw state", "[gpu]") {
