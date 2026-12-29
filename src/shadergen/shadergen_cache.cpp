@@ -30,9 +30,10 @@ using rex::u8;
 using rex::xenos::ShaderContainerType;
 
 constexpr u64 kObjectAlignment = 4;
-constexpr int kCompressionLevel = 19;
-/** The window of a frame, 128 MiB. */
-constexpr int kWindowLog = 27;
+constexpr int kCompressionLevel = 22;
+constexpr int kMetalCompressionLevel = 19;
+/** The window of a Metal frame, 128 MiB. */
+constexpr int kMetalWindowLog = 27;
 
 struct Layout {
   u32 offset = 0;
@@ -193,7 +194,7 @@ rex::Result<std::vector<u8>> MakeSPIRVContent(const std::vector<const CompiledSh
   return content;
 }
 
-rex::Result<std::vector<u8>> Compress(const std::vector<u8>& content) {
+rex::Result<std::vector<u8>> Compress(const std::vector<u8>& content, ShaderTarget target) {
   if (content.empty()) {
     return std::vector<u8>();
   }
@@ -203,10 +204,15 @@ rex::Result<std::vector<u8>> Compress(const std::vector<u8>& content) {
     return rex::Err<std::vector<u8>>(rex::ErrorCategory::kMemory,
                                      "the zstd compression context cannot be created");
   }
-  for (const auto& [parameter, value] :
-       {std::pair{ZSTD_c_compressionLevel, kCompressionLevel},
-        std::pair{ZSTD_c_windowLog, kWindowLog}, std::pair{ZSTD_c_checksumFlag, 1},
-        std::pair{ZSTD_c_contentSizeFlag, 1}}) {
+  std::vector<std::pair<ZSTD_cParameter, int>> parameters = {
+      {ZSTD_c_compressionLevel, kCompressionLevel},
+      {ZSTD_c_checksumFlag, 1},
+      {ZSTD_c_contentSizeFlag, 1}};
+  if (target == ShaderTarget::kMetal) {
+    parameters[0].second = kMetalCompressionLevel;
+    parameters.emplace_back(ZSTD_c_windowLog, kMetalWindowLog);
+  }
+  for (const auto& [parameter, value] : parameters) {
     const size_t result = ZSTD_CCtx_setParameter(context.get(), parameter, value);
     if (ZSTD_isError(result)) {
       return rex::Err<std::vector<u8>>(
@@ -339,16 +345,16 @@ rex::Result<ShaderCacheFiles> RenderShaderCache(const std::vector<CompiledShader
     return rex::Err<ShaderCacheFiles>(spirv_content.error());
   }
   rex::Result<std::vector<u8>> dxil_frame =
-      Compress(MakeContent(dxil_shaders, *dxil, ShaderTarget::kDXIL));
+      Compress(MakeContent(dxil_shaders, *dxil, ShaderTarget::kDXIL), ShaderTarget::kDXIL);
   if (!dxil_frame) {
     return rex::Err<ShaderCacheFiles>(dxil_frame.error());
   }
-  rex::Result<std::vector<u8>> spirv_frame = Compress(*spirv_content);
+  rex::Result<std::vector<u8>> spirv_frame = Compress(*spirv_content, ShaderTarget::kSPIRV);
   if (!spirv_frame) {
     return rex::Err<ShaderCacheFiles>(spirv_frame.error());
   }
   rex::Result<std::vector<u8>> metal_frame =
-      Compress(MakeContent(metal_shaders, *metal, ShaderTarget::kMetal));
+      Compress(MakeContent(metal_shaders, *metal, ShaderTarget::kMetal), ShaderTarget::kMetal);
   if (!metal_frame) {
     return rex::Err<ShaderCacheFiles>(metal_frame.error());
   }
