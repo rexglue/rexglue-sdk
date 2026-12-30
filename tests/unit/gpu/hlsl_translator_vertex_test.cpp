@@ -1475,3 +1475,24 @@ REX_TEST_CASE("A mini fetch reads the host input of its own vertex element",
   CHECK_FALSE(missing.ok);
   CHECK(missing.error == "the vertex fetch at instruction 2 has no vertex element");
 }
+
+REX_TEST_CASE("A vertex type word takes the decode path of its element", "[gpu][shader][hlsl]") {
+  using rex::gpu::fetch::SetVertexDecodePath;
+  constexpr u32 kShift = rex::gpu::fetch::kVertexDecodePathShift;
+  constexpr u32 kByteOrder8In32 = 2u << 6;
+  // FLOAT1 of the title library.
+  constexpr u32 kFloat1 = 0x002C83A4;
+  CHECK(SetVertexDecodePath(kFloat1) == (kFloat1 | (1u << kShift)));
+  // Bits above the element do not count, and a second call changes nothing.
+  CHECK(SetVertexDecodePath(kFloat1 | 0xFFC00000u) == SetVertexDecodePath(kFloat1));
+  CHECK(SetVertexDecodePath(SetVertexDecodePath(kFloat1)) == SetVertexDecodePath(kFloat1));
+  for (u32 i = 0; i < rex::gpu::fetch::kDecodedVertexTypes.size(); ++i) {
+    const u32 type = rex::gpu::fetch::kDecodedVertexTypes[i] | kByteOrder8In32;
+    CHECK(SetVertexDecodePath(type) == (type | ((i + 1) << kShift)));
+  }
+  // Another order of the components has no path.
+  const u32 reordered = rex::gpu::fetch::MakeVertexTypeWord(rex::xenos::VertexFormat::k_32_32_FLOAT,
+                                                            true, true, "yx01");
+  CHECK(SetVertexDecodePath(reordered) == reordered);
+  CHECK(SetVertexDecodePath(0) == 0);
+}

@@ -19,6 +19,7 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -36,6 +37,7 @@
 #include "gpu/point_size_records.h"
 #include "gpu/vertex_records.h"
 #include "shadergen/shader_binding_layout.h"
+#include "xenos/shader/vertex_fetch_code.h"
 
 namespace {
 
@@ -149,6 +151,9 @@ class VertexFetchRunner {
         layout_(MakeLayout(decodes, formats)),
         device_(layout_),
         compiler_(layout_) {}
+
+  /** Replaces the type word of every fetch of a decoding runner. */
+  void SetTypeWord(u32 type_word) { type_word_ = type_word; }
 
   /**
    * Runs every record and compares the components of its mask with the console words.
@@ -296,7 +301,7 @@ class VertexFetchRunner {
     if (decodes_) {
       std::array<u32, 4> types[2] = {};
       for (size_t i = 0; i < groups.size(); ++i) {
-        types[i / 4][i % 4] = GetTypeWord(groups[i].fetch);
+        types[i / 4][i % 4] = type_word_ ? *type_word_ : GetTypeWord(groups[i].fetch);
       }
       shared.Set("g_VertexInputTypes", types[0], 0);
       shared.Set("g_VertexInputTypes", types[1], 1);
@@ -389,6 +394,7 @@ class VertexFetchRunner {
 
   bool from_buffer_ = false;
   bool decodes_ = false;
+  std::optional<u32> type_word_;
   rex::xenos::ShaderBindingLayout layout_;
   rex::test::HLSLDevice device_;
   rex::test::HLSLCompiler compiler_;
@@ -504,6 +510,51 @@ REX_TEST_CASE("rexDecodeVertexInput gives the value of the fetch for every forma
   INFO(score.misses);
   CHECK(score.total == selected.size());
   CHECK(score.matched == score.total);
+}
+
+REX_TEST_CASE("rexDecodeVertexInput gives the same bits with and without a decode path",
+              "[gpu][hlsl][dxc]") {
+  // Zeros, a denormal, one, the largest value, the infinities and both kinds of NaN.
+  constexpr std::array<u32, 12> kFloatWords = {0x00000000, 0x80000000, 0x00000001, 0x807FFFFF,
+                                               0x3F800000, 0x7F7FFFFF, 0x7F800000, 0xFF800000,
+                                               0x7FC00000, 0x7F800001, 0xFFFFFFFF, 0x00800000};
+  for (const u32 type_word : rex::gpu::fetch::kDecodedVertexTypes) {
+    const auto format = static_cast<VertexFormat>(type_word & 0x3F);
+    CAPTURE(rex::xenos::GetVertexFormatName(format), type_word);
+    VertexInputBinding entry;
+    entry.format = format;
+    const u32 bits = rex::xenos::GetVertexInputComponentBits(entry);
+    // Each component takes all of its values.
+    const u32 count = bits == 32 ? static_cast<u32>(kFloatWords.size()) : u32{1} << bits;
+    std::vector<FetchRecord> records(count);
+    for (u32 v = 0; v < count; ++v) {
+      FetchRecord& record = records[v];
+      record.fetch.format = format;
+      if (bits == 8) {
+        record.element = {v | (((v + 1) & 0xFF) << 8) | (((v + 85) & 0xFF) << 16) |
+                          (((v + 170) & 0xFF) << 24)};
+      } else if (bits == 16) {
+        record.element = {v | (((v + 0x5555) & 0xFFFF) << 16),
+                          ((v + 0x2AAA) & 0xFFFF) | (((v + 0x8000) & 0xFFFF) << 16)};
+      } else {
+        for (u32 i = 0; i < 4; ++i) {
+          record.element[i] = kFloatWords[(v + i) % count];
+        }
+      }
+    }
+    VertexFetchRunner runner(false, true);
+    runner.SetTypeWord(type_word);
+    const std::vector<Bits4> expected = runner.RunRecords(records);
+    for (size_t i = 0; i < records.size(); ++i) {
+      records[i].expected = expected[i];
+    }
+    const u32 with_path = rex::gpu::fetch::SetVertexDecodePath(type_word);
+    REQUIRE(with_path != type_word);
+    runner.SetTypeWord(with_path);
+    const Score score = runner.ScoreRecords(records);
+    INFO(score.misses);
+    CHECK(score.matched == score.total);
+  }
 }
 
 REX_TEST_CASE("V-HALF: an emitted 16_16_FLOAT fetch gives the console bits",

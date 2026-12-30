@@ -62,6 +62,66 @@ constexpr const VertexFormatInfo* FindVertexFormatInfo(xenos::VertexFormat forma
 }
 
 /**
+ * Builds the type word of a vertex element of the title without its byte order.
+ *
+ * @param format The vertex format.
+ * @param is_signed The components are signed.
+ * @param is_integer The components are not fractions.
+ * @param selectors Four characters from x, y, z, w, 0 and 1.
+ * @return The type word.
+ */
+constexpr u32 MakeVertexTypeWord(xenos::VertexFormat format, bool is_signed, bool is_integer,
+                                 std::string_view selectors) {
+  u32 word = static_cast<u32>(format) | (u32{is_signed} << 8) | (u32{is_integer} << 9);
+  for (u32 i = 0; i < 4; ++i) {
+    word |= static_cast<u32>(std::string_view("xyzw01").find(selectors[i])) << (10 + 3 * i);
+  }
+  return word;
+}
+
+/**
+ * The type words that rexDecodeVertexInput converts without the selection of the format and of the
+ * components, with the selectors of the uploaded words.
+ */
+inline constexpr std::array<u32, 14> kDecodedVertexTypes = {
+    MakeVertexTypeWord(xenos::VertexFormat::k_32_FLOAT, true, true, "x001"),
+    MakeVertexTypeWord(xenos::VertexFormat::k_32_32_FLOAT, true, true, "xy01"),
+    MakeVertexTypeWord(xenos::VertexFormat::k_32_32_32_FLOAT, true, true, "xyz1"),
+    MakeVertexTypeWord(xenos::VertexFormat::k_32_32_32_32_FLOAT, true, true, "xyzw"),
+    MakeVertexTypeWord(xenos::VertexFormat::k_8_8_8_8, false, false, "zyxw"),
+    MakeVertexTypeWord(xenos::VertexFormat::k_8_8_8_8, false, false, "xyzw"),
+    MakeVertexTypeWord(xenos::VertexFormat::k_8_8_8_8, true, false, "xyzw"),
+    MakeVertexTypeWord(xenos::VertexFormat::k_8_8_8_8, false, true, "xyzw"),
+    MakeVertexTypeWord(xenos::VertexFormat::k_16_16, true, false, "yx01"),
+    MakeVertexTypeWord(xenos::VertexFormat::k_16_16_16_16, true, false, "yxwz"),
+    MakeVertexTypeWord(xenos::VertexFormat::k_16_16, false, false, "yx01"),
+    MakeVertexTypeWord(xenos::VertexFormat::k_16_16_16_16, false, false, "yxwz"),
+    MakeVertexTypeWord(xenos::VertexFormat::k_16_16_FLOAT, true, true, "yx01"),
+    MakeVertexTypeWord(xenos::VertexFormat::k_16_16_16_16_FLOAT, true, true, "yxwz"),
+};
+
+/** The first bit of the decode path in a type word. The element is in the bits below. */
+inline constexpr u32 kVertexDecodePathShift = 22;
+
+/**
+ * Sets the decode path of a type word, which is 1 past the index of its element in
+ * kDecodedVertexTypes, or 0 for any other element.
+ *
+ * @param type A type word with the selectors of the uploaded words.
+ * @return The word with its element and its decode path.
+ */
+constexpr u32 SetVertexDecodePath(u32 type) {
+  constexpr u32 kByteOrderBits = 3u << 6;
+  type &= (u32{1} << kVertexDecodePathShift) - 1;
+  for (u32 i = 0; i < kDecodedVertexTypes.size(); ++i) {
+    if (kDecodedVertexTypes[i] == (type & ~kByteOrderBits)) {
+      return type | ((i + 1) << kVertexDecodePathShift);
+    }
+  }
+  return type;
+}
+
+/**
  * Constants of value / max for max = 2^bits - 1, rounded toward zero. The quotient repeats the
  * value's bits without end, so it is value * scale, the first 24 or fewer bits, plus what the mask
  * leaves of the value's float bits * rest_scale. Both products and the sum are exact, so a host

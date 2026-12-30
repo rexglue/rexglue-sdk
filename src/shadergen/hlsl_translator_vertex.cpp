@@ -147,6 +147,87 @@ std::string BuildVertexDwordExpression(const xenos::VertexInputBinding& binding)
   return value;
 }
 
+/**
+ * Returns the case of rexDecodeVertexInput for a type word of fetch::kDecodedVertexTypes. It gives
+ * the bits of the general code with the constants of the word as literals.
+ */
+std::string BuildVertexDecodeCase(u32 path, u32 type) {
+  xenos::VertexInputBinding binding;
+  binding.format = static_cast<xenos::VertexFormat>(type & 0x3F);
+  const bool is_float = xenos::GetVertexInputClass(binding) == xenos::VertexInputClass::kFloat;
+  const bool is_signed = !is_float && (type & 0x100) != 0;
+  const bool is_normalized = !is_float && (type & 0x200) == 0;
+  const std::array<u32, 4> widths = GetElementComponentWidths(binding);
+  const u32 width = widths[0];
+
+  // The bits of each output component, or nothing for a constant.
+  std::array<std::string, 4> fields;
+  std::array<std::string, 4> outputs;
+  for (u32 i = 0; i < 4; ++i) {
+    const u32 selector = (type >> (10 + 3 * i)) & 7;
+    if (selector >= 4) {
+      fields[i] = is_signed ? "0" : "0u";
+      outputs[i] = selector == 5 ? "1.0" : "0.0";
+      continue;
+    }
+    const std::string word = std::format("words.{}", kElementComponents[selector * width / 32]);
+    const u32 shift = selector * width % 32;
+    if (width == 32) {
+      fields[i] = word;
+    } else if (is_signed) {
+      fields[i] = std::format("(int)({} << {}u) >> {}", word, 32 - shift - width, 32 - width);
+    } else {
+      fields[i] = std::format("({} >> {}u) & 0x{:08X}u", word, shift, (u32{1} << width) - 1);
+    }
+    outputs[i] = width == 32 ? std::format("asfloat({})", word)
+                             : std::format("value.{}", kElementComponents[i]);
+  }
+  const std::string list =
+      std::format("{}, {}, {}, {}", fields[0], fields[1], fields[2], fields[3]);
+  const std::string result =
+      std::format("float4({}, {}, {}, {})", outputs[0], outputs[1], outputs[2], outputs[3]);
+
+  std::string body;
+  if (width != 32) {
+    if (is_float) {
+      body += std::format(
+          "        const float4 value = asfloat(rexFloat16DecodeBits(uint4({})));\n", list);
+    } else {
+      if (is_signed) {
+        body += std::format("        const int4 field = int4({});\n", list);
+        body += "        const uint4 magnitude = (uint4)abs(field);\n";
+      } else {
+        body += std::format("        const uint4 magnitude = uint4({});\n", list);
+      }
+      body += "        precise float4 number = (float4)magnitude;\n";
+      if (is_normalized) {
+        const fetch::NormConstants norm = fetch::GetNormConstants(width - (is_signed ? 1 : 0));
+        std::string quotient = std::format("number * {}", FormatFloatBits(norm.scale));
+        if (norm.rest_mask) {
+          quotient += std::format(" + asfloat(asuint(number) & 0x{:08X}u) * {}", norm.rest_mask,
+                                  FormatFloatBits(norm.rest_scale));
+        }
+        body += std::format("        number = {};\n", quotient);
+        body += std::format(
+            "        number = select(magnitude >= {}u, float4(1.0, 1.0, 1.0, 1.0), number);\n",
+            static_cast<u32>(norm.max));
+      }
+      if (is_signed) {
+        body +=
+            "        const float4 value =\n"
+            "            asfloat(asuint(number) | ((uint4)field & 0x80000000u));\n";
+      } else {
+        body += "        const float4 value = number;\n";
+      }
+    }
+  }
+  return std::format(
+      "#if !defined(REX_VERTEX_FORMATS) || defined(REX_VERTEX_FORMAT_{0})\n"
+      "    case {1}u:\n    {{\n{2}        return {3};\n    }}\n"
+      "#endif\n",
+      type & 0x3F, path, body, result);
+}
+
 }  // namespace
 
 void HLSLShaderTranslator::ProcessVertexFetchInstruction(
@@ -570,12 +651,21 @@ std::string BuildVertexInputDecoder() {
     cases += "        break;\n#endif\n";
   }
 
+  std::string paths;
+  for (u32 i = 0; i < fetch::kDecodedVertexTypes.size(); ++i) {
+    paths += BuildVertexDecodeCase(i + 1, fetch::kDecodedVertexTypes[i]);
+  }
+
   return "static const uint3 rexNormConstants[33] =\n{\n" + constants + "};\n\n" +
          std::format("float4 {}(uint type, uint4 words)\n", xenos::kVertexInputDecoderName) +
          R"({
     if (type == 0u)
     {
         return float4(0.0, 0.0, 0.0, 1.0);
+    }
+)" + std::format("    [branch] switch ((type >> {}u) & 0xFu)\n", fetch::kVertexDecodePathShift) +
+         "    {\n" + paths + R"(    default:
+        break;
     }
     uint4 raw = uint4(0u, 0u, 0u, 0u);
     uint mainWidth = 0u;

@@ -39,15 +39,17 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 38;
+inline constexpr u32 kHLSLTranslatorRevision = 39;
 
 /**
  * Returns the HLSL function rexDecodeVertexInput, which converts the words of a vertex element by
  * the type word of its declaration. The word holds the format in bits 0 to 5, the signed flag in
  * bit 8, the integer flag in bit 9 and the four component selectors in bits 10 to 21. A selector of
  * 0 to 3 takes that component of the element, 4 gives 0.0 and 5 gives 1.0. The type word 0 gives an
- * absent input, which reads (0, 0, 0, 1). With REX_VERTEX_FORMATS defined, the function converts
- * only the formats n with REX_VERTEX_FORMAT_n defined.
+ * absent input, which reads (0, 0, 0, 1). Bits 22 to 25 hold 0 or the decode path of the element, 1
+ * past its index in fetch::kDecodedVertexTypes, and do not change the result. With
+ * REX_VERTEX_FORMATS defined, the function converts only the formats n with REX_VERTEX_FORMAT_n
+ * defined.
  */
 [[nodiscard]] std::string BuildVertexInputDecoder();
 
