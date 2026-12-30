@@ -305,7 +305,10 @@ class REX_KERNEL_API BaseHeap {
    *
    * @param out_protect Receives the MemoryProtectFlag bits.
    */
-  bool QueryProtect(u32 address, u32* out_protect);
+  bool QueryProtect(u32 address, u32* out_protect) {
+    u32 state;
+    return QueryProtect(address, out_protect, &state);
+  }
 
   /**
    * Returns the current protection mode and the state of the page containing the given address.
@@ -313,7 +316,21 @@ class REX_KERNEL_API BaseHeap {
    * @param out_protect Receives the MemoryProtectFlag bits.
    * @param out_state Receives the MemoryAllocationFlag bits of the page state.
    */
-  bool QueryProtect(u32 address, u32* out_protect, u32* out_state);
+  bool QueryProtect(u32 address, u32* out_protect, u32* out_state) {
+    const u32 page_number = (address - heap_base_) >> page_size_shift_;
+    if (page_number >= page_table_.size()) {
+      LogQueryProtectOutOfRange();
+      *out_protect = 0;
+      *out_state = 0;
+      return false;
+    }
+    PageEntry page_entry;
+    page_entry.qword =
+        std::atomic_ref<u64>(page_table_[page_number].qword).load(std::memory_order_acquire);
+    *out_protect = page_entry.current_protect;
+    *out_state = page_entry.state;
+    return true;
+  }
 
   /** Returns the strictest readability and writability for the range. */
   rex::memory::PageAccess QueryRangeAccess(u32 low_address, u32 high_address);
@@ -445,6 +462,9 @@ class REX_KERNEL_API BaseHeap {
   const char* profile_plot_ = nullptr;
   std::recursive_mutex heap_mutex_; /**< Guards the page table and the counters of the heap. */
   std::vector<PageEntry> page_table_;
+
+ private:
+  void LogQueryProtectOutOfRange() const;
 };
 
 class REX_KERNEL_API VirtualHeap : public BaseHeap {
@@ -842,7 +862,30 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
 
   bool IsAddressMapped(u32 address) const override { return LookupHeap(address) != nullptr; }
 
-  const BaseHeap* LookupHeap(u32 address) const;
+  const BaseHeap* LookupHeap(u32 address) const {
+    if (address < 0x40000000) {
+      return &heaps_.v00000000;
+    }
+    if (address < 0x7F000000) {
+      return &heaps_.v40000000;
+    }
+    if (address < 0x80000000 || address >= 0xFFD00000) {
+      return nullptr;
+    }
+    if (address < 0x90000000) {
+      return &heaps_.v80000000;
+    }
+    if (address < 0xA0000000) {
+      return &heaps_.v90000000;
+    }
+    if (address < 0xC0000000) {
+      return &heaps_.va0000000;
+    }
+    if (address < 0xE0000000) {
+      return &heaps_.vc0000000;
+    }
+    return &heaps_.ve0000000;
+  }
 
   BaseHeap* LookupHeap(u32 address) {
     return const_cast<BaseHeap*>(
