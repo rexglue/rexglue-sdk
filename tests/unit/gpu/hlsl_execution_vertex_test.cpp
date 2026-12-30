@@ -389,6 +389,9 @@ class VertexFetchRunner {
       for (const rex::xenos::SharedConstant& constant : layout.shared_constants) {
         end = std::max(end, constant.offset + rex::xenos::GetSharedConstantSize(constant));
       }
+      if (rex::test::kHLSLRunTarget == rexglue::cli::ShaderTarget::kMetal) {
+        SKIP("the header of the XD3D layout has no Metal form");
+      }
       layout.header = std::string(rex::xenos::kReferenceShaderXD3DName);
       layout.shared_constants.push_back(
           {"g_VertexInputTypes", rex::xenos::SharedConstantType::kUint4, (end + 15) / 16 * 16, 4});

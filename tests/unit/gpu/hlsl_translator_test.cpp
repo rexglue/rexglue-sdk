@@ -47,7 +47,8 @@ REX_TEST_CASE("The layout names the header the file includes", "[gpu][shader][hl
 REX_TEST_CASE("A file defines the macros that its header lacks", "[gpu][shader][hlsl]") {
   const Emitted emitted = Emit(One(VectorOp(ALUVectorOpcode::kAdd)));
   REQUIRE(emitted.ok);
-  for (const char* macro : {"REX_OUT", "REX_BRANCH", "REX_LOOP", "REX_NOINLINE", "REX_TABLE"}) {
+  for (const char* macro :
+       {"REX_OUT", "REX_INOUT", "REX_BRANCH", "REX_LOOP", "REX_NOINLINE", "REX_TABLE"}) {
     CAPTURE(macro);
     CHECK_HAS(emitted.text, std::format("#ifndef {}\n#define {}", macro, macro));
   }

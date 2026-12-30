@@ -28,7 +28,7 @@ namespace rex::xenos {
  * builds the cache again when the stamp holds another number. The generated cache source asserts
  * that it was written for this number.
  */
-inline constexpr u32 kShaderCacheFormat = 14;
+inline constexpr u32 kShaderCacheFormat = 15;
 
 /**
  * One shader of a ShaderCache. A pixel shader can have two objects for a target, one with the alpha

@@ -1698,7 +1698,7 @@ REX_TEST_CASE("A fetch of a fast slot gives the sample of its view and sampler",
 }
 
 REX_TEST_CASE("A fetch with the filter of its instruction does not use that of the sampler",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kSize = 8;
   const rex::xenos::ShaderBindingLayout layout = MakeLayout();
   HLSLDevice device(layout);
@@ -1798,7 +1798,7 @@ REX_TEST_CASE("A fetch with the filter of its instruction does not use that of t
 
 REX_TEST_CASE(
     "A point filter of a fetch reads the last texel of a large texture that clamps halfway",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kWidth = 4096;
   const rex::xenos::ShaderBindingLayout layout = MakeLayout();
   HLSLDevice device(layout);
@@ -1832,7 +1832,7 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE("A fetch constant slot with its own filter reads the level of its bias and limits",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kSize = 8;
   const rex::xenos::ShaderBindingLayout layout = MakeLayout();
   HLSLDevice device(layout);

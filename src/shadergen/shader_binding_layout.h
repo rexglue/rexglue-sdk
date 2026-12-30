@@ -51,6 +51,7 @@ inline constexpr std::string_view kVertexInputDecoderName = "rexDecodeVertexInpu
  */
 inline constexpr std::string_view kShaderMacroDefaults =
     "#ifndef REX_OUT\n#define REX_OUT(type) out type\n#endif\n"
+    "#ifndef REX_INOUT\n#define REX_INOUT(type) inout type\n#endif\n"
     "#ifndef REX_BRANCH\n#define REX_BRANCH [branch]\n#endif\n"
     "#ifndef REX_LOOP\n#define REX_LOOP [loop]\n#endif\n"
     "#ifndef REX_NOINLINE\n#define REX_NOINLINE [noinline]\n#endif\n"

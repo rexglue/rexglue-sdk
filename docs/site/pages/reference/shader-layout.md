@@ -655,6 +655,8 @@ Do not lower the optimization level with `-Os` or `-Oz` either. In a test on an 
 
 The `metal` target of [`shadergen build`](cli.md#shadergen-build) compiles each translated shader to a Metal library. Apple's Metal compiler reads the same `.hlsl` file as DXC, as Metal Shading Language. The compiler defines `__METAL_VERSION__`, and the reference header and the translated shader contain the Metal form of their code under this macro. Neither DXC nor SPIR-V is part of this target.
 
+A layout with `base = "xd3d"` does not support the `metal` target. The build stops with an error.
+
 The `[metal]` table names the functions of a library and sets the buffer indexes of their inputs:
 
 ```toml
@@ -1134,7 +1136,7 @@ Every shader can use these names of the arithmetic file:
 | Name | Purpose |
 |---|---|
 | `REX_FLT_MAX` | The largest finite float. |
-| `REX_OUT`, `REX_BRANCH`, `REX_NOINLINE`, `REX_LOOP`, `REX_TABLE` | Five of the [macros](#shader-header-on-metal) for code that both compilers read. The translated shaders and the texture files use them on every target. Each one that a header does not define gets its HLSL form, so a header for Direct3D 12 and Vulkan can omit them. A header for Metal must define them. |
+| `REX_OUT`, `REX_INOUT`, `REX_BRANCH`, `REX_NOINLINE`, `REX_LOOP`, `REX_TABLE` | Six of the [macros](#shader-header-on-metal) for code that both compilers read. The translated shaders and the texture files use them on every target. Each one that a header does not define gets its HLSL form, so a header for Direct3D 12 and Vulkan can omit them. A header for Metal must define them. |
 | `g_PushConstants` | On Vulkan and Metal, a struct with one 64 bit address for each push constant member. Declare it before you include `shared_constants.hlsli`. |
 | `shared_constants.hlsli` | The file with the [shared constants](#shared-constants). Include it in your header. |
 | `g_Booleans(word)` | One 32 bit word of the bool constants. |

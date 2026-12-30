@@ -325,15 +325,15 @@ std::string RenderSource(const ShaderCacheFiles& files,
     for (const rex::xenos::ShaderCacheEntry& entry : files.entries) {
       out += std::format(
           "    {{0x{:016X}, rex::xenos::ShaderType::{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, "
+          "{}, {}, {}, "
           "{}, {}, {}}},\n",
-          "{}, {}, {}}},\n", entry.hash,
-          entry.type == rex::xenos::ShaderType::kVertex ? "kVertex" : "kPixel", entry.dxil_offset,
-          entry.dxil_size, entry.spirv_offset, entry.spirv_size, entry.vertex_buffer_inputs,
-          entry.dxil_no_alpha_test_offset, entry.dxil_no_alpha_test_size,
-          entry.spirv_no_alpha_test_offset, entry.spirv_no_alpha_test_size,
-          entry.is_geometry_shader, entry.fetch_constant_textures, entry.cube_textures,
-          entry.metal_offset, entry.metal_size, entry.metal_no_alpha_test_offset,
-          entry.metal_no_alpha_test_size);
+          entry.hash, entry.type == rex::xenos::ShaderType::kVertex ? "kVertex" : "kPixel",
+          entry.dxil_offset, entry.dxil_size, entry.spirv_offset, entry.spirv_size,
+          entry.vertex_buffer_inputs, entry.dxil_no_alpha_test_offset,
+          entry.dxil_no_alpha_test_size, entry.spirv_no_alpha_test_offset,
+          entry.spirv_no_alpha_test_size, entry.is_geometry_shader, entry.fetch_constant_textures,
+          entry.cube_textures, entry.metal_offset, entry.metal_size,
+          entry.metal_no_alpha_test_offset, entry.metal_no_alpha_test_size);
     }
     out += "};\n\n";
   }
@@ -345,12 +345,9 @@ std::string RenderSource(const ShaderCacheFiles& files,
   out += "const ShaderCache& GetShaderCache() {\n";
   out += std::format(
       "  static const ShaderCache cache(std::span<const ShaderCacheEntry>(kEntries, {}),\n"
-      "                                 CompressedShaderObjects{{std::span<const u8>(kDXIL, {}), "
-      "{}}},\n"
-      "                                 CompressedShaderObjects{{std::span<const u8>(kSPIRV, {}), "
-      "{}}},\n"
-      "                                 CompressedShaderObjects{{std::span<const u8>(kMetal, {}), "
-      "{}}});\n",
+      "                                 ShaderBlock{{std::span<const u8>(kDXIL, {}), {}}},\n"
+      "                                 ShaderBlock{{std::span<const u8>(kSPIRV, {}), {}}},\n"
+      "                                 ShaderBlock{{std::span<const u8>(kMetal, {}), {}}}{});\n",
       files.entries.size(), files.dxil.size(), files.dxil_size, files.spirv.size(),
       files.spirv_size, files.metal.size(), files.metal_size, layout ? ", kLayout" : "");
   out += "  return cache;\n";
