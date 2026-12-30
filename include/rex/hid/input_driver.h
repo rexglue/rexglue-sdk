@@ -29,9 +29,7 @@ inline constexpr memory::Tag kHID{6};
  * or masking. InputSystem makes one call at a time, from any thread.
  */
 REX_DECLARE_INTERFACE(IInputDriver, 1)
-  REX_MODULE_PREFIX(::rex::modules::kInput)
-
-  /** Returns a counter that changes whenever a pad connects or disconnects. */
+/** Returns a counter that changes whenever a pad connects or disconnects. */
   virtual u64 GetDeviceRevision() const = 0;
 
   /**

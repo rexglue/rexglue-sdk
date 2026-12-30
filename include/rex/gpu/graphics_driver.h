@@ -39,8 +39,6 @@ class IXenosGraphicsDriver;
 class IGraphicsDriver : public IInterface, public IOverlayRenderer {
  public:
   static constexpr InterfaceType kInterface{::rex::detail::kTypeName<IGraphicsDriver>, 1};
-  REX_MODULE_PREFIX(modules::kGraphics)
-
   /**
    * Returns what the window needs to have for this driver, called before the window opens.
    *

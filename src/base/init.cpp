@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <format>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -32,8 +33,8 @@ struct InitState {
   std::unique_ptr<ModuleGroup> group;
   std::unique_ptr<HostUIThread> ui_thread;
   ScopeGuard alloc_stack_depth_watch;
-  std::vector<ModuleName> core_modules;
-  std::vector<IModule*> core_code_modules;
+  /** The modules with keep_on_reload of the first run. */
+  std::vector<DeclaredModule> kept_modules;
   bool live = false;
   bool timer_resolution = false;
   bool stopped = false;
@@ -78,46 +79,50 @@ Result<void> UnloadRun(Error error) {
   return std::unexpected(std::move(error));
 }
 
-std::string ListText(const std::vector<ModuleName>& names, const std::vector<IModule*>& modules) {
+/** Returns the modules with keep_on_reload, in list order. */
+std::vector<DeclaredModule> ListKept(const std::vector<DeclaredModule>& modules) {
+  std::vector<DeclaredModule> kept;
+  std::ranges::copy_if(modules, std::back_inserter(kept), &DeclaredModule::keep_on_reload);
+  return kept;
+}
+
+std::string ListText(const std::vector<DeclaredModule>& modules) {
   std::string text;
-  for (const IModule* module : modules) {
-    text += std::format("{}{}", text.empty() ? "" : ", ", module->GetName().GetText());
-  }
-  for (const ModuleName& name : names) {
-    text += std::format("{}{}", text.empty() ? "" : ", ", name.GetText());
+  for (const DeclaredModule& module : modules) {
+    text += std::format("{}{}", text.empty() ? "" : ", ", module.name.GetText());
   }
   return text.empty() ? std::string("none") : text;
 }
 
 Result<void> CheckCore(const Config& config) {
-  if (config.core_modules == g_state.core_modules &&
-      config.core_code_modules == g_state.core_code_modules) {
+  const std::vector<DeclaredModule> kept = ListKept(config.modules);
+  if (std::ranges::equal(kept, g_state.kept_modules,
+                         [](const DeclaredModule& left, const DeclaredModule& right) {
+                           return left.name == right.name && left.compiled_in == right.compiled_in;
+                         })) {
     return Ok();
   }
   return Err(ErrorCategory::kRuntime,
              std::format("rex::Init lists the core modules [{}] and the loaded core is [{}]",
-                         ListText(config.core_modules, config.core_code_modules),
-                         ListText(g_state.core_modules, g_state.core_code_modules)));
+                         ListText(kept), ListText(g_state.kept_modules)));
 }
 
-/** Returns the modules compiled into the program that no listed name gives. */
-std::vector<IModule*> ListUnnamed(const std::vector<IModule*>& modules,
-                                  const std::vector<ModuleName>& names) {
-  std::vector<IModule*> unnamed;
-  for (IModule* module : modules) {
-    if (std::ranges::find(names, module->GetName()) == names.end()) {
-      unnamed.push_back(module);
+/** Checks that each module compiled into the program has the name the module list gives it. */
+Result<void> CheckNames(const std::vector<DeclaredModule>& modules) {
+  for (const DeclaredModule& module : modules) {
+    if (module.compiled_in && module.compiled_in->GetName() != module.name) {
+      return Err(ErrorCategory::kModule,
+                 std::format("the module list has '{}', and the module compiled in has the name "
+                             "'{}'",
+                             module.name.GetText(), module.compiled_in->GetName().GetText()));
     }
   }
-  return unnamed;
+  return Ok();
 }
 
-/** Adds the module compiled into the program that has a listed name, or else loads the library. */
-Result<void> AddListed(ModuleGroup& group, const std::vector<IModule*>& modules,
-                       const ModuleName& name) {
-  const auto replacement = std::ranges::find_if(
-      modules, [&](const IModule* module) { return module->GetName() == name; });
-  return replacement != modules.end() ? group.Add(**replacement) : group.Load(name.GetText());
+/** Adds the module compiled into the program, or else loads the library. */
+Result<void> AddRequired(ModuleGroup& group, const DeclaredModule& module) {
+  return module.compiled_in ? group.Add(*module.compiled_in) : group.Load(module.name.GetText());
 }
 
 /** Starts the process: crash reporter, settings, logger, group and the core modules. */
@@ -145,14 +150,13 @@ Result<void> StartCore(const Config& config) {
     }
   });
 
-  g_state.core_modules = config.core_modules;
-  g_state.core_code_modules = config.core_code_modules;
-  if (auto added = group.Add(ListUnnamed(config.core_code_modules, config.core_modules)); !added) {
-    return Unwind(added.error());
-  }
-  for (const ModuleName& name : config.core_modules) {
-    if (auto started = AddListed(group, config.core_code_modules, name); !started) {
-      return Unwind(started.error());
+  g_state.kept_modules = ListKept(config.modules);
+  group.SetDeclaredModules(config.modules);
+  for (const DeclaredModule& module : config.modules) {
+    if (module.is_required && module.keep_on_reload) {
+      if (auto added = AddRequired(group, module); !added) {
+        return Unwind(added.error());
+      }
     }
   }
   if (auto connected = group.ConnectCore(); !connected) {
@@ -168,20 +172,27 @@ Result<void> StartCore(const Config& config) {
 Result<void> StartRun(const Config& config, bool first_run) {
   ModuleGroup& group = *g_state.group;
   group.RemoveUnloaded();
+  group.SetDeclaredModules(config.modules);
   g_state.unloaded = false;
   const auto fail = [&](Error error) {
     return first_run ? Unwind(std::move(error)) : UnloadRun(std::move(error));
   };
-  if (auto added = group.Add(ListUnnamed(config.code_modules, config.modules)); !added) {
-    return fail(added.error());
-  }
-  for (const ModuleName& name : config.modules) {
-    if (auto loaded = AddListed(group, config.code_modules, name); !loaded) {
-      return fail(loaded.error());
+  for (const DeclaredModule& module : config.modules) {
+    if (module.is_required && !module.keep_on_reload) {
+      if (auto added = AddRequired(group, module); !added) {
+        return fail(added.error());
+      }
     }
   }
   if (auto connected = group.Connect(); !connected) {
     return fail(connected.error());
+  }
+  for (const DeclaredModule& module : config.modules) {
+    if (!module.is_required && module.compiled_in) {
+      if (auto registered = group.Register(*module.compiled_in); !registered) {
+        return fail(registered.error());
+      }
+    }
   }
 
   detail::SetAPIFactory(&group);
@@ -222,6 +233,7 @@ Result<void> StartRun(const Config& config, bool first_run) {
 }  // namespace
 
 Result<void> Init(const Config& config) {
+  REX_TRY_VOID(CheckNames(config.modules));
   if (g_state.live && g_state.stopped) {
     Shutdown();
   }
@@ -278,8 +290,7 @@ void Shutdown() {
   REX_LOGGER().Flush();
   GetProcessSettingsControl().EndSession();
   GetProcessLoggerControl().EndSession();
-  g_state.core_modules.clear();
-  g_state.core_code_modules.clear();
+  g_state.kept_modules.clear();
   g_state.counters_csv.clear();
   g_state.perf_warned = false;
   g_state.live = false;

@@ -120,9 +120,11 @@ class UISettings final : public SettingOwner {
  public:
   UISettings() : SettingOwner("ui") {}
 
-  REX_SETTING(std::string, driver, "sdl3",
-              "UI module. When the value is a list separated by commas, the program uses the first "
-              "module that loads. With none, the program runs without a window",
+  REX_SETTING(std::string, driver, "",
+              "UI modules of the program to try, as whole module names separated by commas, such "
+              "as rexui-sdl3. The program uses the first one that starts. When the value is empty, "
+              "it tries the UI drivers of its module list in order. With none, the program runs "
+              "without a window",
               kRequiresRestart);
   REX_SETTING(std::string, title, "",
               "Window title. When empty, the title is the program name and the build label");

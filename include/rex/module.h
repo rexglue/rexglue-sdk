@@ -157,6 +157,9 @@ inline constexpr ModuleName kUISDL3{"rexui-sdl3"};
 
 class IModuleManager;
 
+template <typename T>
+class Setting;
+
 /** The name and version of an interface. Lookups match the version exactly. */
 struct InterfaceType {
   const char* name; /**< The qualified type name, such as rex::kernel::IObjectTable. */
@@ -361,6 +364,15 @@ REX_DECLARE_INTERFACE(IModule, 5)
   }
 };
 
+/** A module in the module list of the program. */
+struct DeclaredModule {
+  ModuleName name;
+  bool is_required = false;       /**< Starts with the program. */
+  bool is_on_demand = false;      /**< Starts only by name. */
+  bool keep_on_reload = false;    /**< Stays loaded and started across a reload. */
+  IModule* compiled_in = nullptr; /**< The module object, null for a module library. */
+};
+
 /** Served by a module that uses modules it does not list in REX_NEEDS. */
 REX_DECLARE_INTERFACE(IModuleEvents, 1)
 /**
@@ -394,7 +406,7 @@ REX_DECLARE_INTERFACE(IModuleEvents, 1)
 };
 
 /** Loads, unloads and finds the modules of the running program. Served by the host. */
-REX_DECLARE_INTERFACE(IModuleManager, 2)
+REX_DECLARE_INTERFACE(IModuleManager, 3)
 /**
  * Registers a module compiled into the program, so that Load finds it in this run. Nothing of
  * it runs before that. Call on the UI thread, the thread of the first rex::Init, after the core
@@ -445,6 +457,17 @@ REX_DECLARE_INTERFACE(IModuleManager, 2)
   T* GetInterface(ModuleName module) {
     return static_cast<T*>(FindInterface(module, T::kInterface));
   }
+
+  /** Returns the module list of the program, in list order. */
+  virtual std::span<const DeclaredModule> GetDeclaredModules() const = 0;
+
+  /**
+   * Finds the declared drivers that serve an interface. Opens the libraries of the declared drivers
+   * without a start of the modules. Call on the UI thread.
+   *
+   * @return The names in list order. Required modules and modules on demand are left out.
+   */
+  virtual std::vector<ModuleName> FindDeclaredModules(InterfaceType type) = 0;
 };
 
 /** What LoadAll loaded. */
@@ -457,18 +480,28 @@ struct LoadedModules {
 namespace detail {
 
 /**
- * Loads the modules of a comma separated list, for LoadFirst and LoadAll.
+ * Loads modules by name, for LoadFirst.
  *
  * @param type The interface each module must serve.
- * @param prefix The module name to put before each name, or null for a list of whole module names.
- * @param names The list. "none" and an empty text load nothing when prefix is given.
  * @param first_only True to stop at the first module that loads and to return one error for a list
  *        of which no module loads.
  */
 [[nodiscard]] REX_API LoadedModules<IInterface> LoadModules(IModuleManager& modules,
                                                             InterfaceType type,
-                                                            const ModuleName* prefix,
-                                                            std::string_view names,
+                                                            std::span<const ModuleName> names,
+                                                            bool first_only);
+
+/**
+ * Loads the modules a setting gives, for LoadFirst and LoadAll.
+ *
+ * @param type The interface each module must serve.
+ * @param setting A comma separated list of module names of the module list.
+ * @param first_only True to stop at the first module that loads and to return one error for a list
+ *        of which no module loads.
+ */
+[[nodiscard]] REX_API LoadedModules<IInterface> LoadModules(IModuleManager& modules,
+                                                            InterfaceType type,
+                                                            const Setting<std::string>& setting,
                                                             bool first_only);
 
 /** Returns the result of LoadFirst from what LoadModules loaded. */
@@ -486,38 +519,34 @@ Result<T*> GetFirstLoaded(LoadedModules<IInterface> loaded) {
 }  // namespace detail
 
 /**
- * Loads modules by name until one succeeds.
+ * Loads the modules a setting gives until one succeeds. The setting holds whole module names of the
+ * module list, comma separated, and "none" loads nothing. An empty text loads the first declared
+ * driver that starts, in list order. A name that is not in the module list is ignored with a
+ * warning when the value comes from a settings file and fails from every other layer.
  *
  * @tparam T The interface the module must serve.
- * @param names The text of the setting, comma separated. Each name loads the module that has the
- *        REX_MODULE_PREFIX of T, a hyphen and the name, or else the module with the name alone.
- *        "none" and an empty text load nothing.
- * @return The interface of the loaded module, null when the list loads nothing, or an error with
- *         the failure of every name.
+ * @return The interface of the loaded module, null when nothing is to load, or an error with the
+ *         failure of every name.
  */
 template <typename T>
-[[nodiscard]] Result<T*> LoadFirst(IModuleManager& modules, std::string_view names) {
-  return detail::GetFirstLoaded<T>(
-      detail::LoadModules(modules, T::kInterface, &T::kDetailModulePrefix, names, true));
+[[nodiscard]] Result<T*> LoadFirst(IModuleManager& modules, const Setting<std::string>& setting) {
+  return detail::GetFirstLoaded<T>(detail::LoadModules(modules, T::kInterface, setting, true));
 }
 
 /** Loads modules by name until one succeeds, for a list the code gives. */
 template <typename T>
 [[nodiscard]] Result<T*> LoadFirst(IModuleManager& modules, std::span<const ModuleName> names) {
-  std::string text;
-  for (const ModuleName& name : names) {
-    text += text.empty() ? "" : ",";
-    text += name.GetText();
-  }
-  return detail::GetFirstLoaded<T>(
-      detail::LoadModules(modules, T::kInterface, nullptr, text, true));
+  return detail::GetFirstLoaded<T>(detail::LoadModules(modules, T::kInterface, names, true));
 }
 
-/** Loads every module of a setting, with the module names LoadFirst uses. */
+/**
+ * Loads every module a setting gives, with the rules of LoadFirst. An empty text loads every
+ * declared driver.
+ */
 template <typename T>
-[[nodiscard]] LoadedModules<T> LoadAll(IModuleManager& modules, std::string_view names) {
-  LoadedModules<IInterface> loaded =
-      detail::LoadModules(modules, T::kInterface, &T::kDetailModulePrefix, names, false);
+[[nodiscard]] LoadedModules<T> LoadAll(IModuleManager& modules,
+                                       const Setting<std::string>& setting) {
+  LoadedModules<IInterface> loaded = detail::LoadModules(modules, T::kInterface, setting, false);
   LoadedModules<T> typed{{}, std::move(loaded.errors)};
   for (IInterface* iface : loaded.interfaces) {
     typed.interfaces.push_back(static_cast<T*>(iface));
@@ -751,26 +780,6 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
   }
 
 /**
- * Gives the module name prefix of an interface in its class body. LoadFirst and LoadAll put the
- * prefix and a hyphen before each name of a setting. With the prefix "example-storage", the name
- * "file" loads the module example-storage-file.
- *
- * @code
- * namespace rex::example {
- * inline constexpr rex::ModuleName kStorageModule{"example-storage"};
- *
- * REX_DECLARE_INTERFACE(IStorage, 1)
- *   REX_MODULE_PREFIX(kStorageModule)
- *   virtual int GetValue() const = 0;
- * };
- * }  // namespace rex::example
- * @endcode
- *
- * @param prefix The prefix, a ModuleName expression.
- */
-#define REX_MODULE_PREFIX(prefix) static constexpr ::rex::ModuleName kDetailModulePrefix = prefix;
-
-/**
  * Defines GetServedInterfaces and QueryInterface of a module class. Each interface is answered from
  * the object expression, which every QueryInterface evaluates again. Use once in a public section
  * of the class body, in place of REX_SERVES.
@@ -884,8 +893,13 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
     return kAfterModules;                                                 \
   }
 
+#define REX_DETAIL_COMPILED_GETTER_NAME(id) ReXGetModule_##id
+#define REX_DETAIL_COMPILED_GETTER(id) REX_DETAIL_COMPILED_GETTER_NAME(id)
+
 /**
- * Exports the module identity and its interfaces. Use once per module.
+ * Exports the module identity and its interfaces. Use once per module. In a target that
+ * rexglue_add_module compiles into the program it defines only the function that hands the module
+ * object to the module list of the program.
  *
  * @code
  * REX_DECLARE_MODULE(MyModule)
@@ -894,6 +908,13 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * @param ModuleClass A class deriving from IModule, with a default constructor. One instance exists
  * as long as the library.
  */
+#if defined(REX_COMPILED_MODULE)
+#define REX_DECLARE_MODULE(ModuleClass)                                          \
+  extern "C" ::rex::IModule* REX_DETAIL_COMPILED_GETTER(REX_COMPILED_MODULE)() { \
+    static ModuleClass instance;                                                 \
+    return &instance;                                                            \
+  }
+#else
 #define REX_DECLARE_MODULE(ModuleClass)                                                           \
   namespace {                                                                                     \
   using ReXModuleType = ModuleClass;                                                              \
@@ -913,3 +934,4 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
                                                                  ::rex::u32 capacity) {           \
     return ::rex::detail::EnumerateModuleInterfaces(ReXModuleInstance(), out, capacity);          \
   }
+#endif

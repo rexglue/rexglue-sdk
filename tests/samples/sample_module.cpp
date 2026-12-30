@@ -12,13 +12,24 @@
 
 namespace {
 
-constexpr rex::ModuleName kSampleModule{"rex-sample-module"};
+bool g_started = false;
+
+constexpr rex::ModuleName kSampleModule{SAMPLE_MODULE_NAME};
 
 class SampleModule final : public rex::Module {
  public:
   REX_MODULE_NAME(kSampleModule)
+
+  [[nodiscard]] rex::Result<void> Init() override {
+    g_started = true;
+    return rex::Ok();
+  }
 };
 
 }  // namespace
+
+bool IsSampleModuleStarted() {
+  return g_started;
+}
 
 REX_DECLARE_MODULE(SampleModule)

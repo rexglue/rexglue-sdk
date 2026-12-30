@@ -168,8 +168,8 @@ class KernelFixture {
    *
    * @param populate Called with the game root before it is mounted, to create host files.
    * @param providers Extra driver providers the app registers.
-   * @param audio_driver The audio driver to select, or empty for none.
-   * @param ui_driver The UI driver to select, or empty for none.
+   * @param audio_driver The module name of the audio driver to select, or empty for none.
+   * @param ui_driver The module name of the UI driver to select, or empty for none.
    */
   explicit KernelFixture(const std::function<void(const std::filesystem::path&)>& populate = {},
                          std::vector<IModule*> providers = {}, std::string audio_driver = {},

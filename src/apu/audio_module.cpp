@@ -39,7 +39,7 @@ void AudioModule::Disconnect() {
 }
 
 Result<void> AudioModule::PreInit(IModuleManager& modules) {
-  auto loaded = LoadFirst<IAudioDriver>(modules, system_->GetSettings().driver.Get());
+  auto loaded = LoadFirst<IAudioDriver>(modules, system_->GetSettings().driver);
   if (!loaded) {
     return std::unexpected(std::move(loaded.error()));
   }

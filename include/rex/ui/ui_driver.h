@@ -39,13 +39,11 @@ inline constexpr memory::Tag kUI{5};
  * ui.<name>.* settings and never draws.
  */
 REX_DECLARE_INTERFACE(IUIDriver, 1)
-  REX_MODULE_PREFIX(::rex::modules::kUI)
-
-  /**
-   * Reports whether a display exists.
-   *
-   * @return False on a dummy video driver, where UISystem is headless.
-   */
+/**
+ * Reports whether a display exists.
+ *
+ * @return False on a dummy video driver, where UISystem is headless.
+ */
   virtual bool HasDisplay() const = 0;
 
   /**

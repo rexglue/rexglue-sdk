@@ -389,11 +389,12 @@ REX_TEST_CASE("init splits the host code into an object library", "[rexglue][ini
 REX_TEST_CASE("init sets up the library folder it is given", "[rexglue][init]") {
   rex::test::TempFolder root("rexglue_init_library_folder_");
   REQUIRE(RunInit(root.path, false));
-  CHECK(ReadText(root.path / "CMakeLists.txt").find("rexglue_setup_target(demo)\n") !=
-        std::string::npos);
+  CHECK(ReadText(root.path / "CMakeLists.txt")
+            .find("rexglue_setup_target(demo\n  REQUIRED_MODULES\n") != std::string::npos);
   REQUIRE(RunInit(root.path, true, "demo", {"--library-folder", "lib"}));
   CHECK(ReadText(root.path / "CMakeLists.txt")
-            .find("rexglue_setup_target(demo LIBRARY_FOLDER lib)\n") != std::string::npos);
+            .find("rexglue_setup_target(demo\n  LIBRARY_FOLDER lib\n  REQUIRED_MODULES\n") !=
+        std::string::npos);
 }
 
 REX_TEST_CASE("init rejects a library folder the build would refuse", "[rexglue][init]") {
@@ -404,6 +405,20 @@ REX_TEST_CASE("init rejects a library folder the build would refuse", "[rexglue]
     CHECK(result.error().message.find("--library-folder") != std::string::npos);
     CHECK_FALSE(std::filesystem::exists(root.path / "CMakeLists.txt"));
   }
+}
+
+REX_TEST_CASE("init lists the modules of the program", "[rexglue][init]") {
+  rex::test::TempFolder root("rexglue_init_modules_");
+  REQUIRE(RunInit(root.path, false));
+  CHECK(ReadText(root.path / "CMakeLists.txt")
+            .find("  REQUIRED_MODULES\n"
+                  "    rex::filesystem rex::xam rex::xbdm rex::kernel\n"
+                  "    rex::hid rex::apu rex::ui rex::gpu\n"
+                  "  SUPPORTED_DRIVERS\n"
+                  "    rex::gpu-xenos-d3d12 rex::gpu-xenos-vulkan\n"
+                  "    rex::apu-sdl3 rex::hid-sdl3 rex::ui-sdl3\n"
+                  "  ON_DEMAND_MODULES\n"
+                  "    rex::gpu-xenos-null)\n") != std::string::npos);
 }
 
 REX_TEST_CASE("init writes a main that uses the title app", "[rexglue][init]") {

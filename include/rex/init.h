@@ -21,33 +21,14 @@ namespace rex {
 
 struct Config {
   /**
-   * The core modules, such as rexfilesystem. They stay loaded, connected and inited until Shutdown
-   * and load once, before code_modules. The needs of the modules (IModule::GetNeeds) set their
-   * start order, and modules with no need between them start in list order. A core code module
-   * with the same name takes the place of the library. A later Init after UnloadToCore lists the
-   * same names.
+   * The module list of the program. Init starts the required modules. Those with keep_on_reload
+   * start once in the process, before the others, and stay loaded, connected and inited until
+   * Shutdown. The others start in each run. The needs of the modules (IModule::GetNeeds) set the
+   * start order, and modules with no need between them start in list order. A module compiled into
+   * the program that is not required starts only when it is loaded by name. The modules compiled
+   * into the program must outlive the process run.
    */
-  std::vector<ModuleName> core_modules;
-  /**
-   * Modules compiled into the program that stay loaded, connected and inited until Shutdown. One
-   * named in core_modules takes that position. The others go before the first core module. The
-   * modules must outlive the process run, and a later Init after UnloadToCore lists the same
-   * modules. The needs of the modules (IModule::GetNeeds) set their start order, and modules with
-   * no need between them start in list order.
-   */
-  std::vector<IModule*> core_code_modules;
-  /**
-   * The module libraries to load after the core modules, such as rexhid. A code module with the
-   * same name takes the place of the library. The needs of the modules (IModule::GetNeeds) set
-   * their start order, and modules with no need between them start in list order.
-   */
-  std::vector<ModuleName> modules;
-  /**
-   * Modules compiled into the program. They go after the core modules and before the libraries.
-   * One named in modules takes that position. The needs of the modules (IModule::GetNeeds) set
-   * their start order, and modules with no need between them start in list order.
-   */
-  std::vector<IModule*> code_modules;
+  std::vector<DeclaredModule> modules;
   /**
    * Runs after every listed module connects and before any module inits, such as to set the values
    * the modules start with.
@@ -66,14 +47,15 @@ struct Config {
 };
 
 /**
- * Loads and connects the core modules once, then loads and connects the listed modules in order,
- * loads the plugins, inits the core modules on the first run, calls PreInit of the modules above
- * core and inits them. A module that requires an interface only a later
- * module serves fails at Connect. A failure shuts down and disconnects the modules in reverse. A
- * failure after UnloadToCore leaves the core modules as they are. After Stop, Init runs the
- * pending Shutdown first. After UnloadToCore, Init closes the libraries of the modules that
- * unloaded, starts the modules above core again and refuses a config whose core lists differ from
- * the loaded core.
+ * Loads and connects the required modules with keep_on_reload once, then loads and connects the
+ * other required modules, loads the plugins, inits the core modules on the first run, calls
+ * PreInit of the modules above core and inits them. The core modules are those that keep_on_reload
+ * starts once. A module that requires an interface only a later module serves fails at Connect. A
+ * failure shuts down and disconnects the modules in reverse. A failure after UnloadToCore leaves
+ * the core modules as they are. After Stop, Init runs the pending Shutdown first. After
+ * UnloadToCore, Init closes the libraries of the modules that unloaded, starts the modules above
+ * core again and refuses a config whose modules with keep_on_reload differ from those of the first
+ * run.
  *
  * @return Success, or the reason a module could not load, connect or init.
  */

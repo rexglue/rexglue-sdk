@@ -32,10 +32,12 @@ class InputSettings final : public SettingOwner {
  public:
   InputSettings() : SettingOwner("hid") {}
 
-  REX_SETTING(std::string, drivers, "sdl3",
-              "Input modules, as names separated by commas. The program uses every listed module "
-              "that loads. When two modules find the same gamepad, the program uses the module "
-              "listed first. With none, the program loads no input module",
+  REX_SETTING(std::string, drivers, "",
+              "Input modules of the program to use, as whole module names separated by commas, "
+              "such as rexhid-sdl3. The program uses every listed module that starts. When two "
+              "modules find the same gamepad, the program uses the module listed first. When the "
+              "value is empty, it uses the input drivers of its module list. With none, the "
+              "program loads no input module",
               kRequiresRestart);
   REX_SETTING(bool, shared_pads, false, "Every pad feeds user 0", kInitOnly);
   REX_SETTING(bool, vibration, true, "Allow vibration");

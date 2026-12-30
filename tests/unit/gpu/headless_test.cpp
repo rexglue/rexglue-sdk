@@ -68,6 +68,13 @@ class HeadlessApp final : public rex::test::ObjectApp<rex::app::App> {
   }
 
  protected:
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    list.push_back({.name = rex::modules::kGraphicsXenosNull});
+    list.push_back({.name = rex::ModuleName("rexgpu-nosuch"), .is_on_demand = true});
+    return list;
+  }
+
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
     REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "title.game_root",
                                   (folder_.path / "game").string()));
@@ -104,7 +111,7 @@ struct Fixture {
 }  // namespace
 
 REX_TEST_CASE_METHOD(Fixture, "headless xenos title runs to first swap", "[gpu][headless]") {
-  HeadlessApp app("xenos-null");
+  HeadlessApp app("rexgpu-xenos-null");
   app.body = [](HeadlessApp& self) {
     rex::gpu::IGraphicsSystem& graphics = self.GetGraphics();
     rex::kernel::RecompiledModule runtime_code(
@@ -163,7 +170,7 @@ REX_TEST_CASE_METHOD(Fixture, "gpu.driver none starts an app without a graphics 
 
 REX_TEST_CASE_METHOD(Fixture, "a gpu.driver that does not load stops the app with its name",
                      "[gpu][headless]") {
-  HeadlessApp app("nosuch");
+  HeadlessApp app("rexgpu-nosuch");
   const auto started = app.Start();
   REQUIRE_FALSE(started);
   CHECK(started.error().message.find("rexgpu-nosuch") != std::string::npos);

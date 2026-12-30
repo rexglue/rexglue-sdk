@@ -15,6 +15,8 @@
 #include <system_error>
 #include <tuple>
 
+#include <rex/apu/audio_system.h>
+#include <rex/gpu/graphics_system.h>
 #include <rex/platform.h>
 #include <rex/platform/file.h>
 #include <rex/platform/process.h>
@@ -199,10 +201,6 @@ rex::kernel::TitleRuntime& TitleApp::GetTitleRuntime() {
   return state_->runtime;
 }
 
-bool TitleApp::LoadsDrivers() const {
-  return true;
-}
-
 void TitleApp::OnRun() {
   if (IsShutdownRequested()) {
     return;
@@ -217,6 +215,11 @@ Result<void> TitleApp::LaunchTitle() {
   const auto failure = [this](std::string_view message) {
     return Fail("title", Error(ErrorCategory::kRuntime, std::string(message)));
   };
+  if (!FindUI() || !GetControlFactory().Get<apu::IAudioSystem>() ||
+      !GetControlFactory().Get<gpu::IGraphicsSystem>()) {
+    return failure(
+        "the module list has no audio, graphics or UI system, which a title app requires");
+  }
   rex::kernel::TitleRuntime& title = state_->runtime;
   auto source = CreateGameSource();
   if (!source) {

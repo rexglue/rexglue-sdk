@@ -221,10 +221,22 @@ class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
   }
 
  protected:
-  void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
-    ObjectApp::OnRegisterModules(providers);
-    providers.push_back(&graphics_provider_);
-    providers.push_back(&ui_provider_);
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    for (rex::IModule* module : {static_cast<rex::IModule*>(&graphics_provider_),
+                                 static_cast<rex::IModule*>(&ui_provider_)}) {
+      list.push_back({.name = module->GetName(), .is_required = true, .compiled_in = module});
+    }
+    for (const rex::ModuleName& name :
+         {rex::ModuleName("rexgpu-broken"), rex::ModuleName("rexgpu-plain"),
+          rex::ModuleName("rexgpu-fake"), rex::modules::kGraphicsXenosD3D12,
+          rex::modules::kGraphicsXenosVulkan, rex::modules::kGraphicsXenosNull}) {
+      list.push_back({.name = name});
+    }
+    if (with_ui_) {
+      list.push_back({.name = rex::ModuleName("rexui-fake")});
+    }
+    return list;
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
@@ -232,7 +244,7 @@ class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
     REX_TRY_VOID(GetGraphics().GetSettings().driver.SetText(rex::SettingLayer::kTitle, driver_));
     if (with_ui_) {
-      REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "fake"));
+      REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "rexui-fake"));
     }
     if (!frame_limit_.empty()) {
       REX_TRY_VOID(
@@ -273,7 +285,7 @@ constexpr rex::u32 kRegisterBase = rex::ppc::MMIOBlockBase(rex::ppc::MMIOBlock::
 }  // namespace
 
 REX_TEST_CASE("present thread order", "[gpu]") {
-  GraphicsApp app("fake");
+  GraphicsApp app("rexgpu-fake");
   REQUIRE(app.StartApp());
   REQUIRE(WaitFor([] { return g_fake.presents.load() >= 3; }));
   app.Shutdown();
@@ -288,7 +300,7 @@ REX_TEST_CASE("present thread order", "[gpu]") {
 }
 
 REX_TEST_CASE("resize before begin", "[gpu]") {
-  GraphicsApp app("fake", true);
+  GraphicsApp app("rexgpu-fake", true);
   REQUIRE(app.StartApp());
   const std::string resize = "resize " + std::to_string(rex::test_ui::g_ui.width) + " " +
                              std::to_string(rex::test_ui::g_ui.height);
@@ -315,7 +327,7 @@ REX_TEST_CASE("resize before begin", "[gpu]") {
 }
 
 REX_TEST_CASE("a new native window reaches the driver before the next begin", "[gpu]") {
-  GraphicsApp app("fake", true);
+  GraphicsApp app("rexgpu-fake", true);
   REQUIRE(app.StartApp());
   REQUIRE(WaitFor([] { return g_fake.presents.load() >= 1; }));
   const auto has_event = [](std::string_view wanted) {
@@ -356,7 +368,7 @@ REX_TEST_CASE("a new native window reaches the driver before the next begin", "[
 }
 
 REX_TEST_CASE("frame limit paces presents", "[gpu]") {
-  GraphicsApp app("fake", false, "50");
+  GraphicsApp app("rexgpu-fake", false, "50");
   REQUIRE(app.StartApp());
   REQUIRE(WaitFor([] { return g_fake.presents.load() >= 1; }));
   const rex::u32 first = g_fake.presents.load();
@@ -371,7 +383,7 @@ REX_TEST_CASE("frame limit paces presents", "[gpu]") {
 }
 
 REX_TEST_CASE("API serves the graphics system only while the app runs", "[gpu]") {
-  GraphicsApp app("fake");
+  GraphicsApp app("rexgpu-fake");
   CHECK(REX_INTERFACE(rex::gpu::IGraphicsSystem) == nullptr);
   REQUIRE(app.StartApp());
   CHECK(REX_INTERFACE(rex::gpu::IGraphicsSystem) == &app.GetGraphics());
@@ -380,7 +392,7 @@ REX_TEST_CASE("API serves the graphics system only while the app runs", "[gpu]")
 }
 
 REX_TEST_CASE("frame stats count new frames", "[gpu]") {
-  GraphicsApp app("fake");
+  GraphicsApp app("rexgpu-fake");
   REQUIRE(app.StartApp());
   rex::gpu::IGraphicsSystem& graphics = app.GetGraphics();
   g_fake.every_wait_is_new_frame = false;
@@ -423,7 +435,7 @@ REX_TEST_CASE("vd calls with no driver at all do not warn", "[gpu]") {
 }
 
 REX_TEST_CASE("vd calls and registers reach a xenos driver", "[gpu]") {
-  GraphicsApp app("fake");
+  GraphicsApp app("rexgpu-fake");
   auto tool = app.OpenTitle();
   REQUIRE(tool);
   rex::gpu::IGraphicsSystem& graphics = app.GetGraphics();
@@ -442,7 +454,7 @@ REX_TEST_CASE("vd calls and registers reach a xenos driver", "[gpu]") {
 }
 
 REX_TEST_CASE("an app presents with a driver that is not Xenos", "[gpu]") {
-  GraphicsApp app("plain");
+  GraphicsApp app("rexgpu-plain");
   REQUIRE(app.StartApp());
   CHECK(app.GetGraphics().HasDriver());
   REQUIRE(WaitFor([] { return g_fake.plain_presents.load() >= 1; }));
@@ -450,7 +462,7 @@ REX_TEST_CASE("an app presents with a driver that is not Xenos", "[gpu]") {
 }
 
 REX_TEST_CASE("registers and the write back work with a driver that is not Xenos", "[gpu]") {
-  GraphicsApp app("plain");
+  GraphicsApp app("rexgpu-plain");
   auto tool = app.OpenTitle();
   REQUIRE(tool);
   auto& state = StateOf(tool->GetRuntime());
@@ -470,12 +482,12 @@ REX_TEST_CASE("registers and the write back work with a driver that is not Xenos
 }
 
 REX_TEST_CASE("gpu.driver selects between the drivers of one program", "[gpu]") {
-  for (const std::string_view name : {"fake", "plain"}) {
+  for (const std::string_view name : {"rexgpu-fake", "rexgpu-plain"}) {
     CAPTURE(name);
     GraphicsApp app{std::string(name)};
     REQUIRE(app.StartApp());
     CHECK(app.GetGraphics().GetDriverName() == name);
-    const bool fake = name == "fake";
+    const bool fake = name == "rexgpu-fake";
     REQUIRE(
         WaitFor([fake] { return (fake ? g_fake.presents : g_fake.plain_presents).load() >= 1; }));
     CHECK((fake ? g_fake.plain_presents : g_fake.presents).load() == 0);
@@ -483,49 +495,36 @@ REX_TEST_CASE("gpu.driver selects between the drivers of one program", "[gpu]") 
   }
 }
 
-REX_TEST_CASE("full gpu.driver values and any give the Xenos module names", "[gpu]") {
-#if REX_PLATFORM_WIN32
-  constexpr std::string_view kAny = "xenos-d3d12";
-#else
-  constexpr std::string_view kAny = "xenos-vulkan";
-#endif
-  const std::vector<std::pair<std::string_view, std::string_view>> cases = {
-      {"xenos-d3d12", "xenos-d3d12"},
-      {"xenos-vulkan", "xenos-vulkan"},
-      {"xenos-null", "xenos-null"},
-      {"rexgpu-xenos-null", "rexgpu-xenos-null"},
-      {"any", kAny}};
-  for (const auto& [value, expected] : cases) {
-    CAPTURE(value);
-    GraphicsApp app{std::string(value)};
-    REQUIRE(app.StartApp());
-    CHECK(app.GetGraphics().GetDriverName() == expected);
-    app.Shutdown();
-  }
+REX_TEST_CASE("an empty gpu.driver takes the first declared driver that starts", "[gpu]") {
+  GraphicsApp app("");
+  REQUIRE(app.StartApp());
+  CHECK(app.GetGraphics().GetDriverName() == "rexgpu-plain");
+  REQUIRE(WaitFor([] { return g_fake.plain_presents.load() >= 1; }));
+  app.Shutdown();
 }
 
 REX_TEST_CASE("the loaded graphics driver does not unload", "[gpu]") {
-  GraphicsApp app("fake");
+  GraphicsApp app("rexgpu-fake");
   REQUIRE(app.StartApp());
   rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
   REQUIRE(modules);
   const auto refused = modules->Unload(rex::ModuleName("rexgpu-fake"));
   REQUIRE_FALSE(refused);
   CHECK(refused.error().message.find("it is the graphics driver") != std::string::npos);
-  CHECK(app.GetGraphics().GetDriverName() == "fake");
+  CHECK(app.GetGraphics().GetDriverName() == "rexgpu-fake");
   app.Shutdown();
 }
 
 REX_TEST_CASE("the next name of gpu.driver runs when the device of the first fails", "[gpu]") {
-  GraphicsApp app("broken,plain");
+  GraphicsApp app("rexgpu-broken,rexgpu-plain");
   REQUIRE(app.StartApp());
-  CHECK(app.GetGraphics().GetDriverName() == "plain");
+  CHECK(app.GetGraphics().GetDriverName() == "rexgpu-plain");
   REQUIRE(WaitFor([] { return g_fake.plain_presents.load() >= 1; }));
   app.Shutdown();
 }
 
 REX_TEST_CASE("a later run loads the driver its own gpu.driver names", "[gpu]") {
-  for (const std::string_view name : {"plain", "fake"}) {
+  for (const std::string_view name : {"rexgpu-plain", "rexgpu-fake"}) {
     CAPTURE(name);
     GraphicsApp app{std::string(name)};
     REQUIRE(app.StartApp());
@@ -552,6 +551,12 @@ class GPUApp final : public rex::test::ObjectApp<rex::app::App> {
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::vector<std::string>{})); }
 
  protected:
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    list.push_back({.name = rex::modules::kGraphicsXenosNull});
+    return list;
+  }
+
   rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
     REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "none"));
@@ -580,7 +585,7 @@ REX_TEST_CASE("with no provider the GPU scopes are absent", "[gpu][settings]") {
 }
 
 REX_TEST_CASE("the null Xenos provider brings the gpu.xenos scope", "[gpu][settings]") {
-  GPUApp app("xenos-null");
+  GPUApp app("rexgpu-xenos-null");
   REQUIRE(app.Start());
   CHECK(HasScope("gpu.xenos"));
   CHECK_FALSE(HasScope("gpu.vulkan"));
@@ -591,10 +596,10 @@ REX_TEST_CASE("the null Xenos provider brings the gpu.xenos scope", "[gpu][setti
 REX_TEST_CASE("two runs in one process start the null driver", "[gpu][settings]") {
   for (int run = 0; run < 2; ++run) {
     CAPTURE(run);
-    GPUApp app("xenos-null");
+    GPUApp app("rexgpu-xenos-null");
     REQUIRE(app.Start());
     CHECK(app.GetGraphics().HasDriver());
-    CHECK(app.GetGraphics().GetDriverName() == "xenos-null");
+    CHECK(app.GetGraphics().GetDriverName() == "rexgpu-xenos-null");
     CHECK(HasScope("gpu.xenos"));
     app.Shutdown();
     CHECK_FALSE(HasScope("gpu.xenos"));
@@ -602,7 +607,7 @@ REX_TEST_CASE("two runs in one process start the null driver", "[gpu][settings]"
 }
 
 REX_TEST_CASE("loading a provider adds its scope and unloading removes it", "[gpu][settings]") {
-  GPUApp app("xenos-null");
+  GPUApp app("rexgpu-xenos-null");
   CHECK_FALSE(HasScope("gpu.xenos"));
   REQUIRE(app.Start());
   CHECK(HasScope("gpu.xenos"));

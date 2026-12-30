@@ -159,8 +159,8 @@ if (TARGET rexglue-host)
   # A build for the build machine from the same source tree writes its libraries and test libraries
   # to the folder of the tool too. Only the modules the tool loads at run time and the shared
   # libraries that the tool and those modules link from that folder are installed. The modules are
-  # the dependencies src/rexglue/CMakeLists.txt adds to rexglue. The libraries of the build machine
-  # system are left out.
+  # those of the module list in src/rexglue/CMakeLists.txt, which are dependencies of rexglue. The
+  # libraries of the build machine system are left out.
   if (CMAKE_HOST_WIN32)
     set(_host_prefix "")
     set(_host_suffix .dll)
@@ -354,6 +354,54 @@ if (APPLE)
     CONFIGURATIONS Release
   )
 endif ()
+
+# The module properties of the imported module libraries, and the targets that stand in for the
+# modules of other platforms, as calls for the package config file.
+function (_rexglue_get_module_arguments out_var target_name)
+  set(arguments "")
+  get_target_property(keep_on_reload ${target_name} REXGLUE_MODULE_KEEP_ON_RELOAD)
+  if (keep_on_reload)
+    string(APPEND arguments " KEEP_ON_RELOAD")
+  endif ()
+  get_target_property(replaced ${target_name} REXGLUE_MODULE_REPLACES)
+  if (replaced)
+    string(APPEND arguments " REPLACES_MODULE ${replaced}")
+  endif ()
+  foreach (pair "REQUIRES_MODULES|REXGLUE_MODULE_REQUIRES"
+                "SUPPORTED_PLATFORMS|REXGLUE_MODULE_PLATFORMS"
+  )
+    string(REPLACE "|" ";" pair "${pair}")
+    list(GET pair 0 keyword)
+    list(GET pair 1 property)
+    get_target_property(values ${target_name} ${property})
+    if (values)
+      list(JOIN values " " values)
+      string(APPEND arguments " ${keyword} ${values}")
+    endif ()
+  endforeach ()
+  set(${out_var}
+      "${arguments}"
+      PARENT_SCOPE
+  )
+endfunction ()
+
+set(REXGLUE_MODULE_DECLARATIONS "")
+foreach (_module IN LISTS REXGLUE_MODULE_TARGETS)
+  get_target_property(_export_name ${_module} EXPORT_NAME)
+  set(_imported rex::${_export_name})
+  _rexglue_get_module_arguments(_arguments ${_module})
+  string(APPEND REXGLUE_MODULE_DECLARATIONS
+         "if (\"${_imported}\" IN_LIST _rexglue_created_targets)${_nl}"
+         "  _rexglue_set_module_properties(${_imported}${_arguments})${_nl}" "endif ()${_nl}"
+  )
+endforeach ()
+get_property(_unsupported_modules GLOBAL PROPERTY REXGLUE_UNSUPPORTED_MODULES)
+foreach (_module IN LISTS _unsupported_modules)
+  _rexglue_get_module_arguments(_arguments ${_module})
+  string(APPEND REXGLUE_MODULE_DECLARATIONS "if (NOT TARGET ${_module})${_nl}"
+         "  _rexglue_add_unsupported_module(${_module}${_arguments})${_nl}" "endif ()${_nl}"
+  )
+endforeach ()
 
 # Generate and install package config files
 configure_package_config_file(

@@ -1,5 +1,6 @@
 #include <atomic>
 #include <csignal>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -33,6 +34,7 @@ rex::MoveOnlyFunction<void()> g_wake;
 rex::MoveOnlyFunction<bool()> g_title_restart;
 const void* g_title_restart_owner = nullptr;
 std::optional<std::vector<std::string>> g_restart;
+std::function<std::vector<DeclaredModule>()> g_declared_modules;
 bool g_reload = false;
 bool g_reload_decided = false;
 bool g_unloaded = false;
@@ -208,6 +210,20 @@ void ResetAppState() {
   g_title_restart_owner = nullptr;
   g_restart.reset();
   ResetTeardown();
+}
+
+void SetDeclaredModules(std::function<std::vector<DeclaredModule>()> list) {
+  std::lock_guard lock(g_state_mutex);
+  g_declared_modules = std::move(list);
+}
+
+std::vector<DeclaredModule> ListDeclaredModules() {
+  std::function<std::vector<DeclaredModule>()> list;
+  {
+    std::lock_guard lock(g_state_mutex);
+    list = g_declared_modules;
+  }
+  return list ? list() : std::vector<DeclaredModule>();
 }
 
 void SetInitOwner(const void* owner) {

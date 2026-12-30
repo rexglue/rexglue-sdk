@@ -127,9 +127,13 @@ class InputApp final : public rex::test::ObjectApp<rex::app::App> {
   }
 
  protected:
-  void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
-    ObjectApp::OnRegisterModules(providers);
-    providers.push_back(&provider_);
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    list.push_back({.name = provider_.GetName(), .is_required = true, .compiled_in = &provider_});
+    list.push_back({.name = rex::ModuleName("rexhid-fake_a")});
+    list.push_back({.name = rex::ModuleName("rexhid-fake_b")});
+    list.push_back({.name = rex::ModuleName("rexhid-nosuch"), .is_on_demand = true});
+    return list;
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {

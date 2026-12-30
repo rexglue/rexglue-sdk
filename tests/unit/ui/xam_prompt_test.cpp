@@ -216,7 +216,7 @@ REX_TEST_CASE("XamShowKeyboardUI without a ui copies the default text", "[ui][xa
 REX_TEST_CASE("xam message box returns the pressed button", "[ui][xam]") {
   static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
   rex::test_ui::FakeUIProvider provider;
-  rex::test::KernelFixture fixture({}, {&provider}, {}, "fake");
+  rex::test::KernelFixture fixture({}, {&provider}, {}, "rexui-fake");
   AttachUI(fixture);
   std::atomic<bool> finished{false};
   std::atomic<rex::u32> status{0xFFFFFFFF};
@@ -245,7 +245,7 @@ REX_TEST_CASE("xam message box returns the pressed button", "[ui][xam]") {
 REX_TEST_CASE("xam keyboard prompt returns typed text", "[ui][xam]") {
   static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
   rex::test_ui::FakeUIProvider provider;
-  rex::test::KernelFixture fixture({}, {&provider}, {}, "fake");
+  rex::test::KernelFixture fixture({}, {&provider}, {}, "rexui-fake");
   AttachUI(fixture);
   std::atomic<bool> finished{false};
   std::atomic<rex::u32> completion{0xFFFFFFFF};

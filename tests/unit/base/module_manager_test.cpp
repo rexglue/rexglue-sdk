@@ -22,6 +22,8 @@
 #include <rex/init.h>
 #include <rex/logging/logger.h>
 #include <rex/module.h>
+#include <rex/setting.h>
+#include <rex/settings_registry.h>
 #include <rex/ui_thread.h>
 
 #include "base/core_unload.h"
@@ -29,10 +31,7 @@
 
 namespace rex::test::module_manager_test {
 
-inline constexpr rex::ModuleName kSystem{"sys"};
-
 REX_DECLARE_INTERFACE(IManagedExample, 1)
-  REX_MODULE_PREFIX(kSystem)
   virtual int GetValue() const = 0;
 };
 
@@ -216,9 +215,18 @@ class QueuedUI final : public rex::Module, public rex::IUIThread {
 /** Runs rex::Init over modules compiled into the program and ends it at the end of the case. */
 class Run {
  public:
-  explicit Run(std::vector<rex::IModule*> modules = {}, std::vector<rex::IModule*> core = {}) {
-    config.code_modules = std::move(modules);
-    config.core_code_modules = std::move(core);
+  explicit Run(const std::vector<rex::IModule*>& modules = {},
+               const std::vector<rex::IModule*>& core = {}) {
+    for (rex::IModule* module : core) {
+      config.modules.push_back({.name = module->GetName(),
+                                .is_required = true,
+                                .keep_on_reload = true,
+                                .compiled_in = module});
+    }
+    for (rex::IModule* module : modules) {
+      config.modules.push_back(
+          {.name = module->GetName(), .is_required = true, .compiled_in = module});
+    }
   }
   ~Run() { rex::Shutdown(); }
 
@@ -231,6 +239,39 @@ class Run {
   }
 
   rex::Config config;
+};
+
+/** A driver of the module list, compiled into the program. */
+rex::DeclaredModule Driver(ManagedModule& module) {
+  return {.name = module.GetName(), .compiled_in = &module};
+}
+
+/** A module on demand of the module list, compiled into the program. */
+rex::DeclaredModule OnDemand(ManagedModule& module) {
+  return {.name = module.GetName(), .is_on_demand = true, .compiled_in = &module};
+}
+
+class ChoiceSettings final : public rex::SettingOwner {
+ public:
+  REX_SETTING(std::string, driver, "", "The drivers of the test");
+
+  ChoiceSettings() : SettingOwner("modulechoice") {}
+};
+
+/** A registered driver setting for the length of a test case. */
+struct Choice {
+  Choice() { REQUIRE(REX_SETTINGS().Register(settings)); }
+  ~Choice() {
+    (void)settings.driver.Reset();
+    REX_SETTINGS().Unregister(settings);
+  }
+
+  void Set(rex::SettingLayer layer, std::string_view text) {
+    REQUIRE(settings.driver.Reset());
+    REQUIRE(settings.driver.SetText(layer, text));
+  }
+
+  ChoiceSettings settings;
 };
 
 bool Mentions(const rex::Result<void>& result, std::string_view text) {
@@ -480,93 +521,216 @@ REX_TEST_CASE("a PreInit that runs again loads what the changed choice names", "
   ManagedModule system("system", events);
   ManagedModule first("sys-first", events);
   ManagedModule second("sys-second", events);
-  std::string choice = "first";
+  std::string choice = "sys-first";
   system.on_preinit = [&](rex::IModuleManager& modules) -> rex::Result<void> {
     REX_TRY_VOID(modules.Register(first));
     REX_TRY_VOID(modules.Register(second));
-    REX_TRY_VOID(rex::LoadFirst<IManagedExample>(modules, choice));
+    const rex::ModuleName names[] = {rex::ModuleName(choice)};
+    REX_TRY_VOID(rex::LoadFirst<IManagedExample>(modules, names));
     return rex::Ok();
   };
   Run run({&system}, {&core});
   REQUIRE(run.Start());
   CHECK(std::ranges::count(events, "init sys-first") == 1);
   rex::UnloadToCore();
-  choice = "second";
+  choice = "sys-second";
   events.clear();
   REQUIRE(run.Start());
   CHECK(std::ranges::count(events, "init sys-first") == 0);
   CHECK(std::ranges::count(events, "init sys-second") == 1);
 }
 
-REX_TEST_CASE("LoadFirst takes the name after the system first and the plain name on kNotFound",
+REX_TEST_CASE("LoadFirst takes the next name when a module fails and logs the failure once",
               "[base][module]") {
   Events events;
-  ManagedModule joined("sys-a", events);
-  ManagedModule plain_a("a", events);
   ManagedModule failing("sys-b", events);
-  ManagedModule plain_b("b", events);
-  ManagedModule plain_c("c", events);
+  ManagedModule good("sys-c", events);
+  ManagedModule plain("a", events);
   failing.fail_init = 2;
+  Choice choice;
   Run run;
+  run.config.modules = {Driver(failing), Driver(good)};
   REQUIRE(run.Start());
   rex::IModuleManager& modules = Run::Modules();
-  for (ManagedModule* module : {&joined, &plain_a, &failing, &plain_b, &plain_c}) {
-    REQUIRE(modules.Register(*module));
-  }
-  auto first = rex::LoadFirst<IManagedExample>(modules, "a");
-  REQUIRE(first);
-  CHECK(*first == joined.Served());
 
-  auto refused = rex::LoadFirst<IManagedExample>(modules, "b");
+  choice.Set(rex::SettingLayer::kTitle, "sys-b");
+  auto refused = rex::LoadFirst<IManagedExample>(modules, choice.settings.driver);
   REQUIRE_FALSE(refused);
   CHECK(refused.error().message.find("init refused") != std::string::npos);
-  CHECK(std::ranges::count(events, "connect b") == 0);
 
   rex::log::LogCaptureSink sink;
   {
     auto sink_guard = REX_LOGGER().AddSink(sink);
-    auto next = rex::LoadFirst<IManagedExample>(modules, " b , c ");
+    choice.Set(rex::SettingLayer::kTitle, " sys-b , sys-c ");
+    auto next = rex::LoadFirst<IManagedExample>(modules, choice.settings.driver);
     REQUIRE(next);
-    CHECK(*next == plain_c.Served());
+    CHECK(*next == good.Served());
   }
   std::vector<rex::log::CapturedMessage> lines;
   sink.CopySince(0, lines);
   CHECK(std::ranges::count(lines, refused.error().message, &rex::log::CapturedMessage::text) == 1);
 
+  REQUIRE(modules.Register(plain));
   const rex::ModuleName names[] = {rex::ModuleName("missing"), rex::ModuleName("a")};
   auto listed = rex::LoadFirst<IManagedExample>(modules, names);
   REQUIRE(listed);
-  CHECK(*listed == plain_a.Served());
+  CHECK(*listed == plain.Served());
 }
 
-REX_TEST_CASE("LoadFirst and LoadAll check the names of a setting", "[base][module]") {
+REX_TEST_CASE("FindDeclaredModules gives the drivers that serve an interface in list order",
+              "[base][module]") {
   Events events;
-  ManagedModule driver("sys-a", events);
+  ManagedModule required("required", events);
+  ManagedModule second("sys-b", events);
+  ManagedModule first("sys-a", events);
   ManagedModule other("sys-other", events, false);
+  ManagedModule demand("sys-demand", events);
   Run run;
+  run.config.modules = {{.name = required.GetName(), .is_required = true, .compiled_in = &required},
+                        Driver(second),
+                        Driver(other),
+                        OnDemand(demand),
+                        Driver(first)};
+  REQUIRE(run.Start());
+  events.clear();
+  const std::vector<rex::ModuleName> found =
+      Run::Modules().FindDeclaredModules(IManagedExample::kInterface);
+  CHECK(found == std::vector<rex::ModuleName>{rex::ModuleName("sys-b"), rex::ModuleName("sys-a")});
+  CHECK(events.empty());
+}
+
+REX_TEST_CASE("an empty driver setting takes the declared drivers and none loads nothing",
+              "[base][module]") {
+  Events events;
+  ManagedModule first("sys-a", events);
+  ManagedModule second("sys-b", events);
+  ManagedModule demand("sys-demand", events);
+  first.fail_init = 1;
+  Choice choice;
+  Run run;
+  run.config.modules = {Driver(first), Driver(second), OnDemand(demand)};
   REQUIRE(run.Start());
   rex::IModuleManager& modules = Run::Modules();
-  REQUIRE(modules.Register(driver));
-  REQUIRE(modules.Register(other));
 
-  for (std::string_view nothing : {"", "none"}) {
-    auto loaded = rex::LoadFirst<IManagedExample>(modules, nothing);
-    REQUIRE(loaded);
-    CHECK(*loaded == nullptr);
-  }
-
-  auto separator = rex::LoadFirst<IManagedExample>(modules, "a,../a");
-  REQUIRE_FALSE(separator);
-  CHECK(separator.error().message == "'../a' is not a module name");
+  choice.Set(rex::SettingLayer::kTitle, "none");
+  auto nothing = rex::LoadFirst<IManagedExample>(modules, choice.settings.driver);
+  REQUIRE(nothing);
+  CHECK(*nothing == nullptr);
   CHECK(events.empty());
 
-  const auto all = rex::LoadAll<IManagedExample>(modules, "a,x/y,other,missing");
-  CHECK(all.interfaces == std::vector<IManagedExample*>{driver.Served()});
-  REQUIRE(all.errors.size() == 3);
-  CHECK(all.errors[0].message == "'x/y' is not a module name");
-  CHECK(all.errors[1].message.find("module 'sys-other' does not serve") != std::string::npos);
-  CHECK(all.errors[2].category == rex::ErrorCategory::kNotFound);
-  CHECK(std::ranges::count(events, "shutdown sys-other") == 0);
+  choice.Set(rex::SettingLayer::kTitle, "");
+  auto loaded = rex::LoadFirst<IManagedExample>(modules, choice.settings.driver);
+  REQUIRE(loaded);
+  CHECK(*loaded == second.Served());
+
+  const auto all = rex::LoadAll<IManagedExample>(modules, choice.settings.driver);
+  CHECK(all.interfaces == std::vector<IManagedExample*>{first.Served(), second.Served()});
+  CHECK(all.errors.empty());
+  CHECK(std::ranges::count(events, "init sys-demand") == 0);
+
+  choice.Set(rex::SettingLayer::kTitle, "sys-demand");
+  auto demanded = rex::LoadFirst<IManagedExample>(modules, choice.settings.driver);
+  REQUIRE(demanded);
+  CHECK(*demanded == demand.Served());
+}
+
+REX_TEST_CASE("a name that is not in the module list fails from every layer but the config file",
+              "[base][module]") {
+  Events events;
+  ManagedModule first("sys-a", events);
+  ManagedModule demand("sys-demand", events);
+  Choice choice;
+  Run run;
+  run.config.modules = {Driver(first), OnDemand(demand)};
+  REQUIRE(run.Start());
+  rex::IModuleManager& modules = Run::Modules();
+  events.clear();
+  for (const rex::SettingLayer layer : {rex::SettingLayer::kTitle, rex::SettingLayer::kEnvironment,
+                                        rex::SettingLayer::kCommandLine}) {
+    choice.Set(layer, "sys-a,nosuch");
+    auto loaded = rex::LoadFirst<IManagedExample>(modules, choice.settings.driver);
+    REQUIRE_FALSE(loaded);
+    CHECK(loaded.error().category == rex::ErrorCategory::kConfig);
+    CHECK(loaded.error().message ==
+          "modulechoice.driver gives 'nosuch', which is not a module of this program. The "
+          "modules for this setting are sys-a, sys-demand");
+    const auto all = rex::LoadAll<IManagedExample>(modules, choice.settings.driver);
+    CHECK(all.interfaces.empty());
+    CHECK(all.errors.size() == 1);
+  }
+  CHECK(events.empty());
+}
+
+REX_TEST_CASE("an unknown name of the config file is ignored with a warning", "[base][module]") {
+  Events events;
+  ManagedModule first("sys-a", events);
+  ManagedModule second("sys-b", events);
+  Choice choice;
+  Run run;
+  run.config.modules = {Driver(first), Driver(second)};
+  REQUIRE(run.Start());
+  rex::IModuleManager& modules = Run::Modules();
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+
+  choice.Set(rex::SettingLayer::kFile, "sys-b,nosuch");
+  auto known = rex::LoadFirst<IManagedExample>(modules, choice.settings.driver);
+  REQUIRE(known);
+  CHECK(*known == second.Served());
+
+  choice.Set(rex::SettingLayer::kFile, "nosuch");
+  auto declared = rex::LoadFirst<IManagedExample>(modules, choice.settings.driver);
+  REQUIRE(declared);
+  CHECK(*declared == first.Served());
+
+  std::vector<rex::log::CapturedMessage> lines;
+  sink.CopySince(0, lines);
+  CHECK(std::ranges::count_if(lines, [](const rex::log::CapturedMessage& line) {
+          return line.text.find("gives 'nosuch'") != std::string::npos;
+        }) == 2);
+}
+
+REX_TEST_CASE("a declared module that does not serve the interface fails by name",
+              "[base][module]") {
+  Events events;
+  ManagedModule first("sys-a", events);
+  ManagedModule other("sys-other", events, false);
+  Choice choice;
+  Run run;
+  run.config.modules = {Driver(first), Driver(other)};
+  REQUIRE(run.Start());
+  rex::IModuleManager& modules = Run::Modules();
+
+  choice.Set(rex::SettingLayer::kTitle, "sys-other,sys-a");
+  const auto all = rex::LoadAll<IManagedExample>(modules, choice.settings.driver);
+  CHECK(all.interfaces == std::vector<IManagedExample*>{first.Served()});
+  REQUIRE(all.errors.size() == 1);
+  CHECK(all.errors[0].message.find("module 'sys-other' does not serve") != std::string::npos);
+}
+
+REX_TEST_CASE("a driver library that cannot be opened fails only without another driver",
+              "[base][module]") {
+  Events events;
+  ManagedModule first("sys-a", events);
+  const rex::DeclaredModule missing{.name = rex::ModuleName("rexmod-test-nomodule-missing")};
+  Choice choice;
+  choice.Set(rex::SettingLayer::kTitle, "");
+  Run run;
+
+  SECTION("alone") {
+    run.config.modules = {missing};
+    REQUIRE(run.Start());
+    auto loaded = rex::LoadFirst<IManagedExample>(Run::Modules(), choice.settings.driver);
+    REQUIRE_FALSE(loaded);
+    CHECK(loaded.error().message.find("rexmod-test-nomodule-missing") != std::string::npos);
+  }
+  SECTION("with another driver") {
+    run.config.modules = {missing, Driver(first)};
+    REQUIRE(run.Start());
+    auto loaded = rex::LoadFirst<IManagedExample>(Run::Modules(), choice.settings.driver);
+    REQUIRE(loaded);
+    CHECK(*loaded == first.Served());
+  }
 }
 
 REX_TEST_CASE("FindInterface answers only for an inited module at its version", "[base][module]") {

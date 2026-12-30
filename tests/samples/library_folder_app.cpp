@@ -16,6 +16,9 @@
 #include <rex/platform/dynlib.h>
 #include <rex/platform/file.h>
 
+// Defined by the sample module that is compiled into this program.
+bool IsSampleModuleStarted();
+
 class LibraryFolderTool : public rex::app::App {
  public:
   LibraryFolderTool() : App("library_folder") {}
@@ -41,6 +44,11 @@ int LibraryFolderMain(LibraryFolderTool& tool, const rex::CLIArgList& args) {
     }
   }
   if (tool.Init(args)) {
+    if (!IsSampleModuleStarted()) {
+      std::fprintf(stderr, "The compiled in module did not start\n");
+      tool.Shutdown();
+      return 1;
+    }
     tool.Run();
   }
   return tool.Shutdown();

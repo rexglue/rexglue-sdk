@@ -83,9 +83,12 @@ class TestApp : public rex::test::ObjectApp<rex::app::App> {
   std::vector<rex::IModule*> extra_providers;
 
  protected:
-  void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
-    ObjectApp::OnRegisterModules(providers);
-    providers.insert(providers.end(), extra_providers.begin(), extra_providers.end());
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    for (rex::IModule* module : extra_providers) {
+      list.push_back({.name = module->GetName(), .is_required = true, .compiled_in = module});
+    }
+    return list;
   }
 
   [[nodiscard]] rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
@@ -277,10 +280,28 @@ std::vector<std::string> Warnings(const std::vector<rex::log::CapturedMessage>& 
 
 class OtherGraphicsApp final : public TestApp {
  protected:
-  void OnModules(std::vector<rex::ModuleName>& modules) override {
-    TestApp::OnModules(modules);
-    std::ranges::replace(modules, rex::modules::kGraphics, rex::ModuleName("rexmod-test-graphics"));
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = TestApp::DeclareModules();
+    std::ranges::replace_if(
+        list,
+        [](const rex::DeclaredModule& module) { return module.name == rex::modules::kGraphics; },
+        rex::DeclaredModule{.name = rex::ModuleName("rexmod-test-graphics"), .is_required = true});
+    return list;
   }
+};
+
+class CoreOnlyApp final : public TestApp {
+ protected:
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = TestApp::DeclareModules();
+    std::erase_if(list, [](const rex::DeclaredModule& module) { return !module.keep_on_reload; });
+    return list;
+  }
+};
+
+class BareApp final : public rex::app::App {
+ public:
+  BareApp() : App("bare_test") {}
 };
 
 rex::CLIArgList Args(std::vector<std::string> args = {}) {
@@ -709,6 +730,27 @@ REX_TEST_CASE_METHOD(Fixture, "an app runs with a graphics system module of anot
   CHECK(app.Shutdown() == 0);
 }
 
+REX_TEST_CASE_METHOD(Fixture, "an app with only the core modules starts, runs and stops",
+                     "[app][app]") {
+  CoreOnlyApp app;
+  REQUIRE(app.Init(Args()));
+  app.Run();
+  CHECK(app.RunFrame());
+  rex::app::RequestShutdown(0);
+  CHECK_FALSE(app.RunFrame());
+  CHECK(app.Shutdown() == 0);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "an app without a module list fails Init", "[app][app]") {
+  rex::app::detail::SetDeclaredModules({});
+  BareApp app;
+  const rex::Result<void> started = app.Init(Args());
+  REQUIRE_FALSE(started);
+  CHECK(started.error().message.find("the program has no module list, set REQUIRED_MODULES in "
+                                     "rexglue_configure_target") != std::string::npos);
+  CHECK(app.Shutdown() == 1);
+}
+
 REX_TEST_CASE("SaveSettings with no running app returns an error", "[app][app]") {
   CHECK_FALSE(rex::app::SaveSettings());
 }
@@ -1072,8 +1114,6 @@ class OrderApp final : public rex::test::ObjectApp<rex::app::App> {
   bool names_audio = false;
   bool dirty = false;
   std::vector<std::string> args;
-  /** The driver settings as OnConfigure found them, of apu, gpu, hid and ui. */
-  std::vector<std::string> configured;
 
   rex::Result<void> Start() {
     auto started = Init(rex::CLIArgList::Parse(args));
@@ -1091,26 +1131,29 @@ class OrderApp final : public rex::test::ObjectApp<rex::app::App> {
   bool Headless() const { return IsHeadlessRequested(); }
 
  protected:
-  void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
-    ObjectApp::OnRegisterModules(providers);
-    providers.push_back(&provider_);
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    list.push_back({.name = provider_.GetName(), .is_required = true, .compiled_in = &provider_});
+    for (const char* name : {"rexui-order_ui", "rexhid-order_input", "rexapu-order_audio"}) {
+      list.push_back({.name = rex::ModuleName(name), .is_on_demand = true});
+    }
+    return list;
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
-    configured = {GetAudio().GetSettings().driver.Get(), GetGraphics().GetSettings().driver.Get(),
-                  GetInput().GetSettings().drivers.Get(), GetUI().GetSettings().driver.Get()};
     REX_TRY_VOID(
-        GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "order_input"));
+        GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "rexhid-order_input"));
     if (names_audio) {
       REX_TRY_VOID(
-          GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "order_audio"));
+          GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "rexapu-order_audio"));
     }
     if (dirty) {
       REX_TRY_VOID(GetAudio().GetSettings().mute.SetText(rex::SettingLayer::kTitle, "true"));
     }
     if (names_ui) {
-      REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "order_ui"));
+      REX_TRY_VOID(
+          GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "rexui-order_ui"));
     }
     return rex::Ok();
   }
@@ -1122,27 +1165,6 @@ class OrderApp final : public rex::test::ObjectApp<rex::app::App> {
 };
 
 }  // namespace
-
-REX_TEST_CASE("a plain app starts with no driver selected", "[app][app][modules]") {
-  g_events.clear();
-  OrderApp app;
-  REQUIRE(app.Start());
-  app.Finish();
-  CHECK(app.configured == std::vector<std::string>{"none", "none", "none", ""});
-}
-
-REX_TEST_CASE("a plain app keeps a setting a higher layer holds", "[app][app][modules]") {
-  g_events.clear();
-  for (const char* driver : {"apu.driver", "gpu.driver", "ui.driver"}) {
-    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, driver, "none"));
-  }
-  REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, "app.name", "held_name"));
-  OrderApp app;
-  REQUIRE(app.Start());
-  CHECK(app.name.Get() == "held_name");
-  CHECK(app.configured == std::vector<std::string>{"none", "none", "none", "none"});
-  app.Finish();
-}
 
 REX_TEST_CASE("a plain app is headless only when the user asks", "[app][app][modules]") {
   g_events.clear();
@@ -1173,7 +1195,7 @@ REX_TEST_CASE("systems stop in reverse start order", "[app][app][modules]") {
   CHECK(g_events == expected);
 }
 
-REX_TEST_CASE("a UI or audio driver loads only when its setting names one", "[app][app][modules]") {
+REX_TEST_CASE("a driver on demand loads only when its setting names it", "[app][app][modules]") {
   g_events.clear();
   {
     OrderApp app;
@@ -1313,7 +1335,6 @@ struct Script {
   rex::i32 shutdown_code = 0;
   std::vector<int> reached_run;
   std::filesystem::path root;
-  std::vector<std::string> module_lists;
 };
 
 Script g_script;
@@ -1321,21 +1342,6 @@ Script g_script;
 class ReloadApp : public TestApp {
  protected:
   std::span<const rex::CLIAction> GetActions() const override { return kReloadActions; }
-
-  void OnRegisterCoreModules(std::vector<rex::IModule*>& modules) override {
-    TestApp::OnRegisterCoreModules(modules);
-    modules.push_back(&g_counter);
-  }
-
-  void OnModules(std::vector<rex::ModuleName>& modules) override {
-    std::string list;
-    for (const rex::ModuleName& name : modules) {
-      list += list.empty() ? "" : ",";
-      list += name.GetText();
-    }
-    g_script.module_lists.push_back(list);
-    TestApp::OnModules(modules);
-  }
 
   [[nodiscard]] rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
     REX_TRY_VOID(TestApp::OnConfigure(settings));
@@ -1349,15 +1355,22 @@ class ReloadApp : public TestApp {
     return rex::Ok();
   }
 
-  void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
-    TestApp::OnRegisterModules(modules);
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = TestApp::DeclareModules();
+    list.push_back({.name = g_counter.GetName(),
+                    .is_required = true,
+                    .keep_on_reload = true,
+                    .compiled_in = &g_counter});
     if ((g_script.fail_second_start && g_script.runs == 2) ||
         (g_script.fail_first_start && g_script.runs == 1)) {
-      modules.push_back(&g_failing);
+      list.push_back({.name = g_failing.GetName(), .is_required = true, .compiled_in = &g_failing});
     }
     if (g_script.reload_in_module_shutdown) {
-      modules.push_back(&g_reload_on_shutdown);
+      list.push_back({.name = g_reload_on_shutdown.GetName(),
+                      .is_required = true,
+                      .compiled_in = &g_reload_on_shutdown});
     }
+    return list;
   }
 
   [[nodiscard]] rex::Result<rex::i32> OnToolAction(const rex::CLIActionHit&) override {
@@ -1424,7 +1437,10 @@ class GetterApp final : public TestApp {
 bool CoreListAccepted() {
   OtherCore other;
   rex::Config config;
-  config.core_code_modules = {&other};
+  config.modules = {{.name = other.GetName(),
+                     .is_required = true,
+                     .keep_on_reload = true,
+                     .compiled_in = &other}};
   const bool accepted = rex::Init(config).has_value();
   rex::Shutdown();
   return accepted;
@@ -1435,19 +1451,12 @@ bool CoreListAccepted() {
 REX_TEST_CASE_METHOD(ReloadFixture,
                      "RequestReload ends the run and a second app starts with the same core",
                      "[app][app]") {
-  const int code = rex::app::detail::RunEntry(&ReloadEntry, Args());
+  const int code = rex::app::detail::RunEntry(&ReloadEntry, Args(), {});
   CHECK(code == 0);
   CHECK(g_script.runs == 2);
   CHECK(g_script.reached_run == std::vector<int>{1, 2});
   CHECK(g_counter.connects == 1);
   CHECK(g_counter.disconnects == 1);
-}
-
-REX_TEST_CASE_METHOD(ReloadFixture, "OnModules receives the modules above core", "[app][app]") {
-  rex::app::detail::RunEntry(&ReloadEntry, Args());
-  REQUIRE(g_script.module_lists.size() == 2);
-  CHECK(g_script.module_lists[0] == "rexhid,rexapu,rexui,rexgpu");
-  CHECK(g_script.module_lists[1] == "rexhid,rexapu,rexui,rexgpu");
 }
 
 REX_TEST_CASE_METHOD(ReloadFixture, "the App Find getters return null after Shutdown",
@@ -1464,7 +1473,7 @@ REX_TEST_CASE_METHOD(ReloadFixture, "the App Find getters return null after Shut
 REX_TEST_CASE_METHOD(ReloadFixture, "a reload keeps the log file", "[app][app]") {
   const rex::test::TempFolder shared("rex_reload_log_");
   g_script.root = shared.path;
-  rex::app::detail::RunEntry(&ReloadEntry, Args());
+  rex::app::detail::RunEntry(&ReloadEntry, Args(), {});
   CHECK(g_script.runs == 2);
   const auto files = LogFilesOf(shared.path);
   REQUIRE(files.size() == 1);
@@ -1475,14 +1484,14 @@ REX_TEST_CASE_METHOD(ReloadFixture, "a reload keeps the log file", "[app][app]")
 
 REX_TEST_CASE_METHOD(ReloadFixture, "RequestReload in a tool run starts no second run",
                      "[app][app]") {
-  const int code = rex::app::detail::RunEntry(&ReloadEntry, Args({"--reloadtool"}));
+  const int code = rex::app::detail::RunEntry(&ReloadEntry, Args({"--reloadtool"}), {});
   CHECK(code == 0);
   CHECK(g_script.runs == 1);
 }
 
 REX_TEST_CASE_METHOD(ReloadFixture, "RequestRestart wins over RequestReload", "[app][app]") {
   g_script.restart_too = true;
-  rex::app::detail::RunEntry(&ReloadEntry, Args());
+  rex::app::detail::RunEntry(&ReloadEntry, Args(), {});
   CHECK(g_script.runs == 1);
   CHECK(std::ranges::find(g_events, "relaunch") != g_events.end());
 
@@ -1490,7 +1499,7 @@ REX_TEST_CASE_METHOD(ReloadFixture, "RequestRestart wins over RequestReload", "[
   g_script.restart_too = true;
   g_events.clear();
   rex::app::detail::SetRelaunchForTest(&FakeRelaunch, false);
-  rex::app::detail::RunEntry(&ReloadEntry, Args());
+  rex::app::detail::RunEntry(&ReloadEntry, Args(), {});
   CHECK(g_script.runs == 1);
   CHECK(std::ranges::find(g_events, "relaunch") == g_events.end());
 }
@@ -1499,7 +1508,7 @@ REX_TEST_CASE_METHOD(ReloadFixture,
                      "a second run whose start fails exits with the failure code and stops core",
                      "[app][app]") {
   g_script.fail_second_start = true;
-  const int code = rex::app::detail::RunEntry(&ReloadEntry, Args());
+  const int code = rex::app::detail::RunEntry(&ReloadEntry, Args(), {});
   CHECK(code == 1);
   CHECK(g_script.runs == 2);
   CHECK(g_script.reached_run == std::vector<int>{1});
@@ -1512,7 +1521,7 @@ REX_TEST_CASE_METHOD(ReloadFixture,
                      "[app][app]") {
   g_script.fail_first_start = true;
   g_script.reload_after_failure = true;
-  const int code = rex::app::detail::RunEntry(&ReloadEntry, Args());
+  const int code = rex::app::detail::RunEntry(&ReloadEntry, Args(), {});
   CHECK(code == 1);
   CHECK(g_script.runs == 1);
   CHECK(g_counter.disconnects == 1);
@@ -1524,7 +1533,7 @@ REX_TEST_CASE_METHOD(ReloadFixture,
                      "[app][app]") {
   g_script.end_early = true;
   g_script.reload_runs = 0;
-  const int code = rex::app::detail::RunEntry(&ReloadEntry, Args());
+  const int code = rex::app::detail::RunEntry(&ReloadEntry, Args(), {});
   CHECK(code == 0);
   CHECK(g_script.runs == 1);
   CHECK(g_counter.disconnects == 1);
@@ -1536,7 +1545,7 @@ REX_TEST_CASE_METHOD(ReloadFixture,
                      "[app][app]") {
   g_script.reload_in_module_shutdown = true;
   g_script.reload_runs = 0;
-  const int code = rex::app::detail::RunEntry(&ReloadEntry, Args());
+  const int code = rex::app::detail::RunEntry(&ReloadEntry, Args(), {});
   CHECK(code == 0);
   CHECK(g_script.runs == 1);
   CHECK(g_counter.connects == 1);
@@ -1547,7 +1556,7 @@ REX_TEST_CASE_METHOD(ReloadFixture,
 REX_TEST_CASE_METHOD(ReloadFixture, "a requested exit code is kept when a reload follows",
                      "[app][app]") {
   g_script.shutdown_code = 3;
-  const int code = rex::app::detail::RunEntry(&ReloadEntry, Args());
+  const int code = rex::app::detail::RunEntry(&ReloadEntry, Args(), {});
   CHECK(code == 3);
   CHECK(g_script.runs == 1);
   CHECK(CoreListAccepted());
@@ -1558,7 +1567,7 @@ REX_TEST_CASE_METHOD(ReloadFixture,
                      "[app][app]") {
   rex::app::detail::SetRelaunchForTest(&FakeRelaunch, false);
   g_script.restart_first = true;
-  rex::app::detail::RunEntry(&ReloadEntry, Args());
+  rex::app::detail::RunEntry(&ReloadEntry, Args(), {});
   CHECK(g_script.runs == 1);
   CHECK(std::ranges::find(g_events, "relaunch") == g_events.end());
   CHECK(CoreListAccepted());

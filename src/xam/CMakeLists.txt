@@ -99,3 +99,4 @@ rex_target_pch(
   <rex/ppc/hook.h>
 )
 rexglue_add_version_resource(rexxam DESCRIPTION "ReXGlue XAM")
+_rexglue_set_module_properties(rexxam KEEP_ON_RELOAD)

@@ -114,13 +114,19 @@ class REX_APP_API App : public SettingOwner {
    */
   const CLIActionHit* FindToolAction() const;
 
-  /** Returns the input system. Its settings register in Init and it starts with the modules. */
+  /**
+   * Returns the input system of a program that lists one. Its settings register in Init and it
+   * starts with the modules.
+   */
   rex::hid::IInputSystem& GetInput();
 
+  /** Returns the graphics system of a program that lists one. */
   rex::gpu::IGraphicsSystem& GetGraphics();
 
+  /** Returns the audio system of a program that lists one. */
   rex::apu::IAudioSystem& GetAudio();
 
+  /** Returns the UI system of a program that lists one. */
   rex::ui::IUISystem& GetUI();
 
   /**
@@ -161,7 +167,8 @@ class REX_APP_API App : public SettingOwner {
    * Runs one frame of the running phase, delivering window events and the work posted to the UI
    * thread.
    *
-   * @return False once a shutdown was requested or the UI loop ended.
+   * @return False once a shutdown was requested or the UI loop ended, and before the modules
+   *         connect. In a program that lists no UI system, true until a shutdown is requested.
    */
   bool RunFrame();
 
@@ -217,36 +224,6 @@ class REX_APP_API App : public SettingOwner {
    *         Shutdown return rex::ExitCode::kFailure.
    */
   [[nodiscard]] virtual Result<i32> OnToolAction(const CLIActionHit& hit);
-
-  /**
-   * Init, before any module loads. Edits the module libraries rex::Init loads above core. The
-   * needs of the modules (IModule::GetNeeds) set their start order, and modules with no need
-   * between them start in list order. The default is rexhid, rexapu, rexui and rexgpu. The core
-   * libraries rexfilesystem, rexxam, rexxbdm and rexkernel load once for the process and are not
-   * in the list.
-   *
-   * @param modules The library names. The host modules load after them.
-   */
-  virtual void OnModules(std::vector<ModuleName>& modules);
-
-  /**
-   * Init, before any module loads. Register modules compiled into the program that replace a core
-   * library of the same name and stay loaded across a reload. The modules must outlive every run
-   * and must be the same each run. The needs of the modules (IModule::GetNeeds) set their start
-   * order, and modules with no need between them start in list order.
-   *
-   * @param modules Where to add them. The app does not destroy them.
-   */
-  virtual void OnRegisterCoreModules(std::vector<IModule*>& modules);
-
-  /**
-   * Init, before modules connect. Register modules compiled into the program here. The needs of
-   * the modules (IModule::GetNeeds) set their start order, and modules with no need between them
-   * start in list order.
-   *
-   * @param modules Where to add them. The app does not destroy them.
-   */
-  virtual void OnRegisterModules(std::vector<IModule*>& modules);
 
   /**
    * Init, last. The systems run and the window is open. Add fonts, styles and overlays here.
@@ -308,13 +285,6 @@ class REX_APP_API App : public SettingOwner {
   void SetPhase(AppPhase phase);
 
  private:
-  /**
-   * Returns true for a program that runs devices. When false, Init sets apu.driver, gpu.driver and
-   * hid.drivers to none and ui.driver to an empty text, at the title layer before OnConfigure. The
-   * default is false.
-   */
-  virtual bool LoadsDrivers() const;
-
   void ReportUnknownSettings();
 
   struct State;
@@ -436,13 +406,21 @@ namespace detail {
 REX_APP_API int ReportEntryFailure(const char* what) noexcept;
 
 /**
+ * Returns the module list of the program, which the build defines from the module lists of
+ * rexglue_configure_target.
+ */
+std::span<const DeclaredModule> GetDeclaredModules();
+
+/**
  * Runs an entry function, runs it again while a reload is pending, then stops the runtime.
  *
  * @param entry The function that builds an app, runs it and returns its exit code.
  * @param args The command line passed to every run.
+ * @param modules The module list of the program, which must outlive the call.
  * @return The exit code of the last run.
  */
-REX_APP_API int RunEntry(int (*entry)(const CLIArgList&), const CLIArgList& args);
+REX_APP_API int RunEntry(int (*entry)(const CLIArgList&), const CLIArgList& args,
+                         std::span<const DeclaredModule> modules);
 
 /**
  * Runs the body of an entry point and turns an escaping exception into a message on stderr.
@@ -483,15 +461,18 @@ REX_APP_API CLIArgList GetWindowsCommandLine();
  * REX_DETAIL_ENTRY_POINTS(FooEntry)
  * @endcode
  */
-#define REX_DETAIL_ENTRY_POINTS(fn)                                                              \
-  int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {                                        \
-    return ::rex::app::detail::RunGuarded([] {                                                   \
-      return ::rex::app::detail::RunEntry(fn, ::rex::app::detail::GetWindowsCommandLine());      \
-    });                                                                                          \
-  }                                                                                              \
-  int main(int argc, char** argv) {                                                              \
-    return ::rex::app::detail::RunGuarded(                                                       \
-        [&] { return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv)); }); \
+#define REX_DETAIL_ENTRY_POINTS(fn)                                                        \
+  int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {                                  \
+    return ::rex::app::detail::RunGuarded([] {                                             \
+      return ::rex::app::detail::RunEntry(fn, ::rex::app::detail::GetWindowsCommandLine(), \
+                                          ::rex::app::detail::GetDeclaredModules());       \
+    });                                                                                    \
+  }                                                                                        \
+  int main(int argc, char** argv) {                                                        \
+    return ::rex::app::detail::RunGuarded([&] {                                            \
+      return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv),        \
+                                          ::rex::app::detail::GetDeclaredModules());       \
+    });                                                                                    \
   }
 #elif REX_PLATFORM_ANDROID
 /**
@@ -505,18 +486,22 @@ REX_APP_API CLIArgList GetWindowsCommandLine();
  * REX_DETAIL_ENTRY_POINTS(FooEntry)
  * @endcode
  */
-#define REX_DETAIL_ENTRY_POINTS(fn)                                                              \
-  extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** argv) {        \
-    return ::rex::app::detail::RunGuarded(                                                       \
-        [&] { return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv)); }); \
-  }                                                                                              \
-  int main(int argc, char** argv) {                                                              \
-    return SDL_main(argc, argv);                                                                 \
+#define REX_DETAIL_ENTRY_POINTS(fn)                                                       \
+  extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** argv) { \
+    return ::rex::app::detail::RunGuarded([&] {                                           \
+      return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv),       \
+                                          ::rex::app::detail::GetDeclaredModules());      \
+    });                                                                                   \
+  }                                                                                       \
+  int main(int argc, char** argv) {                                                       \
+    return SDL_main(argc, argv);                                                          \
   }
 #else
-#define REX_DETAIL_ENTRY_POINTS(fn)                                                              \
-  int main(int argc, char** argv) {                                                              \
-    return ::rex::app::detail::RunGuarded(                                                       \
-        [&] { return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv)); }); \
+#define REX_DETAIL_ENTRY_POINTS(fn)                                                  \
+  int main(int argc, char** argv) {                                                  \
+    return ::rex::app::detail::RunGuarded([&] {                                      \
+      return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv),  \
+                                          ::rex::app::detail::GetDeclaredModules()); \
+    });                                                                              \
   }
 #endif

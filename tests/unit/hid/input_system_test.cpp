@@ -55,7 +55,7 @@ class WarningSink final : public rex::log::ILogSink {
 }  // namespace
 
 REX_TEST_CASE("missing input driver keeps the others", "[hid]") {
-  Run("nosuch,fake_a,fake_b", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-nosuch,rexhid-fake_a,rexhid-fake_b", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(rex::hid::kPadA);
     g_fake[1].devices = {MakePad(7, 1)};
@@ -70,7 +70,7 @@ REX_TEST_CASE("missing input driver keeps the others", "[hid]") {
 }
 
 REX_TEST_CASE("one pad seen by two drivers appears once", "[hid]") {
-  Run("fake_a,fake_b", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a,rexhid-fake_b", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(rex::hid::kPadA);
     g_fake[1].devices = {MakePad(7, 0)};
@@ -84,7 +84,7 @@ REX_TEST_CASE("one pad seen by two drivers appears once", "[hid]") {
 }
 
 REX_TEST_CASE("a pad of the driver listed first wins", "[hid]") {
-  Run("fake_b,fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_b,rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(rex::hid::kPadA);
     g_fake[1].devices = {MakePad(7, 0)};
@@ -96,7 +96,7 @@ REX_TEST_CASE("a pad of the driver listed first wins", "[hid]") {
 }
 
 REX_TEST_CASE("two pads with ids reversed against the slots keep their users", "[hid]") {
-  Run("fake_a,fake_b", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a,rexhid-fake_b", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 1), MakePad(2, 0)};
     g_fake[0].states[1] = Buttons(rex::hid::kPadB);
     g_fake[0].states[2] = Buttons(rex::hid::kPadA);
@@ -114,7 +114,7 @@ REX_TEST_CASE("two pads with ids reversed against the slots keep their users", "
 }
 
 REX_TEST_CASE("guide masked when off", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(rex::hid::kPadGuide | rex::hid::kPadA);
     auto masked = input.GetState(0);
@@ -133,7 +133,7 @@ REX_TEST_CASE("guide masked when off", "[hid]") {
 }
 
 REX_TEST_CASE("keystrokes respect the UI block", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(0);
     CHECK_FALSE(input.GetKeystroke(0, kAllSources).has_value());
@@ -158,7 +158,7 @@ REX_TEST_CASE("keystrokes respect the UI block", "[hid]") {
 }
 
 REX_TEST_CASE("any user takes a keystroke from the user that has one", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1), MakePad(3, 2)};
     g_fake[0].states[1] = Buttons(0);
     g_fake[0].states[2] = Buttons(0);
@@ -170,7 +170,7 @@ REX_TEST_CASE("any user takes a keystroke from the user that has one", "[hid]") 
 }
 
 REX_TEST_CASE("packet never goes back", "[hid]") {
-  Run("fake_a,fake_b", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a,rexhid-fake_b", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, -1)};
     g_fake[0].states[1] = Buttons(rex::hid::kPadA);
     g_fake[1].devices = {MakePad(7, -1)};
@@ -195,7 +195,7 @@ REX_TEST_CASE("packet never goes back", "[hid]") {
 }
 
 REX_TEST_CASE("unplug sends one disconnect", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     std::vector<std::pair<u32, bool>> events;
     auto watch = input.OnConnectionChange(
         [&](u32 user, bool connected) { events.emplace_back(user, connected); });
@@ -229,7 +229,7 @@ REX_TEST_CASE("idle pad answers user 0", "[hid]") {
 }
 
 REX_TEST_CASE("connection callback holds no lock", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     bool answered = false;
     auto watch = input.OnConnectionChange([&](u32 user, bool) {
       [[maybe_unused]] auto polled = input.GetState(user);
@@ -243,7 +243,7 @@ REX_TEST_CASE("connection callback holds no lock", "[hid]") {
 }
 
 REX_TEST_CASE("a destroyed watch gets no more calls", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     int calls = 0;
     {
       auto watch = input.OnConnectionChange([&](u32, bool) { ++calls; });
@@ -256,7 +256,7 @@ REX_TEST_CASE("a destroyed watch gets no more calls", "[hid]") {
 }
 
 REX_TEST_CASE("vibration follows the setting", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(0);
     rex::hid::PadVibration motors;
@@ -273,7 +273,7 @@ REX_TEST_CASE("vibration follows the setting", "[hid]") {
 }
 
 REX_TEST_CASE("vibration stops while the window does not have focus", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     using Type = rex::InputEvent::Type;
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(0);
@@ -334,7 +334,7 @@ REX_TEST_CASE("keyboard and mouse feed a pad when enabled", "[hid]") {
 
 REX_TEST_CASE("an unfocused window makes a pad neutral and drops its presses by default", "[hid]") {
   rex::test_ui::UIApp app;
-  app.input_drivers = "fake_a";
+  app.input_drivers = "rexhid-fake_a";
   REQUIRE(app.Start());
   rex::hid::IInputSystem& input = app.GetInput();
   CHECK_FALSE(input.GetSettings().background_input.Get());
@@ -355,7 +355,7 @@ REX_TEST_CASE("an unfocused window makes a pad neutral and drops its presses by 
 
 REX_TEST_CASE("an unfocused window keeps a pad while background_input is on", "[hid]") {
   rex::test_ui::UIApp app;
-  app.input_drivers = "fake_a";
+  app.input_drivers = "rexhid-fake_a";
   REQUIRE(app.Start());
   rex::hid::IInputSystem& input = app.GetInput();
   REQUIRE(input.GetSettings().background_input.Set(true));
@@ -374,7 +374,7 @@ REX_TEST_CASE("an unfocused window keeps a pad while background_input is on", "[
 
 REX_TEST_CASE("a pad button held through a focus return reads held immediately", "[hid]") {
   rex::test_ui::UIApp app;
-  app.input_drivers = "fake_a";
+  app.input_drivers = "rexhid-fake_a";
   REQUIRE(app.Start());
   rex::hid::IInputSystem& input = app.GetInput();
   g_fake[0].devices = {MakePad(1, 0)};
@@ -410,7 +410,7 @@ REX_TEST_CASE("an unfocused window drops the keyboard while background_input is 
 }
 
 REX_TEST_CASE("hid.sdl.background_events writes hid.background_input", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     REQUIRE(REX_SETTINGS().SetText("hid.sdl.background_events", "true").has_value());
     CHECK(input.GetSettings().background_input.Get());
     REQUIRE(REX_SETTINGS().SetText("hid.sdl.background_events", "false").has_value());
@@ -420,7 +420,7 @@ REX_TEST_CASE("hid.sdl.background_events writes hid.background_input", "[hid]") 
 
 REX_TEST_CASE("an overlay that asks for exclusive input blocks the pad before any event", "[hid]") {
   rex::test_ui::UIApp app;
-  app.input_drivers = "fake_a";
+  app.input_drivers = "rexhid-fake_a";
   REQUIRE(app.Start());
   g_fake[0].devices = {MakePad(1, 0)};
   g_fake[0].states[1] = Buttons(rex::hid::kPadA);
@@ -439,7 +439,7 @@ REX_TEST_CASE("an overlay that asks for exclusive input blocks the pad before an
 
 REX_TEST_CASE("a passive overlay leaves the pad to the title", "[hid]") {
   rex::test_ui::UIApp app;
-  app.input_drivers = "fake_a";
+  app.input_drivers = "rexhid-fake_a";
   REQUIRE(app.Start());
   g_fake[0].devices = {MakePad(1, 0)};
   g_fake[0].states[1] = Buttons(rex::hid::kPadA);
@@ -635,7 +635,7 @@ REX_TEST_CASE("a modifier bound alone leaves the chords that name it to their ow
 }
 
 REX_TEST_CASE("a pad keystroke stays queued while only the keyboard is asked for", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1), MakePad(3, 2)};
     g_fake[0].states[1] = Buttons(0);
     g_fake[0].states[2] = Buttons(0);
@@ -700,7 +700,7 @@ REX_TEST_CASE("a modifier keystroke has the key of both sides and the HID code o
 }
 
 REX_TEST_CASE("a pad press between two reads is kept once", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(0);
     REQUIRE(input.TakePadPresses(0).has_value());
@@ -715,7 +715,7 @@ REX_TEST_CASE("a pad press between two reads is kept once", "[hid]") {
 }
 
 REX_TEST_CASE("a held pad button is one press", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(0);
     REQUIRE(input.TakePadPresses(0).has_value());
@@ -734,7 +734,7 @@ REX_TEST_CASE("a held pad button is one press", "[hid]") {
 }
 
 REX_TEST_CASE("a press seen by a state read is still taken", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(0);
     REQUIRE(input.GetState(0).has_value());
@@ -747,7 +747,7 @@ REX_TEST_CASE("a press seen by a state read is still taken", "[hid]") {
 }
 
 REX_TEST_CASE("pad presses are dropped while a UI block is held", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(0);
     REQUIRE(input.TakePadPresses(0).has_value());
@@ -766,7 +766,7 @@ REX_TEST_CASE("pad presses are dropped while a UI block is held", "[hid]") {
 }
 
 REX_TEST_CASE("pad presses mask guide when off", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(0);
     g_fake[0].presses[1] = rex::hid::kPadGuide | rex::hid::kPadA;
@@ -779,7 +779,7 @@ REX_TEST_CASE("pad presses mask guide when off", "[hid]") {
 
 REX_TEST_CASE("shared pads send every pad press to user 0", "[hid]") {
   Run(
-      "fake_a",
+      "rexhid-fake_a",
       [](rex::hid::IInputSystem& input) {
         g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
         g_fake[0].states[1] = Buttons(0);
@@ -850,7 +850,7 @@ REX_TEST_CASE("left and right modifier bindings stay distinct while generic bind
 
 REX_TEST_CASE("opposite D-pad directions cancel before the title reads them", "[hid]") {
   using namespace rex::hid;
-  Run("fake_a", [](IInputSystem& input) {
+  Run("rexhid-fake_a", [](IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     const std::vector<std::pair<u16, u16>> cases = {
         {kPadDPadLeft | kPadDPadRight, 0},
@@ -878,7 +878,7 @@ REX_TEST_CASE("opposite D-pad directions cancel before the title reads them", "[
 REX_TEST_CASE("opposite D-pad directions from two merged pads cancel", "[hid]") {
   using namespace rex::hid;
   Run(
-      "fake_a",
+      "rexhid-fake_a",
       [](IInputSystem& input) {
         g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
         g_fake[0].states[1] = Buttons(kPadDPadLeft | kPadA);
@@ -935,7 +935,7 @@ REX_TEST_CASE("opposite D-pad directions on the keyboard cancel for state and ke
 REX_TEST_CASE("a button held across a UI block stays masked when its opposite is also down",
               "[hid]") {
   using namespace rex::hid;
-  Run("fake_a", [](IInputSystem& input) {
+  Run("rexhid-fake_a", [](IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     input.AcquireUIBlock();
     g_fake[0].states[1] = Buttons(kPadDPadLeft | kPadDPadRight);
@@ -958,7 +958,7 @@ REX_TEST_CASE("a button held across a UI block stays masked when its opposite is
 
 REX_TEST_CASE("a button pressed and released between two reads reads pressed once", "[hid][tap]") {
   using namespace rex::hid;
-  Run("fake_a", [](IInputSystem& input) {
+  Run("rexhid-fake_a", [](IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(0);
     struct Readings {
@@ -987,7 +987,7 @@ REX_TEST_CASE("a button pressed and released between two reads reads pressed onc
 
 REX_TEST_CASE("a button pressed again between two reads raises the packet number", "[hid][tap]") {
   using namespace rex::hid;
-  Run("fake_a", [](IInputSystem& input) {
+  Run("rexhid-fake_a", [](IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     const auto [held, repeated] = ReadWithinTapGap([&] {
       g_fake[0].states[1] = Buttons(kPadA);
@@ -1003,7 +1003,7 @@ REX_TEST_CASE("a button pressed again between two reads raises the packet number
 
 REX_TEST_CASE("a UI block discards the kept presses", "[hid][tap]") {
   using namespace rex::hid;
-  Run("fake_a", [](IInputSystem& input) {
+  Run("rexhid-fake_a", [](IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(0);
     const auto [made_before, made_during] = ReadWithinTapGap([&] {
@@ -1025,7 +1025,7 @@ REX_TEST_CASE("a UI block discards the kept presses", "[hid][tap]") {
 
 REX_TEST_CASE("a focus change discards the kept presses", "[hid][tap]") {
   using namespace rex::hid;
-  Run("fake_a", [](IInputSystem& input) {
+  Run("rexhid-fake_a", [](IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(0);
     const auto focus = [&input](rex::InputEvent::Type type) {
@@ -1052,7 +1052,7 @@ REX_TEST_CASE("a focus change discards the kept presses", "[hid][tap]") {
 REX_TEST_CASE("a kept press goes away with a change of the user's pads", "[hid][tap]") {
   using namespace rex::hid;
   Run(
-      "fake_a",
+      "rexhid-fake_a",
       [](IInputSystem& input) {
         g_fake[0].states[1] = Buttons(0);
         g_fake[0].states[2] = Buttons(0);
@@ -1074,7 +1074,7 @@ REX_TEST_CASE("a kept press goes away with a change of the user's pads", "[hid][
 REX_TEST_CASE("with keep_short_presses off a press between two reads is not reported",
               "[hid][tap]") {
   using namespace rex::hid;
-  Run("fake_a", [](IInputSystem& input) {
+  Run("rexhid-fake_a", [](IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(0);
     auto& keep = input.GetSettings().keep_short_presses;
@@ -1098,7 +1098,7 @@ REX_TEST_CASE("with keep_short_presses off a press between two reads is not repo
 
 REX_TEST_CASE("kept presses of opposite D-pad directions cancel", "[hid][tap]") {
   using namespace rex::hid;
-  Run("fake_a", [](IInputSystem& input) {
+  Run("rexhid-fake_a", [](IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     const auto got = ReadWithinTapGap([&] {
       g_fake[0].states[1] = Buttons(0);
@@ -1118,7 +1118,7 @@ REX_TEST_CASE("kept presses of opposite D-pad directions cancel", "[hid][tap]") 
 REX_TEST_CASE("one of two input drivers fails and the other runs", "[hid]") {
   g_fake = {};
   g_fake[0].fail_init = true;
-  InputApp app("fake_a,fake_b");
+  InputApp app("rexhid-fake_a,rexhid-fake_b");
   app.body = [](rex::hid::IInputSystem& input) {
     g_fake[1].devices = {MakePad(7, 0)};
     g_fake[1].states[7] = Buttons(rex::hid::kPadB);
@@ -1133,7 +1133,7 @@ REX_TEST_CASE("one of two input drivers fails and the other runs", "[hid]") {
 REX_TEST_CASE("the start fails when no driver that hid.drivers names runs", "[hid]") {
   g_fake = {};
   g_fake[0].fail_init = true;
-  InputApp app("fake_a");
+  InputApp app("rexhid-fake_a");
   const rex::Result<void> started = app.Start();
   REQUIRE_FALSE(started);
   CHECK(started.error().message.find("no input driver of hid.drivers started") !=
@@ -1143,7 +1143,7 @@ REX_TEST_CASE("the start fails when no driver that hid.drivers names runs", "[hi
 
 REX_TEST_CASE("the pads of a driver that stays keep their users when another driver leaves",
               "[hid]") {
-  Run("fake_a,fake_b", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a,rexhid-fake_b", [](rex::hid::IInputSystem& input) {
     rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
     REQUIRE(modules);
     const rex::ModuleName a("rexhid-fake_a");
@@ -1171,7 +1171,7 @@ REX_TEST_CASE("the pads of a driver that stays keep their users when another dri
 }
 
 REX_TEST_CASE("a start after a stop keeps no pad of the drivers before it", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     auto& system = static_cast<rex::hid::InputSystem&>(input);
     rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
     REQUIRE(modules);
@@ -1188,7 +1188,7 @@ REX_TEST_CASE("a start after a stop keeps no pad of the drivers before it", "[hi
 }
 
 REX_TEST_CASE("a driver module changes while the program runs", "[hid]") {
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
     REQUIRE(modules);
     const rex::ModuleName a("rexhid-fake_a");

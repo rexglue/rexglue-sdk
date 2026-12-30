@@ -126,9 +126,17 @@ class FixtureApp final : public rex::test::ObjectApp<codegen::ToolApp> {
   ui::IUIControl* GetUIControl() { return GetControlFactory().Get<ui::IUIControl>(); }
 
  protected:
-  void OnRegisterModules(std::vector<IModule*>& providers) override {
-    ObjectApp::OnRegisterModules(providers);
-    providers.insert(providers.end(), providers_.begin(), providers_.end());
+  std::vector<DeclaredModule> DeclareModules() override {
+    std::vector<DeclaredModule> list = ObjectApp::DeclareModules();
+    for (IModule* module : providers_) {
+      list.push_back({.name = module->GetName(), .is_required = true, .compiled_in = module});
+    }
+    for (const std::string* driver : {&audio_driver_, &ui_driver_}) {
+      if (!driver->empty()) {
+        list.push_back({.name = ModuleName(*driver)});
+      }
+    }
+    return list;
   }
 
   Result<void> OnConfigure(SettingsRegistry& settings) override {

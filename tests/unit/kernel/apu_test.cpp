@@ -136,7 +136,7 @@ REX_TEST_CASE("APU gets 1 credit back per played frame", "[kernel]") {
 REX_TEST_CASE("guest frame reaches the mix in host order", "[kernel]") {
   CaptureProvider provider;
   g_capture.Take();
-  rex::test::KernelFixture fixture({}, {&provider}, "capture");
+  rex::test::KernelFixture fixture({}, {&provider}, "rexapu-capture");
   rex::apu::IAudioSystem* audio = &fixture.GetAudio();
   rex::kernel::APU apu(fixture.GetRuntime(), audio);
   auto client = apu.RegisterClient(0, 0);
@@ -161,7 +161,7 @@ REX_TEST_CASE("guest frame reaches the mix in host order", "[kernel]") {
 REX_TEST_CASE("a silenced client fades its next frame out and then plays silence", "[kernel]") {
   CaptureProvider provider;
   g_capture.Take();
-  rex::test::KernelFixture fixture({}, {&provider}, "capture");
+  rex::test::KernelFixture fixture({}, {&provider}, "rexapu-capture");
   rex::apu::IAudioSystem* audio = &fixture.GetAudio();
   const rex::u32 channels = audio->GetOutputChannels();
   rex::kernel::APU apu(fixture.GetRuntime(), audio);

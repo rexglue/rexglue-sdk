@@ -28,5 +28,14 @@ else ()
   add_executable({{ names.original }} src/main.cpp)
 endif ()
 
-rexglue_setup_target({{ names.original }}{% if library_folder != "" %} LIBRARY_FOLDER {{ library_folder }}{% endif %})
+rexglue_setup_target({{ names.original }}{% if library_folder != "" %}
+  LIBRARY_FOLDER {{ library_folder }}{% endif %}
+  REQUIRED_MODULES
+    rex::filesystem rex::xam rex::xbdm rex::kernel
+    rex::hid rex::apu rex::ui rex::gpu
+  SUPPORTED_DRIVERS
+    rex::gpu-xenos-d3d12 rex::gpu-xenos-vulkan
+    rex::apu-sdl3 rex::hid-sdl3 rex::ui-sdl3
+  ON_DEMAND_MODULES
+    rex::gpu-xenos-null)
 target_link_libraries({{ names.original }} PRIVATE {{ names.original }}_common)

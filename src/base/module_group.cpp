@@ -5,6 +5,7 @@
 #include <format>
 #include <atomic>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -20,6 +21,7 @@
 #include <rex/platform/file.h>
 
 #include <rex/logging/logger.h>
+#include <rex/setting.h>
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
 #include <rex/ui_thread.h>
@@ -175,6 +177,40 @@ std::string CycleText(std::span<const std::string> labels, std::span<const std::
   return std::format("the needs of modules {} form a cycle{}", names, needs);
 }
 
+/** Makes one error of several, with every message. */
+void JoinErrors(std::vector<Error>& errors) {
+  if (errors.size() < 2) {
+    return;
+  }
+  Error all = errors.front();
+  for (size_t i = 1; i < errors.size(); ++i) {
+    all.message += "; " + errors[i].message;
+    if (errors[i].category != all.category) {
+      all.category = ErrorCategory::kModule;
+    }
+  }
+  errors.assign(1, std::move(all));
+}
+
+/** The error for a name of a setting that is not in the module list. */
+Error UnknownModule(IModuleManager& modules, InterfaceType type, std::string_view setting,
+                    std::string_view name) {
+  std::vector<ModuleName> served = modules.FindDeclaredModules(type);
+  if (auto* group = dynamic_cast<ModuleGroup*>(&modules)) {
+    std::ranges::copy(group->FindOnDemandModules(type), std::back_inserter(served));
+  }
+  std::string list;
+  for (const ModuleName& module : served) {
+    list += list.empty() ? "" : ", ";
+    list += module.GetText();
+  }
+  return Error(
+      ErrorCategory::kConfig,
+      std::format("{} gives '{}', which is not a module of this program. {}", setting, name,
+                  list.empty() ? std::string("This program has no module for this setting")
+                               : "The modules for this setting are " + list));
+}
+
 }  // namespace
 
 namespace detail {
@@ -184,46 +220,10 @@ void FailModuleName(std::string_view text) {
 }
 
 LoadedModules<IInterface> LoadModules(IModuleManager& modules, InterfaceType type,
-                                      const ModuleName* prefix, std::string_view names,
-                                      bool first_only) {
+                                      std::span<const ModuleName> names, bool first_only) {
   LoadedModules<IInterface> loaded;
-  std::vector<std::string_view> wanted;
-  for (const auto part : std::views::split(names, ',')) {
-    const std::string_view name = string::Trim(std::string_view(part.begin(), part.end()));
-    if (name.empty() || (prefix && name == "none") ||
-        std::ranges::find(wanted, name) != wanted.end()) {
-      continue;
-    }
-    if (!ModuleName::IsValid(name)) {
-      loaded.errors.emplace_back(ErrorCategory::kConfig,
-                                 std::format("'{}' is not a module name", name));
-      continue;
-    }
-    wanted.push_back(name);
-  }
-  if (first_only && !loaded.errors.empty()) {
-    wanted.clear();
-  }
-  for (const std::string_view name : wanted) {
-    ModuleName module(name);
-    Result<void> result;
-    const std::string joined =
-        prefix ? std::format("{}-{}", prefix->GetText(), name) : std::string();
-    if (prefix && ModuleName::IsValid(joined)) {
-      const ModuleName first(joined);
-      result = modules.Load(first);
-      if (result) {
-        module = first;
-      } else if (result.error().category == ErrorCategory::kNotFound) {
-        if (Result<void> plain = modules.Load(module);
-            plain || plain.error().category != ErrorCategory::kNotFound) {
-          result = std::move(plain);
-        }
-      }
-    } else {
-      result = modules.Load(module);
-    }
-    if (!result) {
+  for (const ModuleName& module : names) {
+    if (Result<void> result = modules.Load(module); !result) {
       loaded.errors.push_back(std::move(result.error()));
       continue;
     }
@@ -243,18 +243,57 @@ LoadedModules<IInterface> LoadModules(IModuleManager& modules, InterfaceType typ
       break;
     }
   }
-  if (first_only && loaded.errors.size() > 1) {
-    Error all = loaded.errors.front();
-    for (size_t i = 1; i < loaded.errors.size(); ++i) {
-      all.message += "; " + loaded.errors[i].message;
-      if (loaded.errors[i].category != all.category) {
-        all.category = ErrorCategory::kModule;
-      }
-    }
-    loaded.errors.front() = std::move(all);
-    loaded.errors.erase(loaded.errors.begin() + 1, loaded.errors.end());
+  if (first_only) {
+    JoinErrors(loaded.errors);
   }
   return loaded;
+}
+
+LoadedModules<IInterface> LoadModules(IModuleManager& modules, InterfaceType type,
+                                      const Setting<std::string>& setting, bool first_only) {
+  const std::string text = setting.Get();
+  if (string::Trim(text) == "none") {
+    return {};
+  }
+  const std::span<const DeclaredModule> declared = modules.GetDeclaredModules();
+  std::vector<ModuleName> wanted;
+  std::vector<std::string_view> unknown;
+  for (const auto part : std::views::split(std::string_view(text), ',')) {
+    const std::string_view name = string::Trim(std::string_view(part.begin(), part.end()));
+    if (name.empty() || name == "none") {
+      continue;
+    }
+    const auto found = std::ranges::find_if(
+        declared, [&](const DeclaredModule& module) { return module.name.GetText() == name; });
+    if (found == declared.end()) {
+      unknown.push_back(name);
+    } else if (std::ranges::find(wanted, found->name) == wanted.end()) {
+      wanted.push_back(found->name);
+    }
+  }
+  if (!unknown.empty()) {
+    if (setting.GetLayer() != SettingLayer::kFile) {
+      return {{}, {UnknownModule(modules, type, setting.GetName(), unknown.front())}};
+    }
+    for (const std::string_view name : unknown) {
+      REXLOG_WARN("{}", UnknownModule(modules, type, setting.GetName(), name).message);
+    }
+  }
+  const bool use_declared = string::Trim(text).empty() || (wanted.empty() && !unknown.empty());
+  if (use_declared) {
+    wanted = modules.FindDeclaredModules(type);
+    if (wanted.empty()) {
+      LoadedModules<IInterface> none;
+      if (auto* group = dynamic_cast<ModuleGroup*>(&modules)) {
+        none.errors = group->GetOpenErrors();
+      }
+      if (first_only) {
+        JoinErrors(none.errors);
+      }
+      return none;
+    }
+  }
+  return LoadModules(modules, type, wanted, first_only);
 }
 
 }  // namespace detail
@@ -283,6 +322,12 @@ struct ModuleGroup::State {
   std::thread::id thread = std::this_thread::get_id();
   std::vector<IModule*> registered;
   bool registry_open = false;
+  /** The module list of the program. */
+  std::vector<DeclaredModule> declared;
+  /** The libraries of declared modules that no Load has taken yet. */
+  std::vector<std::unique_ptr<Entry>> opened;
+  /** The names of the declared libraries that could not be opened, with the error of each. */
+  std::vector<std::pair<std::string, Error>> unopened;
   /** True from the first PreInit until the modules above the core stop. */
   bool loads_open = false;
   /** False when Init calls no PreInit. */
@@ -1447,6 +1492,77 @@ struct ModuleGroup::State {
   /** Returns an entry for the module of a library, which is not in the list yet. */
   Result<std::unique_ptr<Entry>> OpenLibrary(std::string_view module_name) const;
 
+  /** Returns the entry of an opened library, taken out of opened, or opens the library. */
+  Result<std::unique_ptr<Entry>> TakeLibrary(std::string_view module_name) {
+    const auto found = std::ranges::find_if(
+        opened, [&](const std::unique_ptr<Entry>& entry) { return entry->label == module_name; });
+    if (found == opened.end()) {
+      return OpenLibrary(module_name);
+    }
+    std::unique_ptr<Entry> entry = std::move(*found);
+    opened.erase(found);
+    return entry;
+  }
+
+  /**
+   * Returns the entry of a library in the list or in opened, which it opens on the first call. Null
+   * when the library cannot be opened.
+   */
+  const Entry* OpenDeclared(std::string_view module_name) {
+    const auto labeled = [&](const Entry& entry) { return entry.label == module_name; };
+    if (const Entry* listed = FindFirst(labeled)) {
+      return listed;
+    }
+    for (const auto& entry : opened) {
+      if (labeled(*entry)) {
+        return entry.get();
+      }
+    }
+    if (std::ranges::any_of(unopened,
+                            [&](const auto& failure) { return failure.first == module_name; })) {
+      return nullptr;
+    }
+    auto library = OpenLibrary(module_name);
+    if (!library) {
+      REXLOG_WARN("{}", library.error().message);
+      unopened.emplace_back(module_name, std::move(library.error()));
+      return nullptr;
+    }
+    opened.push_back(std::move(*library));
+    return opened.back().get();
+  }
+
+  /** Returns the declared modules that serve an interface and pass, in list order. */
+  template <typename Passes>
+  std::vector<ModuleName> FindServing(InterfaceType type, Passes&& passes) {
+    std::vector<ModuleName> found;
+    for (const DeclaredModule& module : declared) {
+      if (!passes(module)) {
+        continue;
+      }
+      const IModule* object = module.compiled_in;
+      if (!object) {
+        const auto registration = std::ranges::find_if(
+            registered, [&](const IModule* other) { return other->GetName() == module.name; });
+        if (registration != registered.end()) {
+          object = *registration;
+        }
+      }
+      std::vector<InterfaceType> types;
+      if (object) {
+        types = detail::ListServedInterfaces(*object);
+      } else if (const Entry* entry = OpenDeclared(module.name.GetText())) {
+        types = entry->types;
+      }
+      if (std::ranges::any_of(types, [&](const InterfaceType& served) {
+            return Matches(served, type.name, type.version);
+          })) {
+        found.push_back(module.name);
+      }
+    }
+    return found;
+  }
+
   /** Inits the uninited members in list order, those added during the pass too. */
   template <typename Member>
   Result<void> InitMembers(Member&& member) {
@@ -1655,6 +1771,7 @@ ModuleGroup::~ModuleGroup() {
   while (!state_->entries.empty()) {
     state_->entries.pop_back();
   }
+  state_->opened.clear();
 }
 
 void ModuleGroup::Serve(IInterface& iface, InterfaceType type) {
@@ -1719,6 +1836,8 @@ void ModuleGroup::UnloadToCore(const std::function<void()>& stopped) {
 
 void ModuleGroup::RemoveUnloaded() {
   state_->RemoveMembers(State::IsAboveCore);
+  state_->opened.clear();
+  state_->unopened.clear();
   state_->registered.clear();
   state_->registry_open = true;
 }
@@ -1733,7 +1852,7 @@ Result<void> ModuleGroup::Load(std::string_view module_name) {
       })) {
     return Ok();
   }
-  auto entry = state_->OpenLibrary(module_name);
+  auto entry = state_->TakeLibrary(module_name);
   if (!entry) {
     return std::unexpected(std::move(entry.error()));
   }
@@ -1746,6 +1865,37 @@ Result<void> ModuleGroup::Load(std::string_view module_name) {
     state_->RebuildPrivate();
   }
   return state_->Settle(first, first + 1);
+}
+
+void ModuleGroup::SetDeclaredModules(std::vector<DeclaredModule> modules) {
+  state_->declared = std::move(modules);
+}
+
+std::span<const DeclaredModule> ModuleGroup::GetDeclaredModules() const {
+  return state_->declared;
+}
+
+std::vector<ModuleName> ModuleGroup::FindDeclaredModules(InterfaceType type) {
+  return state_->FindServing(type, [](const DeclaredModule& module) {
+    return !module.is_required && !module.is_on_demand;
+  });
+}
+
+std::vector<ModuleName> ModuleGroup::FindOnDemandModules(InterfaceType type) {
+  return state_->FindServing(type,
+                             [](const DeclaredModule& module) { return module.is_on_demand; });
+}
+
+std::vector<Error> ModuleGroup::GetOpenErrors() const {
+  std::vector<Error> errors;
+  for (const auto& [name, error] : state_->unopened) {
+    if (std::ranges::any_of(state_->declared, [&](const DeclaredModule& module) {
+          return module.name.GetText() == name && !module.is_required && !module.is_on_demand;
+        })) {
+      errors.push_back(error);
+    }
+  }
+  return errors;
 }
 
 Result<void> ModuleGroup::Register(IModule& module) {
@@ -1813,11 +1963,11 @@ Result<void> ModuleGroup::Load(ModuleName name) {
       if (found != state.registered.end()) {
         added = State::MakeEntry(**found);
       } else {
-        auto opened = state.OpenLibrary(text);
-        if (!opened) {
-          return std::unexpected(std::move(opened.error()));
+        auto library = state.TakeLibrary(text);
+        if (!library) {
+          return std::unexpected(std::move(library.error()));
         }
-        added = std::move(*opened);
+        added = std::move(*library);
       }
       entry = added.get();
       added->by_load = true;

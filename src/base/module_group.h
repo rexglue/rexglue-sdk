@@ -97,6 +97,24 @@ class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManage
 
   IInterface* FindInterface(ModuleName module, InterfaceType type) override;
 
+  /** Sets the module list that GetDeclaredModules returns. */
+  void SetDeclaredModules(std::vector<DeclaredModule> modules);
+
+  std::span<const DeclaredModule> GetDeclaredModules() const override;
+
+  std::vector<ModuleName> FindDeclaredModules(InterfaceType type) override;
+
+  /**
+   * Finds the declared modules on demand that serve an interface. Opens their libraries without a
+   * start of the modules.
+   *
+   * @return The names in list order.
+   */
+  std::vector<ModuleName> FindOnDemandModules(InterfaceType type);
+
+  /** Returns the errors of the declared driver libraries that could not be opened. */
+  std::vector<Error> GetOpenErrors() const;
+
   /**
    * Sets a function called after each module inits and before each module shuts down.
    *

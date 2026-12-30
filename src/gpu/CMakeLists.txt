@@ -14,6 +14,7 @@ target_include_directories(
   rexgpu PRIVATE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/thirdparty
 )
 rexglue_add_version_resource(rexgpu DESCRIPTION "ReXGlue graphics")
+_rexglue_set_module_properties(rexgpu)
 
 if (NOT WIN32
     AND NOT APPLE

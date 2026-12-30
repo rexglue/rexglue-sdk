@@ -405,7 +405,7 @@ REX_TEST_CASE("the structural flags map to their settings", "[base][aliases]") {
                                            "--cache_root=" + base + "/cache",
                                            "--metadata_root=" + base + "/meta",
                                            "--config_file=" + base + "/x.toml",
-                                           "--gpu.driver=any"};
+                                           "--gpu.driver=rexgpu-xenos-null"};
     rex::app::detail::ParseCommandLine(rex::CLIArgList::Parse(args));
     CHECK(Count(sink, "--modules sets no setting, drivers are chosen by driver settings") == 1);
     const std::pair<const char*, std::string> expected[] = {
@@ -417,7 +417,7 @@ REX_TEST_CASE("the structural flags map to their settings", "[base][aliases]") {
         {"app.cache_root", base + "/cache"},
         {"title.metadata_root", base + "/meta"},
         {"app.config_file", base + "/x.toml"},
-        {"gpu.driver", "any"}};
+        {"gpu.driver", "rexgpu-xenos-null"}};
     for (const auto& [name, text] : expected) {
       INFO(name);
       auto found = REX_SETTINGS().Find(name);
