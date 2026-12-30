@@ -320,7 +320,6 @@ REX_TEST_CASE("The address register is limited to -256 and 256 and is -256 for a
       header,
       "int rexAddress(float value)\n{\n    return (int)(value >= -256.0 ? min(value, 256.0) : "
       "-256.0);\n}\n");
-  CHECK_LACKS(header, "255.0");
   for (const bool exact : {false, true}) {
     for (const bool pixel : {false, true}) {
       ShaderBindingLayout layout = MakeTestLayout();

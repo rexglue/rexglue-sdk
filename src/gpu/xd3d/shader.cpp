@@ -212,10 +212,6 @@ void ShaderManager::Impl::AddDeclaration(
   auto declaration = std::make_shared<VertexDeclarationResource>();
   declaration->hash = hash;
   declaration->types = types;
-  // A saved pipeline list gives types with the decode paths of the version that saved it.
-  for (u32& type : declaration->types) {
-    type = fetch::SetVertexDecodePath(type);
-  }
   declaration->sources = sources;
   BuildAttributes(GetLayout(), *declaration);
   std::lock_guard lock(shaders->mutex);

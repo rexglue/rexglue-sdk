@@ -19,7 +19,6 @@
 #include <format>
 #include <limits>
 #include <map>
-#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -152,8 +151,15 @@ class VertexFetchRunner {
         device_(layout_),
         compiler_(layout_) {}
 
-  /** Replaces the type word of every fetch of a decoding runner. */
-  void SetTypeWord(u32 type_word) { type_word_ = type_word; }
+  /** Sets the four component selectors of the type words of a decoding runner. */
+  void SetSelectors(const std::array<u32, 4>& selectors) { selectors_ = selectors; }
+
+  /** @return The text of the compiled shader with one fetch. */
+  std::string DisassembleFetch(const VertexFetch& fetch) {
+    const FetchGroup group{fetch, {}};
+    return compiler_.Disassemble(TranslateFetches({&group, 1}),
+                                 rex::xenos::ShaderContainerType::kVertex);
+  }
 
   /**
    * Runs every record and compares the components of its mask with the console words.
@@ -227,8 +233,8 @@ class VertexFetchRunner {
     std::vector<std::pair<Bits4, std::vector<size_t>>> draws;
   };
 
-  /** Compiles a shader with one fetch for each group. */
-  std::vector<u8> CompileFetches(std::span<const FetchGroup> groups) {
+  /** Translates a shader with one fetch for each group. */
+  std::string TranslateFetches(std::span<const FetchGroup> groups) {
     constexpr u32 kExecSize = 4;
     const u32 count = static_cast<u32>(groups.size());
     const u32 index_moves = from_buffer_ ? 1 : 0;
@@ -285,14 +291,14 @@ class VertexFetchRunner {
       }
       program.Add(shader_test::Exec(first, size, sequence, first + size == instruction_count));
     }
-    return compiler_.Compile(rex::test::TranslateHLSL(program, fixture, layout_),
-                             rex::xenos::ShaderContainerType::kVertex);
+    return rex::test::TranslateHLSL(program, fixture, layout_);
   }
 
   /** Runs the fetches of up to kFetchCount groups and stores the outputs of their records. */
   void RunGroups(std::span<const FetchRecord> records, std::span<const FetchGroup> groups,
                  std::vector<Bits4>& outputs) {
-    const std::vector<u8> shader = CompileFetches(groups);
+    const std::vector<u8> shader =
+        compiler_.Compile(TranslateFetches(groups), rex::xenos::ShaderContainerType::kVertex);
     rex::test::HLSLSharedConstants shared(layout_);
     shared.Set("g_AlphaTestFunction", u32{7});
     shared.Set("g_VertexIndexMax", u32{0xFFFFFF});
@@ -301,7 +307,7 @@ class VertexFetchRunner {
     if (decodes_) {
       std::array<u32, 4> types[2] = {};
       for (size_t i = 0; i < groups.size(); ++i) {
-        types[i / 4][i % 4] = type_word_ ? *type_word_ : GetTypeWord(groups[i].fetch);
+        types[i / 4][i % 4] = GetTypeWord(groups[i].fetch);
       }
       shared.Set("g_VertexInputTypes", types[0], 0);
       shared.Set("g_VertexInputTypes", types[1], 1);
@@ -363,11 +369,14 @@ class VertexFetchRunner {
     }
   }
 
-  /** @return The type word of a declaration element of a fetch, with its components in order. */
-  static u32 GetTypeWord(const VertexFetch& fetch) {
-    constexpr u32 kOrder = (1u << 13) | (2u << 16) | (3u << 19);
+  /** @return The type word of a declaration element of a fetch, with the selectors. */
+  u32 GetTypeWord(const VertexFetch& fetch) const {
+    u32 order = 0;
+    for (u32 i = 0; i < 4; ++i) {
+      order |= selectors_[i] << (10 + 3 * i);
+    }
     return static_cast<u32>(fetch.format) | (u32{fetch.is_signed} << 8) |
-           (u32{fetch.is_integer} << 9) | kOrder;
+           (u32{fetch.is_integer} << 9) | order;
   }
 
   /** @return The reference layout with the bit keeping moves of the console arithmetic. */
@@ -394,7 +403,7 @@ class VertexFetchRunner {
 
   bool from_buffer_ = false;
   bool decodes_ = false;
-  std::optional<u32> type_word_;
+  std::array<u32, 4> selectors_ = {0, 1, 2, 3};
   rex::xenos::ShaderBindingLayout layout_;
   rex::test::HLSLDevice device_;
   rex::test::HLSLCompiler compiler_;
@@ -512,49 +521,123 @@ REX_TEST_CASE("rexDecodeVertexInput gives the value of the fetch for every forma
   CHECK(score.matched == score.total);
 }
 
-REX_TEST_CASE("rexDecodeVertexInput gives the same bits with and without a decode path",
+REX_TEST_CASE("rexDecodeVertexInput converts the common formats in every number form and order",
               "[gpu][hlsl][dxc]") {
-  // Zeros, a denormal, one, the largest value, the infinities and both kinds of NaN.
+  // 4 gives 0.0, 5 gives 1.0, and 6 and 7 give 0.0.
+  constexpr std::array<std::array<u32, 4>, 6> kSelectors = {
+      {{0, 1, 2, 3}, {2, 1, 0, 3}, {1, 0, 3, 2}, {3, 2, 1, 0}, {1, 4, 0, 5}, {6, 7, 2, 5}}};
+  // Zeros, denormals, one, the largest value, the infinities and both kinds of NaN.
   constexpr std::array<u32, 12> kFloatWords = {0x00000000, 0x80000000, 0x00000001, 0x807FFFFF,
                                                0x3F800000, 0x7F7FFFFF, 0x7F800000, 0xFF800000,
                                                0x7FC00000, 0x7F800001, 0xFFFFFFFF, 0x00800000};
-  for (const u32 type_word : rex::gpu::fetch::kDecodedVertexTypes) {
-    const auto format = static_cast<VertexFormat>(type_word & 0x3F);
-    CAPTURE(rex::xenos::GetVertexFormatName(format), type_word);
-    VertexInputBinding entry;
-    entry.format = format;
-    const u32 bits = rex::xenos::GetVertexInputComponentBits(entry);
-    // Each component takes all of its values.
-    const u32 count = bits == 32 ? static_cast<u32>(kFloatWords.size()) : u32{1} << bits;
-    std::vector<FetchRecord> records(count);
-    for (u32 v = 0; v < count; ++v) {
-      FetchRecord& record = records[v];
-      record.fetch.format = format;
-      if (bits == 8) {
-        record.element = {v | (((v + 1) & 0xFF) << 8) | (((v + 85) & 0xFF) << 16) |
-                          (((v + 170) & 0xFF) << 24)};
-      } else if (bits == 16) {
-        record.element = {v | (((v + 0x5555) & 0xFFFF) << 16),
-                          ((v + 0x2AAA) & 0xFFFF) | (((v + 0x8000) & 0xFFFF) << 16)};
-      } else {
-        for (u32 i = 0; i < 4; ++i) {
-          record.element[i] = kFloatWords[(v + i) % count];
+  const std::vector<VertexFormat> fixed_formats = {VertexFormat::k_8_8_8_8, VertexFormat::k_16_16,
+                                                   VertexFormat::k_16_16_16_16};
+  const std::vector<VertexFormat> float_formats = {
+      VertexFormat::k_32_FLOAT, VertexFormat::k_32_32_FLOAT, VertexFormat::k_32_32_32_FLOAT,
+      VertexFormat::k_32_32_32_32_FLOAT};
+  for (const std::array<u32, 4>& selectors : kSelectors) {
+    CAPTURE(selectors[0], selectors[1], selectors[2], selectors[3]);
+    // The expected bits of one output component, from the bits of each component of the element.
+    const auto expect = [&selectors](u32 i, u32 count, const auto& convert) -> u32 {
+      const u32 selector = selectors[i];
+      if (selector == 5) {
+        return 0x3F800000u;
+      }
+      return selector < count ? convert(selector) : 0u;
+    };
+
+    std::vector<FetchRecord> records;
+    for (const VertexFormat format : fixed_formats) {
+      VertexInputBinding entry;
+      entry.format = format;
+      const u32 bits = rex::xenos::GetVertexInputComponentBits(entry);
+      const u32 count = rex::xenos::GetVertexInputComponentCount(entry);
+      // Every value of a component occurs in the first order, and a sample of the 16 bit values in
+      // the others.
+      const u32 step = bits == 8 ? 1 : (&selectors == &kSelectors.front() ? count : 61 * count);
+      const u32 distance = bits == 8 ? 85 : 1;
+      for (u32 flags = 0; flags < 4; ++flags) {
+        const bool is_signed = (flags & 1) != 0;
+        const bool is_integer = (flags & 2) != 0;
+        for (u32 v = 0; v < (1u << bits); v += step) {
+          FetchRecord& record = records.emplace_back();
+          record.fetch = MakeNamedFetch(static_cast<u32>(format), is_signed, is_integer);
+          // The words past the element hold data that the decoder must not give.
+          record.element = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
+          for (u32 i = 0; i < (count * bits + 31) / 32; ++i) {
+            record.element[i] = 0;
+          }
+          std::array<u32, 4> fields = {};
+          for (u32 i = 0; i < count; ++i) {
+            fields[i] = (v + i * distance) & ((1u << bits) - 1);
+            record.element[i * bits / 32] |= fields[i] << (i * bits % 32);
+          }
+          for (u32 i = 0; i < 4; ++i) {
+            record.expected[i] = expect(i, count, [&](u32 component) {
+              u32 value = fields[component];
+              if (is_signed) {
+                value = static_cast<u32>(static_cast<i32>(value << (32 - bits)) >> (32 - bits));
+              }
+              return std::bit_cast<u32>(
+                  rex::gpu::fetch::FixedToFloat(value, bits, is_signed, !is_integer));
+            });
+          }
         }
       }
     }
-    VertexFetchRunner runner(false, true);
-    runner.SetTypeWord(type_word);
-    const std::vector<Bits4> expected = runner.RunRecords(records);
-    for (size_t i = 0; i < records.size(); ++i) {
-      records[i].expected = expected[i];
+    VertexFetchRunner fixed(false, true, fixed_formats);
+    fixed.SetSelectors(selectors);
+    const Score fixed_score = fixed.ScoreRecords(records);
+    INFO(fixed_score.misses);
+    CHECK(fixed_score.matched == fixed_score.total);
+
+    records.clear();
+    for (const VertexFormat format : float_formats) {
+      VertexInputBinding entry;
+      entry.format = format;
+      const u32 count = rex::xenos::GetVertexInputComponentCount(entry);
+      for (u32 flags = 0; flags < 4; ++flags) {
+        for (u32 v = 0; v < kFloatWords.size(); ++v) {
+          FetchRecord& record = records.emplace_back();
+          record.fetch =
+              MakeNamedFetch(static_cast<u32>(format), (flags & 1) != 0, (flags & 2) != 0);
+          for (u32 i = 0; i < 4; ++i) {
+            record.element[i] = kFloatWords[(v + i) % kFloatWords.size()];
+          }
+          for (u32 i = 0; i < 4; ++i) {
+            record.expected[i] =
+                expect(i, count, [&](u32 component) { return record.element[component]; });
+          }
+        }
+      }
     }
-    const u32 with_path = rex::gpu::fetch::SetVertexDecodePath(type_word);
-    REQUIRE(with_path != type_word);
-    runner.SetTypeWord(with_path);
-    const Score score = runner.ScoreRecords(records);
-    INFO(score.misses);
-    CHECK(score.matched == score.total);
+    VertexFetchRunner floats(false, true, float_formats);
+    floats.SetSelectors(selectors);
+    const Score float_score = floats.ScoreRecords(records);
+    INFO(float_score.misses);
+    CHECK(float_score.matched == float_score.total);
   }
+}
+
+REX_TEST_CASE("rexDecodeVertexInput has its switch and table only for other formats",
+              "[gpu][hlsl][dxc]") {
+  std::vector<VertexFormat> formats = {
+      VertexFormat::k_8_8_8_8,          VertexFormat::k_16_16,       VertexFormat::k_16_16_16_16,
+      VertexFormat::k_32_FLOAT,         VertexFormat::k_32_32_FLOAT, VertexFormat::k_32_32_32_FLOAT,
+      VertexFormat::k_32_32_32_32_FLOAT};
+  const VertexFetch fetch = MakeNamedFetch(static_cast<u32>(VertexFormat::k_8_8_8_8), false, false);
+  VertexFetchRunner common(false, true, formats);
+  const std::string without = common.DisassembleFetch(fetch);
+  CHECK(without.find("switch i32") == std::string::npos);
+  CHECK(without.find("rexNormConstants") == std::string::npos);
+
+  formats.insert(formats.end(),
+                 {VertexFormat::k_2_10_10_10, VertexFormat::k_10_11_11, VertexFormat::k_11_11_10,
+                  VertexFormat::k_32_32, VertexFormat::k_16_16_FLOAT});
+  VertexFetchRunner mixed(false, true, formats);
+  const std::string with = mixed.DisassembleFetch(fetch);
+  CHECK(with.find("switch i32") != std::string::npos);
+  CHECK(with.find("rexNormConstants") != std::string::npos);
 }
 
 REX_TEST_CASE("V-HALF: an emitted 16_16_FLOAT fetch gives the console bits",

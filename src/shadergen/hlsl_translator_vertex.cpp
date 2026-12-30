@@ -14,6 +14,8 @@
 #include <bit>
 #include <cmath>
 #include <format>
+#include <span>
+#include <vector>
 
 #include "shadergen/hlsl_alu_code_emitter.h"
 #include "shadergen/hlsl_translator.h"
@@ -24,6 +26,16 @@ namespace rex::gpu {
 namespace {
 
 constexpr char kElementComponents[] = "xyzw";
+
+// rexDecodeVertexInput converts these without its switch over the format. It selects the float
+// half by number, so every float format here is above every fixed point format.
+constexpr std::array<xenos::VertexFormat, 3> kShortFixedFormats = {
+    xenos::VertexFormat::k_8_8_8_8, xenos::VertexFormat::k_16_16,
+    xenos::VertexFormat::k_16_16_16_16};
+constexpr std::array<xenos::VertexFormat, 4> kShortFloatFormats = {
+    xenos::VertexFormat::k_32_FLOAT, xenos::VertexFormat::k_32_32_FLOAT,
+    xenos::VertexFormat::k_32_32_32_FLOAT, xenos::VertexFormat::k_32_32_32_32_FLOAT};
+static_assert(std::ranges::max(kShortFixedFormats) < std::ranges::min(kShortFloatFormats));
 
 std::string FormatFloatBits(f32 value) {
   return std::format("asfloat(0x{:08X}u)", std::bit_cast<u32>(value));
@@ -147,85 +159,98 @@ std::string BuildVertexDwordExpression(const xenos::VertexInputBinding& binding)
   return value;
 }
 
+/** Returns the preprocessor condition that holds when a shader converts one of the formats. */
+std::string BuildVertexFormatCondition(std::span<const xenos::VertexFormat> formats) {
+  std::string condition = "!defined(REX_VERTEX_FORMATS)";
+  for (const xenos::VertexFormat format : formats) {
+    condition += std::format(" || defined(REX_VERTEX_FORMAT_{})", static_cast<u32>(format));
+  }
+  return condition;
+}
+
+/** Returns the lines that define the macro when a shader converts one of the formats. */
+std::string BuildVertexFormatMacro(std::string_view macro,
+                                   std::span<const xenos::VertexFormat> formats) {
+  return std::format("#if {}\n#define {}\n#endif\n", BuildVertexFormatCondition(formats), macro);
+}
+
+/** Returns the statements that set `components` for the formats with fewer than 4 components. */
+std::string BuildVertexComponentCounts(std::span<const xenos::VertexFormat> formats) {
+  std::string out;
+  for (const xenos::VertexFormat format : formats) {
+    xenos::VertexInputBinding binding;
+    binding.format = format;
+    const u32 count = xenos::GetVertexInputComponentCount(binding);
+    if (count < 4) {
+      out += std::format("#if {}\n        components = format == {}u ? {}u : components;\n#endif\n",
+                         BuildVertexFormatCondition({&format, 1}), static_cast<u32>(format), count);
+    }
+  }
+  return out;
+}
+
+/** Returns the block of rexDecodeVertexInput that sets `bits` for a float format. */
+std::string BuildVertexFloatDecode() {
+  return "    {\n" + BuildVertexComponentCounts(kShortFloatFormats) +
+         R"(        const uint4 low = select((order & 1u) != 0u, words.yyyy, words.xxxx);
+        const uint4 high = select((order & 1u) != 0u, words.wwww, words.zzzz);
+        bits = select((order & 2u) != 0u, high, low);
+    }
+)";
+}
+
 /**
- * Returns the case of rexDecodeVertexInput for a type word of fetch::kDecodedVertexTypes. It gives
- * the bits of the general code with the constants of the word as literals.
+ * Returns the block of rexDecodeVertexInput that sets `bits` for a fixed point format. It gives the
+ * values of fetch::FixedToFloat from the signed field.
  */
-std::string BuildVertexDecodeCase(u32 path, u32 type) {
-  xenos::VertexInputBinding binding;
-  binding.format = static_cast<xenos::VertexFormat>(type & 0x3F);
-  const bool is_float = xenos::GetVertexInputClass(binding) == xenos::VertexInputClass::kFloat;
-  const bool is_signed = !is_float && (type & 0x100) != 0;
-  const bool is_normalized = !is_float && (type & 0x200) == 0;
-  const std::array<u32, 4> widths = GetElementComponentWidths(binding);
-  const u32 width = widths[0];
+std::string BuildVertexFixedDecode() {
+  const fetch::NormConstants byte_signed = fetch::GetNormConstants(7);
+  const fetch::NormConstants byte_unsigned = fetch::GetNormConstants(8);
+  const fetch::NormConstants short_signed = fetch::GetNormConstants(15);
+  const fetch::NormConstants short_unsigned = fetch::GetNormConstants(16);
+  // The constant of the element's width and sign.
+  const auto select_bits = [](u32 bs, u32 bu, u32 ss, u32 su) {
+    return std::format(
+        "isByte ? (isSigned ? 0x{:08X}u : 0x{:08X}u) : (isSigned ? 0x{:08X}u : 0x{:08X}u)", bs, bu,
+        ss, su);
+  };
 
-  // The bits of each output component, or nothing for a constant.
-  std::array<std::string, 4> fields;
-  std::array<std::string, 4> outputs;
-  for (u32 i = 0; i < 4; ++i) {
-    const u32 selector = (type >> (10 + 3 * i)) & 7;
-    if (selector >= 4) {
-      fields[i] = is_signed ? "0" : "0u";
-      outputs[i] = selector == 5 ? "1.0" : "0.0";
-      continue;
-    }
-    const std::string word = std::format("words.{}", kElementComponents[selector * width / 32]);
-    const u32 shift = selector * width % 32;
-    if (width == 32) {
-      fields[i] = word;
-    } else if (is_signed) {
-      fields[i] = std::format("(int)({} << {}u) >> {}", word, 32 - shift - width, 32 - width);
-    } else {
-      fields[i] = std::format("({} >> {}u) & 0x{:08X}u", word, shift, (u32{1} << width) - 1);
-    }
-    outputs[i] = width == 32 ? std::format("asfloat({})", word)
-                             : std::format("value.{}", kElementComponents[i]);
-  }
-  const std::string list =
-      std::format("{}, {}, {}, {}", fields[0], fields[1], fields[2], fields[3]);
-  const std::string result =
-      std::format("float4({}, {}, {}, {})", outputs[0], outputs[1], outputs[2], outputs[3]);
-
-  std::string body;
-  if (width != 32) {
-    if (is_float) {
-      body += std::format(
-          "        const float4 value = asfloat(rexFloat16DecodeBits(uint4({})));\n", list);
-    } else {
-      if (is_signed) {
-        body += std::format("        const int4 field = int4({});\n", list);
-        body += "        const uint4 magnitude = (uint4)abs(field);\n";
-      } else {
-        body += std::format("        const uint4 magnitude = uint4({});\n", list);
-      }
-      body += "        precise float4 number = (float4)magnitude;\n";
-      if (is_normalized) {
-        const fetch::NormConstants norm = fetch::GetNormConstants(width - (is_signed ? 1 : 0));
-        std::string quotient = std::format("number * {}", FormatFloatBits(norm.scale));
-        if (norm.rest_mask) {
-          quotient += std::format(" + asfloat(asuint(number) & 0x{:08X}u) * {}", norm.rest_mask,
-                                  FormatFloatBits(norm.rest_scale));
+  return "    {\n" + BuildVertexComponentCounts(kShortFixedFormats) +
+         R"(        const bool isByte = format == 6u;
+        const bool isSigned = (type & 0x100u) != 0u;
+        const uint4 offset = order * (isByte ? 8u : 16u);
+        const uint rest = isByte ? 24u : 16u;
+        const uint4 raw = select((offset & 32u) != 0u, words.yyyy, words.xxxx) << (rest - (offset & 24u));
+        const int4 field = isSigned ? (int4)raw >> rest : (int4)(raw >> rest);
+        precise float4 number = (float4)field;
+        if ((type & 0x200u) == 0u)
+        {
+)" +
+         std::format("            const float scale = asfloat({});\n",
+                     select_bits(std::bit_cast<u32>(byte_signed.scale),
+                                 std::bit_cast<u32>(byte_unsigned.scale),
+                                 std::bit_cast<u32>(short_signed.scale),
+                                 std::bit_cast<u32>(short_unsigned.scale))) +
+         std::format("            const float restScale = asfloat({});\n",
+                     select_bits(std::bit_cast<u32>(byte_signed.rest_scale),
+                                 std::bit_cast<u32>(byte_unsigned.rest_scale),
+                                 std::bit_cast<u32>(short_signed.rest_scale),
+                                 std::bit_cast<u32>(short_unsigned.rest_scale))) +
+         std::format("            const uint restMask = {};\n",
+                     select_bits(byte_signed.rest_mask, byte_unsigned.rest_mask,
+                                 short_signed.rest_mask, short_unsigned.rest_mask)) +
+         std::format(
+             "            const float largest = isByte ? (isSigned ? {:.1f} : {:.1f})\n"
+             "                                         : (isSigned ? {:.1f} : {:.1f});\n",
+             byte_signed.max, byte_unsigned.max, short_signed.max, short_unsigned.max) +
+         R"(            const bool4 isLargest = abs(number) >= largest;
+            const float4 one = select(number < 0.0, -1.0, 1.0);
+            number = number * scale + asfloat(asuint(number) & restMask) * restScale;
+            number = select(isLargest, one, number);
         }
-        body += std::format("        number = {};\n", quotient);
-        body += std::format(
-            "        number = select(magnitude >= {}u, float4(1.0, 1.0, 1.0, 1.0), number);\n",
-            static_cast<u32>(norm.max));
-      }
-      if (is_signed) {
-        body +=
-            "        const float4 value =\n"
-            "            asfloat(asuint(number) | ((uint4)field & 0x80000000u));\n";
-      } else {
-        body += "        const float4 value = number;\n";
-      }
+        bits = asuint(number);
     }
-  }
-  return std::format(
-      "#if !defined(REX_VERTEX_FORMATS) || defined(REX_VERTEX_FORMAT_{0})\n"
-      "    case {1}u:\n    {{\n{2}        return {3};\n    }}\n"
-      "#endif\n",
-      type & 0x3F, path, body, result);
+)";
 }
 
 }  // namespace
@@ -600,13 +625,26 @@ std::string BuildVertexInputDecoder() {
                     std::bit_cast<u32>(norm.rest_scale), norm.rest_mask);
   }
 
+  std::vector<xenos::VertexFormat> short_formats(kShortFixedFormats.begin(),
+                                                 kShortFixedFormats.end());
+  short_formats.insert(short_formats.end(), kShortFloatFormats.begin(), kShortFloatFormats.end());
+  // A bit for each of them, in one word for the numbers below 32 and one for the rest.
+  std::array<u32, 2> short_bits = {};
+  for (const xenos::VertexFormat format : short_formats) {
+    short_bits[static_cast<u32>(format) / 32] |= 1u << (static_cast<u32>(format) % 32);
+  }
+
+  std::vector<xenos::VertexFormat> switch_formats;
+  switch_formats.reserve(kFormatCount);
   std::string cases;
   for (u32 format = 0; format < kFormatCount; ++format) {
     xenos::VertexInputBinding binding;
     binding.format = static_cast<xenos::VertexFormat>(format);
-    if (xenos::GetVertexFormatName(binding.format).empty()) {
+    if (xenos::GetVertexFormatName(binding.format).empty() ||
+        std::ranges::contains(short_formats, binding.format)) {
       continue;
     }
+    switch_formats.push_back(binding.format);
     const bool is_float = xenos::GetVertexInputClass(binding) == xenos::VertexInputClass::kFloat;
     const u32 count = xenos::GetVertexInputComponentCount(binding);
     const std::array<u32, 4> widths = GetElementComponentWidths(binding);
@@ -651,65 +689,94 @@ std::string BuildVertexInputDecoder() {
     cases += "        break;\n#endif\n";
   }
 
-  std::string paths;
-  for (u32 i = 0; i < fetch::kDecodedVertexTypes.size(); ++i) {
-    paths += BuildVertexDecodeCase(i + 1, fetch::kDecodedVertexTypes[i]);
-  }
-
-  return "static const uint3 rexNormConstants[33] =\n{\n" + constants + "};\n\n" +
+  return BuildVertexFormatMacro("REX_DECODE_FIXED_VERTICES", kShortFixedFormats) +
+         BuildVertexFormatMacro("REX_DECODE_FLOAT_VERTICES", kShortFloatFormats) +
+         BuildVertexFormatMacro("REX_DECODE_SHORT_VERTICES", short_formats) +
+         BuildVertexFormatMacro("REX_DECODE_SWITCH_VERTICES", switch_formats) +
+         "\n#ifdef REX_DECODE_SWITCH_VERTICES\nstatic const uint3 rexNormConstants[33] =\n{\n" +
+         constants + "};\n#endif\n\n" +
          std::format("float4 {}(uint type, uint4 words)\n", xenos::kVertexInputDecoderName) +
          R"({
     if (type == 0u)
     {
         return float4(0.0, 0.0, 0.0, 1.0);
     }
-)" + std::format("    [branch] switch ((type >> {}u) & 0xFu)\n", fetch::kVertexDecodePathShift) +
-         "    {\n" + paths + R"(    default:
-        break;
-    }
-    uint4 raw = uint4(0u, 0u, 0u, 0u);
-    uint mainWidth = 0u;
-    uint otherWidth = 32u;
-    bool4 isOther = bool4(false, false, false, false);
-    bool isHalf = false;
-    switch (type & 0x3Fu)
-    {
-)" + cases +
-         R"(    }
-    uint4 bits = raw;
-    if (mainWidth != 0u)
-    {
-        const uint isSigned = (type >> 8u) & 1u;
-        const uint4 width = select(isOther, uint4(otherWidth, otherWidth, otherWidth, otherWidth),
-                                   uint4(mainWidth, mainWidth, mainWidth, mainWidth));
-        const uint4 negative = raw & (isSigned << 31u);
-        const uint4 value =
-            isSigned != 0u ? (uint4)((int4)raw >> (32u - width)) : raw >> (32u - width);
-        const uint4 magnitude = select(negative != 0u, uint4(0u, 0u, 0u, 0u) - value, value);
-        precise float4 number = (float4)(magnitude & ~(magnitude >> 24u));
-        if ((type & 0x200u) == 0u)
-        {
-            const uint3 mainNorm = rexNormConstants[mainWidth - isSigned];
-            const uint3 otherNorm = rexNormConstants[otherWidth - isSigned];
-            const float4 scale = asfloat(select(isOther, otherNorm.xxxx, mainNorm.xxxx));
-            const float4 restScale = asfloat(select(isOther, otherNorm.yyyy, mainNorm.yyyy));
-            const uint4 restMask = select(isOther, otherNorm.zzzz, mainNorm.zzzz);
-            const uint4 largest = 0xFFFFFFFFu >> (32u + isSigned - width);
-            number = number * scale + asfloat(asuint(number) & restMask) * restScale;
-            number = select(magnitude >= largest, float4(1.0, 1.0, 1.0, 1.0), number);
-        }
-        bits = asuint(number) | negative;
-    }
-    else if (isHalf)
-    {
-        bits = rexFloat16DecodeBits(raw);
-    }
+    const uint format = type & 0x3Fu;
     const uint4 order = (type >> uint4(10u, 13u, 16u, 19u)) & 7u;
-    const uint4 low = select((order & 1u) != 0u, bits.yyyy, bits.xxxx);
-    const uint4 high = select((order & 1u) != 0u, bits.wwww, bits.zzzz);
-    const uint4 component = select((order & 2u) != 0u, high, low);
-    const uint4 constant = (uint4)(order == 5u) * 0x3F800000u;
-    return asfloat(select(order >= 4u, constant, component));
+    uint4 bits = uint4(0u, 0u, 0u, 0u);
+    uint components = 4u;
+#if defined(REX_DECODE_SHORT_VERTICES) && defined(REX_DECODE_SWITCH_VERTICES)
+)" +
+         std::format(
+             "    [branch] if ((((format < 32u ? 0x{:08X}u : 0x{:08X}u) >> (format & 31u)) & 1u) "
+             "!= 0u)\n",
+             short_bits[0], short_bits[1]) +
+         R"(    {
+#endif
+#if defined(REX_DECODE_FIXED_VERTICES) && defined(REX_DECODE_FLOAT_VERTICES)
+)" +
+         std::format("    [branch] if (format >= {}u)\n",
+                     static_cast<u32>(std::ranges::min(kShortFloatFormats))) +
+         R"(#endif
+#ifdef REX_DECODE_FLOAT_VERTICES
+)" + BuildVertexFloatDecode() +
+         R"(#endif
+#if defined(REX_DECODE_FIXED_VERTICES) && defined(REX_DECODE_FLOAT_VERTICES)
+    else
+#endif
+#ifdef REX_DECODE_FIXED_VERTICES
+)" + BuildVertexFixedDecode() +
+         R"(#endif
+#if defined(REX_DECODE_SHORT_VERTICES) && defined(REX_DECODE_SWITCH_VERTICES)
+    }
+    else
+#endif
+#ifdef REX_DECODE_SWITCH_VERTICES
+    {
+        uint4 raw = uint4(0u, 0u, 0u, 0u);
+        uint mainWidth = 0u;
+        uint otherWidth = 32u;
+        bool4 isOther = bool4(false, false, false, false);
+        bool isHalf = false;
+        switch (format)
+        {
+)" + cases +
+         R"(        }
+        uint4 converted = raw;
+        if (mainWidth != 0u)
+        {
+            const uint isSigned = (type >> 8u) & 1u;
+            const uint4 width = select(isOther, uint4(otherWidth, otherWidth, otherWidth, otherWidth),
+                                       uint4(mainWidth, mainWidth, mainWidth, mainWidth));
+            const uint4 negative = raw & (isSigned << 31u);
+            const uint4 value =
+                isSigned != 0u ? (uint4)((int4)raw >> (32u - width)) : raw >> (32u - width);
+            const uint4 magnitude = select(negative != 0u, uint4(0u, 0u, 0u, 0u) - value, value);
+            precise float4 number = (float4)(magnitude & ~(magnitude >> 24u));
+            if ((type & 0x200u) == 0u)
+            {
+                const uint3 mainNorm = rexNormConstants[mainWidth - isSigned];
+                const uint3 otherNorm = rexNormConstants[otherWidth - isSigned];
+                const float4 scale = asfloat(select(isOther, otherNorm.xxxx, mainNorm.xxxx));
+                const float4 restScale = asfloat(select(isOther, otherNorm.yyyy, mainNorm.yyyy));
+                const uint4 restMask = select(isOther, otherNorm.zzzz, mainNorm.zzzz);
+                const uint4 largest = 0xFFFFFFFFu >> (32u + isSigned - width);
+                number = number * scale + asfloat(asuint(number) & restMask) * restScale;
+                number = select(magnitude >= largest, float4(1.0, 1.0, 1.0, 1.0), number);
+            }
+            converted = asuint(number) | negative;
+        }
+        else if (isHalf)
+        {
+            converted = rexFloat16DecodeBits(raw);
+        }
+        const uint4 low = select((order & 1u) != 0u, converted.yyyy, converted.xxxx);
+        const uint4 high = select((order & 1u) != 0u, converted.wwww, converted.zzzz);
+        bits = select((order & 2u) != 0u, high, low);
+    }
+#endif
+    return asfloat(select(order == 5u, uint4(0x3F800000u, 0x3F800000u, 0x3F800000u, 0x3F800000u),
+                          select(order >= components, uint4(0u, 0u, 0u, 0u), bits)));
 }
 )";
 }
