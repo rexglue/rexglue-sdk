@@ -12,6 +12,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <optional>
 #include <span>
 #include <vector>
@@ -62,7 +63,50 @@ struct Attachment {
   bool operator==(const Attachment&) const = default;
 };
 
-// Not thread safe.
+enum class CommandType : u16 {
+  kEndList,
+  kPipelineLayout,
+  kDescriptorSet,
+  kRootDescriptor,
+  kRootConstants,
+  kPipeline,
+  kViewport,
+  kScissor,
+  kStencilReference,
+  kBlendConstants,
+  kVertexBuffers,
+  kIndexBuffer,
+  kDraw,
+  kDrawIndexed,
+  kClear,
+  kBeginRendering,
+  kEndRendering,
+  kBarrier,
+  kCopyTexture,
+  kCopyBuffer,
+  kZeroBuffer,
+  kUploadTexture,
+  kBeginAnnotation,
+  kEndAnnotation,
+  kResetQueries,
+  kBeginQuery,
+  kBeginNativeQuery,
+  kEndQuery,
+  kCopyQueries,
+};
+
+struct alignas(8) CommandHeader {
+  CommandType type;
+  u16 count;
+  // Bytes of the record with this header, a multiple of 8.
+  u32 size;
+};
+static_assert(sizeof(CommandHeader) == 8);
+
+// Runs on the thread that calls NRI.
+using NativeQueryBegin = void (*)(const void* context, nri::CommandBuffer& buffer, u32 index);
+
+// Not thread safe. Each command is a record that is turned into its NRI call.
 class CommandList : public NonCopyable {
  public:
   [[nodiscard]] bool Init(HostDevice& device, nri::Buffer& zero_buffer);
@@ -131,6 +175,9 @@ class CommandList : public NonCopyable {
   void EndEvent();
 
   void ResetQueries(nri::QueryPool& pool, u32 first, u32 count);
+  void BeginQuery(nri::QueryPool& pool, u32 index);
+  // The context must stay valid until the list is submitted.
+  void BeginNativeQuery(NativeQueryBegin begin, const void* context, u32 index);
   void EndQuery(nri::QueryPool& pool, u32 index);
   void CopyQueries(const nri::QueryPool& pool, u32 first, u32 count, const BufferRef& destination);
 
@@ -146,6 +193,12 @@ class CommandList : public NonCopyable {
     bool operator==(const RootDescriptor&) const = default;
   };
 
+  // A record with extra bytes after it. Finish follows when its fields are set.
+  template <typename T>
+  T* Add(size_t extra = 0);
+  // False when a command buffer did not end.
+  bool Finish(const CommandHeader& header);
+  void AddClear(std::span<const nri::ClearAttachmentDesc> clears, std::span<const nri::Rect> rects);
   void BindRootDescriptor(u32 index, nri::Descriptor* view, u32 offset);
   void QueueBarrier(nri::Texture* texture, nri::AccessLayoutStage& state,
                     const nri::AccessLayoutStage& after);
@@ -158,6 +211,7 @@ class CommandList : public NonCopyable {
   NRIPtr<nri::CommandAllocator> allocator_;
   NRIPtr<nri::CommandBuffer> buffer_;
   nri::Buffer* zero_buffer_ = nullptr;
+  std::vector<u64> record_;
   bool vulkan_ = false;
   u64 transition_count_ = 0;
   u64 bind_count_ = 0;

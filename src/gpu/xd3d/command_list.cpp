@@ -12,12 +12,396 @@
 #include "gpu/xd3d/command_list.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
+#include <memory>
+#include <new>
 
 #include "gpu/xd3d/host_device.h"
 #include "gpu/xd3d/device_state.h"
 
 namespace rex::gpu::xd3d {
+
+namespace {
+
+constexpr size_t kMaxNameBytes = 1024;
+constexpr size_t kMaxRectsPerRecord = 1024;
+
+template <CommandType Type>
+struct alignas(8) EmptyCommand {
+  static constexpr CommandType kType = Type;
+  CommandHeader header;
+};
+using EndListCommand = EmptyCommand<CommandType::kEndList>;
+using EndRenderingCommand = EmptyCommand<CommandType::kEndRendering>;
+using BeginAnnotationCommand = EmptyCommand<CommandType::kBeginAnnotation>;
+using EndAnnotationCommand = EmptyCommand<CommandType::kEndAnnotation>;
+
+struct alignas(8) PipelineLayoutCommand {
+  static constexpr CommandType kType = CommandType::kPipelineLayout;
+  CommandHeader header;
+  const nri::PipelineLayout* layout;
+};
+
+struct alignas(8) DescriptorSetCommand {
+  static constexpr CommandType kType = CommandType::kDescriptorSet;
+  CommandHeader header;
+  nri::SetDescriptorSetDesc desc;
+};
+
+struct alignas(8) RootDescriptorCommand {
+  static constexpr CommandType kType = CommandType::kRootDescriptor;
+  CommandHeader header;
+  nri::SetRootDescriptorDesc desc;
+};
+
+// The constants follow the record.
+struct alignas(8) RootConstantsCommand {
+  static constexpr CommandType kType = CommandType::kRootConstants;
+  CommandHeader header;
+  nri::SetRootConstantsDesc desc;
+};
+
+struct alignas(8) PipelineCommand {
+  static constexpr CommandType kType = CommandType::kPipeline;
+  CommandHeader header;
+  const nri::Pipeline* pipeline;
+};
+
+struct alignas(8) ViewportCommand {
+  static constexpr CommandType kType = CommandType::kViewport;
+  CommandHeader header;
+  nri::Viewport viewport;
+};
+
+struct alignas(8) ScissorCommand {
+  static constexpr CommandType kType = CommandType::kScissor;
+  CommandHeader header;
+  nri::Rect rect;
+};
+
+struct alignas(8) StencilReferenceCommand {
+  static constexpr CommandType kType = CommandType::kStencilReference;
+  CommandHeader header;
+  u8 reference;
+};
+
+struct alignas(8) BlendConstantsCommand {
+  static constexpr CommandType kType = CommandType::kBlendConstants;
+  CommandHeader header;
+  nri::Color32f color;
+};
+
+// header.count views follow the record.
+struct alignas(8) VertexBuffersCommand {
+  static constexpr CommandType kType = CommandType::kVertexBuffers;
+  CommandHeader header;
+  u32 first;
+};
+
+struct alignas(8) IndexBufferCommand {
+  static constexpr CommandType kType = CommandType::kIndexBuffer;
+  CommandHeader header;
+  nri::Buffer* buffer;
+  u64 offset;
+  nri::IndexType type;
+};
+
+struct alignas(8) DrawCommand {
+  static constexpr CommandType kType = CommandType::kDraw;
+  CommandHeader header;
+  nri::DrawDesc draw;
+};
+
+struct alignas(8) DrawIndexedCommand {
+  static constexpr CommandType kType = CommandType::kDrawIndexed;
+  CommandHeader header;
+  nri::DrawIndexedDesc draw;
+};
+
+// header.count clears follow the record, then rect_count rectangles.
+struct alignas(8) ClearCommand {
+  static constexpr CommandType kType = CommandType::kClear;
+  CommandHeader header;
+  u32 rect_count;
+};
+
+// pass.colorNum color attachments follow the record.
+struct alignas(8) BeginRenderingCommand {
+  static constexpr CommandType kType = CommandType::kBeginRendering;
+  CommandHeader header;
+  nri::RenderingDesc pass;
+};
+
+// buffer_count buffer barriers follow the record, then texture_count texture barriers.
+struct alignas(8) BarrierCommand {
+  static constexpr CommandType kType = CommandType::kBarrier;
+  CommandHeader header;
+  u32 buffer_count;
+  u32 texture_count;
+};
+
+struct alignas(8) CopyTextureCommand {
+  static constexpr CommandType kType = CommandType::kCopyTexture;
+  CommandHeader header;
+  nri::Texture* destination;
+  nri::Texture* source;
+  nri::TextureRegionDesc destination_region;
+  nri::TextureRegionDesc source_region;
+  bool has_destination_region;
+  bool has_source_region;
+};
+
+struct alignas(8) CopyBufferCommand {
+  static constexpr CommandType kType = CommandType::kCopyBuffer;
+  CommandHeader header;
+  BufferRef destination;
+  BufferRef source;
+  u64 size;
+};
+
+struct alignas(8) ZeroBufferCommand {
+  static constexpr CommandType kType = CommandType::kZeroBuffer;
+  CommandHeader header;
+  BufferRef destination;
+  u64 size;
+};
+
+struct alignas(8) UploadTextureCommand {
+  static constexpr CommandType kType = CommandType::kUploadTexture;
+  CommandHeader header;
+  nri::Texture* destination;
+  nri::Buffer* source;
+  nri::TextureRegionDesc region;
+  nri::TextureDataLayoutDesc data;
+};
+
+struct alignas(8) ResetQueriesCommand {
+  static constexpr CommandType kType = CommandType::kResetQueries;
+  CommandHeader header;
+  nri::QueryPool* pool;
+  u32 first;
+  u32 count;
+};
+
+struct alignas(8) BeginQueryCommand {
+  static constexpr CommandType kType = CommandType::kBeginQuery;
+  CommandHeader header;
+  nri::QueryPool* pool;
+  u32 index;
+};
+
+struct alignas(8) BeginNativeQueryCommand {
+  static constexpr CommandType kType = CommandType::kBeginNativeQuery;
+  CommandHeader header;
+  NativeQueryBegin begin;
+  const void* context;
+  u32 index;
+};
+
+struct alignas(8) EndQueryCommand {
+  static constexpr CommandType kType = CommandType::kEndQuery;
+  CommandHeader header;
+  nri::QueryPool* pool;
+  u32 index;
+};
+
+struct alignas(8) CopyQueriesCommand {
+  static constexpr CommandType kType = CommandType::kCopyQueries;
+  CommandHeader header;
+  const nri::QueryPool* pool;
+  u32 first;
+  u32 count;
+  BufferRef destination;
+};
+
+template <typename T>
+const T& As(const CommandHeader& header) {
+  return *reinterpret_cast<const T*>(&header);
+}
+
+// The data after a record. Every record has a size that is a multiple of 8.
+template <typename T, typename Record>
+const T* Trailing(const Record& record) {
+  return reinterpret_cast<const T*>(&record + 1);
+}
+
+template <typename T, typename Record>
+T* WritableTrailing(Record* record) {
+  return reinterpret_cast<T*>(record + 1);
+}
+
+// False when the command buffer did not end.
+bool Execute(const NRIFunctions& nri, nri::CommandBuffer& buffer, const CommandHeader& header) {
+  switch (header.type) {
+    case CommandType::kEndList:
+      return nri.EndCommandBuffer(buffer) == nri::Result::SUCCESS;
+    case CommandType::kPipelineLayout:
+      nri.CmdSetPipelineLayout(buffer, nri::BindPoint::GRAPHICS,
+                               *As<PipelineLayoutCommand>(header).layout);
+      break;
+    case CommandType::kDescriptorSet:
+      nri.CmdSetDescriptorSet(buffer, As<DescriptorSetCommand>(header).desc);
+      break;
+    case CommandType::kRootDescriptor:
+      nri.CmdSetRootDescriptor(buffer, As<RootDescriptorCommand>(header).desc);
+      break;
+    case CommandType::kRootConstants: {
+      const auto& command = As<RootConstantsCommand>(header);
+      nri::SetRootConstantsDesc desc = command.desc;
+      desc.data = Trailing<u8>(command);
+      nri.CmdSetRootConstants(buffer, desc);
+      break;
+    }
+    case CommandType::kPipeline:
+      nri.CmdSetPipeline(buffer, *As<PipelineCommand>(header).pipeline);
+      break;
+    case CommandType::kViewport:
+      nri.CmdSetViewports(buffer, &As<ViewportCommand>(header).viewport, 1);
+      break;
+    case CommandType::kScissor:
+      nri.CmdSetScissors(buffer, &As<ScissorCommand>(header).rect, 1);
+      break;
+    case CommandType::kStencilReference: {
+      const u8 reference = As<StencilReferenceCommand>(header).reference;
+      nri.CmdSetStencilReference(buffer, reference, reference);
+      break;
+    }
+    case CommandType::kBlendConstants:
+      nri.CmdSetBlendConstants(buffer, As<BlendConstantsCommand>(header).color);
+      break;
+    case CommandType::kVertexBuffers: {
+      const auto& command = As<VertexBuffersCommand>(header);
+      nri.CmdSetVertexBuffers(buffer, command.first, Trailing<nri::VertexBufferDesc>(command),
+                              header.count);
+      break;
+    }
+    case CommandType::kIndexBuffer: {
+      const auto& command = As<IndexBufferCommand>(header);
+      nri.CmdSetIndexBuffer(buffer, *command.buffer, command.offset, command.type);
+      break;
+    }
+    case CommandType::kDraw:
+      nri.CmdDraw(buffer, As<DrawCommand>(header).draw);
+      break;
+    case CommandType::kDrawIndexed:
+      nri.CmdDrawIndexed(buffer, As<DrawIndexedCommand>(header).draw);
+      break;
+    case CommandType::kClear: {
+      const auto& command = As<ClearCommand>(header);
+      const auto* clears = Trailing<nri::ClearAttachmentDesc>(command);
+      const auto* rects = reinterpret_cast<const nri::Rect*>(clears + header.count);
+      nri.CmdClearAttachments(buffer, clears, header.count,
+                              command.rect_count != 0 ? rects : nullptr, command.rect_count);
+      break;
+    }
+    case CommandType::kBeginRendering: {
+      const auto& command = As<BeginRenderingCommand>(header);
+      nri::RenderingDesc pass = command.pass;
+      pass.colors = pass.colorNum != 0 ? Trailing<nri::AttachmentDesc>(command) : nullptr;
+      nri.CmdBeginRendering(buffer, pass);
+      break;
+    }
+    case CommandType::kEndRendering:
+      nri.CmdEndRendering(buffer);
+      break;
+    case CommandType::kBarrier: {
+      const auto& command = As<BarrierCommand>(header);
+      const auto* buffers = Trailing<nri::BufferBarrierDesc>(command);
+      nri::BarrierDesc barriers{};
+      barriers.buffers = buffers;
+      barriers.bufferNum = command.buffer_count;
+      barriers.textures =
+          reinterpret_cast<const nri::TextureBarrierDesc*>(buffers + command.buffer_count);
+      barriers.textureNum = command.texture_count;
+      nri.CmdBarrier(buffer, barriers);
+      break;
+    }
+    case CommandType::kCopyTexture: {
+      const auto& command = As<CopyTextureCommand>(header);
+      nri.CmdCopyTexture(buffer, *command.destination,
+                         command.has_destination_region ? &command.destination_region : nullptr,
+                         *command.source,
+                         command.has_source_region ? &command.source_region : nullptr);
+      break;
+    }
+    case CommandType::kCopyBuffer: {
+      const auto& command = As<CopyBufferCommand>(header);
+      nri.CmdCopyBuffer(buffer, *command.destination.buffer, command.destination.offset,
+                        *command.source.buffer, command.source.offset, command.size);
+      break;
+    }
+    case CommandType::kZeroBuffer: {
+      const auto& command = As<ZeroBufferCommand>(header);
+      nri.CmdZeroBuffer(buffer, *command.destination.buffer, command.destination.offset,
+                        command.size);
+      break;
+    }
+    case CommandType::kUploadTexture: {
+      const auto& command = As<UploadTextureCommand>(header);
+      nri.CmdUploadBufferToTexture(buffer, *command.destination, command.region, *command.source,
+                                   command.data);
+      break;
+    }
+    case CommandType::kBeginAnnotation:
+      nri.CmdBeginAnnotation(buffer, Trailing<char>(As<BeginAnnotationCommand>(header)),
+                             nri::BGRA_UNUSED);
+      break;
+    case CommandType::kEndAnnotation:
+      nri.CmdEndAnnotation(buffer);
+      break;
+    case CommandType::kResetQueries: {
+      const auto& command = As<ResetQueriesCommand>(header);
+      nri.CmdResetQueries(buffer, *command.pool, command.first, command.count);
+      break;
+    }
+    case CommandType::kBeginQuery: {
+      const auto& command = As<BeginQueryCommand>(header);
+      nri.CmdBeginQuery(buffer, *command.pool, command.index);
+      break;
+    }
+    case CommandType::kBeginNativeQuery: {
+      const auto& command = As<BeginNativeQueryCommand>(header);
+      command.begin(command.context, buffer, command.index);
+      break;
+    }
+    case CommandType::kEndQuery: {
+      const auto& command = As<EndQueryCommand>(header);
+      nri.CmdEndQuery(buffer, *command.pool, command.index);
+      break;
+    }
+    case CommandType::kCopyQueries: {
+      const auto& command = As<CopyQueriesCommand>(header);
+      nri.CmdCopyQueries(buffer, *command.pool, command.first, command.count,
+                         *command.destination.buffer, command.destination.offset);
+      break;
+    }
+  }
+  return true;
+}
+
+template <typename T>
+T* NewRecord(std::byte* memory, u32 size) {
+  static_assert(alignof(T) <= 8 && sizeof(T) % 8 == 0);
+  T* const record = ::new (memory) T;
+  record->header = {.type = T::kType, .count = 0, .size = size};
+  return record;
+}
+
+}  // namespace
+
+template <typename T>
+T* CommandList::Add(size_t extra) {
+  const u32 size = static_cast<u32>((sizeof(T) + extra + 7) & ~size_t{7});
+  if (record_.size() < size / sizeof(u64)) {
+    record_.resize(size / sizeof(u64));
+  }
+  return NewRecord<T>(reinterpret_cast<std::byte*>(record_.data()), size);
+}
+
+bool CommandList::Finish(const CommandHeader& header) {
+  return Execute(GetNRI(), *buffer_, header);
+}
 
 bool CommandList::Init(HostDevice& device, nri::Buffer& zero_buffer) {
   const NRIFunctions& nri = GetNRI();
@@ -65,7 +449,7 @@ bool CommandList::Begin(const nri::DescriptorPool& pool) {
 bool CommandList::End() {
   UnbindTargets();
   FlushBarriers();
-  return GetNRI().EndCommandBuffer(*buffer_) == nri::Result::SUCCESS;
+  return Finish(Add<EndListCommand>()->header);
 }
 
 void CommandList::SetTargets(const Attachment& color, const Attachment& depth) {
@@ -109,7 +493,7 @@ void CommandList::ClearColor(u32 target, const nri::Color32f& color) {
   clear.value.color.f = color;
   clear.planes = nri::PlaneBits::COLOR;
   clear.colorAttachmentIndex = static_cast<u8>(target);
-  GetNRI().CmdClearAttachments(*buffer_, &clear, 1, nullptr, 0);
+  AddClear({&clear, 1}, {});
 }
 
 void CommandList::ClearDepthStencil(std::optional<f32> depth, std::optional<u8> stencil) {
@@ -136,7 +520,7 @@ void CommandList::ClearDepthStencil(std::optional<f32> depth, std::optional<u8> 
   clear.planes = depth && stencil ? nri::PlaneBits::DEPTH | nri::PlaneBits::STENCIL
                  : depth          ? nri::PlaneBits::DEPTH
                                   : nri::PlaneBits::STENCIL;
-  GetNRI().CmdClearAttachments(*buffer_, &clear, 1, nullptr, 0);
+  AddClear({&clear, 1}, {});
 }
 
 void CommandList::ClearRects(std::span<const nri::ClearAttachmentDesc> clears,
@@ -146,9 +530,22 @@ void CommandList::ClearRects(std::span<const nri::ClearAttachmentDesc> clears,
   }
   OpenPass();
   if (pass_open_) {
-    GetNRI().CmdClearAttachments(*buffer_, clears.data(), static_cast<u32>(clears.size()),
-                                 rects.data(), static_cast<u32>(rects.size()));
+    for (size_t first = 0; first < rects.size(); first += kMaxRectsPerRecord) {
+      AddClear(clears, rects.subspan(first, std::min(rects.size() - first, kMaxRectsPerRecord)));
+    }
   }
+}
+
+void CommandList::AddClear(std::span<const nri::ClearAttachmentDesc> clears,
+                           std::span<const nri::Rect> rects) {
+  auto* command = Add<ClearCommand>(clears.size_bytes() + rects.size_bytes());
+  command->header.count = static_cast<u16>(clears.size());
+  command->rect_count = static_cast<u32>(rects.size());
+  auto* copies = WritableTrailing<nri::ClearAttachmentDesc>(command);
+  std::uninitialized_copy_n(clears.data(), clears.size(), copies);
+  std::uninitialized_copy_n(rects.data(), rects.size(),
+                            reinterpret_cast<nri::Rect*>(copies + clears.size()));
+  Finish(command->header);
 }
 
 void CommandList::Transition(nri::Texture* texture, nri::AccessLayoutStage& state,
@@ -207,41 +604,67 @@ void CommandList::CopyTexture(nri::Texture* destination, nri::Texture* source,
                               const nri::TextureRegionDesc* destination_region,
                               const nri::TextureRegionDesc* source_region) {
   ClosePassAndFlushBarriers();
-  GetNRI().CmdCopyTexture(*buffer_, *destination, destination_region, *source, source_region);
+  auto* command = Add<CopyTextureCommand>();
+  command->destination = destination;
+  command->source = source;
+  command->has_destination_region = destination_region != nullptr;
+  if (destination_region != nullptr) {
+    command->destination_region = *destination_region;
+  }
+  command->has_source_region = source_region != nullptr;
+  if (source_region != nullptr) {
+    command->source_region = *source_region;
+  }
+  Finish(command->header);
 }
 
 void CommandList::CopyBuffer(const BufferRef& destination, const BufferRef& source, u64 size) {
   ClosePassAndFlushBarriers();
-  GetNRI().CmdCopyBuffer(*buffer_, *destination.buffer, destination.offset, *source.buffer,
-                         source.offset, size);
+  auto* command = Add<CopyBufferCommand>();
+  command->destination = destination;
+  command->source = source;
+  command->size = size;
+  Finish(command->header);
 }
 
 void CommandList::ZeroBuffer(const BufferRef& destination, u64 size) {
   ClosePassAndFlushBarriers();
-  GetNRI().CmdZeroBuffer(*buffer_, *destination.buffer, destination.offset, size);
+  auto* command = Add<ZeroBufferCommand>();
+  command->destination = destination;
+  command->size = size;
+  Finish(command->header);
 }
 
 void CommandList::UploadTexture(nri::Texture* destination, const nri::TextureRegionDesc& region,
                                 nri::Buffer* source, const nri::TextureDataLayoutDesc& data) {
   ClosePassAndFlushBarriers();
-  GetNRI().CmdUploadBufferToTexture(*buffer_, *destination, region, *source, data);
+  auto* command = Add<UploadTextureCommand>();
+  command->destination = destination;
+  command->source = source;
+  command->region = region;
+  command->data = data;
+  Finish(command->header);
 }
 
 void CommandList::SetPipelineLayout(const nri::PipelineLayout& layout) {
   root_descriptors_ = {};
   root_addresses_ = {};
-  GetNRI().CmdSetPipelineLayout(*buffer_, nri::BindPoint::GRAPHICS, layout);
+  auto* command = Add<PipelineLayoutCommand>();
+  command->layout = &layout;
+  Finish(command->header);
 }
 
 void CommandList::SetDescriptorSet(u32 index, const nri::DescriptorSet* set) {
-  GetNRI().CmdSetDescriptorSet(*buffer_,
-                               {.setIndex = index, .descriptorSet = set, .bindPoint = {}});
+  auto* command = Add<DescriptorSetCommand>();
+  command->desc = {.setIndex = index, .descriptorSet = set, .bindPoint = {}};
+  Finish(command->header);
 }
 
 void CommandList::BindRootDescriptor(u32 index, nri::Descriptor* view, u32 offset) {
-  GetNRI().CmdSetRootDescriptor(
-      *buffer_,
-      {.rootDescriptorIndex = index, .descriptor = view, .offset = offset, .bindPoint = {}});
+  auto* command = Add<RootDescriptorCommand>();
+  command->desc = {
+      .rootDescriptorIndex = index, .descriptor = view, .offset = offset, .bindPoint = {}};
+  Finish(command->header);
 }
 
 void CommandList::SetRootConstants(u32 index, const void* data, u32 size, u32 offset) {
@@ -255,9 +678,11 @@ void CommandList::SetRootConstants(u32 index, const void* data, u32 size, u32 of
       std::memcpy(&bound, data, sizeof(u64));
     }
   }
-  GetNRI().CmdSetRootConstants(
-      *buffer_,
-      {.rootConstantIndex = index, .data = data, .size = size, .offset = offset, .bindPoint = {}});
+  auto* command = Add<RootConstantsCommand>(size);
+  command->desc = {
+      .rootConstantIndex = index, .data = nullptr, .size = size, .offset = offset, .bindPoint = {}};
+  std::memcpy(WritableTrailing<u8>(command), data, size);
+  Finish(command->header);
 }
 
 void CommandList::SetPipeline(const nri::Pipeline& pipeline) {
@@ -271,7 +696,9 @@ void CommandList::SetPipeline(const nri::Pipeline& pipeline) {
     blend_constants_.reset();
     vertex_buffers_ = {};
   }
-  GetNRI().CmdSetPipeline(*buffer_, pipeline);
+  auto* command = Add<PipelineCommand>();
+  command->pipeline = &pipeline;
+  Finish(command->header);
 }
 
 void CommandList::SetViewport(const nri::Viewport& viewport) {
@@ -282,9 +709,10 @@ void CommandList::SetViewport(const nri::Viewport& viewport) {
   }
   viewport_ = viewport;
   ++bind_count_;
-  nri::Viewport adjusted = viewport;
-  adjusted.originBottomLeft = vulkan_;
-  GetNRI().CmdSetViewports(*buffer_, &adjusted, 1);
+  auto* command = Add<ViewportCommand>();
+  command->viewport = viewport;
+  command->viewport.originBottomLeft = vulkan_;
+  Finish(command->header);
 }
 
 void CommandList::SetScissor(const nri::Rect& rect) {
@@ -294,7 +722,9 @@ void CommandList::SetScissor(const nri::Rect& rect) {
   }
   scissor_ = rect;
   ++bind_count_;
-  GetNRI().CmdSetScissors(*buffer_, &rect, 1);
+  auto* command = Add<ScissorCommand>();
+  command->rect = rect;
+  Finish(command->header);
 }
 
 void CommandList::SetFullViewport(u32 width, u32 height) {
@@ -317,7 +747,9 @@ void CommandList::SetStencilReference(u8 reference) {
   }
   stencil_reference_ = reference;
   ++bind_count_;
-  GetNRI().CmdSetStencilReference(*buffer_, reference, reference);
+  auto* command = Add<StencilReferenceCommand>();
+  command->reference = reference;
+  Finish(command->header);
 }
 
 void CommandList::SetBlendConstants(const nri::Color32f& color) {
@@ -327,7 +759,9 @@ void CommandList::SetBlendConstants(const nri::Color32f& color) {
   }
   blend_constants_ = color;
   ++bind_count_;
-  GetNRI().CmdSetBlendConstants(*buffer_, color);
+  auto* command = Add<BlendConstantsCommand>();
+  command->color = color;
+  Finish(command->header);
 }
 
 void CommandList::SetVertexBuffers(u32 first, std::span<const nri::VertexBufferDesc> views) {
@@ -344,18 +778,19 @@ void CommandList::SetVertexBuffers(u32 first, std::span<const nri::VertexBufferD
   if (!changed) {
     return;
   }
-  if (!vulkan_) {
-    GetNRI().CmdSetVertexBuffers(*buffer_, first, views.data(), count);
-    return;
-  }
-  std::array<nri::VertexBufferDesc, kMaxVertexStreams> bound{};
-  for (u32 i = 0; i < count; ++i) {
-    bound[i] = views[i];
-    if (bound[i].buffer == nullptr) {
-      bound[i] = {.buffer = zero_buffer_, .offset = {}, .stride = {}};
+  auto* command = Add<VertexBuffersCommand>(count * sizeof(nri::VertexBufferDesc));
+  command->header.count = static_cast<u16>(count);
+  command->first = first;
+  auto* copies = WritableTrailing<nri::VertexBufferDesc>(command);
+  std::uninitialized_copy_n(views.data(), count, copies);
+  if (vulkan_) {
+    for (u32 i = 0; i < count; ++i) {
+      if (copies[i].buffer == nullptr) {
+        copies[i] = {.buffer = zero_buffer_, .offset = {}, .stride = {}};
+      }
     }
   }
-  GetNRI().CmdSetVertexBuffers(*buffer_, first, bound.data(), count);
+  Finish(command->header);
 }
 
 void CommandList::SetIndexBuffer(const BufferRef& indices, nri::IndexType type) {
@@ -364,20 +799,28 @@ void CommandList::SetIndexBuffer(const BufferRef& indices, nri::IndexType type) 
   }
   index_buffer_ = indices;
   index_type_ = type;
-  GetNRI().CmdSetIndexBuffer(*buffer_, *indices.buffer, indices.offset, type);
+  auto* command = Add<IndexBufferCommand>();
+  command->buffer = indices.buffer;
+  command->offset = indices.offset;
+  command->type = type;
+  Finish(command->header);
 }
 
 void CommandList::Draw(const nri::DrawDesc& draw) {
   OpenPass();
   if (pass_open_) {
-    GetNRI().CmdDraw(*buffer_, draw);
+    auto* command = Add<DrawCommand>();
+    command->draw = draw;
+    Finish(command->header);
   }
 }
 
 void CommandList::DrawIndexed(const nri::DrawIndexedDesc& draw) {
   OpenPass();
   if (pass_open_) {
-    GetNRI().CmdDrawIndexed(*buffer_, draw);
+    auto* command = Add<DrawIndexedCommand>();
+    command->draw = draw;
+    Finish(command->header);
   }
 }
 
@@ -387,26 +830,58 @@ bool CommandList::BeginPass() {
 }
 
 void CommandList::BeginEvent(const char* name) {
-  GetNRI().CmdBeginAnnotation(*buffer_, name, nri::BGRA_UNUSED);
+  const size_t length = std::min(std::strlen(name), kMaxNameBytes - 1);
+  auto* command = Add<BeginAnnotationCommand>(length + 1);
+  char* const copy = WritableTrailing<char>(command);
+  std::memcpy(copy, name, length);
+  copy[length] = '\0';
+  Finish(command->header);
 }
 
 void CommandList::EndEvent() {
-  GetNRI().CmdEndAnnotation(*buffer_);
+  Finish(Add<EndAnnotationCommand>()->header);
 }
 
 void CommandList::ResetQueries(nri::QueryPool& pool, u32 first, u32 count) {
   ClosePassAndFlushBarriers();
-  GetNRI().CmdResetQueries(*buffer_, pool, first, count);
+  auto* command = Add<ResetQueriesCommand>();
+  command->pool = &pool;
+  command->first = first;
+  command->count = count;
+  Finish(command->header);
+}
+
+void CommandList::BeginQuery(nri::QueryPool& pool, u32 index) {
+  auto* command = Add<BeginQueryCommand>();
+  command->pool = &pool;
+  command->index = index;
+  Finish(command->header);
+}
+
+void CommandList::BeginNativeQuery(NativeQueryBegin begin, const void* context, u32 index) {
+  auto* command = Add<BeginNativeQueryCommand>();
+  command->begin = begin;
+  command->context = context;
+  command->index = index;
+  Finish(command->header);
 }
 
 void CommandList::EndQuery(nri::QueryPool& pool, u32 index) {
-  GetNRI().CmdEndQuery(*buffer_, pool, index);
+  auto* command = Add<EndQueryCommand>();
+  command->pool = &pool;
+  command->index = index;
+  Finish(command->header);
 }
 
 void CommandList::CopyQueries(const nri::QueryPool& pool, u32 first, u32 count,
                               const BufferRef& destination) {
   ClosePassAndFlushBarriers();
-  GetNRI().CmdCopyQueries(*buffer_, pool, first, count, *destination.buffer, destination.offset);
+  auto* command = Add<CopyQueriesCommand>();
+  command->pool = &pool;
+  command->first = first;
+  command->count = count;
+  command->destination = destination;
+  Finish(command->header);
 }
 
 bool CommandList::IsContentUndefined(const Attachment& target) const {
@@ -471,7 +946,11 @@ void CommandList::OpenPass() {
   clear_depth_.reset();
   clear_stencil_.reset();
   FlushBarriers();
-  GetNRI().CmdBeginRendering(*buffer_, pass);
+  auto* command = Add<BeginRenderingCommand>(pass.colorNum * sizeof(nri::AttachmentDesc));
+  command->pass = pass;
+  std::uninitialized_copy_n(colors.data(), pass.colorNum,
+                            WritableTrailing<nri::AttachmentDesc>(command));
+  Finish(command->header);
   pass_open_ = true;
 }
 
@@ -479,7 +958,7 @@ void CommandList::ClosePass() {
   if (!pass_open_) {
     return;
   }
-  GetNRI().CmdEndRendering(*buffer_);
+  Finish(Add<EndRenderingCommand>()->header);
   pass_open_ = false;
   ++bind_count_;
 }
@@ -497,12 +976,16 @@ void CommandList::FlushBarriers() {
   if (texture_barriers_.empty() && buffer_barriers_.empty()) {
     return;
   }
-  nri::BarrierDesc barriers{};
-  barriers.buffers = buffer_barriers_.data();
-  barriers.bufferNum = static_cast<u32>(buffer_barriers_.size());
-  barriers.textures = texture_barriers_.data();
-  barriers.textureNum = static_cast<u32>(texture_barriers_.size());
-  GetNRI().CmdBarrier(*buffer_, barriers);
+  auto* command = Add<BarrierCommand>(buffer_barriers_.size() * sizeof(nri::BufferBarrierDesc) +
+                                      texture_barriers_.size() * sizeof(nri::TextureBarrierDesc));
+  command->buffer_count = static_cast<u32>(buffer_barriers_.size());
+  command->texture_count = static_cast<u32>(texture_barriers_.size());
+  auto* buffers = WritableTrailing<nri::BufferBarrierDesc>(command);
+  std::uninitialized_copy_n(buffer_barriers_.data(), buffer_barriers_.size(), buffers);
+  std::uninitialized_copy_n(
+      texture_barriers_.data(), texture_barriers_.size(),
+      reinterpret_cast<nri::TextureBarrierDesc*>(buffers + buffer_barriers_.size()));
+  Finish(command->header);
   texture_barriers_.clear();
   buffer_barriers_.clear();
 }

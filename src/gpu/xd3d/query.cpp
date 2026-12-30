@@ -283,11 +283,10 @@ class OcclusionQueries : public NonCopyable {
   void Begin(CommandList& list, u32 index) const {
     list.ResetQueries(*pool_, index, 1);
     if (vulkan_pool_ == VK_NULL_HANDLE) {
-      GetNRI().CmdBeginQuery(*list.Buffer(), *pool_, index);
+      list.BeginQuery(*pool_, index);
       return;
     }
-    begin_query_(static_cast<VkCommandBuffer>(GetNRI().GetCommandBufferNativeObject(list.Buffer())),
-                 vulkan_pool_, index, control_);
+    list.BeginNativeQuery(&BeginVulkanQuery, this, index);
   }
 
   void End(CommandList& list, u32 index) const { list.EndQuery(*pool_, index); }
@@ -298,6 +297,13 @@ class OcclusionQueries : public NonCopyable {
 
  private:
   static constexpr const char* kName = "occlusion queries";
+
+  static void BeginVulkanQuery(const void* context, nri::CommandBuffer& buffer, u32 index) {
+    const auto& queries = *static_cast<const OcclusionQueries*>(context);
+    queries.begin_query_(
+        static_cast<VkCommandBuffer>(GetNRI().GetCommandBufferNativeObject(&buffer)),
+        queries.vulkan_pool_, index, queries.control_);
+  }
 
   bool InitVulkan(HostDevice& host) {
     const NRIFunctions& nri = GetNRI();
