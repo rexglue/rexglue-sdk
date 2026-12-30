@@ -144,8 +144,8 @@ class CommandStream : public NonCopyable {
   }
   // Writer.
   void Submit(nri::Queue& queue, nri::Fence& fence, nri::CommandBuffer& buffer, u64 value);
-  // Writer, once per frame.
-  void PlotFrame();
+  // Writer, once per frame. Returns the waits for room since the last call.
+  u32 TakeFullWaits();
 
   // From the thread that submitted the list of the value, or skipped it.
   void SetSubmitted(u64 value, bool succeeded);
@@ -204,6 +204,9 @@ class CommandList : public NonCopyable {
  public:
   [[nodiscard]] bool Init(HostDevice& device, nri::Buffer& zero_buffer,
                           CommandStream* stream = nullptr);
+
+  // Only with no record of the list left in the stream. The list calls NRI from then on.
+  void UseDirectCalls() { stream_ = nullptr; }
 
   [[nodiscard]] bool Begin(const nri::DescriptorPool& pool);
   [[nodiscard]] bool End();

@@ -148,7 +148,7 @@ Result<void> XD3DGraphicsDriver::Init(IInterfaceFactory& factory) {
   REX_TRY_VOID(impl.host.Create(
       api, d3d12 ? d3d12_settings_.adapter.Get() : vulkan_settings_.device.Get(),
       d3d12 ? d3d12_settings_.debug.Get() : vulkan_settings_.validation.Get(), nullptr));
-  Result<void> frames = impl.frames.Create(impl.host, true);
+  Result<void> frames = impl.frames.Create(impl.host, settings_.command_thread.Get());
   if (!frames) {
     impl.frames.Destroy();
     impl.host.Destroy();

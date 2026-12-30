@@ -179,3 +179,4 @@ The renderer reads the memory of a texture or a buffer again when the game unloc
 | `more than one module provides an XD3D renderer` | Register only one module that lists `rex::gpu::xd3d::RenderDevice`. |
 | `Direct3D function ... was called and the project lists no address for it in [shim]` in the log | Add the address of the function to `[shim]`. |
 | `The XD3D renderer did not stop` in the log | A thread of the game did not end when the game was unloaded. Restart the program before you load another game. |
+| `The command thread of the XD3D renderer did not end` in the log | The graphics driver did not return from a call. Restart the program before you load another game. |

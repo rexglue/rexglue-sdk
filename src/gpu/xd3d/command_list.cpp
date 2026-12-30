@@ -17,6 +17,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <utility>
 
 #include <rex/assert.h>
 #include <rex/logging/log_category.h>
@@ -32,6 +33,8 @@ namespace rex::gpu::xd3d {
 namespace {
 
 constexpr std::chrono::seconds kStopTimeout{5};
+// The guest threads run on logical processors 0 to 5.
+constexpr u64 kGuestProcessors = 0x3F;
 constexpr size_t kMaxNameBytes = 1024;
 constexpr size_t kMaxRectsPerRecord = 1024;
 
@@ -434,7 +437,14 @@ CommandStream::~CommandStream() {
 bool CommandStream::Start(HostDevice& device) {
   device_ = &device;
   thread_ = rex::platform::Thread::Create({}, [this] { Run(); });
-  return thread_ != nullptr;
+  if (thread_ == nullptr) {
+    return false;
+  }
+  const u64 others = thread_->GetAffinityMask() & ~kGuestProcessors;
+  if (others != 0) {
+    thread_->SetAffinityMask(others);
+  }
+  return true;
 }
 
 void CommandStream::Stop() {
@@ -567,13 +577,13 @@ void CommandStream::Submit(nri::Queue& queue, nri::Fence& fence, nri::CommandBuf
   Wake();
 }
 
-void CommandStream::PlotFrame() {
+u32 CommandStream::TakeFullWaits() {
   REX_PROFILE_PLOT("gpu/xd3d/command_wakes", wakes_);
   REX_PROFILE_PLOT("gpu/xd3d/command_full_waits", full_waits_);
   REX_PROFILE_PLOT("gpu/xd3d/command_submit_waits",
                    submit_waits_.exchange(0, std::memory_order_relaxed));
   wakes_ = 0;
-  full_waits_ = 0;
+  return std::exchange(full_waits_, 0);
 }
 
 void CommandStream::SetSubmitted(u64 value, bool succeeded) {

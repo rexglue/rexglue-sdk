@@ -1102,6 +1102,11 @@ class XD3DSettings : public SettingOwner {
               "Host graphics API of the XD3D renderer. The default is Direct3D 12 on "
               "Windows and Vulkan on other systems",
               Allowed("any", "d3d12", "vulkan"), kInitOnly);
+  REX_SETTING(std::string, command_thread, "auto",
+              "Use of a second thread for the graphics API calls of the XD3D renderer, which is "
+              "auto, on or off. With auto, the renderer uses the thread when the system has more "
+              "than six logical processors",
+              Allowed("auto", "on", "off"), kInitOnly);
   REX_SETTING(std::string, render_size, "title",
               "Size at which the XD3D renderer draws a frame, which is title, auto or a size such "
               "as 1920x1080. title is the frame size of the title, and auto is the size of the "

@@ -20,6 +20,7 @@
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
 #include <rex/platform/perf.h>
+#include <rex/platform/thread.h>
 
 #include "gpu/xd3d/host_device.h"
 
@@ -32,6 +33,10 @@ constexpr u64 kZeroBufferSize = 4096;
 constexpr u64 kConstantViewSize = 256;
 // A command thread that submits nothing for this long hangs in the driver.
 constexpr std::chrono::seconds kSubmitTimeout{5};
+// The most logical processors with which auto starts no command thread.
+constexpr u32 kMaxProcessorsWithoutCommandThread = 6;
+// The frames in a row with a full stream after which auto changes to direct calls.
+constexpr u32 kFullStreamFramesBeforeDirectCalls = 60;
 
 }  // namespace
 
@@ -39,11 +44,14 @@ FrameRing::~FrameRing() {
   Destroy();
 }
 
-Result<void> FrameRing::Create(HostDevice& device, bool command_thread) {
+Result<void> FrameRing::Create(HostDevice& device, std::string_view command_thread) {
   device_ = &device;
   submitted_value_ = 0;
   frame_index_ = 0;
   keep_stream_ = false;
+  may_use_direct_calls_ = command_thread == "auto";
+  direct_ = false;
+  waiting_frames_ = 0;
   const NRIFunctions& nri = GetNRI();
 
   zero_buffer_ = device.CreateBuffer({.size = kZeroBufferSize,
@@ -66,7 +74,9 @@ Result<void> FrameRing::Create(HostDevice& device, bool command_thread) {
   if (fence_ == nullptr) {
     return Err(ErrorCategory::kRuntime, "creating the frame fence failed");
   }
-  if (command_thread) {
+  if (command_thread == "on" ||
+      (command_thread == "auto" &&
+       rex::platform::GetLogicalProcessorCount() > kMaxProcessorsWithoutCommandThread)) {
     stream_ = std::make_unique<CommandStream>();
     if (!stream_->Start(device)) {
       return Err(ErrorCategory::kRuntime, "creating the command thread failed");
@@ -135,7 +145,7 @@ CommandList* FrameRing::GetList() {
   Frame& frame = frames_[frame_index_];
   if (frame.used == frame.lists.size()) {
     auto list = std::make_unique<CommandList>();
-    if (!list->Init(*device_, *zero_buffer_, stream_.get())) {
+    if (!list->Init(*device_, *zero_buffer_, direct_ ? nullptr : stream_.get())) {
       REXGPU_ERROR("Creating a command list failed");
       return nullptr;
     }
@@ -160,7 +170,7 @@ u64 FrameRing::Submit(const nri::FenceSubmitDesc* wait, const nri::FenceSubmitDe
   REX_PROFILE_SCOPE("FrameRing::Submit");
   CommandList* list = std::exchange(open_, nullptr);
   const bool lost = device_->IsLost();
-  if (stream_ != nullptr) {
+  if (UsesStream()) {
     REX_ASSERT(wait == nullptr && signal == nullptr);
     // No End on a lost device, on which an attachment can point into a destroyed texture. The
     // submit is queued all the same, and its value covers the records of the list.
@@ -203,6 +213,10 @@ u64 FrameRing::Submit(const nri::FenceSubmitDesc* wait, const nri::FenceSubmitDe
   }
   submitted_value_ = value;
   frames_[frame_index_].value = value;
+  if (stream_ != nullptr) {
+    // After the change to direct calls, a wait for the value still asks the stream.
+    stream_->SetSubmitted(value, true);
+  }
   return value;
 }
 
@@ -228,9 +242,28 @@ void FrameRing::AdvanceFrame() {
   frame.used = 0;
   frame.chunk = 0;
   frame.offset = 0;
-  if (stream_ != nullptr) {
-    stream_->PlotFrame();
+  if (UsesStream()) {
+    waiting_frames_ = stream_->TakeFullWaits() != 0 ? waiting_frames_ + 1 : 0;
+    if (may_use_direct_calls_ && waiting_frames_ >= kFullStreamFramesBeforeDirectCalls) {
+      UseDirectCalls();
+    }
   }
+}
+
+void FrameRing::UseDirectCalls() {
+  // No list is open, and after the last submit the thread has no record left.
+  if (!stream_->WaitForSubmit(submitted_value_)) {
+    return;
+  }
+  direct_ = true;
+  for (Frame& frame : frames_) {
+    for (auto& list : frame.lists) {
+      list->UseDirectCalls();
+    }
+  }
+  REXGPU_WARN(
+      "The command thread of the XD3D renderer does not keep up. The render thread makes the "
+      "graphics API calls until the program restarts");
 }
 
 bool FrameRing::WaitForValue(u64 value) {

@@ -13,6 +13,7 @@
 #include "object_app.h"
 
 #include <catch2/benchmark/catch_benchmark.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -169,8 +170,11 @@ class DeviceProvider final : public rex::Module {
 
 class RendererApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
  public:
-  RendererApp(xd3d::RenderDevice& device, Presenter presenter)
-      : ObjectApp("xd3d_renderer_test"), presenter_(presenter), provider_(device, presenter) {
+  RendererApp(xd3d::RenderDevice& device, Presenter presenter, std::string_view command_thread)
+      : ObjectApp("xd3d_renderer_test"),
+        presenter_(presenter),
+        command_thread_(command_thread),
+        provider_(device, presenter) {
     rex::test::ReleaseTestMemory();
     rex::test::ResetTitlePaths();
   }
@@ -195,6 +199,8 @@ class RendererApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
                                                 (folder_.path / "cache").string()));
     REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "gpu.xd3d.host_api",
                                   kD3D12 ? "d3d12" : "vulkan"));
+    REX_TRY_VOID(
+        settings.SetText(rex::SettingLayer::kTitle, "gpu.xd3d.command_thread", command_thread_));
     if (kD3D12) {
       REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "gpu.d3d12.adapter", "-2"));
     }
@@ -204,6 +210,7 @@ class RendererApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
 
  private:
   Presenter presenter_;
+  std::string command_thread_;
   rex::test::TempFolder folder_{"rex_xd3d_"};
   DeviceProvider provider_;
 };
@@ -800,8 +807,10 @@ struct VulkanRequirement : rex::test::VulkanTestDevice {};
 
 class XD3DRendererFixture {
  public:
-  explicit XD3DRendererFixture(xd3d::RenderDevice& device, Presenter presenter = Presenter::kSDK)
-      : device_(device), app_(device, presenter) {
+  // The command thread is on unless a test compares it with direct calls, on any processor count.
+  explicit XD3DRendererFixture(xd3d::RenderDevice& device, Presenter presenter = Presenter::kSDK,
+                               std::string_view command_thread = "on")
+      : device_(device), app_(device, presenter, command_thread) {
     if constexpr (!kD3D12) {
       const VulkanRequirement vulkan;
     }
@@ -2147,6 +2156,103 @@ REX_TEST_CASE("the XD3D renderer starts without a window and stops", "[gpu]") {
   renderer.RequireAttach(library);
   CHECK(device.IsVulkan() == !kD3D12);
   CHECK(device.GetPresentManager().GetOutputSize() == xd3d::Size{});
+}
+
+REX_TEST_CASE("the XD3D renderer draws the same pixels with and without the command thread",
+              "[gpu]") {
+  const std::string_view command_thread = GENERATE("on", "off");
+  CAPTURE(command_thread);
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device, Presenter::kSDK, command_thread);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter counter(device);
+  const rex::u32 surface = CreateSurfaceAt(device, 0, kWidth, kHeight);
+
+  // Uploads and resolves between draws.
+  ClearSurface(device, surface, kRedClear);
+  CHECK(counter.CountResolved(surface, kRed, kWidth, kHeight) == kTargetPixels);
+  const rex::u32 filled = CreateFilledTexture(device, kColorFormat, 0xFF);
+  CHECK(counter.Count(filled, {1.0f, 1.0f, 1.0f, 1.0f}, kWidth, kHeight) == kTargetPixels);
+  ClearSurface(device, surface, kGreenClear);
+  CHECK(counter.CountResolved(surface, kGreen, kWidth, kHeight) == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D query counts over a submit, with and without the command thread", "[gpu]") {
+  const std::string_view command_thread = GENERATE("on", "off");
+  CAPTURE(command_thread);
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device, Presenter::kSDK, command_thread);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  CHECK(CountPixels(device, [&device] {
+          CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+          device.GetPresentManager().Swap(0, 0);
+          CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+        }) == 2 * kTargetPixels);
+}
+
+REX_TEST_CASE("many XD3D command lists in one frame finish in order", "[gpu]") {
+  constexpr rex::u32 kEventType = 8;
+  constexpr rex::u32 kEnd = 1;
+  constexpr int kLists = 16;
+  const std::string_view command_thread = GENERATE("on", "off");
+  CAPTURE(command_thread);
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device, Presenter::kSDK, command_thread);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  BindTarget(device);
+  const rex::Result<rex::u32> query =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(query);
+  const rex::u32 data = *query + 0x100;
+  device.GetMemory().GetView().TranslateVirtual<rex::be_u32*>(*query)[1] = kEventType;
+  xd3d::QueryManager& queries = device.GetQueryManager();
+
+  // Each poll of an open event query submits the list.
+  for (int i = 0; i < kLists; ++i) {
+    device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFF00FF00, 1.0, 0, 0);
+    queries.Issue(*query, kEnd);
+    queries.GetData(*query, data, 4, 0);
+  }
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  rex::i32 pending = 1;
+  while (pending != 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(1ms);
+    pending = queries.GetData(*query, data, 4, 0);
+  }
+  CHECK(pending == 0);
+}
+
+REX_TEST_CASE("an XD3D renderer detaches during a present with the command thread", "[gpu]") {
+  const TestWindow window;
+  if (window.Get().type == rex::NativeWindow::Type::kNone) {
+    SKIP("no window is available");
+  }
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device, Presenter::kTest);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  device.GetPresentManager().SetPresentationInterval(kImmediate);
+  BindTarget(device);
+  rex::gpu::IGraphicsDriver* driver = renderer.GetDriver();
+  if (!driver->SetSurface(window.Get())) {
+    SKIP("the graphics adapter cannot present to a window");
+  }
+  driver->ResizeSurface(TestWindow::kSize, TestWindow::kSize);
+  ClearAndSwap(device);
+  REQUIRE(driver->BeginPresent());
+  renderer.Detach();
+  driver->EndPresent();
+
+  renderer.RequireAttach(library);
+  device.GetPresentManager().SetPresentationInterval(kImmediate);
+  BindTarget(device);
+  ClearAndSwap(device);
+  CHECK(driver->BeginPresent());
+  driver->EndPresent();
 }
 
 REX_TEST_CASE("attaching a title without the XD3D offsets fails with their names", "[gpu]") {

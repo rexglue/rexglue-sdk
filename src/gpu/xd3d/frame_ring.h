@@ -15,6 +15,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <vector>
 
 #include <rex/result.h>
@@ -43,8 +44,9 @@ class FrameRing : public NonCopyable {
   FrameRing() = default;
   ~FrameRing();
 
-  // With a command thread, another thread makes the NRI calls of the lists and submits them.
-  [[nodiscard]] Result<void> Create(HostDevice& device, bool command_thread = false);
+  // command_thread takes the values of gpu.xd3d.command_thread. With a command thread, another
+  // thread makes the NRI calls of the lists and submits them.
+  [[nodiscard]] Result<void> Create(HostDevice& device, std::string_view command_thread = "off");
   // Ends the command thread after its published records.
   void StopThread();
   // Ends the command thread and leaks its stream, to which a stopped thread of the title can still
@@ -112,6 +114,8 @@ class FrameRing : public NonCopyable {
   bool WaitForValue(u64 value);
   void Free(DeferredResources& deferred);
   static void Leak(DeferredResources& deferred);
+  bool UsesStream() const { return stream_ != nullptr && !direct_; }
+  void UseDirectCalls();
 
   HostDevice* device_ = nullptr;
   NRIPtr<nri::Fence> fence_;
@@ -119,6 +123,10 @@ class FrameRing : public NonCopyable {
   // Before the frames, whose lists write to it.
   std::unique_ptr<CommandStream> stream_;
   bool keep_stream_ = false;
+  // A lasting change to direct calls, for a command thread that does not keep up.
+  bool may_use_direct_calls_ = false;
+  bool direct_ = false;
+  u32 waiting_frames_ = 0;  // the frames in a row in which the stream was full
   std::array<Frame, kFrameCount> frames_;
   u32 frame_index_ = 0;
   CommandList* open_ = nullptr;
