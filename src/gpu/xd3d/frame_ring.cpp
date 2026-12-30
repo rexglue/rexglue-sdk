@@ -129,7 +129,11 @@ void FrameRing::AbandonThread() {
 }
 
 bool FrameRing::WaitForSubmit(u64 value) const {
-  return stream_ == nullptr || (stream_->WaitForSubmit(value) && stream_->IsSuccessful(value));
+  if (stream_ == nullptr) {
+    return true;
+  }
+  SubmitProgress& progress = stream_->GetSubmitProgress();
+  return progress.WaitForSubmit(value) && progress.IsSuccessful(value);
 }
 
 CommandList* FrameRing::GetList() {
@@ -215,7 +219,7 @@ u64 FrameRing::Submit(const nri::FenceSubmitDesc* wait, const nri::FenceSubmitDe
   frames_[frame_index_].value = value;
   if (stream_ != nullptr) {
     // After the change to direct calls, a wait for the value still asks the stream.
-    stream_->SetSubmitted(value, true);
+    stream_->GetSubmitProgress().SetSubmitted(value, true);
   }
   return value;
 }
@@ -252,7 +256,7 @@ void FrameRing::AdvanceFrame() {
 
 void FrameRing::UseDirectCalls() {
   // No list is open, and after the last submit the thread has no record left.
-  if (!stream_->WaitForSubmit(submitted_value_)) {
+  if (!stream_->GetSubmitProgress().WaitForSubmit(submitted_value_)) {
     return;
   }
   direct_ = true;
@@ -272,7 +276,7 @@ bool FrameRing::WaitForValue(u64 value) {
   }
   REX_PROFILE_SCOPE("FrameRing::WaitForValue");
   // Also on a lost device, on which the thread can still use the objects of the list.
-  if (stream_ != nullptr && !stream_->WaitForSubmit(value)) {
+  if (stream_ != nullptr && !stream_->GetSubmitProgress().WaitForSubmit(value)) {
     return false;
   }
   while (!device_->IsLost() && !IsComplete(value)) {
@@ -290,7 +294,8 @@ void FrameRing::WaitIdle() {
   if (device_ == nullptr) {
     return;
   }
-  if (stream_ != nullptr && !stream_->WaitForSubmit(submitted_value_, kSubmitTimeout)) {
+  if (stream_ != nullptr &&
+      !stream_->GetSubmitProgress().WaitForSubmit(submitted_value_, kSubmitTimeout)) {
     device_->CheckDeviceLost(nri::Result::DEVICE_LOST, "command thread wait");
     stream_->Stop();
   }

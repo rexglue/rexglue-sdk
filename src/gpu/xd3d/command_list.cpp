@@ -12,14 +12,11 @@
 #include "gpu/xd3d/command_list.h"
 
 #include <algorithm>
-#include <bit>
 #include <cstddef>
 #include <cstring>
 #include <memory>
 #include <new>
-#include <utility>
 
-#include <rex/assert.h>
 #include <rex/logging/log_category.h>
 #include <rex/module.h>
 #include <rex/platform/dynlib.h>
@@ -420,16 +417,6 @@ T* NewRecord(std::byte* memory, u32 size) {
 
 }  // namespace
 
-CommandStream::CommandStream(u64 ring_bytes)
-    : ring_bytes_(ring_bytes),
-      mask_(ring_bytes - 1),
-      publish_bytes_(ring_bytes / 128),
-      wake_bytes_(ring_bytes / 16),
-      memory_(std::make_unique<u64[]>(ring_bytes / sizeof(u64))),
-      ring_(reinterpret_cast<std::byte*>(memory_.get())) {
-  REX_ASSERT(std::has_single_bit(ring_bytes));
-}
-
 CommandStream::~CommandStream() {
   Stop();
 }
@@ -451,11 +438,7 @@ void CommandStream::Stop() {
   if (thread_ == nullptr) {
     return;
   }
-  stop_.store(true);
-  worker_waiting_.store(0);
-  worker_waiting_.notify_one();
-  writer_waiting_.store(0);
-  writer_waiting_.notify_one();
+  ring_.Stop();
   if (rex::platform::Wait(thread_.get(), false, kStopTimeout) ==
       rex::platform::WaitResult::kSuccess) {
     thread_.reset();
@@ -473,143 +456,26 @@ void CommandStream::Stop() {
     Abandon(library);
     Abandon(thread_);
   }
-  {
-    std::lock_guard lock(submit_mutex_);
-    ended_ = true;
-  }
-  submit_done_.notify_all();
-}
-
-std::byte* CommandStream::MakeRoom(u32 size) {
-  REX_ASSERT(size <= ring_bytes_);
-  if (stop_.load()) {
-    return Drop(size);
-  }
-  // A record does not cross the end of the ring. The padding before it gets room of its own, or a
-  // large record would need more than the ring.
-  if (const u64 offset = position_ & mask_; offset + size > ring_bytes_) {
-    const u32 padding = static_cast<u32>(ring_bytes_ - offset);
-    if (!WaitForRoom(padding)) {
-      return Drop(size);
-    }
-    ::new (ring_ + offset)
-        CommandHeader{.type = CommandType::kPadding, .count = 0, .size = padding};
-    position_ += padding;
-  }
-  if (!WaitForRoom(size)) {
-    return Drop(size);
-  }
-  // The records before this one are complete.
-  if (position_ + size - published_position_ > publish_bytes_) {
-    if (position_ - read_.load(std::memory_order_relaxed) >= wake_bytes_) {
-      Wake();
-    } else {
-      published_.store(position_, std::memory_order_release);
-      published_position_ = position_;
-    }
-  }
-  const u64 ring_end = (position_ | mask_) + 1;
-  limit_ = std::max(position_ + size, std::min({published_position_ + publish_bytes_,
-                                                read_cache_ + ring_bytes_, ring_end}));
-  std::byte* const memory = ring_ + (position_ & mask_);
-  position_ += size;
-  return memory;
-}
-
-bool CommandStream::WaitForRoom(u64 bytes) {
-  if (position_ + bytes - read_cache_ <= ring_bytes_) {
-    return true;
-  }
-  read_cache_ = read_.load(std::memory_order_acquire);
-  if (position_ + bytes - read_cache_ <= ring_bytes_) {
-    return true;
-  }
-  Wake();
-  ++full_waits_;
-  // More than the record needs, to wait less often.
-  const u64 target = std::max(bytes, wake_bytes_);
-  bool room = false;
-  while (!room && !stop_.load()) {
-    writer_waiting_.store(1);
-    read_cache_ = read_.load();
-    room = ring_bytes_ - (position_ - read_cache_) >= target;
-    if (!room && !stop_.load()) {
-      writer_waiting_.wait(1);
-    }
-  }
-  writer_waiting_.store(0, std::memory_order_relaxed);
-  return room;
-}
-
-std::byte* CommandStream::Drop(u32 size) {
-  // Every later record comes here too.
-  limit_ = position_;
-  if (dropped_.size() < size / sizeof(u64)) {
-    dropped_.resize(size / sizeof(u64));
-  }
-  return reinterpret_cast<std::byte*>(dropped_.data());
-}
-
-void CommandStream::Wake() {
-  // After a dropped record, no later one may run.
-  if (stop_.load()) {
-    return;
-  }
-  published_position_ = position_;
-  // On x86 the exchange is a locked instruction. It also writes out the upload memory, which comes
-  // before the submit on the other thread.
-  published_.exchange(position_);
-  if (worker_waiting_.load() != 0) {
-    worker_waiting_.store(0);
-    worker_waiting_.notify_one();
-    ++wakes_;
-  }
+  progress_.End();
 }
 
 void CommandStream::Submit(nri::Queue& queue, nri::Fence& fence, nri::CommandBuffer& buffer,
                            u64 value) {
   constexpr u32 kSize = sizeof(SubmitCommand);
-  auto* command = NewRecord<SubmitCommand>(Reserve(kSize), kSize);
+  auto* command = NewRecord<SubmitCommand>(ring_.Reserve(kSize), kSize);
   command->queue = &queue;
   command->fence = &fence;
   command->buffer = &buffer;
   command->value = value;
-  Wake();
+  ring_.Publish();
 }
 
 u32 CommandStream::TakeFullWaits() {
-  REX_PROFILE_PLOT("gpu/xd3d/command_wakes", wakes_);
-  REX_PROFILE_PLOT("gpu/xd3d/command_full_waits", full_waits_);
-  REX_PROFILE_PLOT("gpu/xd3d/command_submit_waits",
-                   submit_waits_.exchange(0, std::memory_order_relaxed));
-  wakes_ = 0;
-  return std::exchange(full_waits_, 0);
-}
-
-void CommandStream::SetSubmitted(u64 value, bool succeeded) {
-  {
-    std::lock_guard lock(submit_mutex_);
-    if (succeeded) {
-      succeeded_.store(value, std::memory_order_release);
-    }
-    submitted_.store(value, std::memory_order_release);
-  }
-  submit_done_.notify_all();
-}
-
-bool CommandStream::WaitForSubmit(u64 value, std::chrono::milliseconds limit) {
-  if (IsSubmitted(value)) {
-    return true;
-  }
-  submit_waits_.fetch_add(1, std::memory_order_relaxed);
-  std::unique_lock lock(submit_mutex_);
-  const auto done = [this, value] { return IsSubmitted(value) || ended_; };
-  if (limit == std::chrono::milliseconds::max()) {
-    submit_done_.wait(lock, done);
-  } else {
-    submit_done_.wait_for(lock, limit, done);
-  }
-  return IsSubmitted(value);
+  const u32 full_waits = ring_.TakeFullWaits();
+  REX_PROFILE_PLOT("gpu/xd3d/command_wakes", ring_.TakeWakes());
+  REX_PROFILE_PLOT("gpu/xd3d/command_full_waits", full_waits);
+  REX_PROFILE_PLOT("gpu/xd3d/command_submit_waits", progress_.TakeWaits());
+  return full_waits;
 }
 
 void CommandStream::Run() {
@@ -617,56 +483,22 @@ void CommandStream::Run() {
   REX_PROFILE_THREAD("xd3d commands");
   const NRIFunctions& nri = GetNRI();
   nri::CommandBuffer* buffer = nullptr;
-  u64 read = 0;
-  for (;;) {
-    // Before the position, which a writer publishes before it stops the thread.
-    const bool stopping = stop_.load();
-    const u64 end = published_.load(std::memory_order_acquire);
-    if (read == end) {
-      if (stopping) {
-        break;
-      }
-      worker_waiting_.store(1);
-      if (published_.load() == read && !stop_.load()) {
-        worker_waiting_.wait(1);
-      }
-      worker_waiting_.store(0, std::memory_order_relaxed);
-      continue;
+  ring_.Read([this, &nri, &buffer](const CommandHeader& header) {
+    // After a stop that did not end the thread, the device can be gone.
+    if (IsStuck()) {
+      return false;
     }
-    REX_PROFILE_SCOPE("CommandStream::Run");
-    u64 released = read;
-    while (read != end) {
-      // After a stop that did not end the thread, the device can be gone.
-      if (IsStuck()) {
-        return;
-      }
-      const auto& header = *reinterpret_cast<const CommandHeader*>(ring_ + (read & mask_));
-      if (header.type == CommandType::kList) {
-        buffer = As<ListCommand>(header).buffer;
-      } else if (header.type == CommandType::kSubmit) {
-        const auto& command = As<SubmitCommand>(header);
-        RunSubmit(*command.queue, *command.fence, *command.buffer, command.value);
-      } else if (header.type != CommandType::kPadding && !device_->IsLost() &&
-                 !Execute(nri, *buffer, header) && !IsStuck()) {
-        REXGPU_ERROR("Ending a command list failed");
-        device_->CheckDeviceLost(nri::Result::DEVICE_LOST, "command list end");
-      }
-      read += header.size;
-      if (read - released >= publish_bytes_) {
-        Release(read);
-        released = read;
-      }
+    if (header.type == CommandType::kList) {
+      buffer = As<ListCommand>(header).buffer;
+    } else if (header.type == CommandType::kSubmit) {
+      const auto& command = As<SubmitCommand>(header);
+      RunSubmit(*command.queue, *command.fence, *command.buffer, command.value);
+    } else if (!device_->IsLost() && !Execute(nri, *buffer, header) && !IsStuck()) {
+      REXGPU_ERROR("Ending a command list failed");
+      device_->CheckDeviceLost(nri::Result::DEVICE_LOST, "command list end");
     }
-    Release(read);
-  }
-}
-
-void CommandStream::Release(u64 read) {
-  read_.store(read);
-  if (writer_waiting_.load() != 0) {
-    writer_waiting_.store(0);
-    writer_waiting_.notify_one();
-  }
+    return true;
+  });
 }
 
 void CommandStream::RunSubmit(nri::Queue& queue, nri::Fence& fence, nri::CommandBuffer& buffer,
@@ -691,7 +523,7 @@ void CommandStream::RunSubmit(nri::Queue& queue, nri::Fence& fence, nri::Command
     }
   }
   // Also without a submit, so that no wait for it hangs.
-  SetSubmitted(value, succeeded);
+  progress_.SetSubmitted(value, succeeded);
 }
 
 template <typename T>
@@ -699,7 +531,7 @@ T* CommandList::Add(size_t extra) {
   const u32 size = static_cast<u32>((sizeof(T) + extra + 7) & ~size_t{7});
   std::byte* memory = nullptr;
   if (stream_ != nullptr) {
-    memory = stream_->Reserve(size);
+    memory = stream_->GetRing().Reserve(size);
   } else {
     if (record_.size() < size / sizeof(u64)) {
       record_.resize(size / sizeof(u64));
