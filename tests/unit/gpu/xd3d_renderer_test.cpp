@@ -242,6 +242,16 @@ std::vector<rex::u8> GetTitleShaderContainer(bool vertex) {
   return shader_test::Build(fixture).bytes;
 }
 
+// Past the values of the XD3D layout.
+constexpr rex::u32 kProjectIndexOffset = 2528;
+
+rex::xenos::ShaderBindingLayout MakeProjectLayout() {
+  rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeXD3DLayout();
+  layout.shared_constants.push_back(
+      {"g_ProjectTextureIndex", rex::xenos::SharedConstantType::kUint, kProjectIndexOffset, 0});
+  return layout;
+}
+
 class DrawShaders {
  public:
   DrawShaders() {
@@ -261,6 +271,7 @@ class DrawShaders {
     constexpr rex::u64 kLastFaceHash = 12;
     constexpr rex::u64 kIndexedVertexHash = 13;
     constexpr rex::u64 kConstantDepthVertexHash = 14;
+    constexpr rex::u64 kProjectTexelHash = 15;
     const rex::test::TempFolder work{"rex_xd3d_shaders_"};
     rexglue::cli::BuildInput input;
     input.layout = layout_;
@@ -316,6 +327,31 @@ float4 main() : SV_Target0
 {
     const float4 texel = g_Texture2DDescriptorHeap[TEXTURE_INDEX].Load(int3(0, ROW, LEVEL));
     if (!(CONDITION))
+    {
+        discard;
+    }
+    return float4(1, 1, 1, 1);
+}
+)";
+    // The index of the texture comes from the constant that the project added.
+    const std::string project_texel_text =
+        "Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);\n"
+        "#ifdef __spirv__\n"
+        "struct PushConstants { uint64_t vertex; uint64_t pixel; uint64_t shared_block; };\n"
+        "[[vk::push_constant]] ConstantBuffer<PushConstants> g_PushConstants;\n"
+        "#define TEXTURE_INDEX vk::RawBufferLoad<uint>(g_PushConstants.shared_block + " +
+        std::to_string(kProjectIndexOffset) +
+        ")\n"
+        "#else\n"
+        "cbuffer TextureIndexes : register(" +
+        layout_.shared_cbuffer_register + ") { uint TEXTURE_INDEX : packoffset(c" +
+        std::to_string(kProjectIndexOffset / 16) +
+        "); };\n"
+        "#endif\n"
+        R"(
+float4 main() : SV_Target0
+{
+    if (!(g_Texture2DDescriptorHeap[TEXTURE_INDEX].Load(int3(0, 0, 0)).z > 0.5))
     {
         discard;
     }
@@ -436,6 +472,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
          .name = "blue_texel",
          .type = ShaderContainerType::kPixel,
          .text = "#define ROW 0\n#define CONDITION texel.z > 0.5\n" + texel_text},
+        {.hash = kProjectTexelHash,
+         .name = "project_texel",
+         .type = ShaderContainerType::kPixel,
+         .text = project_texel_text},
         {.hash = kSecondRowTexelHash,
          .name = "second_row_texel",
          .type = ShaderContainerType::kPixel,
@@ -496,6 +536,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
          : shader.hash == kFullscreenVertexHash    ? fullscreen_vertex_
          : shader.hash == kPixelHash               ? pixel_
          : shader.hash == kBlueTexelHash           ? blue_texel_
+         : shader.hash == kProjectTexelHash        ? project_texel_
          : shader.hash == kSecondRowTexelHash      ? second_row_texel_
          : shader.hash == kSecondLevelTexelHash    ? second_level_texel_
          : shader.hash == kCopyTexelHash           ? copy_texel_
@@ -579,6 +620,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
   xd3d::ShaderBytecode GetBlueTexelShader() const {
     return {.d3d12 = blue_texel_.dxil, .vulkan = blue_texel_.spirv};
   }
+  /** Reads as GetBlueTexelShader does, with the texture index in g_ProjectTextureIndex. */
+  xd3d::ShaderBytecode GetProjectTexelShader() const {
+    return {.d3d12 = project_texel_.dxil, .vulkan = project_texel_.spirv};
+  }
   /** Copies the texels of the first texture of a full screen pass to a target of its size. */
   xd3d::ShaderBytecode GetCopyTexelShader() const {
     return {.d3d12 = copy_texel_.dxil, .vulkan = copy_texel_.spirv};
@@ -605,7 +650,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
   }
 
  private:
-  const rex::xenos::ShaderBindingLayout layout_ = rex::xenos::MakeXD3DLayout();
+  const rex::xenos::ShaderBindingLayout layout_ = MakeProjectLayout();
   std::vector<rex::xenos::ShaderLayoutConstant> constants_;
   std::vector<rex::xenos::ShaderVertexInput> inputs_;
   rex::u32 shared_constants_size_ = 0;
@@ -618,6 +663,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
   rexglue::cli::CompiledShader pixel_;
   rexglue::cli::CompiledShader negative_texel_;
   rexglue::cli::CompiledShader blue_texel_;
+  rexglue::cli::CompiledShader project_texel_;
   rexglue::cli::CompiledShader fullscreen_vertex_;
   rexglue::cli::CompiledShader equal_texel_;
   rexglue::cli::CompiledShader second_row_texel_;
@@ -4929,9 +4975,7 @@ REX_TEST_CASE("an XD3D draw reads the last buffer of a stream that the title set
   CHECK(CountPixels(device, draw) == 0);
 }
 
-REX_TEST_CASE(
-    "the shared constants of an XD3D draw follow the title and not the last project values",
-    "[gpu]") {
+REX_TEST_CASE("the shared constants of an XD3D draw follow the title", "[gpu]") {
   OverrideDrawRenderDevice device;
   XD3DRendererFixture renderer(device);
   const DrawTitleImage library;
@@ -4951,15 +4995,11 @@ REX_TEST_CASE(
     bool operator==(const Values&) const = default;
   };
   Values values;
-  bool overwrite = false;
   device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
     values.boolean = ReadConstant<rex::u32>(constants, boolean_offset);
     values.loop_count = ReadConstant<rex::u32>(constants, loop_offset);
     values.fetch = ReadConstant<rex::u32>(constants, fetch_offset + kSlot * 6 * 4);
     values.plane = ReadConstant<rex::f32>(constants, plane_offset);
-    if (overwrite) {
-      std::ranges::fill(constants, std::byte{0x5A});
-    }
   };
   const auto draw = [&] {
     CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
@@ -4972,9 +5012,7 @@ REX_TEST_CASE(
   CHECK(draw() == Values{.boolean = 0x10});
   constants->vertex_loops[0] = 7;
   constants->texture_fetch[kSlot][0] = 0x20;
-  overwrite = true;
   CHECK(draw() == Values{.boolean = 0x10, .loop_count = 7, .fetch = 0x20});
-  overwrite = false;
   device.draw_manager->MarkSharedConstantsDirty();
   CHECK(draw() == Values{.boolean = 0x10, .loop_count = 7, .fetch = 0x20});
   SetOnlyClipPlane(device, 0, {1.0f, 0.0f, 0.0f, 0.0f});
@@ -9633,6 +9671,12 @@ REX_TEST_CASE(
   }
 }
 
+void WriteProjectTextureIndex(std::span<std::byte> constants, rex::u32 index) {
+  const rex::u32 offset = GetConstantOffset("g_ProjectTextureIndex");
+  REQUIRE(offset + sizeof(index) <= constants.size());
+  std::memcpy(constants.data() + offset, &index, sizeof(index));
+}
+
 struct SlotConstants {
   rex::xenos::TextureFetch fetch{};
   rex::u32 sampler = 0;
@@ -11572,7 +11616,7 @@ REX_TEST_CASE("XD3D draws of one frame fill the shared constants again only afte
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
-  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  SetHostPixelShader(device, GetDrawShaders().GetProjectTexelShader());
   xd3d::StateManager& states = device.GetStateManager();
   xd3d::TextureManager& textures = device.GetTextureManager();
   states.SetTexture(0, CreateFilledTexture(device, kColorFormat, 0), 0);
@@ -11586,10 +11630,8 @@ REX_TEST_CASE("XD3D draws of one frame fill the shared constants again only afte
   device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
     ++calls;
     boolean = ReadConstant<rex::u32>(constants, boolean_offset);
-    // The first entry is the 2D texture of slot 0.
     const rex::u32 index = textures.GetTextureIndex(*chosen, xd3d::TextureDimension::k2D);
-    REQUIRE(sizeof(index) <= constants.size());
-    std::memcpy(constants.data(), &index, sizeof(index));
+    WriteProjectTextureIndex(constants, index);
     if (std::exchange(marks, false)) {
       device.draw_manager->MarkSharedConstantsDirty();
     }
@@ -11702,7 +11744,7 @@ REX_TEST_CASE("XD3D draws follow a resolve to a texture that only the shared con
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
-  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  SetHostPixelShader(device, GetDrawShaders().GetProjectTexelShader());
   xd3d::StateManager& states = device.GetStateManager();
   xd3d::TextureManager& textures = device.GetTextureManager();
   states.SetTexture(0, CreateFilledTexture(device, kColorFormat, 0), 0);
@@ -11722,8 +11764,7 @@ REX_TEST_CASE("XD3D draws follow a resolve to a texture that only the shared con
   device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
     ++calls;
     const rex::u32 index = textures.GetTextureIndex(*resolved, xd3d::TextureDimension::k2D);
-    REQUIRE(sizeof(index) <= constants.size());
-    std::memcpy(constants.data(), &index, sizeof(index));
+    WriteProjectTextureIndex(constants, index);
   };
 
   FrameCounts counts(device);
@@ -11773,6 +11814,78 @@ REX_TEST_CASE("XD3D shared constants follow a texture that a slot loses and gets
   CHECK(other == white_index);
 }
 
+REX_TEST_CASE("XD3D shared constants of the project start from zeros in each call", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetProjectTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  xd3d::HostTexture* white = CreateProjectTexture(device, 255);
+  bool writes = true;
+  int calls = 0;
+  device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
+    ++calls;
+    CHECK(ReadConstant<rex::u32>(constants, GetConstantOffset("g_ProjectTextureIndex")) == 0);
+    if (writes) {
+      WriteProjectTextureIndex(constants,
+                               textures.GetTextureIndex(*white, xd3d::TextureDimension::k2D));
+    }
+  };
+  FrameCounts counts(device);
+  counts.DrawTwice();
+  int last_calls = calls;
+  counts.DrawTwice();
+  CHECK(calls == last_calls);
+
+  // A slot changes, and the values of the project stay.
+  states.SetHostTexture(5, white);
+  counts.DrawTwice();
+  CHECK(calls == last_calls + 1);
+
+  // The function returns before it writes, and the index 0 is that of the null texture.
+  writes = false;
+  device.draw_manager->MarkSharedConstantsDirty();
+  counts.DrawTwice();
+  CHECK(counts.Wait() ==
+        std::vector<rex::u64>{2 * kTargetPixels, 2 * kTargetPixels, 2 * kTargetPixels, 0});
+}
+
+REX_TEST_CASE("XD3D draws take the index of a resolve that FillSharedConstants finishes", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const rex::u32 target = states.GetRenderTarget(0);
+  const rex::u32 surface = textures.CreateSurface(kWidth, kHeight, kColorFormat, 0, 0);
+  REQUIRE(surface != 0);
+  const rex::u32 texture = CreateFilledTexture(device, kColorFormat, 0);
+  xd3d::HostTexture* resolved = textures.GetHostTexture(texture);
+  REQUIRE(resolved);
+  states.SetTexture(0, texture, 0);
+  const auto render = [&](rex::u32 color) {
+    ClearSurface(device, surface, color);
+    ResolveTarget(device, texture);
+    states.SetRenderTarget(0, target);
+  };
+  render(0xFF000000);
+  device.draw_manager->fill_constants = [&](std::span<std::byte>) {
+    textures.GetTextureIndex(*resolved, xd3d::TextureDimension::k2D);
+  };
+
+  FrameCounts counts(device);
+  counts.DrawTwice();
+  render(0xFFFFFFFF);
+  counts.DrawTwice();
+  CHECK(counts.Wait() == std::vector<rex::u64>{0, 2 * kTargetPixels});
+}
+
 REX_TEST_CASE("XD3D draws follow a register that is in no draw state", "[gpu]") {
   OverrideDrawRenderDevice device;
   XD3DRendererFixture renderer(device);
@@ -11797,7 +11910,7 @@ REX_TEST_CASE("XD3D draws fill the shared constants again after a change of a pr
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
-  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  SetHostPixelShader(device, GetDrawShaders().GetProjectTexelShader());
   xd3d::TextureManager& textures = device.GetTextureManager();
   device.GetStateManager().SetTexture(0, CreateFilledTexture(device, kColorFormat, 0), 0);
   xd3d::HostTexture* black = CreateProjectTexture(device, 0);
@@ -11814,10 +11927,8 @@ REX_TEST_CASE("XD3D draws fill the shared constants again after a change of a pr
   int calls = 0;
   device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
     ++calls;
-    // The first entry is the 2D texture of slot 0.
     const rex::u32 index = textures.GetTextureIndex(*sampled, xd3d::TextureDimension::k2D);
-    REQUIRE(sizeof(index) <= constants.size());
-    std::memcpy(constants.data(), &index, sizeof(index));
+    WriteProjectTextureIndex(constants, index);
   };
 
   FrameCounts counts(device);
@@ -11850,7 +11961,7 @@ REX_TEST_CASE("XD3D draws fill the shared constants in each draw that follows a 
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
-  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  SetHostPixelShader(device, GetDrawShaders().GetProjectTexelShader());
   xd3d::TextureManager& textures = device.GetTextureManager();
   device.GetStateManager().SetTexture(0, CreateFilledTexture(device, kColorFormat, 0), 0);
   xd3d::HostTexture* white = CreateProjectTexture(device, 255);
@@ -11871,8 +11982,7 @@ REX_TEST_CASE("XD3D draws fill the shared constants in each draw that follows a 
     pass.textures = sources;
     CHECK(device.GetDrawManager().DrawFullscreenPass(pass));
     const rex::u32 index = textures.GetTextureIndex(*target, xd3d::TextureDimension::k2D);
-    REQUIRE(sizeof(index) <= constants.size());
-    std::memcpy(constants.data(), &index, sizeof(index));
+    WriteProjectTextureIndex(constants, index);
   };
 
   FrameCounts counts(device);
@@ -11891,7 +12001,7 @@ REX_TEST_CASE("XD3D draws fill the shared constants again in another command lis
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
-  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  SetHostPixelShader(device, GetDrawShaders().GetProjectTexelShader());
   xd3d::TextureManager& textures = device.GetTextureManager();
   device.GetStateManager().SetTexture(0, CreateFilledTexture(device, kColorFormat, 0), 0);
   xd3d::HostTexture* white = CreateProjectTexture(device, 255);
@@ -11899,8 +12009,7 @@ REX_TEST_CASE("XD3D draws fill the shared constants again in another command lis
   device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
     ++calls;
     const rex::u32 index = textures.GetTextureIndex(*white, xd3d::TextureDimension::k2D);
-    REQUIRE(sizeof(index) <= constants.size());
-    std::memcpy(constants.data(), &index, sizeof(index));
+    WriteProjectTextureIndex(constants, index);
   };
   const auto draw = [&device] { DrawWholeTarget(device); };
 

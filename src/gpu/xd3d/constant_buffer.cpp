@@ -19,7 +19,9 @@
 #include <span>
 #include <tuple>
 #include <utility>
+#include <vector>
 
+#include <rex/assert.h>
 #include <rex/logging/log_category.h>
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/register.h>
@@ -43,6 +45,11 @@ constexpr f32 kLODBiasSteps = 32.0f;
 // Red, green, blue and alpha in this order, with the gamma sign mode for the colors.
 constexpr u32 kGammaView = (0x688u << kSwizzleShift) | (0x3Fu << kSignShift);
 
+struct ByteRange {
+  u32 offset = 0;
+  u32 size = 0;
+};
+
 struct ConstantOffsets {
   u32 booleans = kernel::xd3d::kNoOffset;
   u32 half_pixel = kernel::xd3d::kNoOffset;
@@ -65,6 +72,7 @@ struct ConstantOffsets {
   u32 alpha_to_coverage = kernel::xd3d::kNoOffset;
   u32 clip_plane_cull_only = kernel::xd3d::kNoOffset;
   u32 clip_planes = kernel::xd3d::kNoOffset;
+  std::vector<ByteRange> project_ranges;  // of the members that the project added
 };
 
 struct RawBufferView {
@@ -126,7 +134,7 @@ struct DrawTextureSlots {
 struct ConstantBufferData {
   const xenos::ShaderLayoutConstant* layout = nullptr;
   ConstantOffsets offsets;
-  // The constants of the renderer, kept between draws. A draw changes them in place.
+  // The constants of the renderer and of the project, kept between draws.
   std::vector<std::byte> shared;
   TextureSlotInputs slot_inputs;
   std::array<SampledTextures, kernel::xd3d::kTextureCount> sampled{};
@@ -140,10 +148,10 @@ struct ConstantBufferData {
   // The booleans and loops that shared holds, in the byte order of the title.
   std::array<u32, kBooleanCount + kLoopCount> integers{};
   bool integers_written = false;
-  u64 state_serial = 0;                      // of the state that shared holds
-  i32 vertex_index_offset = 0;               // that shared holds
-  std::vector<std::byte> project_constants;  // shared with the constants of the project
-  std::vector<std::byte> uploaded_constants;
+  u64 state_serial = 0;                  // of the state that shared holds
+  i32 vertex_index_offset = 0;           // that shared holds
+  std::vector<std::byte> project_bytes;  // of the project ranges, from before its last call
+  bool upload_stale = false;             // set when shared changed after the last upload
   UploadAllocation shared_upload;
   u64 shared_list_number = 0;
   // Raised when a change needs a new call of FillSharedConstants.
@@ -193,12 +201,27 @@ ConstantOffsets FindOffsets(const xenos::ShaderLayout& layout) {
       {"g_ClipPlanes", &ConstantOffsets::clip_planes},
       {"g_HalfPixelSize", &ConstantOffsets::half_pixel_size},
   };
+  std::vector<ByteRange> added;
   for (const xenos::ShaderLayoutConstant& constant : layout.constants) {
-    for (const auto& [name, member] : names) {
-      if (constant.name == name &&
-          u64{constant.offset} + constant.size <= layout.shared_constants_size) {
-        offsets.*member = constant.offset;
+    const bool fits = u64{constant.offset} + constant.size <= layout.shared_constants_size;
+    const auto* const found = std::ranges::find(
+        names, constant.name, &std::pair<std::string_view, u32 ConstantOffsets::*>::first);
+    if (found == std::end(names)) {
+      if (fits) {
+        added.push_back({constant.offset, constant.size});
       }
+    } else if (fits) {
+      offsets.*(found->second) = constant.offset;
+    }
+  }
+  std::ranges::sort(added, {}, &ByteRange::offset);
+  for (const ByteRange& range : added) {
+    std::vector<ByteRange>& merged = offsets.project_ranges;
+    if (!merged.empty() && range.offset <= merged.back().offset + merged.back().size) {
+      ByteRange& last = merged.back();
+      last.size = std::max(last.size, range.offset + range.size - last.offset);
+    } else {
+      merged.push_back(range);
     }
   }
   return offsets;
@@ -450,6 +473,11 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
   if (manager_data.layout != layout.constants.data()) {
     manager_data.layout = layout.constants.data();
     manager_data.offsets = FindOffsets(layout);
+    size_t project_size = 0;
+    for (const ByteRange& range : manager_data.offsets.project_ranges) {
+      project_size += range.size;
+    }
+    manager_data.project_bytes.resize(project_size);
     manager_data.shared_upload = {};
     manager_data.texture_slots = {};
   }
@@ -526,10 +554,12 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
     block.assign(layout.shared_constants_size, std::byte{0});
     manager_data.integers_written = false;
     ++manager_data.change_serial;
+    manager_data.upload_stale = true;
   }
   const auto write_constant = [&block, &manager_data](u32 offset, const auto& value) {
     if (WriteConstant(block, offset, value)) {
       ++manager_data.change_serial;
+      manager_data.upload_stale = true;
     }
   };
 
@@ -928,26 +958,38 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
   const u64 change_serial = manager_data.change_serial;
   const u64 input_serial = states.draw_input_serial;
 
-  std::vector<std::byte> filled = std::move(manager_data.project_constants);
-  filled = block;
-  owner.FillSharedConstants(filled);
-  // The project can finish a pending resolve, whose source the renderer selected for a slot.
-  if (read_generation() != texture_generation) {
-    for (u32 slot = 0; slot < used_slots; ++slot) {
-      HostTexture* texture = states.GetTexture(slot);
-      if (texture == nullptr || texture != manager_data.samplers[slot].texture) {
-        continue;
-      }
-      SampledTextures sampled{};
-      const std::array<u32, 3> indices = find_indices(*texture, slot, sampled);
-      for (u32 table = 0; table < indices.size(); ++table) {
-        const u32 offset = (table * table_slots + slot) * static_cast<u32>(sizeof(u32));
-        if (u64{offset} + sizeof(u32) <= filled.size() &&
-            std::memcmp(filled.data() + offset, block.data() + offset, sizeof(u32)) == 0) {
-          WriteConstant(filled, offset, indices[table]);
-        }
-      }
+  // The function of the project starts from zeros in its own constants.
+  const std::vector<ByteRange>& project_ranges = offsets.project_ranges;
+  std::byte* saved = manager_data.project_bytes.data();
+  for (const ByteRange& range : project_ranges) {
+    std::memcpy(saved, block.data() + range.offset, range.size);
+    std::memset(block.data() + range.offset, 0, range.size);
+    saved += range.size;
+  }
+#ifndef NDEBUG
+  std::vector<std::byte> expected = block;
+#endif
+  owner.FillSharedConstants(block);
+#ifndef NDEBUG
+  for (const ByteRange& range : project_ranges) {
+    std::memcpy(expected.data() + range.offset, block.data() + range.offset, range.size);
+  }
+  REX_ASSERT(expected == block, "FillSharedConstants wrote a constant of the renderer");
+#endif
+  saved = manager_data.project_bytes.data();
+  for (const ByteRange& range : project_ranges) {
+    if (!HasEqualBytes(std::span<const std::byte>(saved, range.size),
+                       std::span<const std::byte>(block).subspan(range.offset, range.size))) {
+      manager_data.upload_stale = true;
     }
+    saved += range.size;
+  }
+  // The project can finish a pending resolve, whose source the renderer selected for a slot. A
+  // later change is found by the next draw, as texture_generation keeps the value from before.
+  if (read_generation() != texture_generation) {
+    compare_slots();
+    manager_data.dirty_slots |= bound_slots;
+    write_dirty_slots();
   }
 
   const u64 list_number = rs.frames.GetListNumber();
@@ -955,19 +997,17 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
     return ConstantsUpdate::kUpdated;
   }
   if (manager_data.shared_upload.memory == nullptr ||
-      manager_data.shared_list_number != list_number ||
-      !HasEqualBytes(manager_data.uploaded_constants, filled)) {
+      manager_data.shared_list_number != list_number || manager_data.upload_stale) {
     const UploadAllocation upload = rs.frames.Allocate(
-        std::max(static_cast<u32>(filled.size()), kConstantAlignment), kConstantAlignment);
+        std::max(static_cast<u32>(block.size()), kConstantAlignment), kConstantAlignment);
     if (upload.memory == nullptr) {
       return ConstantsUpdate::kFailed;
     }
-    std::memcpy(upload.memory, filled.data(), filled.size());
+    std::memcpy(upload.memory, block.data(), block.size());
     manager_data.shared_upload = upload;
     manager_data.shared_list_number = list_number;
-    std::swap(manager_data.uploaded_constants, filled);
+    manager_data.upload_stale = false;
   }
-  manager_data.project_constants = std::move(filled);
   manager_data.uploaded_change_serial = change_serial;
   manager_data.uploaded_texture_generation = texture_generation;
   manager_data.uploaded_input_serial = input_serial;
