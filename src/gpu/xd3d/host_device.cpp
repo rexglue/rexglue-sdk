@@ -418,7 +418,10 @@ Result<void> HostDevice::CreateDevice(i32 adapter, bool validation) {
   nri::DeviceCreationDesc desc{};
   desc.graphicsAPI = graphics;
   desc.deviceLostInfoLevel =
-      validation ? nri::DeviceLostInfoLevel::VERBOSE : nri::DeviceLostInfoLevel::BASIC;
+      IsVulkan() ? nri::DeviceLostInfoLevel::BASIC : nri::DeviceLostInfoLevel::NONE;
+  if (validation) {
+    desc.deviceLostInfoLevel = nri::DeviceLostInfoLevel::VERBOSE;
+  }
   desc.adapterDesc = &chosen;
   desc.callbackInterface.MessageCallback = OnMessage;
   desc.callbackInterface.AbortExecution = OnAbort;
