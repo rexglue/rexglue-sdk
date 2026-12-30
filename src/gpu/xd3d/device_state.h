@@ -528,7 +528,8 @@ struct RenderDevice::Impl {
   ShaderManager::Impl* shader_manager = nullptr;
   QueryManager::Impl* query_manager = nullptr;
   const kernel::GuestMemory* title_memory = nullptr;
-  std::optional<kernel::MemoryView> title_view;
+  std::optional<kernel::MemoryView> attached_view;
+  const kernel::MemoryView* title_view = nullptr;  // attached_view, null without a title
   std::atomic<bool> stopped{true};
   std::atomic<u32> references{0};
   bool abandoned = false;  // a stopped thread held the mutex, nothing is destroyed

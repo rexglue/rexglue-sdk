@@ -178,7 +178,7 @@ REX_TEST_CASE("CRT memset fills every size and alignment and nothing around it",
     for (u32 size = 0; size <= kLargestSize; ++size) {
       INFO("alignment " << alignment << ", size " << size);
       const u32 address = kDestination + alignment;
-      std::memset(g_guest + address - kMargin, kGuard, size_t{size} + 2 * kMargin);
+      std::memset(g_guest + address - kMargin, kGuard, size_t{size} + size_t{2} * kMargin);
       REQUIRE(CallAddress(rexshim_memset, {address, 0x1AB, size}) == address);
       REQUIRE(GetBytes(address, size) == std::string(size, '\xAB'));
       REQUIRE(IsUntouched(address - kMargin, kMargin));

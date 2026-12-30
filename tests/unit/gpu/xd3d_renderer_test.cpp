@@ -3970,6 +3970,7 @@ REX_TEST_CASE("each XD3D sampler state keeps its own host sampler", "[gpu]") {
         .index;
   };
   std::vector<rex::u32> indices;
+  indices.reserve(static_cast<size_t>(kStates));
   for (rex::i32 state = 0; state < kStates; ++state) {
     indices.push_back(draw(state));
   }
@@ -11093,7 +11094,9 @@ REX_TEST_CASE("an XD3D draw keeps its state when its override draws with another
           nests = false;
           DrawWholeTarget(device);
         }) == 2 * kTargetPixels);
-  CHECK(widths == std::vector<rex::f32>{kWidth, kWidth / 2, kWidth / 4, kWidth / 4});
+  constexpr rex::f32 kFullWidth = kWidth;
+  CHECK(widths ==
+        std::vector<rex::f32>{kFullWidth, kFullWidth / 2, kFullWidth / 4, kFullWidth / 4});
 }
 
 REX_TEST_CASE("an XD3D draw state override runs after a change of the state, a frame and a target",
