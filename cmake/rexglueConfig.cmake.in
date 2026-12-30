@@ -60,7 +60,7 @@ file(GLOB _rexglue_module_files "${CMAKE_CURRENT_LIST_DIR}/rexglueModules-*.cmak
 foreach (_rexglue_module_file IN LISTS _rexglue_module_files)
   include("${_rexglue_module_file}")
 endforeach ()
-
+@REXGLUE_MODULE_DECLARATIONS@
 if (APPLE)
   if (NOT TARGET rex::vulkan-loader)
     add_library(rex::vulkan-loader SHARED IMPORTED)

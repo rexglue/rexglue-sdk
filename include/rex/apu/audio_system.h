@@ -40,9 +40,11 @@ class AudioSettings final : public SettingOwner {
  public:
   AudioSettings() : SettingOwner("apu") {}
 
-  REX_SETTING(std::string, driver, "sdl3",
-              "Audio module. When the value is a list separated by commas, the program uses the "
-              "first module that loads. With none, the program plays no sound",
+  REX_SETTING(std::string, driver, "",
+              "Audio modules of the program to try, as whole module names separated by commas, "
+              "such as rexapu-sdl3. The program uses the first one that starts. When the value is "
+              "empty, it tries the audio drivers of its module list in order. With none, the "
+              "program plays no sound",
               kRequiresRestart);
   REX_SETTING(bool, mute, false, "Mute the audio output");
   REX_SETTING(bool, mute_unfocused, false, "Mute while the window does not have focus");

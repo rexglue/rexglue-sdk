@@ -1,6 +1,8 @@
 # rexglue_target.cmake
 #   rexglue_apply_target_settings(<target>)  - common compile/platform flags
-#   rexglue_configure_target(<target> [NO_COPY] [LIBRARY_FOLDER <name>] [EXCLUDE <name>...])
+#   rexglue_configure_target(<target> [NO_COPY] [LIBRARY_FOLDER <name>] [EXCLUDE <name>...]
+#                            REQUIRED_MODULES <module>... [SUPPORTED_DRIVERS <module>...]
+#                            [ON_DEMAND_MODULES <module>...])
 #     - host application
 #   rexglue_get_runtime_files(<target> <out>) - files staged for the host
 include_guard(GLOBAL)
@@ -224,70 +226,237 @@ function (_rexglue_add_runtime_file target_name file_name)
   )
 endfunction ()
 
-# The modules of rexglue_add_module and the hosts of rexglue_configure_target are listed on an
-# imported target, which every directory sees.
-function (_rexglue_ensure_module_list)
-  if (NOT TARGET _rexglue_project_modules)
-    add_library(_rexglue_project_modules INTERFACE IMPORTED GLOBAL)
+# Sets out_var to the module name of the module target, and fails configure with prefix when the
+# target is no module.
+function (_rexglue_get_module_name out_var module prefix)
+  set(name "")
+  if (TARGET "${module}")
+    get_target_property(name "${module}" REXGLUE_MODULE_NAME)
   endif ()
-endfunction ()
-
-# Makes a build of the host build the module. A host that copies files also relinks when the module
-# changes and lists the copy in its runtime files.
-function (_rexglue_add_host_module host_target module_target)
-  add_dependencies(${host_target} ${module_target})
-  get_target_property(no_copy ${host_target} REXGLUE_NO_COPY)
-  if (NOT no_copy)
-    set_property(
-      TARGET ${host_target}
-      APPEND
-      PROPERTY LINK_DEPENDS "$<TARGET_FILE:${module_target}>"
+  if (NOT name)
+    message(FATAL_ERROR "${prefix}: '${module}' is not a module. A module is an SDK target such "
+                        "as rex::gpu, or a name that rexglue_add_module added before this call"
     )
-    _rexglue_add_runtime_file(${host_target} "$<TARGET_FILE_NAME:${module_target}>")
+  endif ()
+  set(${out_var}
+      "${name}"
+      PARENT_SCOPE
+  )
+endfunction ()
+
+# Sets out_var to ON when the module runs on the system the build targets.
+function (_rexglue_module_supports_platform out_var module)
+  get_target_property(platforms ${module} REXGLUE_MODULE_PLATFORMS)
+  if (platforms AND NOT CMAKE_SYSTEM_NAME IN_LIST platforms)
+    set(${out_var}
+        OFF
+        PARENT_SCOPE
+    )
+  else ()
+    set(${out_var}
+        ON
+        PARENT_SCOPE
+    )
   endif ()
 endfunction ()
 
-# Lists a host and adds the modules declared before it.
-function (_rexglue_register_host target_name no_copy)
-  _rexglue_ensure_module_list()
-  set_target_properties(${target_name} PROPERTIES REXGLUE_NO_COPY "${no_copy}")
-  set_property(
-    TARGET _rexglue_project_modules
-    APPEND
-    PROPERTY REXGLUE_HOSTS ${target_name}
-  )
-  get_property(
-    modules
-    TARGET _rexglue_project_modules
-    PROPERTY REXGLUE_MODULES
-  )
-  foreach (module_target IN LISTS modules)
-    _rexglue_add_host_module(${target_name} ${module_target})
+# Writes <target>_modules.cpp in the current binary folder, which defines the module list of the
+# program from the module targets after target_name, in the order of the arguments, and adds it to
+# the target. A file with the same content keeps its time.
+function (_rexglue_write_module_list target_name)
+  set(declarations "")
+  set(rows "")
+  foreach (module IN LISTS ARGN)
+    get_target_property(name ${module} REXGLUE_MODULE_NAME)
+    set(row ".name = ModuleName{\"${name}\"}")
+    get_target_property(required ${target_name} REXGLUE_REQUIRED_MODULE_NAMES)
+    get_target_property(on_demand ${target_name} REXGLUE_ON_DEMAND_MODULE_NAMES)
+    if (name IN_LIST required)
+      string(APPEND row ", .is_required = true")
+    endif ()
+    if (name IN_LIST on_demand)
+      string(APPEND row ", .is_on_demand = true")
+    endif ()
+    get_target_property(keep_on_reload ${module} REXGLUE_MODULE_KEEP_ON_RELOAD)
+    if (keep_on_reload)
+      string(APPEND row ", .keep_on_reload = true")
+    endif ()
+    get_target_property(compiled_in ${module} REXGLUE_MODULE_COMPILED_IN)
+    if (compiled_in)
+      string(MAKE_C_IDENTIFIER "${name}" id)
+      string(APPEND declarations "extern \"C\" rex::IModule* ReXGetModule_${id}();\n")
+      string(APPEND row ", .compiled_in = ReXGetModule_${id}()")
+    endif ()
+    string(APPEND rows "      {${row}},\n")
   endforeach ()
+
+  set(source "${CMAKE_CURRENT_BINARY_DIR}/${target_name}_modules.cpp")
+  string(
+    CONCAT content
+           "#include <rex/app/app.h>\n"
+           "\n"
+           "${declarations}"
+           "\n"
+           "namespace rex::app::detail {\n"
+           "\n"
+           "std::span<const DeclaredModule> GetDeclaredModules() {\n"
+           "  static const DeclaredModule kModules[] = {\n"
+           "${rows}"
+           "  };\n"
+           "  return kModules;\n"
+           "}\n"
+           "\n"
+           "}  // namespace rex::app::detail\n"
+  )
+  file(CONFIGURE OUTPUT "${source}" CONTENT "${content}" @ONLY)
+  target_sources(${target_name} PRIVATE "${source}")
 endfunction ()
 
-# Lists a module and adds it to the hosts declared before it. The copy commands of those hosts read
-# the list when the build files are generated.
-function (_rexglue_register_module target_name)
-  _rexglue_ensure_module_list()
-  set_property(
-    TARGET _rexglue_project_modules
-    APPEND
-    PROPERTY REXGLUE_MODULES ${target_name}
+# _rexglue_declare_modules(<caller> <target> REQUIRED_MODULES <module>...
+#                          [SUPPORTED_DRIVERS <module>...] [ON_DEMAND_MODULES <module>...])
+# Checks the module list of a program, then makes a build of the target build the modules, links
+# the compiled in ones and writes the module list source. Each error names the caller and the
+# target, and every check runs before the target changes. The libraries to copy are listed in the
+# REXGLUE_LISTED_MODULES property of the target. For the caller rexglue_setup_target, rex::kernel
+# and rex::ui or their replacements are required.
+function (_rexglue_declare_modules caller target_name)
+  cmake_parse_arguments(
+    PARSE_ARGV 2 ARG "" "" "REQUIRED_MODULES;SUPPORTED_DRIVERS;ON_DEMAND_MODULES"
   )
-  set_property(
-    TARGET _rexglue_project_modules
-    APPEND
-    PROPERTY REXGLUE_MODULE_FILES "$<TARGET_FILE:${target_name}>"
-  )
-  get_property(
-    hosts
-    TARGET _rexglue_project_modules
-    PROPERTY REXGLUE_HOSTS
-  )
-  foreach (host_target IN LISTS hosts)
-    _rexglue_add_host_module(${host_target} ${target_name})
+  set(prefix "${caller}: target '${target_name}'")
+  if (NOT ARG_REQUIRED_MODULES)
+    message(FATAL_ERROR "${prefix}: REQUIRED_MODULES is missing or empty")
+  endif ()
+
+  # The modules of other platforms are listed, and left out of everything that follows.
+  set(listed_names "")
+  set(modules "")
+  set(names "")
+  set(required_names "")
+  set(on_demand_names "")
+  foreach (list_name IN ITEMS REQUIRED_MODULES SUPPORTED_DRIVERS ON_DEMAND_MODULES)
+    foreach (module IN LISTS ARG_${list_name})
+      _rexglue_get_module_name(name "${module}" "${prefix}")
+      if (name IN_LIST listed_names)
+        message(FATAL_ERROR "${prefix}: '${name}' is listed twice")
+      endif ()
+      list(APPEND listed_names "${name}")
+      _rexglue_module_supports_platform(supported ${module})
+      if (NOT supported)
+        if (list_name STREQUAL "REQUIRED_MODULES")
+          message(FATAL_ERROR "${prefix}: '${name}' is in REQUIRED_MODULES and does not support "
+                              "${CMAKE_SYSTEM_NAME}"
+          )
+        endif ()
+        continue()
+      endif ()
+      list(APPEND modules ${module})
+      list(APPEND names "${name}")
+      if (list_name STREQUAL "REQUIRED_MODULES")
+        list(APPEND required_names "${name}")
+      elseif (list_name STREQUAL "ON_DEMAND_MODULES")
+        list(APPEND on_demand_names "${name}")
+      endif ()
+    endforeach ()
   endforeach ()
+
+  set(compiled_in_ids "")
+  set(compiled_in_names "")
+  foreach (module name IN ZIP_LISTS modules names)
+    get_target_property(compiled_in ${module} REXGLUE_MODULE_COMPILED_IN)
+    if (NOT compiled_in)
+      continue()
+    endif ()
+    string(MAKE_C_IDENTIFIER "${name}" id)
+    if (id IN_LIST compiled_in_ids)
+      list(FIND compiled_in_ids "${id}" index)
+      list(GET compiled_in_names ${index} first)
+      message(FATAL_ERROR "${prefix}: the compiled in modules '${first}' and '${name}' have names "
+                          "that differ only in punctuation. Rename one of them"
+      )
+    endif ()
+    list(APPEND compiled_in_ids "${id}")
+    list(APPEND compiled_in_names "${name}")
+  endforeach ()
+
+  set(replaced_names "")
+  set(replacing_names "")
+  set(replaced_by_required "")
+  foreach (module name IN ZIP_LISTS modules names)
+    get_target_property(replaced ${module} REXGLUE_MODULE_REPLACES)
+    if (NOT replaced)
+      continue()
+    endif ()
+    if (replaced IN_LIST replaced_names)
+      list(FIND replaced_names "${replaced}" index)
+      list(GET replacing_names ${index} first)
+      message(FATAL_ERROR "${prefix}: '${first}' and '${name}' both replace '${replaced}'")
+    endif ()
+    if (replaced IN_LIST names)
+      message(FATAL_ERROR "${prefix}: '${name}' replaces '${replaced}', and both are listed")
+    endif ()
+    list(APPEND replaced_names "${replaced}")
+    list(APPEND replacing_names "${name}")
+    if (name IN_LIST required_names)
+      list(APPEND replaced_by_required "${replaced}")
+    endif ()
+  endforeach ()
+
+  foreach (module name IN ZIP_LISTS modules names)
+    get_target_property(required_modules ${module} REXGLUE_MODULE_REQUIRES)
+    if (required_modules)
+      foreach (required IN LISTS required_modules)
+        if (NOT required IN_LIST names AND NOT required IN_LIST replaced_names)
+          message(FATAL_ERROR "${prefix}: '${name}' requires '${required}', which is neither "
+                              "listed nor replaced by a listed module"
+          )
+        endif ()
+      endforeach ()
+    endif ()
+    get_target_property(keep_on_reload ${module} REXGLUE_MODULE_KEEP_ON_RELOAD)
+    if (keep_on_reload AND NOT name IN_LIST required_names)
+      message(FATAL_ERROR "${prefix}: '${name}' stays loaded across a reload, which requires it "
+                          "in REQUIRED_MODULES"
+      )
+    endif ()
+  endforeach ()
+
+  if (caller STREQUAL "rexglue_setup_target")
+    foreach (title_module IN ITEMS kernel ui)
+      if (NOT "rex${title_module}" IN_LIST required_names AND NOT "rex${title_module}" IN_LIST
+                                                              replaced_by_required
+      )
+        message(FATAL_ERROR "${prefix}: a program with a title requires rex::${title_module} or "
+                            "its replacement in REQUIRED_MODULES"
+        )
+      endif ()
+    endforeach ()
+  endif ()
+
+  set(libraries "")
+  foreach (module IN LISTS modules)
+    get_target_property(real ${module} ALIASED_TARGET)
+    if (NOT real)
+      set(real ${module})
+    endif ()
+    get_target_property(imported ${real} IMPORTED)
+    if (NOT imported)
+      add_dependencies(${target_name} ${real})
+    endif ()
+    get_target_property(compiled_in ${real} REXGLUE_MODULE_COMPILED_IN)
+    if (compiled_in)
+      target_link_libraries(${target_name} PRIVATE ${real})
+    else ()
+      list(APPEND libraries ${module})
+    endif ()
+  endforeach ()
+  set_target_properties(
+    ${target_name}
+    PROPERTIES REXGLUE_LISTED_MODULES "${libraries}"
+               REXGLUE_REQUIRED_MODULE_NAMES "${required_names}"
+               REXGLUE_ON_DEMAND_MODULE_NAMES "${on_demand_names}"
+  )
+  _rexglue_write_module_list(${target_name} ${modules})
 endfunction ()
 
 # Adds the commands that stage a library for the host to the list named by out_var, and keeps the
@@ -329,15 +498,27 @@ function (_rexglue_stage_library out_var target_name library)
   )
 endfunction ()
 
-# Lists the names the EXCLUDE keyword of rexglue_configure_target accepts: the staged provider
-# modules, the SDK libraries a host links and SDL3. Names that exist on another platform only are
-# included.
-function (_rexglue_get_copy_names out_var)
-  _rexglue_get_staged_modules(modules aliases)
+# True in out_var when name is the module name of a module target, or the name of one.
+function (_rexglue_is_module out_var name)
+  set(candidates "${name}")
+  if (name MATCHES "^rex(.+)$")
+    list(APPEND candidates "rex::${CMAKE_MATCH_1}")
+  endif ()
   set(${out_var}
-      "${modules};rexbase;rexppc;rexkernel;rexapp;TracyClient;SDL3"
+      OFF
       PARENT_SCOPE
   )
+  foreach (candidate IN LISTS candidates)
+    if (TARGET "${candidate}")
+      get_target_property(module_name "${candidate}" REXGLUE_MODULE_NAME)
+      if (module_name)
+        set(${out_var}
+            ON
+            PARENT_SCOPE
+        )
+      endif ()
+    endif ()
+  endforeach ()
 endfunction ()
 
 # Lists the SDK libraries a host links, the in-tree target or the installed import of each. The
@@ -396,15 +577,11 @@ endfunction ()
 # Adds the one POST_BUILD step that stages every runtime file for the host, so the build prints
 # a single line for the target. On Windows it starts with the runtime DLLs and their PDBs, and the
 # host relinks when a staged DLL changes, since an unchanged import library skips the link
-# otherwise. The runtime DLLs leave out the libraries named in dll_excludes. The modules of
-# rexglue_add_module follow, a list that is complete only when the build files are generated. With a
-# LIBRARY_FOLDER it ends with the assembly manifest of the folder.
+# otherwise. The runtime DLLs leave out the libraries named in dll_excludes. With a LIBRARY_FOLDER
+# it ends with the assembly manifest of the folder.
 function (_rexglue_add_stage_step target_name dll_excludes)
-  _rexglue_ensure_module_list()
   _rexglue_get_stage_dir(${target_name} dir)
   set(stage_pdbs "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rexglue_stage_pdbs.cmake")
-  set(modules "$<GENEX_EVAL:$<TARGET_PROPERTY:_rexglue_project_modules,REXGLUE_MODULE_FILES>>")
-  set(copy_modules "$<$<BOOL:${modules}>:${CMAKE_COMMAND};-E;copy_if_different;${modules};${dir}>")
   if (WIN32)
     set(dlls "$<TARGET_RUNTIME_DLLS:${target_name}>")
     foreach (excluded_target IN LISTS dll_excludes)
@@ -429,8 +606,6 @@ function (_rexglue_add_stage_step target_name dll_excludes)
       COMMAND ${CMAKE_COMMAND} -E make_directory "${dir}"
       COMMAND "$<$<BOOL:${dlls}>:${CMAKE_COMMAND};-E;copy_if_different;${dlls};${dir}>"
       COMMAND "$<$<BOOL:${dlls}>:${CMAKE_COMMAND};-DDEST=${dir};-P;${stage_pdbs};${dlls}>" ${ARGN}
-      COMMAND "${copy_modules}"
-      COMMAND "$<$<BOOL:${modules}>:${CMAKE_COMMAND};-DDEST=${dir};-P;${stage_pdbs};${modules}>"
               ${manifest_command}
       COMMENT "Copying runtime files for ${target_name}"
       COMMAND_EXPAND_LISTS VERBATIM
@@ -440,72 +615,36 @@ function (_rexglue_add_stage_step target_name dll_excludes)
       TARGET ${target_name}
       POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E make_directory "${dir}" ${ARGN}
-      COMMAND "${copy_modules}"
       COMMENT "Copying runtime files for ${target_name}"
       COMMAND_EXPAND_LISTS VERBATIM
     )
   endif ()
 endfunction ()
 
-# Sets the two variables to the provider module targets and the installed import of each, in the
-# same order.
-function (_rexglue_get_staged_modules out_targets out_aliases)
-  set(${out_targets}
-      rexfilesystem
-      rexapu
-      rexhid
-      rexui
-      rexgpu
-      rexxam
-      rexxbdm
-      rexgpu-xenos-null
-      rexgpu-xenos-vulkan
-      rexgpu-xenos-d3d12
-      rexapu-sdl3
-      rexhid-sdl3
-      rexui-sdl3
-      rexhid-xinput
-      PARENT_SCOPE
-  )
-  set(${out_aliases}
-      rex::filesystem
-      rex::apu
-      rex::hid
-      rex::ui
-      rex::gpu
-      rex::xam
-      rex::xbdm
-      rex::gpu-xenos-null
-      rex::gpu-xenos-vulkan
-      rex::gpu-xenos-d3d12
-      rex::apu-sdl3
-      rex::hid-sdl3
-      rex::ui-sdl3
-      rex::hid-xinput
-      PARENT_SCOPE
-  )
-endfunction ()
-
-# Stages every built provider module for the executable, from the in-tree
-# target when it exists and from the installed import otherwise. The modules load
-# at runtime and are never linked, so TARGET_RUNTIME_DLLS misses them.
+# Stages the listed module libraries of the executable. The modules load at runtime and are never
+# linked, so TARGET_RUNTIME_DLLS misses them. A module that is a linked SDK library, such as
+# rexkernel, is staged with those libraries and not here. On Linux and macOS, rexxam and rexxbdm are
+# staged without an entry in the list too, since a program that links rex::sdk links them.
 function (_rexglue_stage_modules out_var target_name)
-  set(excluded ${ARGN})
   set(commands ${${out_var}})
-  _rexglue_get_staged_modules(staged_targets staged_aliases)
-  foreach (module imported IN ZIP_LISTS staged_targets staged_aliases)
-    if (module IN_LIST excluded OR (NOT WIN32 AND module STREQUAL "rexhid-xinput"))
-      continue()
+  set(linked_names "")
+  _rexglue_get_runtime_libs(runtime_libs)
+  foreach (runtime_lib IN LISTS runtime_libs)
+    get_target_property(name ${runtime_lib} REXGLUE_MODULE_NAME)
+    if (name)
+      list(APPEND linked_names "${name}")
     endif ()
-    if (TARGET ${module})
-      set(module_target ${module})
-      add_dependencies(${target_name} ${module})
-    elseif (TARGET ${imported})
-      set(module_target ${imported})
-    else ()
-      continue()
+  endforeach ()
+  get_target_property(modules ${target_name} REXGLUE_LISTED_MODULES)
+  if (NOT WIN32)
+    list(APPEND modules rex::xam rex::xbdm)
+  endif ()
+  foreach (module IN LISTS modules)
+    get_target_property(name ${module} REXGLUE_MODULE_NAME)
+    if (NOT name IN_LIST linked_names)
+      _rexglue_stage_library(commands ${target_name} ${module})
+      list(APPEND linked_names "${name}")
     endif ()
-    _rexglue_stage_library(commands ${target_name} ${module_target})
   endforeach ()
   set(${out_var}
       "${commands}"
@@ -550,11 +689,10 @@ endfunction ()
 
 # rexglue_get_runtime_files(<host_target> <out_var>)
 # Sets out_var to the files rexglue_configure_target stages for the host, being the SDK libraries
-# the host links, every provider module, the shared SDL3 under its staged name, the modules that
-# rexglue_add_module added before this call, and on Windows the assembly manifest of a
-# LIBRARY_FOLDER. Each entry is the absolute path it is staged at, with generator expressions where
-# the path depends on the configuration. Call it after rexglue_configure_target and use it where
-# generator expressions are accepted, such as
+# the host links, the listed modules, the shared SDL3 under its staged name, and on Windows the
+# assembly manifest of a LIBRARY_FOLDER. Each entry is the absolute path it is staged at, with
+# generator expressions where the path depends on the configuration. Call it after
+# rexglue_configure_target and use it where generator expressions are accepted, such as
 # install(FILES) and file(GENERATE).
 function (rexglue_get_runtime_files target_name out_var)
   get_target_property(files ${target_name} REXGLUE_RUNTIME_FILES)
@@ -573,8 +711,12 @@ endfunction ()
 function (_rexglue_check_copy_args unparsed missing no_copy library_folder excluded)
   if (unparsed)
     list(GET unparsed 0 rejected)
-    message(FATAL_ERROR "rexglue_configure_target: '${rejected}' is not accepted. The keywords "
-                        "are NO_COPY, LIBRARY_FOLDER <name> and EXCLUDE <name>..."
+    message(
+      FATAL_ERROR
+        "rexglue_configure_target: '${rejected}' is not accepted. The keywords "
+        "are NO_COPY, LIBRARY_FOLDER <name>, EXCLUDE <name>..., "
+        "REQUIRED_MODULES <module>..., SUPPORTED_DRIVERS <module>... and "
+        "ON_DEMAND_MODULES <module>..."
     )
   endif ()
   if ("LIBRARY_FOLDER" IN_LIST missing)
@@ -600,14 +742,21 @@ function (_rexglue_check_copy_args unparsed missing no_copy library_folder exclu
                         "combined with EXCLUDE"
     )
   endif ()
-  _rexglue_get_copy_names(copy_names)
+  set(copy_names rexbase rexppc rexkernel rexapp TracyClient SDL3)
   foreach (excluded_name IN LISTS excluded)
-    if (NOT excluded_name IN_LIST copy_names)
-      string(REPLACE ";" ", " valid_names "${copy_names}")
-      message(FATAL_ERROR "rexglue_configure_target: EXCLUDE name '${excluded_name}' is not "
-                          "copied. Valid names: ${valid_names}"
+    if (excluded_name IN_LIST copy_names)
+      continue()
+    endif ()
+    _rexglue_is_module(is_module "${excluded_name}")
+    if (is_module)
+      message(FATAL_ERROR "rexglue_configure_target: '${excluded_name}' is a module. Remove it "
+                          "from the module list instead"
       )
     endif ()
+    string(REPLACE ";" ", " valid_names "${copy_names}")
+    message(FATAL_ERROR "rexglue_configure_target: EXCLUDE name '${excluded_name}' is not "
+                        "copied. Valid names: ${valid_names}"
+    )
   endforeach ()
 endfunction ()
 
@@ -651,34 +800,50 @@ function (_rexglue_link_library_folder target_name library_folder)
   _rexglue_add_runtime_file(${target_name} "${library_folder}.manifest")
 endfunction ()
 
-# rexglue_configure_target(<target> [NO_COPY] [LIBRARY_FOLDER <name>] [EXCLUDE <name>...])
+# rexglue_configure_target(<target> [NO_COPY] [LIBRARY_FOLDER <name>] [EXCLUDE <name>...]
+#                          REQUIRED_MODULES <module>... [SUPPORTED_DRIVERS <module>...]
+#                          [ON_DEMAND_MODULES <module>...])
 #   - Host application
 # It adds
 #   - Build-config define for the version stamp
 #   - $ORIGIN RPATH on UNIX so the host finds librexkernel.so next to itself, and in the install
 #     layout library folder
-#   - A POST_BUILD copy of the SDK libraries the host links, every built provider module and the
-#     shared SDL3 into the executable folder. On Windows it also copies TARGET_RUNTIME_DLLS.
-#     DLL modules colocate with the host (see rexglue_configure_module_target),
-#     so this single copy handles them transitively.
-#     The copy takes every module of rexglue_add_module, declared before or after this call, and a
-#     build of the host builds them.
+#   - The module list of the program, in <target>_modules.cpp
+#   - A POST_BUILD copy of the SDK libraries the host links, the listed modules and the shared SDL3
+#     into the executable folder. On Windows it also copies TARGET_RUNTIME_DLLS. DLL modules
+#     colocate with the host (see rexglue_configure_module_target), so this single copy handles
+#     them transitively. A build of the host builds the listed modules.
 # Keywords:
 #   NO_COPY           Copies nothing. The RPATH, the defines, the allocator and the optimus source
-#                     still apply, and a build of the host still builds the modules.
+#                     still apply, and a build of the host still builds the listed modules.
 #   LIBRARY_FOLDER <name>
 #                     Copies to the folder <name> in the executable folder, and makes the executable
 #                     load its libraries from there. The DLL modules of the title go there too. An
 #                     APK has one library folder, so Android ignores it. NO_COPY with LIBRARY_FOLDER
 #                     is an error.
-#   EXCLUDE <name>... Skips the named items. A name is a provider module target (rexfilesystem,
-#                     rexapu, rexhid, rexui, rexgpu, rexxam, rexxbdm, rexgpu-xenos-null,
-#                     rexgpu-xenos-vulkan, rexgpu-xenos-d3d12, rexapu-sdl3, rexhid-sdl3,
-#                     rexui-sdl3, rexhid-xinput), a linked SDK library (rexbase, rexppc,
-#                     rexkernel, rexapp, TracyClient) or SDL3. A name of another platform is
-#                     accepted and ignored. NO_COPY with EXCLUDE is an error.
+#   EXCLUDE <name>... Skips the named items. A name is a linked SDK library (rexbase, rexppc,
+#                     rexkernel, rexapp, TracyClient) or SDL3. A module is left out of the module
+#                     list instead. NO_COPY with EXCLUDE is an error.
+#   REQUIRED_MODULES <module>...
+#                     Modules that start with the program. A missing one fails the start. The list
+#                     is required.
+#   SUPPORTED_DRIVERS <module>...
+#                     Modules that a system starts when they serve its driver interface, in list
+#                     order.
+#   ON_DEMAND_MODULES <module>...
+#                     Modules that are copied and start only by name.
+# A <module> is a module target, such as rex::gpu, or a name that rexglue_add_module added before
+# this call. A driver or a module on demand that does not support the platform is left out.
 function (rexglue_configure_target target_name)
-  cmake_parse_arguments(PARSE_ARGV 1 ARG "NO_COPY" "LIBRARY_FOLDER" "EXCLUDE")
+  _rexglue_configure_target(rexglue_configure_target ${target_name} ${ARGN})
+endfunction ()
+
+# The body of rexglue_configure_target. caller is the command the project called.
+function (_rexglue_configure_target caller target_name)
+  cmake_parse_arguments(
+    PARSE_ARGV 2 ARG "NO_COPY" "LIBRARY_FOLDER"
+    "EXCLUDE;REQUIRED_MODULES;SUPPORTED_DRIVERS;ON_DEMAND_MODULES"
+  )
   rexglue_check_stdlib()
   _rexglue_check_copy_args(
     "${ARG_UNPARSED_ARGUMENTS}" "${ARG_KEYWORDS_MISSING_VALUES}" "${ARG_NO_COPY}"
@@ -695,6 +860,16 @@ function (rexglue_configure_target target_name)
                         "name of the executable"
     )
   endif ()
+  _rexglue_declare_modules(
+    ${caller}
+    ${target_name}
+    REQUIRED_MODULES
+    ${ARG_REQUIRED_MODULES}
+    SUPPORTED_DRIVERS
+    ${ARG_SUPPORTED_DRIVERS}
+    ON_DEMAND_MODULES
+    ${ARG_ON_DEMAND_MODULES}
+  )
   set_property(TARGET ${target_name} PROPERTY REXGLUE_LIBRARY_FOLDER "${library_folder}")
 
   target_compile_definitions(${target_name} PRIVATE REXGLUE_BUILD_CONFIG="$<CONFIG>")
@@ -721,8 +896,6 @@ function (rexglue_configure_target target_name)
       _rexglue_link_library_folder(${target_name} ${library_folder})
     endif ()
   endif ()
-
-  _rexglue_register_host(${target_name} ${ARG_NO_COPY})
 
   if (NOT ARG_NO_COPY)
     _rexglue_stage_runtime_files(${target_name} ${ARG_EXCLUDE})

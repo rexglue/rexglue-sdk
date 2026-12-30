@@ -58,3 +58,4 @@ target_link_libraries(
   PRIVATE excrypt mspack
 )
 rexglue_add_version_resource(rexfilesystem DESCRIPTION "ReXGlue file system")
+_rexglue_set_module_properties(rexfilesystem KEEP_ON_RELOAD)

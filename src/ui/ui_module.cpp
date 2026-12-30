@@ -49,7 +49,7 @@ void UIModule::Disconnect() {
 }
 
 Result<void> UIModule::PreInit(IModuleManager& modules) {
-  auto loaded = LoadFirst<IUIDriver>(modules, system_->GetSettings().driver.Get());
+  auto loaded = LoadFirst<IUIDriver>(modules, system_->GetSettings().driver);
   if (!loaded) {
     return std::unexpected(std::move(loaded.error()));
   }

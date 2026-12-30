@@ -147,9 +147,6 @@ class REX_APP_API TitleApp : public App {
   void RestartTitle();
 
  private:
-  /** Returns true. */
-  bool LoadsDrivers() const override;
-
   void InstallImageSelector();
   void UnloadTitle(rex::kernel::TitleUnloadReason reason);
   struct State;

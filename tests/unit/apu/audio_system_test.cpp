@@ -197,18 +197,29 @@ class AudioApp final : public rex::test::ObjectApp<rex::app::App> {
   }
 
  protected:
-  void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
-    ObjectApp::OnRegisterModules(providers);
-    providers.insert(providers.begin(), &probe);
-    providers.push_back(&provider_);
-    providers.push_back(&ui_provider_);
-    providers.push_back(&second);
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    const auto row = [](rex::IModule& module) {
+      return rex::DeclaredModule{
+          .name = module.GetName(), .is_required = true, .compiled_in = &module};
+    };
+    list.insert(list.begin(), row(probe));
+    list.push_back(row(provider_));
+    list.push_back(row(ui_provider_));
+    list.push_back(row(second));
+    for (const char* name : {"rexapu-fake", "rexapu-broken", "rexapu-spare"}) {
+      list.push_back({.name = rex::ModuleName(name)});
+    }
+    if (windowed) {
+      list.push_back({.name = rex::ModuleName("rexui-fake")});
+    }
+    return list;
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& registry) override {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
     if (windowed) {
-      REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "fake"));
+      REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "rexui-fake"));
     }
     for (const auto& [name, value] : settings_) {
       REX_TRY_VOID(registry.SetText(rex::SettingLayer::kTitle, name, value));
@@ -315,7 +326,7 @@ REX_TEST_CASE("a stream is credited with no driver", "[apu]") {
 }
 
 REX_TEST_CASE("mute silences what reaches the device", "[apu]") {
-  Run({{"apu.driver", "fake"}, {"apu.mute", "true"}}, [](rex::apu::IAudioSystem& audio) {
+  Run({{"apu.driver", "rexapu-fake"}, {"apu.mute", "true"}}, [](rex::apu::IAudioSystem& audio) {
     auto stream = audio.OpenStream([] {});
     REQUIRE(stream);
     Feeder feeder(audio, *stream, Constant(0.25f));
@@ -331,7 +342,7 @@ REX_TEST_CASE("mute silences what reaches the device", "[apu]") {
 }
 
 REX_TEST_CASE("gain and the surround levels scale what reaches the device", "[apu]") {
-  Run({{"apu.driver", "fake"},
+  Run({{"apu.driver", "rexapu-fake"},
        {"apu.gain", "0.5"},
        {"apu.center", "0.5"},
        {"apu.lfe", "0"},
@@ -364,7 +375,7 @@ REX_TEST_CASE("gain and the surround levels scale what reaches the device", "[ap
 
 REX_TEST_CASE("a stereo device gets a folded mix", "[apu]") {
   g_device.Reset();
-  AudioApp app({{"apu.driver", "fake"}});
+  AudioApp app({{"apu.driver", "rexapu-fake"}});
   g_device.stereo_only = true;
   app.body = [](rex::apu::IAudioSystem& audio) {
     CHECK(audio.GetOutputChannels() == 2);
@@ -392,33 +403,34 @@ REX_TEST_CASE("a stereo device gets a folded mix", "[apu]") {
 }
 
 REX_TEST_CASE("force_stereo folds the mix for a device that takes six channels", "[apu]") {
-  Run({{"apu.driver", "fake"}, {"apu.force_stereo", "true"}}, [](rex::apu::IAudioSystem& audio) {
-    CHECK(g_device.wanted == 2);
-    CHECK(audio.GetOutputChannels() == 2);
-    auto stream = audio.OpenStream([] {});
-    REQUIRE(stream);
-    Feeder feeder(audio, *stream, Constant(0.2f));
-    REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 30; }));
-    const auto blocks = g_device.Take();
-    bool found = false;
-    for (size_t i = blocks.size() / 2; i < blocks.size(); ++i) {
-      REQUIRE(blocks[i].size() == static_cast<size_t>(2) * kPeriodFrames);
-      if (Peak(blocks[i], 2, 0) < 0.2f) {
-        continue;
-      }
-      const rex::f32 expected = 0.2f * 2.41421356f * 0.58578644f;
-      CHECK(Near(At(blocks[i], 2, 0, 100), expected, 1e-3f));
-      CHECK(Near(At(blocks[i], 2, 1, 100), expected, 1e-3f));
-      found = true;
-      break;
-    }
-    CHECK(found);
-    audio.CloseStream(*stream);
-  });
+  Run({{"apu.driver", "rexapu-fake"}, {"apu.force_stereo", "true"}},
+      [](rex::apu::IAudioSystem& audio) {
+        CHECK(g_device.wanted == 2);
+        CHECK(audio.GetOutputChannels() == 2);
+        auto stream = audio.OpenStream([] {});
+        REQUIRE(stream);
+        Feeder feeder(audio, *stream, Constant(0.2f));
+        REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 30; }));
+        const auto blocks = g_device.Take();
+        bool found = false;
+        for (size_t i = blocks.size() / 2; i < blocks.size(); ++i) {
+          REQUIRE(blocks[i].size() == static_cast<size_t>(2) * kPeriodFrames);
+          if (Peak(blocks[i], 2, 0) < 0.2f) {
+            continue;
+          }
+          const rex::f32 expected = 0.2f * 2.41421356f * 0.58578644f;
+          CHECK(Near(At(blocks[i], 2, 0, 100), expected, 1e-3f));
+          CHECK(Near(At(blocks[i], 2, 1, 100), expected, 1e-3f));
+          found = true;
+          break;
+        }
+        CHECK(found);
+        audio.CloseStream(*stream);
+      });
 }
 
 REX_TEST_CASE("mute ramps over one period and never steps", "[apu]") {
-  Run({{"apu.driver", "fake"}}, [](rex::apu::IAudioSystem& audio) {
+  Run({{"apu.driver", "rexapu-fake"}}, [](rex::apu::IAudioSystem& audio) {
     auto stream = audio.OpenStream([&audio, played = 0]() mutable {
       if (++played == 2) {
         [[maybe_unused]] auto muted = audio.GetSettings().mute.Set(true);
@@ -456,7 +468,7 @@ REX_TEST_CASE("mute ramps over one period and never steps", "[apu]") {
 
 REX_TEST_CASE("an unfocused window mutes only when asked", "[apu]") {
   g_device.Reset();
-  AudioApp app({{"apu.driver", "fake"}, {"apu.mute_unfocused", "true"}});
+  AudioApp app({{"apu.driver", "rexapu-fake"}, {"apu.mute_unfocused", "true"}});
   app.windowed = true;
   static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
   REQUIRE(app.Start());
@@ -496,7 +508,7 @@ REX_TEST_CASE("an unfocused window mutes only when asked", "[apu]") {
 }
 
 REX_TEST_CASE("lost device keeps crediting", "[apu]") {
-  Run({{"apu.driver", "fake"}}, [](rex::apu::IAudioSystem& audio) {
+  Run({{"apu.driver", "rexapu-fake"}}, [](rex::apu::IAudioSystem& audio) {
     CHECK(audio.GetOutputChannels() == 6);
     std::atomic<int> played{0};
     auto stream = audio.OpenStream([&played] { ++played; });
@@ -519,7 +531,7 @@ REX_TEST_CASE("lost device keeps crediting", "[apu]") {
 }
 
 REX_TEST_CASE("not finite silences at once", "[apu]") {
-  Run({{"apu.driver", "fake"}}, [](rex::apu::IAudioSystem& audio) {
+  Run({{"apu.driver", "rexapu-fake"}}, [](rex::apu::IAudioSystem& audio) {
     std::atomic<int> played{0};
     auto stream = audio.OpenStream([&played] { ++played; });
     REQUIRE(stream);
@@ -558,7 +570,7 @@ REX_TEST_CASE("not finite silences at once", "[apu]") {
 }
 
 REX_TEST_CASE("peak guard after two periods", "[apu]") {
-  Run({{"apu.driver", "fake"}, {"apu.peak_limit", "0.5"}, {"apu.max_queued_frames", "16"}},
+  Run({{"apu.driver", "rexapu-fake"}, {"apu.peak_limit", "0.5"}, {"apu.max_queued_frames", "16"}},
       [](rex::apu::IAudioSystem& audio) {
         std::atomic<int> played{0};
         auto stream = audio.OpenStream([&played] { ++played; });
@@ -662,11 +674,11 @@ REX_TEST_CASE("the guard ramps the gain across a frame", "[apu]") {
 }
 
 REX_TEST_CASE("speaker channels known before launch", "[apu]") {
-  Run({{"apu.driver", "fake"}},
+  Run({{"apu.driver", "rexapu-fake"}},
       [](rex::apu::IAudioSystem& audio) { CHECK(audio.GetOutputChannels() == 6); });
   g_device.Reset();
   g_device.stereo_only = true;
-  AudioApp app({{"apu.driver", "fake"}});
+  AudioApp app({{"apu.driver", "rexapu-fake"}});
   app.body = [](rex::apu::IAudioSystem& audio) { CHECK(audio.GetOutputChannels() == 2); };
   REQUIRE(app.Start());
   app.Finish();
@@ -696,7 +708,7 @@ REX_TEST_CASE("API serves no audio system after its module disconnects", "[apu]"
 }
 
 REX_TEST_CASE("the device gets exactly the samples it asks for", "[apu]") {
-  Run({{"apu.driver", "fake"}}, [](rex::apu::IAudioSystem& audio) {
+  Run({{"apu.driver", "rexapu-fake"}}, [](rex::apu::IAudioSystem& audio) {
     auto stream = audio.OpenStream([] {});
     REQUIRE(stream);
     g_device.pull.SetPaused(true);
@@ -771,9 +783,9 @@ REX_TEST_CASE("a closed stream gets no further callbacks", "[apu]") {
 REX_TEST_CASE("a change of the driver setting waits for the next start", "[apu]") {
   Run({{"apu.driver", "none"}}, [](rex::apu::IAudioSystem& audio) {
     CHECK_FALSE(REX_SETTINGS().Find("apu.driver").value()->IsFrozen());
-    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, "apu.driver", "fake"));
+    REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, "apu.driver", "rexapu-fake"));
     CHECK(audio.GetSettings().driver.Get() == "none");
-    CHECK(audio.GetSettings().driver.GetPending() == "fake");
+    CHECK(audio.GetSettings().driver.GetPending() == "rexapu-fake");
     CHECK(REX_SETTINGS().Find("apu.driver").value()->IsRestartPending());
   });
 }
@@ -781,14 +793,14 @@ REX_TEST_CASE("a change of the driver setting waits for the next start", "[apu]"
 REX_TEST_CASE("a driver setting locked by the app refuses a change", "[apu]") {
   Run({{"apu.driver", "none"}}, [](rex::apu::IAudioSystem& audio) {
     REQUIRE(audio.GetSettings().driver.Lock("none"));
-    CHECK_FALSE(REX_SETTINGS().SetText("apu.driver", "fake"));
+    CHECK_FALSE(REX_SETTINGS().SetText("apu.driver", "rexapu-fake"));
     CHECK(audio.GetSettings().driver.GetPending() == "none");
     CHECK_FALSE(audio.GetSettings().driver.IsRestartPending());
   });
 }
 
 REX_TEST_CASE("a driver that fails in Init fails the start with its name", "[apu]") {
-  AudioApp app({{"apu.driver", "broken"}});
+  AudioApp app({{"apu.driver", "rexapu-broken"}});
   const rex::Result<void> started = app.Start();
   REQUIRE_FALSE(started);
   CHECK(started.error().message.find("rexapu-broken") != std::string::npos);
@@ -797,7 +809,7 @@ REX_TEST_CASE("a driver that fails in Init fails the start with its name", "[apu
 }
 
 REX_TEST_CASE("the second name of apu.driver runs when the first fails", "[apu]") {
-  AudioApp app({{"apu.driver", "broken,spare"}});
+  AudioApp app({{"apu.driver", "rexapu-broken,rexapu-spare"}});
   REQUIRE(app.Start());
   CHECK(app.second.broken.inits == 1);
   CHECK(app.second.spare.inits == 1);
@@ -806,7 +818,7 @@ REX_TEST_CASE("the second name of apu.driver runs when the first fails", "[apu]"
 
 REX_TEST_CASE("a driver module changes while the program runs and streams stay open", "[apu]") {
   g_device.Reset();
-  AudioApp app({{"apu.driver", "fake"}});
+  AudioApp app({{"apu.driver", "rexapu-fake"}});
   app.body = [&app](rex::apu::IAudioSystem& audio) {
     rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
     REQUIRE(modules);

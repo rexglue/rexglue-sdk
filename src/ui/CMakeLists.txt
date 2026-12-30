@@ -44,5 +44,6 @@ foreach (ui_target rexui-objects rexui)
 endforeach ()
 rex_target_pch(rexui-objects)
 rexglue_add_version_resource(rexui DESCRIPTION "ReXGlue UI")
+_rexglue_set_module_properties(rexui REQUIRES_MODULES rexapu rexgpu)
 
 add_subdirectory(sdl3)

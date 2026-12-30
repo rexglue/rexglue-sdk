@@ -92,9 +92,10 @@ class EarlyApp final : public rex::test::ObjectApp<rex::app::App> {
   bool title_level_written = false;
 
  protected:
-  void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
-    ObjectApp::OnRegisterModules(modules);
-    modules.push_back(&watcher);
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    list.push_back({.name = watcher.GetName(), .is_required = true, .compiled_in = &watcher});
+    return list;
   }
 
   [[nodiscard]] rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {

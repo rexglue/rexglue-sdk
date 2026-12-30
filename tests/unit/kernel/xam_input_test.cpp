@@ -100,7 +100,7 @@ REX_TEST_CASE("a missing pad reads as not connected and other failures as failed
 
 REX_TEST_CASE("an any user keystroke reports the user that produced it", "[kernel][xam][input]") {
   using namespace rex::test_input;
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1), MakePad(3, 2)};
     g_fake[0].states[1] = Buttons(0);
     g_fake[0].states[2] = Buttons(0);
@@ -118,7 +118,7 @@ REX_TEST_CASE("an any user keystroke reports the user that produced it", "[kerne
 REX_TEST_CASE("a keystroke query without the gamepad bit leaves a pad key queued",
               "[kernel][xam][input]") {
   using namespace rex::test_input;
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(rex::hid::kPadStart);
     u32 user = 0;
@@ -136,7 +136,7 @@ REX_TEST_CASE("a keystroke query without the gamepad bit leaves a pad key queued
 REX_TEST_CASE("a keyboard-only keystroke query reports connected only with mnk_passthrough",
               "[kernel][xam][input]") {
   using namespace rex::test_input;
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0), MakePad(2, 1)};
     g_fake[0].states[1] = Buttons(0);
     g_fake[0].states[2] = Buttons(0);
@@ -192,7 +192,7 @@ REX_TEST_CASE("a keystroke query leaves a kept press for the next state read",
               "[kernel][xam][input]") {
   using namespace rex::test_input;
   using rex::hid::kPadA;
-  Run("fake_a", [](rex::hid::IInputSystem& input) {
+  Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
     g_fake[0].devices = {MakePad(1, 0)};
     g_fake[0].states[1] = Buttons(0);
     u32 status = 0;

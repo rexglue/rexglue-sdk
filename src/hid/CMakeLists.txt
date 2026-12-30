@@ -32,8 +32,13 @@ foreach (hid_target rexhid-objects rexhid)
 endforeach ()
 rex_target_pch(rexhid-objects)
 rexglue_add_version_resource(rexhid DESCRIPTION "ReXGlue input")
+_rexglue_set_module_properties(rexhid)
 
 add_subdirectory(sdl3)
 if (WIN32)
   add_subdirectory(xinput)
+else ()
+  _rexglue_add_unsupported_module(
+    rex::hid-xinput REQUIRES_MODULES rexhid SUPPORTED_PLATFORMS Windows
+  )
 endif ()

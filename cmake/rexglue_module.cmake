@@ -1,13 +1,71 @@
 # rexglue_module.cmake
-#   rexglue_add_module(<name> <source>...) - SDK module library
+#   rexglue_add_module(<name> ... <source>...) - SDK module library
 #   rexglue_configure_module_target(<target> ...) - title DLL module
 include_guard(GLOBAL)
 
 include(${CMAKE_CURRENT_LIST_DIR}/rexglue_target.cmake)
 
-# rexglue_add_module(<name> <source>...) - SDK module library
-# Builds the sources into the shared library of the module <name>, under the file name the SDK
-# loads it by. Every host of rexglue_configure_target gets a copy next to it.
+# _rexglue_set_module_properties(<target> [KEEP_ON_RELOAD] [REPLACES_MODULE <module>]
+#                                [REQUIRES_MODULES <module>...] [SUPPORTED_PLATFORMS <system>...])
+# Makes the target a module, whose name is the target name, with "rex::" read as "rex". <module> is
+# a module name and <system> a value of CMAKE_SYSTEM_NAME. An exported target takes the properties
+# with it.
+function (_rexglue_set_module_properties target_name)
+  cmake_parse_arguments(
+    PARSE_ARGV 1 ARG "KEEP_ON_RELOAD" "REPLACES_MODULE" "REQUIRES_MODULES;SUPPORTED_PLATFORMS"
+  )
+  if (ARG_UNPARSED_ARGUMENTS OR ARG_KEYWORDS_MISSING_VALUES)
+    message(FATAL_ERROR "_rexglue_set_module_properties: ${target_name} has extra or incomplete "
+                        "arguments: ${ARG_UNPARSED_ARGUMENTS} ${ARG_KEYWORDS_MISSING_VALUES}"
+    )
+  endif ()
+  string(REGEX REPLACE "^rex::" "rex" name "${target_name}")
+  set_property(TARGET ${target_name} PROPERTY REXGLUE_MODULE_NAME "${name}")
+  if (ARG_KEEP_ON_RELOAD)
+    set_property(TARGET ${target_name} PROPERTY REXGLUE_MODULE_KEEP_ON_RELOAD TRUE)
+  endif ()
+  if (ARG_REPLACES_MODULE)
+    set_property(TARGET ${target_name} PROPERTY REXGLUE_MODULE_REPLACES "${ARG_REPLACES_MODULE}")
+  endif ()
+  if (ARG_REQUIRES_MODULES)
+    set_property(TARGET ${target_name} PROPERTY REXGLUE_MODULE_REQUIRES ${ARG_REQUIRES_MODULES})
+  endif ()
+  if (ARG_SUPPORTED_PLATFORMS)
+    set_property(TARGET ${target_name} PROPERTY REXGLUE_MODULE_PLATFORMS ${ARG_SUPPORTED_PLATFORMS})
+  endif ()
+  set_property(
+    TARGET ${target_name}
+    APPEND
+    PROPERTY EXPORT_PROPERTIES REXGLUE_MODULE_NAME REXGLUE_MODULE_KEEP_ON_RELOAD
+             REXGLUE_MODULE_REPLACES REXGLUE_MODULE_REQUIRES REXGLUE_MODULE_PLATFORMS
+  )
+endfunction ()
+
+# _rexglue_add_unsupported_module(<target> <arguments of _rexglue_set_module_properties>...)
+# Adds a target in place of a module that another platform has, so that a module list can name it.
+function (_rexglue_add_unsupported_module target_name)
+  add_library(${target_name} INTERFACE IMPORTED GLOBAL)
+  _rexglue_set_module_properties(${target_name} ${ARGN})
+  set_property(GLOBAL APPEND PROPERTY REXGLUE_UNSUPPORTED_MODULES ${target_name})
+endfunction ()
+
+# rexglue_add_module(<name> [COMPILED_IN] [KEEP_ON_RELOAD] [REPLACES_MODULE <module>] <source>...
+#                    [REQUIRES_MODULES <module>...] [SUPPORTED_PLATFORMS <system>...])
+# Adds the module <name>, which a module list of rexglue_configure_target names to use it. It is a
+# shared library under the file name the SDK loads it by.
+# Keywords:
+#   COMPILED_IN      Builds the sources into the program that lists the module, not into a library.
+#                    The sources are compiled with REX_COMPILED_MODULE set to the C identifier of
+#                    <name>.
+#   KEEP_ON_RELOAD   The module stays loaded and started across a reload. Only a required module of
+#                    a program can do that.
+#   REPLACES_MODULE <module>
+#                    A target such as rex::apu, whose place the module takes.
+#   REQUIRES_MODULES <module>...
+#                    Targets such as rex::apu, which a list with this module includes.
+#   SUPPORTED_PLATFORMS <system>...
+#                    Values of CMAKE_SYSTEM_NAME. On another system nothing is built, and a list
+#                    leaves the module out.
 function (rexglue_add_module)
   if (ARGC EQUAL 0)
     message(FATAL_ERROR "rexglue_add_module: expected rexglue_add_module(<name> <source>...)")
@@ -23,10 +81,57 @@ function (rexglue_add_module)
                         "ASCII letters, digits, '-', '_' and '.', and is neither '.' nor '..'"
     )
   endif ()
-  set(sources ${ARGN})
-  list(REMOVE_AT sources 0)
+  cmake_parse_arguments(
+    PARSE_ARGV 1 ARG "COMPILED_IN;KEEP_ON_RELOAD" "REPLACES_MODULE"
+    "REQUIRES_MODULES;SUPPORTED_PLATFORMS"
+  )
+  if (ARG_KEYWORDS_MISSING_VALUES)
+    list(GET ARG_KEYWORDS_MISSING_VALUES 0 keyword)
+    message(FATAL_ERROR "rexglue_add_module: module '${name}' has ${keyword} with no value")
+  endif ()
+  set(sources ${ARG_UNPARSED_ARGUMENTS})
   if (NOT sources)
     message(FATAL_ERROR "rexglue_add_module: module '${name}' has no sources")
+  endif ()
+
+  set(properties "")
+  if (ARG_KEEP_ON_RELOAD)
+    list(APPEND properties KEEP_ON_RELOAD)
+  endif ()
+  if (ARG_REPLACES_MODULE)
+    _rexglue_get_module_name(replaced "${ARG_REPLACES_MODULE}" "rexglue_add_module")
+    list(APPEND properties REPLACES_MODULE ${replaced})
+  endif ()
+  if (ARG_REQUIRES_MODULES)
+    list(APPEND properties REQUIRES_MODULES)
+    foreach (module IN LISTS ARG_REQUIRES_MODULES)
+      _rexglue_get_module_name(required "${module}" "rexglue_add_module")
+      list(APPEND properties ${required})
+    endforeach ()
+  endif ()
+  if (ARG_SUPPORTED_PLATFORMS)
+    list(APPEND properties SUPPORTED_PLATFORMS ${ARG_SUPPORTED_PLATFORMS})
+    if (NOT CMAKE_SYSTEM_NAME IN_LIST ARG_SUPPORTED_PLATFORMS)
+      _rexglue_add_unsupported_module(${name} ${properties})
+      return()
+    endif ()
+  endif ()
+
+  if (ARG_COMPILED_IN)
+    string(MAKE_C_IDENTIFIER "${name}" identifier)
+    add_library(${name} OBJECT ${sources})
+    target_link_libraries(${name} PRIVATE rex::sdk)
+    rexglue_apply_target_settings(${name})
+    set_target_properties(
+      ${name}
+      PROPERTIES CXX_VISIBILITY_PRESET hidden
+                 VISIBILITY_INLINES_HIDDEN ON
+                 POSITION_INDEPENDENT_CODE ON
+                 REXGLUE_MODULE_COMPILED_IN TRUE
+    )
+    target_compile_definitions(${name} PRIVATE REX_COMPILED_MODULE=${identifier})
+    _rexglue_set_module_properties(${name} ${properties})
+    return()
   endif ()
 
   add_library(${name} SHARED ${sources})
@@ -58,7 +163,7 @@ function (rexglue_add_module)
     set_target_properties(${name} PROPERTIES ${config}_POSTFIX "")
   endforeach ()
 
-  _rexglue_register_module(${name})
+  _rexglue_set_module_properties(${name} ${properties})
 endfunction ()
 
 # rexglue_configure_module_target(<target> [HOST <host_target>])

@@ -30,11 +30,11 @@ class GraphicsSettings final : public SettingOwner {
  public:
   GraphicsSettings() : SettingOwner("gpu") {}
 
-  REX_SETTING(std::string, driver, "any",
-              "Graphics module, which is xenos-d3d12, xenos-vulkan, xenos-null or the name of a "
-              "module that the program provides. When the value is a list separated by commas, the "
-              "program uses the first module that loads. any is xenos-d3d12,xenos-vulkan on "
-              "Windows and xenos-vulkan elsewhere. With none, the program loads no graphics module",
+  REX_SETTING(std::string, driver, "",
+              "Graphics modules of the program to try, as whole module names separated by commas, "
+              "such as rexgpu-xenos-vulkan. The program uses the first one that starts. When the "
+              "value is empty, it tries the graphics drivers of its module list in order. With "
+              "none, it loads no graphics module",
               kRequiresRestart);
   REX_SETTING(bool, vsync, true, "Wait for vertical blank when presenting");
   REX_SETTING(f64, frame_limit, 0.0, "Most presents per second, 0 for no limit",
@@ -75,9 +75,7 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 6)
 
   virtual bool HasDriver() const = 0;
 
-  /**
-   * Returns the full name of the selected driver, or none. Any is resolved to the full name.
-   */
+  /** Returns the module name of the selected driver, or none. */
   virtual std::string GetDriverName() const = 0;
 
   /**

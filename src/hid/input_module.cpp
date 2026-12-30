@@ -47,7 +47,7 @@ void InputModule::Disconnect() {
 }
 
 Result<void> InputModule::PreInit(IModuleManager& modules) {
-  auto loaded = LoadAll<IInputDriver>(modules, system_->GetSettings().drivers.Get());
+  auto loaded = LoadAll<IInputDriver>(modules, system_->GetSettings().drivers);
   for (const Error& error : loaded.errors) {
     REXHID_WARN("input drivers: {}", error.message);
   }

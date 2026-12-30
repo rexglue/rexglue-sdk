@@ -1,38 +1,22 @@
 #include "gpu/graphics_module.h"
 
-#include <format>
-#include <ranges>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <rex/logging/logger.h>
-#include <rex/platform.h>
 #include <rex/settings_registry.h>
-#include <rex/string/text.h>
 #include <rex/ui/ui_system.h>
 
 namespace rex::gpu {
 
 namespace {
 
-/** The drivers gpu.driver "any" tries, in order. */
-#if REX_PLATFORM_WIN32
-constexpr std::string_view kAnyDrivers = "xenos-d3d12,xenos-vulkan";
-#else
-constexpr std::string_view kAnyDrivers = "xenos-vulkan";
-#endif
-
-/** Returns the entry of the list whose module serves the driver, as LoadFirst resolves it. */
-std::string FindDriverName(IModuleManager& modules, std::string_view names,
-                           const IGraphicsDriver* driver) {
-  for (const auto part : std::views::split(names, ',')) {
-    const std::string_view name = rex::string::Trim(std::string_view(part.begin(), part.end()));
-    const std::string joined = std::format("{}-{}", rex::modules::kGraphics.GetText(), name);
-    for (const std::string_view module : {std::string_view(joined), name}) {
-      if (ModuleName::IsValid(module) &&
-          modules.GetInterface<IGraphicsDriver>(ModuleName(module)) == driver) {
-        return std::string(name);
-      }
+/** Returns the name of the module of the module list that serves the driver. */
+std::string FindDriverName(IModuleManager& modules, const IGraphicsDriver* driver) {
+  for (const DeclaredModule& module : modules.GetDeclaredModules()) {
+    if (modules.GetInterface<IGraphicsDriver>(module.name) == driver) {
+      return std::string(module.name.GetText());
     }
   }
   return {};
@@ -78,19 +62,15 @@ void GraphicsModule::Disconnect() {
 }
 
 Result<void> GraphicsModule::PreInit(IModuleManager& modules) {
-  const std::string setting = system_->GetSettings().driver.Get();
-  const std::string_view names = setting == "any" ? kAnyDrivers : std::string_view(setting);
-  auto loaded = LoadFirst<IGraphicsDriver>(modules, names);
+  auto loaded = LoadFirst<IGraphicsDriver>(modules, system_->GetSettings().driver);
   if (!loaded) {
-    return Err(loaded.error().category,
-               std::format("gpu.driver '{}': {}", setting, loaded.error().message),
-               loaded.error().code);
+    return std::unexpected(std::move(loaded.error()));
   }
   driver_ = *loaded;
   if (driver_ == nullptr) {
     return Ok();
   }
-  system_->SetLoadedDriver(driver_, FindDriverName(modules, names, driver_));
+  system_->SetLoadedDriver(driver_, FindDriverName(modules, driver_));
   return Ok();
 }
 

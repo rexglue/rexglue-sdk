@@ -38,15 +38,13 @@ using AudioFill = MoveOnlyFunction<void(std::span<f32> samples, u32 channels)>;
 
 /** An audio device that pulls samples through its AudioFill. The mix thread makes the calls. */
 REX_DECLARE_INTERFACE(IAudioDriver, 1)
-  REX_MODULE_PREFIX(::rex::modules::kAudio)
-
-  /**
-   * Opens the default output device and starts it playing.
-   *
-   * @param channels The channel count wanted, 6 or 2.
-   * @param fill Called for every buffer the device needs. It stays valid until CloseDevice returns.
-   * @return The channel count the device plays, 6 or 2, or an error when no device opens.
-   */
+/**
+ * Opens the default output device and starts it playing.
+ *
+ * @param channels The channel count wanted, 6 or 2.
+ * @param fill Called for every buffer the device needs. It stays valid until CloseDevice returns.
+ * @return The channel count the device plays, 6 or 2, or an error when no device opens.
+ */
   [[nodiscard]] virtual Result<u32> OpenDevice(u32 channels, AudioFill fill) = 0;
 
   /** Closes the device. Returns once no call to the fill is running and none starts again. */

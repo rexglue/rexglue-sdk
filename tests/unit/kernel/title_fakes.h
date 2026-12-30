@@ -138,6 +138,14 @@ class CountingProvider final : public rex::Module {
   CountingGraphics graphics_;
 };
 
+/** Adds the counting provider and the drivers it registers. */
+inline void AddCountingModules(std::vector<rex::DeclaredModule>& list, CountingProvider& provider) {
+  list.push_back({.name = provider.GetName(), .is_required = true, .compiled_in = &provider});
+  for (const char* name : {"rexui-count", "rexhid-count", "rexapu-count", "rexgpu-count"}) {
+    list.push_back({.name = rex::ModuleName(name)});
+  }
+}
+
 inline bool WaitFor(const std::function<bool()>& done) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   while (!done() && std::chrono::steady_clock::now() < deadline) {

@@ -19,5 +19,6 @@ foreach (apu_target rexapu-objects rexapu)
 endforeach ()
 rex_target_pch(rexapu-objects)
 rexglue_add_version_resource(rexapu DESCRIPTION "ReXGlue audio")
+_rexglue_set_module_properties(rexapu)
 
 add_subdirectory(sdl3)

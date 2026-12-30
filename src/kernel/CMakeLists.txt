@@ -14,6 +14,7 @@ foreach (kernel_target rexkernel-objects rexkernel)
   target_compile_definitions(${kernel_target} PRIVATE REX_BUILDING_KERNEL)
 endforeach ()
 rexglue_add_version_resource(rexkernel DESCRIPTION "ReXGlue runtime")
+_rexglue_set_module_properties(rexkernel KEEP_ON_RELOAD REQUIRES_MODULES rexfilesystem rexxam)
 
 rex_target_pch(
   rexkernel-objects

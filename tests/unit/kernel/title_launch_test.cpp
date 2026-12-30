@@ -217,7 +217,7 @@ class LaunchApp final : public rex::test::ObjectApp<rex::app::App> {
 
   std::function<void(LaunchApp&)> body;
 
-  std::string audio_driver = "count";
+  std::string audio_driver = "rexapu-count";
 
   rex::test::BodyFailure failure;
 
@@ -241,10 +241,13 @@ class LaunchApp final : public rex::test::ObjectApp<rex::app::App> {
   }
 
  protected:
-  void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
-    ObjectApp::OnRegisterModules(providers);
-    providers.push_back(&provider_);
-    providers.insert(providers.end(), modules.begin(), modules.end());
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    AddCountingModules(list, provider_);
+    for (rex::IModule* module : modules) {
+      list.push_back({.name = module->GetName(), .is_required = true, .compiled_in = module});
+    }
+    return list;
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
@@ -252,10 +255,11 @@ class LaunchApp final : public rex::test::ObjectApp<rex::app::App> {
     REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "title.game_root",
                                   (folder_.path / "game").string()));
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
-    REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
-    REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "count"));
+    REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "rexui-count"));
+    REX_TRY_VOID(
+        GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "rexhid-count"));
     REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, audio_driver));
-    return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "count");
+    return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "rexgpu-count");
   }
 
   rex::Result<void> OnInit() override {
@@ -467,7 +471,7 @@ REX_TEST_CASE_METHOD(Fixture, "the speaker config is analog surround for a stere
 REX_TEST_CASE_METHOD(Fixture, "the speaker config is analog surround with no audio driver",
                      "[kernel][title]") {
   LaunchApp app;
-  app.audio_driver = "";
+  app.audio_driver = "none";
   app.body = [](LaunchApp& launched) { CHECK(ReadSpeakerConfig(launched, 2) == 0x00000001); };
   REQUIRE(app.Start());
   CHECK(app.Finish() == 0);

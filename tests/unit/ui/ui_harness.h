@@ -284,25 +284,34 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
   ui::IUIControl* GetUIControl() { return GetControlFactory().Get<ui::IUIControl>(); }
 
  protected:
-  void OnModules(std::vector<rex::ModuleName>& modules) override {
+  std::vector<DeclaredModule> DeclareModules() override {
+    std::vector<DeclaredModule> list = ObjectApp::DeclareModules();
     if (without_input) {
-      std::erase(modules, rex::modules::kInput);
+      std::erase_if(
+          list, [](const DeclaredModule& module) { return module.name == rex::modules::kInput; });
     }
-    ObjectApp::OnModules(modules);
-  }
-
-  void OnRegisterModules(std::vector<IModule*>& providers) override {
-    ObjectApp::OnRegisterModules(providers);
-    providers.push_back(&provider_);
-    providers.push_back(&input_provider_);
-    providers.insert(providers.end(), extra_modules.begin(), extra_modules.end());
+    for (IModule* module :
+         {static_cast<IModule*>(&provider_), static_cast<IModule*>(&input_provider_)}) {
+      list.push_back({.name = module->GetName(), .is_required = true, .compiled_in = module});
+    }
+    for (IModule* module : extra_modules) {
+      list.push_back({.name = module->GetName(), .is_required = true, .compiled_in = module});
+    }
+    if (display_) {
+      list.push_back({.name = ModuleName("rexui-fake")});
+    }
+    if (!input_drivers.empty()) {
+      list.push_back({.name = ModuleName("rexhid-fake_a"), .is_on_demand = true});
+      list.push_back({.name = ModuleName("rexhid-fake_b"), .is_on_demand = true});
+    }
+    return list;
   }
 
   Result<void> OnConfigure(SettingsRegistry& settings) override {
     REX_TRY_VOID(settings.SetText(SettingLayer::kTitle, "kernel.user_language", "0"));
     REX_TRY_VOID(root.SetText(SettingLayer::kTitle, folder_.path.string()));
     if (display_) {
-      REX_TRY_VOID(GetUI().GetSettings().driver.SetText(SettingLayer::kTitle, "fake"));
+      REX_TRY_VOID(GetUI().GetSettings().driver.SetText(SettingLayer::kTitle, "rexui-fake"));
     }
     if (!input_drivers.empty()) {
       test_input::g_fake = {};

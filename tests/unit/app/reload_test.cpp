@@ -166,16 +166,18 @@ class ReloadTitleApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::span<const std::string>{})); }
 
  protected:
-  void OnRegisterCoreModules(std::vector<rex::IModule*>& modules) override {
-    ObjectApp::OnRegisterCoreModules(modules);
-    modules.push_back(&g_counter);
-  }
-
-  void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
-    ObjectApp::OnRegisterModules(modules);
-    modules.push_back(&provider_);
-    modules.push_back(&above_);
-    modules.push_back(&events_);
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    list.push_back({.name = g_counter.GetName(),
+                    .is_required = true,
+                    .keep_on_reload = true,
+                    .compiled_in = &g_counter});
+    rex::test::AddCountingModules(list, provider_);
+    for (rex::IModule* module :
+         {static_cast<rex::IModule*>(&above_), static_cast<rex::IModule*>(&events_)}) {
+      list.push_back({.name = module->GetName(), .is_required = true, .compiled_in = module});
+    }
+    return list;
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
@@ -189,12 +191,14 @@ class ReloadTitleApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
         settings.SetText(rex::SettingLayer::kTitle, "app.cache_root", (folder / "cache").string()));
     REX_TRY_VOID(REX_PATHS().config_file.SetText(rex::SettingLayer::kTitle, ""));
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder.string()));
-    REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
-    REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "count"));
+    REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "rexui-count"));
+    REX_TRY_VOID(
+        GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "rexhid-count"));
     if (GetAudio().GetSettings().driver.GetLayer() <= rex::SettingLayer::kTitle) {
-      REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
+      REX_TRY_VOID(
+          GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "rexapu-count"));
     }
-    return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "count");
+    return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "rexgpu-count");
   }
 
   void OnTitleUnload(rex::kernel::TitleRuntime&) override {
@@ -244,7 +248,7 @@ int TitleEntry(const rex::CLIArgList&) {
             ->GetInterface<rex::apu::IAudioDriver>(rex::ModuleName("rexapu-count")) != nullptr);
     if (run == 1) {
       CHECK(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, "apu.driver", "none"));
-      CHECK(app.GetAudio().GetSettings().driver.Get() == "count");
+      CHECK(app.GetAudio().GetSettings().driver.Get() == "rexapu-count");
     }
   }
   auto above = REX_SETTINGS().Find(kAboveSetting);
@@ -296,15 +300,15 @@ REX_TEST_CASE_METHOD(ReloadFixture, "a reload starts the driver a setting change
                      "[app][reload]") {
   g_record.change_driver = true;
   const int code = rex::app::detail::RunEntry(
-      &TitleEntry, rex::CLIArgList::Parse(std::span<const std::string>{}));
+      &TitleEntry, rex::CLIArgList::Parse(std::span<const std::string>{}), {});
   CHECK(code == 0);
-  CHECK(g_record.audio_driver == std::vector<std::string>{"count", "none", "none"});
+  CHECK(g_record.audio_driver == std::vector<std::string>{"rexapu-count", "none", "none"});
   CHECK(g_record.count_audio_runs == std::vector<bool>{true, false, false});
 }
 
 REX_TEST_CASE_METHOD(ReloadFixture, "a title app reloads to core twice", "[app][reload]") {
   const int code = rex::app::detail::RunEntry(
-      &TitleEntry, rex::CLIArgList::Parse(std::span<const std::string>{}));
+      &TitleEntry, rex::CLIArgList::Parse(std::span<const std::string>{}), {});
   CHECK(code == 0);
   REQUIRE(g_record.runs == 3);
   REQUIRE(g_record.threads.size() == 3);
@@ -337,7 +341,8 @@ REX_TEST_CASE_METHOD(ReloadFixture, "a title app reloads to core twice", "[app][
   CHECK(LogFiles(folder.path).size() == 1);
 
   g_record.reload_until = 0;
-  rex::app::detail::RunEntry(&TitleEntry, rex::CLIArgList::Parse(std::span<const std::string>{}));
+  rex::app::detail::RunEntry(&TitleEntry, rex::CLIArgList::Parse(std::span<const std::string>{}),
+                             {});
   REQUIRE(g_record.kernel_value.size() == 4);
   CHECK(g_record.kernel_value[3] == "false");
   CHECK(g_record.above_value[3] == "1");
@@ -446,7 +451,7 @@ REX_TEST_CASE_METHOD(ReloadFixture, "a reload selects another variant", "[app][r
   rex::test::WriteTitle(folder.path / "game", DigestOf(0x11));
   rex::test::WriteTitle(BetaRoot(), DigestOf(0x22));
   const int code = rex::app::detail::RunEntry(
-      &VariantEntry, rex::CLIArgList::Parse(std::span<const std::string>{}));
+      &VariantEntry, rex::CLIArgList::Parse(std::span<const std::string>{}), {});
   CHECK(code == 0);
   REQUIRE(g_variant.runs == 2);
   CHECK(g_variant.game_roots ==
@@ -523,17 +528,23 @@ class SyncApp final : public rex::test::ObjectApp<rex::app::App> {
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::span<const std::string>{})); }
 
  protected:
-  void OnRegisterModules(std::vector<rex::IModule*>& modules) override {
-    ObjectApp::OnRegisterModules(modules);
-    modules.push_back(&provider_);
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    list.push_back({.name = provider_.GetName(), .is_required = true, .compiled_in = &provider_});
+    for (const char* name : {"rexui-count", "rexhid-count", "rexapu-count", "rexgpu-count"}) {
+      list.push_back({.name = rex::ModuleName(name)});
+    }
+    return list;
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
-    REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
-    REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "count"));
-    REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
-    return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "count");
+    REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "rexui-count"));
+    REX_TRY_VOID(
+        GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "rexhid-count"));
+    REX_TRY_VOID(
+        GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "rexapu-count"));
+    return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "rexgpu-count");
   }
 
  private:
@@ -582,9 +593,10 @@ class HoldApp final : public rex::test::ObjectApp<rex::app::App> {
   HoldApp() : ObjectApp("hold_reload") {}
 
  protected:
-  void OnModules(std::vector<rex::ModuleName>& modules) override {
-    ObjectApp::OnModules(modules);
-    modules.push_back(rex::ModuleName("rexmodule-test-reload"));
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    list.push_back({.name = rex::ModuleName("rexmodule-test-reload"), .is_required = true});
+    return list;
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {
@@ -624,7 +636,7 @@ REX_TEST_CASE("a member that holds an object of a library above core is destroye
               "[app][reload]") {
   g_hold = {};
   const int code = rex::app::detail::RunEntry(
-      &HoldEntry, rex::CLIArgList::Parse(std::span<const std::string>{}));
+      &HoldEntry, rex::CLIArgList::Parse(std::span<const std::string>{}), {});
   CHECK(code == 0);
   CHECK(g_hold.connects == std::vector<int>{1, 1});
   CHECK(g_hold.destroyed == std::vector<int>{0, 0});
@@ -722,7 +734,7 @@ struct StopFixture {
 REX_TEST_CASE_METHOD(StopFixture, "a reload is decided before OnStop runs", "[app][reload]") {
   g_stop.reload_first = true;
   const int code = rex::app::detail::RunEntry(
-      &StopEntry, rex::CLIArgList::Parse(std::span<const std::string>{}));
+      &StopEntry, rex::CLIArgList::Parse(std::span<const std::string>{}), {});
   CHECK(code == 0);
   CHECK(g_stop.runs == 2);
   CHECK(g_stop.unloaded_at_stop == std::vector<bool>{true, false});
@@ -732,7 +744,7 @@ REX_TEST_CASE_METHOD(StopFixture, "a reload requested from OnStop starts no seco
                      "[app][reload]") {
   g_stop.reload_in_stop = true;
   const int code = rex::app::detail::RunEntry(
-      &StopEntry, rex::CLIArgList::Parse(std::span<const std::string>{}));
+      &StopEntry, rex::CLIArgList::Parse(std::span<const std::string>{}), {});
   CHECK(code == 0);
   CHECK(g_stop.runs == 1);
   CHECK(g_stop.unloaded_at_stop == std::vector<bool>{false});
@@ -744,7 +756,7 @@ REX_TEST_CASE_METHOD(StopFixture,
   g_stop.reload_first = true;
   g_stop.restart_in_shutdown = true;
   const int code = rex::app::detail::RunEntry(
-      &StopEntry, rex::CLIArgList::Parse(std::span<const std::string>{}));
+      &StopEntry, rex::CLIArgList::Parse(std::span<const std::string>{}), {});
   CHECK(code == 0);
   CHECK(g_stop.runs == 2);
   CHECK(g_stop.relaunches == 0);
@@ -756,7 +768,7 @@ REX_TEST_CASE_METHOD(
   g_stop.reload_first = true;
   g_stop.code_in_shutdown = 1;
   const int code = rex::app::detail::RunEntry(
-      &StopEntry, rex::CLIArgList::Parse(std::span<const std::string>{}));
+      &StopEntry, rex::CLIArgList::Parse(std::span<const std::string>{}), {});
   CHECK(code == 1);
   CHECK(g_stop.runs == 1);
   CHECK(g_stop.relaunches == 0);
@@ -767,7 +779,7 @@ REX_TEST_CASE_METHOD(StopFixture, "a step failed in OnStop after a reload was de
   g_stop.reload_first = true;
   g_stop.fail_in_stop = true;
   const int code = rex::app::detail::RunEntry(
-      &StopEntry, rex::CLIArgList::Parse(std::span<const std::string>{}));
+      &StopEntry, rex::CLIArgList::Parse(std::span<const std::string>{}), {});
   CHECK(code == static_cast<int>(rex::ExitCode::kFailure));
   CHECK(g_stop.runs == 1);
 }
@@ -776,7 +788,7 @@ REX_TEST_CASE_METHOD(StopFixture, "a reload requested from OnShutdown starts no 
                      "[app][reload]") {
   g_stop.reload_in_shutdown = true;
   const int code = rex::app::detail::RunEntry(
-      &StopEntry, rex::CLIArgList::Parse(std::span<const std::string>{}));
+      &StopEntry, rex::CLIArgList::Parse(std::span<const std::string>{}), {});
   CHECK(code == 0);
   CHECK(g_stop.runs == 1);
 }
@@ -785,7 +797,7 @@ REX_TEST_CASE_METHOD(StopFixture, "a reload requested from OnRelease starts no s
                      "[app][reload]") {
   g_stop.reload_in_release = true;
   const int code = rex::app::detail::RunEntry(
-      &StopEntry, rex::CLIArgList::Parse(std::span<const std::string>{}));
+      &StopEntry, rex::CLIArgList::Parse(std::span<const std::string>{}), {});
   CHECK(code == 0);
   CHECK(g_stop.runs == 1);
 }

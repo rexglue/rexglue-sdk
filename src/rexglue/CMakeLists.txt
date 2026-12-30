@@ -44,13 +44,16 @@ if (CMAKE_CROSSCOMPILING AND ANDROID)
 else ()
   add_executable(rex::rexglue ALIAS rexglue)
 endif ()
-add_dependencies(
+_rexglue_declare_modules(
   rexglue
+  rexglue
+  REQUIRED_MODULES
   rexfilesystem
-  rexapu
-  rexhid
-  rexui
-  rexgpu
   rexxam
   rexxbdm
+  rexkernel
+  rexhid
+  rexapu
+  rexui
+  rexgpu
 )

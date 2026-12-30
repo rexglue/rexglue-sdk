@@ -295,6 +295,7 @@ rexgpu_xenos_library(
 )
 target_compile_definitions(rexgpu-xenos-null PRIVATE REX_GPU_XENOS_STATIC)
 target_link_libraries(rexgpu-xenos-null PRIVATE rexgpu-xenos-base)
+_rexglue_set_module_properties(rexgpu-xenos-null REQUIRES_MODULES rexgpu rexui)
 
 rexglue_add_shaders(
   rexgpu-xenos-spirv
@@ -319,6 +320,7 @@ target_link_libraries(
           rex-vma
           rex-vulkan-headers
 )
+_rexglue_set_module_properties(rexgpu-xenos-vulkan REQUIRES_MODULES rexgpu rexui)
 
 if (REXGLUE_GPU_D3D12)
   rexglue_add_shaders(
@@ -344,10 +346,18 @@ if (REXGLUE_GPU_D3D12)
             dxguid
             dxc-headers
   )
+  _rexglue_set_module_properties(
+    rexgpu-xenos-d3d12 REQUIRES_MODULES rexgpu rexui SUPPORTED_PLATFORMS Windows
+  )
   if (REXGPU_XENOS_DXBC_THIRDPARTY_SOURCES)
     set_source_files_properties(
       ${REXGPU_XENOS_DXBC_THIRDPARTY_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS
                                                                                     -w
     )
   endif ()
+endif ()
+if (NOT WIN32)
+  _rexglue_add_unsupported_module(
+    rex::gpu-xenos-d3d12 REQUIRES_MODULES rexgpu rexui SUPPORTED_PLATFORMS Windows
+  )
 endif ()

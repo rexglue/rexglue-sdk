@@ -136,7 +136,10 @@ int ReportEntryFailure(const char* what) noexcept {
   return static_cast<int>(ExitCode::kFailure);
 }
 
-int RunEntry(int (*entry)(const CLIArgList&), const CLIArgList& args) {
+int RunEntry(int (*entry)(const CLIArgList&), const CLIArgList& args,
+             std::span<const DeclaredModule> modules) {
+  SetDeclaredModules(
+      [modules] { return std::vector<DeclaredModule>(modules.begin(), modules.end()); });
   const ScopeGuard finish([] {
     SetEntryRunning(false);
     ClearUnloaded();
@@ -195,8 +198,6 @@ struct App::State final : IAppInfo {
   gpu::IGraphicsControl* graphics_control = nullptr;
   rex::ui::IUISystem* ui = nullptr;
   ui::IUIControl* ui_control = nullptr;
-  std::vector<IModule*> core_code_modules;
-  std::vector<IModule*> code_modules;
   AppInfoModule info_module{*this};
 
   std::string_view GetAppName() const override { return name; }
@@ -309,10 +310,6 @@ void App::RequestRestart() {
   rex::app::RequestRestart();
 }
 
-bool App::LoadsDrivers() const {
-  return false;
-}
-
 Result<void> App::OnConfigure(SettingsRegistry&) {
   return Ok();
 }
@@ -330,12 +327,6 @@ Result<i32> App::OnToolAction(const CLIActionHit& hit) {
       ErrorCategory::kNotImplemented,
       std::format("the app declares the tool action '{}' and does not handle it", hit.action.name));
 }
-
-void App::OnModules(std::vector<ModuleName>&) {}
-
-void App::OnRegisterCoreModules(std::vector<IModule*>&) {}
-
-void App::OnRegisterModules(std::vector<IModule*>&) {}
 
 Result<void> App::OnInit() {
   return Ok();
@@ -377,7 +368,10 @@ Result<void> App::Fail(std::string_view step, Error error) {
 }
 
 bool App::RunFrame() {
-  return state_->ui_control && state_->ui_control->RunFrame(kFrameWaitMs) && !IsShutdownRequested();
+  if (!state_->ui_control) {
+    return state_->private_host && !IsShutdownRequested();
+  }
+  return state_->ui_control->RunFrame(kFrameWaitMs) && !IsShutdownRequested();
 }
 
 Result<void> App::Init(const CLIArgList& args) {
@@ -423,16 +417,16 @@ Result<void> App::Init(const CLIArgList& args) {
     }
   }
 
+  const std::vector<DeclaredModule> declared = detail::ListDeclaredModules();
+  if (declared.empty()) {
+    return Fail("modules", Error(ErrorCategory::kConfig,
+                                 "the program has no module list, set REQUIRED_MODULES in "
+                                 "rexglue_configure_target"));
+  }
   rex::Config config;
-  config.core_modules = {modules::kFilesystem, modules::kXAM, modules::kXBDM, modules::kKernel};
-  OnRegisterCoreModules(state.core_code_modules);
-  config.core_code_modules = state.core_code_modules;
-  config.modules = {modules::kInput, modules::kAudio, modules::kUI, modules::kGraphics};
-  OnModules(config.modules);
-  OnRegisterModules(state.code_modules);
-  config.code_modules.push_back(&state.info_module);
-  config.code_modules.insert(config.code_modules.end(), state.code_modules.begin(),
-                             state.code_modules.end());
+  config.modules = {
+      {.name = modules::kAppInfo, .is_required = true, .compiled_in = &state.info_module}};
+  config.modules.insert(config.modules.end(), declared.begin(), declared.end());
   config.pre_init = !state.tool;
   config.on_connected = [this, &state, &settings, &tool_error](
                             IInterfaceFactory& factory,
@@ -461,25 +455,26 @@ Result<void> App::Init(const CLIArgList& args) {
     state.graphics_control = private_factory.Get<gpu::IGraphicsControl>();
     state.ui = factory.Get<rex::ui::IUISystem>();
     state.ui_control = private_factory.Get<ui::IUIControl>();
-    if (!state.audio || !state.graphics || !state.graphics_control || !state.ui ||
-        !state.ui_control) {
-      return failed("systems", Error(ErrorCategory::kModule, "a system module serves no system"));
-    }
     state.logger = factory.Get<ILogger>();
     if (auto* kernel_control = private_factory.Get<kernel::IKernelControl>()) {
       kernel_control->SetControls(private_factory);
     }
-    state.ui_control->SetCloseHandler([] { rex::app::RequestShutdown(0); });
-    state.ui_control->SetResizeHandler([graphics = state.graphics_control](u32 width, u32 height) {
-      graphics->OnSurfaceResized(width, height);
-    });
-    state.ui_control->SetWindowHandler(
-        [graphics = state.graphics_control](const NativeWindow& window) {
-          graphics->OnNativeWindowChanged(window);
-        });
-    state.graphics_control->SetUIPump([ui = state.ui_control](std::chrono::milliseconds timeout) {
-      return ui->ServePosts(timeout);
-    });
+    if (state.ui_control) {
+      state.ui_control->SetCloseHandler([] { rex::app::RequestShutdown(0); });
+    }
+    if (state.ui_control && state.graphics_control) {
+      state.ui_control->SetResizeHandler(
+          [graphics = state.graphics_control](u32 width, u32 height) {
+            graphics->OnSurfaceResized(width, height);
+          });
+      state.ui_control->SetWindowHandler(
+          [graphics = state.graphics_control](const NativeWindow& window) {
+            graphics->OnNativeWindowChanged(window);
+          });
+      state.graphics_control->SetUIPump([ui = state.ui_control](std::chrono::milliseconds timeout) {
+        return ui->ServePosts(timeout);
+      });
+    }
     ISettingsRegistryControl& settings_control = *private_factory.Get<ISettingsRegistryControl>();
     ILoggerControl& logger_control = *private_factory.Get<ILoggerControl>();
     if (auto set = settings.SetText(SettingLayer::kTitle, name.GetName(), state.name); !set) {
@@ -491,21 +486,6 @@ Result<void> App::Init(const CLIArgList& args) {
       return failed("root", set.error());
     }
     LogOpenFileLimit();
-
-    if (!LoadsDrivers()) {
-      std::vector<Setting<std::string>*> drivers = {&state.audio->GetSettings().driver,
-                                                    &state.graphics->GetSettings().driver,
-                                                    &state.ui->GetSettings().driver};
-      if (state.input) {
-        drivers.push_back(&state.input->GetSettings().drivers);
-      }
-      for (Setting<std::string>* driver : drivers) {
-        const std::string_view off = driver == &state.ui->GetSettings().driver ? "" : "none";
-        if (auto set = settings.SetText(SettingLayer::kTitle, driver->GetName(), off); !set) {
-          return failed("drivers", set.error());
-        }
-      }
-    }
 
     if (auto configured = OnConfigure(settings); !configured) {
       return failed("OnConfigure", configured.error());
@@ -598,7 +578,9 @@ Result<void> App::Init(const CLIArgList& args) {
   }
   ISettingsRegistryControl& settings_control = *state.private_host->Get<ISettingsRegistryControl>();
   State::DrainNotices(settings_control);
-  detail::SetShutdownWake([ui = state.ui_control] { ui->EndFrameLoop(); });
+  if (state.ui_control) {
+    detail::SetShutdownWake([ui = state.ui_control] { ui->EndFrameLoop(); });
+  }
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   rex::platform::SetRunLimitHandler([] { rex::app::RequestShutdown(0); });
 #endif
@@ -651,19 +633,22 @@ void App::Run() {
 
 rex::hid::IInputSystem& App::GetInput() {
   REX_CHECK(state_->input,
-            "GetInput is valid from OnConfigure, once the modules connect, until Shutdown");
+            "GetInput is valid from OnConfigure, once the modules connect, until Shutdown, in a "
+            "program that lists an input system");
   return *state_->input;
 }
 
 rex::gpu::IGraphicsSystem& App::GetGraphics() {
   REX_CHECK(state_->graphics,
-            "GetGraphics is valid from OnConfigure, once the modules connect, until Shutdown");
+            "GetGraphics is valid from OnConfigure, once the modules connect, until Shutdown, in a "
+            "program that lists a graphics system");
   return *state_->graphics;
 }
 
 rex::ui::IUISystem& App::GetUI() {
   REX_CHECK(state_->ui,
-            "GetUI is valid from OnConfigure, once the modules connect, until Shutdown");
+            "GetUI is valid from OnConfigure, once the modules connect, until Shutdown, in a "
+            "program that lists a UI system");
   return *state_->ui;
 }
 
@@ -680,7 +665,8 @@ IInterfaceFactory* App::FindControlFactory() {
 
 rex::apu::IAudioSystem& App::GetAudio() {
   REX_CHECK(state_->audio,
-            "GetAudio is valid from OnConfigure, once the modules connect, until Shutdown");
+            "GetAudio is valid from OnConfigure, once the modules connect, until Shutdown, in a "
+            "program that lists an audio system");
   return *state_->audio;
 }
 
