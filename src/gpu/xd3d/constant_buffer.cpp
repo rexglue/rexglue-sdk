@@ -392,11 +392,9 @@ bool AreReadyForSampling(const SampledTextures& sampled) {
 u32 CompareTextureSlots(const kernel::xd3d::DeviceConstants& guest,
                         const std::array<TextureSlotBinding, kernel::xd3d::kTextureCount>& bindings,
                         u64 binding_serial, TextureSlotInputs& inputs) {
-  const auto get_bytes = [](const auto& values) { return std::as_bytes(std::span(values)); };
-  const bool equal_bindings =
-      std::exchange(inputs.binding_serial, binding_serial) == binding_serial ||
-      HasEqualBytes(get_bytes(bindings), get_bytes(inputs.bindings));
-  if (equal_bindings && HasEqualBytes(get_bytes(guest.texture_fetch), get_bytes(inputs.fetches))) {
+  if (std::exchange(inputs.binding_serial, binding_serial) == binding_serial &&
+      HasEqualBytes(std::as_bytes(std::span(guest.texture_fetch)),
+                    std::as_bytes(std::span(inputs.fetches)))) {
     return 0;
   }
   using FetchWords = std::array<u64, sizeof(TextureSlotInputs::Fetch) / sizeof(u64)>;
