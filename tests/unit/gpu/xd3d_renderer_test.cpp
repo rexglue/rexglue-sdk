@@ -11735,6 +11735,44 @@ REX_TEST_CASE("XD3D draws follow a resolve to a texture that only the shared con
   CHECK(counts.Wait() == std::vector<rex::u64>{0, 2 * kTargetPixels});
 }
 
+REX_TEST_CASE("XD3D shared constants follow a texture that a slot loses and gets again", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  xd3d::HostTexture* black = CreateProjectTexture(device, 0);
+  xd3d::HostTexture* white = CreateProjectTexture(device, 255);
+  constexpr rex::u32 kOtherSlot = 5;
+  rex::u32 first = 0;
+  rex::u32 other = 0;
+  // The first table holds the 2D texture of each slot.
+  device.draw_manager->fill_constants = [&](std::span<std::byte> constants) {
+    first = ReadConstant<rex::u32>(constants, 0);
+    other = ReadConstant<rex::u32>(constants, kOtherSlot * rex::u32{sizeof(rex::u32)});
+  };
+
+  DrawWholeTarget(device);
+  const rex::u32 empty = other;
+  states.SetHostTexture(0, black);
+  states.SetHostTexture(kOtherSlot, white);
+  DrawWholeTarget(device);
+  const rex::u32 black_index = first;
+  const rex::u32 white_index = other;
+  CHECK(white_index != empty);
+
+  states.SetHostTexture(kOtherSlot, nullptr);
+  DrawWholeTarget(device);
+  CHECK(first == black_index);
+  CHECK(other == empty);
+
+  states.SetHostTexture(kOtherSlot, white);
+  DrawWholeTarget(device);
+  CHECK(first == black_index);
+  CHECK(other == white_index);
+}
+
 REX_TEST_CASE("XD3D draws follow a register that is in no draw state", "[gpu]") {
   OverrideDrawRenderDevice device;
   XD3DRendererFixture renderer(device);

@@ -400,7 +400,6 @@ u32 CompareTextureSlots(const kernel::xd3d::DeviceConstants& guest,
   using FetchWords = std::array<u64, sizeof(TextureSlotInputs::Fetch) / sizeof(u64)>;
   using BindingWords = std::array<u64, sizeof(TextureSlotBinding) / sizeof(u64)>;
   u32 changed = 0;
-  inputs.bound = 0;
   for (u32 slot = 0; slot < kernel::xd3d::kTextureCount; ++slot) {
     TextureSlotInputs::Fetch fetch;
     std::memcpy(fetch.data(), guest.texture_fetch[slot], sizeof(fetch));
@@ -416,9 +415,14 @@ u32 CompareTextureSlots(const kernel::xd3d::DeviceConstants& guest,
       difference |= binding_words[i] ^ last_binding_words[i];
     }
     changed |= static_cast<u32>(difference != 0) << slot;
-    inputs.bound |= static_cast<u32>(bindings[slot].texture != nullptr) << slot;
-    inputs.fetches[slot] = fetch;
+  }
+  for (u32 left = changed; left != 0; left &= left - 1) {
+    const u32 slot = static_cast<u32>(std::countr_zero(left));
+    std::memcpy(inputs.fetches[slot].data(), guest.texture_fetch[slot],
+                sizeof(TextureSlotInputs::Fetch));
     inputs.bindings[slot] = bindings[slot];
+    inputs.bound = (inputs.bound & ~(1u << slot)) |
+                   (static_cast<u32>(bindings[slot].texture != nullptr) << slot);
   }
   return changed;
 }
