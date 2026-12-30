@@ -210,6 +210,20 @@ constexpr u32 kIndexFormat32 = 6;
 constexpr u32 kStreamedDataAlignment = 32;
 constexpr i32 kOutOfMemoryResult = static_cast<i32>(0x8007000E);
 
+// Copies all bytes, the padding too, without a library call.
+template <typename T>
+void CopyBytes(T& to, const T& from) {
+  static_assert(std::is_trivially_copyable_v<T>);
+  constexpr size_t kBlock = 128;
+  constexpr size_t kBlocks = sizeof(T) / kBlock;
+  auto* const target = reinterpret_cast<std::byte*>(&to);
+  const auto* const source = reinterpret_cast<const std::byte*>(&from);
+  [&]<size_t... Index>(std::index_sequence<Index...>) {
+    (__builtin_memcpy_inline(target + Index * kBlock, source + Index * kBlock, kBlock), ...);
+  }(std::make_index_sequence<kBlocks>{});
+  __builtin_memcpy_inline(target + kBlocks * kBlock, source + kBlocks * kBlock, sizeof(T) % kBlock);
+}
+
 bool IsStripType(xenos::PrimitiveType type) {
   return type == xenos::PrimitiveType::kTriangleStrip || type == xenos::PrimitiveType::kLineStrip;
 }
@@ -443,7 +457,7 @@ void DrawManager::Impl::UpdateDerivedDraw(StateManager::Impl& states,
   }
   // The calls of the project can draw, so the values change only after them.
   const RenderTargets targets = FindDrawTargets(states);
-  derived.state = states.GetDrawState(targets, primitive, &registers);
+  CopyBytes(derived.state, states.GetDrawState(targets, primitive, &registers));
   derived.targets = targets;
   derived.primitive = primitive;
   derived.input_serial = states.draw_input_serial;
@@ -815,11 +829,13 @@ u64 UpdateStateSerial(DrawManagerData& draws, const DrawCallState& state,
     }
     if (HasEqualState(recorded.state, state)) {
       // The copy has the same padding, so the next draw with this state has equal bytes.
-      recorded.state = state;
+      CopyBytes(recorded.state, state);
       return draws.state_serial;
     }
   }
-  recorded = {.values = values, .targets = targets, .state = state};
+  recorded.values = values;
+  CopyBytes(recorded.targets, targets);
+  CopyBytes(recorded.state, state);
   return ++draws.state_serial;
 }
 
@@ -1230,17 +1246,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
 }
 
 DrawCall::DrawCall(Impl& impl, [[maybe_unused]] const StateManager& states) : impl_(impl) {
-  // A copy of all bytes without a library call. HasEqualBytes reads the padding of a state too.
-  static_assert(std::is_trivially_copyable_v<DrawCallState>);
-  constexpr size_t kBlock = 128;
-  constexpr size_t kBlocks = sizeof(DrawCallState) / kBlock;
-  auto* const to = reinterpret_cast<std::byte*>(&state);
-  const auto* const from = reinterpret_cast<const std::byte*>(&impl.derived_state);
-  [to, from]<size_t... Index>(std::index_sequence<Index...>) {
-    (__builtin_memcpy_inline(to + Index * kBlock, from + Index * kBlock, kBlock), ...);
-  }(std::make_index_sequence<kBlocks>{});
-  __builtin_memcpy_inline(to + kBlocks * kBlock, from + kBlocks * kBlock,
-                          sizeof(DrawCallState) % kBlock);
+  CopyBytes(state, impl.derived_state);
   impl.vertex_shader = state.vertex_shader;
   impl.pixel_shader = state.pixel_shader;
 }
