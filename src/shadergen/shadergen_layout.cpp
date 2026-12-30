@@ -49,6 +49,7 @@ using rex::xenos::GetSharedConstantTypeName;
 using rex::xenos::InterpolatorSignature;
 using rex::xenos::LiteralComponent;
 using rex::xenos::LiteralRule;
+using rex::xenos::MetalCompileArguments;
 using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderUsage;
 using rex::xenos::SharedConstant;
@@ -100,6 +101,48 @@ const SubKeys& GetConstantBlockKeys() {
   };
   return kKeys;
 }
+
+const SubKeys& GetMetalKeys() {
+  static const SubKeys kKeys = {
+      {"entry",
+       "The name of the vertex or fragment function of a shader. The vertex function writes no "
+       "point size, so a pipeline of any primitive topology class takes it."},
+      {"address_buffer",
+       "The buffer index of the three 64 bit addresses of the constant blocks, in the order "
+       "vertex, pixel, shared."},
+      {"texture_2d_heap",
+       "The buffer index of the heap of 2D float views. A heap is an argument buffer that holds "
+       "one array."},
+      {"texture_3d_heap", "The buffer index of the heap of 3D float views."},
+      {"texture_cube_heap", "The buffer index of the heap of cube float views."},
+      {"texture_2d_array_heap", "The buffer index of the heap of 2D array float views."},
+      {"sampler_heap", "The buffer index of the sampler heap."},
+      {"exact_texture_2d_heap",
+       "The buffer index of the heap of 2D integer views, which exact slots read."},
+      {"exact_texture_3d_heap", "The buffer index of the heap of 3D integer views."},
+      {"exact_texture_cube_heap",
+       "The buffer index of the heap of cube integer views, each a 2D array of six faces."},
+      {"exact_texture_2d_array_heap", "The buffer index of the heap of 2D array integer views."},
+      {"point_entry",
+       "The name of the second function of a vertex shader, which also writes the point size. A "
+       "pipeline that draws points takes it. Empty leaves the function out."},
+  };
+  return kKeys;
+}
+
+/** The buffer index members of the table `[metal]`, in the order of GetMetalKeys after entry. */
+constexpr std::array<u32 rex::xenos::MetalBindings::*, 10> kMetalBufferMembers = {
+    &rex::xenos::MetalBindings::address_buffer,
+    &rex::xenos::MetalBindings::texture_2d_heap,
+    &rex::xenos::MetalBindings::texture_3d_heap,
+    &rex::xenos::MetalBindings::texture_cube_heap,
+    &rex::xenos::MetalBindings::texture_2d_array_heap,
+    &rex::xenos::MetalBindings::sampler_heap,
+    &rex::xenos::MetalBindings::exact_texture_2d_heap,
+    &rex::xenos::MetalBindings::exact_texture_3d_heap,
+    &rex::xenos::MetalBindings::exact_texture_cube_heap,
+    &rex::xenos::MetalBindings::exact_texture_2d_array_heap,
+};
 
 const SubKeys& GetVertexInputKeys() {
   static const SubKeys kKeys = {
@@ -219,6 +262,23 @@ const SubKeys& GetCompileKeys() {
   static const SubKeys kKeys = {
       {"dxil", "The arguments of the DXIL compile, as a [compile.dxil] table."},
       {"spirv", "The arguments of the SPIR-V compile, as a [compile.spirv] table."},
+      {"metal", "The arguments of the Metal compile, as a [compile.metal] table."},
+  };
+  return kKeys;
+}
+
+const SubKeys& GetMetalCompileKeys() {
+  static const SubKeys kKeys = {
+      {"arguments",
+       "Arguments of every shader, one string for each word, for example [\"-D\", \"NAME\"]. The "
+       "tool adds the standard, the minimum OS, -fmetal-math-mode=safe, -ffp-contract=off, "
+       "-fpreserve-invariance and the include directories first."},
+      {"vertex_arguments", "Arguments of vertex shaders only, after the arguments."},
+      {"pixel_arguments", "Arguments of pixel shaders only, after the arguments."},
+      {"standard", "The language standard, the value of -std. The emitted code needs metal3.0."},
+      {"minimum_os",
+       "The lowest OS version the libraries run on. Metal 3.0 needs macOS 13.0 or iOS 16.0."},
+      {"sdk", "The SDK xcrun selects: macosx, iphoneos or iphonesimulator."},
   };
   return kKeys;
 }
@@ -493,6 +553,45 @@ Result<void> ReadCompileArguments(const toml::table& compile, std::string_view k
   return {};
 }
 
+bool IsVersionNumber(std::string_view text) {
+  if (text.empty() || text.front() == '.' || text.back() == '.') {
+    return false;
+  }
+  return std::ranges::all_of(text, [](char c) { return (c >= '0' && c <= '9') || c == '.'; }) &&
+         text.find("..") == std::string_view::npos;
+}
+
+Result<void> ReadMetalCompileArguments(const toml::table& compile, MetalCompileArguments& out) {
+  const toml::node* node = compile.get("metal");
+  if (!node) {
+    return {};
+  }
+  const std::string context = "[compile.metal] ";
+  const toml::table* table = node->as_table();
+  if (!table) {
+    return Fail("'compile.metal' must be a table");
+  }
+  REX_TRY_VOID(CheckKeys(*table, context, GetMetalCompileKeys()));
+  REX_TRY_VOID(ReadStringArray(*table, "arguments", context, out.arguments));
+  REX_TRY_VOID(ReadStringArray(*table, "vertex_arguments", context, out.vertex_arguments));
+  REX_TRY_VOID(ReadStringArray(*table, "pixel_arguments", context, out.pixel_arguments));
+  REX_TRY_VOID(ReadString(*table, "standard", context, out.standard));
+  REX_TRY_VOID(ReadString(*table, "minimum_os", context, out.minimum_os));
+  REX_TRY_VOID(ReadString(*table, "sdk", context, out.sdk));
+  if (out.standard.empty() || out.standard.find_first_of(" \t=") != std::string::npos) {
+    return Fail(
+        std::format("{}'standard' must be a language standard such as \"metal3.0\"", context));
+  }
+  if (!IsVersionNumber(out.minimum_os)) {
+    return Fail(std::format("{}'minimum_os' must be a version number such as \"13.0\"", context));
+  }
+  if (out.sdk != "macosx" && out.sdk != "iphoneos" && out.sdk != "iphonesimulator") {
+    return Fail(
+        std::format("{}'sdk' must be \"macosx\", \"iphoneos\" or \"iphonesimulator\"", context));
+  }
+  return {};
+}
+
 Result<void> ReadCompile(const toml::table& root, ShaderBindingLayout& layout) {
   const toml::node* node = root.get("compile");
   if (!node) {
@@ -505,6 +604,61 @@ Result<void> ReadCompile(const toml::table& root, ShaderBindingLayout& layout) {
   REX_TRY_VOID(CheckKeys(*table, "[compile] ", GetCompileKeys()));
   REX_TRY_VOID(ReadCompileArguments(*table, "dxil", layout.dxil));
   REX_TRY_VOID(ReadCompileArguments(*table, "spirv", layout.spirv));
+  REX_TRY_VOID(ReadMetalCompileArguments(*table, layout.metal_compile));
+  return {};
+}
+
+/** The highest buffer index of a Metal function argument. */
+constexpr u32 kMetalBufferIndexLimit = 30;
+
+Result<void> ReadMetal(const toml::table& root, ShaderBindingLayout& layout) {
+  const toml::node* node = root.get("metal");
+  if (!node) {
+    return {};
+  }
+  const toml::table* table = node->as_table();
+  if (!table) {
+    return Fail("'metal' must be a table");
+  }
+  const std::string context = "[metal] ";
+  const SubKeys& keys = GetMetalKeys();
+  REX_TRY_VOID(CheckKeys(*table, context, keys));
+  rex::xenos::MetalBindings& metal = layout.metal;
+  REX_TRY_VOID(ReadString(*table, "entry", context, metal.entry));
+  REX_TRY_VOID(ReadString(*table, "point_entry", context, metal.point_entry));
+  const auto is_function_name = [](const std::string& name) {
+    return !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0])) && name != "main" &&
+           std::all_of(name.begin(), name.end(), [](char c) {
+             return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+           });
+  };
+  if (!is_function_name(metal.entry)) {
+    return Fail(std::format("{}'entry' must be an identifier other than main, not '{}'", context,
+                            metal.entry));
+  }
+  if (!metal.point_entry.empty() && !is_function_name(metal.point_entry)) {
+    return Fail(
+        std::format("{}'point_entry' must be empty or an identifier other than main, not "
+                    "'{}'",
+                    context, metal.point_entry));
+  }
+  if (metal.point_entry == metal.entry) {
+    return Fail(std::format("{}'entry' and 'point_entry' are both '{}'", context, metal.entry));
+  }
+  for (size_t i = 0; i < kMetalBufferMembers.size(); ++i) {
+    const std::string_view key = keys[i + 1].name;
+    REX_TRY_VOID(ReadU32(*table, key, context, metal.*kMetalBufferMembers[i]));
+    if (metal.*kMetalBufferMembers[i] > kMetalBufferIndexLimit) {
+      return Fail(std::format("{}'{}' must be at most {}, not {}", context, key,
+                              kMetalBufferIndexLimit, metal.*kMetalBufferMembers[i]));
+    }
+    for (size_t j = 0; j < i; ++j) {
+      if (metal.*kMetalBufferMembers[j] == metal.*kMetalBufferMembers[i]) {
+        return Fail(std::format("{}'{}' and '{}' are both buffer {}", context, keys[j + 1].name,
+                                key, metal.*kMetalBufferMembers[i]));
+      }
+    }
+  }
   return {};
 }
 
@@ -1527,12 +1681,34 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
     };
     list.push_back(std::move(texture_class));
 
+    LayoutKey metal;
+    metal.name = "metal";
+    metal.comment =
+        "Where the Metal entry point of a shader finds its inputs. Apple's compiler reads the "
+        "emitted file as Metal Shading Language. The vertex inputs are the attributes at the "
+        "locations of the vertex_input table.";
+    metal.is_table = true;
+    metal.read = ReadMetal;
+    metal.render = [comment = metal.comment](const ShaderBindingLayout& reference,
+                                             std::string& out) {
+      AddComment(out, comment);
+      std::vector<std::string> values = {Quote(reference.metal.entry)};
+      for (const auto member : kMetalBufferMembers) {
+        values.push_back(std::to_string(reference.metal.*member));
+      }
+      values.push_back(Quote(reference.metal.point_entry));
+      AddEntry(out, "[metal]", GetMetalKeys(), values, true);
+      out += '\n';
+    };
+    list.push_back(std::move(metal));
+
     LayoutKey compile;
     compile.name = "compile";
     compile.comment =
-        "The arguments rexglue shadergen build gives DXC for each target. The tool fixes the entry "
-        "point main, the profile, an include directory argument for each include directory and, "
-        "for SPIR-V, -spirv.";
+        "The arguments rexglue shadergen build gives the compiler for each target. For DXC the "
+        "tool fixes the entry point main, the profile, an include directory argument for each "
+        "include directory and, for SPIR-V, -spirv. The Metal target runs Apple's Metal compiler, "
+        "which xcrun finds.";
     compile.is_table = true;
     compile.read = ReadCompile;
     compile.render = [comment = compile.comment](const ShaderBindingLayout& reference,
@@ -1541,6 +1717,13 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
       out += "[compile]\n\n";
       RenderCompileArguments(out, "dxil", reference.dxil);
       RenderCompileArguments(out, "spirv", reference.spirv);
+      const MetalCompileArguments& metal = reference.metal_compile;
+      AddEntry(out, "[compile.metal]", GetMetalCompileKeys(),
+               {QuoteList(metal.arguments), QuoteList(metal.vertex_arguments),
+                QuoteList(metal.pixel_arguments), Quote(metal.standard), Quote(metal.minimum_os),
+                Quote(metal.sdk)},
+               true);
+      out += '\n';
     };
     list.push_back(std::move(compile));
     return list;

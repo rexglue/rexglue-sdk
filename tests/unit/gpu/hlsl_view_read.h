@@ -25,10 +25,14 @@ inline constexpr rex::u32 kViewReadHeight = 2;
  * bits of the four components to the first texture coordinate.
  */
 inline constexpr const char* kViewReadVertexShader = R"(
+#ifdef __METAL_VERSION__
+#define g_ViewTable g_ExactTexture2DDescriptorHeap
+#else
 #ifdef __spirv__
 [[vk::binding(1, 0)]]
 #endif
 Texture2D<uint4> g_ViewTable[] : register(t0, space5);
+#endif
 void main(
     uint id : SV_VertexID,
     out float4 oPos : SV_Position,

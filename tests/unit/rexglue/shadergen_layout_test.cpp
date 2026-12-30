@@ -537,6 +537,126 @@ REX_TEST_CASE("Two entries for one interpolator are an error", "[rexglue][shader
                  "[[interpolator]] number 3: the usage TEXCOORD with index 0 repeats number 1"));
 }
 
+REX_TEST_CASE("The metal table names the function and the buffers of a Metal shader",
+              "[rexglue][shadergen]") {
+  const rex::xenos::MetalBindings reference = rex::xenos::MakeReferenceLayout().metal;
+  CHECK(reference.entry == "shaderMain");
+  CHECK(reference.address_buffer == 0);
+  CHECK(reference.texture_2d_heap == 1);
+  CHECK(reference.texture_3d_heap == 2);
+  CHECK(reference.texture_cube_heap == 3);
+  CHECK(reference.texture_2d_array_heap == 4);
+  CHECK(reference.sampler_heap == 5);
+  CHECK(reference.exact_texture_2d_heap == 6);
+  CHECK(reference.exact_texture_3d_heap == 7);
+  CHECK(reference.exact_texture_cube_heap == 8);
+  CHECK(reference.exact_texture_2d_array_heap == 9);
+  CHECK(reference.point_entry == "shaderMainPoints");
+
+  auto layout = rexglue::cli::ParseShaderBindingLayout(
+      "[metal]\nentry = \"titleMain\"\naddress_buffer = 12\nsampler_heap = 30\n"
+      "point_entry = \"titlePoints\"\n");
+  REQUIRE(layout);
+  rex::xenos::MetalBindings expected = reference;
+  expected.entry = "titleMain";
+  expected.address_buffer = 12;
+  expected.sampler_heap = 30;
+  expected.point_entry = "titlePoints";
+  CHECK(layout->metal == expected);
+
+  auto no_points = rexglue::cli::ParseShaderBindingLayout("[metal]\npoint_entry = \"\"\n");
+  REQUIRE(no_points);
+  CHECK(no_points->metal.point_entry.empty());
+  CHECK(no_points->metal.entry == "shaderMain");
+
+  const std::pair<const char*, const char*> errors[] = {
+      {"[metal]\nentry = \"main\"\n", "[metal] 'entry' must be an identifier other than main"},
+      {"[metal]\nentry = \"9lives\"\n", "not '9lives'"},
+      {"[metal]\nentry = \"\"\n", "[metal] 'entry' must be an identifier"},
+      {"[metal]\npoint_entry = \"main\"\n",
+       "[metal] 'point_entry' must be empty or an identifier other than main"},
+      {"[metal]\npoint_entry = \"two words\"\n", "not 'two words'"},
+      {"[metal]\npoint_entry = \"shaderMain\"\n",
+       "[metal] 'entry' and 'point_entry' are both 'shaderMain'"},
+      {"[metal]\nentry = \"shaderMainPoints\"\n",
+       "[metal] 'entry' and 'point_entry' are both 'shaderMainPoints'"},
+      {"[metal]\naddress_buffer = 31\n", "[metal] 'address_buffer' must be at most 30, not 31"},
+      {"[metal]\ntexture_3d_heap = 0\n",
+       "[metal] 'address_buffer' and 'texture_3d_heap' are both buffer 0"},
+      {"[metal]\nsampler_heap = \"5\"\n", "sampler_heap"},
+      {"[metal]\nheap = 5\n", "heap"},
+      {"metal = 5\n", "'metal' must be a table"},
+  };
+  for (const auto& [text, message] : errors) {
+    INFO(text);
+    auto bad = rexglue::cli::ParseShaderBindingLayout(text);
+    REQUIRE_FALSE(bad);
+    CHECK(Mentions(bad.error().message, message));
+  }
+}
+
+REX_TEST_CASE("The compile.metal table holds the arguments of the Metal compiler",
+              "[rexglue][shadergen]") {
+  const rex::xenos::MetalCompileArguments reference =
+      rex::xenos::MakeReferenceLayout().metal_compile;
+  CHECK(reference.arguments.empty());
+  CHECK(reference.vertex_arguments.empty());
+  CHECK(reference.pixel_arguments.empty());
+  CHECK(reference.standard == "metal3.0");
+  CHECK(reference.minimum_os == "13.0");
+  CHECK(reference.sdk == "macosx");
+
+  auto layout = rexglue::cli::ParseShaderBindingLayout(R"(
+[compile.metal]
+arguments = ["-D", "TITLE=1"]
+vertex_arguments = ["-D", "VERTEX"]
+pixel_arguments = ["-D", "PIXEL"]
+standard = "metal3.1"
+minimum_os = "17.0"
+sdk = "iphoneos"
+)");
+  INFO((layout ? std::string() : layout.error().message));
+  REQUIRE(layout);
+  rex::xenos::MetalCompileArguments expected;
+  expected.arguments = {"-D", "TITLE=1"};
+  expected.vertex_arguments = {"-D", "VERTEX"};
+  expected.pixel_arguments = {"-D", "PIXEL"};
+  expected.standard = "metal3.1";
+  expected.minimum_os = "17.0";
+  expected.sdk = "iphoneos";
+  CHECK(layout->metal_compile == expected);
+  // The other targets keep their arguments.
+  CHECK(layout->dxil == rex::xenos::MakeReferenceLayout().dxil);
+
+  const std::pair<const char*, const char*> errors[] = {
+      {"[compile.metal]\nsdk = \"watchos\"\n", "[compile.metal] 'sdk' must be \"macosx\""},
+      {"[compile.metal]\nminimum_os = \"macos13\"\n", "[compile.metal] 'minimum_os' must be"},
+      {"[compile.metal]\nminimum_os = \"13.\"\n", "[compile.metal] 'minimum_os' must be"},
+      {"[compile.metal]\nstandard = \"\"\n", "[compile.metal] 'standard' must be"},
+      {"[compile.metal]\nstandard = \"metal 3\"\n", "[compile.metal] 'standard' must be"},
+      {"[compile.metal]\narguments = \"-D\"\n", "[compile.metal] 'arguments' must be an array"},
+      {"[compile.metal]\nprofile = \"x\"\n", "profile"},
+      {"[compile]\nmetal = 3\n", "'compile.metal' must be a table"},
+      {"[compile.msl]\narguments = []\n", "msl"},
+  };
+  for (const auto& [text, message] : errors) {
+    INFO(text);
+    auto bad = rexglue::cli::ParseShaderBindingLayout(text);
+    REQUIRE_FALSE(bad);
+    CHECK(Mentions(bad.error().message, message));
+  }
+
+  // The template holds the table at its reference values and parses to the reference layout.
+  const std::string text = rexglue::cli::MakeShaderBindingLayoutTemplate();
+  CHECK(Mentions(text, "[compile.metal]\n"));
+  CHECK(Mentions(text, "standard = \"metal3.0\"\n"));
+  CHECK(Mentions(text, "minimum_os = \"13.0\"\n"));
+  CHECK(Mentions(text, "sdk = \"macosx\"\n"));
+  auto parsed = rexglue::cli::ParseShaderBindingLayout(text);
+  REQUIRE(parsed);
+  CHECK(parsed->metal_compile == reference);
+}
+
 REX_TEST_CASE("A descriptor table size that is 0 or not a multiple of 16 is an error",
               "[rexglue][shadergen]") {
   for (const char* size : {"0", "8", "24"}) {

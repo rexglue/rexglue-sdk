@@ -724,11 +724,11 @@ REX_TEST_CASE("The alpha test variants put the alpha test under a macro and chan
   REQUIRE(without_key.ok);
   CHECK_LACKS(without_key.text, "REX_NO_ALPHA_TEST");
   std::string stripped = with_key.text;
-  for (const std::string_view line : {"#ifndef REX_NO_ALPHA_TEST\n", "#endif\n"}) {
-    const size_t at = stripped.rfind(line);
-    REQUIRE(at != std::string::npos);
-    stripped.erase(at, line.size());
-  }
+  const std::string_view under_macro =
+      "#ifndef REX_NO_ALPHA_TEST\n\trexAlphaTest(oC0.w);\n#endif\n";
+  const size_t at = stripped.rfind(under_macro);
+  REQUIRE(at != std::string::npos);
+  stripped.replace(at, under_macro.size(), "\trexAlphaTest(oC0.w);\n");
   CHECK(stripped == without_key.text);
 
   Fixture depth_only = Pixel();

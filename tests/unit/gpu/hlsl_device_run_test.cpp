@@ -131,6 +131,16 @@ bool IsRasterizerDependent(u32 bits) {
 }
 
 /**
+ * True for the values above and for an infinity and a NaN on Metal. An Apple GPU gives an
+ * interpolator that is not flat the largest number with the sign of such a value.
+ */
+bool IsInterpolatorDependent(u32 bits) {
+  const bool is_finite = (bits & 0x7F800000) != 0x7F800000;
+  return IsRasterizerDependent(bits) ||
+         (rex::test::kHLSLRunTarget == rexglue::cli::ShaderTarget::kMetal && !is_finite);
+}
+
+/**
  * Checks the bits of every component for which `is_dependent` is false.
  *
  * @return The number of components checked.
@@ -164,7 +174,7 @@ std::vector<u8> MakeSharedConstants(const ShaderBindingLayout& layout) {
 }  // namespace
 
 REX_TEST_CASE("HLSL stage constants reach the vertex capture and the render target with their bits",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   const ShaderBindingLayout layout = MakeShortLayout();
   HLSLDevice device(layout);
   WARN(device.GetDescription());
@@ -234,7 +244,7 @@ void main(
 }
 
 REX_TEST_CASE("The HLSL shared block reaches a shader at the offsets of the generated struct",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   layout.interpolators.resize(5);
   HLSLDevice device(layout);
@@ -322,7 +332,7 @@ void main(
 }
 
 REX_TEST_CASE("An HLSL float vertex attribute reaches the vertex capture with its bits",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   const ShaderBindingLayout layout = MakeShortLayout();
   HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
@@ -355,7 +365,7 @@ REX_TEST_CASE("An HLSL float vertex attribute reaches the vertex capture with it
 REX_TEST_CASE(
     "An HLSL interpolator reaches the render target with the bits of a normal number, "
     "an infinity and a quiet NaN",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   const ShaderBindingLayout layout = MakeShortLayout();
   HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
@@ -384,13 +394,15 @@ void main(
   const std::vector<Float4> pixels = device.RunPixels(run, kTargetWidth, 1);
   u32 checked = 0;
   for (size_t i = 0; i < records.size(); ++i) {
-    checked += CheckOtherBits(records[i], pixels[i], i, IsRasterizerDependent);
+    checked += CheckOtherBits(records[i], pixels[i], i, IsInterpolatorDependent);
   }
-  CHECK(checked == 4 * 11);
+  // The patterns hold 5 normal numbers and zeros, 2 infinities and 4 quiet NaNs.
+  CHECK(checked ==
+        (rex::test::kHLSLRunTarget == rexglue::cli::ShaderTarget::kMetal ? 4 * 5 : 4 * 11));
 }
 
 REX_TEST_CASE("An HLSL flat interpolator reaches the render target with its bits",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   const ShaderBindingLayout layout = MakeShortLayout();
   HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
@@ -436,7 +448,7 @@ void main(
 }
 
 REX_TEST_CASE("HLSL textures reach a shader through integer views with their bits",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   const ShaderBindingLayout layout = MakeShortLayout();
   HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
@@ -475,6 +487,10 @@ REX_TEST_CASE("HLSL textures reach a shader through integer views with their bit
   const std::vector<u8> pixel_shader = compiler.Compile(
       R"(
 #include "stage_constants.hlsli"
+#ifdef __METAL_VERSION__
+#define g_Textures g_ExactTexture2DDescriptorHeap
+#define g_Arrays g_ExactTexture2DArrayDescriptorHeap
+#else
 #ifdef __spirv__
 [[vk::binding(1, 0)]]
 #endif
@@ -483,6 +499,7 @@ Texture2D<uint4> g_Textures[] : register(t0, space5);
 [[vk::binding(3, 1)]]
 #endif
 Texture2DArray<uint4> g_Arrays[] : register(t0, space8);
+#endif
 void main(
     in float4 iPos : SV_Position,
     in float4 iTexCoord0 : TEXCOORD0,
@@ -492,11 +509,11 @@ void main(
     uint4 texel = readPixelConstant(0u);
     if (readPixelConstant(1u).x == 0u)
     {
-        oC0 = float4(g_Textures[0].Load(int3(texel.xy, texel.w)));
+        oC0 = float4(g_Textures[0].Load(int3(int2(texel.xy), int(texel.w))));
     }
     else
     {
-        uint value = g_Arrays[1].Load(int4(texel.xyz, 0)).x;
+        uint value = g_Arrays[1].Load(int4(int3(texel.xyz), 0)).x;
         oC0 = float4(value >> 16, value & 0xFFFFu, 0.0, 0.0);
     }
 }
@@ -550,7 +567,7 @@ void main(
 }
 
 REX_TEST_CASE("One uint4 texture table reads integer views of one, two and four components",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   struct View {
     rex::test::HLSLHostFormat format;
     u32 component_count;
@@ -643,7 +660,7 @@ Alu MakeExportMov(u32 destination, u32 source, bool is_register) {
 }  // namespace
 
 REX_TEST_CASE("An emitted HLSL mov keeps the bits of a constant in both stages",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   const ShaderBindingLayout layout = MakeExactLayout();
   HLSLDevice device(layout);
   HLSLCompiler compiler(layout);

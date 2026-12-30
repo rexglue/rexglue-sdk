@@ -479,6 +479,7 @@ std::string HLSLShaderTranslator::GetVertexElementValue(
     components += components.empty() ? "" : ", ";
     components += selector == '0'   ? "0.0"
                   : selector == '1' ? "1.0"
+                  : count == 1      ? element
                                     : std::format("{}.{}", element, selector);
   }
   return std::format("float4({})", components);

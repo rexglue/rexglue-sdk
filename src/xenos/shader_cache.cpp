@@ -30,6 +30,30 @@ namespace {
 
 constexpr const char* kDXILName = "DXIL";
 constexpr const char* kSPIRVName = "SPIR-V";
+constexpr const char* kMetalName = "Metal";
+
+/** Where an entry places an object of one target and its object without the alpha test. */
+struct EntryObjects {
+  u32 offset = 0;
+  u32 size = 0;
+  u32 no_alpha_test_offset = 0;
+  u32 no_alpha_test_size = 0;
+};
+
+EntryObjects GetDXILObjects(const ShaderCacheEntry& entry) {
+  return {entry.dxil_offset, entry.dxil_size, entry.dxil_no_alpha_test_offset,
+          entry.dxil_no_alpha_test_size};
+}
+
+EntryObjects GetSPIRVObjects(const ShaderCacheEntry& entry) {
+  return {entry.spirv_offset, entry.spirv_size, entry.spirv_no_alpha_test_offset,
+          entry.spirv_no_alpha_test_size};
+}
+
+EntryObjects GetMetalObjects(const ShaderCacheEntry& entry) {
+  return {entry.metal_offset, entry.metal_size, entry.metal_no_alpha_test_offset,
+          entry.metal_no_alpha_test_size};
+}
 
 Error MakeFormatError(const char* target, std::string_view what) {
   return Error(ErrorCategory::kFormat, std::format("the {} shader cache {}", target, what));
@@ -46,17 +70,15 @@ std::unique_ptr<u32[]> AllocateWords(u64 size) {
  * @return The decoded size of the frame, no value when the target was not built, or a kFormat
  *         error.
  */
-Result<std::optional<u64>> ReadFrameSize(std::span<const ShaderCacheEntry> entries, bool spirv,
+Result<std::optional<u64>> ReadFrameSize(std::span<const ShaderCacheEntry> entries,
+                                         const char* target,
+                                         EntryObjects (*get)(const ShaderCacheEntry&),
                                          const ShaderBlock& block) {
-  const char* target = spirv ? kSPIRVName : kDXILName;
   u64 end = 0;
   for (const ShaderCacheEntry& entry : entries) {
-    const u32 offset = spirv ? entry.spirv_offset : entry.dxil_offset;
-    const u32 size = spirv ? entry.spirv_size : entry.dxil_size;
-    const u32 second_offset =
-        spirv ? entry.spirv_no_alpha_test_offset : entry.dxil_no_alpha_test_offset;
-    const u32 second_size = spirv ? entry.spirv_no_alpha_test_size : entry.dxil_no_alpha_test_size;
-    end = std::max({end, u64{offset} + size, u64{second_offset} + second_size});
+    const EntryObjects objects = get(entry);
+    end = std::max({end, u64{objects.offset} + objects.size,
+                    u64{objects.no_alpha_test_offset} + objects.no_alpha_test_size});
   }
   if (end != block.size) {
     return Err<std::optional<u64>>(MakeFormatError(
@@ -151,18 +173,18 @@ Result<u64> GetShaderHash(std::span<const u8> file) {
 }
 
 std::span<const u8> ShaderObjects::Get(const ShaderCacheEntry& entry) const noexcept {
-  return spirv_ ? GetRange(entry.spirv_offset, entry.spirv_size)
-                : GetRange(entry.dxil_offset, entry.dxil_size);
+  return Get(entry, true);
 }
 
 std::span<const u8> ShaderObjects::Get(const ShaderCacheEntry& entry,
                                        bool alpha_test) const noexcept {
-  const u32 offset = spirv_ ? entry.spirv_no_alpha_test_offset : entry.dxil_no_alpha_test_offset;
-  const u32 size = spirv_ ? entry.spirv_no_alpha_test_size : entry.dxil_no_alpha_test_size;
-  if (alpha_test || size == 0) {
-    return Get(entry);
+  const EntryObjects objects = target_ == Target::kDXIL    ? GetDXILObjects(entry)
+                               : target_ == Target::kSPIRV ? GetSPIRVObjects(entry)
+                                                           : GetMetalObjects(entry);
+  if (alpha_test || objects.no_alpha_test_size == 0) {
+    return GetRange(objects.offset, objects.size);
   }
-  return GetRange(offset, size);
+  return GetRange(objects.no_alpha_test_offset, objects.no_alpha_test_size);
 }
 
 std::span<const u8> ShaderObjects::GetRange(u32 offset, u32 size) const noexcept {
@@ -172,28 +194,41 @@ std::span<const u8> ShaderObjects::GetRange(u32 offset, u32 size) const noexcept
   return {reinterpret_cast<const u8*>(words_.get()) + offset, size};
 }
 
-Result<ShaderObjects> ShaderCache::LoadDXIL() const {
-  const Result<std::optional<u64>> content_size = ReadFrameSize(entries_, false, dxil_);
+Result<ShaderObjects> ShaderCache::LoadObjects(ShaderObjects::Target target,
+                                               const ShaderBlock& block) const {
+  const bool dxil = target == ShaderObjects::Target::kDXIL;
+  const char* name = dxil ? kDXILName : kMetalName;
+  const Result<std::optional<u64>> content_size =
+      ReadFrameSize(entries_, name, dxil ? GetDXILObjects : GetMetalObjects, block);
   if (!content_size) {
     return Err<ShaderObjects>(content_size.error());
   }
   if (!*content_size) {
     return ShaderObjects();
   }
-  if (**content_size != dxil_.size) {
-    return Err<ShaderObjects>(MakeFormatError(
-        kDXILName, std::format("holds {} bytes, not {}", **content_size, dxil_.size)));
+  if (**content_size != block.size) {
+    return Err<ShaderObjects>(
+        MakeFormatError(name, std::format("holds {} bytes, not {}", **content_size, block.size)));
   }
-  std::unique_ptr<u32[]> words = AllocateWords(dxil_.size);
-  const Result<void> decoded = DecompressFrame(kDXILName, dxil_, words.get(), dxil_.size);
+  std::unique_ptr<u32[]> words = AllocateWords(block.size);
+  const Result<void> decoded = DecompressFrame(name, block, words.get(), block.size);
   if (!decoded) {
     return Err<ShaderObjects>(decoded.error());
   }
-  return ShaderObjects(false, std::move(words), dxil_.size);
+  return ShaderObjects(target, std::move(words), block.size);
+}
+
+Result<ShaderObjects> ShaderCache::LoadDXIL() const {
+  return LoadObjects(ShaderObjects::Target::kDXIL, dxil_);
+}
+
+Result<ShaderObjects> ShaderCache::LoadMetal() const {
+  return LoadObjects(ShaderObjects::Target::kMetal, metal_);
 }
 
 Result<ShaderObjects> ShaderCache::LoadSPIRV() const {
-  const Result<std::optional<u64>> frame_size = ReadFrameSize(entries_, true, spirv_);
+  const Result<std::optional<u64>> frame_size =
+      ReadFrameSize(entries_, kSPIRVName, GetSPIRVObjects, spirv_);
   if (!frame_size) {
     return Err<ShaderObjects>(frame_size.error());
   }
@@ -240,7 +275,7 @@ Result<ShaderObjects> ShaderCache::LoadSPIRV() const {
     return Err<ShaderObjects>(MakeFormatError(
         kSPIRVName, std::format("has {} bytes after the last module", stream.size() - position)));
   }
-  return ShaderObjects(true, std::move(words), spirv_.size);
+  return ShaderObjects(ShaderObjects::Target::kSPIRV, std::move(words), spirv_.size);
 }
 
 }  // namespace rex::xenos

@@ -55,7 +55,8 @@ std::string RenderComputedLevel(std::string_view name, size_t axis_count) {
                                               std::span(kGradientsV).first(axis_count),
                                               std::span(kSizeLogs).first(axis_count));
   return std::format(
-      "\nuint {0}(uint{1} gradientH, uint{1} gradientV, uint{1} sizeLog, out bool isHorizontal)\n"
+      "\nuint {0}(uint{1} gradientH, uint{1} gradientV, uint{1} sizeLog, REX_OUT(bool) "
+      "isHorizontal)\n"
       "{{\n"
       "{2}"
       "\tisHorizontal = {3};\n"
@@ -210,8 +211,8 @@ std::string RenderQuadRead() {
     results[corner] = get_vector(bits);
   }
   return std::format(
-      "\nvoid rexReadQuad(uint3 bits, float2 pixel, out uint3 topLeft, out uint3 topRight, out "
-      "uint3 bottomLeft)\n"
+      "\nvoid rexReadQuad(uint3 bits, float2 pixel, REX_OUT(uint3) topLeft, REX_OUT(uint3) "
+      "topRight, REX_OUT(uint3) bottomLeft)\n"
       "{{\n"
       "{}"
       "{}"
@@ -383,8 +384,8 @@ std::string RenderCoordinate() {
   const auto coordinate = fetch::EmitAxisCoordinate(e, Value("coordinate"), Value("clampMode"),
                                                     Value("isUnnormalized"));
   return std::format(
-      "\nvoid rexGetNormalizedCoordinate(uint coordinate, uint clampMode, bool isUnnormalized, out "
-      "uint2 normalized, out uint texelCount)\n"
+      "\nvoid rexGetNormalizedCoordinate(uint coordinate, uint clampMode, bool isUnnormalized, "
+      "REX_OUT(uint2) normalized, REX_OUT(uint) texelCount)\n"
       "{{\n"
       "{}"
       "\tnormalized = uint2({}, {});\n"
@@ -403,8 +404,7 @@ std::string RenderLevelCoordinate() {
       fetch::EmitLevelCoordinate(e, axis, Value("offset"), Value("size"), Value("clampMode"));
   return std::format(
       "\nuint rexGetLevelCoordinate(uint2 normalized, uint texelCount, uint offset, uint size, "
-      "uint "
-      "clampMode, out bool isNegative)\n"
+      "uint clampMode, REX_OUT(bool) isNegative)\n"
       "{{\n"
       "{}"
       "\tisNegative = {};\n"

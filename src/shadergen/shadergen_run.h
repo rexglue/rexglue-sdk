@@ -30,7 +30,7 @@ enum class ShaderRunMode : rex::u8 {
   kDisasm,
   /** Translates each shader to HLSL. */
   kHLSL,
-  /** Translates each shader to HLSL, compiles it and writes the shader cache. */
+  /** Translates each shader to HLSL, compiles it for each target and writes the shader cache. */
   kBuild,
 };
 
@@ -45,6 +45,8 @@ struct ShaderRunOptions {
   std::vector<std::string> include_directories;
   /** The targets to compile for, or empty for every target. */
   std::vector<std::string> targets;
+  /** Builds no Metal libraries when the targets hold metal. */
+  bool skip_metal = false;
   std::string dxc_directory;
   /** The folder that keeps the translated HLSL during kBuild, or empty to keep none. */
   std::string emit_hlsl;
@@ -59,8 +61,8 @@ using ShaderRunPrinter = std::function<void(std::string_view text)>;
  * @param mode What the run does.
  * @param options The paths and settings of the run.
  * @param print Receives the text the run prints.
- * @param build_report Receives the version of DXC and the files it included during kBuild. May be
- * null.
+ * @param build_report Receives the versions of the compilers and the files they included during
+ * kBuild. May be null.
  * @return An error when a file fails, a file at `options.path` holds no shader, a rule of the
  * layout fails its check, a shader fails to compile, or a file cannot be written. A shader that the
  * translator refuses is a warning.

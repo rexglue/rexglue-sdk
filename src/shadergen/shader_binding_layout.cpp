@@ -104,6 +104,7 @@ constexpr std::string_view kExactTextureHeaps = R"(
 #ifndef REXGLUE_SHADER_EXACT_TEXTURE_HEAPS
 #define REXGLUE_SHADER_EXACT_TEXTURE_HEAPS
 
+#ifndef __METAL_VERSION__
 #ifdef __spirv__
 [[vk::binding(1, 0)]]
 #endif
@@ -120,6 +121,7 @@ Texture2DArray<uint4> g_ExactTextureCubeDescriptorHeap[] : register(t0, space7);
 [[vk::binding(3, 1)]]
 #endif
 Texture2DArray<uint4> g_ExactTexture2DArrayDescriptorHeap[] : register(t0, space8);
+#endif
 
 #endif
 )";
@@ -325,6 +327,10 @@ bool IsVertexInputPacked(const VertexInputBinding& input) {
          (input.format == VertexFormat::k_2_10_10_10 && input.is_signed);
 }
 
+bool IsVertexInputMetalWord(const VertexInputBinding& input) {
+  return input.format == VertexFormat::k_2_10_10_10 && !input.is_signed;
+}
+
 std::string GetVertexInputType(const VertexInputBinding& input) {
   if (IsVertexInputPacked(input)) {
     return "uint";
@@ -397,6 +403,52 @@ u32 GetVertexInputDXGIFormat(const VertexInputBinding& input) {
 
 u32 GetVertexInputVulkanFormat(const VertexInputBinding& input) {
   return GetHostVertexFormat(input).vk;
+}
+
+u32 GetVertexInputMetalFormat(const VertexInputBinding& input) {
+  // The MTLVertexFormat values.
+  constexpr u32 kUChar4 = 3;
+  constexpr u32 kChar4 = 6;
+  constexpr u32 kUShort2 = 13;
+  constexpr u32 kUShort4 = 15;
+  constexpr u32 kShort2 = 16;
+  constexpr u32 kShort4 = 18;
+  constexpr u32 kFloat = 28;
+  constexpr u32 kInt = 32;
+  constexpr u32 kUInt = 36;
+  if (IsVertexInputMetalWord(input)) {
+    return kUInt;
+  }
+  struct Row {
+    HostFormat host;
+    u32 metal;
+  };
+  // A format of two, three or four components follows the one of one component.
+  constexpr Row kRows[] = {
+      {kR8G8B8A8Uint, kUChar4},
+      {kR8G8B8A8Sint, kChar4},
+      {kR16G16Uint, kUShort2},
+      {kR16G16Sint, kShort2},
+      {kR16G16B16A16Uint, kUShort4},
+      {kR16G16B16A16Sint, kShort4},
+      {kR32Uint, kUInt},
+      {kR32G32Uint, kUInt + 1},
+      {kR32G32B32A32Uint, kUInt + 3},
+      {kR32Sint, kInt},
+      {kR32G32Sint, kInt + 1},
+      {kR32G32B32A32Sint, kInt + 3},
+      {kR32Float, kFloat},
+      {kR32G32Float, kFloat + 1},
+      {kR32G32B32Float, kFloat + 2},
+      {kR32G32B32A32Float, kFloat + 3},
+  };
+  const HostFormat host = GetHostVertexFormat(input);
+  for (const Row& row : kRows) {
+    if (row.host.vk == host.vk) {
+      return row.metal;
+    }
+  }
+  return 0;
 }
 
 TextureViewFormat GetTextureViewFormat(TextureFormat format) {
@@ -560,12 +612,12 @@ std::span<const ReferenceShaderFile> GetReferenceShaderFiles() {
                                          gpu::RenderTextureFetchFunctions();
   static const std::string kTexture =
       std::format("#include \"{}\"\n", kReferenceShaderArithmeticName) +
-      gpu::RenderTextureLODFunctions() + gpu::RenderTextureHostFunctions() +
-      std::string(kReferenceShaderTexture);
+      std::string(kShaderMacroDefaults) + gpu::RenderTextureLODFunctions() +
+      gpu::RenderTextureHostFunctions() + std::string(kReferenceShaderTexture);
   static const std::string kExactTexture =
       std::format("#include \"{}\"\n", kReferenceShaderTextureName) +
-      std::string(kExactTextureHeaps) + gpu::RenderTextureTapFunctions() +
-      std::string(kReferenceShaderExactTexture);
+      std::string(kShaderMacroDefaults) + std::string(kExactTextureHeaps) +
+      gpu::RenderTextureTapFunctions() + std::string(kReferenceShaderExactTexture);
   static const std::array<ReferenceShaderFile, 4> kFiles = {{
       {kReferenceShaderHeaderName, kHeader},
       {kReferenceShaderArithmeticName, kArithmetic},

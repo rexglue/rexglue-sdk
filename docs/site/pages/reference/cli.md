@@ -344,7 +344,7 @@ rexglue shadergen hlsl <path> --output FOLDER [--layout FILE]
 | `--output FOLDER` | Required. The folder that receives the HLSL files. |
 | `--layout FILE` | The [shader binding layout](shader-layout.md) file, which sets where a shader finds its inputs. Without it, the command uses the reference layout, which is the default layout of the SDK. |
 
-The output folder receives one `<hash>.hlsl` for each distinct shader, the [header files](shader-layout.md#names-the-header-provides) that they include, and `shared_constants.hlsli` with the [shared constants](shader-layout.md#shared-constants).
+The output folder receives one `<hash>.hlsl` for each distinct shader, the [header files](shader-layout.md#names-the-header-provides) that they include, and `shared_constants.hlsli` with the [shared constants](shader-layout.md#shared-constants). The same files serve all targets. Apple's Metal compiler reads them as Metal Shading Language. See [Metal](shader-layout.md#metal).
 
 The command ends with a summary of the shaders that were read, repeated, translated and refused. For each rule of the layout, it shows how often the rule applied, and marks a rule that matched nothing as `unused`.
 
@@ -354,7 +354,7 @@ The command ends with a summary of the shaders that were read, repeated, transla
 
 ## `shadergen build`
 
-Translates compiled shaders as [`shadergen hlsl`](#shadergen-hlsl) does, compiles the HLSL with the DirectX Shader Compiler (DXC) and writes a [shader cache](#shader-cache). See [Shaders](../shaders/index.md) for a guide.
+Translates compiled shaders as [`shadergen hlsl`](#shadergen-hlsl) does, compiles the HLSL and writes a [shader cache](#shader-cache). The DirectX Shader Compiler (DXC) compiles the `dxil` and `spirv` targets, and Apple's Metal compiler the `metal` target. See [Shaders](../shaders/index.md) for a guide.
 
 ```
 rexglue shadergen build <path> --output FOLDER [options]
@@ -364,9 +364,9 @@ rexglue shadergen build <path> --output FOLDER [options]
 |---|---|
 | `path` | The file or folder to search. See [Shader Input](#shader-input). |
 | `--output FOLDER` | Required. The folder that receives the shader cache and `shared_constants.h`. |
-| `--layout FILE` | The [shader binding layout](shader-layout.md) file. Its `[compile]` tables set the [profiles and arguments for DXC](shader-layout.md#compile). Without it, the command uses the reference layout. |
-| `--target TARGET` | `dxil` for Direct3D 12 or `spirv` for Vulkan. Repeat the option for both. The default is both. |
-| `--include-directory DIR` | A folder that DXC searches for include files. Repeat the option for more folders. A file here replaces the SDK header with the same name. |
+| `--layout FILE` | The [shader binding layout](shader-layout.md) file. Its `[compile]` tables set the [profiles and arguments for DXC](shader-layout.md#compile) and the [arguments for the Metal compiler](shader-layout.md#compile-metal). Without it, the command uses the reference layout. |
+| `--target TARGET` | `dxil` for Direct3D 12, `spirv` for Vulkan or `metal` for Metal. Repeat the option for several targets. The default is `dxil` and `spirv`. |
+| `--include-directory DIR` | A folder that the compilers search for include files. Repeat the option for more folders. A file here replaces the SDK header with the same name. |
 | `--dxc-directory DIR` | The folder to search first for `dxc`. |
 | `--emit-hlsl FOLDER` | Keeps the translated HLSL and its headers in this folder. |
 
@@ -376,9 +376,30 @@ The SDK does not include DXC. The command searches for `dxc` in these places, in
 2. The `Bin` folder of the Vulkan SDK in the `VULKAN_SDK` environment variable (`bin` on Linux and macOS)
 3. The folders in `PATH`
 
-The command prints the DXC version and path that it used, and the number of compiled shaders for each target. If DXC cannot compile a shader, or runs longer than ten minutes, the command reports the hash, the target and the DXC output, and continues with the other shaders to report all errors.
+The command searches for DXC only if `dxil` or `spirv` is a target.
+
+The command prints the version and path of each compiler that it used, and the number of compiled shaders for each target. If a compiler cannot compile a shader, or runs longer than ten minutes, the command reports the hash, the target and the output of the compiler, and continues with the other shaders to report all errors.
 
 The command writes no shader cache if a shader fails to compile, an input file cannot be read or a layout rule fails a check. The exit code is then 1.
+
+### Metal Target
+
+The `metal` target needs macOS with the Metal compiler of Xcode. On another system, the command fails with a message that says so.
+
+The command finds the tools with `xcrun`. It uses the SDK in the [`sdk`](shader-layout.md#compile-metal) key of the layout, which is `macosx` by default:
+
+| Query | Result |
+|---|---|
+| `/usr/bin/xcrun -sdk <sdk> --find metal` | The compiler |
+| `/usr/bin/xcrun -sdk <sdk> --find metallib` | The tool that creates a Metal library |
+| `/usr/bin/xcrun -sdk <sdk> --show-sdk-path` | The folder of the SDK |
+| `/usr/bin/xcrun -sdk <sdk> metal --version` | The version of the compiler |
+
+`xcrun` uses the Xcode that `xcode-select` or the `DEVELOPER_DIR` environment variable selects. If a query fails, the error contains the query and the output of `xcrun`. The command has no option for the folder of the compiler.
+
+For each shader, the command runs the compiler and then `metallib`. The result is a Metal library, which has the content of a `.metallib` file. The compiler reads the same HLSL file as DXC, with the arguments in [Arguments of the Metal Compiler](shader-layout.md#compile-metal). The same shaders, layout and compiler give the same libraries in every run.
+
+The command does not create Metal libraries from SPIR-V. If your program draws only with Metal, select `metal` as the only target. The build then does not need DXC.
 
 ### Shader Cache
 
@@ -389,12 +410,13 @@ The shader cache holds the compiled shaders that your program loads at runtime. 
 | `shader_cache.cpp` | The source file to compile into your program |
 | `shader_cache_dxil.bin` | The shaders for Direct3D 12 |
 | `shader_cache_spirv.bin` | The shaders for Vulkan |
+| `shader_cache_metal.bin` | The shaders for Metal |
 
-Always keep the three files of one run together, because `shader_cache.cpp` embeds the other two. If you did not build a target, its file is empty. If the files come from an SDK with a different cache format, the compiler reports an error. Run codegen again to fix it.
+Always keep the four files of one run together, because `shader_cache.cpp` embeds the other three. If you did not build a target, its file is empty. If the files come from an SDK with a different cache format, the compiler reports an error. Run codegen again to fix it.
 
 The program reads the cache through `REX_SHADER_CACHE()` from `rex/xenos/shader_cache.h`. Use the macro only in a program that contains `shader_cache.cpp`. See [Loading a Shader](../shaders/index.md#loading-a-shader) for an example.
 
-- `LoadDXIL` and `LoadSPIRV` decode all shaders of one target. Call one of them once and keep the result, because the shader data is valid only as long as the result exists. They return an error if the data is damaged.
+- `LoadDXIL`, `LoadSPIRV` and `LoadMetal` decode all shaders of one target. Call one of them once and keep the result, because the shader data is valid only as long as the result exists. They return an error if the data is damaged.
 - `FindEntry` returns null for a shader that is not in the cache, such as one that could not be translated.
 - `Get` returns an empty span for a target that was not built.
 
@@ -405,6 +427,18 @@ std::span<const rex::u8> spirv = objects->Get(*entry, alpha_test_enabled);
 ```
 
 For a shader that was compiled once, both values return the same data.
+
+The data of the `metal` target is a Metal library. Create an `MTLLibrary` from it and get the function with the name in the [`entry`](shader-layout.md#metal) key of the layout:
+
+```objc
+std::span<const rex::u8> bytes = objects->Get(*entry, alpha_test_enabled);
+dispatch_data_t data = dispatch_data_create(bytes.data(), bytes.size(), nullptr,
+                                            DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+id<MTLLibrary> library = [device newLibraryWithData:data error:&error];
+id<MTLFunction> function = [library newFunctionWithName:@"shaderMain"];
+```
+
+`DISPATCH_DATA_DESTRUCTOR_DEFAULT` copies the bytes, so the library does not depend on the result of `LoadMetal`. The library of a vertex shader contains a second function for point lists. See [Functions of a Library](shader-layout.md#functions-of-a-library).
 
 ## `shadergen layout`
 

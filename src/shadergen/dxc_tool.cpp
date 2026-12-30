@@ -166,31 +166,6 @@ std::vector<fs::path> ParseDependencies(std::string_view text) {
   return files;
 }
 
-namespace {
-
-/** States why a finished process did not succeed, or returns an empty string. */
-std::string DescribeFailure(const ProcessResult& run, std::chrono::milliseconds timeout) {
-  if (!run.started) {
-    return run.error;
-  }
-  if (run.timed_out) {
-    return std::format("dxc did not finish within {} seconds and was stopped\n{}",
-                       std::chrono::duration_cast<std::chrono::seconds>(timeout).count(),
-                       run.output);
-  }
-  if (run.crashed) {
-    return std::format("dxc crashed with status {}\n{}", run.status, run.output);
-  }
-  if (run.status != 0) {
-    return run.output.empty()
-               ? std::format("dxc exited with status {} and printed nothing", run.status)
-               : run.output;
-  }
-  return {};
-}
-
-}  // namespace
-
 DxcOutput RunDxc(const DxcTool& tool, const DxcRequest& request,
                  std::chrono::milliseconds timeout) {
   DxcOutput output;
@@ -204,7 +179,7 @@ DxcOutput RunDxc(const DxcTool& tool, const DxcRequest& request,
   compile.push_back("-Fo");
   compile.push_back(PathToGenericUTF8(request.object));
   const ProcessResult compiled = RunProcess(tool.executable, compile, timeout);
-  output.diagnostics = DescribeFailure(compiled, timeout);
+  output.diagnostics = DescribeFailure("dxc", compiled, timeout);
   if (!output.diagnostics.empty()) {
     return output;
   }
@@ -220,7 +195,7 @@ DxcOutput RunDxc(const DxcTool& tool, const DxcRequest& request,
   depend.push_back("-MF");
   depend.push_back(PathToGenericUTF8(request.dependencies));
   const ProcessResult listed = RunProcess(tool.executable, depend, timeout);
-  output.diagnostics = DescribeFailure(listed, timeout);
+  output.diagnostics = DescribeFailure("dxc", listed, timeout);
   if (!output.diagnostics.empty()) {
     return output;
   }

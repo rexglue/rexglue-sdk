@@ -136,7 +136,14 @@ if (WIN32)
   target_link_libraries(unit_tests PRIVATE ws2_32 winmm)
 endif ()
 if (APPLE)
-  target_link_libraries(unit_tests PRIVATE "-framework CoreFoundation")
+  # The Metal device that draws with the libraries of the shadergen tests.
+  target_sources(unit_tests PRIVATE gpu/hlsl_metal_run.mm)
+  set_source_files_properties(
+    gpu/hlsl_metal_run.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON
+  )
+  target_link_libraries(
+    unit_tests PRIVATE "-framework CoreFoundation" "-framework Foundation" "-framework Metal"
+  )
 endif ()
 
 target_include_directories(

@@ -400,7 +400,7 @@ struct HalfClasses {
 }  // namespace
 
 REX_TEST_CASE("V-HALF: an emitted 16_16_FLOAT fetch gives the console bits",
-              "[gpu][hlsl][dxc][console]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   VertexFetchRunner runner;
   const ConsoleRecords records = rex::test::ReadConsoleRecords("V-HALF.txt");
   REQUIRE(records.columns == "half,x,y");
@@ -422,7 +422,7 @@ REX_TEST_CASE("V-HALF: an emitted 16_16_FLOAT fetch gives the console bits",
 
 REX_TEST_CASE(
     "T-HALF and T-SIGNFLOAT: the emitted 16 bit float decode gives the console texture bits",
-    "[gpu][hlsl][dxc][console]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   VertexFetchRunner runner;
   struct Fixture {
     const char* file;
@@ -457,7 +457,7 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE("O-ALPHATEST: the emitted alpha test passes the pixels the console passes",
-              "[gpu][hlsl][dxc][console]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   constexpr u32 kWithDenormal = 744;
   constexpr u32 kWithBothSigns = 1264;
   HLSLStageRunner runner(true);
@@ -543,27 +543,27 @@ void CheckFixedPointRecords(const char* file, u32 signed_rf_mode, size_t fetch_c
 }  // namespace
 
 REX_TEST_CASE("V-ROUND: an emitted fixed point fetch with signed_rf_mode 0 gives the console bits",
-              "[gpu][hlsl][dxc][console]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   CheckFixedPointRecords("V-ROUND.txt", 0, 27, 781);
 }
 
 REX_TEST_CASE("V-ROUND: an emitted fixed point fetch with signed_rf_mode 1 gives the console bits",
-              "[gpu][hlsl][dxc][console]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   CheckFixedPointRecords("V-ROUND.txt", 1, 27, 777);
 }
 
 REX_TEST_CASE("V-SIGNED: an emitted fixed point fetch with signed_rf_mode 0 gives the console bits",
-              "[gpu][hlsl][dxc][console]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   CheckFixedPointRecords("V-SIGNED.txt", 0, 9, 770);
 }
 
 REX_TEST_CASE("V-SIGNED: an emitted fixed point fetch with signed_rf_mode 1 gives the console bits",
-              "[gpu][hlsl][dxc][console]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   CheckFixedPointRecords("V-SIGNED.txt", 1, 9, 763);
 }
 
 REX_TEST_CASE("V-PACKED-W: an emitted fetch of 10_11_11 and 11_11_10 gives w the bits of x",
-              "[gpu][hlsl][dxc][console]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   constexpr u32 kWithPreset = 96;
   VertexFetchRunner runner;
   const std::vector<FetchRecord> records = rex::test::ReadPackedWRecords();
@@ -619,27 +619,27 @@ void CheckExponentBiasRecords(i32 bias, size_t record_count) {
 }  // namespace
 
 REX_TEST_CASE("V-EXPBIAS: an emitted fetch with the exponent bias -32 gives the console bits",
-              "[gpu][hlsl][dxc][console]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   CheckExponentBiasRecords(-32, 341);
 }
 
 REX_TEST_CASE("V-EXPBIAS: an emitted fetch with the exponent bias -1 gives the console bits",
-              "[gpu][hlsl][dxc][console]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   CheckExponentBiasRecords(-1, 313);
 }
 
 REX_TEST_CASE("V-EXPBIAS: an emitted fetch with the exponent bias 1 gives the console bits",
-              "[gpu][hlsl][dxc][console]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   CheckExponentBiasRecords(1, 313);
 }
 
 REX_TEST_CASE("V-EXPBIAS: an emitted fetch with the exponent bias 31 gives the console bits",
-              "[gpu][hlsl][dxc][console]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   CheckExponentBiasRecords(31, 357);
 }
 
 REX_TEST_CASE("V-MISSING: an emitted fetch keeps the components its format lacks",
-              "[gpu][hlsl][dxc][console]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   VertexFetchRunner runner;
   const ConsoleRecords fixture = rex::test::ReadConsoleRecords("V-MISSING.txt");
   REQUIRE(fixture.columns ==
@@ -669,7 +669,7 @@ REX_TEST_CASE("V-MISSING: an emitted fetch keeps the components its format lacks
 REX_TEST_CASE(
     "V-UNNAMED: an emitted fetch of a format number without a name gives the console "
     "bits, and number 0 under an unsigned normalized 8_8_8_8 layout entry",
-    "[gpu][hlsl][dxc][console]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   constexpr u32 kNumberZeroCount = 256;
   constexpr size_t kNumberCount = 49;
   VertexFetchRunner runner;
@@ -703,7 +703,7 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE("V-ENDIAN: an emitted fetch gives the console bits after the host swap of its dword",
-              "[gpu][hlsl][dxc][console]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   // The layout states 8in32 for every format and 8in16 for 16 bit components. For another byte
   // order the host swaps the buffer by that order and the layout entry is 8in32.
   constexpr u32 kThroughLayout = 384;
@@ -807,7 +807,7 @@ std::vector<u32> RunPointSizes(bool writes_size, std::span<const PointSizeDraw> 
 }  // namespace
 
 REX_TEST_CASE("R-POINTSIZE: an emitted vertex shader draws the points the console draws",
-              "[gpu][hlsl][dxc][console]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG "[console]") {
   const ConsoleRecords records = rex::test::ReadConsoleRecords("R-POINTSIZE.txt");
   REQUIRE(records.column_count == 6);
   REQUIRE(records.count == 384);
@@ -825,7 +825,7 @@ REX_TEST_CASE("R-POINTSIZE: an emitted vertex shader draws the points the consol
 }
 
 REX_TEST_CASE("An emitted vertex shader rounds and limits the point size it writes",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   std::vector<PointSizeDraw> draws;
   draws.reserve(rex::test::kPointSizeCases.size());
   for (const rex::test::PointSizeCase& test : rex::test::kPointSizeCases) {
@@ -840,7 +840,7 @@ REX_TEST_CASE("An emitted vertex shader rounds and limits the point size it writ
 }
 
 REX_TEST_CASE("An emitted vertex shader that writes no point size exports the default unlimited",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   const std::array<PointSizeDraw, 4> draws = {{
       {0x41200000, 16, 32, 0},
       {0x41200000, 16, 32, 1},
@@ -906,7 +906,7 @@ std::vector<u32> MakeBufferWords(u32 count) {
 }  // namespace
 
 REX_TEST_CASE("A vertex buffer fetch of every format gives the bits of the host input",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr VertexFormat kFormats[] = {
       VertexFormat::k_8_8_8_8,
       VertexFormat::k_2_10_10_10,
@@ -955,7 +955,7 @@ REX_TEST_CASE("A vertex buffer fetch of every format gives the bits of the host 
 }
 
 REX_TEST_CASE("A vertex buffer fetch reads at the address and the bounds of the console",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr f32 kIndices[] = {-3.0f, -0.25f, 0.0f,   0.25f,
                               0.5f,  0.75f,  1.0f,   1.75f,
                               2.0f,  3.0f,   100.0f, std::numeric_limits<f32>::quiet_NaN()};
@@ -1050,7 +1050,7 @@ std::vector<std::vector<Float4>> RunBufferDraw(const Program& program,
 }  // namespace
 
 REX_TEST_CASE("A quad expansion reads one element of a vertex buffer for four vertices",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kQuads = 3;
   Alu quad;
   quad.vector_opcode = shader_test::AluVectorOpcode::kMul;
@@ -1103,7 +1103,7 @@ REX_TEST_CASE("A quad expansion reads one element of a vertex buffer for four ve
 }
 
 REX_TEST_CASE("A vertex fetch in a loop that adds to r0.x reads the next element each time",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kIterations = 3;
   VtxFetchFields fetch;
   fetch.destination = 2;

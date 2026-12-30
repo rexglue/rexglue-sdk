@@ -20,6 +20,7 @@ set(SHADERGEN_SOURCES
     shadergen_run.cpp
     manifest_shaders.cpp
     dxc_tool.cpp
+    metal_tool.cpp
     run_process.cpp
 )
 

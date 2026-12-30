@@ -183,7 +183,7 @@ REX_TEST_CASE("The reference header holds the blend functions generated from the
 REX_TEST_CASE("The reference header holds a row of values for each texture format", "[gpu]") {
   const std::string_view header = rex::test::GetReferenceShaderText();
   std::string table =
-      std::format("\nstatic const uint rexTextureFormatRows[64][{}] =\n{{\n", kRowSources + 1);
+      std::format("\nREX_TABLE uint rexTextureFormatRows[64][{}] =\n{{\n", kRowSources + 1);
   for (size_t format = 0; format < fetch::kTextureFormatRows.size(); ++format) {
     const fetch::TextureFormatRow& row = fetch::kTextureFormatRows[format];
     table += std::format("\t{{ {}u, {}u, {}u, {}u, {}u", static_cast<rex::u32>(row.decode_class),
@@ -264,8 +264,9 @@ REX_TEST_CASE(
        {"float rexGetComputedLOD2D(rexTextureFetch fetch, uint2 gradientH, uint2 gradientV)",
         "float rexGetComputedLOD3D(rexTextureFetch fetch, uint3 gradientH, uint3 gradientV)",
         "uint4 rexGetGradients(uint2 topLeft, uint2 topRight, uint2 bottomLeft, bool isCube)",
-        "void rexReadQuad(uint3 bits, float2 pixel, out uint3 topLeft, out uint3 topRight, out "
-        "uint3 bottomLeft)",
+        "void rexReadQuad(uint3 bits, float2 pixel, REX_OUT(uint3) topLeft, REX_OUT(uint3) "
+        "topRight, "
+        "REX_OUT(uint3) bottomLeft)",
         "rexGradients rexGetQuadGradients(uint3 coordinate, float2 pixel, bool isCube)",
         "rexTextureLevel rexGetTextureLevel(rexTextureFetch fetch, uint levelCount, bool "
         "isUnnormalized, uint4 filters, uint2 volumeFilters, bool hasComputedLOD, uint3 gradientH, "
@@ -300,7 +301,7 @@ REX_TEST_CASE(
       "computedLOD, uint gradientHX, uint gradientHY, uint gradientHZ, uint gradientVX, uint "
       "gradientVY, uint gradientVZ, uint usesRegisterLOD, uint registerLOD, uint "
       "instructionBias)");
-  CHECK(rex::test::GetReferenceShaderText().find("[noinline]\nvoid rexFetchBits(") !=
+  CHECK(rex::test::GetReferenceShaderText().find("REX_NOINLINE\nvoid rexFetchBits(") !=
         std::string_view::npos);
   const auto count = [&function](std::string_view text) {
     size_t found = 0;
@@ -331,7 +332,7 @@ REX_TEST_CASE(
           1);
   }
   // One loop counts the taps, one the mip levels, one the layers and the others the components.
-  constexpr std::string_view kLoop = "\t[loop] for (uint ";
+  constexpr std::string_view kLoop = "\tREX_LOOP for (uint ";
   CHECK(count(kLoop) == 3 + level_class_count + 4);
   for (size_t at = function.find(kLoop); at != std::string::npos; at = function.find(kLoop)) {
     function.erase(at, function.find('\n', at) + 1 - at);

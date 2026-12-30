@@ -201,6 +201,8 @@ rex::Result<std::string> RenderSharedConstantsHeader(
                        rex::xenos::GetVertexInputDXGIFormat(input));
     out += std::format("inline constexpr u32 k{}{}VulkanFormat = {};\n", stem, input.usage_index,
                        rex::xenos::GetVertexInputVulkanFormat(input));
+    out += std::format("inline constexpr u32 k{}{}MetalFormat = {};\n", stem, input.usage_index,
+                       rex::xenos::GetVertexInputMetalFormat(input));
   }
   out += "\n}  // namespace rex::shader\n";
   return out;

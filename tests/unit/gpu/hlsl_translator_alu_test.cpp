@@ -101,7 +101,7 @@ REX_TEST_CASE("A vertex shader with fast math takes the host forms", "[gpu][shad
       {AluVectorOpcode::kFrc, "v = frac(r0);"},
       {AluVectorOpcode::kSeq, "v = float4(r0 == r1);"},
       {AluVectorOpcode::kDst, "v = float4(1.0, rexMul(va.y, vb.y), va.z, vb.w);"},
-      {AluVectorOpcode::kSetpGtPush, "v = (vx + 1.0).xxxx;"},
+      {AluVectorOpcode::kSetpGtPush, "v = (float4)(vx + 1.0);"},
       {AluVectorOpcode::kMaxA, "a0 = rexAddress(floor(vh));"},
   };
   for (const Case& test : cases) {
@@ -190,10 +190,10 @@ REX_TEST_CASE("The fast vector operations of a pixel shader take the host forms"
       {AluVectorOpcode::kCndGe, "v = select(r0 >= 0.0, r1, r2);"},
       {AluVectorOpcode::kCndGt, "v = select(r0 > 0.0, r1, r2);"},
       {AluVectorOpcode::kDp4, "float4 p = rexMul(r0, r1);"},
-      {AluVectorOpcode::kDp4, "v = (p.x + p.y + p.z + p.w).xxxx;"},
-      {AluVectorOpcode::kDp3, "v = (p.x + p.y + p.z).xxxx;"},
-      {AluVectorOpcode::kDp2Add, "v = (p.x + p.y + r2.x).xxxx;"},
-      {AluVectorOpcode::kMax4, "v = rexMax(rexMax(rexMax(va.x, va.y), va.z), va.w).xxxx;"},
+      {AluVectorOpcode::kDp4, "v = (float4)(p.x + p.y + p.z + p.w);"},
+      {AluVectorOpcode::kDp3, "v = (float4)(p.x + p.y + p.z);"},
+      {AluVectorOpcode::kDp2Add, "v = (float4)(p.x + p.y + r2.x);"},
+      {AluVectorOpcode::kMax4, "v = (float4)rexMax(rexMax(rexMax(va.x, va.y), va.z), va.w);"},
       {AluVectorOpcode::kDst, "v = float4(1.0, rexMul(va.y, vb.y), va.z, vb.w);"},
   };
   for (const Case& test : cases) {
@@ -217,10 +217,10 @@ REX_TEST_CASE("Sums and products are the integer functions in a vertex shader an
       {AluVectorOpcode::kAdd, "v = asfloat(rexAddBits(asuint(r0), asuint(r1)));"},
       {AluVectorOpcode::kMul, "v = asfloat(rexMulBits(asuint(r0), asuint(r1)));"},
       {AluVectorOpcode::kMad, "v = asfloat(rexMadBits(asuint(r0), asuint(r1), asuint(r2)));"},
-      {AluVectorOpcode::kDp4, "v = asfloat(rexDot4Bits(asuint(r0), asuint(r1))).xxxx;"},
-      {AluVectorOpcode::kDp3, "v = asfloat(rexDot3Bits(asuint(r0.xyz), asuint(r1.xyz))).xxxx;"},
+      {AluVectorOpcode::kDp4, "v = (float4)asfloat(rexDot4Bits(asuint(r0), asuint(r1)));"},
+      {AluVectorOpcode::kDp3, "v = (float4)asfloat(rexDot3Bits(asuint(r0.xyz), asuint(r1.xyz)));"},
       {AluVectorOpcode::kDp2Add,
-       "v = asfloat(rexDot2Bits(asuint(r0.xy), asuint(r1.xy), asuint(r2.x))).xxxx;"},
+       "v = (float4)asfloat(rexDot2Bits(asuint(r0.xy), asuint(r1.xy), asuint(r2.x)));"},
       {AluVectorOpcode::kDst,
        "v = float4(1.0, asfloat(rexMulBits(asuint(va.y), asuint(vb.y))), va.z, vb.w);"},
   };
@@ -264,11 +264,11 @@ REX_TEST_CASE("The max4 of a pixel shader takes each source component once in co
   const Emitted emitted = Emit(One(alu), Pixel());
   REQUIRE(emitted.ok);
   CHECK_STATEMENT(emitted.text, "float4 va = r0.zzxz;");
-  CHECK_STATEMENT(emitted.text, "v = rexMax(va.z, va.x).xxxx;");
+  CHECK_STATEMENT(emitted.text, "v = (float4)rexMax(va.z, va.x);");
   alu.src1_swizzle = AluSwizzle(kY, kY, kY, kY);
   const Emitted one = Emit(One(alu), Pixel());
   REQUIRE(one.ok);
-  CHECK_STATEMENT(one.text, "v = va.x.xxxx;");
+  CHECK_STATEMENT(one.text, "v = (float4)va.x;");
 }
 
 REX_TEST_CASE("The exact max4 selects from w to x and skips a component equal to the last one",
@@ -290,14 +290,14 @@ REX_TEST_CASE("The set predicate operations store the predicate and the pushed v
   REQUIRE(pixel.ok);
   CHECK_HAS(pixel.text, "bool vp = va.w == 0.0 && vb.w > 0.0;");
   CHECK_HAS(pixel.text, "float vx = (va.x == 0.0 && vb.x > 0.0) ? -1.0 : va.x;");
-  CHECK_HAS(pixel.text, "v = (vx + 1.0).xxxx;");
+  CHECK_HAS(pixel.text, "v = (float4)(vx + 1.0);");
   CHECK_HAS(pixel.text, "p0 = vp;");
   const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kSetpGtPush)));
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text, "bool vp = rexFlush(va.w) == 0.0 && rexFlush(vb.w) > 0.0;");
   CHECK_HAS(emitted.text,
             "float vx = (rexFlush(va.x) == 0.0 && rexFlush(vb.x) > 0.0) ? -1.0 : va.x;");
-  CHECK_HAS(emitted.text, "v = asfloat(rexAddBits(asuint(vx), 0x3F800000u)).xxxx;");
+  CHECK_HAS(emitted.text, "v = (float4)asfloat(rexAddBits(asuint(vx), 0x3F800000u));");
   CHECK_HAS(emitted.text, "p0 = vp;");
 }
 
@@ -353,13 +353,13 @@ REX_TEST_CASE("A cube operation calls the cube function with the direction",
   CHECK_HAS(vertex.text, "float4 va = float4((r0.zzxy).zwx, 0.0);");
   CHECK_HAS(vertex.text,
             "v = cube(va, asfloat(asuint(va) ^ 0x80000000u), rexFlush(va), "
-            "asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
+            "asfloat(rexMulBits(asuint(va), asuint((float4)2.0))).xyz);");
   const Emitted exact = EmitExact(program, Pixel());
   REQUIRE(exact.ok);
   CHECK_HAS(exact.text, "float4 va = float4((r0.zzxy).zwx, 0.0);");
   CHECK_HAS(exact.text,
             "v = cube(va, asfloat(asuint(va) ^ 0x80000000u), rexFlush(va), "
-            "asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
+            "asfloat(rexMulBits(asuint(va), asuint((float4)2.0))).xyz);");
   CHECK_LACKS(emitted.text, "cubeMapData");
   CHECK_LACKS(emitted.text, "CubeMapData");
   CHECK_LACKS(emitted.text, "REX_MAX_CUBE_MAP_DIRECTIONS");
@@ -408,7 +408,7 @@ REX_TEST_CASE("A kill discards in place on Direct3D 12 and at the end of the sha
   REQUIRE(vector.ok);
   CHECK(InOrder(vector.text,
                 {"#ifdef __spirv__", "bool pixelKilled = false;", "#endif",
-                 "bool vk = any(r0 > r1);", "v = (vk ? 1.0 : 0.0).xxxx;", "if (vk)", "{",
+                 "bool vk = any(r0 > r1);", "v = (float4)(vk ? 1.0 : 0.0);", "if (vk)", "{",
                  "#ifdef __spirv__", "pixelKilled = true;", "#else", "discard;", "#endif", "}",
                  "#ifdef __spirv__", "if (pixelKilled)", "{", "discard;", "}", "#endif"}));
   const Emitted scalar = Emit(One(ScalarOp(AluScalarOpcode::kKillsOne)), Pixel());
@@ -493,7 +493,7 @@ REX_TEST_CASE("A kill in a vertex shader computes its result and discards nothin
   const Emitted vector = Emit(One(VectorOp(AluVectorOpcode::kKillGt)));
   REQUIRE(vector.ok);
   CHECK_STATEMENT(vector.text, "bool vk = any(rexFlush(r0) > rexFlush(r1));");
-  CHECK_STATEMENT(vector.text, "v = (vk ? 1.0 : 0.0).xxxx;");
+  CHECK_STATEMENT(vector.text, "v = (float4)(vk ? 1.0 : 0.0);");
   CHECK_LACKS(vector.text, "if (vk)");
   CHECK_LACKS(vector.text, "discard;");
   CHECK_LACKS(vector.text, "pixelKilled");
@@ -741,7 +741,7 @@ REX_TEST_CASE(
   const auto arithmetic = std::ranges::find(files, rex::xenos::kReferenceShaderArithmeticName,
                                             &rex::xenos::ReferenceShaderFile::name);
   REQUIRE(arithmetic != files.end());
-  CHECK_LACKS(std::string(arithmetic->text), "precise");
+  CHECK_LACKS(std::string(arithmetic->text), "precise ");
 }
 
 REX_TEST_CASE("The scalar set predicate operations store the predicate", "[gpu][shader][hlsl]") {
@@ -1298,7 +1298,7 @@ REX_TEST_CASE("The cube operation flushes the compare components and not the res
     } else {
       CHECK_STATEMENT(emitted.text,
                       "v = cube(va, asfloat(asuint(va) ^ 0x80000000u), rexFlush(va), "
-                      "asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
+                      "asfloat(rexMulBits(asuint(va), asuint((float4)2.0))).xyz);");
     }
   }
 }

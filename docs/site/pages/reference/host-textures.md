@@ -38,13 +38,15 @@ The vertex and pixel shader of a draw share the indexes of a slot. If a slot is 
 
 ### Descriptor Heaps {#heaps-of-fast-and-fetch-constant-slots}
 
-| Texture | Heap | View | Direct3D 12 | Vulkan |
-|---|---|---|---|---|
-| 1D and 2D | `g_Texture2DDescriptorHeap` | 2D | `t0, space0` | Set 0, binding 0 |
-| 3D | `g_Texture3DDescriptorHeap` | 3D | `t0, space1` | Set 1, binding 0 |
-| Stacked, read by a 3D instruction | `g_Texture2DArrayDescriptorHeap` | 2D array | `t0, space4` | Set 1, binding 1 |
-| Cube | `g_TextureCubeDescriptorHeap` | Cube | `t0, space2` | Set 2, binding 0 |
-| Samplers of all textures | `g_SamplerDescriptorHeap` | | `s0, space3` | Set 3, binding 0 |
+| Texture | Heap | View | Direct3D 12 | Vulkan | Metal |
+|---|---|---|---|---|---|
+| 1D and 2D | `g_Texture2DDescriptorHeap` | 2D | `t0, space0` | Set 0, binding 0 | Buffer 1 |
+| 3D | `g_Texture3DDescriptorHeap` | 3D | `t0, space1` | Set 1, binding 0 | Buffer 2 |
+| Stacked, read by a 3D instruction | `g_Texture2DArrayDescriptorHeap` | 2D array | `t0, space4` | Set 1, binding 1 | Buffer 4 |
+| Cube | `g_TextureCubeDescriptorHeap` | Cube | `t0, space2` | Set 2, binding 0 | Buffer 3 |
+| Samplers of all textures | `g_SamplerDescriptorHeap` | | `s0, space3` | Set 3, binding 0 | Buffer 5 |
+
+The Metal column has the default buffer indexes of the [`[metal]`](shader-layout.md#metal) table. See [Metal](#metal) for the heaps of this target.
 
 ### Views {#views-of-fast-and-fetch-constant-slots}
 
@@ -146,14 +148,14 @@ For each texture of an exact slot:
 
 ### Descriptor Heaps {#heaps-of-exact-slots}
 
-| Texture | Heap | View | Direct3D 12 | Vulkan |
-|---|---|---|---|---|
-| 1D and 2D | `g_ExactTexture2DDescriptorHeap` | 2D | `t0, space5` | Set 0, binding 1 |
-| 3D | `g_ExactTexture3DDescriptorHeap` | 3D | `t0, space6` | Set 1, binding 2 |
-| Stacked, read by a 3D instruction | `g_ExactTexture2DArrayDescriptorHeap` | 2D array | `t0, space8` | Set 1, binding 3 |
-| Cube | `g_ExactTextureCubeDescriptorHeap` | 2D array of six faces | `t0, space7` | Set 2, binding 1 |
+| Texture | Heap | View | Direct3D 12 | Vulkan | Metal |
+|---|---|---|---|---|---|
+| 1D and 2D | `g_ExactTexture2DDescriptorHeap` | 2D | `t0, space5` | Set 0, binding 1 | Buffer 6 |
+| 3D | `g_ExactTexture3DDescriptorHeap` | 3D | `t0, space6` | Set 1, binding 2 | Buffer 7 |
+| Stacked, read by a 3D instruction | `g_ExactTexture2DArrayDescriptorHeap` | 2D array | `t0, space8` | Set 1, binding 3 | Buffer 9 |
+| Cube | `g_ExactTextureCubeDescriptorHeap` | 2D array of six faces | `t0, space7` | Set 2, binding 1 | Buffer 8 |
 
-A shader with an exact slot references all four heaps, even if it reads only one. Bind all of them.
+A shader with an exact slot references all four heaps, even if it reads only one. Bind all of them. On Metal, such a shader also references the five heaps of fast and fetch constant slots.
 
 ### View Formats
 
@@ -161,7 +163,7 @@ The array `kTextureViews` in [`shared_constants.h`](shader-layout.md#generated-f
 
 | Member | Meaning |
 |---|---|
-| `dxgi_format`, `vulkan_format` | The host format as a `DXGI_FORMAT` and a `VkFormat` value |
+| `dxgi_format`, `vulkan_format` | The host format as a `DXGI_FORMAT` and a `VkFormat` value. The array has no Metal format. On Metal, use the `MTLPixelFormat` with the same components as `vulkan_format`. |
 | `unit_width`, `unit_height` | The width and height in texels of one element of the view |
 | `stored_bytes` | The size of one element in console memory |
 | `view_bytes` | The size of one element in the view |
@@ -250,6 +252,33 @@ The LOD of a pixel shader fetch comes from the coordinates of neighboring pixels
 
 - Do not use variable rate shading or sample rate shading. They change which pixels are neighbors, and the LOD of implicit gradients becomes wrong.
 - At the edge of a primitive, a pixel of an exact slot computes its gradient with a coordinate that the host extends past the edge.
+
+## Metal
+
+The shaders of the [`metal` target](shader-layout.md#metal) read the same textures, views and samplers as on the other hosts. Each descriptor heap is an [argument buffer](shader-layout.md#metal-heaps) that contains an array of textures or samplers. The arrays have these element types:
+
+| Heap | Element type |
+|---|---|
+| `g_Texture2DDescriptorHeap` | `texture2d<float>` |
+| `g_Texture3DDescriptorHeap` | `texture3d<float>` |
+| `g_Texture2DArrayDescriptorHeap` | `texture2d_array<float>` |
+| `g_TextureCubeDescriptorHeap` | `texturecube<float>` |
+| `g_SamplerDescriptorHeap` | `sampler` |
+| `g_ExactTexture2DDescriptorHeap` | `texture2d<uint>` |
+| `g_ExactTexture3DDescriptorHeap` | `texture3d<uint>` |
+| `g_ExactTexture2DArrayDescriptorHeap`, `g_ExactTextureCubeDescriptorHeap` | `texture2d_array<uint>` |
+
+Create the views and samplers as follows:
+
+- Apply the swizzle of the fetch constant with a texture view, which `newTextureViewWithPixelFormat:textureType:levels:slices:swizzle:` creates.
+- Create each sampler state with `supportArgumentBuffers`.
+- Call `useResource:usage:stages:` for each view that a draw can read.
+
+Metal differs from the other hosts in these cases:
+
+- A Metal sampler has only three border colors, which are transparent black, opaque black and opaque white. A fast or fetch constant slot cannot use another border color of a fetch constant. List such a slot in [`[[exact_texture]]`](shader-layout.md#accuracy), or accept the nearest of the three colors.
+- Metal has one form of the screen space derivatives, `dfdx` and `dfdy`. The shaders use it for the fine and the coarse derivatives.
+- Metal does not report the precision of the filter weights. A test on an Apple M2 found 8 bits for the weight between two texels and 6 bits for the weight between two mip levels.
 
 ## Results Not Confirmed on the Console
 

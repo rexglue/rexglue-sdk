@@ -313,10 +313,10 @@ class HLSLStageRunner {
     offset = (offset + 15) / 16 * 16;
     layout.shared_constants.push_back(
         {kLoopConstantsName, rex::xenos::SharedConstantType::kInt4, offset, 4});
-    // An array of the shared block is a macro with an argument for SPIR-V.
+    // An array of the shared block is a macro with an argument for SPIR-V and for Metal.
     layout.loop_constant_expression =
         std::string(kLoopConstantsName) +
-        (kHLSLRunTarget == rexglue::cli::ShaderTarget::kSPIRV ? "({index})" : "[{index}]");
+        (kHLSLRunTarget == rexglue::cli::ShaderTarget::kDXIL ? "[{index}]" : "({index})");
     return layout;
   }
 
