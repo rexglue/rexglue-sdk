@@ -1157,10 +1157,8 @@ The arithmetic functions take and return either floats or the bits of floats as 
 
 | Functions | Purpose |
 |---|---|
-| `rexMul` | Returns the product. The result is 0 when a factor is a zero or a denormal. |
-| `rexMulNormal` | The same as `rexMul` for a second factor that is finite and not a zero or a denormal. |
 | `rexMax`, `rexMin` | Return the larger or the smaller operand. |
-| `rexRcp`, `rexRsq`, `rexLog`, `rexExp` | Return the result of the host GPU. |
+| `rexRcp`, `rexRsq`, `rexLog`, `rexExp` | Return the result of the host GPU, limited to finite floats. An infinity becomes the largest finite float of its sign, and a NaN the lowest finite float. |
 | `rexRcpc`, `rexRsqc` | Limit an infinite result to the largest finite float of its sign. |
 | `rexLogc` | Returns the lowest finite float for a result of negative infinity. |
 | `rexRcpf`, `rexRsqf` | Return 0 for an infinite result. |
@@ -1226,11 +1224,10 @@ With `"fast"`, the shader uses the float operations of the host GPU. The results
 
 - The host GPU determines the rounding and the treatment of denormals.
 - When one operand of `max` or `min` is a NaN, the result is the other operand on Direct3D 12 and the second operand on Vulkan.
-- `rcp`, `rsq`, `log` and `exp` return the result of the host GPU for every operand.
+- `rcp`, `rsq`, `log` and `exp` return the result of the host GPU. An infinite result becomes the largest finite float of its sign, and a NaN the lowest finite float. A shader that normalizes a zero vector gets a zero vector, as on the console.
+- The product of zero and an infinity or a NaN is a NaN. On the console it is zero.
 
-A product with a factor of zero is zero, as on the console. A shader that normalizes a zero vector gets a zero vector.
-
-An infinity or a NaN in a constant, a vertex or a texture can spread through the other calculations of a fast shader. Select `"exact"` for the stage of such a shader.
+An infinity or a NaN can come from a constant, a vertex, a texture or a sum or product that is too large for a float. In a fast shader it can spread through the other calculations and show as black or missing pixels. Select `"exact"` for the stage of such a shader.
 
 Two vertex shaders that calculate the position in the same steps give the same position, with either value. The depth test of a second pass over a surface needs this. The position can differ between shaders that read a texture for it.
 

@@ -114,8 +114,6 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
                            "float4 getCompTexLOD2DExact(",
                            "float4 getGradients(",
                            "cube(",
-                           "rexMul",
-                           "rexMulNormal",
                            "rexMax",
                            "rexMin",
                            "uint rexFlushBits(",
@@ -250,7 +248,7 @@ REX_TEST_CASE("A relative constant read indexes the whole constant file of the s
     REQUIRE(emitted.ok);
     const std::string_view member = pixel ? "PixelShaderConstants" : "VertexShaderConstants";
     CHECK_STATEMENT(emitted.text,
-                    pixel ? "v = rexMul(rexReadConstantFile(a0 + 20), r1);"
+                    pixel ? "v = rexReadConstantFile(a0 + 20) * r1;"
                           : "v = asfloat(rexMulBits(asuint(rexReadConstantFile(a0 + 20)), "
                             "asuint(r1)));");
     CHECK_LACKS(emitted.text, "g_Pair");
@@ -385,7 +383,7 @@ REX_TEST_CASE("A pixel constant array in the last registers of the file is read"
   alu.src1_temp = false;
   const Emitted emitted = Emit(One(alu), fixture);
   REQUIRE(emitted.ok);
-  CHECK_STATEMENT(emitted.text, "v = rexMul(g_Far(1), r1);");
+  CHECK_STATEMENT(emitted.text, "v = g_Far(1) * r1;");
   CHECK_STATEMENT(emitted.text,
                   "#define g_Far(INDEX) vk::RawBufferLoad<float4>(g_PushConstants."
                   "PixelShaderConstants + (230 + (INDEX)) * 16, 0x10)");
@@ -731,8 +729,7 @@ REX_TEST_CASE("Host arithmetic of a fast vertex shader keeps its precise tempora
   const Emitted vertex =
       EmitWith(Two(VectorOp(ALUVectorOpcode::kMul, 2), ReadToPosition(2)), Fixture{}, layout);
   REQUIRE(vertex.ok);
-  CHECK(
-      InOrder(vertex.text, {"{", "precise float4 v;", "v = rexMul(r0, r1);", "r2.xyzw = v;", "}"}));
+  CHECK(InOrder(vertex.text, {"{", "precise float4 v;", "v = r0 * r1;", "r2.xyzw = v;", "}"}));
 }
 
 REX_TEST_CASE("A fast pixel shader stores a product from its expression",
@@ -743,7 +740,7 @@ REX_TEST_CASE("A fast pixel shader stores a product from its expression",
   out.src2_register = 2;
   const Emitted emitted = EmitTrimmed(Two(VectorOp(ALUVectorOpcode::kMul, 2), out), Pixel());
   REQUIRE(emitted.ok);
-  CHECK_STATEMENT(emitted.text, "r2.xyzw = rexMul(r0, r1);");
+  CHECK_STATEMENT(emitted.text, "r2.xyzw = r0 * r1;");
   CHECK_LACKS(emitted.text, "precise ");
 }
 
