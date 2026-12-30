@@ -378,18 +378,22 @@ REX_TEST_CASE("The point function of a Metal vertex shader gives a point its siz
   for (const u32 size : {2u, 6u, 20u}) {
     CAPTURE(size);
     draw.default_size = 8 * size;
-    CHECK(DrawCoverage(false, draw) == size * size);
+    const u32 covered = DrawCoverage(false, draw);
+    CHECK(covered == size * size);
   }
   // A size the shader writes replaces the one of the draw, within the limits of the draw.
   draw.default_size = 8 * 2;
   draw.written_size = 10.0f;
   draw.maximum_size = 8 * 16;
-  CHECK(DrawCoverage(true, draw) == 10 * 10);
+  u32 covered = DrawCoverage(true, draw);
+  CHECK(covered == 10 * 10);
   draw.maximum_size = 8 * 4;
-  CHECK(DrawCoverage(true, draw) == 4 * 4);
+  covered = DrawCoverage(true, draw);
+  CHECK(covered == 4 * 4);
   draw.minimum_size = 8 * 12;
   draw.maximum_size = 8 * 16;
-  CHECK(DrawCoverage(true, draw) == 12 * 12);
+  covered = DrawCoverage(true, draw);
+  CHECK(covered == 12 * 12);
 }
 
 REX_TEST_CASE("The first function of a Metal vertex shader draws in a triangle pipeline",
@@ -401,7 +405,8 @@ REX_TEST_CASE("The first function of a Metal vertex shader draws in a triangle p
       {-1.0f, -1.0f, 0.0f, 1.0f}, {3.0f, -1.0f, 0.0f, 1.0f}, {-1.0f, 3.0f, 0.0f, 1.0f}};
   for (const bool writes_size : {false, true}) {
     CAPTURE(writes_size);
-    CHECK(DrawCoverage(writes_size, draw) == kCoverageTargetSize * kCoverageTargetSize);
+    const u32 covered = DrawCoverage(writes_size, draw);
+    CHECK(covered == kCoverageTargetSize * kCoverageTargetSize);
   }
 }
 
