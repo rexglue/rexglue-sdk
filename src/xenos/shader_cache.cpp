@@ -73,7 +73,7 @@ std::unique_ptr<u32[]> AllocateWords(u64 size) {
 Result<std::optional<u64>> ReadFrameSize(std::span<const ShaderCacheEntry> entries,
                                          const char* target,
                                          EntryObjects (*get)(const ShaderCacheEntry&),
-                                         const ShaderBlock& block) {
+                                         const CompressedShaderObjects& block) {
   u64 end = 0;
   for (const ShaderCacheEntry& entry : entries) {
     const EntryObjects objects = get(entry);
@@ -99,7 +99,8 @@ Result<std::optional<u64>> ReadFrameSize(std::span<const ShaderCacheEntry> entri
   return std::optional<u64>(*size);
 }
 
-Result<void> DecompressFrame(const char* target, const ShaderBlock& block, void* out, u64 size) {
+Result<void> DecompressFrame(const char* target, const CompressedShaderObjects& block, void* out,
+                             u64 size) {
   Result<void> decoded = zstd::Decompress(
       block.bytes, std::span<u8>(static_cast<u8*>(out), static_cast<size_t>(size)));
   if (!decoded) {
@@ -195,7 +196,7 @@ std::span<const u8> ShaderObjects::GetRange(u32 offset, u32 size) const noexcept
 }
 
 Result<ShaderObjects> ShaderCache::LoadObjects(ShaderObjects::Target target,
-                                               const ShaderBlock& block) const {
+                                               const CompressedShaderObjects& block) const {
   const bool dxil = target == ShaderObjects::Target::kDXIL;
   const char* name = dxil ? kDXILName : kMetalName;
   const Result<std::optional<u64>> content_size =

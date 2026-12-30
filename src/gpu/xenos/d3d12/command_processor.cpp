@@ -695,7 +695,7 @@ ID3D12Resource* D3D12CommandProcessor::RequestScratchGPUBuffer(u32 size,
     return scratch_buffer_;
   }
 
-  size = rex::RoundUpPow2(size, kScratchBufferSizeIncrement);
+  size = rex::AlignUp(size, kScratchBufferSizeIncrement);
 
   const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
   ID3D12Device* device = provider.GetDevice();
@@ -734,7 +734,7 @@ void D3D12CommandProcessor::SetExternalPipeline(ID3D12PipelineState* pipeline) {
     current_guest_pipeline_ = nullptr;
     deferred_command_list_.D3DSetPipelineState(pipeline);
     // The dynamic depth bias may not survive a pipeline without the flag.
-    ff_depth_bias_update_needed_ = true;
+    ff_depth_bias_update_required_ = true;
   }
 }
 
@@ -748,39 +748,39 @@ void D3D12CommandProcessor::SetExternalGraphicsRootSignature(ID3D12RootSignature
 }
 
 void D3D12CommandProcessor::SetViewport(const D3D12_VIEWPORT& viewport) {
-  ff_viewport_update_needed_ |= ff_viewport_.TopLeftX != viewport.TopLeftX;
-  ff_viewport_update_needed_ |= ff_viewport_.TopLeftY != viewport.TopLeftY;
-  ff_viewport_update_needed_ |= ff_viewport_.Width != viewport.Width;
-  ff_viewport_update_needed_ |= ff_viewport_.Height != viewport.Height;
-  ff_viewport_update_needed_ |= ff_viewport_.MinDepth != viewport.MinDepth;
-  ff_viewport_update_needed_ |= ff_viewport_.MaxDepth != viewport.MaxDepth;
-  if (ff_viewport_update_needed_) {
+  ff_viewport_update_required_ |= ff_viewport_.TopLeftX != viewport.TopLeftX;
+  ff_viewport_update_required_ |= ff_viewport_.TopLeftY != viewport.TopLeftY;
+  ff_viewport_update_required_ |= ff_viewport_.Width != viewport.Width;
+  ff_viewport_update_required_ |= ff_viewport_.Height != viewport.Height;
+  ff_viewport_update_required_ |= ff_viewport_.MinDepth != viewport.MinDepth;
+  ff_viewport_update_required_ |= ff_viewport_.MaxDepth != viewport.MaxDepth;
+  if (ff_viewport_update_required_) {
     ff_viewport_ = viewport;
     deferred_command_list_.D3DRSSetViewport(ff_viewport_);
-    ff_viewport_update_needed_ = false;
+    ff_viewport_update_required_ = false;
   }
 }
 
 void D3D12CommandProcessor::SetScissorRect(const D3D12_RECT& scissor_rect) {
-  ff_scissor_update_needed_ |= ff_scissor_.left != scissor_rect.left;
-  ff_scissor_update_needed_ |= ff_scissor_.top != scissor_rect.top;
-  ff_scissor_update_needed_ |= ff_scissor_.right != scissor_rect.right;
-  ff_scissor_update_needed_ |= ff_scissor_.bottom != scissor_rect.bottom;
-  if (ff_scissor_update_needed_) {
+  ff_scissor_update_required_ |= ff_scissor_.left != scissor_rect.left;
+  ff_scissor_update_required_ |= ff_scissor_.top != scissor_rect.top;
+  ff_scissor_update_required_ |= ff_scissor_.right != scissor_rect.right;
+  ff_scissor_update_required_ |= ff_scissor_.bottom != scissor_rect.bottom;
+  if (ff_scissor_update_required_) {
     ff_scissor_ = scissor_rect;
     deferred_command_list_.D3DRSSetScissorRect(ff_scissor_);
-    ff_scissor_update_needed_ = false;
+    ff_scissor_update_required_ = false;
   }
 }
 
 void D3D12CommandProcessor::SetStencilReference(u32 stencil_ref) {
-  ff_stencil_ref_update_needed_ |=
+  ff_stencil_ref_update_required_ |=
       ff_stencil_ref_ != stencil_ref || ff_stencil_ref_back_ != stencil_ref;
-  if (ff_stencil_ref_update_needed_) {
+  if (ff_stencil_ref_update_required_) {
     ff_stencil_ref_ = stencil_ref;
     ff_stencil_ref_back_ = stencil_ref;
     deferred_command_list_.D3DOMSetStencilRef(stencil_ref);
-    ff_stencil_ref_update_needed_ = false;
+    ff_stencil_ref_update_required_ = false;
   }
 }
 
@@ -2027,7 +2027,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       pixel_shader = static_cast<D3D12Shader*>(GetActivePixelShader());
       if (pixel_shader) {
         pipeline_cache_->AnalyzeShaderUCode(*pixel_shader);
-        if (!draw_state::IsPixelShaderNeededWithRasterization(*pixel_shader, regs)) {
+        if (!draw_state::IsPixelShaderRequiredWithRasterization(*pixel_shader, regs)) {
           pixel_shader = nullptr;
         }
       }
@@ -2160,7 +2160,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     deferred_command_list_.SetPipelineStateHandle(pipeline_handle);
     current_guest_pipeline_ = pipeline_handle;
     current_external_pipeline_ = nullptr;
-    ff_depth_bias_update_needed_ = true;
+    ff_depth_bias_update_required_ = true;
   }
 
   u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
@@ -2341,7 +2341,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   }
 
   if (memexport_used) {
-    shared_memory_->MarkUAVWritesCommitNeeded();
+    shared_memory_->MarkUAVWritesCommitRequired();
     MarkMemExportWritten(*shared_memory_, memexport_whole_memory);
     if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
       u32 memexport_total_size = 0;
@@ -2655,13 +2655,13 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
 
     const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
     ID3D12Device* device = provider.GetDevice();
-    u32 aligned_source_length = rex::RoundUpPow2(
-        static_cast<u32>(source_length), static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
+    u32 aligned_source_length = rex::AlignUp(static_cast<u32>(source_length),
+                                             static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
     gpu::d3d12::objects::CreateBufferRawSRV(device, downscale_descriptors[0].first,
                                             scaled_resolve_buffer, aligned_source_length,
                                             source_offset);
     u32 aligned_written_length =
-        rex::RoundUpPow2(written_length, static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
+        rex::AlignUp(written_length, static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
     gpu::d3d12::objects::CreateBufferRawUAV(device, downscale_descriptors[1].first,
                                             resolve_downscale_buffer_.Get(), aligned_written_length,
                                             0);
@@ -2956,11 +2956,11 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     deferred_command_list_.GetProfileZones().BeginSubmission(gpu_profile_zones_->IsConnected());
 #endif
 
-    ff_viewport_update_needed_ = true;
-    ff_scissor_update_needed_ = true;
-    ff_blend_factor_update_needed_ = true;
-    ff_stencil_ref_update_needed_ = true;
-    ff_depth_bias_update_needed_ = true;
+    ff_viewport_update_required_ = true;
+    ff_scissor_update_required_ = true;
+    ff_blend_factor_update_required_ = true;
+    ff_stencil_ref_update_required_ = true;
+    ff_depth_bias_update_required_ = true;
     host_viewport_cache_.Invalidate();
     current_guest_pipeline_ = nullptr;
     current_external_pipeline_ = nullptr;
@@ -3209,11 +3209,11 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
         regs, normalized_color_mask, bound_depth_and_color_render_target_bits,
         GetD3D12Provider().IsAlphaBlendFactorSupported(), blend_factor);
     // Bit pattern comparison instead of != so NaN does not invalidate it on every draw.
-    ff_blend_factor_update_needed_ |= !AreBitsEqual(ff_blend_factor_, blend_factor);
-    if (ff_blend_factor_update_needed_) {
+    ff_blend_factor_update_required_ |= !AreBitsEqual(ff_blend_factor_, blend_factor);
+    if (ff_blend_factor_update_required_) {
       std::memcpy(ff_blend_factor_, blend_factor, sizeof(f32) * 4);
       deferred_command_list_.D3DOMSetBlendFactor(ff_blend_factor_);
-      ff_blend_factor_update_needed_ = false;
+      ff_blend_factor_update_required_ = false;
     }
 
     const draw_state::StencilReferenceMasks stencil_ref_masks =
@@ -3222,9 +3222,9 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
             GetD3D12Provider().IsIndependentFrontAndBackStencilRefMaskSupported());
     u32 stencil_ref = stencil_ref_masks.front.stencilref;
     u32 stencil_ref_back = stencil_ref_masks.back.stencilref;
-    ff_stencil_ref_update_needed_ |=
+    ff_stencil_ref_update_required_ |=
         ff_stencil_ref_ != stencil_ref || ff_stencil_ref_back_ != stencil_ref_back;
-    if (ff_stencil_ref_update_needed_) {
+    if (ff_stencil_ref_update_required_) {
       ff_stencil_ref_ = stencil_ref;
       ff_stencil_ref_back_ = stencil_ref_back;
       if (stencil_ref == stencil_ref_back) {
@@ -3233,7 +3233,7 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
         deferred_command_list_.D3DOMSetFrontAndBackStencilRef(ff_stencil_ref_,
                                                               ff_stencil_ref_back_);
       }
-      ff_stencil_ref_update_needed_ = false;
+      ff_stencil_ref_update_required_ = false;
     }
 
     // Guest pipelines have the dynamic depth bias flag here, and the pipeline is already bound.
@@ -3246,15 +3246,15 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
           depth_bias.slope_scaled *
           static_cast<f32>(std::max(render_target_cache_->GetDrawResolutionScaleX(),
                                     render_target_cache_->GetDrawResolutionScaleY()));
-      ff_depth_bias_update_needed_ |=
+      ff_depth_bias_update_required_ |=
           std::bit_cast<u32>(ff_depth_bias_) != std::bit_cast<u32>(depth_bias_constant) ||
           std::bit_cast<u32>(ff_depth_bias_slope_scaled_) !=
               std::bit_cast<u32>(depth_bias_slope_scaled);
-      if (ff_depth_bias_update_needed_) {
+      if (ff_depth_bias_update_required_) {
         ff_depth_bias_ = depth_bias_constant;
         ff_depth_bias_slope_scaled_ = depth_bias_slope_scaled;
         deferred_command_list_.D3DRSSetDepthBias(ff_depth_bias_, 0.0f, ff_depth_bias_slope_scaled_);
-        ff_depth_bias_update_needed_ = false;
+        ff_depth_bias_update_required_ = false;
       }
     }
   }
@@ -4059,7 +4059,7 @@ ID3D12Resource* D3D12CommandProcessor::RequestReadbackBuffer(u32 size) {
   if (size == 0) {
     return nullptr;
   }
-  size = rex::RoundUpPow2(size, kReadbackBufferSizeIncrement);
+  size = rex::AlignUp(size, kReadbackBufferSizeIncrement);
   if (size > readback_buffer_size_) {
     const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
     ID3D12Device* device = provider.GetDevice();

@@ -40,7 +40,8 @@ D3D12ImmediateDrawer::D3D12OverlayTexture::D3D12OverlayTexture(
 
 D3D12ImmediateDrawer::D3D12OverlayTexture::~D3D12OverlayTexture() {
   if (immediate_drawer_) {
-    log::NoThrow(log::gpu, [this] { immediate_drawer_->OnImmediateTextureDestroyed(*this); });
+    log::RunAndLogExceptions(log::gpu,
+                             [this] { immediate_drawer_->OnImmediateTextureDestroyed(*this); });
   }
 }
 

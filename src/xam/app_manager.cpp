@@ -15,18 +15,18 @@
 
 namespace rex::xam {
 
-XAMApplet::XAMApplet(const XAMKernelInterfaces& title, u32 app_id)
+XAMAppBase::XAMAppBase(const XAMKernelInterfaces& title, u32 app_id)
     : title_(title), membase_(title.membase), app_id_(app_id) {}
 
-void AppManager::RegisterApp(std::unique_ptr<XAMApplet> app) {
+void XAMAppManager::RegisterApp(std::unique_ptr<XAMAppBase> app) {
   REX_ASSERT(app_lookup_.count(app->GetAppID()) == 0);
   app_lookup_.insert({app->GetAppID(), app.get()});
   apps_.push_back(std::move(app));
 }
 
-rex::kernel::X_HRESULT AppManager::DispatchMessageSync(u32 app_id, u32 message, u32 buffer_ptr,
-                                                       u32 buffer_length) {
-  XAMApplet* app;
+rex::kernel::X_HRESULT XAMAppManager::DispatchMessageSync(u32 app_id, u32 message, u32 buffer_ptr,
+                                                          u32 buffer_length) {
+  XAMAppBase* app;
   {
     auto it = app_lookup_.find(app_id);
     if (it == app_lookup_.end()) {
@@ -37,9 +37,9 @@ rex::kernel::X_HRESULT AppManager::DispatchMessageSync(u32 app_id, u32 message, 
   return app->DispatchMessageSync(message, buffer_ptr, buffer_length);
 }
 
-rex::kernel::X_HRESULT AppManager::DispatchMessageAsync(u32 app_id, u32 message, u32 buffer_ptr,
-                                                        u32 buffer_length) {
-  XAMApplet* app;
+rex::kernel::X_HRESULT XAMAppManager::DispatchMessageAsync(u32 app_id, u32 message, u32 buffer_ptr,
+                                                           u32 buffer_length) {
+  XAMAppBase* app;
   {
     auto it = app_lookup_.find(app_id);
     if (it == app_lookup_.end()) {

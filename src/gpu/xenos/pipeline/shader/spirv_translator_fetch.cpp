@@ -37,9 +37,9 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
   UpdateInstructionPredication(instr.is_predicated, instr.predicate_condition);
 
   u32 used_result_components = instr.result.GetUsedResultComponents();
-  u32 needed_words =
-      xenos::GetVertexFormatNeededWords(instr.attributes.data_format, used_result_components);
-  if (!needed_words && instr.is_mini_fetch) {
+  u32 required_words =
+      xenos::GetVertexFormatRequiredWords(instr.attributes.data_format, used_result_components);
+  if (!required_words && instr.is_mini_fetch) {
     StoreResult(instr.result, spv::NoResult);
     return;
   }
@@ -97,7 +97,7 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
     builder_->createStore(address, var_main_vfetch_address_);
   }
 
-  if (!needed_words) {
+  if (!required_words) {
     StoreResult(instr.result, spv::NoResult);
     return;
   }
@@ -106,7 +106,7 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
   spv::Id word_composite_constituents[4];
   spv::Id word_offsets[4];
   u32 word_count = 0;
-  u32 words_remaining = needed_words;
+  u32 words_remaining = required_words;
   u32 word_index;
   while (rex::bit_scan_forward(words_remaining, &word_index)) {
     words_remaining &= ~(1 << word_index);
@@ -266,10 +266,10 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
 
     case xenos::VertexFormat::k_16_16_FLOAT:
     case xenos::VertexFormat::k_16_16_16_16_FLOAT: {
-      spv::Id word_needed_component_values[2] = {};
+      spv::Id word_required_component_values[2] = {};
       for (u32 i = 0; i < 2; ++i) {
-        u32 word_needed_components = (used_format_components >> (i * 2)) & 0b11;
-        if (!word_needed_components) {
+        u32 word_required_components = (used_format_components >> (i * 2)) & 0b11;
+        if (!word_required_components) {
           continue;
         }
         spv::Id word;
@@ -279,23 +279,23 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
           word = words;
         }
         word = Float16x2ExtendedRangeToFloat32x2(word);
-        if (word_needed_components != 0b11) {
+        if (word_required_components != 0b11) {
           word = builder_->createCompositeExtract(word, type_float,
-                                                  (word_needed_components & 0b01) ? 0 : 1);
+                                                  (word_required_components & 0b01) ? 0 : 1);
         }
-        word_needed_component_values[i] = word;
+        word_required_component_values[i] = word;
       }
-      if (word_needed_component_values[1] == spv::NoResult) {
-        result = word_needed_component_values[0];
-      } else if (word_needed_component_values[0] == spv::NoResult) {
-        result = word_needed_component_values[1];
+      if (word_required_component_values[1] == spv::NoResult) {
+        result = word_required_component_values[0];
+      } else if (word_required_component_values[0] == spv::NoResult) {
+        result = word_required_component_values[1];
       } else {
         // Vectors can be concatenated by createCompositeConstruct despite its assertion.
         std::unique_ptr<spv::Instruction> composite_construct_op =
             std::make_unique<spv::Instruction>(builder_->getUniqueId(), result_type,
                                                spv::Op::OpCompositeConstruct);
-        composite_construct_op->addIdOperand(word_needed_component_values[0]);
-        composite_construct_op->addIdOperand(word_needed_component_values[1]);
+        composite_construct_op->addIdOperand(word_required_component_values[0]);
+        composite_construct_op->addIdOperand(word_required_component_values[1]);
         result = composite_construct_op->getResultId();
         builder_->getBuildPoint()->addInstruction(std::move(composite_construct_op));
       }
@@ -304,7 +304,7 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
     case xenos::VertexFormat::k_32:
     case xenos::VertexFormat::k_32_32:
     case xenos::VertexFormat::k_32_32_32_32:
-      REX_ASSERT(used_format_components == needed_words);
+      REX_ASSERT(used_format_components == required_words);
       // Rounded toward zero, see fetch::FixedToFloat.
       {
         spv::Id magnitude = words;
@@ -348,7 +348,7 @@ void SPIRVShaderTranslator::ProcessVertexFetchInstruction(
     case xenos::VertexFormat::k_32_32_FLOAT:
     case xenos::VertexFormat::k_32_32_32_32_FLOAT:
     case xenos::VertexFormat::k_32_32_32_FLOAT:
-      REX_ASSERT(used_format_components == needed_words);
+      REX_ASSERT(used_format_components == required_words);
       result =
           builder_->createUnaryOp(spv::Op::OpBitcast, type_float_vectors[word_count - 1], words);
       break;
@@ -742,43 +742,43 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       }
     }
 
-    u32 size_needed_components = offsets_not_zero;
-    bool data_is_3d_needed = false;
+    u32 size_required_components = offsets_not_zero;
+    bool data_is_3d_required = false;
     switch (instr.dimension) {
       case xenos::FetchOpDimension::k1D:
         if (instr.attributes.unnormalized_coordinates || coordinate_snap) {
-          size_needed_components |= 0b0001;
+          size_required_components |= 0b0001;
         }
         break;
       case xenos::FetchOpDimension::k2D:
         if (instr.attributes.unnormalized_coordinates || coordinate_snap) {
-          size_needed_components |= 0b0011;
+          size_required_components |= 0b0011;
         }
         break;
       case xenos::FetchOpDimension::k3DOrStacked:
-        data_is_3d_needed = true;
+        data_is_3d_required = true;
         if (instr.attributes.unnormalized_coordinates || coordinate_snap ||
             !instr.IsVolumeFilterAlwaysLinear()) {
-          size_needed_components |= 0b0111;
+          size_required_components |= 0b0111;
         } else {
-          size_needed_components |= 0b0100;
+          size_required_components |= 0b0100;
         }
         break;
       case xenos::FetchOpDimension::kCube:
         if (instr.attributes.unnormalized_coordinates || coordinate_snap) {
-          size_needed_components |= 0b0011;
+          size_required_components |= 0b0011;
         }
         if (instr.opcode == xenos::ucode::FetchOpcode::kGetTextureComputedLOD) {
-          size_needed_components |= 0b0001;
+          size_required_components |= 0b0001;
         }
-        size_needed_components &= 0b0011;
+        size_required_components &= 0b0011;
         break;
     }
-    if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked && size_needed_components) {
-      data_is_3d_needed = true;
+    if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked && size_required_components) {
+      data_is_3d_required = true;
     }
     spv::Id data_is_3d = spv::NoResult;
-    if (data_is_3d_needed) {
+    if (data_is_3d_required) {
       id_vector_temp_.clear();
       id_vector_temp_.push_back(const_int_0_);
       id_vector_temp_.push_back(
@@ -833,10 +833,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       }
     };
     spv::Id size[3] = {};
-    if (size_needed_components) {
+    if (size_required_components) {
       const spv::Id fetch_constant_word_2 = load_size_word();
       for (u32 i = 0; i < 3; ++i) {
-        if (size_needed_components & (UINT32_C(1) << i)) {
+        if (size_required_components & (UINT32_C(1) << i)) {
           size[i] = extract_size(fetch_constant_word_2, i);
         }
       }
@@ -870,7 +870,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         locked_mip_level = SelectBaseMapLevel(instr, locked_mip_level);
       }
       {
-        u32 size_remaining_components = size_needed_components;
+        u32 size_remaining_components = size_required_components;
         u32 size_component_index;
         while (rex::bit_scan_forward(size_remaining_components, &size_component_index)) {
           size_remaining_components &= ~(UINT32_C(1) << size_component_index);
@@ -893,13 +893,13 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       }
     }
 
-    const u32 coordinates_needed_components =
+    const u32 coordinates_required_components =
         (UINT32_C(1) << xenos::GetFetchOpDimensionComponentCount(instr.dimension)) - 1;
     spv::Id coordinates_operand = GetOperandComponents(
-        LoadOperandStorage(instr.operands[0]), instr.operands[0], coordinates_needed_components);
+        LoadOperandStorage(instr.operands[0]), instr.operands[0], coordinates_required_components);
     spv::Id coordinates[] = {const_float_0, const_float_0, const_float_0};
-    if (rex::BitCount(coordinates_needed_components) > 1) {
-      u32 coordinates_remaining_components = coordinates_needed_components;
+    if (rex::BitCount(coordinates_required_components) > 1) {
+      u32 coordinates_remaining_components = coordinates_required_components;
       u32 coordinate_component_index;
       u32 coordinate_operand_component_index = 0;
       while (rex::bit_scan_forward(coordinates_remaining_components, &coordinate_component_index)) {
@@ -909,7 +909,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
       }
     } else {
       u32 coordinate_component_index;
-      rex::bit_scan_forward(coordinates_needed_components, &coordinate_component_index);
+      rex::bit_scan_forward(coordinates_required_components, &coordinate_component_index);
       coordinates[coordinate_component_index] = coordinates_operand;
     }
     // Unnormalized coordinates are in texels only in the clamp to edge, halfway and border modes.
@@ -926,7 +926,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                       id_vector_temp_),
           spv::NoPrecision);
       for (u32 i = 0; i < 3; ++i) {
-        if (!(coordinates_needed_components & (UINT32_C(1) << i)) || size[i] == spv::NoResult) {
+        if (!(coordinates_required_components & (UINT32_C(1) << i)) || size[i] == spv::NoResult) {
           continue;
         }
         spv::Id clamp_mode = builder_->createTriOp(

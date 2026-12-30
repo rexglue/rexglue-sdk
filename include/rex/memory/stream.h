@@ -216,7 +216,7 @@ class REX_API RingBuffer {
   void SetReadOffset(size_t offset) { read_offset_ = static_cast<RingSizeT>(offset) % capacity_; }
 
   /** Returns the number of bytes between the read and write offsets. */
-  RingSizeT GetReadCount() const {
+  RingSizeT GetReadableSize() const {
     RingSizeT read_offs = read_offset_;
     RingSizeT write_offs = write_offset_;
     RingSizeT cap = capacity_;
@@ -245,7 +245,7 @@ class REX_API RingBuffer {
    * Returns the number of bytes that can be written. It is the full capacity when the buffer is
    * empty.
    */
-  RingSizeT GetWriteCount() const {
+  RingSizeT GetWritableSize() const {
     RingSizeT read_offs = read_offset_;
     RingSizeT write_offs = write_offset_;
     RingSizeT cap = capacity_;

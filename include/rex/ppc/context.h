@@ -728,7 +728,7 @@ static_assert(offsetof(PPCContext, cr5) - offsetof(PPCContext, cr2) ==
 namespace rex::ppc {
 
 /** The register file and guest memory base of the thread that calls into guest code. */
-struct BoundThread {
+struct BoundContext {
   PPCContext* ctx; /**< The register file of the calling thread. */
   u8* base;        /**< The guest memory base the thread runs in. */
 };
@@ -737,7 +737,7 @@ struct BoundThread {
  * Returns the register file and memory base of the calling thread, null when no thread state is
  * bound to the calling thread.
  */
-REX_PPC_API BoundThread GetBoundThread();
+REX_PPC_API BoundContext GetBoundContext();
 
 namespace detail {
 

@@ -20,7 +20,7 @@
 namespace rex::xam {
 
 /** One implemented XAM export. */
-struct XAMBody {
+struct XAMExport {
   std::string_view name; /**< The export symbol, such as __imp__XamGetSystemVersion. */
   PPCFunc* function;     /**< The body the kernel symbol forwards to. */
 };
@@ -35,7 +35,7 @@ REX_DECLARE_PRIVATE_INTERFACE(IXAMExports, 1)
   /**
    * Lists every implemented export.
    */
-  [[nodiscard]] virtual std::span<const XAMBody> GetBodies() const = 0;
+  [[nodiscard]] virtual std::span<const XAMExport> GetExports() const = 0;
 };
 
 }  // namespace rex::xam

@@ -33,7 +33,7 @@ namespace rex::kernel::xboxkrnl {
 using namespace rex::kernel;
 
 void DbgBreakPoint_entry() {
-  rex::platform::Break();
+  rex::platform::BreakIntoDebugger();
 }
 
 struct X_THREADNAME_INFO {
@@ -67,10 +67,10 @@ void HandleSetThreadName(GuestPtrT<X_EXCEPTION_RECORD> record) {
 
   ThreadPin thread;
   if (thread_info->thread_id == ~u32{0}) {
-    thread = kernel::GetCurrent().GetThreadRegistry().Find(
+    thread = kernel::GetCurrentRuntime().GetThreadRegistry().Find(
         KernelThread::GetCallingThread()->GetThreadID());
   } else {
-    thread = kernel::GetCurrent().GetThreadRegistry().Find(thread_info->thread_id);
+    thread = kernel::GetCurrentRuntime().GetThreadRegistry().Find(thread_info->thread_id);
   }
 
   if (thread) {
@@ -83,7 +83,7 @@ void HandleCppException(GuestPtrT<X_EXCEPTION_RECORD> record) {
   REX_ASSERT(record->number_parameters == 3);
   REX_ASSERT(record->exception_information[0] == 0x19930520);
 
-  rex::platform::Break();
+  rex::platform::BreakIntoDebugger();
 }
 
 void RtlRaiseException_entry(GuestPtrT<X_EXCEPTION_RECORD> record) {
@@ -110,7 +110,7 @@ void RtlRaiseException_entry(GuestPtrT<X_EXCEPTION_RECORD> record) {
   REXKRNL_ERROR("RtlRaiseException: code {:08X}, flags {:08X}, address {:08X}, parameters [{}]",
                 static_cast<u32>(record->code), static_cast<u32>(record->exception_flags),
                 static_cast<u32>(record->exception_address), parameters);
-  rex::platform::Break();
+  rex::platform::BreakIntoDebugger();
 }
 
 void KeBugCheckEx_entry(u32 code, u32 param1, u32 param2, u32 param3, u32 param4) {
@@ -118,7 +118,7 @@ void KeBugCheckEx_entry(u32 code, u32 param1, u32 param2, u32 param3, u32 param4
                 param3, param4);
   fflush(stdout);
   if (rex::platform::IsDebuggerAttached()) {
-    rex::platform::Break();
+    rex::platform::BreakIntoDebugger();
   }
   kernel::GetCurrentState().ExitTitle(TitleExitReason::kBugCheck);
 }

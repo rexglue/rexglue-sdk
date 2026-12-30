@@ -669,9 +669,9 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
           builder_->makeUintConstant(kPhysicalAddressMask)),
       builder_->createBinOp(spv::Op::OpShiftLeftLogical, type_uint, em0_index, element_bytes_log2));
 
-  auto store_needed_em = [&]<std::invocable<u32> F>(F&& fn) {
+  auto store_required_em = [&]<std::invocable<u32> F>(F&& fn) {
     for_each_em([&](u32 em_index) {
-      SPIRVBuilder::IfBuilder if_em_needed(
+      SPIRVBuilder::IfBuilder if_em_required(
           builder_->createBinOp(
               spv::Op::OpINotEqual, type_bool,
               builder_->createBinOp(spv::Op::OpBitwiseAnd, type_uint, em_indices_to_store,
@@ -679,14 +679,14 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
               const_uint_0_),
           spv::SelectionControlMask::DontFlatten, *builder_, 2, 1);
       fn(em_index);
-      if_em_needed.MakeEndIf();
+      if_em_required.MakeEndIf();
     });
   };
   SPIRVBuilder::SwitchBuilder element_size_switch(
       element_bytes_log2, spv::SelectionControlMask::DontFlatten, *builder_);
   element_size_switch.MakeBeginCase(0);
   {
-    store_needed_em([&](u32 em_index) {
+    store_required_em([&](u32 em_index) {
       spv::Id element_address_bytes =
           em_index != 0 ? builder_->createBinOp(spv::Op::OpIAdd, type_uint, em0_address_bytes,
                                                 builder_->makeUintConstant(em_index))
@@ -710,7 +710,7 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
     spv::Id const_uint_1 = builder_->makeUintConstant(1);
     spv::Id em0_address_words = builder_->createBinOp(spv::Op::OpShiftRightLogical, type_uint,
                                                       em0_address_bytes, const_uint_1);
-    store_needed_em([&](u32 em_index) {
+    store_required_em([&](u32 em_index) {
       spv::Id element_address_words =
           em_index != 0 ? builder_->createBinOp(spv::Op::OpIAdd, type_uint, em0_address_words,
                                                 builder_->makeUintConstant(em_index))
@@ -733,7 +733,7 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
   {
     spv::Id em0_address_dwords = builder_->createBinOp(spv::Op::OpShiftRightLogical, type_uint,
                                                        em0_address_bytes, const_uint_2);
-    store_needed_em([&](u32 em_index) {
+    store_required_em([&](u32 em_index) {
       StoreUint32ToSharedMemory(
           builder_->createCompositeExtract(em_packed[em_index], type_uint, 0),
           builder_->createUnaryOp(
@@ -747,7 +747,7 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
   {
     spv::Id em0_address_dwords = builder_->createBinOp(spv::Op::OpShiftRightLogical, type_uint,
                                                        em0_address_bytes, const_uint_2);
-    store_needed_em([&](u32 em_index) {
+    store_required_em([&](u32 em_index) {
       spv::Id element_value = em_packed[em_index];
       spv::Id element_address_dwords_int = builder_->createUnaryOp(
           spv::Op::OpBitcast, type_int,
@@ -766,7 +766,7 @@ void SPIRVShaderTranslator::ExportToMemory(u8 export_em) {
   {
     spv::Id em0_address_dwords = builder_->createBinOp(spv::Op::OpShiftRightLogical, type_uint,
                                                        em0_address_bytes, const_uint_2);
-    store_needed_em([&](u32 em_index) {
+    store_required_em([&](u32 em_index) {
       spv::Id element_value = em_packed[em_index];
       spv::Id element_address_dwords_int = builder_->createUnaryOp(
           spv::Op::OpBitcast, type_int,

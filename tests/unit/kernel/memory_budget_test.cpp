@@ -32,7 +32,7 @@
 using rex::u32;
 using rex::kernel::BaseHeap;
 using rex::kernel::GuestAddressSpace;
-using rex::kernel::HeapAllocation;
+using rex::kernel::HeapRegionInfo;
 using rex::kernel::PhysicalHeap;
 using rex::kernel::X_STATUS;
 using rex::test::Caller;
@@ -112,9 +112,9 @@ REX_TEST_CASE("Commits without the title flag and system heap blocks are not cou
   const u32 before = memory.GetTitlePages();
   u32 address = 0;
   REQUIRE(VirtualHeap4K(memory)->Alloc(0x10000, 4096, kCommit, kRW, false, &address));
-  const u32 system = memory.SystemHeapAlloc(0x10000);
+  const u32 system = memory.Alloc(0x10000);
   CHECK(memory.GetTitlePages() == before);
-  memory.SystemHeapFree(system);
+  memory.Free(system);
   REQUIRE(VirtualHeap4K(memory)->Release(address));
 }
 
@@ -217,7 +217,7 @@ REX_TEST_CASE("A failed alias pin returns the parent pages", "[kernel][budget]")
   REQUIRE(alias->Alloc(0x10000, 0x10000, reserve, kRW, true, &address));
   const u32 physical = alias->GetPhysicalAddress(address);
   REQUIRE(parent->Release(physical));
-  HeapAllocation info{};
+  HeapRegionInfo info{};
 
   CHECK_FALSE(alias->AllocFixed(address, 0x10000, 0x10000, reserve, kRW));
   REQUIRE(parent->QueryRegionInfo(physical, &info));
@@ -247,7 +247,7 @@ REX_TEST_CASE("A fixed physical allocation over a partly used range fails", "[ke
   const u32 before = memory.GetTitlePages();
 
   CHECK_FALSE(alias->AllocFixed(address, 0x2000, 0x1000, reserve, kRW));
-  HeapAllocation info{};
+  HeapRegionInfo info{};
   REQUIRE(parent->QueryRegionInfo(physical + 0x1000, &info));
   CHECK(info.state == 0);
   REQUIRE(parent->QueryRegionInfo(physical, &info));
@@ -381,8 +381,8 @@ REX_TEST_CASE("Loading an XEX keeps the other allocations in its heap", "[kernel
   BaseHeap* heap = memory.LookupHeap(0x82000000);
   REQUIRE(heap == memory.LookupHeap(0x80000000));
   REQUIRE(heap == memory.LookupHeap(0x8F100000));
-  HeapAllocation startup{};
-  HeapAllocation table{};
+  HeapRegionInfo startup{};
+  HeapRegionInfo table{};
   REQUIRE(heap->QueryRegionInfo(0x80000000, &startup));
   REQUIRE(heap->QueryRegionInfo(0x8F100000, &table));
   REQUIRE(startup.state != 0);
@@ -395,7 +395,7 @@ REX_TEST_CASE("Loading an XEX keeps the other allocations in its heap", "[kernel
   rex::kernel::XEXModule module(StateOf(runtime).GetFunctionDispatcher(), runtime);
   REQUIRE(module.Load("budget", "game:\\budget.xex", file.data(), file.size()));
 
-  HeapAllocation info{};
+  HeapRegionInfo info{};
   REQUIRE(heap->QueryRegionInfo(0x80000000, &info));
   CHECK(info.state == startup.state);
   REQUIRE(heap->QueryRegionInfo(0x8F100000, &info));
@@ -420,7 +420,7 @@ u32 DecommitVirtual(Caller& c, u32 address, u32 size, u32* out_address, u32* out
 }
 
 u32 PageState(BaseHeap* heap, u32 address) {
-  HeapAllocation info{};
+  HeapRegionInfo info{};
   CHECKED_ELSE(heap->QueryRegionInfo(address, &info)) {
     FAIL_CHECK("the check above failed");
     return 0;

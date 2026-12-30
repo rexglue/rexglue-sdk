@@ -245,18 +245,18 @@ Limits bound the analysis and the size of the generated files. The defaults work
 
 | Option | Default | Range | Description |
 |---|---|---|---|
-| `--max_discovery_iterations` | 1000 | 1 to 100000 | Passes that search for functions |
-| `--max_vtable_iterations` | 100 | 1 to 100000 | Passes that search for functions through vtables |
-| `--max_resolve_iterations` | 100 | 1 to 100000 | Passes that resolve pending functions when functions are merged |
-| `--backward_scan_limit` | 64 | 1 to 10000 | Instructions to scan backward for the base of a jump table |
-| `--max_jump_table_entries` | 512 | 1 to 100000 | Entries to read from a jump table whose index has no range check |
-| `--max_file_size_bytes` | 1048576 | 65536 to 67108864 | Size of a generated source file in bytes |
-| `--max_eh_states` | 100 | 1 to 100000 | C++ exception states of a function |
-| `--max_eh_try_blocks` | 50 | 1 to 100000 | C++ try blocks of a function |
-| `--max_eh_ip_map_entries` | 200 | 1 to 100000 | Entries that map instruction addresses to exception states in a function |
-| `--max_seh_scope_entries` | 100 | 1 to 100000 | SEH scope table entries of a function |
+| `--max-discovery-iterations` | 1000 | 1 to 100000 | Passes that search for functions |
+| `--max-vtable-iterations` | 100 | 1 to 100000 | Passes that search for functions through vtables |
+| `--max-resolve-iterations` | 100 | 1 to 100000 | Passes that resolve pending functions when functions are merged |
+| `--backward-scan-limit` | 64 | 1 to 10000 | Instructions to scan backward for the base of a jump table |
+| `--max-jump-table-entries` | 512 | 1 to 100000 | Entries to read from a jump table whose index has no range check |
+| `--max-file-size-bytes` | 1048576 | 65536 to 67108864 | Size of a generated source file in bytes |
+| `--max-eh-states` | 100 | 1 to 100000 | C++ exception states of a function |
+| `--max-eh-try-blocks` | 50 | 1 to 100000 | C++ try blocks of a function |
+| `--max-eh-ip-map-entries` | 200 | 1 to 100000 | Entries that map instruction addresses to exception states in a function |
+| `--max-seh-scope-entries` | 100 | 1 to 100000 | SEH scope table entries of a function |
 
-When a pass limit is reached, the analysis continues with the functions found up to then. When a function exceeds an exception limit, its exception data is ignored. A single function that is larger than `--max_file_size_bytes` is written to a larger file with a warning.
+When a pass limit is reached, the analysis continues with the functions found up to then. When a function exceeds an exception limit, its exception data is ignored. A single function that is larger than `--max-file-size-bytes` is written to a larger file with a warning.
 
 The project build uses the defaults. To change the file size in a build, set the CMake variable [`REXGLUE_RECOMP_MAX_FILE_SIZE`](cmake.md#cache-variables).
 

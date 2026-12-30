@@ -174,12 +174,12 @@ REX_TEST_CASE("A fault during another thread's report waits for the report to fi
               "[base][crash][crash_report]") {
   const auto result = RunChild("concurrent");
   CHECK(result.status != 0);
-  CHECK(result.Has("crash child concurrent describer"));
+  CHECK(result.Has("crash child concurrent formatter"));
   CHECK(result.Has("==== end of crash report ===="));
 }
 
-REX_TEST_CASE("The describer text is part of the report", "[base][crash][crash_report]") {
-  const auto result = RunChild("describer");
+REX_TEST_CASE("The formatter text is part of the report", "[base][crash][crash_report]") {
+  const auto result = RunChild("formatter");
   CHECK(result.status != 0);
-  CHECK(result.Has("crash child describer 0"));
+  CHECK(result.Has("crash child formatter 0"));
 }

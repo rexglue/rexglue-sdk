@@ -119,7 +119,7 @@ Result<u32> GuestMemory::Allocate(u32 size, u32 alignment, GuestProtect protect,
                         ? kernel::kMemoryProtectRead
                         : kernel::kMemoryProtectRead | kernel::kMemoryProtectWrite;
   if (where == GuestHeap::kSystem) {
-    const u32 system_address = state_->memory->SystemHeapAlloc(size, alignment);
+    const u32 system_address = state_->memory->Alloc(size, alignment);
     if (system_address == 0) {
       return Err<u32>(ErrorCategory::kMemory,
                       std::format("cannot allocate {} bytes from the system heap", size));
@@ -127,7 +127,7 @@ Result<u32> GuestMemory::Allocate(u32 size, u32 alignment, GuestProtect protect,
     if (protect == GuestProtect::kReadOnly) {
       kernel::BaseHeap* system_heap = state_->memory->LookupHeap(system_address);
       if (system_heap == nullptr || !system_heap->Protect(system_address, size, flags)) {
-        state_->memory->SystemHeapFree(system_address);
+        state_->memory->Free(system_address);
         return Err<u32>(ErrorCategory::kMemory, "cannot protect the system allocation");
       }
     }
@@ -169,14 +169,14 @@ kernel::MemoryView GuestMemory::GetView() const {
   return kernel::MemoryView(*state_->memory);
 }
 
-Result<u32> GuestMemory::HostToGuest(const void* host) const {
+Result<u32> GuestMemory::HostToGuestAddress(const void* host) const {
   const u8* membase = state_->memory->GetVirtualMembase();
   const auto base = reinterpret_cast<std::uintptr_t>(membase);
   const auto pointer = reinterpret_cast<std::uintptr_t>(host);
   if (host == nullptr || pointer < base || pointer - base >= kAddressSpace + 0x1000) {
     return Err<u32>(ErrorCategory::kMemory, "the pointer is outside guest memory");
   }
-  return rex::memory::HostPtrToGuest(membase, host);
+  return rex::memory::HostToGuestAddress(membase, host);
 }
 
 }  // namespace rex::kernel

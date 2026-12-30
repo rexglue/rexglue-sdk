@@ -231,7 +231,7 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
   }
 
   kernel::XCONTENT_AGGREGATE_DATA content_data;
-  content_data.device_id = std::to_underlying(rex::xam::DummyDeviceID::kHDD);
+  content_data.device_id = std::to_underlying(rex::xam::PlaceholderDeviceID::kHDD);
   content_data.content_type = info.content_type;
   content_data.title_id = info.title_id;
   content_data.xuid = 0;

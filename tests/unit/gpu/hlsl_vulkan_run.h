@@ -671,10 +671,10 @@ class HLSLVulkanDevice : public VulkanTestDevice {
     if (texture.is_float) {
       VkFormatProperties properties = {};
       vk_.vkGetPhysicalDeviceFormatProperties(physical_device_, format, &properties);
-      constexpr VkFormatFeatureFlags kNeeded =
+      constexpr VkFormatFeatureFlags kRequired =
           VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
       INFO("texture format " << static_cast<int>(format));
-      REQUIRE((properties.optimalTilingFeatures & kNeeded) == kNeeded);
+      REQUIRE((properties.optimalTilingFeatures & kRequired) == kRequired);
     }
     const bool is_cube = texture.view_dimension == HLSLViewDimension::kCube;
     REQUIRE((!is_cube || (texture.is_float && texture.depth_or_array_size == 6)));

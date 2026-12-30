@@ -43,7 +43,7 @@ SharedMemory::SharedMemory(IPhysicalMemory& memory, IPhysicalWriteWatch& watch)
 }
 
 SharedMemory::~SharedMemory() {
-  log::NoThrow(log::gpu, [this] { ShutdownCommon(); });
+  log::RunAndLogExceptions(log::gpu, [this] { ShutdownCommon(); });
 }
 
 void SharedMemory::InitializeCommon() {
@@ -722,8 +722,8 @@ bool SharedMemory::AllocateHostGPUMemory(u32 start, u32 length) {
   u32 allocation_last = page_last << page_size_log2_ >> host_gpu_memory_sparse_granularity_log2_;
   while (true) {
     std::pair<size_t, size_t> allocation_range =
-        rex::GetNextRangeUnset(host_gpu_memory_sparse_allocated_.data(), allocation_first,
-                               allocation_last - allocation_first + 1);
+        rex::FindNextClearRange(host_gpu_memory_sparse_allocated_.data(), allocation_first,
+                                allocation_last - allocation_first + 1);
     if (!allocation_range.second) {
       break;
     }

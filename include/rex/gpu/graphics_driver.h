@@ -24,7 +24,7 @@
 namespace rex::gpu {
 
 /** The memory tag of graphics emulation, named "GPU". */
-inline constexpr memory::Tag kGPU{3};
+inline constexpr memory::Tag kGPUMemoryTag{3};
 
 struct FrameStatus {
   bool new_frame = false; /**< The title finished a frame since the last call. */
@@ -44,7 +44,7 @@ class IGraphicsDriver : public IInterface, public IOverlayRenderer {
    *
    * @return True when the driver presents through a Vulkan surface.
    */
-  virtual bool RequireVulkanSurface() const { return false; }
+  virtual bool RequiresVulkanSurface() const { return false; }
 
   /**
    * Casts to the Xenos driver. Works across a module boundary where dynamic_cast does not.

@@ -24,7 +24,7 @@ using rex::kernel::xboxkrnl::detail::StackArgList;
 using rex::kernel::xboxkrnl::detail::StringFormatData;
 using rex::kernel::xboxkrnl::detail::WideCountFormatData;
 using rex::kernel::xboxkrnl::detail::WideStringFormatData;
-using rex::memory::GuestPtr;
+using rex::memory::GuestToHostPointer;
 
 REX_HOOK_RAW(__imp__DbgPrint) {
   if (ctx.r3.u32 != 0) {
@@ -49,8 +49,8 @@ REX_HOOK_RAW(__imp__sprintf) {
     return;
   }
 
-  auto buffer = GuestPtr<u8*>(base, buffer_ptr);
-  auto format = GuestPtr<const u8*>(base, format_ptr);
+  auto buffer = GuestToHostPointer<u8*>(base, buffer_ptr);
+  auto format = GuestToHostPointer<const u8*>(base, format_ptr);
 
   StackArgList args(ctx, base, 2);
   StringFormatData data(format);
@@ -76,8 +76,8 @@ REX_HOOK_RAW(__imp___snprintf) {
     return;
   }
 
-  auto buffer = GuestPtr<u8*>(base, buffer_ptr);
-  auto format = GuestPtr<const u8*>(base, format_ptr);
+  auto buffer = GuestToHostPointer<u8*>(base, buffer_ptr);
+  auto format = GuestToHostPointer<const u8*>(base, format_ptr);
 
   StackArgList args(ctx, base, 3);
   StringFormatData data(format);
@@ -109,8 +109,8 @@ REX_HOOK_RAW(__imp__swprintf) {
     return;
   }
 
-  auto buffer = GuestPtr<u16*>(base, buffer_ptr);
-  auto format = GuestPtr<const u16*>(base, format_ptr);
+  auto buffer = GuestToHostPointer<u16*>(base, buffer_ptr);
+  auto format = GuestToHostPointer<const u16*>(base, format_ptr);
 
   StackArgList args(ctx, base, 2);
   WideStringFormatData data(format);
@@ -137,8 +137,8 @@ REX_HOOK_RAW(__imp___snwprintf) {
     return;
   }
 
-  auto buffer = GuestPtr<u16*>(base, buffer_ptr);
-  auto format = GuestPtr<const u16*>(base, format_ptr);
+  auto buffer = GuestToHostPointer<u16*>(base, buffer_ptr);
+  auto format = GuestToHostPointer<const u16*>(base, format_ptr);
 
   StackArgList args(ctx, base, 3);
   WideStringFormatData data(format);
@@ -173,8 +173,8 @@ REX_HOOK_RAW(__imp__vsprintf) {
     return;
   }
 
-  auto buffer = GuestPtr<u8*>(base, buffer_ptr);
-  auto format = GuestPtr<const u8*>(base, format_ptr);
+  auto buffer = GuestToHostPointer<u8*>(base, buffer_ptr);
+  auto format = GuestToHostPointer<const u8*>(base, format_ptr);
 
   ArrayArgList args(base, arg_ptr);
   StringFormatData data(format);
@@ -201,8 +201,8 @@ REX_HOOK_RAW(__imp___vsnprintf) {
     return;
   }
 
-  auto buffer = GuestPtr<u8*>(base, buffer_ptr);
-  auto format = GuestPtr<const u8*>(base, format_ptr);
+  auto buffer = GuestToHostPointer<u8*>(base, buffer_ptr);
+  auto format = GuestToHostPointer<const u8*>(base, format_ptr);
 
   ArrayArgList args(base, arg_ptr);
   StringFormatData data(format);
@@ -234,8 +234,8 @@ REX_HOOK_RAW(__imp__vswprintf) {
     return;
   }
 
-  auto buffer = GuestPtr<u16*>(base, buffer_ptr);
-  auto format = GuestPtr<const u16*>(base, format_ptr);
+  auto buffer = GuestToHostPointer<u16*>(base, buffer_ptr);
+  auto format = GuestToHostPointer<const u16*>(base, format_ptr);
 
   ArrayArgList args(base, arg_ptr);
   WideStringFormatData data(format);
@@ -263,8 +263,8 @@ REX_HOOK_RAW(__imp___vsnwprintf) {
     return;
   }
 
-  auto buffer = GuestPtr<u16*>(base, buffer_ptr);
-  auto format = GuestPtr<const u16*>(base, format_ptr);
+  auto buffer = GuestToHostPointer<u16*>(base, buffer_ptr);
+  auto format = GuestToHostPointer<const u16*>(base, format_ptr);
 
   ArrayArgList args(base, arg_ptr);
   WideStringFormatData data(format);
@@ -297,7 +297,7 @@ REX_HOOK_RAW(__imp___vscwprintf) {
     return;
   }
 
-  auto format = GuestPtr<const u16*>(base, format_ptr);
+  auto format = GuestToHostPointer<const u16*>(base, format_ptr);
 
   ArrayArgList args(base, arg_ptr);
   WideCountFormatData data(format);

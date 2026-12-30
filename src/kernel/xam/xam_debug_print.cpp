@@ -39,7 +39,7 @@ REX_HOOK_RAW(__imp__RtlDebugPrint) {
     return;
   }
   ctx.r3.u64 = 0;
-  rex::kernel::ITitleDebugOutput& output = rex::kernel::GetCurrent().GetDebugOutput();
+  rex::kernel::ITitleDebugOutput& output = rex::kernel::GetCurrentRuntime().GetDebugOutput();
   if (!output.IsEnabled() || ctx.r5.u32 == 0) {
     return;
   }

@@ -36,12 +36,12 @@ constexpr GuestEndianAddress SplitGuestEndianAddress(u32 operand) {
  * little endian: kNone leaves the dword byte reversed to the guest CPU, k8in32 makes it native.
  */
 inline u32 GuestStoreWord(u32 value, xenos::Endian endian) {
-  return rex::byte_swap(xenos::GPUSwap(value, endian));
+  return rex::byte_swap(xenos::SwapEndian(value, endian));
 }
 
 /** The GPU dword a swap reads from the big endian word LoadAcquire32 returned. */
 inline u32 GuestLoadWord(u32 big_endian, xenos::Endian endian) {
-  return xenos::GPUSwap(rex::byte_swap(big_endian), endian);
+  return xenos::SwapEndian(rex::byte_swap(big_endian), endian);
 }
 
 /** Stores a GPU dword at the operand's address with its swap, with release ordering. */

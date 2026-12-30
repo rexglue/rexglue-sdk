@@ -46,7 +46,7 @@ struct HLSLStageDraw {
 
 /** Adds instructions to a program in execs of four, the last of which ends the shader. */
 inline void AddEndingExecs(shader_test::Program& program,
-                           std::span<const shader_test::Alu> instructions) {
+                           std::span<const shader_test::ALU> instructions) {
   constexpr size_t kExecSize = 4;
   for (size_t first = 0; first < instructions.size(); first += kExecSize) {
     const size_t count = std::min(kExecSize, instructions.size() - first);
@@ -61,9 +61,9 @@ inline void AddEndingExecs(shader_test::Program& program,
 }
 
 /** A vector instruction that reads the constants `first` to `first` + 2 into export register 0. */
-inline shader_test::Alu MakeConstantVector(shader_test::AluVectorOpcode opcode,
+inline shader_test::ALU MakeConstantVector(shader_test::ALUVectorOpcode opcode,
                                            rex::u32 mask = 0b1111, rex::u32 first = 0) {
-  shader_test::Alu alu;
+  shader_test::ALU alu;
   alu.vector_opcode = opcode;
   alu.vector_dest = 0;
   alu.vector_mask = mask;
@@ -78,18 +78,18 @@ inline shader_test::Alu MakeConstantVector(shader_test::AluVectorOpcode opcode,
 }
 
 /** A scalar instruction that takes a and b from two components of a constant. */
-inline shader_test::Alu MakeConstantScalar(shader_test::AluScalarOpcode opcode, rex::u32 constant,
+inline shader_test::ALU MakeConstantScalar(shader_test::ALUScalarOpcode opcode, rex::u32 constant,
                                            rex::u32 a, rex::u32 b) {
-  shader_test::Alu alu;
+  shader_test::ALU alu;
   alu.scalar_opcode = opcode;
   alu.src3_register = constant;
   alu.src3_temp = false;
-  alu.src3_swizzle = shader_test::AluSwizzle(b, shader_test::kY, shader_test::kZ, a);
+  alu.src3_swizzle = shader_test::ALUSwizzle(b, shader_test::kY, shader_test::kZ, a);
   return alu;
 }
 
 /** Sends the scalar result of an instruction to one component of export register 0. */
-inline shader_test::Alu ToExportComponent(shader_test::Alu alu, rex::u32 component) {
+inline shader_test::ALU ToExportComponent(shader_test::ALU alu, rex::u32 component) {
   alu.export_data = true;
   alu.vector_dest = 0;
   alu.scalar_mask = 1u << component;
@@ -97,17 +97,17 @@ inline shader_test::Alu ToExportComponent(shader_test::Alu alu, rex::u32 compone
 }
 
 /** Sends the scalar result of an instruction to component x of a register. */
-inline shader_test::Alu ToRegister(shader_test::Alu alu, rex::u32 register_index) {
+inline shader_test::ALU ToRegister(shader_test::ALU alu, rex::u32 register_index) {
   alu.scalar_dest = register_index;
   alu.scalar_mask = 0b0001;
   return alu;
 }
 
 /** A vector move from a constant or a register into a register or an export register. */
-inline shader_test::Alu MakeMove(rex::u32 destination, bool is_export, rex::u32 source,
+inline shader_test::ALU MakeMove(rex::u32 destination, bool is_export, rex::u32 source,
                                  bool is_register, rex::u32 mask = 0b1111) {
-  shader_test::Alu alu;
-  alu.vector_opcode = shader_test::AluVectorOpcode::kMax;
+  shader_test::ALU alu;
+  alu.vector_opcode = shader_test::ALUVectorOpcode::kMax;
   alu.vector_dest = destination;
   alu.vector_mask = mask;
   alu.export_data = is_export;
@@ -223,8 +223,8 @@ class HLSLStageRunner {
       fixture.elements = {{rex::xenos::ShaderUsage::kPosition, 0, 1}};
       shader_test::VtxFetchFields fetch;
       fetch.destination = 1;
-      shader_test::Alu position;
-      position.vector_opcode = shader_test::AluVectorOpcode::kMax;
+      shader_test::ALU position;
+      position.vector_opcode = shader_test::ALUVectorOpcode::kMax;
       position.vector_dest = 62;
       position.vector_mask = 0b1111;
       position.export_data = true;

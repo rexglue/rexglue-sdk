@@ -212,7 +212,7 @@ Result<void> ValidateLibraryFolder(std::string_view folder, std::string_view pro
                                  "letter or a digit and holds letters, digits, '_' and '-'",
                                  folder));
   }
-  if (rex::string::utf8_equal_case(folder, project_name)) {
+  if (rex::string::utf8_equal_ignore_case(folder, project_name)) {
     return Err<void>(
         ErrorCategory::kConfig,
         std::format("--library-folder '{}' is the name of the project's executable", folder));
@@ -301,7 +301,7 @@ Result<void> InitProject(const InitOptions& opts, const CLIContext& ctx) {
     for (; !ec && it != end; it.increment(ec)) {
       if (!it->is_regular_file())
         continue;
-      if (!rex::string::utf8_equal_case(it->path().extension().string(), ".dll"))
+      if (!rex::string::utf8_equal_ignore_case(it->path().extension().string(), ".dll"))
         continue;
       dll_paths.push_back(it->path());
     }
@@ -578,8 +578,7 @@ Result<void> InitAchievements(const InitAchievementsOptions& opts, const CLICont
     return Err<void>(ErrorCategory::kIO, "No XDBF resource found in XEX (title_id section absent)");
   }
 
-  const rex::kernel::XLanguage lang =
-      db->GetSupportedLanguage(rex::kernel::ToXLanguage(opts.language));
+  const rex::kernel::XLanguage lang = db->ResolveLanguage(rex::kernel::ToXLanguage(opts.language));
   const auto achievements = db->GetAchievements();
   const u32 title_id = runtime->GetTitleID();
 

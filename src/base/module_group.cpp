@@ -124,8 +124,8 @@ IInterface* Ask(Entry& entry, const InterfaceType& listed) {
 }
 
 /**
- * A need of a module waiting for Connect on another waiting module, which serves the interface or
- * has the name the module starts after.
+ * A requirement of a module waiting for Connect on another waiting module, which serves the
+ * interface or has the name the module starts after.
  */
 struct Wait {
   size_t server;           /**< The position of the other module among the waiting modules. */
@@ -140,7 +140,7 @@ struct Wait {
  * on.
  *
  * @param labels The labels of the waiting modules.
- * @param waits The needs of each waiting module that another waiting module serves.
+ * @param waits The requirements of each waiting module that another waiting module serves.
  * @param placed True for each waiting module that has a place.
  */
 std::string CycleText(std::span<const std::string> labels, std::span<const std::vector<Wait>> waits,
@@ -160,21 +160,21 @@ std::string CycleText(std::span<const std::string> labels, std::span<const std::
   }
   const size_t first = seen_at[current];
   std::string names;
-  std::string needs;
+  std::string requirements;
   for (size_t i = first; i < path.size(); ++i) {
     names += std::format("{}'{}'", i == first ? "" : ", ", labels[path[i]]);
     const Wait& step = *steps[i];
     if (!step.module.empty()) {
-      needs += std::format(", '{}' starts after module '{}'", labels[path[i]], step.module);
+      requirements += std::format(", '{}' starts after module '{}'", labels[path[i]], step.module);
     } else if (step.required) {
-      needs += std::format(", '{}' needs {} version {} from '{}'", labels[path[i]], step.type.name,
-                           step.type.version, labels[step.server]);
+      requirements += std::format(", '{}' requires {} version {} from '{}'", labels[path[i]],
+                                  step.type.name, step.type.version, labels[step.server]);
     } else {
-      needs += std::format(", '{}' starts after '{}' for {} version {}", labels[path[i]],
-                           labels[step.server], step.type.name, step.type.version);
+      requirements += std::format(", '{}' starts after '{}' for {} version {}", labels[path[i]],
+                                  labels[step.server], step.type.name, step.type.version);
     }
   }
-  return std::format("the needs of modules {} form a cycle{}", names, needs);
+  return std::format("the requirements of modules {} form a cycle{}", names, requirements);
 }
 
 /** Makes one error of several, with every message. */
@@ -189,7 +189,8 @@ void JoinErrors(std::vector<Error>& errors) {
       all.category = ErrorCategory::kModule;
     }
   }
-  errors.assign(1, std::move(all));
+  errors.clear();
+  errors.push_back(std::move(all));
 }
 
 /** The error for a name of a setting that is not in the module list. */
@@ -219,9 +220,9 @@ void FailModuleName(std::string_view text) {
   REX_FATAL("'{}' is not a module name", text);
 }
 
-LoadedModules<IInterface> LoadModules(IModuleManager& modules, InterfaceType type,
-                                      std::span<const ModuleName> names, bool first_only) {
-  LoadedModules<IInterface> loaded;
+ModuleLoadResult<IInterface> LoadModules(IModuleManager& modules, InterfaceType type,
+                                         std::span<const ModuleName> names, bool first_only) {
+  ModuleLoadResult<IInterface> loaded;
   for (const ModuleName& module : names) {
     if (Result<void> result = modules.Load(module); !result) {
       loaded.errors.push_back(std::move(result.error()));
@@ -249,8 +250,8 @@ LoadedModules<IInterface> LoadModules(IModuleManager& modules, InterfaceType typ
   return loaded;
 }
 
-LoadedModules<IInterface> LoadModules(IModuleManager& modules, InterfaceType type,
-                                      const Setting<std::string>& setting, bool first_only) {
+ModuleLoadResult<IInterface> LoadModules(IModuleManager& modules, InterfaceType type,
+                                         const Setting<std::string>& setting, bool first_only) {
   const std::string text = setting.Get();
   if (string::Trim(text) == "none") {
     return {};
@@ -283,7 +284,7 @@ LoadedModules<IInterface> LoadModules(IModuleManager& modules, InterfaceType typ
   if (use_declared) {
     wanted = modules.FindDeclaredModules(type);
     if (wanted.empty()) {
-      LoadedModules<IInterface> none;
+      ModuleLoadResult<IInterface> none;
       if (auto* group = dynamic_cast<ModuleGroup*>(&modules)) {
         none.errors = group->GetOpenErrors();
       }
@@ -648,7 +649,7 @@ struct ModuleGroup::State {
       std::erase(entries, nullptr);
       RebuildPrivate();
     }
-    ::rex::detail::ForgetAppInterfaces();
+    ::rex::detail::ResetAppInterfaces();
     while (!removed.empty()) {
       removed.pop_back();
     }
@@ -813,8 +814,8 @@ struct ModuleGroup::State {
   }
 
   Result<void> ConnectEntry(Entry& entry) {
-    const ModuleNeeds needs = entry.module->GetNeeds();
-    for (const ModuleName& name : needs.after_modules) {
+    const ModuleRequirements requirements = entry.module->GetRequirements();
+    for (const ModuleName& name : requirements.after_modules) {
       if (auto found = CheckAfterConnected(entry, name.GetText()); !found) {
         return found;
       }
@@ -822,7 +823,7 @@ struct ModuleGroup::State {
     auto prefix_owner = std::make_unique<Prefix>(*this, entry);
     Prefix& prefix = *prefix_owner;
     entry.factory = std::move(prefix_owner);
-    for (const InterfaceType& required : needs.required) {
+    for (const InterfaceType& required : requirements.required) {
       if (prefix.Search(required.name, required.version)) {
         continue;
       }
@@ -917,7 +918,7 @@ struct ModuleGroup::State {
    *
    * @param slots The list positions of the waiting modules.
    * @param user The position of the needing module among the waiting modules.
-   * @param type The needed interface.
+   * @param type The required interface.
    * @param exact True to match the version too.
    */
   std::vector<size_t> FindWaitingServers(std::span<const size_t> slots, size_t user,
@@ -940,16 +941,16 @@ struct ModuleGroup::State {
   }
 
   /**
-   * Orders the members that wait for Connect by their needs. A module goes after every waiting
-   * module that serves an interface it needs, unless the host or a connected module serves that
-   * interface. When no waiting module serves the version it needs, the module goes after every
-   * waiting module that serves the name at another version. A module goes after every other
-   * waiting module with a name it starts after. When no other waiting module has that name, a
-   * connected module must have it. Among the modules whose needs are met, the earliest added goes
-   * first.
+   * Orders the members that wait for Connect by their requirements. A module goes after every
+   * waiting module that serves an interface it requires, unless the host or a connected module
+   * serves that interface. When no waiting module serves the version it requires, the module goes
+   * after every waiting module that serves the name at another version. A module goes after every
+   * other waiting module with a name it starts after. When no other waiting module has that name, a
+   * connected module must have it. Among the modules whose requirements are met, the earliest added
+   * goes first.
    *
-   * @return Success, or an error that lists the modules of a cycle and the need of each step, that
-   *         names a module that starts after itself, or that names a module no module has.
+   * @return Success, or an error that lists the modules of a cycle and the requirement of each
+   * step, that names a module that starts after itself, or that names a module no module has.
    */
   template <typename Member>
   Result<void> SortPending(Member&& member) {
@@ -962,9 +963,9 @@ struct ModuleGroup::State {
     const size_t count = slots.size();
     std::vector<std::vector<Wait>> waits(count);
     for (size_t user = 0; user < count; ++user) {
-      const ModuleNeeds needs = entries[slots[user]]->module->GetNeeds();
+      const ModuleRequirements requirements = entries[slots[user]]->module->GetRequirements();
       const std::array<std::pair<std::span<const InterfaceType>, bool>, 2> lists = {
-          {{needs.required, true}, {needs.init_after, false}}};
+          {{requirements.required, true}, {requirements.init_after, false}}};
       for (const auto& [types, required] : lists) {
         for (const InterfaceType& type : types) {
           if (ServedBeforeBatch(type)) {
@@ -979,7 +980,7 @@ struct ModuleGroup::State {
           }
         }
       }
-      for (const ModuleName& module_name : needs.after_modules) {
+      for (const ModuleName& module_name : requirements.after_modules) {
         const std::string_view name = module_name.GetText();
         const size_t before = waits[user].size();
         for (size_t server = 0; server < count; ++server) {
@@ -1093,8 +1094,8 @@ struct ModuleGroup::State {
    * Returns the member of leaving that serves an interface the user requires, when the user finds
    * that interface in it and the host does not serve it. Null when there is none.
    */
-  Entry* NeededAmong(const Entry& user, const std::vector<Entry*>& leaving) const {
-    for (const InterfaceType& type : user.module->GetNeeds().required) {
+  Entry* FindRequiredAmong(const Entry& user, const std::vector<Entry*>& leaving) const {
+    for (const InterfaceType& type : user.module->GetRequirements().required) {
       if (std::ranges::any_of(served, [&](const Served& host) {
             return Matches(host.type, type.name, type.version);
           })) {
@@ -1201,7 +1202,7 @@ struct ModuleGroup::State {
         entry->hidden = true;
       }
     }
-    ::rex::detail::ForgetAppInterfaces();
+    ::rex::detail::ResetAppInterfaces();
   }
 
   /**
@@ -1267,7 +1268,7 @@ struct ModuleGroup::State {
           continue;
         }
         if ((!entry->loaders.empty() && FindNumber(leaving, entry->loaders.back())) ||
-            NeededAmong(*entry, leaving)) {
+            FindRequiredAmong(*entry, leaving)) {
           leaving.push_back(entry);
           grew = true;
         }
@@ -1277,7 +1278,7 @@ struct ModuleGroup::State {
       if (listed->by_load) {
         continue;
       }
-      Entry* used = NeededAmong(*listed, leaving);
+      Entry* used = FindRequiredAmong(*listed, leaving);
       for (Entry* entry : leaving) {
         if (!used && std::ranges::find(entry->users, listed->add_number) != entry->users.end()) {
           used = entry;
@@ -1286,7 +1287,7 @@ struct ModuleGroup::State {
       if (used) {
         if (!start_error) {
           start_error = Error{ErrorCategory::kModule,
-                              std::format("module '{}' of the module list needs module '{}', "
+                              std::format("module '{}' of the module list requires module '{}', "
                                           "which a failed Load unloads",
                                           listed->label, used->label)};
         }
@@ -1424,10 +1425,10 @@ struct ModuleGroup::State {
       if (!entry->inited || Contains(leaving, *entry)) {
         continue;
       }
-      if (const Entry* needed = NeededAmong(*entry, leaving)) {
+      if (const Entry* required = FindRequiredAmong(*entry, leaving)) {
         return Err(ErrorCategory::kModule,
-                   std::format("module '{}' cannot be unloaded, module '{}' needs module '{}'",
-                               text, entry->label, needed->label));
+                   std::format("module '{}' cannot be unloaded, module '{}' requires module '{}'",
+                               text, entry->label, required->label));
       }
     }
     const auto receivers = Receivers(leaving);
@@ -1696,7 +1697,7 @@ Result<std::unique_ptr<Entry>> ModuleGroup::State::OpenLibrary(std::string_view 
     const std::string reason =
         other == types.end()
             ? std::format("module '{}' does not serve {}", module_name, IModule::kInterface.name)
-            : std::format("module '{}' serves {} version {}, and this host needs version {}",
+            : std::format("module '{}' serves {} version {}, and this host requires version {}",
                           module_name, IModule::kInterface.name, other->version,
                           IModule::kInterface.version);
     return Err<std::unique_ptr<Entry>>(ErrorCategory::kModule, WithBuilds(reason, entry.get()));
@@ -1826,7 +1827,7 @@ Result<void> ModuleGroup::ConnectCore() {
   return Ok();
 }
 
-void ModuleGroup::UnloadToCore(const std::function<void()>& stopped) {
+void ModuleGroup::UnloadNonCoreModules(const std::function<void()>& stopped) {
   state_->registry_open = false;
   state_->StopAboveCore();
   if (stopped) {
@@ -2008,7 +2009,7 @@ Result<void> ModuleGroup::Load(ModuleName name) {
     const std::vector<Entry*> added = std::move(state.loaded);
     state.loaded.clear();
     if (result) {
-      ::rex::detail::ForgetAppInterfaces();
+      ::rex::detail::ResetAppInterfaces();
       if (state.inited) {
         result = state.Announce(added);
       }

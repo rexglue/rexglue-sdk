@@ -1,5 +1,5 @@
 /**
- * @file        ui/ui_control.h
+ * @file        ui/ui_system_impl.h
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -29,7 +29,7 @@ namespace rex::ui {
  * app runs the frame loop and sets the window handlers. A module can serve it. Only the app and
  * the kernel find it.
  */
-REX_DECLARE_PRIVATE_INTERFACE(IUIControl, 3)
+REX_DECLARE_PRIVATE_INTERFACE(IUISystemImpl, 3)
 /**
  * @param achievements The achievements the overlays show.
  * @return Ok, or the error that stops the launch.
@@ -45,9 +45,9 @@ REX_DECLARE_PRIVATE_INTERFACE(IUIControl, 3)
    * waits for its frame when the flag is set returns without one, and its posted work does not
    * run.
    *
-   * @param stopping True from before the guest threads stop until the unload ends.
+   * @param unloading True from before the guest threads stop until the unload ends.
    */
-  virtual void SetTitleStopping(bool stopping) = 0;
+  virtual void SetTitleUnloading(bool unloading) = 0;
 
   /** Ends the UI frame loop and wakes it. */
   virtual void EndFrameLoop() = 0;
@@ -77,7 +77,8 @@ REX_DECLARE_PRIVATE_INTERFACE(IUIControl, 3)
    * @param handler The function, or an empty one for none. It receives the new window, of type
    *        kNone while the window has no surface.
    */
-  virtual void SetWindowHandler(MoveOnlyFunction<void(const NativeWindow&)> handler) = 0;
+  virtual void SetNativeWindowChangedHandler(
+      MoveOnlyFunction<void(const NativeWindow&)> handler) = 0;
 
   /**
    * Runs the posted work, then waits for more. UI thread only.
@@ -85,10 +86,10 @@ REX_DECLARE_PRIVATE_INTERFACE(IUIControl, 3)
    * @param timeout The longest wait for new work.
    * @return False when this is not the UI thread or the system is not started.
    */
-  virtual bool ServePosts(std::chrono::milliseconds timeout) = 0;
+  virtual bool RunTasks(std::chrono::milliseconds timeout) = 0;
 
   /** Begins shutdown on the UI thread. The prompts close and DrawOverlays builds no more frames. */
-  virtual void BeginStop() = 0;
+  virtual void BeginShutdown() = 0;
 
   /**
    * Runs one frame of the loop.

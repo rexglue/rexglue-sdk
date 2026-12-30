@@ -32,7 +32,7 @@ class PullDevice {
   PullDevice& operator=(const PullDevice&) = delete;
   ~PullDevice() { Close(); }
 
-  void Open(rex::apu::AudioFill fill, u32 channels, Sink sink) {
+  void Open(rex::apu::AudioFillCallback fill, u32 channels, Sink sink) {
     Close();
     stop_ = false;
     thread_ =

@@ -35,19 +35,19 @@ BOOL CALLBACK MinimizeProcessWindow(HWND hwnd, LPARAM param) {
   return TRUE;
 }
 
-UINT IconFlag(MessageType type) {
+UINT IconFlag(MessageBoxType type) {
   switch (type) {
-    case MessageType::kError:
+    case MessageBoxType::kError:
       return MB_ICONERROR;
-    case MessageType::kWarning:
+    case MessageBoxType::kWarning:
       return MB_ICONWARNING;
-    case MessageType::kInfo:
+    case MessageBoxType::kInfo:
       return MB_ICONINFORMATION;
   }
   return MB_ICONINFORMATION;
 }
 
-[[nodiscard]] Result<u32> ShowTopmostBox(MessageType type, const std::string& title,
+[[nodiscard]] Result<u32> ShowTopmostBox(MessageBoxType type, const std::string& title,
                                          const std::string& body) {
   const std::u16string wide_title = string::ToUTF16(title);
   const std::u16string wide_body = string::ToUTF16(body);
@@ -62,7 +62,7 @@ UINT IconFlag(MessageType type) {
 
 }  // namespace
 
-[[nodiscard]] Result<u32> ShowNativeBox(MessageType type, const std::string& title,
+[[nodiscard]] Result<u32> ShowNativeBox(MessageBoxType type, const std::string& title,
                                         const std::string& body,
                                         std::span<const std::string> buttons, SDL_Window* parent) {
   (void)parent;

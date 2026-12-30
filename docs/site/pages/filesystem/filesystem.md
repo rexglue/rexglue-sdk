@@ -49,11 +49,11 @@ The program uses a separate folder instead if it cannot write to the folder of t
 
 ### Single Instance
 
-Two copies of a program that use the same folders can overwrite each other's files. To allow only one running copy, set `app.single_instance` to a name that is unique to your program:
+Two copies of a program that use the same folders can overwrite each other's files. To allow only one running copy, set `app.instance_lock` to a name that is unique to your program:
 
 ```cpp
 rex::Result<void> MyApp::OnConfigure(rex::SettingsRegistry&) {
-  return single_instance.Set("com.example.mygame");
+  return instance_lock.Set("com.example.mygame");
 }
 ```
 
@@ -204,7 +204,7 @@ Your code can open files by their guest paths. Call `GetFileSystem` on the title
 rex::Result<void> MyApp::OnTitleLaunch(rex::kernel::TitleRuntime& title) {
   rex::filesystem::IFileSystem& files = title.GetFileSystem();
 
-  REX_TRY(rex::filesystem::Opened opened, files.Open("game:\\data\\a.bin", {}));
+  REX_TRY(rex::filesystem::OpenResult opened, files.Open("game:\\data\\a.bin", {}));
   std::vector<rex::u8> data(opened.file->GetInfo().size);
   REX_TRY(const size_t count, opened.file->Read(data, 0));
   REXLOG_INFO("read {} bytes", count);
@@ -227,7 +227,7 @@ entry.source = "extras";
 entry.flags = rex::filesystem::MountFlags::kWritable;
 
 REX_TRY_VOID(files.Mount(entry));
-REX_TRY_VOID(files.Link("extras:", entry.path));
+REX_TRY_VOID(files.AddSymbolicLink("extras:", entry.path));
 ```
 
 A mount is read only unless you set `kWritable`. All mounts and links are removed when the game unloads.
@@ -334,27 +334,27 @@ class OptionsReader final : public fs::IFileReader {
 
 class OptionsProvider final : public fs::IFileSystemProvider {
  public:
-  rex::Result<fs::FileStat> Stat(std::string_view path) override {
-    fs::FileStat stat;
+  rex::Result<fs::FileInfo> GetFileInfo(std::string_view path) override {
+    fs::FileInfo info;
     if (path.empty()) {
-      stat.attributes = fs::FileAttributes::kDirectory;
-      return stat;
+      info.attributes = fs::FileAttributes::kDirectory;
+      return info;
     }
-    if (!rex::string::utf8_equal_case(path, kName)) {
-      return rex::Err<fs::FileStat>(NotFound());
+    if (!rex::string::utf8_equal_ignore_case(path, kName)) {
+      return rex::Err<fs::FileInfo>(NotFound());
     }
-    stat.name = kName;
-    stat.attributes = fs::FileAttributes::kNormal;
-    stat.size = kText.size();
-    return stat;
+    info.name = kName;
+    info.attributes = fs::FileAttributes::kNormal;
+    info.size = kText.size();
+    return info;
   }
 
-  rex::Result<std::vector<fs::FileStat>> List(std::string_view path) override {
+  rex::Result<std::vector<fs::FileInfo>> List(std::string_view path) override {
     if (!path.empty()) {
-      return rex::Err<std::vector<fs::FileStat>>(NotFound());
+      return rex::Err<std::vector<fs::FileInfo>>(NotFound());
     }
-    REX_TRY(fs::FileStat file, Stat(kName));
-    return std::vector<fs::FileStat>{file};
+    REX_TRY(fs::FileInfo file, GetFileInfo(kName));
+    return std::vector<fs::FileInfo>{file};
   }
 
   rex::Result<std::unique_ptr<fs::IFileReader>> Open(std::string_view path) override {
@@ -374,7 +374,7 @@ class OptionsProvider final : public fs::IFileSystemProvider {
 Follow these rules when you write a provider:
 
 - Paths are relative to the root of the tree and use backslashes. The root is the empty path.
-- `Stat` must ignore the difference between uppercase and lowercase letters. `List` and `Open` receive names as `List` returned them.
+- `GetFileInfo` must ignore the difference between uppercase and lowercase letters. `List` and `Open` receive names as `List` returned them.
 - The SDK reads the whole tree through `List` when it adds the provider. If the provider is a mount or the whole game, the SDK finds a file that appears later when the game opens it. If the provider is a VFS overlay, the SDK finds the file only after you remove the overlay and add it again.
 - Calls can come from any thread.
 - Create every error with `rex::filesystem::BuildError`. The game receives any other error as a general I/O error.
@@ -387,12 +387,12 @@ You can use a provider in three ways:
 |---|---|
 | VFS overlay | Set `provider` in a `MountSource` instead of `path`. |
 | Mount | Set `type` to `kProvider` and `provider` in a `MountEntry`. |
-| Whole game | Return the provider from `CreateGameSource` in your app class. |
+| Whole game | Return the provider from `CreateTitleFileSystemProvider` in your app class. |
 
 The provider replaces `title.game_root` when it supplies the whole game:
 
 ```cpp
-rex::Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>> MyApp::CreateGameSource() {
+rex::Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>> MyApp::CreateTitleFileSystemProvider() {
   return std::make_shared<ArchiveProvider>();
 }
 ```
@@ -401,7 +401,7 @@ In this example, `ArchiveProvider` is a provider that you write for the archive 
 
 A provider is read only. Changes that the game makes go to a write folder, as for a package or disc image.
 
-An installer often needs to know which release of a game the user selected. To find out, call `ReadImageDigest` on `REX_FILESYSTEM()` from `rex/filesystem/file_system_factory.h`. It returns the section digest of the executable in a provider, which is a hash that identifies the release. If a title update patch is next to the executable, the digest is that of the updated executable. See [Matching the Executable](../runtime/index.md#matching-the-executable).
+An installer often needs to know which release of a game the user selected. To find out, call `ReadSectionDigest` on `REX_FILESYSTEM_FACTORY()` from `rex/filesystem/file_system_factory.h`. It returns the section digest of the executable in a provider, which is a hash that identifies the release. If a title update patch is next to the executable, the digest is that of the updated executable. See [Matching the Executable](../runtime/index.md#matching-the-executable).
 
 ## Asynchronous Reads and Writes {#io-completion}
 

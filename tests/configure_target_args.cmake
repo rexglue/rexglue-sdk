@@ -5,12 +5,8 @@
 cmake_minimum_required(VERSION 3.25)
 
 file(REMOVE_RECURSE "${WORK_DIR}")
-file(
-  CONFIGURE
-  OUTPUT
-  "${WORK_DIR}/source/CMakeLists.txt"
-  CONTENT
-  [[
+set(_project
+    [[
 cmake_minimum_required(VERSION 3.25)
 project(configure_target_args NONE)
 
@@ -44,9 +40,10 @@ else ()
   rexglue_configure_target(unused ${ARGS})
 endif ()
 ]]
-  @ONLY
 )
+string(CONFIGURE "${_project}" _project @ONLY)
+file(WRITE "${WORK_DIR}/source/CMakeLists.txt" "${_project}")
 execute_process(
   COMMAND ${CMAKE_COMMAND} -S "${WORK_DIR}/source" -B "${WORK_DIR}/build" -G "${GENERATOR}"
-          "-DCMAKE_MAKE_PROGRAM=${MAKE_PROGRAM}" "-DARGS=${ARGS}" "-DSETUP=${SETUP}"
+          "-DCMAKE_MAKE_PROGRAM=${MAKE_PROGRAM}" "-DARGS=${ARGS}" "-DSETUP=${SETUP}" OUTPUT_QUIET
 )

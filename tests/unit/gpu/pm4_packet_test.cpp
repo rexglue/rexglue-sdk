@@ -77,7 +77,7 @@ REX_TEST_CASE_METHOD(Fixture, "WAIT_IB_PFD_COMPLETE is skipped without dropping 
   REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
-  const rex::u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 block = memory.Alloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
   REQUIRE(block != 0);
   const rex::u32 ring = memory.GetPhysicalAddress(block);
   const rex::u32 done = ring + 0x2000;
@@ -103,7 +103,7 @@ REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_CFL is skipped without writing memory
   REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
-  const rex::u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 block = memory.Alloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
   REQUIRE(block != 0);
   const rex::u32 ring = memory.GetPhysicalAddress(block);
   const rex::u32 area = ring + 0x2000;
@@ -129,7 +129,7 @@ REX_TEST_CASE_METHOD(Fixture, "A stop during WAIT_REG_MEM runs no later packet",
   REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
-  const rex::u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 block = memory.Alloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
   REQUIRE(block != 0);
   const rex::u32 ring = memory.GetPhysicalAddress(block);
   const rex::u32 indirect = ring + 0x1000;
@@ -205,18 +205,18 @@ REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_SHD stores the GPU clock for the coun
     REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
     REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
-    const rex::u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
+    const rex::u32 block = memory.Alloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
     REQUIRE(block != 0);
     const rex::u32 ring = memory.GetPhysicalAddress(block);
     const rex::u32 area = ring + 0x2000;
     const rex::u32 done = ring + 0x3000;
 
-    const rex::u64 before = rex::Clock::QueryGuestTickCount();
+    const rex::u64 before = rex::Clock::GetGuestTickCount();
     REQUIRE(RunRing(driver, memory, ring,
                     {rex::xenos::BuildPacketType3(rex::xenos::PM4_EVENT_WRITE_SHD, 3), kInitiator,
                      area, 0x12345678},
                     done));
-    const rex::u64 after = rex::Clock::QueryGuestTickCount();
+    const rex::u64 after = rex::Clock::GetGuestTickCount();
     // 10 GPU clocks a tick, with 32 bits stored.
     const rex::u32 elapsed = GetNative(memory, area) - static_cast<rex::u32>(before * 10);
     CHECK(elapsed <= (after - before) * 10);

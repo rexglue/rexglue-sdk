@@ -27,7 +27,7 @@ namespace rex::xbdm {
 /** The bodies REX_XBDM_BODY registered, served as IXBDMExports. */
 class XBDMExports final : public IXBDMExports {
  public:
-  [[nodiscard]] std::span<const XBDMBody> GetBodies() const override;
+  [[nodiscard]] std::span<const XBDMExport> GetExports() const override;
 };
 
 /** Adds a body to the list XBDMExports serves. REX_XBDM_BODY creates one per body. */
@@ -38,7 +38,7 @@ class XBDMBodyRegistrar {
  private:
   friend class XBDMExports;
 
-  XBDMBody body_;
+  XBDMExport body_;
   XBDMBodyRegistrar* next_ = nullptr;
 };
 

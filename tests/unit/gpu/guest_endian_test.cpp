@@ -53,7 +53,7 @@ constexpr std::array<std::array<u32, 4>, 4> kBytePermutations = {{
     {2, 3, 0, 1},
 }};
 
-/** The memory bytes for little endian GPU bytes under a swap, built without GPUSwap. */
+/** The memory bytes for little endian GPU bytes under a swap, built without SwapEndian. */
 std::vector<u8> Swapped(const std::vector<u8>& little_endian, Endian endian) {
   const auto& permutation = kBytePermutations[std::to_underlying(endian)];
   std::vector<u8> result(little_endian.size());
@@ -111,7 +111,7 @@ class RecordingPhysicalMemory final : public rex::IPhysicalMemory {
 };
 
 u32 AllocatePhysical(rex::kernel::GuestAddressSpace& memory) {
-  const u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const u32 block = memory.Alloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
   REQUIRE(block != 0);
   return memory.GetPhysicalAddress(block);
 }

@@ -79,7 +79,7 @@ std::pair<u32, u32> StartAllocationFromInvalidation(void* context, u32 physical_
     held.call.Start(std::chrono::milliseconds(0));
     const auto deadline = std::chrono::steady_clock::now() + kCallTimeout;
     while (!held.committed_in_window && std::chrono::steady_clock::now() < deadline) {
-      rex::kernel::HeapAllocation info{};
+      rex::kernel::HeapRegionInfo info{};
       held.committed_in_window = held.view->QueryRegionInfo(held.expected, &info) &&
                                  (info.state & rex::kernel::kMemoryAllocationCommit) != 0;
       if (!held.committed_in_window) {
@@ -180,8 +180,8 @@ class CachedViewRange {
   Invalidations invalidations_;
 };
 
-rex::kernel::HeapAllocation QueryRegion(rex::kernel::BaseHeap& heap, u32 address) {
-  rex::kernel::HeapAllocation info{};
+rex::kernel::HeapRegionInfo QueryRegion(rex::kernel::BaseHeap& heap, u32 address) {
+  rex::kernel::HeapRegionInfo info{};
   REQUIRE(heap.QueryRegionInfo(address, &info));
   return info;
 }
@@ -202,7 +202,7 @@ REX_TEST_CASE("Heap allocation rounds size up to page size", "[kernel][heap]") {
     REQUIRE(result);
     REQUIRE(addr != 0);
 
-    rex::kernel::HeapAllocation info{};
+    rex::kernel::HeapRegionInfo info{};
     REQUIRE(heap->QueryRegionInfo(addr, &info));
     CHECK(info.allocation_size == 4096);
 
@@ -216,7 +216,7 @@ REX_TEST_CASE("Heap allocation rounds size up to page size", "[kernel][heap]") {
         rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite, false, &addr);
     REQUIRE(result);
 
-    rex::kernel::HeapAllocation info{};
+    rex::kernel::HeapRegionInfo info{};
     REQUIRE(heap->QueryRegionInfo(addr, &info));
     CHECK(info.allocation_size == 4096);
 
@@ -230,7 +230,7 @@ REX_TEST_CASE("Heap allocation rounds size up to page size", "[kernel][heap]") {
         rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite, false, &addr);
     REQUIRE(result);
 
-    rex::kernel::HeapAllocation info{};
+    rex::kernel::HeapRegionInfo info{};
     REQUIRE(heap->QueryRegionInfo(addr, &info));
     CHECK(info.allocation_size == 4096);
 
@@ -245,7 +245,7 @@ REX_TEST_CASE("Heap allocation rounds size up to page size", "[kernel][heap]") {
         rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite, false, &addr);
     REQUIRE(result);
 
-    rex::kernel::HeapAllocation info{};
+    rex::kernel::HeapRegionInfo info{};
     REQUIRE(heap->QueryRegionInfo(addr, &info));
     CHECK(info.allocation_size == 4096 * 4);
 
@@ -337,7 +337,7 @@ REX_TEST_CASE("AllocFixed allocates at exact address", "[kernel][heap]") {
                        rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite);
   REQUIRE(result);
 
-  rex::kernel::HeapAllocation info{};
+  rex::kernel::HeapRegionInfo info{};
   REQUIRE(heap->QueryRegionInfo(target, &info));
   CHECK(info.base_address == target);
   CHECK(info.state != 0);
@@ -402,7 +402,7 @@ REX_TEST_CASE("Protect changes page protection and returns old value", "[kernel]
 
     CHECK(old_protect == (rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite));
 
-    rex::kernel::HeapAllocation info{};
+    rex::kernel::HeapRegionInfo info{};
     REQUIRE(heap->QueryRegionInfo(addr, &info));
     CHECK(info.protect == rex::kernel::kMemoryProtectRead);
   }
@@ -422,7 +422,7 @@ REX_TEST_CASE("QueryRegionInfo returns correct allocation info", "[kernel][heap]
   REQUIRE(result);
 
   SECTION("Query at allocation base") {
-    rex::kernel::HeapAllocation info{};
+    rex::kernel::HeapRegionInfo info{};
     REQUIRE(heap->QueryRegionInfo(addr, &info));
 
     CHECK(info.base_address == addr);
@@ -434,7 +434,7 @@ REX_TEST_CASE("QueryRegionInfo returns correct allocation info", "[kernel][heap]
 
   SECTION("Query in middle of allocation") {
     u32 mid = addr + 4096 * 2;
-    rex::kernel::HeapAllocation info{};
+    rex::kernel::HeapRegionInfo info{};
     REQUIRE(heap->QueryRegionInfo(mid, &info));
 
     CHECK(info.base_address == mid);
@@ -508,7 +508,7 @@ REX_TEST_CASE("64KB page heap rounds to 64KB boundaries", "[kernel][heap]") {
         rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite, false, &addr);
     REQUIRE(result);
 
-    rex::kernel::HeapAllocation info{};
+    rex::kernel::HeapRegionInfo info{};
     REQUIRE(heap->QueryRegionInfo(addr, &info));
     CHECK(info.allocation_size == 65536);
 
@@ -529,7 +529,7 @@ REX_TEST_CASE("Decommit removes commit flag but keeps reservation", "[kernel][he
       rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite, false, &addr);
   REQUIRE(result);
 
-  rex::kernel::HeapAllocation info_before{};
+  rex::kernel::HeapRegionInfo info_before{};
   REQUIRE(heap->QueryRegionInfo(addr, &info_before));
   CHECK((info_before.state & rex::kernel::kMemoryAllocationCommit) != 0);
   CHECK((info_before.state & rex::kernel::kMemoryAllocationReserve) != 0);
@@ -537,7 +537,7 @@ REX_TEST_CASE("Decommit removes commit flag but keeps reservation", "[kernel][he
   bool decommit = heap->Decommit(addr, 4096);
   REQUIRE(decommit);
 
-  rex::kernel::HeapAllocation info_after{};
+  rex::kernel::HeapRegionInfo info_after{};
   REQUIRE(heap->QueryRegionInfo(addr, &info_after));
   CHECK((info_after.state & rex::kernel::kMemoryAllocationCommit) == 0);
   CHECK((info_after.state & rex::kernel::kMemoryAllocationReserve) != 0);
@@ -559,15 +559,15 @@ REX_TEST_CASE("Decommit partial region", "[kernel][heap]") {
   bool decommit = heap->Decommit(addr + 4096, 4096 * 2);
   REQUIRE(decommit);
 
-  rex::kernel::HeapAllocation info_first{};
+  rex::kernel::HeapRegionInfo info_first{};
   REQUIRE(heap->QueryRegionInfo(addr, &info_first));
   CHECK((info_first.state & rex::kernel::kMemoryAllocationCommit) != 0);
 
-  rex::kernel::HeapAllocation info_mid{};
+  rex::kernel::HeapRegionInfo info_mid{};
   REQUIRE(heap->QueryRegionInfo(addr + 4096, &info_mid));
   CHECK((info_mid.state & rex::kernel::kMemoryAllocationCommit) == 0);
 
-  rex::kernel::HeapAllocation info_last{};
+  rex::kernel::HeapRegionInfo info_last{};
   REQUIRE(heap->QueryRegionInfo(addr + 4096 * 3, &info_last));
   CHECK((info_last.state & rex::kernel::kMemoryAllocationCommit) != 0);
 
@@ -590,7 +590,7 @@ REX_TEST_CASE("Decommit and recommit cycle on 64KB heap (real usage pattern)", "
   bool decommit = heap->Decommit(addr, 65536);
   REQUIRE(decommit);
 
-  rex::kernel::HeapAllocation info{};
+  rex::kernel::HeapRegionInfo info{};
   REQUIRE(heap->QueryRegionInfo(addr, &info));
   CHECK(info.state == rex::kernel::kMemoryAllocationReserve);
 
@@ -600,7 +600,7 @@ REX_TEST_CASE("Decommit and recommit cycle on 64KB heap (real usage pattern)", "
                        rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite);
   REQUIRE(recommit);
 
-  rex::kernel::HeapAllocation info_after{};
+  rex::kernel::HeapRegionInfo info_after{};
   REQUIRE(heap->QueryRegionInfo(addr, &info_after));
   CHECK((info_after.state & rex::kernel::kMemoryAllocationCommit) != 0);
 
@@ -644,7 +644,7 @@ REX_TEST_CASE("Decommit on 64KB heap uses 64KB granularity", "[kernel][heap]") {
   bool decommit = heap->Decommit(addr, 4096);
   REQUIRE(decommit);
 
-  rex::kernel::HeapAllocation info{};
+  rex::kernel::HeapRegionInfo info{};
   REQUIRE(heap->QueryRegionInfo(addr, &info));
   CHECK((info.state & rex::kernel::kMemoryAllocationCommit) == 0);
 
@@ -752,7 +752,7 @@ REX_TEST_CASE("A physical view allocation made from a release callback stays com
   REQUIRE(held.call.Finish());
   CHECK(allocated == expected);
   CHECK(allocated != released);
-  const rex::kernel::HeapAllocation view_info = QueryRegion(view, allocated);
+  const rex::kernel::HeapRegionInfo view_info = QueryRegion(view, allocated);
   CHECK((view_info.state & rex::kernel::kMemoryAllocationCommit) != 0);
   CHECK(view_info.allocation_base == allocated);
   CHECK(view_info.allocation_size == kViewRangeSize);
@@ -782,7 +782,7 @@ REX_TEST_CASE("A physical view release holds off an allocation until both heaps 
   REQUIRE(release_result);
   REQUIRE(competing.Finish());
   CHECK_FALSE(competing.finished_in_window);
-  const rex::kernel::HeapAllocation view_info = QueryRegion(view, allocated);
+  const rex::kernel::HeapRegionInfo view_info = QueryRegion(view, allocated);
   CHECK((view_info.state & rex::kernel::kMemoryAllocationCommit) != 0);
   CHECK(view_info.allocation_base == allocated);
   CHECK(view_info.allocation_size == kViewRangeSize);
@@ -1196,7 +1196,7 @@ REX_TEST_CASE("Heap queries reject the page past the heap end", "[kernel][heap]"
   CHECK_FALSE(heap->QueryProtect(past_end, &protect));
   CHECK(protect == 0);
 
-  rex::kernel::HeapAllocation info{};
+  rex::kernel::HeapRegionInfo info{};
   CHECK_FALSE(heap->QueryRegionInfo(past_end, &info));
 }
 
@@ -1211,7 +1211,7 @@ REX_TEST_CASE("The title range of a virtual heap ends below its system range", "
     u32 title = 0;
     u32 system = 0;
     REQUIRE(heap->Alloc(0x10000, 0x10000, kFlags, kProtect, true, &title));
-    REQUIRE(heap->AllocSystemHeap(0x10000, 0x10000, kFlags, kProtect, false, &system));
+    REQUIRE(heap->AllocSystemRange(0x10000, 0x10000, kFlags, kProtect, false, &system));
     CHECK(system >= title + 0x10000);
     heap->Release(title, nullptr);
     heap->Release(system, nullptr);

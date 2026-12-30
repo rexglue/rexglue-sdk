@@ -69,7 +69,7 @@ REX_TEST_CASE("An object block keeps its type 8 bytes before the body", "[kernel
   CHECK(header->hash_index == 0);
   rex::kernel::BaseHeap* heap = memory->LookupHeap(type);
   REQUIRE(heap != nullptr);
-  rex::kernel::HeapAllocation info{};
+  rex::kernel::HeapRegionInfo info{};
   REQUIRE(heap->QueryRegionInfo(type, &info));
   CHECK((info.state & rex::kernel::kMemoryAllocationCommit) != 0);
   CHECK(info.region_size >= sizeof(rex::kernel::X_OBJECT_TYPE));

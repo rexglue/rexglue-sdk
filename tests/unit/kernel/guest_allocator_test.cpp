@@ -77,7 +77,7 @@ REX_TEST_CASE("Blocks reside inside the range and Free returns them", "[kernel][
   REQUIRE(allocator);
   void* block = (*allocator)->Allocate(100);
   REQUIRE(block != nullptr);
-  CHECK((*allocator)->Contains(memory.HostToGuestVirtual(block)));
+  CHECK((*allocator)->Contains(memory.HostToGuestAddress(block)));
   CHECK_FALSE((*allocator)->Contains((*allocator)->GetBase() + kRangeSize));
   CHECK_FALSE((*allocator)->Contains((*allocator)->GetBase() - 1));
   CHECK((*allocator)->GetStats().allocated > 0);
@@ -118,7 +118,7 @@ REX_TEST_CASE("A physical 64K allocator falls in the physical range and releases
     CHECK((*allocator)->GetBase() == expected);
     void* block = (*allocator)->Allocate(100);
     REQUIRE(block != nullptr);
-    const u32 guest_block = memory.HostToGuestVirtual(block);
+    const u32 guest_block = memory.HostToGuestAddress(block);
     CHECK((*allocator)->Contains(guest_block));
     CHECK(guest_block >= kPhysicalBase);
     CHECK(guest_block < kPhysicalEnd);

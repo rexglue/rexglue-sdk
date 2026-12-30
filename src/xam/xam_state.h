@@ -83,7 +83,7 @@ class XAMState : public rex::NonCopyable {
 
   rex::xam::UserProfile& GetUserProfile() { return *user_profile_; }
 
-  rex::xam::AppManager& GetAppManager() { return *app_manager_; }
+  rex::xam::XAMAppManager& GetXAMAppManager() { return *xam_app_manager_; }
 
   /** Returns the title ID of the executable, 0 when the executable has no execution info. */
   u32 GetTitleID() const;
@@ -197,7 +197,7 @@ class XAMState : public rex::NonCopyable {
 
  private:
   XAMTitle title_;
-  std::unique_ptr<rex::xam::AppManager> app_manager_;
+  std::unique_ptr<rex::xam::XAMAppManager> xam_app_manager_;
   std::unique_ptr<rex::xam::UserProfile> user_profile_;
   std::unique_ptr<ContentManager> content_manager_;
   std::unique_ptr<AchievementManager> achievement_manager_;

@@ -27,14 +27,14 @@ class SDL3AudioDriver final : public Module, public IAudioDriver {
  public:
   REX_MODULE_NAME(rex::modules::kAudioSDL3)
   REX_SERVES(::rex::apu::IAudioDriver)
-  REX_NEEDS(::rex::IUIThread)
+  REX_REQUIRES(::rex::IUIThread)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
 
-  [[nodiscard]] Result<u32> OpenDevice(u32 channels, AudioFill fill) override;
+  [[nodiscard]] Result<u32> OpenDevice(u32 channels, AudioFillCallback fill) override;
   void CloseDevice() override;
   bool IsDeviceLost() const override;
 
@@ -46,7 +46,7 @@ class SDL3AudioDriver final : public Module, public IAudioDriver {
   bool started_ = false;
   SDL_AudioStream* stream_ = nullptr;
   u32 channels_ = 0;
-  AudioFill fill_;
+  AudioFillCallback fill_;
   std::vector<f32> scratch_;
 };
 

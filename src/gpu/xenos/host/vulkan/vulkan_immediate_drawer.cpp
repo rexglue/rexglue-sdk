@@ -47,7 +47,8 @@ std::unique_ptr<VulkanImmediateDrawer> VulkanImmediateDrawer::Create(
 
 VulkanImmediateDrawer::VulkanOverlayTexture::~VulkanOverlayTexture() {
   if (immediate_drawer) {
-    log::NoThrow(log::gpu, [this] { immediate_drawer->OnImmediateTextureDestroyed(*this); });
+    log::RunAndLogExceptions(log::gpu,
+                             [this] { immediate_drawer->OnImmediateTextureDestroyed(*this); });
   }
 }
 

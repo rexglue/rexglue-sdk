@@ -36,7 +36,7 @@ namespace rex::kernel {
 /** The services the kernel module connected to. Each is set while the module is connected. */
 struct KernelServices {
   filesystem::IFileSystemFactory* file_system = nullptr;
-  xam::IXAMLanguage* language = nullptr;
+  xam::IXAMLanguageDetector* language = nullptr;
   xam::IXAMTitleLifecycle* xam = nullptr;
   xam::IXAMTitleServices* managers = nullptr;
   IInterfaceFactory* controls =
@@ -55,8 +55,9 @@ class KernelModule final : public Module,
                            public IModuleEvents {
  public:
   REX_MODULE_NAME(rex::modules::kKernel)
-  REX_NEEDS(ISettingsRegistry, ILogger, ::rex::filesystem::IFileSystemFactory,
-            ::rex::xam::IXAMLanguage, ::rex::xam::IXAMTitleLifecycle, ::rex::xam::IXAMTitleServices)
+  REX_REQUIRES(ISettingsRegistry, ILogger, ::rex::filesystem::IFileSystemFactory,
+               ::rex::xam::IXAMLanguageDetector, ::rex::xam::IXAMTitleLifecycle,
+               ::rex::xam::IXAMTitleServices)
 
   std::span<const InterfaceType> GetServedInterfaces() const override;
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;

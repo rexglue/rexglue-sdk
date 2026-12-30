@@ -74,7 +74,7 @@ struct Ring {
 
 Ring Submit(rex::kernel::GuestAddressSpace& memory, rex::gpu::null::NullXenosGraphicsDriver& driver,
             rex::xenos::Endian endian) {
-  const rex::u32 block = memory.SystemHeapAlloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 block = memory.Alloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
   Ring ring;
   ring.base = memory.GetPhysicalAddress(block);
   ring.writeback = ring.base + 0x1000;
@@ -661,7 +661,7 @@ constexpr rex::u32 kReachedValue = 0x0F0F0F0F;
 // before it applies a pending ring change, so once the reached marker is stored the processor is
 // in the wait.
 WaitRings BuildWaitRings(rex::kernel::GuestAddressSpace& memory) {
-  const rex::u32 block = memory.SystemHeapAlloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 block = memory.Alloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
   WaitRings rings;
   const rex::u32 base = memory.GetPhysicalAddress(block);
   rings.first = base;
@@ -812,7 +812,7 @@ class PacketRing {
   PacketRing(rex::kernel::GuestAddressSpace& memory,
              rex::gpu::null::NullXenosGraphicsDriver& driver)
       : memory_(memory), driver_(driver) {
-    const rex::u32 block = memory.SystemHeapAlloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
+    const rex::u32 block = memory.Alloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
     base_ = memory.GetPhysicalAddress(block);
     driver.InitializeRingBuffer(base_, kPacketRingSizeLog2);
   }
@@ -1014,7 +1014,7 @@ struct WritebackRing {
 
 // A ring with room for 1024 dwords, the write-back address and the MEM_WRITE targets.
 WritebackRing AllocateWritebackRing(rex::kernel::GuestAddressSpace& memory, rex::u32 size_log2) {
-  const rex::u32 block = memory.SystemHeapAlloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 block = memory.Alloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
   WritebackRing ring;
   ring.base = memory.GetPhysicalAddress(block);
   ring.dwords = (1u << (size_log2 + 3)) / 4;

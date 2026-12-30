@@ -43,7 +43,7 @@ class ScopedRoot : public Fixture {
                                    {},
                                    {},
                                    {}}));
-    REQUIRE(GetFileSystem().Link("test:", kMountPath));
+    REQUIRE(GetFileSystem().AddSymbolicLink("test:", kMountPath));
   }
 
   std::filesystem::path GetHostPath() const { return GetTemp() / "savegame.dat"; }

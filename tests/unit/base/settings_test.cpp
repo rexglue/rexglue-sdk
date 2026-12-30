@@ -285,7 +285,7 @@ REX_TEST_CASE("settings: restart stages the value", "[base][settings]") {
     REQUIRE(modes.restart.Get() == 5);
     REQUIRE(modes.restart.GetText() == "3");
     REQUIRE(modes.restart.IsRestartPending());
-    const auto pending = REX_SETTINGS().GetRestartPending();
+    const auto pending = REX_SETTINGS().GetSettingsPendingRestart();
     REQUIRE(pending.size() == 1);
     REQUIRE(pending[0] == "mode.restart");
   });
@@ -604,9 +604,9 @@ REX_TEST_CASE("settings: a command runs through the registry", "[base][settings]
   RunInInit([] {
     WithCommand owner;
     REQUIRE(REX_SETTINGS().Register(owner));
-    REQUIRE(REX_SETTINGS().Run("cmdowner.echo", "hello"));
+    REQUIRE(REX_SETTINGS().RunCommand("cmdowner.echo", "hello"));
     REQUIRE(owner.text == "hello");
-    REQUIRE_FALSE(REX_SETTINGS().Run("cmdowner.nothing", ""));
+    REQUIRE_FALSE(REX_SETTINGS().RunCommand("cmdowner.nothing", ""));
   });
 }
 
@@ -2021,7 +2021,7 @@ REX_TEST_CASE("settings: a restart value written back to the active value is not
     REQUIRE(modes.restart.IsRestartPending());
     REQUIRE(modes.restart.Set(5));
     CHECK_FALSE(modes.restart.IsRestartPending());
-    CHECK(REX_SETTINGS().GetRestartPending().empty());
+    CHECK(REX_SETTINGS().GetSettingsPendingRestart().empty());
   });
 }
 
@@ -2052,11 +2052,11 @@ REX_TEST_CASE("settings: a number setting accepts only finite decimal text", "[b
     for (const char* text : {"nan", "NaN", "-nan", "inf", "-inf", "infinity", "0x1p1", "0x2",
                              " 1.0", "1.0 ", "+1.0", "1e999", ""}) {
       INFO("text '" << text << "'");
-      CHECK_FALSE(audio.gain.Check(text));
+      CHECK_FALSE(audio.gain.ValidateText(text));
     }
     for (const char* text : {"0", "1.5", "1e0", "2.5e-1", "4"}) {
       INFO("text '" << text << "'");
-      CHECK(audio.gain.Check(text));
+      CHECK(audio.gain.ValidateText(text));
     }
   });
 }
@@ -2065,13 +2065,13 @@ REX_TEST_CASE("settings: an integer range compares in the integer type", "[base]
   RunInInit([] {
     WideOwner wide;
     REQUIRE(REX_SETTINGS().Register(wide));
-    CHECK(wide.signed_value.Check("9007199254740992"));
-    CHECK_FALSE(wide.signed_value.Check("9007199254740993"));
-    CHECK(wide.signed_value.Check("-9007199254740992"));
-    CHECK_FALSE(wide.signed_value.Check("-9007199254740993"));
-    CHECK(wide.unsigned_value.Check("9007199254740992"));
-    CHECK_FALSE(wide.unsigned_value.Check("9007199254740993"));
-    CHECK_FALSE(wide.unsigned_value.Check("18446744073709551615"));
+    CHECK(wide.signed_value.ValidateText("9007199254740992"));
+    CHECK_FALSE(wide.signed_value.ValidateText("9007199254740993"));
+    CHECK(wide.signed_value.ValidateText("-9007199254740992"));
+    CHECK_FALSE(wide.signed_value.ValidateText("-9007199254740993"));
+    CHECK(wide.unsigned_value.ValidateText("9007199254740992"));
+    CHECK_FALSE(wide.unsigned_value.ValidateText("9007199254740993"));
+    CHECK_FALSE(wide.unsigned_value.ValidateText("18446744073709551615"));
   });
 }
 
@@ -2125,7 +2125,7 @@ REX_TEST_CASE("settings: a boolean setting accepts true and false in any case",
       REQUIRE(REX_SETTINGS().SetText(SettingLayer::kFile, "audio.flag", text));
       CHECK_FALSE(audio.flag.Get());
     }
-    CHECK_FALSE(audio.flag.Check("yes"));
+    CHECK_FALSE(audio.flag.ValidateText("yes"));
   });
 }
 
@@ -2210,27 +2210,27 @@ REX_TEST_CASE("settings: a date or time value in a config file gives a notice",
   app.Finish();
 }
 
-REX_TEST_CASE("settings: GetPending returns the staged value", "[base][settings]") {
+REX_TEST_CASE("settings: GetPendingValue returns the staged value", "[base][settings]") {
   RunInInit([] {
     ModeOwner modes;
     REQUIRE(REX_SETTINGS().Register(modes));
-    CHECK(modes.restart.GetPending() == 5);
+    CHECK(modes.restart.GetPendingValue() == 5);
     REQUIRE(modes.restart.Set(3));
     CHECK(modes.restart.Get() == 5);
-    CHECK(modes.restart.GetPending() == 3);
+    CHECK(modes.restart.GetPendingValue() == 3);
     REQUIRE(modes.live.Set(4));
     CHECK(modes.live.Get() == 4);
-    CHECK(modes.live.GetPending() == 4);
+    CHECK(modes.live.GetPendingValue() == 4);
   });
 }
 
-REX_TEST_CASE("settings: GetPending resolves a path as Get does", "[base][settings]") {
+REX_TEST_CASE("settings: GetPendingValue resolves a path as Get does", "[base][settings]") {
   RunInInit([] {
     PendingPathOwner paths;
     REQUIRE(REX_SETTINGS().Register(paths));
-    CHECK(paths.folder.GetPending() == paths.folder.Get());
+    CHECK(paths.folder.GetPendingValue() == paths.folder.Get());
     REQUIRE(paths.folder.Set("{pend.root}/other"));
     CHECK(paths.folder.Get() == std::filesystem::path("/a/data"));
-    CHECK(paths.folder.GetPending() == std::filesystem::path("/a/other"));
+    CHECK(paths.folder.GetPendingValue() == std::filesystem::path("/a/other"));
   });
 }

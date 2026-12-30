@@ -73,7 +73,7 @@ class HostStream final : public NodeStream {
 
   [[nodiscard]] Result<void> Flush() override { return file_->Flush(); }
 
-  [[nodiscard]] Result<std::span<const u8>> View() override {
+  [[nodiscard]] Result<std::span<const u8>> GetBytes() override {
     if (!map_) {
       map_ = memory::MappedMemory::Open(file_->GetPath(), memory::MappedMemory::Mode::kRead);
       if (!map_) {
@@ -96,7 +96,7 @@ class HostStream final : public NodeStream {
 HostLayer::HostLayer(std::filesystem::path root, bool writable, bool hides_bookkeeping)
     : root_(std::move(root)), writable_(writable), hides_bookkeeping_(hides_bookkeeping) {}
 
-VolumeStat HostLayer::GetVolume() const {
+VolumeInfo HostLayer::GetVolume() const {
   return {"STFS", 0, 255, kAllocationUnits, kAllocationUnits, 1, kBytesPerSector};
 }
 
@@ -140,7 +140,7 @@ LayerEntry HostLayer::MakeEntry(const HostFileStat& info) const {
   return entry;
 }
 
-Result<LayerEntry> HostLayer::Stat(std::string_view path) {
+Result<LayerEntry> HostLayer::GetEntry(std::string_view path) {
   const std::vector<std::string_view> parts = string::utf8_split_path(path);
   std::optional<HostFileStat> info;
   if (parts.empty()) {

@@ -31,7 +31,7 @@ class VulkanXenosGraphicsDriver : public XenosGraphicsDriverBase {
 
   const VulkanSettings& GetVulkanSettings() const { return vulkan_settings_; }
 
-  bool RequireVulkanSurface() const override { return true; }
+  bool RequiresVulkanSurface() const override { return true; }
 
  protected:
   [[nodiscard]] Result<void> CreateProvider(bool with_presentation) override;

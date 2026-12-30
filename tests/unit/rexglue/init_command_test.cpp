@@ -390,10 +390,10 @@ REX_TEST_CASE("init sets up the library folder it is given", "[rexglue][init]") 
   rex::test::TempFolder root("rexglue_init_library_folder_");
   REQUIRE(RunInit(root.path, false));
   CHECK(ReadText(root.path / "CMakeLists.txt")
-            .find("rexglue_setup_target(demo\n  REQUIRED_MODULES\n") != std::string::npos);
+            .find("rexglue_setup_target(\n  demo\n  REQUIRED_MODULES\n") != std::string::npos);
   REQUIRE(RunInit(root.path, true, "demo", {"--library-folder", "lib"}));
   CHECK(ReadText(root.path / "CMakeLists.txt")
-            .find("rexglue_setup_target(demo\n  LIBRARY_FOLDER lib\n  REQUIRED_MODULES\n") !=
+            .find("rexglue_setup_target(\n  demo\n  LIBRARY_FOLDER lib\n  REQUIRED_MODULES\n") !=
         std::string::npos);
 }
 
@@ -412,13 +412,19 @@ REX_TEST_CASE("init lists the modules of the program", "[rexglue][init]") {
   REQUIRE(RunInit(root.path, false));
   CHECK(ReadText(root.path / "CMakeLists.txt")
             .find("  REQUIRED_MODULES\n"
-                  "    rex::filesystem rex::xam rex::xbdm rex::kernel\n"
-                  "    rex::hid rex::apu rex::ui rex::gpu\n"
-                  "  SUPPORTED_DRIVERS\n"
-                  "    rex::gpu-xenos-d3d12 rex::gpu-xenos-vulkan\n"
-                  "    rex::apu-sdl3 rex::hid-sdl3 rex::ui-sdl3\n"
-                  "  ON_DEMAND_MODULES\n"
-                  "    rex::gpu-xenos-null)\n") != std::string::npos);
+                  "    rex::filesystem\n"
+                  "    rex::xam\n"
+                  "    rex::xbdm\n"
+                  "    rex::kernel\n"
+                  "    rex::hid\n"
+                  "    rex::apu\n"
+                  "    rex::ui\n"
+                  "    rex::gpu\n"
+                  "  SUPPORTED_DRIVERS rex::gpu-xenos-d3d12 rex::gpu-xenos-vulkan rex::apu-sdl3 "
+                  "rex::hid-sdl3\n"
+                  "                    rex::ui-sdl3\n"
+                  "  ON_DEMAND_MODULES rex::gpu-xenos-null\n"
+                  ")\n") != std::string::npos);
 }
 
 REX_TEST_CASE("init writes a main that uses the title app", "[rexglue][init]") {

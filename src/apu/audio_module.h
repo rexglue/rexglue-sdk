@@ -26,7 +26,7 @@ namespace rex::apu {
 class AudioModule final : public Module, public IModuleEvents {
  public:
   REX_MODULE_NAME(rex::modules::kAudio)
-  REX_NEEDS(ISettingsRegistry, ILogger)
+  REX_REQUIRES(ISettingsRegistry, ILogger)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;

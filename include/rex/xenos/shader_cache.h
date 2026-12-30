@@ -90,7 +90,7 @@ struct ShaderCacheEntry {
 [[nodiscard]] Result<u64> GetShaderHash(std::span<const u8> file);
 
 /** The compressed objects of one target of a ShaderCache. */
-struct ShaderBlock {
+struct CompressedShaderObjects {
   /** One zstd frame that holds the objects of all entries, empty for a target not built. */
   std::span<const u8> bytes;
   /** The size of the decoded objects of all entries. */
@@ -181,8 +181,8 @@ class ShaderCache {
    * @param spirv The compressed SPIR-V objects of all entries.
    * @param metal The compressed Metal libraries of all entries.
    */
-  constexpr ShaderCache(std::span<const ShaderCacheEntry> entries, ShaderBlock dxil,
-                        ShaderBlock spirv, ShaderBlock metal = {}) noexcept
+  constexpr ShaderCache(std::span<const ShaderCacheEntry> entries, CompressedShaderObjects dxil,
+                        CompressedShaderObjects spirv, CompressedShaderObjects metal = {}) noexcept
       : entries_(entries), dxil_(dxil), spirv_(spirv), metal_(metal) {}
 
   /** @return The entries sorted by hash. */
@@ -239,13 +239,13 @@ class ShaderCache {
 
  private:
   std::span<const ShaderCacheEntry> entries_;
-  ShaderBlock dxil_;
-  ShaderBlock spirv_;
-  ShaderBlock metal_;
+  CompressedShaderObjects dxil_;
+  CompressedShaderObjects spirv_;
+  CompressedShaderObjects metal_;
 
   /** Decodes a block that holds the objects at their offsets. */
   [[nodiscard]] Result<ShaderObjects> LoadObjects(ShaderObjects::Target target,
-                                                  const ShaderBlock& block) const;
+                                                  const CompressedShaderObjects& block) const;
 };
 
 /** Defined by the file `rexglue shadergen build` generates. */

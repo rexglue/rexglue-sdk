@@ -73,8 +73,8 @@ rex::CLIArgList Args(std::vector<std::string> args = {}) {
   return rex::CLIArgList::Parse(args);
 }
 
-std::string ToolName(const rex::CLIActionHit* hit) {
-  return hit ? std::string(hit->action.name) : std::string();
+std::string ToolName(const rex::CLIActionMatch* match) {
+  return match ? std::string(match->action.name) : std::string();
 }
 
 bool HasDriver() {
@@ -98,7 +98,7 @@ std::vector<std::filesystem::path> LogFiles(const std::filesystem::path& root) {
 
 rex::i32 g_boxes = 0;
 
-void CountBox(rex::MessageType, std::string_view) {
+void CountBox(rex::MessageBoxType, std::string_view) {
   ++g_boxes;
 }
 
@@ -146,7 +146,7 @@ class ToolApp : public rex::test::ObjectApp<rex::app::App> {
 
   [[nodiscard]] rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder.path.string()));
-    REX_TRY_VOID(single_instance.SetText(rex::SettingLayer::kTitle, lock_name));
+    REX_TRY_VOID(instance_lock.SetText(rex::SettingLayer::kTitle, lock_name));
     tool_in_configure = ToolName(FindToolAction());
     title_console_refused =
         !REX_LOGGER().console.SetText(rex::SettingLayer::kTitle, "true").has_value();
@@ -157,8 +157,8 @@ class ToolApp : public rex::test::ObjectApp<rex::app::App> {
     return rex::Ok();
   }
 
-  [[nodiscard]] rex::Result<void> OnAction(const rex::CLIActionHit& hit) override {
-    actions_seen.emplace_back(hit.action.name);
+  [[nodiscard]] rex::Result<void> OnAction(const rex::CLIActionMatch& match) override {
+    actions_seen.emplace_back(match.action.name);
     return rex::Ok();
   }
 
@@ -167,7 +167,7 @@ class ToolApp : public rex::test::ObjectApp<rex::app::App> {
     return rex::Ok();
   }
 
-  [[nodiscard]] rex::Result<rex::i32> OnToolAction(const rex::CLIActionHit& hit) override {
+  [[nodiscard]] rex::Result<rex::i32> OnToolAction(const rex::CLIActionMatch& match) override {
     ++tool_runs;
     tool_in_handler = ToolName(FindToolAction());
     modules_started = GetPhase() == rex::app::AppPhase::kRunning;
@@ -184,7 +184,7 @@ class ToolApp : public rex::test::ObjectApp<rex::app::App> {
     }
     if (fail_tool) {
       return rex::Err<rex::i32>(rex::ErrorCategory::kIO,
-                                std::format("{} could not be written", hit.action.name));
+                                std::format("{} could not be written", match.action.name));
     }
     return code;
   }
@@ -223,7 +223,7 @@ class TitleToolApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
     return root.SetText(rex::SettingLayer::kTitle, folder.path.string());
   }
 
-  [[nodiscard]] rex::Result<rex::i32> OnToolAction(const rex::CLIActionHit&) override {
+  [[nodiscard]] rex::Result<rex::i32> OnToolAction(const rex::CLIActionMatch&) override {
     ++tool_runs;
     driver_found = HasDriver();
     has_window = GetUI().HasWindow();
@@ -251,8 +251,9 @@ class RejectingApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
     return root.SetText(rex::SettingLayer::kTitle, folder.path.string());
   }
 
-  [[nodiscard]] rex::Result<void> OnAction(const rex::CLIActionHit& hit) override {
-    return rex::Err(rex::ErrorCategory::kConfig, std::format("{} needs a value", hit.action.name));
+  [[nodiscard]] rex::Result<void> OnAction(const rex::CLIActionMatch& match) override {
+    return rex::Err(rex::ErrorCategory::kConfig,
+                    std::format("{} needs a value", match.action.name));
   }
 };
 

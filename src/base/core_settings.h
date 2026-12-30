@@ -21,8 +21,8 @@ class ClockSettings final : public SettingOwner {
  public:
   ClockSettings() : SettingOwner("clock") {}
 
-  REX_SETTING(bool, no_scaling, false,
-              "Follows host time and ignores the guest time scalar when true");
+  REX_SETTING(bool, time_scaling, true,
+              "The guest clock runs at the guest time scale. When false, it follows host time");
 };
 
 class PerfSettings final : public SettingOwner {

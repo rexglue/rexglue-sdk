@@ -13,8 +13,8 @@
 #include <chrono>
 #include <memory>
 
-#include <rex/ui/ui_control.h>
 #include <rex/ui/ui_system.h>
+#include <rex/ui/ui_system_impl.h>
 
 #include <rex/logging/log_category.h>
 #include <rex/ui_thread.h>
@@ -47,7 +47,7 @@ class IUIDriver;
 namespace rex::ui {
 
 /** Owns the window, the frame loop and the overlays. The app starts and stops it. */
-class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIThread {
+class UISystem final : public rex::ui::IUISystem, public IUISystemImpl, public IUIThread {
  public:
   UISystem();
   ~UISystem() override;
@@ -70,34 +70,34 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
   ui::Style& GetStyle() override;
   [[nodiscard]] Result<ScopeGuard> AddOverlays(
       std::span<const rex::ui::OverlayConfig> overlays) override;
-  void ShowOverlay(std::string_view name, bool visible) override;
+  void SetOverlayVisible(std::string_view name, bool visible) override;
   void ToggleOverlay(std::string_view name) override;
   [[nodiscard]] Result<ui::IDialog*> GetOverlay(std::string_view name) override;
   bool IsAnyOverlayVisible() const override;
-  bool IsExclusiveInputActive() const override;
+  bool IsTitleInputBlocked() const override;
   [[nodiscard]] ScopeGuard AddDialog(ui::IDialog& dialog) override;
   void AddDialog(std::unique_ptr<ui::IDialog> dialog) override;
   bool HasDialogs() const override;
   void DrawOverlays(IOverlayRenderer& renderer) override;
   void ResetOverlayTextures() override;
-  void ShowMessage(MessageType type, std::string_view heading, std::string_view body) override;
+  void ShowMessage(MessageBoxType type, std::string_view heading, std::string_view body) override;
   [[nodiscard]] Result<u32> ShowChoice(const ui::ChoiceConfig& config) override;
   [[nodiscard]] Result<std::vector<std::filesystem::path>> ShowFileDialog(
       const ui::FileDialogConfig& config) override;
   void ShowPrompt(ui::PromptConfig config, MoveOnlyFunction<void(ui::PromptResult)> done) override;
   void CancelPrompts() override;
-  std::vector<ui::Monitor> GetDisplays() override;
+  std::vector<ui::Monitor> GetMonitors() override;
   std::vector<platform::HostLocale> GetPreferredLocales() override;
 
   [[nodiscard]] Result<void> AttachTitle(const TitleInfo& info,
                                          IAchievementRegistry& achievements) override;
   void DetachTitle() override;
-  void SetTitleStopping(bool stopping) override;
+  void SetTitleUnloading(bool unloading) override;
   void EndFrameLoop() override;
   void SetCloseHandler(MoveOnlyFunction<void()> handler) override;
   void SetResizeHandler(MoveOnlyFunction<void(u32, u32)> handler) override;
-  void SetWindowHandler(MoveOnlyFunction<void(const NativeWindow&)> handler) override;
-  bool ServePosts(std::chrono::milliseconds timeout) override;
+  void SetNativeWindowChangedHandler(MoveOnlyFunction<void(const NativeWindow&)> handler) override;
+  bool RunTasks(std::chrono::milliseconds timeout) override;
 
   /**
    * Starts the system on the calling thread, which becomes the UI thread. Without an input system
@@ -114,7 +114,7 @@ class UISystem final : public rex::ui::IUISystem, public IUIControl, public IUIT
                                    rex::gpu::IGraphicsSystem& graphics, ISettingsRegistry& settings,
                                    ILogger& logger);
 
-  void BeginStop() override;
+  void BeginShutdown() override;
 
   void Stop();
 

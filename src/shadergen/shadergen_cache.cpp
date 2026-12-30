@@ -290,9 +290,12 @@ std::string RenderSource(const ShaderCacheFiles& files) {
   out += "const ShaderCache& GetShaderCache() {\n";
   out += std::format(
       "  static const ShaderCache cache(std::span<const ShaderCacheEntry>(kEntries, {}),\n"
-      "                                 ShaderBlock{{std::span<const u8>(kDXIL, {}), {}}},\n"
-      "                                 ShaderBlock{{std::span<const u8>(kSPIRV, {}), {}}},\n"
-      "                                 ShaderBlock{{std::span<const u8>(kMetal, {}), {}}});\n",
+      "                                 CompressedShaderObjects{{std::span<const u8>(kDXIL, {}), "
+      "{}}},\n"
+      "                                 CompressedShaderObjects{{std::span<const u8>(kSPIRV, {}), "
+      "{}}},\n"
+      "                                 CompressedShaderObjects{{std::span<const u8>(kMetal, {}), "
+      "{}}});\n",
       files.entries.size(), files.dxil.size(), files.dxil_size, files.spirv.size(),
       files.spirv_size, files.metal.size(), files.metal_size);
   out += "  return cache;\n";

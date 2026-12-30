@@ -515,12 +515,12 @@ bool CodegenWriter::Write(bool force, u32 threads) {
 
   for (size_t index = 0; index < buckets.size(); ++index) {
     // Buckets are address ordered, so a call can precede its definition.
-    std::unordered_set<std::string> needed;
+    std::unordered_set<std::string> required;
     for (size_t entry : buckets[index]) {
-      needed.insert(references[entry].begin(), references[entry].end());
+      required.insert(references[entry].begin(), references[entry].end());
     }
 
-    std::vector<std::string> ordered(needed.begin(), needed.end());
+    std::vector<std::string> ordered(required.begin(), required.end());
     std::sort(ordered.begin(), ordered.end());
     Println("#pragma once\n");
     Println("#include \"{}_pch.h\"", project_name);

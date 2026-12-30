@@ -35,7 +35,7 @@ struct REX_API TimerQueueWaitItem {
   using clock = std::chrono::steady_clock;
 
   /**
-   * Creates a wait item. Use QueueTimerOnce or QueueTimerRecurring instead.
+   * Creates a wait item. Use QueueTimerOnce or QueueTimerRepeating instead.
    *
    * @param callback Function called on the dispatch thread.
    * @param parent_queue Queue that owns the item.
@@ -87,7 +87,7 @@ REX_API std::weak_ptr<TimerQueueWaitItem> QueueTimerOnce(std::function<void(void
  * @param interval Repeat interval, 0 for a single run.
  * @return Handle to the queued item, used to Disarm it.
  */
-REX_API std::weak_ptr<TimerQueueWaitItem> QueueTimerRecurring(
+REX_API std::weak_ptr<TimerQueueWaitItem> QueueTimerRepeating(
     std::function<void(void*)> callback, void* userdata, TimerQueueWaitItem::clock::time_point due,
     TimerQueueWaitItem::clock::duration interval);
 
@@ -98,7 +98,7 @@ class HighResolutionTimer {
  public:
   HighResolutionTimer(Key, std::chrono::milliseconds interval, std::function<void()> callback) {
     REX_ASSERT(callback != nullptr);
-    wait_item_ = QueueTimerRecurring([callback = std::move(callback)](void*) { callback(); },
+    wait_item_ = QueueTimerRepeating([callback = std::move(callback)](void*) { callback(); },
                                      nullptr, TimerQueueWaitItem::clock::now(), interval);
   }
 
@@ -123,7 +123,6 @@ class HighResolutionTimer {
  */
 class REX_API Timer : public WaitHandle {
  public:
-  using WindowsClock = rex::WinSystemClock;
   using SteadyClock = std::chrono::steady_clock;
 
   /**
@@ -152,7 +151,7 @@ class REX_API Timer : public WaitHandle {
    *
    * @param opt_callback Function called when the timer fires, may be null.
    */
-  virtual bool SetOnceAt(WindowsClock::time_point due_time,
+  virtual bool SetOnceAt(HostSystemClock::time_point due_time,
                          std::function<void()> opt_callback = nullptr) = 0;
   /**
    * Arms the timer to fire once at a steady clock time.
@@ -174,7 +173,8 @@ class REX_API Timer : public WaitHandle {
    *
    * @param opt_callback Function called each time the timer fires, may be null.
    */
-  virtual bool SetRepeatingAt(WindowsClock::time_point due_time, std::chrono::milliseconds period,
+  virtual bool SetRepeatingAt(HostSystemClock::time_point due_time,
+                              std::chrono::milliseconds period,
                               std::function<void()> opt_callback = nullptr) = 0;
   /**
    * Arms the timer to fire at a steady clock time and then each period.

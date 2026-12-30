@@ -326,7 +326,7 @@ void CompleteReceive(GuestPtrT<XWSAOVERLAPPED> overlapped, GuestPtrT<XSOCKADDR_I
     overlapped->internal_high = static_cast<u32>(result.received);
     StoreFrom(from_ptr, from_len, result);
   }
-  CurrentTitle().overlapped_dispatcher.Publish([&] {
+  CurrentTitle().overlapped_dispatcher.WriteCompletion([&] {
     overlapped->internal.Store(status, std::memory_order_release);
     if (event_handle) {
       if (auto event = CurrentTitle().objects.Get<kernel::IGuestEvent>(event_handle)) {
@@ -480,7 +480,7 @@ u32 NetDll_WSASendTo_entry([[maybe_unused]] u32 caller, u32 socket_handle,
   }
   if (overlapped) {
     overlapped->internal_high = bytes;
-    CurrentTitle().overlapped_dispatcher.Publish([&] {
+    CurrentTitle().overlapped_dispatcher.WriteCompletion([&] {
       overlapped->internal.Store(error, std::memory_order_release);
       if (overlapped->event_handle) {
         SetGuestEvent(overlapped->event_handle);
@@ -510,7 +510,7 @@ u32 NetDll_WSAGetOverlappedResult_entry([[maybe_unused]] u32 caller,
                                         MappedU32 bytes_transferred, u32 wait,
                                         MappedU32 flags_ptr) {
   auto load_status = [&overlapped] {
-    return CurrentTitle().overlapped_dispatcher.Observe(
+    return CurrentTitle().overlapped_dispatcher.ReadCompletion(
         [&] { return overlapped->internal.Load(std::memory_order_acquire); });
   };
   u32 status = load_status();
@@ -691,7 +691,7 @@ u32 NetDll_XNetGetEthernetLinkStatus_entry([[maybe_unused]] u32 caller) {
 u32 NetDll_XNetDnsLookup_entry([[maybe_unused]] u32 caller, [[maybe_unused]] MappedString host,
                                u32 event_handle, MappedU32 pdns) {
   if (pdns) {
-    auto dns_guest = CurrentTitle().heap.SystemHeapAlloc(sizeof(XNDNS));
+    auto dns_guest = CurrentTitle().heap.Alloc(sizeof(XNDNS));
     auto dns = CurrentTitle().membase.TranslateVirtual<XNDNS*>(dns_guest);
     // A non zero status is an error.
     dns->status = 1;
@@ -709,7 +709,7 @@ u32 NetDll_XNetDnsLookup_entry([[maybe_unused]] u32 caller, [[maybe_unused]] Map
 
 u32 NetDll_XNetDnsRelease_entry([[maybe_unused]] u32 caller, GuestPtrT<XNDNS> dns) {
   REX_XAM_REQUIRE_NONNULL(dns);
-  CurrentTitle().heap.SystemHeapFree(dns.GetGuestAddress());
+  CurrentTitle().heap.Free(dns.GetGuestAddress());
   return 0;
 }
 
@@ -717,7 +717,7 @@ u32 NetDll_XNetQosServiceLookup_entry([[maybe_unused]] u32 caller, [[maybe_unuse
                                       u32 event_handle, MappedU32 pqos) {
   // Titles read pqos even after a failure, so always set it.
   if (pqos) {
-    auto qos_guest = CurrentTitle().heap.SystemHeapAlloc(sizeof(XNQOS));
+    auto qos_guest = CurrentTitle().heap.Alloc(sizeof(XNQOS));
     auto qos = CurrentTitle().membase.TranslateVirtual<XNQOS*>(qos_guest);
     qos->count = qos->count_pending = 0;
     *pqos = qos_guest;
@@ -734,7 +734,7 @@ u32 NetDll_XNetQosServiceLookup_entry([[maybe_unused]] u32 caller, [[maybe_unuse
 
 u32 NetDll_XNetQosRelease_entry([[maybe_unused]] u32 caller, GuestPtrT<XNQOS> qos) {
   REX_XAM_REQUIRE_NONNULL(qos);
-  CurrentTitle().heap.SystemHeapFree(qos.GetGuestAddress());
+  CurrentTitle().heap.Free(qos.GetGuestAddress());
   return 0;
 }
 

@@ -17,13 +17,15 @@
 
 namespace rex {
 
-/** Called by rex::UnloadToCore, rex::Stop and rex::Shutdown before they stop modules. */
+/** Called by rex::UnloadNonCoreModules, rex::ShutdownModules and rex::Shutdown before they stop
+ * modules. */
 REX_DECLARE_PRIVATE_INTERFACE(ICoreUnload, 3)
 /**
- * Runs on the thread that called rex::UnloadToCore, rex::Stop or rex::Shutdown, before any module
- * stops.
+ * Runs on the thread that called rex::UnloadNonCoreModules, rex::ShutdownModules or rex::Shutdown,
+ * before any module stops.
  *
- * @param reload True for rex::UnloadToCore, false for rex::Stop and rex::Shutdown.
+ * @param reload True for rex::UnloadNonCoreModules, false for rex::ShutdownModules and
+ * rex::Shutdown.
  */
   virtual void OnModulesStop(bool reload) = 0;
 

@@ -58,7 +58,7 @@ bool IsDebuggerAttached() {
 #endif
 }
 
-void Break() {
+void BreakIntoDebugger() {
   static std::once_flag flag;
   std::call_once(flag, []() { std::signal(SIGTRAP, [](int) { std::signal(SIGTRAP, SIG_DFL); }); });
   std::raise(SIGTRAP);

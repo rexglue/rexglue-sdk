@@ -86,7 +86,7 @@ class CountingAudio final : public rex::Module, public rex::apu::IAudioDriver {
   REX_MODULE_NAME(rex::ModuleName("rexapu-count"))
   REX_SERVES(rex::apu::IAudioDriver)
 
-  rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFill) override {
+  rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFillCallback) override {
     const rex::u32 channels = g_counts.audio_channels.load();
     return channels ? channels : wanted;
   }

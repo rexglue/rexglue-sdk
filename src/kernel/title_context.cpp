@@ -246,7 +246,7 @@ Result<ScopeGuard> TitleContext::StartHostThread(std::string_view name,
                                                          return 0;
                                                        });
   thread->SetName(name);
-  auto launched = runtime_.GetThreadRegistry().Launch(std::move(thread));
+  auto launched = runtime_.GetThreadRegistry().StartKernelThread(std::move(thread));
   if (!launched) {
     return std::unexpected(launched.error());
   }

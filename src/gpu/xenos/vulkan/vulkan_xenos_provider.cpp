@@ -26,10 +26,10 @@ class VulkanXenosProvider final : public Module {
  public:
   REX_MODULE_NAME(rex::modules::kGraphicsXenosVulkan)
   REX_SERVES_FROM(*driver_, ::rex::gpu::IGraphicsDriver)
-  REX_NEEDS(IGraphicsSystem, ISettingsRegistry)
+  REX_REQUIRES(IGraphicsSystem, ISettingsRegistry)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override {
-    rex::memory::SetTagName(rex::gpu::kGPU, "GPU");
+    rex::memory::SetTagName(rex::gpu::kGPUMemoryTag, "GPU");
     rex::gpu::RegisterXenosCounters();
     factory_ = &factory;
     auto driver = std::make_unique<VulkanXenosGraphicsDriver>();

@@ -60,7 +60,7 @@ constexpr u8 kMaxSuspendCount = 0x7F;
 /** Frees a KAPC from the kernel pool, or from the system heap for an APC that EnqueueAPC made. */
 void FreeAPC(GuestAddressSpace* memory, u32 address) {
   if (!memory->GetPool().Free(address)) {
-    memory->SystemHeapFree(address);
+    memory->Free(address);
   }
 }
 
@@ -108,9 +108,9 @@ KernelThread::~KernelThread() {
   }
   thread_.reset();
 
-  StateOf(*runtime_).GetAddressSpace()->SystemHeapFree(scratch_address_);
+  StateOf(*runtime_).GetAddressSpace()->Free(scratch_address_);
   FreeStack();
-  StateOf(*runtime_).GetAddressSpace()->SystemHeapFree(pcr_address_);
+  StateOf(*runtime_).GetAddressSpace()->Free(pcr_address_);
   FreeObjectBlock(GetAddressSpace(), guest_object_ptr_);
 }
 
@@ -133,11 +133,11 @@ KernelThread* GetBoundCurrentThread() {
 
 }  // namespace
 
-bool KernelThread::IsInThread() {
+bool KernelThread::IsCallingThread() {
   return GetBoundCurrentThread() != nullptr;
 }
 
-bool KernelThread::IsInThread(const KernelThread* other) {
+bool KernelThread::IsCallingThread(const KernelThread* other) {
   return GetBoundCurrentThread() == other;
 }
 
@@ -149,7 +149,7 @@ KernelThread* KernelThread::GetCallingThread() {
   return thread;
 }
 
-void KernelThread::CheckStop() {
+void KernelThread::ThrowIfStopRequested() {
   KernelThread* self = GetBoundCurrentThread();
   if (!self || self->exiting_ || !self->IsRunning()) {
     return;
@@ -200,12 +200,12 @@ void KernelThread::SleepFor(std::chrono::microseconds duration) {
     return;
   }
   const auto deadline = std::chrono::steady_clock::now() + duration;
-  CheckStop();
+  ThrowIfStopRequested();
   for (auto left = duration; left.count() > 0;
        left = std::chrono::duration_cast<std::chrono::microseconds>(
            deadline - std::chrono::steady_clock::now())) {
     (void)rex::platform::AlertableSleep(left);
-    CheckStop();
+    ThrowIfStopRequested();
   }
 }
 
@@ -311,7 +311,7 @@ void KernelThread::InitializeGuestObject() {
   kthread->msr_mask = 0xFDFFD7FF;
   // current_cpu is set by SetActiveCPU.
   kthread->stack_alloc_base = stack_base_;
-  kthread->create_time = Clock::QueryGuestSystemTime();
+  kthread->create_time = Clock::GetGuestSystemTime();
 
   kernel::InitializeListHead(&kthread->timer_list, GetAddressSpace());
 
@@ -382,7 +382,7 @@ X_STATUS KernelThread::Create() {
   stack_base_ = stack->base;
 
   scratch_size_ = 4 * 16;
-  scratch_address_ = GetAddressSpace()->SystemHeapAlloc(scratch_size_);
+  scratch_address_ = GetAddressSpace()->Alloc(scratch_size_);
 
   tls_static_address_ = stack_base_;
   tls_dynamic_address_ = stack_base_ + data_size;
@@ -395,7 +395,7 @@ X_STATUS KernelThread::Create() {
 
   // The console has no per thread PCR, its KPCR is per processor, so no pool or budget count
   // matches this block.
-  pcr_address_ = GetAddressSpace()->SystemHeapAlloc(0x2D8);
+  pcr_address_ = GetAddressSpace()->Alloc(0x2D8);
   if (!pcr_address_) {
     REXSYS_WARN("Unable to allocate thread state block");
     return X_STATUS_NO_MEMORY;
@@ -558,10 +558,10 @@ void KernelThread::WriteExitState(u32 exit_code) {
   auto* thread = GetGuestObject<X_KTHREAD>();
   thread->terminated = 1;
   thread->thread_state = kKThreadStateTerminated;
-  if (IsInThread(this)) {
+  if (IsCallingThread(this)) {
     StoreKernelTime();
   }
-  thread->exit_time = Clock::QueryGuestSystemTime();
+  thread->exit_time = Clock::GetGuestSystemTime();
   thread->exit_status = exit_code;
   thread->header.signal_state = 1;
   const u32 process_address = thread->process;
@@ -623,7 +623,7 @@ void KernelThread::ReleaseSelf() {
   }
   ThreadRegistry* registry = registry_;
   running_ = false;
-  if (IsInThread(this)) {
+  if (IsCallingThread(this)) {
     current_thread_tls = nullptr;
   }
   registry->MarkExited(*this);
@@ -631,7 +631,7 @@ void KernelThread::ReleaseSelf() {
 }
 
 void KernelThread::ReleaseReference() {
-  log::NoThrow(log::system, [this] {
+  log::RunAndLogExceptions(log::system, [this] {
     IObjectTable& table = runtime_->GetObjectTable();
     ObjectPin self = table.GetByAddress(guest_object_ptr_);
     if (!self) {
@@ -650,7 +650,7 @@ int KernelThread::Execute() {
              GetName(), thread_->GetSystemID());
 
   thread_state_->GetContext()->fpscr.InitHost();
-  CheckStop();
+  ThrowIfStopRequested();
 
   if (host_fn_) {
     return host_fn_();
@@ -735,7 +735,7 @@ void KernelThread::LeaveCriticalRegion() {
 }
 
 void KernelThread::EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, u32 arg2) {
-  u32 apc_ptr = GetAddressSpace()->SystemHeapAlloc(XAPC::kSize);
+  u32 apc_ptr = GetAddressSpace()->Alloc(XAPC::kSize);
   if (!apc_ptr) {
     REXSYS_WARN("EnqueueAPC: allocation failed (thid={}, normal={:08X})", thread_id_,
                 normal_routine);
@@ -753,7 +753,7 @@ void KernelThread::EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, 
   PPCContext* queue_ctx = caller->GetContext();
 
   if (!kernel::xboxkrnl::KeInsertQueueApc(*GetAddressSpace(), apc, arg1, arg2, 0, queue_ctx)) {
-    GetAddressSpace()->SystemHeapFree(apc_ptr);
+    GetAddressSpace()->Free(apc_ptr);
     REXSYS_ERROR(
         "EnqueueAPC: queue rejected (thid={}, normal={:08X}, ctx={:08X}, arg1={:08X}, "
         "arg2={:08X})",
@@ -803,7 +803,7 @@ void KernelThread::DeliverAPCs() {
   while (!user_apc_queue.empty(mem) && kthread->apc_disable_count == 0) {
     REX_PERF_INC("apc_queue_depth");
     XAPC* apc = user_apc_queue.HeadObject(mem);
-    u32 apc_ptr = mem->HostToGuestVirtual(apc);
+    u32 apc_ptr = mem->HostToGuestAddress(apc);
 
     kernel::RemoveEntryList(&apc->list_entry, mem);
     apc->enqueued = 0;
@@ -867,8 +867,8 @@ void KernelThread::RundownAPCs() {
 
     while (!apc_queue.empty(mem)) {
       XAPC* apc = apc_queue.HeadObject(mem);
-      u32 apc_ptr = mem->HostToGuestVirtual(apc);
-      bool needs_freeing = apc->kernel_routine == XAPC::kDummyKernelRoutine;
+      u32 apc_ptr = mem->HostToGuestAddress(apc);
+      bool requires_freeing = apc->kernel_routine == XAPC::kDummyKernelRoutine;
 
       kernel::RemoveEntryList(&apc->list_entry, mem);
       apc->enqueued = 0;
@@ -888,7 +888,7 @@ void KernelThread::RundownAPCs() {
         }
       }
 
-      if (needs_freeing) {
+      if (requires_freeing) {
         FreeAPC(mem, apc_ptr);
       }
 
@@ -1028,7 +1028,7 @@ X_STATUS KernelThread::Resume(u32* out_suspend_count) {
 }
 
 X_STATUS KernelThread::Suspend(u32* out_suspend_count) {
-  if (IsInThread(this)) {
+  if (IsCallingThread(this)) {
     return SelfSuspend(out_suspend_count);
   }
   auto guest_thread = GetGuestObject<X_KTHREAD>();
@@ -1054,7 +1054,7 @@ X_STATUS KernelThread::Suspend(u32* out_suspend_count) {
 }
 
 X_STATUS KernelThread::SelfSuspend(u32* out_suspend_count) {
-  CheckStop();
+  ThrowIfStopRequested();
   auto guest_thread = GetGuestObject<X_KTHREAD>();
   {
     std::unique_lock lock(suspend_wait_->mutex);
@@ -1071,7 +1071,7 @@ X_STATUS KernelThread::SelfSuspend(u32* out_suspend_count) {
     }
     WaitForResume(lock);
   }
-  CheckStop();
+  ThrowIfStopRequested();
   return X_STATUS_SUCCESS;
 }
 
@@ -1105,12 +1105,12 @@ void SetDelayObserverForTest(DelayObserver observer) {
 X_STATUS KernelThread::Delay([[maybe_unused]] u32 processor_mode, u32 alertable,
                              u64 interval) const {
   const auto duration = DelayFromTicks(static_cast<i64>(interval));
-  CheckStop();
+  ThrowIfStopRequested();
   WriteKernelTime();
   if (alertable) {
     ObserveDelay(duration, true);
     auto result = rex::platform::AlertableSleep(duration);
-    CheckStop();
+    ThrowIfStopRequested();
     switch (result) {
       default:
       case rex::platform::SleepResult::kSuccess:
@@ -1125,14 +1125,14 @@ X_STATUS KernelThread::Delay([[maybe_unused]] u32 processor_mode, u32 alertable,
       if (priority_ < 0) {
         rex::platform::SleepFor(std::chrono::microseconds(100));
       } else {
-        rex::platform::MaybeYield();
+        rex::platform::YieldWithBarrier();
       }
     } else {
-      rex::platform::MaybeYield();
+      rex::platform::YieldWithBarrier();
       ObserveDelay(duration, false);
       SleepFor(duration);
     }
-    CheckStop();
+    ThrowIfStopRequested();
   }
 
   return X_STATUS_SUCCESS;

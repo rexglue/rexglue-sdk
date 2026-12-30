@@ -43,7 +43,7 @@ const XAMSettings& GetXAMSettings();
 class XAMModule final : public Module {
  public:
   REX_MODULE_NAME(rex::modules::kXAM)
-  REX_NEEDS(ISettingsRegistry, ILogger)
+  REX_REQUIRES(ISettingsRegistry, ILogger)
 
   std::span<const InterfaceType> GetServedInterfaces() const override;
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;

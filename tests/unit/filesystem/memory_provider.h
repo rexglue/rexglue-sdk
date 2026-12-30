@@ -100,30 +100,30 @@ class MemoryProvider final : public IFileSystemProvider {
     return opened_paths_;
   }
 
-  [[nodiscard]] Result<FileStat> Stat(std::string_view path) override {
+  [[nodiscard]] Result<FileInfo> GetFileInfo(std::string_view path) override {
     std::lock_guard lock(mutex_);
     ++stats;
     if (path.empty()) {
-      FileStat root;
+      FileInfo root;
       root.attributes = FileAttributes::kDirectory;
       return root;
     }
     const auto it = entries_.find(Key(path));
     if (it == entries_.end()) {
-      return Err<FileStat>(
+      return Err<FileInfo>(
           BuildError(FileSystemError::kNotFound, "the memory provider has no such path"));
     }
     return Describe(it->second);
   }
 
-  [[nodiscard]] Result<std::vector<FileStat>> List(std::string_view path) override {
+  [[nodiscard]] Result<std::vector<FileInfo>> List(std::string_view path) override {
     std::lock_guard lock(mutex_);
-    std::vector<FileStat> result;
+    std::vector<FileInfo> result;
     const std::string prefix = path.empty() ? std::string() : Key(path) + "\\";
     if (!path.empty()) {
       const auto folder = entries_.find(Key(path));
       if (folder == entries_.end() || !folder->second.directory) {
-        return Err<std::vector<FileStat>>(
+        return Err<std::vector<FileInfo>>(
             BuildError(FileSystemError::kNotFound, "the memory provider has no such folder"));
       }
     }
@@ -134,7 +134,7 @@ class MemoryProvider final : public IFileSystemProvider {
       }
     }
     for (const std::string& name : extra_names_) {
-      FileStat info;
+      FileInfo info;
       info.name = name;
       info.attributes = FileAttributes::kNormal;
       result.push_back(info);
@@ -219,8 +219,8 @@ class MemoryProvider final : public IFileSystemProvider {
     return key;
   }
 
-  static FileStat Describe(const Entry& entry) {
-    FileStat info;
+  static FileInfo Describe(const Entry& entry) {
+    FileInfo info;
     info.name = entry.name;
     info.attributes = entry.directory ? FileAttributes::kDirectory : FileAttributes::kNormal;
     info.size = entry.bytes ? entry.bytes->size() : 0;

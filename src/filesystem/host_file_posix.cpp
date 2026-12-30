@@ -22,8 +22,8 @@ namespace rex::filesystem {
 namespace {
 
 u64 ToFileTime(time_t seconds) {
-  return WinSystemClock::ToFileTime(
-      WinSystemClock::from_sys(std::chrono::sys_seconds{std::chrono::seconds{seconds}}));
+  return HostSystemClock::ToFileTime(
+      HostSystemClock::from_sys(std::chrono::sys_seconds{std::chrono::seconds{seconds}}));
 }
 
 HostFileStat FromStat(std::filesystem::path name, const struct stat& st) {

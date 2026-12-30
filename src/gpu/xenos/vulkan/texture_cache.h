@@ -106,13 +106,14 @@ class VulkanTextureCache final : public TextureCache {
    * @param format_out Receives the texture format.
    * @param width_unscaled_out Receives the unscaled width when not null.
    * @param height_unscaled_out Receives the unscaled height when not null.
-   * @param swap_source_needs_rb_swap_out Receives whether red and blue are swapped, when not null.
+   * @param swap_source_requires_rb_swap_out Receives whether red and blue are swapped, when not
+   * null.
    */
   VkImageView RequestSwapTexture(u32& width_scaled_out, u32& height_scaled_out,
                                  xenos::TextureFormat& format_out,
                                  u32* width_unscaled_out = nullptr,
                                  u32* height_unscaled_out = nullptr,
-                                 bool* swap_source_needs_rb_swap_out = nullptr);
+                                 bool* swap_source_requires_rb_swap_out = nullptr);
 
   bool GetScaledResolveRange(u32 start_unscaled, u32 length_unscaled,
                              u32 length_scaled_alignment_log2, u64& start_scaled_out,

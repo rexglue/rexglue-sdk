@@ -481,7 +481,7 @@ std::vector<u32> PositionUcode() {
 std::vector<u32> KillPixelUcode() {
   namespace detail = rex::test::ucode_corpus_detail;
   return detail::AssembleExecs(
-      {detail::Alu(rex::xenos::ucode::AluVectorOpcode::kKillEq, 1, false, 0b0000, {0, true},
+      {detail::ALU(rex::xenos::ucode::ALUVectorOpcode::kKillEq, 1, false, 0b0000, {0, true},
                    {0, true}, {0, true}),
        detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 0)});
 }

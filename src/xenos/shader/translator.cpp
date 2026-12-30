@@ -378,7 +378,7 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
         GatherTextureFetchInformation(op.GetTextureFetch(), unique_texture_bindings, ucode_disasm);
       }
     } else {
-      auto& op = *reinterpret_cast<const AluInstruction*>(op_ptr);
+      auto& op = *reinterpret_cast<const ALUInstruction*>(op_ptr);
       GatherALUInstructionInformation(op, instr.dword_index, ucode_disasm);
     }
   }
@@ -495,23 +495,23 @@ void Shader::GatherTextureFetchInformation(const TextureFetchInstruction& op,
  * @param exec_cf_index Control flow index of the containing exec.
  * @param ucode_disasm Buffer receiving the disassembly, or null to skip the disassembly.
  */
-void Shader::GatherALUInstructionInformation(const AluInstruction& op, u32 exec_cf_index,
+void Shader::GatherALUInstructionInformation(const ALUInstruction& op, u32 exec_cf_index,
                                              string::StringBuffer* ucode_disasm) {
   ParsedALUInstruction instr;
-  ParseAluInstruction(op, GetType(), instr);
+  ParseALUInstruction(op, GetType(), instr);
   if (ucode_disasm) {
     instr.Disassemble(ucode_disasm);
   }
   instr.AddFirstWriteComponents();
 
   kills_pixels_ = kills_pixels_ ||
-                  (xenos::ucode::GetAluVectorOpcodeTraits(op.GetVectorOpcode()).changed_state &
-                   xenos::ucode::kAluOpChangedStatePixelKill) ||
-                  (xenos::ucode::GetAluScalarOpcodeTraits(op.GetScalarOpcode()).changed_state &
-                   xenos::ucode::kAluOpChangedStatePixelKill);
+                  (xenos::ucode::GetALUVectorOpcodeTraits(op.GetVectorOpcode()).changed_state &
+                   xenos::ucode::kALUOpChangedStatePixelKill) ||
+                  (xenos::ucode::GetALUScalarOpcodeTraits(op.GetScalarOpcode()).changed_state &
+                   xenos::ucode::kALUOpChangedStatePixelKill);
 
-  GatherAluResultInformation(instr.vector_and_constant_result, exec_cf_index);
-  GatherAluResultInformation(instr.scalar_result, exec_cf_index);
+  GatherALUResultInformation(instr.vector_and_constant_result, exec_cf_index);
+  GatherALUResultInformation(instr.scalar_result, exec_cf_index);
   for (size_t i = 0; i < instr.vector_operand_count; ++i) {
     GatherOperandInformation(instr.vector_operands[i]);
   }
@@ -599,7 +599,7 @@ void Shader::GatherFetchResultInformation(const InstructionResult& result) {
   }
 }
 
-void Shader::GatherAluResultInformation(const InstructionResult& result, u32 exec_cf_index) {
+void Shader::GatherALUResultInformation(const InstructionResult& result, u32 exec_cf_index) {
   u32 used_write_mask = result.GetUsedWriteMask();
   if (!used_write_mask) {
     return;
@@ -952,9 +952,9 @@ void ShaderTranslator::TranslateExecInstructions(const ParsedExecInstruction& in
         }
       }
     } else {
-      auto& op = *reinterpret_cast<const AluInstruction*>(op_ptr);
+      auto& op = *reinterpret_cast<const ALUInstruction*>(op_ptr);
       ParsedALUInstruction alu_instr;
-      ParseAluInstruction(op, GetCurrentShader().GetType(), alu_instr);
+      ParseALUInstruction(op, GetCurrentShader().GetType(), alu_instr);
       alu_instr.AddFirstWriteComponents();
       ProcessALUInstruction(alu_instr, em_potentially_written_before);
       if (alu_instr.vector_and_constant_result.storage_target ==
@@ -1026,7 +1026,7 @@ bool ParseVertexFetchInstruction(const VertexFetchInstruction& op,
 
   ParseFetchInstructionResult(op.GetDest(), op.GetDestSwizzle(), op.IsDestRelative(), instr.result);
 
-  instr.attributes.data_format = xenos::GetVertexFormatReadAs(op.GetDataFormat());
+  instr.attributes.data_format = xenos::GetFetchedVertexFormat(op.GetDataFormat());
   instr.attributes.has_data_format = op.GetDataFormat() != xenos::VertexFormat::kUndefined;
   // The packed formats with 3 components repeat X in W. Other components that a format lacks are
   // not written.
@@ -1216,15 +1216,15 @@ u32 ParsedTextureFetchInstruction::GetNonZeroResultComponents() const {
   return result.GetUsedResultComponents() & components;
 }
 
-static void ParseAluInstructionOperand(const AluInstruction& op, u32 i, u32 swizzle_component_count,
+static void ParseALUInstructionOperand(const ALUInstruction& op, u32 i, u32 swizzle_component_count,
                                        InstructionOperand& out_op) {
   out_op.is_negated = op.IsSrcNegated(i);
   u32 reg = op.GetSrcReg(i);
   if (op.IsSrcTemp(i)) {
     out_op.storage_source = InstructionStorageSource::kRegister;
-    out_op.storage_index = AluInstruction::GetSrcTempReg(reg);
-    out_op.is_absolute_value = AluInstruction::IsSrcTempValueAbsolute(reg);
-    out_op.storage_addressing_mode = AluInstruction::IsSrcTempRelative(reg)
+    out_op.storage_index = ALUInstruction::GetSrcTempReg(reg);
+    out_op.is_absolute_value = ALUInstruction::IsSrcTempValueAbsolute(reg);
+    out_op.storage_addressing_mode = ALUInstruction::IsSrcTempRelative(reg)
                                          ? InstructionStorageAddressingMode::kLoopRelative
                                          : InstructionStorageAddressingMode::kAbsolute;
   } else {
@@ -1267,7 +1267,7 @@ static void ParseAluInstructionOperand(const AluInstruction& op, u32 i, u32 swiz
  * the XNA assembler forces o0 or oC0 when the total write mask is empty.
  */
 bool ParsedALUInstruction::IsVectorOpDefaultNop() const {
-  if (vector_opcode != xenos::ucode::AluVectorOpcode::kMax ||
+  if (vector_opcode != xenos::ucode::ALUVectorOpcode::kMax ||
       vector_and_constant_result.original_write_mask || vector_and_constant_result.is_clamped ||
       vector_operands[0].storage_source != InstructionStorageSource::kRegister ||
       vector_operands[0].storage_index != 0 ||
@@ -1295,7 +1295,7 @@ bool ParsedALUInstruction::IsVectorOpDefaultNop() const {
   return true;
 }
 
-void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type,
+void ParseALUInstruction(const ALUInstruction& op, xenos::ShaderType shader_type,
                          ParsedALUInstruction& instr) {
   instr.is_predicated = op.IsPredicated();
   instr.predicate_condition = op.GetPredicateCondition();
@@ -1339,16 +1339,16 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
     if (storage_target == InstructionStorageTarget::kNone) {
       REX_ASSERT_ALWAYS();
       REXGPU_ERROR(
-          "ShaderTranslator::ParseAluInstruction: Unsupported write to export "
+          "ShaderTranslator::ParseALUInstruction: Unsupported write to export "
           "{}",
           static_cast<u32>(export_register));
     }
   }
 
-  xenos::ucode::AluVectorOpcode vector_opcode = op.GetVectorOpcode();
+  xenos::ucode::ALUVectorOpcode vector_opcode = op.GetVectorOpcode();
   instr.vector_opcode = vector_opcode;
-  const xenos::ucode::AluVectorOpcodeTraits& vector_opcode_info =
-      xenos::ucode::GetAluVectorOpcodeTraits(vector_opcode);
+  const xenos::ucode::ALUVectorOpcodeTraits& vector_opcode_info =
+      xenos::ucode::GetALUVectorOpcodeTraits(vector_opcode);
   instr.vector_opcode_name = vector_opcode_info.name;
 
   instr.vector_and_constant_result.storage_target = storage_target;
@@ -1381,13 +1381,13 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
   instr.vector_operand_count = vector_opcode_info.GetOperandCount();
   for (u32 i = 0; i < instr.vector_operand_count; ++i) {
     InstructionOperand& vector_operand = instr.vector_operands[i];
-    ParseAluInstructionOperand(op, i + 1, 4, vector_operand);
+    ParseALUInstructionOperand(op, i + 1, 4, vector_operand);
   }
 
-  xenos::ucode::AluScalarOpcode scalar_opcode = op.GetScalarOpcode();
+  xenos::ucode::ALUScalarOpcode scalar_opcode = op.GetScalarOpcode();
   instr.scalar_opcode = scalar_opcode;
-  const xenos::ucode::AluScalarOpcodeTraits& scalar_opcode_info =
-      xenos::ucode::GetAluScalarOpcodeTraits(scalar_opcode);
+  const xenos::ucode::ALUScalarOpcodeTraits& scalar_opcode_info =
+      xenos::ucode::GetALUScalarOpcodeTraits(scalar_opcode);
   instr.scalar_opcode_name = scalar_opcode_info.name;
 
   instr.scalar_result.storage_target = storage_target;
@@ -1409,7 +1409,7 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
   instr.scalar_operand_count = scalar_opcode_info.operand_count;
   if (instr.scalar_operand_count) {
     if (instr.scalar_operand_count == 1) {
-      ParseAluInstructionOperand(op, 3, scalar_opcode_info.single_operand_is_two_component ? 2 : 1,
+      ParseALUInstructionOperand(op, 3, scalar_opcode_info.single_operand_is_two_component ? 2 : 1,
                                  instr.scalar_operands[0]);
     } else {
       bool src3_negate = op.IsSrcNegated(3);
@@ -1448,7 +1448,7 @@ void ParseAluInstruction(const AluInstruction& op, xenos::ShaderType shader_type
 }
 
 bool ParsedALUInstruction::IsScalarOpDefaultNop() const {
-  if (scalar_opcode != xenos::ucode::AluScalarOpcode::kRetainPrev ||
+  if (scalar_opcode != xenos::ucode::ALUScalarOpcode::kRetainPrev ||
       scalar_result.original_write_mask || scalar_result.is_clamped) {
     return false;
   }
@@ -1472,13 +1472,13 @@ void ParsedALUInstruction::AddFirstWriteComponents() {
 }
 
 bool ParsedALUInstruction::IsNop() const {
-  return scalar_opcode == xenos::ucode::AluScalarOpcode::kRetainPrev &&
+  return scalar_opcode == xenos::ucode::ALUScalarOpcode::kRetainPrev &&
          !scalar_result.GetUsedWriteMask() && !vector_and_constant_result.GetUsedWriteMask() &&
-         !xenos::ucode::GetAluVectorOpcodeTraits(vector_opcode).changed_state;
+         !xenos::ucode::GetALUVectorOpcodeTraits(vector_opcode).changed_state;
 }
 
-bool ParsedALUInstruction::ScalarNeedsPreviousAddressRegister() const {
-  return vector_opcode == xenos::ucode::AluVectorOpcode::kMaxA &&
+bool ParsedALUInstruction::ScalarRequiresPreviousAddressRegister() const {
+  return vector_opcode == xenos::ucode::ALUVectorOpcode::kMaxA &&
          std::ranges::any_of(std::span(scalar_operands).first(scalar_operand_count),
                              [](const InstructionOperand& operand) {
                                return operand.storage_addressing_mode ==
@@ -1487,9 +1487,9 @@ bool ParsedALUInstruction::ScalarNeedsPreviousAddressRegister() const {
 }
 
 bool ParsedALUInstruction::BothOperationsWritePredicate() const {
-  return (xenos::ucode::GetAluVectorOpcodeTraits(vector_opcode).changed_state &
-          xenos::ucode::GetAluScalarOpcodeTraits(scalar_opcode).changed_state &
-          xenos::ucode::kAluOpChangedStatePredicate) != 0;
+  return (xenos::ucode::GetALUVectorOpcodeTraits(vector_opcode).changed_state &
+          xenos::ucode::GetALUScalarOpcodeTraits(scalar_opcode).changed_state &
+          xenos::ucode::kALUOpChangedStatePredicate) != 0;
 }
 
 void ParsedALUInstruction::SelectScalarOperands(xenos::ShaderType shader_type) {
@@ -1498,7 +1498,7 @@ void ParsedALUInstruction::SelectScalarOperands(xenos::ShaderType shader_type) {
       scalar_operands[0] = scalar_operands[1];
     }
   } else if (scalar_operand_count == 1 && scalar_operands[0].component_count == 2 &&
-             vector_opcode == xenos::ucode::AluVectorOpcode::kMad &&
+             vector_opcode == xenos::ucode::ALUVectorOpcode::kMad &&
              shader_type == xenos::ShaderType::kVertex) {
     // The third operand of mad is source 3 with every slot of its swizzle.
     scalar_operands[0].components[1] = vector_operands[2].components[2];
@@ -1507,7 +1507,7 @@ void ParsedALUInstruction::SelectScalarOperands(xenos::ShaderType shader_type) {
 
 u32 ParsedALUInstruction::GetMemExportStreamConstant() const {
   if (vector_and_constant_result.storage_target == InstructionStorageTarget::kExportAddress &&
-      vector_opcode == xenos::ucode::AluVectorOpcode::kMad &&
+      vector_opcode == xenos::ucode::ALUVectorOpcode::kMad &&
       vector_and_constant_result.GetUsedResultComponents() == 0b1111 &&
       !vector_and_constant_result.is_clamped &&
       vector_operands[2].storage_source == InstructionStorageSource::kConstantFloat &&

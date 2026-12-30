@@ -33,7 +33,7 @@ class ConsoleOverlayDialog : public DialogBase {
   bool OnToggle() override;
 
   /** Takes all title input while the console shows. */
-  bool WantsExclusiveInput() const override { return true; }
+  bool BlocksTitleInput() const override { return true; }
 
   /** Focuses the input. */
   void OnShow() override;

@@ -75,7 +75,7 @@ std::vector<std::string> g_events;
 
 int CountRunningGuestThreads(rex::kernel::TitleRuntime& title) {
   int running = 0;
-  for (rex::kernel::ThreadPin& thread : title.GetThreadRegistry().All()) {
+  for (rex::kernel::ThreadPin& thread : title.GetThreadRegistry().GetAll()) {
     if (thread->IsGuestThread() && thread->IsRunning()) {
       ++running;
     }
@@ -161,8 +161,8 @@ void EntrySwapsTwice(PPCContext& ctx, rex::u8* base) {
   auto& runtime = *REX_RUNTIME();
   rex::test::Caller c(ctx, base, runtime);
   g_swap_thread = std::this_thread::get_id();
-  const rex::u32 front = StateOf(runtime).GetAddressSpace()->SystemHeapAlloc(
-      0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 front =
+      StateOf(runtime).GetAddressSpace()->Alloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
   const rex::u32 buffer = c.Alloc(64 * 4);
   const rex::u32 fetch = c.Alloc(6 * 4);
   const rex::u32 front_pointer = c.Alloc(4);
@@ -227,12 +227,14 @@ class LaunchApp final : public rex::test::ObjectApp<rex::app::App> {
   rex::Result<void> Start() { return Init(rex::CLIArgList::Parse(std::vector<std::string>{})); }
 
   rex::Result<void> AddModule(rex::IModule& module) {
-    rex::IModuleManager* manager = GetControlFactory().Get<rex::IModuleManager>();
+    rex::IModuleManager* manager = GetPrivateInterfaceFactory().Get<rex::IModuleManager>();
     REX_TRY_VOID(manager->Register(module));
     return manager->Load(module.GetName());
   }
 
-  rex::IModuleManager& GetModules() { return *GetControlFactory().Get<rex::IModuleManager>(); }
+  rex::IModuleManager& GetModules() {
+    return *GetPrivateInterfaceFactory().Get<rex::IModuleManager>();
+  }
 
   int Finish() {
     const int code = Shutdown();
@@ -417,7 +419,7 @@ REX_TEST_CASE_METHOD(Fixture, "device change notification sent once", "[kernel][
     auto settles_at = [&self, baseline](int expected_changes) {
       const int expected = baseline + expected_changes;
       REQUIRE(WaitFor([&] {
-        [[maybe_unused]] auto polled = self.GetInput().GetState(0);
+        [[maybe_unused]] auto polled = self.GetInput().ReadPadState(0);
         return rex::test::g_entry.devices_changed == expected;
       }));
       CHECK(rex::test::g_entry.devices_changed == expected);
@@ -506,7 +508,7 @@ REX_TEST_CASE_METHOD(Fixture,
     CHECK_FALSE(state.GetAPU()->IsSilenced());
     const rex::u32 routine = state.GetFunctionDispatcher()->AllocateThunk(&RecordSilenceRoutine, 0);
     REQUIRE(routine != 0);
-    const rex::u32 registration = state.GetAddressSpace()->SystemHeapAlloc(0x10);
+    const rex::u32 registration = state.GetAddressSpace()->Alloc(0x10);
     REQUIRE(registration != 0);
     auto* fields =
         state.GetAddressSpace()->TranslateVirtual<rex::kernel::X_EX_TITLE_TERMINATE_REGISTRATION*>(

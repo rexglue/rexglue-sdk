@@ -718,14 +718,14 @@ inline u32 ScaleDenormal(u32 bits) {
  * @param fast The result of the fast estimate.
  * @return The results with the special lanes replaced.
  */
-template <u32 (*Rule)(u32), bool (*Needs)(u32)>
+template <u32 (*Rule)(u32), bool (*Requires)(u32)>
 inline simde__m128 ReplaceLanes(simde__m128 v, simde__m128 fast) {
   alignas(16) std::array<u32, 4> in;
   alignas(16) std::array<u32, 4> out;
   simde_mm_store_si128(reinterpret_cast<simde__m128i*>(in.data()), simde_mm_castps_si128(v));
   simde_mm_store_si128(reinterpret_cast<simde__m128i*>(out.data()), simde_mm_castps_si128(fast));
   for (u32 lane = 0; lane < 4; ++lane) {
-    if (Needs(in[lane])) {
+    if (Requires(in[lane])) {
       out[lane] = Rule(in[lane]);
     }
   }
@@ -733,7 +733,7 @@ inline simde__m128 ReplaceLanes(simde__m128 v, simde__m128 fast) {
       simde_mm_load_si128(reinterpret_cast<const simde__m128i*>(out.data())));
 }
 
-inline bool ReciprocalNeedsRule(u32 bits) {
+inline bool ReciprocalRequiresRule(u32 bits) {
   const u32 biased = (bits >> 23) & 0xFFu;
   return IsDenormal(bits) || biased == 253 || biased == 254;
 }
@@ -787,7 +787,7 @@ template <bool NonJava>
   if constexpr (NonJava) {
     return fast;
   } else {
-    return detail::ReplaceLanes<detail::ReciprocalRule, detail::ReciprocalNeedsRule>(v, fast);
+    return detail::ReplaceLanes<detail::ReciprocalRule, detail::ReciprocalRequiresRule>(v, fast);
   }
 }
 

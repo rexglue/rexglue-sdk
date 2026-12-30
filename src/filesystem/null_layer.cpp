@@ -64,19 +64,20 @@ NullLayer::NullLayer(const std::vector<std::string>& paths, bool writable) : wri
   }
 }
 
-VolumeStat NullLayer::GetVolume() const {
+VolumeInfo NullLayer::GetVolume() const {
   return {"NullDevice", 0, 40, 0x10, 0x10, 0x80, 0x200};
 }
 
-Result<LayerEntry> NullLayer::Stat(std::string_view path) {
+Result<LayerEntry> NullLayer::GetEntry(std::string_view path) {
   const std::string_view name = string::utf8_strip_leading_slashes(path);
   if (name.empty()) {
     LayerEntry root;
     root.info.attributes = FileAttributes::kDirectory;
     return root;
   }
-  const auto it = std::ranges::find_if(
-      names_, [&](const std::string& entry) { return string::utf8_equal_case(entry, name); });
+  const auto it = std::ranges::find_if(names_, [&](const std::string& entry) {
+    return string::utf8_equal_ignore_case(entry, name);
+  });
   if (it == names_.end()) {
     return Err<LayerEntry>(
         BuildError(FileSystemError::kNotFound, std::format("'{}' is not a null path", path)));
@@ -95,7 +96,7 @@ Result<std::vector<LayerEntry>> NullLayer::List(std::string_view path) {
 }
 
 Result<std::unique_ptr<NodeStream>> NullLayer::Open(std::string_view path, Access access) {
-  REX_TRY(LayerEntry entry, Stat(path));
+  REX_TRY(LayerEntry entry, GetEntry(path));
   (void)entry;
   return std::unique_ptr<NodeStream>(std::make_unique<NullStream>(access));
 }

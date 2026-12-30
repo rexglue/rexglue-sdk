@@ -53,7 +53,8 @@ void RampGain(f32* planar, size_t count, f32 from, f32 to) {
   }
 }
 
-void StreamGuard::Apply(std::span<f32, rex::apu::kAudioFrameSamples> frame, f64 peak_limit) {
+void StreamGuard::Apply(std::span<f32, rex::apu::kAudioFrameSamples> frame,
+                        f64 peak_mute_threshold) {
   f32 peak = 0.0f;
   bool finite = true;
   for (f32 sample : frame) {
@@ -70,7 +71,7 @@ void StreamGuard::Apply(std::span<f32, rex::apu::kAudioFrameSamples> frame, f64 
     applied_ = 0.0f;
     return;
   }
-  if (peak_limit > 0.0 && peak > static_cast<f32>(peak_limit)) {
+  if (peak_mute_threshold > 0.0 && peak > static_cast<f32>(peak_mute_threshold)) {
     if (++over_periods_ >= kPeakPeriods) {
       silenced_ = true;
     }

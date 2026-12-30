@@ -28,7 +28,7 @@ class IFile : public NonCopyable {
  public:
   virtual ~IFile() = default;
 
-  [[nodiscard]] virtual FileStat GetInfo() const = 0;
+  [[nodiscard]] virtual FileInfo GetInfo() const = 0;
 
   /** Reads the node size again from its provider. */
   virtual void Refresh() = 0;
@@ -36,7 +36,7 @@ class IFile : public NonCopyable {
   /** Returns the access the file was opened with, generic bits expanded to data bits. */
   [[nodiscard]] virtual Access GetAccess() const = 0;
 
-  [[nodiscard]] virtual VolumeStat GetVolume() const = 0;
+  [[nodiscard]] virtual VolumeInfo GetVolume() const = 0;
 
   /**
    * Copies bytes of the file.
@@ -82,13 +82,14 @@ class IFile : public NonCopyable {
    * @param pattern The wildcard pattern, empty for every child.
    * @return The walk, or kNotDirectory for a file.
    */
-  [[nodiscard]] virtual Result<std::unique_ptr<IDirectory>> List(std::string_view pattern) = 0;
+  [[nodiscard]] virtual Result<std::unique_ptr<IDirectoryIterator>> List(
+      std::string_view pattern) = 0;
 
   /** Returns the whole file as bytes without a copy, or kUnsupported. */
-  [[nodiscard]] virtual Result<std::span<const u8>> View() = 0;
+  [[nodiscard]] virtual Result<std::span<const u8>> GetBytes() = 0;
 };
 
-struct Opened {
+struct OpenResult {
   std::unique_ptr<IFile> file;
   OpenAction action = OpenAction::kOpened;
 };

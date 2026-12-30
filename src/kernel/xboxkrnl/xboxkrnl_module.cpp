@@ -78,43 +78,43 @@ X_HANDLE CreateXboxkrnlModule(TitleRuntime& runtime) {
   RegisterVideoExports(module, runtime);
 
   for (const u32 ordinal : {0x0059u, 0x0266u}) {
-    const u32 monitor_data = mem->SystemHeapAlloc(4);
+    const u32 monitor_data = mem->Alloc(4);
     *mem->TranslateVirtual<be_u32*>(monitor_data) = 0;
     module.SetVariable(ordinal, monitor_data);
   }
 
   // Titles test bit 5 (0x20) of flags. Bit 27 (debug mode) breaks allocations when set.
-  u32 p_xbox_hardware_info = mem->SystemHeapAlloc(sizeof(X_HARDWARE_INFO));
+  u32 p_xbox_hardware_info = mem->Alloc(sizeof(X_HARDWARE_INFO));
   auto* hardware_info = mem->TranslateVirtual<X_HARDWARE_INFO*>(p_xbox_hardware_info);
   module.SetVariable(0x0156, p_xbox_hardware_info);
   hardware_info->flags = 0x20;
   hardware_info->cpu_count = 0x06;
 
   // All 0xFF satisfies any region check.
-  u32 p_ex_console_game_region = mem->SystemHeapAlloc(4);
+  u32 p_ex_console_game_region = mem->Alloc(4);
   auto lp_ex_console_game_region = mem->TranslateVirtual(p_ex_console_game_region);
   module.SetVariable(0x000C, p_ex_console_game_region);
   memory::store<u32>(lp_ex_console_game_region, 0xFFFFFFFF);
 
   // Titles dereference this to find the XexHeaderBase used by RtlImageXexHeaderField.
-  u32 pp_xex_executable_module_handle = mem->SystemHeapAlloc(4);
+  u32 pp_xex_executable_module_handle = mem->Alloc(4);
   module.SetVariable(0x0193, pp_xex_executable_module_handle);
 
   // The full path of the loaded image including its name.
-  u32 pp_ex_loaded_image_name = mem->SystemHeapAlloc(kExLoadedImageNameSize);
+  u32 pp_ex_loaded_image_name = mem->Alloc(kExLoadedImageNameSize);
   module.SetVariable(0x01AF, pp_ex_loaded_image_name);
 
   const std::string arguments = StateOf(runtime).GetKernelSettings().command_line.Get();
   const std::string command_line = kernel::LoadedCommandLine("default.xex", arguments);
   const u32 command_line_length = kernel::LoadedCommandLineCapacity(arguments);
-  u32 p_ex_loaded_command_line = mem->SystemHeapAlloc(command_line_length);
+  u32 p_ex_loaded_command_line = mem->Alloc(command_line_length);
   auto lp_ex_loaded_command_line = mem->TranslateVirtual(p_ex_loaded_command_line);
   module.SetVariable(0x01AE, p_ex_loaded_command_line);
   std::memset(lp_ex_loaded_command_line, 0, command_line_length);
   std::memcpy(lp_ex_loaded_command_line, command_line.c_str(), command_line.length());
 
   // Titles only compare the version with >=.
-  u32 p_xbox_krnl_version = mem->SystemHeapAlloc(sizeof(X_KERNEL_VERSION));
+  u32 p_xbox_krnl_version = mem->Alloc(sizeof(X_KERNEL_VERSION));
   auto* kernel_version = mem->TranslateVirtual<X_KERNEL_VERSION*>(p_xbox_krnl_version);
   module.SetVariable(0x0158, p_xbox_krnl_version);
   kernel_version->major = 2;
@@ -123,7 +123,7 @@ X_HANDLE CreateXboxkrnlModule(TitleRuntime& runtime) {
   kernel_version->qfe = 0x8000;
 
   // Updated at 1 ms intervals by a system timer.
-  u32 p_ke_time_stamp_bundle = mem->SystemHeapAlloc(sizeof(X_KE_TIMESTAMP_BUNDLE));
+  u32 p_ke_time_stamp_bundle = mem->Alloc(sizeof(X_KE_TIMESTAMP_BUNDLE));
   auto* timestamp_bundle = mem->TranslateVirtual<X_KE_TIMESTAMP_BUNDLE*>(p_ke_time_stamp_bundle);
   module.SetVariable(0x00AD, p_ke_time_stamp_bundle);
   timestamp_bundle->interrupt_time = 0;

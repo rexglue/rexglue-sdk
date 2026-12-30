@@ -102,7 +102,7 @@ void ReplaceResetIndex32To24(u32* dest, const u32* source, u32 count, u32 reset_
          (reinterpret_cast<uintptr_t>(source) & (REXGPU_PRIMITIVE_PROCESSOR_SIMD_SIZE - 1))) {
     --count;
     u32 index = *(source++) & low_bits_mask_guest_endian;
-    *(dest++) = index != reset_index_guest_endian ? xenos::GPUSwap(index, HostSwap) : UINT32_MAX;
+    *(dest++) = index != reset_index_guest_endian ? xenos::SwapEndian(index, HostSwap) : UINT32_MAX;
   }
   if (count >= kSIMDVectorU32Elements) {
     SIMDVectorU32 reset_index_guest_endian_simd = ReplicateU32(reset_index_guest_endian);
@@ -110,10 +110,10 @@ void ReplaceResetIndex32To24(u32* dest, const u32* source, u32 count, u32 reset_
     simde__m128i host_swap_shuffle;
     if constexpr (HostSwap != xenos::Endian::kNone) {
       host_swap_shuffle = simde_mm_set_epi32(
-          static_cast<i32>(xenos::GPUSwap(static_cast<u32>(0x0F0E0D0C), HostSwap)),
-          static_cast<i32>(xenos::GPUSwap(static_cast<u32>(0x0B0A0908), HostSwap)),
-          static_cast<i32>(xenos::GPUSwap(static_cast<u32>(0x07060504), HostSwap)),
-          static_cast<i32>(xenos::GPUSwap(static_cast<u32>(0x03020100), HostSwap)));
+          static_cast<i32>(xenos::SwapEndian(static_cast<u32>(0x0F0E0D0C), HostSwap)),
+          static_cast<i32>(xenos::SwapEndian(static_cast<u32>(0x0B0A0908), HostSwap)),
+          static_cast<i32>(xenos::SwapEndian(static_cast<u32>(0x07060504), HostSwap)),
+          static_cast<i32>(xenos::SwapEndian(static_cast<u32>(0x03020100), HostSwap)));
     }
     while (count >= kSIMDVectorU32Elements) {
       count -= kSIMDVectorU32Elements;
@@ -133,7 +133,7 @@ void ReplaceResetIndex32To24(u32* dest, const u32* source, u32 count, u32 reset_
   }
   while (count--) {
     u32 index = *(source++) & low_bits_mask_guest_endian;
-    *(dest++) = index != reset_index_guest_endian ? xenos::GPUSwap(index, HostSwap) : UINT32_MAX;
+    *(dest++) = index != reset_index_guest_endian ? xenos::SwapEndian(index, HostSwap) : UINT32_MAX;
   }
 }
 

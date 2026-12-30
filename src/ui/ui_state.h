@@ -87,7 +87,7 @@ struct UISystem::State {
   rex::apu::IAudioSystem* audio = nullptr;
   rex::gpu::IGraphicsSystem* graphics = nullptr;
   MoveOnlyFunction<void(u32, u32)> resize_handler;
-  MoveOnlyFunction<void(const NativeWindow&)> window_handler;
+  MoveOnlyFunction<void(const NativeWindow&)> native_window_changed_handler;
   /** The native window the window handler last received, or the one at the window opening. */
   NativeWindow reported_window;
   std::thread::id ui_thread;
@@ -98,7 +98,7 @@ struct UISystem::State {
   std::atomic<bool> focused{false};
   std::atomic<bool> stopping{false};
   /** Set while a title unloads. DrawOverlays builds no frame while set. */
-  std::atomic<bool> title_stopping{false};
+  std::atomic<bool> title_unloading{false};
   std::atomic<bool> stopped{false};
   std::atomic<bool> reset_textures{false};
   std::atomic<bool> quit{false};
@@ -202,7 +202,7 @@ struct UISystem::State {
   bool IsOverlayCapturingInput(bool keyboard) const;
   bool IsHeldByOverlay(const InputEvent& event) const;
   void ApplyPointerMode(PointerMode mode);
-  void UpdateCursorTimeout();
+  void UpdateCursorHideDelay();
   void SyncOverlayBlock();
   void DestroyPrompts() const;
   void CreateImGui();

@@ -467,9 +467,9 @@ inline constexpr bool is_flags_enum<KeyModifiers> = true;
 /** The types of input a binding can name. Mouse buttons are keys with their VirtualKey. */
 enum class InputSourceType : u8 {
   kKey,        /**< A keyboard key or mouse button, code is a VirtualKey. */
-  kMouseWheel, /**< A mouse wheel direction, sign gives the direction. */
+  kMouseWheel, /**< A mouse wheel direction, wheel_direction gives the direction. */
   kPadButton,  /**< A pad button or a stick direction as a button, code is a PadInput. */
-  kPadAxes,    /**< A whole pad stick, code is a PadAxes. */
+  kPadStick,   /**< A whole pad stick, code is a PadStick. */
 };
 
 /** Pad buttons in the order input sources and capture masks number them. */
@@ -501,7 +501,7 @@ enum class PadInput : u8 {
   kCount,
 };
 
-enum class PadAxes : u8 {
+enum class PadStick : u8 {
   kNone,
   kLeft,
   kRight,
@@ -509,14 +509,14 @@ enum class PadAxes : u8 {
 
 struct InputSource {
   InputSourceType type = InputSourceType::kKey;
-  /** A VirtualKey, PadInput or PadAxes by type, 0 for a wheel. */
+  /** A VirtualKey, PadInput or PadStick by type, 0 for a wheel. */
   u16 code = 0;
   /** The modifiers held with a key or wheel input, ignored for pad inputs. */
   KeyModifiers modifiers = KeyModifiers::kNone;
   /** The wheel direction, 1 for up and -1 for down, 0 for other types. */
-  i8 sign = 0;
-  /** The 1 based key half of a stick row this input fills, 0 outside a stick row. */
-  u8 axis_slot = 0;
+  i8 wheel_direction = 0;
+  /** The 1 based key slot of a stick row this input fills, 0 outside a stick row. */
+  u8 axis_key_slot = 0;
 
   /** Compares two sources field by field. */
   constexpr bool operator==(const InputSource& other) const = default;
@@ -525,11 +525,11 @@ struct InputSource {
 /**
  * Compares what two sources read, ignoring the stick row slot.
  *
- * @return True when type, code, modifiers and sign are equal.
+ * @return True when type, code, modifiers and wheel_direction are equal.
  */
 constexpr bool IsSameInput(const InputSource& left, const InputSource& right) {
   return left.type == right.type && left.code == right.code && left.modifiers == right.modifiers &&
-         left.sign == right.sign;
+         left.wheel_direction == right.wheel_direction;
 }
 
 /** Returns the name of a pad button in binding text, or empty for a value outside PadInput. */

@@ -67,7 +67,7 @@ Result<void> Unwind(Error error) {
 }
 
 void UnloadAboveCore() {
-  g_state.group->UnloadToCore([] {
+  g_state.group->UnloadNonCoreModules([] {
     detail::SetAPIFactory(nullptr);
     platform::detail::ShutdownTimerQueue();
   });
@@ -203,12 +203,12 @@ Result<void> StartRun(const Config& config, bool first_run) {
   }
 
   if (GetPerfSettings().profiler.Get()) {
-    platform::Profiler::Startup();
+    platform::Profiler::Init();
   }
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   platform::detail::ResetRunLimit();
   if (const auto csv = GetPerfSettings().counters_csv.Get(); csv != g_state.counters_csv) {
-    platform::SetCSVLogPath(csv);
+    platform::OpenCSVLog(csv);
     g_state.counters_csv = csv;
   }
 #else
@@ -249,7 +249,7 @@ Result<void> Init(const Config& config) {
   return StartRun(config, first_run);
 }
 
-void UnloadToCore() {
+void UnloadNonCoreModules() {
   if (!g_state.live || !g_state.group || g_state.stopped || g_state.unloaded) {
     return;
   }
@@ -258,7 +258,7 @@ void UnloadToCore() {
   GetProcessSettingsControl().Thaw(SettingMode::kInitOnly);
 }
 
-void Stop() {
+void ShutdownModules() {
   if (!g_state.live || !g_state.group || g_state.stopped) {
     return;
   }
@@ -273,7 +273,7 @@ void Shutdown() {
   if (!g_state.live) {
     return;
   }
-  Stop();
+  ShutdownModules();
   platform::Profiler::Shutdown();
   if (g_state.timer_resolution) {
     detail::EndTimerResolution();
@@ -282,7 +282,7 @@ void Shutdown() {
   platform::detail::ShutdownTimerQueue();
   StopModules();
   g_state.alloc_stack_depth_watch.Reset();
-  platform::CloseCSV();
+  platform::CloseCSVLog();
   platform::UninstallCrashReporter();
   for (const std::string& notice : GetProcessSettingsControl().TakeNotices()) {
     REXLOG_WARN("{}", notice);

@@ -63,7 +63,7 @@ std::vector<u32> DepthWritingPixelUcode() {
   namespace detail = rex::test::ucode_corpus_detail;
   using rex::xenos::ucode::ExportRegister;
   return detail::AssembleExecs({detail::Export(std::to_underlying(ExportRegister::kPSColor0), 0),
-                                detail::Alu(rex::xenos::ucode::AluVectorOpcode::kMax,
+                                detail::ALU(rex::xenos::ucode::ALUVectorOpcode::kMax,
                                             std::to_underlying(ExportRegister::kPSDepth), true,
                                             0b0001, {0, true}, {0, true}, {0, true})});
 }

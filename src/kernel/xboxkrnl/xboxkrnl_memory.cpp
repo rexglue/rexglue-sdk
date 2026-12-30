@@ -186,7 +186,7 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
   u32 protect = FromXdkProtectFlags(protect_bits);
   u32 address = 0;
   kernel::BaseHeap* heap;
-  kernel::HeapAllocation prev_alloc_info = {};
+  kernel::HeapRegionInfo prev_alloc_info = {};
   bool was_committed = false;
 
   if (adjusted_base != 0) {
@@ -352,7 +352,7 @@ u32 NtQueryVirtualMemory_entry(u32 base_address,
   }
 
   auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(base_address);
-  kernel::HeapAllocation alloc_info;
+  kernel::HeapRegionInfo alloc_info;
   if (heap == nullptr || !heap->QueryRegionInfo(base_address, &alloc_info)) {
     return X_STATUS_INVALID_PARAMETER;
   }
@@ -651,7 +651,7 @@ void KeUnlockL2_entry() {}
 
 u32 MmCreateKernelStack_entry(u32 stack_size, u32 r4) {
   REX_ASSERT(r4 == 0);
-  auto& runtime = kernel::GetCurrent();
+  auto& runtime = kernel::GetCurrentRuntime();
   const auto* process = StateOf(runtime).GetAddressSpace()->TranslateVirtual<const X_KPROCESS*>(
       StateOf(runtime).GetTitleProcess());
   const u32 size =
@@ -667,7 +667,7 @@ u32 MmDeleteKernelStack_entry(MappedVoid stack_base, MappedVoid stack_end) {
       stack_end.GetGuestAddress() >= base) {
     return X_STATUS_INVALID_PARAMETER;
   }
-  kernel::HeapAllocation info{};
+  kernel::HeapRegionInfo info{};
   if (!memory->LookupHeap(base - 1)->QueryRegionInfo(base - 1, &info) || !info.state ||
       info.allocation_base + info.allocation_size != base ||
       stack_end.GetGuestAddress() < info.allocation_base + kGuestStackPageSize) {
@@ -732,7 +732,7 @@ u32 NtFreeEncryptedMemory_entry([[maybe_unused]] u32 region_type, MappedU32 base
     return X_STATUS_INVALID_PARAMETER;
   }
 
-  kernel::GetCurrentState().GetAddressSpace()->SystemHeapFree(encrypt_address);
+  kernel::GetCurrentState().GetAddressSpace()->Free(encrypt_address);
   return X_STATUS_SUCCESS;
 }
 

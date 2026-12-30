@@ -17,10 +17,10 @@
 namespace rex {
 namespace filesystem {
 
-constexpr memory::FourCCT kXDBFSignatureXDBF = memory::make_fourcc("XDBF");
-constexpr memory::FourCCT kXDBFSignatureXSTC = memory::make_fourcc("XSTC");
-constexpr memory::FourCCT kXDBFSignatureXSTR = memory::make_fourcc("XSTR");
-constexpr memory::FourCCT kXDBFSignatureXACH = memory::make_fourcc("XACH");
+constexpr memory::FourCC kXDBFSignatureXDBF = memory::make_fourcc("XDBF");
+constexpr memory::FourCC kXDBFSignatureXSTC = memory::make_fourcc("XSTC");
+constexpr memory::FourCC kXDBFSignatureXSTR = memory::make_fourcc("XSTR");
+constexpr memory::FourCC kXDBFSignatureXACH = memory::make_fourcc("XACH");
 
 constexpr u64 kXDBFIdTitle = 0x8000;
 constexpr u64 kXDBFIdXSTC = 0x58535443;
@@ -138,7 +138,7 @@ std::vector<XDBFAchievementTableEntry> XDBFTitleData::GetAchievements() const {
   return achievements;
 }
 
-kernel::XLanguage XDBFTitleData::GetSupportedLanguage(kernel::XLanguage language_to_check) const {
+kernel::XLanguage XDBFTitleData::ResolveLanguage(kernel::XLanguage language_to_check) const {
   return GetTitle(language_to_check).empty() ? GetDefaultLanguage() : language_to_check;
 }
 

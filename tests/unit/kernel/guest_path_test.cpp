@@ -13,21 +13,21 @@
 #include <rex/string/path.h>
 
 REX_TEST_CASE("Guest path normalization strips the device prefix", "[kernel][system][path]") {
-  CHECK(rex::string::NormalizeGuestPath("game:\\bin\\somelib.dll") == "bin/somelib.dll");
-  CHECK(rex::string::NormalizeGuestPath("GAME:\\BIN\\SomeLib.DLL") == "bin/somelib.dll");
-  CHECK(rex::string::NormalizeGuestPath("d:\\content\\modules\\test.dll") ==
+  CHECK(rex::string::MakeGuestPathKey("game:\\bin\\somelib.dll") == "bin/somelib.dll");
+  CHECK(rex::string::MakeGuestPathKey("GAME:\\BIN\\SomeLib.DLL") == "bin/somelib.dll");
+  CHECK(rex::string::MakeGuestPathKey("d:\\content\\modules\\test.dll") ==
         "content/modules/test.dll");
 }
 
 REX_TEST_CASE("Guest path normalization keeps a normalized path", "[kernel][system][path]") {
-  CHECK(rex::string::NormalizeGuestPath("bin/somelib.dll") == "bin/somelib.dll");
+  CHECK(rex::string::MakeGuestPathKey("bin/somelib.dll") == "bin/somelib.dll");
 }
 
 REX_TEST_CASE("Guest path normalization turns a backslash into a forward slash",
               "[kernel][system][path]") {
-  CHECK(rex::string::NormalizeGuestPath("data\\libs\\foo.dll") == "data/libs/foo.dll");
+  CHECK(rex::string::MakeGuestPathKey("data\\libs\\foo.dll") == "data/libs/foo.dll");
 }
 
 REX_TEST_CASE("Guest path normalization folds case", "[kernel][system][path]") {
-  CHECK(rex::string::NormalizeGuestPath("BIN/SomeLib.DLL") == "bin/somelib.dll");
+  CHECK(rex::string::MakeGuestPathKey("BIN/SomeLib.DLL") == "bin/somelib.dll");
 }

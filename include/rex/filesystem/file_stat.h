@@ -42,7 +42,7 @@ enum class FileAttributes : u16 {
   kEncrypted = 0x4000,
 };
 
-struct FileStat {
+struct FileInfo {
   std::string name;          /**< Last path component. */
   std::string path;          /**< Path relative to the mount. */
   std::string absolute_path; /**< Mount path joined with path. */
@@ -65,7 +65,7 @@ struct FileTimes {
   std::optional<u64> write;       /**< New last write time in FILETIME ticks. */
 };
 
-struct VolumeStat {
+struct VolumeInfo {
   std::string name;   /**< File system name, such as STFS. */
   u32 attributes = 0; /**< NT filesystem attribute bits. */
   u32 component_name_max_length = 0;

@@ -65,7 +65,7 @@ REX_TEST_CASE("A once timer fires once", "[base][timer_queue]") {
 REX_TEST_CASE("A recurring timer repeats until disarmed", "[base][timer_queue]") {
   QueueReset reset;
   std::atomic<int> calls{0};
-  auto item = rex::platform::QueueTimerRecurring([&](void*) { calls.fetch_add(1); }, nullptr,
+  auto item = rex::platform::QueueTimerRepeating([&](void*) { calls.fetch_add(1); }, nullptr,
                                                  Clock::now() + 5ms, 5ms);
   REQUIRE(WaitFor([&] { return calls.load() >= 3; }));
   auto locked = item.lock();
@@ -103,7 +103,7 @@ REX_TEST_CASE("A recurring timer disarms itself from its callback", "[base][time
   };
   {
     std::lock_guard lock(handle_mutex);
-    handle = rex::platform::QueueTimerRecurring(callback, nullptr, Clock::now() + 50ms, 5ms);
+    handle = rex::platform::QueueTimerRepeating(callback, nullptr, Clock::now() + 50ms, 5ms);
   }
   REQUIRE(WaitFor([&] { return calls.load() >= 2; }));
   REQUIRE(WaitForSentinel(Clock::now() + 30ms));

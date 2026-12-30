@@ -139,8 +139,8 @@ class InputApp final : public rex::test::ObjectApp<rex::app::App> {
   rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
     REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, names_));
-    REX_TRY_VOID(GetInput().GetSettings().shared_pads.SetText(rex::SettingLayer::kTitle,
-                                                              shared_ ? "true" : "false"));
+    REX_TRY_VOID(GetInput().GetSettings().all_pads_as_user_0.SetText(rex::SettingLayer::kTitle,
+                                                                     shared_ ? "true" : "false"));
     return rex::Ok();
   }
 

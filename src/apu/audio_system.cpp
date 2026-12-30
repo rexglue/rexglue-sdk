@@ -119,7 +119,7 @@ void AudioSystem::CloseStream(rex::apu::AudioStreamID stream) {
   slot.on_frame_played = nullptr;
 }
 
-Result<void> AudioSystem::Submit(rex::apu::AudioStreamID stream, rex::apu::AudioFrame frame) {
+Result<void> AudioSystem::SubmitFrame(rex::apu::AudioStreamID stream, rex::apu::AudioFrame frame) {
   const u32 index = static_cast<u32>(stream);
   if (index == 0 || index > kMaxStreams) {
     return Err(ErrorCategory::kNotFound, "unknown audio stream");
@@ -213,7 +213,7 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
       }
     }
 
-    const f64 limit = settings_.peak_limit.Get();
+    const f64 limit = settings_.peak_mute_threshold.Get();
     s.planar.fill(0.0f);
     for (u32 i = 0; i < kMaxStreams; ++i) {
       MixSlot& slot = s.mix_slots[i];
@@ -245,9 +245,9 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
     s.master_applied = master_target;
 
     if (out_channels == rex::apu::kAudioFrameChannels) {
-      const SurroundWeights weights{static_cast<f32>(settings_.center.Get()),
-                                    static_cast<f32>(settings_.surround.Get()),
-                                    static_cast<f32>(settings_.lfe.Get())};
+      const SurroundWeights weights{static_cast<f32>(settings_.center_gain.Get()),
+                                    static_cast<f32>(settings_.surround_gain.Get()),
+                                    static_cast<f32>(settings_.lfe_gain.Get())};
       MixSurround(s.out.data(), s.planar.data(), rex::apu::kAudioChannelSamples, weights,
                   constant_gain);
     } else {
@@ -260,7 +260,7 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
   };
 
   auto make_fill = [this] {
-    return rex::apu::AudioFill([this](std::span<f32> samples, u32 channels) {
+    return rex::apu::AudioFillCallback([this](std::span<f32> samples, u32 channels) {
       State& s = *state_;
       std::lock_guard lock(s.mix_mutex);
       s.pad = false;

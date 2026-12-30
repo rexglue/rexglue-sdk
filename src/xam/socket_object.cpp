@@ -235,9 +235,9 @@ void Join(PendingReceive& receive) {
   }
 }
 
-kernel::X_STATUS Prepare(SocketObject& sock) {
+kernel::X_STATUS SetWaitEvent(SocketObject& sock) {
   sock.event = rex::platform::Event::CreateManualResetEvent(false);
-  if (!sock.event || sock.socket.Prepare(sock.event.get()) != 0) {
+  if (!sock.event || sock.socket.SetWaitEvent(sock.event.get()) != 0) {
     return kernel::X_STATUS_UNSUCCESSFUL;
   }
   return kernel::X_STATUS_SUCCESS;
@@ -270,7 +270,7 @@ kernel::X_STATUS SocketObject::Initialize() {
 
   DisableNagle(*this);
 
-  return Prepare(*this);
+  return SetWaitEvent(*this);
 }
 
 bool SocketObject::Cancel() {
@@ -629,7 +629,7 @@ kernel::X_HANDLE SocketObject::Accept(N_XSOCKADDR* name, int* name_len) {
   accepted->socket = std::move(connection);
   accepted->nonblocking = nonblocking;
   DisableNagle(*accepted);
-  if (kernel::XFAILED(Prepare(*accepted))) {
+  if (kernel::XFAILED(SetWaitEvent(*accepted))) {
     const int error = GetHostError();
     accepted = {};
     kernel::CloseOwned(table, handle);
@@ -789,7 +789,7 @@ int SocketObject::SendTo(u8* buf, u32 buf_len, u32 flags, N_XSOCKADDR_IN* to, u3
 }
 
 void ShutdownSockets(kernel::IObjectTable& table) {
-  for (auto& sock : table.All<SocketObject>()) {
+  for (auto& sock : table.GetAll<SocketObject>()) {
     sock->CancelReceive();
     sock->Shutdown(2);
   }

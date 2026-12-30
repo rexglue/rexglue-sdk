@@ -23,6 +23,6 @@ namespace rex::detail {
  * @param type The icon and severity.
  * @param message The UTF-8 text.
  */
-void ShowNativeMessageBox(MessageType type, std::string_view message);
+void ShowNativeMessageBox(MessageBoxType type, std::string_view message);
 
 }  // namespace rex::detail

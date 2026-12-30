@@ -46,7 +46,7 @@ REX_API std::filesystem::path GetLibraryFolder();
 /**
  * @return Documents on Windows, the XDG data home on Linux and macOS.
  */
-REX_API std::filesystem::path GetUserFolder();
+REX_API std::filesystem::path GetUserDataFolder();
 
 /**
  * Reports whether the application runs from a read only package.
@@ -88,7 +88,7 @@ REX_API std::filesystem::path GetUserFolder();
  * @param stem The name without its extension.
  * @return True for CON, PRN, AUX and NUL, and for COM1 to COM9 and LPT1 to LPT9.
  */
-[[nodiscard]] REX_API bool IsDeviceName(std::string_view stem);
+[[nodiscard]] REX_API bool IsReservedDeviceName(std::string_view stem);
 
 /**
  * Turns a name into a folder name that is safe on every host. Removes control characters and
@@ -105,7 +105,7 @@ REX_API std::filesystem::path GetUserFolder();
 struct HostFileInfo {
   std::string name; /**< The file name in UTF-8, with its extension. */
   u64 size = 0;     /**< Size in bytes, 0 for a folder. */
-  bool directory = false;
+  bool is_directory = false;
 };
 
 /**

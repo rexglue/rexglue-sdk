@@ -60,9 +60,9 @@ class D3D12SharedMemory : public SharedMemory {
    * Marks UAV writes to the buffer by draws or dispatches, so the next UseForWriting issues a
    * UAV barrier ordering overlapping UAV writes and reads.
    */
-  void MarkUAVWritesCommitNeeded() {
+  void MarkUAVWritesCommitRequired() {
     if (buffer_state_ == D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
-      buffer_uav_writes_commit_needed_ = true;
+      buffer_uav_writes_commit_required_ = true;
     }
   }
 
@@ -91,7 +91,7 @@ class D3D12SharedMemory : public SharedMemory {
   D3D12_GPU_VIRTUAL_ADDRESS buffer_gpu_address_ = 0;
   std::vector<ID3D12Heap*> buffer_tiled_heaps_;
   D3D12_RESOURCE_STATES buffer_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
-  bool buffer_uav_writes_commit_needed_ = false;
+  bool buffer_uav_writes_commit_required_ = false;
   void CommitUAVWritesAndTransitionBuffer(D3D12_RESOURCE_STATES new_state);
 
   /** Views in the non shader visible descriptor heap, copied for binding. */

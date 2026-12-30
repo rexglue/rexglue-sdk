@@ -41,7 +41,7 @@ void CopySwapBlock(xenos::Endian endian, void* output, const void* input, size_t
   }
 }
 
-void ConvertTexelCTX1ToR8G8(xenos::Endian endian, void* output, const void* input, size_t length) {
+void ConvertBlockCTX1ToR8G8(xenos::Endian endian, void* output, const void* input, size_t length) {
   union {
     u8 data[8];
     struct {
@@ -75,7 +75,7 @@ void ConvertTexelCTX1ToR8G8(xenos::Endian endian, void* output, const void* inpu
   }
 }
 
-void ConvertTexelDXT3AToDXT3(xenos::Endian endian, void* output, const void* input,
+void ConvertBlockDXT3AToDXT3(xenos::Endian endian, void* output, const void* input,
                              [[maybe_unused]] size_t length) {
   auto output_bytes = static_cast<u8*>(output);
   CopySwapBlock(endian, &output_bytes[0], input, 8);

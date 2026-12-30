@@ -72,7 +72,7 @@ struct FetchRecord {
  */
 inline VertexFetch MakeNamedFetch(u32 format_number, bool is_signed, bool is_integer) {
   VertexFetch fetch;
-  fetch.format = xenos::GetVertexFormatReadAs(static_cast<xenos::VertexFormat>(format_number));
+  fetch.format = xenos::GetFetchedVertexFormat(static_cast<xenos::VertexFormat>(format_number));
   fetch.is_signed = is_signed;
   fetch.is_integer = is_integer;
   fetch.format_number = format_number;

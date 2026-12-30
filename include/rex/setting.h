@@ -304,7 +304,7 @@ class REX_API SettingBase : public NonCopyable {
    *
    * @return Ok, or an error naming the setting and the reason.
    */
-  [[nodiscard]] Result<void> Check(std::string_view text) const;
+  [[nodiscard]] Result<void> ValidateText(std::string_view text) const;
 
   /**
    * Stores a text at a layer.
@@ -426,7 +426,7 @@ class Setting final : public SettingBase {
    * lock. Equal to Get() when no restart is pending. A path comes back with its {scope.name}
    * references resolved, as Get returns it.
    */
-  T GetPending() const;
+  T GetPendingValue() const;
 
   /**
    * Stores a value at the title layer before launch, the runtime layer after.
@@ -810,7 +810,7 @@ T Setting<T>::Get() const {
 }
 
 template <typename T>
-T Setting<T>::GetPending() const {
+T Setting<T>::GetPendingValue() const {
   T pending;
   {
     std::lock_guard lock(mutex_);

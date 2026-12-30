@@ -162,7 +162,7 @@ u32 DrawExtentEstimator::EstimateVertexMaxY(const Shader& vertex_shader) {
           vertex_index = index_buffer_32[i];
         }
         // The Xenos uses 24 bits of the index, as reset_indx is 24 bit.
-        vertex_index = xenos::GPUSwap(vertex_index, index_endian) & 0xFFFFFF;
+        vertex_index = xenos::SwapEndian(vertex_index, index_endian) & 0xFFFFFF;
       } else {
         vertex_index = 0;
       }
@@ -321,7 +321,7 @@ std::optional<DrawExtentEstimator::PixelRectangle> DrawExtentEstimator::Estimate
       const u32 index = index_format == xenos::IndexFormat::kInt16
                             ? static_cast<const u16*>(index_buffer)[i]
                             : static_cast<const u32*>(index_buffer)[i];
-      indices[i] = xenos::GPUSwap(index, index_endian) & 0xFFFFFF;
+      indices[i] = xenos::SwapEndian(index, index_endian) & 0xFFFFFF;
       if (reset_enabled && indices[i] == reset_index) {
         return std::nullopt;
       }

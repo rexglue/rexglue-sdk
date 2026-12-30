@@ -12,10 +12,10 @@ You can change how devices behave with settings, read input in your own code, an
 | Xbox controllers and other XInput devices | The input module `rexhid-xinput` | Windows |
 | Keyboard and mouse | The window. See [Keyboard and Mouse](#keyboard-and-mouse). | All |
 
-The `hid.drivers` setting selects the input modules. The value is the module name without `rexhid-`. To use several modules at the same time, separate the names with commas:
+The [module list](../reference/cmake.md#module-list) of your program contains the input modules that it supports, and the input system uses all of them. To use only some of them, set `hid.drivers` to their names:
 
 ```
-mygame --hid.drivers=sdl3,xinput
+mygame --hid.drivers=rexhid-sdl3,rexhid-xinput
 ```
 
 When two modules find the same gamepad, the input system uses it once, through the module that is listed first. For special controllers, such as guitars and dance pads, the game receives the type of the controller.
@@ -36,7 +36,7 @@ A gamepad gets its user when it connects and keeps it until it disconnects:
 - Every other gamepad gets the lowest free user.
 - A fifth gamepad is not used.
 
-To let every gamepad control user 0, turn on `hid.shared_pads`. When several devices share a user, a button counts as pressed if it is pressed on any of them. For each trigger and stick axis, the larger movement counts.
+To let every gamepad control user 0, turn on `hid.all_pads_as_user_0`. When several devices share a user, a button counts as pressed if it is pressed on any of them. For each trigger and stick axis, the larger movement counts.
 
 ### Idle Pad
 
@@ -44,23 +44,23 @@ User 0 always has a controller. When no device is connected, the game reads an i
 
 ## Keyboard and Mouse
 
-The keyboard and mouse can act as a gamepad for user 0. The `hid.mnk_mode` setting turns this on, and `hid.mnk_mouse` moves the right stick with the mouse. For example, add these lines to the config file:
+The keyboard and mouse can act as a gamepad for user 0. The `hid.keyboard_as_pad` setting turns this on, and `hid.mouse_as_right_stick` moves the right stick with the mouse. For example, add these lines to the config file:
 
 ```toml
 [hid]
-mnk_mode = true
-mnk_mouse = true
+keyboard_as_pad = true
+mouse_as_right_stick = true
 ```
 
 To turn it on by default in your program, write the setting in `OnConfigure`. The user can change it in the config file or the settings overlay:
 
 ```cpp
 rex::Result<void> MyApp::OnConfigure(rex::SettingsRegistry& settings) {
-  return settings.SetText(rex::SettingLayer::kTitle, "hid.mnk_mode", "true");
+  return settings.SetText(rex::SettingLayer::kTitle, "hid.keyboard_as_pad", "true");
 }
 ```
 
-If the game accepts text from a keyboard, turn on `hid.mnk_passthrough` to send it the keys as keystrokes. The keyboard and mouse then do not act as a gamepad, even when `hid.mnk_mode` is on.
+If the game accepts text from a keyboard, turn on `hid.keystroke_passthrough` to send it the keys as keystrokes. The keyboard and mouse then do not act as a gamepad, even when `hid.keyboard_as_pad` is on.
 
 ### Key Bindings
 
@@ -100,7 +100,7 @@ A key without a modifier does not work while the user holds `Shift`, `Ctrl` or `
 | Use gamepads while another window has focus | `hid.background_input` |
 | Send the guide button to the game | `hid.guide_button` |
 | Turn off vibration | `hid.vibration` |
-| Change the speed of the mouse | `hid.mnk_sensitivity` |
+| Change the speed of the mouse | `hid.mouse_sensitivity` |
 | Report button presses that end before the game reads them | `hid.keep_short_presses` |
 
 See [Settings](../app/settings.md#hid) for the values and defaults.
@@ -123,7 +123,7 @@ Use `IInputSystem` to read input in your own code, such as in an overlay or a to
 #include <rex/hid/input_system.h>
 
 if (auto* input = REX_INPUT()) {
-  const auto pad = input->GetState(0);
+  const auto pad = input->ReadPadState(0);
   if (pad && (pad->state.buttons & rex::hid::kPadStart) != 0) {
     // Start is held on the first controller.
   }
@@ -137,25 +137,25 @@ In your app class, `GetInput()` returns the same interface. You can call these f
 
 | Goal | Function |
 |---|---|
-| Read the buttons, triggers and sticks of a user | `GetState` |
-| Read them and leave short presses for the next `GetState` call | `PeekState` |
+| Read the buttons, triggers and sticks of a user | `ReadPadState` |
+| Read them and leave short presses for the next `ReadPadState` call | `PeekPadState` |
 | Get the buttons pressed since the last call | `TakePadPresses` |
 | Find out which type of gamepad a user has, for example to show matching button icons | `GetPadInfo` |
 | Set the vibration motors | `SetVibration` |
-| Read a key or a mouse button | `IsKeyDown`, `IsButtonDown` |
-| Read the pointer position and the wheel | `GetPointer`, `TakeWheel` |
+| Read a key or a mouse button | `IsKeyDown`, `IsMouseButtonDown` |
+| Read the pointer position and the wheel | `GetPointerState`, `TakeWheel` |
 
-`GetState` succeeds for user 0 even without a gamepad, because of the [idle pad](#idle-pad). `GetPadInfo` returns an error when the user has no real gamepad.
+`ReadPadState` succeeds for user 0 even without a gamepad, because of the [idle pad](#idle-pad). `GetPadInfo` returns an error when the user has no real gamepad.
 
-Each thread that calls `GetState` receives a [short press](#short-presses) once, so a call on your own thread does not remove the press for the game. Functions that start with `Take` clear what they return. Call each of them from one place in your program. While an overlay or dialog uses the keyboard or the mouse, `IInputSystem` does not receive new presses of that device. To receive key presses as events, see [Window Events](ui.md#events).
+Each thread that calls `ReadPadState` receives a [short press](#short-presses) once, so a call on your own thread does not remove the press for the game. Functions that start with `Take` clear what they return. Call each of them from one place in your program. While an overlay or dialog uses the keyboard or the mouse, `IInputSystem` does not receive new presses of that device. To receive key presses as events, see [Window Events](ui.md#events).
 
 ### Connection Changes
 
-The SDK notifies the game when a controller connects or disconnects. To receive the same changes, call `OnConnectionChange` and keep the guard that it returns:
+The SDK notifies the game when a controller connects or disconnects. To receive the same changes, call `AddPadConnectionListener` and keep the guard that it returns:
 
 ```cpp
 // connection_ is a rex::ScopeGuard member of MyApp.
-connection_ = GetInput().OnConnectionChange([](rex::u32 user, bool connected) {
+connection_ = GetInput().AddPadConnectionListener([](rex::u32 user, bool connected) {
   REXLOG_INFO("user {} {}", user, connected ? "connected" : "disconnected");
 });
 ```
@@ -164,9 +164,9 @@ Destroy the guard to stop the calls. The function runs on the thread that finds 
 
 ### Blocking Game Input While UI Is Open
 
-While the user works in a dialog, the game must not react to the same buttons. The console overlay, prompts and the system dialogs of the game block the input of the game automatically. Your own overlay or dialog does the same when its `WantsExclusiveInput` function returns true. See [Overlays and Dialogs](ui.md#overlays-and-dialogs).
+While the user works in a dialog, the game must not react to the same buttons. The console overlay, prompts and the system dialogs of the game block the input of the game automatically. Your own overlay or dialog does the same when its `BlocksTitleInput` function returns true. See [Overlays and Dialogs](ui.md#overlays-and-dialogs).
 
-For UI that you draw without the UI system, call `AcquireUIBlock` when it opens and `ReleaseUIBlock` when it closes. During a block, connected controllers stay connected and read as if nothing is pressed. `GetState` returns the same neutral state to your own code. A button that is held when the block ends counts again only after the user releases it.
+For UI that you draw without the UI system, call `BlockTitleInput` when it opens and `UnblockTitleInput` when it closes. During a block, connected controllers stay connected and read as if nothing is pressed. `ReadPadState` returns the same neutral state to your own code. A button that is held when the block ends counts again only after the user releases it.
 
 ### Pointer Mode
 
@@ -180,7 +180,7 @@ Call `SetPointerMode` to choose how the mouse pointer behaves in the window:
 
 The pointer is always free while the window has no focus, an open overlay uses the mouse, or game input is blocked. It is locked while the mouse moves the right stick. Your mode applies again afterwards.
 
-A dialog that you add with `AddDialog` frees the pointer only when its `WantsExclusiveInput` function returns true.
+A dialog that you add with `AddDialog` frees the pointer only when its `BlocksTitleInput` function returns true.
 
 ## Adding Key Bindings to a Program
 
@@ -205,7 +205,7 @@ void MyApp::OnShutdown() {
 }
 ```
 
-This example adds the settings `bind.photo` and `bind.map`. The user can change them in the config file, or in the settings overlay while `hid.mnk_mode` is on. The overlay replaces all inputs of a binding with the one key or mouse button that the user presses.
+This example adds the settings `bind.photo` and `bind.map`. The user can change them in the config file, or in the settings overlay while `hid.keyboard_as_pad` is on. The overlay replaces all inputs of a binding with the one key or mouse button that the user presses.
 
 Destroy the set in `OnShutdown`, because it must not outlive the input system.
 
@@ -222,7 +222,7 @@ for (const rex::InputSource& source : bindings_->GetSources(0)) {
 }
 ```
 
-The example reads keyboard keys. Mouse buttons have the type `kKey` too, but you read them with `IsButtonDown`. Compare the types `kMouseWheel`, `kPadButton` and `kPadAxes` with the wheel and the gamepad state.
+The example reads keyboard keys. Mouse buttons have the type `kKey` too, but you read them with `IsMouseButtonDown`. Compare the types `kMouseWheel`, `kPadButton` and `kPadStick` with the wheel and the gamepad state.
 
 In addition to the keys in [Key Bindings](#key-bindings), a binding of your program can contain the following names. The `hid.keybind_` settings ignore them.
 
@@ -242,14 +242,14 @@ Set `axes` to bind the four directions of a stick in one setting:
 
 ```cpp
 {.name = "camera", .defaults = "Up,Down,Left,Right,RStick", .description = "Move the camera",
- .axes = rex::hid::PadAxes::kRight},
+ .axes = rex::hid::PadStick::kRight},
 ```
 
 The position in the list selects the direction. Your program decides which direction each position has. Positions 1 to 4 hold the first key of each direction, and positions 5 to 8 hold a second key. Leave an item empty to skip a position. A whole stick, such as `RStick`, does not use a position.
 
 ### Building a Bindings Menu
 
-The settings overlay lets the user change bindings, but you can write a menu of your own. To let the user press the new key, create a key capture with `CreateKeyCapture` and use it on the UI thread:
+The settings overlay lets the user change bindings, but you can write a menu of your own. To let the user press the new key, create a binding capture with `CreateBindingCapture` and use it on the UI thread:
 
 1. Call `Begin` to start the capture.
 2. Call `Poll` in each frame until it returns an input or `WasCanceled` returns true. The user cancels the capture by holding Escape.
@@ -323,13 +323,13 @@ class AutoPad final : public rex::Module, public rex::hid::IInputDriver {
 REX_DECLARE_MODULE(AutoPad)
 ```
 
-Build the module with `rexglue_add_module(rexhid-autopad auto_pad.cpp)` and add it to the list of input modules:
+Build the module with `rexglue_add_module(rexhid-autopad auto_pad.cpp)` and add it to `SUPPORTED_DRIVERS` in the module list:
 
-```
-mygame --hid.drivers=sdl3,autopad
+```cmake
+  SUPPORTED_DRIVERS rex::hid-sdl3 rexhid-autopad
 ```
 
-You can load the module while the program runs too. The input system then uses it in addition to the other modules.
+To load the module only while the program runs, add it to `ON_DEMAND_MODULES` instead and call `Load`. See [While the Program Runs](../modules/creating-modules.md#while-the-program-runs). The input system then uses it in addition to the other modules.
 
 The input system makes one call at a time, but the calls can come from any thread. Return an error of the category `kNotFound` for a gamepad that is no longer connected. Report the raw values of the device, because the input system applies the deadzones and the other settings.
 
@@ -339,8 +339,8 @@ The input system makes one call at a time, but the calls can come from any threa
 |---|---|
 | The log contains `"..." has no gamepad mapping`. | Add a mapping for the gamepad. See [Gamepad Mappings](#gamepad-mappings). |
 | The log contains `SDL GameControllerDB: file '...' does not exist`. | Ignore the warning unless you need extra mappings. The file is optional. |
-| The program does not start and reports `no input driver of hid.drivers started`. | None of the modules in `hid.drivers` loaded. Check the names. The warnings before the error contain the reason for each module. |
-| The gamepad controls the wrong user. | Connect the gamepads in the order you want, or turn on `hid.shared_pads`. |
-| Keys do not reach the game. | Turn on `hid.mnk_mode`, click the window to give it focus, and close open overlays. |
+| The program does not start and reports `no input driver of hid.drivers started`. | None of the input modules started. The warnings before the error contain the reason for each module. |
+| The gamepad controls the wrong user. | Connect the gamepads in the order you want, or turn on `hid.all_pads_as_user_0`. |
+| Keys do not reach the game. | Turn on `hid.keyboard_as_pad`, click the window to give it focus, and close open overlays. |
 
 See [Export Status Codes](../appendix/file-exports.md#xam-input-exports) for the values that the input functions of the console return to the game.

@@ -252,7 +252,7 @@ void ReportError(detail::BlockError error, const void* ptr) noexcept {
       "size given to delete differs from the size requested",
   };
   std::fprintf(stderr, "host allocator: %p: %s\n", ptr, kText[static_cast<size_t>(error)]);
-  rex::platform::Break();
+  rex::platform::BreakIntoDebugger();
   std::abort();
 }
 
@@ -302,7 +302,7 @@ void HostFree(void* ptr, size_t size, size_t align) noexcept {
   detail::DeleteBlock(ptr, size, detail::AllocType::kRaw);
 }
 
-size_t HostSize(const void* ptr) noexcept {
+size_t GetHostAllocationSize(const void* ptr) noexcept {
   const Header* header = reinterpret_cast<const Header*>(static_cast<const u8*>(ptr) - kHeaderSize);
   return static_cast<size_t>(header->packed & kSizeMask);
 }

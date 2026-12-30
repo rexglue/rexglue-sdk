@@ -82,9 +82,9 @@ u32 XamContentCreateEnumerator_entry([[maybe_unused]] u32 user_index, u32 device
 
   StaticItemList items(items_per_enumerate, sizeof(kernel::XCONTENT_DATA));
 
-  if (!device_info || device_info->device_id == rex::xam::DummyDeviceID::kHDD) {
+  if (!device_info || device_info->device_id == rex::xam::PlaceholderDeviceID::kHDD) {
     auto contents = CurrentXAM().GetContentManager().ListContent(
-        std::to_underlying(rex::xam::DummyDeviceID::kHDD), xuid,
+        std::to_underlying(rex::xam::PlaceholderDeviceID::kHDD), xuid,
         static_cast<rex::kernel::XContentType>(content_type));
     for (const auto& content_data : contents) {
       auto item = items.Append<kernel::XCONTENT_DATA>();
@@ -93,7 +93,7 @@ u32 XamContentCreateEnumerator_entry([[maybe_unused]] u32 user_index, u32 device
 
     if (xuid != 0) {
       auto common_datas = CurrentXAM().GetContentManager().ListContent(
-          std::to_underlying(rex::xam::DummyDeviceID::kHDD), 0,
+          std::to_underlying(rex::xam::PlaceholderDeviceID::kHDD), 0,
           static_cast<rex::kernel::XContentType>(content_type));
       for (const auto& content_data : common_datas) {
         auto item = items.Append<kernel::XCONTENT_DATA>();
@@ -102,7 +102,7 @@ u32 XamContentCreateEnumerator_entry([[maybe_unused]] u32 user_index, u32 device
     }
   }
 
-  if (!device_info || device_info->device_id == rex::xam::DummyDeviceID::kODD) {}
+  if (!device_info || device_info->device_id == rex::xam::PlaceholderDeviceID::kODD) {}
 
   REXXAM_DEBUG("XamContentCreateEnumerator: added {} items to enumerator", items.GetItemCount());
 
@@ -263,7 +263,7 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
           u32 extended_error = 0;
           u32 length = 0;
           const kernel::X_RESULT result = run(extended_error, length);
-          return kernel::CompletionOptions{
+          return kernel::OverlappedResult{
               .result = result, .extended_error = extended_error, .length = length};
         });
     return kernel::X_ERROR_IO_PENDING;

@@ -141,7 +141,7 @@ REX_TEST_CASE_METHOD(Fixture, "a size set on a normal window resizes it", "[ui][
     SKIP("no display is available");
   }
   REQUIRE(driver->OpenWindow(NormalWindow()).has_value());
-  driver->SetSize(800, 600);
+  driver->SetWindowSize(800, 600);
   CHECK(driver->GetWindowSize().width_px == 800);
   CHECK(driver->GetWindowSize().height_px == 600);
   Stop();
@@ -167,7 +167,7 @@ REX_TEST_CASE_METHOD(Fixture, "a size set in fullscreen applies when fullscreen 
   SDL_Window* window = windows[0];
   SDL_free(static_cast<void*>(windows));
   REQUIRE((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0);
-  driver->SetSize(800, 600);
+  driver->SetWindowSize(800, 600);
   driver->SetFullscreen(false, false, 0, 0, 0);
   CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) == 0);
   CHECK(driver->GetWindowSize().width_px == 800);
@@ -177,30 +177,30 @@ REX_TEST_CASE_METHOD(Fixture, "a size set in fullscreen applies when fullscreen 
 
 namespace {
 
-std::vector<rex::ui::Monitor> OffscreenDisplays(Fixture& fixture) {
+std::vector<rex::ui::Monitor> OffscreenMonitors(Fixture& fixture) {
   auto* driver = fixture.Get();
   REQUIRE(REX_SETTINGS()
               .SetText(rex::SettingLayer::kTitle, "ui.sdl.video_driver", "offscreen")
               .has_value());
   fixture.Start();
-  std::vector<rex::ui::Monitor> displays;
+  std::vector<rex::ui::Monitor> monitors;
   if (driver->HasDisplay()) {
-    displays = driver->GetDisplays();
+    monitors = driver->GetMonitors();
   }
   fixture.Stop();
-  return displays;
+  return monitors;
 }
 
 }  // namespace
 
 REX_TEST_CASE_METHOD(Fixture, "a display reports a usable area inside its bounds", "[ui][sdl3]") {
   SDL_SetHint(SDL_HINT_DISPLAY_USABLE_BOUNDS, "0,40,1024,688");
-  const std::vector<rex::ui::Monitor> displays = OffscreenDisplays(*this);
+  const std::vector<rex::ui::Monitor> monitors = OffscreenMonitors(*this);
   SDL_ResetHint(SDL_HINT_DISPLAY_USABLE_BOUNDS);
-  if (displays.empty()) {
+  if (monitors.empty()) {
     SKIP("no display is available");
   }
-  const rex::ui::Monitor& display = displays[0];
+  const rex::ui::Monitor& display = monitors[0];
   CHECK(display.usable_x == 0);
   CHECK(display.usable_y == 40);
   CHECK(display.usable_width == 1024);
@@ -214,11 +214,11 @@ REX_TEST_CASE_METHOD(Fixture, "a display reports a usable area inside its bounds
 REX_TEST_CASE_METHOD(Fixture, "a display with no usable area reports its bounds as the usable area",
                      "[ui][sdl3]") {
   SDL_ResetHint(SDL_HINT_DISPLAY_USABLE_BOUNDS);
-  const std::vector<rex::ui::Monitor> displays = OffscreenDisplays(*this);
-  if (displays.empty()) {
+  const std::vector<rex::ui::Monitor> monitors = OffscreenMonitors(*this);
+  if (monitors.empty()) {
     SKIP("no display is available");
   }
-  for (const rex::ui::Monitor& display : displays) {
+  for (const rex::ui::Monitor& display : monitors) {
     CHECK(display.usable_x == display.x);
     CHECK(display.usable_y == display.y);
     CHECK(display.usable_width == display.width);

@@ -166,8 +166,8 @@ void BuildGeometryShader(GeometryShaderKey key, std::vector<u32>& shader_out) {
             static_cast<u32>(offsetof(DXBCShaderTranslator::SystemConstants, user_clip_planes) +
                              sizeof(f32) * 4 * 6));
       }
-      system_cbuffer_size_vector_aligned_bytes = rex::RoundUpPow2(
-          system_cbuffer_size_vector_aligned_bytes, static_cast<u32>(sizeof(u32) * 4));
+      system_cbuffer_size_vector_aligned_bytes =
+          rex::AlignUp(system_cbuffer_size_vector_aligned_bytes, static_cast<u32>(sizeof(u32) * 4));
       rdef_cbuffer_system.size_vector_aligned_bytes = system_cbuffer_size_vector_aligned_bytes;
     }
 

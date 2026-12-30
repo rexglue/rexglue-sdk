@@ -148,7 +148,7 @@ class REX_KERNEL_API GuestMemory {
    * @param host A pointer, such as the data of a span from GetWritableSpan.
    * @return The guest address, or a kMemory error when the pointer is outside guest memory.
    */
-  [[nodiscard]] Result<u32> HostToGuest(const void* host) const;
+  [[nodiscard]] Result<u32> HostToGuestAddress(const void* host) const;
 
  private:
   friend class TitleRuntime;

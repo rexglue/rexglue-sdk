@@ -310,8 +310,8 @@ REX_TEST_CASE("ObjectTable All returns one pin per object of the type", "[kernel
   AddEvent(table);
   REQUIRE(table.Duplicate(a).has_value());
   REQUIRE(table.Emplace<SemaphoreObject>(AddOptions{}, 1, 2).has_value());
-  CHECK(table.All<EventObject>().size() == 2);
-  CHECK(table.All<SemaphoreObject>().size() == 1);
+  CHECK(table.GetAll<EventObject>().size() == 2);
+  CHECK(table.GetAll<SemaphoreObject>().size() == 1);
   CHECK(table.GetAll().size() == 3);
 }
 

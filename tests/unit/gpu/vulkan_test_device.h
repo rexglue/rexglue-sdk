@@ -418,7 +418,7 @@ class VulkanTestDevice {
     has_formatless_border_ = border.customBorderColorWithoutFormat;
 
     // The first six are for the shaders, the others for the captures of the tests.
-    const std::pair<const char*, VkBool32> needed[] = {
+    const std::pair<const char*, VkBool32> required[] = {
         {"shaderInt64", features.features.shaderInt64},
         {"shaderSampledImageArrayDynamicIndexing",
          features.features.shaderSampledImageArrayDynamicIndexing},
@@ -432,7 +432,7 @@ class VulkanTestDevice {
         {"transformFeedback", feedback.transformFeedback},
     };
     std::string missing;
-    for (const auto& [name, is_supported] : needed) {
+    for (const auto& [name, is_supported] : required) {
       if (!is_supported) {
         missing += std::format(" {}", name);
       }

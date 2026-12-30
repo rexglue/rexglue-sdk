@@ -259,12 +259,12 @@ REX_TEST_CASE("An in place package opens and reads without extracting", "[xam][c
     CHECK_FALSE(HasFileNamed(fixture.GetRoot(), "a.txt"));
 
     REQUIRE(manager.OpenContent("dlc", 0, *installed));
-    auto stat = c.GetRuntime().GetFileSystem().Stat("dlc:\\a.txt");
-    REQUIRE(stat);
-    CHECK(stat->size > 0);
+    auto file_info = c.GetRuntime().GetFileSystem().GetFileInfo("dlc:\\a.txt");
+    REQUIRE(file_info);
+    CHECK(file_info->size > 0);
     auto opened = c.GetRuntime().GetFileSystem().Open("dlc:\\a.txt", {});
     REQUIRE(opened);
-    std::vector<rex::u8> bytes(static_cast<size_t>(stat->size));
+    std::vector<rex::u8> bytes(static_cast<size_t>(file_info->size));
     auto read = opened->file->Read(bytes, 0);
     REQUIRE(read);
     CHECK(*read == bytes.size());

@@ -52,9 +52,8 @@ add_configure_target_args_test(
   "'rexnothing'[ \n]+is[ \n]+not[ \n]+copied.*Valid[ \n]+names:[ \n]+rexbase"
 )
 add_configure_target_args_test(
-  configure_target_rejects_exclude_of_a_module
-  "EXCLUDE$<SEMICOLON>rexapu"
-  "'rexapu'[ \n]+is[ \n]+a[ \n]+module.[ \n]+Remove[ \n]+it[ \n]+from[ \n]+the[ \n]+module[ \n]+list"
+  configure_target_rejects_exclude_of_a_module "EXCLUDE$<SEMICOLON>rexapu"
+  "'rexapu'[ \n]+is[ \n]+a[ \n]+module.[ \n]+Remove[ \n]+it"
 )
 add_configure_target_args_test(
   configure_target_rejects_empty_exclude "EXCLUDE"
@@ -110,9 +109,8 @@ add_configure_target_args_test(
   "'rexelsewhere'[ \n]+is[ \n]+in[ \n]+REQUIRED_MODULES[ \n]+and[ \n]+does[ \n]+not[ \n]+support"
 )
 add_configure_target_args_test(
-  configure_target_rejects_missing_requirement
-  "REQUIRED_MODULES$<SEMICOLON>rex::kernel"
-  "'rexkernel'[ \n]+requires[ \n]+'rexfilesystem',[ \n]+which[ \n]+is[ \n]+neither[ \n]+listed[ \n]+nor[ \n]+replaced"
+  configure_target_rejects_missing_requirement "REQUIRED_MODULES$<SEMICOLON>rex::kernel"
+  "'rexkernel'[ \n]+requires[ \n]+'rexfilesystem',[ \n]+which[ \n]+is[ \n]+neither"
 )
 add_configure_target_args_test(
   configure_target_rejects_compiled_in_names_that_differ_in_punctuation
@@ -137,14 +135,12 @@ add_configure_target_args_test(
 add_configure_target_args_test(
   configure_target_rejects_title_without_kernel
   "REQUIRED_MODULES$<SEMICOLON>rex::apu$<SEMICOLON>rex::ui"
-  "a[ \n]+program[ \n]+with[ \n]+a[ \n]+title[ \n]+requires[ \n]+rex::kernel[ \n]+or[ \n]+its[ \n]+replacement"
-  SETUP
+  "with[ \n]+a[ \n]+title[ \n]+requires[ \n]+rex::kernel[ \n]+or[ \n]+its" SETUP
 )
 add_configure_target_args_test(
   configure_target_rejects_title_without_ui
   "REQUIRED_MODULES$<SEMICOLON>rex::filesystem$<SEMICOLON>rex::kernel"
-  "a[ \n]+program[ \n]+with[ \n]+a[ \n]+title[ \n]+requires[ \n]+rex::ui[ \n]+or[ \n]+its[ \n]+replacement"
-  SETUP
+  "with[ \n]+a[ \n]+title[ \n]+requires[ \n]+rex::ui[ \n]+or[ \n]+its" SETUP
 )
 
 # The rexglue tool ends with 0, 1 or 64

@@ -68,8 +68,7 @@ REX_TEST_CASE("A write to a watched host page unprotects it by the access of eve
     SKIP("the host page is not larger than a guest page");
   }
   auto& memory = rex::test::GetTestMemory();
-  const rex::u32 address =
-      memory.SystemHeapAlloc(host_page, host_page, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 address = memory.Alloc(host_page, host_page, rex::kernel::kSystemHeapPhysical);
   REQUIRE(address != 0);
   auto* host = memory.TranslateVirtual<rex::u8*>(address);
   REQUIRE((reinterpret_cast<uintptr_t>(host) & (host_page - 1)) == 0);
@@ -81,7 +80,7 @@ REX_TEST_CASE("A write to a watched host page unprotects it by the access of eve
     if (handle) {
       memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
     }
-    memory.SystemHeapFree(address);
+    memory.Free(address);
   });
   REQUIRE(heap->Protect(address, kGuestPage, rex::kernel::kMemoryProtectRead));
 
@@ -200,7 +199,7 @@ bool OpenBlockPage(rex::platform::Exception* ex, void* data) {
 REX_TEST_CASE("A write to a watched physical page runs the invalidation callback and resumes",
               "[kernel][mmio]") {
   auto& memory = rex::test::GetTestMemory();
-  const rex::u32 address = memory.SystemHeapAlloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 address = memory.Alloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
   REQUIRE(address != 0);
   const rex::u32 physical = memory.GetPhysicalAddress(address);
   REQUIRE(physical != UINT32_MAX);
@@ -211,7 +210,7 @@ REX_TEST_CASE("A write to a watched physical page runs the invalidation callback
   CHECK(g_invalidations.load() > 0);
   CHECK(*memory.TranslateVirtual<volatile rex::u32*>(address) == 0x12345678u);
   memory.UnregisterPhysicalMemoryInvalidationCallback(handle);
-  memory.SystemHeapFree(address);
+  memory.Free(address);
 }
 
 REX_TEST_CASE(

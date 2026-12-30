@@ -2982,7 +2982,7 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
     }
   }
 
-  bool param_gen_needed =
+  bool param_gen_required =
       !is_depth_only_fragment_shader_ && GetPSParamGenInterpolator() != UINT32_MAX;
 
   if (!is_depth_only_fragment_shader_) {
@@ -3009,7 +3009,7 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
     }
 
     if (shader_modification.pixel.param_gen_point) {
-      if (param_gen_needed) {
+      if (param_gen_required) {
         input_point_coordinates_ = builder_->createVariable(
             spv::NoPrecision, spv::StorageClass::Input, type_float2, "xe_in_point_coordinates");
         builder_->addDecoration(input_point_coordinates_, spv::Decoration::Location,
@@ -3044,7 +3044,7 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
 
   bool memexport_resolution_scaled = GetCurrentShader().GetMemExportEMWritten() &&
                                      (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1);
-  if (edram_fragment_shader_interlock_ || param_gen_needed || memexport_resolution_scaled ||
+  if (edram_fragment_shader_interlock_ || param_gen_required || memexport_resolution_scaled ||
       float24_depth_from_fragment_coordinates || alpha_to_coverage_possible) {
     input_fragment_coordinates_ = builder_->createVariable(
         spv::NoPrecision, spv::StorageClass::Input, type_float4, "gl_FragCoord");
@@ -3054,7 +3054,7 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
   }
 
   if (edram_fragment_shader_interlock_ ||
-      (param_gen_needed && !GetSPIRVShaderModification().pixel.param_gen_point)) {
+      (param_gen_required && !GetSPIRVShaderModification().pixel.param_gen_point)) {
     input_front_facing_ = builder_->createVariable(spv::NoPrecision, spv::StorageClass::Input,
                                                    type_bool, "gl_FrontFacing");
     builder_->addDecoration(input_front_facing_, spv::Decoration::BuiltIn,
@@ -3199,13 +3199,13 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
     builder_->createNoResultOp(spv::Op::OpBeginInvocationInterlockEXT);
     FSIDepthStencilTest(msaa_samples, false);
     if (!is_depth_only_fragment_shader_) {
-      spv::Id quad_needs_execution = builder_->createBinOp(spv::Op::OpINotEqual, type_bool,
-                                                           main_fsi_sample_mask_, const_uint_0_);
+      spv::Id quad_requires_execution = builder_->createBinOp(spv::Op::OpINotEqual, type_bool,
+                                                              main_fsi_sample_mask_, const_uint_0_);
       if (features_.interlock_quad_swaps) {
         // Any pixel of the quad, through the horizontal then the vertical neighbor.
         builder_->addCapability(spv::Capability::GroupNonUniformQuad);
         spv::Id quad_pixels_executed =
-            builder_->createTriOp(spv::Op::OpSelect, type_uint, quad_needs_execution,
+            builder_->createTriOp(spv::Op::OpSelect, type_uint, quad_requires_execution,
                                   builder_->makeUintConstant(1), const_uint_0_);
         spv::Id scope_subgroup = builder_->makeUintConstant(spv::Scope::Subgroup);
         for (u32 direction = 0; direction < 2; ++direction) {
@@ -3214,26 +3214,26 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
               builder_->createTriOp(spv::Op::OpGroupNonUniformQuadSwap, type_uint, scope_subgroup,
                                     quad_pixels_executed, builder_->makeUintConstant(direction)));
         }
-        quad_needs_execution = builder_->createBinOp(spv::Op::OpINotEqual, type_bool,
-                                                     quad_pixels_executed, const_uint_0_);
+        quad_requires_execution = builder_->createBinOp(spv::Op::OpINotEqual, type_bool,
+                                                        quad_pixels_executed, const_uint_0_);
       } else {
         builder_->addCapability(spv::Capability::DerivativeControl);
-        quad_needs_execution = builder_->createBinOp(
-            spv::Op::OpLogicalOr, type_bool, quad_needs_execution,
+        quad_requires_execution = builder_->createBinOp(
+            spv::Op::OpLogicalOr, type_bool, quad_requires_execution,
             builder_->createBinOp(
                 spv::Op::OpFOrdNotEqual, type_bool,
                 builder_->createUnaryOp(
                     spv::Op::OpDPdxFine, type_float,
-                    builder_->createTriOp(spv::Op::OpSelect, type_float, quad_needs_execution,
+                    builder_->createTriOp(spv::Op::OpSelect, type_float, quad_requires_execution,
                                           const_float_1, const_float_0)),
                 const_float_0));
-        quad_needs_execution = builder_->createBinOp(
-            spv::Op::OpLogicalOr, type_bool, quad_needs_execution,
+        quad_requires_execution = builder_->createBinOp(
+            spv::Op::OpLogicalOr, type_bool, quad_requires_execution,
             builder_->createBinOp(
                 spv::Op::OpFOrdNotEqual, type_bool,
                 builder_->createUnaryOp(
                     spv::Op::OpDPdyCoarse, type_float,
-                    builder_->createTriOp(spv::Op::OpSelect, type_float, quad_needs_execution,
+                    builder_->createTriOp(spv::Op::OpSelect, type_float, quad_requires_execution,
                                           const_float_1, const_float_0)),
                 const_float_0));
       }
@@ -3241,7 +3241,7 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
       main_fsi_early_depth_stencil_execute_quad_merge_ = &builder_->makeNewBlock();
       builder_->createSelectionMerge(main_fsi_early_depth_stencil_execute_quad_merge_,
                                      spv::SelectionControlMask::DontFlatten);
-      builder_->createConditionalBranch(quad_needs_execution,
+      builder_->createConditionalBranch(quad_requires_execution,
                                         &main_fsi_early_depth_stencil_execute_quad,
                                         main_fsi_early_depth_stencil_execute_quad_merge_);
       builder_->setBuildPoint(&main_fsi_early_depth_stencil_execute_quad);

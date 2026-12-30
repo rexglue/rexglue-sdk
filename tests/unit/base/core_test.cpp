@@ -151,7 +151,8 @@ REX_TEST_CASE("A callback queued to an exited thread is dropped quietly", "[base
       {"--hid.drivers=none"});
 }
 
-REX_TEST_CASE("NoThrow logs an exception from its step and returns", "[base][no_throw]") {
+REX_TEST_CASE("RunAndLogExceptions logs an exception from its step and returns",
+              "[base][no_throw]") {
   bool ran = false;
   std::vector<rex::log::CapturedMessage> messages;
   rex::test::RunInInit([&] {
@@ -159,8 +160,9 @@ REX_TEST_CASE("NoThrow logs an exception from its step and returns", "[base][no_
     rex::log::LogCaptureSink sink;
     auto sink_guard = logger.AddSink(sink);
 
-    rex::log::NoThrow(rex::log::core, [&] { ran = true; });
-    rex::log::NoThrow(rex::log::core, [] { throw std::runtime_error("socket already closed"); });
+    rex::log::RunAndLogExceptions(rex::log::core, [&] { ran = true; });
+    rex::log::RunAndLogExceptions(rex::log::core,
+                                  [] { throw std::runtime_error("socket already closed"); });
 
     sink.CopySince(0, messages);
     sink_guard.Reset();
@@ -172,18 +174,18 @@ REX_TEST_CASE("NoThrow logs an exception from its step and returns", "[base][no_
   }));
 }
 
-REX_TEST_CASE("NoThrow is noexcept", "[base][no_throw]") {
-  STATIC_REQUIRE(noexcept(rex::log::NoThrow(rex::log::core, [] {})));
+REX_TEST_CASE("RunAndLogExceptions is noexcept", "[base][no_throw]") {
+  STATIC_REQUIRE(noexcept(rex::log::RunAndLogExceptions(rex::log::core, [] {})));
 }
 
 using namespace std::chrono_literals;
 
-REX_TEST_CASE("Spawn registers a thread until it ends", "[base][thread_registry]") {
+REX_TEST_CASE("StartHostThread registers a thread until it ends", "[base][thread_registry]") {
   const rex::u64 before = rex::platform::detail::GetThreadCount();
   std::latch started(1);
   std::latch release(1);
   {
-    auto worker = rex::platform::Spawn("registry test", [&](const std::stop_token&) {
+    auto worker = rex::platform::StartHostThread("registry test", [&](const std::stop_token&) {
       started.count_down();
       release.wait();
     });
@@ -207,12 +209,12 @@ REX_TEST_CASE("A suspended thread is counted from Create until its exit signal",
   REQUIRE(rex::platform::detail::GetThreadCount() == before);
 }
 
-REX_TEST_CASE("Spawn counts a thread before its body runs", "[base][thread_registry]") {
+REX_TEST_CASE("StartHostThread counts a thread before its body runs", "[base][thread_registry]") {
   const rex::u64 before = rex::platform::detail::GetThreadCount();
   std::latch release(1);
   {
-    auto worker = rex::platform::Spawn("registry order test",
-                                       [&](const std::stop_token&) { release.wait(); });
+    auto worker = rex::platform::StartHostThread("registry order test",
+                                                 [&](const std::stop_token&) { release.wait(); });
     REQUIRE(rex::platform::detail::GetThreadCount() == before + 1);
     release.count_down();
   }
@@ -272,13 +274,13 @@ REX_TEST_CASE("ShutdownTimerQueue without a queue does nothing", "[base][thread_
 
 namespace core_settings_tests {
 
-REX_TEST_CASE("no_scaling follows the setting", "[base][settings]") {
+REX_TEST_CASE("time_scaling follows the setting", "[base][settings]") {
   rex::test::RunInInit([] {
-    CHECK_FALSE(rex::Clock::IsNoScaling());
-    REQUIRE(REX_SETTINGS().SetText("clock.no_scaling", "true"));
-    CHECK(rex::Clock::IsNoScaling());
-    REQUIRE(REX_SETTINGS().SetText("clock.no_scaling", "false"));
-    CHECK_FALSE(rex::Clock::IsNoScaling());
+    CHECK(rex::Clock::IsTimeScalingEnabled());
+    REQUIRE(REX_SETTINGS().SetText("clock.time_scaling", "false"));
+    CHECK_FALSE(rex::Clock::IsTimeScalingEnabled());
+    REQUIRE(REX_SETTINGS().SetText("clock.time_scaling", "true"));
+    CHECK(rex::Clock::IsTimeScalingEnabled());
   });
 }
 

@@ -139,7 +139,7 @@ static bool GrantsAccess(const FileObject& file, filesystem::Access data) {
  */
 static bool IsOnSTFSDevice(const filesystem::IFileSystem& file_system,
                            const filesystem::IFile& file) {
-  const filesystem::FileStat info = file.GetInfo();
+  const filesystem::FileInfo info = file.GetInfo();
   for (const filesystem::MountEntry& mount : file_system.GetMounts()) {
     if (rex::string::utf8_join_guest_paths(mount.path, info.path) == info.absolute_path) {
       return HasFlags(mount.flags, filesystem::MountFlags::kSTFS);
@@ -190,7 +190,8 @@ u32 NtCreateFile_entry(MappedU32 handle_out, u32 desired_access,
   Pinned<FileObject> root_file;
   // 0xFFFFFFFD is ObDosDevices.
   if (object_attrs->root_directory != 0xFFFFFFFD && object_attrs->root_directory != 0) {
-    root_file = kernel::GetCurrent().GetObjectTable().Get<FileObject>(object_attrs->root_directory);
+    root_file =
+        kernel::GetCurrentRuntime().GetObjectTable().Get<FileObject>(object_attrs->root_directory);
     if (!root_file) {
       return X_STATUS_INVALID_HANDLE;
     }
@@ -199,7 +200,7 @@ u32 NtCreateFile_entry(MappedU32 handle_out, u32 desired_access,
   filesystem::OpenOptions options;
   options.disposition = static_cast<filesystem::Disposition>(creation_disposition);
   options.access = static_cast<filesystem::Access>(desired_access);
-  options.create_directory = (create_options & CreateOptions::kFileDirectoryFile) != 0;
+  options.require_directory = (create_options & CreateOptions::kFileDirectoryFile) != 0;
   options.require_file = (create_options & CreateOptions::kFileNonDirectoryFile) != 0;
   auto opened = root_file ? kernel::GetCurrentState().GetFileSystem()->OpenRelative(
                                 *root_file->file, target_path, options)
@@ -221,15 +222,15 @@ u32 NtCreateFile_entry(MappedU32 handle_out, u32 desired_access,
                        (create_options & CreateOptions::kFileSynchronousIONonAlert);
     const bool unbuffered = (create_options & CreateOptions::kFileNoIntermediateBuffering) != 0;
     const bool stfs = IsOnSTFSDevice(*kernel::GetCurrentState().GetFileSystem(), *opened->file);
-    auto added = kernel::GetCurrent().GetObjectTable().AddFile(std::move(opened->file), synchronous,
-                                                               unbuffered);
+    auto added = kernel::GetCurrentRuntime().GetObjectTable().AddFile(std::move(opened->file),
+                                                                      synchronous, unbuffered);
     if (added) {
       handle = *added;
-      if (auto file = kernel::GetCurrent().GetObjectTable().Get(handle)) {
+      if (auto file = kernel::GetCurrentRuntime().GetObjectTable().Get(handle)) {
         InitializeFileObject(file.GetGuestAddress(), create_options,
                              root_file ? root_file.GetGuestAddress() : 0);
       }
-      if (auto file = kernel::GetCurrent().GetObjectTable().Get<FileObject>(handle)) {
+      if (auto file = kernel::GetCurrentRuntime().GetObjectTable().Get<FileObject>(handle)) {
         file->is_stfs = stfs;
       }
     }
@@ -294,12 +295,12 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, MappedVoid apc_routine_p
   bool pending = false;
 
   bool signal_event = false;
-  auto ev = kernel::GetCurrent().GetObjectTable().Get<EventObject>(event_handle);
+  auto ev = kernel::GetCurrentRuntime().GetObjectTable().Get<EventObject>(event_handle);
   if (event_handle && !ev) {
     result = X_STATUS_INVALID_HANDLE;
   }
 
-  auto file = kernel::GetCurrent().GetObjectTable().Get<FileObject>(file_handle);
+  auto file = kernel::GetCurrentRuntime().GetObjectTable().Get<FileObject>(file_handle);
   if (!file) {
     result = X_STATUS_INVALID_HANDLE;
   } else if (!GrantsAccess(*file, filesystem::Access::kReadData)) {
@@ -308,7 +309,7 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, MappedVoid apc_routine_p
 
   if (XSUCCEEDED(result)) {
     u32 bytes_read = 0;
-    result = file->Read(kernel::GetCurrent(), buffer.GetGuestAddress(), buffer_length,
+    result = file->Read(kernel::GetCurrentRuntime(), buffer.GetGuestAddress(), buffer_length,
                         byte_offset_ptr ? static_cast<u64>(*byte_offset_ptr) : -1, &bytes_read,
                         apc_context.GetGuestAddress());
     pending = CompletesPending(*file, result);
@@ -360,12 +361,12 @@ u32 NtReadFileScatter_entry(u32 file_handle, u32 event_handle, MappedVoid apc_ro
   bool pending = false;
 
   bool signal_event = false;
-  auto ev = kernel::GetCurrent().GetObjectTable().Get<EventObject>(event_handle);
+  auto ev = kernel::GetCurrentRuntime().GetObjectTable().Get<EventObject>(event_handle);
   if (event_handle && !ev) {
     result = X_STATUS_INVALID_HANDLE;
   }
 
-  auto file = kernel::GetCurrent().GetObjectTable().Get<FileObject>(file_handle);
+  auto file = kernel::GetCurrentRuntime().GetObjectTable().Get<FileObject>(file_handle);
   if (!file) {
     result = X_STATUS_INVALID_HANDLE;
   } else if (!GrantsAccess(*file, filesystem::Access::kReadData)) {
@@ -374,7 +375,7 @@ u32 NtReadFileScatter_entry(u32 file_handle, u32 event_handle, MappedVoid apc_ro
 
   if (XSUCCEEDED(result)) {
     u32 bytes_read = 0;
-    result = file->ReadScatter(kernel::GetCurrent(), segment_array.GetGuestAddress(), length,
+    result = file->ReadScatter(kernel::GetCurrentRuntime(), segment_array.GetGuestAddress(), length,
                                byte_offset_ptr ? static_cast<u64>(*byte_offset_ptr) : -1,
                                &bytes_read, apc_context.GetGuestAddress());
     pending = CompletesPending(*file, result);
@@ -411,12 +412,12 @@ u32 NtWriteFile_entry(u32 file_handle, u32 event_handle, u32 apc_routine, Mapped
   bool pending = false;
 
   bool signal_event = false;
-  auto ev = kernel::GetCurrent().GetObjectTable().Get<EventObject>(event_handle);
+  auto ev = kernel::GetCurrentRuntime().GetObjectTable().Get<EventObject>(event_handle);
   if (event_handle && !ev) {
     result = X_STATUS_INVALID_HANDLE;
   }
 
-  auto file = kernel::GetCurrent().GetObjectTable().Get<FileObject>(file_handle);
+  auto file = kernel::GetCurrentRuntime().GetObjectTable().Get<FileObject>(file_handle);
   if (!file) {
     result = X_STATUS_INVALID_HANDLE;
   } else if (!GrantsAccess(*file,
@@ -426,7 +427,7 @@ u32 NtWriteFile_entry(u32 file_handle, u32 event_handle, u32 apc_routine, Mapped
 
   if (XSUCCEEDED(result)) {
     u32 bytes_written = 0;
-    result = file->Write(kernel::GetCurrent(), buffer.GetGuestAddress(), buffer_length,
+    result = file->Write(kernel::GetCurrentRuntime(), buffer.GetGuestAddress(), buffer_length,
                          byte_offset_ptr ? static_cast<u64>(*byte_offset_ptr) : -1, &bytes_written,
                          apc_context.GetGuestAddress());
     pending = CompletesPending(*file, result);
@@ -460,7 +461,7 @@ u32 NtCreateIoCompletion_entry(MappedU32 handle_out, [[maybe_unused]] u32 desire
                                [[maybe_unused]] MappedVoid object_attrs,
                                u32 num_concurrent_threads) {
   X_HANDLE handle = 0;
-  auto& table = kernel::GetCurrent().GetObjectTable();
+  auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   ObjectBlock block = table.AllocateObjectBlock(kIOCompletionObjectSize, ObjectType::kIOCompletion,
                                                 ObjectBlockHeap::kSystem);
   if (!block.address) {
@@ -494,13 +495,13 @@ u32 NtSetIoCompletion_entry(u32 handle, u32 key_context, u32 apc_context, u32 co
                             u32 num_bytes) {
   REX_KERNEL_LOOKUP(port, IOCompletionObject, handle);
 
-  IONotification notification;
-  notification.key = key_context;
-  notification.apc_context = apc_context;
-  notification.num_bytes = num_bytes;
-  notification.status = completion_status;
+  IOCompletionPacket packet;
+  packet.key = key_context;
+  packet.apc_context = apc_context;
+  packet.num_bytes = num_bytes;
+  packet.status = completion_status;
 
-  port->Queue(notification);
+  port->Queue(packet);
   return X_STATUS_SUCCESS;
 }
 
@@ -513,18 +514,18 @@ u32 NtRemoveIoCompletion_entry(u32 handle, MappedU32 key_context, MappedU32 apc_
   // A relative timeout is negative, so it needs all 64 bits.
   u64 timeout_ticks =
       timeout ? static_cast<u64>(*timeout) : static_cast<u64>(std::numeric_limits<i64>::min());
-  IONotification notification;
-  if (port->Wait(timeout_ticks, &notification)) {
+  IOCompletionPacket packet;
+  if (port->Wait(timeout_ticks, &packet)) {
     if (key_context) {
-      *key_context = notification.key;
+      *key_context = packet.key;
     }
     if (apc_context) {
-      *apc_context = notification.apc_context;
+      *apc_context = packet.apc_context;
     }
 
     if (io_status_block) {
-      io_status_block->status = notification.status;
-      io_status_block->information = notification.num_bytes;
+      io_status_block->status = packet.status;
+      io_status_block->information = packet.num_bytes;
     }
   } else {
     status = X_STATUS_TIMEOUT;
@@ -533,9 +534,10 @@ u32 NtRemoveIoCompletion_entry(u32 handle, MappedU32 key_context, MappedU32 apc_
   return status;
 }
 
-static Result<filesystem::FileStat> StatRelative(filesystem::IFile& root, std::string_view path) {
-  REX_TRY(filesystem::Opened opened, kernel::GetCurrentState().GetFileSystem()->OpenRelative(
-                                         root, path, filesystem::OpenOptions{}));
+static Result<filesystem::FileInfo> GetFileInfoRelative(filesystem::IFile& root,
+                                                        std::string_view path) {
+  REX_TRY(filesystem::OpenResult opened, kernel::GetCurrentState().GetFileSystem()->OpenRelative(
+                                             root, path, filesystem::OpenOptions{}));
   return opened.file->GetInfo();
 }
 
@@ -553,7 +555,8 @@ u32 NtQueryFullAttributesFile_entry(GuestPtrT<X_OBJECT_ATTRIBUTES> object_attrs,
   Pinned<FileObject> root_file;
   // 0xFFFFFFFD is ObDosDevices.
   if (object_attrs->root_directory != 0xFFFFFFFD && object_attrs->root_directory != 0) {
-    root_file = kernel::GetCurrent().GetObjectTable().Get<FileObject>(object_attrs->root_directory);
+    root_file =
+        kernel::GetCurrentRuntime().GetObjectTable().Get<FileObject>(object_attrs->root_directory);
     if (!root_file) {
       return X_STATUS_INVALID_HANDLE;
     }
@@ -566,8 +569,8 @@ u32 NtQueryFullAttributesFile_entry(GuestPtrT<X_OBJECT_ATTRIBUTES> object_attrs,
     return X_STATUS_OBJECT_NAME_INVALID;
   }
 
-  auto entry = root_file ? StatRelative(*root_file->file, target_path)
-                         : kernel::GetCurrentState().GetFileSystem()->Stat(target_path);
+  auto entry = root_file ? GetFileInfoRelative(*root_file->file, target_path)
+                         : kernel::GetCurrentState().GetFileSystem()->GetFileInfo(target_path);
   if (entry) {
     file_info->creation_time = entry->create_time;
     file_info->last_access_time = entry->access_time;
@@ -600,7 +603,7 @@ u32 NtQueryDirectoryFile_entry(u32 file_handle, u32 event_handle, u32 apc_routin
   X_STATUS result = X_STATUS_UNSUCCESSFUL;
   u32 info = 0;
 
-  auto file = kernel::GetCurrent().GetObjectTable().Get<FileObject>(file_handle);
+  auto file = kernel::GetCurrentRuntime().GetObjectTable().Get<FileObject>(file_handle);
   auto name = kernel::TranslateAnsiPath(kernel::GetCurrentState().GetAddressSpace(), file_name);
 
   if (!IsValidPath(name, PathUse::kPattern)) {
@@ -608,8 +611,8 @@ u32 NtQueryDirectoryFile_entry(u32 file_handle, u32 event_handle, u32 apc_routin
   }
 
   if (file) {
-    result =
-        file->QueryDirectory(kernel::GetCurrent(), file_info_ptr, length, name, restart_scan != 0);
+    result = file->QueryDirectory(kernel::GetCurrentRuntime(), file_info_ptr, length, name,
+                                  restart_scan != 0);
     if (XSUCCEEDED(result)) {
       info = length;
     }
@@ -627,7 +630,7 @@ u32 NtQueryDirectoryFile_entry(u32 file_handle, u32 event_handle, u32 apc_routin
   }
 
   if (XSUCCEEDED(result)) {
-    if (auto ev = kernel::GetCurrent().GetObjectTable().Get<EventObject>(event_handle)) {
+    if (auto ev = kernel::GetCurrentRuntime().GetObjectTable().Get<EventObject>(event_handle)) {
       ev->Set();
     }
     QueueCompletionAPC(apc_routine, apc_context.GetGuestAddress(),
@@ -639,7 +642,7 @@ u32 NtQueryDirectoryFile_entry(u32 file_handle, u32 event_handle, u32 apc_routin
 
 u32 NtFlushBuffersFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_status_block) {
   X_STATUS result = X_STATUS_INVALID_HANDLE;
-  if (auto file = kernel::GetCurrent().GetObjectTable().Get<FileObject>(file_handle)) {
+  if (auto file = kernel::GetCurrentRuntime().GetObjectTable().Get<FileObject>(file_handle)) {
     auto flushed = file->file->Flush();
     result = flushed ? X_STATUS_SUCCESS : ToXStatus(flushed.error());
   }
@@ -668,13 +671,13 @@ u32 NtOpenSymbolicLinkObject_entry(MappedU32 handle_out,
   }
 
   std::optional<std::string> link_path =
-      kernel::GetCurrentState().GetFileSystem()->FindLink(target_path);
+      kernel::GetCurrentState().GetFileSystem()->FindSymbolicLink(target_path);
   if (!link_path) {
     return X_STATUS_OBJECT_NAME_NOT_FOUND;
   }
 
   X_HANDLE handle = kXInvalidHandleValue;
-  auto& table = kernel::GetCurrent().GetObjectTable();
+  auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   ObjectBlock block =
       table.AllocateObjectBlock(kSymbolicLinkObjectSize + static_cast<u32>(link_path->size()),
                                 ObjectType::kSymbolicLink, ObjectBlockHeap::kSystem);
@@ -696,7 +699,7 @@ u32 NtOpenSymbolicLinkObject_entry(MappedU32 handle_out,
 }
 
 u32 NtQuerySymbolicLinkObject_entry(u32 handle, GuestPtrT<X_ANSI_STRING> target) {
-  auto& table = kernel::GetCurrent().GetObjectTable();
+  auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   if (!table.Get(handle)) {
     return X_STATUS_INVALID_HANDLE;
   }
@@ -796,7 +799,7 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
                                 [[maybe_unused]] MappedVoid input_buffer,
                                 [[maybe_unused]] u32 input_buffer_len, MappedVoid output_buffer,
                                 u32 output_buffer_len) {
-  auto& table = kernel::GetCurrent().GetObjectTable();
+  auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   if (!table.Get(handle)) {
     return X_STATUS_INVALID_HANDLE;
   }
@@ -805,7 +808,7 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
     return X_STATUS_OBJECT_TYPE_MISMATCH;
   }
 
-  const filesystem::VolumeStat volume = file->file->GetVolume();
+  const filesystem::VolumeInfo volume = file->file->GetVolume();
   const u32 bytes_per_sector = volume.bytes_per_sector;
   const u64 volume_bytes =
       u64{volume.total_allocation_units} * volume.sectors_per_allocation_unit * bytes_per_sector;
@@ -848,7 +851,7 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
     status_block->status = X_STATUS_SUCCESS;
     status_block->information = information;
   }
-  if (auto ev = kernel::GetCurrent().GetObjectTable().Get<EventObject>(event_handle)) {
+  if (auto ev = kernel::GetCurrentRuntime().GetObjectTable().Get<EventObject>(event_handle)) {
     ev->Set();
   }
   QueueCompletionAPC(apc_routine, apc_context, io_status_block);
@@ -870,12 +873,12 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
 u32 IoCreateDevice_entry([[maybe_unused]] u32 device_struct, [[maybe_unused]] u32 r4,
                          [[maybe_unused]] u32 r5, [[maybe_unused]] u32 r6, [[maybe_unused]] u32 r7,
                          MappedU32 out_struct) {
-  auto out_guest = kernel::GetCurrentState().GetAddressSpace()->SystemHeapAlloc(0x24);
+  auto out_guest = kernel::GetCurrentState().GetAddressSpace()->Alloc(0x24);
 
   auto out = kernel::GetCurrentState().GetAddressSpace()->TranslateVirtual<u8*>(out_guest);
   memset(out, 0, 0x24);
 
-  auto out_guest2 = kernel::GetCurrentState().GetAddressSpace()->SystemHeapAlloc(0x1000);
+  auto out_guest2 = kernel::GetCurrentState().GetAddressSpace()->Alloc(0x1000);
   memory::store<be_u32>(out + 0x18, out_guest2);
 
   *out_struct = out_guest;
@@ -884,7 +887,7 @@ u32 IoCreateDevice_entry([[maybe_unused]] u32 device_struct, [[maybe_unused]] u3
 
 /** Checks the file handle. The mounts hold no cached copy of a volume to write back. */
 u32 IoDismountVolumeByFileHandle_entry(u32 handle) {
-  auto& table = kernel::GetCurrent().GetObjectTable();
+  auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   if (!table.Get(handle)) {
     return X_STATUS_INVALID_HANDLE;
   }
@@ -925,7 +928,7 @@ u32 StfsCreateDevice_entry(MappedVoid parameters, u32 length, [[maybe_unused]] M
     return X_STATUS_INVALID_PARAMETER;
   }
   auto* block = parameters.As<X_STFS_CREATE_PARAMETERS*>();
-  auto& table = kernel::GetCurrent().GetObjectTable();
+  auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   filesystem::IFileSystem* file_system = kernel::GetCurrentState().GetFileSystem();
   STFSDeviceRegistry& devices = kernel::GetCurrentState().GetSTFSDevices();
 
@@ -935,12 +938,12 @@ u32 StfsCreateDevice_entry(MappedVoid parameters, u32 length, [[maybe_unused]] M
     if (!backing) {
       return X_STATUS_INVALID_HANDLE;
     }
-    const filesystem::FileStat info = backing->file->GetInfo();
+    const filesystem::FileInfo info = backing->file->GetInfo();
     const std::vector<filesystem::MountEntry> mounts = file_system->GetMounts();
     const bool memory_volume =
         info.path.empty() && std::ranges::any_of(mounts, [&](const filesystem::MountEntry& mount) {
           return mount.type == filesystem::ProviderType::kMemory &&
-                 rex::string::utf8_equal_case(mount.path, info.absolute_path);
+                 rex::string::utf8_equal_ignore_case(mount.path, info.absolute_path);
         });
     if (!memory_volume) {
       return X_STATUS_INVALID_PARAMETER;
@@ -977,8 +980,8 @@ u32 StfsCreateDevice_entry(MappedVoid parameters, u32 length, [[maybe_unused]] M
     return X_STATUS_OBJECT_NAME_INVALID;
   }
   std::string device_path = devices.GetDevicePath(volume_path);
-  if (!rex::string::utf8_equal_case(name, device_path)) {
-    if (auto unlinked = file_system->Unlink(name);
+  if (!rex::string::utf8_equal_ignore_case(name, device_path)) {
+    if (auto unlinked = file_system->RemoveSymbolicLink(name);
         !unlinked &&
         filesystem::CodeOf(unlinked.error()) != filesystem::FileSystemError::kNotFound) {
       REXKRNL_DEBUG("StfsCreateDevice: '{}' was not unlinked, {}", name, unlinked.error().message);
@@ -1000,7 +1003,7 @@ u32 StfsCreateDevice_entry(MappedVoid parameters, u32 length, [[maybe_unused]] M
       }
       device_path = name;
       devices.SetDevicePath(volume_path, device_path);
-    } else if (auto linked = file_system->Link(name, device_path); !linked) {
+    } else if (auto linked = file_system->AddSymbolicLink(name, device_path); !linked) {
       return ToXStatus(linked.error());
     }
   }
@@ -1067,7 +1070,7 @@ u32 StfsControlDevice_entry(MappedVoid device_object, u32 code, MappedVoid buffe
                             [[maybe_unused]] u32 unused_length,
                             [[maybe_unused]] MappedVoid unused_output,
                             [[maybe_unused]] u32 unused_output_length) {
-  auto& table = kernel::GetCurrent().GetObjectTable();
+  auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   STFSDeviceRegistry& devices = kernel::GetCurrentState().GetSTFSDevices();
   const u32 address = device_object.GetGuestAddress();
   const Pinned<FileObject> device(table.GetByAddress(address));
@@ -1101,7 +1104,7 @@ u32 StfsControlDevice_entry(MappedVoid device_object, u32 code, MappedVoid buffe
       if (!buffer || !buffer.GetGuestAddress()) {
         return X_STATUS_INVALID_PARAMETER;
       }
-      const filesystem::VolumeStat volume = device->file->GetVolume();
+      const filesystem::VolumeInfo volume = device->file->GetVolume();
       const u64 unit = u64{volume.sectors_per_allocation_unit} * volume.bytes_per_sector;
       const u64 used_units =
           volume.total_allocation_units -

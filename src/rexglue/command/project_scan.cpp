@@ -23,8 +23,9 @@ bool IsSourceExtension(const fs::path& p) {
   static constexpr std::array<std::string_view, 9> kExts = {".cpp", ".cc",  ".cxx", ".c",  ".h",
                                                             ".hh",  ".hpp", ".hxx", ".inl"};
   const std::string ext = p.extension().string();
-  return std::ranges::any_of(
-      kExts, [&](std::string_view known) { return rex::string::utf8_equal_case(ext, known); });
+  return std::ranges::any_of(kExts, [&](std::string_view known) {
+    return rex::string::utf8_equal_ignore_case(ext, known);
+  });
 }
 
 }  // namespace

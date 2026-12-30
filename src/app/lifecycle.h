@@ -38,9 +38,9 @@ void ResetAppState();
 std::optional<i32> GetRequestedExitCode();
 
 /**
- * Accepts or refuses the reload of this run. App::Shutdown calls it before OnStop. A reload
- * request that arrives later does nothing for this run. A pending restart or a requested exit code
- * other than 0 refuses the reload.
+ * Accepts or refuses the reload of this run. App::Shutdown calls it before OnShutdownBegin. A
+ * reload request that arrives later does nothing for this run. A pending restart or a requested
+ * exit code other than 0 refuses the reload.
  *
  * @param allowed False when the run failed, was a tool run or ended early.
  * @return True when the reload is accepted. The run then unloads to core and RunEntry runs the

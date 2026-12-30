@@ -32,11 +32,11 @@ namespace rex {
 class REX_API Clock {
  public:
   /**
-   * Reports whether guest time follows host time unscaled.
+   * Reports whether guest time is scaled.
    *
-   * @return True when the clock.no_scaling cvar is set.
+   * @return True when the clock.time_scaling cvar is set.
    */
-  static bool IsNoScaling();
+  static bool IsTimeScalingEnabled();
 
   static u64 GetHostTickFrequency() noexcept;
 
@@ -45,17 +45,17 @@ class REX_API Clock {
   /**
    * @return The host system time as a FILETIME, in 100ns units since Jan 1 1601.
    */
-  static u64 QueryHostSystemTime() noexcept;
+  static u64 GetHostSystemTime() noexcept;
 
   /** Returns the host uptime in milliseconds. */
-  static u64 QueryHostUptimeMillis();
+  static u64 GetHostUptimeMillis();
 
   /** Returns the guest time scalar. 1 is normal speed. */
   static f64 GetGuestTimeScalar();
 
   /**
    * Sets the guest time scalar. 2 runs at double speed and 0.5 at half speed. Ignored when
-   * no_scaling is true.
+   * time_scaling is false.
    */
   static void SetGuestTimeScalar(f64 scalar);
 
@@ -88,19 +88,19 @@ class REX_API Clock {
   static void SetGuestSystemTimeBase(u64 time_base);
 
   /** Advances and reads the guest tick count, with frequency adjustment and scaling applied. */
-  static u64 QueryGuestTickCount();
+  static u64 GetGuestTickCount();
 
   /**
    * @return The guest system time as a scaled FILETIME. It equals host system time when
-   *         no_scaling is true.
+   *         time_scaling is false.
    */
-  static u64 QueryGuestSystemTime();
+  static u64 GetGuestSystemTime();
 
   /** Returns the title uptime in milliseconds. The time is scaled and clamped to the u32 range. */
   static u32 GetGuestUptimeMillis();
 
   /**
-   * Sets the guest system time by moving the time base. Ignored when no_scaling is true.
+   * Sets the guest system time by moving the time base. Ignored when time_scaling is false.
    *
    * @param system_time The new guest system time as a FILETIME.
    */
@@ -178,8 +178,8 @@ struct NtSystemClock {
   }
 
   /**
-   * Converts a host time point to system time in 100ns ticks. Convert XSystemClock time with
-   * clock_cast to WinSystemClock first.
+   * Converts a host time point to system time in 100ns ticks. Convert GuestSystemClock time with
+   * clock_cast to HostSystemClock first.
    */
   static constexpr std::chrono::sys_time<duration> to_sys(const time_point& tp)
     requires(Domain == Domain::kHost)
@@ -202,9 +202,9 @@ struct NtSystemClock {
 
   [[nodiscard]] static time_point now() noexcept {
     if constexpr (Domain == Domain::kHost) {
-      return FromFileTime(Clock::QueryHostSystemTime());
+      return FromFileTime(Clock::GetHostSystemTime());
     } else if constexpr (Domain == Domain::kGuest) {
-      return FromFileTime(Clock::QueryGuestSystemTime());
+      return FromFileTime(Clock::GetGuestSystemTime());
     }
   }
 };
@@ -212,10 +212,10 @@ struct NtSystemClock {
 }  // namespace detail
 
 /** Unscaled host FILETIME clock. It converts to and from std::chrono::sys_time. */
-using WinSystemClock = detail::NtSystemClock<detail::Domain::kHost>;
+using HostSystemClock = detail::NtSystemClock<detail::Domain::kHost>;
 
-/** Scaled guest FILETIME clock. Convert it with clock_cast to WinSystemClock. */
-using XSystemClock = detail::NtSystemClock<detail::Domain::kGuest>;
+/** Scaled guest FILETIME clock. Convert it with clock_cast to HostSystemClock. */
+using GuestSystemClock = detail::NtSystemClock<detail::Domain::kGuest>;
 
 /**
  * Converts a FAT date and time to Windows FILETIME ticks.
@@ -259,56 +259,56 @@ auto clock_cast(const std::chrono::time_point<SourceClock, Duration>& t) {
 #endif
 
 /**
- * Converts XSystemClock time to WinSystemClock time. The offset from the current guest time is
- * multiplied by the Clock time scalar unless clock.no_scaling is set.
+ * Converts GuestSystemClock time to HostSystemClock time. The offset from the current guest time is
+ * multiplied by the Clock time scalar when clock.time_scaling is set.
  */
 template <>
-struct clock_time_conversion<::rex::WinSystemClock, ::rex::XSystemClock> {
+struct clock_time_conversion<::rex::HostSystemClock, ::rex::GuestSystemClock> {
   /** Destination clock. */
-  using WClock = ::rex::WinSystemClock;
+  using HostClock = ::rex::HostSystemClock;
   /** Source clock. */
-  using XClock = ::rex::XSystemClock;
+  using GuestClock = ::rex::GuestSystemClock;
 
   /** Converts a guest time point to a host time point. */
   template <typename Duration>
-  WClock::time_point operator()(const std::chrono::time_point<XClock, Duration>& t) const {
+  HostClock::time_point operator()(const std::chrono::time_point<GuestClock, Duration>& t) const {
     std::atomic_thread_fence(std::memory_order_acq_rel);
-    auto w_now = WClock::now();
-    auto x_now = XClock::now();
+    auto host_now = HostClock::now();
+    auto guest_now = GuestClock::now();
     std::atomic_thread_fence(std::memory_order_acq_rel);
 
-    auto delta = (t - x_now);
-    if (!rex::Clock::IsNoScaling()) {
-      delta = std::chrono::floor<WClock::duration>(delta * rex::Clock::GetGuestTimeScalar());
+    auto delta = (t - guest_now);
+    if (rex::Clock::IsTimeScalingEnabled()) {
+      delta = std::chrono::floor<HostClock::duration>(delta * rex::Clock::GetGuestTimeScalar());
     }
-    return w_now + delta;
+    return host_now + delta;
   }
 };
 
 /**
- * Converts WinSystemClock time to XSystemClock time. The offset from the current host time is
- * divided by the Clock time scalar unless clock.no_scaling is set.
+ * Converts HostSystemClock time to GuestSystemClock time. The offset from the current host time is
+ * divided by the Clock time scalar when clock.time_scaling is set.
  */
 template <>
-struct clock_time_conversion<::rex::XSystemClock, ::rex::WinSystemClock> {
+struct clock_time_conversion<::rex::GuestSystemClock, ::rex::HostSystemClock> {
   /** Source clock. */
-  using WClock = ::rex::WinSystemClock;
+  using HostClock = ::rex::HostSystemClock;
   /** Destination clock. */
-  using XClock = ::rex::XSystemClock;
+  using GuestClock = ::rex::GuestSystemClock;
 
   /** Converts a host time point to a guest time point. */
   template <typename Duration>
-  XClock::time_point operator()(const std::chrono::time_point<WClock, Duration>& t) const {
+  GuestClock::time_point operator()(const std::chrono::time_point<HostClock, Duration>& t) const {
     std::atomic_thread_fence(std::memory_order_acq_rel);
-    auto w_now = WClock::now();
-    auto x_now = XClock::now();
+    auto host_now = HostClock::now();
+    auto guest_now = GuestClock::now();
     std::atomic_thread_fence(std::memory_order_acq_rel);
 
-    rex::HundredNanoseconds delta = (t - w_now);
-    if (!rex::Clock::IsNoScaling()) {
-      delta = std::chrono::floor<WClock::duration>(delta / rex::Clock::GetGuestTimeScalar());
+    rex::HundredNanoseconds delta = (t - host_now);
+    if (rex::Clock::IsTimeScalingEnabled()) {
+      delta = std::chrono::floor<HostClock::duration>(delta / rex::Clock::GetGuestTimeScalar());
     }
-    return x_now + delta;
+    return guest_now + delta;
   }
 };
 
@@ -318,45 +318,45 @@ struct clock_time_conversion<::rex::XSystemClock, ::rex::WinSystemClock> {
 namespace std::chrono {
 
 /**
- * Converts steady_clock time to WinSystemClock time with a small error. Host time only. Convert
- * XSystemClock time to WinSystemClock first.
+ * Converts steady_clock time to HostSystemClock time with a small error. Host time only. Convert
+ * GuestSystemClock time to HostSystemClock first.
  */
 template <>
-struct clock_time_conversion<::rex::WinSystemClock, std::chrono::steady_clock> {
+struct clock_time_conversion<::rex::HostSystemClock, std::chrono::steady_clock> {
   /** Destination clock. */
-  using WinSystemClock = ::rex::WinSystemClock;
+  using HostSystemClock = ::rex::HostSystemClock;
   /** Source clock. */
   using SteadyClock = std::chrono::steady_clock;
 
   /** Converts a steady_clock time point. */
   template <typename Duration>
-  WinSystemClock::time_point operator()(
+  HostSystemClock::time_point operator()(
       const std::chrono::time_point<SteadyClock, Duration>& t) const {
     std::atomic_thread_fence(std::memory_order_acq_rel);
     auto steady_now = SteadyClock::now();
-    auto nt_now = WinSystemClock::now();
+    auto nt_now = HostSystemClock::now();
     std::atomic_thread_fence(std::memory_order_acq_rel);
 
-    auto delta = std::chrono::floor<WinSystemClock::duration>(t - steady_now);
+    auto delta = std::chrono::floor<HostSystemClock::duration>(t - steady_now);
     return nt_now + delta;
   }
 };
 
-/** Converts WinSystemClock time to steady_clock time, for NT waits. */
+/** Converts HostSystemClock time to steady_clock time, for NT waits. */
 template <>
-struct clock_time_conversion<std::chrono::steady_clock, ::rex::WinSystemClock> {
+struct clock_time_conversion<std::chrono::steady_clock, ::rex::HostSystemClock> {
   /** Source clock. */
-  using WinSystemClock = ::rex::WinSystemClock;
+  using HostSystemClock = ::rex::HostSystemClock;
   /** Destination clock. */
   using SteadyClock = std::chrono::steady_clock;
 
-  /** Converts a WinSystemClock time point. */
+  /** Converts a HostSystemClock time point. */
   template <typename Duration>
   SteadyClock::time_point operator()(
-      const std::chrono::time_point<WinSystemClock, Duration>& t) const {
+      const std::chrono::time_point<HostSystemClock, Duration>& t) const {
     std::atomic_thread_fence(std::memory_order_acq_rel);
     auto steady_now = SteadyClock::now();
-    auto nt_now = WinSystemClock::now();
+    auto nt_now = HostSystemClock::now();
     std::atomic_thread_fence(std::memory_order_acq_rel);
 
     auto delta = t - nt_now;

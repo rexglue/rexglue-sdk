@@ -16,6 +16,6 @@
 namespace rex::codegen {
 
 /** The tag of the recompiler. It is named "Codegen" by the codegen library at load. */
-inline constexpr memory::Tag kCodegen{8};
+inline constexpr memory::Tag kCodegenMemoryTag{8};
 
 }  // namespace rex::codegen

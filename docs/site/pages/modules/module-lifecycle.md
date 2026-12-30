@@ -22,7 +22,7 @@ The same module object can start more than once, such as when you unload a modul
 
 ### Getting Interfaces in Connect
 
-In `Connect`, get interfaces from the `factory` argument. At startup, `REX_INTERFACE` returns null until all modules are connected. This example gets an interface that the module lists in `REX_NEEDS`:
+In `Connect`, get interfaces from the `factory` argument. At startup, `REX_INTERFACE` returns null until all modules are connected. This example gets an interface that the module lists in `REX_REQUIRES`:
 
 ```cpp
 rex::Result<void> Backup::Connect(rex::IInterfaceFactory& factory) {
@@ -35,7 +35,7 @@ void Backup::Disconnect() {
 }
 ```
 
-The pointer is valid until `Disconnect`, because a module cannot unload while another module needs its interface. To register settings in `Connect`, see [Registering the Class](../app/settings.md#registering-the-class).
+The pointer is valid until `Disconnect`, because a module cannot unload while another module requires its interface. To register settings in `Connect`, see [Registering the Class](../app/settings.md#registering-the-class).
 
 ### Errors
 
@@ -48,15 +48,15 @@ A stage that fails must clean up after itself:
 
 ## Startup Order
 
-The SDK starts the modules from `OnRegisterModules` first and then the modules from `OnModules`, each in the order of its list. To change the order, declare a dependency in the module class:
+The SDK starts the [core modules](index.md#sdk-modules) first and then the other modules in `REQUIRED_MODULES`, in the order of the [module list](../reference/cmake.md#module-list). To change the order, declare a dependency in the module class:
 
 | Macro | Your module starts after | If there is no such module |
 |---|---|---|
-| `REX_NEEDS(IStorage)` | Every module that implements `IStorage` | Your module fails to start. |
-| `REX_INIT_AFTER(IStorage)` | Every module that implements `IStorage` | Your module starts. |
-| `REX_AFTER_MODULE(kFileStorage)` | The module with this name | Your module fails to start. |
+| `REX_REQUIRES(IStorage)` | Every module that implements `IStorage` | Your module fails to start. |
+| `REX_START_AFTER_INTERFACE(IStorage)` | Every module that implements `IStorage` | Your module starts. |
+| `REX_START_AFTER_MODULE(kFileStorage)` | The module with this name | Your module fails to start. |
 
-Use `REX_NEEDS` in most cases. Modules that depend on each other in a cycle cannot start, and the error message lists them.
+Use `REX_REQUIRES` in most cases. Modules that depend on each other in a cycle cannot start, and the error message lists them.
 
 In `Connect`, a module can use only the interfaces of modules that start before it. From `Init` on, it can use the interfaces of all loaded modules.
 
@@ -94,8 +94,8 @@ if (auto unloaded = modules->Unload(foo::kFileStorage); !unloaded) {
 `Unload` returns an error and unloads nothing in these cases:
 
 - No running module has the name. The category of the error is `rex::ErrorCategory::kNotFound`.
-- The module comes from `OnModules` or `OnRegisterModules`, or is one of the [SDK modules](index.md#sdk-modules).
-- Another module lists one of its interfaces in `REX_NEEDS`.
+- The module is in `REQUIRED_MODULES`.
+- Another module lists one of its interfaces in `REX_REQUIRES`.
 - Another module refuses the unload, as explained in the next section.
 - The module contains the recompiled code of the loaded game.
 - A game is starting or ending.
@@ -105,7 +105,7 @@ During a game, the threads of the game can call the module after `Shutdown`. The
 
 ### Module Events
 
-If your module uses another module but does not list its interface in `REX_NEEDS`, derive your module from `rex::IModuleEvents` and add `rex::IModuleEvents` to `REX_SERVES`. The SDK calls these functions on the UI thread:
+If your module uses another module but does not list its interface in `REX_REQUIRES`, derive your module from `rex::IModuleEvents` and add `rex::IModuleEvents` to `REX_SERVES`. The SDK calls these functions on the UI thread:
 
 | Function | When the SDK calls it |
 |---|---|
@@ -119,9 +119,9 @@ A program can start again in the same process, for example to apply settings tha
 
 | Module | During a reload |
 |---|---|
-| The [core modules](index.md#sdk-modules) and modules from `OnRegisterCoreModules` | Continue to run. The SDK calls none of their lifecycle functions. |
-| Modules from `OnModules` and modules that a setting selects | Stop and unload. Their libraries then load again. |
-| Modules from `OnRegisterModules` | Stop and start again with the new app object. |
+| The [core modules](index.md#sdk-modules) and modules with `KEEP_ON_RELOAD` | Continue to run. The SDK calls none of their lifecycle functions. |
+| Other modules in `REQUIRED_MODULES`, and modules that a setting selects | Stop and unload. Their libraries then load again. |
+| Modules compiled into your program | Stop and start again. The object stays the same, so its members keep their values. |
 | Modules that you loaded with `Load` | Stop and unload. Call `Load` again to use them. |
 
 ## Library Files

@@ -59,7 +59,7 @@ enum class OpenAction : u8 {
 struct OpenOptions {
   Disposition disposition = Disposition::kOpen;
   Access access = Access::kReadAccess;
-  bool create_directory = false;
+  bool require_directory = false;
   bool require_file = false;
 };
 

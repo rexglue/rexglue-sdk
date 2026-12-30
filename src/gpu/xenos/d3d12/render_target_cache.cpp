@@ -1239,9 +1239,9 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
             command_list.D3DDispatch(copy_group_count_x, copy_group_count_y, 1);
 
             if (draw_resolution_scaled) {
-              texture_cache.MarkCurrentScaledResolveRangeUAVWritesCommitNeeded();
+              texture_cache.MarkCurrentScaledResolveRangeUAVWritesCommitRequired();
             } else {
-              shared_memory.MarkUAVWritesCommitNeeded();
+              shared_memory.MarkUAVWritesCommitRequired();
             }
 
             texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
@@ -3405,8 +3405,8 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
   u64 current_submission = command_processor_.GetCurrentSubmission();
   DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
 
-  bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
-  if (!resolve_clear_needed &&
+  bool resolve_clear_required = render_target_resolve_clear_values && resolve_clear_rectangle;
+  if (!resolve_clear_required &&
       std::all_of(render_target_transfers, render_target_transfers + render_target_count,
                   [](const std::vector<Transfer>& transfers) { return transfers.empty(); })) {
     return;
@@ -3415,7 +3415,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
   REX_PROFILE_SCOPE("Render target transfers");
   REX_PROFILE_GPU_SCOPE(command_list.GetProfileZones(), "Render target transfers");
   D3D12_RECT clear_rect;
-  if (resolve_clear_needed) {
+  if (resolve_clear_required) {
     // The rectangle is clamped by the common render target cache setup.
     clear_rect.left = static_cast<LONG>(resolve_clear_rectangle->x_pixels) *
                       static_cast<LONG>(GetDrawResolutionScaleX());
@@ -3509,7 +3509,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
 
   ForEachTransferBarrierTarget(
       {render_targets, render_target_count}, {render_target_transfers, render_target_count},
-      resolve_clear_needed,
+      resolve_clear_required,
       [this](RenderTarget& source) {
         auto& source_d3d12_rt = static_cast<D3D12RenderTarget&>(source);
         command_processor_.PushTransitionBarrier(
@@ -3625,7 +3625,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
     }
 
     const std::vector<Transfer>& current_transfers = render_target_transfers[i];
-    if (current_transfers.empty() && !resolve_clear_needed) {
+    if (current_transfers.empty() && !resolve_clear_required) {
       continue;
     }
 
@@ -3657,10 +3657,11 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
       u32 dest_pitch_tiles = dest_rt_key.GetPitchTiles();
       bool dest_is_64bpp = dest_rt_key.Is64bpp();
 
-      const bool need_stencil_bit_draws = dest_rt_key.is_depth && !use_stencil_reference_output_;
+      const bool stencil_bit_draws_required =
+          dest_rt_key.is_depth && !use_stencil_reference_output_;
       const u32 stencil_clear_rectangle_count =
           BuildTransferInvocations(dest_rt_key, &dest_d3d12_rt, current_transfers,
-                                   need_stencil_bit_draws, current_transfer_invocations_);
+                                   stencil_bit_draws_required, current_transfer_invocations_);
 
       // Clears the stencil to 0, as bits that need to be 1 are set by discarding samples.
       if (stencil_clear_rectangle_count) {
@@ -3949,7 +3950,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
       }
     }
 
-    if (resolve_clear_needed) {
+    if (resolve_clear_required) {
       u64 clear_value = render_target_resolve_clear_values[i];
       if (dest_rt_key.is_depth) {
         draw_state::ResolveDepthClearValue depth_clear =
@@ -4357,7 +4358,7 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
       command_list.D3DDispatch(group_count_x, group_count_y, 1);
     }
   }
-  shared_memory.MarkUAVWritesCommitNeeded();
+  shared_memory.MarkUAVWritesCommitRequired();
   return true;
 }
 

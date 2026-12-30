@@ -89,7 +89,7 @@ REX_TEST_CASE("each Xenos module serves its graphics driver", "[gpu][xenos]") {
     const std::vector<rex::gpu::IGraphicsDriver*> drivers =
         group.FindAll<rex::gpu::IGraphicsDriver>();
     REQUIRE(drivers.size() == 1);
-    CHECK(drivers.front()->RequireVulkanSurface() == (name == "xenos-vulkan"));
+    CHECK(drivers.front()->RequiresVulkanSurface() == (name == "xenos-vulkan"));
   }
 }
 

@@ -75,7 +75,7 @@ Use these settings to change the outputs of the log:
 |---|---|
 | Turn off the terminal, debugger or file output | `log.console`, `log.debugger`, `log.file` |
 | Change the name of the log file | `log.file_name` |
-| Remove old log files when they exceed a size | `log.folder_budget` |
+| Remove old log files when they exceed a size | `log.max_old_log_bytes` |
 | Change the layout of each line | `log.pattern` |
 | Color the terminal output | `log.color` |
 
@@ -102,7 +102,7 @@ REXLOG_TABLE(kAppLog, input, save)
 
 `REXLOG_CATEGORY` takes a name in lowercase and a description. The name must be unique in the program. `REXLOG_TABLE` collects the categories so that you can add them together.
 
-Add the categories in `OnConfigure` and remove them in `OnRelease`:
+Add the categories in `OnConfigure` and remove them in `OnShutdownEnd`:
 
 ```cpp
 #include <rex/logging/logger.h>
@@ -113,8 +113,8 @@ rex::Result<void> MyApp::OnConfigure(rex::SettingsRegistry&) {
   return REX_LOGGER().AddCategories(rex::log::kAppLog);
 }
 
-void MyApp::OnRelease() {
-  TitleApp::OnRelease();
+void MyApp::OnShutdownEnd() {
+  TitleApp::OnShutdownEnd();
   REX_LOGGER().RemoveCategories(rex::log::kAppLog);
 }
 ```

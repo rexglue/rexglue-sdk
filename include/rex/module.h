@@ -265,12 +265,12 @@ class IInterfaceFactory {
 };
 
 /**
- * The interfaces and modules a module needs, as IModule::GetNeeds lists them. The batch of a module
- * is the set of modules that one rex::Init run starts together. The core modules are the batch of
- * the first run, and the modules above core are a batch in each run. A module serves an interface
- * when it serves its name at its version.
+ * The interfaces and modules a module requires, as IModule::GetRequirements lists them. The batch
+ * of a module is the set of modules that one rex::Init run starts together. The core modules are
+ * the batch of the first run, and the modules above core are a batch in each run. A module serves
+ * an interface when it serves its name at its version.
  */
-struct ModuleNeeds {
+struct ModuleRequirements {
   /**
    * Interfaces the module requires. For one the host and the earlier batches do not serve, the
    * module starts after every module of its batch that serves it. Connect fails when neither the
@@ -291,17 +291,18 @@ struct ModuleNeeds {
   std::span<const ModuleName> after_modules;
 };
 
-/** A unit of the SDK or of a project. It connects to the interfaces it needs and serves its own. */
+/** A unit of the SDK or of a project. It connects to the interfaces it requires and serves its own.
+ */
 REX_DECLARE_INTERFACE(IModule, 5)
   virtual const ModuleName& GetName() const = 0;
 
   /**
-   * Lists the interfaces and modules the module needs. Module returns the lists of REX_NEEDS,
-   * REX_INIT_AFTER and REX_AFTER_MODULE.
+   * Lists the interfaces and modules the module requires. Module returns the lists of REX_REQUIRES,
+   * REX_START_AFTER_INTERFACE and REX_START_AFTER_MODULE.
    *
-   * @return The needs. Empty by default.
+   * @return The requirements. Empty by default.
    */
-  virtual ModuleNeeds GetNeeds() const { return {}; }
+  virtual ModuleRequirements GetRequirements() const { return {}; }
 
   /**
    * Lists the interfaces this module serves besides IModule. REX_SERVES and REX_SERVES_FROM define
@@ -325,7 +326,7 @@ REX_DECLARE_INTERFACE(IModule, 5)
   virtual void Disconnect() = 0;
 
   /**
-   * Loads the modules this module needs by its settings. Runs for a module above the core, after
+   * Loads the modules this module requires by its settings. Runs for a module above the core, after
    * the settings have their startup values and before its Init. Does not run when
    * Config::pre_init is false.
    *
@@ -373,7 +374,7 @@ struct DeclaredModule {
   IModule* compiled_in = nullptr; /**< The module object, null for a module library. */
 };
 
-/** Served by a module that uses modules it does not list in REX_NEEDS. */
+/** Served by a module that uses modules it does not list in REX_REQUIRES. */
 REX_DECLARE_INTERFACE(IModuleEvents, 1)
 /**
  * Runs on the UI thread before Unload changes anything.
@@ -440,7 +441,7 @@ REX_DECLARE_INTERFACE(IModuleManager, 3)
    * the same module again. Without a UI it stays until the modules stop.
    *
    * @return Ok. kNotFound when no running module has the name. An error for a module of the
-   *         module list, for a module another module needs, and while a title starts or ends.
+   *         module list, for a module another module requires, and while a title starts or ends.
    */
   [[nodiscard]] virtual Result<void> Unload(ModuleName name) = 0;
 
@@ -470,9 +471,9 @@ REX_DECLARE_INTERFACE(IModuleManager, 3)
   virtual std::vector<ModuleName> FindDeclaredModules(InterfaceType type) = 0;
 };
 
-/** What LoadAll loaded. */
+/** What LoadAllModules loaded. */
 template <typename T>
-struct LoadedModules {
+struct ModuleLoadResult {
   std::vector<T*> interfaces;
   std::vector<Error> errors; /**< One for each name that did not load. */
 };
@@ -480,33 +481,33 @@ struct LoadedModules {
 namespace detail {
 
 /**
- * Loads modules by name, for LoadFirst.
+ * Loads modules by name, for LoadFirstModule.
  *
  * @param type The interface each module must serve.
  * @param first_only True to stop at the first module that loads and to return one error for a list
  *        of which no module loads.
  */
-[[nodiscard]] REX_API LoadedModules<IInterface> LoadModules(IModuleManager& modules,
-                                                            InterfaceType type,
-                                                            std::span<const ModuleName> names,
-                                                            bool first_only);
+[[nodiscard]] REX_API ModuleLoadResult<IInterface> LoadModules(IModuleManager& modules,
+                                                               InterfaceType type,
+                                                               std::span<const ModuleName> names,
+                                                               bool first_only);
 
 /**
- * Loads the modules a setting gives, for LoadFirst and LoadAll.
+ * Loads the modules a setting gives, for LoadFirstModule and LoadAllModules.
  *
  * @param type The interface each module must serve.
  * @param setting A comma separated list of module names of the module list.
  * @param first_only True to stop at the first module that loads and to return one error for a list
  *        of which no module loads.
  */
-[[nodiscard]] REX_API LoadedModules<IInterface> LoadModules(IModuleManager& modules,
-                                                            InterfaceType type,
-                                                            const Setting<std::string>& setting,
-                                                            bool first_only);
+[[nodiscard]] REX_API ModuleLoadResult<IInterface> LoadModules(IModuleManager& modules,
+                                                               InterfaceType type,
+                                                               const Setting<std::string>& setting,
+                                                               bool first_only);
 
-/** Returns the result of LoadFirst from what LoadModules loaded. */
+/** Returns the result of LoadFirstModule from what LoadModules loaded. */
 template <typename T>
-Result<T*> GetFirstLoaded(LoadedModules<IInterface> loaded) {
+Result<T*> GetFirstLoaded(ModuleLoadResult<IInterface> loaded) {
   if (!loaded.interfaces.empty()) {
     return static_cast<T*>(loaded.interfaces.front());
   }
@@ -529,25 +530,27 @@ Result<T*> GetFirstLoaded(LoadedModules<IInterface> loaded) {
  *         failure of every name.
  */
 template <typename T>
-[[nodiscard]] Result<T*> LoadFirst(IModuleManager& modules, const Setting<std::string>& setting) {
+[[nodiscard]] Result<T*> LoadFirstModule(IModuleManager& modules,
+                                         const Setting<std::string>& setting) {
   return detail::GetFirstLoaded<T>(detail::LoadModules(modules, T::kInterface, setting, true));
 }
 
 /** Loads modules by name until one succeeds, for a list the code gives. */
 template <typename T>
-[[nodiscard]] Result<T*> LoadFirst(IModuleManager& modules, std::span<const ModuleName> names) {
+[[nodiscard]] Result<T*> LoadFirstModule(IModuleManager& modules,
+                                         std::span<const ModuleName> names) {
   return detail::GetFirstLoaded<T>(detail::LoadModules(modules, T::kInterface, names, true));
 }
 
 /**
- * Loads every module a setting gives, with the rules of LoadFirst. An empty text loads every
+ * Loads every module a setting gives, with the rules of LoadFirstModule. An empty text loads every
  * declared driver.
  */
 template <typename T>
-[[nodiscard]] LoadedModules<T> LoadAll(IModuleManager& modules,
-                                       const Setting<std::string>& setting) {
-  LoadedModules<IInterface> loaded = detail::LoadModules(modules, T::kInterface, setting, false);
-  LoadedModules<T> typed{{}, std::move(loaded.errors)};
+[[nodiscard]] ModuleLoadResult<T> LoadAllModules(IModuleManager& modules,
+                                                 const Setting<std::string>& setting) {
+  ModuleLoadResult<IInterface> loaded = detail::LoadModules(modules, T::kInterface, setting, false);
+  ModuleLoadResult<T> typed{{}, std::move(loaded.errors)};
   for (IInterface* iface : loaded.interfaces) {
     typed.interfaces.push_back(static_cast<T*>(iface));
   }
@@ -555,14 +558,15 @@ template <typename T>
 }
 
 /**
- * A module whose class body declares its name, what it serves and what it needs, with
- * REX_MODULE_NAME, REX_SERVES or REX_SERVES_FROM, REX_NEEDS, REX_INIT_AFTER and REX_AFTER_MODULE.
- * Connect, Disconnect, Init and Shutdown do nothing until the class overrides them.
+ * A module whose class body declares its name, what it serves and what it requires, with
+ * REX_MODULE_NAME, REX_SERVES or REX_SERVES_FROM, REX_REQUIRES, REX_START_AFTER_INTERFACE and
+ * REX_START_AFTER_MODULE. Connect, Disconnect, Init and Shutdown do nothing until the class
+ * overrides them.
  */
 class Module : public IModule {
  public:
-  ModuleNeeds GetNeeds() const override {
-    return {GetNeededInterfaces(), GetInitAfterInterfaces(), GetAfterModules()};
+  ModuleRequirements GetRequirements() const override {
+    return {GetRequiredInterfaces(), GetInitAfterInterfaces(), GetAfterModules()};
   }
   [[nodiscard]] Result<void> Connect(IInterfaceFactory&) override { return Ok(); }
   void Disconnect() override {}
@@ -570,13 +574,13 @@ class Module : public IModule {
   void Shutdown() override {}
 
  private:
-  /** Returns the interfaces REX_NEEDS lists, empty by default. */
-  virtual std::span<const InterfaceType> GetNeededInterfaces() const { return {}; }
+  /** Returns the interfaces REX_REQUIRES lists, empty by default. */
+  virtual std::span<const InterfaceType> GetRequiredInterfaces() const { return {}; }
 
-  /** Returns the interfaces REX_INIT_AFTER lists, empty by default. */
+  /** Returns the interfaces REX_START_AFTER_INTERFACE lists, empty by default. */
   virtual std::span<const InterfaceType> GetInitAfterInterfaces() const { return {}; }
 
-  /** Returns the module names REX_AFTER_MODULE lists, empty by default. */
+  /** Returns the module names REX_START_AFTER_MODULE lists, empty by default. */
   virtual std::span<const ModuleName> GetAfterModules() const { return {}; }
 };
 
@@ -608,7 +612,7 @@ REX_API IInterfaceFactory* GetAppInterfaceFactory();
 
 /**
  * Returns the count of times the interfaces of the running app may have changed. Each call to
- * ForgetAppInterfaces and each change of the app factory raises it.
+ * ResetAppInterfaces and each change of the app factory raises it.
  */
 REX_API u64 GetAppInterfaceGeneration();
 
@@ -617,12 +621,12 @@ REX_API u64 GetAppInterfaceGeneration();
  * a module answer a lookup with a different interface, such as a module that retires its system
  * or a title that starts or stops serving its interfaces. Any thread.
  */
-REX_API void ForgetAppInterfaces();
+REX_API void ResetAppInterfaces();
 
 /**
  * The interface of type T that AppInterfaces::Get found, kept until the generation changes. A
  * reader that races a change takes the slow path, so no call returns a pointer found before
- * ForgetAppInterfaces or SetAPIFactory returned.
+ * ResetAppInterfaces or SetAPIFactory returned.
  *
  * @tparam T An interface declared with REX_DECLARE_INTERFACE.
  */
@@ -664,7 +668,7 @@ class AppInterfaceSlot {
  * Reaches the interfaces of the running app from anywhere in the program. The first call that
  * finds an interface asks the host list, then the one module that lists the name, and keeps the
  * result. Later calls return it without asking, until the app factory changes or a module reports
- * a change through detail::ForgetAppInterfaces. A call that finds nothing is not kept, so a module
+ * a change through detail::ResetAppInterfaces. A call that finds nothing is not kept, so a module
  * that starts later is found.
  */
 class AppInterfaces {
@@ -826,68 +830,69 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
 #define REX_SERVES(...) REX_SERVES_FROM(*this, __VA_ARGS__)
 
 /**
- * Lists the interfaces a Module class requires (ModuleNeeds::required). For one the host and the
- * earlier batches do not serve, the module starts after every module of its batch that serves it.
- * Connect fails when neither the host, an earlier batch nor the batch serves one. REX_NEEDS takes
- * public interfaces only. Connect never finds a private interface. Use once in the class body,
- * with or without REX_INIT_AFTER and REX_AFTER_MODULE. A class that overrides GetNeeds ignores
- * REX_NEEDS, REX_INIT_AFTER and REX_AFTER_MODULE.
+ * Lists the interfaces a Module class requires (ModuleRequirements::required). For one the host and
+ * the earlier batches do not serve, the module starts after every module of its batch that serves
+ * it. Connect fails when neither the host, an earlier batch nor the batch serves one. REX_REQUIRES
+ * takes public interfaces only. Connect never finds a private interface. Use once in the class
+ * body, with or without REX_START_AFTER_INTERFACE and REX_START_AFTER_MODULE. A class that
+ * overrides GetRequirements ignores REX_REQUIRES, REX_START_AFTER_INTERFACE and
+ * REX_START_AFTER_MODULE.
  *
  * @code
  * class MyModule final : public rex::Module {
  *  public:
  *   REX_MODULE_NAME(kMyModule)
- *   REX_NEEDS(rex::ISettingsRegistry, rex::ILogger)
+ *   REX_REQUIRES(rex::ISettingsRegistry, rex::ILogger)
  * };
  * @endcode
  *
  * @param ... The interfaces, each declared with REX_DECLARE_INTERFACE.
  */
-#define REX_NEEDS(...)                                                           \
-  ::std::span<const ::rex::InterfaceType> GetNeededInterfaces() const override { \
-    return ::rex::detail::kInterfaceTypes<__VA_ARGS__>;                          \
+#define REX_REQUIRES(...)                                                          \
+  ::std::span<const ::rex::InterfaceType> GetRequiredInterfaces() const override { \
+    return ::rex::detail::kInterfaceTypes<__VA_ARGS__>;                            \
   }
 
 /**
  * Lists the interfaces whose modules start before a Module class. For one the host and the earlier
  * batches do not serve, the module starts after every module of its batch that serves it. A
- * missing one fails nothing. Use once in the class body, with or without REX_NEEDS and
- * REX_AFTER_MODULE.
+ * missing one fails nothing. Use once in the class body, with or without REX_REQUIRES and
+ * REX_START_AFTER_MODULE.
  *
  * @code
  * class MyModule final : public rex::Module {
  *  public:
  *   REX_MODULE_NAME(kMyModule)
- *   REX_INIT_AFTER(rex::ui::IUISystem)
+ *   REX_START_AFTER_INTERFACE(rex::ui::IUISystem)
  * };
  * @endcode
  *
  * @param ... The interfaces, each declared with REX_DECLARE_INTERFACE or
  * REX_DECLARE_PRIVATE_INTERFACE.
  */
-#define REX_INIT_AFTER(...)                                                         \
+#define REX_START_AFTER_INTERFACE(...)                                              \
   ::std::span<const ::rex::InterfaceType> GetInitAfterInterfaces() const override { \
     return ::rex::detail::kInterfaceTypes<__VA_ARGS__>;                             \
   }
 
 /**
- * Lists the modules a Module class starts after, by name (ModuleNeeds::after_modules), for an order
- * with no interface between the modules. The module starts after every other module of its batch
- * that has a listed name. A name no other module of its batch has must be the name of a connected
- * module, and adds no order. Connect fails for a name that neither has. Use once in the class body,
- * with or without REX_NEEDS and REX_INIT_AFTER.
+ * Lists the modules a Module class starts after, by name (ModuleRequirements::after_modules), for
+ * an order with no interface between the modules. The module starts after every other module of its
+ * batch that has a listed name. A name no other module of its batch has must be the name of a
+ * connected module, and adds no order. Connect fails for a name that neither has. Use once in the
+ * class body, with or without REX_REQUIRES and REX_START_AFTER_INTERFACE.
  *
  * @code
  * class MyModule final : public rex::Module {
  *  public:
  *   REX_MODULE_NAME(kMyModule)
- *   REX_AFTER_MODULE(rex::modules::kUI)
+ *   REX_START_AFTER_MODULE(rex::modules::kUI)
  * };
  * @endcode
  *
  * @param ... The module names, each a ModuleName expression a constant can hold.
  */
-#define REX_AFTER_MODULE(...)                                             \
+#define REX_START_AFTER_MODULE(...)                                       \
   ::std::span<const ::rex::ModuleName> GetAfterModules() const override { \
     static constexpr ::rex::ModuleName kAfterModules[] = {__VA_ARGS__};   \
     return kAfterModules;                                                 \
@@ -909,10 +914,18 @@ inline u32 EnumerateModuleInterfaces(const IModule& module, InterfaceType* out, 
  * as long as the library.
  */
 #if defined(REX_COMPILED_MODULE)
-#define REX_DECLARE_MODULE(ModuleClass)                                          \
-  extern "C" ::rex::IModule* REX_DETAIL_COMPILED_GETTER(REX_COMPILED_MODULE)() { \
-    static ModuleClass instance;                                                 \
-    return &instance;                                                            \
+#define REX_DECLARE_MODULE(ModuleClass)                               \
+  namespace {                                                         \
+  using ReXModuleType = ModuleClass;                                  \
+  ReXModuleType& ReXModuleInstance() {                                \
+    static ModuleClass instance;                                      \
+    return instance;                                                  \
+  }                                                                   \
+  }                                                                   \
+  extern "C" {                                                        \
+  ::rex::IModule* REX_DETAIL_COMPILED_GETTER(REX_COMPILED_MODULE)() { \
+    return &ReXModuleInstance();                                      \
+  }                                                                   \
   }
 #else
 #define REX_DECLARE_MODULE(ModuleClass)                                                           \

@@ -58,10 +58,10 @@ using rex::test::OpForm;
 using rex::test::OpInputs;
 using rex::test::ToExportComponent;
 using rex::test::ToRegister;
-using shader_test::Alu;
-using shader_test::AluScalarOpcode;
-using shader_test::AluSwizzle;
-using shader_test::AluVectorOpcode;
+using shader_test::ALU;
+using shader_test::ALUScalarOpcode;
+using shader_test::ALUSwizzle;
+using shader_test::ALUVectorOpcode;
 using shader_test::kW;
 using shader_test::kX;
 using shader_test::kY;
@@ -213,25 +213,25 @@ namespace {
 
 /** The program of a case of A-PS on the components of c0, which exports the previous scalar. */
 Program MakePreviousScalarProgram(std::string_view name) {
-  const auto scalar = [](AluScalarOpcode opcode, u32 a, u32 b) {
+  const auto scalar = [](ALUScalarOpcode opcode, u32 a, u32 b) {
     return ToRegister(MakeConstantScalar(opcode, 0, a, b), 3);
   };
-  const auto saturated = [](Alu alu) {
+  const auto saturated = [](ALU alu) {
     alu.scalar_clamp = true;
     return alu;
   };
-  const auto predicated = [](Alu alu, bool condition) {
+  const auto predicated = [](ALU alu, bool condition) {
     alu.predicated = true;
     alu.predicate_condition = condition;
     return alu;
   };
-  const Alu adds = scalar(AluScalarOpcode::kAdds, kX, kY);
-  const Alu subs = scalar(AluScalarOpcode::kSubs, kX, kY);
-  const Alu muls = scalar(AluScalarOpcode::kMuls, kX, kY);
-  const Alu set_predicate = scalar(AluScalarOpcode::kSetpGt, kW, kW);
-  Alu previous;
-  previous.scalar_opcode = AluScalarOpcode::kRetainPrev;
-  const Alu read = ToExportComponent(previous, 0);
+  const ALU adds = scalar(ALUScalarOpcode::kAdds, kX, kY);
+  const ALU subs = scalar(ALUScalarOpcode::kSubs, kX, kY);
+  const ALU muls = scalar(ALUScalarOpcode::kMuls, kX, kY);
+  const ALU set_predicate = scalar(ALUScalarOpcode::kSetpGt, kW, kW);
+  ALU previous;
+  previous.scalar_opcode = ALUScalarOpcode::kRetainPrev;
+  const ALU read = ToExportComponent(previous, 0);
   if (name == "next_clause") {
     Program program;
     program.Add(shader_test::Exec(0, 1, 0));
@@ -240,13 +240,13 @@ Program MakePreviousScalarProgram(std::string_view name) {
     program.AddBody(read);
     return program;
   }
-  std::vector<Alu> instructions;
+  std::vector<ALU> instructions;
   if (name == "saturated_adds") {
     instructions = {saturated(adds)};
   } else if (name == "saturated_muls") {
     instructions = {saturated(muls)};
   } else if (name == "saturated_maxs") {
-    instructions = {saturated(scalar(AluScalarOpcode::kMaxs, kX, kY))};
+    instructions = {saturated(scalar(ALUScalarOpcode::kMaxs, kX, kY))};
   } else if (name == "adds_under_p0") {
     instructions = {set_predicate, predicated(adds, true)};
   } else if (name == "subs_under_not_p0") {
@@ -258,14 +258,14 @@ Program MakePreviousScalarProgram(std::string_view name) {
   } else if (name == "saturated_retain_prev") {
     instructions = {adds, saturated(ToRegister(previous, 3))};
   } else if (name == "muls_with_an_empty_mask") {
-    Alu unmasked = muls;
+    ALU unmasked = muls;
     unmasked.scalar_mask = 0;
-    instructions = {scalar(AluScalarOpcode::kMaxs, kZ, kZ), unmasked};
+    instructions = {scalar(ALUScalarOpcode::kMaxs, kZ, kZ), unmasked};
   } else if (name == "vector_mul_between" || name == "push_between") {
     const bool is_push = name == "push_between";
-    Alu between = MakeMove(4, false, 0, false);
-    between.vector_opcode = is_push ? AluVectorOpcode::kSetpGtPush : AluVectorOpcode::kMul;
-    between.src2_swizzle = is_push ? AluSwizzle(kY, kX, kW, kZ) : shader_test::kIdentitySwizzle;
+    ALU between = MakeMove(4, false, 0, false);
+    between.vector_opcode = is_push ? ALUVectorOpcode::kSetpGtPush : ALUVectorOpcode::kMul;
+    between.src2_swizzle = is_push ? ALUSwizzle(kY, kX, kW, kZ) : shader_test::kIdentitySwizzle;
     instructions = {is_push ? subs : adds, between};
   } else {
     FAIL("no program for the case " << name);
@@ -315,8 +315,8 @@ namespace {
 
 /** Every record of A-CFORM matches in a stage. */
 void CheckConstantForms(Stage stage) {
-  constexpr AluScalarOpcode kOpcodes[] = {AluScalarOpcode::kMulsc1, AluScalarOpcode::kAddsc1,
-                                          AluScalarOpcode::kSubsc1};
+  constexpr ALUScalarOpcode kOpcodes[] = {ALUScalarOpcode::kMulsc1, ALUScalarOpcode::kAddsc1,
+                                          ALUScalarOpcode::kSubsc1};
   constexpr std::string_view kOpNames[] = {"mulsc", "addsc", "subsc"};
   HLSLStageRunner runner(true);
   const ConsoleRecords records = rex::test::ReadConsoleRecords("A-CFORM.txt");
@@ -330,12 +330,12 @@ void CheckConstantForms(Stage stage) {
   Score score;
   for (const auto& [key, scored] : programs) {
     const auto [op, constant_component, register_component] = key;
-    Alu form;
+    ALU form;
     form.scalar_opcode = kOpcodes[op];
     form.src3_register = 0;
     form.src3_temp = false;
     form.src3_swizzle = register_component | (((constant_component - kW) & 3) << 6);
-    const Alu instructions[] = {MakeMove(1, false, 1, false), ToExportComponent(form, 0)};
+    const ALU instructions[] = {MakeMove(1, false, 1, false), ToExportComponent(form, 0)};
     std::vector<HLSLStageDraw> draws;
     for (const std::span<const u32> record : scored) {
       Bits4 constant = {};
@@ -384,12 +384,12 @@ REX_TEST_CASE("A-SECOND: an emitted scalar operation beside mad reads the operan
   Score score;
   for (const auto& [key, scored] : programs) {
     const auto [op, swizzle, is_beside_mad] = key;
-    Alu pair = MakeMove(2, false, 1, true);
-    pair.vector_opcode = is_beside_mad ? AluVectorOpcode::kMad : AluVectorOpcode::kAdd;
+    ALU pair = MakeMove(2, false, 1, true);
+    pair.vector_opcode = is_beside_mad ? ALUVectorOpcode::kMad : ALUVectorOpcode::kAdd;
     pair.scalar_opcode = FindOp(records.ops[op]).scalar_opcode;
     pair.src3_register = 1;
     pair.src3_swizzle = swizzle;
-    const Alu instructions[] = {MakeMove(1, false, 0, false), ToRegister(pair, 3),
+    const ALU instructions[] = {MakeMove(1, false, 0, false), ToRegister(pair, 3),
                                 MakeMove(0, true, 3, true)};
     std::vector<HLSLStageDraw> draws;
     for (const std::span<const u32> record : scored) {
@@ -445,12 +445,12 @@ bool IsInEstimateBound(std::string_view op, u32 bits, f64 true_result) {
 
 REX_TEST_CASE("A-ESTIMATE: an emitted estimate gives the console bits or keeps the console bound",
               "[gpu][hlsl][console]") {
-  constexpr std::pair<std::string_view, AluScalarOpcode> kOpcodes[] = {
-      {"exp", AluScalarOpcode::kExp},   {"log", AluScalarOpcode::kLog},
-      {"logc", AluScalarOpcode::kLogc}, {"rcp", AluScalarOpcode::kRcp},
-      {"rcpc", AluScalarOpcode::kRcpc}, {"rcpf", AluScalarOpcode::kRcpf},
-      {"rsq", AluScalarOpcode::kRsq},   {"rsqc", AluScalarOpcode::kRsqc},
-      {"rsqf", AluScalarOpcode::kRsqf}, {"sqrt", AluScalarOpcode::kSqrt}};
+  constexpr std::pair<std::string_view, ALUScalarOpcode> kOpcodes[] = {
+      {"exp", ALUScalarOpcode::kExp},   {"log", ALUScalarOpcode::kLog},
+      {"logc", ALUScalarOpcode::kLogc}, {"rcp", ALUScalarOpcode::kRcp},
+      {"rcpc", ALUScalarOpcode::kRcpc}, {"rcpf", ALUScalarOpcode::kRcpf},
+      {"rsq", ALUScalarOpcode::kRsq},   {"rsqc", ALUScalarOpcode::kRsqc},
+      {"rsqf", ALUScalarOpcode::kRsqf}, {"sqrt", ALUScalarOpcode::kSqrt}};
   HLSLStageRunner runner(true);
   const ConsoleRecords records = rex::test::ReadConsoleRecords("A-ESTIMATE.txt");
   for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
@@ -471,7 +471,7 @@ REX_TEST_CASE("A-ESTIMATE: an emitted estimate gives the console bits or keeps t
         }
       }
       REQUIRE(!draws.empty());
-      const Alu instructions[] = {
+      const ALU instructions[] = {
           ToExportComponent(MakeConstantScalar(opcode->second, 0, kX, kX), 0)};
       const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
       for (size_t i = 0; i < draws.size(); ++i) {
@@ -499,17 +499,17 @@ REX_TEST_CASE("A-ESTIMATE: an emitted estimate gives the console bits or keeps t
 
 REX_TEST_CASE("F-KILL: an emitted kill of a pixel gives the console result and pixels",
               "[gpu][hlsl][console]") {
-  constexpr std::pair<std::string_view, AluScalarOpcode> kScalarKills[] = {
-      {"kills_eq", AluScalarOpcode::kKillsEq},
-      {"kills_gt", AluScalarOpcode::kKillsGt},
-      {"kills_ge", AluScalarOpcode::kKillsGe},
-      {"kills_ne", AluScalarOpcode::kKillsNe},
-      {"kills_one", AluScalarOpcode::kKillsOne}};
-  constexpr std::pair<std::string_view, AluVectorOpcode> kVectorKills[] = {
-      {"kill_eq", AluVectorOpcode::kKillEq},
-      {"kill_gt", AluVectorOpcode::kKillGt},
-      {"kill_ge", AluVectorOpcode::kKillGe},
-      {"kill_ne", AluVectorOpcode::kKillNe}};
+  constexpr std::pair<std::string_view, ALUScalarOpcode> kScalarKills[] = {
+      {"kills_eq", ALUScalarOpcode::kKillsEq},
+      {"kills_gt", ALUScalarOpcode::kKillsGt},
+      {"kills_ge", ALUScalarOpcode::kKillsGe},
+      {"kills_ne", ALUScalarOpcode::kKillsNe},
+      {"kills_one", ALUScalarOpcode::kKillsOne}};
+  constexpr std::pair<std::string_view, ALUVectorOpcode> kVectorKills[] = {
+      {"kill_eq", ALUVectorOpcode::kKillEq},
+      {"kill_gt", ALUVectorOpcode::kKillGt},
+      {"kill_ge", ALUVectorOpcode::kKillGe},
+      {"kill_ne", ALUVectorOpcode::kKillNe}};
   constexpr u32 kKilledWord = 0xDEADBEEF;
   constexpr u32 kResultRegister = 1;
   HLSLStageRunner runner(true);
@@ -518,7 +518,7 @@ REX_TEST_CASE("F-KILL: an emitted kill of a pixel gives the console result and p
   Score score;
   u32 killed_count = 0;
   for (u32 op = 0; op < records.ops.size(); ++op) {
-    Alu kill;
+    ALU kill;
     const auto* scalar = std::ranges::find(kScalarKills, records.ops[op], name);
     const auto* vector = std::ranges::find(kVectorKills, records.ops[op], name);
     if (scalar != std::end(kScalarKills)) {
@@ -529,7 +529,7 @@ REX_TEST_CASE("F-KILL: an emitted kill of a pixel gives the console result and p
       kill.export_data = false;
       kill.vector_dest = kResultRegister;
     }
-    const Alu instructions[] = {MakeMove(kResultRegister, false, 2, false), kill,
+    const ALU instructions[] = {MakeMove(kResultRegister, false, 2, false), kill,
                                 MakeMove(0, true, kResultRegister, true)};
     std::vector<HLSLStageDraw> draws;
     std::vector<std::span<const u32>> scored;
@@ -568,8 +568,8 @@ REX_TEST_CASE("F-KILL-LATE: a kill after the color of an emitted pixel shader ke
               "[gpu][hlsl][console]") {
   HLSLStageRunner runner(true);
   const ConsoleRecords records = rex::test::ReadConsoleRecords("F-KILL-LATE.txt");
-  const Alu kill = ToRegister(MakeConstantScalar(AluScalarOpcode::kKillsGt, 0, kX, kX), 1);
-  const Alu color = MakeMove(0, true, 1, false);
+  const ALU kill = ToRegister(MakeConstantScalar(ALUScalarOpcode::kKillsGt, 0, kX, kX), 1);
+  const ALU color = MakeMove(0, true, 1, false);
   Score score;
   for (u32 op = 0; op < records.ops.size(); ++op) {
     const bool is_late = records.ops[op] == "color_then_kill";
@@ -605,7 +605,7 @@ REX_TEST_CASE("A-MAX4: an emitted max4 gives the console bits in both stages",
               "[gpu][hlsl][console]") {
   HLSLStageRunner runner(true);
   const ConsoleRecords records = rex::test::ReadConsoleRecords("A-MAX4.txt");
-  const Alu instructions[] = {MakeConstantVector(AluVectorOpcode::kMax4)};
+  const ALU instructions[] = {MakeConstantVector(ALUVectorOpcode::kMax4)};
   std::vector<HLSLStageDraw> draws(records.count);
   for (size_t i = 0; i < records.count; ++i) {
     const std::span<const u32> record = records.GetRecord(i);
@@ -632,7 +632,7 @@ REX_TEST_CASE("A-DST: an emitted dst gives the console bits in both stages",
               "[gpu][hlsl][console]") {
   HLSLStageRunner runner(true);
   const ConsoleRecords records = rex::test::ReadConsoleRecords("A-DST.txt");
-  const Alu instructions[] = {MakeConstantVector(AluVectorOpcode::kDst)};
+  const ALU instructions[] = {MakeConstantVector(ALUVectorOpcode::kDst)};
   std::vector<HLSLStageDraw> draws(records.count);
   for (size_t i = 0; i < records.count; ++i) {
     const std::span<const u32> record = records.GetRecord(i);
@@ -656,9 +656,9 @@ REX_TEST_CASE("A-DST: an emitted dst gives the console bits in both stages",
 
 REX_TEST_CASE("A-SETP: emitted set predicate operations give the console bits and predicate",
               "[gpu][hlsl][console]") {
-  constexpr AluVectorOpcode kPushOpcodes[] = {
-      AluVectorOpcode::kSetpEqPush, AluVectorOpcode::kSetpNePush, AluVectorOpcode::kSetpGtPush,
-      AluVectorOpcode::kSetpGePush};
+  constexpr ALUVectorOpcode kPushOpcodes[] = {
+      ALUVectorOpcode::kSetpEqPush, ALUVectorOpcode::kSetpNePush, ALUVectorOpcode::kSetpGtPush,
+      ALUVectorOpcode::kSetpGePush};
   constexpr std::string_view kOpNames[] = {"setp_eq_push", "setp_ne_push", "setp_gt_push",
                                            "setp_ge_push", "setp_pop"};
   constexpr u32 kPredicateConstant = 2;
@@ -669,8 +669,8 @@ REX_TEST_CASE("A-SETP: emitted set predicate operations give the console bits an
     Score score;
     for (u32 op = 0; op < std::size(kOpNames); ++op) {
       const bool is_push = op < std::size(kPushOpcodes);
-      Alu operation = is_push ? MakeConstantVector(kPushOpcodes[op])
-                              : MakeConstantScalar(AluScalarOpcode::kSetpPop, 0, kX, kX);
+      ALU operation = is_push ? MakeConstantVector(kPushOpcodes[op])
+                              : MakeConstantScalar(ALUScalarOpcode::kSetpPop, 0, kX, kX);
       if (is_push) {
         operation.export_data = false;
         operation.vector_dest = 1;
@@ -678,14 +678,14 @@ REX_TEST_CASE("A-SETP: emitted set predicate operations give the console bits an
         operation = ToRegister(operation, 1);
       }
       // Component x is the result, and component y is 1.0 when the predicate is set.
-      Alu predicated = MakeMove(1, false, kPredicateConstant, false, 0b0010);
+      ALU predicated = MakeMove(1, false, kPredicateConstant, false, 0b0010);
       predicated.predicated = true;
       predicated.predicate_condition = true;
-      Alu clear = predicated;
+      ALU clear = predicated;
       clear.predicate_condition = false;
-      clear.src1_swizzle = AluSwizzle(kX, kX, kX, kX);
+      clear.src1_swizzle = ALUSwizzle(kX, kX, kX, kX);
       clear.src2_swizzle = clear.src1_swizzle;
-      const Alu instructions[] = {operation, predicated, clear, MakeMove(0, true, 1, true)};
+      const ALU instructions[] = {operation, predicated, clear, MakeMove(0, true, 1, true)};
       std::vector<HLSLStageDraw> draws;
       std::vector<std::span<const u32>> scored;
       for (size_t i = 0; i < records.count; ++i) {
@@ -816,13 +816,13 @@ REX_TEST_CASE("A fast product with a zero factor is zero in both stages",
   std::vector<HLSLStageDraw> scalar_draws(2);
   scalar_draws[0].constants = {FromBits({0x00000000, 0x7F800000, 0, 0})};
   scalar_draws[1].constants = {FromBits({0x7FC00000, 0x80000000, 0, 0})};
-  const Alu scalar = ToExportComponent(MakeConstantScalar(AluScalarOpcode::kMuls, 0, kX, kY), 0);
+  const ALU scalar = ToExportComponent(MakeConstantScalar(ALUScalarOpcode::kMuls, 0, kX, kY), 0);
   HLSLStageRunner runner(false, false);
   for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
     INFO(GetStageName(stage));
-    for (const AluVectorOpcode opcode : {AluVectorOpcode::kMul, AluVectorOpcode::kDp4}) {
+    for (const ALUVectorOpcode opcode : {ALUVectorOpcode::kMul, ALUVectorOpcode::kDp4}) {
       INFO("opcode " << static_cast<u32>(opcode));
-      const Alu instructions[] = {MakeConstantVector(opcode)};
+      const ALU instructions[] = {MakeConstantVector(opcode)};
       const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
       REQUIRE(outputs.size() == draws.size());
       for (const Bits4& output : outputs) {
@@ -831,7 +831,7 @@ REX_TEST_CASE("A fast product with a zero factor is zero in both stages",
         }
       }
     }
-    const Alu instructions[] = {scalar};
+    const ALU instructions[] = {scalar};
     const std::vector<Bits4> outputs =
         RunStage(runner, stage, MakeProgram(instructions), scalar_draws);
     REQUIRE(outputs.size() == scalar_draws.size());
@@ -852,9 +852,9 @@ REX_TEST_CASE("A fast max and min of a NaN give the result of the host form in b
   draws[0].constants = {FromBits(kFirst), FromBits(kSecond)};
   HLSLStageRunner runner(false, false);
   for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
-    for (const AluVectorOpcode opcode : {AluVectorOpcode::kMax, AluVectorOpcode::kMin}) {
+    for (const ALUVectorOpcode opcode : {ALUVectorOpcode::kMax, ALUVectorOpcode::kMin}) {
       INFO(GetStageName(stage) << " opcode " << static_cast<u32>(opcode));
-      const Alu instructions[] = {MakeConstantVector(opcode)};
+      const ALU instructions[] = {MakeConstantVector(opcode)};
       const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
       REQUIRE(outputs.size() == draws.size());
       CHECK(outputs[0][0] == kSecond[0]);
@@ -872,17 +872,17 @@ REX_TEST_CASE("A fast max and min of a NaN give the result of the host form in b
 
 REX_TEST_CASE("A fast normalize of a zero vector gives zero in both stages",
               "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
-  Alu dot = MakeConstantVector(AluVectorOpcode::kDp3);
+  ALU dot = MakeConstantVector(ALUVectorOpcode::kDp3);
   dot.src2_register = 0;
   dot.export_data = false;
   dot.vector_dest = 1;
-  Alu reciprocal_root = MakeConstantScalar(AluScalarOpcode::kRsq, 1, kX, kX);
+  ALU reciprocal_root = MakeConstantScalar(ALUScalarOpcode::kRsq, 1, kX, kX);
   reciprocal_root.src3_temp = true;
-  Alu scale = MakeConstantVector(AluVectorOpcode::kMul);
+  ALU scale = MakeConstantVector(ALUVectorOpcode::kMul);
   scale.src2_register = 2;
   scale.src2_temp = true;
-  scale.src2_swizzle = AluSwizzle(kX, kX, kX, kX);
-  const Alu instructions[] = {dot, ToRegister(reciprocal_root, 2), scale};
+  scale.src2_swizzle = ALUSwizzle(kX, kX, kX, kX);
+  const ALU instructions[] = {dot, ToRegister(reciprocal_root, 2), scale};
   std::vector<HLSLStageDraw> draws(3);
   draws[0].constants = {FromBits({0, 0, 0, 0})};
   draws[1].constants = {FromBits({0x80000000, 0, 0x80000000, 0})};
@@ -903,10 +903,10 @@ REX_TEST_CASE("A fast normalize of a zero vector gives zero in both stages",
 
 REX_TEST_CASE("A fast estimate is limited in the c and f forms only",
               "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
-  constexpr AluScalarOpcode kOpcodes[] = {
-      AluScalarOpcode::kExp, AluScalarOpcode::kLog,  AluScalarOpcode::kLogc,
-      AluScalarOpcode::kRcp, AluScalarOpcode::kRcpc, AluScalarOpcode::kRcpf,
-      AluScalarOpcode::kRsq, AluScalarOpcode::kRsqc, AluScalarOpcode::kRsqf};
+  constexpr ALUScalarOpcode kOpcodes[] = {
+      ALUScalarOpcode::kExp, ALUScalarOpcode::kLog,  ALUScalarOpcode::kLogc,
+      ALUScalarOpcode::kRcp, ALUScalarOpcode::kRcpc, ALUScalarOpcode::kRcpf,
+      ALUScalarOpcode::kRsq, ALUScalarOpcode::kRsqc, ALUScalarOpcode::kRsqf};
   // Zero, negative zero, infinity, an exponent past the largest float, negative infinity, the two
   // smallest denormals and a NaN.
   constexpr u32 kInputs[] = {0x00000000, 0x80000000, 0x7F800000, 0x43480000,
@@ -917,32 +917,32 @@ REX_TEST_CASE("A fast estimate is limited in the c and f forms only",
   }
   HLSLStageRunner runner(false, false);
   for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
-    for (const AluScalarOpcode opcode : kOpcodes) {
+    for (const ALUScalarOpcode opcode : kOpcodes) {
       INFO(GetStageName(stage) << " opcode " << static_cast<u32>(opcode));
-      const Alu instructions[] = {ToExportComponent(MakeConstantScalar(opcode, 0, kX, kX), 0)};
+      const ALU instructions[] = {ToExportComponent(MakeConstantScalar(opcode, 0, kX, kX), 0)};
       const std::vector<Bits4> outputs = RunStage(runner, stage, MakeProgram(instructions), draws);
       REQUIRE(outputs.size() == draws.size());
       for (size_t i = 0; i < draws.size(); ++i) {
         INFO("input " << std::format("{:08X}", kInputs[i]));
-        if (opcode == AluScalarOpcode::kRcpc || opcode == AluScalarOpcode::kRsqc ||
-            opcode == AluScalarOpcode::kRcpf || opcode == AluScalarOpcode::kRsqf) {
+        if (opcode == ALUScalarOpcode::kRcpc || opcode == ALUScalarOpcode::kRsqc ||
+            opcode == ALUScalarOpcode::kRcpf || opcode == ALUScalarOpcode::kRsqf) {
           CHECK((outputs[i][0] & 0x7FFFFFFF) != 0x7F800000);
         }
-        if (opcode == AluScalarOpcode::kLogc) {
+        if (opcode == ALUScalarOpcode::kLogc) {
           CHECK(outputs[i][0] != 0xFF800000);
         }
       }
       // The plain forms keep the infinity of the host, at +0 and for exp at +infinity.
-      if (opcode == AluScalarOpcode::kRcp || opcode == AluScalarOpcode::kRsq) {
+      if (opcode == ALUScalarOpcode::kRcp || opcode == ALUScalarOpcode::kRsq) {
         CHECK(outputs[0][0] == 0x7F800000);
       }
-      if (opcode == AluScalarOpcode::kLog) {
+      if (opcode == ALUScalarOpcode::kLog) {
         CHECK(outputs[0][0] == 0xFF800000);
       }
-      if (opcode == AluScalarOpcode::kExp) {
+      if (opcode == ALUScalarOpcode::kExp) {
         CHECK(outputs[2][0] == 0x7F800000);
       }
-      const bool gives_zero = opcode == AluScalarOpcode::kRcpf || opcode == AluScalarOpcode::kRsqf;
+      const bool gives_zero = opcode == ALUScalarOpcode::kRcpf || opcode == ALUScalarOpcode::kRsqf;
       if (gives_zero) {
         CHECK((outputs[0][0] & 0x7FFFFFFF) == 0);
         CHECK((outputs[1][0] & 0x7FFFFFFF) == 0);
@@ -988,11 +988,11 @@ REX_TEST_CASE(
   HLSLStageRunner runner(true);
   const ConsoleRecords records = rex::test::ReadConsoleRecords("T-CUBETIE.txt");
   REQUIRE(records.columns == "x,y,z,tc,sc,major,face");
-  Alu cube = MakeConstantVector(AluVectorOpcode::kCube);
+  ALU cube = MakeConstantVector(ALUVectorOpcode::kCube);
   cube.src2_register = cube.src1_register;
-  cube.src1_swizzle = AluSwizzle(kZ, kZ, kX, kY);
-  cube.src2_swizzle = AluSwizzle(kY, kX, kZ, kZ);
-  const Alu instructions[] = {cube};
+  cube.src1_swizzle = ALUSwizzle(kZ, kZ, kX, kY);
+  cube.src2_swizzle = ALUSwizzle(kY, kX, kZ, kZ);
+  const ALU instructions[] = {cube};
   std::vector<HLSLStageDraw> draws(records.count);
   for (size_t i = 0; i < records.count; ++i) {
     const std::span<const u32> record = records.GetRecord(i);
@@ -1020,8 +1020,8 @@ REX_TEST_CASE("A-MOV: an emitted move keeps the console bits in both stages",
               "[gpu][hlsl][console]") {
   HLSLStageRunner runner(true);
   const ConsoleRecords records = rex::test::ReadConsoleRecords("A-MOV.txt");
-  const Alu one_move[] = {MakeMove(0, true, 0, false)};
-  const Alu two_moves[] = {MakeMove(1, false, 0, false), MakeMove(0, true, 1, true)};
+  const ALU one_move[] = {MakeMove(0, true, 0, false)};
+  const ALU two_moves[] = {MakeMove(1, false, 0, false), MakeMove(0, true, 1, true)};
   for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
     Score score;
     for (const u32 moves : {1u, 2u}) {
@@ -1036,8 +1036,8 @@ REX_TEST_CASE("A-MOV: an emitted move keeps the console bits in both stages",
       }
       REQUIRE(!inputs.empty());
       const std::vector<HLSLStageDraw> draws = MakeOpDraws(OpForm::kVector, inputs);
-      const Program program = MakeProgram(moves == 1 ? std::span<const Alu>(one_move)
-                                                     : std::span<const Alu>(two_moves));
+      const Program program = MakeProgram(moves == 1 ? std::span<const ALU>(one_move)
+                                                     : std::span<const ALU>(two_moves));
       const std::vector<Bits4> outputs = RunStage(runner, stage, program, draws);
       for (size_t i = 0; i < inputs.size(); ++i) {
         const u32 actual = outputs[i / kRecordsPerDraw][i % kRecordsPerDraw];
@@ -1092,19 +1092,19 @@ REX_TEST_CASE("A-A0: an emitted address register reads the constant the console 
     for (u32 kind = 0; kind < kKindCount; ++kind) {
       for (const u32 offset : kOffsets) {
         // Kind 0 is maxas, 1 is maxasf and 2 is maxa, which takes the address from component w.
-        Alu set_address;
+        ALU set_address;
         if (kind == 2) {
-          set_address = MakeConstantVector(AluVectorOpcode::kMaxA);
+          set_address = MakeConstantVector(ALUVectorOpcode::kMaxA);
           set_address.src2_register = 0;
           set_address.export_data = false;
           set_address.vector_dest = 1;
         } else {
           set_address = ToRegister(
-              MakeConstantScalar(kind == 0 ? AluScalarOpcode::kMaxAs : AluScalarOpcode::kMaxAsf, 0,
+              MakeConstantScalar(kind == 0 ? ALUScalarOpcode::kMaxAs : ALUScalarOpcode::kMaxAsf, 0,
                                  kX, kX),
               1);
         }
-        const Alu instructions[] = {set_address, MakeAddressedRead(0, true, offset, 0b1111)};
+        const ALU instructions[] = {set_address, MakeAddressedRead(0, true, offset, 0b1111)};
         std::vector<HLSLStageDraw> draws;
         std::vector<std::array<u32, 2>> values;
         for (size_t i = 0; i < records.count; ++i) {
@@ -1188,12 +1188,12 @@ REX_TEST_CASE(
   Score score;
   for (const auto& [key, scored] : programs) {
     const auto [offset, input] = key;
-    Alu read = MakeMove(0, true, offset, false);
+    ALU read = MakeMove(0, true, offset, false);
     read.const_0_relative = true;
     read.const_1_relative = true;
     read.const_address_register_relative = true;
-    const Alu instructions[] = {
-        ToRegister(MakeConstantScalar(AluScalarOpcode::kMaxAs, input, kX, kX), 1), read};
+    const ALU instructions[] = {
+        ToRegister(MakeConstantScalar(ALUScalarOpcode::kMaxAs, input, kX, kX), 1), read};
     std::vector<HLSLStageDraw> draws;
     for (const size_t i : scored) {
       draws.push_back(all_draws[i]);
@@ -1220,18 +1220,18 @@ REX_TEST_CASE("A-LATE: the scalar half beside an emitted maxa reads with the ear
   constexpr u32 kOffset = 128;
   // maxas sets the address from z. A maxa of w then runs beside a maxs that reads c[a0 + 128].x,
   // and the next instruction reads c[a0 + 128].x again.
-  Alu pair = MakeMove(1, false, 3, true);
-  pair.vector_opcode = AluVectorOpcode::kMaxA;
-  pair.scalar_opcode = AluScalarOpcode::kMaxs;
+  ALU pair = MakeMove(1, false, 3, true);
+  pair.vector_opcode = ALUVectorOpcode::kMaxA;
+  pair.scalar_opcode = ALUScalarOpcode::kMaxs;
   pair.scalar_dest = 2;
   pair.scalar_mask = 0b0001;
   pair.src3_register = kOffset;
   pair.src3_temp = false;
-  pair.src3_swizzle = AluSwizzle(kX, kY, kZ, kX);
+  pair.src3_swizzle = ALUSwizzle(kX, kY, kZ, kX);
   pair.const_0_relative = true;
   pair.const_address_register_relative = true;
-  const Alu instructions[] = {
-      ToRegister(MakeConstantScalar(AluScalarOpcode::kMaxAs, 0, kX, kX), 1),
+  const ALU instructions[] = {
+      ToRegister(MakeConstantScalar(ALUScalarOpcode::kMaxAs, 0, kX, kX), 1),
       MakeMove(3, false, 1, false),
       pair,
       MakeAddressedRead(2, false, kOffset, 0b0010),
@@ -1277,16 +1277,16 @@ REX_TEST_CASE("A-PREDPAIR: an emitted instruction keeps the predicate of its vec
   for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
     Score score;
     for (const auto& [opcodes, indices] : pairs) {
-      Alu pair = MakeConstantVector(static_cast<AluVectorOpcode>(opcodes.first));
+      ALU pair = MakeConstantVector(static_cast<ALUVectorOpcode>(opcodes.first));
       pair.export_data = false;
       pair.vector_dest = 1;
-      pair.scalar_opcode = static_cast<AluScalarOpcode>(opcodes.second);
+      pair.scalar_opcode = static_cast<ALUScalarOpcode>(opcodes.second);
       pair.scalar_dest = 2;
       pair.scalar_mask = 0b0001;
-      Alu predicated = MakeMove(3, false, kOne, false);
+      ALU predicated = MakeMove(3, false, kOne, false);
       predicated.predicated = true;
       predicated.predicate_condition = true;
-      const Alu instructions[] = {MakeMove(3, false, kZero, false), pair, predicated,
+      const ALU instructions[] = {MakeMove(3, false, kZero, false), pair, predicated,
                                   MakeMove(0, true, 3, true)};
       std::vector<HLSLStageDraw> draws;
       for (const size_t index : indices) {
@@ -1323,19 +1323,19 @@ REX_TEST_CASE("F-REPEAT: an emitted loop counts and addresses its constants as t
   constexpr u32 kRegisterCount = 3;
   constexpr u32 kFirstRegister = 4;
   // The body adds 1 to r4.x and c[aL + 128] to r6, and copies c[aL + 128] to r5.
-  Alu count = MakeMove(4, false, 4, true);
-  count.vector_opcode = AluVectorOpcode::kAdd;
+  ALU count = MakeMove(4, false, 4, true);
+  count.vector_opcode = ALUVectorOpcode::kAdd;
   count.src2_register = 1;
   count.src2_temp = false;
-  Alu sum = MakeMove(6, false, 6, true);
-  sum.vector_opcode = AluVectorOpcode::kAdd;
+  ALU sum = MakeMove(6, false, 6, true);
+  sum.vector_opcode = ALUVectorOpcode::kAdd;
   sum.src2_register = kOffset;
   sum.src2_temp = false;
   sum.const_0_relative = true;
-  Alu copy = MakeMove(5, false, kOffset, false);
+  ALU copy = MakeMove(5, false, kOffset, false);
   copy.const_0_relative = true;
   copy.const_1_relative = true;
-  const auto make_program = [&](bool is_repeat, std::span<const Alu> exports) {
+  const auto make_program = [&](bool is_repeat, std::span<const ALU> exports) {
     Program program;
     program.Add(shader_test::LoopStart(0, 3, is_repeat));
     program.Add(shader_test::Exec(0, 3, 0));
@@ -1344,7 +1344,7 @@ REX_TEST_CASE("F-REPEAT: an emitted loop counts and addresses its constants as t
     program.AddBody(count);
     program.AddBody(sum);
     program.AddBody(copy);
-    for (const Alu& alu : exports) {
+    for (const ALU& alu : exports) {
       program.AddBody(alu);
     }
     return program;
@@ -1370,7 +1370,7 @@ REX_TEST_CASE("F-REPEAT: an emitted loop counts and addresses its constants as t
       indices.push_back(i);
     }
     REQUIRE(!draws.empty());
-    const Alu vertex_exports[] = {MakeMove(0, true, 4, true), MakeMove(1, true, 5, true),
+    const ALU vertex_exports[] = {MakeMove(0, true, 4, true), MakeMove(1, true, 5, true),
                                   MakeMove(2, true, 6, true)};
     const std::vector<HLSLStageRunner::VertexOutputs> vertices =
         runner.RunVertex(make_program(repeat != 0, vertex_exports), draws);
@@ -1378,7 +1378,7 @@ REX_TEST_CASE("F-REPEAT: an emitted loop counts and addresses its constants as t
       vertex_outputs[indices[i]] = vertices[i];
     }
     for (u32 j = 0; j < kRegisterCount; ++j) {
-      const Alu pixel_export[] = {MakeMove(0, true, kFirstRegister + j, true)};
+      const ALU pixel_export[] = {MakeMove(0, true, kFirstRegister + j, true)};
       const std::vector<Bits4> pixels =
           runner.RunPixel(make_program(repeat != 0, pixel_export), draws);
       for (size_t i = 0; i < indices.size(); ++i) {

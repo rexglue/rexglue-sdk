@@ -112,13 +112,13 @@ class MemoryFile {
       }
     }
     if (missing) {
-      const u64 needed = missing * kChunkSize;
+      const u64 required = missing * kChunkSize;
       u64 used = budget_->used.load();
       do {
-        if (used > budget_->capacity || needed > budget_->capacity - used) {
+        if (used > budget_->capacity || required > budget_->capacity - used) {
           return Err<size_t>(BuildError(FileSystemError::kDiskFull, "the memory volume is full"));
         }
-      } while (!budget_->used.compare_exchange_weak(used, used + needed));
+      } while (!budget_->used.compare_exchange_weak(used, used + required));
       for (u64 index = first; index <= last; ++index) {
         if (!chunks_.contains(index)) {
           chunks_.emplace(index, std::make_unique<u8[]>(kChunkSize));
@@ -257,7 +257,7 @@ void MemoryLayer::AddFile(std::string_view name, u64 length) {
                                              std::make_shared<MemoryFile>(budget_, length, false)});
 }
 
-VolumeStat MemoryLayer::GetVolume() const {
+VolumeInfo MemoryLayer::GetVolume() const {
   u64 unit = options_.cluster_size;
   if (raw_) {
     std::array<u8, kFATXHeaderSize> header{};
@@ -282,7 +282,7 @@ VolumeStat MemoryLayer::GetVolume() const {
           kBytesPerSector};
 }
 
-Result<LayerEntry> MemoryLayer::Stat(std::string_view path) {
+Result<LayerEntry> MemoryLayer::GetEntry(std::string_view path) {
   const std::string key = Key(path);
   if (key.empty()) {
     LayerEntry root;

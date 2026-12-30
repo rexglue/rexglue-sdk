@@ -50,7 +50,7 @@ const XAMSettings& GetXAMSettings() {
 }
 
 std::span<const InterfaceType> XAMModule::GetServedInterfaces() const {
-  return ::rex::detail::kInterfaceTypes<IXAMTitleLifecycle, IXAMTitleServices, IXAMLanguage,
+  return ::rex::detail::kInterfaceTypes<IXAMTitleLifecycle, IXAMTitleServices, IXAMLanguageDetector,
                                         IXAMExports>;
 }
 
@@ -100,8 +100,9 @@ IInterface* XAMModule::QueryInterface(std::string_view name, u32 version) {
       version == IXAMTitleServices::kInterface.version) {
     return static_cast<IXAMTitleServices*>(&events_);
   }
-  if (name == IXAMLanguage::kInterface.name && version == IXAMLanguage::kInterface.version) {
-    return static_cast<IXAMLanguage*>(&language_);
+  if (name == IXAMLanguageDetector::kInterface.name &&
+      version == IXAMLanguageDetector::kInterface.version) {
+    return static_cast<IXAMLanguageDetector*>(&language_);
   }
   if (name == IXAMExports::kInterface.name && version == IXAMExports::kInterface.version) {
     return static_cast<IXAMExports*>(&exports_);

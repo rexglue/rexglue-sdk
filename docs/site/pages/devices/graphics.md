@@ -6,27 +6,27 @@ Most projects need no graphics code. You can select the graphics module, change 
 
 ## Choosing a Graphics Module
 
-A graphics module draws the game with one host API. The `gpu.driver` setting selects it. For example, the following command starts the program `mygame` with Vulkan:
+A graphics module draws the game with one host API. The [module list](../reference/cmake.md#module-list) of your program contains the graphics modules that it supports, and the SDK uses the first one that starts. The `gpu.driver` setting selects another one. For example, the following command starts the program `mygame` with Vulkan:
 
 ```
-mygame --gpu.driver=xenos-vulkan
+mygame --gpu.driver=rexgpu-xenos-vulkan
 ```
 
 | Goal | Value |
 |---|---|
-| Draw with Direct3D 12 on Windows | `xenos-d3d12` |
-| Draw with Vulkan | `xenos-vulkan` |
-| Try Direct3D 12 first and use Vulkan if it fails | `xenos-d3d12,xenos-vulkan` |
-| Run the game without a usable GPU | `xenos-null` |
-| Use a module that you write | The name of the module without the prefix `rexgpu-` |
+| Draw with Direct3D 12 on Windows | `rexgpu-xenos-d3d12` |
+| Draw with Vulkan | `rexgpu-xenos-vulkan` |
+| Try Vulkan first and use Direct3D 12 if it fails | `rexgpu-xenos-vulkan,rexgpu-xenos-d3d12` |
+| Run the game without a usable GPU | `rexgpu-xenos-null` |
+| Use a module that you write | The name of the module |
 | Run without a graphics module | `none` |
 
-The program does not start when none of the listed modules can run. See [Host Modules](../modules/index.md#host-modules) for the libraries of these modules.
+See [Host Modules](../modules/index.md#host-modules) for the rules of the setting.
 
-The null module, `xenos-null`, processes the commands of the game but draws nothing. This is useful for automated tests. To run without a window as well, set `ui.driver` to `none`:
+The null module, `rexgpu-xenos-null`, processes the commands of the game but draws nothing. This is useful for automated tests. To run without a window as well, set `ui.driver` to `none`:
 
 ```
-mygame --gpu.driver=xenos-null --ui.driver=none
+mygame --gpu.driver=rexgpu-xenos-null --ui.driver=none
 ```
 
 On a computer with several GPUs, select one with `gpu.d3d12.adapter` or `gpu.vulkan.device`.
@@ -117,7 +117,7 @@ Your renderer then makes these calls:
 |---|---|
 | `GetNativeWindow` on `rex::ui::IUISystem` | To create the surface that you draw to. See [Using the Window in Your Own Renderer](ui.md#native-window). |
 | `DrawOverlays` on `rex::ui::IUISystem` | Once for each frame that you present, to draw the overlays of the SDK. Your renderer implements `rex::IOverlayRenderer` for this call. See [Drawing Overlays with Your Own Renderer](ui.md#drawing-overlays-with-your-own-renderer). |
-| `ReportFrame` on `rex::gpu::IGraphicsSystem` | Once for each frame that you present, to keep the frame statistics correct. |
+| `CountTitleFrame` on `rex::gpu::IGraphicsSystem` | Once for each frame that you present, to keep the frame statistics correct. |
 | `EndTitleFrame` on `rex::gpu::IGraphicsSystem` | At the end of each frame of the game, if your hooks replace the code that calls `VdSwap`, the kernel function that ends a frame. Call it on a thread of the game to send the [frame events](#frame-events). |
 
 ### Games Without a Xenos Module
@@ -177,13 +177,13 @@ class MyRenderer final : public rex::Module, public rex::gpu::IGraphicsDriver {
 REX_DECLARE_MODULE(MyRenderer)
 ```
 
-Set `gpu.driver` to `myrenderer` to use this module. If your hooks need to call the renderer, define an interface of your own and add it to `REX_SERVES`.
+Add the module to `SUPPORTED_DRIVERS` in the [module list](../reference/cmake.md#module-list) to use it. If your hooks need to call the renderer, define an interface of your own and add it to `REX_SERVES`.
 
 ### Creating the Device
 
-Create the device in `Init` and return an error if the computer cannot run it. The SDK then tries the next module in `gpu.driver`. The window is not open yet, so create only what does not depend on it.
+Create the device in `Init` and return an error if the computer cannot run it. The SDK then tries the next graphics module. The window is not open yet, so create only what does not depend on it.
 
-If the module presents through a Vulkan surface, override `RequireVulkanSurface` to return true. The SDK then opens a window that supports Vulkan.
+If the module presents through a Vulkan surface, override `RequiresVulkanSurface` to return true. The SDK then opens a window that supports Vulkan.
 
 ### Host Window
 
@@ -287,7 +287,7 @@ The register functions receive the index of the register, not its address. The i
 
 | Problem | Solution |
 |---|---|
-| The program does not start and reports `gpu.driver '...'`. | None of the modules in the setting could run. The message contains the reason for each one. Check the names, update the GPU driver of the operating system or try another module. |
+| The program does not start and reports an error of a graphics module. | None of the graphics modules could run. The message contains the reason for each one. Update the GPU driver of the operating system or try another module. |
 | The video output pauses, or objects appear late. | The graphics module creates pipelines in the background and skips draws until their pipelines are ready. To wait for each pipeline instead, set `gpu.xenos.async_shader_compilation` to `false`. |
 | The game stops responding, and the log contains `VdInitializeRingBuffer has no Xenos graphics driver to run it`. | The game sends GPU commands, but your graphics module does not run them. Replace the code that waits for the GPU with hooks or use a Xenos graphics module. |
 | The program stops responding when a game ends. | Destroy all guards from `watch` and `interrupts` in `DetachTitle`. |

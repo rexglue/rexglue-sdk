@@ -74,9 +74,9 @@ rex_add_test_module(rexmodule-test-dyninit SOURCES dyninit_module.cpp LIBS rexba
 rex_add_test_module(rexmodule-test-reload SOURCES reload_module.cpp LIBS rexbase)
 
 # One source in six variants that differ in what they report. otherbuild reports another SDK build,
-# unknownbuild reports none, needsnewer requires a version nobody serves, othermodule serves another
-# version of IModule, othername has a name other than its library and aftermissing starts after a
-# module that is not there.
+# unknownbuild reports none, requiresnewer requires a version nobody serves, othermodule serves
+# another version of IModule, othername has a name other than its library and aftermissing starts
+# after a module that is not there.
 set(_rex_variant_sources versioned_module.cpp)
 rex_add_test_module(
   rexmodule-test-otherbuild
@@ -99,13 +99,13 @@ rex_add_test_module(
   REX_TEST_NO_BUILD=1
 )
 rex_add_test_module(
-  rexmodule-test-needsnewer
+  rexmodule-test-requiresnewer
   SOURCES
   ${_rex_variant_sources}
   LIBS
   rexbase
   DEFS
-  REX_TEST_MODULE_NAME="rexmodule-test-needsnewer"
+  REX_TEST_MODULE_NAME="rexmodule-test-requiresnewer"
   REX_TEST_REQUIRES_VERSION=2
 )
 rex_add_test_module(

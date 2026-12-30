@@ -59,7 +59,7 @@ class CaptureDriver final : public rex::Module, public rex::apu::IAudioDriver {
   REX_MODULE_NAME(rex::ModuleName("rexapu-capture"))
   REX_SERVES(rex::apu::IAudioDriver)
 
-  rex::Result<rex::u32> OpenDevice(rex::u32 channels, rex::apu::AudioFill fill) override {
+  rex::Result<rex::u32> OpenDevice(rex::u32 channels, rex::apu::AudioFillCallback fill) override {
     device_.Open(std::move(fill), channels, [](std::span<const rex::f32> samples) {
       std::lock_guard lock(g_capture.mutex);
       g_capture.blocks.emplace_back(samples.begin(), samples.end());
@@ -97,7 +97,7 @@ bool WaitFor(const std::function<bool()>& condition, int milliseconds = 3000) {
 }
 
 rex::u32 AllocateFrame(rex::kernel::TitleRuntime& runtime) {
-  return StateOf(runtime).GetAddressSpace()->SystemHeapAlloc(kFrameBytes);
+  return StateOf(runtime).GetAddressSpace()->Alloc(kFrameBytes);
 }
 
 }  // namespace

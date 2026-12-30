@@ -72,10 +72,10 @@ REX_TEST_CASE("file value reaches a setting", "[base][settings_feed]") {
   app.init = [&]() -> rex::Result<void> {
     CHECK(REX_LOGGER().level.Get() == "debug");
     CHECK(REX_LOGGER().level.GetLayer() == SettingLayer::kFile);
-    CHECK(REX_SETTINGS().Find("clock.no_scaling").value()->GetText() == "true");
+    CHECK(REX_SETTINGS().Find("clock.time_scaling").value()->GetText() == "false");
     return rex::Ok();
   };
-  const auto arg = WriteFile(app, "[log]\nlevel = \"debug\"\n\n[clock]\nno_scaling = true\n");
+  const auto arg = WriteFile(app, "[log]\nlevel = \"debug\"\n\n[clock]\ntime_scaling = false\n");
   REQUIRE(app.Start({arg}));
   app.Finish();
 }
@@ -183,7 +183,7 @@ REX_TEST_CASE("a config file that does not parse is ignored with a warning",
 REX_TEST_CASE("unknown name reported once", "[base][settings_feed]") {
   HarnessApp app;
   const auto arg = WriteFile(
-      app, "[nope]\nname = 1\n\n[log]\nlevel = \"debug\"\n\n[clock]\nno_scaling = true\n");
+      app, "[nope]\nname = 1\n\n[log]\nlevel = \"debug\"\n\n[clock]\ntime_scaling = false\n");
   rex::log::LogCaptureSink sink;
   auto sink_guard = REX_LOGGER().AddSink(sink);
   REQUIRE(app.Start({arg}));
@@ -199,7 +199,7 @@ REX_TEST_CASE("unknown name reported once", "[base][settings_feed]") {
     }
     unknown += line.text.find("nope.name") != std::string::npos;
     known += line.text.find("log.level") != std::string::npos ||
-             line.text.find("clock.no_scaling") != std::string::npos;
+             line.text.find("clock.time_scaling") != std::string::npos;
   }
   CHECK(unknown == 1);
   CHECK(known == 0);

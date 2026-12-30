@@ -1,6 +1,6 @@
 #include <rex/app/app.h>
 #include <rex/exit_code.h>
-#include <rex/gpu/graphics_control.h>
+#include <rex/gpu/graphics_system_impl.h>
 #include <rex/path_settings.h>
 
 #include <algorithm>
@@ -31,9 +31,9 @@
 #include <rex/init.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/hid/input_system.h>
-#include <rex/ui/ui_control.h>
 #include <rex/ui/ui_system.h>
 #include <rex/string/text.h>
+#include <rex/ui/ui_system_impl.h>
 #include <rex/utility.h>
 
 #include <rex/version.h>
@@ -100,8 +100,9 @@ class StderrSink final : public log::ILogSink {
 /**
  * Returns the tool actions given on the command line, in command line order.
  */
-std::vector<CLIActionHit> FindToolHits(const CLIArgList& args, std::span<const CLIAction> actions) {
-  std::vector<CLIActionHit> hits;
+std::vector<CLIActionMatch> FindToolHits(const CLIArgList& args,
+                                         std::span<const CLIAction> actions) {
+  std::vector<CLIActionMatch> hits;
   for (const CLIOption& option : args.GetOptions()) {
     if (auto action = std::ranges::find(actions, option.name, &CLIAction::name);
         action != actions.end() && action->tool) {
@@ -187,7 +188,7 @@ struct App::State final : IAppInfo {
   std::set<std::string> reported_unknown;
   bool ended_early = false;
   i32 final_code = 0;
-  std::optional<CLIActionHit> tool;
+  std::optional<CLIActionMatch> tool;
   StderrSink stderr_sink;
   ScopeGuard stderr_guard;
   IInterfaceFactory* private_host = nullptr;
@@ -195,9 +196,9 @@ struct App::State final : IAppInfo {
   rex::apu::IAudioSystem* audio = nullptr;
   rex::hid::IInputSystem* input = nullptr;
   rex::gpu::IGraphicsSystem* graphics = nullptr;
-  gpu::IGraphicsControl* graphics_control = nullptr;
+  gpu::IGraphicsSystemImpl* graphics_system_impl = nullptr;
   rex::ui::IUISystem* ui = nullptr;
-  ui::IUIControl* ui_control = nullptr;
+  ui::IUISystemImpl* ui_system_impl = nullptr;
   AppInfoModule info_module{*this};
 
   std::string_view GetAppName() const override { return name; }
@@ -234,9 +235,9 @@ struct App::State final : IAppInfo {
     audio = nullptr;
     input = nullptr;
     graphics = nullptr;
-    graphics_control = nullptr;
+    graphics_system_impl = nullptr;
     ui = nullptr;
-    ui_control = nullptr;
+    ui_system_impl = nullptr;
   }
 
   static void DrainNotices(ISettingsRegistryControl& control) {
@@ -289,7 +290,7 @@ void App::SetPhase(AppPhase phase) {
   state_->phase = phase;
 }
 
-std::span<const std::string> App::GetArgs() const {
+std::span<const std::string> App::GetPositionalArgs() const {
   return state_->positionals;
 }
 
@@ -298,7 +299,7 @@ const CLIArgList& App::GetCommandLine() const {
   return state_->args;
 }
 
-const CLIActionHit* App::FindToolAction() const {
+const CLIActionMatch* App::FindToolAction() const {
   return state_->tool ? &*state_->tool : nullptr;
 }
 
@@ -318,14 +319,14 @@ std::span<const CLIAction> App::GetActions() const {
   return {};
 }
 
-Result<void> App::OnAction(const CLIActionHit&) {
+Result<void> App::OnAction(const CLIActionMatch&) {
   return Ok();
 }
 
-Result<i32> App::OnToolAction(const CLIActionHit& hit) {
-  return Err<i32>(
-      ErrorCategory::kNotImplemented,
-      std::format("the app declares the tool action '{}' and does not handle it", hit.action.name));
+Result<i32> App::OnToolAction(const CLIActionMatch& match) {
+  return Err<i32>(ErrorCategory::kNotImplemented,
+                  std::format("the app declares the tool action '{}' and does not handle it",
+                              match.action.name));
 }
 
 Result<void> App::OnInit() {
@@ -340,9 +341,9 @@ void App::OnRun() {
 
 void App::OnShutdown() {}
 
-void App::OnStop() {}
+void App::OnShutdownBegin() {}
 
-void App::OnRelease() {}
+void App::OnShutdownEnd() {}
 
 void App::ReportError(std::string_view message) {
   REXLOG_ERROR("{}", message);
@@ -360,7 +361,7 @@ bool App::IsHeadlessRequested() const {
   return state_->headless;
 }
 
-Result<void> App::Fail(std::string_view step, Error error) {
+Result<void> App::ReportStepFailure(std::string_view step, Error error) {
   state_->failed = true;
   state_->DetectHeadless();
   ReportError(std::format("{} failed: {}", step, error.GetDescription()));
@@ -368,16 +369,16 @@ Result<void> App::Fail(std::string_view step, Error error) {
 }
 
 bool App::RunFrame() {
-  if (!state_->ui_control) {
+  if (!state_->ui_system_impl) {
     return state_->private_host && !IsShutdownRequested();
   }
-  return state_->ui_control->RunFrame(kFrameWaitMs) && !IsShutdownRequested();
+  return state_->ui_system_impl->RunFrame(kFrameWaitMs) && !IsShutdownRequested();
 }
 
 Result<void> App::Init(const CLIArgList& args) {
   State& state = *state_;
   if (state.stage != State::Stage::kNone) {
-    return Fail("Init", Error(ErrorCategory::kRuntime, "App::Init called twice"));
+    return ReportStepFailure("Init", Error(ErrorCategory::kRuntime, "App::Init called twice"));
   }
   state.args = args;
   state.stage = State::Stage::kStarted;
@@ -388,19 +389,19 @@ Result<void> App::Init(const CLIArgList& args) {
 
   SettingsRegistry& settings = REX_SETTINGS();
   if (auto registered = settings.Register(*this); !registered) {
-    return Fail("settings", registered.error());
+    return ReportStepFailure("settings", registered.error());
   }
   state.registered = true;
   (void)REX_LOGGER();
   rex::app::detail::ApplyEarlySettings(state.args);
 
   std::optional<Error> tool_error;
-  if (std::vector<CLIActionHit> tools = FindToolHits(state.args, GetActions()); !tools.empty()) {
+  if (std::vector<CLIActionMatch> tools = FindToolHits(state.args, GetActions()); !tools.empty()) {
     state.headless = true;
     Logger& logger = REX_LOGGER();
     state.stderr_guard = logger.AddSink(state.stderr_sink);
     if (auto off = logger.console.SetText(SettingLayer::kLock, "false"); !off) {
-      return Fail("tool run", off.error());
+      return ReportStepFailure("tool run", off.error());
     }
     if (tools.size() > 1) {
       tool_error =
@@ -410,7 +411,7 @@ Result<void> App::Init(const CLIArgList& args) {
     } else {
       if (!tools.front().action.tool_options.Has(CLIToolOption::kLogFile)) {
         if (auto off = logger.file.SetText(SettingLayer::kLock, "false"); !off) {
-          return Fail("tool run", off.error());
+          return ReportStepFailure("tool run", off.error());
         }
       }
       state.tool = std::move(tools.front());
@@ -419,9 +420,10 @@ Result<void> App::Init(const CLIArgList& args) {
 
   const std::vector<DeclaredModule> declared = detail::ListDeclaredModules();
   if (declared.empty()) {
-    return Fail("modules", Error(ErrorCategory::kConfig,
-                                 "the program has no module list, set REQUIRED_MODULES in "
-                                 "rexglue_configure_target"));
+    return ReportStepFailure("modules",
+                             Error(ErrorCategory::kConfig,
+                                   "the program has no module list, set REQUIRED_MODULES in "
+                                   "rexglue_configure_target"));
   }
   rex::Config config;
   config.modules = {
@@ -434,7 +436,7 @@ Result<void> App::Init(const CLIArgList& args) {
     state.private_host = &private_factory;
     const auto failed = [&](std::string_view step, Error error) {
       state.error_reported = true;
-      return Fail(step, std::move(error));
+      return ReportStepFailure(step, std::move(error));
     };
     const auto rejected = [&](Error error) {
       state.error_reported = true;
@@ -452,28 +454,29 @@ Result<void> App::Init(const CLIArgList& args) {
     state.input = factory.Get<rex::hid::IInputSystem>();
     state.audio = factory.Get<rex::apu::IAudioSystem>();
     state.graphics = factory.Get<rex::gpu::IGraphicsSystem>();
-    state.graphics_control = private_factory.Get<gpu::IGraphicsControl>();
+    state.graphics_system_impl = private_factory.Get<gpu::IGraphicsSystemImpl>();
     state.ui = factory.Get<rex::ui::IUISystem>();
-    state.ui_control = private_factory.Get<ui::IUIControl>();
+    state.ui_system_impl = private_factory.Get<ui::IUISystemImpl>();
     state.logger = factory.Get<ILogger>();
     if (auto* kernel_control = private_factory.Get<kernel::IKernelControl>()) {
       kernel_control->SetControls(private_factory);
     }
-    if (state.ui_control) {
-      state.ui_control->SetCloseHandler([] { rex::app::RequestShutdown(0); });
+    if (state.ui_system_impl) {
+      state.ui_system_impl->SetCloseHandler([] { rex::app::RequestShutdown(0); });
     }
-    if (state.ui_control && state.graphics_control) {
-      state.ui_control->SetResizeHandler(
-          [graphics = state.graphics_control](u32 width, u32 height) {
+    if (state.ui_system_impl && state.graphics_system_impl) {
+      state.ui_system_impl->SetResizeHandler(
+          [graphics = state.graphics_system_impl](u32 width, u32 height) {
             graphics->OnSurfaceResized(width, height);
           });
-      state.ui_control->SetWindowHandler(
-          [graphics = state.graphics_control](const NativeWindow& window) {
+      state.ui_system_impl->SetNativeWindowChangedHandler(
+          [graphics = state.graphics_system_impl](const NativeWindow& window) {
             graphics->OnNativeWindowChanged(window);
           });
-      state.graphics_control->SetUIPump([ui = state.ui_control](std::chrono::milliseconds timeout) {
-        return ui->ServePosts(timeout);
-      });
+      state.graphics_system_impl->SetTaskRunner(
+          [ui = state.ui_system_impl](std::chrono::milliseconds timeout) {
+            return ui->RunTasks(timeout);
+          });
     }
     ISettingsRegistryControl& settings_control = *private_factory.Get<ISettingsRegistryControl>();
     ILoggerControl& logger_control = *private_factory.Get<ILoggerControl>();
@@ -494,16 +497,16 @@ Result<void> App::Init(const CLIArgList& args) {
     if (auto valid = rex::app::detail::ValidateCLIActions(actions); !valid) {
       return rejected(valid.error());
     }
-    std::vector<CLIActionHit> hits;
+    std::vector<CLIActionMatch> hits;
     rex::app::detail::ParseCommandLine(state.args, actions, &hits);
     for (const std::string& positional : state.args.GetPositionals()) {
       state.positionals.push_back(positional);
     }
-    for (const CLIActionHit& hit : hits) {
-      if (hit.action.tool) {
+    for (const CLIActionMatch& match : hits) {
+      if (match.action.tool) {
         continue;
       }
-      if (auto handled = OnAction(hit); !handled) {
+      if (auto handled = OnAction(match); !handled) {
         return rejected(handled.error());
       }
     }
@@ -521,8 +524,8 @@ Result<void> App::Init(const CLIArgList& args) {
     settings_control.ApplyEnvironment();
     const bool takes_lock =
         !state.tool || state.tool->action.tool_options.Has(CLIToolOption::kInstanceLock);
-    if (takes_lock && !single_instance.Get().empty()) {
-      auto lock = platform::InstanceLock::Acquire(single_instance.Get());
+    if (takes_lock && !instance_lock.Get().empty()) {
+      auto lock = platform::InstanceLock::Acquire(instance_lock.Get());
       if (!lock) {
         const bool held = lock.error().code == kLockHeldCode;
         auto result = failed("instance lock", lock.error());
@@ -555,7 +558,7 @@ Result<void> App::Init(const CLIArgList& args) {
     if (auto crash = platform::InstallCrashReporter(crash_options); !crash) {
       return failed("crash reporter", crash.error());
     }
-    state.phase = AppPhase::kProviders;
+    state.phase = AppPhase::kModuleStart;
     if (!state.tool) {
       state.DetectHeadless();
     }
@@ -574,12 +577,12 @@ Result<void> App::Init(const CLIArgList& args) {
     if (state.error_reported) {
       return started;
     }
-    return Fail("modules", started.error());
+    return ReportStepFailure("modules", started.error());
   }
   ISettingsRegistryControl& settings_control = *state.private_host->Get<ISettingsRegistryControl>();
   State::DrainNotices(settings_control);
-  if (state.ui_control) {
-    detail::SetShutdownWake([ui = state.ui_control] { ui->EndFrameLoop(); });
+  if (state.ui_system_impl) {
+    detail::SetShutdownWake([ui = state.ui_system_impl] { ui->EndFrameLoop(); });
   }
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   rex::platform::SetRunLimitHandler([] { rex::app::RequestShutdown(0); });
@@ -591,7 +594,7 @@ Result<void> App::Init(const CLIArgList& args) {
     ReportUnknownSettings();
     auto code = OnToolAction(*state.tool);
     if (!code) {
-      return Fail("OnToolAction", code.error());
+      return ReportStepFailure("OnToolAction", code.error());
     }
     state.on_init_done = true;
     if (*code == 0) {
@@ -601,7 +604,7 @@ Result<void> App::Init(const CLIArgList& args) {
     return Ok();
   }
   if (auto initialized = OnInit(); !initialized) {
-    return Fail("OnInit", initialized.error());
+    return ReportStepFailure("OnInit", initialized.error());
   }
   state.on_init_done = true;
   ReportUnknownSettings();
@@ -652,14 +655,14 @@ rex::ui::IUISystem& App::GetUI() {
   return *state_->ui;
 }
 
-IInterfaceFactory& App::GetControlFactory() {
-  REX_CHECK(
-      state_->private_host,
-      "GetControlFactory is valid from OnConfigure, once the modules connect, until Shutdown");
+IInterfaceFactory& App::GetPrivateInterfaceFactory() {
+  REX_CHECK(state_->private_host,
+            "GetPrivateInterfaceFactory is valid from OnConfigure, once the modules connect, until "
+            "Shutdown");
   return *state_->private_host;
 }
 
-IInterfaceFactory* App::FindControlFactory() {
+IInterfaceFactory* App::FindPrivateInterfaceFactory() {
   return state_->private_host;
 }
 
@@ -697,18 +700,18 @@ int App::Shutdown() {
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   rex::platform::SetRunLimitHandler(nullptr);
 #endif
-  if (state.ui_control) {
-    state.ui_control->SetCloseHandler({});
-    state.ui_control->SetResizeHandler({});
-    state.ui_control->SetWindowHandler({});
-    state.ui_control->BeginStop();
+  if (state.ui_system_impl) {
+    state.ui_system_impl->SetCloseHandler({});
+    state.ui_system_impl->SetResizeHandler({});
+    state.ui_system_impl->SetNativeWindowChangedHandler({});
+    state.ui_system_impl->BeginShutdown();
   }
   bool reload = detail::DecideReload(!state.failed && !state.tool && !state.ended_early);
-  OnStop();
+  OnShutdownBegin();
   if (state.on_init_done) {
     OnShutdown();
   }
-  OnRelease();
+  OnShutdownEnd();
   if (const std::optional<i32> requested = detail::GetRequestedExitCode();
       reload && (state.failed || (requested && *requested != 0))) {
     detail::ClearUnloaded();
@@ -720,9 +723,9 @@ int App::Shutdown() {
   }
   state.lock.reset();
   if (reload) {
-    rex::UnloadToCore();
+    rex::UnloadNonCoreModules();
   } else {
-    rex::Stop();
+    rex::ShutdownModules();
   }
 
   state.final_code = state.ResolveExitCode();

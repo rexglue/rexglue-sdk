@@ -42,7 +42,6 @@
 #include <rex/gpu/graphics_system.h>
 #include <rex/hid/input_system.h>
 #include <rex/overlay_renderer.h>
-#include <rex/ui/ui_control.h>
 #include <rex/ui/ui_system.h>
 #include <rex/app/title_app.h>
 #include <rex/kernel/title_exit.h>
@@ -50,6 +49,7 @@
 #include <rex/module.h>
 #include <rex/platform/process.h>
 #include <rex/string/path.h>
+#include <rex/ui/ui_system_impl.h>
 
 #include "app/lifecycle.h"
 #include "kernel/title_entries.h"
@@ -404,7 +404,8 @@ class DrawingFooApp final : public FooApp {
 
   void Restart() { RestartTitle(); }
   bool ServeUI() {
-    return GetControlFactory().Get<rex::ui::IUIControl>()->ServePosts(std::chrono::milliseconds(2));
+    return GetPrivateInterfaceFactory().Get<rex::ui::IUISystemImpl>()->RunTasks(
+        std::chrono::milliseconds(2));
   }
   std::atomic<bool> stop{false};
   std::atomic<bool> finished{false};
@@ -775,7 +776,7 @@ REX_TEST_CASE_METHOD(StepFixture, "the system accessor macros return what REX_IN
   CHECK(REX_INPUT() == nullptr);
   CHECK(REX_GRAPHICS() == nullptr);
   CHECK(REX_AUDIO() == nullptr);
-  CHECK(REX_FILESYSTEM() == nullptr);
+  CHECK(REX_FILESYSTEM_FACTORY() == nullptr);
   rex::kernel::RecompiledModule code("test_code",
                                      rex::test::MakeTitleImage(rex::test::kDelayingEntry));
   StepApp app(code);
@@ -788,14 +789,14 @@ REX_TEST_CASE_METHOD(StepFixture, "the system accessor macros return what REX_IN
   CHECK(REX_GRAPHICS() == REX_INTERFACE(rex::gpu::IGraphicsSystem));
   CHECK(REX_AUDIO() != nullptr);
   CHECK(REX_AUDIO() == REX_INTERFACE(rex::apu::IAudioSystem));
-  CHECK(REX_FILESYSTEM() != nullptr);
-  CHECK(REX_FILESYSTEM() == REX_INTERFACE(rex::filesystem::IFileSystemFactory));
+  CHECK(REX_FILESYSTEM_FACTORY() != nullptr);
+  CHECK(REX_FILESYSTEM_FACTORY() == REX_INTERFACE(rex::filesystem::IFileSystemFactory));
   CHECK(app.Shutdown() == 0);
   CHECK(REX_UI() == nullptr);
   CHECK(REX_INPUT() == nullptr);
   CHECK(REX_GRAPHICS() == nullptr);
   CHECK(REX_AUDIO() == nullptr);
-  CHECK(REX_FILESYSTEM() == nullptr);
+  CHECK(REX_FILESYSTEM_FACTORY() == nullptr);
 }
 
 REX_TEST_CASE_METHOD(StepFixture, "title app main runs frames before launch", "[ui][title_app]") {
@@ -817,7 +818,7 @@ namespace {
 
 std::atomic<rex::i32> g_startup_boxes{0};
 
-void CountStartupBox(rex::MessageType, std::string_view) {
+void CountStartupBox(rex::MessageBoxType, std::string_view) {
   ++g_startup_boxes;
 }
 

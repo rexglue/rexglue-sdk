@@ -181,7 +181,7 @@ std::vector<u32> Sequence(u32 count, u32 seed) {
 
 u32 AllocateScratchPage() {
   auto& memory = rex::test::GetTestMemory();
-  const u32 block = memory.SystemHeapAlloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const u32 block = memory.Alloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
   return memory.GetPhysicalAddress(block);
 }
 

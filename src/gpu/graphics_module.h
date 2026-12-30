@@ -13,8 +13,8 @@
 
 #include <memory>
 
-#include <rex/gpu/graphics_control.h>
 #include <rex/gpu/graphics_driver.h>
+#include <rex/gpu/graphics_system_impl.h>
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
 #include <rex/module.h>
@@ -26,14 +26,14 @@
 namespace rex::gpu {
 
 /**
- * Serves the system and its control interface, loads the driver module of gpu.driver at PreInit,
+ * Serves the system and its private interface, loads the driver module of gpu.driver at PreInit,
  * attaches it at Init and detaches it at Shutdown.
  */
 class GraphicsModule final : public Module, public IModuleEvents {
  public:
   REX_MODULE_NAME(rex::modules::kGraphics)
-  REX_NEEDS(ISettingsRegistry, ILogger)
-  REX_INIT_AFTER(::rex::ui::IUISystem)
+  REX_REQUIRES(ISettingsRegistry, ILogger)
+  REX_START_AFTER_INTERFACE(::rex::ui::IUISystem)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;

@@ -552,7 +552,7 @@ struct ShaderData {
   if (!HasXEXMagic(data.bytes)) {
     return data;
   }
-  rex::filesystem::IFileSystemFactory* factory = REX_FILESYSTEM();
+  rex::filesystem::IFileSystemFactory* factory = REX_FILESYSTEM_FACTORY();
   if (!factory) {
     return rex::Err<ShaderData>(rex::ErrorCategory::kModule,
                                 "the file system module is not running");

@@ -260,20 +260,20 @@ u32 RtlAnsiStringToUnicodeString_entry(GuestPtrT<X_UNICODE_STRING> destination_p
   auto* memory = kernel::GetCurrentState().GetAddressSpace();
   const u32 count = source_ptr->length;
   const u32 length = count * 2;
-  const u32 needed = length + 2;
-  if (needed > kMaxStringBytes) {
+  const u32 required = length + 2;
+  if (required > kMaxStringBytes) {
     return X_STATUS_INVALID_PARAMETER_2;
   }
   u32 buffer_ptr = 0;
   if (alloc_dest) {
-    buffer_ptr = memory->GetPool().Allocate(needed, kStringTag, 0);
+    buffer_ptr = memory->GetPool().Allocate(required, kStringTag, 0);
     if (!buffer_ptr) {
       return X_STATUS_NO_MEMORY;
     }
-    destination_ptr->maximum_length = static_cast<u16>(needed);
+    destination_ptr->maximum_length = static_cast<u16>(required);
     destination_ptr->pointer = buffer_ptr;
   } else {
-    if (destination_ptr->maximum_length < needed) {
+    if (destination_ptr->maximum_length < required) {
       destination_ptr->length = static_cast<u16>(length);
       return X_STATUS_BUFFER_OVERFLOW;
     }
@@ -436,7 +436,8 @@ bool HasSleeper(EventObject& event) {
  * taken instead of blocking.
  */
 bool SleepForRelease(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
-  auto event = kernel::GetCurrent().GetObjectTable().Resolve<EventObject>(cs.GetGuestAddress());
+  auto event =
+      kernel::GetCurrentRuntime().GetObjectTable().Resolve<EventObject>(cs.GetGuestAddress());
   if (!event) {
     return false;
   }
@@ -477,7 +478,7 @@ void AcquireContended(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
 /** Clears a release that the host event of a reused section kept from its earlier use. */
 void ResetHostEvent(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
   if (Pinned<EventObject> event(
-          kernel::GetCurrent().GetObjectTable().GetByAddress(cs.GetGuestAddress()));
+          kernel::GetCurrentRuntime().GetObjectTable().GetByAddress(cs.GetGuestAddress()));
       event) {
     event->Reset();
   }
@@ -596,7 +597,8 @@ void RtlLeaveCriticalSection_entry(GuestPtrT<X_RTL_CRITICAL_SECTION> cs) {
 
   cs->owning_thread = 0;
   if (AddLockCount(*cs, -1) != -1) {
-    auto event = kernel::GetCurrent().GetObjectTable().Resolve<EventObject>(cs.GetGuestAddress());
+    auto event =
+        kernel::GetCurrentRuntime().GetObjectTable().Resolve<EventObject>(cs.GetGuestAddress());
     if (event && HasSleeper(*event)) {
       event->Set();
       return;
@@ -622,8 +624,8 @@ REX_STATIC_ASSERT_SIZE(X_TIME_FIELDS, 16);
 
 void RtlTimeToTimeFields_entry(MappedU64 time_ptr, GuestPtrT<X_TIME_FIELDS> time_fields_ptr) {
   // Use the host clock because scaling must not apply, only conversion.
-  using rex::WinSystemClock;
-  auto tp = WinSystemClock::to_sys(WinSystemClock::FromFileTime(time_ptr.GetValue()));
+  using rex::HostSystemClock;
+  auto tp = HostSystemClock::to_sys(HostSystemClock::FromFileTime(time_ptr.GetValue()));
   auto dp = std::chrono::floor<std::chrono::days>(tp);
   auto year_month_day = std::chrono::year_month_day{dp};
   auto weekday = std::chrono::weekday{dp};
@@ -639,7 +641,7 @@ void RtlTimeToTimeFields_entry(MappedU64 time_ptr, GuestPtrT<X_TIME_FIELDS> time
 }
 
 u32 RtlTimeFieldsToTime_entry(GuestPtrT<X_TIME_FIELDS> time_fields_ptr, MappedU64 time_ptr) {
-  using rex::WinSystemClock;
+  using rex::HostSystemClock;
   if (time_fields_ptr->year < 1601 || time_fields_ptr->month < 1 || time_fields_ptr->month > 12 ||
       time_fields_ptr->day < 1 || time_fields_ptr->day > 31 || time_fields_ptr->hour > 23 ||
       time_fields_ptr->minute > 59 || time_fields_ptr->second > 59 ||
@@ -659,7 +661,7 @@ u32 RtlTimeFieldsToTime_entry(GuestPtrT<X_TIME_FIELDS> time_fields_ptr, MappedU6
   time += std::chrono::minutes{time_fields_ptr->minute};
   time += std::chrono::seconds{time_fields_ptr->second};
   time += std::chrono::milliseconds{time_fields_ptr->milliseconds};
-  *time_ptr = WinSystemClock::ToFileTime(WinSystemClock::from_sys(time));
+  *time_ptr = HostSystemClock::ToFileTime(HostSystemClock::from_sys(time));
   return 1;
 }
 

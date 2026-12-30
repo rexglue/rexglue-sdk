@@ -97,7 +97,7 @@ inline void SetSwizzle(ucode_corpus_detail::Instruction& instruction, rex::u32 s
 /** cube r<dest>.<mask>, r0.zzxy, r0.yxzz, which the D3D compiler always writes. */
 inline ucode_corpus_detail::Instruction CubeInstruction(rex::u32 dest, rex::u32 mask) {
   ucode_corpus_detail::Instruction cube =
-      ucode_corpus_detail::Alu(rex::xenos::ucode::AluVectorOpcode::kCube, dest, false, mask,
+      ucode_corpus_detail::ALU(rex::xenos::ucode::ALUVectorOpcode::kCube, dest, false, mask,
                                {0, true}, {0, true}, {0, true});
   SetSwizzle(cube, 1, 0b10'10'01'10);
   SetSwizzle(cube, 2, 0b11'00'11'01);

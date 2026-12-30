@@ -1,6 +1,6 @@
 /**
  * @file        hid/binding.h
- * @brief       Input bindings and key capture
+ * @brief       Input bindings and binding capture
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -32,26 +32,26 @@ inline constexpr u8 kAxisDirections = 4;
 
 inline constexpr u8 kAxisKeysPerDirection = 2;
 
-inline constexpr u8 kMaxAxisKeyHalves = kAxisDirections * kAxisKeysPerDirection;
+inline constexpr u8 kAxisKeyCount = kAxisDirections * kAxisKeysPerDirection;
 
 /**
- * Returns the stick row slot of a key half. The slot is 1 based, to store in
- * InputSource::axis_slot.
+ * Returns the key slot of a key in a stick row. The slot is 1 based, to store in
+ * InputSource::axis_key_slot.
  *
  * @param direction The direction, 0 to kAxisDirections - 1.
  * @param alternate Which key of the direction, 0 for the first and 1 for the second.
  */
-constexpr u8 GetAxisSlot(u8 direction, u8 alternate) {
+constexpr u8 GetAxisKeySlot(u8 direction, u8 alternate) {
   return static_cast<u8>(alternate * kAxisDirections + direction + 1);
 }
 
 /**
  * Returns the direction of a stick row slot, 0 to kAxisDirections - 1.
  *
- * @param axis_slot A 1 based slot from InputSource::axis_slot.
+ * @param axis_key_slot A 1 based slot from InputSource::axis_key_slot.
  */
-constexpr u8 GetAxisDirection(u8 axis_slot) {
-  return static_cast<u8>((axis_slot - 1) % kAxisDirections);
+constexpr u8 GetAxisDirection(u8 axis_key_slot) {
+  return static_cast<u8>((axis_key_slot - 1) % kAxisDirections);
 }
 
 struct BindingConfig {
@@ -63,7 +63,7 @@ struct BindingConfig {
   /** The group the binding belongs to, an application defined value that scopes conflicts. */
   u32 group = 0;
   /** The stick a row binds, kNone for a plain list of inputs. */
-  PadAxes axes = PadAxes::kNone;
+  PadStick axes = PadStick::kNone;
   /** The bits of the contexts the binding is active in. */
   u32 conflict_mask = 0;
   /** Names of other bindings in this set that may use the same input. Other names are ignored. */
@@ -73,7 +73,7 @@ struct BindingConfig {
 
 /**
  * The input bindings of an application, one string setting per binding. A plain binding is a comma
- * separated list of inputs. In a stick row item N fills key half N, an empty item keeps its
+ * separated list of inputs. In a stick row item N fills key slot N, an empty item keeps its
  * position, and a whole stick input such as LStick takes no position. Text with a bad item is
  * rejected as a whole and TakeParseErrors names each bad item. Create one with
  * IInputSystem::CreateBindingSet. Register and Unregister run on the UI thread, every other call on
@@ -189,7 +189,7 @@ class IBindingSet {
 REX_HID_API std::span<const VirtualKey> GetBindableKeys();
 
 /** How a capture ends without an input. */
-struct KeyCaptureConfig {
+struct BindingCaptureConfig {
   /** How long Escape must be held before its release cancels instead of binding Escape. */
   std::chrono::milliseconds cancel_hold{800};
   /** The pad buttons that cancel when all are held, empty for none. */
@@ -198,12 +198,12 @@ struct KeyCaptureConfig {
 
 /**
  * Waits for the next key, mouse button, wheel step or pad button the user presses. A key is
- * reported once released. Cancel is Escape held for KeyCaptureConfig::cancel_hold or the pad cancel
- * buttons. Create one with IInputSystem::CreateKeyCapture. UI thread only.
+ * reported once released. Cancel is Escape held for BindingCaptureConfig::cancel_hold or the pad
+ * cancel buttons. Create one with IInputSystem::CreateBindingCapture. UI thread only.
  */
-class IKeyCapture {
+class IBindingCapture {
  public:
-  virtual ~IKeyCapture() = default;
+  virtual ~IBindingCapture() = default;
 
   /**
    * Sets the pad buttons that are held now, polled by the application from its pad driver.

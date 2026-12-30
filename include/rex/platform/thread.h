@@ -68,10 +68,10 @@ REX_API void SetCurrentThreadName(const std::string_view name);
 REX_API void SetCurrentThreadPriority(i32 priority);
 
 /** Yields the calling thread to the scheduler and issues a full memory barrier. */
-REX_API void MaybeYield();
+REX_API void YieldWithBarrier();
 
 /** Issues a full memory barrier. */
-REX_API void SyncMemory();
+REX_API void FullMemoryBarrier();
 
 /** Sleeps the calling thread for at least the duration. A duration of 0 yields. */
 REX_API void SleepFor(std::chrono::microseconds duration);
@@ -275,7 +275,7 @@ REX_API u64 GetThreadCount();
  * @return The running thread. Its destructor requests stop and joins.
  */
 template <typename F>
-std::jthread Spawn(std::string_view name, F&& fn) {
+std::jthread StartHostThread(std::string_view name, F&& fn) {
   struct ExitCount {
     ~ExitCount() { detail::RemoveThread(); }
   };

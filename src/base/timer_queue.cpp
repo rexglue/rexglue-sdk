@@ -34,8 +34,8 @@ class TimerQueue {
 
   TimerQueue() {
     dispatch_thread_ =
-        Spawn("rex::platform::TimerQueue",
-              [this](const std::stop_token& stop_token) { TimerThreadMain(stop_token); });
+        StartHostThread("rex::platform::TimerQueue",
+                        [this](const std::stop_token& stop_token) { TimerThreadMain(stop_token); });
   }
 
   void TimerThreadMain(const std::stop_token& stop_token) {
@@ -175,7 +175,7 @@ std::weak_ptr<WaitItem> QueueTimerOnce(std::function<void(void*)> callback, void
                                                      WaitItem::clock::duration::zero()));
 }
 
-std::weak_ptr<WaitItem> QueueTimerRecurring(std::function<void(void*)> callback, void* userdata,
+std::weak_ptr<WaitItem> QueueTimerRepeating(std::function<void(void*)> callback, void* userdata,
                                             WaitItem::clock::time_point due,
                                             WaitItem::clock::duration interval) {
   TimerQueue& queue = Queue();

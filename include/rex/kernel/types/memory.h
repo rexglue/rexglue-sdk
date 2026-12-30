@@ -95,7 +95,8 @@ struct be_ptr {
     }
     auto* thread_state = rex::kernel::ThreadState::Get();
     REX_ASSERT(thread_state != nullptr);
-    return rex::memory::GuestPtr<T*>(thread_state->GetAddressSpace()->GetVirtualMembase(), value);
+    return rex::memory::GuestToHostPointer<T*>(thread_state->GetAddressSpace()->GetVirtualMembase(),
+                                               value);
   }
 
   /**
@@ -158,8 +159,8 @@ struct be_ptr {
       }
       auto* thread_state = rex::kernel::ThreadState::Get();
       REX_ASSERT(thread_state != nullptr);
-      value = rex::memory::HostPtrToGuest(thread_state->GetAddressSpace()->GetVirtualMembase(),
-                                          reinterpret_cast<const void*>(host_pointer));
+      value = rex::memory::HostToGuestAddress(thread_state->GetAddressSpace()->GetVirtualMembase(),
+                                              reinterpret_cast<const void*>(host_pointer));
     }
     return *this;
   }

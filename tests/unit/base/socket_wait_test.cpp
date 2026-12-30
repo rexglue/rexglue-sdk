@@ -53,7 +53,7 @@ REX_TEST_CASE("WaitSockets returns when the prepared event is set", "[base][sock
   DatagramSocket datagram;
   REQUIRE(datagram.handle != rex::platform::kInvalidSocket);
   auto event = rex::platform::Event::CreateManualResetEvent(false);
-  REQUIRE(rex::platform::SocketPrepare(datagram.handle, event.get()) == 0);
+  REQUIRE(rex::platform::SetSocketWaitEvent(datagram.handle, event.get()) == 0);
 
   std::jthread setter([&event] {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -71,7 +71,7 @@ REX_TEST_CASE("WaitSockets times out after the prepared event is reset", "[base]
   DatagramSocket datagram;
   REQUIRE(datagram.handle != rex::platform::kInvalidSocket);
   auto event = rex::platform::Event::CreateManualResetEvent(false);
-  REQUIRE(rex::platform::SocketPrepare(datagram.handle, event.get()) == 0);
+  REQUIRE(rex::platform::SetSocketWaitEvent(datagram.handle, event.get()) == 0);
   event->Set();
   event->Reset();
   const rex::platform::SocketWait wait{datagram.handle, event.get(),

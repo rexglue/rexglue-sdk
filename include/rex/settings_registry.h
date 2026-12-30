@@ -114,10 +114,10 @@ REX_DECLARE_INTERFACE(ISettingsRegistry, 3)
    *
    * @return What the command returned, or kNotFound.
    */
-  [[nodiscard]] virtual Result<void> Run(std::string_view name, std::string_view args) = 0;
+  [[nodiscard]] virtual Result<void> RunCommand(std::string_view name, std::string_view args) = 0;
 
   /** Lists the kRequiresRestart settings whose change waits for the next start. */
-  virtual std::vector<std::string> GetRestartPending() const = 0;
+  virtual std::vector<std::string> GetSettingsPendingRestart() const = 0;
 
   /**
    * Merges the settings the player or the console set into a TOML file. A setting at the file or
@@ -170,9 +170,9 @@ class REX_API SettingsRegistry final : public ISettingsRegistry {
 
   [[nodiscard]] Result<void> Reset(std::string_view name) override;
 
-  [[nodiscard]] Result<void> Run(std::string_view name, std::string_view args) override;
+  [[nodiscard]] Result<void> RunCommand(std::string_view name, std::string_view args) override;
 
-  std::vector<std::string> GetRestartPending() const override;
+  std::vector<std::string> GetSettingsPendingRestart() const override;
 
   [[nodiscard]] Result<void> Save(const std::filesystem::path& file) const override;
 

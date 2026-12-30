@@ -25,14 +25,14 @@ The following macros are short forms of `REX_INTERFACE` for common interfaces:
 | Macro | Interface | Header |
 |---|---|---|
 | `REX_AUDIO()` | `rex::apu::IAudioSystem` | `rex/apu/audio_system.h` |
-| `REX_FILESYSTEM()` | `rex::filesystem::IFileSystemFactory` | `rex/filesystem/file_system_factory.h` |
+| `REX_FILESYSTEM_FACTORY()` | `rex::filesystem::IFileSystemFactory` | `rex/filesystem/file_system_factory.h` |
 | `REX_GRAPHICS()` | `rex::gpu::IGraphicsSystem` | `rex/gpu/graphics_system.h` |
 | `REX_INPUT()` | `rex::hid::IInputSystem` | `rex/hid/input_system.h` |
 | `REX_UI()` | `rex::ui::IUISystem` | `rex/ui/ui_system.h` |
 
 ## SDK Modules
 
-Most programs built with the SDK have an app class, which derives from `rex::app::App` or `rex::app::TitleApp`. When the program starts, the app class loads these modules:
+The `CMakeLists.txt` of a program contains the [module list](../reference/cmake.md#module-list), which names every module that the program uses. The list that [`rexglue init`](../reference/cli.md) writes contains these SDK modules:
 
 | Module | Purpose |
 |---|---|
@@ -45,31 +45,33 @@ Most programs built with the SDK have an app class, which derives from `rex::app
 | `rexhid` | Provides the input system. |
 | `rexui` | Provides the window, dialogs and overlays. |
 
-The modules `rexfilesystem`, `rexkernel`, `rexxam` and `rexxbdm` are the core modules. They load once and continue to run when the program [reloads](module-lifecycle.md#reload).
+The modules `rexfilesystem`, `rexkernel`, `rexxam` and `rexxbdm` are the core modules. They start once and continue to run when the program [reloads](module-lifecycle.md#reload).
 
 ## Host Modules
 
-The modules `rexgpu`, `rexapu`, `rexhid` and `rexui` each load a host module, which is a module that works with one host API. You select the host module with a setting:
+The modules `rexgpu`, `rexapu`, `rexhid` and `rexui` each load a host module, which is a module that works with one host API. The SDK contains these host modules:
 
-| Setting | Value | Module | Host API |
-|---|---|---|---|
-| `gpu.driver` | `xenos-d3d12` | `rexgpu-xenos-d3d12` | Direct3D 12, on Windows only |
-| `gpu.driver` | `xenos-vulkan` | `rexgpu-xenos-vulkan` | Vulkan |
-| `gpu.driver` | `xenos-null` | `rexgpu-xenos-null` | None, with no video output |
-| `apu.driver` | `sdl3` | `rexapu-sdl3` | SDL3 |
-| `hid.drivers` | `sdl3` | `rexhid-sdl3` | SDL3 |
-| `hid.drivers` | `xinput` | `rexhid-xinput` | XInput, on Windows only |
-| `ui.driver` | `sdl3` | `rexui-sdl3` | SDL3 |
+| Module | Setting | Host API |
+|---|---|---|
+| `rexgpu-xenos-d3d12` | `gpu.driver` | Direct3D 12, on Windows only |
+| `rexgpu-xenos-vulkan` | `gpu.driver` | Vulkan |
+| `rexgpu-xenos-null` | `gpu.driver` | None, with no video output |
+| `rexapu-sdl3` | `apu.driver` | SDL3 |
+| `rexhid-sdl3` | `hid.drivers` | SDL3 |
+| `rexhid-xinput` | `hid.drivers` | XInput, on Windows only |
+| `rexui-sdl3` | `ui.driver` | SDL3 |
 
-For example, the following command starts the program `mygame` with Vulkan:
+You choose the host modules of your program in the [module list](../reference/cmake.md#module-list). The graphics, audio and UI systems each use the first host module in the list that starts. The input system uses every input module that starts. The program does not start when the list contains host modules for a system and none of them starts.
+
+A user can select another host module of the list with the setting. The value is the name of the module. For example, the following command starts the program `mygame` with Vulkan:
 
 ```
-mygame --gpu.driver=xenos-vulkan
+mygame --gpu.driver=rexgpu-xenos-vulkan
 ```
 
-A setting can contain several values separated by commas, such as `xenos-d3d12,xenos-vulkan`. The SDK tries them in order and uses the first module that loads. For `hid.drivers`, it uses every module that loads. The program does not start when the setting lists modules and none of them loads.
+The value can contain several names separated by commas, and the SDK then tries them in that order. A setting cannot select a module that is not in the module list. On the command line, such a name stops the program with an error. In the config file, the SDK ignores the name and logs a warning.
 
-Set the value to `none` to run without graphics, audio, input or a window. A program that derives from `App` instead of `TitleApp` runs without them unless you select a module, because it does not run a game.
+Set the value to `none` to run without graphics, audio, input or a window. A program whose module list has no host module for a system runs without it too.
 
 ### Changing a Host Module at Runtime {#changing-a-host-module}
 

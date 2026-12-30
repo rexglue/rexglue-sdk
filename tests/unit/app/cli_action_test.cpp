@@ -44,7 +44,7 @@ class ActionApp final : public rex::test::ObjectApp<rex::app::App> {
 
   rex::Result<void> Start(std::vector<std::string> args) { return Init(Args(std::move(args))); }
 
-  std::vector<rex::CLIActionHit> hits;
+  std::vector<rex::CLIActionMatch> hits;
 
  protected:
   rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {
@@ -54,8 +54,8 @@ class ActionApp final : public rex::test::ObjectApp<rex::app::App> {
 
   std::span<const rex::CLIAction> GetActions() const override { return kActions; }
 
-  rex::Result<void> OnAction(const rex::CLIActionHit& hit) override {
-    hits.push_back(hit);
+  rex::Result<void> OnAction(const rex::CLIActionMatch& match) override {
+    hits.push_back(match);
     return rex::Ok();
   }
 
@@ -109,11 +109,11 @@ REX_TEST_CASE("An action name is lowercase with digits, underscores and hyphens"
 REX_TEST_CASE("A declared action is routed to the hits and never to the settings",
               "[app][cli][action]") {
   ActionApp app;
-  REQUIRE(app.Start({"--repair", "--clock.no_scaling"}));
+  REQUIRE(app.Start({"--repair", "--no-clock.time_scaling"}));
   REQUIRE(app.hits.size() == 1);
   CHECK(app.hits[0].action.name == "repair");
   CHECK_FALSE(app.hits[0].option.value.has_value());
-  CHECK(REX_SETTINGS().Find("clock.no_scaling").value()->GetText() == "true");
+  CHECK(REX_SETTINGS().Find("clock.time_scaling").value()->GetText() == "false");
   app.Shutdown();
 }
 
@@ -180,7 +180,7 @@ REX_TEST_CASE("An action name spaced out around a hyphen matches the hyphenated 
       REX_CLI_ACTION(lua - docs, "Writes the Lua API reference to a folder.")};
   STATIC_REQUIRE(kSpaced[0].name == "lua-docs");
   rex::test::RunInInit([] {
-    std::vector<rex::CLIActionHit> hits;
+    std::vector<rex::CLIActionMatch> hits;
     rex::app::detail::ParseCommandLine(Args({"--lua-docs=out"}), kSpaced, &hits);
     REQUIRE(hits.size() == 1);
     CHECK(hits[0].action.name == "lua-docs");

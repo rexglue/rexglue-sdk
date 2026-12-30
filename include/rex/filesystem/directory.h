@@ -19,12 +19,12 @@
 namespace rex::filesystem {
 
 /** Walks the children of a directory that match a case insensitive wildcard pattern. */
-class IDirectory : public NonCopyable {
+class IDirectoryIterator : public NonCopyable {
  public:
-  virtual ~IDirectory() = default;
+  virtual ~IDirectoryIterator() = default;
 
   /** Returns the next matching child, empty at the end. */
-  [[nodiscard]] virtual std::optional<FileStat> Next() = 0;
+  [[nodiscard]] virtual std::optional<FileInfo> Next() = 0;
 
   virtual void Restart() = 0;
 

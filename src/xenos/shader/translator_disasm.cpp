@@ -377,17 +377,17 @@ void ParsedTextureFetchInstruction::Disassemble(string::StringBuffer* out) const
   }
   out->Append(opcode_name);
   out->Append(' ');
-  bool needs_comma = false;
+  bool requires_comma = false;
   if (HasResult()) {
     DisassembleResultOperand(result, out);
-    needs_comma = true;
+    requires_comma = true;
   }
-  if (needs_comma) {
+  if (requires_comma) {
     out->Append(", ");
   }
   DisassembleSourceOperand(operands[0], out);
   if (operand_count > 1) {
-    if (needs_comma) {
+    if (requires_comma) {
       out->Append(", ");
     }
     out->AppendFormat("tf{}", operands[1].storage_index);

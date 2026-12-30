@@ -39,12 +39,12 @@ constexpr size_t CountOf(T (&)[N]) noexcept {
  * @param alignment Power of 2 alignment.
  */
 template <typename T>
-constexpr T RoundUpPow2(T value, T alignment) {
+constexpr T AlignUp(T value, T alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
 }
 
 /**
- * Rounds up to any multiple. 0 stays 0, as with RoundUpPow2.
+ * Rounds up to any multiple. 0 stays 0, as with AlignUp.
  *
  * @param multiple The multiple to round to, any positive value.
  */

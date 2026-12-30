@@ -28,8 +28,8 @@ namespace {
 
 using rex::u32;
 namespace corpus = rex::test::ucode_corpus_detail;
-using Scalar = rex::xenos::ucode::AluScalarOpcode;
-using Vector = rex::xenos::ucode::AluVectorOpcode;
+using Scalar = rex::xenos::ucode::ALUScalarOpcode;
+using Vector = rex::xenos::ucode::ALUVectorOpcode;
 
 constexpr u32 kPosition = std::to_underlying(rex::xenos::ucode::ExportRegister::kVSPosition);
 constexpr u32 kInterpolator0 =
@@ -39,7 +39,7 @@ constexpr u32 kColor0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kP
 /** The operation of r0 and r1 into r2, written to an interpolator. */
 std::vector<u32> VertexUcode(Vector opcode) {
   return corpus::AssembleExecs({
-      corpus::Alu(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
+      corpus::ALU(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
       corpus::Export(kPosition, 1),
       corpus::Export(kInterpolator0, 2),
   });
@@ -48,7 +48,7 @@ std::vector<u32> VertexUcode(Vector opcode) {
 /** The operation of r0 and r1 into r2, written to the color. */
 std::vector<u32> PixelUcode(Vector opcode) {
   return corpus::AssembleExecs({
-      corpus::Alu(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
+      corpus::ALU(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
       corpus::Export(kColor0, 2),
   });
 }
@@ -96,10 +96,10 @@ REX_TEST_CASE("SPIR-V cuts products toward zero only in a stage with exact math"
 /** 4 dp4 of r0 with c0 to c3 into r2, written to the position. */
 std::vector<u32> TransformUcode() {
   return corpus::AssembleExecs({
-      corpus::Alu(Vector::kDp4, 2, false, 0b0001, {0, true}, {0, false}, {0, true}),
-      corpus::Alu(Vector::kDp4, 2, false, 0b0010, {0, true}, {1, false}, {0, true}),
-      corpus::Alu(Vector::kDp4, 2, false, 0b0100, {0, true}, {2, false}, {0, true}),
-      corpus::Alu(Vector::kDp4, 2, false, 0b1000, {0, true}, {3, false}, {0, true}),
+      corpus::ALU(Vector::kDp4, 2, false, 0b0001, {0, true}, {0, false}, {0, true}),
+      corpus::ALU(Vector::kDp4, 2, false, 0b0010, {0, true}, {1, false}, {0, true}),
+      corpus::ALU(Vector::kDp4, 2, false, 0b0100, {0, true}, {2, false}, {0, true}),
+      corpus::ALU(Vector::kDp4, 2, false, 0b1000, {0, true}, {3, false}, {0, true}),
       corpus::Export(kPosition, 2),
   });
 }
@@ -141,11 +141,11 @@ REX_TEST_CASE("SPIR-V 4 dp4 transform with fast vertex math is host float math",
 REX_TEST_CASE("SPIR-V vertex shader compares read operands as they are with fast vertex math",
               "[gpu]") {
   const auto compare = corpus::AssembleExecs({
-      corpus::Alu(Vector::kSge, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
+      corpus::ALU(Vector::kSge, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
       corpus::Export(kPosition, 2),
   });
   const auto copy = corpus::AssembleExecs({
-      corpus::Alu(Vector::kMax, 2, false, 0b1111, {0, true}, {0, true}, {0, true}),
+      corpus::ALU(Vector::kMax, 2, false, 0b1111, {0, true}, {0, true}, {0, true}),
       corpus::Export(kPosition, 2),
   });
   CHECK(CountOpcode(TranslateVertex(compare, kFast), spv::Op::OpBitwiseAnd) ==
@@ -183,7 +183,7 @@ REX_TEST_CASE("SPIR-V fast math compares for max and min and keeps the zero rule
 /** The scalar operation of c0 into r2, written to the position. */
 std::vector<u32> ScalarUcode(Scalar opcode) {
   return corpus::AssembleExecs({
-      corpus::Alu(Vector::kMax, 2, false, 0, {0, true}, {0, true}, {0, false}, opcode, 2, 0b1111),
+      corpus::ALU(Vector::kMax, 2, false, 0, {0, true}, {0, true}, {0, false}, opcode, 2, 0b1111),
       corpus::Export(kPosition, 2),
   });
 }

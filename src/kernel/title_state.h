@@ -63,13 +63,13 @@ namespace apu {
 class IAudioSystem;
 }  // namespace apu
 namespace gpu {
-class IGraphicsControl;
+class IGraphicsSystemImpl;
 }  // namespace gpu
 namespace kernel {
 class TitleContext;
 }  // namespace kernel
 namespace ui {
-class IUIControl;
+class IUISystemImpl;
 class IUISystem;
 }  // namespace ui
 
@@ -192,7 +192,7 @@ class TitleState : public ITitleExit,
    * @param selector The function, or null for tool mode.
    * @return Ok, or kRuntime while a title is loaded.
    */
-  [[nodiscard]] Result<void> SetImageSelector(ImageSelector selector);
+  [[nodiscard]] Result<void> SetRecompiledImageSelector(RecompiledImageSelector selector);
 
   /** Returns whether the title is running. It is true between Launch and Unload. */
   bool IsRunning() const;
@@ -439,11 +439,9 @@ class TitleState : public ITitleExit,
   std::atomic<u32> fiber_count{0}; /**< Fibers created, for unique IDs. */
   std::atomic<u32> audio_submit_logs{0};
 
-  [[nodiscard]] Result<void> AttachSystems(gpu::IGraphicsControl* graphics, rex::ui::IUISystem* ui,
-                                           ui::IUIControl* ui_control,
-                                           rex::hid::IInputSystem* input,
-                                           rex::apu::IAudioSystem* audio,
-                                           const VideoMode& video_mode);
+  [[nodiscard]] Result<void> AttachSystems(
+      gpu::IGraphicsSystemImpl* graphics, rex::ui::IUISystem* ui, ui::IUISystemImpl* ui_system_impl,
+      rex::hid::IInputSystem* input, rex::apu::IAudioSystem* audio, const VideoMode& video_mode);
 
  private:
   TitleRuntime& owner_;
@@ -498,7 +496,7 @@ class TitleState : public ITitleExit,
   std::atomic<bool> unloading_{false};
   bool launching_ = false;
 
-  ImageSelector selector_;
+  RecompiledImageSelector selector_;
   IRecompiledImage* image_ = nullptr;
   bool running_ = false;
   std::jthread monitor_;
@@ -514,7 +512,7 @@ class TitleState : public ITitleExit,
   std::filesystem::path metadata_root_;
 
   rex::ui::IUISystem* ui_ = nullptr;
-  ui::IUIControl* ui_control_ = nullptr;
+  ui::IUISystemImpl* ui_control_ = nullptr;
   rex::kernel::XLanguage user_language_ = rex::kernel::XLanguage::kEnglish;
   bool tool_mode_ = false;
   VideoMode video_mode_;
@@ -551,7 +549,7 @@ class TitleState : public ITitleExit,
   std::atomic<bool> terminate_claimed_{false};
   rex::platform::RankedMutex terminate_mutex_{rex::platform::LockRank::kLeaf};
   std::vector<u32> terminate_registrations_;
-  gpu::IGraphicsControl* graphics_ = nullptr;
+  gpu::IGraphicsSystemImpl* graphics_ = nullptr;
   bool graphics_attached_ = false;
   std::unique_ptr<kernel::APU> apu_;
 };

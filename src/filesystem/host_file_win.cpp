@@ -180,8 +180,8 @@ std::optional<HostFileStat> HostStat(const std::filesystem::path& path) {
     WIN32_FIND_DATAW found{};
     if (HANDLE handle = FindFirstFileW(path.c_str(), &found); handle != INVALID_HANDLE_VALUE) {
       FindClose(handle);
-      if (rex::string::utf8_equal_case(string::PathToUTF8(found.cFileName),
-                                       string::PathToUTF8(info.name))) {
+      if (rex::string::utf8_equal_ignore_case(string::PathToUTF8(found.cFileName),
+                                              string::PathToUTF8(info.name))) {
         info.name = found.cFileName;
       }
     }

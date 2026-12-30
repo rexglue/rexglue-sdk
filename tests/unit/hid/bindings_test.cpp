@@ -29,7 +29,7 @@
 
 using rex::InputSource;
 using rex::InputSourceType;
-using rex::PadAxes;
+using rex::PadStick;
 using rex::ParseInputSource;
 using rex::SettingLayer;
 using rex::hid::BindingConfig;
@@ -46,10 +46,10 @@ constexpr size_t kMenu = 2;
 constexpr size_t kMove = 3;
 
 constexpr std::array<BindingConfig, 4> kDescs = {{
-    {"jump", "Space,PadA", "Jump", kGameplay, PadAxes::kNone},
-    {"fire", "LMB,PadRT", "Fire", kGameplay, PadAxes::kNone},
-    {"menu", "Escape", "Open the menu", kMenus, PadAxes::kNone},
-    {"move", "W,S,A,D,LStick", "Move", kGameplay, PadAxes::kLeft},
+    {"jump", "Space,PadA", "Jump", kGameplay, PadStick::kNone},
+    {"fire", "LMB,PadRT", "Fire", kGameplay, PadStick::kNone},
+    {"menu", "Escape", "Open the menu", kMenus, PadStick::kNone},
+    {"move", "W,S,A,D,LStick", "Move", kGameplay, PadStick::kLeft},
 }};
 
 InputSource Parse(std::string_view text) {
@@ -92,10 +92,10 @@ REX_TEST_CASE("BindingSet parses every default on construction", "[hid][bindings
   CHECK(jump[1] == Parse("PadA"));
   const auto move = set.GetSources(kMove);
   REQUIRE(move.size() == 5);
-  CHECK(move[0].axis_slot == 1);
-  CHECK(move[3].axis_slot == 4);
-  CHECK(move[4].type == InputSourceType::kPadAxes);
-  CHECK(move[4].axis_slot == 0);
+  CHECK(move[0].axis_key_slot == 1);
+  CHECK(move[3].axis_key_slot == 4);
+  CHECK(move[4].type == InputSourceType::kPadStick);
+  CHECK(move[4].axis_key_slot == 0);
   CHECK(set.TakeParseErrors().empty());
 }
 
@@ -193,11 +193,11 @@ REX_TEST_CASE("BindingSet FindConflicts looks only inside the group", "[hid][bin
 REX_TEST_CASE("BindingSet FindConflicts relates bindings by mask overlap or by group",
               "[hid][bindings]") {
   constexpr std::array<BindingConfig, 5> kMasked = {{
-      {"walk", "Space", "Walk", 1, PadAxes::kNone, 0b01},
-      {"drive", "Space", "Drive", 2, PadAxes::kNone, 0b11},
-      {"talk", "Space", "Talk", 3, PadAxes::kNone, 0b100},
-      {"look", "Space", "Look", 4, PadAxes::kNone, 0},
-      {"aim", "Space", "Aim", 4, PadAxes::kNone, 0},
+      {"walk", "Space", "Walk", 1, PadStick::kNone, 0b01},
+      {"drive", "Space", "Drive", 2, PadStick::kNone, 0b11},
+      {"talk", "Space", "Talk", 3, PadStick::kNone, 0b100},
+      {"look", "Space", "Look", 4, PadStick::kNone, 0},
+      {"aim", "Space", "Aim", 4, PadStick::kNone, 0},
   }};
   BindingSet set(kMasked);
   CHECK(set.FindConflicts(0, Parse("Space")) == std::vector<size_t>{1});
@@ -208,8 +208,8 @@ REX_TEST_CASE("BindingSet FindConflicts relates bindings by mask overlap or by g
 REX_TEST_CASE("BindingSet FindConflicts ignores the group when both masks are nonzero",
               "[hid][bindings]") {
   constexpr std::array<BindingConfig, 2> kDisjoint = {{
-      {"walk", "Space", "Walk", 1, PadAxes::kNone, 0b01},
-      {"talk", "Space", "Talk", 1, PadAxes::kNone, 0b10},
+      {"walk", "Space", "Walk", 1, PadStick::kNone, 0b01},
+      {"talk", "Space", "Talk", 1, PadStick::kNone, 0b10},
   }};
   BindingSet set(kDisjoint);
   CHECK(set.FindConflicts(0, Parse("Space")).empty());
@@ -219,8 +219,8 @@ REX_TEST_CASE("BindingSet FindConflicts ignores the group when both masks are no
 REX_TEST_CASE("BindingSet FindConflicts relates different groups with overlapping masks",
               "[hid][bindings]") {
   constexpr std::array<BindingConfig, 2> kOverlap = {{
-      {"walk", "Space", "Walk", 1, PadAxes::kNone, 0b011},
-      {"talk", "Space", "Talk", 2, PadAxes::kNone, 0b110},
+      {"walk", "Space", "Walk", 1, PadStick::kNone, 0b011},
+      {"talk", "Space", "Talk", 2, PadStick::kNone, 0b110},
   }};
   BindingSet set(kOverlap);
   CHECK(set.FindConflicts(0, Parse("Space")) == std::vector<size_t>{1});
@@ -230,8 +230,8 @@ REX_TEST_CASE("BindingSet FindConflicts relates different groups with overlappin
 REX_TEST_CASE("BindingSet FindConflicts falls back to the group when one mask is zero",
               "[hid][bindings]") {
   constexpr std::array<BindingConfig, 2> kMixed = {{
-      {"walk", "Space", "Walk", 1, PadAxes::kNone, 0b01},
-      {"talk", "Space", "Talk", 1, PadAxes::kNone, 0},
+      {"walk", "Space", "Walk", 1, PadStick::kNone, 0b01},
+      {"talk", "Space", "Talk", 1, PadStick::kNone, 0},
   }};
   BindingSet set(kMixed);
   CHECK(set.FindConflicts(0, Parse("Space")) == std::vector<size_t>{1});
@@ -242,7 +242,7 @@ REX_TEST_CASE("BindingSet FindConflicts skips bindings that share an input by na
               "[hid][bindings]") {
   static constexpr std::array<std::string_view, 2> kShared = {"talk", "missing"};
   const std::array<BindingConfig, 2> pair = {{
-      {"walk", "Space", "Walk", 1, PadAxes::kNone, 0, kShared},
+      {"walk", "Space", "Walk", 1, PadStick::kNone, 0, kShared},
       {"talk", "Space", "Talk", 1},
   }};
   BindingSet set(pair);
@@ -276,9 +276,9 @@ REX_TEST_CASE("BindingSet stick rows are positional and keep empty slots", "[hid
     fixture.Write("bind.move", "W,,A,D");
     const auto move = fixture.set.GetSources(kMove);
     REQUIRE(move.size() == 3);
-    CHECK(move[0].axis_slot == 1);
-    CHECK(move[1].axis_slot == 3);
-    CHECK(move[2].axis_slot == 4);
+    CHECK(move[0].axis_key_slot == 1);
+    CHECK(move[1].axis_key_slot == 3);
+    CHECK(move[2].axis_key_slot == 4);
     CHECK(fixture.set.SetSources(kMove, move));
     CHECK(fixture.Text("bind.move") == "W,,A,D");
   });

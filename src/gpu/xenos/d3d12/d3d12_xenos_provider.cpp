@@ -27,10 +27,10 @@ class D3D12XenosProvider final : public Module {
  public:
   REX_MODULE_NAME(rex::modules::kGraphicsXenosD3D12)
   REX_SERVES_FROM(*driver_, ::rex::gpu::IGraphicsDriver)
-  REX_NEEDS(IGraphicsSystem, ISettingsRegistry)
+  REX_REQUIRES(IGraphicsSystem, ISettingsRegistry)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override {
-    rex::memory::SetTagName(rex::gpu::kGPU, "GPU");
+    rex::memory::SetTagName(rex::gpu::kGPUMemoryTag, "GPU");
     rex::gpu::RegisterXenosCounters();
     if (!rex::gpu::d3d12::D3D12Provider::IsD3D12APIAvailable()) {
       return Err(ErrorCategory::kRuntime, "Direct3D 12 is not available");

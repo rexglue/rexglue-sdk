@@ -46,7 +46,7 @@ To replace a routine that has no shim, write a [hook](../codegen/hooks.md).
 
 The routines of the `heap` group allocate memory from the shim heap. The SDK creates this heap when it loads the game, if the manifest contains the group.
 
-You can change the initial size of the heap with the setting [`runtime.heap_size_mb`](../app/settings.md#runtime). The heap grows when it is full, by at least 64 MiB each time. If no memory is available, the allocation returns 0 to the game.
+You can change the initial size of the heap with the setting [`runtime.shim_heap_segment_mb`](../app/settings.md#runtime). The heap grows when it is full, by at least 64 MiB each time. If no memory is available, the allocation returns 0 to the game.
 
 ## Troubleshooting
 

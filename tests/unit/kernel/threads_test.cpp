@@ -284,7 +284,7 @@ REX_TEST_CASE("threads: a guest APC with a kernel routine is delivered without f
 
     CHECK(g_kernel_at == 1);
     CHECK(g_normal_at == 2);
-    rex::kernel::HeapAllocation info{};
+    rex::kernel::HeapRegionInfo info{};
     REQUIRE(
         StateOf(c.GetRuntime()).GetAddressSpace()->LookupHeap(apc)->QueryRegionInfo(apc, &info));
     CHECK((info.state & rex::kernel::kMemoryAllocationCommit) != 0);

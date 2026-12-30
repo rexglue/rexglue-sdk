@@ -29,8 +29,8 @@ std::string_view GetPadButtonName(PadInput button) {
 [[nodiscard]] Result<InputSource> ParseInputSource(std::string_view text) {
   if (text == kLeftAxesName || text == kRightAxesName) {
     InputSource source;
-    source.type = InputSourceType::kPadAxes;
-    source.code = static_cast<u16>(text == kLeftAxesName ? PadAxes::kLeft : PadAxes::kRight);
+    source.type = InputSourceType::kPadStick;
+    source.code = static_cast<u16>(text == kLeftAxesName ? PadStick::kLeft : PadStick::kRight);
     return source;
   }
   for (size_t i = 0; i < kPadNames.size(); ++i) {
@@ -52,7 +52,7 @@ std::string_view GetPadButtonName(PadInput button) {
   source.modifiers = chord->modifiers;
   if (chord->key == VirtualKey::kWheelUp || chord->key == VirtualKey::kWheelDown) {
     source.type = InputSourceType::kMouseWheel;
-    source.sign = chord->key == VirtualKey::kWheelUp ? 1 : -1;
+    source.wheel_direction = chord->key == VirtualKey::kWheelUp ? 1 : -1;
     return source;
   }
   source.code = static_cast<u16>(chord->key);
@@ -63,17 +63,18 @@ std::string InputSourceToString(const InputSource& source) {
   switch (source.type) {
     case InputSourceType::kPadButton:
       return std::string(GetPadButtonName(static_cast<PadInput>(source.code)));
-    case InputSourceType::kPadAxes:
-      if (source.code == static_cast<u16>(PadAxes::kLeft)) {
+    case InputSourceType::kPadStick:
+      if (source.code == static_cast<u16>(PadStick::kLeft)) {
         return std::string(kLeftAxesName);
       }
-      if (source.code == static_cast<u16>(PadAxes::kRight)) {
+      if (source.code == static_cast<u16>(PadStick::kRight)) {
         return std::string(kRightAxesName);
       }
       return {};
     case InputSourceType::kMouseWheel:
       return KeyChordToString(
-          {source.sign > 0 ? VirtualKey::kWheelUp : VirtualKey::kWheelDown, source.modifiers});
+          {source.wheel_direction > 0 ? VirtualKey::kWheelUp : VirtualKey::kWheelDown,
+           source.modifiers});
     case InputSourceType::kKey:
       return KeyChordToString({static_cast<VirtualKey>(source.code), source.modifiers});
   }

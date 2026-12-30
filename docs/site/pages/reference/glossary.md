@@ -26,7 +26,7 @@ A file that contains a file system, which is an [STFS](#stfs) or [SVOD](#svod) p
 
 ### Core Module
 
-An [SDK module](#sdk-module) that loads once and runs until the program ends, such as the kernel and filesystem modules. See [Modules](../modules/index.md#sdk-modules).
+An [SDK module](#sdk-module) that starts once and runs until the program ends, such as the kernel and filesystem modules. See [Modules](../modules/index.md#sdk-modules).
 
 ### Detour
 
@@ -66,7 +66,7 @@ The PC side of a program, which includes the operating system, the devices and y
 
 ### Host Module
 
-An [SDK module](#sdk-module) that connects the graphics, audio, input or UI system to a host API such as Vulkan or SDL3. A setting selects it. See [Host Modules](../modules/index.md#host-modules).
+An [SDK module](#sdk-module) that connects the graphics, audio, input or UI system to a host API such as Vulkan or SDL3. The [module list](#module-list) contains it, and a setting can select it. See [Host Modules](../modules/index.md#host-modules).
 
 ### Idle Pad
 
@@ -108,9 +108,17 @@ A named part of the log with its own level. See [Logging](../app/logging.md).
 
 The TOML file that lists the binaries of a project and their settings. See [Project Manifest](manifest.md).
 
+### MMIO Handler
+
+The object that receives the accesses of the game to [MMIO](#mmio) registers. See [Attaching an MMIO Handler](../runtime/memory.md#attaching-an-mmio-handler).
+
 ### Module
 
 A part of the SDK or of your program that loads separately and implements [interfaces](#interface). See [Modules](../modules/index.md). On pages about the manifest and the game itself, the word can mean a [DLL module](#dll-module) or a [kernel module](#kernel-module).
+
+### Module List
+
+The modules that a program uses, in the call to `rexglue_setup_target` in its `CMakeLists.txt`. See [Module List](cmake.md#module-list).
 
 ### Mount
 
@@ -131,10 +139,6 @@ The thread that shows finished frames in the window. See [Graphics](../devices/g
 ### Provider
 
 A class of your own that supplies files to the game from code. See [File System Providers](../filesystem/filesystem.md#file-system-providers).
-
-### Recipient
-
-The object that handles accesses of the game to [MMIO](#mmio) registers. See [Attaching a Recipient](../runtime/memory.md#attaching-a-recipient).
 
 ### Register Sharing
 

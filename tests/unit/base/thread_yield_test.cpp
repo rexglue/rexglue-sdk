@@ -104,10 +104,10 @@ class InteractiveClass {
 
 REX_TEST_CASE("A yield with nothing else to run", "[base][thread][benchmark]") {
   BENCHMARK("baseline: the barrier the yield also issues") {
-    rex::platform::SyncMemory();
+    rex::platform::FullMemoryBarrier();
   };
-  BENCHMARK("MaybeYield, 1 thread") {
-    rex::platform::MaybeYield();
+  BENCHMARK("YieldWithBarrier, 1 thread") {
+    rex::platform::YieldWithBarrier();
   };
 }
 
@@ -120,33 +120,33 @@ REX_TEST_CASE("A user interactive yield while default QoS threads keep every cor
   BusyCores busy;
   BENCHMARK("baseline: 1000 barriers the yield also issues") {
     for (int i = 0; i < kCalls; ++i) {
-      rex::platform::SyncMemory();
+      rex::platform::FullMemoryBarrier();
     }
   };
-  BENCHMARK("1000 MaybeYield calls, every core busy at a lower QoS") {
+  BENCHMARK("1000 YieldWithBarrier calls, every core busy at a lower QoS") {
     for (int i = 0; i < kCalls; ++i) {
-      rex::platform::MaybeYield();
+      rex::platform::YieldWithBarrier();
     }
   };
 }
 
-REX_TEST_CASE("MaybeYield keeps the core of a user interactive caller from lower QoS threads",
+REX_TEST_CASE("YieldWithBarrier keeps the core of a user interactive caller from lower QoS threads",
               "[base][thread]") {
   using Clock = std::chrono::steady_clock;
   InteractiveClass interactive;
   BusyCores busy;
-  // Windows that spin, call MaybeYield or call sched_yield take turns, so each sees the same load
-  // from other programs. sched_yield drops the caller to priority 0, which lets the busy threads
-  // take its core for up to a 10 ms quantum per call.
-  enum Kind : rex::u8 { kSpin, kMaybeYield, kSchedYield, kKinds };
+  // Windows that spin, call YieldWithBarrier or call sched_yield take turns, so each sees the same
+  // load from other programs. sched_yield drops the caller to priority 0, which lets the busy
+  // threads take its core for up to a 10 ms quantum per call.
+  enum Kind : rex::u8 { kSpin, kYieldWithBarrier, kSchedYield, kKinds };
   std::array<Clock::duration, kKinds> lost{};
   for (int round = 0; round < 60; ++round) {
     for (size_t kind = 0; kind < kKinds; ++kind) {
       const auto window = Clock::now();
       auto last = window;
       while (last - window < std::chrono::milliseconds(10)) {
-        if (kind == kMaybeYield) {
-          rex::platform::MaybeYield();
+        if (kind == kYieldWithBarrier) {
+          rex::platform::YieldWithBarrier();
         } else if (kind == kSchedYield) {
           sched_yield();
         }
@@ -158,9 +158,9 @@ REX_TEST_CASE("MaybeYield keeps the core of a user interactive caller from lower
       }
     }
   }
-  // Under 60% of the extra loss of sched_yield, which measures near 100% when MaybeYield is
+  // Under 60% of the extra loss of sched_yield, which measures near 100% when YieldWithBarrier is
   // sched_yield and under 30% with the switch that keeps the priority.
-  CHECK((lost[kMaybeYield] - lost[kSpin]) * 5 < (lost[kSchedYield] - lost[kSpin]) * 3);
+  CHECK((lost[kYieldWithBarrier] - lost[kSpin]) * 5 < (lost[kSchedYield] - lost[kSpin]) * 3);
 }
 
 #endif

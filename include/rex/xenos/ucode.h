@@ -730,14 +730,14 @@ REX_STATIC_ASSERT_SIZE(FetchInstruction, sizeof(u32) * 3);
  * State changes of an ALU operation, used to analyze shaders and skip instructions that write
  * nothing.
  */
-enum AluOpChangedState : u8 {
-  kAluOpChangedStateNone = 0,
+enum ALUOpChangedState : u8 {
+  kALUOpChangedStateNone = 0,
   /** The operation writes the address register, set for maxas and maxasf. */
-  kAluOpChangedStateAddressRegister = 1 << 0,
+  kALUOpChangedStateAddressRegister = 1 << 0,
   /** The operation writes the predicate, set for the setp opcodes. */
-  kAluOpChangedStatePredicate = 1 << 1,
+  kALUOpChangedStatePredicate = 1 << 1,
   /** The operation can kill the pixel, set for the kills opcodes. */
-  kAluOpChangedStatePixelKill = 1 << 2,
+  kALUOpChangedStatePixelKill = 1 << 2,
 };
 
 /**
@@ -759,7 +759,7 @@ enum AluOpChangedState : u8 {
  *   translator marks them NoContraction.
  */
 // NOLINTNEXTLINE(performance-enum-size): Xenos bit field, MSVC packs per type
-enum class AluScalarOpcode : u32 {
+enum class ALUScalarOpcode : u32 {
   /**
    * Floating Point Add.
    *
@@ -1306,27 +1306,27 @@ enum class AluScalarOpcode : u32 {
   kRetainPrev = 50,
 };
 
-struct AluScalarOpcodeTraits {
+struct ALUScalarOpcodeTraits {
   const char* name; /**< Lowercase mnemonic of the opcode. */
   /** 0 means no operands, 1 means r# or c# with W or WX, 2 means c#.w and r#.x. */
   u32 operand_count;
   /** If operand_count is 1, true when both W and X of the operand are used. */
   bool single_operand_is_two_component;
   /** State the operation changes besides its destination. Only retain_prev leaves ps unchanged. */
-  AluOpChangedState changed_state;
+  ALUOpChangedState changed_state;
 };
 
 /** Indexed by the 6 bit scalar opcode, 64 entries. */
-extern const AluScalarOpcodeTraits kAluScalarOpcodeTraits[64];
+extern const ALUScalarOpcodeTraits kALUScalarOpcodeTraits[64];
 
 /** Looks up the description of a scalar ALU opcode. */
-inline const AluScalarOpcodeTraits& GetAluScalarOpcodeTraits(AluScalarOpcode opcode) {
-  REX_ASSERT(static_cast<u32>(opcode) < rex::CountOf(kAluScalarOpcodeTraits));
-  return kAluScalarOpcodeTraits[static_cast<u32>(opcode)];
+inline const ALUScalarOpcodeTraits& GetALUScalarOpcodeTraits(ALUScalarOpcode opcode) {
+  REX_ASSERT(static_cast<u32>(opcode) < rex::CountOf(kALUScalarOpcodeTraits));
+  return kALUScalarOpcodeTraits[static_cast<u32>(opcode)];
 }
 
 // NOLINTNEXTLINE(performance-enum-size): Xenos bit field, MSVC packs per type
-enum class AluVectorOpcode : u32 {
+enum class ALUVectorOpcode : u32 {
   /**
    * Per Component Floating Point Add.
    *
@@ -1791,12 +1791,12 @@ enum class AluVectorOpcode : u32 {
   kMaxA = 29,
 };
 
-struct AluVectorOpcodeTraits {
+struct ALUVectorOpcodeTraits {
   const char* name; /**< Lowercase mnemonic of the opcode. */
   /** Bit mask of the X, Y, Z and W components read from each of the 3 sources, X in bit 0. */
   u32 operand_components_used[3];
-  /** State the operation changes besides its destination, as AluOpChangedState bits. */
-  AluOpChangedState changed_state;
+  /** State the operation changes besides its destination, as ALUOpChangedState bits. */
+  ALUOpChangedState changed_state;
 
   /**
    * @return Number of source operands, 0 to 3.
@@ -1816,12 +1816,12 @@ struct AluVectorOpcodeTraits {
 };
 
 /** Indexed by the 5 bit vector opcode, 32 entries. */
-extern const AluVectorOpcodeTraits kAluVectorOpcodeTraits[32];
+extern const ALUVectorOpcodeTraits kALUVectorOpcodeTraits[32];
 
 /** Looks up the description of a vector ALU opcode. */
-inline const AluVectorOpcodeTraits& GetAluVectorOpcodeTraits(AluVectorOpcode opcode) {
-  REX_ASSERT(static_cast<u32>(opcode) < rex::CountOf(kAluVectorOpcodeTraits));
-  return kAluVectorOpcodeTraits[static_cast<u32>(opcode)];
+inline const ALUVectorOpcodeTraits& GetALUVectorOpcodeTraits(ALUVectorOpcode opcode) {
+  REX_ASSERT(static_cast<u32>(opcode) < rex::CountOf(kALUVectorOpcodeTraits));
+  return kALUVectorOpcodeTraits[static_cast<u32>(opcode)];
 }
 
 /**
@@ -1830,38 +1830,38 @@ inline const AluVectorOpcodeTraits& GetAluVectorOpcodeTraits(AluVectorOpcode opc
  * @param src_index 1 based source operand index.
  * @param used_result_components Write mask of the used result components.
  */
-inline u32 GetAluVectorOpNeededSourceComponents(AluVectorOpcode vector_opcode, u32 src_index,
-                                                u32 used_result_components) {
+inline u32 GetALUVectorOpRequiredSourceComponents(ALUVectorOpcode vector_opcode, u32 src_index,
+                                                  u32 used_result_components) {
   REX_ASSERT(src_index != 0);
   REX_ASSERT((used_result_components & ~static_cast<u32>(0b1111)) == 0);
   u32 components = used_result_components;
   switch (vector_opcode) {
-    case AluVectorOpcode::kDp4:
-    case AluVectorOpcode::kMax4:
+    case ALUVectorOpcode::kDp4:
+    case ALUVectorOpcode::kMax4:
       components = used_result_components ? 0b1111 : 0;
       break;
-    case AluVectorOpcode::kDp3:
+    case ALUVectorOpcode::kDp3:
       components = used_result_components ? 0b0111 : 0;
       break;
-    case AluVectorOpcode::kDp2Add:
+    case ALUVectorOpcode::kDp2Add:
       components = used_result_components ? (src_index == 3 ? 0b0001 : 0b0011) : 0;
       break;
-    case AluVectorOpcode::kCube:
+    case ALUVectorOpcode::kCube:
       components = used_result_components ? 0b1111 : 0;
       break;
-    case AluVectorOpcode::kSetpEqPush:
-    case AluVectorOpcode::kSetpNePush:
-    case AluVectorOpcode::kSetpGtPush:
-    case AluVectorOpcode::kSetpGePush:
+    case ALUVectorOpcode::kSetpEqPush:
+    case ALUVectorOpcode::kSetpNePush:
+    case ALUVectorOpcode::kSetpGtPush:
+    case ALUVectorOpcode::kSetpGePush:
       components = used_result_components ? 0b1001 : 0b1000;
       break;
-    case AluVectorOpcode::kKillEq:
-    case AluVectorOpcode::kKillGt:
-    case AluVectorOpcode::kKillGe:
-    case AluVectorOpcode::kKillNe:
+    case ALUVectorOpcode::kKillEq:
+    case ALUVectorOpcode::kKillGt:
+    case ALUVectorOpcode::kKillGe:
+    case ALUVectorOpcode::kKillNe:
       components = 0b1111;
       break;
-    case AluVectorOpcode::kMaxA:
+    case ALUVectorOpcode::kMaxA:
       if (src_index == 1) {
         components |= 0b1000;
       }
@@ -1870,7 +1870,7 @@ inline u32 GetAluVectorOpNeededSourceComponents(AluVectorOpcode vector_opcode, u
       break;
   }
   return components &
-         GetAluVectorOpcodeTraits(vector_opcode).operand_components_used[src_index - 1];
+         GetALUVectorOpcodeTraits(vector_opcode).operand_components_used[src_index - 1];
 }
 
 /** Number of memory export data registers, eM0 to eM4 (kExportData0 to kExportData4). */
@@ -1934,7 +1934,7 @@ enum class ExportRegister : u8 {
 };
 
 /** ALU instruction of 3 dwords holding a vector operation and a scalar operation. */
-struct alignas(u32) AluInstruction {
+struct alignas(u32) ALUInstruction {
   /** Reports whether data is exported, rather than written to local registers. */
   bool IsExport() const { return data_.export_data == 1; }
 
@@ -1954,14 +1954,14 @@ struct alignas(u32) AluInstruction {
    */
   bool IsConstAddressRegisterRelative() const { return data_.const_address_register_relative == 1; }
 
-  AluVectorOpcode GetVectorOpcode() const { return data_.vector_opc; }
+  ALUVectorOpcode GetVectorOpcode() const { return data_.vector_opc; }
   /** Returns the vector write mask, 1 bit per component. */
   u32 GetVectorWriteMask() const { return data_.vector_write_mask; }
   u32 GetVectorDest() const { return data_.vector_dest; }
   bool IsVectorDestRelative() const { return data_.vector_dest_rel == 1; }
   bool IsVectorClamped() const { return data_.vector_clamp == 1; }
 
-  AluScalarOpcode GetScalarOpcode() const { return data_.scalar_opc; }
+  ALUScalarOpcode GetScalarOpcode() const { return data_.scalar_opc; }
   /** Returns the scalar write mask, 1 bit per component. */
   u32 GetScalarWriteMask() const { return data_.scalar_write_mask; }
   u32 GetScalarDest() const { return data_.scalar_dest; }
@@ -2161,7 +2161,7 @@ struct alignas(u32) AluInstruction {
       u32 scalar_write_mask : 4;
       u32 vector_clamp : 1;
       u32 scalar_clamp : 1;
-      AluScalarOpcode scalar_opc : 6;
+      ALUScalarOpcode scalar_opc : 6;
     };
     struct {
       u32 src3_swiz : 8; /**< Swizzles are component relative. */
@@ -2181,7 +2181,7 @@ struct alignas(u32) AluInstruction {
       u32 src3_reg : 8;
       u32 src2_reg : 8;
       u32 src1_reg : 8;
-      AluVectorOpcode vector_opc : 5;
+      ALUVectorOpcode vector_opc : 5;
       u32 src3_sel : 1; /**< Temporary register, clear for a constant. */
       u32 src2_sel : 1;
       u32 src1_sel : 1;
@@ -2189,6 +2189,6 @@ struct alignas(u32) AluInstruction {
   };
   Data data_;
 };
-REX_STATIC_ASSERT_SIZE(AluInstruction, sizeof(u32) * 3);
+REX_STATIC_ASSERT_SIZE(ALUInstruction, sizeof(u32) * 3);
 
 }  // namespace rex::xenos::ucode

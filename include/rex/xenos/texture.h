@@ -216,12 +216,12 @@ xenos::TextureSign GetComponentSign(const xenos::TextureFetch& fetch, u32 compon
  *
  * @return Four TextureSign values, 2 bits each.
  */
-u8 SwizzleSigns(const xenos::TextureFetch& fetch);
+u8 GetSwizzledSigns(const xenos::TextureFetch& fetch);
 
 /**
  * Reports whether any component is not kSigned.
  *
- * @param packed_signs Packed signs from SwizzleSigns.
+ * @param packed_signs Packed signs from GetSwizzledSigns.
  */
 constexpr bool HasNonSignedComponent(u8 packed_signs) {
   return packed_signs != std::to_underlying(xenos::TextureSign::kSigned) * 0b01010101;
@@ -230,7 +230,7 @@ constexpr bool HasNonSignedComponent(u8 packed_signs) {
 /**
  * Reports whether any component is kSigned.
  *
- * @param packed_signs Packed signs from SwizzleSigns.
+ * @param packed_signs Packed signs from GetSwizzledSigns.
  */
 constexpr bool HasSignedComponent(u8 packed_signs) {
   u32 xor_signed = packed_signs ^ (std::to_underlying(xenos::TextureSign::kSigned) * 0b01010101);
@@ -402,10 +402,10 @@ struct TextureExtent {
   u32 depth;
 
   /** Returns the block count including padding in every dimension. */
-  u32 GetAllBlocks() const { return block_pitch_h * block_pitch_v * depth; }
+  u32 GetPaddedBlockCount() const { return block_pitch_h * block_pitch_v * depth; }
 
   /** Returns the block count including row padding but only the visible block rows. */
-  u32 GetVisibleBlocks() const { return block_pitch_h * block_height * depth; }
+  u32 GetRowPaddedBlockCount() const { return block_pitch_h * block_height * depth; }
 
   /**
    * Returns the extent of a texture level from its block layout and size.
@@ -558,7 +558,7 @@ void CopySwapBlock(xenos::Endian endian, void* output, const void* input, size_t
  * @param input Source CTX1 block.
  * @param output_pitch Destination row pitch in bytes.
  */
-void ConvertTexelCTX1ToR8G8(xenos::Endian endian, void* output, const void* input,
+void ConvertBlockCTX1ToR8G8(xenos::Endian endian, void* output, const void* input,
                             size_t output_pitch);
 
 /**
@@ -569,7 +569,7 @@ void ConvertTexelCTX1ToR8G8(xenos::Endian endian, void* output, const void* inpu
  * @param input Source 8 byte DXT3A block.
  * @param length Unused.
  */
-void ConvertTexelDXT3AToDXT3(xenos::Endian endian, void* output, const void* input, size_t length);
+void ConvertBlockDXT3AToDXT3(xenos::Endian endian, void* output, const void* input, size_t length);
 
 using UntileCopyBlockCallback = std::function<void(void*, const void*, size_t)>;
 

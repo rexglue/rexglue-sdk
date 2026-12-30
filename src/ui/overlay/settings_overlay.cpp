@@ -349,8 +349,9 @@ bool SettingsOverlayDialog::Draw(ImGuiIO& io) {
     std::string current_val = var->GetText();
 
     if (is_keybind(var)) {
-      const bool mnk_disabled = !input_settings_ || !input_settings_->mnk_mode.Get();
-      if (mnk_disabled)
+      const bool keyboard_as_pad_disabled =
+          !input_settings_ || !input_settings_->keyboard_as_pad.Get();
+      if (keyboard_as_pad_disabled)
         ImGui::BeginDisabled();
 
       ImGui::Text("%-20s", description.c_str());
@@ -429,7 +430,7 @@ bool SettingsOverlayDialog::Draw(ImGuiIO& io) {
         }
       }
 
-      if (mnk_disabled)
+      if (keyboard_as_pad_disabled)
         ImGui::EndDisabled();
       if (read_only)
         ImGui::EndDisabled();

@@ -60,7 +60,7 @@ using rex::xenos::Endian128;
 using rex::xenos::ShaderUsage;
 using rex::xenos::VertexFormat;
 using rex::xenos::VertexInputBinding;
-using shader_test::Alu;
+using shader_test::ALU;
 using shader_test::Program;
 using shader_test::VtxFetchFields;
 
@@ -479,7 +479,7 @@ REX_TEST_CASE("O-ALPHATEST: the emitted alpha test passes the pixels the console
   CHECK(with_both_signs == kWithBothSigns);
 
   // The shader moves constant 0 to color 0, so the alpha is component w of the constant.
-  const Alu move[] = {MakeMove(0, true, 0, false)};
+  const ALU move[] = {MakeMove(0, true, 0, false)};
   Program program;
   rex::test::AddEndingExecs(program, move);
   std::vector<u8> is_written;
@@ -771,7 +771,7 @@ std::vector<u32> RunPointSizes(bool writes_size, std::span<const PointSizeDraw> 
   rex::test::HLSLDevice device(layout);
   rex::test::HLSLCompiler compiler(layout);
   // Export register 63 is the point size, and register 1 holds nothing the run reads.
-  const std::array<Alu, 1> instructions = {writes_size ? MakeMove(63, true, 0, false, 0b0001)
+  const std::array<ALU, 1> instructions = {writes_size ? MakeMove(63, true, 0, false, 0b0001)
                                                        : MakeMove(1, false, 0, false)};
   Program program;
   rex::test::AddEndingExecs(program, instructions);
@@ -1052,20 +1052,20 @@ std::vector<std::vector<Float4>> RunBufferDraw(const Program& program,
 REX_TEST_CASE("A quad expansion reads one element of a vertex buffer for four vertices",
               "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kQuads = 3;
-  Alu quad;
-  quad.vector_opcode = shader_test::AluVectorOpcode::kMul;
+  ALU quad;
+  quad.vector_opcode = shader_test::ALUVectorOpcode::kMul;
   quad.vector_dest = 1;
   quad.vector_mask = 0b1111;
   quad.src1_register = 0;
   quad.src2_register = 0;
   quad.src2_temp = false;
-  Alu whole;
-  whole.vector_opcode = shader_test::AluVectorOpcode::kTrunc;
+  ALU whole;
+  whole.vector_opcode = shader_test::ALUVectorOpcode::kTrunc;
   whole.vector_dest = 2;
   whole.vector_mask = 0b1111;
   whole.src1_register = 1;
-  Alu corner;
-  corner.vector_opcode = shader_test::AluVectorOpcode::kMad;
+  ALU corner;
+  corner.vector_opcode = shader_test::ALUVectorOpcode::kMad;
   corner.vector_dest = 3;
   corner.vector_mask = 0b1111;
   corner.src1_register = 2;
@@ -1107,14 +1107,14 @@ REX_TEST_CASE("A vertex fetch in a loop that adds to r0.x reads the next element
   constexpr u32 kIterations = 3;
   VtxFetchFields fetch;
   fetch.destination = 2;
-  Alu sum;
-  sum.vector_opcode = shader_test::AluVectorOpcode::kAdd;
+  ALU sum;
+  sum.vector_opcode = shader_test::ALUVectorOpcode::kAdd;
   sum.vector_dest = 3;
   sum.vector_mask = 0b1111;
   sum.src1_register = 3;
   sum.src2_register = 2;
-  Alu next;
-  next.vector_opcode = shader_test::AluVectorOpcode::kAdd;
+  ALU next;
+  next.vector_opcode = shader_test::ALUVectorOpcode::kAdd;
   next.vector_dest = 0;
   next.vector_mask = 0b0001;
   next.src1_register = 0;

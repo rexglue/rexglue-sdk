@@ -33,7 +33,7 @@ struct AudioStats {
   u32 open_streams = 0;
   u32 queued_frames = 0;
   u64 underruns = 0;  /**< Periods where an open stream had nothing queued. */
-  u32 latency_us = 0; /**< Time from Submit to the device, averaged over the last second. */
+  u32 latency_us = 0; /**< Time from SubmitFrame to the device, averaged over the last second. */
 };
 
 class AudioSettings final : public SettingOwner {
@@ -49,12 +49,12 @@ class AudioSettings final : public SettingOwner {
   REX_SETTING(bool, mute, false, "Mute the audio output");
   REX_SETTING(bool, mute_unfocused, false, "Mute while the window does not have focus");
   REX_SETTING(f64, gain, 1.0, "Output gain as a factor", Range{0.0, 4.0});
-  REX_SETTING(f64, center, 1.0, "Center level on a surround device", Range{0.0, 2.0});
-  REX_SETTING(f64, surround, 1.0, "Surround level on a surround device", Range{0.0, 2.0});
-  REX_SETTING(f64, lfe, 1.0, "LFE level on a surround device", Range{0.0, 2.0});
+  REX_SETTING(f64, center_gain, 1.0, "Center level on a surround device", Range{0.0, 2.0});
+  REX_SETTING(f64, surround_gain, 1.0, "Surround level on a surround device", Range{0.0, 2.0});
+  REX_SETTING(f64, lfe_gain, 1.0, "LFE level on a surround device", Range{0.0, 2.0});
   REX_SETTING(bool, force_stereo, false,
               "Open the device with 2 channels and fold the mix to stereo", kInitOnly);
-  REX_SETTING(f64, peak_limit, 0.0,
+  REX_SETTING(f64, peak_mute_threshold, 0.0,
               "Silence a stream that stays above this peak. When 0, the limit is off",
               Range{0.0, 8.0});
   REX_SETTING(u32, max_queued_frames, 8, "Frames a stream may queue", Range{4, 64}, kLockedInGame);
@@ -65,8 +65,8 @@ class AudioSettings final : public SettingOwner {
  * open stream and applies the player's settings. A stream with nothing queued adds silence. With no
  * driver the mix runs on a timer, so every stream receives its frame played callbacks.
  *
- * A sample that is not finite becomes silence. With apu.peak_limit above 0, a stream whose peak
- * stays above it for two periods ramps to silence until a frame comes back under it.
+ * A sample that is not finite becomes silence. With apu.peak_mute_threshold above 0, a stream whose
+ * peak stays above it for two periods ramps to silence until a frame comes back under it.
  */
 REX_DECLARE_INTERFACE(IAudioSystem, 4)
   static constexpr u32 kMaxStreams = 8;
@@ -92,7 +92,7 @@ REX_DECLARE_INTERFACE(IAudioSystem, 4)
    *
    * @return Ok, or an error when the stream is unknown or holds max_queued_frames.
    */
-  [[nodiscard]] virtual Result<void> Submit(AudioStreamID stream, AudioFrame frame) = 0;
+  [[nodiscard]] virtual Result<void> SubmitFrame(AudioStreamID stream, AudioFrame frame) = 0;
 
   /**
    * Returns the channel count the device plays. It is fixed before any title launches. The count is

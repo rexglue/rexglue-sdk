@@ -30,7 +30,7 @@ enum class CounterID : u8 {
   kFps,
 };
 
-/** How ResetFrameCounters treats a counter. */
+/** How SnapshotFrameCounters treats a counter. */
 enum class CounterType : u8 {
   kAccumulator, /**< Zeroed each frame after its value is snapshotted. */
   kGauge,       /**< Keeps its live value across frames. */
@@ -44,7 +44,7 @@ inline constexpr size_t kMaxCounters = 64;
  * registration order.
  *
  * @param name The snake case name, shorter than 48 characters.
- * @param type How ResetFrameCounters treats the counter. A repeated name keeps its first type.
+ * @param type How SnapshotFrameCounters treats the counter. A repeated name keeps its first type.
  * @return The counter, or an error when all kMaxCounters slots are used and the name is new.
  */
 [[nodiscard]] REX_API Result<CounterID> RegisterCounter(
@@ -75,13 +75,13 @@ REX_API void IncrementCounter(CounterID id, i64 delta = 1);
 REX_API i64 GetCounter(CounterID id);
 
 /** Copies every live value into the snapshot and zeroes the accumulators. Gauges keep theirs. */
-REX_API void ResetFrameCounters();
+REX_API void SnapshotFrameCounters();
 
 /** Returns the value of a counter from the last snapshot, which stays stable between frames. */
-REX_API i64 GetSnapshotCounter(CounterID id);
+REX_API i64 GetCounterSnapshot(CounterID id);
 
 /** Zeroes every live and snapshot value. */
-REX_API void InitCounters();
+REX_API void ResetCounters();
 
 /**
  * Closes any open CSV log and opens a new one, empty until the first frame. The frame index starts
@@ -89,17 +89,17 @@ REX_API void InitCounters();
  *
  * @param path The CSV file path. Its folders are created. Empty closes logging.
  */
-REX_API void SetCSVLogPath(const std::filesystem::path& path);
+REX_API void OpenCSVLog(const std::filesystem::path& path);
 
 /**
  * Appends a row of snapshot values to the CSV log, after its frame_index. The first row after an
  * open writes the header, which fixes the columns to the counters registered by then, and the run
  * info file. The file is flushed every 60 rows.
  */
-REX_API void WriteCSVFrame();
+REX_API void WriteCSVLogRow();
 
 /** Flushes and closes the CSV log, and rewrites its run info file when the info changed. */
-REX_API void CloseCSV();
+REX_API void CloseCSVLog();
 
 /**
  * Sets a key of the run info file written beside the CSV log, `<csv>.info`. That file is
@@ -695,7 +695,7 @@ namespace rex::platform {
 class Profiler {
  public:
   /** Starts the Tracy profiler when compiled in and not running. */
-  static void Startup() {
+  static void Init() {
 #ifdef REXGLUE_ENABLE_PROFILING
     if (!tracy::IsProfilerStarted())
       tracy::StartupProfiler();
@@ -729,8 +729,8 @@ class Profiler {
     }
 #endif
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
-    ResetFrameCounters();
-    WriteCSVFrame();
+    SnapshotFrameCounters();
+    WriteCSVLogRow();
     detail::OnRunFrameEnd();
 #endif
   }
@@ -744,7 +744,7 @@ class Profiler {
       tracy::ShutdownProfiler();
 #endif
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
-    CloseCSV();
+    CloseCSVLog();
 #endif
   }
 

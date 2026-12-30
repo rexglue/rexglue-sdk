@@ -73,7 +73,7 @@ u32 XamGetOnlineSchema_entry() {
   u32 schema_address = xam.GetOnlineSchemaAddress();
 
   if (!schema_address) {
-    schema_address = CurrentTitle().heap.SystemHeapAlloc(sizeof(XAMSchema) + sizeof(g_schema_bin));
+    schema_address = CurrentTitle().heap.Alloc(sizeof(XAMSchema) + sizeof(g_schema_bin));
     xam.SetOnlineSchemaAddress(schema_address);
     auto* info = CurrentTitle().membase.TranslateVirtual<XAMSchema*>(schema_address);
     std::memcpy(info + 1, g_schema_bin, sizeof(g_schema_bin));
@@ -401,7 +401,7 @@ void XamFree_entry(MappedU32 ptr) {
   }
   if (address >= kPhysicalBase) {
     if (CurrentTitle().heap.IsAddressMapped(address)) {
-      CurrentTitle().heap.SystemHeapFree(address);
+      CurrentTitle().heap.Free(address);
     }
     return;
   }
@@ -448,12 +448,13 @@ u32 XamSwapDisc_entry(u32 disc_number, u32 completion_event, u32 error_message) 
       CurrentTitle().modules.GetExecutable().value_or(0));
   u32 flags = 0;
   if (!module ||
-      module->OptHeader<u32>(kernel::kXEXHeaderSystemFlags, &flags) != kernel::X_STATUS_SUCCESS ||
+      module->GetOptHeader<u32>(kernel::kXEXHeaderSystemFlags, &flags) !=
+          kernel::X_STATUS_SUCCESS ||
       !(flags & kernel::kXEXSystemMultiDiscSwap)) {
     return kernel::X_ERROR_ACCESS_DENIED;
   }
   kernel::XEXOptExecutionInfo* info = nullptr;
-  module->OptHeader(kernel::kXEXHeaderExecutionInfo, &info);
+  module->GetOptHeader(kernel::kXEXHeaderExecutionInfo, &info);
   const u32 running = info && info->disc_number ? info->disc_number : 1;
   const u32 count = info && info->disc_count ? info->disc_count : 1;
   if (disc_number > count) {

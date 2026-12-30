@@ -50,16 +50,16 @@ XAMTitle::XAMTitle(const XAMKernelInterfaces& title)
       overlapped_dispatcher(Require<kernel::IOverlappedDispatcher>()) {}
 
 XAMState::XAMState(const XAMKernelInterfaces& title) : title_(title) {
-  app_manager_ = std::make_unique<rex::xam::AppManager>();
+  xam_app_manager_ = std::make_unique<rex::xam::XAMAppManager>();
   user_profile_ = std::make_unique<rex::xam::UserProfile>();
   content_manager_ = std::make_unique<ContentManager>(title_, *user_profile_);
   user_profile_->SetContentManager(*content_manager_,
                                    [this] { return content_manager_->GetTitleID(); });
   achievement_manager_ = std::make_unique<AchievementManager>();
-  app_manager_->RegisterApp(std::make_unique<apps::XMPApp>(title_));
-  app_manager_->RegisterApp(std::make_unique<apps::XGIApp>(title_, *achievement_manager_));
-  app_manager_->RegisterApp(std::make_unique<apps::XLiveBaseApp>(title_));
-  app_manager_->RegisterApp(std::make_unique<apps::XAMApp>(title_, *content_manager_));
+  xam_app_manager_->RegisterApp(std::make_unique<apps::XMPApp>(title_));
+  xam_app_manager_->RegisterApp(std::make_unique<apps::XGIApp>(title_, *achievement_manager_));
+  xam_app_manager_->RegisterApp(std::make_unique<apps::XLiveBaseApp>(title_));
+  xam_app_manager_->RegisterApp(std::make_unique<apps::XAMApp>(title_, *content_manager_));
   g_current.store(this, std::memory_order_release);
 }
 
@@ -68,7 +68,7 @@ XAMState::~XAMState() {
   g_current.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);
   std::lock_guard lock(heap_mutex_);
   for (const auto& block : heap_blocks_) {
-    title_.heap.SystemHeapFree(block.first);
+    title_.heap.Free(block.first);
   }
   heap_blocks_.clear();
 }
@@ -82,11 +82,11 @@ std::unique_ptr<rex::filesystem::IXDBFTitleData> XAMState::OpenTitleXDBF() const
 }
 
 void XAMState::ReleaseApps() {
-  app_manager_.reset();
+  xam_app_manager_.reset();
 }
 
 u32 XAMState::AllocHeap(u32 size) {
-  const u32 address = title_.heap.SystemHeapAlloc(size);
+  const u32 address = title_.heap.Alloc(size);
   if (address) {
     std::lock_guard lock(heap_mutex_);
     heap_blocks_.insert_or_assign(address, size);
@@ -101,7 +101,7 @@ bool XAMState::FreeHeap(u32 address) {
       return false;
     }
   }
-  title_.heap.SystemHeapFree(address);
+  title_.heap.Free(address);
   return true;
 }
 
@@ -109,7 +109,7 @@ void XAMState::AttachInput(rex::hid::IInputSystem* input) {
   kernel::INotificationBroadcaster& notifier = title_.notifier;
   input_ = input;
   if (input_) {
-    pad_watch_ = input_->OnConnectionChange([&notifier](u32, bool) {
+    pad_watch_ = input_->AddPadConnectionListener([&notifier](u32, bool) {
       notifier.BroadcastNotification(kXNotificationSystemInputDevicesChanged, 0);
     });
   } else {

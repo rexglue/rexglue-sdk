@@ -56,12 +56,12 @@ void UISystem::State::RefreshCapture() {
   if (!input || !window_open.load()) {
     return;
   }
-  input->SetInputCaptured(IsCaptureActive());
-  ApplyPointerMode(input->GetPointerModeToApply());
+  input->SetKeyboardMouseEnabled(IsCaptureActive());
+  ApplyPointerMode(input->GetEffectivePointerMode());
 }
 
-void UISystem::State::UpdateCursorTimeout() {
-  const f64 seconds = owner.GetSettings().cursor_timeout.Get();
+void UISystem::State::UpdateCursorHideDelay() {
+  const f64 seconds = owner.GetSettings().cursor_hide_delay.Get();
   if (!window_open.load() || seconds <= 0.0 || cursor_hidden_by_timeout ||
       applied_pointer_mode != PointerMode::kFree) {
     return;
@@ -224,7 +224,7 @@ void UISystem::State::OnEvent(ui::UIEvent& event) {
     case Type::kRestored:
       ReportNativeWindow();
       break;
-    case Type::kClose:
+    case Type::kCloseRequested:
       RequestClose();
       break;
     case Type::kTouch:
@@ -241,7 +241,7 @@ bool UISystem::RunFrame(u32 timeout_ms) {
   State& s = *state_;
   s.ExecutePosts();
   u32 wait = timeout_ms;
-  const f64 cursor_seconds = settings_.cursor_timeout.Get();
+  const f64 cursor_seconds = settings_.cursor_hide_delay.Get();
   if (s.window_open.load() && cursor_seconds > 0.0 && !s.cursor_hidden_by_timeout) {
     wait = std::min<u32>(wait, 250);
   }
@@ -260,7 +260,7 @@ bool UISystem::RunFrame(u32 timeout_ms) {
                          [&] { return !s.posts.empty() || s.quit.load(); });
   }
   s.ExecutePosts();
-  s.UpdateCursorTimeout();
+  s.UpdateCursorHideDelay();
   if (!alive) {
     s.RequestClose();
   }
@@ -271,8 +271,8 @@ void UISystem::SetResizeHandler(MoveOnlyFunction<void(u32, u32)> handler) {
   state_->resize_handler = std::move(handler);
 }
 
-void UISystem::SetWindowHandler(MoveOnlyFunction<void(const NativeWindow&)> handler) {
-  state_->window_handler = std::move(handler);
+void UISystem::SetNativeWindowChangedHandler(MoveOnlyFunction<void(const NativeWindow&)> handler) {
+  state_->native_window_changed_handler = std::move(handler);
 }
 
 void UISystem::State::ReportNativeWindow() {
@@ -282,8 +282,8 @@ void UISystem::State::ReportNativeWindow() {
     return;
   }
   reported_window = window;
-  if (window_handler) {
-    window_handler(window);
+  if (native_window_changed_handler) {
+    native_window_changed_handler(window);
   }
 }
 
@@ -297,13 +297,13 @@ void UISystem::State::RequestClose() {
   }
 }
 
-void UISystem::SetTitleStopping(bool stopping) {
+void UISystem::SetTitleUnloading(bool unloading) {
   State& s = *state_;
   std::vector<std::shared_ptr<SyncWait>> waiting;
   {
     std::lock_guard lock(s.post_mutex);
-    s.title_stopping = stopping;
-    if (stopping) {
+    s.title_unloading = unloading;
+    if (unloading) {
       waiting = s.refusable;
     }
   }

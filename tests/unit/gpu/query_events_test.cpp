@@ -66,7 +66,7 @@ REX_TEST_CASE_METHOD(Fixture, "Query and extent packets write the guest and coun
   REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
-  const u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const u32 block = memory.Alloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
   REQUIRE(block != 0);
   const u32 ring = memory.GetPhysicalAddress(block);
   const u32 writeback = ring + 0x1000;

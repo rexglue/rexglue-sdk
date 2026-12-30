@@ -110,7 +110,7 @@ static void SignalHandler(int sig, siginfo_t* info, void* ucontext) {
   DieWithDefaultDisposition(sig);
 }
 
-void SEHInitialize() {
+void InitializeSEH() {
   if (g_seh_initialized.exchange(true)) {
     return;
   }

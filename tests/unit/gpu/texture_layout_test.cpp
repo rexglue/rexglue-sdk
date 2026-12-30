@@ -344,9 +344,9 @@ REX_TEST_CASE("The extent of a tiled volume level reaches its highest block at t
               GetTiledEnd3D(stored.x_extent_blocks, stored.y_extent_blocks, stored.z_extent, pitch,
                             stored.z_layer_stride_block_rows, bytes_per_block_log2);
           const rex::u32 tiles_end = GetTiledEnd3D(
-              rex::RoundUpPow2(stored.x_extent_blocks, rex::xenos::kTextureTileWidthHeight),
-              rex::RoundUpPow2(stored.y_extent_blocks, rex::xenos::kTextureTileWidthHeight),
-              rex::RoundUpPow2(stored.z_extent, rex::xenos::kTextureTileDepth), pitch,
+              rex::AlignUp(stored.x_extent_blocks, rex::xenos::kTextureTileWidthHeight),
+              rex::AlignUp(stored.y_extent_blocks, rex::xenos::kTextureTileWidthHeight),
+              rex::AlignUp(stored.z_extent, rex::xenos::kTextureTileDepth), pitch,
               stored.z_layer_stride_block_rows, bytes_per_block_log2);
           CHECK(stored.array_layer_data_extent_bytes >= end);
           CHECK(stored.array_layer_data_extent_bytes <= tiles_end + kBankSwizzleBytes);
@@ -354,7 +354,7 @@ REX_TEST_CASE("The extent of a tiled volume level reaches its highest block at t
           padded_levels +=
               stored.z_extent > rex::xenos::kTextureTileDepth &&
               stored.z_layer_stride_block_rows >
-                  rex::RoundUpPow2(stored.y_extent_blocks, rex::xenos::kTextureTileWidthHeight);
+                  rex::AlignUp(stored.y_extent_blocks, rex::xenos::kTextureTileWidthHeight);
         }
       }
     }

@@ -67,15 +67,15 @@ ContentPackage::ContentPackage(filesystem::IFileSystem& file_system, u32 device_
     REXSYS_WARN("content package '{}' is not mounted, {}", rex::string::PathToUTF8(package_path),
                 mounted.error().message);
   }
-  if (auto linked = fs->Link(root_name_ + ":", device_path_); !linked) {
+  if (auto linked = fs->AddSymbolicLink(root_name_ + ":", device_path_); !linked) {
     REXSYS_WARN("content root '{}:' is not linked, {}", root_name_, linked.error().message);
   }
 }
 
 ContentPackage::~ContentPackage() {
-  log::NoThrow(log::system, [this] {
+  log::RunAndLogExceptions(log::system, [this] {
     auto* fs = &file_system_;
-    if (auto unlinked = fs->Unlink(root_name_ + ":"); !unlinked) {
+    if (auto unlinked = fs->RemoveSymbolicLink(root_name_ + ":"); !unlinked) {
       REXSYS_DEBUG("{}", unlinked.error().message);
     }
     if (auto unmounted = fs->Unmount(device_path_); !unmounted) {
@@ -497,7 +497,7 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
   return Ok();
 }
 
-std::filesystem::path ContentManager::ResolveGameUserContentPath() {
+std::filesystem::path ContentManager::GetUserContentPath() {
   auto title_id = std::format("{:08X}", this->GetTitleID());
   auto user_name = rex::string::to_path(user_profile_.GetName());
 
@@ -537,7 +537,7 @@ bool ContentManager::IsContentOpen(const kernel::XCONTENT_AGGREGATE_DATA& data) 
 
 void ContentManager::CloseOpenedFilesFromContent(const std::string_view root_name) {
   const std::optional<std::string> resolved_path =
-      title_.file_system.FindLink(std::string(root_name) + ':');
+      title_.file_system.FindSymbolicLink(std::string(root_name) + ':');
   if (!resolved_path || resolved_path->empty()) {
     return;
   }
@@ -545,10 +545,10 @@ void ContentManager::CloseOpenedFilesFromContent(const std::string_view root_nam
   const auto is_separator = [](char c) { return c == '\\' || c == '/'; };
   const std::string_view root = *resolved_path;
   const std::vector<kernel::Pinned<kernel::IOpenedFile>> all_files_handles =
-      title_.objects.All<kernel::IOpenedFile>();
+      title_.objects.GetAll<kernel::IOpenedFile>();
   for (const kernel::Pinned<kernel::IOpenedFile>& file : all_files_handles) {
     const std::string file_path = file->GetAbsolutePath();
-    if (!rex::string::utf8_starts_with_case(file_path, root)) {
+    if (!rex::string::utf8_starts_with_ignore_case(file_path, root)) {
       continue;
     }
     const std::string_view rest = std::string_view(file_path).substr(root.size());
@@ -575,7 +575,7 @@ u32 ContentManager::GetTitleID() const {
   REX_ASSERT(module);
 
   kernel::XEXOptExecutionInfo* exec_info = 0;
-  module->OptHeader(kernel::kXEXHeaderExecutionInfo, &exec_info);
+  module->GetOptHeader(kernel::kXEXHeaderExecutionInfo, &exec_info);
 
   if (exec_info) {
     return exec_info->title_id;

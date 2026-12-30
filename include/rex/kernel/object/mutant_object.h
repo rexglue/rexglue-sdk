@@ -68,7 +68,8 @@ struct MutantObject {
   std::atomic<bool> abandoned{false};
   /** The guest KMUTANT the object backs, 0 for none. */
   u32 guest_mutant = 0;
-  /** Orders Release, OnAcquired and Adopt, so a replaced host mutant never changes the owner. */
+  /** Orders Release, OnAcquired and ReplaceState, so a replaced host mutant never changes the
+   * owner. */
   std::mutex state_mutex;
 
   /**
@@ -94,7 +95,7 @@ struct MutantObject {
    *
    * @param fresh A mutant no other thread can see, whose host mutant is taken.
    */
-  REX_KERNEL_API void Adopt(MutantObject& fresh);
+  REX_KERNEL_API void ReplaceState(MutantObject& fresh);
 };
 
 }  // namespace rex::kernel

@@ -71,7 +71,7 @@ class TitleState;
 namespace rex::xam {
 class ContentManager;
 class AchievementManager;
-class AppManager;
+class XAMAppManager;
 class UserProfile;
 class IContentManager;
 class IAchievementManager;
@@ -80,7 +80,7 @@ class IAchievementManager;
 namespace rex::kernel {
 
 /** What Load knows about the game when it selects the recompiled code. */
-struct ImageQuery {
+struct RecompiledImageQuery {
   /** Section digest of the game executable, all 0 when it is missing or has none. */
   std::array<u8, 0x14> section_digest{};
   /** The text of the error that stopped the read of the digest, empty when it worked or the file is
@@ -89,7 +89,8 @@ struct ImageQuery {
 };
 
 /** Returns the recompiled code that Load loads for a game. */
-using ImageSelector = rex::MoveOnlyFunction<Result<IRecompiledImage*>(const ImageQuery& query)>;
+using RecompiledImageSelector =
+    rex::MoveOnlyFunction<Result<IRecompiledImage*>(const RecompiledImageQuery& query)>;
 
 /**
  * Load maps guest memory, selects the recompiled code and reads the image. Launch attaches the
@@ -160,7 +161,7 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    * @param selector The function, or null for tool mode.
    * @return Ok, or kRuntime while a title is loaded.
    */
-  [[nodiscard]] Result<void> SetImageSelector(ImageSelector selector);
+  [[nodiscard]] Result<void> SetRecompiledImageSelector(RecompiledImageSelector selector);
 
   /**
    * @return True between Load and Unload.
@@ -227,9 +228,9 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
 
   kernel::IThreadRegistry& GetThreadRegistry();
 
-  kernel::ISystemHeap& GetGuestHeap();
+  kernel::ISystemHeap& GetSystemHeap();
 
-  kernel::ITitleWorkspace& GetGuestWorkspace();
+  kernel::ITitleWorkspace& GetTitleWorkspace();
 
   /** Returns the host base of the title guest memory. It is valid from Load until Unload. */
   rex::memory::GuestMembase GetMembase();
@@ -333,7 +334,7 @@ class TitleEvents : public ITitleEvents {
  * image DetachTitle of Shutdown on.
  *
  * Valid only until the title stopped callback of Shutdown returns. The call does not keep the
- * runtime alive. Unlike GetCurrent(), it needs no title or worker thread and never aborts.
+ * runtime alive. Unlike GetCurrentRuntime(), it needs no title or worker thread and never aborts.
  */
 [[nodiscard]] REX_KERNEL_API TitleRuntime* GetProcessRuntime();
 

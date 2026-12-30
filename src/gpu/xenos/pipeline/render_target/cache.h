@@ -491,18 +491,18 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    *
    * @param render_targets Destinations, null where unused.
    * @param transfers Transfers into each destination.
-   * @param resolve_clear_needed True when a destination without transfers is cleared.
+   * @param resolve_clear_required True when a destination without transfers is cleared.
    * @param use_source Called with each source and host depth source.
    * @param use_destination Called with each destination.
    */
   template <typename UseSource, typename UseDestination>
   static void ForEachTransferBarrierTarget(std::span<RenderTarget* const> render_targets,
                                            std::span<const std::vector<Transfer>> transfers,
-                                           bool resolve_clear_needed, UseSource&& use_source,
+                                           bool resolve_clear_required, UseSource&& use_source,
                                            UseDestination&& use_destination) {
     for (size_t i = 0; i < render_targets.size(); ++i) {
       RenderTarget* dest = render_targets[i];
-      if (!dest || (!resolve_clear_needed && transfers[i].empty())) {
+      if (!dest || (!resolve_clear_required && transfers[i].empty())) {
         continue;
       }
       for (const Transfer& transfer : transfers[i]) {

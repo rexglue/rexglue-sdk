@@ -244,7 +244,7 @@ REX_XAM_SHIM_FN(CloseHandle, u32, u32 hObject) {
 }
 
 /** Fills a WIN32_FIND_DATA of 0x140 bytes. */
-static void FillFindData(MappedVoid lpFindFileData, const filesystem::FileStat& entry) {
+static void FillFindData(MappedVoid lpFindFileData, const filesystem::FileInfo& entry) {
   auto* buf = lpFindFileData.As<u8*>();
   std::memset(buf, 0, 0x140);
 
@@ -268,7 +268,7 @@ REX_XAM_SHIM_FN(FindFirstFileA, u32, MappedString lpFileName, MappedVoid lpFindF
   filesystem::OpenOptions options;
   options.disposition = filesystem::Disposition::kOpen;
   options.access = filesystem::Access::kNone;
-  options.create_directory = true;
+  options.require_directory = true;
   auto opened = CurrentTitle().file_system.Open(dir, options);
   if (!opened) {
     REXXAM_DEBUG("rexshim_FindFirstFileA: dir not found '{}'", dir);
@@ -315,7 +315,7 @@ REX_XAM_SHIM_FN(CreateDirectoryA, u32, MappedString lpPathName,
   filesystem::OpenOptions options;
   options.disposition = filesystem::Disposition::kCreate;
   options.access = filesystem::Access::kNone;
-  options.create_directory = true;
+  options.require_directory = true;
   auto created = CurrentTitle().file_system.Open(path, options);
   if (!created) {
     SetLastNTError(kernel::ToXStatus(created.error()));
@@ -326,7 +326,7 @@ REX_XAM_SHIM_FN(CreateDirectoryA, u32, MappedString lpPathName,
 
 REX_XAM_SHIM_FN(GetFileAttributesA, u32, MappedString lpFileName) {
   const char* path = static_cast<const char*>(lpFileName);
-  auto entry = CurrentTitle().file_system.Stat(path);
+  auto entry = CurrentTitle().file_system.GetFileInfo(path);
   if (!entry) {
     REXXAM_DEBUG("rexshim_GetFileAttributesA: not found '{}'", path);
     // INVALID_FILE_ATTRIBUTES
@@ -340,7 +340,7 @@ REX_XAM_SHIM_FN(GetFileAttributesA, u32, MappedString lpFileName) {
 REX_XAM_SHIM_FN(GetFileAttributesExA, u32, [[maybe_unused]] u32 fInfoLevelId,
                 MappedString lpFileName, MappedVoid lpFileInformation) {
   const char* path = static_cast<const char*>(lpFileName);
-  auto entry = CurrentTitle().file_system.Stat(path);
+  auto entry = CurrentTitle().file_system.GetFileInfo(path);
   if (!entry) {
     REXXAM_DEBUG("rexshim_GetFileAttributesExA: not found '{}'", path);
     SetLastNTError(kernel::ToXStatus(entry.error()));
@@ -453,7 +453,7 @@ u32 GetDiskFreeSpaceExA_entry(MappedString lpDirectoryName, MappedVoid lpFreeByt
   const char* path = static_cast<const char*>(lpDirectoryName);
   auto* fs = (&CurrentTitle().file_system);
   auto volume = fs->GetVolume(path);
-  if (!fs->Stat(path) || !volume) {
+  if (!fs->GetFileInfo(path) || !volume) {
     REXXAM_DEBUG("rexshim_GetDiskFreeSpaceExA: path not found '{}'", path);
     return 0;
   }

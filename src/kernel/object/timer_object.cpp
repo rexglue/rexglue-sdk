@@ -37,13 +37,13 @@ void Disarm(TimerObject& timer) {
 bool QueueExpiry(TimerObject& timer, TitleRuntime& runtime, i64 due_time, u32 scaled_period,
                  std::function<void(void*)> callback) {
   using QueueClock = rex::platform::TimerQueueWaitItem::clock;
-  const rex::HundredNanoseconds wait =
-      std::max(rex::HundredNanoseconds::zero(),
-               due_time < 0 ? rex::HundredNanoseconds(-due_time)
-                            : rex::XSystemClock::FromFileTime(due_time) - rex::XSystemClock::now());
+  const rex::HundredNanoseconds wait = std::max(
+      rex::HundredNanoseconds::zero(),
+      due_time < 0 ? rex::HundredNanoseconds(-due_time)
+                   : rex::GuestSystemClock::FromFileTime(due_time) - rex::GuestSystemClock::now());
   const auto due = QueueClock::now() + std::chrono::duration_cast<QueueClock::duration>(wait);
   timer.expiry = scaled_period
-                     ? rex::platform::QueueTimerRecurring(std::move(callback), nullptr, due,
+                     ? rex::platform::QueueTimerRepeating(std::move(callback), nullptr, due,
                                                           std::chrono::milliseconds(scaled_period))
                      : rex::platform::QueueTimerOnce(std::move(callback), nullptr, due);
   if (!static_cast<Dispatcher&>(StateOf(runtime).GetDPCQueue()).TrackTimerExpiry(timer.expiry)) {
@@ -94,7 +94,7 @@ X_STATUS TimerObject::Set(TitleRuntime& runtime, i64 due_time, u32 period_ms, u3
     if (!routine) {
       return;
     }
-    const u64 time = rex::Clock::QueryGuestSystemTime();
+    const u64 time = rex::Clock::GetGuestSystemTime();
     const u32 time_low = static_cast<u32>(time);
     const u32 time_high = static_cast<u32>(time >> 32);
     auto& dispatcher = static_cast<Dispatcher&>(StateOf(*runtime).GetDPCQueue());
@@ -132,7 +132,7 @@ X_STATUS TimerObject::SetDPC(TitleRuntime& runtime, u32 ktimer, i64 due_time, u3
       object->header.inserted = 0;
     }
     if (dpc) {
-      const u64 time = rex::Clock::QueryGuestSystemTime();
+      const u64 time = rex::Clock::GetGuestSystemTime();
       auto& dispatcher = static_cast<Dispatcher&>(StateOf(*runtime).GetDPCQueue());
       dispatcher.Queue(dpc, static_cast<u32>(time), static_cast<u32>(time >> 32));
       dispatcher.PostDrain();

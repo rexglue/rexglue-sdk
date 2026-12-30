@@ -62,25 +62,25 @@ VkDescriptorSet LinkedTypeDescriptorSetAllocator::Allocate(
   descriptor_set_allocate_info.pSetLayouts = &descriptor_set_layout;
   VkDescriptorSet descriptor_set;
 
-  bool dedicated_descriptor_pool_needed = false;
+  bool dedicated_descriptor_pool_required = false;
   for (u32 i = 0; i < descriptor_type_count; ++i) {
     const VkDescriptorPoolSize& descriptor_count_for_type = descriptor_counts[i];
-    dedicated_descriptor_pool_needed = true;
+    dedicated_descriptor_pool_required = true;
     for (u32 j = 0; j < descriptor_pool_size_count_; ++j) {
       const VkDescriptorPoolSize& descriptor_pool_size = descriptor_pool_sizes_[j];
       if (descriptor_count_for_type.type != descriptor_pool_size.type) {
         continue;
       }
       if (descriptor_count_for_type.descriptorCount <= descriptor_pool_size.descriptorCount) {
-        dedicated_descriptor_pool_needed = false;
+        dedicated_descriptor_pool_required = false;
       }
       break;
     }
-    if (dedicated_descriptor_pool_needed) {
+    if (dedicated_descriptor_pool_required) {
       break;
     }
   }
-  if (dedicated_descriptor_pool_needed) {
+  if (dedicated_descriptor_pool_required) {
     VkDescriptorPoolCreateInfo dedicated_descriptor_pool_create_info;
     dedicated_descriptor_pool_create_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     dedicated_descriptor_pool_create_info.pNext = nullptr;

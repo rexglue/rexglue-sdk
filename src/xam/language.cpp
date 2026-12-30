@@ -36,13 +36,13 @@ constexpr auto kLanguageCodes = std::to_array<LanguageCode>({
 });
 
 bool IsTraditionalRegion(std::string_view tag) {
-  return string::utf8_equal_case(tag, "TW") || string::utf8_equal_case(tag, "HK") ||
-         string::utf8_equal_case(tag, "MO");
+  return string::utf8_equal_ignore_case(tag, "TW") || string::utf8_equal_ignore_case(tag, "HK") ||
+         string::utf8_equal_ignore_case(tag, "MO");
 }
 
 rex::kernel::XLanguage FindLanguage(std::string_view base) {
   for (const LanguageCode& entry : kLanguageCodes) {
-    if (string::utf8_equal_case(base, entry.code)) {
+    if (string::utf8_equal_ignore_case(base, entry.code)) {
       return entry.language;
     }
   }
@@ -52,7 +52,7 @@ rex::kernel::XLanguage FindLanguage(std::string_view base) {
 }  // namespace
 
 rex::kernel::XLanguage GetLanguageForLocale(const platform::HostLocale& locale) {
-  if (string::utf8_equal_case(locale.language, "zh")) {
+  if (string::utf8_equal_ignore_case(locale.language, "zh")) {
     return IsTraditionalRegion(locale.country) ? rex::kernel::XLanguage::kTChinese
                                                : rex::kernel::XLanguage::kSChinese;
   }
@@ -135,7 +135,7 @@ std::string_view GetLanguageName(rex::kernel::XLanguage language) {
 rex::kernel::XLanguage ParseLanguageCode(std::string_view code) {
   const size_t split = code.find_first_of("-_");
   const std::string_view base = code.substr(0, split);
-  if (!string::utf8_equal_case(base, "zh")) {
+  if (!string::utf8_equal_ignore_case(base, "zh")) {
     return FindLanguage(base);
   }
   std::string_view rest = split == std::string_view::npos ? std::string_view{} : code.substr(split);
@@ -143,7 +143,7 @@ rex::kernel::XLanguage ParseLanguageCode(std::string_view code) {
     rest.remove_prefix(1);
     const size_t next = rest.find_first_of("-_");
     const std::string_view tag = rest.substr(0, next);
-    if (IsTraditionalRegion(tag) || string::utf8_equal_case(tag, "Hant")) {
+    if (IsTraditionalRegion(tag) || string::utf8_equal_ignore_case(tag, "Hant")) {
       return rex::kernel::XLanguage::kTChinese;
     }
     rest = next == std::string_view::npos ? std::string_view{} : rest.substr(next);

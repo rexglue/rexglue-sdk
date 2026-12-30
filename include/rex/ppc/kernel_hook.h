@@ -21,7 +21,7 @@ namespace rex::ppc {
 /** The kernel calls the PPC runtime makes. A null member acts as if no kernel runs. */
 struct KernelHooks {
   /** Returns the register file and memory base of the calling thread. */
-  BoundThread (*get_bound_thread)();
+  BoundContext (*get_bound_context)();
   /** Returns the function recompiled for a guest address, null when there is none. */
   PPCFunc* (*resolve_function)(u32 guest_address);
   /** Checks in Debug builds that a hook runs on the register file of its thread. */

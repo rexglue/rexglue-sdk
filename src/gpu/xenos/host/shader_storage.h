@@ -37,10 +37,10 @@ struct ShaderStorage {
   std::fstream shader_file;
   std::filesystem::path shader_file_path;
   u32 shader_index = 0; /**< Incremented when switching the storage. */
-  bool shader_file_flush_needed = false;
+  bool shader_file_flush_required = false;
   std::fstream pipeline_file;
   std::filesystem::path pipeline_file_path;
-  bool pipeline_file_flush_needed = false;
+  bool pipeline_file_flush_required = false;
 
   std::mutex write_request_lock;              /**< Guards the queues and flags below. */
   std::condition_variable write_request_cond; /**< Signaled when the queues or flags change. */
@@ -67,12 +67,12 @@ struct ShaderStorage {
 
     if (pipeline_file.is_open()) {
       pipeline_file.close();
-      pipeline_file_flush_needed = false;
+      pipeline_file_flush_required = false;
     }
 
     if (shader_file.is_open()) {
       shader_file.close();
-      shader_file_flush_needed = false;
+      shader_file_flush_required = false;
     }
 
     cache_root.clear();

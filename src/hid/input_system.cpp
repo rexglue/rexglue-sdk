@@ -87,10 +87,10 @@ struct InputSystem::State {
   std::array<rex::hid::PadState, detail::kMaxUsers> last_state{};
   std::array<u64, detail::kMaxUsers> last_signature{};
   std::array<rex::hid::PadVibration, detail::kMaxUsers> vibration{};
-  std::atomic<i32> ui_blocks{0};
+  std::atomic<i32> title_input_blocks{0};
 
   std::atomic<bool> focused{true};
-  std::atomic<bool> captured{true};
+  std::atomic<bool> keyboard_mouse_enabled{true};
   std::array<std::atomic<u64>, 4> keys{};
   std::atomic<u32> buttons{0};
   std::atomic<f32> x{0.0f};
@@ -117,7 +117,8 @@ struct InputSystem::State {
   }
 
   bool IsActive() const {
-    return focused.load(std::memory_order_relaxed) && captured.load(std::memory_order_relaxed);
+    return focused.load(std::memory_order_relaxed) &&
+           keyboard_mouse_enabled.load(std::memory_order_relaxed);
   }
 
   void DropTaps() {
@@ -198,7 +199,7 @@ void InputSystem::State::RefreshDevicesLocked(std::vector<ConnectionEvent>& even
     }
   }
   devices = std::move(seen);
-  auto assigned = detail::AssignUsers(devices, owner.GetSettings().shared_pads.Get());
+  auto assigned = detail::AssignUsers(devices, owner.GetSettings().all_pads_as_user_0.Get());
   for (u32 user = 0; user < detail::kMaxUsers; ++user) {
     if (assigned[user] != users[user]) {
       taps[user].Drop();
@@ -275,7 +276,7 @@ Result<rex::hid::PadState> InputSystem::State::ReadRawLocked(u32 user) {
         break;
       }
     }
-    if (ui_blocks.load() == 0 && !neutral) {
+    if (title_input_blocks.load() == 0 && !neutral) {
       presses[user] |= pressed;
       if (pressed != 0 && !drop) {
         taps[user].Add(pressed);
@@ -364,7 +365,7 @@ Result<InputSystem::PadReading> InputSystem::State::ReadUserLocked(u32 user, boo
   u16 tapped = take_taps ? taps[user].Take(std::this_thread::get_id(), raw->buttons,
                                            detail::TapLatch::Clock::now())
                          : u16{0};
-  if (ui_blocks.load() > 0) {
+  if (title_input_blocks.load() > 0) {
     taps[user].Drop();
     state = {};
   } else {
@@ -432,8 +433,9 @@ std::unique_ptr<hid::IBindingSet> InputSystem::CreateBindingSet(
   return std::make_unique<hid::BindingSet>(configs, scope);
 }
 
-std::unique_ptr<hid::IKeyCapture> InputSystem::CreateKeyCapture(hid::KeyCaptureConfig config) {
-  return std::make_unique<hid::KeyCapture>(*this, config);
+std::unique_ptr<hid::IBindingCapture> InputSystem::CreateBindingCapture(
+    hid::BindingCaptureConfig config) {
+  return std::make_unique<hid::BindingCapture>(*this, config);
 }
 
 Result<KeyChord> InputSystem::ParseKeyChord(std::string_view text) const {
@@ -526,11 +528,11 @@ void InputSystem::Stop() {
   state.started = false;
 }
 
-Result<InputSystem::PadReading> InputSystem::GetState(u32 user) {
+Result<InputSystem::PadReading> InputSystem::ReadPadState(u32 user) {
   return Read(user, settings_.keep_short_presses.Get());
 }
 
-Result<InputSystem::PadReading> InputSystem::PeekState(u32 user) {
+Result<InputSystem::PadReading> InputSystem::PeekPadState(u32 user) {
   return Read(user, false);
 }
 
@@ -560,7 +562,7 @@ Result<u16> InputSystem::TakePadPresses(u32 user) {
       auto raw = state.ReadRawLocked(user);
       if (raw) {
         u16 taken = std::exchange(state.presses[user], u16{0});
-        if (state.ui_blocks.load() > 0) {
+        if (state.title_input_blocks.load() > 0) {
           taken = 0;
         }
         if (!settings_.guide_button.Get()) {
@@ -687,7 +689,8 @@ Result<rex::hid::PadInfo> InputSystem::GetPadInfo(u32 user) {
   return result;
 }
 
-ScopeGuard InputSystem::OnConnectionChange(MoveOnlyFunction<void(u32 user, bool connected)> fn) {
+ScopeGuard InputSystem::AddPadConnectionListener(
+    MoveOnlyFunction<void(u32 user, bool connected)> fn) {
   auto entry = std::make_shared<Listener>();
   entry->fn = std::move(fn);
   std::shared_ptr<ListenerList> listeners = state_->listeners;
@@ -705,13 +708,13 @@ ScopeGuard InputSystem::OnConnectionChange(MoveOnlyFunction<void(u32 user, bool 
   });
 }
 
-void InputSystem::AcquireUIBlock() {
-  state_->ui_blocks.fetch_add(1);
+void InputSystem::BlockTitleInput() {
+  state_->title_input_blocks.fetch_add(1);
   state_->DropTaps();
   state_->NotifyPointerListener();
 }
 
-void InputSystem::ReleaseUIBlock() {
+void InputSystem::UnblockTitleInput() {
   State& state = *state_;
   std::vector<ConnectionEvent> events;
   {
@@ -725,7 +728,7 @@ void InputSystem::ReleaseUIBlock() {
       }
     }
     state.DropTaps();
-    state.ui_blocks.fetch_sub(1);
+    state.title_input_blocks.fetch_sub(1);
   }
   state.Fire(events);
   state.NotifyPointerListener();
@@ -758,7 +761,7 @@ void InputSystem::OnInputEvent(InputEvent& event) {
     case Type::kMotion: {
       const bool locked =
           state.focused.load(std::memory_order_relaxed) &&
-          state.captured.load(std::memory_order_relaxed) &&
+          state.keyboard_mouse_enabled.load(std::memory_order_relaxed) &&
           (state.keyboard_mouse->IsPointerLockWanted() ||
            state.requested_mode.load(std::memory_order_relaxed) == PointerMode::kLocked);
       if (locked) {
@@ -826,8 +829,8 @@ void InputSystem::OnInputEvent(InputEvent& event) {
   state.keyboard_mouse->OnEvent(forwarded);
 }
 
-void InputSystem::SetInputCaptured(bool captured) {
-  state_->captured.store(captured, std::memory_order_relaxed);
+void InputSystem::SetKeyboardMouseEnabled(bool enabled) {
+  state_->keyboard_mouse_enabled.store(enabled, std::memory_order_relaxed);
 }
 
 bool InputSystem::IsKeyDown(VirtualKey key) const {
@@ -872,7 +875,7 @@ KeyModifiers InputSystem::GetModifiers() const {
   return mods;
 }
 
-PointerState InputSystem::GetPointer() const {
+PointerState InputSystem::GetPointerState() const {
   const State& state = *state_;
   return {.x = state.x.load(std::memory_order_relaxed),
           .y = state.y.load(std::memory_order_relaxed),
@@ -881,11 +884,11 @@ PointerState InputSystem::GetPointer() const {
           .has_position = state.has_position.load(std::memory_order_relaxed)};
 }
 
-bool InputSystem::IsButtonDown(MouseButton button) const {
+bool InputSystem::IsMouseButtonDown(MouseButton button) const {
   return (state_->buttons.load(std::memory_order_relaxed) & ButtonBit(button)) != 0;
 }
 
-bool InputSystem::IsAnyButtonDown() const {
+bool InputSystem::IsAnyMouseButtonDown() const {
   return state_->buttons.load(std::memory_order_relaxed) != 0;
 }
 
@@ -909,7 +912,7 @@ i32 InputSystem::TakeWheel() {
   return detents;
 }
 
-i32 InputSystem::GetWheel() const {
+i32 InputSystem::GetLastTakenWheel() const {
   return state_->wheel_taken.load(std::memory_order_relaxed);
 }
 
@@ -918,9 +921,9 @@ void InputSystem::SetPointerMode(PointerMode mode) {
   state_->NotifyPointerListener();
 }
 
-PointerMode InputSystem::GetPointerModeToApply() const {
+PointerMode InputSystem::GetEffectivePointerMode() const {
   const State& state = *state_;
-  if (state.ui_blocks.load() > 0 || !state.IsActive()) {
+  if (state.title_input_blocks.load() > 0 || !state.IsActive()) {
     return PointerMode::kFree;
   }
   if (state.keyboard_mouse->IsPointerLockWanted()) {

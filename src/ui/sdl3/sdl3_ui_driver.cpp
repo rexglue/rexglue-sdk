@@ -342,7 +342,7 @@ struct SDL3UIDriver::State {
         ApplyKeptSize();
         break;
       case SDL_EVENT_WINDOW_CLOSE_REQUESTED: {
-        UIEvent e(UIEvent::Type::kClose);
+        UIEvent e(UIEvent::Type::kCloseRequested);
         Deliver(e);
         break;
       }
@@ -444,7 +444,7 @@ struct SDL3UIDriver::State {
     switch (event.type) {
       case SDL_EVENT_QUIT: {
         quit_requested = true;
-        UIEvent e(UIEvent::Type::kClose);
+        UIEvent e(UIEvent::Type::kCloseRequested);
         Deliver(e);
         break;
       }
@@ -495,7 +495,7 @@ SDL3UIDriver::~SDL3UIDriver() {
 }
 
 Result<void> SDL3UIDriver::Connect(IInterfaceFactory& factory) {
-  rex::memory::SetTagName(rex::ui::kUI, "UI");
+  rex::memory::SetTagName(rex::ui::kUIMemoryTag, "UI");
   auto* settings = factory.Get<ISettingsRegistry>();
   REX_TRY_VOID(settings->Register(*this));
   state_->settings = settings;
@@ -602,7 +602,7 @@ Result<void> SDL3UIDriver::OpenWindow(const WindowConfig& config) {
   s.mode_width = static_cast<i32>(config.mode_width);
   s.mode_height = static_cast<i32>(config.mode_height);
   s.monitor = config.monitor;
-  SetLimits(config.min_width, config.min_height, config.aspect_ratio);
+  SetWindowSizeLimits(config.min_width, config.min_height, config.aspect_ratio);
   s.CenterOnMonitor();
   if (s.fullscreen) {
     s.ApplyFullscreenMode();
@@ -640,21 +640,21 @@ void SDL3UIDriver::CloseUIWindow() {
   s.pointer_mode = PointerMode::kFree;
 }
 
-void SDL3UIDriver::SetTitle(std::string_view title) {
+void SDL3UIDriver::SetWindowTitle(std::string_view title) {
   State& s = *state_;
   if (s.window) {
     SDL_SetWindowTitle(s.window, std::string(title).c_str());
   }
 }
 
-void SDL3UIDriver::SetSize(u32 width, u32 height) {
+void SDL3UIDriver::SetWindowSize(u32 width, u32 height) {
   State& s = *state_;
   if (s.window) {
     s.ApplySize(static_cast<int>(width), static_cast<int>(height));
   }
 }
 
-void SDL3UIDriver::SetLimits(u32 min_width, u32 min_height, AspectRatio ratio) {
+void SDL3UIDriver::SetWindowSizeLimits(u32 min_width, u32 min_height, AspectRatio ratio) {
   State& s = *state_;
   if (!s.window) {
     return;
@@ -874,7 +874,7 @@ void SDL3UIDriver::WakeUp() {
   SDL_PushEvent(&event);
 }
 
-Result<u32> SDL3UIDriver::ShowMessageBox(MessageType type, std::string_view title,
+Result<u32> SDL3UIDriver::ShowMessageBox(MessageBoxType type, std::string_view title,
                                          std::string_view body,
                                          std::span<const std::string> buttons) {
   State& s = *state_;
@@ -895,8 +895,8 @@ Result<std::vector<std::filesystem::path>> SDL3UIDriver::ShowFileDialog(
   return ShowSDLFileDialog(config, on_main ? s.window : nullptr);
 }
 
-std::vector<Monitor> SDL3UIDriver::GetDisplays() {
-  return GetSDLDisplays();
+std::vector<Monitor> SDL3UIDriver::GetMonitors() {
+  return GetSDLMonitors();
 }
 
 std::vector<platform::HostLocale> SDL3UIDriver::GetPreferredLocales() {

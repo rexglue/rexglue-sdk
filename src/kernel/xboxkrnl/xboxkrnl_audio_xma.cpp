@@ -43,7 +43,7 @@ kernel::XMADecoder* GetXMADecoder(TitleRuntime& runtime) {
 
 u32 XMACreateContext_entry(MappedU32 context_out_ptr) {
   REXKRNL_DEV("XMACreateContext called!");
-  auto* xma_decoder = GetXMADecoder(kernel::GetCurrent());
+  auto* xma_decoder = GetXMADecoder(kernel::GetCurrentRuntime());
   if (!xma_decoder) {
     return X_STATUS_NO_MEMORY;
   }
@@ -56,7 +56,7 @@ u32 XMACreateContext_entry(MappedU32 context_out_ptr) {
 }
 
 u32 XMAReleaseContext_entry(MappedVoid context_ptr) {
-  auto* xma_decoder = GetXMADecoder(kernel::GetCurrent());
+  auto* xma_decoder = GetXMADecoder(kernel::GetCurrentRuntime());
   if (!xma_decoder) {
     return 0;
   }
@@ -124,7 +124,8 @@ u32 XMAInitializeContext_entry(MappedVoid context_ptr, GuestPtrT<XMA_CONTEXT_INI
   }
 
   // The clear runs first to keep the input read offset the title passes.
-  StoreXMAContextIndexedRegister(kernel::GetCurrent(), 0x1A80, context_ptr.GetGuestAddress());
+  StoreXMAContextIndexedRegister(kernel::GetCurrentRuntime(), 0x1A80,
+                                 context_ptr.GetGuestAddress());
 
   std::memset(context_ptr, 0, sizeof(XMA_CONTEXT_DATA));
 
@@ -271,14 +272,16 @@ u32 XMAGetPacketMetadata_entry(MappedVoid context_ptr) {
 }
 
 u32 XMAEnableContext_entry(MappedVoid context_ptr) {
-  StoreXMAContextIndexedRegister(kernel::GetCurrent(), 0x1940, context_ptr.GetGuestAddress());
+  StoreXMAContextIndexedRegister(kernel::GetCurrentRuntime(), 0x1940,
+                                 context_ptr.GetGuestAddress());
   return 0;
 }
 
 u32 XMADisableContext_entry(MappedVoid context_ptr, u32 wait) {
   X_HRESULT result = X_E_SUCCESS;
-  StoreXMAContextIndexedRegister(kernel::GetCurrent(), 0x1A40, context_ptr.GetGuestAddress());
-  auto* xma_decoder = GetXMADecoder(kernel::GetCurrent());
+  StoreXMAContextIndexedRegister(kernel::GetCurrentRuntime(), 0x1A40,
+                                 context_ptr.GetGuestAddress());
+  auto* xma_decoder = GetXMADecoder(kernel::GetCurrentRuntime());
   if (xma_decoder && !xma_decoder->BlockOnContext(context_ptr.GetGuestAddress(), !wait)) {
     result = X_E_FALSE;
   }

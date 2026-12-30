@@ -1084,7 +1084,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
   REX_ASSERT(paint_context_.swapchain_extent.width != 0);
   REX_ASSERT(paint_context_.swapchain_extent.height != 0);
 
-  bool swapchain_image_clear_needed = true;
+  bool swapchain_image_clear_required = true;
   VkClearAttachment swapchain_image_clear_attachment;
   swapchain_image_clear_attachment.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
   swapchain_image_clear_attachment.colorAttachment = 0;
@@ -1107,7 +1107,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
   if (paint_context_.swapchain_render_pass_clear_load_op) {
     swapchain_render_pass_begin_info.clearValueCount = 1;
     swapchain_render_pass_begin_info.pClearValues = &swapchain_image_clear_attachment.clearValue;
-    swapchain_image_clear_needed = false;
+    swapchain_image_clear_required = false;
   }
 
   bool swapchain_image_pass_begun = false;
@@ -1294,7 +1294,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
 
         dfn.vkCmdDraw(draw_command_buffer, 4, 1, 0, 0);
 
-        if (swapchain_image_clear_needed && guest_output_flow.letterbox_clear_rectangle_count) {
+        if (swapchain_image_clear_required && guest_output_flow.letterbox_clear_rectangle_count) {
           VkClearRect letterbox_clear_vulkan_rectangles[GuestOutputPaintFlow::kMaxClearRectangles];
           for (size_t i = 0; i < guest_output_flow.letterbox_clear_rectangle_count; ++i) {
             VkClearRect& letterbox_clear_vulkan_rectangle = letterbox_clear_vulkan_rectangles[i];
@@ -1314,7 +1314,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
               static_cast<u32>(guest_output_flow.letterbox_clear_rectangle_count),
               letterbox_clear_vulkan_rectangles);
         }
-        swapchain_image_clear_needed = false;
+        swapchain_image_clear_required = false;
       }
     }
   }
@@ -1337,7 +1337,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
     dfn.vkCmdBeginRenderPass(draw_command_buffer, &swapchain_render_pass_begin_info,
                              VK_SUBPASS_CONTENTS_INLINE);
   }
-  if (swapchain_image_clear_needed) {
+  if (swapchain_image_clear_required) {
     VkClearRect swapchain_image_clear_rectangle;
     swapchain_image_clear_rectangle.rect.offset.x = 0;
     swapchain_image_clear_rectangle.rect.offset.y = 0;
@@ -1346,7 +1346,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
     swapchain_image_clear_rectangle.layerCount = 1;
     dfn.vkCmdClearAttachments(draw_command_buffer, 1, &swapchain_image_clear_attachment, 1,
                               &swapchain_image_clear_rectangle);
-    swapchain_image_clear_needed = false;
+    swapchain_image_clear_required = false;
   }
 
   if (execute_ui_drawers) {

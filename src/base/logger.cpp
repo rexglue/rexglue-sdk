@@ -135,7 +135,7 @@ class LetterFlag final : public spdlog::custom_flag_formatter {
  public:
   void format(const spdlog::details::log_msg& message, const std::tm&,
               spdlog::memory_buf_t& out) override {
-    out.push_back(LevelLetter(LevelOf(message)));
+    out.push_back(GetLevelLetter(LevelOf(message)));
   }
 
   std::unique_ptr<custom_flag_formatter> clone() const override {
@@ -286,7 +286,7 @@ class SinkLogger final : public spdlog::logger {
   return Err<Level>(ErrorCategory::kConfig, std::format("unknown log level '{}'", text));
 }
 
-std::string_view LevelName(Level level) {
+std::string_view GetLevelName(Level level) {
   const auto index = static_cast<size_t>(std::to_underlying(level));
   return index < kLevelNames.size() ? kLevelNames[index] : kLevelNames.back();
 }
@@ -769,7 +769,7 @@ Result<void> Logger::State::OpenFile(const std::filesystem::path& log_root,
   if (const std::filesystem::path named(owner.file_name.Get()); named.is_absolute()) {
     config.path = named;
   }
-  config.folder_budget = static_cast<u64>(owner.folder_budget.Get());
+  config.max_old_log_bytes = static_cast<u64>(owner.max_old_log_bytes.Get());
   const std::chrono::seconds interval(owner.flush_interval.Get());
 
   std::string file_error;

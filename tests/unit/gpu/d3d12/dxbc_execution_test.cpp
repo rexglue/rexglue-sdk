@@ -80,8 +80,8 @@ using rex::xenos::TextureFetch;
 using rex::xenos::TextureFilter;
 namespace corpus = rex::test::ucode_corpus_detail;
 namespace ucode = rex::xenos::ucode;
-using Vector = ucode::AluVectorOpcode;
-using Scalar = ucode::AluScalarOpcode;
+using Vector = ucode::ALUVectorOpcode;
+using Scalar = ucode::ALUScalarOpcode;
 
 constexpr u32 kColor0 = std::to_underlying(ucode::ExportRegister::kPSColor0);
 constexpr f32 kInf = std::numeric_limits<f32>::infinity();
@@ -221,7 +221,7 @@ std::vector<WARPDraw> SpecialDraws(u32 count) {
 
 /** mad r0.xyz, r2.xyx, c1, c0, the coordinates from the pixel position, with steps of c1. */
 corpus::Instruction CoordinatesFromPosition() {
-  corpus::Instruction instruction = corpus::Alu(Vector::kMad, 0, false, 0b0111,
+  corpus::Instruction instruction = corpus::ALU(Vector::kMad, 0, false, 0b0111,
                                                 {kParamGenRegister, true}, {1, false}, {0, false});
   SetSwizzle(instruction, 1, 0b10'00'00);
   return instruction;
@@ -250,8 +250,8 @@ REX_TEST_CASE("DXBC muls_prev2 multiplies when the interpreter does", "[gpu]") {
       device,
       corpus::AssembleExecs(
           {LoadConstant(0, 0), LoadConstant(1, 1),
-           corpus::Alu(Vector::kMax, 3, false, 0, {0, true}, {0, true}, {1, true}, Scalar::kMaxs),
-           corpus::Alu(Vector::kMax, 3, false, 0, {0, true}, {0, true}, {0, true},
+           corpus::ALU(Vector::kMax, 3, false, 0, {0, true}, {0, true}, {1, true}, Scalar::kMaxs),
+           corpus::ALU(Vector::kMax, 3, false, 0, {0, true}, {0, true}, {0, true},
                        Scalar::kMulsPrev2, 3, 0b1111),
            corpus::Export(kColor0, 3)}),
       SpecialDraws(512));
@@ -262,7 +262,7 @@ REX_TEST_CASE("DXBC dst takes w of the second operand like the interpreter", "[g
   // dst r2, r0, r1.
   const std::vector<u32> words = corpus::AssembleExecs(
       {LoadConstant(0, 0), LoadConstant(1, 1),
-       corpus::Alu(Vector::kDst, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
+       corpus::ALU(Vector::kDst, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
        corpus::Export(kColor0, 2)});
   std::vector<WARPDraw> draws(1);
   draws[0].constants[0] = {1.0f, 2.0f, 3.0f, 4.0f};
@@ -300,7 +300,7 @@ REX_TEST_CASE("DXBC keeps the predicate of the vector operation as the console d
         Draw(device,
              corpus::AssembleExecs(
                  {LoadConstant(0, 0), LoadConstant(1, 1), LoadConstant(2, 2), LoadConstant(5, 3),
-                  corpus::Alu(static_cast<Vector>(opcodes.first), 3, false, 0b1111, {0, true},
+                  corpus::ALU(static_cast<Vector>(opcodes.first), 3, false, 0b1111, {0, true},
                               {1, true}, {2, true}, static_cast<Scalar>(opcodes.second), 4, 0b0001),
                   predicated, corpus::Export(kColor0, 5)}),
              draws);
@@ -317,9 +317,9 @@ REX_TEST_CASE("DXBC calls run the subroutine and return", "[gpu]") {
   constexpr u32 kReturn = std::to_underlying(ucode::ControlFlowOpcode::kReturn) << 12;
   constexpr u32 kUnconditional = 1 << 13;
   const corpus::Instruction add_c1 =
-      corpus::Alu(Vector::kAdd, 0, false, 0b1111, {0, true}, {1, false}, {0, true});
+      corpus::ALU(Vector::kAdd, 0, false, 0b1111, {0, true}, {1, false}, {0, true});
   const corpus::Instruction double_r0 =
-      corpus::Alu(Vector::kAdd, 0, false, 0b1111, {0, true}, {0, true}, {0, true});
+      corpus::ALU(Vector::kAdd, 0, false, 0b1111, {0, true}, {0, true}, {0, true});
   std::vector<WARPDraw> draws(1);
   draws[0].constants[0] = {1.0f, 2.0f, 3.0f, 4.0f};
   draws[0].constants[1] = {0.5f, 0.25f, -1.0f, 8.0f};
@@ -364,7 +364,7 @@ REX_TEST_CASE("DXBC calls nest up to 4 deep", "[gpu]") {
   corpus::WriteControlFlow(words, 5, 0, kReturn);
   const corpus::Instruction instructions[] = {
       LoadConstant(0, 0), corpus::Export(kColor0, 0),
-      corpus::Alu(Vector::kAdd, 0, false, 0b1111, {0, true}, {0, true}, {0, true})};
+      corpus::ALU(Vector::kAdd, 0, false, 0b1111, {0, true}, {0, true}, {0, true})};
   for (size_t i = 0; i < std::size(instructions); ++i) {
     std::copy(instructions[i].words.begin(), instructions[i].words.end(),
               words.begin() + static_cast<std::ptrdiff_t>(kPairs + i) * 3);
@@ -754,9 +754,9 @@ std::vector<rex::u8> TranslateVertexShader(
 void AppendQuadratic(std::vector<corpus::Instruction>& instructions, u32 dest, u32 x, u32 x_squared,
                      u32 first_constant) {
   instructions.push_back(LoadConstant(dest, first_constant));
-  instructions.push_back(corpus::Alu(Vector::kMad, dest, false, 0b1111, {x, true},
+  instructions.push_back(corpus::ALU(Vector::kMad, dest, false, 0b1111, {x, true},
                                      {first_constant + 1, false}, {dest, true}));
-  instructions.push_back(corpus::Alu(Vector::kMad, dest, false, 0b1111, {x_squared, true},
+  instructions.push_back(corpus::ALU(Vector::kMad, dest, false, 0b1111, {x_squared, true},
                                      {first_constant + 2, false}, {dest, true}));
 }
 
@@ -784,11 +784,11 @@ std::vector<Float4> RunInVertexShader(WARPDevice& device, std::span<const corpus
                                       const rex::gpu::DXBCOptions& translator_options) {
   // r3 = r2.xxxx, r4 its square and the position from them.
   corpus::Instruction splat =
-      corpus::Alu(Vector::kMax, 3, false, 0b1111, {2, true}, {2, true}, {0, true});
+      corpus::ALU(Vector::kMax, 3, false, 0b1111, {2, true}, {2, true}, {0, true});
   SetSwizzle(splat, 1, 0b01'10'11'00);
   SetSwizzle(splat, 2, 0b01'10'11'00);
   std::vector<corpus::Instruction> instructions = {
-      splat, corpus::Alu(Vector::kMul, 4, false, 0b1111, {3, true}, {3, true}, {0, true})};
+      splat, corpus::ALU(Vector::kMul, 4, false, 0b1111, {3, true}, {3, true}, {0, true})};
   AppendQuadratic(instructions, 5, 3, 4, 0);
   instructions.insert(instructions.end(), body.begin(), body.end());
   instructions.push_back(corpus::Export(kVSPosition, 5));
@@ -823,11 +823,11 @@ REX_TEST_CASE("DXBC writes the vertex index before the base offset to r2.x", "[g
   // r3 = r<n>.xxxx, r4 its square, the position from r2.x, the interpolator from r0.x or r2.x.
   const auto build = [](u32 interpolator_temp) {
     corpus::Instruction splat =
-        corpus::Alu(Vector::kMax, 3, false, 0b1111, {2, true}, {2, true}, {0, true});
+        corpus::ALU(Vector::kMax, 3, false, 0b1111, {2, true}, {2, true}, {0, true});
     SetSwizzle(splat, 1, 0b01'10'11'00);
     SetSwizzle(splat, 2, 0b01'10'11'00);
     std::vector<corpus::Instruction> instructions = {
-        splat, corpus::Alu(Vector::kMul, 4, false, 0b1111, {3, true}, {3, true}, {0, true})};
+        splat, corpus::ALU(Vector::kMul, 4, false, 0b1111, {3, true}, {3, true}, {0, true})};
     AppendQuadratic(instructions, 5, 3, 4, 0);
     instructions.push_back(corpus::Export(kVSPosition, 5));
     instructions.push_back(corpus::Export(kVSInterpolator0, interpolator_temp));
@@ -868,7 +868,7 @@ REX_TEST_CASE("DXBC rounds estimates to fewer mantissa bits with exact math only
         Scalar::kRsqc, Scalar::kRsqf, Scalar::kRsq, Scalar::kSqrt}) {
     CAPTURE(std::to_underlying(opcode));
     // r6 = the estimate of c3.
-    const corpus::Instruction body[] = {corpus::Alu(Vector::kMax, 6, false, 0, {0, true}, {0, true},
+    const corpus::Instruction body[] = {corpus::ALU(Vector::kMax, 6, false, 0, {0, true}, {0, true},
                                                     {3, false}, opcode, 6, 0b1111)};
     const auto run = [&](rex::gpu::MathAccuracy vertex_math) {
       rex::gpu::DXBCOptions translator_options = rex::test::ConsoleDXBCOptions();
@@ -897,11 +897,11 @@ REX_TEST_CASE("DXBC normalizes a zero vector to zeros with fast math", "[gpu]") 
   REQUIRE_WARP(device);
   // r7 = dp3 of c3 with itself, r8 = its rsq, r6 = c3 * r8.x.
   corpus::Instruction scale =
-      corpus::Alu(Vector::kMul, 6, false, 0b1111, {3, false}, {8, true}, {0, true});
+      corpus::ALU(Vector::kMul, 6, false, 0b1111, {3, false}, {8, true}, {0, true});
   SetSwizzle(scale, 2, 0b01'10'11'00);
   const corpus::Instruction body[] = {
-      corpus::Alu(Vector::kDp3, 7, false, 0b1111, {3, false}, {3, false}, {0, true}),
-      corpus::Alu(Vector::kMax, 8, false, 0, {0, true}, {0, true}, {7, true}, Scalar::kRsq, 8,
+      corpus::ALU(Vector::kDp3, 7, false, 0b1111, {3, false}, {3, false}, {0, true}),
+      corpus::ALU(Vector::kMax, 8, false, 0, {0, true}, {0, true}, {7, true}, Scalar::kRsq, 8,
                   0b1111),
       scale};
   std::vector<WARPDraw> draws(3);
@@ -963,7 +963,7 @@ std::vector<u32> RunPixelOp(WARPDevice& device, const corpus::Instruction& opera
 REX_TEST_CASE("DXBC pixel math gives 0 times infinity +0 in both modes", "[gpu]") {
   REQUIRE_WARP(device);
   const corpus::Instruction mul =
-      corpus::Alu(Vector::kMul, 2, false, 0b1111, {0, true}, {1, true}, {0, true});
+      corpus::ALU(Vector::kMul, 2, false, 0b1111, {0, true}, {1, true}, {0, true});
   std::vector<WARPDraw> draws(2);
   draws[0].constants[0].fill(0.0f);
   draws[0].constants[1].fill(kInf);
@@ -986,7 +986,7 @@ REX_TEST_CASE("DXBC fast max and min give the operand that is not a NaN", "[gpu]
   for (const Vector opcode : {Vector::kMax, Vector::kMin}) {
     CAPTURE(std::to_underlying(opcode));
     const corpus::Instruction vector =
-        corpus::Alu(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true});
+        corpus::ALU(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true});
     const std::vector<u32> bits = RunPixelOp(device, vector, draws, rex::gpu::MathAccuracy::kFast);
     CHECK(bits[0] == std::bit_cast<u32>(1.0f));
     CHECK(bits[1] == std::bit_cast<u32>(1.0f));
@@ -2344,11 +2344,11 @@ REX_TEST_CASE("DXBC interpolates in screen space without perspective correction"
   REQUIRE_WARP(device);
   constexpr u32 kSize = 16;
   corpus::Instruction splat =
-      corpus::Alu(Vector::kMax, 3, false, 0b1111, {0, true}, {0, true}, {0, true});
+      corpus::ALU(Vector::kMax, 3, false, 0b1111, {0, true}, {0, true}, {0, true});
   SetSwizzle(splat, 1, 0b01'10'11'00);
   SetSwizzle(splat, 2, 0b01'10'11'00);
   std::vector<corpus::Instruction> instructions = {
-      splat, corpus::Alu(Vector::kMul, 4, false, 0b1111, {3, true}, {3, true}, {0, true})};
+      splat, corpus::ALU(Vector::kMul, 4, false, 0b1111, {3, true}, {3, true}, {0, true})};
   AppendQuadratic(instructions, 5, 3, 4, 0);
   AppendQuadratic(instructions, 6, 3, 4, 3);
   instructions.push_back(corpus::Export(kVSPosition, 5));
@@ -2584,7 +2584,7 @@ REX_TEST_CASE("DXBC ROV output wraps around the end of the EDRAM", "[gpu]") {
   };
   XenosOwner settings;
   const std::vector<u32> words = corpus::AssembleExecs(
-      {corpus::Alu(ucode::AluVectorOpcode::kMax, 0, false, 0b1111, {0, false}, {0, false},
+      {corpus::ALU(ucode::ALUVectorOpcode::kMax, 0, false, 0b1111, {0, false}, {0, false},
                    {0, true}),
        corpus::Export(std::to_underlying(ucode::ExportRegister::kPSColor0), 0)});
   rex::test::PreparedDXBC prepared(words, rex::xenos::ShaderType::kPixel, true, settings,
@@ -2759,7 +2759,7 @@ struct ExportCase {
 /** A pixel shader with the exports after mad eA, c0, c0, c1. */
 std::vector<u32> ExportUcode(const std::vector<corpus::Instruction>& exports) {
   std::vector<corpus::Instruction> instructions = {
-      corpus::Alu(Vector::kMad, kExportAddress, true, 0b1111, {kZeroConstant, false},
+      corpus::ALU(Vector::kMad, kExportAddress, true, 0b1111, {kZeroConstant, false},
                   {kZeroConstant, false}, {kStreamConstant, false})};
   instructions.insert(instructions.end(), exports.begin(), exports.end());
   instructions.push_back(corpus::Export(kColor0, 0));
@@ -2769,7 +2769,7 @@ std::vector<u32> ExportUcode(const std::vector<corpus::Instruction>& exports) {
 /** max eM0 with the vector mask, from a constant of the ExportCase. */
 corpus::Instruction ExportConstant(u32 constant, u32 vector_mask) {
   const corpus::Source source = {kFirstExportConstant + constant, false};
-  return corpus::Alu(Vector::kMax, kExportData0, true, vector_mask, source, source, {0, true});
+  return corpus::ALU(Vector::kMax, kExportData0, true, vector_mask, source, source, {0, true});
 }
 
 void CheckExports(WARPDevice& device, const std::vector<u32>& words,
@@ -3062,7 +3062,7 @@ REX_TEST_CASE("DXBC memory export fills the components that no write mask has", 
   check({ExportConstant(0, 0b0001), ExportConstant(1, 0b0110)}, {1.0f, 22.0f, 23.0f, 4.0f});
   // max eM0.x_z_ with maxs eM0._yz_ of w and x, and 1 in the component of both masks.
   const corpus::Source vector_source = {kFirstExportConstant, false};
-  check({corpus::Alu(Vector::kMax, kExportData0, true, 0b0101, vector_source, vector_source,
+  check({corpus::ALU(Vector::kMax, kExportData0, true, 0b0101, vector_source, vector_source,
                      {kFirstExportConstant + 1, false}, Scalar::kMaxs, 0, 0b0110)},
         {1.0f, 24.0f, 1.0f, 4.0f});
 }

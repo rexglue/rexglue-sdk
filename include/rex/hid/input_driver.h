@@ -22,7 +22,7 @@
 namespace rex::hid {
 
 /** The memory tag of input devices, named "HID". */
-inline constexpr memory::Tag kHID{6};
+inline constexpr memory::Tag kHIDMemoryTag{6};
 
 /**
  * A source of pads that reports devices and their raw state, with the guide button and no deadzone

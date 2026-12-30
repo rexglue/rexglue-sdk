@@ -38,12 +38,12 @@ constexpr u64 kScanPageSize = 4096;
 constexpr size_t kLineSize = 512;
 constexpr size_t kCodeTextSize = 192;
 constexpr size_t kModuleTextSize = 128;
-constexpr size_t kDescriberTextSize = 256;
+constexpr size_t kFormatterTextSize = 256;
 
 std::mutex g_install_mutex;
 CrashReporterOptions g_options;
 std::atomic<bool> g_installed{false};
-std::atomic<CrashAddressDescriber> g_describer{nullptr};
+std::atomic<CrashAddressFormatter> g_formatter{nullptr};
 std::atomic_flag g_reporting = ATOMIC_FLAG_INIT;
 thread_local bool t_reporting = false;
 thread_local bool t_reading_exception = false;
@@ -158,9 +158,9 @@ std::string TypeName(const std::type_info& type) {
 }
 
 void DescribeAddress(u64 address) {
-  if (const CrashAddressDescriber describer = g_describer.load(std::memory_order_acquire)) {
-    char text[kDescriberTextSize];
-    const u32 length = describer(address, text);
+  if (const CrashAddressFormatter formatter = g_formatter.load(std::memory_order_acquire)) {
+    char text[kFormatterTextSize];
+    const u32 length = formatter(address, text);
     if (length) {
       Line("{}", std::string_view(text, std::min<size_t>(length, sizeof(text))));
     }
@@ -266,7 +266,7 @@ void EndReport() {
   std::fflush(stdout);
   std::fflush(stderr);
   if (g_options.show_dialog) {
-    ShowMessageBox(MessageType::kError,
+    ShowMessageBox(MessageBoxType::kError,
                    std::format("{} crashed. The log file has the details.", g_options.app_name));
   }
 }
@@ -304,8 +304,8 @@ void UninstallCrashReporter() {
   g_installed.store(false, std::memory_order_release);
 }
 
-void SetCrashAddressDescriber(CrashAddressDescriber describer) {
-  g_describer.store(describer, std::memory_order_release);
+void SetCrashAddressFormatter(CrashAddressFormatter formatter) {
+  g_formatter.store(formatter, std::memory_order_release);
 }
 
 }  // namespace rex::platform

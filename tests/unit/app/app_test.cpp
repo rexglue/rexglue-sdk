@@ -95,7 +95,7 @@ class TestApp : public rex::test::ObjectApp<rex::app::App> {
     g_events.push_back("app:configure");
     (void)settings;
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder.path.string()));
-    REX_TRY_VOID(single_instance.SetText(rex::SettingLayer::kTitle, lock_name));
+    REX_TRY_VOID(instance_lock.SetText(rex::SettingLayer::kTitle, lock_name));
     if (fail_configure) {
       return rex::Err<void>(rex::ErrorCategory::kConfig, "configure failed");
     }
@@ -172,7 +172,7 @@ class OrderProvider final : public rex::Module, public IOrderService {
 class EarlyFailApp : public TestApp {
  public:
   [[nodiscard]] rex::Result<void> FailBeforeInit() {
-    return Fail("paths", rex::Error(rex::ErrorCategory::kConfig, "no user folder"));
+    return ReportStepFailure("paths", rex::Error(rex::ErrorCategory::kConfig, "no user folder"));
   }
 };
 
@@ -185,9 +185,9 @@ class ActionApp : public TestApp {
  protected:
   std::span<const rex::CLIAction> GetActions() const override { return kActions; }
 
-  [[nodiscard]] rex::Result<void> OnAction(const rex::CLIActionHit& hit) override {
-    g_events.push_back("app:action:" + std::string(hit.action.name));
-    actions_seen.push_back(std::string(hit.action.name) + "=" + hit.option.value.value_or(""));
+  [[nodiscard]] rex::Result<void> OnAction(const rex::CLIActionMatch& match) override {
+    g_events.push_back("app:action:" + std::string(match.action.name));
+    actions_seen.push_back(std::string(match.action.name) + "=" + match.option.value.value_or(""));
     if (fail_action) {
       return rex::Err<void>(rex::ErrorCategory::kConfig, "action failed");
     }
@@ -195,7 +195,7 @@ class ActionApp : public TestApp {
   }
 
   [[nodiscard]] rex::Result<void> OnInit() override {
-    config_value_at_init = REX_SETTINGS().Find("clock.no_scaling").value()->GetText();
+    config_value_at_init = REX_SETTINGS().Find("clock.time_scaling").value()->GetText();
     return TestApp::OnInit();
   }
 
@@ -237,8 +237,8 @@ class RestartApp final : public ActionApp {
     return rex::Ok();
   }
 
-  [[nodiscard]] rex::Result<void> OnAction(const rex::CLIActionHit& hit) override {
-    REX_TRY_VOID(ActionApp::OnAction(hit));
+  [[nodiscard]] rex::Result<void> OnAction(const rex::CLIActionMatch& match) override {
+    REX_TRY_VOID(ActionApp::OnAction(match));
     Request(RequestIn::kAction);
     return rex::Ok();
   }
@@ -485,21 +485,21 @@ REX_TEST_CASE_METHOD(Fixture, "An app can defer its action past the config file 
   const auto config_path = folder.path / "app.toml";
   {
     std::ofstream out(config_path, std::ios::binary);
-    out << "[clock]\nno_scaling = true\n";
+    out << "[clock]\ntime_scaling = false\n";
   }
   ActionApp app;
   const std::string config_arg = "--config_file=" + config_path.string();
   REQUIRE(app.Init(Args({"--repair", config_arg})));
   REQUIRE(app.actions_seen == std::vector<std::string>{"repair="});
-  REQUIRE(app.config_value_at_init == "true");
+  REQUIRE(app.config_value_at_init == "false");
   app.Shutdown();
 }
 
 REX_TEST_CASE_METHOD(Fixture, "args returns the positionals", "[app][app]") {
   TestApp app;
   REQUIRE(app.Init(Args({"pos", "--ui.fullscreen=false"})));
-  REQUIRE(app.GetArgs().size() == 1);
-  REQUIRE(app.GetArgs()[0] == "pos");
+  REQUIRE(app.GetPositionalArgs().size() == 1);
+  REQUIRE(app.GetPositionalArgs()[0] == "pos");
   app.Shutdown();
 }
 
@@ -514,7 +514,7 @@ REX_TEST_CASE_METHOD(Fixture, "RequestShutdown from another thread sets the exit
 }
 
 REX_TEST_CASE_METHOD(Fixture,
-                     "single_instance held elsewhere fails Init before the providers connect",
+                     "instance_lock held elsewhere fails Init before the providers connect",
                      "[app][app]") {
   auto held = rex::platform::InstanceLock::Acquire("rex-app-test");
   REQUIRE(held);
@@ -525,22 +525,22 @@ REX_TEST_CASE_METHOD(Fixture,
   REQUIRE(g_events == std::vector<std::string>{"app:configure"});
 }
 
-REX_TEST_CASE_METHOD(Fixture, "single_instance from the config file holds the lock", "[app][app]") {
+REX_TEST_CASE_METHOD(Fixture, "instance_lock from the config file holds the lock", "[app][app]") {
   auto held = rex::platform::InstanceLock::Acquire("rex-app-test-file");
   REQUIRE(held);
   TestApp app;
   {
     std::ofstream out(app.folder.path / "app_test.toml");
-    out << "[app]\nsingle_instance = \"rex-app-test-file\"\n";
+    out << "[app]\ninstance_lock = \"rex-app-test-file\"\n";
   }
   REQUIRE_FALSE(app.Init(Args()));
   REQUIRE(app.Shutdown() == 75);
 }
 
-REX_TEST_CASE_METHOD(Fixture, "single_instance from the environment holds the lock", "[app][app]") {
-  REQUIRE(rex::platform::SetEnvironmentValue("REX_APP_SINGLE_INSTANCE", "rex-app-test-env"));
+REX_TEST_CASE_METHOD(Fixture, "instance_lock from the environment holds the lock", "[app][app]") {
+  REQUIRE(rex::platform::SetEnvironmentValue("REX_APP_INSTANCE_LOCK", "rex-app-test-env"));
   const rex::ScopeGuard clear(
-      [] { (void)rex::platform::UnsetEnvironmentValue("REX_APP_SINGLE_INSTANCE"); });
+      [] { (void)rex::platform::UnsetEnvironmentValue("REX_APP_INSTANCE_LOCK"); });
   auto held = rex::platform::InstanceLock::Acquire("rex-app-test-env");
   REQUIRE(held);
   TestApp app;
@@ -548,7 +548,7 @@ REX_TEST_CASE_METHOD(Fixture, "single_instance from the environment holds the lo
   REQUIRE(app.Shutdown() == 75);
 }
 
-REX_TEST_CASE_METHOD(Fixture, "A single_instance lock that cannot be taken ends with 1",
+REX_TEST_CASE_METHOD(Fixture, "An instance_lock lock that cannot be taken ends with 1",
                      "[app][app]") {
   TestApp app;
 #if defined(_WIN32)
@@ -1071,7 +1071,9 @@ class OrderAudio final : public rex::Module, public rex::apu::IAudioDriver {
     return {};
   }
   void Shutdown() override { g_events.emplace_back("shutdown audio"); }
-  rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFill) override { return wanted; }
+  rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFillCallback) override {
+    return wanted;
+  }
   void CloseDevice() override {}
   bool IsDeviceLost() const override { return false; }
 };
@@ -1373,7 +1375,7 @@ class ReloadApp : public TestApp {
     return list;
   }
 
-  [[nodiscard]] rex::Result<rex::i32> OnToolAction(const rex::CLIActionHit&) override {
+  [[nodiscard]] rex::Result<rex::i32> OnToolAction(const rex::CLIActionMatch&) override {
     rex::app::RequestReload();
     return 0;
   }
@@ -1430,7 +1432,7 @@ std::vector<std::filesystem::path> LogFilesOf(const std::filesystem::path& root)
 
 class GetterApp final : public TestApp {
  public:
-  using App::FindControlFactory;
+  using App::FindPrivateInterfaceFactory;
   using App::FindUI;
 };
 
@@ -1464,10 +1466,10 @@ REX_TEST_CASE_METHOD(ReloadFixture, "the App Find getters return null after Shut
   GetterApp app;
   REQUIRE(app.Init(Args()));
   CHECK(app.FindUI() != nullptr);
-  CHECK(app.FindControlFactory() != nullptr);
+  CHECK(app.FindPrivateInterfaceFactory() != nullptr);
   app.Shutdown();
   CHECK(app.FindUI() == nullptr);
-  CHECK(app.FindControlFactory() == nullptr);
+  CHECK(app.FindPrivateInterfaceFactory() == nullptr);
 }
 
 REX_TEST_CASE_METHOD(ReloadFixture, "a reload keeps the log file", "[app][app]") {

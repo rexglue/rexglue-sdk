@@ -58,9 +58,9 @@ using rex::xenos::DataDimension;
 using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderContainerType;
 using rex::xenos::ShaderUsage;
-using rex::xenos::ucode::AluScalarOpcode;
-using rex::xenos::ucode::AluVectorOpcode;
-using shader_test::Alu;
+using rex::xenos::ucode::ALUScalarOpcode;
+using rex::xenos::ucode::ALUVectorOpcode;
+using shader_test::ALU;
 using shader_test::Exec;
 using shader_test::Program;
 using shader_test::Sequence;
@@ -1129,7 +1129,7 @@ Program MakeFetchProgram(std::span<const std::array<u32, 3>> instructions) {
   program.Add(Exec(first, 3, Sequence({true, true, true})));
   for (u32 i = 0; i < instructions.size(); ++i) {
     first = program.AddBody(rex::test::ToRegister(
-        rex::test::MakeConstantScalar(AluScalarOpcode::kSetpEq, 4 + i / 4, i % 4, i % 4), 5));
+        rex::test::MakeConstantScalar(ALUScalarOpcode::kSetpEq, 4 + i / 4, i % 4, i % 4), 5));
     program.AddBody(instructions[i]);
     program.Add(Exec(first, 2, Sequence({false, true})));
   }
@@ -2166,11 +2166,11 @@ void main(uint id : SV_VertexID, out float4 oPos : SV_Position, out float4 oTexC
   TexFetchFields register_fetch;
   register_fetch.destination = 2;
   register_fetch.register_gradients = true;
-  Alu set_predicate;
-  set_predicate.scalar_opcode = AluScalarOpcode::kSetpGt;
+  ALU set_predicate;
+  set_predicate.scalar_opcode = ALUScalarOpcode::kSetpGt;
   set_predicate.src3_register = 0;
   set_predicate.src3_swizzle =
-      shader_test::AluSwizzle(shader_test::kZ, shader_test::kY, shader_test::kZ, shader_test::kZ);
+      shader_test::ALUSwizzle(shader_test::kZ, shader_test::kY, shader_test::kZ, shader_test::kZ);
   TexFetchFields fetch;
   fetch.destination = 3;
   fetch.predicated = true;
@@ -2180,13 +2180,13 @@ void main(uint id : SV_VertexID, out float4 oPos : SV_Position, out float4 oTexC
   TexFetchFields level;
   level.opcode = static_cast<u32>(FetchOpcode::kGetTextureComputedLOD);
   level.destination = 4;
-  Alu compare = rex::test::MakeMove(0, true, 2, true, 0b0011);
-  compare.vector_opcode = AluVectorOpcode::kSeq;
+  ALU compare = rex::test::MakeMove(0, true, 2, true, 0b0011);
+  compare.vector_opcode = ALUVectorOpcode::kSeq;
   compare.src2_register = 3;
-  Alu move = rex::test::MakeMove(0, true, 3, true, 0b0100);
-  Alu move_level = rex::test::MakeMove(0, true, 4, true, 0b1000);
+  ALU move = rex::test::MakeMove(0, true, 3, true, 0b0100);
+  ALU move_level = rex::test::MakeMove(0, true, 4, true, 0b1000);
   move_level.src1_swizzle =
-      shader_test::AluSwizzle(shader_test::kX, shader_test::kX, shader_test::kX, shader_test::kX);
+      shader_test::ALUSwizzle(shader_test::kX, shader_test::kX, shader_test::kX, shader_test::kX);
   move_level.src2_swizzle = move_level.src1_swizzle;
   Program program;
   program.Add(Exec(0, 4, Sequence({true, true, true, true})));
@@ -2305,11 +2305,11 @@ void main(uint id : SV_VertexID, out float4 oPos : SV_Position, out float4 oTexC
   draw.shared_constants = shared.GetBytes();
 
   const auto render = [&](const TexFetchFields* fetch) {
-    Alu set_predicate;
-    set_predicate.scalar_opcode = AluScalarOpcode::kSetpGt;
+    ALU set_predicate;
+    set_predicate.scalar_opcode = ALUScalarOpcode::kSetpGt;
     set_predicate.src3_register = 0;
     set_predicate.src3_swizzle =
-        shader_test::AluSwizzle(shader_test::kZ, shader_test::kY, shader_test::kZ, shader_test::kW);
+        shader_test::ALUSwizzle(shader_test::kZ, shader_test::kY, shader_test::kZ, shader_test::kW);
     Program program;
     program.Add(Exec(0, fetch ? 4 : 3, Sequence({false, false, fetch != nullptr, false}), true));
     program.AddBody(set_predicate);

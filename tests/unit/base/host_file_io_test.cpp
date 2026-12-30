@@ -56,14 +56,14 @@ REX_TEST_CASE_METHOD(HostFileFixture, "GetHostFileInfo returns the name and size
   REQUIRE(info);
   CHECK(info->name == "data.bin");
   CHECK(info->size == GetBytes().size());
-  CHECK_FALSE(info->directory);
+  CHECK_FALSE(info->is_directory);
 }
 
 REX_TEST_CASE_METHOD(HostFileFixture, "GetHostFileInfo reports a folder with a size of 0",
                      "[base][file]") {
   auto info = rex::platform::GetHostFileInfo(folder.path);
   REQUIRE(info);
-  CHECK(info->directory);
+  CHECK(info->is_directory);
   CHECK(info->size == 0);
 }
 
@@ -182,7 +182,8 @@ REX_TEST_CASE_METHOD(HostFileFixture, "ResolveEntryCase names the entry the fold
   for (const char* name : {"SAVE1", "Save1", "save1"}) {
     const auto resolved = rex::platform::ResolveEntryCase(folder.path, name);
     CHECK(std::filesystem::exists(resolved));
-    CHECK(rex::string::utf8_equal_case(rex::string::PathToUTF8(resolved.filename()), "Save1"));
+    CHECK(
+        rex::string::utf8_equal_ignore_case(rex::string::PathToUTF8(resolved.filename()), "Save1"));
   }
   CHECK(rex::platform::ResolveEntryCase(folder.path, "save2").filename() == "save2");
   CHECK(rex::platform::ResolveEntryCase(folder.path / "absent", "Anything").filename() ==

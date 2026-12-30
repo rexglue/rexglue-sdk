@@ -24,7 +24,7 @@ using rex::KeyModifiers;
 using rex::MouseButton;
 using rex::PadInput;
 using rex::VirtualKey;
-using rex::hid::KeyCaptureConfig;
+using rex::hid::BindingCaptureConfig;
 
 namespace {
 
@@ -70,7 +70,7 @@ constexpr std::chrono::steady_clock::time_point kStart{};
 
 }  // namespace
 
-REX_TEST_CASE("KeyCapture bindable keys ascend and each one has a name", "[hid][key_capture]") {
+REX_TEST_CASE("BindingCapture bindable keys ascend and each one has a name", "[hid][key_capture]") {
   const auto keys = rex::hid::GetBindableKeys();
   REQUIRE_FALSE(keys.empty());
   for (size_t i = 0; i < keys.size(); ++i) {
@@ -91,11 +91,11 @@ REX_TEST_CASE("KeyCapture bindable keys ascend and each one has a name", "[hid][
   CHECK(std::ranges::find(keys, VirtualKey::kDecimal) != keys.end());
 }
 
-REX_TEST_CASE("KeyCapture reports a key once it is released", "[hid][key_capture]") {
+REX_TEST_CASE("BindingCapture reports a key once it is released", "[hid][key_capture]") {
   RunUI([](UIApp& app) {
     rex::hid::IInputSystem& input = app.GetInput();
-    auto capture_owner = input.CreateKeyCapture(KeyCaptureConfig{});
-    rex::hid::IKeyCapture& capture = *capture_owner;
+    auto capture_owner = input.CreateBindingCapture(BindingCaptureConfig{});
+    rex::hid::IBindingCapture& capture = *capture_owner;
     CHECK_FALSE(capture.Poll(kStart));
     capture.Begin();
     CHECK_FALSE(capture.Poll(kStart));
@@ -118,13 +118,13 @@ REX_TEST_CASE("KeyCapture reports a key once it is released", "[hid][key_capture
   });
 }
 
-REX_TEST_CASE("KeyCapture ignores a key held at the start until it is pressed again",
+REX_TEST_CASE("BindingCapture ignores a key held at the start until it is pressed again",
               "[hid][key_capture]") {
   RunUI([](UIApp& app) {
     rex::hid::IInputSystem& input = app.GetInput();
     KeyDown(app, VirtualKey::kSpace);
-    auto capture_owner = input.CreateKeyCapture(KeyCaptureConfig{});
-    rex::hid::IKeyCapture& capture = *capture_owner;
+    auto capture_owner = input.CreateBindingCapture(BindingCaptureConfig{});
+    rex::hid::IBindingCapture& capture = *capture_owner;
     capture.Begin();
     CHECK_FALSE(capture.Poll(kStart));
     CHECK_FALSE(capture.IsPending());
@@ -140,11 +140,11 @@ REX_TEST_CASE("KeyCapture ignores a key held at the start until it is pressed ag
   });
 }
 
-REX_TEST_CASE("KeyCapture keeps the modifiers held at the press", "[hid][key_capture]") {
+REX_TEST_CASE("BindingCapture keeps the modifiers held at the press", "[hid][key_capture]") {
   RunUI([](UIApp& app) {
     rex::hid::IInputSystem& input = app.GetInput();
-    auto capture_owner = input.CreateKeyCapture(KeyCaptureConfig{});
-    rex::hid::IKeyCapture& capture = *capture_owner;
+    auto capture_owner = input.CreateBindingCapture(BindingCaptureConfig{});
+    rex::hid::IBindingCapture& capture = *capture_owner;
     capture.Begin();
     KeyDown(app, VirtualKey::kLShift);
     KeyDown(app, VirtualKey::kRControl);
@@ -161,11 +161,11 @@ REX_TEST_CASE("KeyCapture keeps the modifiers held at the press", "[hid][key_cap
   });
 }
 
-REX_TEST_CASE("KeyCapture reads mouse buttons as keys", "[hid][key_capture]") {
+REX_TEST_CASE("BindingCapture reads mouse buttons as keys", "[hid][key_capture]") {
   RunUI([](UIApp& app) {
     rex::hid::IInputSystem& input = app.GetInput();
-    auto capture_owner = input.CreateKeyCapture(KeyCaptureConfig{});
-    rex::hid::IKeyCapture& capture = *capture_owner;
+    auto capture_owner = input.CreateBindingCapture(BindingCaptureConfig{});
+    rex::hid::IBindingCapture& capture = *capture_owner;
     capture.Begin();
     ButtonDown(app, MouseButton::kRight);
     CHECK_FALSE(capture.Poll(kStart));
@@ -177,11 +177,11 @@ REX_TEST_CASE("KeyCapture reads mouse buttons as keys", "[hid][key_capture]") {
   });
 }
 
-REX_TEST_CASE("KeyCapture ignores a mouse button without a name", "[hid][key_capture]") {
+REX_TEST_CASE("BindingCapture ignores a mouse button without a name", "[hid][key_capture]") {
   RunUI([](UIApp& app) {
     rex::hid::IInputSystem& input = app.GetInput();
-    auto capture_owner = input.CreateKeyCapture(KeyCaptureConfig{});
-    rex::hid::IKeyCapture& capture = *capture_owner;
+    auto capture_owner = input.CreateBindingCapture(BindingCaptureConfig{});
+    rex::hid::IBindingCapture& capture = *capture_owner;
     capture.Begin();
     ButtonDown(app, MouseButton::kNone);
     ButtonUp(app, MouseButton::kNone);
@@ -189,11 +189,11 @@ REX_TEST_CASE("KeyCapture ignores a mouse button without a name", "[hid][key_cap
   });
 }
 
-REX_TEST_CASE("KeyCapture reads the extra mouse buttons as keys", "[hid][key_capture]") {
+REX_TEST_CASE("BindingCapture reads the extra mouse buttons as keys", "[hid][key_capture]") {
   RunUI([](UIApp& app) {
     rex::hid::IInputSystem& input = app.GetInput();
-    auto capture_owner = input.CreateKeyCapture(KeyCaptureConfig{});
-    rex::hid::IKeyCapture& capture = *capture_owner;
+    auto capture_owner = input.CreateBindingCapture(BindingCaptureConfig{});
+    rex::hid::IBindingCapture& capture = *capture_owner;
     capture.Begin();
     ButtonDown(app, MouseButton::kX1);
     CHECK_FALSE(capture.Poll(kStart));
@@ -212,13 +212,13 @@ REX_TEST_CASE("KeyCapture reads the extra mouse buttons as keys", "[hid][key_cap
   });
 }
 
-REX_TEST_CASE("KeyCapture reports a wheel step and ignores a wheel held at the start",
+REX_TEST_CASE("BindingCapture reports a wheel step and ignores a wheel held at the start",
               "[hid][key_capture]") {
   RunUI([](UIApp& app) {
     rex::hid::IInputSystem& input = app.GetInput();
     SetWheel(app, 3);
-    auto capture_owner = input.CreateKeyCapture(KeyCaptureConfig{});
-    rex::hid::IKeyCapture& capture = *capture_owner;
+    auto capture_owner = input.CreateBindingCapture(BindingCaptureConfig{});
+    rex::hid::IBindingCapture& capture = *capture_owner;
     capture.Begin();
     CHECK_FALSE(capture.Poll(kStart));
     SetWheel(app, 0);
@@ -227,20 +227,21 @@ REX_TEST_CASE("KeyCapture reports a wheel step and ignores a wheel held at the s
     const auto down = capture.Poll(kStart + 10ms);
     REQUIRE(down);
     CHECK(down->type == InputSourceType::kMouseWheel);
-    CHECK(down->sign == -1);
+    CHECK(down->wheel_direction == -1);
     capture.Begin();
     SetWheel(app, 1);
     const auto up = capture.Poll(kStart + 15ms);
     REQUIRE(up);
-    CHECK(up->sign == 1);
+    CHECK(up->wheel_direction == 1);
   });
 }
 
-REX_TEST_CASE("KeyCapture binds a tapped Escape and cancels on a held one", "[hid][key_capture]") {
+REX_TEST_CASE("BindingCapture binds a tapped Escape and cancels on a held one",
+              "[hid][key_capture]") {
   RunUI([](UIApp& app) {
     rex::hid::IInputSystem& input = app.GetInput();
-    auto capture_owner = input.CreateKeyCapture(KeyCaptureConfig{.cancel_hold = 800ms});
-    rex::hid::IKeyCapture& capture = *capture_owner;
+    auto capture_owner = input.CreateBindingCapture(BindingCaptureConfig{.cancel_hold = 800ms});
+    rex::hid::IBindingCapture& capture = *capture_owner;
     capture.Begin();
     KeyDown(app, VirtualKey::kEscape);
     CHECK_FALSE(capture.Poll(kStart));
@@ -262,11 +263,11 @@ REX_TEST_CASE("KeyCapture binds a tapped Escape and cancels on a held one", "[hi
   });
 }
 
-REX_TEST_CASE("KeyCapture reports a pad button on release", "[hid][key_capture]") {
+REX_TEST_CASE("BindingCapture reports a pad button on release", "[hid][key_capture]") {
   RunUI([](UIApp& app) {
     rex::hid::IInputSystem& input = app.GetInput();
-    auto capture_owner = input.CreateKeyCapture(KeyCaptureConfig{});
-    rex::hid::IKeyCapture& capture = *capture_owner;
+    auto capture_owner = input.CreateBindingCapture(BindingCaptureConfig{});
+    rex::hid::IBindingCapture& capture = *capture_owner;
     capture.Begin();
     capture.SetPadButtons(EnumSet<PadInput>{PadInput::kA});
     CHECK_FALSE(capture.Poll(kStart));
@@ -280,11 +281,11 @@ REX_TEST_CASE("KeyCapture reports a pad button on release", "[hid][key_capture]"
   });
 }
 
-REX_TEST_CASE("KeyCapture cancels when the pad cancel buttons are held", "[hid][key_capture]") {
+REX_TEST_CASE("BindingCapture cancels when the pad cancel buttons are held", "[hid][key_capture]") {
   RunUI([](UIApp& app) {
     rex::hid::IInputSystem& input = app.GetInput();
-    auto capture_owner = input.CreateKeyCapture(KeyCaptureConfig{});
-    rex::hid::IKeyCapture& capture = *capture_owner;
+    auto capture_owner = input.CreateBindingCapture(BindingCaptureConfig{});
+    rex::hid::IBindingCapture& capture = *capture_owner;
     capture.Begin();
     KeyDown(app, VirtualKey::kW);
     CHECK_FALSE(capture.Poll(kStart));
@@ -296,8 +297,9 @@ REX_TEST_CASE("KeyCapture cancels when the pad cancel buttons are held", "[hid][
     CHECK(capture.WasCanceled());
     CHECK_FALSE(capture.IsPending());
 
-    auto without_cancel_owner = input.CreateKeyCapture(KeyCaptureConfig{.pad_cancel_mask = {}});
-    rex::hid::IKeyCapture& without_cancel = *without_cancel_owner;
+    auto without_cancel_owner =
+        input.CreateBindingCapture(BindingCaptureConfig{.pad_cancel_mask = {}});
+    rex::hid::IBindingCapture& without_cancel = *without_cancel_owner;
     without_cancel.SetPadButtons(
         EnumSet<PadInput>{PadInput::kLeftTrigger, PadInput::kRightTrigger});
     without_cancel.Begin();

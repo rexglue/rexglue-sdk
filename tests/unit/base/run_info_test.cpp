@@ -64,7 +64,7 @@ struct RegisteredOwner {
 
 /** Closes the counters CSV when a test ends, so its folder can be removed. */
 struct CSVCloser {
-  ~CSVCloser() { rex::platform::SetCSVLogPath({}); }
+  ~CSVCloser() { rex::platform::OpenCSVLog({}); }
 };
 
 using InfoRows = std::vector<std::pair<std::string, std::string>>;
@@ -161,15 +161,15 @@ REX_TEST_CASE("The run info file lists a setting registered after the CSV opened
   const std::filesystem::path csv = folder.path / "counters.csv";
   CSVCloser closer;
   rex::platform::SetRunInfo("test_run_info_stale", "1");
-  rex::platform::SetCSVLogPath(csv);
+  rex::platform::OpenCSVLog(csv);
   RegisteredOwner registered;
   RunInfoOwner& owner = registered.owner;
   REQUIRE(owner.flag.SetText(rex::SettingLayer::kRuntime, "true"));
   REQUIRE(owner.text.SetText(rex::SettingLayer::kRuntime, "someone"));
   REQUIRE(owner.folder.SetText(rex::SettingLayer::kRuntime, "C:/Users/someone/run"));
   rex::platform::SetRunInfo("test_run_info_key", "first");
-  rex::platform::ResetFrameCounters();
-  rex::platform::WriteCSVFrame();
+  rex::platform::SnapshotFrameCounters();
+  rex::platform::WriteCSVLogRow();
 
   const std::filesystem::path info = folder.path / "counters.csv.info";
   REQUIRE(std::filesystem::exists(info));
@@ -181,7 +181,7 @@ REX_TEST_CASE("The run info file lists a setting registered after the CSV opened
   REQUIRE(owner.flag.Reset());
   rex::platform::SetRunInfo("test_run_info_late", "1");
   rex::platform::SetRunInfo("test_run_info_key", "a,b\"c\nd");
-  rex::platform::SetCSVLogPath({});
+  rex::platform::OpenCSVLog({});
 
   const std::string text = ReadFile(info);
   const InfoRows rows = ParseRunInfo(text);

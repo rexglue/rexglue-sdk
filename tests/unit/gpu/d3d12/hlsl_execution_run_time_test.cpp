@@ -50,9 +50,9 @@ using rex::test::OpInputs;
 using rex::test::RunDXBCPixel;
 using rex::test::ToExportComponent;
 using rex::test::ToRegister;
-using shader_test::Alu;
-using shader_test::AluScalarOpcode;
-using shader_test::AluVectorOpcode;
+using shader_test::ALU;
+using shader_test::ALUScalarOpcode;
+using shader_test::ALUVectorOpcode;
 using shader_test::kW;
 using shader_test::kX;
 using shader_test::Program;
@@ -181,12 +181,12 @@ void CompareProgram(HLSLStageRunner& runner, const Program& program,
 }
 
 struct VectorCase {
-  AluVectorOpcode opcode;
+  ALUVectorOpcode opcode;
   const char* name;
 };
 
 struct ScalarCase {
-  AluScalarOpcode opcode;
+  ALUScalarOpcode opcode;
   const char* name;
 };
 
@@ -195,7 +195,7 @@ void CompareVectorOps(HLSLStageRunner& runner, std::span<const OpInputs> records
                       std::span<const VectorCase> cases, RunTimeComparison& comparison) {
   const std::vector<HLSLStageDraw> draws = MakeOpDraws(OpForm::kVector, records);
   for (const VectorCase& test : cases) {
-    const Alu instructions[] = {MakeConstantVector(test.opcode)};
+    const ALU instructions[] = {MakeConstantVector(test.opcode)};
     CompareProgram(runner, MakeProgram(instructions), draws, 0b1111, test.name, comparison);
   }
 }
@@ -205,7 +205,7 @@ void CompareScalarOps(HLSLStageRunner& runner, std::span<const OpInputs> records
                       std::span<const ScalarCase> cases, RunTimeComparison& comparison) {
   const std::vector<HLSLStageDraw> draws = MakeOpDraws(OpForm::kScalarPrevious, records);
   for (const ScalarCase& test : cases) {
-    const Op op = {test.name, OpForm::kScalarPrevious, AluVectorOpcode::kMax, test.opcode};
+    const Op op = {test.name, OpForm::kScalarPrevious, ALUVectorOpcode::kMax, test.opcode};
     CompareProgram(runner, MakeOpProgram(op), draws, 0b1111, test.name, comparison);
   }
 }
@@ -216,9 +216,9 @@ void CompareConstantScalarOps(HLSLStageRunner& runner, std::span<const OpInputs>
   // The forms with a constant take a from c0 and b from r1, which holds c1.
   const std::vector<HLSLStageDraw> draws = MakeOpDraws(OpForm::kVector, records);
   for (const ScalarCase& test : cases) {
-    std::vector<Alu> instructions = {MakeMove(1, false, 1, false)};
+    std::vector<ALU> instructions = {MakeMove(1, false, 1, false)};
     for (u32 k = 0; k < kRecordsPerDraw; ++k) {
-      Alu alu;
+      ALU alu;
       alu.scalar_opcode = test.opcode;
       alu.src3_register = 0;
       alu.src3_temp = false;
@@ -242,23 +242,23 @@ REX_TEST_CASE("The fast vector sums and selects of an emitted pixel shader equal
   const std::vector<OpInputs> records = MakeValueRecords(kValues);
   // The kill operations are left out. A killed pixel has no color to compare.
   const VectorCase cases[] = {
-      {AluVectorOpcode::kAdd, "add"},
-      {AluVectorOpcode::kSeq, "seq"},
-      {AluVectorOpcode::kSgt, "sgt"},
-      {AluVectorOpcode::kSge, "sge"},
-      {AluVectorOpcode::kSne, "sne"},
-      {AluVectorOpcode::kFrc, "frc"},
-      {AluVectorOpcode::kTrunc, "trunc"},
-      {AluVectorOpcode::kFloor, "floor"},
-      {AluVectorOpcode::kCndEq, "cndeq"},
-      {AluVectorOpcode::kCndGe, "cndge"},
-      {AluVectorOpcode::kCndGt, "cndgt"},
-      {AluVectorOpcode::kCube, "cube"},
-      {AluVectorOpcode::kMax4, "max4"},
-      {AluVectorOpcode::kSetpEqPush, "setp_eq_push"},
-      {AluVectorOpcode::kSetpNePush, "setp_ne_push"},
-      {AluVectorOpcode::kSetpGtPush, "setp_gt_push"},
-      {AluVectorOpcode::kSetpGePush, "setp_ge_push"},
+      {ALUVectorOpcode::kAdd, "add"},
+      {ALUVectorOpcode::kSeq, "seq"},
+      {ALUVectorOpcode::kSgt, "sgt"},
+      {ALUVectorOpcode::kSge, "sge"},
+      {ALUVectorOpcode::kSne, "sne"},
+      {ALUVectorOpcode::kFrc, "frc"},
+      {ALUVectorOpcode::kTrunc, "trunc"},
+      {ALUVectorOpcode::kFloor, "floor"},
+      {ALUVectorOpcode::kCndEq, "cndeq"},
+      {ALUVectorOpcode::kCndGe, "cndge"},
+      {ALUVectorOpcode::kCndGt, "cndgt"},
+      {ALUVectorOpcode::kCube, "cube"},
+      {ALUVectorOpcode::kMax4, "max4"},
+      {ALUVectorOpcode::kSetpEqPush, "setp_eq_push"},
+      {ALUVectorOpcode::kSetpNePush, "setp_ne_push"},
+      {ALUVectorOpcode::kSetpGtPush, "setp_gt_push"},
+      {ALUVectorOpcode::kSetpGePush, "setp_ge_push"},
   };
   RunTimeComparison comparison;
   CompareVectorOps(runner, records, cases, comparison);
@@ -274,31 +274,31 @@ REX_TEST_CASE("The fast scalar sums and functions of an emitted pixel shader equ
   const std::vector<OpInputs> records = MakeValueRecords(kValues);
   // The kill operations are left out. A killed pixel has no color to compare.
   const ScalarCase cases[] = {
-      {AluScalarOpcode::kAdds, "adds"},
-      {AluScalarOpcode::kAddsPrev, "adds_prev"},
-      {AluScalarOpcode::kSeqs, "seqs"},
-      {AluScalarOpcode::kSgts, "sgts"},
-      {AluScalarOpcode::kSges, "sges"},
-      {AluScalarOpcode::kSnes, "snes"},
-      {AluScalarOpcode::kSubs, "subs"},
-      {AluScalarOpcode::kSubsPrev, "subs_prev"},
-      {AluScalarOpcode::kFrcs, "frcs"},
-      {AluScalarOpcode::kTruncs, "truncs"},
-      {AluScalarOpcode::kFloors, "floors"},
-      {AluScalarOpcode::kSin, "sin"},
-      {AluScalarOpcode::kCos, "cos"},
-      {AluScalarOpcode::kSetpEq, "setp_eq"},
-      {AluScalarOpcode::kSetpNe, "setp_ne"},
-      {AluScalarOpcode::kSetpGt, "setp_gt"},
-      {AluScalarOpcode::kSetpGe, "setp_ge"},
-      {AluScalarOpcode::kSetpInv, "setp_inv"},
-      {AluScalarOpcode::kSetpPop, "setp_pop"},
-      {AluScalarOpcode::kSetpClr, "setp_clr"},
-      {AluScalarOpcode::kSetpRstr, "setp_rstr"},
+      {ALUScalarOpcode::kAdds, "adds"},
+      {ALUScalarOpcode::kAddsPrev, "adds_prev"},
+      {ALUScalarOpcode::kSeqs, "seqs"},
+      {ALUScalarOpcode::kSgts, "sgts"},
+      {ALUScalarOpcode::kSges, "sges"},
+      {ALUScalarOpcode::kSnes, "snes"},
+      {ALUScalarOpcode::kSubs, "subs"},
+      {ALUScalarOpcode::kSubsPrev, "subs_prev"},
+      {ALUScalarOpcode::kFrcs, "frcs"},
+      {ALUScalarOpcode::kTruncs, "truncs"},
+      {ALUScalarOpcode::kFloors, "floors"},
+      {ALUScalarOpcode::kSin, "sin"},
+      {ALUScalarOpcode::kCos, "cos"},
+      {ALUScalarOpcode::kSetpEq, "setp_eq"},
+      {ALUScalarOpcode::kSetpNe, "setp_ne"},
+      {ALUScalarOpcode::kSetpGt, "setp_gt"},
+      {ALUScalarOpcode::kSetpGe, "setp_ge"},
+      {ALUScalarOpcode::kSetpInv, "setp_inv"},
+      {ALUScalarOpcode::kSetpPop, "setp_pop"},
+      {ALUScalarOpcode::kSetpClr, "setp_clr"},
+      {ALUScalarOpcode::kSetpRstr, "setp_rstr"},
   };
   const ScalarCase constant_cases[] = {
-      {AluScalarOpcode::kAddsc1, "addsc"},
-      {AluScalarOpcode::kSubsc1, "subsc"},
+      {ALUScalarOpcode::kAddsc1, "addsc"},
+      {ALUScalarOpcode::kSubsc1, "subsc"},
   };
   RunTimeComparison comparison;
   CompareScalarOps(runner, records, cases, comparison);
@@ -315,22 +315,22 @@ REX_TEST_CASE("The fast products and min and max of an emitted pixel shader equa
   HLSLStageRunner runner(false);
   const std::vector<OpInputs> records = MakeValueRecords(kValues);
   const VectorCase vector_cases[] = {
-      {AluVectorOpcode::kMul, "mul"},       {AluVectorOpcode::kMad, "mad"},
-      {AluVectorOpcode::kDp4, "dp4"},       {AluVectorOpcode::kDp3, "dp3"},
-      {AluVectorOpcode::kDp2Add, "dp2add"}, {AluVectorOpcode::kDst, "dst"},
-      {AluVectorOpcode::kMax, "max"},       {AluVectorOpcode::kMin, "min"},
-      {AluVectorOpcode::kMaxA, "maxa"},
+      {ALUVectorOpcode::kMul, "mul"},       {ALUVectorOpcode::kMad, "mad"},
+      {ALUVectorOpcode::kDp4, "dp4"},       {ALUVectorOpcode::kDp3, "dp3"},
+      {ALUVectorOpcode::kDp2Add, "dp2add"}, {ALUVectorOpcode::kDst, "dst"},
+      {ALUVectorOpcode::kMax, "max"},       {ALUVectorOpcode::kMin, "min"},
+      {ALUVectorOpcode::kMaxA, "maxa"},
   };
   const ScalarCase scalar_cases[] = {
-      {AluScalarOpcode::kMuls, "muls"},
-      {AluScalarOpcode::kMulsPrev, "muls_prev"},
-      {AluScalarOpcode::kMulsPrev2, "muls_prev2"},
-      {AluScalarOpcode::kMaxs, "maxs"},
-      {AluScalarOpcode::kMins, "mins"},
-      {AluScalarOpcode::kMaxAs, "maxas"},
-      {AluScalarOpcode::kMaxAsf, "maxasf"},
+      {ALUScalarOpcode::kMuls, "muls"},
+      {ALUScalarOpcode::kMulsPrev, "muls_prev"},
+      {ALUScalarOpcode::kMulsPrev2, "muls_prev2"},
+      {ALUScalarOpcode::kMaxs, "maxs"},
+      {ALUScalarOpcode::kMins, "mins"},
+      {ALUScalarOpcode::kMaxAs, "maxas"},
+      {ALUScalarOpcode::kMaxAsf, "maxasf"},
   };
-  const ScalarCase constant_cases[] = {{AluScalarOpcode::kMulsc1, "mulsc"}};
+  const ScalarCase constant_cases[] = {{ALUScalarOpcode::kMulsc1, "mulsc"}};
   RunTimeComparison comparison;
   comparison.rule = ResultRule::kAnyZeroSign;
   CompareVectorOps(runner, records, vector_cases, comparison);
@@ -348,11 +348,11 @@ REX_TEST_CASE("The fast estimates of an emitted pixel shader equal the run-time"
   HLSLStageRunner runner(false);
   const std::vector<OpInputs> records = MakeValueRecords(kValues);
   const ScalarCase cases[] = {
-      {AluScalarOpcode::kExp, "exp"},   {AluScalarOpcode::kLogc, "logc"},
-      {AluScalarOpcode::kLog, "log"},   {AluScalarOpcode::kRcpc, "rcpc"},
-      {AluScalarOpcode::kRcpf, "rcpf"}, {AluScalarOpcode::kRcp, "rcp"},
-      {AluScalarOpcode::kRsqc, "rsqc"}, {AluScalarOpcode::kRsqf, "rsqf"},
-      {AluScalarOpcode::kRsq, "rsq"},   {AluScalarOpcode::kSqrt, "sqrt"},
+      {ALUScalarOpcode::kExp, "exp"},   {ALUScalarOpcode::kLogc, "logc"},
+      {ALUScalarOpcode::kLog, "log"},   {ALUScalarOpcode::kRcpc, "rcpc"},
+      {ALUScalarOpcode::kRcpf, "rcpf"}, {ALUScalarOpcode::kRcp, "rcp"},
+      {ALUScalarOpcode::kRsqc, "rsqc"}, {ALUScalarOpcode::kRsqf, "rsqf"},
+      {ALUScalarOpcode::kRsq, "rsq"},   {ALUScalarOpcode::kSqrt, "sqrt"},
   };
   RunTimeComparison comparison;
   comparison.rule = ResultRule::kEstimate;
@@ -374,24 +374,24 @@ REX_TEST_CASE("The shorter forms of a fast product equal the run-time", "[gpu][h
   }
   runner.SetPixelLiterals({{256 + 1, {kLiteral.begin(), kLiteral.end()}}});
   struct Case {
-    AluVectorOpcode opcode;
+    ALUVectorOpcode opcode;
     u32 first;
     u32 second;
     const char* name;
   };
   const Case cases[] = {
-      {AluVectorOpcode::kMul, 0, 0, "mul square"},  {AluVectorOpcode::kMad, 0, 0, "mad square"},
-      {AluVectorOpcode::kDp4, 0, 0, "dp4 square"},  {AluVectorOpcode::kMul, 0, 1, "mul literal"},
-      {AluVectorOpcode::kMul, 1, 0, "literal mul"}, {AluVectorOpcode::kMad, 0, 1, "mad literal"},
-      {AluVectorOpcode::kDp4, 0, 1, "dp4 literal"},
+      {ALUVectorOpcode::kMul, 0, 0, "mul square"},  {ALUVectorOpcode::kMad, 0, 0, "mad square"},
+      {ALUVectorOpcode::kDp4, 0, 0, "dp4 square"},  {ALUVectorOpcode::kMul, 0, 1, "mul literal"},
+      {ALUVectorOpcode::kMul, 1, 0, "literal mul"}, {ALUVectorOpcode::kMad, 0, 1, "mad literal"},
+      {ALUVectorOpcode::kDp4, 0, 1, "dp4 literal"},
   };
   RunTimeComparison comparison;
   comparison.rule = ResultRule::kAnyZeroSign;
   for (const Case& test : cases) {
-    Alu alu = MakeConstantVector(test.opcode);
+    ALU alu = MakeConstantVector(test.opcode);
     alu.src1_register = test.first;
     alu.src2_register = test.second;
-    const Alu instructions[] = {alu};
+    const ALU instructions[] = {alu};
     CompareProgram(runner, MakeProgram(instructions), draws, 0b1111, test.name, comparison);
   }
   INFO(comparison.misses);
@@ -424,19 +424,19 @@ REX_TEST_CASE("The fast address register of an emitted pixel shader equals the r
   }
   RunTimeComparison comparison;
   for (const u32 kind : {0u, 1u, 2u}) {
-    Alu set_address;
+    ALU set_address;
     if (kind == 2) {
-      set_address = MakeConstantVector(AluVectorOpcode::kMaxA);
+      set_address = MakeConstantVector(ALUVectorOpcode::kMaxA);
       set_address.src2_register = 0;
       set_address.export_data = false;
       set_address.vector_dest = 1;
     } else {
       set_address =
           ToRegister(MakeConstantScalar(
-                         kind == 0 ? AluScalarOpcode::kMaxAs : AluScalarOpcode::kMaxAsf, 0, kX, kX),
+                         kind == 0 ? ALUScalarOpcode::kMaxAs : ALUScalarOpcode::kMaxAsf, 0, kX, kX),
                      1);
     }
-    const Alu instructions[] = {set_address, MakeAddressedRead(0, true, kOffset, 0b1111)};
+    const ALU instructions[] = {set_address, MakeAddressedRead(0, true, kOffset, 0b1111)};
     CompareProgram(runner, MakeProgram(instructions), draws, 0b0001,
                    kind == 0 ? "maxas" : (kind == 1 ? "maxasf" : "maxa"), comparison);
   }

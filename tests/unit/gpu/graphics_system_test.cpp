@@ -29,8 +29,8 @@
 #include <imgui.h>
 
 #include <rex/cli.h>
-#include <rex/gpu/graphics_control.h>
 #include <rex/gpu/graphics_driver.h>
+#include <rex/gpu/graphics_system_impl.h>
 #include <rex/gpu/xenos_graphics_driver.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/logging/logger.h>
@@ -216,8 +216,8 @@ class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
 
   rex::Result<rex::codegen::ToolRuntime> OpenTitle() { return Open(folder_.path); }
 
-  rex::gpu::IGraphicsControl* GetGraphicsControl() {
-    return GetControlFactory().Get<rex::gpu::IGraphicsControl>();
+  rex::gpu::IGraphicsSystemImpl* GetGraphicsControl() {
+    return GetPrivateInterfaceFactory().Get<rex::gpu::IGraphicsSystemImpl>();
   }
 
  protected:
@@ -412,7 +412,7 @@ REX_TEST_CASE("frame stats count new frames", "[gpu]") {
   CHECK(stats.frame_count == g_fake.new_frames.load());
   CHECK(stats.fps >= 0.0);
 
-  graphics.ReportFrame();
+  graphics.CountTitleFrame();
   CHECK(graphics.GetFrameStats().frame_count == stats.frame_count + 1);
   app.Shutdown();
 }
@@ -469,7 +469,7 @@ REX_TEST_CASE("registers and the write back work with a driver that is not Xenos
   REQUIRE(state.AttachSystems(app.GetGraphicsControl(), nullptr, nullptr, nullptr, nullptr,
                               rex::VideoMode{}));
   auto& memory = *state.GetAddressSpace();
-  const rex::u32 block = memory.SystemHeapAlloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 block = memory.Alloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
   REQUIRE(block != 0);
   const rex::u32 writeback = memory.GetPhysicalAddress(block);
   state.EnableGPUReadPointerWriteBack(writeback, 6);

@@ -108,15 +108,15 @@ REX_TEST_CASE("Bytes that start no valid sequence keep their value through the c
 }
 
 REX_TEST_CASE("Different invalid bytes of the same length are not equal", "[base][utf8][invalid]") {
-  CHECK_FALSE(rex::string::utf8_equal_case("\x82\xA0.bin", "\x82\xA2.bin"));
-  CHECK_FALSE(rex::string::utf8_equal_case("\xE2\x82", "\xE2\x83"));
-  CHECK_FALSE(rex::string::utf8_equal_case_z("\x82\xA0", "\x82\xA2"));
+  CHECK_FALSE(rex::string::utf8_equal_ignore_case("\x82\xA0.bin", "\x82\xA2.bin"));
+  CHECK_FALSE(rex::string::utf8_equal_ignore_case("\xE2\x82", "\xE2\x83"));
+  CHECK_FALSE(rex::string::utf8_equal_ignore_case_z("\x82\xA0", "\x82\xA2"));
   CHECK_FALSE(rex::string::utf8_equal_z("\x82\xA0", "\x82\xA2"));
-  CHECK(rex::string::utf8_equal_case("\x82\xA0.BIN", "\x82\xA0.bin"));
-  CHECK(rex::string::utf8_hash_fnv1a_case("\x82\xA0.BIN") ==
-        rex::string::utf8_hash_fnv1a_case("\x82\xA0.bin"));
-  CHECK(rex::string::utf8_hash_fnv1a_case("\x82\xA0") !=
-        rex::string::utf8_hash_fnv1a_case("\x82\xA2"));
+  CHECK(rex::string::utf8_equal_ignore_case("\x82\xA0.BIN", "\x82\xA0.bin"));
+  CHECK(rex::string::utf8_hash_fnv1a_ignore_case("\x82\xA0.BIN") ==
+        rex::string::utf8_hash_fnv1a_ignore_case("\x82\xA0.bin"));
+  CHECK(rex::string::utf8_hash_fnv1a_ignore_case("\x82\xA0") !=
+        rex::string::utf8_hash_fnv1a_ignore_case("\x82\xA2"));
 }
 
 REX_TEST_CASE("A mixed ASCII and Shift-JIS path starts with its own lowercased ASCII prefix",
@@ -130,13 +130,13 @@ REX_TEST_CASE("A mixed ASCII and Shift-JIS path starts with its own lowercased A
   CHECK(prefix ==
         "\x82\xA0"
         "dir\\");
-  CHECK(rex::string::utf8_starts_with_case(path, prefix));
-  CHECK_FALSE(rex::string::utf8_starts_with_case(path,
-                                                 "\x82\xA2"
-                                                 "dir\\"));
-  CHECK(rex::string::utf8_ends_with_case(path, "\x83\x41.bin"));
-  CHECK_FALSE(rex::string::utf8_ends_with_case(path, "\x83\x42.bin"));
-  CHECK(rex::string::utf8_find_first_of_case(path, "\x83\x41") == 6);
+  CHECK(rex::string::utf8_starts_with_ignore_case(path, prefix));
+  CHECK_FALSE(rex::string::utf8_starts_with_ignore_case(path,
+                                                        "\x82\xA2"
+                                                        "dir\\"));
+  CHECK(rex::string::utf8_ends_with_ignore_case(path, "\x83\x41.bin"));
+  CHECK_FALSE(rex::string::utf8_ends_with_ignore_case(path, "\x83\x42.bin"));
+  CHECK(rex::string::utf8_find_ignore_case(path, "\x83\x41") == 6);
 }
 
 REX_TEST_CASE("Each invalid byte is its own code point", "[base][utf8][invalid]") {
@@ -187,12 +187,12 @@ REX_TEST_CASE("utf8_upper_ascii uppercases ASCII letters", "[base][string]") {
   REQUIRE(rex::string::utf8_upper_ascii("abc XYZ 1") == "ABC XYZ 1");
 }
 
-REX_TEST_CASE("utf8_ends_with_case ignores ASCII case", "[base][string]") {
-  REQUIRE(rex::string::utf8_ends_with_case("Default.XEX", ".xex"));
-  REQUIRE(rex::string::utf8_ends_with_case("a", "A"));
-  REQUIRE_FALSE(rex::string::utf8_ends_with_case("default.xex", ".xexp"));
-  REQUIRE_FALSE(rex::string::utf8_ends_with_case("x", "xx"));
-  REQUIRE(rex::string::utf8_ends_with_case("abc", ""));
+REX_TEST_CASE("utf8_ends_with_ignore_case ignores ASCII case", "[base][string]") {
+  REQUIRE(rex::string::utf8_ends_with_ignore_case("Default.XEX", ".xex"));
+  REQUIRE(rex::string::utf8_ends_with_ignore_case("a", "A"));
+  REQUIRE_FALSE(rex::string::utf8_ends_with_ignore_case("default.xex", ".xexp"));
+  REQUIRE_FALSE(rex::string::utf8_ends_with_ignore_case("x", "xx"));
+  REQUIRE(rex::string::utf8_ends_with_ignore_case("abc", ""));
 }
 
 REX_TEST_CASE("Wide strings convert to and from UTF-8", "[base][utf8][wide]") {

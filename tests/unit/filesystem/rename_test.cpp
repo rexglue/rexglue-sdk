@@ -60,8 +60,8 @@ REX_TEST_CASE_METHOD(Fixture, "Rename moves a file into another folder of the tr
       GetFileSystem().Rename("\\Device\\Test\\from\\a.txt", "\\Device\\Test\\to\\b.txt", false));
   CHECK(Names(*this, "\\Device\\Test\\from").empty());
   CHECK(Names(*this, "\\Device\\Test\\to") == std::vector<std::string>{"b.txt", "keep.txt"});
-  CHECK_FALSE(GetFileSystem().Stat("\\Device\\Test\\from\\a.txt"));
-  auto info = GetFileSystem().Stat("\\Device\\Test\\to\\b.txt");
+  CHECK_FALSE(GetFileSystem().GetFileInfo("\\Device\\Test\\from\\a.txt"));
+  auto info = GetFileSystem().GetFileInfo("\\Device\\Test\\to\\b.txt");
   REQUIRE(info);
   CHECK(info->path == "to\\b.txt");
   CHECK(ReadText(*Open("\\Device\\Test\\to\\b.txt").file) == "alpha");
@@ -82,7 +82,7 @@ REX_TEST_CASE_METHOD(Fixture, "Rename of a folder is refused while files below i
 
   REQUIRE(GetFileSystem().Rename("\\Device\\Test\\old", "\\Device\\Test\\new", false));
   CHECK(HostText(GetTemp() / "new" / "sub" / "c.txt") == "charlie");
-  CHECK_FALSE(GetFileSystem().Stat("\\Device\\Test\\old\\sub\\c.txt"));
+  CHECK_FALSE(GetFileSystem().GetFileInfo("\\Device\\Test\\old\\sub\\c.txt"));
   auto moved = Open("\\Device\\Test\\new\\sub\\c.txt");
   CHECK(moved.file->GetInfo().absolute_path == "\\Device\\Test\\new\\sub\\c.txt");
   CHECK(ReadText(*moved.file) == "charlie");
@@ -172,7 +172,7 @@ REX_TEST_CASE_METHOD(Fixture, "Rename into its own subfolder is kInvalidPath",
 REX_TEST_CASE_METHOD(Fixture, "Rename through a link resolves the link", "[filesystem][rename]") {
   WriteHost(GetTemp() / "sub" / "a.txt", "alpha");
   MountTemp(kRoot);
-  REQUIRE(GetFileSystem().Link("test:", kRoot));
+  REQUIRE(GetFileSystem().AddSymbolicLink("test:", kRoot));
 
   REQUIRE(GetFileSystem().Rename("test:\\sub\\a.txt", "test:\\sub\\b.txt", false));
   CHECK(HostText(GetTemp() / "sub" / "b.txt") == "alpha");

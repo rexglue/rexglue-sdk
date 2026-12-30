@@ -30,12 +30,12 @@ void SetKernelHooks(const KernelHooks* hooks) {
   g_hooks.store(hooks, std::memory_order_release);
 }
 
-BoundThread GetBoundThread() {
+BoundContext GetBoundContext() {
   const KernelHooks* hooks = GetHooks();
-  if (hooks == nullptr || hooks->get_bound_thread == nullptr) {
+  if (hooks == nullptr || hooks->get_bound_context == nullptr) {
     return {nullptr, nullptr};
   }
-  return hooks->get_bound_thread();
+  return hooks->get_bound_context();
 }
 
 PPCFunc* ResolveFunction(u32 guest_address) {

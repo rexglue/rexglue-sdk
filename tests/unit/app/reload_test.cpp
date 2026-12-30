@@ -158,7 +158,7 @@ class ReloadTitleApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
   }
 
   rex::Result<void> AddLastProbe() {
-    rex::IModuleManager* modules = GetControlFactory().Get<rex::IModuleManager>();
+    rex::IModuleManager* modules = GetPrivateInterfaceFactory().Get<rex::IModuleManager>();
     REX_TRY_VOID(modules->Register(last_probe_));
     return modules->Load(last_probe_.GetName());
   }
@@ -659,7 +659,7 @@ struct StopRuns {
 
 StopRuns g_stop;
 
-/** Records whether the run unloads to core when OnStop runs. */
+/** Records whether the run unloads to core when OnShutdownBegin runs. */
 class StopApp final : public rex::test::ObjectApp<rex::app::App> {
  public:
   StopApp() : ObjectApp("stop_reload") {}
@@ -669,13 +669,14 @@ class StopApp final : public rex::test::ObjectApp<rex::app::App> {
     return root.SetText(rex::SettingLayer::kTitle, folder_.path.string());
   }
 
-  void OnStop() override {
+  void OnShutdownBegin() override {
     g_stop.unloaded_at_stop.push_back(rex::app::detail::IsUnloaded());
     if (g_stop.reload_in_stop) {
       rex::app::RequestReload();
     }
     if (g_stop.fail_in_stop) {
-      CHECK_FALSE(Fail("stop", rex::Error(rex::ErrorCategory::kRuntime, "stop failed")));
+      CHECK_FALSE(
+          ReportStepFailure("stop", rex::Error(rex::ErrorCategory::kRuntime, "stop failed")));
     }
   }
 
@@ -691,7 +692,7 @@ class StopApp final : public rex::test::ObjectApp<rex::app::App> {
     }
   }
 
-  void OnRelease() override {
+  void OnShutdownEnd() override {
     if (g_stop.reload_in_release) {
       rex::app::RequestReload();
     }
@@ -731,7 +732,8 @@ struct StopFixture {
 
 }  // namespace
 
-REX_TEST_CASE_METHOD(StopFixture, "a reload is decided before OnStop runs", "[app][reload]") {
+REX_TEST_CASE_METHOD(StopFixture, "a reload is decided before OnShutdownBegin runs",
+                     "[app][reload]") {
   g_stop.reload_first = true;
   const int code = rex::app::detail::RunEntry(
       &StopEntry, rex::CLIArgList::Parse(std::span<const std::string>{}), {});
@@ -740,7 +742,7 @@ REX_TEST_CASE_METHOD(StopFixture, "a reload is decided before OnStop runs", "[ap
   CHECK(g_stop.unloaded_at_stop == std::vector<bool>{true, false});
 }
 
-REX_TEST_CASE_METHOD(StopFixture, "a reload requested from OnStop starts no second run",
+REX_TEST_CASE_METHOD(StopFixture, "a reload requested from OnShutdownBegin starts no second run",
                      "[app][reload]") {
   g_stop.reload_in_stop = true;
   const int code = rex::app::detail::RunEntry(
@@ -774,7 +776,8 @@ REX_TEST_CASE_METHOD(
   CHECK(g_stop.relaunches == 0);
 }
 
-REX_TEST_CASE_METHOD(StopFixture, "a step failed in OnStop after a reload was decided ends the run",
+REX_TEST_CASE_METHOD(StopFixture,
+                     "a step failed in OnShutdownBegin after a reload was decided ends the run",
                      "[app][reload]") {
   g_stop.reload_first = true;
   g_stop.fail_in_stop = true;
@@ -793,7 +796,7 @@ REX_TEST_CASE_METHOD(StopFixture, "a reload requested from OnShutdown starts no 
   CHECK(g_stop.runs == 1);
 }
 
-REX_TEST_CASE_METHOD(StopFixture, "a reload requested from OnRelease starts no second run",
+REX_TEST_CASE_METHOD(StopFixture, "a reload requested from OnShutdownEnd starts no second run",
                      "[app][reload]") {
   g_stop.reload_in_release = true;
   const int code = rex::app::detail::RunEntry(

@@ -25,8 +25,8 @@
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/title_exit.h>
-#include <rex/ui/ui_control.h>
 #include <rex/ui/ui_system.h>
+#include <rex/ui/ui_system_impl.h>
 
 #include "app/lifecycle.h"
 
@@ -109,18 +109,18 @@ struct TitleApp::State {
 
 TitleApp::TitleApp(std::string_view app_name, kernel::RecompiledModule& code)
     : App(app_name), state_(std::make_unique<State>(code)) {
-  InstallImageSelector();
+  InstallRecompiledImageSelector();
 }
 
 TitleApp::TitleApp(std::string_view app_name, std::span<kernel::RecompiledModule* const> variants)
     : App(app_name), state_(std::make_unique<State>(variants)) {
   REX_ASSERT(!variants.empty(), "TitleApp needs at least one recompiled module");
-  InstallImageSelector();
+  InstallRecompiledImageSelector();
 }
 
-void TitleApp::InstallImageSelector() {
-  std::ignore = state_->runtime.SetImageSelector(
-      [this](const kernel::ImageQuery& query) -> Result<kernel::IRecompiledImage*> {
+void TitleApp::InstallRecompiledImageSelector() {
+  std::ignore = state_->runtime.SetRecompiledImageSelector(
+      [this](const kernel::RecompiledImageQuery& query) -> Result<kernel::IRecompiledImage*> {
         const auto name_of = [](const kernel::RecompiledModule& module) {
           const char* variant = module.GetImage().variant;
           return variant != nullptr ? std::string(variant)
@@ -169,7 +169,7 @@ void TitleApp::InstallImageSelector() {
                 name_of(*selected), name_of(*state_->added)));
           }
         }
-        IInterfaceFactory* controls = FindControlFactory();
+        IInterfaceFactory* controls = FindPrivateInterfaceFactory();
         if (!controls) {
           return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime, "the app is not running");
         }
@@ -213,15 +213,15 @@ Result<void> TitleApp::LaunchTitle() {
     return Ok();
   }
   const auto failure = [this](std::string_view message) {
-    return Fail("title", Error(ErrorCategory::kRuntime, std::string(message)));
+    return ReportStepFailure("title", Error(ErrorCategory::kRuntime, std::string(message)));
   };
-  if (!FindUI() || !GetControlFactory().Get<apu::IAudioSystem>() ||
-      !GetControlFactory().Get<gpu::IGraphicsSystem>()) {
+  if (!FindUI() || !GetPrivateInterfaceFactory().Get<apu::IAudioSystem>() ||
+      !GetPrivateInterfaceFactory().Get<gpu::IGraphicsSystem>()) {
     return failure(
         "the module list has no audio, graphics or UI system, which a title app requires");
   }
   rex::kernel::TitleRuntime& title = state_->runtime;
-  auto source = CreateGameSource();
+  auto source = CreateTitleFileSystemProvider();
   if (!source) {
     return failure(source.error().message);
   }
@@ -262,7 +262,7 @@ Result<void> TitleApp::LaunchTitle() {
     state_->stopped_guard = title.OnTitleStopped([this, &title] { OnTitleUnload(title); });
     if (auto hooked = OnTitleLaunch(title); !hooked) {
       title.Unload(rex::kernel::TitleUnloadReason::kLaunchFailed);
-      return Fail("OnTitleLaunch", hooked.error());
+      return ReportStepFailure("OnTitleLaunch", hooked.error());
     }
     if (auto started = title.Launch(); !started) {
       title.Unload(rex::kernel::TitleUnloadReason::kLaunchFailed);
@@ -315,7 +315,8 @@ void TitleApp::RestartTitle() {
   }
 }
 
-Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>> TitleApp::CreateGameSource() {
+Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>>
+TitleApp::CreateTitleFileSystemProvider() {
   return std::shared_ptr<rex::filesystem::IFileSystemProvider>();
 }
 
@@ -350,11 +351,11 @@ void TitleApp::OnTitleUnload(rex::kernel::TitleRuntime&) {}
 void TitleApp::ReportError(std::string_view message) {
   App::ReportError(message);
   if (rex::ui::IUISystem* ui = FindUI(); ui && ui->HasWindow()) {
-    ui->ShowMessage(MessageType::kError, GetName(), message);
+    ui->ShowMessage(MessageBoxType::kError, GetName(), message);
     return;
   }
   if (!IsHeadlessRequested()) {
-    ShowMessageBox(MessageType::kError, std::format("{}\n\n{}", GetName(), message));
+    ShowMessageBox(MessageBoxType::kError, std::format("{}\n\n{}", GetName(), message));
   }
 }
 
@@ -363,11 +364,11 @@ platform::CrashReporterOptions TitleApp::GetCrashOptions() {
   return {.show_dialog = (ui && ui->HasWindow()) || !IsHeadlessRequested()};
 }
 
-void TitleApp::OnStop() {
+void TitleApp::OnShutdownBegin() {
   state_->stopped = true;
   detail::ClearTitleRestart(this);
   if (rex::ui::IUISystem* ui = FindUI()) {
-    GetControlFactory().Get<ui::IUIControl>()->EndFrameLoop();
+    GetPrivateInterfaceFactory().Get<ui::IUISystemImpl>()->EndFrameLoop();
     ui->CancelPrompts();
   }
   state_->unloading = true;
@@ -376,7 +377,7 @@ void TitleApp::OnStop() {
   state_->unloading = false;
 }
 
-void TitleApp::OnRelease() {
+void TitleApp::OnShutdownEnd() {
   if (state_->com_initialized) {
     ::rex::app::detail::ShutdownCOM();
     state_->com_initialized = false;

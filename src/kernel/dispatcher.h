@@ -59,13 +59,14 @@ class Dispatcher final : public IOverlappedDispatcher, public IDPCQueue {
   explicit Dispatcher(TitleRuntime& runtime);
   ~Dispatcher() override;
 
-  void Complete(u32 overlapped, const CompletionOptions& options) override;
-  void Publish(rex::MoveOnlyFunction<void()> publish) override;
-  u32 Observe(rex::MoveOnlyFunction<u32()> observe) override;
+  void Complete(u32 overlapped, const OverlappedResult& overlapped_result) override;
+  void WriteCompletion(rex::MoveOnlyFunction<void()> write) override;
+  u32 ReadCompletion(rex::MoveOnlyFunction<u32()> read) override;
   void CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<void()> work,
-                        const CompletionOptions& options, rex::MoveOnlyFunction<void()> pre = {},
+                        const OverlappedResult& overlapped_result,
+                        rex::MoveOnlyFunction<void()> pre = {},
                         rex::MoveOnlyFunction<void()> post = {}) override;
-  void CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<CompletionOptions()> work,
+  void CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<OverlappedResult()> work,
                         rex::MoveOnlyFunction<void()> pre = {},
                         rex::MoveOnlyFunction<void()> post = {}) override;
   bool Queue(u32 dpc, u32 arg1, u32 arg2) override;

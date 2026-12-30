@@ -48,12 +48,12 @@ void PresentationSink::Write(const rex::log::Message& message) {
   if (tty_) {
     out_.put('[');
     if (color_) {
-      const auto col = rex::log::LevelColor(message.level);
+      const auto col = rex::log::GetLevelColor(message.level);
       out_.write(col.data(), static_cast<std::streamsize>(col.size()));
-      out_.put(rex::log::LevelLetter(message.level));
+      out_.put(rex::log::GetLevelLetter(message.level));
       out_.write(color::kReset.data(), static_cast<std::streamsize>(color::kReset.size()));
     } else {
-      out_.put(rex::log::LevelLetter(message.level));
+      out_.put(rex::log::GetLevelLetter(message.level));
     }
     out_.write("] ", 2);
   }

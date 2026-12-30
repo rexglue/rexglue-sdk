@@ -55,14 +55,14 @@ REX_TEST_CASE("Every function row links to a translation entry and no variable d
 REX_TEST_CASE("Ordinal lookups round trip every row", "[kernel][exports]") {
   for (const auto module : kModules) {
     for (const auto& entry : GetExports(module)) {
-      REQUIRE(FindByOrdinal(module, entry.ordinal) == &entry);
+      REQUIRE(FindExportByOrdinal(module, entry.ordinal) == &entry);
     }
   }
 }
 
 REX_TEST_CASE("Lookups that miss return null", "[kernel][exports]") {
   for (const auto module : kModules) {
-    CHECK(FindByOrdinal(module, 0xFFFF) == nullptr);
+    CHECK(FindExportByOrdinal(module, 0xFFFF) == nullptr);
   }
 }
 
@@ -72,7 +72,7 @@ REX_TEST_CASE("An ordinal in a gap of a table returns null", "[kernel][exports]"
     for (size_t i = 1; i < table.size(); ++i) {
       if (table[i].ordinal - table[i - 1].ordinal > 1) {
         const auto gap = static_cast<rex::u16>(table[i - 1].ordinal + 1);
-        REQUIRE(FindByOrdinal(module, gap) == nullptr);
+        REQUIRE(FindExportByOrdinal(module, gap) == nullptr);
         break;
       }
     }
@@ -80,33 +80,33 @@ REX_TEST_CASE("An ordinal in a gap of a table returns null", "[kernel][exports]"
 }
 
 REX_TEST_CASE("Known kernel variables are table variables", "[kernel][exports]") {
-  const auto* handle = FindByOrdinal(ExportModule::kXboxkrnl, 0x0193);
+  const auto* handle = FindExportByOrdinal(ExportModule::kXboxkrnl, 0x0193);
   REQUIRE(handle != nullptr);
   CHECK(handle->name == "XexExecutableModuleHandle");
   CHECK(handle->type == ExportType::kVariable);
 
-  const auto* image = FindByOrdinal(ExportModule::kXboxkrnl, 0x01AF);
+  const auto* image = FindExportByOrdinal(ExportModule::kXboxkrnl, 0x01AF);
   REQUIRE(image != nullptr);
   CHECK(image->name == "ExLoadedImageName");
   CHECK(image->type == ExportType::kVariable);
 }
 
 REX_TEST_CASE("Module names map to tables in short and long form", "[kernel][exports]") {
-  CHECK(ModuleFromName("xboxkrnl.exe") == ExportModule::kXboxkrnl);
-  CHECK(ModuleFromName("XBOXKRNL.EXE") == ExportModule::kXboxkrnl);
-  CHECK(ModuleFromName("xboxkrnl") == ExportModule::kXboxkrnl);
-  CHECK(ModuleFromName("xam.xex") == ExportModule::kXAM);
-  CHECK(ModuleFromName("xam") == ExportModule::kXAM);
-  CHECK(ModuleFromName("xam.xex.xex") == ExportModule::kXAM);
-  CHECK(ModuleFromName("xbdm.xex") == ExportModule::kXBDM);
-  CHECK(ModuleFromName("Xbdm") == ExportModule::kXBDM);
+  CHECK(ExportModuleFromName("xboxkrnl.exe") == ExportModule::kXboxkrnl);
+  CHECK(ExportModuleFromName("XBOXKRNL.EXE") == ExportModule::kXboxkrnl);
+  CHECK(ExportModuleFromName("xboxkrnl") == ExportModule::kXboxkrnl);
+  CHECK(ExportModuleFromName("xam.xex") == ExportModule::kXAM);
+  CHECK(ExportModuleFromName("xam") == ExportModule::kXAM);
+  CHECK(ExportModuleFromName("xam.xex.xex") == ExportModule::kXAM);
+  CHECK(ExportModuleFromName("xbdm.xex") == ExportModule::kXBDM);
+  CHECK(ExportModuleFromName("Xbdm") == ExportModule::kXBDM);
 }
 
 REX_TEST_CASE("Names that are not kernel modules map to nothing", "[kernel][exports]") {
-  CHECK_FALSE(ModuleFromName("").has_value());
-  CHECK_FALSE(ModuleFromName("kernel32.dll").has_value());
-  CHECK_FALSE(ModuleFromName("xamextra").has_value());
-  CHECK_FALSE(ModuleFromName("xbox").has_value());
+  CHECK_FALSE(ExportModuleFromName("").has_value());
+  CHECK_FALSE(ExportModuleFromName("kernel32.dll").has_value());
+  CHECK_FALSE(ExportModuleFromName("xamextra").has_value());
+  CHECK_FALSE(ExportModuleFromName("xbox").has_value());
 }
 
 REX_TEST_CASE("Export variables bind per instance", "[kernel][exports]") {

@@ -79,11 +79,11 @@ u32 EnumerateItems(u32 handle, u32 flags, MappedVoid buffer_ptr, u32* items_retu
           u32 length = 0;
           bool results_in_buffer = false;
           const kernel::X_RESULT result = run(extended_error, length, results_in_buffer);
-          return kernel::CompletionOptions{.result = result == kernel::X_ERROR_SUCCESS
-                                                         ? result
-                                                         : kernel::X_ERROR_FUNCTION_FAILED,
-                                           .extended_error = extended_error,
-                                           .length = results_in_buffer ? 0 : length};
+          return kernel::OverlappedResult{.result = result == kernel::X_ERROR_SUCCESS
+                                                        ? result
+                                                        : kernel::X_ERROR_FUNCTION_FAILED,
+                                          .extended_error = extended_error,
+                                          .length = results_in_buffer ? 0 : length};
         });
     return kernel::X_ERROR_IO_PENDING;
   } else {

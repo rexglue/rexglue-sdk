@@ -121,8 +121,8 @@ std::filesystem::path ResolveLogFile(const LogFileConfig& config) {
   std::error_code ec;
   std::filesystem::create_directories(folder, ec);
   const std::filesystem::path next = NextRun(folder, name);
-  if (config.folder_budget > 0) {
-    PruneFolder(folder, std::format("{}_", name), config.folder_budget);
+  if (config.max_old_log_bytes > 0) {
+    PruneFolder(folder, std::format("{}_", name), config.max_old_log_bytes);
   }
   return next;
 }

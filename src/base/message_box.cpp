@@ -11,7 +11,7 @@ std::atomic<detail::MessageBoxFunction> g_test_box{nullptr};
 
 }  // namespace
 
-void ShowMessageBox(MessageType type, std::string_view message) {
+void ShowMessageBox(MessageBoxType type, std::string_view message) {
   if (const detail::MessageBoxFunction box = g_test_box.load()) {
     box(type, message);
     return;

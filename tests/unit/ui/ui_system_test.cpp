@@ -77,7 +77,7 @@ class ExclusiveDialog final : public rex::ui::DialogBase {
 
   bool Draw(ImGuiIO&) override { return true; }
 
-  bool WantsExclusiveInput() const override { return wants; }
+  bool BlocksTitleInput() const override { return wants; }
 };
 
 class ClosingDialog final : public rex::ui::DialogBase {
@@ -218,7 +218,7 @@ namespace {
 
 std::vector<std::string> g_platform_boxes;
 
-void RecordPlatformBox(rex::MessageType, std::string_view message) {
+void RecordPlatformBox(rex::MessageBoxType, std::string_view message) {
   g_platform_boxes.emplace_back(message);
 }
 
@@ -240,7 +240,7 @@ REX_TEST_CASE("message box falls back to the platform box when headless", "[ui]"
   REQUIRE(app.Start());
   rex::ui::IUISystem& ui = app.GetUI();
   REQUIRE(ui.IsHeadless());
-  ui.ShowMessage(rex::MessageType::kError, "Title", "Body");
+  ui.ShowMessage(rex::MessageBoxType::kError, "Title", "Body");
   CHECK(g_ui.boxes.empty());
   REQUIRE(g_platform_boxes.size() == 1);
   CHECK(g_platform_boxes[0] == "Title\n\nBody");
@@ -261,7 +261,7 @@ REX_TEST_CASE("message box shows nothing when ui.driver is none", "[ui]") {
   REQUIRE(app.Start());
   rex::ui::IUISystem& ui = app.GetUI();
   REQUIRE(ui.IsHeadless());
-  ui.ShowMessage(rex::MessageType::kError, "Title", "Body");
+  ui.ShowMessage(rex::MessageBoxType::kError, "Title", "Body");
   CHECK(g_ui.boxes.empty());
   CHECK(g_platform_boxes.empty());
   app.Shutdown();
@@ -306,7 +306,7 @@ REX_TEST_CASE("window settings apply live", "[ui]") {
   CHECK(g_ui.set_fullscreen_calls == before + 1);
   CHECK_FALSE(g_ui.fullscreen);
   CHECK(g_ui.thread_of_last_call == std::this_thread::get_id());
-  REQUIRE(ui.GetSettings().title.SetText(rex::SettingLayer::kRuntime, "Renamed"));
+  REQUIRE(ui.GetSettings().window_title.SetText(rex::SettingLayer::kRuntime, "Renamed"));
   app.Pump();
   CHECK(g_ui.title == "Renamed");
   app.Shutdown();
@@ -601,12 +601,12 @@ REX_TEST_CASE("an added dialog that wants exclusive input holds the input block"
   UIApp app;
   REQUIRE(app.Start());
   rex::ui::IUISystem& ui = app.GetUI();
-  CHECK_FALSE(ui.IsExclusiveInputActive());
+  CHECK_FALSE(ui.IsTitleInputBlocked());
   ExclusiveDialog dialog;
   auto guard = ui.AddDialog(dialog);
-  CHECK(ui.IsExclusiveInputActive());
+  CHECK(ui.IsTitleInputBlocked());
   guard.Reset();
-  CHECK_FALSE(ui.IsExclusiveInputActive());
+  CHECK_FALSE(ui.IsTitleInputBlocked());
   app.Shutdown();
 }
 
@@ -617,11 +617,11 @@ REX_TEST_CASE("an added dialog releases the input block when it stops wanting ex
   rex::ui::IUISystem& ui = app.GetUI();
   ExclusiveDialog dialog;
   auto guard = ui.AddDialog(dialog);
-  REQUIRE(ui.IsExclusiveInputActive());
+  REQUIRE(ui.IsTitleInputBlocked());
   dialog.wants = false;
   NullRenderer renderer;
   ui.DrawOverlays(renderer);
-  CHECK_FALSE(ui.IsExclusiveInputActive());
+  CHECK_FALSE(ui.IsTitleInputBlocked());
   guard.Reset();
   app.Shutdown();
 }
@@ -747,7 +747,7 @@ REX_TEST_CASE("a message from a worker thread returns without the UI thread runn
   UIApp app;
   REQUIRE(app.Start());
   rex::ui::IUISystem& ui = app.GetUI();
-  std::thread worker([&] { ui.ShowMessage(rex::MessageType::kInfo, "Title", "Body"); });
+  std::thread worker([&] { ui.ShowMessage(rex::MessageBoxType::kInfo, "Title", "Body"); });
   worker.join();
   CHECK(g_ui.boxes.size() == 1);
   app.Shutdown();
@@ -757,7 +757,7 @@ REX_TEST_CASE("a message from a worker thread without a window returns", "[ui]")
   UIApp app(false);
   REQUIRE(app.Start());
   rex::ui::IUISystem& ui = app.GetUI();
-  std::thread worker([&] { ui.ShowMessage(rex::MessageType::kInfo, "Title", "Body"); });
+  std::thread worker([&] { ui.ShowMessage(rex::MessageBoxType::kInfo, "Title", "Body"); });
   worker.join();
   CHECK(g_ui.boxes.empty());
   app.Shutdown();
@@ -863,7 +863,7 @@ REX_TEST_CASE("Shutdown joins a worker that waits on the UI thread with a dialog
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   app.on_release = [&] {
     running = false;
-    while (!finished.load() && app.GetUIControl()->ServePosts(std::chrono::milliseconds(2))) {}
+    while (!finished.load() && app.GetUIControl()->RunTasks(std::chrono::milliseconds(2))) {}
     worker.join();
   };
   app.Shutdown();
@@ -904,7 +904,7 @@ REX_TEST_CASE("DrawOverlays returns while a title unloads and builds frames agai
   ui.ShowPrompt({.title = "Prompt", .body = "Body"}, [](const rex::ui::PromptResult&) {});
   Frames(app, ui, renderer, 3);
   REQUIRE(ui.HasDialogs());
-  app.GetUIControl()->SetTitleStopping(true);
+  app.GetUIControl()->SetTitleUnloading(true);
   std::atomic<bool> finished{false};
   std::thread worker([&] {
     NullRenderer worker_renderer;
@@ -916,11 +916,11 @@ REX_TEST_CASE("DrawOverlays returns while a title unloads and builds frames agai
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   const bool returned = finished.load();
-  while (!finished.load() && app.GetUIControl()->ServePosts(std::chrono::milliseconds(2))) {}
+  while (!finished.load() && app.GetUIControl()->RunTasks(std::chrono::milliseconds(2))) {}
   worker.join();
   CHECK(returned);
 
-  app.GetUIControl()->SetTitleStopping(false);
+  app.GetUIControl()->SetTitleUnloading(false);
   struct CountingRenderer final : rex::IOverlayRenderer {
     void RenderOverlays(ImDrawData& draw_data) override {
       ++frames;
@@ -934,7 +934,7 @@ REX_TEST_CASE("DrawOverlays returns while a title unloads and builds frames agai
   app.Shutdown();
 }
 
-REX_TEST_CASE("SetTitleStopping wakes a waiting DrawOverlays and runs no other post", "[ui]") {
+REX_TEST_CASE("SetTitleUnloading wakes a waiting DrawOverlays and runs no other post", "[ui]") {
   UIApp app;
   REQUIRE(app.Start());
   rex::ui::IUISystem& ui = app.GetUI();
@@ -957,20 +957,20 @@ REX_TEST_CASE("SetTitleStopping wakes a waiting DrawOverlays and runs no other p
   });
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
   REQUIRE_FALSE(finished.load());
-  app.GetUIControl()->SetTitleStopping(true);
+  app.GetUIControl()->SetTitleUnloading(true);
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   while (!finished.load() && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   const bool returned = finished.load();
   CHECK_FALSE(unrelated_ran);
-  while (!finished.load() && app.GetUIControl()->ServePosts(std::chrono::milliseconds(2))) {}
+  while (!finished.load() && app.GetUIControl()->RunTasks(std::chrono::milliseconds(2))) {}
   worker.join();
   CHECK(returned);
   CHECK(frames == 0);
-  app.GetUIControl()->SetTitleStopping(false);
+  app.GetUIControl()->SetTitleUnloading(false);
   CHECK_FALSE(unrelated_ran);
-  CHECK(app.GetUIControl()->ServePosts(std::chrono::milliseconds(0)));
+  CHECK(app.GetUIControl()->RunTasks(std::chrono::milliseconds(0)));
   CHECK(unrelated_ran);
   app.Shutdown();
 }
@@ -999,7 +999,7 @@ REX_TEST_CASE("a worker in RunSynchronous runs its work on the UI thread while S
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   app.on_release = [&] {
-    while (!finished.load() && app.GetUIControl()->ServePosts(std::chrono::milliseconds(2))) {}
+    while (!finished.load() && app.GetUIControl()->RunTasks(std::chrono::milliseconds(2))) {}
     worker.join();
   };
   app.Shutdown();
@@ -1054,13 +1054,13 @@ REX_TEST_CASE("RunSynchronous inside a setting change function returns without r
   bool ran = false;
   bool accepted = true;
   {
-    auto watch = ui.GetSettings().title.Bind([&](const std::string&) {
+    auto watch = ui.GetSettings().window_title.Bind([&](const std::string&) {
       if (armed) {
         accepted = ui.RunSynchronous([&] { ran = true; });
       }
     });
     armed = true;
-    REQUIRE(ui.GetSettings().title.Set("refused inside a change call"));
+    REQUIRE(ui.GetSettings().window_title.Set("refused inside a change call"));
   }
   rex::platform::SetLockOrderHandler(previous);
   sink_guard.Reset();
@@ -1089,7 +1089,7 @@ namespace {
 class EarlyUIModule final : public rex::Module {
  public:
   REX_MODULE_NAME(rex::ModuleName("early_ui"))
-  REX_NEEDS(rex::ui::IUISystem)
+  REX_REQUIRES(rex::ui::IUISystem)
 
   [[nodiscard]] rex::Result<void> PreInit(rex::IModuleManager& modules) override {
     failed = !modules.Load(rex::modules::kUI);

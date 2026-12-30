@@ -12,8 +12,8 @@
 #include <chrono>
 #include <string>
 
-#include <rex/gpu/graphics_control.h>
 #include <rex/gpu/graphics_system.h>
+#include <rex/gpu/graphics_system_impl.h>
 #include <rex/module.h>
 #include <rex/settings_registry.h>
 
@@ -23,11 +23,11 @@ constexpr rex::ModuleName kGraphicsTestModule{"rexmod-test-graphics"};
 
 class GraphicsModule final : public rex::Module,
                              public rex::gpu::IGraphicsSystem,
-                             public rex::gpu::IGraphicsControl {
+                             public rex::gpu::IGraphicsSystemImpl {
  public:
   REX_MODULE_NAME(kGraphicsTestModule)
-  REX_SERVES(rex::gpu::IGraphicsSystem, rex::gpu::IGraphicsControl)
-  REX_NEEDS(rex::ISettingsRegistry)
+  REX_SERVES(rex::gpu::IGraphicsSystem, rex::gpu::IGraphicsSystemImpl)
+  REX_REQUIRES(rex::ISettingsRegistry)
 
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     registry_ = factory.Get<rex::ISettingsRegistry>();
@@ -41,10 +41,10 @@ class GraphicsModule final : public rex::Module,
   rex::gpu::GraphicsSettings& GetSettings() override { return settings_; }
   bool HasDriver() const override { return true; }
   std::string GetDriverName() const override { return "test"; }
-  void ReportFrame() override {}
+  void CountTitleFrame() override {}
   void EndTitleFrame() override {}
   rex::gpu::FrameStats GetFrameStats() const override { return {}; }
-  bool RequireVulkanSurface() const override { return false; }
+  bool RequiresVulkanSurface() const override { return false; }
 
   rex::Result<void> AttachTitle(const rex::TitleInfo&, rex::IPhysicalMemory&,
                                 rex::IPhysicalWriteWatch&, rex::IGuestInterrupts&) override {
@@ -57,7 +57,7 @@ class GraphicsModule final : public rex::Module,
   void WriteRegister(rex::u32, rex::u32) override {}
   void OnSurfaceResized(rex::u32, rex::u32) override {}
   void OnNativeWindowChanged(const rex::NativeWindow&) override {}
-  void SetUIPump(rex::MoveOnlyFunction<bool(std::chrono::milliseconds)>) override {}
+  void SetTaskRunner(rex::MoveOnlyFunction<bool(std::chrono::milliseconds)>) override {}
 
  private:
   rex::gpu::GraphicsSettings settings_;

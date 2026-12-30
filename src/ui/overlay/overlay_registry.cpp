@@ -155,7 +155,7 @@ IDialog* OverlayRegistry::Get(std::string_view name) {
 
 bool OverlayRegistry::IsExclusiveVisible() const {
   return std::ranges::any_of(entries_, [this](const Entry& entry) {
-    return drawer_.Contains(*entry.overlay) && entry.overlay->WantsExclusiveInput();
+    return drawer_.Contains(*entry.overlay) && entry.overlay->BlocksTitleInput();
   });
 }
 

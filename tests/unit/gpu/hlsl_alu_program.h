@@ -43,55 +43,55 @@ enum class OpForm : rex::u8 {
 struct Op {
   std::string_view name;
   OpForm form;
-  shader_test::AluVectorOpcode vector_opcode = shader_test::AluVectorOpcode::kMax;
-  shader_test::AluScalarOpcode scalar_opcode = shader_test::AluScalarOpcode::kRetainPrev;
+  shader_test::ALUVectorOpcode vector_opcode = shader_test::ALUVectorOpcode::kMax;
+  shader_test::ALUScalarOpcode scalar_opcode = shader_test::ALUScalarOpcode::kRetainPrev;
 };
 
 inline constexpr Op kOps[] = {
-    {"add", OpForm::kVector, shader_test::AluVectorOpcode::kAdd},
-    {"mul", OpForm::kVector, shader_test::AluVectorOpcode::kMul},
-    {"mad", OpForm::kVector, shader_test::AluVectorOpcode::kMad},
-    {"frc", OpForm::kVector, shader_test::AluVectorOpcode::kFrc},
-    {"max", OpForm::kVector, shader_test::AluVectorOpcode::kMax},
-    {"min", OpForm::kVector, shader_test::AluVectorOpcode::kMin},
-    {"cube", OpForm::kVector, shader_test::AluVectorOpcode::kCube},
-    {"seq", OpForm::kVector, shader_test::AluVectorOpcode::kSeq},
-    {"sgt", OpForm::kVector, shader_test::AluVectorOpcode::kSgt},
-    {"sge", OpForm::kVector, shader_test::AluVectorOpcode::kSge},
-    {"sne", OpForm::kVector, shader_test::AluVectorOpcode::kSne},
-    {"cndeq", OpForm::kVector, shader_test::AluVectorOpcode::kCndEq},
-    {"cndge", OpForm::kVector, shader_test::AluVectorOpcode::kCndGe},
-    {"cndgt", OpForm::kVector, shader_test::AluVectorOpcode::kCndGt},
-    {"dp4", OpForm::kDot, shader_test::AluVectorOpcode::kDp4},
-    {"dp3", OpForm::kDot, shader_test::AluVectorOpcode::kDp3},
-    {"adds", OpForm::kScalar, shader_test::AluVectorOpcode::kMax,
-     shader_test::AluScalarOpcode::kAdds},
-    {"subs", OpForm::kScalar, shader_test::AluVectorOpcode::kMax,
-     shader_test::AluScalarOpcode::kSubs},
-    {"muls", OpForm::kScalar, shader_test::AluVectorOpcode::kMax,
-     shader_test::AluScalarOpcode::kMuls},
-    {"maxs", OpForm::kScalar, shader_test::AluVectorOpcode::kMax,
-     shader_test::AluScalarOpcode::kMaxs},
-    {"mins", OpForm::kScalar, shader_test::AluVectorOpcode::kMax,
-     shader_test::AluScalarOpcode::kMins},
-    {"seqs", OpForm::kScalar, shader_test::AluVectorOpcode::kMax,
-     shader_test::AluScalarOpcode::kSeqs},
-    {"sgts", OpForm::kScalar, shader_test::AluVectorOpcode::kMax,
-     shader_test::AluScalarOpcode::kSgts},
-    {"sges", OpForm::kScalar, shader_test::AluVectorOpcode::kMax,
-     shader_test::AluScalarOpcode::kSges},
-    {"snes", OpForm::kScalar, shader_test::AluVectorOpcode::kMax,
-     shader_test::AluScalarOpcode::kSnes},
-    {"frcs", OpForm::kScalar, shader_test::AluVectorOpcode::kMax,
-     shader_test::AluScalarOpcode::kFrcs},
-    {"adds_prev", OpForm::kScalarPrevious, shader_test::AluVectorOpcode::kMax,
-     shader_test::AluScalarOpcode::kAddsPrev},
-    {"subs_prev", OpForm::kScalarPrevious, shader_test::AluVectorOpcode::kMax,
-     shader_test::AluScalarOpcode::kSubsPrev},
-    {"muls_prev", OpForm::kScalarPrevious, shader_test::AluVectorOpcode::kMax,
-     shader_test::AluScalarOpcode::kMulsPrev},
-    {"muls_prev2", OpForm::kScalarPrevious, shader_test::AluVectorOpcode::kMax,
-     shader_test::AluScalarOpcode::kMulsPrev2},
+    {"add", OpForm::kVector, shader_test::ALUVectorOpcode::kAdd},
+    {"mul", OpForm::kVector, shader_test::ALUVectorOpcode::kMul},
+    {"mad", OpForm::kVector, shader_test::ALUVectorOpcode::kMad},
+    {"frc", OpForm::kVector, shader_test::ALUVectorOpcode::kFrc},
+    {"max", OpForm::kVector, shader_test::ALUVectorOpcode::kMax},
+    {"min", OpForm::kVector, shader_test::ALUVectorOpcode::kMin},
+    {"cube", OpForm::kVector, shader_test::ALUVectorOpcode::kCube},
+    {"seq", OpForm::kVector, shader_test::ALUVectorOpcode::kSeq},
+    {"sgt", OpForm::kVector, shader_test::ALUVectorOpcode::kSgt},
+    {"sge", OpForm::kVector, shader_test::ALUVectorOpcode::kSge},
+    {"sne", OpForm::kVector, shader_test::ALUVectorOpcode::kSne},
+    {"cndeq", OpForm::kVector, shader_test::ALUVectorOpcode::kCndEq},
+    {"cndge", OpForm::kVector, shader_test::ALUVectorOpcode::kCndGe},
+    {"cndgt", OpForm::kVector, shader_test::ALUVectorOpcode::kCndGt},
+    {"dp4", OpForm::kDot, shader_test::ALUVectorOpcode::kDp4},
+    {"dp3", OpForm::kDot, shader_test::ALUVectorOpcode::kDp3},
+    {"adds", OpForm::kScalar, shader_test::ALUVectorOpcode::kMax,
+     shader_test::ALUScalarOpcode::kAdds},
+    {"subs", OpForm::kScalar, shader_test::ALUVectorOpcode::kMax,
+     shader_test::ALUScalarOpcode::kSubs},
+    {"muls", OpForm::kScalar, shader_test::ALUVectorOpcode::kMax,
+     shader_test::ALUScalarOpcode::kMuls},
+    {"maxs", OpForm::kScalar, shader_test::ALUVectorOpcode::kMax,
+     shader_test::ALUScalarOpcode::kMaxs},
+    {"mins", OpForm::kScalar, shader_test::ALUVectorOpcode::kMax,
+     shader_test::ALUScalarOpcode::kMins},
+    {"seqs", OpForm::kScalar, shader_test::ALUVectorOpcode::kMax,
+     shader_test::ALUScalarOpcode::kSeqs},
+    {"sgts", OpForm::kScalar, shader_test::ALUVectorOpcode::kMax,
+     shader_test::ALUScalarOpcode::kSgts},
+    {"sges", OpForm::kScalar, shader_test::ALUVectorOpcode::kMax,
+     shader_test::ALUScalarOpcode::kSges},
+    {"snes", OpForm::kScalar, shader_test::ALUVectorOpcode::kMax,
+     shader_test::ALUScalarOpcode::kSnes},
+    {"frcs", OpForm::kScalar, shader_test::ALUVectorOpcode::kMax,
+     shader_test::ALUScalarOpcode::kFrcs},
+    {"adds_prev", OpForm::kScalarPrevious, shader_test::ALUVectorOpcode::kMax,
+     shader_test::ALUScalarOpcode::kAddsPrev},
+    {"subs_prev", OpForm::kScalarPrevious, shader_test::ALUVectorOpcode::kMax,
+     shader_test::ALUScalarOpcode::kSubsPrev},
+    {"muls_prev", OpForm::kScalarPrevious, shader_test::ALUVectorOpcode::kMax,
+     shader_test::ALUScalarOpcode::kMulsPrev},
+    {"muls_prev2", OpForm::kScalarPrevious, shader_test::ALUVectorOpcode::kMax,
+     shader_test::ALUScalarOpcode::kMulsPrev2},
 };
 
 /** @return The operation with a name of the console files. An unknown name fails the test. */
@@ -106,7 +106,7 @@ inline const Op& FindOp(std::string_view name) {
 }
 
 /** @return A program of ALU instructions with its control flow. */
-inline shader_test::Program MakeProgram(std::span<const shader_test::Alu> instructions) {
+inline shader_test::Program MakeProgram(std::span<const shader_test::ALU> instructions) {
   shader_test::Program program;
   AddEndingExecs(program, instructions);
   return program;
@@ -114,7 +114,7 @@ inline shader_test::Program MakeProgram(std::span<const shader_test::Alu> instru
 
 /** The program of one operation, with the saturate bit of its result set or clear. */
 inline shader_test::Program MakeOpProgram(const Op& op, bool is_saturated = false) {
-  std::vector<shader_test::Alu> instructions;
+  std::vector<shader_test::ALU> instructions;
   switch (op.form) {
     case OpForm::kVector:
       instructions.push_back(MakeConstantVector(op.vector_opcode));
@@ -128,7 +128,7 @@ inline shader_test::Program MakeOpProgram(const Op& op, bool is_saturated = fals
     case OpForm::kScalarPrevious:
       for (rex::u32 k = 0; k < kRecordsPerDraw; ++k) {
         if (op.form == OpForm::kScalarPrevious) {
-          instructions.push_back(ToRegister(MakeConstantScalar(shader_test::AluScalarOpcode::kMaxs,
+          instructions.push_back(ToRegister(MakeConstantScalar(shader_test::ALUScalarOpcode::kMaxs,
                                                                k, shader_test::kZ, shader_test::kZ),
                                             1));
         }
@@ -137,7 +137,7 @@ inline shader_test::Program MakeOpProgram(const Op& op, bool is_saturated = fals
       }
       break;
   }
-  for (shader_test::Alu& alu : instructions) {
+  for (shader_test::ALU& alu : instructions) {
     // The move into the previous scalar writes a register.
     alu.vector_clamp = is_saturated && alu.export_data && alu.vector_mask;
     alu.scalar_clamp = is_saturated && alu.export_data && alu.scalar_mask;
@@ -181,13 +181,13 @@ inline std::vector<HLSLStageDraw> MakeOpDraws(OpForm form, std::span<const OpInp
 }
 
 /** A read of component x of c[a0 + offset] into the components of `mask`. */
-inline shader_test::Alu MakeAddressedRead(rex::u32 destination, bool is_export, rex::u32 offset,
+inline shader_test::ALU MakeAddressedRead(rex::u32 destination, bool is_export, rex::u32 offset,
                                           rex::u32 mask) {
-  shader_test::Alu alu = MakeMove(destination, is_export, offset, false, mask);
+  shader_test::ALU alu = MakeMove(destination, is_export, offset, false, mask);
   alu.src1_swizzle =
-      shader_test::AluSwizzle(shader_test::kX, shader_test::kX, shader_test::kX, shader_test::kX);
+      shader_test::ALUSwizzle(shader_test::kX, shader_test::kX, shader_test::kX, shader_test::kX);
   alu.src2_swizzle =
-      shader_test::AluSwizzle(shader_test::kX, shader_test::kX, shader_test::kX, shader_test::kX);
+      shader_test::ALUSwizzle(shader_test::kX, shader_test::kX, shader_test::kX, shader_test::kX);
   alu.const_0_relative = true;
   alu.const_1_relative = true;
   alu.const_address_register_relative = true;

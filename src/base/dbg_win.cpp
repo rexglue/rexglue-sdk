@@ -20,7 +20,7 @@ bool IsDebuggerAttached() {
   return IsDebuggerPresent() ? true : false;
 }
 
-void Break() {
+void BreakIntoDebugger() {
   __debugbreak();
 }
 

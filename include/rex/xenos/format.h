@@ -384,7 +384,7 @@ enum class VertexFormat : u32 {
 
 /** Returns the format that a fetch reads a format number as. Every number without a name has one.
  */
-constexpr VertexFormat GetVertexFormatReadAs(VertexFormat format) {
+constexpr VertexFormat GetFetchedVertexFormat(VertexFormat format) {
   switch (static_cast<u32>(format)) {
     case 0:
     case 2:
@@ -486,7 +486,7 @@ inline int GetVertexFormatComponentCount(VertexFormat format) {
  *
  * @param used_components Mask of used components in bits 0:3.
  */
-inline u32 GetVertexFormatNeededWords(VertexFormat format, u32 used_components) {
+inline u32 GetVertexFormatRequiredWords(VertexFormat format, u32 used_components) {
   REX_ASSERT((used_components & ~static_cast<u32>(0b1111)) == 0);
   if (!used_components) {
     return 0;
@@ -527,7 +527,7 @@ inline u32 GetVertexFormatNeededWords(VertexFormat format, u32 used_components) 
  *
  * @param endianness Swap mode, kNone or k8in16.
  */
-inline u16 GPUSwap(u16 value, Endian endianness) {
+inline u16 SwapEndian(u16 value, Endian endianness) {
   switch (endianness) {
     case Endian::kNone:
       return value;
@@ -539,7 +539,7 @@ inline u16 GPUSwap(u16 value, Endian endianness) {
   }
 }
 
-inline u32 GPUSwap(u32 value, Endian endianness) {
+inline u32 SwapEndian(u32 value, Endian endianness) {
   switch (endianness) {
     default:
     case Endian::kNone:
@@ -554,13 +554,13 @@ inline u32 GPUSwap(u32 value, Endian endianness) {
 }
 
 /** Applies a GPU endian swap to the bits of a 32 bit floating point value. */
-inline f32 GPUSwap(f32 value, Endian endianness) {
+inline f32 SwapEndian(f32 value, Endian endianness) {
   union {
     u32 i;
     f32 f;
   } v;
   v.f = value;
-  v.i = GPUSwap(v.i, endianness);
+  v.i = SwapEndian(v.i, endianness);
   return v.f;
 }
 
@@ -570,7 +570,7 @@ inline f32 GPUSwap(f32 value, Endian endianness) {
  * @param p GPU address.
  * @return The address unchanged.
  */
-inline u32 GPUToCPU(u32 p) {
+inline u32 GPUToCPUAddress(u32 p) {
   return p;
 }
 
@@ -580,7 +580,7 @@ inline u32 GPUToCPU(u32 p) {
  * @param p CPU address.
  * @return Low 29 bits of the address.
  */
-inline u32 CPUToGPU(u32 p) {
+inline u32 CPUToGPUAddress(u32 p) {
   return p & 0x1FFFFFFF;
 }
 

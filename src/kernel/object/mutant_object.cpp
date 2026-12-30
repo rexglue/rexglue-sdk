@@ -20,7 +20,7 @@ namespace rex::kernel {
 namespace {
 
 u32 CurrentThreadID() {
-  return KernelThread::IsInThread() ? KernelThread::GetCallingThread()->GetThreadID() : 0;
+  return KernelThread::IsCallingThread() ? KernelThread::GetCallingThread()->GetThreadID() : 0;
 }
 
 }  // namespace
@@ -87,7 +87,7 @@ bool MutantObject::OnAcquired(const rex::platform::WaitHandle* waited) {
   return abandoned.exchange(false);
 }
 
-void MutantObject::Adopt(MutantObject& fresh) {
+void MutantObject::ReplaceState(MutantObject& fresh) {
   std::lock_guard lock(state_mutex);
   mutant.Replace(fresh.mutant.Take());
   owner_thread_id.store(fresh.owner_thread_id.load());

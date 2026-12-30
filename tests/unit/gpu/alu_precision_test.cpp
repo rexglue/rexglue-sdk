@@ -46,7 +46,7 @@ namespace alu = rex::gpu::alu;
 using rex::test::ConsoleRecords;
 using rex::test::CPUCodeEmitter;
 using rex::test::ReadConsoleRecords;
-using Scalar = rex::xenos::ucode::AluScalarOpcode;
+using Scalar = rex::xenos::ucode::ALUScalarOpcode;
 
 enum class Op : rex::u8 { kAdd, kAdds, kSubs, kSubsPrev, kAddsPrev, kMul, kMuls, kMulsPrev, kMad };
 
