@@ -2186,11 +2186,12 @@ REX_TEST_CASE("an XD3D query counts over a submit, with and without the command 
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
-  CHECK(CountPixels(device, [&device] {
-          CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
-          device.GetPresentManager().Swap(0, 0);
-          CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
-        }) == 2 * kTargetPixels);
+  const auto pixels = CountPixels(device, [&device] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+    device.GetPresentManager().Swap(0, 0);
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  });
+  CHECK(pixels == 2 * kTargetPixels);
 }
 
 REX_TEST_CASE("many XD3D command lists in one frame finish in order", "[gpu]") {

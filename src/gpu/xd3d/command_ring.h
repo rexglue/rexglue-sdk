@@ -30,7 +30,7 @@
 
 namespace rex::gpu::xd3d {
 
-enum class CommandType : u16 {
+enum class CommandType : u8 {
   kPadding,
   kList,
   kEndList,

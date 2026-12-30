@@ -17,7 +17,6 @@
 #include <cstddef>
 #include <cstring>
 #include <new>
-#include <random>
 #include <thread>
 #include <vector>
 
@@ -118,11 +117,10 @@ REX_TEST_CASE("command records keep their order and content over many wraps", "[
   constexpr u64 kRecords = 20000;
   CommandRing ring(1024);
   Reader reader(ring);
-  std::mt19937 random(1234);
   std::vector<u32> sizes;
   sizes.reserve(kRecords);
   for (u64 number = 0; number < kRecords; ++number) {
-    sizes.push_back(kMinRecordBytes + 8 * static_cast<u32>(random() % 30));
+    sizes.push_back(kMinRecordBytes + 8 * static_cast<u32>(number * number % 31));
     Write(ring, sizes.back(), number);
   }
   ring.Publish();
@@ -135,7 +133,7 @@ REX_TEST_CASE("command records keep their order and content over many wraps", "[
 
 REX_TEST_CASE("a command record can end at the end of the ring", "[gpu]") {
   constexpr u32 kSize = 64;
-  CommandRing ring(4 * kSize);
+  CommandRing ring(size_t{4} * kSize);
   Reader reader(ring);
   std::vector<const std::byte*> addresses;
   addresses.reserve(9);
@@ -145,7 +143,7 @@ REX_TEST_CASE("a command record can end at the end of the ring", "[gpu]") {
   ring.Publish();
   const std::vector<ReadRecord>& records = reader.Finish();
 
-  CHECK(addresses[3] == addresses[0] + 3 * kSize);
+  CHECK(addresses[3] == addresses[0] + size_t{3} * kSize);
   CHECK(addresses[4] == addresses[0]);
   CHECK(addresses[8] == addresses[0]);
   REQUIRE(records.size() == 9);
