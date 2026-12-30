@@ -629,6 +629,9 @@ class REX_KERNEL_API PresentManager : public ManagerBase {
  * device. The base implementation calls the functions of the title. A project derives this
  * class or a manager, sets the manager in its constructor and provides the device from its
  * module. Functions of the title can only be called from a thread with title state.
+ *
+ * An override of a function that returns a manager must return the same manager while a title is
+ * loaded.
  */
 class REX_KERNEL_API Device : public IInterface {
  public:
