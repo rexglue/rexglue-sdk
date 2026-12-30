@@ -1929,8 +1929,9 @@ u32 TextureManager::Impl::GetStoredSlot(HostTexture& texture) const {
   return view != nullptr && view->slot != 0 ? view->slot : texture.slot;
 }
 
-u32 TextureManager::Impl::GetPassTextureSlot(HostTexture& texture, TextureDimension dimension) {
-  const u32 slot = GetTextureSlot(texture, dimension);
+u32 TextureManager::Impl::GetPassTextureSlot(HostTexture& texture, TextureDimension dimension,
+                                             HostTexture** sampled) {
+  const u32 slot = GetTextureSlot(texture, dimension, false, std::nullopt, sampled);
   return texture.surface && slot == texture.slot && !IsDepth(texture.info.format)
              ? GetStoredSlot(texture)
              : slot;
@@ -2942,13 +2943,11 @@ u32 TextureManager::GetTextureIndex(HostTexture& texture, TextureDimension dimen
   if (!render.IsRunning()) {
     return 0;
   }
-  Impl& impl = GetImpl();
-  HostTexture* other = texture.dimension_textures[static_cast<size_t>(dimension) % kViewCount];
-  HostTexture& used = *impl.GetSampleSource(other != nullptr ? *other : texture);
-  const u32 index = impl.GetPassTextureSlot(texture, dimension);
+  HostTexture* used = nullptr;
+  const u32 index = GetImpl().GetPassTextureSlot(texture, dimension, &used);
   // A clear that waits for its pass leaves the texture in the layout of a target.
   if (CommandList* list = render.GetCommandList()) {
-    list->Transition(used.texture.get(), used.state, kStateShaderRead);
+    list->Transition(used->texture.get(), used->state, kStateShaderRead);
   }
   return index;
 }

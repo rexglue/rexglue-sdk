@@ -648,7 +648,8 @@ struct TextureManager::Impl {
   // the signs of its title format.
   u32 GetStoredSlot(HostTexture& texture) const;
   // As GetTextureSlot, for the project. A color surface has its stored channels, as in a resolve.
-  u32 GetPassTextureSlot(HostTexture& texture, TextureDimension dimension);
+  u32 GetPassTextureSlot(HostTexture& texture, TextureDimension dimension,
+                         HostTexture** sampled = nullptr);
   u32 GetSamplerSlot(const SamplerState& sampler) const;
   // The source is the render target of the resolve that decides the scale, null for a draw.
   Attachment GetAttachment(HostTexture& texture, const HostTexture* source = nullptr);
