@@ -765,16 +765,27 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
       word = rex::byte_swap((rex::byte_swap(word) & literal.mask) | literal.value);
     }
   }
-  if (!manager_data.integers_written ||
-      !HasEqualBytes(std::as_bytes(std::span(manager_data.integers)),
-                     std::as_bytes(std::span(integers)))) {
+  constexpr size_t kBooleanBytes = kBooleanCount * sizeof(u32);
+  const auto* const next_integers = reinterpret_cast<const std::byte*>(integers.data());
+  const auto* const last_integers =
+      reinterpret_cast<const std::byte*>(manager_data.integers.data());
+  const bool write_booleans =
+      !manager_data.integers_written || !HasEqualBlock<kBooleanBytes>(last_integers, next_integers);
+  const bool write_loops = !manager_data.integers_written ||
+                           !HasEqualBlock<kLoopCount * sizeof(u32)>(last_integers + kBooleanBytes,
+                                                                    next_integers + kBooleanBytes);
+  if (write_booleans || write_loops) {
     manager_data.integers = integers;
     manager_data.integers_written = true;
+  }
+  if (write_booleans) {
     std::array<u32, kBooleanCount> booleans{};
     for (u32 i = 0; i < kBooleanCount; ++i) {
       booleans[i] = rex::byte_swap(integers[i]);
     }
     write_constant(offsets.booleans, booleans);
+  }
+  if (write_loops) {
     std::array<std::array<i32, 4>, kLoopCount> loops{};
     for (u32 i = 0; i < kLoopCount; ++i) {
       xenos::LoopConstant loop{};
