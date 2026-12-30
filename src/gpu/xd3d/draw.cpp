@@ -48,6 +48,7 @@ struct DrawArguments {
 };
 
 // The declaration, the targets and the state of the last draw, with the values they derive from.
+// The state is the one after OverrideDrawState.
 struct DerivedDraw {
   const VertexDeclarationResource* declaration = nullptr;
   u32 declaration_address = 0;
@@ -60,6 +61,9 @@ struct DerivedDraw {
   kernel::xd3d::DeviceRegisters registers{};
   RenderTargets targets;
   DrawCallState state{};
+  u64 serial = 0;  // of state, an equal serial means an equal state
+  u64 title_vertex_shader = 0;
+  u64 title_pixel_shader = 0;
 };
 
 // The bound state, the pipeline key without its strides and most shared constants derive from this.
@@ -80,12 +84,15 @@ struct RecordedState {
   Values values;
   RenderTargets targets;
   DrawCallState state{};
+  u64 derived_serial = 0;  // DerivedDraw::serial of state
 };
 
 struct DrawManagerData {
   DerivedDraw derived;
   RecordedState recorded;
-  u64 state_serial = 0;  // raised when recorded changes
+  u64 state_serial = 0;       // raised when recorded changes
+  u64 derived_serial = 0;     // the last DerivedDraw::serial that was given out
+  u32 draws_in_progress = 0;  // inside DrawManager::Draw
   // The command list state after the last draw that was recorded.
   u64 bound_serial = 0;
   u64 bound_list_number = 0;
@@ -388,6 +395,86 @@ void ReadIndices(std::span<const std::byte> memory, const BufferEncoding& encodi
               indices.begin());
 }
 
+auto GetMembers(const BlendState& blend) {
+  const auto& [enable, source, destination, op, source_alpha, destination_alpha, op_alpha,
+               write_mask] = blend;
+  return std::tie(enable, source, destination, op, source_alpha, destination_alpha, op_alpha,
+                  write_mask);
+}
+
+auto GetMembers(const StencilFace& face) {
+  const auto& [function, fail, depth_fail, pass] = face;
+  return std::tie(function, fail, depth_fail, pass);
+}
+
+auto GetMembers(const DrawCallState::HostViewport& viewport) {
+  const auto& [x, y, width, height, min_depth, max_depth, left, top, right, bottom] = viewport;
+  return std::tie(x, y, width, height, min_depth, max_depth, left, top, right, bottom);
+}
+
+// Without the arrays, which HasEqualState compares.
+auto GetMembers(const DrawCallState& state) {
+  const auto& [vertex_shader, pixel_shader, blend, blend_factor, depth_test, depth_write,
+               depth_function, stencil_test, stencil_front, stencil_back, stencil_read_mask,
+               stencil_write_mask, stencil_reference, cull_front, cull_back, front_clockwise,
+               wireframe, depth_clamp, depth_bias, depth_bias_slope, alpha_test, alpha_function,
+               alpha_reference, alpha_to_coverage, clip_plane_mask, clip_plane_cull_only,
+               clip_planes, viewport] = state;
+  return std::tuple_cat(
+      std::tie(vertex_shader, pixel_shader, depth_test, depth_write, depth_function, stencil_test,
+               stencil_read_mask, stencil_write_mask, stencil_reference, cull_front, cull_back,
+               front_clockwise, wireframe, depth_clamp, depth_bias, depth_bias_slope, alpha_test,
+               alpha_function, alpha_reference, alpha_to_coverage, clip_plane_mask,
+               clip_plane_cull_only),
+      GetMembers(stencil_front), GetMembers(stencil_back), GetMembers(viewport));
+}
+
+bool HasEqualState(const DrawCallState& first, const DrawCallState& second) {
+  const auto equal_blends = [](const BlendState& a, const BlendState& b) {
+    return GetMembers(a) == GetMembers(b);
+  };
+  return GetMembers(first) == GetMembers(second) &&
+         std::ranges::equal(first.blend, second.blend, equal_blends) &&
+         std::ranges::equal(first.blend_factor, second.blend_factor) &&
+         (first.clip_plane_mask == 0 || first.clip_planes == second.clip_planes);
+}
+
+// A draw inside another draw derives in the storage of the outer DrawCall::state. This puts the
+// state of the outer draw back.
+class SavedDrawState : public NonCopyable {
+ public:
+  SavedDrawState(DerivedDraw& derived, bool nested) : derived_(derived), nested_(nested) {
+    if (nested_) {
+      CopyBytes(state_, derived_.state);
+      serial_ = derived_.serial;
+    }
+  }
+  ~SavedDrawState() {
+    if (nested_) {
+      CopyBytes(derived_.state, state_);
+      derived_.serial = serial_;
+      // The other members are those of the inner draw.
+      derived_.valid = false;
+    }
+  }
+
+ private:
+  DerivedDraw& derived_;
+  const bool nested_;
+  DrawCallState state_;
+  u64 serial_ = 0;
+};
+
+// A stop of the title thread leaves DrawManager::Draw with an exception.
+class DrawInProgress : public NonCopyable {
+ public:
+  explicit DrawInProgress(u32& count) : count_(count) { ++count_; }
+  ~DrawInProgress() { --count_; }
+
+ private:
+  u32& count_;
+};
+
 }  // namespace
 
 i32 ScaleCoordinate(i32 value, f32 scale, u32 limit) {
@@ -457,10 +544,17 @@ void DrawManager::Impl::UpdateDerivedDraw(StateManager::Impl& states,
   }
   // The calls of the project can draw, so the values change only after them.
   const RenderTargets targets = FindDrawTargets(states);
-  CopyBytes(derived.state, states.GetDrawState(targets, primitive, &registers));
+  DrawCallState state = states.GetDrawState(targets, primitive, &registers);
+  derived.input_serial = states.draw_input_serial;
+  derived.title_vertex_shader = state.vertex_shader;
+  derived.title_pixel_shader = state.pixel_shader;
+  owner.OverrideDrawState(state);
+  if (!HasEqualState(derived.state, state)) {
+    derived.serial = ++draws->derived_serial;
+  }
+  CopyBytes(derived.state, state);
   derived.targets = targets;
   derived.primitive = primitive;
-  derived.input_serial = states.draw_input_serial;
   derived.list_number = frames.GetListNumber();
   // FillSharedConstants can read a register that no value of the draw state holds.
   if (!HasEqualBytes(std::as_bytes(std::span(&derived.registers, 1)), title_bytes)) {
@@ -506,6 +600,7 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
   ShaderManager::Impl& shaders = *rs.shader_manager;
 
   DerivedDraw& derived = draws->derived;
+  const SavedDrawState outer(derived, draws->draws_in_progress != 0);
   if (derived.declaration == nullptr || derived.declaration_address != states.declaration ||
       derived.declaration_generation != rs.texture_generation.load(std::memory_order_relaxed) ||
       (derived.title_declaration && states.declaration_unread)) {
@@ -667,7 +762,9 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
                       .vertex_address = call.vertex_address,
                       .project_vertices = call.project_vertices,
                       .vertex_copy = {},
-                      .primitive_restart = mode.multi_prim_ib_ena != 0};
+                      .primitive_restart = mode.multi_prim_ib_ena != 0,
+                      .vertex_shader = derived.title_vertex_shader,
+                      .pixel_shader = derived.title_pixel_shader};
   u32 first_index = call.start;
   if (upload_indices && !convert) {
     // A pair of 16 bit indices stays together, the byte order can exchange the two.
@@ -709,7 +806,10 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
   draw.apply_transform = vte.vport_x_scale_ena != 0;
 
   DrawCall draw_call(draw, states.owner);
-  owner.Draw(draw_call);
+  {
+    const DrawInProgress in_progress(draws->draws_in_progress);
+    owner.Draw(draw_call);
+  }
   if (!draw.vertex_copy.empty()) {
     draws->vertex_copies.push_back(std::move(draw.vertex_copy));
   }
@@ -750,50 +850,6 @@ bool WritesTargets(const DrawCallState& state, const RenderTargets& targets) {
   return targets.depth != nullptr && WritesDepthStencil(state);
 }
 
-auto GetMembers(const BlendState& blend) {
-  const auto& [enable, source, destination, op, source_alpha, destination_alpha, op_alpha,
-               write_mask] = blend;
-  return std::tie(enable, source, destination, op, source_alpha, destination_alpha, op_alpha,
-                  write_mask);
-}
-
-auto GetMembers(const StencilFace& face) {
-  const auto& [function, fail, depth_fail, pass] = face;
-  return std::tie(function, fail, depth_fail, pass);
-}
-
-auto GetMembers(const DrawCallState::HostViewport& viewport) {
-  const auto& [x, y, width, height, min_depth, max_depth, left, top, right, bottom] = viewport;
-  return std::tie(x, y, width, height, min_depth, max_depth, left, top, right, bottom);
-}
-
-// Without the arrays, which HasEqualState compares.
-auto GetMembers(const DrawCallState& state) {
-  const auto& [vertex_shader, pixel_shader, blend, blend_factor, depth_test, depth_write,
-               depth_function, stencil_test, stencil_front, stencil_back, stencil_read_mask,
-               stencil_write_mask, stencil_reference, cull_front, cull_back, front_clockwise,
-               wireframe, depth_clamp, depth_bias, depth_bias_slope, alpha_test, alpha_function,
-               alpha_reference, alpha_to_coverage, clip_plane_mask, clip_plane_cull_only,
-               clip_planes, viewport] = state;
-  return std::tuple_cat(
-      std::tie(vertex_shader, pixel_shader, depth_test, depth_write, depth_function, stencil_test,
-               stencil_read_mask, stencil_write_mask, stencil_reference, cull_front, cull_back,
-               front_clockwise, wireframe, depth_clamp, depth_bias, depth_bias_slope, alpha_test,
-               alpha_function, alpha_reference, alpha_to_coverage, clip_plane_mask,
-               clip_plane_cull_only),
-      GetMembers(stencil_front), GetMembers(stencil_back), GetMembers(viewport));
-}
-
-bool HasEqualState(const DrawCallState& first, const DrawCallState& second) {
-  const auto equal_blends = [](const BlendState& a, const BlendState& b) {
-    return GetMembers(a) == GetMembers(b);
-  };
-  return GetMembers(first) == GetMembers(second) &&
-         std::ranges::equal(first.blend, second.blend, equal_blends) &&
-         std::ranges::equal(first.blend_factor, second.blend_factor) &&
-         (first.clip_plane_mask == 0 || first.clip_planes == second.clip_planes);
-}
-
 // Reads one stride at a time, to take no wide load of strides that were just written.
 bool HasEqualStrides(const std::array<u32, kernel::xd3d::kStreamCount>& first,
                      const std::array<u32, kernel::xd3d::kStreamCount>& second, u32 stream_mask) {
@@ -822,6 +878,8 @@ bool ReadsBlendConstants(const PipelineKey& key) {
 u64 UpdateStateSerial(DrawManagerData& draws, const DrawCallState& state,
                       const RenderTargets& targets, const RecordedState::Values& values) {
   RecordedState& recorded = draws.recorded;
+  // Each path below leaves a state in recorded that is equal to state.
+  recorded.derived_serial = draws.derived.serial;
   if (recorded.values == values && recorded.targets == targets) {
     if (HasEqualBytes(std::as_bytes(std::span(&recorded.state, 1)),
                       std::as_bytes(std::span(&state, 1)))) {
@@ -1013,8 +1071,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
            last.point_size == draw.registers->point_size &&
            last.point_size_range == draw.registers->point_size_range &&
            last.multisample_mask == draw.registers->multisample_mask &&
-           HasEqualBytes(std::as_bytes(std::span(&draws->recorded.state, 1)),
-                         std::as_bytes(std::span(&state, 1)));
+           draws->recorded.derived_serial == draws->derived.serial;
   };
   const u64 draw_number = ++draws->draw_count;
   bool constants_updated = false;
@@ -1245,11 +1302,8 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
   return true;
 }
 
-DrawCall::DrawCall(Impl& impl, [[maybe_unused]] const StateManager& states) : impl_(impl) {
-  CopyBytes(state, impl.derived_state);
-  impl.vertex_shader = state.vertex_shader;
-  impl.pixel_shader = state.pixel_shader;
-}
+DrawCall::DrawCall(Impl& impl, [[maybe_unused]] const StateManager& states)
+    : state(impl.derived_state), impl_(impl) {}
 
 xenos::PrimitiveType DrawCall::GetPrimitiveType() const {
   return impl_.primitive;
@@ -1810,6 +1864,8 @@ void DrawManager::Draw(DrawCall& draw) {
     draw.impl_.drawn = GetImpl().RecordDraw(draw.impl_, draw.state);
   }
 }
+
+void DrawManager::OverrideDrawState([[maybe_unused]] DrawCallState& state) {}
 
 void DrawManager::OverrideSamplerState([[maybe_unused]] u32 slot,
                                        [[maybe_unused]] SamplerState& sampler) {}

@@ -123,16 +123,16 @@ An override can call the function of its base class to keep the original behavio
 | Choose the resolution of a frame | `TextureManager::ComputeRenderSize` |
 | Change the resolution of one surface | `TextureManager::GetSurfaceScale` |
 | Change the multisampling of one surface | `TextureManager::GetSurfaceSampleCount`. Give a color surface and its depth surface the same count, because a draw leaves out a depth surface with another count. |
-| Smooth the edges of an alpha test, such as those of leaves, with samples that you added | `DrawManager::Draw`. Set `draw.state.alpha_to_coverage` for a draw that has an alpha test, does not blend and does not write alpha, then call the function of the base class. |
+| Smooth the edges of an alpha test, such as those of leaves, with samples that you added | `DrawManager::OverrideDrawState`. Set `alpha_to_coverage` in a state that has an alpha test, does not blend and does not write alpha. |
 | Change the host format of a surface | `TextureManager::GetSurfaceFormat` |
 | Apply a setting of your own that these functions read | `TextureManager::RefreshSurfaces` |
 | Use another texture in place of a texture of the game | `TextureManager::GetHostTexture` |
 | Load a texture before the game draws with it | `TextureManager::GetHostTexture`. Call it after the game wrote the texels. |
 | Change the filter of a texture | `DrawManager::OverrideSamplerState` |
-| Change the blend, depth or raster state or the viewport of a draw | `DrawManager::Draw`. Change `draw.state`, then call the function of the base class. |
+| Change the blend, depth or raster state or the viewport of draws | `DrawManager::OverrideDrawState`. All draws with the same state, shaders and targets in a frame get the same change. |
 | Change the vertices that the game passes with a draw, such as those of `DrawVerticesUP` | `DrawManager::Draw`. Change the vertices that `draw.GetVertices` returns, which are in the byte order of the game, then call the function of the base class. |
 | Replace a shader of the game in every draw | `ShaderManager::ReplaceShader` with a [replacement shader](../reference/shader-layout.md#replacement-shaders). Call it before the game creates the shader. |
-| Draw with a pixel shader of your own | `ShaderManager::CreateHostShader` once with a [replacement shader](../reference/shader-layout.md#replacement-shaders), then `DrawManager::Draw`. Set `draw.state.pixel_shader` to the hash that `ShaderManager::GetShaderHash` returns for the shader, then call the function of the base class. |
+| Draw with a pixel shader of your own | `ShaderManager::CreateHostShader` once with a [replacement shader](../reference/shader-layout.md#replacement-shaders), then `DrawManager::OverrideDrawState`. Set `pixel_shader` of the state to the hash that `ShaderManager::GetShaderHash` returns for the shader. |
 | Show the progress of the pipelines that are built in the background, for example on a loading screen | `ShaderManager::GetPipelineProgress`. The work is finished when `built` equals `total`. |
 | Build a pipeline before the game draws with it | `ShaderManager::PreparePipeline`. Set `elements` in place of `declaration` when the game builds the vertex declaration itself or has not created it with `CreateVertexDeclaration` yet. |
 | Skip a draw | `DrawManager::Draw`. Return without a call to the function of the base class. |

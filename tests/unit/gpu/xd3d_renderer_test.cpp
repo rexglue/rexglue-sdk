@@ -969,6 +969,7 @@ class OverrideDrawManager final : public xd3d::DrawManager {
   using xd3d::DrawManager::DrawManager;
 
   std::function<void(xd3d::DrawCall&)> override_draw;
+  std::function<void(xd3d::DrawCallState&)> override_state;
   std::function<void(std::span<std::byte>)> fill_constants;
   std::function<void(rex::u32, xd3d::SamplerState&)> override_sampler;
 
@@ -980,6 +981,12 @@ class OverrideDrawManager final : public xd3d::DrawManager {
       override_draw(draw);
     } else {
       DrawBase(draw);
+    }
+  }
+
+  void OverrideDrawState(xd3d::DrawCallState& state) override {
+    if (override_state) {
+      override_state(state);
     }
   }
 
@@ -2422,10 +2429,9 @@ REX_TEST_CASE("an XD3D draw has the bool and loop literals of the shader that it
   };
   rex::u64 hash = selected_hash;
   rex::u64 drawn_hash = 0;
-  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
-    drawn_hash = draw.state.pixel_shader;
-    draw.state.pixel_shader = hash;
-    device.draw_manager->DrawBase(draw);
+  device.draw_manager->override_state = [&](xd3d::DrawCallState& state) {
+    drawn_hash = state.pixel_shader;
+    state.pixel_shader = hash;
   };
 
   bool drawn = DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip);
@@ -2435,6 +2441,8 @@ REX_TEST_CASE("an XD3D draw has the bool and loop literals of the shader that it
   CHECK(constants->pixel_bools[0] == 0x51u);
   CHECK(constants->pixel_loops[0] == 3u);
   hash = bound_hash;
+  // A change of the project applies from the next frame.
+  Swap(device);
   drawn = DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip);
   CHECK(drawn);
   CHECK(values == Values{0x51, 3});
@@ -2458,10 +2466,9 @@ REX_TEST_CASE("the hash of an XD3D shader of the project selects it in a draw", 
   CHECK(shaders.GetShaderHash(bound) != shaders.GetShaderHash(selected));
   CHECK(shaders.GetShaderHash(0) == 0);
 
-  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
-    CHECK(draw.state.pixel_shader == shaders.GetShaderHash(bound));
-    draw.state.pixel_shader = shaders.GetShaderHash(selected);
-    device.draw_manager->DrawBase(draw);
+  device.draw_manager->override_state = [&](xd3d::DrawCallState& state) {
+    CHECK(state.pixel_shader == shaders.GetShaderHash(bound));
+    state.pixel_shader = shaders.GetShaderHash(selected);
   };
   CHECK(CountTargetPixels(device) == kTargetPixels);
 }
@@ -2971,16 +2978,15 @@ REX_TEST_CASE("a draw manager of the project changes the state of an XD3D draw",
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
-  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw_call) {
-    draw_call.state.viewport.scissor_right = static_cast<rex::i32>(kWidth / 4);
-    device.draw_manager->DrawBase(draw_call);
+  device.draw_manager->override_state = [](xd3d::DrawCallState& state) {
+    state.viewport.scissor_right = static_cast<rex::i32>(kWidth / 4);
   };
   const auto draw = [&] {
     CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
   };
 
   CHECK(CountPixels(device, draw) == kTargetPixels / 4);
-  device.draw_manager->override_draw = nullptr;
+  device.draw_manager->override_state = nullptr;
   CHECK(CountPixels(device, draw) == kTargetPixels);
 }
 
@@ -2998,9 +3004,8 @@ REX_TEST_CASE("a draw manager of the project moves a viewport by half a host pix
   };
 
   CHECK(CountPixels(device, draw) == rex::u64{15} * kHeight);
-  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw_call) {
-    draw_call.state.viewport.x += 0.5f;
-    device.draw_manager->DrawBase(draw_call);
+  device.draw_manager->override_state = [](xd3d::DrawCallState& state) {
+    state.viewport.x += 0.5f;
   };
   CHECK(CountPixels(device, draw) == rex::u64{16} * kHeight);
 }
@@ -3148,9 +3153,8 @@ REX_TEST_CASE("an XD3D user clip plane that only culls removes whole primitives"
   set_plane({1.0f, 0.0f, 0.0f, -3.0f});
   CHECK(CountTargetPixels(device) == 0);
 
-  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
-    draw.state.clip_plane_cull_only = false;
-    device.draw_manager->DrawBase(draw);
+  device.draw_manager->override_state = [](xd3d::DrawCallState& state) {
+    state.clip_plane_cull_only = false;
   };
   set_plane({1.0f, 0.0f, 0.0f, 0.0f});
   const rex::u64 cut = CountTargetPixels(device);
@@ -5500,8 +5504,10 @@ REX_TEST_CASE("CPU cost of an XD3D draw", "[gpu][benchmark]") {
     measure(meter, [&] { draw_passed(kManyVertices); });
   };
 
+  device.draw_manager->override_state = [](xd3d::DrawCallState& state) {
+    state.alpha_reference = 0.5f;
+  };
   device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
-    draw.state.alpha_reference = 0.5f;
     std::ignore = draw.GetVertices();
     device.draw_manager->DrawBase(draw);
   };
@@ -10489,8 +10495,7 @@ REX_TEST_CASE(
   renderer.RequireAttach(library);
   PrepareDepthDraws(device);
   Change change = nullptr;
-  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
-    State& state = draw.state;
+  device.draw_manager->override_state = [&](State& state) {
     state.blend[0] = {.enable = true,
                       .source = BlendFactor::kSrcAlpha,
                       .destination = BlendFactor::kOneMinusSrcAlpha,
@@ -10511,13 +10516,14 @@ REX_TEST_CASE(
     if (change != nullptr) {
       change(state);
     }
-    device.draw_manager->DrawBase(draw);
   };
 
   for (const Change next : changes) {
     change = nullptr;
+    Swap(device);
     DrawWholeTarget(device);
     change = next;
+    Swap(device);
     DrawWholeTarget(device);
   }
   renderer.Detach();
@@ -11057,37 +11063,6 @@ REX_TEST_CASE("XD3D draws of one frame use the viewport and the scissor that the
         }) == 6 * kTargetPixels + kTargetPixels / 8 + kTargetPixels / 4);
 }
 
-REX_TEST_CASE(
-    "an override that changes one XD3D draw leaves the other draws of the frame as they are",
-    "[gpu]") {
-  OverrideDrawRenderDevice device;
-  XD3DRendererFixture renderer(device);
-  const DrawTitleImage library;
-  renderer.RequireAttach(library);
-  PrepareDraws(device);
-  constexpr int kChangedDraw = 1;
-  constexpr int kSkippedDraw = 3;
-  int index = 0;
-  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
-    CHECK(draw.state.viewport.scissor_right == static_cast<rex::i32>(kWidth));
-    if (index == kChangedDraw) {
-      draw.state.viewport.scissor_right = static_cast<rex::i32>(kWidth / 4);
-    }
-    if (index != kSkippedDraw) {
-      device.draw_manager->DrawBase(draw);
-    }
-  };
-
-  const rex::u64 pixels = CountPixels(device, [&] {
-    for (index = 0; index < 6; ++index) {
-      const bool drawn =
-          DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip);
-      CHECK(drawn == (index != kSkippedDraw));
-    }
-  });
-  CHECK(pixels == 4 * kTargetPixels + kTargetPixels / 4);
-}
-
 REX_TEST_CASE("an XD3D draw keeps its state when its override draws with another viewport",
               "[gpu]") {
   OverrideDrawRenderDevice device;
@@ -11095,23 +11070,143 @@ REX_TEST_CASE("an XD3D draw keeps its state when its override draws with another
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
-  bool inner = false;
+  constexpr rex::u32 kInnerDraws = 2;
+  bool nests = true;
+  rex::u32 depth = 0;
+  std::vector<rex::f32> widths;
   device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
-    if (!inner) {
-      inner = true;
-      SetTitleViewport(device, 0, 0, kWidth / 2, kHeight);
+    const rex::f32 width = draw.state.viewport.width;
+    widths.push_back(width);
+    if (nests && depth < kInnerDraws) {
+      ++depth;
+      // The title keeps the viewport of the innermost draw.
+      SetTitleViewport(device, 0, 0, kWidth >> depth, kHeight);
       DrawWholeTarget(device);
-      SetTitleViewport(device, 0, 0, kWidth, kHeight);
-      inner = false;
-      CHECK(draw.state.viewport.width == static_cast<rex::f32>(kWidth));
+      --depth;
+      CHECK(draw.state.viewport.width == width);
     }
     device.draw_manager->DrawBase(draw);
   };
 
   CHECK(CountPixels(device, [&] {
           DrawWholeTarget(device);
+          nests = false;
           DrawWholeTarget(device);
-        }) == 3 * kTargetPixels);
+        }) == 2 * kTargetPixels);
+  CHECK(widths == std::vector<rex::f32>{kWidth, kWidth / 2, kWidth / 4, kWidth / 4});
+}
+
+REX_TEST_CASE("an XD3D draw state override runs after a change of the state, a frame and a target",
+              "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  BindTargetStrip(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  int calls = 0;
+  rex::f32 reference = 0.25f;
+  device.draw_manager->override_state = [&](xd3d::DrawCallState& state) {
+    ++calls;
+    state.alpha_reference = reference;
+  };
+  rex::f32 drawn = 0.0f;
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    drawn = draw.state.alpha_reference;
+    device.draw_manager->DrawBase(draw);
+  };
+
+  DrawStrip(device);
+  DrawStrip(device);
+  CHECK(calls == 1);
+  reference = 0.75f;
+  DrawStrip(device);
+  CHECK(calls == 1);
+  CHECK(drawn == 0.25f);
+  Swap(device);
+  DrawStrip(device);
+  CHECK(calls == 2);
+  CHECK(drawn == 0.75f);
+  SetTitleViewport(device, 0, 0, kWidth / 2, kHeight);
+  DrawStrip(device);
+  DrawStrip(device);
+  CHECK(calls == 3);
+  states.SetRenderTarget(0, CreateSurfaceOf(device, kWidth, kHeight));
+  DrawStrip(device);
+  CHECK(calls == 4);
+}
+
+REX_TEST_CASE("an XD3D draw state override multiplies the value of the title once", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  BindTargetStrip(device);
+  device.draw_manager->override_state = [](xd3d::DrawCallState& state) {
+    state.alpha_reference *= 2.0f;
+  };
+  rex::f32 drawn = 0.0f;
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    drawn = draw.state.alpha_reference;
+    device.draw_manager->DrawBase(draw);
+  };
+
+  device.GetRegisters()->alpha_ref = 0.25f;
+  DrawStrip(device);
+  CHECK(drawn == 0.5f);
+  SetTitleViewport(device, 0, 0, kWidth / 2, kHeight);
+  DrawStrip(device);
+  CHECK(drawn == 0.5f);
+  rex::xenos::reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.cull_front = 1;
+  device.GetRegisters()->mode_control = mode.value;
+  DrawStrip(device);
+  CHECK(drawn == 0.5f);
+}
+
+REX_TEST_CASE("an XD3D draw state override follows a change of only one shader", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  BindTargetStrip(device);
+  xd3d::ShaderManager& shaders = device.GetShaderManager();
+  xd3d::StateManager& states = device.GetStateManager();
+  const DrawShaders& bytecodes = GetDrawShaders();
+  const auto hash_of = [](const xd3d::ShaderBytecode& bytecode) {
+    return rex::HashXXH3(kD3D12 ? bytecode.d3d12 : bytecode.vulkan);
+  };
+  // Host shaders have no literals, and a change of them leaves every register of the title as it
+  // is.
+  const rex::u32 other_vertex =
+      shaders.CreateHostShader(rex::xenos::ShaderType::kVertex, bytecodes.GetFarVertexShader());
+  REQUIRE(other_vertex != 0);
+  device.draw_manager->override_state =
+      [marked_vertex = hash_of(bytecodes.GetFarVertexShader()),
+       marked_pixel = hash_of(bytecodes.GetPixelShader())](xd3d::DrawCallState& state) {
+        state.alpha_reference = state.pixel_shader == marked_pixel ? 0.5f : 0.0f;
+        state.depth_bias = state.vertex_shader == marked_vertex ? 0.5f : 0.0f;
+      };
+  rex::f32 reference = -1.0f;
+  rex::f32 bias = -1.0f;
+  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
+    reference = draw.state.alpha_reference;
+    bias = draw.state.depth_bias;
+    device.draw_manager->DrawBase(draw);
+  };
+
+  DrawStrip(device);
+  CHECK(reference == 0.5f);
+  SetHostPixelShader(device, bytecodes.GetNaNConstantShader());
+  DrawStrip(device);
+  CHECK(reference == 0.0f);
+  CHECK(bias == 0.0f);
+  states.SetVertexShader(other_vertex);
+  DrawStrip(device);
+  CHECK(bias == 0.5f);
 }
 
 REX_TEST_CASE("XD3D draws of one frame test the depth of the last clear and the bound depth target",
@@ -11548,11 +11643,6 @@ REX_TEST_CASE("XD3D draws of one frame follow each value that the shared constan
     ++calls;
     block.assign(constants.begin(), constants.end());
   };
-  rex::f32 alpha_reference = 0.25f;
-  device.draw_manager->override_draw = [&](xd3d::DrawCall& draw) {
-    draw.state.alpha_reference = alpha_reference;
-    device.draw_manager->DrawBase(draw);
-  };
   rex::u32 max_anisotropy = 0;
   device.draw_manager->override_sampler = [&](rex::u32, xd3d::SamplerState& sampler) {
     max_anisotropy = sampler.max_anisotropy;
@@ -11577,7 +11667,7 @@ REX_TEST_CASE("XD3D draws of one frame follow each value that the shared constan
   CHECK(ReadConstant<rex::u32>(block, GetConstantOffset("g_VertexIndexOffset")) == 1);
 
   last_calls = calls;
-  alpha_reference = 0.75f;
+  device.GetRegisters()->alpha_ref = 0.75f;
   draw_twice();
   CHECK(calls == last_calls + 1);
   CHECK(ReadConstant<rex::f32>(block, GetConstantOffset("g_AlphaTestReference")) == 0.75f);
@@ -11908,9 +11998,8 @@ REX_TEST_CASE(
     values = {ReadConstant<rex::u32>(shared, bool_offset),
               ReadConstant<rex::u32>(shared, loop_offset)};
   };
-  device.draw_manager->override_draw = [&, hash = selected_hash](xd3d::DrawCall& draw) {
-    draw.state.pixel_shader = hash;
-    device.draw_manager->DrawBase(draw);
+  device.draw_manager->override_state = [hash = selected_hash](xd3d::DrawCallState& state) {
+    state.pixel_shader = hash;
   };
 
   constants->pixel_bools[0] = 0x50;

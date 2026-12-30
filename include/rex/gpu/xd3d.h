@@ -591,6 +591,8 @@ class REX_GPU_XD3D_API ShaderManager : public kernel::xd3d::ShaderManager {
   /**
    * Builds a pipeline in the background. Unknown shader hashes are ignored. A strip that a draw
    * converts to a list is not covered. The saved pipeline list holds it only after a draw used it.
+   * The state of the request includes the changes of DrawManager::OverrideDrawState, which this
+   * function does not call.
    */
   void PreparePipeline(const PipelineRequest& request);
 
@@ -713,8 +715,8 @@ class REX_GPU_XD3D_API StateManager : public kernel::xd3d::StateManager {
 /** One draw. Valid until DrawManager::Draw returns. */
 class REX_GPU_XD3D_API DrawCall : public NonCopyable {
  public:
-  /** The state that the base of DrawManager::Draw draws with. An override can change it. */
-  DrawCallState state;
+  /** The state after DrawManager::OverrideDrawState. */
+  const DrawCallState& state;
 
   xenos::PrimitiveType GetPrimitiveType() const;
   /**
@@ -811,11 +813,20 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
  protected:
   /**
    * Draws one draw call. Called for each draw on the thread that draws. The base draws. An override
-   * changes the draw and calls the base, or returns without the call to skip the draw. A second
-   * call of the base with the same draw does nothing. A draw that starts inside an override calls
-   * this function again with a DrawCall of its own.
+   * calls the base, or returns without the call to skip the draw. It can change the vertices of the
+   * draw before the call. A second call of the base with the same draw does nothing. A draw that
+   * starts inside an override calls this function again with a DrawCall of its own.
    */
   virtual void Draw(DrawCall& draw);
+  /**
+   * Changes the state of draws. Called for the first draw of a frame and for a draw after a change
+   * of the state, a shader or a target. The renderer can call it more often. The state is the one
+   * of the title in each call, without the changes of an earlier call. Later draws use the result
+   * until the next call. The result can depend on the state, the targets and the settings of the
+   * project. A changed setting applies from the next frame at the latest. The function cannot call
+   * a draw function.
+   */
+  virtual void OverrideDrawState(DrawCallState& state);
   /**
    * Changes the sampler of a slot. Called after the texture of the slot, its sampler state or the
    * pixel shader changed. The result is used until the next such change. A slot that reads the
