@@ -27,9 +27,9 @@ namespace {
 
 u32 KernelProcAddressByOrdinal(TitleRuntime& runtime, ModuleObject& module, u16 ordinal,
                                u32 caller_address) {
-  const auto runtime_module = rex::kernel::ModuleFromName(module.name);
+  const auto runtime_module = rex::kernel::ExportModuleFromName(module.name);
   const auto* export_entry =
-      runtime_module ? rex::kernel::FindByOrdinal(*runtime_module, ordinal) : nullptr;
+      runtime_module ? rex::kernel::FindExportByOrdinal(*runtime_module, ordinal) : nullptr;
   if (!export_entry) {
     REXSYS_DEBUG("GetProcAddressByOrdinal: ordinal {:04X} not found in {}", ordinal, module.name);
     return 0;
@@ -95,15 +95,14 @@ u32 UserProcAddressByOrdinal(TitleRuntime& runtime, ModuleObject& module, u16 or
 
 ModuleObject::ModuleObject(TitleRuntime* runtime_in, ModuleType type_in)
     : type(type_in), runtime(runtime_in) {
-  hmodule_ptr =
-      StateOf(*runtime).GetAddressSpace()->SystemHeapAlloc(sizeof(X_LDR_DATA_TABLE_ENTRY));
+  hmodule_ptr = StateOf(*runtime).GetAddressSpace()->Alloc(sizeof(X_LDR_DATA_TABLE_ENTRY));
 }
 
 ModuleObject::~ModuleObject() {
   if (type == ModuleType::kUser) {
     Unload();
   }
-  StateOf(*runtime).GetAddressSpace()->SystemHeapFree(hmodule_ptr);
+  StateOf(*runtime).GetAddressSpace()->Free(hmodule_ptr);
 }
 
 X_HANDLE CreateModule(TitleRuntime& runtime, ModuleType type) {
@@ -121,8 +120,10 @@ X_HANDLE CreateModule(TitleRuntime& runtime, ModuleType type) {
 }
 
 bool ModuleObject::IsNamed(std::string_view query) const {
-  return rex::string::utf8_equal_case(rex::string::utf8_find_name_from_guest_path(path), query) ||
-         rex::string::utf8_equal_case(name, query) || rex::string::utf8_equal_case(path, query);
+  return rex::string::utf8_equal_ignore_case(rex::string::utf8_find_name_from_guest_path(path),
+                                             query) ||
+         rex::string::utf8_equal_ignore_case(name, query) ||
+         rex::string::utf8_equal_ignore_case(path, query);
 }
 
 X_STATUS ModuleObject::GetSection(std::string_view section_name, u32* out_section_data,

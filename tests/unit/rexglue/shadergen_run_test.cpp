@@ -119,9 +119,9 @@ TexFetchFields TapFetch(rex::u32 destination) {
   return fetch;
 }
 
-Alu TapCompare(rex::u32 destination, rex::u32 tap, rex::u32 ref) {
-  Alu alu;
-  alu.vector_opcode = AluVectorOpcode::kSgt;
+ALU TapCompare(rex::u32 destination, rex::u32 tap, rex::u32 ref) {
+  ALU alu;
+  alu.vector_opcode = ALUVectorOpcode::kSgt;
   alu.vector_dest = destination;
   alu.vector_mask = 0b0001;
   alu.src1_register = tap;
@@ -130,8 +130,8 @@ Alu TapCompare(rex::u32 destination, rex::u32 tap, rex::u32 ref) {
 }
 
 /** Exports the register to color 0, so the trimmed shader keeps the instructions that wrote it. */
-Alu ExportColor(rex::u32 source) {
-  Alu alu;
+ALU ExportColor(rex::u32 source) {
+  ALU alu;
   alu.vector_dest = 0;
   alu.vector_mask = 0b1111;
   alu.export_data = true;
@@ -170,8 +170,8 @@ Program MakeManyTapProgram() {
 
 /** A pixel shader that has no fetch, so a compare rule cannot rewrite it. */
 Program MakeAddProgram() {
-  Alu alu;
-  alu.vector_opcode = AluVectorOpcode::kAdd;
+  ALU alu;
+  alu.vector_opcode = ALUVectorOpcode::kAdd;
   alu.vector_dest = 0;
   alu.vector_mask = 0b1111;
   alu.export_data = true;
@@ -251,8 +251,8 @@ REX_TEST_CASE("A rule that lists a shader it rewrote nothing in fails the run",
 
 REX_TEST_CASE("A literal rule fails the run for a listed literal that the shader does not have",
               "[rexglue][shadergen]") {
-  Alu alu;
-  alu.vector_opcode = AluVectorOpcode::kAdd;
+  ALU alu;
+  alu.vector_opcode = ALUVectorOpcode::kAdd;
   alu.vector_dest = 0;
   alu.vector_mask = 0b1111;
   alu.export_data = true;
@@ -899,7 +899,7 @@ REX_TEST_CASE("A damaged XEX fails a run and a patch in a folder is skipped",
   Place(image, 0x100, BuildShader(MakeAddProgram(), MakeShadowFixture()));
   const std::vector<rex::u8> xex = PackXEX(image);
 
-  rex::filesystem::IFileSystemFactory* factory = REX_FILESYSTEM();
+  rex::filesystem::IFileSystemFactory* factory = REX_FILESYSTEM_FACTORY();
   REQUIRE(factory);
   const auto base = factory->ParseXEX(xex);
   REQUIRE(base);

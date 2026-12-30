@@ -171,7 +171,7 @@ class ILoadedModule {
    * @return X_STATUS_SUCCESS, X_STATUS_NOT_FOUND, or X_STATUS_UNSUCCESSFUL for an ELF.
    */
   template <typename T>
-  X_STATUS OptHeader(XEXHeaderKey key, T* out_ptr) {
+  X_STATUS GetOptHeader(XEXHeaderKey key, T* out_ptr) {
     return GetOptHeader(key, reinterpret_cast<void**>(out_ptr));
   }
 
@@ -201,7 +201,7 @@ struct ModuleObject : public ILoadedModule, public rex::NonCopyable {
   std::string name; /**< Module name, the file name of `path` for a user module. */
   std::string path; /**< Absolute path of the file a user module was loaded from. */
   /** Loaded XEX or ELF image of a user module, owned by this object, null until loaded. */
-  PropagateConst<std::unique_ptr<rex::kernel::GuestModule>> processor_module;
+  PropagateConst<std::unique_ptr<rex::kernel::GuestModule>> guest_module;
 
   /** Guest address of the module X_LDR_DATA_TABLE_ENTRY, the HMODULE titles use. */
   u32 hmodule_ptr = 0;
@@ -280,7 +280,7 @@ struct ModuleObject : public ILoadedModule, public rex::NonCopyable {
    * @return X_STATUS_SUCCESS, X_STATUS_NOT_FOUND, or X_STATUS_UNSUCCESSFUL for an ELF.
    */
   template <typename T>
-  X_STATUS OptHeader(XEXHeaderKey key, T* out_ptr) {
+  X_STATUS GetOptHeader(XEXHeaderKey key, T* out_ptr) {
     return GetOptHeader(key, reinterpret_cast<void**>(out_ptr));
   }
 

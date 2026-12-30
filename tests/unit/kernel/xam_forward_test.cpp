@@ -24,7 +24,7 @@ void Idle(PPCContext&, rex::u8*) {}
 
 REX_TEST_CASE("the XAM bodies and the kernel forwards pair up by export name", "[kernel][xam]") {
   const rex::xam::XAMExports exports;
-  const auto bodies = exports.GetBodies();
+  const auto bodies = exports.GetExports();
   REQUIRE_FALSE(bodies.empty());
   REQUIRE(rex::kernel::BindXAMForwards(bodies));
   rex::kernel::UnbindXAMForwards();
@@ -40,8 +40,8 @@ REX_TEST_CASE("binding without a body names an export that has none", "[kernel][
 
 REX_TEST_CASE("binding a body no kernel symbol forwards to is refused", "[kernel][xam]") {
   const rex::xam::XAMExports exports;
-  std::vector<rex::xam::XAMBody> bodies(exports.GetBodies().begin(), exports.GetBodies().end());
-  bodies.push_back(rex::xam::XAMBody{"__imp__NoSuchXAMExport", &Idle});
+  std::vector<rex::xam::XAMExport> bodies(exports.GetExports().begin(), exports.GetExports().end());
+  bodies.push_back(rex::xam::XAMExport{"__imp__NoSuchXAMExport", &Idle});
   const auto bound = rex::kernel::BindXAMForwards(bodies);
   REQUIRE_FALSE(bound);
   CHECK(bound.error().message.find("__imp__NoSuchXAMExport") != std::string::npos);

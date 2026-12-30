@@ -165,29 +165,29 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
     return kernel::X_ERROR_INVALID_PARAMETER;
   }
 
-  u32 needed_header_size = 0;
-  u32 needed_data_size = 0;
+  u32 required_header_size = 0;
+  u32 required_data_size = 0;
   for (u32 i = 0; i < setting_count; ++i) {
-    needed_header_size += sizeof(rex::xam::X_USER_PROFILE_SETTING);
+    required_header_size += sizeof(rex::xam::X_USER_PROFILE_SETTING);
     rex::xam::UserProfile::Setting::Key setting_key;
     setting_key.value = static_cast<u32>(setting_ids[i]);
     switch (static_cast<rex::xam::UserProfile::Setting::Type>(setting_key.type)) {
       case rex::xam::UserProfile::Setting::Type::kUnicode:
       case rex::xam::UserProfile::Setting::Type::kBinary:
-        needed_data_size += setting_key.size;
+        required_data_size += setting_key.size;
         break;
       default:
         break;
     }
   }
-  needed_header_size *= xuid_entries;
-  needed_data_size *= xuid_entries;
-  needed_header_size += sizeof(X_USER_READ_PROFILE_SETTINGS);
+  required_header_size *= xuid_entries;
+  required_data_size *= xuid_entries;
+  required_header_size += sizeof(X_USER_READ_PROFILE_SETTINGS);
 
-  u32 needed_size = needed_header_size + needed_data_size;
-  if (!buffer || buffer_size < needed_size) {
+  u32 required_size = required_header_size + required_data_size;
+  if (!buffer || buffer_size < required_size) {
     if (!buffer_size) {
-      *buffer_size_ptr = needed_size;
+      *buffer_size_ptr = required_size;
     }
     return kernel::X_ERROR_INSUFFICIENT_BUFFER;
   }
@@ -195,7 +195,7 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
   if (!by_xuid && user_index) {
     if (overlapped) {
       CurrentTitle().overlapped_dispatcher.Complete(
-          CurrentTitle().membase.HostToGuestVirtual(overlapped),
+          CurrentTitle().membase.HostToGuestAddress(overlapped),
           {.result = kernel::X_ERROR_NO_SUCH_USER});
       return kernel::X_ERROR_IO_PENDING;
     }
@@ -207,10 +207,10 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
   auto out_header = reinterpret_cast<X_USER_READ_PROFILE_SETTINGS*>(buffer);
   auto out_setting = reinterpret_cast<rex::xam::X_USER_PROFILE_SETTING*>(&out_header[1]);
   out_header->setting_count = xuid_entries * setting_count;
-  out_header->settings_ptr = CurrentTitle().membase.HostToGuestVirtual(out_setting);
+  out_header->settings_ptr = CurrentTitle().membase.HostToGuestAddress(out_setting);
 
   rex::xam::UserProfile::SettingByteStream out_stream(
-      CurrentTitle().membase.HostToGuestVirtual(buffer), buffer, buffer_size, needed_header_size);
+      CurrentTitle().membase.HostToGuestAddress(buffer), buffer, buffer_size, required_header_size);
   for (u32 x = 0; x < xuid_entries; ++x) {
     const u64 xuid = by_xuid ? static_cast<u64>(xuids[x]) : 0;
     const bool own_profile = !by_xuid || xuid == user_profile.GetXUID();
@@ -240,7 +240,7 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
 
   if (overlapped) {
     CurrentTitle().overlapped_dispatcher.Complete(
-        CurrentTitle().membase.HostToGuestVirtual(overlapped), {.result = kernel::X_ERROR_SUCCESS});
+        CurrentTitle().membase.HostToGuestAddress(overlapped), {.result = kernel::X_ERROR_SUCCESS});
     return kernel::X_ERROR_IO_PENDING;
   }
   return kernel::X_ERROR_SUCCESS;
@@ -592,8 +592,7 @@ u32 XamUserCreateAchievementEnumerator_entry([[maybe_unused]] u32 title_id, u32 
   } else {
     const std::unique_ptr<rex::filesystem::IXDBFTitleData> db = CurrentXAM().OpenTitleXDBF();
     if (db->IsValid()) {
-      const rex::kernel::XLanguage language =
-          db->GetSupportedLanguage(CurrentXAM().GetUserLanguage());
+      const rex::kernel::XLanguage language = db->ResolveLanguage(CurrentXAM().GetUserLanguage());
       for (const rex::filesystem::XDBFAchievementTableEntry& entry : db->GetAchievements()) {
         auto item = AchievementItemList::AchievementDetails{
             entry.id,

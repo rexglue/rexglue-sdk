@@ -54,7 +54,7 @@ REX_TEST_CASE("A vector made in a module is freed by the executable", "[base][me
   std::vector<int>* made = module->make_vector(1000);
   REQUIRE(made != nullptr);
   CHECK(made->size() == 1000);
-  CHECK(rex::memory::HostSize(made->data()) == 1000 * sizeof(int));
+  CHECK(rex::memory::GetHostAllocationSize(made->data()) == 1000 * sizeof(int));
   made->push_back(1);
   delete made;
 }
@@ -67,7 +67,7 @@ REX_TEST_CASE("A string grown in a module is freed by the executable", "[base][m
   std::string text;
   module->fill_string(text, 4096);
   CHECK(text.size() == 4096);
-  CHECK(rex::memory::HostSize(text.data()) >= 4096);
+  CHECK(rex::memory::GetHostAllocationSize(text.data()) >= 4096);
   text.clear();
   text.shrink_to_fit();
 }
@@ -88,7 +88,7 @@ REX_TEST_CASE("An array made in a module is deleted by the executable", "[base][
   AllocModule module;
   int* made = module->make_array(64);
   REQUIRE(made != nullptr);
-  CHECK(rex::memory::HostSize(made) == 64 * sizeof(int));
+  CHECK(rex::memory::GetHostAllocationSize(made) == 64 * sizeof(int));
   delete[] made;
 }
 

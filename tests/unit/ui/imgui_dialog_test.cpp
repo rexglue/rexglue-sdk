@@ -29,18 +29,18 @@ class IdleDialog final : public rex::ui::DialogBase {
 
   bool Draw(ImGuiIO&) override { return true; }
 
-  bool NeedsContinuousPaint() const override { return !idle; }
+  bool RequiresContinuousPaint() const override { return !idle; }
 };
 
 }  // namespace
 
 REX_TEST_CASE("A dialog needs continuous paint unless it says otherwise", "[ui][imgui]") {
   CountingDialog counting;
-  CHECK(counting.NeedsContinuousPaint());
-  CHECK_FALSE(counting.WantsExclusiveInput());
+  CHECK(counting.RequiresContinuousPaint());
+  CHECK_FALSE(counting.BlocksTitleInput());
   CHECK_FALSE(counting.OnToggle());
   IdleDialog idle;
-  CHECK(idle.NeedsContinuousPaint());
+  CHECK(idle.RequiresContinuousPaint());
   idle.idle = true;
-  CHECK_FALSE(idle.NeedsContinuousPaint());
+  CHECK_FALSE(idle.RequiresContinuousPaint());
 }

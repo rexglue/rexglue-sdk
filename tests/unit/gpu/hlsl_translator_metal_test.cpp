@@ -44,7 +44,7 @@ Program OneTextureFetch() {
 
 REX_TEST_CASE("A vertex shader ends with the struct end and the vertex function of Metal",
               "[gpu][shader][hlsl]") {
-  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd)));
+  const Emitted emitted = Emit(One(VectorOp(ALUVectorOpcode::kAdd)));
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text,
             "#ifdef __METAL_VERSION__\n#define REX_VERTEX_SHADER\n#endif\n#include \"");
@@ -157,7 +157,7 @@ REX_TEST_CASE("A pixel shader ends with the fragment function of Metal and the h
 
   Fixture depth_only = Pixel();
   depth_only.pixel_outputs = kPixelOutputDepth;
-  const Emitted depth = Emit(One(VectorOp(AluVectorOpcode::kAdd)), depth_only);
+  const Emitted depth = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), depth_only);
   REQUIRE(depth.ok);
   CHECK(InOrder(depth.text, {"struct rexPixelOutput", "{", "float oDepth [[depth(any)]];", "};"}));
 }
@@ -186,7 +186,7 @@ REX_TEST_CASE("The point function of a Metal vertex shader takes its name from t
   ShaderBindingLayout layout = MakeTestLayout();
   layout.metal.entry = "titleMain";
   layout.metal.point_entry = "titlePoints";
-  const Emitted named = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+  const Emitted named = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Fixture{}, layout);
   REQUIRE(named.ok);
   CHECK(InOrder(named.text,
                 {"struct rexVertexOutput", "struct rexVertexPointOutput",
@@ -195,7 +195,7 @@ REX_TEST_CASE("The point function of a Metal vertex shader takes its name from t
 
   // An empty name leaves the function and its outputs out.
   layout.metal.point_entry.clear();
-  const Emitted single = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+  const Emitted single = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Fixture{}, layout);
   REQUIRE(single.ok);
   CHECK_HAS(single.text, "vertex rexVertexOutput titleMain(");
   CHECK(CountText(single.text, "\nvertex ") == 1);
@@ -204,7 +204,7 @@ REX_TEST_CASE("The point function of a Metal vertex shader takes its name from t
   CHECK_HAS(single.text, "\trexProgram::rexPointSizeOutput pointSize;\n");
 
   // A pixel shader has one function.
-  const Emitted pixel = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Pixel(), MakeTestLayout());
+  const Emitted pixel = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Pixel(), MakeTestLayout());
   REQUIRE(pixel.ok);
   CHECK(CountText(pixel.text, "\nfragment ") == 1);
   CHECK_LACKS(pixel.text, "shaderMainPoints");
@@ -387,7 +387,7 @@ REX_TEST_CASE("A Metal shader loads its constants through the addresses of the e
   CHECK(InOrder(header, {"#ifdef __METAL_VERSION__", "#define __spirv__ 1", "#else"}));
 
   // A float constant of either stage and a shared constant are loads from one of the addresses.
-  Alu add = VectorOp(AluVectorOpcode::kAdd);
+  ALU add = VectorOp(ALUVectorOpcode::kAdd);
   add.src1_temp = false;
   add.src1_register = 3;
   const Emitted vertex = Emit(One(add));
@@ -405,7 +405,7 @@ REX_TEST_CASE("A Metal shader loads its constants through the addresses of the e
 
 REX_TEST_CASE("A kill of a Metal pixel shader is the deferred kill of the Vulkan branch",
               "[gpu][shader][hlsl]") {
-  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kKillGt)), Pixel());
+  const Emitted emitted = Emit(One(VectorOp(ALUVectorOpcode::kKillGt)), Pixel());
   REQUIRE(emitted.ok);
   INFO(emitted.text);
   // Metal reads the branch of __spirv__, which the header defines for it.
@@ -419,7 +419,7 @@ REX_TEST_CASE("A kill of a Metal pixel shader is the deferred kill of the Vulkan
 
 REX_TEST_CASE("The alpha test of a Metal pixel shader is inside the guard of the variant",
               "[gpu][shader][hlsl]") {
-  Alu color = VectorOp(AluVectorOpcode::kAdd, 0);
+  ALU color = VectorOp(ALUVectorOpcode::kAdd, 0);
   color.export_data = true;
   ShaderBindingLayout layout = MakeTestLayout();
   layout.alpha_test_variants = true;
@@ -446,9 +446,9 @@ REX_TEST_CASE("Apple's compiler reads the emitted files as Metal Shading Languag
   fast.accuracy.textures = rex::xenos::Accuracy::kFast;
   ShaderBindingLayout exact = MakeTestLayout();
   exact.accuracy.pixel_math = rex::xenos::Accuracy::kExact;
-  Alu point_size = VectorOp(AluVectorOpcode::kAdd, kExportPointSize, 0b0001);
+  ALU point_size = VectorOp(ALUVectorOpcode::kAdd, kExportPointSize, 0b0001);
   point_size.export_data = true;
-  Alu color = VectorOp(AluVectorOpcode::kDp4, 0);
+  ALU color = VectorOp(ALUVectorOpcode::kDp4, 0);
   color.export_data = true;
   Fixture position;
   position.elements = {{rex::xenos::ShaderUsage::kPosition, 0, 1}};
@@ -464,12 +464,12 @@ REX_TEST_CASE("Apple's compiler reads the emitted files as Metal Shading Languag
     ShaderBindingLayout layout;
   };
   const Case cases[] = {
-      {"vertex_fast", One(VectorOp(AluVectorOpcode::kMad)), Fixture{}, fast},
+      {"vertex_fast", One(VectorOp(ALUVectorOpcode::kMad)), Fixture{}, fast},
       {"vertex_fast_element", position_program, position, fast},
       {"vertex_exact_point_size", One(point_size), Fixture{}, exact},
       {"pixel_fast_color", One(color), Pixel(), fast},
       {"pixel_exact_color", One(color), Pixel(), exact},
-      {"pixel_fast_kill", One(VectorOp(AluVectorOpcode::kKillGt)), Pixel(), fast},
+      {"pixel_fast_kill", One(VectorOp(ALUVectorOpcode::kKillGt)), Pixel(), fast},
       {"pixel_fast_fetch", OneTextureFetch(), Pixel(), fast},
       {"pixel_exact_fetch", OneTextureFetch(), Pixel(), exact},
   };
@@ -499,7 +499,7 @@ REX_TEST_CASE("The define of the variant gives a Metal library without the alpha
   layout.alpha_test_variants = true;
   layout.accuracy.pixel_math = rex::xenos::Accuracy::kFast;
   rex::test::HLSLMetalCompiler compiler(layout);
-  Alu color = VectorOp(AluVectorOpcode::kAdd, 0);
+  ALU color = VectorOp(ALUVectorOpcode::kAdd, 0);
   color.export_data = true;
   const Emitted emitted = EmitWith(One(color), Pixel(), layout);
   REQUIRE(emitted.ok);

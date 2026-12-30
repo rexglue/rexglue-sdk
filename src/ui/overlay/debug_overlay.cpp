@@ -17,7 +17,7 @@ namespace {
 
 i64 Snapshot(std::string_view name) {
   const auto id = rex::platform::FindCounter(name);
-  return id ? rex::platform::GetSnapshotCounter(*id) : 0;
+  return id ? rex::platform::GetCounterSnapshot(*id) : 0;
 }
 
 }  // namespace
@@ -45,7 +45,7 @@ bool DebugOverlayDialog::Draw(ImGuiIO& io) {
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
     ImGui::Separator();
 
-    auto ft_us = rex::platform::GetSnapshotCounter(rex::platform::CounterID::kFrameTimeUs);
+    auto ft_us = rex::platform::GetCounterSnapshot(rex::platform::CounterID::kFrameTimeUs);
     f32 ft_ms = static_cast<f32>(ft_us) / 1000.0f;
     frame_time_history_[frame_history_idx_] = ft_ms;
     frame_history_idx_ = (frame_history_idx_ + 1) % kFrameHistorySize;

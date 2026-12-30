@@ -42,7 +42,7 @@ struct LogFileConfig {
   std::filesystem::path path;   /**< Explicit file, or empty for a sequential file in folder. */
   std::filesystem::path folder; /**< Folder of sequential files, or empty for the logs folder. */
   std::string name;             /**< Base name of sequential files, or empty for the executable. */
-  u64 folder_budget = 0;        /**< Bytes of older runs kept in folder, 0 for no limit. */
+  u64 max_old_log_bytes = 0;    /**< Bytes of older runs kept in folder, 0 for no limit. */
 };
 
 class SinkLogger;

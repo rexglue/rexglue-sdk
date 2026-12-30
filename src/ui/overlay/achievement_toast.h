@@ -29,7 +29,7 @@ class AchievementToastDialog : public AchievementNotificationDialog {
   /** Queues a toast. Safe to call from any thread. */
   void Push(const Achievement& achievement) override;
 
-  bool NeedsContinuousPaint() const override;
+  bool RequiresContinuousPaint() const override;
 
   bool Draw(ImGuiIO& io) override;
 

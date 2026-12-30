@@ -27,7 +27,7 @@ namespace apps {
 using namespace rex::kernel;
 
 XGIApp::XGIApp(const XAMKernelInterfaces& title, rex::xam::IAchievementManager& achievements)
-    : rex::xam::XAMApplet(title, 0xFB), achievements_(achievements) {}
+    : rex::xam::XAMAppBase(title, 0xFB), achievements_(achievements) {}
 
 kernel::X_HRESULT XGIApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 buffer_length) {
   switch (message) {

@@ -49,6 +49,50 @@ function (_rexglue_add_unsupported_module target_name)
   set_property(GLOBAL APPEND PROPERTY REXGLUE_UNSUPPORTED_MODULES ${target_name})
 endfunction ()
 
+# Sets out_var to the arguments of _rexglue_set_module_properties that the ARG_ variables of
+# rexglue_add_module give.
+function (_rexglue_get_module_properties out_var)
+  set(properties "")
+  if (ARG_KEEP_ON_RELOAD)
+    list(APPEND properties KEEP_ON_RELOAD)
+  endif ()
+  if (ARG_REPLACES_MODULE)
+    _rexglue_get_module_name(replaced "${ARG_REPLACES_MODULE}" "rexglue_add_module")
+    list(APPEND properties REPLACES_MODULE ${replaced})
+  endif ()
+  if (ARG_REQUIRES_MODULES)
+    list(APPEND properties REQUIRES_MODULES)
+    foreach (module IN LISTS ARG_REQUIRES_MODULES)
+      _rexglue_get_module_name(required "${module}" "rexglue_add_module")
+      list(APPEND properties ${required})
+    endforeach ()
+  endif ()
+  if (ARG_SUPPORTED_PLATFORMS)
+    list(APPEND properties SUPPORTED_PLATFORMS ${ARG_SUPPORTED_PLATFORMS})
+  endif ()
+  set(${out_var}
+      "${properties}"
+      PARENT_SCOPE
+  )
+endfunction ()
+
+# Adds a module that is built into the program that lists it.
+function (_rexglue_add_compiled_in_module name sources properties)
+  string(MAKE_C_IDENTIFIER "${name}" identifier)
+  add_library(${name} OBJECT ${sources})
+  target_link_libraries(${name} PRIVATE rex::sdk)
+  rexglue_apply_target_settings(${name})
+  set_target_properties(
+    ${name}
+    PROPERTIES CXX_VISIBILITY_PRESET hidden
+               VISIBILITY_INLINES_HIDDEN ON
+               POSITION_INDEPENDENT_CODE ON
+               REXGLUE_MODULE_COMPILED_IN TRUE
+  )
+  target_compile_definitions(${name} PRIVATE REX_COMPILED_MODULE=${identifier})
+  _rexglue_set_module_properties(${name} ${properties})
+endfunction ()
+
 # rexglue_add_module(<name> [COMPILED_IN] [KEEP_ON_RELOAD] [REPLACES_MODULE <module>] <source>...
 #                    [REQUIRES_MODULES <module>...] [SUPPORTED_PLATFORMS <system>...])
 # Adds the module <name>, which a module list of rexglue_configure_target names to use it. It is a
@@ -94,43 +138,14 @@ function (rexglue_add_module)
     message(FATAL_ERROR "rexglue_add_module: module '${name}' has no sources")
   endif ()
 
-  set(properties "")
-  if (ARG_KEEP_ON_RELOAD)
-    list(APPEND properties KEEP_ON_RELOAD)
-  endif ()
-  if (ARG_REPLACES_MODULE)
-    _rexglue_get_module_name(replaced "${ARG_REPLACES_MODULE}" "rexglue_add_module")
-    list(APPEND properties REPLACES_MODULE ${replaced})
-  endif ()
-  if (ARG_REQUIRES_MODULES)
-    list(APPEND properties REQUIRES_MODULES)
-    foreach (module IN LISTS ARG_REQUIRES_MODULES)
-      _rexglue_get_module_name(required "${module}" "rexglue_add_module")
-      list(APPEND properties ${required})
-    endforeach ()
-  endif ()
-  if (ARG_SUPPORTED_PLATFORMS)
-    list(APPEND properties SUPPORTED_PLATFORMS ${ARG_SUPPORTED_PLATFORMS})
-    if (NOT CMAKE_SYSTEM_NAME IN_LIST ARG_SUPPORTED_PLATFORMS)
-      _rexglue_add_unsupported_module(${name} ${properties})
-      return()
-    endif ()
+  _rexglue_get_module_properties(properties)
+  if (ARG_SUPPORTED_PLATFORMS AND NOT CMAKE_SYSTEM_NAME IN_LIST ARG_SUPPORTED_PLATFORMS)
+    _rexglue_add_unsupported_module(${name} ${properties})
+    return()
   endif ()
 
   if (ARG_COMPILED_IN)
-    string(MAKE_C_IDENTIFIER "${name}" identifier)
-    add_library(${name} OBJECT ${sources})
-    target_link_libraries(${name} PRIVATE rex::sdk)
-    rexglue_apply_target_settings(${name})
-    set_target_properties(
-      ${name}
-      PROPERTIES CXX_VISIBILITY_PRESET hidden
-                 VISIBILITY_INLINES_HIDDEN ON
-                 POSITION_INDEPENDENT_CODE ON
-                 REXGLUE_MODULE_COMPILED_IN TRUE
-    )
-    target_compile_definitions(${name} PRIVATE REX_COMPILED_MODULE=${identifier})
-    _rexglue_set_module_properties(${name} ${properties})
+    _rexglue_add_compiled_in_module(${name} "${sources}" "${properties}")
     return()
   endif ()
 

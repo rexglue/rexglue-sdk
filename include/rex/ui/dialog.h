@@ -20,7 +20,7 @@
 namespace rex::ui {
 
 struct ChoiceConfig {
-  MessageType type = MessageType::kError;
+  MessageBoxType type = MessageBoxType::kError;
   std::string title;
   std::string body;
   /** Button labels. The first is the default and the last is the escape button. */

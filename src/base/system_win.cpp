@@ -10,17 +10,17 @@
 
 namespace rex::detail {
 
-void ShowNativeMessageBox(MessageType type, std::string_view message) {
+void ShowNativeMessageBox(MessageBoxType type, std::string_view message) {
   UINT flags = MB_OK | MB_TOPMOST | MB_SETFOREGROUND;
   const wchar_t* title = L"ReXGlue";
   switch (type) {
-    case MessageType::kInfo:
+    case MessageBoxType::kInfo:
       flags |= MB_ICONINFORMATION;
       break;
-    case MessageType::kWarning:
+    case MessageBoxType::kWarning:
       flags |= MB_ICONWARNING;
       break;
-    case MessageType::kError:
+    case MessageBoxType::kError:
       flags |= MB_ICONERROR;
       break;
   }

@@ -268,10 +268,10 @@ REX_TEST_CASE("A component takes the sign of the fetch constant that the console
     fetch.sign_z = TextureSign::kUnsignedBiased;
     fetch.sign_w = TextureSign::kGamma;
     fetch.swizzle = 0b011'010'001'000;
-    CHECK(rex::xenos::SwizzleSigns(fetch) == signs);
+    CHECK(rex::xenos::GetSwizzledSigns(fetch) == signs);
     // W, Z, Y, X.
     fetch.swizzle = 0b000'001'010'011;
-    CHECK(rex::xenos::SwizzleSigns(fetch) ==
+    CHECK(rex::xenos::GetSwizzledSigns(fetch) ==
           static_cast<u8>((signs >> 6) | ((signs >> 2) & 0b11'00) | ((signs & 0b11'00) << 2) |
                           ((signs & 0b11) << 6)));
   }
@@ -313,11 +313,11 @@ REX_TEST_CASE("Floats have no signs", "[gpu]") {
   fetch.sign_x = TextureSign::kSigned;
   fetch.sign_y = TextureSign::kUnsignedBiased;
   fetch.sign_z = fetch.sign_w = TextureSign::kGamma;
-  CHECK(rex::xenos::SwizzleSigns(fetch) == kUnsigned);
+  CHECK(rex::xenos::GetSwizzledSigns(fetch) == kUnsigned);
   fetch.format = TextureFormat::k_16_16;
-  CHECK(rex::xenos::SwizzleSigns(fetch) == Signs(TextureSign::kSigned, TextureSign::kUnsignedBiased,
-                                                 TextureSign::kSigned,
-                                                 TextureSign::kUnsignedBiased));
+  CHECK(rex::xenos::GetSwizzledSigns(fetch) ==
+        Signs(TextureSign::kSigned, TextureSign::kUnsignedBiased, TextureSign::kSigned,
+              TextureSign::kUnsignedBiased));
 }
 
 REX_TEST_CASE("Unsigned-biased components are signed offset binary", "[gpu]") {

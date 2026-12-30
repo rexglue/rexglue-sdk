@@ -39,7 +39,7 @@ struct OldName {
 constexpr OldName kOldCvars[] = {
     {"apu.max_queued_frames", "apu.max_queued_frames"},
     {"apu.mute", "apu.mute"},
-    {"clock.no_scaling", "clock.no_scaling"},
+    {"clock.time_scaling", "clock.time_scaling"},
     {"d3d12.allow_tearing", "gpu.d3d12.allow_tearing"},
     {"d3d12.break_on_error", "gpu.d3d12.break_on_error"},
     {"d3d12.break_on_warning", "gpu.d3d12.break_on_warning"},
@@ -94,10 +94,10 @@ constexpr OldName kOldCvars[] = {
     {"hid.keybind_x", "hid.keybind_x"},
     {"hid.keybind_y", "hid.keybind_y"},
     {"hid.left_stick_deadzone", "hid.left_stick_deadzone"},
-    {"hid.mnk_mode", "hid.mnk_mode"},
-    {"hid.mnk_mouse", "hid.mnk_mouse"},
-    {"hid.mnk_passthrough", "hid.mnk_passthrough"},
-    {"hid.mnk_sensitivity", "hid.mnk_sensitivity"},
+    {"hid.keyboard_as_pad", "hid.keyboard_as_pad"},
+    {"hid.mouse_as_right_stick", "hid.mouse_as_right_stick"},
+    {"hid.keystroke_passthrough", "hid.keystroke_passthrough"},
+    {"hid.mouse_sensitivity", "hid.mouse_sensitivity"},
     {"hid.right_stick_deadzone", "hid.right_stick_deadzone"},
     {"hid.vibration", "hid.vibration"},
     {"log.file", "log.file"},
@@ -109,10 +109,10 @@ constexpr OldName kOldCvars[] = {
     {"runtime.ignore_thread_affinities", "runtime.ignore_thread_affinities"},
     {"runtime.ignore_thread_priorities", "runtime.ignore_thread_priorities"},
     {"runtime.protect_on_release", "runtime.protect_on_release"},
-    {"runtime.protect_zero", "runtime.protect_zero"},
+    {"runtime.protect_null_page", "runtime.protect_null_page"},
     {"runtime.scribble_heap", "runtime.scribble_heap"},
     {"runtime.writable_code_segments", "runtime.writable_code_segments"},
-    {"ui.cursor_timeout", "ui.cursor_timeout"},
+    {"ui.cursor_hide_delay", "ui.cursor_hide_delay"},
     {"ui.fullscreen", "ui.fullscreen"},
     {"ui.fullscreen_exclusive", "ui.fullscreen_exclusive"},
     {"ui.monitor", "ui.monitor"},
@@ -156,7 +156,7 @@ constexpr OldName kOldCvars[] = {
     {"xenos.direct_host_resolve", "gpu.xenos.direct_host_resolve"},
     {"xenos.draw_resolution_scaled_texture_offsets",
      "gpu.xenos.draw_resolution_scaled_texture_offsets"},
-    {"xenos.dump_shaders", "gpu.xenos.dump_shaders"},
+    {"xenos.dump_shaders", "gpu.xenos.shader_dump_path"},
     {"xenos.dxbc_source_map", "gpu.d3d12.dxbc_source_map"},
     {"xenos.dxbc_switch", "gpu.d3d12.dxbc_switch"},
     {"xenos.execute_unclipped_draw_vs_on_cpu", "gpu.xenos.execute_unclipped_draw_vs_on_cpu"},
@@ -189,12 +189,12 @@ constexpr OldName kOldCvars[] = {
     {"xenos.store_shaders", "gpu.xenos.store_shaders"},
     {"xenos.swap_post_effect", "gpu.xenos.swap_post_effect"},
     {"xenos.texture_3d_to_2d", "gpu.xenos.texture_3d_to_2d"},
-    {"xenos.texture_cache_memory_limit_hard", "gpu.xenos.texture_cache_memory_limit_hard"},
+    {"xenos.texture_cache_memory_limit_hard", "gpu.xenos.texture_cache_hard_limit_mb"},
     {"xenos.texture_cache_memory_limit_render_to_texture",
-     "gpu.xenos.texture_cache_memory_limit_render_to_texture"},
-    {"xenos.texture_cache_memory_limit_soft", "gpu.xenos.texture_cache_memory_limit_soft"},
+     "gpu.xenos.texture_cache_render_to_texture_limit_mb"},
+    {"xenos.texture_cache_memory_limit_soft", "gpu.xenos.texture_cache_soft_limit_mb"},
     {"xenos.texture_cache_memory_limit_soft_lifetime",
-     "gpu.xenos.texture_cache_memory_limit_soft_lifetime"},
+     "gpu.xenos.texture_cache_soft_limit_lifetime_seconds"},
     {"xenos.vulkan_async_skip_incomplete_frames", "gpu.xenos.async_skip_incomplete_frames"},
     {"xenos.vulkan_dynamic_rendering", "gpu.vulkan.dynamic_rendering"},
     {"xenos.vulkan_force_convert_quad_lists_to_triangle_lists",
@@ -205,20 +205,20 @@ constexpr OldName kOldCvars[] = {
      "gpu.vulkan.force_expand_rectangle_lists_in_vs"},
     {"xenos.vulkan_readback_memexport", "gpu.vulkan.readback_memexport"},
     {"xenos.vulkan_readback_resolve", "gpu.vulkan.readback_resolve"},
-    {"xenos.vulkan_render_target_path", "gpu.vulkan.render_target_path"},
+    {"xenos.vulkan_render_target_path", "gpu.vulkan.render_target_emulation"},
     {"xenos.vulkan_sparse_shared_memory", "gpu.vulkan.sparse_shared_memory"},
     {"xenos.vulkan_submit_on_primary_buffer_end", "gpu.vulkan.submit_on_primary_buffer_end"},
     {"xenos.vulkan_tessellation_wireframe", "gpu.vulkan.tessellation_wireframe"},
     {"xenos.use_fuzzy_alpha_epsilon", "gpu.d3d12.use_fuzzy_alpha_epsilon"},
     {"xenos.vulkan_pipeline_creation_threads", "gpu.vulkan.pipeline_creation_threads"},
     {"audio_mute", "apu.mute"},
-    {"clock_no_scaling", "clock.no_scaling"},
+    {"clock_no_scaling", ""},
     {"log_level", "log.level"},
     {"log_file", "log.file_name"},
     {"log_flush_interval", "log.flush_interval"},
     {"vibration", "hid.vibration"},
     {"keybind_dpad_up", "hid.keybind_dpad_up"},
-    {"protect_zero", "runtime.protect_zero"},
+    {"protect_zero", "runtime.protect_null_page"},
     {"window_width", "ui.window_width"},
 };
 
@@ -229,10 +229,10 @@ constexpr OldName kOldFields[] = {
     {"paths.cache_root", "app.cache_root"},
     {"paths.metadata_root", "title.metadata_root"},
     {"paths.config_file", "app.config_file"},
-    {"runtime.heap_size_mb", "runtime.heap_size_mb"},
+    {"runtime.shim_heap_segment_mb", "runtime.shim_heap_segment_mb"},
     {"runtime.title_memory_mb", "runtime.title_memory_mb"},
     {"runtime.writable_code_segments", "runtime.writable_code_segments"},
-    {"runtime.protect_zero", "runtime.protect_zero"},
+    {"runtime.protect_null_page", "runtime.protect_null_page"},
     {"runtime.terminate_timeout", "runtime.terminate_timeout_ms"},
     {"runtime.kernel.headless", "kernel.headless"},
     {"runtime.kernel.user_language", "kernel.user_language"},
@@ -244,7 +244,7 @@ constexpr OldName kOldFields[] = {
     {"gpu.resolution_scale_x", "gpu.resolution_scale_x"},
     {"gpu.resolution_scale_y", "gpu.resolution_scale_y"},
     {"profiler", "perf.profiler"},
-    {"single_instance", "app.single_instance"},
+    {"single_instance", "app.instance_lock"},
 };
 
 struct XenosOwner : rex::gpu::XenosSettings {};
@@ -465,9 +465,9 @@ REX_TEST_CASE("an old flat name in a config file sets the new setting", "[base][
 REX_TEST_CASE("an old flat bool name takes the bare form", "[base][aliases]") {
   HarnessApp app;
   app.configure = [&](rex::SettingsRegistry&) -> rex::Result<void> {
-    const std::vector<std::string> args = {"--clock_no_scaling"};
+    const std::vector<std::string> args = {"--audio_mute"};
     rex::app::detail::ParseCommandLine(rex::CLIArgList::Parse(args));
-    auto found = REX_SETTINGS().Find("clock.no_scaling");
+    auto found = REX_SETTINGS().Find("apu.mute");
     REQUIRE(found);
     CHECK((*found)->GetLayer() == SettingLayer::kCommandLine);
     CHECK((*found)->GetText() == "true");
@@ -480,9 +480,9 @@ REX_TEST_CASE("an old flat bool name takes the bare form", "[base][aliases]") {
 REX_TEST_CASE("an old flat bool name takes the no form", "[base][aliases]") {
   HarnessApp app;
   app.configure = [&](rex::SettingsRegistry&) -> rex::Result<void> {
-    const std::vector<std::string> args = {"--no-clock_no_scaling"};
+    const std::vector<std::string> args = {"--no-audio_mute"};
     rex::app::detail::ParseCommandLine(rex::CLIArgList::Parse(args));
-    auto found = REX_SETTINGS().Find("clock.no_scaling");
+    auto found = REX_SETTINGS().Find("apu.mute");
     REQUIRE(found);
     CHECK((*found)->GetLayer() == SettingLayer::kCommandLine);
     CHECK((*found)->GetText() == "false");

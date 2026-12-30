@@ -87,7 +87,7 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   [[nodiscard]] bool IsReadOnly() const { return write_layer_ == kNoLayer; }
 
   /** Returns the volume information titles see. */
-  [[nodiscard]] VolumeStat GetVolume() const;
+  [[nodiscard]] VolumeInfo GetVolume() const;
 
   /**
    * Returns the node at a path relative to the mount, or null. A path the tree lacks is looked up

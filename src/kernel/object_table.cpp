@@ -63,7 +63,7 @@ std::unique_ptr<KernelObject> MakeGuestObject(u32 address, i32 as_type, X_DISPAT
     case kDispatcherMutant: {
       const auto* mutant = reinterpret_cast<const X_KMUTANT*>(native_ptr);
       const bool owned_here = static_cast<i32>(static_cast<u32>(header->signal_state)) <= 0 &&
-                              KernelThread::IsInThread() &&
+                              KernelThread::IsCallingThread() &&
                               KernelThread::GetCallingThread()->GetGuestObject() ==
                                   static_cast<u32>(mutant->owner_thread);
       return MakeObject<MutantObject>(owned_here, address);
@@ -93,7 +93,7 @@ void PublishHostState(ObjectData& live, ObjectData& fresh) {
     semaphore->semaphore.Replace(other.semaphore.Take());
   } else if (auto* mutant = std::get_if<MutantObject>(&live)) {
     auto& other = std::get<MutantObject>(fresh);
-    mutant->Adopt(other);
+    mutant->ReplaceState(other);
   } else if (auto* timer = std::get_if<TimerObject>(&live)) {
     auto& other = std::get<TimerObject>(fresh);
     timer->timer.Replace(other.timer.Take());
@@ -123,7 +123,7 @@ KernelObject::~KernelObject() {
 ObjectTable::ObjectTable(GuestAddressSpace* memory) : memory_(memory) {}
 
 ObjectTable::~ObjectTable() {
-  log::NoThrow(log::system, [this] { Reset(); });
+  log::RunAndLogExceptions(log::system, [this] { Reset(); });
 }
 
 void ObjectTable::Reset() {
@@ -156,7 +156,7 @@ X_HANDLE ObjectTable::Translate(X_HANDLE handle) const {
     return 0;
   }
   if (handle == 0xFFFFFFFE) {
-    return KernelThread::IsInThread() ? KernelThread::GetCurrentThreadHandle() : 0;
+    return KernelThread::IsCallingThread() ? KernelThread::GetCurrentThreadHandle() : 0;
   }
   return handle;
 }
@@ -437,7 +437,7 @@ Result<X_HANDLE> ObjectTable::OpenByName(std::string_view name) {
   return AddSlot(slot->object);
 }
 
-void ObjectTable::ForgetAddress(u32 address) {
+void ObjectTable::ReleaseResolvedObject(u32 address) {
   ObjectPin object = GetByAddress(address);
   if (!object) {
     return;
@@ -519,7 +519,7 @@ ObjectPin ObjectTable::ResolveObject(u32 address, i32 as_type) {
     return ObjectPin(hit, 0);
   }
   if (stale) {
-    ForgetAddress(address);
+    ReleaseResolvedObject(address);
   }
   std::unique_ptr<KernelObject> object = MakeGuestObject(address, as_type, header, native_ptr);
   if (!object) {

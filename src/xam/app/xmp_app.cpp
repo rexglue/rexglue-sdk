@@ -62,7 +62,7 @@ static_assert(offsetof(XMP_SONG_INFO, track_number) == 4 + 572 + 200);
 }  // namespace
 
 XMPApp::XMPApp(const XAMKernelInterfaces& title)
-    : rex::xam::XAMApplet(title, 0xFA),
+    : rex::xam::XAMAppBase(title, 0xFA),
       state_(State::kIdle),
       playback_client_(PlaybackClient::kTitle),
       playback_mode_(PlaybackMode::kUnknown),

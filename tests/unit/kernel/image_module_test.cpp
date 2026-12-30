@@ -155,12 +155,12 @@ REX_TEST_CASE_METHOD(ImageTitle,
   rex::kernel::TitleRuntime title;
   Digest seen{};
   int calls = 0;
-  REQUIRE(title.SetImageSelector(
-      [&](const rex::kernel::ImageQuery& query) -> rex::Result<rex::kernel::IRecompiledImage*> {
-        seen = query.section_digest;
-        ++calls;
-        return static_cast<rex::kernel::IRecompiledImage*>(&code);
-      }));
+  REQUIRE(title.SetRecompiledImageSelector([&](const rex::kernel::RecompiledImageQuery& query)
+                                               -> rex::Result<rex::kernel::IRecompiledImage*> {
+    seen = query.section_digest;
+    ++calls;
+    return static_cast<rex::kernel::IRecompiledImage*>(&code);
+  }));
   const auto loaded = title.Load();
   INFO((loaded ? std::string() : loaded.error().message));
   REQUIRE(loaded);
@@ -178,8 +178,8 @@ REX_TEST_CASE_METHOD(ImageTitle, "An image selector error fails Load with its me
                      "[kernel]") {
   rex::test::WriteTitle(folder.path / "game");
   rex::kernel::TitleRuntime title;
-  REQUIRE(title.SetImageSelector(
-      [](const rex::kernel::ImageQuery&) -> rex::Result<rex::kernel::IRecompiledImage*> {
+  REQUIRE(title.SetRecompiledImageSelector(
+      [](const rex::kernel::RecompiledImageQuery&) -> rex::Result<rex::kernel::IRecompiledImage*> {
         return rex::Err<rex::kernel::IRecompiledImage*>(rex::ErrorCategory::kRuntime,
                                                         "no code for this game");
       }));
@@ -193,8 +193,8 @@ REX_TEST_CASE_METHOD(ImageTitle, "An image selector error fails Load with its me
 REX_TEST_CASE_METHOD(ImageTitle, "An image selector that returns null fails Load", "[kernel]") {
   rex::test::WriteTitle(folder.path / "game");
   rex::kernel::TitleRuntime title;
-  REQUIRE(title.SetImageSelector(
-      [](const rex::kernel::ImageQuery&) -> rex::Result<rex::kernel::IRecompiledImage*> {
+  REQUIRE(title.SetRecompiledImageSelector(
+      [](const rex::kernel::RecompiledImageQuery&) -> rex::Result<rex::kernel::IRecompiledImage*> {
         return static_cast<rex::kernel::IRecompiledImage*>(nullptr);
       }));
   const auto loaded = title.Load();

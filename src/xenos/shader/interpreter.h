@@ -143,14 +143,14 @@ class ShaderInterpreter {
                                             bool relative_address_is_a0) const;
 
   /** Guest ALU sums and products, cut toward zero as the console does (see alu_precision.h). */
-  static f32 AluAdd(f32 a, f32 b);
-  static f32 AluSubtract(f32 a, f32 b);
-  static f32 AluMultiply(f32 a, f32 b);
-  static f32 AluMultiplyAdd(f32 a, f32 b, f32 c);
+  static f32 ALUAdd(f32 a, f32 b);
+  static f32 ALUSubtract(f32 a, f32 b);
+  static f32 ALUMultiply(f32 a, f32 b);
+  static f32 ALUMultiplyAdd(f32 a, f32 b, f32 c);
   /** See alu::DotBits. */
-  static f32 AluDot(std::span<const f32> a, std::span<const f32> b, f32 addend);
+  static f32 ALUDot(std::span<const f32> a, std::span<const f32> b, f32 addend);
 
-  void ExecuteALUInstruction(xenos::ucode::AluInstruction instr);
+  void ExecuteALUInstruction(xenos::ucode::ALUInstruction instr);
   void StoreFetchResult(u32 dest, bool is_dest_relative, u32 swizzle, const f32* value);
   void ExecuteVertexFetchInstruction(xenos::ucode::VertexFetchInstruction instr);
 

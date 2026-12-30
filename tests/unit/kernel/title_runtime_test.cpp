@@ -291,11 +291,11 @@ REX_TEST_CASE("the settings are registered while the kernel module is connected"
     rex::test::TempFolder folder("rex_runtime_settings_");
     rex::test::KernelHost host(folder.path);
     CHECK(REX_SETTINGS().Find("title.game_root"));
-    CHECK(REX_SETTINGS().Find("runtime.heap_size_mb"));
+    CHECK(REX_SETTINGS().Find("runtime.shim_heap_segment_mb"));
     CHECK(REX_SETTINGS().Find("kernel.headless"));
   }
   CHECK_FALSE(REX_SETTINGS().Find("title.game_root"));
-  CHECK_FALSE(REX_SETTINGS().Find("runtime.heap_size_mb"));
+  CHECK_FALSE(REX_SETTINGS().Find("runtime.shim_heap_segment_mb"));
   CHECK_FALSE(REX_SETTINGS().Find("kernel.headless"));
 }
 
@@ -554,8 +554,8 @@ REX_TEST_CASE_METHOD(Fixture, "GetFileSystem mounts a writable host folder and l
                                  .provider = {},
                                  .vfs_overlays = {},
                                  .vfs_write_overlay = {}}));
-  REQUIRE(files.Link("save:", "\\Device\\Save"));
-  CHECK(files.FindLink("save:\\slot0.bin").value_or("") == "\\Device\\Save");
+  REQUIRE(files.AddSymbolicLink("save:", "\\Device\\Save"));
+  CHECK(files.FindSymbolicLink("save:\\slot0.bin").value_or("") == "\\Device\\Save");
 
   {
     auto opened = files.Open("save:\\slot0.bin", OpenOptions{.disposition = Disposition::kCreate,
@@ -566,9 +566,9 @@ REX_TEST_CASE_METHOD(Fixture, "GetFileSystem mounts a writable host folder and l
   }
   CHECK(std::filesystem::file_size(save / "slot0.bin") == 4);
 
-  REQUIRE(files.Unlink("save:"));
-  CHECK_FALSE(files.FindLink("save:\\slot0.bin").has_value());
-  CHECK_FALSE(files.Unlink("save:"));
+  REQUIRE(files.RemoveSymbolicLink("save:"));
+  CHECK_FALSE(files.FindSymbolicLink("save:\\slot0.bin").has_value());
+  CHECK_FALSE(files.RemoveSymbolicLink("save:"));
   runtime.Unload(rex::kernel::TitleUnloadReason::kTitleExit);
 }
 

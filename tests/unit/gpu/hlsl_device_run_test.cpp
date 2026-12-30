@@ -634,7 +634,7 @@ REX_TEST_CASE("One uint4 texture table reads integer views of one, two and four 
 
 namespace {
 
-using shader_test::Alu;
+using shader_test::ALU;
 using shader_test::Exec;
 using shader_test::Fixture;
 using shader_test::Program;
@@ -644,9 +644,9 @@ using shader_test::VtxFetchFields;
 constexpr u32 kExportPosition = 62;
 
 /** mov of a float constant or a register into an export. */
-Alu MakeExportMov(u32 destination, u32 source, bool is_register) {
-  Alu alu;
-  alu.vector_opcode = shader_test::AluVectorOpcode::kMax;
+ALU MakeExportMov(u32 destination, u32 source, bool is_register) {
+  ALU alu;
+  alu.vector_opcode = shader_test::ALUVectorOpcode::kMax;
   alu.vector_dest = destination;
   alu.vector_mask = 0b1111;
   alu.export_data = true;

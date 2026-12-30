@@ -794,16 +794,16 @@ class VulkanCommandProcessor : public CommandProcessor {
   u32 dynamic_stencil_write_mask_back_ = UINT8_MAX;
   u32 dynamic_stencil_reference_front_ = 0;
   u32 dynamic_stencil_reference_back_ = 0;
-  bool dynamic_viewport_update_needed_;
-  bool dynamic_scissor_update_needed_;
-  bool dynamic_depth_bias_update_needed_;
-  bool dynamic_blend_constants_update_needed_;
-  bool dynamic_stencil_compare_mask_front_update_needed_;
-  bool dynamic_stencil_compare_mask_back_update_needed_;
-  bool dynamic_stencil_write_mask_front_update_needed_;
-  bool dynamic_stencil_write_mask_back_update_needed_;
-  bool dynamic_stencil_reference_front_update_needed_;
-  bool dynamic_stencil_reference_back_update_needed_;
+  bool dynamic_viewport_update_required_;
+  bool dynamic_scissor_update_required_;
+  bool dynamic_depth_bias_update_required_;
+  bool dynamic_blend_constants_update_required_;
+  bool dynamic_stencil_compare_mask_front_update_required_;
+  bool dynamic_stencil_compare_mask_back_update_required_;
+  bool dynamic_stencil_write_mask_front_update_required_;
+  bool dynamic_stencil_write_mask_back_update_required_;
+  bool dynamic_stencil_reference_front_update_required_;
+  bool dynamic_stencil_reference_back_update_required_;
 
   std::vector<std::pair<VulkanTextureCache::SamplerParameters, VkSampler>> current_samplers_vertex_;
   std::vector<std::pair<VulkanTextureCache::SamplerParameters, VkSampler>> current_samplers_pixel_;

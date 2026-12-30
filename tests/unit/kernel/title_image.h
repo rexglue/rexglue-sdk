@@ -89,8 +89,8 @@ inline ppc::PPCImage MakeTitleImage(const PPCFuncMapping* mappings = nullptr,
  * @param code The module, which must outlive the runtime.
  */
 inline void UseImage(kernel::TitleRuntime& title, kernel::RecompiledModule& code) {
-  REQUIRE(title.SetImageSelector(
-      [&code](const kernel::ImageQuery&) -> Result<kernel::IRecompiledImage*> {
+  REQUIRE(title.SetRecompiledImageSelector(
+      [&code](const kernel::RecompiledImageQuery&) -> Result<kernel::IRecompiledImage*> {
         return static_cast<kernel::IRecompiledImage*>(&code);
       }));
 }

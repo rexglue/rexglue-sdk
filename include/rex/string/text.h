@@ -157,7 +157,7 @@ inline std::string TrimString(std::string_view sv, std::string_view chars = kWhi
  *
  * @return The copy. The caller frees it with free.
  */
-inline char* Duplicate(const char* source) {
+inline char* DuplicateCString(const char* source) {
 #if REX_PLATFORM_WIN32
   return _strdup(source);
 #else
@@ -258,7 +258,7 @@ REX_API size_t utf8_hash_fnv1a(const std::string_view view);
  *
  * @param view UTF-8 text.
  */
-REX_API size_t utf8_hash_fnv1a_case(const std::string_view view);
+REX_API size_t utf8_hash_fnv1a_ignore_case(const std::string_view view);
 
 /**
  * Splits a string on any of a set of delimiter code points.
@@ -278,14 +278,14 @@ REX_API std::vector<std::string_view> utf8_split(const std::string_view haystack
  */
 REX_API bool utf8_equal_z(const std::string_view left, const std::string_view right);
 
-REX_API bool utf8_equal_case(const std::string_view left, const std::string_view right);
+REX_API bool utf8_equal_ignore_case(const std::string_view left, const std::string_view right);
 
 /**
  * Reports whether two strings match up to the first NUL in each, ignoring ASCII case.
  *
  * @return True when the strings match up to their terminators.
  */
-REX_API bool utf8_equal_case_z(const std::string_view left, const std::string_view right);
+REX_API bool utf8_equal_ignore_case_z(const std::string_view left, const std::string_view right);
 
 /**
  * Finds the first code point that matches any of a set.
@@ -300,24 +300,24 @@ REX_API std::string_view::size_type utf8_find_any_of(const std::string_view hays
  *
  * @return Byte offset of the match, 0 when needles is empty, or npos when nothing matches.
  */
-REX_API std::string_view::size_type utf8_find_any_of_case(const std::string_view haystack,
-                                                          const std::string_view needles);
+REX_API std::string_view::size_type utf8_find_any_of_ignore_case(const std::string_view haystack,
+                                                                 const std::string_view needles);
 
 /**
  * Finds the first occurrence of a substring.
  *
  * @return Byte offset of the match, 0 when needle is empty, or npos when nothing matches.
  */
-REX_API std::string_view::size_type utf8_find_first_of(const std::string_view haystack,
-                                                       const std::string_view needle);
+REX_API std::string_view::size_type utf8_find(const std::string_view haystack,
+                                              const std::string_view needle);
 
 /**
  * Finds the first occurrence of a substring, ignoring ASCII case.
  *
  * @return Byte offset of the match, 0 when needle is empty, or npos when nothing matches.
  */
-REX_API std::string_view::size_type utf8_find_first_of_case(const std::string_view haystack,
-                                                            const std::string_view needle);
+REX_API std::string_view::size_type utf8_find_ignore_case(const std::string_view haystack,
+                                                          const std::string_view needle);
 
 /**
  * Reports whether a string starts with a prefix.
@@ -331,7 +331,8 @@ REX_API bool utf8_starts_with(const std::string_view haystack, const std::string
  *
  * @return True when haystack starts with needle or needle is empty.
  */
-REX_API bool utf8_starts_with_case(const std::string_view haystack, const std::string_view needle);
+REX_API bool utf8_starts_with_ignore_case(const std::string_view haystack,
+                                          const std::string_view needle);
 
 /**
  * Reports whether a string ends with a suffix.
@@ -345,7 +346,8 @@ REX_API bool utf8_ends_with(const std::string_view haystack, const std::string_v
  *
  * @return True when haystack ends with needle or needle is empty.
  */
-REX_API bool utf8_ends_with_case(const std::string_view haystack, const std::string_view needle);
+REX_API bool utf8_ends_with_ignore_case(const std::string_view haystack,
+                                        const std::string_view needle);
 
 /**
  * Converts UTF-16 to UTF-8.
@@ -571,7 +573,7 @@ struct StringKeyIgnoreCase : detail::StringKeyBase {
 
   /** Compares two keys, ignoring ASCII case. */
   bool operator==(const StringKeyIgnoreCase& other) const {
-    return rex::string::utf8_equal_case(other.GetView(), GetView());
+    return rex::string::utf8_equal_ignore_case(other.GetView(), GetView());
   }
 
   /**
@@ -579,7 +581,7 @@ struct StringKeyIgnoreCase : detail::StringKeyBase {
    *
    * @return FNV-1a hash of the code points with ASCII letters lowercased.
    */
-  size_t hash() const { return rex::string::utf8_hash_fnv1a_case(GetView()); }
+  size_t hash() const { return rex::string::utf8_hash_fnv1a_ignore_case(GetView()); }
 
   struct Hash {
     size_t operator()(const StringKeyIgnoreCase& t) const { return t.hash(); }

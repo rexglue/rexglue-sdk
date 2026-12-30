@@ -1,5 +1,5 @@
 /**
- * @file        gpu/graphics_control.h
+ * @file        gpu/graphics_system_impl.h
  * @brief       The calls the title runtime and the app make on the graphics system
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
@@ -29,7 +29,7 @@ namespace rex::gpu {
  * and forwards the GPU calls of the guest. The app forwards window changes. A module can serve it.
  * Only the app and the kernel find it.
  */
-REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 3)
+REX_DECLARE_PRIVATE_INTERFACE(IGraphicsSystemImpl, 3)
 /**
  * @return Ok, or the error that stops the launch.
  */
@@ -88,7 +88,7 @@ REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 3)
    * @param serve Waits up to the given time for UI work, runs it, and returns false once the UI
    *        has ended. An empty function serves nothing.
    */
-  virtual void SetUIPump(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) = 0;
+  virtual void SetTaskRunner(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) = 0;
 };
 
 }  // namespace rex::gpu

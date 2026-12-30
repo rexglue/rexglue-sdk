@@ -161,15 +161,16 @@ void InstallSignalHandlers() {
   sigset_t old_mask;
   pthread_sigmask(SIG_BLOCK, &set, &old_mask);
   auto stop = std::make_shared<std::atomic<bool>>(false);
-  g_signal_thread = platform::Spawn("Shutdown Signals", [set, stop](const std::stop_token&) {
-    for (;;) {
-      int received = 0;
-      if (sigwait(&set, &received) != 0 || stop->load()) {
-        return;
-      }
-      RequestShutdown(0);
-    }
-  });
+  g_signal_thread =
+      platform::StartHostThread("Shutdown Signals", [set, stop](const std::stop_token&) {
+        for (;;) {
+          int received = 0;
+          if (sigwait(&set, &received) != 0 || stop->load()) {
+            return;
+          }
+          RequestShutdown(0);
+        }
+      });
   g_signal_stop = std::move(stop);
   g_forwarding.store(true);
   pthread_sigmask(SIG_SETMASK, &old_mask, nullptr);

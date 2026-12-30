@@ -203,7 +203,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
       device_properties.fragmentStoresAndAtomics && device_properties.sampleRateShading &&
       device_properties.standardSampleLocations &&
       shared_memory_binding_count < device_properties.maxPerStageDescriptorStorageBuffers;
-  if (command_processor_.GetVulkanSettings().render_target_path.Get() == "fsi") {
+  if (command_processor_.GetVulkanSettings().render_target_emulation.Get() == "fsi") {
     path_ = Path::kPixelShaderInterlock;
   } else {
     path_ = Path::kHostRenderTargets;
@@ -1798,7 +1798,7 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
   image_create_info.pQueueFamilyIndices = nullptr;
   image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   VkFormat transfer_format;
-  bool is_srgb_view_needed = false;
+  bool is_srgb_view_required = false;
   if (key.is_depth) {
     image_create_info.format = GetDepthVulkanFormat(key.GetDepthFormat());
     transfer_format = image_create_info.format;
@@ -1807,8 +1807,8 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
     xenos::ColorRenderTargetFormat color_format = key.GetColorFormat();
     image_create_info.format = GetColorVulkanFormat(color_format);
     transfer_format = GetColorOwnershipTransferVulkanFormat(color_format, key.msaa_samples);
-    is_srgb_view_needed = false;
-    if (image_create_info.format != transfer_format || is_srgb_view_needed) {
+    is_srgb_view_required = false;
+    if (image_create_info.format != transfer_format || is_srgb_view_required) {
       image_create_info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     }
     image_create_info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -1890,7 +1890,7 @@ std::unique_ptr<RenderTargetCache::RenderTarget> VulkanRenderTargetCache::Create
       return nullptr;
     }
   } else {
-    if (is_srgb_view_needed) {
+    if (is_srgb_view_required) {
       view_create_info.format = VK_FORMAT_R8G8B8A8_SRGB;
       if (dfn.vkCreateImageView(device, &view_create_info, nullptr, &view_srgb) != VK_SUCCESS) {
         REXGPU_ERROR(
@@ -3901,7 +3901,7 @@ VkShaderModule VulkanRenderTargetCache::GetTransferShader(TransferShaderKey key)
 
   std::vector<unsigned int> shader_code;
   builder.dump(shader_code);
-  if (const std::string dump_path = command_processor_.GetXenosSettings().dump_shaders.Get();
+  if (const std::string dump_path = command_processor_.GetXenosSettings().shader_dump_path.Get();
       !dump_path.empty()) {
     gpu::vulkan::objects::DumpShader(dump_path, std::format("transfer_{:08X}", key.key),
                                      shader_code);
@@ -4205,8 +4205,8 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
   u64 current_submission = command_processor_.GetCurrentSubmission();
   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
 
-  bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
-  if (!resolve_clear_needed &&
+  bool resolve_clear_required = render_target_resolve_clear_values && resolve_clear_rectangle;
+  if (!resolve_clear_required &&
       std::all_of(render_target_transfers, render_target_transfers + render_target_count,
                   [](const std::vector<Transfer>& transfers) { return transfers.empty(); })) {
     return;
@@ -4215,7 +4215,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
   REX_PROFILE_SCOPE("Render target transfers");
   REX_PROFILE_GPU_SCOPE(command_buffer.GetProfileZones(), "Render target transfers");
   VkClearRect resolve_clear_rect;
-  if (resolve_clear_needed) {
+  if (resolve_clear_required) {
     resolve_clear_rect.rect.offset.x =
         static_cast<i32>(resolve_clear_rectangle->x_pixels * GetDrawResolutionScaleX());
     resolve_clear_rect.rect.offset.y =
@@ -4301,7 +4301,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
   // Barriers are merged here, using the destination state when its use precedes the source use.
   ForEachTransferBarrierTarget(
       {render_targets, render_target_count}, {render_target_transfers, render_target_count},
-      resolve_clear_needed,
+      resolve_clear_required,
       [this](RenderTarget& source) {
         auto& source_vulkan_rt = static_cast<VulkanRenderTarget&>(source);
         command_processor_.PushImageMemoryBarrier(
@@ -4353,7 +4353,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
     }
 
     const std::vector<Transfer>& current_transfers = render_target_transfers[i];
-    if (current_transfers.empty() && !resolve_clear_needed) {
+    if (current_transfers.empty() && !resolve_clear_required) {
       continue;
     }
 
@@ -4407,11 +4407,11 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
       u32 dest_pitch_tiles = dest_rt_key.GetPitchTiles();
       bool dest_is_64bpp = dest_rt_key.Is64bpp();
 
-      const bool need_stencil_bit_draws =
+      const bool stencil_bit_draws_required =
           dest_rt_key.is_depth && !vulkan_device->GetExtensions().ext_EXT_shader_stencil_export;
       const u32 stencil_clear_rectangle_count =
           BuildTransferInvocations(dest_rt_key, &dest_vulkan_rt, current_transfers,
-                                   need_stencil_bit_draws, current_transfer_invocations_);
+                                   stencil_bit_draws_required, current_transfer_invocations_);
 
       for (auto it = current_transfer_invocations_.cbegin();
            it != current_transfer_invocations_.cend(); ++it) {
@@ -4491,10 +4491,10 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
       transfer_viewport.x = 0.0f;
       transfer_viewport.y = 0.0f;
       transfer_viewport.width =
-          static_cast<f32>(std::min(rex::next_pow2(transfer_framebuffer->host_extent.width),
+          static_cast<f32>(std::min(std::bit_ceil(transfer_framebuffer->host_extent.width),
                                     vulkan_device->GetProperties().maxViewportDimensions[0]));
       transfer_viewport.height =
-          static_cast<f32>(std::min(rex::next_pow2(transfer_framebuffer->host_extent.height),
+          static_cast<f32>(std::min(std::bit_ceil(transfer_framebuffer->host_extent.height),
                                     vulkan_device->GetProperties().maxViewportDimensions[1]));
       transfer_viewport.minDepth = 0.0f;
       transfer_viewport.maxDepth = 1.0f;
@@ -4706,7 +4706,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
       }
     }
 
-    if (resolve_clear_needed) {
+    if (resolve_clear_required) {
       command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
           transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth);
       VkClearAttachment resolve_clear_attachment;
@@ -4764,7 +4764,7 @@ VkPipeline VulkanRenderTargetCache::GetDumpPipeline(EDRAMDumpShaderKey key) {
   shader_options.gamma_as_unorm16 = gamma_render_target_as_unorm16_;
   shader_options.depth_float24_round = IsDepthFloat24Rounded();
   std::vector<u32> shader_code = BuildEDRAMDumpShaderSPIRV(key, shader_options);
-  if (const std::string dump_path = command_processor_.GetXenosSettings().dump_shaders.Get();
+  if (const std::string dump_path = command_processor_.GetXenosSettings().shader_dump_path.Get();
       !dump_path.empty() && !shader_code.empty()) {
     gpu::vulkan::objects::DumpShader(dump_path, std::format("edram_dump_{:08X}", key.key),
                                      shader_code);

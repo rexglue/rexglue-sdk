@@ -22,13 +22,13 @@ u64 Clock::GetHostTickCount() noexcept {
   return time;
 }
 
-u64 Clock::QueryHostSystemTime() noexcept {
+u64 Clock::GetHostSystemTime() noexcept {
   FILETIME t;
   GetSystemTimeAsFileTime(&t);
   return (static_cast<u64>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
 }
 
-u64 Clock::QueryHostUptimeMillis() {
+u64 Clock::GetHostUptimeMillis() {
   return GetHostTickCount() * 1000 / GetHostTickFrequency();
 }
 

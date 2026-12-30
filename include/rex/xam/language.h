@@ -84,8 +84,8 @@ namespace rex::xam {
     std::span<const rex::kernel::XLanguage> accepted);
 
 /** Picks the title language of the host. */
-REX_DECLARE_INTERFACE(IXAMLanguage, 2)
-  virtual ~IXAMLanguage() = default;
+REX_DECLARE_INTERFACE(IXAMLanguageDetector, 2)
+  virtual ~IXAMLanguageDetector() = default;
 
   /**
    * Picks the title language from the preferred locales of the UI driver, or of the operating
@@ -96,7 +96,7 @@ REX_DECLARE_INTERFACE(IXAMLanguage, 2)
   [[nodiscard]] virtual rex::kernel::XLanguage DetectHostLanguage(rex::ui::IUISystem& ui) = 0;
 };
 
-class REX_XAM_API XAMLanguage final : public IXAMLanguage {
+class REX_XAM_API XAMLanguage final : public IXAMLanguageDetector {
  public:
   rex::kernel::XLanguage DetectHostLanguage(rex::ui::IUISystem& ui) override;
 };

@@ -81,11 +81,11 @@ void VulkanPipelineCache::AnalyzeShaderUCode(Shader& shader) {
     return;
   }
   shader.AnalyzeUcode(ucode_disasm_buffer_,
-                      command_processor_.GetXenosSettings().dump_shaders.Get());
+                      command_processor_.GetXenosSettings().shader_dump_path.Get());
 }
 
 VulkanPipelineCache::~VulkanPipelineCache() {
-  log::NoThrow(log::gpu, [this] { Shutdown(); });
+  log::RunAndLogExceptions(log::gpu, [this] { Shutdown(); });
 }
 
 std::unique_ptr<SPIRVShaderTranslator> VulkanPipelineCache::CreateShaderTranslator() const {
@@ -206,7 +206,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
 
   std::vector<PipelineStoredDescription> pipeline_stored_descriptions;
-  std::set<std::pair<u64, u64>> shader_translations_needed;
+  std::set<std::pair<u64, u64>> shader_translations_required;
   auto pipeline_storage_file_path =
       shader_storage_shareable_root /
       std::format("{:08X}.{}.vk.xpso", title_id, edram_fragment_shader_interlock ? "fsi" : "fbo");
@@ -218,7 +218,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
         rex::string::PathToUTF8(pipeline_storage_file_path));
     return;
   }
-  storage_.pipeline_file_flush_needed = false;
+  storage_.pipeline_file_flush_required = false;
   // 'XEPS'.
   const u32 pipeline_storage_magic = 0x53504558;
   const u32 pipeline_storage_magic_api = edram_fragment_shader_interlock ? 1u : 0u;
@@ -277,11 +277,11 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
           continue;
         }
         pipeline_stored_descriptions[pipeline_storage_kept_count++] = pipeline_stored_description;
-        shader_translations_needed.emplace(
+        shader_translations_required.emplace(
             pipeline_stored_description.description.vertex_shader_hash,
             pipeline_stored_description.description.vertex_shader_modification);
         if (pipeline_stored_description.description.pixel_shader_hash) {
-          shader_translations_needed.emplace(
+          shader_translations_required.emplace(
               pipeline_stored_description.description.pixel_shader_hash,
               pipeline_stored_description.description.pixel_shader_modification);
         }
@@ -317,7 +317,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
     return;
   }
   ++storage_.shader_index;
-  storage_.shader_file_flush_needed = false;
+  storage_.shader_file_flush_required = false;
   struct {
     u32 magic;
     be_u32 version;
@@ -375,9 +375,10 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
     std::set<std::pair<u64, u64>>::const_iterator end;
   };
   std::vector<TranslationGroup> translation_groups;
-  for (auto it = shader_translations_needed.cbegin(); it != shader_translations_needed.cend();) {
+  for (auto it = shader_translations_required.cbegin();
+       it != shader_translations_required.cend();) {
     auto group_end = std::next(it);
-    while (group_end != shader_translations_needed.cend() && group_end->first == it->first) {
+    while (group_end != shader_translations_required.cend() && group_end->first == it->first) {
       ++group_end;
     }
     if (auto shader_it = shaders_.find(it->first); shader_it != shaders_.end()) {
@@ -389,7 +390,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
     std::unique_ptr<SPIRVShaderTranslator> translator;
     string::StringBuffer ucode_disasm_buffer;
   };
-  const std::string dump_shaders_path = command_processor_.GetXenosSettings().dump_shaders.Get();
+  const std::string shader_dump_path = command_processor_.GetXenosSettings().shader_dump_path.Get();
   std::atomic<size_t> shaders_translated{0};
   RunTranslationGroups(
       translation_groups.size(), std::max<size_t>(rex::platform::GetLogicalProcessorCount(), 2) - 1,
@@ -402,7 +403,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
         const TranslationGroup& group = translation_groups[group_index];
         VulkanShader* shader = group.shader;
         if (!shader->IsUcodeAnalyzed()) {
-          shader->AnalyzeUcode(state.ucode_disasm_buffer, dump_shaders_path);
+          shader->AnalyzeUcode(state.ucode_disasm_buffer, shader_dump_path);
         }
         for (auto it = group.begin; it != group.end; ++it) {
           bool translation_is_new = false;
@@ -418,7 +419,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
           }
         }
       });
-  if (!shader_translations_needed.empty()) {
+  if (!shader_translations_required.empty()) {
     REXGPU_INFO("Translated {} shaders from the Vulkan storage in {} milliseconds",
                 shaders_translated.load(),
                 (rex::Clock::GetHostTickCount() - shader_translation_start) * 1000 /
@@ -553,19 +554,19 @@ void VulkanPipelineCache::ShutdownShaderStorage() {
 }
 
 void VulkanPipelineCache::EndSubmission() {
-  if (storage_.shader_file_flush_needed || storage_.pipeline_file_flush_needed) {
+  if (storage_.shader_file_flush_required || storage_.pipeline_file_flush_required) {
     {
       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
-      if (storage_.shader_file_flush_needed) {
+      if (storage_.shader_file_flush_required) {
         storage_.write_flush_shaders = true;
       }
-      if (storage_.pipeline_file_flush_needed) {
+      if (storage_.pipeline_file_flush_required) {
         storage_.write_flush_pipelines = true;
       }
     }
     storage_.write_request_cond.notify_one();
-    storage_.shader_file_flush_needed = false;
-    storage_.pipeline_file_flush_needed = false;
+    storage_.shader_file_flush_required = false;
+    storage_.pipeline_file_flush_required = false;
   }
 }
 
@@ -771,7 +772,7 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
     const bool dual_source_supported =
         command_processor_.GetVulkanDevice()->GetProperties().SupportsDualSourceBlend();
     modification.pixel.rt0_dual_source =
-        dual_source_supported && draw_state::IsRT0DualSourceBlendNeeded(
+        dual_source_supported && draw_state::IsRT0DualSourceBlendRequired(
                                      regs, shader.GetWritesColorTargets(),
                                      !render_target_cache_.IsFixedRG16TruncatedToMinus1To1(),
                                      !render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1())
@@ -801,7 +802,7 @@ bool VulkanPipelineCache::TranslateShaders(VulkanShader::VulkanTranslation* vert
                  xenos::VertexShaderExportMode::kPosition2VectorsEdgeKill);
   if (!vertex_shader->IsTranslated()) {
     vertex_shader->GetShader().AnalyzeUcode(
-        ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+        ucode_disasm_buffer_, command_processor_.GetXenosSettings().shader_dump_path.Get());
     if (!TranslateAnalyzedShader(*shader_translator_, *vertex_shader)) {
       REXGPU_FAIL(false, "Failed to translate the vertex shader!");
     }
@@ -812,7 +813,7 @@ bool VulkanPipelineCache::TranslateShaders(VulkanShader::VulkanTranslation* vert
   if (pixel_shader != nullptr) {
     if (!pixel_shader->IsTranslated()) {
       pixel_shader->GetShader().AnalyzeUcode(
-          ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+          ucode_disasm_buffer_, command_processor_.GetXenosSettings().shader_dump_path.Get());
       if (!TranslateAnalyzedShader(*shader_translator_, *pixel_shader)) {
         REXGPU_FAIL(false, "Failed to translate the pixel shader!");
       }
@@ -838,7 +839,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
       vertex_shader->GetShader().GetUcodeStorageIndex() != storage_.shader_index) {
     vertex_shader->GetShader().SetUcodeStorageIndex(storage_.shader_index);
     REX_ASSERT(storage_.write_thread != nullptr);
-    storage_.shader_file_flush_needed = true;
+    storage_.shader_file_flush_required = true;
     {
       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
       storage_.write_shader_queue.push_back(&vertex_shader->GetShader());
@@ -849,7 +850,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
       pixel_shader->GetShader().GetUcodeStorageIndex() != storage_.shader_index) {
     pixel_shader->GetShader().SetUcodeStorageIndex(storage_.shader_index);
     REX_ASSERT(storage_.write_thread != nullptr);
-    storage_.shader_file_flush_needed = true;
+    storage_.shader_file_flush_required = true;
     {
       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
       storage_.write_shader_queue.push_back(&pixel_shader->GetShader());
@@ -988,7 +989,7 @@ bool VulkanPipelineCache::ConfigurePipeline(
 
   if (storage_.pipeline_file.is_open()) {
     REX_ASSERT(storage_.write_thread != nullptr);
-    storage_.pipeline_file_flush_needed = true;
+    storage_.pipeline_file_flush_required = true;
     {
       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
       storage_.write_pipeline_queue.emplace_back();
@@ -1056,7 +1057,7 @@ bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& transla
     REXGPU_FAIL(false, "Shader {:016X} translation failed, marking as ignored",
                 shader.GetUcodeDataHash());
   }
-  if (const std::string dump_path = command_processor_.GetXenosSettings().dump_shaders.Get();
+  if (const std::string dump_path = command_processor_.GetXenosSettings().shader_dump_path.Get();
       !dump_path.empty()) {
     translation.DumpTranslation(dump_path, "vulkan");
   }
@@ -1500,7 +1501,7 @@ VkShaderModule VulkanPipelineCache::GetGeometryShader(GeometryShaderKey key) {
 
   std::vector<unsigned int> shader_code = BuildGeometryShader(
       key, SPIRVShaderTranslator::Features(command_processor_.GetVulkanDevice()));
-  if (const std::string dump_path = command_processor_.GetXenosSettings().dump_shaders.Get();
+  if (const std::string dump_path = command_processor_.GetXenosSettings().shader_dump_path.Get();
       !dump_path.empty()) {
     gpu::vulkan::objects::DumpShader(dump_path, std::format("gs_{:016X}", key.key), shader_code);
   }

@@ -48,7 +48,7 @@ using Float4 = std::array<rex::f32, 4>;
 
 /** mov dest, c<constant>. */
 inline ucode_corpus_detail::Instruction LoadConstant(rex::u32 dest, rex::u32 constant) {
-  return ucode_corpus_detail::Alu(rex::xenos::ucode::AluVectorOpcode::kMax, dest, false, 0b1111,
+  return ucode_corpus_detail::ALU(rex::xenos::ucode::ALUVectorOpcode::kMax, dest, false, 0b1111,
                                   {constant, false}, {constant, false}, {0, true});
 }
 
@@ -392,7 +392,7 @@ std::vector<TextureRuleGroup<Draw>> MakeBorderSignGroups() {
         draw.constants[0] = {2.0f, 2.0f, 0.0f, 0.0f};
         // An integer point fetch reads signed components through the unsigned texture.
         const u32 twos_complement = integer && sign == Sign::kSigned ? 0b1111 : 0;
-        const rex::u8 signs = rex::xenos::SwizzleSigns(draw.fetch);
+        const rex::u8 signs = rex::xenos::GetSwizzledSigns(draw.fetch);
         draw.texture_swizzled_signs = twos_complement ? rex::u8{0} : signs;
         draw.texture_conversion_bits =
             rex::gpu::GetTextureConversionBits(draw.fetch, signs, twos_complement);
@@ -478,7 +478,7 @@ std::vector<TextureRuleGroup<Draw>> MakeStackedLayerBorderGroups() {
               twos_complement |= 1u << component;
             }
           }
-          const rex::u8 signs = rex::xenos::SwizzleSigns(draw.fetch);
+          const rex::u8 signs = rex::xenos::GetSwizzledSigns(draw.fetch);
           draw.texture_swizzled_signs = signs;
           for (u32 component = 0; component < 4; ++component) {
             if ((twos_complement >> component) & 1) {

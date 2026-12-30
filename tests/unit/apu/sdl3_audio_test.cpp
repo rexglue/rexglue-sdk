@@ -70,7 +70,7 @@ class CountingDriver final : public rex::apu::IAudioDriver {
  public:
   explicit CountingDriver(rex::apu::IAudioDriver& driver) : driver_(driver) {}
 
-  rex::Result<rex::u32> OpenDevice(rex::u32 channels, rex::apu::AudioFill fill) override {
+  rex::Result<rex::u32> OpenDevice(rex::u32 channels, rex::apu::AudioFillCallback fill) override {
     rex::Result<rex::u32> opened = driver_.OpenDevice(
         channels,
         [this, fill = std::move(fill)](std::span<rex::f32> samples, rex::u32 count) mutable {
@@ -115,12 +115,12 @@ class Tone {
 class ToneFeeder {
  public:
   ToneFeeder(rex::apu::IAudioSystem& audio, rex::apu::AudioStreamID stream) : frame_(tone_.Next()) {
-    while (audio.Submit(stream, frame_)) {
+    while (audio.SubmitFrame(stream, frame_)) {
       frame_ = tone_.Next();
     }
     thread_ = std::thread([this, &audio, stream] {
       while (!stop_) {
-        if (audio.Submit(stream, frame_)) {
+        if (audio.SubmitFrame(stream, frame_)) {
           frame_ = tone_.Next();
         } else {
           std::this_thread::sleep_for(1ms);

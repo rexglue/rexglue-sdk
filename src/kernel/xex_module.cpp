@@ -223,9 +223,9 @@ bool XEXModule::Load(const std::string_view name, const std::string_view path, c
                              : GetImageSize();
 
   auto* heap = GetAddressSpace()->LookupHeap(base_address_);
-  HeapAllocation occupant{};
+  HeapRegionInfo occupant{};
   if (!heap->QueryRegionInfo(base_address_, &occupant) || occupant.state != 0 ||
-      occupant.region_size < rex::RoundUpPow2(alloc_size, heap->GetPageSize())) {
+      occupant.region_size < rex::AlignUp(alloc_size, heap->GetPageSize())) {
     REXSYS_FAIL(false,
                 "XEX image range {:08X}-{:08X} is in use, the module holding it must be "
                 "unloaded first.",
@@ -249,7 +249,7 @@ bool XEXModule::Load(const std::string_view name, const std::string_view path, c
   return true;
 }
 
-bool XEXModule::LoadContinue() {
+bool XEXModule::CompleteLoad() {
   REX_ASSERT(!finished_load_);
   if (finished_load_) {
     return true;
@@ -327,7 +327,7 @@ bool XEXModule::SetupLibraryImports(std::string_view name,
     kernel::Pinned<kernel::ModuleObject> object;
   };
   std::optional<KernelModule> kernel;
-  if (const auto exports = rex::kernel::ModuleFromName(base_name);
+  if (const auto exports = rex::kernel::ExportModuleFromName(base_name);
       exports && runtime_->GetModuleRegistry().IsKernelModule(base_name)) {
     if (auto object = runtime_->GetObjectTable().Get<ModuleObject>(
             runtime_->GetModuleRegistry().FindKernelModule(base_name).value_or(0))) {
@@ -357,7 +357,7 @@ bool XEXModule::SetupLibraryImports(std::string_view name,
     if (record_type == 0) {
       import_entry.value_address = record_addr;
       if (kernel) {
-        const auto* kernel_export = rex::kernel::FindByOrdinal(kernel->exports, ordinal);
+        const auto* kernel_export = rex::kernel::FindExportByOrdinal(kernel->exports, ordinal);
         if (kernel_export && kernel_export->type == rex::kernel::ExportType::kVariable) {
           const u32 variable_ptr = kernel->object->GetVariable(ordinal);
           if (variable_ptr) {
@@ -383,7 +383,7 @@ bool XEXModule::SetupLibraryImports(std::string_view name,
     if (!kernel || !import_info.value_address || !import_info.thunk_address) {
       continue;
     }
-    const auto* kernel_export = rex::kernel::FindByOrdinal(kernel->exports, ordinal);
+    const auto* kernel_export = rex::kernel::FindExportByOrdinal(kernel->exports, ordinal);
     if (kernel_export && kernel_export->type == rex::kernel::ExportType::kFunction) {
       *GetAddressSpace()->TranslateVirtual<be_u32*>(import_info.value_address) =
           import_info.thunk_address;

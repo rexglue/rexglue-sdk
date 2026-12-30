@@ -33,25 +33,8 @@ namespace rex {
 
 /** Reports whether a value is a power of 2 or 0. */
 template <typename T>
-constexpr bool is_pow2(T value) {
+constexpr bool IsPowerOfTwoOrZero(T value) {
   return (value & (value - 1)) == 0;
-}
-
-/**
- * Returns the smallest power of 2 greater than or equal to a value.
- *
- * @tparam T Unsigned integer type up to 32 bits.
- */
-template <typename T>
-T next_pow2(T value) {
-  value--;
-  value |= value >> 1;
-  value |= value >> 2;
-  value |= value >> 4;
-  value |= value >> 8;
-  value |= value >> 16;
-  value++;
-  return value;
 }
 
 /**
@@ -337,7 +320,7 @@ class REX_API BitMap {
  * @return The start and length in bits of the first clear run, or a length of 0 when none exists.
  */
 template <typename Block>
-std::pair<size_t, size_t> GetNextRangeUnset(const Block* bits, size_t first, size_t length) {
+std::pair<size_t, size_t> FindNextClearRange(const Block* bits, size_t first, size_t length) {
   if (!length) {
     return std::make_pair(first, static_cast<size_t>(0));
   }

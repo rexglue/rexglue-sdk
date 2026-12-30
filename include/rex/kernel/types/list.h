@@ -50,7 +50,7 @@ namespace rex::kernel {
 
 /**
  * Translates a guest list pointer to a host pointer. A translator is any type with
- * TranslateVirtual<T*>(uint32_t) and HostToGuestVirtual(void*), such as kernel::GuestAddressSpace*.
+ * TranslateVirtual<T*>(uint32_t) and HostToGuestAddress(void*), such as kernel::GuestAddressSpace*.
  *
  * @param ptr The guest address of the list entry.
  */
@@ -61,7 +61,7 @@ X_LIST_ENTRY* HostListEntry(u32 ptr, VirtualTranslator context) {
 
 template <typename VirtualTranslator>
 u32 GuestListAddress(X_LIST_ENTRY* ptr, VirtualTranslator context) {
-  return context->HostToGuestVirtual(ptr);
+  return context->HostToGuestAddress(ptr);
 }
 
 /**
@@ -239,7 +239,7 @@ struct X_TYPED_LIST : public X_LIST_ENTRY {
       return ForwardIterator<VirtualTranslator>{vt, list_head->flink_ptr};
     }
 
-    u32 end() { return vt->HostToGuestVirtual(list_head); }
+    u32 end() { return vt->HostToGuestAddress(list_head); }
   };
 
   template <typename VirtualTranslator>

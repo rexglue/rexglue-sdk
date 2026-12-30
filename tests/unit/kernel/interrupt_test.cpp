@@ -56,7 +56,8 @@ void ClobberingISR(PPCContext& ctx, u8* base) {
       *rex::kernel::GetCurrentState().GetAddressSpace()->TranslateVirtual<u8*>(ctx.r13.u32 + 0x18);
   ctx.r14.u64 = 0xDEAD;
   ctx.f14.f64 = 7.5;
-  Caller(ctx, base, rex::kernel::GetCurrent()).Kernel("KeInsertQueueDpc", {g_isr_dpc.load(), 0, 0});
+  Caller(ctx, base, rex::kernel::GetCurrentRuntime())
+      .Kernel("KeInsertQueueDpc", {g_isr_dpc.load(), 0, 0});
   ctx.r3.u64 = 0;
 }
 

@@ -423,9 +423,9 @@ inline PixelShaderDepthStencilMode GetPixelShaderDepthStencilMode(
  * @param shader Pixel shader with analyzed ucode.
  * @param include_memory_export False to ignore memexport as a side effect.
  */
-REX_GPU_XENOS_API bool IsPixelShaderNeededWithRasterization(const Shader& shader,
-                                                            const xenos::RegisterFile& regs,
-                                                            bool include_memory_export = true);
+REX_GPU_XENOS_API bool IsPixelShaderRequiredWithRasterization(const Shader& shader,
+                                                              const xenos::RegisterFile& regs,
+                                                              bool include_memory_export = true);
 
 struct REX_GPU_XENOS_API HostViewport {
   /**
@@ -649,16 +649,16 @@ constexpr xenos::BlendFactor GetAlphaSlotFactor(xenos::BlendFactor factor) {
  * @param rg16_remapped Whether k_16_16 host render targets take the divide by 32.
  * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the divide by 32.
  */
-REX_GPU_XENOS_API bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
-                                                  u32 pixel_shader_writes_color_targets,
-                                                  bool rg16_remapped, bool rgba16_remapped);
+REX_GPU_XENOS_API bool IsRT0DualSourceBlendRequired(const xenos::RegisterFile& regs,
+                                                    u32 pixel_shader_writes_color_targets,
+                                                    bool rg16_remapped, bool rgba16_remapped);
 
 /** What the pixel shader outputs for RT0 with dual-source blending. */
 // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
 enum class RT0DualSource : u32 {
   /** No second output. */
   kNone,
-  /** The source times 32 at the second output, from IsRT0DualSourceBlendNeeded. */
+  /** The source times 32 at the second output, from IsRT0DualSourceBlendRequired. */
   kTimes32,
   /**
    * From GetAlpha2BitOutputs. The alpha is GetAlphaSquare2Bit, a source with its SRC_ALPHA factor,
@@ -1090,10 +1090,10 @@ constexpr bool DoWrappedByteRangesOverlap(u32 a_base, u32 a_size, u32 b_base, u3
  * @param ranges The ranges from AddMemExportRanges of the memexporting shaders.
  * @param buffer_size Shared memory size, which the export and index addresses wrap at.
  */
-inline bool IsMemExportIndexSnapshotNeeded(u32 index_base_bytes, u32 index_size_bytes,
-                                           bool whole_memory,
-                                           std::span<const MemExportRange> ranges,
-                                           u32 buffer_size) {
+inline bool IsMemExportIndexSnapshotRequired(u32 index_base_bytes, u32 index_size_bytes,
+                                             bool whole_memory,
+                                             std::span<const MemExportRange> ranges,
+                                             u32 buffer_size) {
   if (!index_size_bytes) {
     return false;
   }

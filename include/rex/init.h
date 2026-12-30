@@ -21,12 +21,12 @@ namespace rex {
 
 struct Config {
   /**
-   * The module list of the program. Init starts the required modules. Those with keep_on_reload
-   * start once in the process, before the others, and stay loaded, connected and inited until
-   * Shutdown. The others start in each run. The needs of the modules (IModule::GetNeeds) set the
-   * start order, and modules with no need between them start in list order. A module compiled into
-   * the program that is not required starts only when it is loaded by name. The modules compiled
-   * into the program must outlive the process run.
+   * The module list of the program. Init starts the required modules. The core modules, which are
+   * those with keep_on_reload, start before the others and run until Shutdown. The others start in
+   * each run. The requirements of the modules (IModule::GetRequirements) set the start order, and
+   * modules with no requirement between them start in list order. A module compiled into the
+   * program that is not required starts only when it is loaded by name. The modules compiled into
+   * the program must outlive the process run.
    */
   std::vector<DeclaredModule> modules;
   /**
@@ -47,15 +47,14 @@ struct Config {
 };
 
 /**
- * Loads and connects the required modules with keep_on_reload once, then loads and connects the
- * other required modules, loads the plugins, inits the core modules on the first run, calls
- * PreInit of the modules above core and inits them. The core modules are those that keep_on_reload
- * starts once. A module that requires an interface only a later module serves fails at Connect. A
- * failure shuts down and disconnects the modules in reverse. A failure after UnloadToCore leaves
- * the core modules as they are. After Stop, Init runs the pending Shutdown first. After
- * UnloadToCore, Init closes the libraries of the modules that unloaded, starts the modules above
- * core again and refuses a config whose modules with keep_on_reload differ from those of the first
- * run.
+ * Loads and connects the core modules on the first run, then loads and connects the other required
+ * modules, loads the plugins, inits the core modules on the first run, calls PreInit of the modules
+ * above core and inits them. A module that requires an interface only a later module serves fails
+ * at Connect. A failure shuts down and disconnects the modules in reverse. A failure after
+ * UnloadNonCoreModules leaves the core modules as they are. After ShutdownModules, Init runs the
+ * pending Shutdown first. After UnloadNonCoreModules, Init closes the libraries of the modules that
+ * unloaded, starts the modules above core again and refuses a config whose core modules differ from
+ * those of the first run.
  *
  * @return Success, or the reason a module could not load, connect or init.
  */
@@ -65,12 +64,11 @@ struct Config {
  * Unloads a loaded title with TitleUnloadReason::kReload, then shuts down and disconnects every
  * module above core, in reverse order, makes AppInterfaces::Get return null, stops the timer queue
  * and lifts the init-only freeze of the settings. With a launched title it must run on the UI
- * thread. The libraries
- * of those modules stay loaded until the next Init or Shutdown closes them. The core modules, the
- * crash reporter, the timer resolution, the profiler, every setting value and the open log file
- * stay. Does nothing before Init, after Stop or when called again.
+ * thread. The libraries of those modules stay loaded until the next Init or Shutdown closes them.
+ * The core modules, the crash reporter, the timer resolution, the profiler, every setting value and
+ * the open log file stay. Does nothing before Init, after ShutdownModules or when called again.
  */
-REX_API void UnloadToCore();
+REX_API void UnloadNonCoreModules();
 
 /**
  * Unloads a loaded title with TitleUnloadReason::kAppStop, then shuts down and disconnects every
@@ -78,9 +76,10 @@ REX_API void UnloadToCore();
  * run on the UI thread. The libraries, settings and logger stay open until Shutdown. Does nothing
  * when called again or before Init.
  */
-REX_API void Stop();
+REX_API void ShutdownModules();
 
-/** Runs Stop if needed, unloads the modules and ends the settings and logger sessions. */
+/** Runs ShutdownModules if needed, unloads the modules and ends the settings and logger sessions.
+ */
 REX_API void Shutdown();
 
 }  // namespace rex

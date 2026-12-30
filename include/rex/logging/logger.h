@@ -68,12 +68,12 @@ REX_API std::string FormatLine(const Message& message, const LineFormat& format)
 inline constexpr std::string_view kColorReset = "\x1b[0m";
 
 /** Returns the ANSI SGR prefix of a level, empty for Info. */
-REX_API std::string_view LevelColor(Level level);
+REX_API std::string_view GetLevelColor(Level level);
 
 /**
  * Returns the file column letter of a level.
  */
-REX_API char LevelLetter(Level level);
+REX_API char GetLevelLetter(Level level);
 
 /** Advances the frame number that the %w pattern flag writes. Called once per guest swap. */
 REX_API void AdvanceFrameNumber();
@@ -230,7 +230,7 @@ class REX_API Logger final : public SettingOwner, public ILogger {
   REX_SETTING(bool, file, true, "Write a log file under app.log_root", kInitOnly);
   REX_SETTING(std::string, file_name, "", "File name. When empty, the file has the name of the app",
               kInitOnly);
-  REX_SETTING(i64, folder_budget, 0,
+  REX_SETTING(i64, max_old_log_bytes, 0,
               "Bytes of old log files to keep. When 0, the logger keeps all of them",
               Range{0, 9007199254740992.0}, kInitOnly);
   REX_SETTING(std::string, pattern, "%^%Y-%m-%d %H:%M:%S.%e %Q %-10n %j %v%$",

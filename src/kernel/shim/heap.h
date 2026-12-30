@@ -65,7 +65,7 @@ class GuestHeap {
   rex::kernel::GuestAddressSpace* memory_ = nullptr;
 
   void* GuestToHost(u32 guest_addr) const;
-  u32 HostToGuest(void* host_ptr) const;
+  u32 HostToGuestAddress(void* host_ptr) const;
   bool AllocateSegmentLocked(u32 segment_size_bytes);
   u32 AllocLocked(u32 size, bool zero = false);
   rex::kernel::GuestAllocator* FindSegmentByGuestLocked(u32 guest_addr);
@@ -75,10 +75,10 @@ class GuestHeap {
 /**
  * Initializes the global shim heap.
  *
- * @param heap_size_mb The size of the first segment in MiB.
+ * @param shim_heap_segment_mb The size of the first segment in MiB.
  * @param memory The guest memory the heap is carved from.
  */
-bool InitHeap(u32 heap_size_mb, rex::kernel::GuestAddressSpace* memory);
+bool InitHeap(u32 shim_heap_segment_mb, rex::kernel::GuestAddressSpace* memory);
 
 void ShutdownHeap();
 

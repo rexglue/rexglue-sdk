@@ -105,7 +105,7 @@ std::span<const ExportEntry> GetExports(ExportModule module) {
   return {};
 }
 
-const ExportEntry* FindByOrdinal(ExportModule module, u16 ordinal) {
+const ExportEntry* FindExportByOrdinal(ExportModule module, u16 ordinal) {
   const auto table = GetExports(module);
   const auto it = std::ranges::lower_bound(table, ordinal, {}, &ExportEntry::ordinal);
   return it != table.end() && it->ordinal == ordinal ? &*it : nullptr;
@@ -120,11 +120,11 @@ bool IsNoReturnExport(ExportModule module, u16 ordinal) {
   });
 }
 
-std::optional<ExportModule> ModuleFromName(std::string_view name) {
+std::optional<ExportModule> ExportModuleFromName(std::string_view name) {
   for (const auto& entry : kModuleNames) {
     const bool is_short = name.size() == entry.short_name.size() &&
-                          rex::string::utf8_starts_with_case(name, entry.short_name);
-    if (is_short || rex::string::utf8_starts_with_case(name, entry.long_name)) {
+                          rex::string::utf8_starts_with_ignore_case(name, entry.short_name);
+    if (is_short || rex::string::utf8_starts_with_ignore_case(name, entry.long_name)) {
       return entry.module;
     }
   }

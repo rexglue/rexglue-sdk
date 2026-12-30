@@ -118,7 +118,7 @@ An executable can import functions from another XEX file of the game. The runtim
 
 ### Tool Mode
 
-A runtime without recompiled code loads in tool mode. It mounts the game files and loads the executable, but it cannot run the game. Tools use this mode to read a XEX file. To load in tool mode, do not call `SetImageSelector`, which the [example](#using-the-runtime-without-titleapp) below uses.
+A runtime without recompiled code loads in tool mode. It mounts the game files and loads the executable, but it cannot run the game. Tools use this mode to read a XEX file. To load in tool mode, do not call `SetRecompiledImageSelector`, which the [example](#using-the-runtime-without-titleapp) below uses.
 
 ## Launch
 
@@ -189,8 +189,8 @@ class MyApp final : public rex::app::App {
 
  protected:
   rex::Result<void> OnInit() override {
-    REX_TRY_VOID(title_.SetImageSelector(
-        [](const rex::kernel::ImageQuery&) -> rex::Result<rex::kernel::IRecompiledImage*> {
+    REX_TRY_VOID(title_.SetRecompiledImageSelector(
+        [](const rex::kernel::RecompiledImageQuery&) -> rex::Result<rex::kernel::IRecompiledImage*> {
           return &GetRecompiledModule();
         }));
     REX_TRY_VOID(title_.Load());
@@ -199,7 +199,7 @@ class MyApp final : public rex::app::App {
     return title_.Launch();
   }
 
-  void OnStop() override { title_.Unload(rex::kernel::TitleUnloadReason::kAppStop); }
+  void OnShutdownBegin() override { title_.Unload(rex::kernel::TitleUnloadReason::kAppStop); }
 
  private:
   rex::kernel::TitleRuntime title_;
@@ -209,7 +209,7 @@ class MyApp final : public rex::app::App {
 REX_CONSOLE_APP(MyApp)
 ```
 
-`GetRecompiledModule` comes from the [generated code](../codegen/generated-code.md#the-init-file) of your project. If you use your own class derived from `RecompiledModule` and it overrides `Init`, add the instance to the list in [`OnRegisterModules`](../modules/creating-modules.md#without-a-library) as well.
+`GetRecompiledModule` comes from the [generated code](../codegen/generated-code.md#the-init-file) of your project. If you use your own class derived from `RecompiledModule` and it overrides `Init`, start the instance in `OnInit` as well. Pass it to `Register` on `rex::IModuleManager`, and then call `Load` with its name.
 
 `Load` calls the image selector to get the recompiled code. The selector receives the section digest of the executable, so a project with several builds of a game can choose between them.
 

@@ -45,7 +45,7 @@ void CheckAliases(rex::kernel::GuestAddressSpace& memory, u32 address) {
   CHECK(*physical_byte == 0x5A);
   *physical_byte = 0xA5;
   CHECK(*virtual_byte == 0xA5);
-  CHECK(memory.HostToGuestVirtual(virtual_byte) == address);
+  CHECK(memory.HostToGuestAddress(virtual_byte) == address);
 }
 
 u8* HeapLookup(const rex::kernel::GuestAddressSpace& memory, u32 address) {
@@ -66,13 +66,13 @@ REX_TEST_CASE("TranslateVirtual equals the heap lookup at every heap edge", "[ke
   }
 }
 
-REX_TEST_CASE("HostToGuestVirtual inverts TranslateVirtual at every heap edge", "[kernel]") {
+REX_TEST_CASE("HostToGuestAddress inverts TranslateVirtual at every heap edge", "[kernel]") {
   rex::test::KernelFixture fixture;
   const rex::kernel::GuestAddressSpace& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
   const rex::kernel::MemoryView view(memory);
   for (const u32 address : kHeapEdges) {
-    CHECK(memory.HostToGuestVirtual(memory.TranslateVirtual(address)) == address);
-    CHECK(view.HostToGuestVirtual(view.TranslateVirtual(address)) == address);
+    CHECK(memory.HostToGuestAddress(memory.TranslateVirtual(address)) == address);
+    CHECK(view.HostToGuestAddress(view.TranslateVirtual(address)) == address);
   }
 }
 
@@ -90,8 +90,8 @@ REX_TEST_CASE("An allocated virtual page is writable through TranslateVirtual", 
   REQUIRE(host != nullptr);
   host[0] = 0xAB;
   CHECK(view.Load<u8>(address) == 0xAB);
-  CHECK(memory.HostToGuestVirtual(host) == address);
-  CHECK(view.HostToGuestVirtual(host) == address);
+  CHECK(memory.HostToGuestAddress(host) == address);
+  CHECK(view.HostToGuestAddress(host) == address);
   CHECK(heap->Release(address));
 }
 
@@ -101,20 +101,20 @@ REX_TEST_CASE("TranslateVirtual above the 0xE0 heap matches recompiled code", "[
   const rex::kernel::MemoryView view(memory);
   for (const u32 address : {0xFFD00000u, 0xFFFFFFFFu}) {
     CHECK(memory.TranslateVirtual(address) ==
-          rex::memory::GuestPtr(memory.GetVirtualMembase(), address));
+          rex::memory::GuestToHostPointer(memory.GetVirtualMembase(), address));
     CHECK(view.TranslateVirtual(address) ==
-          rex::memory::GuestPtr(memory.GetVirtualMembase(), address));
+          rex::memory::GuestToHostPointer(memory.GetVirtualMembase(), address));
   }
 }
 
-REX_TEST_CASE("HostToGuestVirtual inverts TranslateVirtual above the 0xE0 heap", "[kernel]") {
+REX_TEST_CASE("HostToGuestAddress inverts TranslateVirtual above the 0xE0 heap", "[kernel]") {
   rex::test::KernelFixture fixture;
   const rex::kernel::GuestAddressSpace& memory = *StateOf(fixture.GetRuntime()).GetAddressSpace();
   const rex::kernel::MemoryView view(memory);
   for (const u32 address : {0xE0000FFFu, 0xFFCFF000u, 0xFFD00000u, 0xFFD00FFFu, 0xFFD01000u,
                             0xFFFFEFFFu, 0xFFFFF000u, 0xFFFFFFFFu}) {
-    CHECK(memory.HostToGuestVirtual(memory.TranslateVirtual(address)) == address);
-    CHECK(view.HostToGuestVirtual(view.TranslateVirtual(address)) == address);
+    CHECK(memory.HostToGuestAddress(memory.TranslateVirtual(address)) == address);
+    CHECK(view.HostToGuestAddress(view.TranslateVirtual(address)) == address);
   }
 }
 

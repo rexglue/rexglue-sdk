@@ -550,7 +550,7 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   void EmitVectorOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);
   void EmitScalarOperation(const ParsedALUInstruction& instr, std::vector<std::string>& commit);
   /** Emits the reciprocal, square root, exponent or logarithm of an operand into s. */
-  void EmitEstimate(xenos::ucode::AluScalarOpcode opcode, const std::string& operand);
+  void EmitEstimate(xenos::ucode::ALUScalarOpcode opcode, const std::string& operand);
   /** Emits an instruction with the operands that the console reads. */
   void EmitALUInstruction(const ParsedALUInstruction& instr);
   /**

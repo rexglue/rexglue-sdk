@@ -128,7 +128,7 @@ u32 ResetThreadFiber(KernelThread* thread) {
   kthread->fiber_ptr = 0u;
   // Cleared after Destroy so ~KernelThread does not destroy it again.
   thread->SetMainFiber(nullptr);
-  mem->SystemHeapFree(fiber_addr);
+  mem->Free(fiber_addr);
 
   return 1;
 }
@@ -148,7 +148,7 @@ void ReleaseFiber(TitleRuntime& runtime, kernel::GuestAddressSpace* mem, u32 fib
     }
     runtime.GetThreadRegistry().UnregisterFiber(fiber_addr);
   }
-  mem->SystemHeapFree(fiber_addr);
+  mem->Free(fiber_addr);
 }
 
 }  // namespace
@@ -164,7 +164,7 @@ REX_SHIM_FN(ConvertThreadToFiber, u32, MappedVoid lpParameter) {
     return 0;
   }
 
-  u32 buf_addr = mem->SystemHeapAlloc(sizeof(X_FIBER_CONTEXT));
+  u32 buf_addr = mem->Alloc(sizeof(X_FIBER_CONTEXT));
   if (!buf_addr) {
     // ERROR_NOT_ENOUGH_MEMORY
     kthread->last_error = 8;
@@ -227,7 +227,7 @@ REX_SHIM_FN(CreateFiber, u32, u32 dwStackSize, u32 lpStartAddress, MappedVoid lp
 
   PPCFunc* start_fn = StateOf(runtime).GetFunctionDispatcher()->GetFunction(lpStartAddress);
 
-  u32 buf_addr = mem->SystemHeapAlloc(sizeof(X_FIBER_CONTEXT));
+  u32 buf_addr = mem->Alloc(sizeof(X_FIBER_CONTEXT));
   if (!buf_addr) {
     FreeGuestStack(*mem, stack->alloc_base);
     kthread->last_error = 8;
@@ -351,7 +351,7 @@ REX_SHIM_FN(SwitchToFiber, void, MappedVoid lpFiber) {
                                static_cast<u32>(current_fiber->stack_limit));
     }
   }
-  KernelThread::CheckStop();
+  KernelThread::ThrowIfStopRequested();
 }
 
 }  // namespace rex::kernel::shim

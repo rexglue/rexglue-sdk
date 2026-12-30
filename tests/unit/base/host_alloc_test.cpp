@@ -25,10 +25,10 @@
 
 #include "benchmark_pool.h"
 
+using rex::memory::GetHostAllocationSize;
 using rex::memory::GetHostStats;
 using rex::memory::HostAlloc;
 using rex::memory::HostFree;
-using rex::memory::HostSize;
 using rex::memory::Tag;
 using rex::memory::TagScope;
 
@@ -74,7 +74,7 @@ void CountingHandler() {
 
 REX_TEST_CASE("A block allocated before main is usable and freed normally", "[base][memory]") {
   REQUIRE(g_early_block != nullptr);
-  CHECK(HostSize(g_early_block) == 10);
+  CHECK(GetHostAllocationSize(g_early_block) == 10);
   HostFree(g_early_block);
   g_early_block = nullptr;
 }
@@ -105,7 +105,7 @@ REX_TEST_CASE("HostAlloc honors sizes and alignments", "[base][memory]") {
       REQUIRE(block != nullptr);
       const size_t required = align > 16 ? align : 16;
       CHECK(reinterpret_cast<uintptr_t>(block) % required == 0);
-      CHECK(HostSize(block) == size);
+      CHECK(GetHostAllocationSize(block) == size);
       if (size != 0) {
         std::memset(block, 0x5A, size);
       }

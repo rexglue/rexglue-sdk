@@ -69,7 +69,7 @@ Result<void> APU::Setup() {
     return 0;
   });
   thread->SetName("Audio Worker");
-  auto launched = runtime_.GetThreadRegistry().Launch(std::move(thread));
+  auto launched = runtime_.GetThreadRegistry().StartKernelThread(std::move(thread));
   if (!launched) {
     worker_running_ = false;
     return std::unexpected(launched.error());
@@ -165,7 +165,7 @@ void APU::Shutdown() {
     }
     audio_->CloseStream(client.stream);
     if (client.wrapped_callback_arg) {
-      StateOf(runtime_).GetAddressSpace()->SystemHeapFree(client.wrapped_callback_arg);
+      StateOf(runtime_).GetAddressSpace()->Free(client.wrapped_callback_arg);
     }
     client = {};
   }
@@ -189,7 +189,7 @@ Result<u32> APU::RegisterClient(u32 callback, u32 callback_arg) {
     return Err<u32>(StatusError(X_STATUS_UNSUCCESSFUL));
   }
   semaphore->Release(static_cast<i32>(queued_frames_), nullptr);
-  const u32 ptr = StateOf(runtime_).GetAddressSpace()->SystemHeapAlloc(0x4);
+  const u32 ptr = StateOf(runtime_).GetAddressSpace()->Alloc(0x4);
   *StateOf(runtime_).GetAddressSpace()->TranslateVirtual<be_u32*>(ptr) = callback_arg;
   *free = {*stream, callback, callback_arg, ptr, true};
   return index;
@@ -202,7 +202,7 @@ void APU::UnregisterClient(u32 index) {
     return;
   }
   audio_->CloseStream(clients_[index].stream);
-  StateOf(runtime_).GetAddressSpace()->SystemHeapFree(clients_[index].wrapped_callback_arg);
+  StateOf(runtime_).GetAddressSpace()->Free(clients_[index].wrapped_callback_arg);
   clients_[index] = {};
   platform::Semaphore* semaphore = semaphores_[index].get();
   while (platform::Wait(semaphore, false, std::chrono::milliseconds(0)) ==
@@ -229,7 +229,8 @@ void APU::SubmitFrame(u32 index, u32 samples_ptr) {
       client.faded = true;
     }
   }
-  if (auto submitted = audio_->Submit(client.stream, frame); !submitted && !client.refused_logged) {
+  if (auto submitted = audio_->SubmitFrame(client.stream, frame);
+      !submitted && !client.refused_logged) {
     client.refused_logged = true;
     REXAPU_WARN("the audio system refused a frame for client {}, {}", index,
                 submitted.error().message);

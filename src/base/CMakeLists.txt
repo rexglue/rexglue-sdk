@@ -78,7 +78,7 @@ rex_target_pch(rexbase)
 rexglue_add_version_resource(rexbase DESCRIPTION "ReXGlue base")
 
 if (APPLE)
-  # Apple's libc++ hides std::jthread behind this flag, and rex::platform::Spawn returns it.
+  # rex::platform::StartHostThread returns std::jthread, which Apple's libc++ hides behind this flag
   target_compile_options(rexbase PUBLIC -fexperimental-library)
 endif ()
 

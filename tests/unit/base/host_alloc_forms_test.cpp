@@ -129,7 +129,7 @@ REX_TEST_CASE("Every replaceable operator new and delete form reaches the host a
       const auto before = rex::memory::GetHostStats();
       void* block = form.make();
       REQUIRE(block != nullptr);
-      CHECK(rex::memory::HostSize(block) == kSize);
+      CHECK(rex::memory::GetHostAllocationSize(block) == kSize);
       if (form.align != 0) {
         CHECK(reinterpret_cast<uintptr_t>(block) % form.align == 0);
       }

@@ -63,7 +63,7 @@ bool ModuleRegistry::AddUser(X_HANDLE handle) {
   }
   for (X_HANDLE listed : GetUserModules()) {
     if (auto other = table_.Get<ModuleObject>(listed);
-        other && rex::string::utf8_equal_case(other->path, module->path)) {
+        other && rex::string::utf8_equal_ignore_case(other->path, module->path)) {
       return false;
     }
   }
@@ -222,7 +222,7 @@ void ModuleRegistry::DrainLibraries() {
 std::optional<X_HANDLE> ModuleRegistry::GetModule(std::string_view name, bool user_only) {
   if (name.empty()) {
     return GetExecutable();
-  } else if (rex::string::utf8_equal_case(name, "kernel32.dll")) {
+  } else if (rex::string::utf8_equal_ignore_case(name, "kernel32.dll")) {
     return std::nullopt;
   }
 
@@ -233,7 +233,7 @@ std::optional<X_HANDLE> ModuleRegistry::GetModule(std::string_view name, bool us
   }
 
   std::string path(name);
-  if (auto entry = StateOf(runtime_).GetFileSystem()->Stat(name)) {
+  if (auto entry = StateOf(runtime_).GetFileSystem()->GetFileInfo(name)) {
     path = entry->absolute_path;
   }
 
@@ -255,8 +255,8 @@ Result<X_HANDLE> ModuleRegistry::FindImportLibrary(const ModuleObject& importer,
   for (X_HANDLE handle : GetUserModules()) {
     auto module = table_.Get<ModuleObject>(handle);
     if (module &&
-        rex::string::utf8_equal_case(rex::string::utf8_find_base_name_from_guest_path(module->path),
-                                     library.name)) {
+        rex::string::utf8_equal_ignore_case(
+            rex::string::utf8_find_base_name_from_guest_path(module->path), library.name)) {
       REXSYS_DEBUG("Import library '{}' of '{}' matched the loaded module '{}'", library.file_name,
                    importer.name, module->path);
       AcquireReference(*module);
@@ -267,7 +267,7 @@ Result<X_HANDLE> ModuleRegistry::FindImportLibrary(const ModuleObject& importer,
   for (const std::string& candidate :
        {library.file_name, library.name + ".xex", library.name + ".dll"}) {
     const std::string path = rex::string::utf8_join_guest_paths(directory, candidate);
-    if (!StateOf(runtime_).GetFileSystem()->Stat(path)) {
+    if (!StateOf(runtime_).GetFileSystem()->GetFileInfo(path)) {
       continue;
     }
     REXSYS_DEBUG("Import library '{}' of '{}' matched the file '{}'", library.file_name,
@@ -281,9 +281,9 @@ Result<X_HANDLE> ModuleRegistry::FindImportLibrary(const ModuleObject& importer,
   }
   for (const std::string& candidate : candidates) {
     const std::string file_name = rex::string::utf8_find_name_from_guest_path(candidate);
-    if (rex::string::utf8_equal_case(file_name, library.file_name) ||
-        rex::string::utf8_equal_case(file_name, library.name + ".xex") ||
-        rex::string::utf8_equal_case(file_name, library.name + ".dll")) {
+    if (rex::string::utf8_equal_ignore_case(file_name, library.file_name) ||
+        rex::string::utf8_equal_ignore_case(file_name, library.name + ".xex") ||
+        rex::string::utf8_equal_ignore_case(file_name, library.name + ".dll")) {
       REXSYS_DEBUG("Import library '{}' of '{}' matched the listed file '{}'", library.file_name,
                    importer.name, candidate);
       return LoadUserModule(candidate, call_entry);
@@ -347,7 +347,7 @@ X_STATUS ModuleRegistry::ResolveImports(ModuleObject& module, std::string_view p
     return X_STATUS_UNSUCCESSFUL;
   }
   for (const XEXModule::ImportLibrary& library : xex->GetImportLibraries()) {
-    if (rex::kernel::ModuleFromName(library.name) || IsKernelModule(library.name)) {
+    if (rex::kernel::ExportModuleFromName(library.name) || IsKernelModule(library.name)) {
       continue;
     }
     const Result<X_HANDLE> handle = FindImportLibrary(module, path, library, call_entry);
@@ -379,7 +379,7 @@ X_STATUS ModuleRegistry::ResolveImports(ModuleObject& module, std::string_view p
 PPCFunc* ModuleRegistry::ResolveExport(std::string_view library, u16 ordinal) {
   for (X_HANDLE handle : GetUserModules()) {
     auto module = table_.Get<ModuleObject>(handle);
-    if (module && rex::string::utf8_equal_case(
+    if (module && rex::string::utf8_equal_ignore_case(
                       rex::string::utf8_find_base_name_from_guest_path(module->path), library)) {
       const XEXModule* xex = module->GetXEX();
       const u32 address = xex ? xex->GetExportAddress(ordinal) : 0;
@@ -534,7 +534,7 @@ Result<X_HANDLE> ModuleRegistry::LoadUserModule(std::string_view raw_name, bool 
   const X_HANDLE loaded = FindUserModule(module->path).value_or(0);
 
   if (module->user.is_dll_module && module->user.entry_point && call_entry) {
-    if (!KernelThread::IsInThread()) {
+    if (!KernelThread::IsCallingThread()) {
       REXSYS_WARN("DllMain(DLL_PROCESS_ATTACH) skipped for '{}', not on a kernel thread",
                   module->name);
     } else {
@@ -562,7 +562,7 @@ void ModuleRegistry::UnloadUserModule(X_HANDLE module_handle, bool call_entry) {
   }
 
   if (module->user.is_dll_module && module->user.entry_point && call_entry) {
-    if (!KernelThread::IsInThread()) {
+    if (!KernelThread::IsCallingThread()) {
       REXSYS_WARN("DllMain(DLL_PROCESS_DETACH) skipped for '{}', not on a kernel thread",
                   module->name);
     } else {
@@ -610,7 +610,7 @@ void ModuleRegistry::RegisterRecompiledModule(const char* pe_name, const char* g
                                               const char* shared_lib_name) {
   RecompiledLibrary info;
   info.pe_name = pe_name ? pe_name : "";
-  info.guest_path = guest_path ? rex::string::NormalizeGuestPath(guest_path) : "";
+  info.guest_path = guest_path ? rex::string::MakeGuestPathKey(guest_path) : "";
   info.shared_lib_name = shared_lib_name ? shared_lib_name : "";
 
   std::optional<RecompiledLibrary> duplicate;
@@ -646,14 +646,13 @@ void ModuleRegistry::AddImportCandidate(std::string_view path) {
 std::optional<ModuleRegistry::RecompiledLibrary> ModuleRegistry::FindRecompiledModule(
     std::string_view guest_path) {
   std::lock_guard lock(recompiled_mutex_);
-  auto normalized = rex::string::NormalizeGuestPath(guest_path);
-  static const std::string kNormalizedPartition =
-      rex::string::NormalizeGuestPath(kGamePartitionPath) + "/";
-  if (normalized.starts_with(kNormalizedPartition)) {
-    normalized.erase(0, kNormalizedPartition.size());
+  auto key = rex::string::MakeGuestPathKey(guest_path);
+  static const std::string kPartitionKey = rex::string::MakeGuestPathKey(kGamePartitionPath) + "/";
+  if (key.starts_with(kPartitionKey)) {
+    key.erase(0, kPartitionKey.size());
   }
   for (const auto& info : recompiled_modules_) {
-    if (info.guest_path == normalized) {
+    if (info.guest_path == key) {
       return info;
     }
   }

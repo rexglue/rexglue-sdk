@@ -783,13 +783,13 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
     spv::Id color_write_depth_stencil_condition = spv::NoResult;
     if (FSIIsDepthStencilEarly()) {
       for (u32 i = 0; i < FSISampleLoopCount(); ++i) {
-        spv::Id sample_late_depth_stencil_write_needed = builder_->createBinOp(
+        spv::Id sample_late_depth_stencil_write_required = builder_->createBinOp(
             spv::Op::OpINotEqual, type_bool,
             builder_->createBinOp(spv::Op::OpBitwiseAnd, type_uint, main_fsi_sample_mask_,
                                   builder_->makeUintConstant(static_cast<u32>(1) << (4 + i))),
             const_uint_0_);
-        SPIRVBuilder::IfBuilder if_sample_late_depth_stencil_write_needed(
-            sample_late_depth_stencil_write_needed, spv::SelectionControlMask::DontFlatten,
+        SPIRVBuilder::IfBuilder if_sample_late_depth_stencil_write_required(
+            sample_late_depth_stencil_write_required, spv::SelectionControlMask::DontFlatten,
             *builder_);
         spv::Id depth_stencil_sample_address = FSIAddSampleOffset(main_fsi_address_depth_, i);
         id_vector_temp_.clear();
@@ -800,7 +800,7 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
                                                               ? spv::StorageClass::StorageBuffer
                                                               : spv::StorageClass::Uniform,
                                                           buffer_edram_, id_vector_temp_));
-        if_sample_late_depth_stencil_write_needed.MakeEndIf();
+        if_sample_late_depth_stencil_write_required.MakeEndIf();
       }
       if (color_targets_written) {
         color_write_depth_stencil_condition = builder_->createBinOp(

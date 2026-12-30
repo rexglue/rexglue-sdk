@@ -63,7 +63,7 @@ REX_API void HostFree(void* ptr, size_t size = 0, size_t align = 0) noexcept;
  *
  * @param ptr The block, not null.
  */
-REX_API size_t HostSize(const void* ptr) noexcept;
+REX_API size_t GetHostAllocationSize(const void* ptr) noexcept;
 
 /**
  * Returns a snapshot of the counters, not atomic across tags. Each thread counts into its own

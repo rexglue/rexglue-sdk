@@ -83,7 +83,7 @@ class FakeDriver final : public rex::Module, public rex::apu::IAudioDriver {
   REX_MODULE_NAME(rex::ModuleName("rexapu-fake"))
   REX_SERVES(rex::apu::IAudioDriver)
 
-  rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFill fill) override {
+  rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFillCallback fill) override {
     ++g_device.opens;
     g_device.wanted = wanted;
     if (g_device.lost) {
@@ -130,7 +130,7 @@ class SecondDriver final : public rex::Module, public rex::apu::IAudioDriver {
     }
     return {};
   }
-  rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFill) override {
+  rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFillCallback) override {
     ++opens;
     return wanted;
   }
@@ -279,7 +279,7 @@ class Feeder {
       : thread_([this, &audio, stream, frame] {
           while (!stop_) {
             if (audio.GetStats().queued_frames < 3) {
-              [[maybe_unused]] auto submitted = audio.Submit(stream, frame);
+              [[maybe_unused]] auto submitted = audio.SubmitFrame(stream, frame);
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
           }
@@ -344,9 +344,9 @@ REX_TEST_CASE("mute silences what reaches the device", "[apu]") {
 REX_TEST_CASE("gain and the surround levels scale what reaches the device", "[apu]") {
   Run({{"apu.driver", "rexapu-fake"},
        {"apu.gain", "0.5"},
-       {"apu.center", "0.5"},
-       {"apu.lfe", "0"},
-       {"apu.surround", "2"}},
+       {"apu.center_gain", "0.5"},
+       {"apu.lfe_gain", "0"},
+       {"apu.surround_gain", "2"}},
       [](rex::apu::IAudioSystem& audio) {
         auto stream = audio.OpenStream([] {});
         REQUIRE(stream);
@@ -438,7 +438,7 @@ REX_TEST_CASE("mute ramps over one period and never steps", "[apu]") {
     });
     REQUIRE(stream);
     for (rex::u32 i = 0; i < 4; ++i) {
-      REQUIRE(audio.Submit(*stream, Constant(0.25f)));
+      REQUIRE(audio.SubmitFrame(*stream, Constant(0.25f)));
     }
     std::vector<Block> blocks;
     size_t ramp = 0;
@@ -540,7 +540,7 @@ REX_TEST_CASE("not finite silences at once", "[apu]") {
 
     Frame bad = Constant(0.25f);
     bad[700] = std::nanf("");
-    REQUIRE(audio.Submit(*stream, bad));
+    REQUIRE(audio.SubmitFrame(*stream, bad));
     REQUIRE(WaitFor([&] { return played >= 1; }));
     REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 5; }));
     for (const Block& block : g_device.Take()) {
@@ -552,9 +552,9 @@ REX_TEST_CASE("not finite silences at once", "[apu]") {
 
     Frame infinite = Constant(0.25f);
     infinite[3] = INFINITY;
-    REQUIRE(audio.Submit(*stream, infinite));
+    REQUIRE(audio.SubmitFrame(*stream, infinite));
     REQUIRE(WaitFor([&] { return played >= 2; }));
-    REQUIRE(audio.Submit(*stream, Constant(0.25f)));
+    REQUIRE(audio.SubmitFrame(*stream, Constant(0.25f)));
     REQUIRE(WaitFor([&] { return played >= 3; }));
     REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 6; }));
     bool audible = false;
@@ -570,7 +570,9 @@ REX_TEST_CASE("not finite silences at once", "[apu]") {
 }
 
 REX_TEST_CASE("peak guard after two periods", "[apu]") {
-  Run({{"apu.driver", "rexapu-fake"}, {"apu.peak_limit", "0.5"}, {"apu.max_queued_frames", "16"}},
+  Run({{"apu.driver", "rexapu-fake"},
+       {"apu.peak_mute_threshold", "0.5"},
+       {"apu.max_queued_frames", "16"}},
       [](rex::apu::IAudioSystem& audio) {
         std::atomic<int> played{0};
         auto stream = audio.OpenStream([&played] { ++played; });
@@ -579,10 +581,10 @@ REX_TEST_CASE("peak guard after two periods", "[apu]") {
         (void)g_device.Take();
 
         for (int i = 0; i < 8; ++i) {
-          REQUIRE(audio.Submit(*stream, Constant(1.0f)));
+          REQUIRE(audio.SubmitFrame(*stream, Constant(1.0f)));
         }
         for (int i = 0; i < 8; ++i) {
-          REQUIRE(audio.Submit(*stream, Constant(0.25f)));
+          REQUIRE(audio.SubmitFrame(*stream, Constant(0.25f)));
         }
         REQUIRE(WaitFor([&] { return played >= 16; }));
         REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 20; }));
@@ -716,7 +718,7 @@ REX_TEST_CASE("the device gets exactly the samples it asks for", "[apu]") {
     (void)g_device.Take();
     g_device.pull.SetRequest(480);
     for (rex::u32 i = 0; i < 6; ++i) {
-      REQUIRE(audio.Submit(*stream, Constant(0.1f * static_cast<rex::f32>(i + 1))));
+      REQUIRE(audio.SubmitFrame(*stream, Constant(0.1f * static_cast<rex::f32>(i + 1))));
     }
     g_device.pull.SetPaused(false);
     REQUIRE(WaitFor([&] { return g_device.GetBlockCount() >= 4; }));
@@ -751,16 +753,16 @@ REX_TEST_CASE("streams are limited and queues are bounded", "[apu]") {
 
     int refused = 0;
     for (int i = 0; i < 20; ++i) {
-      if (!audio.Submit(streams[0], Constant(0.1f))) {
+      if (!audio.SubmitFrame(streams[0], Constant(0.1f))) {
         ++refused;
       }
     }
     CHECK(refused > 0);
 
     audio.CloseStream(streams[0]);
-    CHECK_FALSE(audio.Submit(streams[0], Constant(0.1f)));
+    CHECK_FALSE(audio.SubmitFrame(streams[0], Constant(0.1f)));
     CHECK(audio.OpenStream([] {}));
-    CHECK_FALSE(audio.Submit(rex::apu::AudioStreamID(99), Constant(0.1f)));
+    CHECK_FALSE(audio.SubmitFrame(rex::apu::AudioStreamID(99), Constant(0.1f)));
   });
 }
 
@@ -785,7 +787,7 @@ REX_TEST_CASE("a change of the driver setting waits for the next start", "[apu]"
     CHECK_FALSE(REX_SETTINGS().Find("apu.driver").value()->IsFrozen());
     REQUIRE(REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, "apu.driver", "rexapu-fake"));
     CHECK(audio.GetSettings().driver.Get() == "none");
-    CHECK(audio.GetSettings().driver.GetPending() == "rexapu-fake");
+    CHECK(audio.GetSettings().driver.GetPendingValue() == "rexapu-fake");
     CHECK(REX_SETTINGS().Find("apu.driver").value()->IsRestartPending());
   });
 }
@@ -794,7 +796,7 @@ REX_TEST_CASE("a driver setting locked by the app refuses a change", "[apu]") {
   Run({{"apu.driver", "none"}}, [](rex::apu::IAudioSystem& audio) {
     REQUIRE(audio.GetSettings().driver.Lock("none"));
     CHECK_FALSE(REX_SETTINGS().SetText("apu.driver", "rexapu-fake"));
-    CHECK(audio.GetSettings().driver.GetPending() == "none");
+    CHECK(audio.GetSettings().driver.GetPendingValue() == "none");
     CHECK_FALSE(audio.GetSettings().driver.IsRestartPending());
   });
 }

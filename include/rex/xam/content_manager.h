@@ -153,7 +153,7 @@ class IContentManager : public NonCopyable {
       rex::kernel::XContentType content_type) const = 0;
 
   /** Returns the folder of the running title's user content for the signed in profile. */
-  [[nodiscard]] virtual std::filesystem::path ResolveGameUserContentPath() = 0;
+  [[nodiscard]] virtual std::filesystem::path GetUserContentPath() = 0;
 
   [[nodiscard]] virtual bool IsContentOpen(const kernel::XCONTENT_AGGREGATE_DATA& data) const = 0;
 

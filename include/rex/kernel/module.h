@@ -175,9 +175,9 @@ class TitleRuntime;
 
 namespace rex::kernel {
 
-constexpr memory::FourCCT kXEX1Signature = memory::make_fourcc("XEX1");
-constexpr memory::FourCCT kXEX2Signature = memory::make_fourcc("XEX2");
-constexpr memory::FourCCT kELFSignature = memory::make_fourcc(0x7F, 'E', 'L', 'F');
+constexpr memory::FourCC kXEX1Signature = memory::make_fourcc("XEX1");
+constexpr memory::FourCC kXEX2Signature = memory::make_fourcc("XEX2");
+constexpr memory::FourCC kELFSignature = memory::make_fourcc(0x7F, 'E', 'L', 'F');
 
 /** A module loaded from an XEX image, or from an XEX patch image. */
 class REX_KERNEL_API XEXModule : public GuestModule {
@@ -271,15 +271,15 @@ class REX_KERNEL_API XEXModule : public GuestModule {
   bool Load(const std::string_view name, const std::string_view path, const void* xex_addr,
             size_t xex_length);
   /**
-   * Returns the decoded image that waits in host memory between Load and LoadContinue, empty once
-   * LoadContinue has copied the image into guest memory.
+   * Returns the decoded image that waits in host memory between Load and CompleteLoad, empty once
+   * CompleteLoad has copied the image into guest memory.
    */
   std::span<const u8> GetPendingImage() const { return pending_image_; }
   /**
    * Parses the PE image, copies it into guest memory without its header, then registers the
    * imports and page protections.
    */
-  bool LoadContinue();
+  bool CompleteLoad();
   bool Unload();
 
   const std::string& GetName() const override { return name_; }

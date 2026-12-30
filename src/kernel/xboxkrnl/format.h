@@ -114,7 +114,7 @@ class DirectMemory {
    * @return True.
    */
   bool GetString(u32 pointer, bool wide, i32 cap, const void*& buffer, i32& length) const {
-    const void* str = rex::memory::GuestPtr<void*>(base_, pointer);
+    const void* str = rex::memory::GuestToHostPointer<void*>(base_, pointer);
     length = 0;
     if (!wide) {
       for (auto s = static_cast<const u8*>(str); cap > 0 && *s; ++s, cap--) {
@@ -140,16 +140,16 @@ class DirectMemory {
    */
   bool GetCountedString(u32 pointer, bool wide, const void*& buffer, i32& length) const {
     const u32 buffer_pointer =
-        static_cast<u32>(*rex::memory::GuestPtr<const be_u32*>(base_, pointer + 4));
+        static_cast<u32>(*rex::memory::GuestToHostPointer<const be_u32*>(base_, pointer + 4));
     if (!buffer_pointer) {
       buffer = nullptr;
       length = 0;
       return true;
     }
-    const i32 bytes =
-        static_cast<i16>(static_cast<u16>(*rex::memory::GuestPtr<const be_u16*>(base_, pointer)));
+    const i32 bytes = static_cast<i16>(
+        static_cast<u16>(*rex::memory::GuestToHostPointer<const be_u16*>(base_, pointer)));
     length = std::max(wide ? bytes / 2 : bytes, 0);
-    buffer = rex::memory::GuestPtr<void*>(base_, buffer_pointer);
+    buffer = rex::memory::GuestToHostPointer<void*>(base_, buffer_pointer);
     return true;
   }
 
@@ -163,9 +163,9 @@ class DirectMemory {
    */
   bool StoreCount(u32 pointer, i32 count, bool is_short) const {
     if (is_short) {
-      *rex::memory::GuestPtr<be_u16*>(base_, pointer) = static_cast<u16>(count);
+      *rex::memory::GuestToHostPointer<be_u16*>(base_, pointer) = static_cast<u16>(count);
     } else {
-      *rex::memory::GuestPtr<be_u32*>(base_, pointer) = static_cast<u32>(count);
+      *rex::memory::GuestToHostPointer<be_u32*>(base_, pointer) = static_cast<u32>(count);
     }
     return true;
   }
@@ -387,7 +387,7 @@ class ArrayArgList {
 
   u64 get64() {
     u32 addr = arg_ptr_ + (8 * index_);
-    u64 value = static_cast<u64>(*rex::memory::GuestPtr<be_u64*>(base_, addr));
+    u64 value = static_cast<u64>(*rex::memory::GuestToHostPointer<be_u64*>(base_, addr));
     ++index_;
     return value;
   }

@@ -16,7 +16,7 @@
 
 #include <rex/chrono.h>
 
-using rex::WinSystemClock;
+using rex::HostSystemClock;
 
 // All values are 100 nanosecond intervals since 1601-01-01 00:00:00 UTC.
 static constexpr u64 kFtNtEpoch = 0;                    /**< UTC 1601-01-01 */
@@ -27,25 +27,25 @@ static constexpr u64 kFt2021 = 132539328000000000;      /**< UTC 2021-01-01 */
 
 REX_TEST_CASE("FromFileTime and ToFileTime are exact inverses", "[base][chrono]") {
   SECTION("zero (NT epoch)") {
-    auto tp = WinSystemClock::FromFileTime(kFtNtEpoch);
-    CHECK(WinSystemClock::ToFileTime(tp) == kFtNtEpoch);
+    auto tp = HostSystemClock::FromFileTime(kFtNtEpoch);
+    CHECK(HostSystemClock::ToFileTime(tp) == kFtNtEpoch);
   }
   SECTION("Unix epoch") {
-    auto tp = WinSystemClock::FromFileTime(kFtUnixEpoch);
-    CHECK(WinSystemClock::ToFileTime(tp) == kFtUnixEpoch);
+    auto tp = HostSystemClock::FromFileTime(kFtUnixEpoch);
+    CHECK(HostSystemClock::ToFileTime(tp) == kFtUnixEpoch);
   }
   SECTION("large value") {
     // Near year 9999.
     constexpr u64 kLarge = 2650467743990000000ULL;
-    auto tp = WinSystemClock::FromFileTime(kLarge);
-    CHECK(WinSystemClock::ToFileTime(tp) == kLarge);
+    auto tp = HostSystemClock::FromFileTime(kLarge);
+    CHECK(HostSystemClock::ToFileTime(tp) == kLarge);
   }
 }
 
 REX_TEST_CASE("ToFileTime then FromFileTime round trips", "[base][chrono]") {
-  auto tp = WinSystemClock::FromFileTime(kFtSubDay);
-  auto ft = WinSystemClock::ToFileTime(tp);
-  auto tp2 = WinSystemClock::FromFileTime(ft);
+  auto tp = HostSystemClock::FromFileTime(kFtSubDay);
+  auto ft = HostSystemClock::ToFileTime(tp);
+  auto tp2 = HostSystemClock::FromFileTime(ft);
   CHECK(tp == tp2);
 }
 
@@ -53,18 +53,18 @@ REX_TEST_CASE("to_sys converts known FILETIMEs to correct system_clock values", 
   using namespace std::chrono;
 
   SECTION("Unix epoch FILETIME -> system_clock epoch") {
-    auto tp = WinSystemClock::to_sys(WinSystemClock::FromFileTime(kFtUnixEpoch));
+    auto tp = HostSystemClock::to_sys(HostSystemClock::FromFileTime(kFtUnixEpoch));
     auto since_epoch = tp.time_since_epoch();
     CHECK(duration_cast<seconds>(since_epoch).count() == 0);
   }
   SECTION("Y2K FILETIME -> 30 years after Unix epoch") {
-    auto tp = WinSystemClock::to_sys(WinSystemClock::FromFileTime(kFtY2k));
+    auto tp = HostSystemClock::to_sys(HostSystemClock::FromFileTime(kFtY2k));
     auto since_epoch = tp.time_since_epoch();
     // 2000-01-01 is 10957 days after 1970-01-01
     CHECK(duration_cast<seconds>(since_epoch).count() == 10957LL * 86400);
   }
   SECTION("2021 FILETIME -> known seconds since Unix epoch") {
-    auto tp = WinSystemClock::to_sys(WinSystemClock::FromFileTime(kFt2021));
+    auto tp = HostSystemClock::to_sys(HostSystemClock::FromFileTime(kFt2021));
     auto since_epoch = tp.time_since_epoch();
     // 2021-01-01 is 18628 days after 1970-01-01
     CHECK(duration_cast<seconds>(since_epoch).count() == 18628LL * 86400);
@@ -73,10 +73,10 @@ REX_TEST_CASE("to_sys converts known FILETIMEs to correct system_clock values", 
 
 REX_TEST_CASE("from_sys then to_sys round trips for whole second values", "[base][chrono]") {
   for (u64 ft : {kFtNtEpoch, kFtUnixEpoch, kFtY2k, kFt2021}) {
-    auto nt_tp = WinSystemClock::FromFileTime(ft);
-    auto sys_tp = WinSystemClock::to_sys(nt_tp);
-    auto nt_tp2 = WinSystemClock::from_sys(sys_tp);
-    auto ft2 = WinSystemClock::ToFileTime(nt_tp2);
+    auto nt_tp = HostSystemClock::FromFileTime(ft);
+    auto sys_tp = HostSystemClock::to_sys(nt_tp);
+    auto nt_tp2 = HostSystemClock::from_sys(sys_tp);
+    auto ft2 = HostSystemClock::ToFileTime(nt_tp2);
     CHECK(ft2 == ft);
   }
 }
@@ -149,9 +149,9 @@ REX_TEST_CASE("Converting NT times to steady clock keeps early and far future ti
               "[base][chrono]") {
   const auto before = std::chrono::steady_clock::now();
   const auto epoch =
-      std::chrono::clock_cast<std::chrono::steady_clock>(WinSystemClock::FromFileTime(kFtNtEpoch));
+      std::chrono::clock_cast<std::chrono::steady_clock>(HostSystemClock::FromFileTime(kFtNtEpoch));
   const auto far_future = std::chrono::clock_cast<std::chrono::steady_clock>(
-      WinSystemClock::FromFileTime(0x7FFFFFFFFFFFFFFFull));
+      HostSystemClock::FromFileTime(0x7FFFFFFFFFFFFFFFull));
   const auto after = std::chrono::steady_clock::now();
 
   REQUIRE(epoch < before);

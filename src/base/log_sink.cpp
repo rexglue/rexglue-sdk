@@ -49,7 +49,7 @@ void AppendTimestamp(std::string& out, const Message& message, TimestampStyle st
 
 std::string Render(const Message& message, const LineFormat& format, bool color, char letter) {
   std::string out;
-  const std::string_view prefix = color ? LevelColor(message.level) : std::string_view{};
+  const std::string_view prefix = color ? GetLevelColor(message.level) : std::string_view{};
   out += prefix;
   AppendTimestamp(out, message, format.timestamp);
   if (letter != '\0') {
@@ -71,7 +71,7 @@ std::string Render(const Message& message, const LineFormat& format, bool color,
 
 }  // namespace
 
-std::string_view LevelColor(Level level) {
+std::string_view GetLevelColor(Level level) {
   switch (level) {
     case Level::kTrace:
       return "\x1b[90m";
@@ -92,7 +92,7 @@ std::string_view LevelColor(Level level) {
   return {};
 }
 
-char LevelLetter(Level level) {
+char GetLevelLetter(Level level) {
   constexpr std::string_view kLetters = "TVDIWEC-";
   return kLetters[std::to_underlying(level)];
 }
@@ -120,7 +120,7 @@ LogFileSink::LogFileSink(std::filesystem::path path, std::ofstream file, LineFor
     : path_(std::move(path)), file_(std::move(file)), format_(format) {}
 
 void LogFileSink::Write(const Message& message) {
-  file_ << Render(message, format_, false, LevelLetter(message.level)) << '\n';
+  file_ << Render(message, format_, false, GetLevelLetter(message.level)) << '\n';
 }
 
 void LogFileSink::Flush() {

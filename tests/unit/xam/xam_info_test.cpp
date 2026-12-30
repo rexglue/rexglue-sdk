@@ -71,7 +71,7 @@ std::unique_ptr<KernelFixture> NewDiscFixture(
                               {},
                               {},
                               {}}));
-  REQUIRE(file_system->Link("scratch:", "\\Device\\Scratch"));
+  REQUIRE(file_system->AddSymbolicLink("scratch:", "\\Device\\Scratch"));
   REQUIRE(StateOf(fixture->GetRuntime()).LoadXEXImage("scratch:\\default.xex"));
   return fixture;
 }

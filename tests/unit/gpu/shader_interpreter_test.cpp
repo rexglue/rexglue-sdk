@@ -40,7 +40,7 @@ using rex::f32;
 using rex::u32;
 
 constexpr u32 kExecEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExecEnd);
-constexpr u32 kMulsc0 = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kMulsc0);
+constexpr u32 kMulsc0 = std::to_underlying(rex::xenos::ucode::ALUScalarOpcode::kMulsc0);
 
 std::array<u32, 6> MulConstTempProgram(bool abs_constants) {
   std::array<u32, 6> ucode{};
@@ -68,11 +68,11 @@ f32 RunRelativeConstant(rex::xenos::ShaderType shader_type, f32 address, u32 con
   ucode[1] = kExecEnd << 12;
   // maxa r0, r0, then max r1, c[a0 + constant], c[a0 + constant].
   ucode[5] =
-      (std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMaxA) << 24) | (u32{0b111} << 29);
+      (std::to_underlying(rex::xenos::ucode::ALUVectorOpcode::kMaxA) << 24) | (u32{0b111} << 29);
   ucode[6] = 1 | (0b1111 << 16);
   ucode[7] = u32{0b111} << 29;
   ucode[8] = (constant << 8) | (constant << 16) |
-             (std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMax) << 24);
+             (std::to_underlying(rex::xenos::ucode::ALUVectorOpcode::kMax) << 24);
   auto registers = std::make_unique<rex::xenos::RegisterFile>();
   (*registers)[rex::xenos::Register::SQ_VS_CONST] = 0x000FF000;
   (*registers)[rex::xenos::Register::SQ_PS_CONST] = 0x000FF100;
@@ -89,7 +89,7 @@ f32 RunRelativeConstant(rex::xenos::ShaderType shader_type, f32 address, u32 con
 }
 
 /** Runs one scalar operation on r0.w, its result written to r1.x. */
-f32 RunScalarOnTemp(rex::xenos::ucode::AluScalarOpcode opcode, f32 operand) {
+f32 RunScalarOnTemp(rex::xenos::ucode::ALUScalarOpcode opcode, f32 operand) {
   std::array<u32, 6> ucode{};
   ucode[0] = 1 | (1 << 12);
   ucode[1] = kExecEnd << 12;
@@ -105,14 +105,14 @@ f32 RunScalarOnTemp(rex::xenos::ucode::AluScalarOpcode opcode, f32 operand) {
   return interpreter.GetTempRegisters()[4];
 }
 
-u32 ScalarBits(rex::xenos::ucode::AluScalarOpcode opcode, f32 operand) {
+u32 ScalarBits(rex::xenos::ucode::ALUScalarOpcode opcode, f32 operand) {
   return std::bit_cast<u32>(RunScalarOnTemp(opcode, operand));
 }
 
 /** Runs one vector operation of a vertex shader on r0, r1 and r2, its result written to r3. */
-std::array<u32, 4> VectorBits(rex::xenos::ucode::AluVectorOpcode opcode,
+std::array<u32, 4> VectorBits(rex::xenos::ucode::ALUVectorOpcode opcode,
                               const std::array<std::array<u32, 4>, 3>& sources) {
-  constexpr u32 kRetainPrev = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kRetainPrev);
+  constexpr u32 kRetainPrev = std::to_underlying(rex::xenos::ucode::ALUScalarOpcode::kRetainPrev);
   std::array<u32, 6> ucode{};
   ucode[0] = 1 | (1 << 12);
   ucode[1] = kExecEnd << 12;
@@ -195,7 +195,7 @@ std::array<f32, 4> RunVertexFetch(VertexFetchFormat fetch, std::vector<u32> vert
 constexpr u32 kLoopStart = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kLoopStart);
 constexpr u32 kLoopEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kLoopEnd);
 constexpr u32 kExec = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExec);
-constexpr u32 kMax = std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMax);
+constexpr u32 kMax = std::to_underlying(rex::xenos::ucode::ALUVectorOpcode::kMax);
 
 struct ControlFlow {
   u32 low;
@@ -377,9 +377,9 @@ REX_TEST_CASE("A scalar operation beside maxa reads its constant with the previo
   ucode[1] = kExecEnd << 12;
   // maxa r0, r0 + nop, then maxa r1, r1 + maxs r2.x, c[a0 + 8].xx, with the scalar's a0 from r0.w.
   constexpr u32 kMaxAOfTemps =
-      (std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMaxA) << 24) | (u32{0b11} << 30);
-  constexpr u32 kMaxs = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kMaxs);
-  constexpr u32 kRetainPrev = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kRetainPrev);
+      (std::to_underlying(rex::xenos::ucode::ALUVectorOpcode::kMaxA) << 24) | (u32{0b11} << 30);
+  constexpr u32 kMaxs = std::to_underlying(rex::xenos::ucode::ALUScalarOpcode::kMaxs);
+  constexpr u32 kRetainPrev = std::to_underlying(rex::xenos::ucode::ALUScalarOpcode::kRetainPrev);
   ucode[3] = kRetainPrev << 26;
   ucode[5] = kMaxAOfTemps;
   ucode[6] = (2 << 8) | (0b0001 << 20) | (kMaxs << 26);
@@ -421,52 +421,52 @@ REX_TEST_CASE("Relative constants out of the range read constant 0 of the vertex
 
 REX_TEST_CASE("Transcendental results are rounded to 21 mantissa bits, halfway away from zero",
               "[gpu][shader][interpreter]") {
-  using rex::xenos::ucode::AluScalarOpcode;
+  using rex::xenos::ucode::ALUScalarOpcode;
   // 1 / 3 is 0x3EAAAAAB as a float. Its two lowest bits, 0b11, are past the 21 kept bits, so the
   // result rounds up, away from zero.
-  CHECK(ScalarBits(AluScalarOpcode::kRcp, 3.0f) == 0x3EAAAAACu);
-  CHECK(ScalarBits(AluScalarOpcode::kRcp, -3.0f) == 0xBEAAAAACu);
-  CHECK(ScalarBits(AluScalarOpcode::kRcpc, 3.0f) == 0x3EAAAAACu);
-  CHECK(ScalarBits(AluScalarOpcode::kRcpf, 3.0f) == 0x3EAAAAACu);
+  CHECK(ScalarBits(ALUScalarOpcode::kRcp, 3.0f) == 0x3EAAAAACu);
+  CHECK(ScalarBits(ALUScalarOpcode::kRcp, -3.0f) == 0xBEAAAAACu);
+  CHECK(ScalarBits(ALUScalarOpcode::kRcpc, 3.0f) == 0x3EAAAAACu);
+  CHECK(ScalarBits(ALUScalarOpcode::kRcpf, 3.0f) == 0x3EAAAAACu);
   // The square root of 2 is 0x3FB504F3.
-  CHECK(ScalarBits(AluScalarOpcode::kSqrt, 2.0f) == 0x3FB504F4u);
+  CHECK(ScalarBits(ALUScalarOpcode::kSqrt, 2.0f) == 0x3FB504F4u);
   // The host's exp2 may differ by an ulp, but the result keeps only 21 mantissa bits.
-  CHECK((ScalarBits(AluScalarOpcode::kExp, 0.5f) & 3u) == 0);
+  CHECK((ScalarBits(ALUScalarOpcode::kExp, 0.5f) & 3u) == 0);
   // 1 / sqrt(3) is 0x3F13CD3A: 0b10 is halfway, which rounds up.
-  CHECK(ScalarBits(AluScalarOpcode::kRsq, 3.0f) == 0x3F13CD3Cu);
+  CHECK(ScalarBits(ALUScalarOpcode::kRsq, 3.0f) == 0x3F13CD3Cu);
   // Results that fit in 21 bits are unchanged.
-  CHECK(RunScalarOnTemp(AluScalarOpcode::kRcp, 2.0f) == 0.5f);
-  CHECK(RunScalarOnTemp(AluScalarOpcode::kLog, 8.0f) == 3.0f);
-  CHECK(RunScalarOnTemp(AluScalarOpcode::kRsq, 4.0f) == 0.5f);
+  CHECK(RunScalarOnTemp(ALUScalarOpcode::kRcp, 2.0f) == 0.5f);
+  CHECK(RunScalarOnTemp(ALUScalarOpcode::kLog, 8.0f) == 3.0f);
+  CHECK(RunScalarOnTemp(ALUScalarOpcode::kRsq, 4.0f) == 0.5f);
   // Infinity stays infinity.
-  CHECK(ScalarBits(AluScalarOpcode::kRcp, 0.0f) == 0x7F800000u);
+  CHECK(ScalarBits(ALUScalarOpcode::kRcp, 0.0f) == 0x7F800000u);
 }
 
 REX_TEST_CASE("Vertex shader selections compare denormals as zeros and return the operand bits",
               "[gpu]") {
-  using rex::xenos::ucode::AluScalarOpcode;
-  using rex::xenos::ucode::AluVectorOpcode;
+  using rex::xenos::ucode::ALUScalarOpcode;
+  using rex::xenos::ucode::ALUVectorOpcode;
   using Bits = std::array<u32, 4>;
   constexpr u32 kDenormal = 0x00000001;
   constexpr u32 kNegativeDenormal = 0x80000001;
   constexpr u32 kNegativeZero = 0x80000000;
   constexpr u32 kOne = 0x3F800000;
   // A tie of zeros keeps the first operand of max and the second of min.
-  CHECK(VectorBits(AluVectorOpcode::kMax, {{{kDenormal, kNegativeDenormal, kOne, kDenormal},
+  CHECK(VectorBits(ALUVectorOpcode::kMax, {{{kDenormal, kNegativeDenormal, kOne, kDenormal},
                                             {kNegativeZero, 0, 0x00000002, 0x00000002},
                                             {}}}) ==
         Bits{kDenormal, kNegativeDenormal, kOne, kDenormal});
-  CHECK(VectorBits(AluVectorOpcode::kMin, {{{kNegativeZero, kOne, kDenormal, kNegativeDenormal},
+  CHECK(VectorBits(ALUVectorOpcode::kMin, {{{kNegativeZero, kOne, kDenormal, kNegativeDenormal},
                                             {kDenormal, kNegativeDenormal, kNegativeZero, kOne},
                                             {}}}) ==
         Bits{kDenormal, kNegativeDenormal, kNegativeZero, kNegativeDenormal});
   // A denormal condition is 0.
-  CHECK(VectorBits(AluVectorOpcode::kCndEq, {{{kDenormal, kOne, kNegativeDenormal, 0},
+  CHECK(VectorBits(ALUVectorOpcode::kCndEq, {{{kDenormal, kOne, kNegativeDenormal, 0},
                                               {kNegativeDenormal, kOne, kDenormal, kDenormal},
                                               {kOne, kDenormal, kOne, kOne}}}) ==
         Bits{kNegativeDenormal, kDenormal, kDenormal, kDenormal});
   // maxs of an operand with itself moves it.
-  CHECK(ScalarBits(AluScalarOpcode::kMaxs, std::bit_cast<f32>(kNegativeDenormal)) ==
+  CHECK(ScalarBits(ALUScalarOpcode::kMaxs, std::bit_cast<f32>(kNegativeDenormal)) ==
         kNegativeDenormal);
 }
 
@@ -533,10 +533,10 @@ REX_TEST_CASE("Vertex format numbers without a name read as one that has a name"
   }
   for (u32 format = 0; format < 64; ++format) {
     CAPTURE(format);
-    const VertexFormat read_as =
-        rex::xenos::GetVertexFormatReadAs(static_cast<VertexFormat>(format));
-    CHECK(rex::xenos::GetVertexFormatComponentCount(read_as) > 0);
-    CHECK(rex::xenos::GetVertexFormatReadAs(read_as) == read_as);
+    const VertexFormat fetched =
+        rex::xenos::GetFetchedVertexFormat(static_cast<VertexFormat>(format));
+    CHECK(rex::xenos::GetVertexFormatComponentCount(fetched) > 0);
+    CHECK(rex::xenos::GetFetchedVertexFormat(fetched) == fetched);
   }
 }
 
@@ -663,20 +663,20 @@ REX_TEST_CASE("cube doubles the major axis like mul", "[gpu]") {
 REX_TEST_CASE("The interpreter keeps the predicate of the vector operation as the console does",
               "[gpu]") {
   namespace corpus = rex::test::ucode_corpus_detail;
-  using Scalar = rex::xenos::ucode::AluScalarOpcode;
-  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  using Scalar = rex::xenos::ucode::ALUScalarOpcode;
+  using Vector = rex::xenos::ucode::ALUVectorOpcode;
   constexpr u32 kPredicatedOnTrue = 0b11u << 27;
   const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("A-PREDPAIR.txt");
   REQUIRE(records.columns == "vector_opcode,scalar_opcode,a,b,c,predicate");
   auto registers = std::make_unique<rex::xenos::RegisterFile>();
   rex::test::FakeTitleContext title(rex::test::GetTestMemory());
   corpus::Instruction predicated =
-      corpus::Alu(Vector::kMax, 5, false, 0b1111, {6, true}, {6, true}, {6, true});
+      corpus::ALU(Vector::kMax, 5, false, 0b1111, {6, true}, {6, true}, {6, true});
   predicated.words[1] |= kPredicatedOnTrue;
   for (size_t i = 0; i < records.count; ++i) {
     const std::span<const u32> record = records.GetRecord(i);
     const std::vector<u32> ucode = corpus::AssembleExecs(
-        {corpus::Alu(static_cast<Vector>(record[0]), 3, false, 0b1111, {0, true}, {1, true},
+        {corpus::ALU(static_cast<Vector>(record[0]), 3, false, 0b1111, {0, true}, {1, true},
                      {2, true}, static_cast<Scalar>(record[1]), 4, 0b0001),
          predicated});
     rex::gpu::ShaderInterpreter interpreter(*registers, title);

@@ -110,7 +110,7 @@ u32 NtQueryInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> i
       // The size can change outside NtSetInformationFile, as NtWriteFile can extend the file.
       file->file->Refresh();
 
-      const filesystem::FileStat entry = file->file->GetInfo();
+      const filesystem::FileInfo entry = file->file->GetInfo();
       auto info = info_ptr.As<X_FILE_NETWORK_OPEN_INFORMATION*>();
       info->creation_time = entry.create_time;
       info->last_access_time = entry.access_time;
@@ -252,7 +252,7 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
 
       Pinned<FileObject> root;
       if (info->root_dir_handle) {
-        root = kernel::GetCurrent().GetObjectTable().Get<FileObject>(info->root_dir_handle);
+        root = kernel::GetCurrentRuntime().GetObjectTable().Get<FileObject>(info->root_dir_handle);
         if (!root) {
           return X_STATUS_INVALID_HANDLE;
         }
@@ -283,11 +283,11 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
       auto handle = static_cast<u32>(info->handle);
       auto key = static_cast<u32>(info->key);
       out_length = sizeof(*info);
-      auto port = kernel::GetCurrent().GetObjectTable().Get<IOCompletionObject>(handle);
+      auto port = kernel::GetCurrentRuntime().GetObjectTable().Get<IOCompletionObject>(handle);
       if (!port) {
         result = X_STATUS_INVALID_HANDLE;
       } else {
-        file->RegisterIOCompletionPort(kernel::GetCurrent(), key, port.GetHandle());
+        file->RegisterIOCompletionPort(kernel::GetCurrentRuntime(), key, port.GetHandle());
       }
       break;
     }
@@ -351,7 +351,7 @@ u32 NtQueryVolumeInformationFile_entry(u32 file_handle,
       break;
     }
     case XFileFsSizeInformation: {
-      const filesystem::VolumeStat volume = file->file->GetVolume();
+      const filesystem::VolumeInfo volume = file->file->GetVolume();
       auto info = info_ptr.As<X_FILE_FS_SIZE_INFORMATION*>();
       info->total_allocation_units = volume.total_allocation_units;
       info->available_allocation_units = volume.available_allocation_units;
@@ -362,7 +362,7 @@ u32 NtQueryVolumeInformationFile_entry(u32 file_handle,
       break;
     }
     case XFileFsAttributeInformation: {
-      const filesystem::VolumeStat volume = file->file->GetVolume();
+      const filesystem::VolumeInfo volume = file->file->GetVolume();
       const auto& name = volume.name;
       auto info = info_ptr.As<X_FILE_FS_ATTRIBUTE_INFORMATION*>();
       info->attributes = volume.attributes;

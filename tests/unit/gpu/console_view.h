@@ -258,7 +258,7 @@ inline HLSLTexture MakeConsoleHostView(u32 descriptor, const ConsoleTexture& tex
                                        const rex::xenos::TextureFetch& fetch) {
   using rex::xenos::TextureFormat;
   REQUIRE(fetch.format == texture.format);
-  const u8 signs = rex::xenos::SwizzleSigns(fetch);
+  const u8 signs = rex::xenos::GetSwizzledSigns(fetch);
   const bool is_signed = rex::xenos::HasSignedComponent(signs);
   REQUIRE((!is_signed || !rex::xenos::HasNonSignedComponent(signs)));
   REQUIRE((!is_signed || texture.format == TextureFormat::k_8_8_8_8));

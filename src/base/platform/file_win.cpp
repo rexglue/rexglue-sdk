@@ -53,7 +53,7 @@ std::filesystem::path GetLibraryFolder() {
   return GetExecutableFolder();
 }
 
-std::filesystem::path GetUserFolder() {
+std::filesystem::path GetUserDataFolder() {
   std::filesystem::path result;
   PWSTR path = nullptr;
   if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, KF_FLAG_DEFAULT, nullptr, &path))) {

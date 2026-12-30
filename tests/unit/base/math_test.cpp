@@ -114,9 +114,9 @@ REX_TEST_CASE("mul_div matches plain arithmetic for small ratios", "[base][math]
   CHECK(rex::mul_div(1'000'003, 1, 20) == 50'000);
 }
 
-REX_TEST_CASE("RoundUp leaves 0 at 0 as RoundUpPow2 does", "[base][math]") {
+REX_TEST_CASE("RoundUp leaves 0 at 0 as AlignUp does", "[base][math]") {
   CHECK(rex::RoundUp(0u, 16u) == 0u);
-  CHECK(rex::RoundUpPow2(0u, 16u) == 0u);
+  CHECK(rex::AlignUp(0u, 16u) == 0u);
   CHECK(rex::RoundUp(1u, 16u) == 16u);
   CHECK(rex::RoundUp(33u, 16u) == 48u);
   CHECK(rex::RoundUp(48u, 16u) == 48u);

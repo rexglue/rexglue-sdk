@@ -84,7 +84,7 @@ REX_TEST_CASE("enumerate: the aggregate message takes an item with a buffer size
     const u32 length_ptr = c.Alloc(4);
     const u32 message = c.Alloc(0x20);
     c.Store32(message + 0x08,
-              StateOf(c.GetRuntime()).GetAddressSpace()->HostToGuestVirtual(extra_buffer));
+              StateOf(c.GetRuntime()).GetAddressSpace()->HostToGuestAddress(extra_buffer));
     c.Store32(message + 0x0C, buffer);
     c.Store32(message + 0x10, kShortBufferSize);
     c.Store32(message + 0x18, length_ptr);
@@ -159,7 +159,7 @@ REX_TEST_CASE("enumerate: the aggregate message writes a count of 0 when no item
     c.Store32(length_ptr, kSentinel);
     const u32 message = c.Alloc(0x20);
     c.Store32(message + 0x08,
-              StateOf(c.GetRuntime()).GetAddressSpace()->HostToGuestVirtual(extra_buffer));
+              StateOf(c.GetRuntime()).GetAddressSpace()->HostToGuestAddress(extra_buffer));
     c.Store32(message + 0x0C, buffer);
     c.Store32(message + 0x10, kItemSize);
     c.Store32(message + 0x18, length_ptr);

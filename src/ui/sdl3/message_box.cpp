@@ -14,13 +14,13 @@ namespace rex::ui::sdl3 {
 
 namespace {
 
-SDL_MessageBoxFlags TypeFlag(MessageType type) {
+SDL_MessageBoxFlags TypeFlag(MessageBoxType type) {
   switch (type) {
-    case MessageType::kError:
+    case MessageBoxType::kError:
       return SDL_MESSAGEBOX_ERROR;
-    case MessageType::kWarning:
+    case MessageBoxType::kWarning:
       return SDL_MESSAGEBOX_WARNING;
-    case MessageType::kInfo:
+    case MessageBoxType::kInfo:
       return SDL_MESSAGEBOX_INFORMATION;
   }
   return SDL_MESSAGEBOX_INFORMATION;
@@ -28,7 +28,7 @@ SDL_MessageBoxFlags TypeFlag(MessageType type) {
 
 }  // namespace
 
-Result<u32> ShowSDLBox(MessageType type, const std::string& title, const std::string& body,
+Result<u32> ShowSDLBox(MessageBoxType type, const std::string& title, const std::string& body,
                        std::span<const std::string> buttons, SDL_Window* parent) {
   std::vector<SDL_MessageBoxButtonData> data;
   for (size_t index = 0; index < buttons.size(); ++index) {

@@ -79,7 +79,7 @@ struct SetOnUnwind {
 
 extern "C" void StopInsideExternC() {
   SetOnUnwind guard;
-  rex::kernel::KernelThread::CheckStop();
+  rex::kernel::KernelThread::ThrowIfStopRequested();
 }
 
 namespace {
@@ -755,7 +755,7 @@ REX_TEST_CASE("A stop requested before a thread launches ends it at its first ch
       });
   thread->RequestStop();
   CHECK_FALSE(thread->ForceStop());
-  auto handle = fixture.GetRuntime().GetThreadRegistry().Launch(std::move(thread));
+  auto handle = fixture.GetRuntime().GetThreadRegistry().StartKernelThread(std::move(thread));
   REQUIRE(handle);
   CHECK(StoppedWithin(fixture.GetRuntime(), *handle, 1000ms));
   CHECK_FALSE(ran_on->load());
@@ -930,7 +930,7 @@ REX_TEST_CASE(
   std::promise<void> release;
   auto released = release.get_future().share();
   auto started = std::make_shared<std::atomic<bool>>(false);
-  auto launched = registry.Launch(std::make_unique<rex::kernel::KernelThread>(
+  auto launched = registry.StartKernelThread(std::make_unique<rex::kernel::KernelThread>(
       fixture.GetRuntime(), 128 * 1024, 0, [released, started] {
         started->store(true);
         released.wait();
@@ -1301,7 +1301,7 @@ REX_TEST_CASE("A host worker spinning on a held lock keeps spinning when the tit
           acquired->store(true);
           return 0;
         });
-    CHECK(c.GetRuntime().GetThreadRegistry().Launch(std::move(thread)));
+    CHECK(c.GetRuntime().GetThreadRegistry().StartKernelThread(std::move(thread)));
   });
   WaitUntil(*spinning);
   std::this_thread::sleep_for(20ms);
@@ -1378,7 +1378,7 @@ REX_TEST_CASE("A stop request ends a thread whose deferred suspend is taken at a
     const u32 thread = c.Spawn([started, release](Caller&) {
       started->store(true);
       while (!release->load()) {
-        rex::kernel::KernelThread::CheckStop();
+        rex::kernel::KernelThread::ThrowIfStopRequested();
         std::this_thread::yield();
       }
     });

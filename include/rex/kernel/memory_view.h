@@ -68,8 +68,8 @@ class MemoryView {
   /**
    * Translates a host address inside the guest virtual address space to a guest virtual address.
    */
-  u32 HostToGuestVirtual(const void* host_address) const {
-    return membase_.HostToGuestVirtual(host_address);
+  u32 HostToGuestAddress(const void* host_address) const {
+    return membase_.HostToGuestAddress(host_address);
   }
 
   /**
@@ -279,8 +279,8 @@ struct GuestGlobalAccess {
    */
   T* GetHost() const {
     if (auto* thread_state = rex::kernel::ThreadState::Get()) {
-      return rex::memory::GuestPtr<T*>(thread_state->GetAddressSpace()->GetVirtualMembase(),
-                                       Derived::GetAddress());
+      return rex::memory::GuestToHostPointer<T*>(
+          thread_state->GetAddressSpace()->GetVirtualMembase(), Derived::GetAddress());
     }
     const std::optional<MemoryView> view = GetProcessView();
     REXSYS_CHECK(view.has_value(), "GetHost needs a guest thread or a loaded title");

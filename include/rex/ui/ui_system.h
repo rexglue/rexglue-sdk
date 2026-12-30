@@ -63,14 +63,14 @@ class IDialog {
    *
    * @return True when the dialog changes without outside events.
    */
-  virtual bool NeedsContinuousPaint() const = 0;
+  virtual bool RequiresContinuousPaint() const = 0;
 
   /**
    * Reports whether the dialog takes all title input while it shows, the pads included.
    *
    * @return True to block the title input.
    */
-  virtual bool WantsExclusiveInput() const = 0;
+  virtual bool BlocksTitleInput() const = 0;
 
   virtual void OnShow() = 0;
 
@@ -87,9 +87,9 @@ class DialogBase : public IDialog {
  public:
   void OnClose() override {}
 
-  bool NeedsContinuousPaint() const override { return true; }
+  bool RequiresContinuousPaint() const override { return true; }
 
-  bool WantsExclusiveInput() const override { return false; }
+  bool BlocksTitleInput() const override { return false; }
 
   void OnShow() override {}
 
@@ -126,7 +126,7 @@ class UISettings final : public SettingOwner {
               "it tries the UI drivers of its module list in order. With none, the program runs "
               "without a window",
               kRequiresRestart);
-  REX_SETTING(std::string, title, "",
+  REX_SETTING(std::string, window_title, "",
               "Window title. When empty, the title is the program name and the build label");
   REX_SETTING(i32, window_width, 0,
               "Window width. It applies only when ui.window_height is above 0 too. Otherwise, the "
@@ -156,7 +156,7 @@ class UISettings final : public SettingOwner {
               kRequiresRestart);
   REX_SETTING(f64, video_mode_refresh_rate, 60.0, "Refresh rate the title sees", Range{24.0, 240.0},
               kRequiresRestart);
-  REX_SETTING(f64, cursor_timeout, 0.0,
+  REX_SETTING(f64, cursor_hide_delay, 0.0,
               "Seconds before an idle cursor hides. When 0, the cursor never hides",
               Range{0.0, 3600.0});
 };
@@ -261,7 +261,7 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
    */
   [[nodiscard]] virtual Result<ScopeGuard> AddOverlays(std::span<const OverlayConfig> overlays) = 0;
 
-  virtual void ShowOverlay(std::string_view name, bool visible) = 0;
+  virtual void SetOverlayVisible(std::string_view name, bool visible) = 0;
 
   virtual void ToggleOverlay(std::string_view name) = 0;
 
@@ -279,7 +279,7 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
    *
    * @return True while the block is held.
    */
-  [[nodiscard]] virtual bool IsExclusiveInputActive() const = 0;
+  [[nodiscard]] virtual bool IsTitleInputBlocked() const = 0;
 
   /**
    * Adds a dialog drawn with the overlays.
@@ -321,7 +321,8 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
    * @param heading The title of the message.
    * @param body The text of the message.
    */
-  virtual void ShowMessage(MessageType type, std::string_view heading, std::string_view body) = 0;
+  virtual void ShowMessage(MessageBoxType type, std::string_view heading,
+                           std::string_view body) = 0;
 
   /**
    * Shows a message box with buttons and waits for a choice. Any thread.
@@ -360,7 +361,7 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
   /**
    * @return The displays, empty when headless.
    */
-  virtual std::vector<ui::Monitor> GetDisplays() = 0;
+  virtual std::vector<ui::Monitor> GetMonitors() = 0;
 
   /**
    * Lists the host's preferred locales, most preferred first. Any thread.
@@ -380,7 +381,7 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
  *
  * @code
  * if (rex::ui::IUISystem* ui = REX_UI()) {
- *   ui->ShowOverlay("settings", true);
+ *   ui->SetOverlayVisible("settings", true);
  * }
  * @endcode
  */

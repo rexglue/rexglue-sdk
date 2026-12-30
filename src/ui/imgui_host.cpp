@@ -176,7 +176,7 @@ ImGuiHost::~ImGuiHost() {
     dialog_counter_->store(0, std::memory_order_relaxed);
   }
   DestroyDialogs();
-  log::NoThrow(log::ui, [this] { SetTextInputActive(false); });
+  log::RunAndLogExceptions(log::ui, [this] { SetTextInputActive(false); });
   if (context_) {
     ImGui::DestroyContext(context_);
     if (caller_context == context_) {
@@ -235,7 +235,7 @@ void ImGuiHost::DestroyDialogs() {
   std::vector<std::unique_ptr<IDialog>> doomed = std::move(owned_);
   owned_.clear();
   dialogs_.clear();
-  log::NoThrow(log::ui, [this] { DetachIfLastDialogRemoved(); });
+  log::RunAndLogExceptions(log::ui, [this] { DetachIfLastDialogRemoved(); });
   PublishDialogCount();
   retired_.clear();
   doomed.clear();
@@ -301,7 +301,7 @@ void ImGuiHost::RemoveDialog(IDialog& dialog, u64 id) {
 
 bool ImGuiHost::HasExclusiveDialog() const {
   return std::ranges::any_of(
-      dialogs_, [](const DialogEntry& entry) { return entry.dialog->WantsExclusiveInput(); });
+      dialogs_, [](const DialogEntry& entry) { return entry.dialog->BlocksTitleInput(); });
 }
 
 void ImGuiHost::NotifyDialogsChanged() {
@@ -391,9 +391,9 @@ void ImGuiHost::ResetTextures() {
   }
 }
 
-bool ImGuiHost::NeedsContinuousPaint() const {
+bool ImGuiHost::RequiresContinuousPaint() const {
   return changed_ || std::ranges::any_of(dialogs_, [](const DialogEntry& entry) {
-           return entry.dialog->NeedsContinuousPaint();
+           return entry.dialog->RequiresContinuousPaint();
          });
 }
 

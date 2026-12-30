@@ -56,7 +56,7 @@ u32 g_safe_mutant = 0;
 std::vector<u32> g_safe_results;
 
 Caller CallerFor(PPCContext& ctx, u8* base) {
-  return Caller(ctx, base, rex::kernel::GetCurrent());
+  return Caller(ctx, base, rex::kernel::GetCurrentRuntime());
 }
 
 void AppendTag(u32 tag) {
@@ -363,7 +363,7 @@ REX_TEST_CASE("Queueing a DPC that sits in a write watched page keeps the lock o
     auto& memory = *StateOf(c.GetRuntime()).GetAddressSpace();
     const u32 thunk =
         StateOf(c.GetRuntime()).GetFunctionDispatcher()->AllocateThunk(&CountingDPC, 0);
-    const u32 dpc = memory.SystemHeapAlloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
+    const u32 dpc = memory.Alloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
     REQUIRE(dpc != 0);
     c.Kernel("KeInitializeDpc", {dpc, thunk, 7});
     void* handle = memory.RegisterPhysicalMemoryInvalidationCallback(IgnoreInvalidation, nullptr);

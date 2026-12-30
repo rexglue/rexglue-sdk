@@ -179,7 +179,7 @@ bool IsReservedName(std::string_view name) {
 }
 
 /** Reports whether a swizzle needs parentheses around the expression. */
-bool NeedsParentheses(const std::string& text) {
+bool RequiresParentheses(const std::string& text) {
   if (IsIdentifier(text)) {
     return false;
   }
@@ -202,7 +202,7 @@ bool NeedsParentheses(const std::string& text) {
 }
 
 std::string Parenthesize(const std::string& text) {
-  return NeedsParentheses(text) ? "(" + text + ")" : text;
+  return RequiresParentheses(text) ? "(" + text + ")" : text;
 }
 
 /** Wraps an expression so it is one operand, unless one pair of parentheses holds all of it. */
@@ -220,7 +220,7 @@ std::string Group(const std::string& text) {
       }
     }
   }
-  return NeedsParentheses(text) ? "(" + text + ")" : text;
+  return RequiresParentheses(text) ? "(" + text + ")" : text;
 }
 
 /** The statement, with precise on the float local that it declares. */

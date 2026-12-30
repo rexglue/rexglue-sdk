@@ -24,17 +24,17 @@ namespace rex::ui {
 class UIEvent {
  public:
   enum class Type : u8 {
-    kOpened,        /**< The window opened. UISetupEvent. */
-    kDPIChanged,    /**< The window's DPI changed. UISetupEvent. */
-    kMonitorUpdate, /**< The window's monitor changed. MonitorUpdateEvent. */
-    kMinimized,     /**< The window was minimized. No data. */
-    kRestored,      /**< The window was restored. No data. */
-    kClosing,       /**< The window is closing after the close was accepted. No data. */
-    kFileDrop,      /**< A file was moved onto the window. FileDropEvent. */
-    kResize,        /**< The client area changed size. UISetupEvent. */
-    kClose,         /**< The user asked to close the window. No data. */
-    kFocus,         /**< The window gained or lost focus. UISetupEvent. */
-    kTouch,         /**< A touch point changed. TouchEvent. */
+    kOpened,         /**< The window opened. UISetupEvent. */
+    kDPIChanged,     /**< The window's DPI changed. UISetupEvent. */
+    kMonitorUpdate,  /**< The window's monitor changed. MonitorUpdateEvent. */
+    kMinimized,      /**< The window was minimized. No data. */
+    kRestored,       /**< The window was restored. No data. */
+    kClosing,        /**< The window is closing after the close was accepted. No data. */
+    kFileDrop,       /**< A file was moved onto the window. FileDropEvent. */
+    kResize,         /**< The client area changed size. UISetupEvent. */
+    kCloseRequested, /**< The user asked to close the window. No data. */
+    kFocus,          /**< The window gained or lost focus. UISetupEvent. */
+    kTouch,          /**< A touch point changed. TouchEvent. */
   };
 
   explicit UIEvent(Type type) : type_(type) {}

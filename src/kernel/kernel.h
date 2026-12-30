@@ -22,7 +22,7 @@ namespace rex::kernel {
  * thread.
  */
 inline kernel::TitleState& GetCurrentState() {
-  return StateOf(kernel::GetCurrent());
+  return StateOf(kernel::GetCurrentRuntime());
 }
 
 }  // namespace rex::kernel

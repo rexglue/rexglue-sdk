@@ -73,7 +73,7 @@ void Fill(PPCContext& ctx, u64 gpr, rex::f64 fpr, u8 vr) {
 }
 
 void FiberBody(PPCContext& ctx, u8* base) {
-  g_fiber_kthread = Caller(ctx, base, rex::kernel::GetCurrent()).Load32(ctx.r13.u32 + 0x100);
+  g_fiber_kthread = Caller(ctx, base, rex::kernel::GetCurrentRuntime()).Load32(ctx.r13.u32 + 0x100);
   Fill(ctx, 0xBAD, -1.0, 0xEE);
   ctx.SetCR(0x12345678);
   ctx.lr = 0x8200BEEF;
@@ -169,7 +169,7 @@ REX_TEST_CASE("Teardown frees a fiber context in a physical heap without breakin
     fixture.RunOnGuestThread([](Caller& c) {
       const u32 context = StateOf(c.GetRuntime())
                               .GetAddressSpace()
-                              ->SystemHeapAlloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
+                              ->Alloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
       REQUIRE(context != 0);
       c.GetRuntime().GetThreadRegistry().RegisterFiber(
           context, rex::kernel::GuestFiber{nullptr, 0, context, 0, true});

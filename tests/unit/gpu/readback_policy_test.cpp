@@ -152,7 +152,7 @@ REX_TEST_CASE("Memexport readback reads only a completed and large enough slot",
 }
 
 REX_TEST_CASE("A readback slot copy is ordered after the slot's previous write", "[gpu]") {
-  REQUIRE_FALSE(SlotWriteNeedsOrdering(0));
-  REQUIRE(SlotWriteNeedsOrdering(1));
-  REQUIRE(SlotWriteNeedsOrdering(42));
+  REQUIRE_FALSE(SlotWriteRequiresOrdering(0));
+  REQUIRE(SlotWriteRequiresOrdering(1));
+  REQUIRE(SlotWriteRequiresOrdering(42));
 }

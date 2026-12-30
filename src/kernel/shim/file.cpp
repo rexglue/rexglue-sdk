@@ -46,7 +46,7 @@ void SetLastErrorFrom(const rex::Error& error) {
 REX_SHIM_FN(FindClose, u32, u32 hFindFile) {
   if (hFindFile == kXInvalidHandleValue || hFindFile == 0)
     return 0;
-  if (!kernel::GetCurrent().GetObjectTable().Close(hFindFile)) {
+  if (!kernel::GetCurrentRuntime().GetObjectTable().Close(hFindFile)) {
     REXKRNL_WARN("rexshim_FindClose: unknown handle {:#x}", hFindFile);
     return 0;
   }
@@ -84,7 +84,7 @@ REX_SHIM_FN(RemoveDirectoryA, u32, MappedString lpPathName) {
 }
 
 REX_SHIM_FN(GetFileType, u32, u32 hFile) {
-  auto file = kernel::GetCurrent().GetObjectTable().Get<rex::kernel::FileObject>(hFile);
+  auto file = kernel::GetCurrentRuntime().GetObjectTable().Get<rex::kernel::FileObject>(hFile);
   if (!file)
     // FILE_TYPE_UNKNOWN
     return 0;

@@ -132,7 +132,8 @@ constexpr bool HasTextureFractionalIntegers(const xenos::TextureFetch& fetch) {
  * loaded as linear, with kTextureConversionLoadedGammaBit set, and a signed component of 1 to 16
  * bits, with it clear.
  *
- * @param swizzled_signs Signs after the swizzle, 2 bits per component, from xenos::SwizzleSigns.
+ * @param swizzled_signs Signs after the swizzle, 2 bits per component, from
+ * xenos::GetSwizzledSigns.
  * @param unsigned_mask The result components whose sign the cache replaced with unsigned, 1 bit
  *     each. A gamma component loaded as linear and a signed one are never in it together.
  */

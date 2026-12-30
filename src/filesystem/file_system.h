@@ -35,9 +35,10 @@ class FileSystem final : public IFileSystem {
   [[nodiscard]] Result<void> Mount(const MountEntry& entry) override;
   [[nodiscard]] Result<void> Unmount(std::string_view path) override;
   [[nodiscard]] std::vector<MountEntry> GetMounts() const override;
-  [[nodiscard]] Result<void> Link(std::string_view link, std::string_view target) override;
-  [[nodiscard]] Result<void> Unlink(std::string_view link) override;
-  [[nodiscard]] std::optional<std::string> FindLink(std::string_view path) const override;
+  [[nodiscard]] Result<void> AddSymbolicLink(std::string_view link,
+                                             std::string_view target) override;
+  [[nodiscard]] Result<void> RemoveSymbolicLink(std::string_view link) override;
+  [[nodiscard]] std::optional<std::string> FindSymbolicLink(std::string_view path) const override;
   [[nodiscard]] Result<void> ConfigureStandardMounts(const StandardMounts& mounts) override;
   [[nodiscard]] Result<void> AddVFSOverlay(std::string_view mount_path,
                                            MountSource source) override;
@@ -46,19 +47,19 @@ class FileSystem final : public IFileSystem {
   [[nodiscard]] Result<void> LockMount(std::string_view mount_path) override;
   [[nodiscard]] Result<void> UnlockMount(std::string_view mount_path) override;
   void Clear() override;
-  [[nodiscard]] Result<Opened> Open(std::string_view path, const OpenOptions& options) override;
-  [[nodiscard]] Result<Opened> OpenRelative(IFile& root, std::string_view path,
-                                            const OpenOptions& options) override;
-  [[nodiscard]] Result<FileStat> Stat(std::string_view path) override;
-  [[nodiscard]] Result<std::unique_ptr<IDirectory>> List(std::string_view path,
-                                                         std::string_view pattern) override;
+  [[nodiscard]] Result<OpenResult> Open(std::string_view path, const OpenOptions& options) override;
+  [[nodiscard]] Result<OpenResult> OpenRelative(IFile& root, std::string_view path,
+                                                const OpenOptions& options) override;
+  [[nodiscard]] Result<FileInfo> GetFileInfo(std::string_view path) override;
+  [[nodiscard]] Result<std::unique_ptr<IDirectoryIterator>> List(std::string_view path,
+                                                                 std::string_view pattern) override;
   [[nodiscard]] Result<void> CreateDirectories(std::string_view path) override;
   [[nodiscard]] Result<void> Remove(std::string_view path) override;
   [[nodiscard]] Result<void> Rename(std::string_view from, std::string_view to,
                                     bool replace_existing) override;
   [[nodiscard]] Result<void> Rename(IFile& file, std::string_view to, bool replace_existing,
                                     IFile* root = nullptr) override;
-  [[nodiscard]] Result<VolumeStat> GetVolume(std::string_view path) override;
+  [[nodiscard]] Result<VolumeInfo> GetVolume(std::string_view path) override;
 
  private:
   [[nodiscard]] Result<void> Move(Node& node, std::string_view to, bool replace_existing,
@@ -96,8 +97,8 @@ class FileSystem final : public IFileSystem {
   [[nodiscard]] std::unique_lock<std::recursive_mutex> LockTree(std::string_view path) const;
   [[nodiscard]] Result<Node*> CreatePath(Node* root, std::string_view path,
                                          FileAttributes attributes);
-  [[nodiscard]] Result<Opened> OpenFrom(Node* root, std::string_view path,
-                                        const OpenOptions& options, bool retried = false);
+  [[nodiscard]] Result<OpenResult> OpenFrom(Node* root, std::string_view path,
+                                            const OpenOptions& options, bool retried = false);
 
   mutable std::recursive_mutex mutex_;
   std::vector<std::shared_ptr<Provider>> providers_;

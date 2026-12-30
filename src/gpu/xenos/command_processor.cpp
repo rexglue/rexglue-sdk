@@ -179,7 +179,7 @@ void PlotFrameCounters() {
   });
   for (const FramePlot& plot : kPlots) {
     if (plot.counter) {
-      REX_PROFILE_PLOT(plot.name, rex::platform::GetSnapshotCounter(*plot.counter));
+      REX_PROFILE_PLOT(plot.name, rex::platform::GetCounterSnapshot(*plot.counter));
     }
   }
 #endif
@@ -991,7 +991,7 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
         PublishReadPointer(index);
       }
     }
-  } while (reader.GetReadCount() && worker_running_);
+  } while (reader.GetReadableSize() && worker_running_);
   primary_reader_ = nullptr;
 
   OnPrimaryBufferEnd();
@@ -1013,7 +1013,7 @@ void CommandProcessor::ExecuteIndirectBuffer(u32 ptr, u32 count) {
       REX_ASSERT_ALWAYS();
       break;
     }
-  } while (reader.GetReadCount() && worker_running_);
+  } while (reader.GetReadableSize() && worker_running_);
 }
 
 void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
@@ -1030,7 +1030,7 @@ void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
       REX_ASSERT_ALWAYS();
       break;
     }
-  } while (reader.GetReadCount() && worker_running_);
+  } while (reader.GetReadableSize() && worker_running_);
 }
 
 bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
@@ -1061,9 +1061,9 @@ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
 
 bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, u32 packet) {
   u32 count = ((packet >> 16) & 0x3FFF) + 1;
-  if (reader->GetReadCount() < count * sizeof(u32)) {
+  if (reader->GetReadableSize() < count * sizeof(u32)) {
     REXGPU_FAIL(false, "ExecutePacketType0 overflow (read count {:08X}, packet count {:08X})",
-                reader->GetReadCount(), count * sizeof(u32));
+                reader->GetReadableSize(), count * sizeof(u32));
   }
 
   u32 base_index = (packet & 0x7FFF);
@@ -1101,9 +1101,9 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
   u32 count = ((packet >> 16) & 0x3FFF) + 1;
   auto data_start_offset = reader->GetReadOffset();
 
-  if (reader->GetReadCount() < count * sizeof(u32)) {
+  if (reader->GetReadableSize() < count * sizeof(u32)) {
     REXGPU_FAIL(false, "ExecutePacketType3 overflow (read count {:08X}, packet count {:08X})",
-                reader->GetReadCount(), count * sizeof(u32));
+                reader->GetReadableSize(), count * sizeof(u32));
   }
 
   if (packet & 1) {
@@ -1315,7 +1315,7 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   rex::platform::Profiler::EndFrame();
   PlotFrameCounters();
 
-  u32 magic = reader->ReadAndSwap<memory::FourCCT>();
+  u32 magic = reader->ReadAndSwap<memory::FourCC>();
   REX_ASSERT(magic == kSwapSignature);
 
   u32 frontbuffer_ptr = reader->ReadAndSwap<u32>();
@@ -1333,11 +1333,11 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
 bool CommandProcessor::ExecutePacketType3_INDIRECT_BUFFER(memory::RingBuffer* reader,
                                                           [[maybe_unused]] u32 packet,
                                                           [[maybe_unused]] u32 count) {
-  u32 list_ptr = CPUToGPU(reader->ReadAndSwap<u32>());
+  u32 list_ptr = CPUToGPUAddress(reader->ReadAndSwap<u32>());
   u32 list_length = reader->ReadAndSwap<u32>();
   REX_ASSERT((list_length & ~0xFFFFF) == 0);
   list_length &= 0xFFFFF;
-  ExecuteIndirectBuffer(GPUToCPU(list_ptr), list_length);
+  ExecuteIndirectBuffer(GPUToCPUAddress(list_ptr), list_length);
   return true;
 }
 
@@ -1362,7 +1362,7 @@ void CommandProcessor::WaitForRegisterOrMemory(memory::RingBuffer* reader, bool 
     constexpr u32 kYields = 16;
     constexpr u32 kLongestSleepMicroseconds = 1000;
     if (attempts < kYields) {
-      rex::platform::MaybeYield();
+      rex::platform::YieldWithBarrier();
     } else {
       const u32 doublings = std::min<u32>(attempts - kYields, 5);
       rex::platform::SleepFor(
@@ -1429,7 +1429,7 @@ void CommandProcessor::WaitForRegisterOrMemory(memory::RingBuffer* reader, bool 
     PrepareForWait(is_memory, poll_reg_addr, attempts);
     back_off();
     if (wait >= 0x100) {
-      rex::platform::SyncMemory();
+      rex::platform::FullMemoryBarrier();
     }
     ReturnFromWait(is_memory, poll_reg_addr, attempts);
     if (!worker_running_) {
@@ -1563,7 +1563,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
   WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
   u32 data_value;
   if ((initiator >> 31) & 0x1) {
-    data_value = static_cast<u32>(Clock::QueryGuestTickCount() * kGPUClocksPerGuestTick);
+    data_value = static_cast<u32>(Clock::GetGuestTickCount() * kGPUClocksPerGuestTick);
   } else {
     data_value = value;
   }
@@ -1866,7 +1866,7 @@ bool CommandProcessor::ExecutePacketType3_IM_LOAD_IMMEDIATE(memory::RingBuffer* 
   u32 start = start_size >> 16;
   u32 size_dwords = start_size & 0xFFFF;
   REX_ASSERT(start == 0);
-  REX_ASSERT(reader->GetReadCount() >= size_dwords * 4);
+  REX_ASSERT(reader->GetReadableSize() >= size_dwords * 4);
   REX_ASSERT(count - 2 >= size_dwords);
   auto shader = LoadShader(shader_type, static_cast<u32>(reader->GetReadPtr()),
                            reinterpret_cast<u32*>(reader->GetBuffer() + reader->GetReadOffset()),

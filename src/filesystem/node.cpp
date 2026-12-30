@@ -22,7 +22,7 @@ namespace rex::filesystem {
 
 namespace {
 
-void CopySizeAndTimes(const FileStat& from, FileStat& to) {
+void CopySizeAndTimes(const FileInfo& from, FileInfo& to) {
   to.size = from.size;
   to.allocation_size = from.allocation_size;
   to.create_time = from.create_time;
@@ -74,9 +74,9 @@ class LayeredStream final : public NodeStream {
     return inner->Flush();
   }
 
-  [[nodiscard]] Result<std::span<const u8>> View() override {
+  [[nodiscard]] Result<std::span<const u8>> GetBytes() override {
     REX_TRY(NodeStream * inner, Follow());
-    return inner->View();
+    return inner->GetBytes();
   }
 
  private:
@@ -135,12 +135,12 @@ Result<void> NodeStream::Flush() {
   return Ok();
 }
 
-Result<std::span<const u8>> NodeStream::View() {
+Result<std::span<const u8>> NodeStream::GetBytes() {
   return Err<std::span<const u8>>(
       BuildError(FileSystemError::kUnsupported, "the layer has no view"));
 }
 
-Node::Node(Provider& provider, Node* parent, std::string path, const FileStat& info,
+Node::Node(Provider& provider, Node* parent, std::string path, const FileInfo& info,
            std::vector<Backing> backings)
     : info_(info), backings_(std::move(backings)), provider_(&provider), parent_(parent) {
   info_.path = std::move(path);
@@ -158,7 +158,7 @@ void Node::SetDeleteOnClose(bool delete_on_close) {
   delete_on_close_ = delete_on_close;
 }
 
-FileStat Node::GetInfo() const {
+FileInfo Node::GetInfo() const {
   std::lock_guard lock(provider_->GetMutex());
   return info_;
 }
@@ -167,7 +167,7 @@ Node* Node::GetChild(std::string_view name) {
   std::lock_guard lock(provider_->GetMutex());
   const auto it = std::ranges::find_if(children_, [&](const std::unique_ptr<Node>& child) {
     return child->info_.name.size() == name.size() &&
-           string::utf8_equal_case(child->info_.name, name);
+           string::utf8_equal_ignore_case(child->info_.name, name);
   });
   return it == children_.end() ? nullptr : it->get();
 }
@@ -455,7 +455,7 @@ void Node::Refresh() {
   if (!layer.CanChange()) {
     return;
   }
-  const auto entry = layer.Stat(top.path);
+  const auto entry = layer.GetEntry(top.path);
   if (!entry || HasFlags(entry->info.attributes, FileAttributes::kDirectory)) {
     return;
   }
@@ -470,7 +470,7 @@ bool Node::HasChildVanished(Node& child) {
     const Backing& backing = child.backings_[index];
     Layer& layer = provider_->GetLayer(backing.layer);
     if (layer.CanChange()) {
-      const auto entry = layer.Stat(backing.path);
+      const auto entry = layer.GetEntry(backing.path);
       if (!entry && CodeOf(entry.error()) == FileSystemError::kNotFound) {
         top_changed = top_changed || index == 0;
         child.backings_.erase(child.backings_.begin() + static_cast<std::ptrdiff_t>(index));
@@ -485,7 +485,7 @@ bool Node::HasChildVanished(Node& child) {
   if (top_changed) {
     ++child.generation_;
     const Backing& top = child.backings_.front();
-    if (const auto entry = provider_->GetLayer(top.layer).Stat(top.path)) {
+    if (const auto entry = provider_->GetLayer(top.layer).GetEntry(top.path)) {
       child.info_.attributes = entry->info.attributes;
       CopySizeAndTimes(entry->info, child.info_);
     }

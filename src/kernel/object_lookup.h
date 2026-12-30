@@ -30,10 +30,10 @@
  * @endcode
  */
 // NOLINTBEGIN(bugprone-macro-parentheses): VAR is a declared name
-#define REX_KERNEL_LOOKUP(VAR, TYPE, HANDLE)                                 \
-  auto VAR = ::rex::kernel::GetCurrent().GetObjectTable().Get<TYPE>(HANDLE); \
-  if (!(VAR)) {                                                              \
-    return rex::kernel::X_STATUS_INVALID_HANDLE;                             \
+#define REX_KERNEL_LOOKUP(VAR, TYPE, HANDLE)                                        \
+  auto VAR = ::rex::kernel::GetCurrentRuntime().GetObjectTable().Get<TYPE>(HANDLE); \
+  if (!(VAR)) {                                                                     \
+    return rex::kernel::X_STATUS_INVALID_HANDLE;                                    \
   }
 // NOLINTEND(bugprone-macro-parentheses)
 
@@ -56,7 +56,7 @@
  */
 #define REX_KERNEL_NAMED_CREATE(KIND, HANDLE_OUT, ATTRS)                                         \
   if (ATTRS) {                                                                                   \
-    auto& rex_runtime_ = ::rex::kernel::GetCurrent();                                            \
+    auto& rex_runtime_ = ::rex::kernel::GetCurrentRuntime();                                     \
     auto rex_attrs_ =                                                                            \
         StateOf(rex_runtime_)                                                                    \
             .GetAddressSpace()                                                                   \

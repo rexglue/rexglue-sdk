@@ -90,7 +90,7 @@ class Container final : public IContainerImage, public MoveOnly {
   [[nodiscard]] std::string GetNodePath(const ContainerNode& node) const override;
   [[nodiscard]] Result<size_t> Read(const ContainerNode& node, u64 offset,
                                     std::span<u8> buffer) const override;
-  [[nodiscard]] std::span<const u8> View(const ContainerNode& node) const override;
+  [[nodiscard]] std::span<const u8> GetBytes(const ContainerNode& node) const override;
   [[nodiscard]] Result<void> Extract(const std::filesystem::path& destination) const override;
 
  private:

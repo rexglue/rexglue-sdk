@@ -85,7 +85,7 @@ REX_TEST_CASE("A user module object frees its loaded module when it is destroyed
     auto module = runtime.GetObjectTable().Get<ModuleObject>(handle);
     REQUIRE(module);
     module->user.module_format = ModuleFormat::kELF;
-    module->processor_module =
+    module->guest_module =
         std::make_unique<CountingModule>(StateOf(runtime).GetFunctionDispatcher(), &destroyed);
   }
   CHECK(destroyed == 0);
@@ -105,7 +105,7 @@ REX_TEST_CASE("A user module object unloads its XEX image before freeing the mod
   auto xex = std::make_unique<WatchedXEXModule>(runtime, &destroyed, &loaded_at_destroy);
   REQUIRE(xex->Load("watched", "game:\\watched.xex", file.data(), file.size()));
   rex::kernel::BaseHeap* heap = StateOf(runtime).GetAddressSpace()->LookupHeap(spec.load_address);
-  rex::kernel::HeapAllocation info{};
+  rex::kernel::HeapRegionInfo info{};
   REQUIRE(heap->QueryRegionInfo(spec.load_address, &info));
   REQUIRE(info.state != 0);
 
@@ -115,7 +115,7 @@ REX_TEST_CASE("A user module object unloads its XEX image before freeing the mod
     auto module = runtime.GetObjectTable().Get<ModuleObject>(handle);
     REQUIRE(module);
     module->user.module_format = ModuleFormat::kXEX;
-    module->processor_module = std::move(xex);
+    module->guest_module = std::move(xex);
   }
   rex::kernel::CloseOwned(runtime.GetObjectTable(), handle);
   CHECK(destroyed == 1);
@@ -176,7 +176,7 @@ REX_TEST_CASE("A user module hands the same thunk to a caller that asks for an o
   auto xex =
       std::make_unique<rex::kernel::XEXModule>(StateOf(runtime).GetFunctionDispatcher(), runtime);
   REQUIRE(xex->Load("exporter", "game:\\exporter.xex", file.data(), file.size()));
-  REQUIRE(xex->LoadContinue());
+  REQUIRE(xex->CompleteLoad());
   auto* dispatcher = StateOf(runtime).GetFunctionDispatcher();
   REQUIRE(dispatcher->SetFunction(kExportImageBase + kExportFunctionOffset, &ExportedFunction));
 
@@ -186,7 +186,7 @@ REX_TEST_CASE("A user module hands the same thunk to a caller that asks for an o
     auto module = runtime.GetObjectTable().Get<ModuleObject>(handle);
     REQUIRE(module);
     module->user.module_format = ModuleFormat::kXEX;
-    module->processor_module = std::move(xex);
+    module->guest_module = std::move(xex);
 
     const u32 caller = kExportImageBase + 0x104;
     const u32 first = module->GetExportAddress(runtime, kExportOrdinal, caller);
@@ -218,7 +218,7 @@ REX_TEST_CASE("The exception directory is read from the cached PE info when the 
   const auto file = rex::test::BuildXEX(spec);
   rex::kernel::XEXModule xex(StateOf(runtime).GetFunctionDispatcher(), runtime);
   REQUIRE(xex.Load("exporter", "game:\\exporter.xex", file.data(), file.size()));
-  REQUIRE(xex.LoadContinue());
+  REQUIRE(xex.CompleteLoad());
 
   std::memset(StateOf(runtime).GetAddressSpace()->TranslateVirtual(kExportImageBase), 0, 0x1000);
 
@@ -369,7 +369,7 @@ void LoadExecutable(rex::test::KernelFixture& fixture) {
                               {},
                               {},
                               {}}));
-  REQUIRE(file_system->Link("scratch:", "\\Device\\Scratch"));
+  REQUIRE(file_system->AddSymbolicLink("scratch:", "\\Device\\Scratch"));
   REQUIRE(StateOf(runtime).LoadXEXImage("scratch:\\default.xex"));
 }
 

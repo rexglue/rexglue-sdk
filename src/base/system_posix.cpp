@@ -6,16 +6,16 @@
 
 namespace rex::detail {
 
-void ShowNativeMessageBox(MessageType type, std::string_view message) {
+void ShowNativeMessageBox(MessageBoxType type, std::string_view message) {
   const char* level = "INFO";
   switch (type) {
-    case MessageType::kInfo:
+    case MessageBoxType::kInfo:
       level = "INFO";
       break;
-    case MessageType::kWarning:
+    case MessageBoxType::kWarning:
       level = "WARNING";
       break;
-    case MessageType::kError:
+    case MessageBoxType::kError:
       level = "ERROR";
       break;
   }

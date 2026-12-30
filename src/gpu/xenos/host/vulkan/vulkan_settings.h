@@ -45,7 +45,7 @@ class VulkanSettings : public SettingOwner {
               "Force rectangle list expansion in the vertex shader, even when geometry shaders "
               "are available",
               kInitOnly);
-  REX_SETTING(std::string, render_target_path, "",
+  REX_SETTING(std::string, render_target_emulation, "",
               "How render targets are emulated, not a folder. fsi uses fragment shader interlock, "
               "and fbo uses framebuffer objects. When empty, or when the device does not support "
               "fsi, the module uses framebuffer objects",

@@ -34,7 +34,7 @@ namespace kernel {
 class TitleRuntime;
 }  // namespace kernel
 namespace ui {
-class IUIControl;
+class IUISystemImpl;
 class IUISystem;
 }  // namespace ui
 }  // namespace rex
@@ -181,7 +181,7 @@ class KernelFixture {
   rex::apu::IAudioSystem& GetAudio();
 
   rex::ui::IUISystem& GetUI();
-  ui::IUIControl* GetUIControl();
+  ui::IUISystemImpl* GetUIControl();
 
   /** Runs one UI frame on the calling thread and returns false once the app quits. */
   bool Pump();

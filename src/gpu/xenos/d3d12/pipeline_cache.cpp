@@ -204,11 +204,11 @@ void PipelineCache::AnalyzeShaderUCode(Shader& shader) {
     return;
   }
   shader.AnalyzeUcode(ucode_disasm_buffer_,
-                      command_processor_.GetXenosSettings().dump_shaders.Get());
+                      command_processor_.GetXenosSettings().shader_dump_path.Get());
 }
 
 PipelineCache::~PipelineCache() {
-  log::NoThrow(log::gpu, [this] { Shutdown(); });
+  log::RunAndLogExceptions(log::gpu, [this] { Shutdown(); });
 }
 
 bool PipelineCache::Initialize() {
@@ -333,7 +333,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
 
   std::vector<PipelineStoredDescription> pipeline_stored_descriptions;
-  std::set<std::pair<u64, u64>> shader_translations_needed;
+  std::set<std::pair<u64, u64>> shader_translations_required;
   auto pipeline_storage_file_path =
       shader_storage_shareable_root /
       std::format("{:08X}.{}.d3d12.xpso", title_id, edram_rov_used ? "rov" : "rtv");
@@ -345,7 +345,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
         rex::string::PathToUTF8(pipeline_storage_file_path));
     return;
   }
-  storage_.pipeline_file_flush_needed = false;
+  storage_.pipeline_file_flush_required = false;
   // 'XEPS'.
   const u32 pipeline_storage_magic = 0x53504558;
   // 'DXRO' or 'DXRT'.
@@ -389,11 +389,11 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
           pipeline_stored_descriptions.resize(i);
           break;
         }
-        shader_translations_needed.emplace(
+        shader_translations_required.emplace(
             pipeline_stored_description.description.vertex_shader_hash,
             pipeline_stored_description.description.vertex_shader_modification);
         if (pipeline_stored_description.description.pixel_shader_hash) {
-          shader_translations_needed.emplace(
+          shader_translations_required.emplace(
               pipeline_stored_description.description.pixel_shader_hash,
               pipeline_stored_description.description.pixel_shader_modification);
         }
@@ -419,7 +419,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
     return;
   }
   ++storage_.shader_index;
-  storage_.shader_file_flush_needed = false;
+  storage_.shader_file_flush_required = false;
   struct {
     u32 magic;
     be_u32 version;
@@ -479,12 +479,12 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
           ++shader_translation_threads_busy;
           break;
         }
-        shader_to_translate->AnalyzeUcode(ucode_disasm_buffer,
-                                          command_processor_.GetXenosSettings().dump_shaders.Get());
+        shader_to_translate->AnalyzeUcode(
+            ucode_disasm_buffer, command_processor_.GetXenosSettings().shader_dump_path.Get());
         u64 ucode_data_hash = shader_to_translate->GetUcodeDataHash();
-        for (auto modification_it = shader_translations_needed.lower_bound(
+        for (auto modification_it = shader_translations_required.lower_bound(
                  std::make_pair(ucode_data_hash, static_cast<u64>(0)));
-             modification_it != shader_translations_needed.end() &&
+             modification_it != shader_translations_required.end() &&
              modification_it->first == ucode_data_hash;
              ++modification_it) {
           D3D12Shader::D3D12Translation* translation = static_cast<D3D12Shader::D3D12Translation*>(
@@ -538,14 +538,14 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
         continue;
       }
       shader->SetUcodeStorageIndex(storage_.shader_index);
-      size_t shader_translation_threads_needed;
+      size_t shader_translation_threads_required;
       {
         std::lock_guard<std::mutex> lock(shaders_translation_thread_mutex);
-        shader_translation_threads_needed = std::min(
+        shader_translation_threads_required = std::min(
             shader_translation_threads_busy + shaders_to_translate.size() + static_cast<size_t>(1),
             logical_processor_count - static_cast<size_t>(1));
       }
-      while (shader_translation_threads.size() < shader_translation_threads_needed) {
+      while (shader_translation_threads.size() < shader_translation_threads_required) {
         auto thread = rex::platform::Thread::Create({}, shader_translation_thread_function);
         REX_ASSERT(thread != nullptr);
         thread->SetName("Shader Translation");
@@ -593,11 +593,11 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
     u64 pipeline_creation_start = rex::Clock::GetHostTickCount();
 
     size_t creation_thread_original_count = creation_threads_.size();
-    size_t creation_thread_needed_count =
+    size_t creation_thread_required_count =
         std::max(std::min(pipeline_stored_descriptions.size(), logical_processor_count) -
                      static_cast<size_t>(1),
                  creation_thread_original_count);
-    while (creation_threads_.size() < creation_thread_needed_count) {
+    while (creation_threads_.size() < creation_thread_required_count) {
       size_t creation_thread_index = creation_threads_.size();
       std::unique_ptr<rex::platform::Thread> creation_thread = rex::platform::Thread::Create(
           {}, [this, creation_thread_index]() { CreationThread(creation_thread_index); });
@@ -795,19 +795,19 @@ void PipelineCache::ShutdownShaderStorage() {
 }
 
 void PipelineCache::EndSubmission() {
-  if (storage_.shader_file_flush_needed || storage_.pipeline_file_flush_needed) {
+  if (storage_.shader_file_flush_required || storage_.pipeline_file_flush_required) {
     {
       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
-      if (storage_.shader_file_flush_needed) {
+      if (storage_.shader_file_flush_required) {
         storage_.write_flush_shaders = true;
       }
-      if (storage_.pipeline_file_flush_needed) {
+      if (storage_.pipeline_file_flush_required) {
         storage_.write_flush_pipelines = true;
       }
     }
     storage_.write_request_cond.notify_one();
-    storage_.shader_file_flush_needed = false;
-    storage_.pipeline_file_flush_needed = false;
+    storage_.shader_file_flush_required = false;
+    storage_.pipeline_file_flush_required = false;
   }
 }
 
@@ -921,8 +921,8 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
     const bool times_32 =
         !draw_state::IsBlendMinMax(rt0_blend_control.color_comb_fcn) &&
         !draw_state::IsBlendMinMax(rt0_blend_control.alpha_comb_fcn) &&
-        draw_state::IsRT0DualSourceBlendNeeded(regs, shader.GetWritesColorTargets(),
-                                               fixed16_remapped, fixed16_remapped);
+        draw_state::IsRT0DualSourceBlendRequired(regs, shader.GetWritesColorTargets(),
+                                                 fixed16_remapped, fixed16_remapped);
     modification.pixel_rtv.rt0_dual_source =
         times_32 ? draw_state::RT0DualSource::kTimes32 : draw_state::RT0DualSource::kNone;
     modification.SetAlpha2BitOutputs(
@@ -977,7 +977,7 @@ bool PipelineCache::ConfigurePipeline(
   // Ucode analysis runs on the main thread, translation may be deferred to background threads.
   if (!vertex_shader->GetShader().IsUcodeAnalyzed()) {
     vertex_shader->GetShader().AnalyzeUcode(
-        ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+        ucode_disasm_buffer_, command_processor_.GetXenosSettings().shader_dump_path.Get());
   }
   if (!vertex_shader->IsTranslated() && !use_async) {
     std::lock_guard<std::mutex> lock(translation_request_lock_);
@@ -990,7 +990,7 @@ bool PipelineCache::ConfigurePipeline(
           vertex_shader->GetShader().GetUcodeStorageIndex() != storage_.shader_index) {
         vertex_shader->GetShader().SetUcodeStorageIndex(storage_.shader_index);
         REX_ASSERT(storage_.write_thread != nullptr);
-        storage_.shader_file_flush_needed = true;
+        storage_.shader_file_flush_required = true;
         {
           std::lock_guard<std::mutex> storage_lock(storage_.write_request_lock);
           storage_.write_shader_queue.push_back(&vertex_shader->GetShader());
@@ -1007,7 +1007,7 @@ bool PipelineCache::ConfigurePipeline(
       std::lock_guard<std::mutex> lock(translation_request_lock_);
       if (!pixel_shader->IsTranslated()) {
         pixel_shader->GetShader().AnalyzeUcode(
-            ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+            ucode_disasm_buffer_, command_processor_.GetXenosSettings().shader_dump_path.Get());
         if (!TranslateAnalyzedShader(*shader_translator_, *pixel_shader, dxbc_converter_,
                                      dxc_utils_, dxc_compiler_)) {
           REXGPU_FAIL(false, "Failed to translate the pixel shader!");
@@ -1016,7 +1016,7 @@ bool PipelineCache::ConfigurePipeline(
             pixel_shader->GetShader().GetUcodeStorageIndex() != storage_.shader_index) {
           pixel_shader->GetShader().SetUcodeStorageIndex(storage_.shader_index);
           REX_ASSERT(storage_.write_thread != nullptr);
-          storage_.shader_file_flush_needed = true;
+          storage_.shader_file_flush_required = true;
           {
             std::lock_guard<std::mutex> storage_lock(storage_.write_request_lock);
             storage_.write_shader_queue.push_back(&pixel_shader->GetShader());
@@ -1124,7 +1124,7 @@ bool PipelineCache::ConfigurePipeline(
   // A rebuilt pipeline is in the storage already.
   if (storage_.pipeline_file.is_open() && !rebuild_pipeline) {
     REX_ASSERT(storage_.write_thread != nullptr);
-    storage_.pipeline_file_flush_needed = true;
+    storage_.pipeline_file_flush_required = true;
     {
       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
       storage_.write_pipeline_queue.emplace_back();
@@ -1303,7 +1303,7 @@ bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
                                        command_processor_.GetD3D12Settings().dxbc_disasm.Get());
   }
 
-  if (const std::string dump_path = command_processor_.GetXenosSettings().dump_shaders.Get();
+  if (const std::string dump_path = command_processor_.GetXenosSettings().shader_dump_path.Get();
       !dump_path.empty()) {
     bool edram_rov_used =
         render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
@@ -2016,7 +2016,7 @@ bool PipelineCache::PrepareRuntimeDescriptionForQueuedCreation(
       if (!translation->IsTranslated()) {
         string::StringBuffer ucode_disasm_buffer;
         translation->GetShader().AnalyzeUcode(
-            ucode_disasm_buffer, command_processor_.GetXenosSettings().dump_shaders.Get());
+            ucode_disasm_buffer, command_processor_.GetXenosSettings().shader_dump_path.Get());
         if (!TranslateAnalyzedShader(*shader_translator_, *translation, dxbc_converter_, dxc_utils_,
                                      dxc_compiler_)) {
           REXGPU_FAIL(false, "Failed to translate queued {} shader", shader_type);
@@ -2025,7 +2025,7 @@ bool PipelineCache::PrepareRuntimeDescriptionForQueuedCreation(
             translation->GetShader().GetUcodeStorageIndex() != storage_.shader_index) {
           translation->GetShader().SetUcodeStorageIndex(storage_.shader_index);
           REX_ASSERT(storage_.write_thread != nullptr);
-          storage_.shader_file_flush_needed = true;
+          storage_.shader_file_flush_required = true;
           {
             std::lock_guard<std::mutex> storage_lock(storage_.write_request_lock);
             storage_.write_shader_queue.push_back(&translation->GetShader());

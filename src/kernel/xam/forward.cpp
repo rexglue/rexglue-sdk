@@ -24,9 +24,9 @@ void XAMForward::ReportMissing() const {
   REXKRNL_ERROR("{} was called and the rexxam module has no body for it", name_);
 }
 
-Result<void> BindXAMForwards(std::span<const xam::XAMBody> bodies) {
+Result<void> BindXAMForwards(std::span<const xam::XAMExport> bodies) {
   std::unordered_map<std::string_view, PPCFunc*> by_name;
-  for (const xam::XAMBody& body : bodies) {
+  for (const xam::XAMExport& body : bodies) {
     if (!by_name.emplace(body.name, body.function).second) {
       return Err(ErrorCategory::kModule, std::format("rexxam has two bodies for {}", body.name));
     }
@@ -39,7 +39,7 @@ Result<void> BindXAMForwards(std::span<const xam::XAMBody> bodies) {
     }
     forwarded.insert(forward->name_);
   }
-  for (const xam::XAMBody& body : bodies) {
+  for (const xam::XAMExport& body : bodies) {
     if (!forwarded.contains(body.name)) {
       return Err(
           ErrorCategory::kModule,

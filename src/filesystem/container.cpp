@@ -208,7 +208,7 @@ const ContainerNode* Container::Find(std::string_view path) const {
     const std::string_view part = path.substr(start, end - start);
     if (!part.empty()) {
       auto child = std::ranges::find_if(node->children, [&](u32 index) {
-        return string::utf8_equal_case(nodes_[index].info.name, part);
+        return string::utf8_equal_ignore_case(nodes_[index].info.name, part);
       });
       if (child == node->children.end()) {
         return nullptr;
@@ -269,7 +269,7 @@ Result<size_t> Container::Read(const ContainerNode& node, u64 offset, std::span<
   return copied;
 }
 
-std::span<const u8> Container::View(const ContainerNode& node) const {
+std::span<const u8> Container::GetBytes(const ContainerNode& node) const {
   if (node.extents.size() != 1 || node.extents.front().length < node.info.size) {
     return {};
   }

@@ -69,36 +69,36 @@ std::span<const VirtualKey> GetBindableKeys() {
   return kBindableKeys;
 }
 
-KeyCapture::KeyCapture(const IInputSystem& input, KeyCaptureConfig config)
+BindingCapture::BindingCapture(const IInputSystem& input, BindingCaptureConfig config)
     : input_(input), config_(config), previous_down_(kSlotCount, false) {}
 
-void KeyCapture::SetPadButtons(EnumSet<PadInput> buttons) {
+void BindingCapture::SetPadButtons(EnumSet<PadInput> buttons) {
   pad_buttons_ = buttons;
 }
 
-bool KeyCapture::IsSlotDown(size_t slot) const {
+bool BindingCapture::IsSlotDown(size_t slot) const {
   if (slot >= kKeySlotCount) {
     return pad_buttons_.Has(static_cast<PadInput>(slot - kKeySlotCount));
   }
   const VK key = kBindableKeys[slot];
   MouseButton button{};
   if (IsMouseButton(key, button)) {
-    return input_.IsButtonDown(button);
+    return input_.IsMouseButtonDown(button);
   }
   return input_.IsKeyDown(key);
 }
 
-void KeyCapture::Begin() {
+void BindingCapture::Begin() {
   for (size_t i = 0; i < kSlotCount; ++i) {
     previous_down_[i] = IsSlotDown(i);
   }
-  wheel_seen_ = input_.GetWheel();
+  wheel_seen_ = input_.GetLastTakenWheel();
   capturing_ = true;
   pending_ = -1;
   canceled_ = false;
 }
 
-std::optional<InputSource> KeyCapture::Poll(std::chrono::steady_clock::time_point now) {
+std::optional<InputSource> BindingCapture::Poll(std::chrono::steady_clock::time_point now) {
   if (!capturing_) {
     return std::nullopt;
   }
@@ -145,7 +145,7 @@ std::optional<InputSource> KeyCapture::Poll(std::chrono::steady_clock::time_poin
     return std::nullopt;
   }
 
-  const i32 wheel = input_.GetWheel();
+  const i32 wheel = input_.GetLastTakenWheel();
   if (wheel == 0) {
     wheel_seen_ = 0;
     return std::nullopt;
@@ -156,15 +156,15 @@ std::optional<InputSource> KeyCapture::Poll(std::chrono::steady_clock::time_poin
   capturing_ = false;
   InputSource source;
   source.type = InputSourceType::kMouseWheel;
-  source.sign = wheel > 0 ? 1 : -1;
+  source.wheel_direction = wheel > 0 ? 1 : -1;
   return source;
 }
 
-bool KeyCapture::IsPending() const {
+bool BindingCapture::IsPending() const {
   return capturing_ && pending_ >= 0;
 }
 
-bool KeyCapture::WasCanceled() const {
+bool BindingCapture::WasCanceled() const {
   return canceled_;
 }
 

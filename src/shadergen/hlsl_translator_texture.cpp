@@ -789,22 +789,22 @@ bool HLSLShaderTranslator::TryEmitCompareFetch(const ParsedALUInstruction& instr
   // The compare is per component, so the components of the result that something reads decide
   // which components of the operands it needs.
   const u32 mask = layout_.trim_output ? GetLiveMask(result) : result.GetUsedWriteMask();
-  u32 needed = 0;
+  u32 required = 0;
   for (u32 i = 0; i < 4; ++i) {
     if ((mask & (1u << i)) && result.components[i] >= SwizzleSource::kX &&
         result.components[i] <= SwizzleSource::kW) {
-      needed |=
+      required |=
           1u << (static_cast<u32>(result.components[i]) - static_cast<u32>(SwizzleSource::kX));
     }
   }
-  if (!needed) {
+  if (!required) {
     return false;
   }
   std::array<const CompareTap*, 4> taps = {};
   u32 rule_index = 0;
   bool first = true;
   for (u32 c = 0; c < 4; ++c) {
-    if (!(needed & (1u << c))) {
+    if (!(required & (1u << c))) {
       continue;
     }
     const SwizzleSource source = tap_operand.GetComponent(c);

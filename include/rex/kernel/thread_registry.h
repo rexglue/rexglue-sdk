@@ -134,7 +134,8 @@ REX_DECLARE_INTERFACE(IThreadRegistry, 4)
    *
    * @return The creation handle, or the status of the allocation or the thread creation.
    */
-  [[nodiscard]] virtual Result<X_HANDLE> Launch(std::unique_ptr<KernelThread> thread) = 0;
+  [[nodiscard]] virtual Result<X_HANDLE> StartKernelThread(
+      std::unique_ptr<KernelThread> thread) = 0;
 
   /**
    * Starts a guest thread that runs a title task, with a 0 stack size, no trampoline and no flags.
@@ -168,7 +169,7 @@ REX_DECLARE_INTERFACE(IThreadRegistry, 4)
    */
   [[nodiscard]] virtual ThreadPin FindByHandle(X_HANDLE handle) = 0;
 
-  [[nodiscard]] virtual std::vector<ThreadPin> All() = 0;
+  [[nodiscard]] virtual std::vector<ThreadPin> GetAll() = 0;
 
   /**
    * Claims a TLS slot in the process of the calling guest thread under the guest TLS spinlock.
@@ -229,7 +230,7 @@ namespace rex::kernel {
  * The values an overlapped completion writes. An empty extended error is the result, and an empty
  * length is 0 on success and 0xFFFFFFFF on failure.
  */
-struct CompletionOptions {
+struct OverlappedResult {
   X_RESULT result;
   std::optional<u32> extended_error =
       std::nullopt;                         /**< The extended error, empty for the result. */
@@ -244,24 +245,24 @@ REX_DECLARE_INTERFACE(IOverlappedDispatcher, 1)
    * Completes an overlapped operation on the calling thread.
    *
    * @param overlapped The guest address of the XOVERLAPPED.
-   * @param options The result, extended error and length to write.
+   * @param overlapped_result The result, extended error and length to write.
    */
-  virtual void Complete(u32 overlapped, const CompletionOptions& options) = 0;
+  virtual void Complete(u32 overlapped, const OverlappedResult& overlapped_result) = 0;
 
   /**
    * Runs the writes that complete an overlapped block, result first and then event.
-   * Observe sees both writes or neither.
+   * ReadCompletion sees both writes or neither.
    *
-   * @param publish Stores the result and sets the event.
+   * @param write Stores the result and sets the event.
    */
-  virtual void Publish(rex::MoveOnlyFunction<void()> publish) = 0;
+  virtual void WriteCompletion(rex::MoveOnlyFunction<void()> write) = 0;
 
   /**
    * Runs the reads that observe an overlapped block. A result seen as complete has its event set.
    *
-   * @param observe Reads the result.
+   * @param read Reads the result.
    */
-  virtual u32 Observe(rex::MoveOnlyFunction<u32()> observe) = 0;
+  virtual u32 ReadCompletion(rex::MoveOnlyFunction<u32()> read) = 0;
 
   /**
    * Marks an overlapped operation pending. On the dispatch thread it runs pre, waits 100 ms, runs
@@ -269,24 +270,24 @@ REX_DECLARE_INTERFACE(IOverlappedDispatcher, 1)
    *
    * @param overlapped The guest address of the XOVERLAPPED.
    * @param work The function that does the operation.
-   * @param options The result, extended error and length to write.
+   * @param overlapped_result The result, extended error and length to write.
    * @param pre Runs before the work, may be empty.
    * @param post Runs after the completion, may be empty.
    */
   virtual void CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<void()> work,
-                                const CompletionOptions& options,
+                                const OverlappedResult& overlapped_result,
                                 rex::MoveOnlyFunction<void()> pre = {},
                                 rex::MoveOnlyFunction<void()> post = {}) = 0;
 
   /**
-   * Like the overload above, but the work returns the options.
+   * Like the overload above, but the work returns the overlapped result.
    *
    * @param overlapped The guest address of the XOVERLAPPED.
    * @param work The work, returning the result, extended error and length to write.
    * @param pre Runs before the work, may be empty.
    * @param post Runs after the completion, may be empty.
    */
-  virtual void CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<CompletionOptions()> work,
+  virtual void CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<OverlappedResult()> work,
                                 rex::MoveOnlyFunction<void()> pre = {},
                                 rex::MoveOnlyFunction<void()> post = {}) = 0;
 };

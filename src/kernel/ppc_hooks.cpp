@@ -22,7 +22,7 @@ namespace rex::kernel {
 
 namespace {
 
-ppc::BoundThread ReadBoundThread() {
+ppc::BoundContext ReadBoundContext() {
   const ThreadState* state = ThreadState::Get();
   if (!state) {
     return {nullptr, nullptr};
@@ -97,7 +97,7 @@ std::mutex g_hooks_mutex;
 u32 g_hooks_count = 0;
 
 const ppc::KernelHooks kHooks = {
-    ReadBoundThread,
+    ReadBoundContext,
     ResolveBoundFunction,
 #ifndef NDEBUG
     CheckHookRegisterFile,

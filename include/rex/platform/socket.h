@@ -53,7 +53,7 @@ enum class SocketReady : u8 {
 
 struct SocketWait {
   SocketHandle handle = kInvalidSocket;
-  WaitHandle* event = nullptr; /**< The event passed to SocketPrepare. */
+  WaitHandle* event = nullptr; /**< The event passed to SetSocketWaitEvent. */
   SocketReady ready = SocketReady::kNone;
 };
 
@@ -64,7 +64,7 @@ struct SocketWait {
  * @param event A manual reset event whose Set ends a WaitSockets on the socket.
  * @return 0 on success, or the platform error return value.
  */
-REX_API int SocketPrepare(SocketHandle handle, WaitHandle* event);
+REX_API int SetSocketWaitEvent(SocketHandle handle, WaitHandle* event);
 
 /**
  * Reports whether the last socket call of the calling thread failed only because it would block.
@@ -246,12 +246,12 @@ class Socket : public MoveOnly {
   i32 IOCTL(u32 cmd, u8* arg) const { return SocketIOCTL(handle_, cmd, arg); }
 
   /**
-   * Prepares the socket through SocketPrepare.
+   * Prepares the socket through SetSocketWaitEvent.
    *
    * @param event A manual reset event whose Set ends a WaitSockets on the socket.
    * @return 0 on success, or the platform error return value.
    */
-  i32 Prepare(WaitHandle* event) const { return SocketPrepare(handle_, event); }
+  i32 SetWaitEvent(WaitHandle* event) const { return SetSocketWaitEvent(handle_, event); }
 
  private:
   void Reset() {

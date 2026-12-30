@@ -160,7 +160,7 @@
  *
  * @code
  * class REX_API Clock;
- * REX_API void Break();
+ * REX_API void BreakIntoDebugger();
  * @endcode
  */
 #if REX_PLATFORM_WIN32
@@ -177,7 +177,7 @@
  * Marks a declaration that rexppc exports.
  *
  * @code
- * REX_PPC_API void AttachMMIO(MMIOBlock block, const MMIORecipient& recipient);
+ * REX_PPC_API void AttachMMIO(MMIOBlock block, const MMIOHandler& handler);
  * @endcode
  */
 #if REX_PLATFORM_WIN32
@@ -264,7 +264,7 @@
  * Marks a declaration that rexxam exports.
  *
  * @code
- * class REX_XAM_API XAMApplet;
+ * class REX_XAM_API XAMAppBase;
  * @endcode
  */
 #if REX_PLATFORM_WIN32

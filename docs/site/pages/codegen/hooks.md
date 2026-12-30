@@ -315,7 +315,7 @@ Many games contain a debug print function that does nothing in the released vers
 REX_EXTERN(__imp__ExamplePrint);
 
 REX_HOOK_RAW(ExamplePrint) {
-  auto& out = rex::kernel::GetCurrent().GetDebugOutput();
+  auto& out = rex::kernel::GetCurrentRuntime().GetDebugOutput();
   if (out.IsEnabled()) {
     if (auto text = rex::kernel::PrintfCall::FromVarArgs(ctx, 1).Format()) {
       out.Write(*text, out.GetEncoding());

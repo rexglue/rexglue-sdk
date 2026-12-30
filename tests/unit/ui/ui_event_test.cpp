@@ -34,7 +34,7 @@ REX_TEST_CASE("Resize and focus are setup events", "[ui][ui_event]") {
 }
 
 REX_TEST_CASE("A plain event carries no subclass", "[ui][ui_event]") {
-  UIEvent close(UIEvent::Type::kClose);
+  UIEvent close(UIEvent::Type::kCloseRequested);
   REQUIRE(close.As<rex::ui::TouchEvent>() == nullptr);
   REQUIRE(close.As<rex::ui::UISetupEvent>() == nullptr);
 }

@@ -20,7 +20,7 @@
 namespace rex::xenos {
 
 /** Signature that VdSwap writes as the first payload dword of its swap packet. */
-constexpr memory::FourCCT kSwapSignature = memory::make_fourcc("SWAP");
+constexpr memory::FourCC kSwapSignature = memory::make_fourcc("SWAP");
 
 /** Event values for VGT_EVENT_INITIATOR. */
 enum Event : u8 {

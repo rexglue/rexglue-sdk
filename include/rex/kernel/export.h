@@ -64,7 +64,7 @@ REX_KERNEL_API std::span<const ExportEntry> GetExports(ExportModule module);
  *
  * @return The row, or null when the module has no such ordinal.
  */
-REX_KERNEL_API const ExportEntry* FindByOrdinal(ExportModule module, u16 ordinal);
+REX_KERNEL_API const ExportEntry* FindExportByOrdinal(ExportModule module, u16 ordinal);
 
 /**
  * Reports whether an export never returns to its caller.
@@ -80,6 +80,6 @@ REX_KERNEL_API bool IsNoReturnExport(ExportModule module, u16 ordinal);
  *
  * @return The module, or nothing when the name is not a kernel module.
  */
-REX_KERNEL_API std::optional<ExportModule> ModuleFromName(std::string_view name);
+REX_KERNEL_API std::optional<ExportModule> ExportModuleFromName(std::string_view name);
 
 }  // namespace rex::kernel

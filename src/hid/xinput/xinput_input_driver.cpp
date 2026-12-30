@@ -49,7 +49,7 @@ Error NotConnected() {
 }  // namespace
 
 Result<void> XInputInputDriver::Connect(IInterfaceFactory&) {
-  rex::memory::SetTagName(rex::hid::kHID, "HID");
+  rex::memory::SetTagName(rex::hid::kHIDMemoryTag, "HID");
   return {};
 }
 

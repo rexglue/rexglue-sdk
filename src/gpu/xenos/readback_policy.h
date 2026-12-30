@@ -133,7 +133,7 @@ constexpr ResolveReadPlan PlanResolveRead(ReadbackResolveMode mode, const SlotVi
 }
 
 /** True when a copy into a slot must wait for the slot's previous GPU write. */
-constexpr bool SlotWriteNeedsOrdering(u64 submission_written) {
+constexpr bool SlotWriteRequiresOrdering(u64 submission_written) {
   return submission_written != 0;
 }
 

@@ -37,7 +37,7 @@ struct StereoWeights {
   f32 scale = 0.58578644f;
 };
 
-/** Periods a stream may stay over apu.peak_limit before the guard silences it. */
+/** Periods a stream may stay over apu.peak_mute_threshold before the guard silences it. */
 inline constexpr u32 kPeakPeriods = 2;
 
 /**
@@ -86,9 +86,9 @@ class StreamGuard {
    * Applies the guard to one frame in place.
    *
    * @param frame Six sequential channels of kAudioFrameSamples samples in total.
-   * @param peak_limit The limit, 0 for none.
+   * @param peak_mute_threshold The limit, 0 for none.
    */
-  void Apply(std::span<f32, rex::apu::kAudioFrameSamples> frame, f64 peak_limit);
+  void Apply(std::span<f32, rex::apu::kAudioFrameSamples> frame, f64 peak_mute_threshold);
 
  private:
   f32 applied_ = 1.0f;

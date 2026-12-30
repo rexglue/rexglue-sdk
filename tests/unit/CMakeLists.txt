@@ -300,7 +300,7 @@ add_dependencies(
   rexmodule-test-reload
   rexmodule-test-otherbuild
   rexmodule-test-unknownbuild
-  rexmodule-test-needsnewer
+  rexmodule-test-requiresnewer
   rexmodule-test-othermodule
   rexmodule-test-othername
   rexmodule-test-aftermissing
@@ -377,7 +377,7 @@ if (ANDROID)
               rexmodule-test-reload
               rexmodule-test-otherbuild
               rexmodule-test-unknownbuild
-              rexmodule-test-needsnewer
+              rexmodule-test-requiresnewer
               rexmodule-test-othermodule
               rexmodule-test-othername
               rexmodule-test-aftermissing

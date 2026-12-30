@@ -35,11 +35,11 @@ constexpr u32 kHeapZeroMemory = 0x00000008;
 namespace rex::kernel::shim {
 
 void* GuestHeap::GuestToHost(u32 guest_addr) const {
-  return rex::memory::GuestPtr<void*>(membase_, guest_addr);
+  return rex::memory::GuestToHostPointer<void*>(membase_, guest_addr);
 }
 
-u32 GuestHeap::HostToGuest(void* host_ptr) const {
-  return rex::memory::HostPtrToGuest(membase_, host_ptr);
+u32 GuestHeap::HostToGuestAddress(void* host_ptr) const {
+  return rex::memory::HostToGuestAddress(membase_, host_ptr);
 }
 
 bool GuestHeap::Init(u32 heap_size_bytes, rex::kernel::GuestAddressSpace* memory) {
@@ -55,7 +55,7 @@ bool GuestHeap::Init(u32 heap_size_bytes, rex::kernel::GuestAddressSpace* memory
   }
 
   initial_segment_size_ =
-      rex::RoundUpPow2<u32>(std::max(heap_size_bytes, kMinSegmentSize), kHeaderSize);
+      rex::AlignUp<u32>(std::max(heap_size_bytes, kMinSegmentSize), kHeaderSize);
 
   std::lock_guard lock(mutex_);
   segments_.clear();
@@ -153,7 +153,7 @@ u32 GuestHeap::Realloc(u32 guest_addr, u32 new_size, bool zero_new) {
     std::memset(static_cast<u8*>(user_ptr) + old_size, 0, new_size - old_size);
   }
 
-  return HostToGuest(user_ptr);
+  return HostToGuestAddress(user_ptr);
 }
 
 bool GuestHeap::AllocateSegmentLocked(u32 segment_size_bytes) {
@@ -163,7 +163,7 @@ bool GuestHeap::AllocateSegmentLocked(u32 segment_size_bytes) {
   }
 
   segment_size_bytes =
-      rex::RoundUpPow2<u32>(std::max(segment_size_bytes, kMinSegmentSize), kHeaderSize);
+      rex::AlignUp<u32>(std::max(segment_size_bytes, kMinSegmentSize), kHeaderSize);
 
   // The system heap range is shared with kernel bookkeeping allocations and cannot hold a segment.
   auto segment = kernel::GuestAllocator::Create(*mem, segment_size_bytes, kHeaderSize, false,
@@ -199,7 +199,7 @@ u32 GuestHeap::AllocLocked(u32 size, bool zero) {
     if (zero) {
       std::memset(user_ptr, 0, size);
     }
-    return HostToGuest(user_ptr);
+    return HostToGuestAddress(user_ptr);
   };
 
   for (auto& segment : segments_) {
@@ -208,7 +208,7 @@ u32 GuestHeap::AllocLocked(u32 size, bool zero) {
     }
   }
 
-  const u32 min_required_segment = rex::RoundUpPow2<u32>(alloc_size + kHeaderSize, kHeaderSize);
+  const u32 min_required_segment = rex::AlignUp<u32>(alloc_size + kHeaderSize, kHeaderSize);
   const u32 growth_segment_size =
       std::max({initial_segment_size_, kDefaultGrowthSegmentSize, min_required_segment});
   if (!AllocateSegmentLocked(growth_segment_size)) {
@@ -276,12 +276,12 @@ REX_SHIM_FN(RtlReAllocateHeap, u32, [[maybe_unused]] u32 hHeap, u32 dwFlags, u32
   return kernel::GetCurrentState().heap.Realloc(ptr, dwBytes, dwFlags & kHeapZeroMemory);
 }
 
-bool InitHeap(u32 heap_size_mb, rex::kernel::GuestAddressSpace* memory) {
+bool InitHeap(u32 shim_heap_segment_mb, rex::kernel::GuestAddressSpace* memory) {
   TitleRuntime* runtime = REX_RUNTIME();
   if (!runtime) {
     REXKRNL_FAIL(false, "shim_heap: no runtime is set up");
   }
-  return StateOf(*runtime).heap.Init(heap_size_mb * 1024u * 1024u, memory);
+  return StateOf(*runtime).heap.Init(shim_heap_segment_mb * 1024u * 1024u, memory);
 }
 
 void ShutdownHeap() {

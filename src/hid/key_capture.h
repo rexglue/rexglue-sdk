@@ -21,13 +21,13 @@
 
 namespace rex::hid {
 
-class KeyCapture final : public IKeyCapture {
+class BindingCapture final : public IBindingCapture {
  public:
   /**
    * @param input Keyboard and mouse state to watch, which must outlive the capture.
    * @param config Cancel behavior.
    */
-  explicit KeyCapture(const IInputSystem& input, KeyCaptureConfig config = {});
+  explicit BindingCapture(const IInputSystem& input, BindingCaptureConfig config = {});
 
   void SetPadButtons(EnumSet<PadInput> buttons) override;
   void Begin() override;
@@ -40,7 +40,7 @@ class KeyCapture final : public IKeyCapture {
   bool IsSlotDown(size_t slot) const;
 
   const IInputSystem& input_;
-  KeyCaptureConfig config_;
+  BindingCaptureConfig config_;
   std::vector<bool> previous_down_;
   EnumSet<PadInput> pad_buttons_;
   i32 wheel_seen_ = 0;

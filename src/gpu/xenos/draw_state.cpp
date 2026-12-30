@@ -205,8 +205,8 @@ D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs, bool primitive
   return bias;
 }
 
-bool IsPixelShaderNeededWithRasterization(const Shader& shader, const xenos::RegisterFile& regs,
-                                          bool include_memory_export) {
+bool IsPixelShaderRequiredWithRasterization(const Shader& shader, const xenos::RegisterFile& regs,
+                                            bool include_memory_export) {
   REX_ASSERT(shader.GetType() == xenos::ShaderType::kPixel);
   REX_ASSERT(shader.IsUcodeAnalyzed());
 
@@ -761,9 +761,9 @@ MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
   return masks;
 }
 
-bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
-                                u32 pixel_shader_writes_color_targets, bool rg16_remapped,
-                                bool rgba16_remapped) {
+bool IsRT0DualSourceBlendRequired(const xenos::RegisterFile& regs,
+                                  u32 pixel_shader_writes_color_targets, bool rg16_remapped,
+                                  bool rgba16_remapped) {
   if (pixel_shader_writes_color_targets != 0b1 ||
       !(GetNormalizedColorMask(regs, pixel_shader_writes_color_targets) & 0b1111)) {
     return false;
@@ -1024,8 +1024,8 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
                                                                                         : 0.0f;
   i32 vertices_fixed[6];
   for (size_t i = 0; i < rex::CountOf(vertices_fixed); ++i) {
-    vertices_fixed[i] = gpu::FloatToD3D11Fixed16p8(xenos::GPUSwap(vertices_guest[i], fetch.endian) +
-                                                   half_pixel_offset);
+    vertices_fixed[i] = gpu::FloatToD3D11Fixed16p8(
+        xenos::SwapEndian(vertices_guest[i], fetch.endian) + half_pixel_offset);
   }
   // Inclusive.
   i32 x0 = std::min(std::min(vertices_fixed[0], vertices_fixed[2]), vertices_fixed[4]);
@@ -1063,8 +1063,8 @@ bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& re
 
   x0 &= ~static_cast<i32>(xenos::kResolveAlignmentPixels - 1);
   y0 &= ~static_cast<i32>(xenos::kResolveAlignmentPixels - 1);
-  x1 = rex::RoundUpPow2(x1, static_cast<i32>(xenos::kResolveAlignmentPixels));
-  y1 = rex::RoundUpPow2(y1, static_cast<i32>(xenos::kResolveAlignmentPixels));
+  x1 = rex::AlignUp(x1, static_cast<i32>(xenos::kResolveAlignmentPixels));
+  y1 = rex::AlignUp(y1, static_cast<i32>(xenos::kResolveAlignmentPixels));
 
   auto rb_surface_info = regs.Get<xenos::reg::RB_SURFACE_INFO>();
   if (rb_surface_info.msaa_samples > xenos::MSAASamples::k4X) {

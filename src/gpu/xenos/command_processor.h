@@ -163,12 +163,12 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   static u32 AlignReadbackBufferSize(u32 size) {
     if (size < 1 * 1024 * 1024) {
-      return rex::RoundUpPow2(size, 256u * 1024u);
+      return rex::AlignUp(size, 256u * 1024u);
     }
     if (size < 4 * 1024 * 1024) {
-      return rex::RoundUpPow2(size, 1u * 1024u * 1024u);
+      return rex::AlignUp(size, 1u * 1024u * 1024u);
     }
-    return rex::RoundUpPow2(size, kReadbackBufferSizeIncrement);
+    return rex::AlignUp(size, kReadbackBufferSizeIncrement);
   }
   static u64 BuildReadbackResolveKey(u32 address, u32 length) {
     return (static_cast<u64>(address) << 32) | static_cast<u64>(length);

@@ -31,7 +31,7 @@ void AudioModule::Disconnect() {
   settings_->Unregister(system_->GetSettings());
   logger_->RemoveCategories(log::kAudioLog);
   retired_ = true;
-  ::rex::detail::ForgetAppInterfaces();
+  ::rex::detail::ResetAppInterfaces();
   settings_ = nullptr;
   logger_ = nullptr;
   modules_ = nullptr;
@@ -39,7 +39,7 @@ void AudioModule::Disconnect() {
 }
 
 Result<void> AudioModule::PreInit(IModuleManager& modules) {
-  auto loaded = LoadFirst<IAudioDriver>(modules, system_->GetSettings().driver);
+  auto loaded = LoadFirstModule<IAudioDriver>(modules, system_->GetSettings().driver);
   if (!loaded) {
     return std::unexpected(std::move(loaded.error()));
   }

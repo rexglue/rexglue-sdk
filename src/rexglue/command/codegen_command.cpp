@@ -315,35 +315,35 @@ void RegisterCodegen(CLI::App& parent, const CLIContext& ctx, DeferredAction& pe
   sub->add_option("--threads", args->threads,
                   "Threads that generate code, 0 for the hardware thread count")
       ->check(CLI::Range(0u, 1024u));
-  sub->add_option("--max_file_size_bytes", args->limits.max_file_size_bytes,
+  sub->add_option("--max-file-size-bytes", args->limits.max_file_size_bytes,
                   "Largest generated source file in bytes")
       ->check(CLI::Range(65536u, 67108864u));
-  sub->add_option("--max_discovery_iterations", args->limits.max_discovery_iterations,
+  sub->add_option("--max-discovery-iterations", args->limits.max_discovery_iterations,
                   "Discovery passes")
       ->check(CLI::Range(1u, 100000u));
-  sub->add_option("--max_vtable_iterations", args->limits.max_vtable_iterations,
+  sub->add_option("--max-vtable-iterations", args->limits.max_vtable_iterations,
                   "Vtable resolution passes")
       ->check(CLI::Range(1u, 100000u));
-  sub->add_option("--max_resolve_iterations", args->limits.max_resolve_iterations,
+  sub->add_option("--max-resolve-iterations", args->limits.max_resolve_iterations,
                   "Merge resolution passes")
       ->check(CLI::Range(1u, 100000u));
-  sub->add_option("--max_eh_states", args->limits.max_eh_states,
+  sub->add_option("--max-eh-states", args->limits.max_eh_states,
                   "C++ exception states per function")
       ->check(CLI::Range(1u, 100000u));
-  sub->add_option("--max_eh_try_blocks", args->limits.max_eh_try_blocks,
+  sub->add_option("--max-eh-try-blocks", args->limits.max_eh_try_blocks,
                   "C++ try blocks per function")
       ->check(CLI::Range(1u, 100000u));
-  sub->add_option("--max_eh_ip_map_entries", args->limits.max_eh_ip_map_entries,
+  sub->add_option("--max-eh-ip-map-entries", args->limits.max_eh_ip_map_entries,
                   "C++ IP map entries per function")
       ->check(CLI::Range(1u, 100000u));
-  sub->add_option("--max_seh_scope_entries", args->limits.max_seh_scope_entries,
+  sub->add_option("--max-seh-scope-entries", args->limits.max_seh_scope_entries,
                   "SEH scope entries per function")
       ->check(CLI::Range(1u, 100000u));
-  sub->add_option("--backward_scan_limit", args->limits.backward_scan_limit,
+  sub->add_option("--backward-scan-limit", args->limits.backward_scan_limit,
                   "Instructions scanned back for a jump table base")
       ->check(CLI::Range(1u, 10000u));
   sub->add_option(
-         "--max_jump_table_entries", args->limits.max_jump_table_entries,
+         "--max-jump-table-entries", args->limits.max_jump_table_entries,
          "Largest number of entries read from a jump table with no range check on its index")
       ->check(CLI::Range(1u, 100000u));
 

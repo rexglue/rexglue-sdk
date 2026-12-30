@@ -720,16 +720,16 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
 
   if (interlock_barrier_only) {
     // The full barrier may clear the ownership map, so check for an overlap needing it first.
-    bool interlock_barrier_needed = false;
+    bool interlock_barrier_required = false;
     for (u32 i = 0; i < edram_bases_sorted_count; ++i) {
       const std::pair<u32, u32>& rt_base_index = edram_bases_sorted[i];
       if (WouldOwnershipChangeRequireTransfers(rt_keys[rt_base_index.second], 0,
                                                rt_lengths_tiles[i], false)) {
-        interlock_barrier_needed = true;
+        interlock_barrier_required = true;
         break;
       }
     }
-    if (interlock_barrier_needed) {
+    if (interlock_barrier_required) {
       RequestPixelShaderInterlockBarrier();
     }
   }
@@ -765,8 +765,8 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
                 vertex_shader, IsDrawResolutionScaled(), shared_memory_)) {
           // The host depth store works on whole 8x8 pixel blocks, so the area shrinks to them.
           constexpr u32 kAlignment = xenos::kResolveAlignmentPixels;
-          const u32 left = rex::RoundUpPow2(covered->x, kAlignment);
-          const u32 top = rex::RoundUpPow2(covered->y, kAlignment);
+          const u32 left = rex::AlignUp(covered->x, kAlignment);
+          const u32 top = rex::AlignUp(covered->y, kAlignment);
           const u32 right = (covered->x + covered->width) & ~(kAlignment - 1);
           const u32 bottom = (covered->y + covered->height) & ~(kAlignment - 1);
           if (left < right && top < bottom) {

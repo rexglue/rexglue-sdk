@@ -443,21 +443,21 @@ void RegisterVideoExports(ModuleObject& module, TitleRuntime& runtime) {
   auto memory = StateOf(runtime).GetAddressSpace();
 
   // Titles only write the global D3D device pointer.
-  u32 p_vd_global_device = memory->SystemHeapAlloc(4, 32, kernel::kSystemHeapPhysical);
+  u32 p_vd_global_device = memory->Alloc(4, 32, kernel::kSystemHeapPhysical);
   module.SetVariable(0x01BE, p_vd_global_device);
   *memory->TranslateVirtual<be_u32*>(p_vd_global_device) = 0;
 
   // No XAM D3D device exists, so the pointer stays 0.
-  u32 p_vd_global_xam_device = memory->SystemHeapAlloc(4, 32, kernel::kSystemHeapPhysical);
+  u32 p_vd_global_xam_device = memory->Alloc(4, 32, kernel::kSystemHeapPhysical);
   module.SetVariable(0x01BF, p_vd_global_xam_device);
   *memory->TranslateVirtual<be_u32*>(p_vd_global_xam_device) = 0;
 
   // The Xenos clock is 500 MHz.
-  u32 p_vd_gpu_clock_in_mhz = memory->SystemHeapAlloc(4, 32, kernel::kSystemHeapPhysical);
+  u32 p_vd_gpu_clock_in_mhz = memory->Alloc(4, 32, kernel::kSystemHeapPhysical);
   module.SetVariable(0x01C0, p_vd_gpu_clock_in_mhz);
   *memory->TranslateVirtual<be_u32*>(p_vd_gpu_clock_in_mhz) = 500;
 
-  u32 p_vd_hsio_calibration_lock = memory->SystemHeapAlloc(28, 32, kernel::kSystemHeapPhysical);
+  u32 p_vd_hsio_calibration_lock = memory->Alloc(28, 32, kernel::kSystemHeapPhysical);
   module.SetVariable(0x01C1, p_vd_hsio_calibration_lock);
   auto hsio_lock = memory->TranslateVirtual<X_RTL_CRITICAL_SECTION*>(p_vd_hsio_calibration_lock);
   RtlInitializeCriticalSectionAndSpinCount(hsio_lock, 10000);

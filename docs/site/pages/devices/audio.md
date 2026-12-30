@@ -4,15 +4,15 @@ The audio system plays the sound of a game on the audio device of your computer.
 
 ## Choosing an Audio Module
 
-An audio module plays sound with one host API. The `apu.driver` setting selects it. The SDK contains the module `sdl3`, which uses the default output device of the operating system.
+An audio module plays sound with one host API. The SDK contains the module `rexapu-sdl3`, which uses the default output device of the operating system. The [module list](../reference/cmake.md#module-list) of your program contains the audio modules that it supports.
 
-Set the value to `none` to run without sound. The game continues to run at its normal speed:
+Set the `apu.driver` setting to `none` to run without sound. The game continues to run at its normal speed:
 
 ```
 mygame --apu.driver=none
 ```
 
-The value can contain several names separated by commas, and the SDK uses the first module that loads. The program does not start when none of them loads. See [Host Modules](../modules/index.md#host-modules) for the library that belongs to each value.
+See [Host Modules](../modules/index.md#host-modules) to select one of several audio modules.
 
 ## Volume and Speakers
 
@@ -23,14 +23,14 @@ The following settings change the output. See [Settings](../app/settings.md#apu)
 | Change the volume | `apu.gain` |
 | Mute the sound | `apu.mute` |
 | Mute the sound while another window has the focus | `apu.mute_unfocused` |
-| Change the level of the center, surround or low frequency speakers | `apu.center`, `apu.surround` and `apu.lfe` |
+| Change the level of the center, surround or low frequency speakers | `apu.center_gain`, `apu.surround_gain` and `apu.lfe_gain` |
 | Use stereo output on a surround device | `apu.force_stereo` |
-| Silence streams that are too loud | `apu.peak_limit` |
+| Silence streams that are too loud | `apu.peak_mute_threshold` |
 | Change how much sound the game can prepare in advance | `apu.max_queued_frames` |
 
 The SDK plays 5.1 surround sound when the device supports it. On a stereo device, it combines the channels into two and leaves out the low frequency channel. The speaker level settings have no effect on stereo output.
 
-A fault in a game or a hook can produce loud noise. `apu.peak_limit` fades out a stream that stays above the limit and fades it in again when the level returns to normal. The SDK silences sound data that contains invalid numbers, even when no limit is set.
+A fault in a game or a hook can produce loud noise. `apu.peak_mute_threshold` fades out a stream that stays above the limit and fades it in again when the level returns to normal. The SDK silences sound data that contains invalid numbers, even when no limit is set.
 
 ## Playing Your Own Sound
 
@@ -56,14 +56,14 @@ if (!stream) {
 
 std::array<rex::f32, rex::apu::kAudioFrameSamples> samples{};
 // Fill the samples here.
-if (auto queued = audio->Submit(*stream, samples); !queued) {
+if (auto queued = audio->SubmitFrame(*stream, samples); !queued) {
   REXLOG_WARN("the frame was not queued, {}", queued.error().message);
 }
 ```
 
 The audio system calls the function that you pass to `OpenStream` each time it takes a frame from the stream. Use it to track when you can submit the next frame. The function must not wait or call the audio system.
 
-`Submit` copies the frame and returns immediately. It returns an error when the queue of the stream is full. A new stream has an empty queue, and the `apu.max_queued_frames` setting determines how many frames it can hold. If the queue is empty, the stream is silent. Call `CloseStream` when you no longer need the stream.
+`SubmitFrame` copies the frame and returns immediately. It returns an error when the queue of the stream is full. A new stream has an empty queue, and the `apu.max_queued_frames` setting determines how many frames it can hold. If the queue is empty, the stream is silent. Call `CloseStream` when you no longer need the stream.
 
 At most eight streams can be open at the same time, including those of the game.
 

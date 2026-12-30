@@ -14,7 +14,7 @@
 using namespace hlsl_translator_test;
 
 REX_TEST_CASE("An instruction predicate wraps the instruction", "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd);
   alu.predicated = true;
   alu.predicate_condition = true;
   const Emitted taken = Emit(One(alu));
@@ -30,8 +30,8 @@ REX_TEST_CASE("A conditional exec tests its bool constant", "[gpu][shader][hlsl]
   Program program;
   program.Add(CondExec(5, true, 0, 1, Sequence({false}), true));
   program.Add(CondExec(130, false, 1, 1, Sequence({false})));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd));
-  program.AddBody(VectorOp(AluVectorOpcode::kMul));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd));
+  program.AddBody(VectorOp(ALUVectorOpcode::kMul));
   const Emitted emitted = Emit(program);
   REQUIRE(emitted.ok);
   CHECK_STATEMENT(emitted.text, "if (BOOL_BIT(5))");
@@ -46,7 +46,7 @@ REX_TEST_CASE("A conditional exec tests its bool constant", "[gpu][shader][hlsl]
 REX_TEST_CASE("A predicated exec tests the predicate", "[gpu][shader][hlsl]") {
   Program program;
   program.Add(PredExec(true, 0, 1, Sequence({false}), true));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd));
   const Emitted emitted = Emit(program);
   REQUIRE(emitted.ok);
   CHECK(InOrder(emitted.text, {"if (p0)", "{", "r2.xyzw = v;", "}"}));
@@ -56,7 +56,7 @@ REX_TEST_CASE("A predicated exec tests the predicate", "[gpu][shader][hlsl]") {
 }
 
 REX_TEST_CASE("A program without jumps is plain statements", "[gpu][shader][hlsl]") {
-  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd)));
+  const Emitted emitted = Emit(One(VectorOp(ALUVectorOpcode::kAdd)));
   REQUIRE(emitted.ok);
   CHECK(InOrder(emitted.text, {"r2.xyzw = v;", "oPos.xy += g_HalfPixelOffset * oPos.w;", "}"}));
   CHECK_LACKS(emitted.text, "do");
@@ -71,8 +71,8 @@ REX_TEST_CASE("A conditional jump over code becomes an if on the opposite test",
   program.Add(Jump(2, false, false, 7, true));
   program.Add(Exec(0, 1, Sequence({false})));
   program.Add(Exec(1, 1, Sequence({false}), true));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 3));
   const Emitted emitted = Emit(program);
   REQUIRE(emitted.ok);
   CHECK(InOrder(emitted.text, {"if (!BOOL_BIT(7))", "{", "r2.xyzw = v;", "}", "r3.xyzw = v;"}));
@@ -84,8 +84,8 @@ REX_TEST_CASE("A conditional jump over code becomes an if on the opposite test",
   predicated.Add(Jump(2, false, true, 0, false));
   predicated.Add(Exec(0, 1, Sequence({false})));
   predicated.Add(Exec(1, 1, Sequence({false}), true));
-  predicated.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
-  predicated.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  predicated.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
+  predicated.AddBody(VectorOp(ALUVectorOpcode::kAdd, 3));
   const Emitted on_predicate = Emit(predicated);
   REQUIRE(on_predicate.ok);
   CHECK(InOrder(on_predicate.text, {"if (p0)", "{", "r2.xyzw = v;", "}", "r3.xyzw = v;"}));
@@ -98,8 +98,8 @@ REX_TEST_CASE("A jump that ends a then block and goes to the next instruction do
   program.Add(Exec(0, 1, Sequence({false})));
   program.Add(Jump(3, true, false, 0, false));
   program.Add(Exec(1, 1, Sequence({false}), true));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 3));
   const Emitted emitted = Emit(program);
   REQUIRE(emitted.ok);
   CHECK(InOrder(emitted.text, {"if (!BOOL_BIT(7))", "{", "r2.xyzw = v;", "}", "r3.xyzw = v;"}));
@@ -115,9 +115,9 @@ REX_TEST_CASE("A then block that ends in a jump over an else block gets an else"
   program.Add(Jump(4, true, false, 0, false));
   program.Add(Exec(1, 1, Sequence({false})));
   program.Add(Exec(2, 1, Sequence({false}), true));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 4));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 3));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 4));
   const Emitted emitted = Emit(program);
   REQUIRE(emitted.ok);
   CHECK(InOrder(emitted.text, {"if (!BOOL_BIT(7))", "{", "r2.xyzw = v;", "}", "else", "{",
@@ -140,7 +140,7 @@ REX_TEST_CASE("An exit jump retargeted at an enclosing merge point is structured
   program.Add(Exec(4, 1, Sequence({false})));
   program.Add(Exec(5, 1, Sequence({false}), true));
   for (u32 i = 0; i < 6; ++i) {
-    program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2 + i));
+    program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2 + i));
   }
   const Emitted emitted = Emit(program);
   REQUIRE(emitted.ok);
@@ -165,7 +165,7 @@ REX_TEST_CASE("Nested diamonds are structured", "[gpu][shader][hlsl]") {
   program.Add(Exec(3, 1, Sequence({false})));
   program.Add(Exec(4, 1, Sequence({false}), true));
   for (u32 i = 0; i < 5; ++i) {
-    program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2 + i));
+    program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2 + i));
   }
   const Emitted emitted = Emit(program);
   REQUIRE(emitted.ok);
@@ -205,7 +205,7 @@ REX_TEST_CASE("A jump to the merge point from inside a then block is an early ex
   program.Add(Exec(1, 1, Sequence({false})));
   program.Add(Exec(2, 1, Sequence({false}), true));
   for (u32 i = 0; i < 3; ++i) {
-    program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2 + i));
+    program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2 + i));
   }
   const Emitted emitted = Emit(program);
   REQUIRE(emitted.ok);
@@ -223,7 +223,7 @@ REX_TEST_CASE("An end that is not the last instruction finishes the shader itsel
   program.Add(Exec(1, 1, Sequence({false})));
   program.Add(Exec(2, 1, Sequence({false}), true));
   for (u32 i = 0; i < 3; ++i) {
-    program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2 + i));
+    program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2 + i));
   }
   const Emitted vertex = Emit(program);
   REQUIRE(vertex.ok);
@@ -246,8 +246,8 @@ REX_TEST_CASE("A jump backwards has no structured form and runs in the program c
   program.Add(Exec(0, 1, Sequence({false})));
   program.Add(Jump(0, false, false, 1, true));
   program.Add(Exec(1, 1, Sequence({false}), true));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 3));
   const Emitted emitted = Emit(program);
   REQUIRE(emitted.ok);
   CHECK(InOrder(emitted.text, {"uint pc = 0u;", "while (true)", "switch (pc)", "case 0:",
@@ -274,8 +274,8 @@ REX_TEST_CASE("An exec of the program counter loop keeps its declarations in a s
   program.Add(Jump(1, false, false, 1, true));
   program.Add(Exec(2, 1, Sequence({false}), true));
   program.AddBody(fetch);
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 4));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 4));
   const Emitted emitted = Emit(program, fixture, layout);
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text, "\t\tcase 0:\n\t\t\t{\n\t\t\t\tconst float2 element2 = iTexCoord1;\n");
@@ -290,7 +290,7 @@ REX_TEST_CASE("A jump over code that is not an if has no structured form", "[gpu
   program.Add(Exec(1, 1, Sequence({false})));
   program.Add(Exec(2, 1, Sequence({false}), true));
   for (u32 i = 0; i < 3; ++i) {
-    program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2 + i));
+    program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2 + i));
   }
   const Emitted emitted = Emit(program);
   REQUIRE(emitted.ok);
@@ -313,8 +313,8 @@ REX_TEST_CASE("A loop is a for over the count of its loop constant", "[gpu][shad
   program.Add(Exec(0, 1, Sequence({false})));
   program.Add(LoopEnd(7, 1));
   program.Add(Exec(1, 1, Sequence({false}), true));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
-  program.AddBody(VectorOp(AluVectorOpcode::kMul, 3));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(ALUVectorOpcode::kMul, 3));
   const Emitted emitted = Emit(program, fixture);
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text, "int4 i7 = int4(4, 2, 3, 0);");
@@ -332,7 +332,7 @@ REX_TEST_CASE("A loop address read gets the start and the step of the loop const
   Fixture fixture;
   fixture.constants = {{"g_Matrix", ConstantRegisterSet::kFloat, 10, 8}};
   fixture.ints = {{8992 + 7 * 4, {0x00030204}}};
-  Alu read = VectorOp(AluVectorOpcode::kAdd, 2);
+  ALU read = VectorOp(ALUVectorOpcode::kAdd, 2);
   read.src1_register = 10;
   read.src1_temp = false;
   read.const_0_relative = true;
@@ -343,7 +343,7 @@ REX_TEST_CASE("A loop address read gets the start and the step of the loop const
   program.Add(LoopEnd(7, 1));
   program.Add(Exec(1, 1, Sequence({false}), true));
   program.AddBody(read);
-  program.AddBody(VectorOp(AluVectorOpcode::kMul, 3));
+  program.AddBody(VectorOp(ALUVectorOpcode::kMul, 3));
   const Emitted emitted = Emit(program, fixture);
   REQUIRE(emitted.ok);
   CHECK(InOrder(emitted.text,
@@ -360,7 +360,7 @@ REX_TEST_CASE("A repeated loop starts at the loop address of the loop around it"
   Fixture fixture;
   fixture.constants = {{"g_Matrix", ConstantRegisterSet::kFloat, 10, 8}};
   fixture.ints = {{8992 + 3 * 4, {0x00010003}}, {8992 + 4 * 4, {0x00010302}}};
-  Alu read = VectorOp(AluVectorOpcode::kAdd, 2);
+  ALU read = VectorOp(ALUVectorOpcode::kAdd, 2);
   read.src1_register = 10;
   read.src1_temp = false;
   read.const_0_relative = true;
@@ -373,7 +373,7 @@ REX_TEST_CASE("A repeated loop starts at the loop address of the loop around it"
   program.Add(LoopEnd(3, 1));
   program.Add(Exec(1, 1, Sequence({false}), true));
   program.AddBody(read);
-  program.AddBody(VectorOp(AluVectorOpcode::kMul, 3));
+  program.AddBody(VectorOp(ALUVectorOpcode::kMul, 3));
   const Emitted emitted = Emit(program, fixture);
   REQUIRE(emitted.ok);
   CHECK(InOrder(
@@ -395,8 +395,8 @@ REX_TEST_CASE("A predicated break leaves the loop after the body", "[gpu][shader
   program.Add(Exec(0, 1, Sequence({false})));
   program.Add(LoopEnd(3, 1, true, false));
   program.Add(Exec(1, 1, Sequence({false}), true));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
-  program.AddBody(VectorOp(AluVectorOpcode::kMul, 3));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(ALUVectorOpcode::kMul, 3));
   const Emitted emitted = Emit(program, fixture);
   REQUIRE(emitted.ok);
   CHECK(InOrder(emitted.text,
@@ -415,8 +415,8 @@ REX_TEST_CASE("A loop inside an if and an if inside a loop are structured", "[gp
   loop_in_if.Add(Exec(0, 1, Sequence({false})));
   loop_in_if.Add(LoopEnd(7, 2));
   loop_in_if.Add(Exec(1, 1, Sequence({false}), true));
-  loop_in_if.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
-  loop_in_if.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  loop_in_if.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
+  loop_in_if.AddBody(VectorOp(ALUVectorOpcode::kAdd, 3));
   const Emitted first = Emit(loop_in_if, fixture);
   REQUIRE(first.ok);
   CHECK_LACKS(first.text, "switch (pc)");
@@ -433,9 +433,9 @@ REX_TEST_CASE("A loop inside an if and an if inside a loop are structured", "[gp
   if_in_loop.Add(Exec(1, 1, Sequence({false})));
   if_in_loop.Add(LoopEnd(7, 1));
   if_in_loop.Add(Exec(2, 1, Sequence({false}), true));
-  if_in_loop.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
-  if_in_loop.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
-  if_in_loop.AddBody(VectorOp(AluVectorOpcode::kAdd, 4));
+  if_in_loop.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
+  if_in_loop.AddBody(VectorOp(ALUVectorOpcode::kAdd, 3));
+  if_in_loop.AddBody(VectorOp(ALUVectorOpcode::kAdd, 4));
   const Emitted second = Emit(if_in_loop, fixture);
   REQUIRE(second.ok);
   CHECK_LACKS(second.text, "switch (pc)");
@@ -453,8 +453,8 @@ REX_TEST_CASE("An end inside a loop finishes the shader itself", "[gpu][shader][
   program.Add(CondExec(1, true, 0, 1, Sequence({false}), true));
   program.Add(LoopEnd(7, 1));
   program.Add(Exec(1, 1, Sequence({false}), true));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 3));
   const Emitted emitted = Emit(program, fixture);
   REQUIRE(emitted.ok);
   CHECK(InOrder(emitted.text,
@@ -473,8 +473,8 @@ REX_TEST_CASE("Loops with an address that does not follow the loop run in the pr
   program.Add(Exec(0, 1, Sequence({false})));
   program.Add(LoopEnd(7, 1));
   program.Add(Exec(1, 1, Sequence({false}), true));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd));
-  program.AddBody(VectorOp(AluVectorOpcode::kMul));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd));
+  program.AddBody(VectorOp(ALUVectorOpcode::kMul));
   const Emitted emitted = Emit(program, fixture);
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text, "int4 loopAddress = 0;");
@@ -495,8 +495,8 @@ REX_TEST_CASE("Loops with an address that does not follow the loop run in the pr
   repeated.Add(Exec(0, 1, Sequence({false})));
   repeated.Add(LoopEnd(7, 1, true, false));
   repeated.Add(Exec(1, 1, Sequence({false}), true));
-  repeated.AddBody(VectorOp(AluVectorOpcode::kAdd));
-  repeated.AddBody(VectorOp(AluVectorOpcode::kMul));
+  repeated.AddBody(VectorOp(ALUVectorOpcode::kAdd));
+  repeated.AddBody(VectorOp(ALUVectorOpcode::kMul));
   const Emitted again = Emit(repeated, fixture);
   REQUIRE(again.ok);
   CHECK_HAS(again.text, "loopAddress = int4(loopAddress.x, loopAddress.xyz);");
@@ -510,8 +510,8 @@ REX_TEST_CASE("A loop end with no loop start has no structured form", "[gpu][sha
   program.Add(Exec(0, 1, Sequence({false})));
   program.Add(LoopEnd(7, 0));
   program.Add(Exec(1, 1, Sequence({false}), true));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 3));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 3));
   const Emitted emitted = Emit(program, fixture);
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text, "switch (pc)");
@@ -524,8 +524,8 @@ REX_TEST_CASE("A loop constant with no literal comes from the layout expression"
   program.Add(Exec(0, 1, Sequence({false})));
   program.Add(LoopEnd(5, 1));
   program.Add(Exec(1, 1, Sequence({false}), true));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd));
-  program.AddBody(VectorOp(AluVectorOpcode::kMul));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd));
+  program.AddBody(VectorOp(ALUVectorOpcode::kMul));
   const Emitted refused = Emit(program);
   CHECK_FALSE(refused.ok);
   CHECK_HAS(refused.error, "loop constant 5 has no literal");
@@ -540,7 +540,7 @@ REX_TEST_CASE("Call and return are refused", "[gpu][shader][hlsl]") {
   Program call;
   call.Add(Call(1));
   call.Add(Exec(0, 1, Sequence({false}), true));
-  call.AddBody(VectorOp(AluVectorOpcode::kAdd));
+  call.AddBody(VectorOp(ALUVectorOpcode::kAdd));
   const Emitted called = Emit(call);
   CHECK_FALSE(called.ok);
   CHECK(called.error == "call");
@@ -548,7 +548,7 @@ REX_TEST_CASE("Call and return are refused", "[gpu][shader][hlsl]") {
   Program ret;
   ret.Add(Return());
   ret.Add(Exec(0, 1, Sequence({false}), true));
-  ret.AddBody(VectorOp(AluVectorOpcode::kAdd));
+  ret.AddBody(VectorOp(ALUVectorOpcode::kAdd));
   const Emitted returned = Emit(ret);
   CHECK_FALSE(returned.ok);
   CHECK(returned.error == "return");

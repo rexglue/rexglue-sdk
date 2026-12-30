@@ -185,8 +185,8 @@ REX_TEST_CASE("DXBC rounds exported float24 depth like the CPU conversion", "[gp
   REQUIRE_WARP(device);
   XenosOwner settings;
   // max oDepth.x, c0, c0.
-  const std::vector<u32> words = corpus::AssembleExecs({corpus::Alu(
-      ucode::AluVectorOpcode::kMax, std::to_underlying(ucode::ExportRegister::kPSDepth), true,
+  const std::vector<u32> words = corpus::AssembleExecs({corpus::ALU(
+      ucode::ALUVectorOpcode::kMax, std::to_underlying(ucode::ExportRegister::kPSDepth), true,
       0b0001, {0, false}, {0, false}, {0, true})});
   WARPDepthDraw draw;
   draw.vertex_shader = CompileCorners(0.5f, 0);

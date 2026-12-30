@@ -120,7 +120,7 @@ void CheckTree(const fs::Container& container) {
   REQUIRE_FALSE(end);
   CHECK(fs::CodeOf(end.error()) == fs::FileSystemError::kEndOfFile);
 
-  const auto view = container.View(*big);
+  const auto view = container.GetBytes(*big);
   REQUIRE(view.size() == expected.size());
   CHECK(std::equal(view.begin(), view.end(), expected.begin()));
 }

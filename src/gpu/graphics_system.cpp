@@ -37,9 +37,9 @@ std::string GraphicsSystem::GetDriverName() const {
   return state_->loaded_name.empty() ? std::string("none") : state_->loaded_name;
 }
 
-bool GraphicsSystem::RequireVulkanSurface() const {
+bool GraphicsSystem::RequiresVulkanSurface() const {
   if (state_->loaded_driver != nullptr) {
-    return state_->loaded_driver->RequireVulkanSurface();
+    return state_->loaded_driver->RequiresVulkanSurface();
   }
 #if REX_PLATFORM_WIN32
   return false;
@@ -57,7 +57,7 @@ bool GraphicsSystem::HasXenos() const {
   return state_->xenos != nullptr;
 }
 
-void GraphicsSystem::ReportFrame() {
+void GraphicsSystem::CountTitleFrame() {
   state_->CountFrame();
 }
 
@@ -187,19 +187,19 @@ void GraphicsSystem::State::VblankLoop(const std::stop_token& stop) {
   const u64 no_vsync_interval_ticks = std::max(static_cast<u64>(1), guest_tick_frequency / 1000);
   const f64 nanoseconds_per_tick = 1e9 / static_cast<f64>(guest_tick_frequency);
   constexpr std::chrono::milliseconds kLongestSleep{50};
-  u64 last_frame_time = Clock::QueryGuestTickCount();
+  u64 last_frame_time = Clock::GetGuestTickCount();
   u64 scheduled_interval = 0;
   while (!stop.stop_requested()) {
     const u64 interval_ticks = settings.vsync.Get()
                                    ? GetVblankIntervalTicks(settings.vblank_rate.Get(),
                                                             refresh_rate_hz, guest_tick_frequency)
                                    : no_vsync_interval_ticks;
-    ApplyVblankInterval(Clock::QueryGuestTickCount(), last_frame_time, scheduled_interval,
+    ApplyVblankInterval(Clock::GetGuestTickCount(), last_frame_time, scheduled_interval,
                         interval_ticks);
     DeliverVblanks(
-        Clock::QueryGuestTickCount(), last_frame_time, interval_ticks, kMaxVblankCatchUp,
+        Clock::GetGuestTickCount(), last_frame_time, interval_ticks, kMaxVblankCatchUp,
         [this] { driver->OnVBlank(*interrupts); }, [&stop] { return !stop.stop_requested(); });
-    const u64 current_time = Clock::QueryGuestTickCount();
+    const u64 current_time = Clock::GetGuestTickCount();
     const u64 next_time = last_frame_time + interval_ticks;
     const u64 remaining_ticks = next_time > current_time ? next_time - current_time : 0;
     rex::platform::SleepFor(std::min<std::chrono::nanoseconds>(
@@ -209,7 +209,7 @@ void GraphicsSystem::State::VblankLoop(const std::stop_token& stop) {
   }
 }
 
-void GraphicsSystem::SetUIPump(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) {
+void GraphicsSystem::SetTaskRunner(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) {
   state_->serve_ui = std::move(serve);
 }
 

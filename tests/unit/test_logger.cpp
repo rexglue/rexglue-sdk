@@ -43,7 +43,7 @@ class TestLoggerListener : public Catch::EventListenerBase {
 
   void testRunStarting(const Catch::TestRunInfo&) override {
     SendCRTReportsToStderr();
-    rex::detail::SetMessageBoxForTest([](rex::MessageType, std::string_view) {});
+    rex::detail::SetMessageBoxForTest([](rex::MessageBoxType, std::string_view) {});
     if (!rex::platform::GetEnvironmentValue(kConsoleVariable)) {
       rex::platform::SetEnvironmentValue(kConsoleVariable, "0");
       variable_set_ = true;

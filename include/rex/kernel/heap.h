@@ -69,7 +69,7 @@ class GuestAddressSpace;
 class WorkspaceHeap;
 class KernelPool;
 
-/** Selects the heap that SystemHeapAlloc takes memory from and what it counts the pages as. */
+/** Selects the heap that Alloc takes memory from and what it counts the pages as. */
 enum SystemHeapFlag : u8 {
   kSystemHeapVirtual = 1 << 0,
   kSystemHeapPhysical = 1 << 1,
@@ -89,20 +89,19 @@ class ISystemHeap {
    *
    * @param system_heap_flags SystemHeapFlag bits.
    */
-  virtual u32 SystemHeapAlloc(u32 size, u32 alignment = 0x20,
-                              u32 system_heap_flags = kSystemHeapDefault) = 0;
+  virtual u32 Alloc(u32 size, u32 alignment = 0x20, u32 system_heap_flags = kSystemHeapDefault) = 0;
 
   /**
-   * Frees memory allocated with SystemHeapAlloc.
+   * Frees memory allocated with Alloc.
    *
    * @param out_region_size Receives the size of the freed region.
    */
-  virtual void SystemHeapFree(u32 address, u32* out_region_size = nullptr) = 0;
+  virtual void Free(u32 address, u32* out_region_size = nullptr) = 0;
 
   [[nodiscard]] virtual bool IsAddressMapped(u32 address) const = 0;
 
   /**
-   * Allocates contiguous physical memory for the title. SystemHeapFree releases it.
+   * Allocates contiguous physical memory for the title. Free releases it.
    *
    * @param size The size in bytes, rounded up to the page size.
    * @param page_size The page size in bytes: 4 KiB, 64 KiB or 16 MiB.
@@ -139,7 +138,7 @@ enum MemoryProtectFlag : u8 {
 };
 
 /** Equivalent to the Win32 MEMORY_BASIC_INFORMATION struct. */
-struct HeapAllocation {
+struct HeapRegionInfo {
   u32 base_address; /**< Base address of the queried pages. */
   /** Base address of the allocation range that contains base_address. */
   u32 allocation_base;
@@ -255,8 +254,8 @@ class REX_KERNEL_API BaseHeap {
    * @param top_down True to allocate from the top of the heap.
    * @param out_address Receives the allocated guest address.
    */
-  virtual bool AllocSystemHeap(u32 size, u32 alignment, u32 allocation_type, u32 protect,
-                               bool top_down, u32* out_address);
+  virtual bool AllocSystemRange(u32 size, u32 alignment, u32 allocation_type, u32 protect,
+                                bool top_down, u32* out_address);
 
   /** Decommits pages in the given range. Partially overlapped pages are decommitted. */
   virtual bool Decommit(u32 address, u32 size);
@@ -292,7 +291,7 @@ class REX_KERNEL_API BaseHeap {
    *
    * @param out_info Receives the region information.
    */
-  bool QueryRegionInfo(u32 base_address, HeapAllocation* out_info);
+  bool QueryRegionInfo(u32 base_address, HeapRegionInfo* out_info);
 
   /**
    * Returns the size of the region containing the given address.
@@ -520,8 +519,8 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * @param top_down Ignored, allocation always runs from the top of the heap.
    * @param out_address Receives the allocated guest address.
    */
-  bool AllocSystemHeap(u32 size, u32 alignment, u32 allocation_type, u32 protect, bool top_down,
-                       u32* out_address) override;
+  bool AllocSystemRange(u32 size, u32 alignment, u32 allocation_type, u32 protect, bool top_down,
+                        u32* out_address) override;
   /**
    * Decommits pages in the parent heap and in this heap, first calling the write listeners for
    * the whole range, watched or not.
@@ -708,7 +707,7 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
   bool Initialize();
 
   /** Returns the path of the memory mapped file that backs all memory. */
-  const std::filesystem::path& GetFileName() const { return file_name_; }
+  const std::filesystem::path& GetBackingFilePath() const { return file_name_; }
 
   u8* GetVirtualMembase() const { return virtual_membase_; }
 
@@ -726,7 +725,7 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
     assert(!LookupHeap(guest_address) ||
            LookupHeap(guest_address)->GetHostAddressOffset() ==
                rex::memory::detail::PhysicalHostOffset(guest_address));
-    return rex::memory::GuestPtr<T>(virtual_membase_, guest_address);
+    return rex::memory::GuestToHostPointer<T>(virtual_membase_, guest_address);
   }
 
   /**
@@ -749,7 +748,7 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
         (protect & required) != required) {
       return nullptr;
     }
-    return rex::memory::GuestPtr<T>(virtual_membase_, guest_address);
+    return rex::memory::GuestToHostPointer<T>(virtual_membase_, guest_address);
   }
 
   u8* GetPhysicalMembase() const { return physical_membase_; }
@@ -763,7 +762,7 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
   /**
    * Translates a host address to a guest virtual address.
    */
-  u32 HostToGuestVirtual(const void* host_address) const;
+  u32 HostToGuestAddress(const void* host_address) const;
 
   /**
    * Returns the guest physical address for a guest virtual address, or UINT32_MAX when it cannot be
@@ -834,10 +833,9 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
    *
    * @param system_heap_flags SystemHeapFlag bits.
    */
-  u32 SystemHeapAlloc(u32 size, u32 alignment = 0x20,
-                      u32 system_heap_flags = kSystemHeapDefault) override;
+  u32 Alloc(u32 size, u32 alignment = 0x20, u32 system_heap_flags = kSystemHeapDefault) override;
 
-  void SystemHeapFree(u32 address, u32* out_region_size = nullptr) override;
+  void Free(u32 address, u32* out_region_size = nullptr) override;
 
   u32 AllocPhysical(u32 size, u32 page_size, u32 protect, u32 min_address, u32 max_address,
                     u32 alignment) override;

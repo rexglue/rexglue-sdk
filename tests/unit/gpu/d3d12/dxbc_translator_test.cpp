@@ -402,13 +402,13 @@ REX_TEST_CASE("The DXBC RTV view of the pixel modification shares the common fie
 
 REX_TEST_CASE("Only pixel shaders discard in DXBC for a kill", "[gpu]") {
   namespace detail = rex::test::ucode_corpus_detail;
-  using Scalar = rex::xenos::ucode::AluScalarOpcode;
-  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  using Scalar = rex::xenos::ucode::ALUScalarOpcode;
+  using Vector = rex::xenos::ucode::ALUVectorOpcode;
   using rex::xenos::ShaderType;
   XenosOwner settings;
   const std::vector<u32> ucode = detail::AssembleExecs(
-      {detail::Alu(Vector::kKillGt, 1, false, 0b1111, {0, true}, {1, true}, {0, true}),
-       detail::Alu(Vector::kMax, 2, false, 0, {0, true}, {0, true}, {0, true}, Scalar::kKillsGt, 2,
+      {detail::ALU(Vector::kKillGt, 1, false, 0b1111, {0, true}, {1, true}, {0, true}),
+       detail::ALU(Vector::kMax, 2, false, 0, {0, true}, {0, true}, {0, true}, Scalar::kKillsGt, 2,
                    0b0001)});
   const auto discards = [&](ShaderType type) {
     const rex::test::DXBCShaderStats stats =

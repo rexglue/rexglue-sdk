@@ -158,7 +158,7 @@ REX_TEST_CASE("GuestMemory Protect changes the access of a page", "[kernel][gues
   CHECK_FALSE(memory.Protect(*address, 0x1000, rex::kernel::GuestProtect::kReadOnly).has_value());
 }
 
-REX_TEST_CASE("GuestMemory HostToGuest inverts the spans and refuses outside pointers",
+REX_TEST_CASE("GuestMemory HostToGuestAddress inverts the spans and refuses outside pointers",
               "[kernel][guest_memory]") {
   KernelFixture fixture;
   rex::kernel::GuestMemory& memory = fixture.GetRuntime().GetGuestMemory();
@@ -166,13 +166,13 @@ REX_TEST_CASE("GuestMemory HostToGuest inverts the spans and refuses outside poi
   REQUIRE(address.has_value());
   auto span = memory.GetWritableSpan(*address + 8, 16);
   REQUIRE(span.has_value());
-  auto round_trip = memory.HostToGuest(span->data());
+  auto round_trip = memory.HostToGuestAddress(span->data());
   REQUIRE(round_trip.has_value());
   CHECK(*round_trip == *address + 8);
 
   int local = 0;
-  CHECK_FALSE(memory.HostToGuest(&local).has_value());
-  CHECK_FALSE(memory.HostToGuest(nullptr).has_value());
+  CHECK_FALSE(memory.HostToGuestAddress(&local).has_value());
+  CHECK_FALSE(memory.HostToGuestAddress(nullptr).has_value());
   CHECK(memory.Free(*address).has_value());
 }
 

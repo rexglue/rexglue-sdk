@@ -68,7 +68,7 @@ REX_TEST_CASE("Each Xenos counter keeps or resets its value by its type", "[gpu]
     }
     rex::platform::SetCounter(*id, 7);
   }
-  rex::platform::ResetFrameCounters();
+  rex::platform::SnapshotFrameCounters();
   for (const XenosCounter& counter : kXenosCounters) {
     INFO(counter.name);
     const auto id = FindCounter(counter.name);
@@ -77,10 +77,10 @@ REX_TEST_CASE("Each Xenos counter keeps or resets its value by its type", "[gpu]
     }
     const bool gauge = counter.type == rex::platform::CounterType::kGauge;
     CHECK(rex::platform::GetCounter(*id) == (gauge ? 7 : 0));
-    CHECK(rex::platform::GetSnapshotCounter(*id) == 7);
+    CHECK(rex::platform::GetCounterSnapshot(*id) == 7);
     rex::platform::SetCounter(*id, 0);
   }
-  rex::platform::ResetFrameCounters();
+  rex::platform::SnapshotFrameCounters();
 }
 
 REX_TEST_CASE("The live render target count keeps its value across frames", "[gpu]") {
@@ -93,9 +93,9 @@ REX_TEST_CASE("The live render target count keeps its value across frames", "[gp
     FAIL("render_targets_live is not registered");
   }
   rex::platform::SetCounter(*live, 5);
-  rex::platform::ResetFrameCounters();
+  rex::platform::SnapshotFrameCounters();
   CHECK(rex::platform::GetCounter(*live) == 5);
-  CHECK(rex::platform::GetSnapshotCounter(*live) == 5);
+  CHECK(rex::platform::GetCounterSnapshot(*live) == 5);
   rex::platform::SetCounter(*live, 0);
 }
 
@@ -114,7 +114,7 @@ REX_TEST_CASE("GPU timing stops when most of the first results are untimed", "[g
   CHECK_FALSE(implausible.Add(Totals{0.0, 21, 0}));
   // It reports once.
   CHECK(implausible.Add(Totals{0.0, 0, 10}));
-  rex::platform::ResetFrameCounters();
+  rex::platform::SnapshotFrameCounters();
 }
 
 REX_TEST_CASE("GPU busy time below a microsecond carries over", "[gpu]") {
@@ -127,7 +127,7 @@ REX_TEST_CASE("GPU busy time below a microsecond carries over", "[gpu]") {
     }
     FAIL("gpu_busy_us is not registered");
   }
-  rex::platform::ResetFrameCounters();
+  rex::platform::SnapshotFrameCounters();
   rex::gpu::GPUTimeCounters counters;
   counters.Add(Totals{600.0, 1, 0});
   CHECK(rex::platform::GetCounter(*busy) == 0);
@@ -135,7 +135,7 @@ REX_TEST_CASE("GPU busy time below a microsecond carries over", "[gpu]") {
   CHECK(rex::platform::GetCounter(*busy) == 1);
   counters.Add(Totals{2800.0, 1, 0});
   CHECK(rex::platform::GetCounter(*busy) == 4);
-  rex::platform::ResetFrameCounters();
+  rex::platform::SnapshotFrameCounters();
 }
 
 REX_TEST_CASE("Submissions without a timestamp slot do not stop GPU timing", "[gpu]") {
@@ -148,7 +148,7 @@ REX_TEST_CASE("Submissions without a timestamp slot do not stop GPU timing", "[g
     }
     FAIL("gpu_untimed_submissions is not registered");
   }
-  rex::platform::ResetFrameCounters();
+  rex::platform::SnapshotFrameCounters();
   rex::gpu::GPUTimeCounters counters;
   // 64 submissions found the ring full. They are counted but not checked.
   CHECK(counters.Add(Totals{0.0, 0, 64, 64}));
@@ -162,5 +162,5 @@ REX_TEST_CASE("Submissions without a timestamp slot do not stop GPU timing", "[g
   CHECK(implausible.Add(Totals{0.0, 0, 64, 64}));
   CHECK(implausible.Add(Totals{0.0, 10, 33, 0}));
   CHECK_FALSE(implausible.Add(Totals{0.0, 21, 0, 0}));
-  rex::platform::ResetFrameCounters();
+  rex::platform::SnapshotFrameCounters();
 }

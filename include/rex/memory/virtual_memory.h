@@ -191,8 +191,8 @@ REX_API bool UnmapFileView(FileMappingHandle handle, void* base_address, size_t 
  *
  * @return The pointer with the upper 32 bits cleared.
  */
-inline void* LowAddress(void* address) {
-  // NOLINTNEXTLINE(performance-no-int-to-ptr): LowAddress truncates a host pointer
+inline void* TruncateTo32Bits(void* address) {
+  // NOLINTNEXTLINE(performance-no-int-to-ptr): TruncateTo32Bits truncates a host pointer
   return reinterpret_cast<void*>(reinterpret_cast<u64>(address) & 0xFFFFFFFF);
 }
 

@@ -26,7 +26,7 @@ namespace rex::hid {
 namespace {
 
 bool IsStickRow(const BindingConfig& config) {
-  return config.axes != PadAxes::kNone;
+  return config.axes != PadStick::kNone;
 }
 
 }  // namespace
@@ -82,7 +82,7 @@ struct BindingSet::Impl {
     const BindingConfig& config = configs[binding];
     std::vector<InputSource> out;
     std::vector<std::string> errors;
-    u8 key_half = 0;
+    u8 key_slot = 0;
     size_t position = 0;
     while (position <= value.size()) {
       const size_t comma = value.find(',', position);
@@ -91,8 +91,8 @@ struct BindingSet::Impl {
           string::Trim(value.substr(position, last ? std::string_view::npos : comma - position));
       position = last ? value.size() + 1 : comma + 1;
       if (token.empty()) {
-        if (IsStickRow(config) && key_half < kMaxAxisKeyHalves) {
-          ++key_half;
+        if (IsStickRow(config) && key_slot < kAxisKeyCount) {
+          ++key_slot;
         }
         continue;
       }
@@ -102,14 +102,13 @@ struct BindingSet::Impl {
         continue;
       }
       InputSource source = *parsed;
-      if (IsStickRow(config) && source.type != InputSourceType::kPadAxes) {
-        if (key_half >= kMaxAxisKeyHalves) {
-          errors.push_back(
-              std::format("{}: '{}' is ignored, the stick row already has {} key halves",
-                          config.name, token, kMaxAxisKeyHalves));
+      if (IsStickRow(config) && source.type != InputSourceType::kPadStick) {
+        if (key_slot >= kAxisKeyCount) {
+          errors.push_back(std::format("{}: '{}' is ignored, the stick row already has {} keys",
+                                       config.name, token, kAxisKeyCount));
           continue;
         }
-        source.axis_slot = ++key_half;
+        source.axis_key_slot = ++key_slot;
       }
       const bool repeat = !IsStickRow(config) && std::ranges::any_of(out, [&](const auto& have) {
         return IsSameInput(have, source);
@@ -127,18 +126,18 @@ struct BindingSet::Impl {
   }
 
   std::string Format(std::span<const InputSource> list) const {
-    std::array<std::string, kMaxAxisKeyHalves> halves;
-    u8 last_half = 0;
+    std::array<std::string, kAxisKeyCount> axis_keys;
+    u8 last_key_slot = 0;
     for (const InputSource& source : list) {
-      if (source.axis_slot == 0 || source.axis_slot > kMaxAxisKeyHalves) {
+      if (source.axis_key_slot == 0 || source.axis_key_slot > kAxisKeyCount) {
         continue;
       }
       std::string text = InputSourceToString(source);
       if (text.empty()) {
         continue;
       }
-      halves[source.axis_slot - 1] = std::move(text);
-      last_half = std::max(last_half, source.axis_slot);
+      axis_keys[source.axis_key_slot - 1] = std::move(text);
+      last_key_slot = std::max(last_key_slot, source.axis_key_slot);
     }
     std::string out;
     bool first = true;
@@ -149,11 +148,11 @@ struct BindingSet::Impl {
       out += text;
       first = false;
     };
-    for (u8 i = 0; i < last_half; ++i) {
-      add(halves[i]);
+    for (u8 i = 0; i < last_key_slot; ++i) {
+      add(axis_keys[i]);
     }
     for (const InputSource& source : list) {
-      if (source.axis_slot != 0) {
+      if (source.axis_key_slot != 0) {
         continue;
       }
       std::string text = InputSourceToString(source);

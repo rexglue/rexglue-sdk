@@ -28,7 +28,7 @@ namespace rex::filesystem {
 
 /** One entry a layer reports. */
 struct LayerEntry {
-  FileStat info;  /**< name, attributes, size, allocation_size and times. Paths are not read. */
+  FileInfo info;  /**< name, attributes, size, allocation_size and times. Paths are not read. */
   u64 device = 0; /**< Host device ID of a folder, 0 when the layer has none. */
   u64 inode = 0;  /**< Host file ID of a folder, 0 when the layer has none. */
 };
@@ -44,10 +44,10 @@ class Layer : public NonCopyable {
   /** True when files may appear or vanish while mounted. */
   [[nodiscard]] virtual bool CanChange() const { return false; }
 
-  [[nodiscard]] virtual VolumeStat GetVolume() const = 0;
+  [[nodiscard]] virtual VolumeInfo GetVolume() const = 0;
 
   /** Matches the last component ignoring case. kNotFound when missing. */
-  [[nodiscard]] virtual Result<LayerEntry> Stat(std::string_view path) = 0;
+  [[nodiscard]] virtual Result<LayerEntry> GetEntry(std::string_view path) = 0;
   [[nodiscard]] virtual Result<std::vector<LayerEntry>> List(std::string_view path) = 0;
   [[nodiscard]] virtual Result<std::unique_ptr<NodeStream>> Open(std::string_view path,
                                                                  Access access) = 0;

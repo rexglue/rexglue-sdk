@@ -392,7 +392,7 @@ Result<void> SettingsRegistry::Reset(std::string_view name) {
   return (*found)->Reset();
 }
 
-Result<void> SettingsRegistry::Run(std::string_view name, std::string_view args) {
+Result<void> SettingsRegistry::RunCommand(std::string_view name, std::string_view args) {
   ConsoleCommand* command = nullptr;
   {
     std::lock_guard lock(state_->mutex);
@@ -405,7 +405,7 @@ Result<void> SettingsRegistry::Run(std::string_view name, std::string_view args)
   return command->Run(args);
 }
 
-std::vector<std::string> SettingsRegistry::GetRestartPending() const {
+std::vector<std::string> SettingsRegistry::GetSettingsPendingRestart() const {
   std::lock_guard lock(state_->mutex);
   std::vector<std::string> out;
   for (auto& [name, setting] : state_->settings) {

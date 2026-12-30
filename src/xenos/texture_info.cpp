@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <bit>
 
 #ifndef XXH_INLINE_ALL
 #define XXH_INLINE_ALL
@@ -129,8 +130,8 @@ const TextureExtent TextureInfo::GetMipExtent(u32 mip, bool is_guest) const {
   }
   u32 mip_width, mip_height;
   if (is_guest) {
-    mip_width = rex::next_pow2(width_minus_1 + 1) >> mip;
-    mip_height = rex::next_pow2(height_minus_1 + 1) >> mip;
+    mip_width = std::bit_ceil(width_minus_1 + 1) >> mip;
+    mip_height = std::bit_ceil(height_minus_1 + 1) >> mip;
   } else {
     mip_width = std::max(1u, (width_minus_1 + 1) >> mip);
     mip_height = std::max(1u, (height_minus_1 + 1) >> mip);
@@ -147,8 +148,8 @@ void TextureInfo::GetMipSize(u32 mip, u32* out_width, u32* out_height) const {
     *out_height = height_minus_1 + 1;
     return;
   }
-  u32 width_pow2 = rex::next_pow2(width_minus_1 + 1);
-  u32 height_pow2 = rex::next_pow2(height_minus_1 + 1);
+  u32 width_pow2 = std::bit_ceil(width_minus_1 + 1);
+  u32 height_pow2 = std::bit_ceil(height_minus_1 + 1);
   *out_width = std::max(width_pow2 >> mip, 1u);
   *out_height = std::max(height_pow2 >> mip, 1u);
 }
@@ -178,15 +179,15 @@ u32 TextureInfo::GetMipLocation(u32 mip, u32* offset_x, u32* offset_y, bool is_g
 
   if (!has_packed_mips) {
     for (u32 i = 1; i < mip; i++) {
-      address_offset += GetMipExtent(i, is_guest).GetAllBlocks() * bytes_per_block;
+      address_offset += GetMipExtent(i, is_guest).GetPaddedBlockCount() * bytes_per_block;
     }
     *offset_x = 0;
     *offset_y = 0;
     return address_base + address_offset;
   }
 
-  u32 width_pow2 = rex::next_pow2(width_minus_1 + 1);
-  u32 height_pow2 = rex::next_pow2(height_minus_1 + 1);
+  u32 width_pow2 = std::bit_ceil(width_minus_1 + 1);
+  u32 height_pow2 = std::bit_ceil(height_minus_1 + 1);
 
   u32 packed_mip_base = 1;
   for (u32 i = packed_mip_base; i < mip; i++, packed_mip_base++) {
@@ -195,7 +196,7 @@ u32 TextureInfo::GetMipLocation(u32 mip, u32* offset_x, u32* offset_y, bool is_g
     if (std::min(mip_width, mip_height) <= 16) {
       break;
     }
-    address_offset += GetMipExtent(i, is_guest).GetAllBlocks() * bytes_per_block;
+    address_offset += GetMipExtent(i, is_guest).GetPaddedBlockCount() * bytes_per_block;
   }
 
   GetPackedMipOffset(width_pow2 >> mip, height_pow2 >> mip, GetFormatInfo(), mip - packed_mip_base,
@@ -244,7 +245,7 @@ bool TextureInfo::GetPackedMipOffset(u32 packed_tile, u32* offset_x, u32* offset
     *offset_y = 0;
     return false;
   }
-  return GetPackedMipOffset(rex::next_pow2(width_minus_1 + 1), rex::next_pow2(height_minus_1 + 1),
+  return GetPackedMipOffset(std::bit_ceil(width_minus_1 + 1), std::bit_ceil(height_minus_1 + 1),
                             GetFormatInfo(), packed_tile, offset_x, offset_y);
 }
 
@@ -272,7 +273,7 @@ void TextureInfo::SetupMemoryRanges(u32 base_address, u32 mip_address) {
 
   if (mip_min_level == 0 && base_address) {
     memory.base_address = base_address;
-    memory.base_size = GetMipExtent(0, true).GetVisibleBlocks() * bytes_per_block;
+    memory.base_size = GetMipExtent(0, true).GetRowPaddedBlockCount() * bytes_per_block;
   }
 
   if (mip_min_level == 0 && mip_max_level == 0) {
@@ -296,14 +297,14 @@ void TextureInfo::SetupMemoryRanges(u32 base_address, u32 mip_address) {
 
   if (!has_packed_mips) {
     for (u32 mip = std::max(1u, mip_min_level); mip < mip_max_level; mip++) {
-      memory.mip_size += GetMipExtent(mip, true).GetAllBlocks() * bytes_per_block;
+      memory.mip_size += GetMipExtent(mip, true).GetPaddedBlockCount() * bytes_per_block;
     }
-    memory.mip_size += GetMipExtent(mip_max_level, true).GetVisibleBlocks() * bytes_per_block;
+    memory.mip_size += GetMipExtent(mip_max_level, true).GetRowPaddedBlockCount() * bytes_per_block;
     return;
   }
 
-  u32 width_pow2 = rex::next_pow2(width_minus_1 + 1);
-  u32 height_pow2 = rex::next_pow2(height_minus_1 + 1);
+  u32 width_pow2 = std::bit_ceil(width_minus_1 + 1);
+  u32 height_pow2 = std::bit_ceil(height_minus_1 + 1);
 
   u32 packed_mip_base = std::max(1u, mip_min_level);
   for (u32 mip = packed_mip_base; mip < mip_max_level; mip++, packed_mip_base++) {
@@ -312,7 +313,7 @@ void TextureInfo::SetupMemoryRanges(u32 base_address, u32 mip_address) {
     if (std::min(mip_width, mip_height) <= 16) {
       break;
     }
-    memory.mip_size += GetMipExtent(mip, true).GetAllBlocks() * bytes_per_block;
+    memory.mip_size += GetMipExtent(mip, true).GetPaddedBlockCount() * bytes_per_block;
   }
 }
 

@@ -91,9 +91,9 @@ struct Source {
  * Encodes an ALU instruction with standard swizzles. With no scalar operation the scalar opcode is
  * retain_prev with an empty mask, as the compiler emits it.
  */
-inline Instruction Alu(ucode::AluVectorOpcode vector_opcode, u32 dest, bool is_export,
+inline Instruction ALU(ucode::ALUVectorOpcode vector_opcode, u32 dest, bool is_export,
                        u32 vector_mask, Source src1, Source src2, Source src3,
-                       ucode::AluScalarOpcode scalar_opcode = ucode::AluScalarOpcode::kRetainPrev,
+                       ucode::ALUScalarOpcode scalar_opcode = ucode::ALUScalarOpcode::kRetainPrev,
                        u32 scalar_dest = 0, u32 scalar_mask = 0) {
   Instruction instruction{};
   instruction.words[0] = dest | (scalar_dest << 8) | (u32{is_export} << 15) | (vector_mask << 16) |
@@ -106,7 +106,7 @@ inline Instruction Alu(ucode::AluVectorOpcode vector_opcode, u32 dest, bool is_e
 
 /** Exports a temporary register through max with itself. */
 inline Instruction Export(u32 export_register, u32 temp) {
-  return Alu(ucode::AluVectorOpcode::kMax, export_register, true, 0b1111, {temp, true},
+  return ALU(ucode::ALUVectorOpcode::kMax, export_register, true, 0b1111, {temp, true},
              {temp, true}, {0, true});
 }
 
@@ -115,10 +115,10 @@ inline Instruction Export(u32 export_register, u32 temp) {
  * previous result, an input register and a float constant, and every third co-issues a scalar
  * operation into W.
  */
-inline void AppendAluChain(std::vector<Instruction>& instructions, u32 count, u32 first_input,
+inline void AppendALUChain(std::vector<Instruction>& instructions, u32 count, u32 first_input,
                            u32 input_count, u32 first_temp) {
-  using Vector = ucode::AluVectorOpcode;
-  using Scalar = ucode::AluScalarOpcode;
+  using Vector = ucode::ALUVectorOpcode;
+  using Scalar = ucode::ALUScalarOpcode;
   static constexpr Vector kVectorOps[] = {Vector::kMad, Vector::kMul, Vector::kAdd, Vector::kDp4,
                                           Vector::kMax, Vector::kMad, Vector::kMul, Vector::kDp3};
   static constexpr Scalar kScalarOps[] = {Scalar::kRcp, Scalar::kRsq, Scalar::kExp, Scalar::kSqrt};
@@ -132,10 +132,10 @@ inline void AppendAluChain(std::vector<Instruction>& instructions, u32 count, u3
     const bool second_is_temp = vector_opcode == Vector::kAdd || vector_opcode == Vector::kMax;
     const Source second = second_is_temp ? input : constant;
     if (i % 3 == 2) {
-      instructions.push_back(Alu(vector_opcode, dest, false, 0b0111, previous, second, input,
+      instructions.push_back(ALU(vector_opcode, dest, false, 0b0111, previous, second, input,
                                  kScalarOps[(i / 3) % std::size(kScalarOps)], dest, 0b1000));
     } else {
-      instructions.push_back(Alu(vector_opcode, dest, false, 0b1111, previous, second, input));
+      instructions.push_back(ALU(vector_opcode, dest, false, 0b1111, previous, second, input));
     }
   }
 }
@@ -190,7 +190,7 @@ inline std::vector<rex::u32> BuildVertexUcode(rex::u32 alu_count, rex::u32 inter
   constexpr rex::u32 kFirstTemp = 2;
   std::vector<detail::Instruction> instructions;
   instructions.push_back(detail::VertexFetchPosition(kPosition, 0));
-  detail::AppendAluChain(instructions, alu_count, kPosition, 1, kFirstTemp);
+  detail::AppendALUChain(instructions, alu_count, kPosition, 1, kFirstTemp);
   const rex::u32 last = alu_count ? kFirstTemp + (alu_count - 1) % 8 : kPosition;
   instructions.push_back(
       detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kVSPosition), last));
@@ -214,7 +214,7 @@ inline std::vector<rex::u32> BuildPixelUcode(rex::u32 tfetch_count, rex::u32 alu
   for (rex::u32 i = 0; i < tfetch_count; ++i) {
     instructions.push_back(detail::TextureFetch2D(1 + i, 0, i));
   }
-  detail::AppendAluChain(instructions, alu_count, 0, 1 + tfetch_count, kFirstTemp);
+  detail::AppendALUChain(instructions, alu_count, 0, 1 + tfetch_count, kFirstTemp);
   const rex::u32 last = alu_count ? kFirstTemp + (alu_count - 1) % 8 : 0;
   instructions.push_back(
       detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), last));
@@ -294,7 +294,7 @@ inline std::vector<rex::u32> BuildLoopPixelUcode() {
   detail::WriteExec(ucode, 3, true, 4, 1, 0b00);
   const detail::Instruction instructions[] = {
       detail::TextureFetch2D(1, 0, 0),
-      detail::Alu(rex::xenos::ucode::AluVectorOpcode::kAdd, 2, false, 0b1111, {2, true}, {1, true},
+      detail::ALU(rex::xenos::ucode::ALUVectorOpcode::kAdd, 2, false, 0b1111, {2, true}, {1, true},
                   {0, true}),
       detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 2),
   };
@@ -323,10 +323,10 @@ inline std::vector<rex::u32> BuildCallPixelUcode() {
   detail::WriteExec(ucode, 3, false, 5, 1, 0b00);
   detail::WriteControlFlow(ucode, 4, 0, kReturn << 12);
   const detail::Instruction instructions[] = {
-      detail::Alu(rex::xenos::ucode::AluVectorOpcode::kAdd, 1, false, 0b1111, {0, true}, {0, true},
+      detail::ALU(rex::xenos::ucode::ALUVectorOpcode::kAdd, 1, false, 0b1111, {0, true}, {0, true},
                   {0, true}),
       detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1),
-      detail::Alu(rex::xenos::ucode::AluVectorOpcode::kAdd, 1, false, 0b1111, {1, true}, {1, true},
+      detail::ALU(rex::xenos::ucode::ALUVectorOpcode::kAdd, 1, false, 0b1111, {1, true}, {1, true},
                   {0, true}),
   };
   for (size_t i = 0; i < std::size(instructions); ++i) {
@@ -356,9 +356,9 @@ inline std::vector<rex::u32> BuildMemExportVertexUcode(SecondMemExportStream sec
   namespace detail = ucode_corpus_detail;
   using rex::u32;
   using Opcode = rex::xenos::ucode::ControlFlowOpcode;
-  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  using Vector = rex::xenos::ucode::ALUVectorOpcode;
   using Export = rex::xenos::ucode::ExportRegister;
-  using Scalar = rex::xenos::ucode::AluScalarOpcode;
+  using Scalar = rex::xenos::ucode::ALUScalarOpcode;
   constexpr u32 kAlloc = std::to_underlying(Opcode::kAlloc) << 12;
   constexpr u32 kAllocPosition = 1 << 9;
   constexpr u32 kAllocMemory = 3 << 9;
@@ -374,19 +374,19 @@ inline std::vector<rex::u32> BuildMemExportVertexUcode(SecondMemExportStream sec
   detail::WriteControlFlow(ucode, 4, 0, kAllocPosition | kAlloc);
   detail::WriteExec(ucode, 5, true, kFirst + 4, 1, 0);
   detail::Instruction second_ea =
-      detail::Alu(Vector::kMad, kEA, true, 0b1111, {0, true}, {0, false}, {6, false});
+      detail::ALU(Vector::kMad, kEA, true, 0b1111, {0, true}, {0, false}, {6, false});
   switch (second) {
     case SecondMemExportStream::kTemp:
-      second_ea = detail::Alu(Vector::kMad, kEA, true, 0b1111, {0, true}, {0, false}, {2, true});
+      second_ea = detail::ALU(Vector::kMad, kEA, true, 0b1111, {0, true}, {0, false}, {2, true});
       break;
     case SecondMemExportStream::kTempMultiplier:
-      second_ea = detail::Alu(Vector::kMad, kEA, true, 0b1111, {0, true}, {3, true}, {6, false});
+      second_ea = detail::ALU(Vector::kMad, kEA, true, 0b1111, {0, true}, {3, true}, {6, false});
       break;
     case SecondMemExportStream::kVectorXYZ:
-      second_ea = detail::Alu(Vector::kMad, kEA, true, 0b0111, {0, true}, {0, false}, {6, false});
+      second_ea = detail::ALU(Vector::kMad, kEA, true, 0b0111, {0, true}, {0, false}, {6, false});
       break;
     case SecondMemExportStream::kScalarW:
-      second_ea = detail::Alu(Vector::kMad, kEA, true, 0b0111, {0, true}, {0, false}, {6, false},
+      second_ea = detail::ALU(Vector::kMad, kEA, true, 0b0111, {0, true}, {0, false}, {6, false},
                               Scalar::kRetainPrev, 0, 0b1000);
       break;
     default:
@@ -397,7 +397,7 @@ inline std::vector<rex::u32> BuildMemExportVertexUcode(SecondMemExportStream sec
     second_ea.words[1] |= (u32{1} << 30) | (u32{1} << 29);
   }
   const detail::Instruction instructions[] = {
-      detail::Alu(Vector::kMad, kEA, true, 0b1111, {0, true}, {0, false}, {5, false}),
+      detail::ALU(Vector::kMad, kEA, true, 0b1111, {0, true}, {0, false}, {5, false}),
       detail::Export(kEM0, 1),
       second_ea,
       detail::Export(kEM0, 1),
@@ -418,7 +418,7 @@ inline std::vector<rex::u32> BuildMemExportTwoElementVertexUcode() {
   namespace detail = ucode_corpus_detail;
   using rex::u32;
   using Opcode = rex::xenos::ucode::ControlFlowOpcode;
-  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  using Vector = rex::xenos::ucode::ALUVectorOpcode;
   using Export = rex::xenos::ucode::ExportRegister;
   constexpr u32 kAlloc = std::to_underlying(Opcode::kAlloc) << 12;
   constexpr u32 kAllocPosition = 1 << 9;
@@ -431,7 +431,7 @@ inline std::vector<rex::u32> BuildMemExportTwoElementVertexUcode() {
   detail::WriteControlFlow(ucode, 2, 0, kAllocPosition | kAlloc);
   detail::WriteExec(ucode, 3, true, kFirst + 3, 1, 0);
   const detail::Instruction instructions[] = {
-      detail::Alu(Vector::kMad, std::to_underlying(Export::kExportAddress), true, 0b1111, {0, true},
+      detail::ALU(Vector::kMad, std::to_underlying(Export::kExportAddress), true, 0b1111, {0, true},
                   {0, false}, {5, false}),
       detail::Export(std::to_underlying(Export::kExportData0), 1),
       detail::Export(std::to_underlying(Export::kExportData1), 2),

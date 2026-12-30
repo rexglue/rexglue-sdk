@@ -38,7 +38,7 @@ class XenosSettings : public SettingOwner {
               "adds GPU and CPU sync cost");
   REX_SETTING(i32, query_occlusion_fake_sample_count, 1000,
               "Fake sample count for occlusion queries", Range{1, 100000});
-  REX_SETTING(std::string, dump_shaders, "", "Path to dump shaders to");
+  REX_SETTING(std::string, shader_dump_path, "", "Path to dump shaders to");
   REX_SETTING(std::string, swap_post_effect, "none", "Swap post effect",
               Allowed("none", "fxaa", "fxaa_extreme"), kRequiresRestart);
   REX_SETTING(bool, store_shaders, true,
@@ -48,14 +48,14 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, execute_unclipped_draw_vs_on_cpu_for_psi_render_backend, true,
               "Execute the unclipped draw vertex shader on the CPU for the pixel shader interlock "
               "render backend");
-  REX_SETTING(i32, texture_cache_memory_limit_render_to_texture, 24,
+  REX_SETTING(i32, texture_cache_render_to_texture_limit_mb, 24,
               "Texture cache memory limit for render to texture (MB)", Range{1, 256},
               kRequiresRestart);
-  REX_SETTING(i32, texture_cache_memory_limit_soft, 384, "Soft texture cache memory limit (MB)",
+  REX_SETTING(i32, texture_cache_soft_limit_mb, 384, "Soft texture cache memory limit (MB)",
               Range{64, 4096}, kRequiresRestart);
-  REX_SETTING(i32, texture_cache_memory_limit_hard, 768, "Hard texture cache memory limit (MB)",
+  REX_SETTING(i32, texture_cache_hard_limit_mb, 768, "Hard texture cache memory limit (MB)",
               Range{128, 8192}, kRequiresRestart);
-  REX_SETTING(i32, texture_cache_memory_limit_soft_lifetime, 30,
+  REX_SETTING(i32, texture_cache_soft_limit_lifetime_seconds, 30,
               "Soft texture cache memory limit lifetime (seconds)", Range{1, 3600});
   REX_SETTING(bool, pre_mask_resolve_l2_block, true,
               "Mask scaled resolve L2 blocks to the write range before iterating");

@@ -98,7 +98,7 @@ std::vector<u32> Translate(std::span<const u32> ucode,
 }
 
 /** Translates a pixel shader of one exec_end with one ALU instruction. */
-std::vector<u32> TranslatePixelAlu(const std::array<u32, 3>& alu) {
+std::vector<u32> TranslatePixelALU(const std::array<u32, 3>& alu) {
   std::array<u32, 6> ucode{};
   ucode[0] = 1 | (1 << 12);
   ucode[1] = kExecEnd << 12;
@@ -109,7 +109,7 @@ std::vector<u32> TranslatePixelAlu(const std::array<u32, 3>& alu) {
 constexpr u32 kLoopStart = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kLoopStart);
 constexpr u32 kLoopEnd = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kLoopEnd);
 constexpr u32 kExec = std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kExec);
-constexpr u32 kMax = std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kMax);
+constexpr u32 kMax = std::to_underlying(rex::xenos::ucode::ALUVectorOpcode::kMax);
 
 /**
  * Translates a pixel shader of one loop over one ALU instruction, max r0, r0, r0: loop_start,
@@ -1027,15 +1027,15 @@ bool SelectsKillCondition(const std::vector<u32>& words) {
 
 REX_TEST_CASE("A scalar kill writes 1 when it kills and 0 when it doesn't", "[gpu]") {
   // kills_eq r1.x, r0.w
-  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kKillsEq);
+  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::ALUScalarOpcode::kKillsEq);
   CHECK(SelectsKillCondition(
-      TranslatePixelAlu({(1 << 8) | (0b0001 << 20) | (kKillsEq << 26), 0, u32{1} << 29})));
+      TranslatePixelALU({(1 << 8) | (0b0001 << 20) | (kKillsEq << 26), 0, u32{1} << 29})));
 }
 
 REX_TEST_CASE("A vector kill writes 1 when it kills and 0 when it doesn't", "[gpu]") {
   // kill_eq r1.x, r0, r1
-  constexpr u32 kKillEq = std::to_underlying(rex::xenos::ucode::AluVectorOpcode::kKillEq);
-  CHECK(SelectsKillCondition(TranslatePixelAlu(
+  constexpr u32 kKillEq = std::to_underlying(rex::xenos::ucode::ALUVectorOpcode::kKillEq);
+  CHECK(SelectsKillCondition(TranslatePixelALU(
       {1 | (0b0001 << 16), 0, (1 << 8) | (kKillEq << 24) | (u32{1} << 30) | (u32{1} << 31)})));
 }
 
@@ -1128,7 +1128,7 @@ REX_TEST_CASE("2x MSAA emulated as 4x takes guest sample 1 from host sample 3", 
 REX_TEST_CASE("A pixel that may be killed begins the interlock before its depth test", "[gpu]") {
   // Exporting depth moves the depth test after the shader, and kills_eq can kill the pixel:
   // max oDepth.x, r0, r0 + kills_eq r0.w.
-  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kKillsEq);
+  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::ALUScalarOpcode::kKillsEq);
   constexpr u32 kDepth = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSDepth);
   std::array<u32, 6> ucode{};
   ucode[0] = 1 | (1 << 12);
@@ -1142,7 +1142,7 @@ REX_TEST_CASE("The late interlock depth test takes the depth derivatives before 
               "[gpu]") {
   // Exporting memory moves the depth test after the shader, and kills_eq can kill the pixel, so the
   // test runs in the branch on a pixel not killed: max eM0, r0, r0 + kills_eq r0.w.
-  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kKillsEq);
+  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::ALUScalarOpcode::kKillsEq);
   constexpr u32 kExportData0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kExportData0);
   std::array<u32, 6> ucode{};
   ucode[0] = 1 | (1 << 12);
@@ -1424,7 +1424,7 @@ REX_TEST_CASE("FSI shaders with a baked sample count have no sample count switch
 REX_TEST_CASE("FSI shaders writing depth with a baked sample count keep a valid interlock",
               "[gpu]") {
   // The depth test after the shader: max oC0, r0, r0 then max oDepth.x, r0, r0 + kills_eq r0.w.
-  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::AluScalarOpcode::kKillsEq);
+  constexpr u32 kKillsEq = std::to_underlying(rex::xenos::ucode::ALUScalarOpcode::kKillsEq);
   constexpr u32 kDepth = std::to_underlying(rex::xenos::ucode::ExportRegister::kPSDepth);
   std::array<u32, 9> ucode{};
   ucode[0] = 1 | (2 << 12);
@@ -1977,19 +1977,19 @@ REX_TEST_CASE("The SPIR-V memexport saturates integer channels to their range", 
 REX_TEST_CASE("The SPIR-V memexport keeps the components of a written element that no mask has",
               "[gpu]") {
   namespace corpus = rex::test::ucode_corpus_detail;
-  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  using Vector = rex::xenos::ucode::ALUVectorOpcode;
   constexpr u32 kAddress = std::to_underlying(rex::xenos::ucode::ExportRegister::kExportAddress);
   constexpr u32 kData0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kExportData0);
   constexpr u32 kPosition = std::to_underlying(rex::xenos::ucode::ExportRegister::kVSPosition);
   const auto count_selects = [&](u32 second_mask) {
     const auto export_data = [&](u32 mask) {
-      return corpus::Alu(Vector::kMax, kData0, true, mask, {1, true}, {1, true}, {0, true});
+      return corpus::ALU(Vector::kMax, kData0, true, mask, {1, true}, {1, true}, {0, true});
     };
     rex::test::SPIRVTranslateOptions options;
     options.type = rex::xenos::ShaderType::kVertex;
     const std::vector<u32> words = rex::test::TranslateSPIRV(
         corpus::AssembleExecs(
-            {corpus::Alu(Vector::kMad, kAddress, true, 0b1111, {0, true}, {0, false}, {5, false}),
+            {corpus::ALU(Vector::kMad, kAddress, true, 0b1111, {0, true}, {0, false}, {5, false}),
              export_data(0b0001), export_data(second_mask), corpus::Export(kPosition, 0)}),
         options);
     CHECK(CheckPhis(words).undominated_incoming == 0);
@@ -3235,13 +3235,13 @@ namespace {
 /** sge r2, r0, r1, then max r3, r0, r1 with setp_eq of r0, written to the position or the color. */
 std::vector<u32> BuildCompareUcode(rex::xenos::ShaderType type) {
   namespace detail = rex::test::ucode_corpus_detail;
-  using rex::xenos::ucode::AluScalarOpcode;
-  using rex::xenos::ucode::AluVectorOpcode;
+  using rex::xenos::ucode::ALUScalarOpcode;
+  using rex::xenos::ucode::ALUVectorOpcode;
   using rex::xenos::ucode::ExportRegister;
   return detail::AssembleExecs({
-      detail::Alu(AluVectorOpcode::kSge, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
-      detail::Alu(AluVectorOpcode::kMax, 3, false, 0b1111, {0, true}, {1, true}, {0, true},
-                  AluScalarOpcode::kSetpEq, 4, 0b0001),
+      detail::ALU(ALUVectorOpcode::kSge, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
+      detail::ALU(ALUVectorOpcode::kMax, 3, false, 0b1111, {0, true}, {1, true}, {0, true},
+                  ALUScalarOpcode::kSetpEq, 4, 0b0001),
       detail::Export(
           std::to_underlying(type == rex::xenos::ShaderType::kPixel ? ExportRegister::kPSColor0
                                                                     : ExportRegister::kVSPosition),

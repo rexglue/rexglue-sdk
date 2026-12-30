@@ -25,6 +25,26 @@ lint:
 
 parse:
   additional_commands:
+    rexglue_configure_target:
+      pargs: 1
+      flags:
+        - NO_COPY
+      kwargs:
+        LIBRARY_FOLDER: 1
+        EXCLUDE: "*"
+        REQUIRED_MODULES: "*"
+        SUPPORTED_DRIVERS: "*"
+        ON_DEMAND_MODULES: "*"
+    rexglue_setup_target:
+      pargs: 1
+      flags:
+        - NO_COPY
+      kwargs:
+        LIBRARY_FOLDER: 1
+        EXCLUDE: "*"
+        REQUIRED_MODULES: "*"
+        SUPPORTED_DRIVERS: "*"
+        ON_DEMAND_MODULES: "*"
     rexglue_add_android_apk:
       pargs: 1
       kwargs:

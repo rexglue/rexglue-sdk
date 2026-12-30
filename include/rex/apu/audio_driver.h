@@ -21,7 +21,7 @@
 namespace rex::apu {
 
 /** The tag of audio emulation and the audio drivers. The audio provider names it "APU". */
-inline constexpr memory::Tag kAPU{4};
+inline constexpr memory::Tag kAPUMemoryTag{4};
 
 /** A submitted frame holds 6 channels one after another, 256 samples each at 48 kHz. */
 inline constexpr u32 kAudioFrameChannels = 6;
@@ -34,9 +34,10 @@ inline constexpr u32 kAudioFrameSamples = kAudioFrameChannels * kAudioChannelSam
  *
  * @param samples Interleaved 48 kHz f32 in host byte order, written in full.
  */
-using AudioFill = MoveOnlyFunction<void(std::span<f32> samples, u32 channels)>;
+using AudioFillCallback = MoveOnlyFunction<void(std::span<f32> samples, u32 channels)>;
 
-/** An audio device that pulls samples through its AudioFill. The mix thread makes the calls. */
+/** An audio device that pulls samples through its AudioFillCallback. The mix thread makes the
+ * calls. */
 REX_DECLARE_INTERFACE(IAudioDriver, 1)
 /**
  * Opens the default output device and starts it playing.
@@ -45,7 +46,7 @@ REX_DECLARE_INTERFACE(IAudioDriver, 1)
  * @param fill Called for every buffer the device needs. It stays valid until CloseDevice returns.
  * @return The channel count the device plays, 6 or 2, or an error when no device opens.
  */
-  [[nodiscard]] virtual Result<u32> OpenDevice(u32 channels, AudioFill fill) = 0;
+  [[nodiscard]] virtual Result<u32> OpenDevice(u32 channels, AudioFillCallback fill) = 0;
 
   /** Closes the device. Returns once no call to the fill is running and none starts again. */
   virtual void CloseDevice() = 0;

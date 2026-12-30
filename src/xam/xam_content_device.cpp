@@ -32,14 +32,14 @@ using namespace rex::kernel;
 constexpr u64 kOneGB = 1024ull * 1024ull * 1024ull;
 
 static const rex::xam::PlaceholderDevice kDummyHDDDeviceInfo = {
-    rex::xam::DummyDeviceID::kHDD,
+    rex::xam::PlaceholderDeviceID::kHDD,
     rex::xam::DeviceType::kHDD,
     20ull * kOneGB,
     3ull * kOneGB,
     u"Dummy HDD",
 };
 static const rex::xam::PlaceholderDevice kDummyODDDeviceInfo = {
-    rex::xam::DummyDeviceID::kODD,
+    rex::xam::PlaceholderDeviceID::kODD,
     rex::xam::DeviceType::kODD,
     7ull * kOneGB,
     0ull * kOneGB,

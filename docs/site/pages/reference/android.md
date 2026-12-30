@@ -70,7 +70,7 @@ A project build runs the tool in `host/bin`. For this reason, the package works 
 
     You do not need to change `src/main.cpp`.
 
-2. Add the APK after the line `rexglue_setup_target(foobar)`:
+2. Add the APK after the call to `rexglue_setup_target`:
 
     ```cmake
     if (ANDROID)

@@ -51,7 +51,7 @@ void GraphicsModule::Disconnect() {
   settings_->Unregister(system_->GetSettings());
   logger_->RemoveCategories(log::kGraphicsLog);
   retired_ = true;
-  ::rex::detail::ForgetAppInterfaces();
+  ::rex::detail::ResetAppInterfaces();
   settings_ = nullptr;
   logger_ = nullptr;
   modules_ = nullptr;
@@ -62,7 +62,7 @@ void GraphicsModule::Disconnect() {
 }
 
 Result<void> GraphicsModule::PreInit(IModuleManager& modules) {
-  auto loaded = LoadFirst<IGraphicsDriver>(modules, system_->GetSettings().driver);
+  auto loaded = LoadFirstModule<IGraphicsDriver>(modules, system_->GetSettings().driver);
   if (!loaded) {
     return std::unexpected(std::move(loaded.error()));
   }
@@ -100,14 +100,15 @@ void GraphicsModule::Shutdown() {
 }
 
 std::span<const InterfaceType> GraphicsModule::GetServedInterfaces() const {
-  return ::rex::detail::kInterfaceTypes<IGraphicsSystem, IGraphicsControl, IModuleEvents>;
+  return ::rex::detail::kInterfaceTypes<IGraphicsSystem, IGraphicsSystemImpl, IModuleEvents>;
 }
 
 IInterface* GraphicsModule::QueryInterface(std::string_view name, u32 version) {
   if (IInterface* found = FindModuleInterface<IModuleEvents>(*this, name, version)) {
     return found;
   }
-  return FindModuleInterface<IGraphicsSystem, IGraphicsControl>(GetOrCreateSystem(), name, version);
+  return FindModuleInterface<IGraphicsSystem, IGraphicsSystemImpl>(GetOrCreateSystem(), name,
+                                                                   version);
 }
 
 Result<void> GraphicsModule::CheckModuleUnload(const ModuleName& name) {

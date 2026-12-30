@@ -122,7 +122,7 @@ REX_API std::string utf8_canonicalize_path(const std::string_view path,
                                            char32_t separator = kUTF8PathSeparator);
 
 /** Normalizes a guest path to the lowercase key form with forward slashes and no device prefix. */
-REX_API std::string NormalizeGuestPath(std::string_view path);
+REX_API std::string MakeGuestPathKey(std::string_view path);
 
 inline std::string utf8_canonicalize_guest_path(const std::string_view path) {
   return utf8_canonicalize_path(path, kUTF8GuestPathSeparator);

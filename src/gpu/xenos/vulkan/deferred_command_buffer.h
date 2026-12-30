@@ -54,7 +54,7 @@ class DeferredCommandBuffer {
     u32 clear_value_count = render_pass_begin->clearValueCount;
     size_t clear_values_offset = 0;
     if (clear_value_count) {
-      arguments_size = rex::RoundUpPow2(arguments_size, alignof(VkClearValue));
+      arguments_size = rex::AlignUp(arguments_size, alignof(VkClearValue));
       clear_values_offset = arguments_size;
       arguments_size += sizeof(VkClearValue) * clear_value_count;
     }
@@ -76,12 +76,12 @@ class DeferredCommandBuffer {
                                const VkDescriptorSet* descriptor_sets, u32 dynamic_offset_count,
                                const u32* dynamic_offsets) {
     size_t arguments_size =
-        rex::RoundUpPow2(sizeof(ArgsVkBindDescriptorSets), alignof(VkDescriptorSet));
+        rex::AlignUp(sizeof(ArgsVkBindDescriptorSets), alignof(VkDescriptorSet));
     size_t descriptor_sets_offset = arguments_size;
     arguments_size += sizeof(VkDescriptorSet) * descriptor_set_count;
     size_t dynamic_offsets_offset = 0;
     if (dynamic_offset_count) {
-      arguments_size = rex::RoundUpPow2(arguments_size, alignof(u32));
+      arguments_size = rex::AlignUp(arguments_size, alignof(u32));
       dynamic_offsets_offset = arguments_size;
       arguments_size += sizeof(u32) * dynamic_offset_count;
     }
@@ -118,10 +118,10 @@ class DeferredCommandBuffer {
 
   void CmdVkBindVertexBuffers(u32 first_binding, u32 binding_count, const VkBuffer* buffers,
                               const VkDeviceSize* offsets) {
-    size_t arguments_size = rex::RoundUpPow2(sizeof(ArgsVkBindVertexBuffers), alignof(VkBuffer));
+    size_t arguments_size = rex::AlignUp(sizeof(ArgsVkBindVertexBuffers), alignof(VkBuffer));
     size_t buffers_offset = arguments_size;
     arguments_size =
-        rex::RoundUpPow2(arguments_size + sizeof(VkBuffer) * binding_count, alignof(VkDeviceSize));
+        rex::AlignUp(arguments_size + sizeof(VkBuffer) * binding_count, alignof(VkDeviceSize));
     size_t offsets_offset = arguments_size;
     arguments_size += sizeof(VkDeviceSize) * binding_count;
     u8* args_ptr =
@@ -137,10 +137,10 @@ class DeferredCommandBuffer {
   void CmdVkClearAttachmentsEmplace(u32 attachment_count, VkClearAttachment*& attachments_out,
                                     u32 rect_count, VkClearRect*& rects_out) {
     size_t arguments_size =
-        rex::RoundUpPow2(sizeof(ArgsVkClearAttachments), alignof(VkClearAttachment));
+        rex::AlignUp(sizeof(ArgsVkClearAttachments), alignof(VkClearAttachment));
     size_t attachments_offset = arguments_size;
-    arguments_size = rex::RoundUpPow2(arguments_size + sizeof(VkClearAttachment) * attachment_count,
-                                      alignof(VkClearRect));
+    arguments_size = rex::AlignUp(arguments_size + sizeof(VkClearAttachment) * attachment_count,
+                                  alignof(VkClearRect));
     size_t rects_offset = arguments_size;
     arguments_size += sizeof(VkClearRect) * rect_count;
     u8* args_ptr =
@@ -164,7 +164,7 @@ class DeferredCommandBuffer {
                                                        const VkClearColorValue* color,
                                                        u32 range_count) {
     const size_t header_size =
-        rex::RoundUpPow2(sizeof(ArgsVkClearColorImage), alignof(VkImageSubresourceRange));
+        rex::AlignUp(sizeof(ArgsVkClearColorImage), alignof(VkImageSubresourceRange));
     u8* args_ptr = reinterpret_cast<u8*>(WriteCommand(
         Command::kVkClearColorImage, header_size + sizeof(VkImageSubresourceRange) * range_count));
     auto& args = *reinterpret_cast<ArgsVkClearColorImage*>(args_ptr);
@@ -182,7 +182,7 @@ class DeferredCommandBuffer {
   }
 
   VkBufferCopy* CmdVkCopyBufferEmplace(VkBuffer src_buffer, VkBuffer dst_buffer, u32 region_count) {
-    const size_t header_size = rex::RoundUpPow2(sizeof(ArgsVkCopyBuffer), alignof(VkBufferCopy));
+    const size_t header_size = rex::AlignUp(sizeof(ArgsVkCopyBuffer), alignof(VkBufferCopy));
     u8* args_ptr = reinterpret_cast<u8*>(
         WriteCommand(Command::kVkCopyBuffer, header_size + sizeof(VkBufferCopy) * region_count));
     auto& args = *reinterpret_cast<ArgsVkCopyBuffer*>(args_ptr);
@@ -209,7 +209,7 @@ class DeferredCommandBuffer {
                                                    VkImageLayout dst_image_layout,
                                                    u32 region_count) {
     const size_t header_size =
-        rex::RoundUpPow2(sizeof(ArgsVkCopyBufferToImage), alignof(VkBufferImageCopy));
+        rex::AlignUp(sizeof(ArgsVkCopyBufferToImage), alignof(VkBufferImageCopy));
     u8* args_ptr = reinterpret_cast<u8*>(WriteCommand(
         Command::kVkCopyBufferToImage, header_size + sizeof(VkBufferImageCopy) * region_count));
     auto& args = *reinterpret_cast<ArgsVkCopyBufferToImage*>(args_ptr);
@@ -340,7 +340,7 @@ class DeferredCommandBuffer {
   }
 
   void CmdVkSetScissor(u32 first_scissor, u32 scissor_count, const VkRect2D* scissors) {
-    const size_t header_size = rex::RoundUpPow2(sizeof(ArgsVkSetScissor), alignof(VkRect2D));
+    const size_t header_size = rex::AlignUp(sizeof(ArgsVkSetScissor), alignof(VkRect2D));
     u8* args_ptr = reinterpret_cast<u8*>(
         WriteCommand(Command::kVkSetScissor, header_size + sizeof(VkRect2D) * scissor_count));
     auto& args = *reinterpret_cast<ArgsVkSetScissor*>(args_ptr);
@@ -371,7 +371,7 @@ class DeferredCommandBuffer {
   }
 
   void CmdVkSetViewport(u32 first_viewport, u32 viewport_count, const VkViewport* viewports) {
-    const size_t header_size = rex::RoundUpPow2(sizeof(ArgsVkSetViewport), alignof(VkViewport));
+    const size_t header_size = rex::AlignUp(sizeof(ArgsVkSetViewport), alignof(VkViewport));
     u8* args_ptr = reinterpret_cast<u8*>(
         WriteCommand(Command::kVkSetViewport, header_size + sizeof(VkViewport) * viewport_count));
     auto& args = *reinterpret_cast<ArgsVkSetViewport*>(args_ptr);

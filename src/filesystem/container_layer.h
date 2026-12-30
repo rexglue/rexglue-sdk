@@ -29,8 +29,8 @@ class ContainerLayer final : public Layer {
   explicit ContainerLayer(Container container);
 
   /** Returns the volume information, named STFS for a package and GDFX for a disc image. */
-  [[nodiscard]] VolumeStat GetVolume() const override;
-  [[nodiscard]] Result<LayerEntry> Stat(std::string_view path) override;
+  [[nodiscard]] VolumeInfo GetVolume() const override;
+  [[nodiscard]] Result<LayerEntry> GetEntry(std::string_view path) override;
   [[nodiscard]] Result<std::vector<LayerEntry>> List(std::string_view path) override;
   [[nodiscard]] Result<std::unique_ptr<NodeStream>> Open(std::string_view path,
                                                          Access access) override;

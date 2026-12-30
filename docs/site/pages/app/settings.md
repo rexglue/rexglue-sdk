@@ -18,7 +18,7 @@ vsync = false
 resolution_scale_x = 2
 
 [gpu.xenos]
-dump_shaders = "shader_dump"
+shader_dump_path = "shader_dump"
 ```
 
 You can write the full name in quotes instead, as in `"gpu.vsync" = false`. The config file does not accept arrays, dates or times as values.
@@ -68,7 +68,7 @@ The environment variable of a setting is `REX_` followed by the full name in cap
 
 Press F4 while the program runs to open the settings overlay. It lists the settings by scope and has a search field. A setting that you cannot change at that moment is disabled.
 
-To change a key binding, select **Rebind** and press the new key. The new key replaces all keys of the binding. The overlay can change key bindings only while `hid.mnk_mode` is on.
+To change a key binding, select **Rebind** and press the new key. The new key replaces all keys of the binding. The overlay can change key bindings only while `hid.keyboard_as_pad` is on.
 
 Changes last until the program exits. Select **Save to config** to write them to the config file.
 
@@ -254,7 +254,7 @@ While a game runs, `Set` writes at the runtime layer. At other times it writes a
 
 `Reset` returns a setting to its default, even if the user set the value on the command line. It returns an error when the setting is locked or its restriction prevents the change.
 
-After startup, a new value of a setting with `kRequiresRestart` waits for the next start or [reload](app-lifecycle.md#reload) of the program. Until then, `Get` returns the old value and `GetPending` returns the new one. `REX_SETTINGS().GetRestartPending()` lists the settings that wait.
+After startup, a new value of a setting with `kRequiresRestart` waits for the next start or [reload](app-lifecycle.md#reload) of the program. Until then, `Get` returns the old value and `GetPendingValue` returns the new one. `REX_SETTINGS().GetSettingsPendingRestart()` lists the settings that wait.
 
 ### SDK Settings {#settings-classes}
 
@@ -262,7 +262,7 @@ Each group of SDK settings has a class. The following table shows how to get it 
 
 | Scope | Class | Access |
 |---|---|---|
-| `app` | `rex::app::App` | Members of your class, for `name`, `root`, `log_root` and `single_instance` |
+| `app` | `rex::app::App` | Members of your class, for `name`, `root`, `log_root` and `instance_lock` |
 | `app` | `rex::PathSettings` | `REX_PATHS()`, for `config_file`, `user_root` and `cache_root` |
 | `log` | `rex::Logger` | `REX_LOGGER()` |
 | `gpu` | `rex::gpu::GraphicsSettings` | `GetGraphics().GetSettings()` |
@@ -386,13 +386,11 @@ class MixerSettings : public rex::SettingOwner {
 };
 ```
 
-The command `mixer.reset` runs the function. The function receives the text after the name of the command and returns a `rex::Result<void>`. The console shows the message of an error. To run a command from code, call `REX_SETTINGS().Run`.
+The command `mixer.reset` runs the function. The function receives the text after the name of the command and returns a `rex::Result<void>`. The console shows the message of an error. To run a command from code, call `REX_SETTINGS().RunCommand`.
 
 ## Settings List
 
 The following sections list the settings of the SDK by scope. A default such as `{app.root}/logs` contains the value of another setting. The Restriction column is empty for settings that can change at any time. See [When Changes Take Effect](#restriction) for the restrictions.
-
-In a program that derives from `App`, the settings `gpu.driver`, `apu.driver` and `hid.drivers` are `none` by default, and `ui.driver` is empty. The tables list the defaults of all other programs.
 
 ### app
 
@@ -406,7 +404,7 @@ Name and folders of the program. See [Program Folders](../filesystem/filesystem.
 | `app.log_root` | `path` | `"{app.root}/logs"` | init only | Log folder. |
 | `app.user_root` | `path` | `"{app.root}/user"` | init only | Saves, content packages and profile data. |
 | `app.cache_root` | `path` | `"{app.user_root}/cache"` | init only | Shader and pipeline caches, and the folder `game_writes` that takes the writes to a package or disc image game until exit. When empty, the SDK keeps neither. |
-| `app.single_instance` | `string` | `""` | init only | A lock name. A second copy with the same name fails to start. When empty, the app takes no lock. |
+| `app.instance_lock` | `string` | `""` | init only | A lock name. A second copy with the same name fails to start. When empty, the app takes no lock. |
 
 ### clock
 
@@ -414,7 +412,7 @@ The clock that the game reads.
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `clock.no_scaling` | `bool` | `false` |  | The guest clock follows host time and ignores the guest time scale. |
+| `clock.time_scaling` | `bool` | `true` |  | The guest clock runs at the guest time scale. When `false`, it follows host time. |
 
 ### log
 
@@ -429,7 +427,7 @@ Log output. See [Logging](logging.md) for the levels and the log file.
 | `log.debugger` | `bool` | `true` | init only | Log to an attached debugger, on Windows only. |
 | `log.file` | `bool` | `true` | init only | Log to a file under `app.log_root`. |
 | `log.file_name` | `string` | `""` | init only | Name of the log file. When empty, the file has the name of the app. See [Logging](logging.md#settings). |
-| `log.folder_budget` | `i64` | `0` | init only | Bytes of old log files to keep. When 0, the logger keeps all of them. 0 to 9007199254740992. |
+| `log.max_old_log_bytes` | `i64` | `0` | init only | Bytes of old log files to keep. When 0, the logger keeps all of them. 0 to 9007199254740992. |
 | `log.pattern` | `string` | `"%^%Y-%m-%d %H:%M:%S.%e %Q %-10n %j %v%$"` | init only | Layout of each line, an spdlog pattern. `%Q` is the level letter, `%j` the thread and `%w` the frame number, the guest swaps so far, written as `f` and six digits. |
 | `log.color` | `bool` | `false` | init only | Color the terminal output. |
 
@@ -456,37 +454,37 @@ Audio output. See [Audio](../devices/audio.md).
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `apu.driver` | `string` | `"sdl3"` | requires restart | Audio module, such as `sdl3`. When the value is a list separated by commas, the program uses the first module that loads. With `none`, the program plays no sound. |
+| `apu.driver` | `string` | `""` | requires restart | Audio modules to try, as module names separated by commas, such as `rexapu-sdl3`. The program uses the first one that starts. When the value is empty, it tries the audio modules in `SUPPORTED_DRIVERS` of its [module list](../reference/cmake.md#module-list) in order. With `none`, the program plays no sound. |
 | `apu.mute` | `bool` | `false` |  | Mute the audio output. |
 | `apu.mute_unfocused` | `bool` | `false` |  | Mute while the window has no focus. |
 | `apu.gain` | `f64` | `1.0` |  | Output gain as a factor. 0.0 to 4.0. |
-| `apu.center` | `f64` | `1.0` |  | Center level on a surround device. 0.0 to 2.0. |
-| `apu.surround` | `f64` | `1.0` |  | Surround level on a surround device. 0.0 to 2.0. |
-| `apu.lfe` | `f64` | `1.0` |  | LFE level on a surround device. 0.0 to 2.0. |
+| `apu.center_gain` | `f64` | `1.0` |  | Center level on a surround device. 0.0 to 2.0. |
+| `apu.surround_gain` | `f64` | `1.0` |  | Surround level on a surround device. 0.0 to 2.0. |
+| `apu.lfe_gain` | `f64` | `1.0` |  | LFE level on a surround device. 0.0 to 2.0. |
 | `apu.force_stereo` | `bool` | `false` | init only | Open the device with 2 channels and fold the mix to stereo, even when the device offers more. |
-| `apu.peak_limit` | `f64` | `0.0` |  | Highest peak level of a stream. The program silences a stream while its peak stays above this level. When 0, the limit is off. 0.0 to 8.0. |
+| `apu.peak_mute_threshold` | `f64` | `0.0` |  | Highest peak level of a stream. The program silences a stream while its peak stays above this level. When 0, the limit is off. 0.0 to 8.0. |
 | `apu.max_queued_frames` | `u32` | `8` | locked in game | Frames one stream may queue. 4 to 64. |
 
 ### hid
 
 Gamepads, keyboard and mouse. See [Input](../devices/input.md).
 
-The `hid.keybind_` settings assign keys to the buttons and sticks of a gamepad and apply while `hid.mnk_mode` is on. Each value is a key or a key combination such as `Shift+Up`. Separate several of them with commas.
+The `hid.keybind_` settings assign keys to the buttons and sticks of a gamepad and apply while `hid.keyboard_as_pad` is on. Each value is a key or a key combination such as `Shift+Up`. Separate several of them with commas.
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `hid.drivers` | `string` | `"sdl3"` | requires restart | Input modules, as names separated by commas, such as `sdl3,xinput`. The program uses every listed module that loads. When two modules find the same gamepad, the program uses the module listed first. With `none`, the program loads no input module. |
-| `hid.shared_pads` | `bool` | `false` | init only | Every input device goes to user 0. |
+| `hid.drivers` | `string` | `""` | requires restart | Input modules to use, as module names separated by commas, such as `rexhid-sdl3`. The program uses every listed module that starts. When two modules find the same gamepad, the program uses the module listed first. When the value is empty, it uses the input modules in `SUPPORTED_DRIVERS` of its [module list](../reference/cmake.md#module-list). With `none`, the program loads no input module. |
+| `hid.all_pads_as_user_0` | `bool` | `false` | init only | Every input device goes to user 0. |
 | `hid.vibration` | `bool` | `true` |  | Allow vibration of gamepads. |
 | `hid.guide_button` | `bool` | `false` |  | Pass the guide button to the game. |
 | `hid.keep_short_presses` | `bool` | `true` |  | Keep a button press that ends before the game reads the gamepad, and report it in the next read. See [Short Presses](../devices/input.md#short-presses). |
 | `hid.background_input` | `bool` | `false` |  | Gamepads deliver input and vibrate while the window does not have focus. When off, every gamepad reads neutral and does not vibrate without focus, and its presses are discarded. The keyboard and mouse gamepad reads neutral without focus at either value. |
 | `hid.left_stick_deadzone` | `f64` | `0.0` |  | Deadzone of the left stick, as a fraction of its full travel. The program ignores movement inside it. 0.0 to 0.99. |
 | `hid.right_stick_deadzone` | `f64` | `0.0` |  | Deadzone of the right stick, as a fraction of its full travel. The program ignores movement inside it. 0.0 to 0.99. |
-| `hid.mnk_mode` | `bool` | `false` |  | Keyboard and mouse act as a gamepad. |
-| `hid.mnk_mouse` | `bool` | `false` |  | The mouse moves the right stick. |
-| `hid.mnk_sensitivity` | `f64` | `1.0` |  | Mouse to stick scale. 0.01 to 100.0. |
-| `hid.mnk_passthrough` | `bool` | `false` |  | Keys reach the game as keystrokes. |
+| `hid.keyboard_as_pad` | `bool` | `false` |  | Keyboard and mouse act as a gamepad. |
+| `hid.mouse_as_right_stick` | `bool` | `false` |  | The mouse moves the right stick. |
+| `hid.mouse_sensitivity` | `f64` | `1.0` |  | Mouse to stick scale. 0.01 to 100.0. |
+| `hid.keystroke_passthrough` | `bool` | `false` |  | Keys reach the game as keystrokes. |
 | `hid.keybind_a` | `string` | `"Semicolon,Space"` |  | A button. |
 | `hid.keybind_b` | `string` | `"Quote,Backspace"` |  | B button. |
 | `hid.keybind_x` | `string` | `"L"` |  | X button. |
@@ -515,7 +513,7 @@ The `hid.keybind_` settings assign keys to the buttons and sticks of a gamepad a
 
 ### hid.sdl
 
-The SDL3 input module, which `hid.drivers` selects with `sdl3`.
+The SDL3 input module, `rexhid-sdl3`.
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
@@ -527,7 +525,7 @@ Graphics output. See [Graphics](../devices/graphics.md).
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `gpu.driver` | `string` | `"any"` | requires restart | Graphics module, which is `xenos-d3d12`, `xenos-vulkan`, `xenos-null` or the name of a module that the program provides. When the value is a list separated by commas, the program uses the first module that loads. `any` is `xenos-d3d12,xenos-vulkan` on Windows and `xenos-vulkan` elsewhere. `xenos-null` runs the graphics commands of the game with no video output. With `none`, the program loads no graphics module. |
+| `gpu.driver` | `string` | `""` | requires restart | Graphics modules to try, as module names separated by commas, such as `rexgpu-xenos-vulkan`. The program uses the first one that starts. When the value is empty, it tries the graphics modules in `SUPPORTED_DRIVERS` of its [module list](../reference/cmake.md#module-list) in order. With `none`, it loads no graphics module. |
 | `gpu.vsync` | `bool` | `true` |  | Wait for vblank when presenting. Vulkan then presents with mailbox, else immediate, and uses FIFO only when neither is allowed and available. D3D12 waits for vblank. |
 | `gpu.frame_limit` | `f64` | `0.0` |  | Most presents per second. When 0, there is no limit. 0.0 to 1000.0. |
 | `gpu.vblank_rate` | `f64` | `0.0` |  | Guest vblank rate in Hz. When 0, it is the refresh rate of the video mode. A game that presents on vblank is capped to this rate, and the refresh rate the game reads does not change. Ignored when `gpu.vsync` is off. 0.0 to 1000.0, and a value above 0 and below 1.0 counts as 1.0. |
@@ -571,11 +569,11 @@ Some games read the images and data that the GPU produced. These settings copy t
 | `gpu.xenos.store_shaders` | `bool` | `true` |  | Cache compiled shaders on disk. |
 | `gpu.xenos.async_shader_compilation` | `bool` | `true` |  | Compile shaders and create pipelines on background threads, which reduces stutter. The draws of a pipeline are skipped until it is ready. |
 | `gpu.xenos.async_skip_incomplete_frames` | `bool` | `true` |  | Keep the previous frame on screen while a new frame has skipped draws. When false, such a frame is shown and objects can be missing from it. |
-| `gpu.xenos.dump_shaders` | `string` | `""` |  | Shader dump folder. When empty, the program dumps no shaders. |
-| `gpu.xenos.texture_cache_memory_limit_render_to_texture` | `i32` | `24` | requires restart | The texture cache memory limit for render to texture, in MB. 1 to 256. |
-| `gpu.xenos.texture_cache_memory_limit_soft` | `i32` | `384` | requires restart | The soft texture cache memory limit in MB. 64 to 4096. |
-| `gpu.xenos.texture_cache_memory_limit_hard` | `i32` | `768` | requires restart | The hard texture cache memory limit in MB. 128 to 8192. |
-| `gpu.xenos.texture_cache_memory_limit_soft_lifetime` | `i32` | `30` |  | How many seconds a texture may exceed the soft limit before it is removed. 1 to 3600. |
+| `gpu.xenos.shader_dump_path` | `string` | `""` |  | Shader dump folder. When empty, the program dumps no shaders. |
+| `gpu.xenos.texture_cache_render_to_texture_limit_mb` | `i32` | `24` | requires restart | The texture cache memory limit for render to texture, in MB. 1 to 256. |
+| `gpu.xenos.texture_cache_soft_limit_mb` | `i32` | `384` | requires restart | The soft texture cache memory limit in MB. 64 to 4096. |
+| `gpu.xenos.texture_cache_hard_limit_mb` | `i32` | `768` | requires restart | The hard texture cache memory limit in MB. 128 to 8192. |
+| `gpu.xenos.texture_cache_soft_limit_lifetime_seconds` | `i32` | `30` |  | How many seconds a texture may exceed the soft limit before it is removed. 1 to 3600. |
 | `gpu.xenos.primitive_processor_cache_min_indices` | `i32` | `0` |  | The smallest index count for which the primitive processor caches a result. 0 to 1000000. |
 
 #### Compatibility Switches
@@ -650,7 +648,7 @@ These settings are for compatibility and debugging. Leave them at the default un
 | `gpu.vulkan.tessellation_wireframe` | `bool` | `false` |  | Render tessellation as wireframe. |
 | `gpu.vulkan.force_expand_point_sprites_in_vs` | `bool` | `false` | init only | Expand point sprites in the vertex shader even when geometry shaders are available. |
 | `gpu.vulkan.force_expand_rectangle_lists_in_vs` | `bool` | `false` | init only | Expand rectangle lists in the vertex shader even when geometry shaders are available. |
-| `gpu.vulkan.render_target_path` | `string` | `""` | init only | How render targets are emulated, not a folder. `fsi` uses fragment shader interlock, and `fbo` uses framebuffer objects. When empty, or when the device does not support `fsi`, the module uses framebuffer objects. Any other value is refused. |
+| `gpu.vulkan.render_target_emulation` | `string` | `""` | init only | How render targets are emulated, not a folder. `fsi` uses fragment shader interlock, and `fbo` uses framebuffer objects. When empty, or when the device does not support `fsi`, the module uses framebuffer objects. Any other value is refused. |
 | `gpu.vulkan.sparse_shared_memory` | `bool` | `true` | requires restart | Use sparse shared memory. |
 | `gpu.vulkan.log_debug_messages` | `bool` | `true` |  | Log Vulkan debug messages. |
 | `gpu.vulkan.render_pass_clear` | `bool` | `true` |  | Clear the render pass during presentation. |
@@ -716,10 +714,10 @@ Memory and threads of the game. See [Guest Memory](../runtime/memory.md) and [Ke
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `runtime.heap_size_mb` | `u32` | `256` | locked in game | Size in MiB of the first segment of the heap that the [shims](../runtime/shims.md) allocate from. 4 to 2048. |
+| `runtime.shim_heap_segment_mb` | `u32` | `256` | locked in game | Size in MiB of the first segment of the heap that the [shims](../runtime/shims.md) allocate from. 4 to 2048. |
 | `runtime.title_memory_mb` | `u32` | `480` | locked in game | Title memory cap in MiB. When 0, there is no cap. 0 to 512. |
 | `runtime.writable_code_segments` | `bool` | `false` | locked in game | Load code and read only data as writable memory. |
-| `runtime.protect_zero` | `bool` | `true` | locked in game | Any access to the first 64 KiB of guest memory faults, which catches null pointers. |
+| `runtime.protect_null_page` | `bool` | `true` | locked in game | Any access to the first 64 KiB of guest memory faults, which catches null pointers. |
 | `runtime.protect_on_release` | `bool` | `false` | locked in game | Released memory faults on access. |
 | `runtime.scribble_heap` | `bool` | `false` | locked in game | Fill new heap memory with a pattern. |
 | `runtime.ignore_thread_priorities` | `bool` | `true` |  | Ignore the priorities that guest threads set. |
@@ -761,8 +759,8 @@ Window and video mode. The video mode is the display mode that the console repor
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `ui.driver` | `string` | `"sdl3"` | requires restart | UI module, such as `sdl3`. When the value is a list separated by commas, the program uses the first module that loads. With `none`, the program runs without a window. |
-| `ui.title` | `string` | `""` |  | Window title. When empty, the title is the program name and the build label. |
+| `ui.driver` | `string` | `""` | requires restart | UI modules to try, as module names separated by commas, such as `rexui-sdl3`. The program uses the first one that starts. When the value is empty, it tries the UI modules in `SUPPORTED_DRIVERS` of its [module list](../reference/cmake.md#module-list) in order. With `none`, the program runs without a window. |
+| `ui.window_title` | `string` | `""` |  | Window title. When empty, the title is the program name and the build label. |
 | `ui.window_width` | `i32` | `0` |  | Window width. It applies only when `ui.window_height` is above 0 too. Otherwise, the window has the size of `ui.resolution`, or of the video mode when that is empty. 0 to 16384. |
 | `ui.window_height` | `i32` | `0` |  | Window height. It applies only when `ui.window_width` is above 0 too. Otherwise, the window has the size of `ui.resolution`, or of the video mode when that is empty. 0 to 16384. |
 | `ui.fullscreen` | `bool` | `true` |  | Show the window in fullscreen. |
@@ -775,7 +773,7 @@ Window and video mode. The video mode is the display mode that the console repor
 | `ui.video_mode_width` | `i32` | `1280` | requires restart | Width of the video mode that the console reports to the game. When neither the width nor the height is set, the video mode has the size of `ui.resolution`, or of the window settings when that is empty. 640 to 4095. |
 | `ui.video_mode_height` | `i32` | `720` | requires restart | Height of the video mode that the console reports to the game. When neither the width nor the height is set, the video mode has the size of `ui.resolution`, or of the window settings when that is empty. 480 to 4095. |
 | `ui.video_mode_refresh_rate` | `f64` | `60.0` | requires restart | Refresh rate of the video mode that the console reports to the game. 24.0 to 240.0. |
-| `ui.cursor_timeout` | `f64` | `0.0` |  | Seconds before an idle cursor hides. When 0, the cursor never hides. 0.0 to 3600.0. |
+| `ui.cursor_hide_delay` | `f64` | `0.0` |  | Seconds before an idle cursor hides. When 0, the cursor never hides. 0.0 to 3600.0. |
 
 ### ui.bind
 
@@ -790,7 +788,7 @@ Keys that open and close the overlays. Each value is a key or a key combination 
 
 ### ui.sdl
 
-The SDL3 UI module, which `ui.driver` selects with `sdl3`.
+The SDL3 UI module, `rexui-sdl3`.
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
@@ -839,15 +837,15 @@ Rename the keys in your config file to remove the warnings. **Save to config** w
 | `xenos.readback_resolve` | `gpu.xenos.readback_resolve` |
 | `xenos.readback_memexport` | `gpu.xenos.readback_memexport` |
 | `xenos.query_occlusion_fake_sample_count` | `gpu.xenos.query_occlusion_fake_sample_count` |
-| `xenos.dump_shaders` | `gpu.xenos.dump_shaders` |
+| `xenos.dump_shaders` | `gpu.xenos.shader_dump_path` |
 | `xenos.swap_post_effect` | `gpu.xenos.swap_post_effect` |
 | `xenos.store_shaders` | `gpu.xenos.store_shaders` |
 | `xenos.mrt_edram_used_range_clamp_to_min` | `gpu.xenos.mrt_edram_used_range_clamp_to_min` |
 | `xenos.execute_unclipped_draw_vs_on_cpu_for_psi_render_backend` | `gpu.xenos.execute_unclipped_draw_vs_on_cpu_for_psi_render_backend` |
-| `xenos.texture_cache_memory_limit_render_to_texture` | `gpu.xenos.texture_cache_memory_limit_render_to_texture` |
-| `xenos.texture_cache_memory_limit_soft` | `gpu.xenos.texture_cache_memory_limit_soft` |
-| `xenos.texture_cache_memory_limit_hard` | `gpu.xenos.texture_cache_memory_limit_hard` |
-| `xenos.texture_cache_memory_limit_soft_lifetime` | `gpu.xenos.texture_cache_memory_limit_soft_lifetime` |
+| `xenos.texture_cache_memory_limit_render_to_texture` | `gpu.xenos.texture_cache_render_to_texture_limit_mb` |
+| `xenos.texture_cache_memory_limit_soft` | `gpu.xenos.texture_cache_soft_limit_mb` |
+| `xenos.texture_cache_memory_limit_hard` | `gpu.xenos.texture_cache_hard_limit_mb` |
+| `xenos.texture_cache_memory_limit_soft_lifetime` | `gpu.xenos.texture_cache_soft_limit_lifetime_seconds` |
 | `xenos.pre_mask_resolve_l2_block` | `gpu.xenos.pre_mask_resolve_l2_block` |
 | `xenos.force_convert_line_loops_to_strips` | `gpu.xenos.force_convert_line_loops_to_strips` |
 | `xenos.force_convert_quad_lists_to_triangle_lists` | `gpu.xenos.force_convert_quad_lists_to_triangle_lists` |
@@ -929,7 +927,7 @@ Rename the keys in your config file to remove the warnings. **Save to config** w
 | `xenos.vulkan_force_expand_rectangle_lists_in_vs` | `gpu.vulkan.force_expand_rectangle_lists_in_vs` |
 | `xenos.vulkan_force_convert_quad_lists_to_triangle_lists` | `gpu.xenos.force_convert_quad_lists_to_triangle_lists` |
 | `gpu.vulkan.force_convert_quad_lists_to_triangle_lists` | `gpu.xenos.force_convert_quad_lists_to_triangle_lists` |
-| `xenos.vulkan_render_target_path` | `gpu.vulkan.render_target_path` |
+| `xenos.vulkan_render_target_path` | `gpu.vulkan.render_target_emulation` |
 | `xenos.vulkan_sparse_shared_memory` | `gpu.vulkan.sparse_shared_memory` |
 | `hid.mappings_file` | `hid.sdl.mappings_file` |
 | `hid.sdl.background_events` | `hid.background_input` |
@@ -947,11 +945,10 @@ Rename the keys in your config file to remove the warnings. **Save to config** w
 | `runtime.kernel.license_mask` | `kernel.license_mask` |
 | `runtime.kernel.command_line` | `kernel.command_line` |
 | `profiler` | `perf.profiler` |
-| `single_instance` | `app.single_instance` |
+| `single_instance` | `app.instance_lock` |
 | `audio_maxqframes` | `apu.max_queued_frames` |
 | `audio_mute` | `apu.mute` |
 | `ffmpeg_verbose` | `runtime.ffmpeg_verbose` |
-| `clock_no_scaling` | `clock.no_scaling` |
 | `log_level` | `log.level` |
 | `log_file` | `log.file_name` |
 | `log_flush_interval` | `log.flush_interval` |
@@ -959,10 +956,10 @@ Rename the keys in your config file to remove the warnings. **Save to config** w
 | `vibration` | `hid.vibration` |
 | `left_stick_deadzone_percentage` | `hid.left_stick_deadzone` |
 | `right_stick_deadzone_percentage` | `hid.right_stick_deadzone` |
-| `mnk_mode` | `hid.mnk_mode` |
-| `mnk_mouse` | `hid.mnk_mouse` |
-| `mnk_sensitivity` | `hid.mnk_sensitivity` |
-| `mnk_passthrough` | `hid.mnk_passthrough` |
+| `mnk_mode` | `hid.keyboard_as_pad` |
+| `mnk_mouse` | `hid.mouse_as_right_stick` |
+| `mnk_sensitivity` | `hid.mouse_sensitivity` |
+| `mnk_passthrough` | `hid.keystroke_passthrough` |
 | `keybind_a` | `hid.keybind_a` |
 | `keybind_b` | `hid.keybind_b` |
 | `keybind_x` | `hid.keybind_x` |
@@ -989,7 +986,7 @@ Rename the keys in your config file to remove the warnings. **Save to config** w
 | `keybind_start` | `hid.keybind_start` |
 | `keybind_guide` | `hid.keybind_guide` |
 | `writable_code_segments` | `runtime.writable_code_segments` |
-| `protect_zero` | `runtime.protect_zero` |
+| `protect_zero` | `runtime.protect_null_page` |
 | `protect_on_release` | `runtime.protect_on_release` |
 | `scribble_heap` | `runtime.scribble_heap` |
 | `ignore_thread_priorities` | `runtime.ignore_thread_priorities` |
@@ -1010,16 +1007,17 @@ The program ignores a value under one of these names and logs a warning. The [ol
 
 | Old name | Replacement |
 |---|---|
-| `max_file_size_bytes` | `rexglue codegen` option `--max_file_size_bytes` |
-| `max_discovery_iterations` | `rexglue codegen` option `--max_discovery_iterations` |
-| `max_vtable_iterations` | `rexglue codegen` option `--max_vtable_iterations` |
-| `max_resolve_iterations` | `rexglue codegen` option `--max_resolve_iterations` |
-| `max_eh_states` | `rexglue codegen` option `--max_eh_states` |
-| `max_eh_try_blocks` | `rexglue codegen` option `--max_eh_try_blocks` |
-| `max_eh_ip_map_entries` | `rexglue codegen` option `--max_eh_ip_map_entries` |
-| `max_seh_scope_entries` | `rexglue codegen` option `--max_seh_scope_entries` |
-| `backward_scan_limit` | `rexglue codegen` option `--backward_scan_limit` |
-| `max_jump_table_entries` | `rexglue codegen` option `--max_jump_table_entries` |
+| `max_file_size_bytes` | `rexglue codegen` option `--max-file-size-bytes` |
+| `max_discovery_iterations` | `rexglue codegen` option `--max-discovery-iterations` |
+| `max_vtable_iterations` | `rexglue codegen` option `--max-vtable-iterations` |
+| `max_resolve_iterations` | `rexglue codegen` option `--max-resolve-iterations` |
+| `max_eh_states` | `rexglue codegen` option `--max-eh-states` |
+| `max_eh_try_blocks` | `rexglue codegen` option `--max-eh-try-blocks` |
+| `max_eh_ip_map_entries` | `rexglue codegen` option `--max-eh-ip-map-entries` |
+| `max_seh_scope_entries` | `rexglue codegen` option `--max-seh-scope-entries` |
+| `backward_scan_limit` | `rexglue codegen` option `--backward-scan-limit` |
+| `max_jump_table_entries` | `rexglue codegen` option `--max-jump-table-entries` |
+| `clock_no_scaling` | `clock.time_scaling`, with the opposite value |
 | `license_mask` | `kernel.license_mask` |
 | `user_country` | `kernel.user_country` |
 | `user_language` | `kernel.user_language` |

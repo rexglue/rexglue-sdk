@@ -525,7 +525,7 @@ SettingEntry SettingBase::GetEntry() const {
   return ReadEntry();
 }
 
-Result<void> SettingBase::Check(std::string_view text) const {
+Result<void> SettingBase::ValidateText(std::string_view text) const {
   const auto fail = [&](std::string_view why) {
     return Err(ErrorCategory::kConfig, std::format("{}: '{}' {}", state_->name, text, why));
   };
@@ -690,7 +690,7 @@ void SettingBase::UnlinkWatch(const detail::SettingWatch* watch) {
 Result<void> SettingBase::SetText(SettingLayer layer, std::string_view text) {
   REX_TRY_VOID(CheckSettingWrite(state_->name));
   REX_TRY_VOID(Admit(layer, CommitKind::kWrite));
-  REX_TRY_VOID(Check(text));
+  REX_TRY_VOID(ValidateText(text));
   return Commit(layer, text, CommitKind::kWrite);
 }
 

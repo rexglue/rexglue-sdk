@@ -90,7 +90,7 @@ class LogReport final : public rex::log::ILogSink {
 
   void Write(const rex::log::Message& message) override {
     std::string line;
-    line += rex::log::LevelLetter(message.level);
+    line += rex::log::GetLevelLetter(message.level);
     line += ' ';
     line += message.category;
     line += ' ';

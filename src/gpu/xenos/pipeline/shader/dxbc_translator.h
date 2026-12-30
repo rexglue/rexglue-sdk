@@ -1208,10 +1208,10 @@ class DXBCShaderTranslator : public ShaderTranslator {
    * done.
    *
    * @param operand Translator source operand to convert.
-   * @param needed_components Mask of components the caller reads.
+   * @param required_components Mask of components the caller reads.
    * @param temp_pushed_out Set when a system temporary was allocated.
    */
-  dxbc::Src LoadOperand(const InstructionOperand& operand, u32 needed_components,
+  dxbc::Src LoadOperand(const InstructionOperand& operand, u32 required_components,
                         bool& temp_pushed_out);
   /** Writes a0 or aL plus offset to system_temp_relative_index_.x. */
   void LoadRelativeIndex(InstructionStorageAddressingMode addressing_mode, u32 offset);
@@ -1293,7 +1293,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void KillPixel(bool condition, const dxbc::Src& condition_src,
                  u8 memexport_em_potentially_written_before);
 
-  void ProcessVectorAluOperation(const ParsedALUInstruction& instr,
+  void ProcessVectorALUOperation(const ParsedALUInstruction& instr,
                                  u8 memexport_em_potentially_written_before, u32& result_swizzle,
                                  bool& predicate_written);
   /**
@@ -1325,7 +1325,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
    * temps of the emitter. An immediate is returned unchanged.
    */
   dxbc::Src ALUFlushCompareOperand(ALUCodeEmitter& emitter, const dxbc::Src& operand);
-  void ProcessScalarAluOperation(const ParsedALUInstruction& instr,
+  void ProcessScalarALUOperation(const ParsedALUInstruction& instr,
                                  u8 memexport_em_potentially_written_before,
                                  bool& predicate_written);
 

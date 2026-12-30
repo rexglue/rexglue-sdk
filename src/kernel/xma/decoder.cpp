@@ -72,8 +72,8 @@ X_STATUS XMADecoder::Setup() {
   rex::ppc::AttachMMIO(rex::ppc::MMIOBlock::kAPU,
                        {this, MMIOReadRegisterThunk, MMIOWriteRegisterThunk});
 
-  context_data_first_ptr_ = GetAddressSpace()->SystemHeapAlloc(
-      sizeof(XMA_CONTEXT_DATA) * kContextCount, 256, kernel::kSystemHeapPhysical);
+  context_data_first_ptr_ = GetAddressSpace()->Alloc(sizeof(XMA_CONTEXT_DATA) * kContextCount, 256,
+                                                     kernel::kSystemHeapPhysical);
   context_data_last_ptr_ = context_data_first_ptr_ + (sizeof(XMA_CONTEXT_DATA) * kContextCount - 1);
   register_file_[XMARegister::kContextArrayAddress] =
       GetAddressSpace()->GetPhysicalAddress(context_data_first_ptr_);
@@ -91,7 +91,7 @@ X_STATUS XMADecoder::Setup() {
   work_event_ = rex::platform::Event::CreateAutoResetEvent(false);
   REX_ASSERT(work_event_ != nullptr);
   worker_exited_ = rex::platform::Event::CreateManualResetEvent(false);
-  worker_ = rex::platform::Spawn("XMA Decoder", [this](const std::stop_token& stop) {
+  worker_ = rex::platform::StartHostThread("XMA Decoder", [this](const std::stop_token& stop) {
     WorkerThreadMain(stop);
     worker_exited_->Set();
   });
@@ -143,7 +143,7 @@ void XMADecoder::Shutdown() {
   worker_.join();
 
   if (context_data_first_ptr_) {
-    GetAddressSpace()->SystemHeapFree(context_data_first_ptr_);
+    GetAddressSpace()->Free(context_data_first_ptr_);
   }
 
   context_data_first_ptr_ = 0;

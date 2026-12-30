@@ -48,7 +48,7 @@ namespace rex::codegen {
 
 namespace {
 
-[[maybe_unused]] const bool kTagNamed = (memory::SetTagName(kCodegen, "Codegen"), true);
+[[maybe_unused]] const bool kTagNamed = (memory::SetTagName(kCodegenMemoryTag, "Codegen"), true);
 
 /** Revision of the emitted code, part of the module fingerprint. */
 constexpr u32 kEmitterRevision = 12;
@@ -206,7 +206,7 @@ Result<std::pair<u32, u32>> ReadImageRange(
  */
 Result<std::vector<u8>> ReadGuestFile(rex::filesystem::IFileSystem& file_system,
                                       const std::string& path, u64 offset, size_t length) {
-  REX_TRY(rex::filesystem::Opened opened,
+  REX_TRY(rex::filesystem::OpenResult opened,
           file_system.Open(path, {.disposition = rex::filesystem::Disposition::kOpen,
                                   .access = rex::filesystem::Access::kReadAccess}));
   std::vector<u8> bytes(length);
@@ -506,7 +506,7 @@ Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
   for (const auto& view : dll_views) {
     image_ranges.emplace_back(view.GetBaseAddress(), view.GetImageSize());
   }
-  rex::filesystem::IFileSystemFactory* files = REX_FILESYSTEM();
+  rex::filesystem::IFileSystemFactory* files = REX_FILESYSTEM_FACTORY();
   if (!files) {
     return Err<void>(ErrorCategory::kModule, "the file system module is not running");
   }

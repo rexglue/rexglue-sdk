@@ -11,9 +11,9 @@ XAMBodyRegistrar* g_last = nullptr;
 
 }  // namespace
 
-std::span<const XAMBody> XAMExports::GetBodies() const {
-  static const std::vector<XAMBody> kBodies = [] {
-    std::vector<XAMBody> collected;
+std::span<const XAMExport> XAMExports::GetExports() const {
+  static const std::vector<XAMExport> kBodies = [] {
+    std::vector<XAMExport> collected;
     for (const XAMBodyRegistrar* registrar = g_first; registrar; registrar = registrar->next_) {
       collected.push_back(registrar->body_);
     }

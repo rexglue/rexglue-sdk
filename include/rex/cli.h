@@ -89,7 +89,7 @@ class REX_API CLIArgList {
 
 /** What a tool action uses beyond the system modules. */
 enum class CLIToolOption : u8 {
-  kInstanceLock, /**< Takes the app.single_instance lock, as a game run does. */
+  kInstanceLock, /**< Takes the app.instance_lock lock, as a game run does. */
   kLogFile,      /**< Opens the log file under app.log_root, as a game run does. */
   kCount,
 };
@@ -105,7 +105,7 @@ struct CLIAction {
   EnumSet<CLIToolOption> tool_options = {};
 };
 
-struct CLIActionHit {
+struct CLIActionMatch {
   CLIAction action;
   CLIOption option;
 };

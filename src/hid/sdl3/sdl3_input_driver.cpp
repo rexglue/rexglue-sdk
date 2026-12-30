@@ -413,7 +413,7 @@ void SDL3InputDriver::State::Pump() const {
 SDL3InputDriver::SDL3InputDriver() : SettingOwner("hid.sdl") {}
 
 Result<void> SDL3InputDriver::Connect(IInterfaceFactory& factory) {
-  rex::memory::SetTagName(rex::hid::kHID, "HID");
+  rex::memory::SetTagName(rex::hid::kHIDMemoryTag, "HID");
   auto* settings = factory.Get<ISettingsRegistry>();
   REX_TRY_VOID(settings->Register(*this));
   settings_ = settings;

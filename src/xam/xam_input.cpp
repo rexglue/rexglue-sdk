@@ -122,7 +122,7 @@ u32 XamInputGetState_entry(u32 user_index, u32 flags, GuestPtrT<X_INPUT_STATE> i
     return kernel::X_ERROR_DEVICE_NOT_CONNECTED;
   }
   auto result =
-      input_state ? input->GetState(actual_user_index) : input->PeekState(actual_user_index);
+      input_state ? input->ReadPadState(actual_user_index) : input->PeekPadState(actual_user_index);
   if (!result) {
     return ToInputResult(result.error());
   }

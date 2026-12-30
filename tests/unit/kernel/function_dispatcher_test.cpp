@@ -184,9 +184,9 @@ REX_TEST_CASE("ExecuteTrap restores the interrupted register state", "[kernel][d
   REQUIRE(dispatcher.SetFunction(kAddr, &ScribbleFn));
 
   constexpr u32 kStackSize = 0x10000u;
-  const u32 stack = memory.SystemHeapAlloc(kStackSize);
+  const u32 stack = memory.Alloc(kStackSize);
   REQUIRE(stack != 0);
-  const u32 pcr = memory.SystemHeapAlloc(0x100);
+  const u32 pcr = memory.Alloc(0x100);
   *memory.TranslateVirtual<rex::be_u32*>(pcr + 0x74) = stack;
   rex::kernel::ThreadState thread_state(1, stack + kStackSize, pcr, &memory, nullptr);
   auto* ctx = thread_state.GetContext();
@@ -212,8 +212,8 @@ REX_TEST_CASE("ExecuteTrap restores the interrupted register state", "[kernel][d
   CHECK(ctx->f14.f64 == 2.5);
   CHECK(ctx->v14.u32[0] == 0x5555);
   CHECK(ctx->r1.u64 == saved_r1);
-  memory.SystemHeapFree(pcr);
-  memory.SystemHeapFree(stack);
+  memory.Free(pcr);
+  memory.Free(stack);
 }
 
 REX_TEST_CASE("nonvolatile save area round trips cr2-cr5 and fpscr", "[kernel][context]") {

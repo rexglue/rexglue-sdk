@@ -445,7 +445,7 @@ bool VulkanCommandProcessor::SetupContext() {
   // 16384 is the minimum maxUniformBufferRange and exceeds any single uniform buffer needed.
   uniform_buffer_pool_ = std::make_unique<gpu::vulkan::VulkanUploadBufferPool>(
       vulkan_device, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-      rex::RoundUpPow2(
+      rex::AlignUp(
           std::max(gpu::GraphicsUploadBufferPool::kDefaultPageSize, static_cast<size_t>(16384)),
           static_cast<size_t>(device_properties.minUniformBufferOffsetAlignment)));
 
@@ -1738,10 +1738,10 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
   u32 frontbuffer_width_scaled, frontbuffer_height_scaled;
   u32 frontbuffer_width_unscaled = 0, frontbuffer_height_unscaled = 0;
   xenos::TextureFormat frontbuffer_format;
-  bool swap_source_needs_rb_swap = false;
+  bool swap_source_requires_rb_swap = false;
   VkImageView swap_texture_view = texture_cache_->RequestSwapTexture(
       frontbuffer_width_scaled, frontbuffer_height_scaled, frontbuffer_format,
-      &frontbuffer_width_unscaled, &frontbuffer_height_unscaled, &swap_source_needs_rb_swap);
+      &frontbuffer_width_unscaled, &frontbuffer_height_unscaled, &swap_source_requires_rb_swap);
   if (swap_texture_view == VK_NULL_HANDLE) {
     REXGPU_ERROR("XELOG_GPU PRESENT: swap_texture_view=NULL");
     return;
@@ -1804,7 +1804,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
       guest_output_width, guest_output_height, frame.display_width, frame.display_height,
       [this, guest_output_width, guest_output_height, use_pwl_gamma_ramp = frame.pwl_gamma_ramp,
        swap_texture_view, swap_post_effect,
-       swap_source_needs_rb_swap](gpu::Presenter::GuestOutputRefreshContext& context) -> bool {
+       swap_source_requires_rb_swap](gpu::Presenter::GuestOutputRefreshContext& context) -> bool {
         // Opens a submission when the swap is the only command in the frame.
         if (!BeginSubmission(true)) {
           return false;
@@ -1823,7 +1823,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
                         swap_post_effect == SwapPostEffect::kFXAAExtreme;
 
         bool swap_source_requires_compute_rb_swap =
-            !vulkan_device->GetProperties().imageViewFormatSwizzle && swap_source_needs_rb_swap;
+            !vulkan_device->GetProperties().imageViewFormatSwizzle && swap_source_requires_rb_swap;
         auto select_swap_apply_gamma_compute_pipeline = [&](bool use_pwl,
                                                             bool use_fxaa_luma) -> VkPipeline {
           if (use_pwl) {
@@ -2237,7 +2237,8 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
           VkPipeline swap_apply_gamma_pipeline = use_pwl_gamma_ramp
                                                      ? swap_apply_gamma_pwl_pipeline_
                                                      : swap_apply_gamma_256_entry_table_pipeline_;
-          if (!vulkan_device->GetProperties().imageViewFormatSwizzle && swap_source_needs_rb_swap) {
+          if (!vulkan_device->GetProperties().imageViewFormatSwizzle &&
+              swap_source_requires_rb_swap) {
             VkPipeline swap_apply_gamma_rb_swap_pipeline =
                 use_pwl_gamma_ramp ? swap_apply_gamma_pwl_rb_swap_pipeline_
                                    : swap_apply_gamma_256_entry_table_rb_swap_pipeline_;
@@ -2809,7 +2810,7 @@ VulkanCommandProcessor::ScratchBufferAcquisition VulkanCommandProcessor::Acquire
                                     initial_access_mask);
   }
 
-  size = rex::RoundUpPow2(size, kScratchBufferSizeIncrement);
+  size = rex::AlignUp(size, kScratchBufferSizeIncrement);
 
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
 
@@ -2862,18 +2863,18 @@ void VulkanCommandProcessor::BindExternalGraphicsPipeline(VkPipeline pipeline,
                                                           bool keep_dynamic_blend_constants,
                                                           bool keep_dynamic_stencil_mask_ref) {
   if (!keep_dynamic_depth_bias) {
-    dynamic_depth_bias_update_needed_ = true;
+    dynamic_depth_bias_update_required_ = true;
   }
   if (!keep_dynamic_blend_constants) {
-    dynamic_blend_constants_update_needed_ = true;
+    dynamic_blend_constants_update_required_ = true;
   }
   if (!keep_dynamic_stencil_mask_ref) {
-    dynamic_stencil_compare_mask_front_update_needed_ = true;
-    dynamic_stencil_compare_mask_back_update_needed_ = true;
-    dynamic_stencil_write_mask_front_update_needed_ = true;
-    dynamic_stencil_write_mask_back_update_needed_ = true;
-    dynamic_stencil_reference_front_update_needed_ = true;
-    dynamic_stencil_reference_back_update_needed_ = true;
+    dynamic_stencil_compare_mask_front_update_required_ = true;
+    dynamic_stencil_compare_mask_back_update_required_ = true;
+    dynamic_stencil_write_mask_front_update_required_ = true;
+    dynamic_stencil_write_mask_back_update_required_ = true;
+    dynamic_stencil_reference_front_update_required_ = true;
+    dynamic_stencil_reference_back_update_required_ = true;
   }
   if (current_external_graphics_pipeline_ == pipeline) {
     return;
@@ -2893,32 +2894,32 @@ void VulkanCommandProcessor::BindExternalComputePipeline(VkPipeline pipeline) {
 }
 
 void VulkanCommandProcessor::SetViewport(const VkViewport& viewport) {
-  if (!dynamic_viewport_update_needed_) {
-    dynamic_viewport_update_needed_ |= dynamic_viewport_.x != viewport.x;
-    dynamic_viewport_update_needed_ |= dynamic_viewport_.y != viewport.y;
-    dynamic_viewport_update_needed_ |= dynamic_viewport_.width != viewport.width;
-    dynamic_viewport_update_needed_ |= dynamic_viewport_.height != viewport.height;
-    dynamic_viewport_update_needed_ |= dynamic_viewport_.minDepth != viewport.minDepth;
-    dynamic_viewport_update_needed_ |= dynamic_viewport_.maxDepth != viewport.maxDepth;
+  if (!dynamic_viewport_update_required_) {
+    dynamic_viewport_update_required_ |= dynamic_viewport_.x != viewport.x;
+    dynamic_viewport_update_required_ |= dynamic_viewport_.y != viewport.y;
+    dynamic_viewport_update_required_ |= dynamic_viewport_.width != viewport.width;
+    dynamic_viewport_update_required_ |= dynamic_viewport_.height != viewport.height;
+    dynamic_viewport_update_required_ |= dynamic_viewport_.minDepth != viewport.minDepth;
+    dynamic_viewport_update_required_ |= dynamic_viewport_.maxDepth != viewport.maxDepth;
   }
-  if (dynamic_viewport_update_needed_) {
+  if (dynamic_viewport_update_required_) {
     dynamic_viewport_ = viewport;
     deferred_command_buffer_.CmdVkSetViewport(0, 1, &dynamic_viewport_);
-    dynamic_viewport_update_needed_ = false;
+    dynamic_viewport_update_required_ = false;
   }
 }
 
 void VulkanCommandProcessor::SetScissor(const VkRect2D& scissor) {
-  if (!dynamic_scissor_update_needed_) {
-    dynamic_scissor_update_needed_ |= dynamic_scissor_.offset.x != scissor.offset.x;
-    dynamic_scissor_update_needed_ |= dynamic_scissor_.offset.y != scissor.offset.y;
-    dynamic_scissor_update_needed_ |= dynamic_scissor_.extent.width != scissor.extent.width;
-    dynamic_scissor_update_needed_ |= dynamic_scissor_.extent.height != scissor.extent.height;
+  if (!dynamic_scissor_update_required_) {
+    dynamic_scissor_update_required_ |= dynamic_scissor_.offset.x != scissor.offset.x;
+    dynamic_scissor_update_required_ |= dynamic_scissor_.offset.y != scissor.offset.y;
+    dynamic_scissor_update_required_ |= dynamic_scissor_.extent.width != scissor.extent.width;
+    dynamic_scissor_update_required_ |= dynamic_scissor_.extent.height != scissor.extent.height;
   }
-  if (dynamic_scissor_update_needed_) {
+  if (dynamic_scissor_update_required_) {
     dynamic_scissor_ = scissor;
     deferred_command_buffer_.CmdVkSetScissor(0, 1, &dynamic_scissor_);
-    dynamic_scissor_update_needed_ = false;
+    dynamic_scissor_update_required_ = false;
   }
 }
 
@@ -2990,7 +2991,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       pixel_shader = static_cast<VulkanShader*>(GetActivePixelShader());
       if (pixel_shader) {
         pipeline_cache_->AnalyzeShaderUCode(*pixel_shader);
-        if (!draw_state::IsPixelShaderNeededWithRasterization(*pixel_shader, regs)) {
+        if (!draw_state::IsPixelShaderRequiredWithRasterization(*pixel_shader, regs)) {
           pixel_shader = nullptr;
         }
       }
@@ -3339,7 +3340,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
         static_cast<VkDeviceSize>(primitive_processing_result.host_draw_vertex_count) *
         (primitive_processing_result.host_index_format == xenos::IndexFormat::kInt16 ? sizeof(u16)
                                                                                      : sizeof(u32));
-    if (draw_state::IsMemExportIndexSnapshotNeeded(
+    if (draw_state::IsMemExportIndexSnapshotRequired(
             primitive_processing_result.guest_index_base, static_cast<u32>(guest_dma_index_size),
             memexport_whole_memory, memexport_ranges_, SharedMemory::kBufferSize)) {
       REX_PERF_INC("memexport_index_snapshots");
@@ -3974,7 +3975,7 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
 
 void VulkanCommandProcessor::OrderReadbackSlotWrite(const ReadbackBuffer& readback, u32 index) {
   // Submissions imply no memory dependency, so an earlier copy into the slot needs a WAW barrier.
-  if (!readback::SlotWriteNeedsOrdering(readback.submission_written[index])) {
+  if (!readback::SlotWriteRequiresOrdering(readback.submission_written[index])) {
     return;
   }
   PushBufferMemoryBarrier(readback.buffers[index], 0, VK_WHOLE_SIZE, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -4533,16 +4534,16 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
     deferred_command_buffer_.GetProfileZones().BeginSubmission(gpu_profile_zones_->IsConnected());
 #endif
 
-    dynamic_viewport_update_needed_ = true;
-    dynamic_scissor_update_needed_ = true;
-    dynamic_depth_bias_update_needed_ = true;
-    dynamic_blend_constants_update_needed_ = true;
-    dynamic_stencil_compare_mask_front_update_needed_ = true;
-    dynamic_stencil_compare_mask_back_update_needed_ = true;
-    dynamic_stencil_write_mask_front_update_needed_ = true;
-    dynamic_stencil_write_mask_back_update_needed_ = true;
-    dynamic_stencil_reference_front_update_needed_ = true;
-    dynamic_stencil_reference_back_update_needed_ = true;
+    dynamic_viewport_update_required_ = true;
+    dynamic_scissor_update_required_ = true;
+    dynamic_depth_bias_update_required_ = true;
+    dynamic_blend_constants_update_required_ = true;
+    dynamic_stencil_compare_mask_front_update_required_ = true;
+    dynamic_stencil_compare_mask_back_update_required_ = true;
+    dynamic_stencil_write_mask_front_update_required_ = true;
+    dynamic_stencil_write_mask_back_update_required_ = true;
+    dynamic_stencil_reference_front_update_required_ = true;
+    dynamic_stencil_reference_back_update_required_ = true;
     current_render_pass_ = VK_NULL_HANDLE;
     current_framebuffer_ = nullptr;
     current_transfer_dest_view_ = VK_NULL_HANDLE;
@@ -5136,12 +5137,14 @@ void VulkanCommandProcessor::UpdateDynamicState(
         xenos::kPolygonOffsetScaleSubpixelUnit *
         static_cast<f32>(std::max(draw_resolution_scale_x, draw_resolution_scale_y));
     // Compares the bit patterns so NaN does not invalidate on every draw.
-    dynamic_depth_bias_update_needed_ |= std::bit_cast<u32>(dynamic_depth_bias_constant_factor_) !=
-                                         std::bit_cast<u32>(depth_bias_constant_factor);
-    dynamic_depth_bias_update_needed_ |= std::bit_cast<u32>(dynamic_depth_bias_slope_factor_) !=
-                                         std::bit_cast<u32>(depth_bias_slope_factor);
-    dynamic_depth_bias_update_needed_ |= dynamic_depth_bias_force_unorm_ != depth_bias_force_unorm;
-    if (dynamic_depth_bias_update_needed_) {
+    dynamic_depth_bias_update_required_ |=
+        std::bit_cast<u32>(dynamic_depth_bias_constant_factor_) !=
+        std::bit_cast<u32>(depth_bias_constant_factor);
+    dynamic_depth_bias_update_required_ |= std::bit_cast<u32>(dynamic_depth_bias_slope_factor_) !=
+                                           std::bit_cast<u32>(depth_bias_slope_factor);
+    dynamic_depth_bias_update_required_ |=
+        dynamic_depth_bias_force_unorm_ != depth_bias_force_unorm;
+    if (dynamic_depth_bias_update_required_) {
       dynamic_depth_bias_constant_factor_ = depth_bias_constant_factor;
       dynamic_depth_bias_slope_factor_ = depth_bias_slope_factor;
       dynamic_depth_bias_force_unorm_ = depth_bias_force_unorm;
@@ -5153,7 +5156,7 @@ void VulkanCommandProcessor::UpdateDynamicState(
         deferred_command_buffer_.CmdVkSetDepthBias(dynamic_depth_bias_constant_factor_, 0.0f,
                                                    dynamic_depth_bias_slope_factor_);
       }
-      dynamic_depth_bias_update_needed_ = false;
+      dynamic_depth_bias_update_required_ = false;
     }
 
     // Blend constants and stencil masks and references are set again for the next pipeline that
@@ -5167,24 +5170,24 @@ void VulkanCommandProcessor::UpdateDynamicState(
           regs, normalized_color_mask,
           render_target_cache_->GetLastUpdateRenderPassKey().depth_and_color_used,
           GetVulkanDevice()->GetProperties().constantAlphaColorBlendFactors, blend_constants);
-      dynamic_blend_constants_update_needed_ |=
+      dynamic_blend_constants_update_required_ |=
           !AreBitsEqual(dynamic_blend_constants_, blend_constants);
-      if (dynamic_blend_constants_update_needed_) {
+      if (dynamic_blend_constants_update_required_) {
         std::memcpy(dynamic_blend_constants_, blend_constants, sizeof(f32) * 4);
         deferred_command_buffer_.CmdVkSetBlendConstants(dynamic_blend_constants_);
-        dynamic_blend_constants_update_needed_ = false;
+        dynamic_blend_constants_update_required_ = false;
       }
     } else {
-      dynamic_blend_constants_update_needed_ = true;
+      dynamic_blend_constants_update_required_ = true;
     }
 
     if (!dynamic_states.Contains(VK_DYNAMIC_STATE_STENCIL_REFERENCE)) {
-      dynamic_stencil_compare_mask_front_update_needed_ = true;
-      dynamic_stencil_compare_mask_back_update_needed_ = true;
-      dynamic_stencil_write_mask_front_update_needed_ = true;
-      dynamic_stencil_write_mask_back_update_needed_ = true;
-      dynamic_stencil_reference_front_update_needed_ = true;
-      dynamic_stencil_reference_back_update_needed_ = true;
+      dynamic_stencil_compare_mask_front_update_required_ = true;
+      dynamic_stencil_compare_mask_back_update_required_ = true;
+      dynamic_stencil_write_mask_front_update_required_ = true;
+      dynamic_stencil_write_mask_back_update_required_ = true;
+      dynamic_stencil_reference_front_update_required_ = true;
+      dynamic_stencil_reference_back_update_required_ = true;
       return;
     }
     // Masks and references are dynamic in rasterizing guest pipelines, so they are set before any
@@ -5196,79 +5199,79 @@ void VulkanCommandProcessor::UpdateDynamicState(
               GetVulkanDevice()->GetProperties().separateStencilMaskRef);
       const xenos::reg::RB_STENCILREFMASK stencil_ref_mask_front = stencil_ref_masks.front;
       const xenos::reg::RB_STENCILREFMASK stencil_ref_mask_back = stencil_ref_masks.back;
-      dynamic_stencil_compare_mask_front_update_needed_ |=
+      dynamic_stencil_compare_mask_front_update_required_ |=
           dynamic_stencil_compare_mask_front_ != stencil_ref_mask_front.stencilmask;
       dynamic_stencil_compare_mask_front_ = stencil_ref_mask_front.stencilmask;
-      dynamic_stencil_compare_mask_back_update_needed_ |=
+      dynamic_stencil_compare_mask_back_update_required_ |=
           dynamic_stencil_compare_mask_back_ != stencil_ref_mask_back.stencilmask;
       dynamic_stencil_compare_mask_back_ = stencil_ref_mask_back.stencilmask;
-      dynamic_stencil_write_mask_front_update_needed_ |=
+      dynamic_stencil_write_mask_front_update_required_ |=
           dynamic_stencil_write_mask_front_ != stencil_ref_mask_front.stencilwritemask;
       dynamic_stencil_write_mask_front_ = stencil_ref_mask_front.stencilwritemask;
-      dynamic_stencil_write_mask_back_update_needed_ |=
+      dynamic_stencil_write_mask_back_update_required_ |=
           dynamic_stencil_write_mask_back_ != stencil_ref_mask_back.stencilwritemask;
       dynamic_stencil_write_mask_back_ = stencil_ref_mask_back.stencilwritemask;
-      dynamic_stencil_reference_front_update_needed_ |=
+      dynamic_stencil_reference_front_update_required_ |=
           dynamic_stencil_reference_front_ != stencil_ref_mask_front.stencilref;
       dynamic_stencil_reference_front_ = stencil_ref_mask_front.stencilref;
-      dynamic_stencil_reference_back_update_needed_ |=
+      dynamic_stencil_reference_back_update_required_ |=
           dynamic_stencil_reference_back_ != stencil_ref_mask_back.stencilref;
       dynamic_stencil_reference_back_ = stencil_ref_mask_back.stencilref;
     }
     // FRONT_AND_BACK is safe on portability subset hosts without separateStencilMaskRef.
-    if (dynamic_stencil_compare_mask_front_update_needed_ ||
-        dynamic_stencil_compare_mask_back_update_needed_) {
+    if (dynamic_stencil_compare_mask_front_update_required_ ||
+        dynamic_stencil_compare_mask_back_update_required_) {
       if (dynamic_stencil_compare_mask_front_ == dynamic_stencil_compare_mask_back_) {
         deferred_command_buffer_.CmdVkSetStencilCompareMask(VK_STENCIL_FACE_FRONT_AND_BACK,
                                                             dynamic_stencil_compare_mask_front_);
       } else {
-        if (dynamic_stencil_compare_mask_front_update_needed_) {
+        if (dynamic_stencil_compare_mask_front_update_required_) {
           deferred_command_buffer_.CmdVkSetStencilCompareMask(VK_STENCIL_FACE_FRONT_BIT,
                                                               dynamic_stencil_compare_mask_front_);
         }
-        if (dynamic_stencil_compare_mask_back_update_needed_) {
+        if (dynamic_stencil_compare_mask_back_update_required_) {
           deferred_command_buffer_.CmdVkSetStencilCompareMask(VK_STENCIL_FACE_BACK_BIT,
                                                               dynamic_stencil_compare_mask_back_);
         }
       }
-      dynamic_stencil_compare_mask_front_update_needed_ = false;
-      dynamic_stencil_compare_mask_back_update_needed_ = false;
+      dynamic_stencil_compare_mask_front_update_required_ = false;
+      dynamic_stencil_compare_mask_back_update_required_ = false;
     }
-    if (dynamic_stencil_write_mask_front_update_needed_ ||
-        dynamic_stencil_write_mask_back_update_needed_) {
+    if (dynamic_stencil_write_mask_front_update_required_ ||
+        dynamic_stencil_write_mask_back_update_required_) {
       if (dynamic_stencil_write_mask_front_ == dynamic_stencil_write_mask_back_) {
         deferred_command_buffer_.CmdVkSetStencilWriteMask(VK_STENCIL_FACE_FRONT_AND_BACK,
                                                           dynamic_stencil_write_mask_front_);
       } else {
-        if (dynamic_stencil_write_mask_front_update_needed_) {
+        if (dynamic_stencil_write_mask_front_update_required_) {
           deferred_command_buffer_.CmdVkSetStencilWriteMask(VK_STENCIL_FACE_FRONT_BIT,
                                                             dynamic_stencil_write_mask_front_);
         }
-        if (dynamic_stencil_write_mask_back_update_needed_) {
+        if (dynamic_stencil_write_mask_back_update_required_) {
           deferred_command_buffer_.CmdVkSetStencilWriteMask(VK_STENCIL_FACE_BACK_BIT,
                                                             dynamic_stencil_write_mask_back_);
         }
       }
-      dynamic_stencil_write_mask_front_update_needed_ = false;
-      dynamic_stencil_write_mask_back_update_needed_ = false;
+      dynamic_stencil_write_mask_front_update_required_ = false;
+      dynamic_stencil_write_mask_back_update_required_ = false;
     }
-    if (dynamic_stencil_reference_front_update_needed_ ||
-        dynamic_stencil_reference_back_update_needed_) {
+    if (dynamic_stencil_reference_front_update_required_ ||
+        dynamic_stencil_reference_back_update_required_) {
       if (dynamic_stencil_reference_front_ == dynamic_stencil_reference_back_) {
         deferred_command_buffer_.CmdVkSetStencilReference(VK_STENCIL_FACE_FRONT_AND_BACK,
                                                           dynamic_stencil_reference_front_);
       } else {
-        if (dynamic_stencil_reference_front_update_needed_) {
+        if (dynamic_stencil_reference_front_update_required_) {
           deferred_command_buffer_.CmdVkSetStencilReference(VK_STENCIL_FACE_FRONT_BIT,
                                                             dynamic_stencil_reference_front_);
         }
-        if (dynamic_stencil_reference_back_update_needed_) {
+        if (dynamic_stencil_reference_back_update_required_) {
           deferred_command_buffer_.CmdVkSetStencilReference(VK_STENCIL_FACE_BACK_BIT,
                                                             dynamic_stencil_reference_back_);
         }
       }
-      dynamic_stencil_reference_front_update_needed_ = false;
-      dynamic_stencil_reference_back_update_needed_ = false;
+      dynamic_stencil_reference_front_update_required_ = false;
+      dynamic_stencil_reference_back_update_required_ = false;
     }
   }
 }
@@ -5786,15 +5789,17 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
         descriptor_write_image_info_.data() + pixel_texture_image_info_offset);
   }
 
-  u32 descriptor_sets_needed = (UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetCount) - 1;
+  u32 descriptor_sets_required = (UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetCount) - 1;
   if (!texture_count_vertex && !sampler_count_vertex) {
-    descriptor_sets_needed &= ~(UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesVertex);
+    descriptor_sets_required &=
+        ~(UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesVertex);
   }
   if (!texture_count_pixel && !sampler_count_pixel) {
-    descriptor_sets_needed &= ~(UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesPixel);
+    descriptor_sets_required &=
+        ~(UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesPixel);
   }
   u32 descriptor_sets_remaining =
-      descriptor_sets_needed & ~current_graphics_descriptor_sets_bound_up_to_date_;
+      descriptor_sets_required & ~current_graphics_descriptor_sets_bound_up_to_date_;
   u32 descriptor_set_index;
   while (rex::bit_scan_forward(descriptor_sets_remaining, &descriptor_set_index)) {
     u32 descriptor_set_mask_tzcnt =
@@ -5814,7 +5819,7 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
     }
     descriptor_sets_remaining &= ~((UINT32_C(1) << descriptor_set_mask_tzcnt) - 1);
   }
-  current_graphics_descriptor_sets_bound_up_to_date_ |= descriptor_sets_needed;
+  current_graphics_descriptor_sets_bound_up_to_date_ |= descriptor_sets_required;
 
   return true;
 }

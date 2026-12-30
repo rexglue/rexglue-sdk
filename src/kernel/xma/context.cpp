@@ -315,7 +315,7 @@ memory::RingBuffer XMAContext::PrepareOutputRingBuffer(XMA_CONTEXT_DATA* data) {
   output_rb.SetReadOffset(output_read_offset);
   output_rb.SetWriteOffset(output_write_offset);
   remaining_subframe_blocks_in_output_buffer_ =
-      static_cast<i32>(output_rb.GetWriteCount() / kOutputBytesPerBlock);
+      static_cast<i32>(output_rb.GetWritableSize() / kOutputBytesPerBlock);
 
   return output_rb;
 }

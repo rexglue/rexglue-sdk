@@ -56,7 +56,7 @@ u64 Print(Caller& c, u8* base, void (*print)(PPCContext&, u8*), u32 format,
 
 std::vector<std::string> RunPrint(Level level, const std::function<void(Caller&)>& body) {
   KernelFixture fixture;
-  REQUIRE(REX_SETTINGS().SetText("log.categories.kernel", rex::log::LevelName(level)));
+  REQUIRE(REX_SETTINGS().SetText("log.categories.kernel", rex::log::GetLevelName(level)));
   rex::log::LogCaptureSink sink;
   auto sink_guard = REX_LOGGER().AddSink(sink);
   const u64 mark = sink.GetLatestSequence();
@@ -113,7 +113,7 @@ REX_TEST_CASE(
 REX_TEST_CASE("DbgPrint with the kernel category at Warn",
               "[kernel][strings][dbgprint][benchmark]") {
   KernelFixture fixture;
-  REQUIRE(REX_SETTINGS().SetText("log.categories.kernel", rex::log::LevelName(Level::kWarn)));
+  REQUIRE(REX_SETTINGS().SetText("log.categories.kernel", rex::log::GetLevelName(Level::kWarn)));
   fixture.RunBenchmarkOnGuestThread([](Caller& c) {
     const u32 format = c.AllocString("%s %d");
     const u32 word = c.AllocString("value");

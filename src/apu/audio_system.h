@@ -31,8 +31,8 @@ class AudioSystem final : public rex::apu::IAudioSystem {
   [[nodiscard]] Result<rex::apu::AudioStreamID> OpenStream(
       MoveOnlyFunction<void()> on_frame_played) override;
   void CloseStream(rex::apu::AudioStreamID stream) override;
-  [[nodiscard]] Result<void> Submit(rex::apu::AudioStreamID stream,
-                                    rex::apu::AudioFrame frame) override;
+  [[nodiscard]] Result<void> SubmitFrame(rex::apu::AudioStreamID stream,
+                                         rex::apu::AudioFrame frame) override;
   u32 GetOutputChannels() const override;
   rex::apu::AudioStats GetStats() const override;
   void SetFocused(bool focused) override;

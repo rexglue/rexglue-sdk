@@ -95,7 +95,7 @@ REX_TEST_CASE_METHOD(Fixture, "Host provider reads, writes and changes files",
   WriteHost(GetTemp() / "a.txt", "alpha");
   WriteHost(GetTemp() / "b.bin", "bravo");
   MountTemp(kRoot, MountFlags::kWritable);
-  REQUIRE(GetFileSystem().Link("test:", kRoot));
+  REQUIRE(GetFileSystem().AddSymbolicLink("test:", kRoot));
 
   auto opened = Open("\\Device\\Test\\a.txt", {.access = Access::kAllAccess});
   CHECK(ReadText(*opened.file) == "alpha");
@@ -139,8 +139,8 @@ REX_TEST_CASE_METHOD(Fixture, "Host provider finds files created on the host aft
   MountTemp(kRoot);
   WriteHost(GetTemp() / "late.txt", "late");
   WriteHost(GetTemp() / "Mixed.txt", "mixed");
-  REQUIRE(GetFileSystem().Stat("\\Device\\Test\\late.txt"));
-  REQUIRE(GetFileSystem().Stat("\\Device\\Test\\mixed.TXT"));
+  REQUIRE(GetFileSystem().GetFileInfo("\\Device\\Test\\late.txt"));
+  REQUIRE(GetFileSystem().GetFileInfo("\\Device\\Test\\mixed.TXT"));
   CHECK(ReadText(*Open("\\Device\\Test\\late.txt").file) == "late");
   CHECK(ReadText(*Open("\\Device\\Test\\MIXED.txt").file) == "mixed");
 }
@@ -205,7 +205,7 @@ REX_TEST_CASE_METHOD(Fixture, "Host provider refuses names that leave the mounte
     escape += part.string();
   }
   escape += "\\outside.txt";
-  CHECK_FALSE(GetFileSystem().Stat(escape));
+  CHECK_FALSE(GetFileSystem().GetFileInfo(escape));
 
   auto stream =
       GetFileSystem().Open("\\Device\\Test\\a.txt:hidden",
@@ -291,7 +291,7 @@ REX_TEST_CASE_METHOD(Fixture, "A host file removed and created again on the host
 REX_TEST_CASE_METHOD(Fixture, "A trailing separator resolves a folder", "[filesystem][providers]") {
   WriteHost(GetTemp() / "folder" / "c.txt", "charlie");
   MountTemp(kRoot);
-  auto host = GetFileSystem().Stat("\\Device\\Test\\folder\\");
+  auto host = GetFileSystem().GetFileInfo("\\Device\\Test\\folder\\");
   REQUIRE(host);
   CHECK(rex::HasFlags(host->attributes, FileAttributes::kDirectory));
 
@@ -303,7 +303,7 @@ REX_TEST_CASE_METHOD(Fixture, "A trailing separator resolves a folder", "[filesy
                                  {},
                                  {},
                                  {}}));
-  auto disc = GetFileSystem().Stat("\\Device\\Disc\\folder\\");
+  auto disc = GetFileSystem().GetFileInfo("\\Device\\Disc\\folder\\");
   REQUIRE(disc);
   CHECK(rex::HasFlags(disc->attributes, FileAttributes::kDirectory));
 }

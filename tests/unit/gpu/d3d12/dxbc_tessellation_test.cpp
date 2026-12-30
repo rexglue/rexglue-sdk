@@ -49,7 +49,7 @@ using HostType = rex::gpu::Shader::HostVertexShaderType;
 using SystemConstants = rex::gpu::DXBCShaderTranslator::SystemConstants;
 namespace corpus = rex::test::ucode_corpus_detail;
 namespace ucode = rex::xenos::ucode;
-using Vector = ucode::AluVectorOpcode;
+using Vector = ucode::ALUVectorOpcode;
 
 constexpr u32 kVSPosition = std::to_underlying(ucode::ExportRegister::kVSPosition);
 constexpr u32 kVSInterpolator0 = std::to_underlying(ucode::ExportRegister::kVSInterpolator0);
@@ -66,11 +66,11 @@ struct XenosOwner : rex::gpu::XenosSettings {
  */
 std::vector<u32> RegistersUcode(bool relative) {
   std::vector<corpus::Instruction> instructions = {
-      corpus::Alu(Vector::kMax, 2, false, 0b1111, {0, false}, {0, false}, {0, true})};
+      corpus::ALU(Vector::kMax, 2, false, 0b1111, {0, false}, {0, false}, {0, true})};
   // Splats of the lanes X, Y and Z, each component relative to its own lane.
   constexpr u32 kSplats[] = {0b01'10'11'00, 0b10'11'00'01, 0b11'00'01'10};
   for (u32 i = 0; i < 3; ++i) {
-    instructions.push_back(corpus::Alu(Vector::kMad, 2, false, 0b1111,
+    instructions.push_back(corpus::ALU(Vector::kMad, 2, false, 0b1111,
                                        {relative ? 0x40u : 0u, true}, {1 + i, false}, {2, true}));
     instructions.back().words[1] |= kSplats[i] << 16;
   }

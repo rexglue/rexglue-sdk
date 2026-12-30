@@ -41,7 +41,7 @@ constexpr std::string_view kRoot = "\\Device\\Test";
 
 constexpr OpenOptions kReadWrite{.disposition = Disposition::kOpen,
                                  .access = Access::kReadAccess | Access::kWriteAccess,
-                                 .create_directory = false,
+                                 .require_directory = false,
                                  .require_file = false};
 
 void ConfigureMounts(Fixture& fixture) {
@@ -80,24 +80,24 @@ REX_TEST_CASE_METHOD(Fixture, "Canonical paths name the same file", "[filesystem
 REX_TEST_CASE_METHOD(Fixture, "Links substitute by prefix and repeat", "[filesystem][links]") {
   WriteHost(GetTemp() / "a.txt", "alpha");
   MountTemp(kRoot);
-  REQUIRE(GetFileSystem().Link("inner:", kRoot));
-  REQUIRE(GetFileSystem().Link("outer:", "inner:"));
+  REQUIRE(GetFileSystem().AddSymbolicLink("inner:", kRoot));
+  REQUIRE(GetFileSystem().AddSymbolicLink("outer:", "inner:"));
 
   CHECK(ReadText(*Open("inner:\\a.txt").file) == "alpha");
   CHECK(ReadText(*Open("outer:\\a.txt").file) == "alpha");
   CHECK(ReadText(*Open("OUTER:\\A.TXT").file) == "alpha");
 
-  CHECK(GetFileSystem().FindLink("Inner:\\a.txt") == std::string(kRoot));
-  CHECK(GetFileSystem().FindLink("elsewhere:\\a.txt") == std::nullopt);
+  CHECK(GetFileSystem().FindSymbolicLink("Inner:\\a.txt") == std::string(kRoot));
+  CHECK(GetFileSystem().FindSymbolicLink("elsewhere:\\a.txt") == std::nullopt);
 
-  auto again = GetFileSystem().Link("inner:", "\\Device\\Other");
+  auto again = GetFileSystem().AddSymbolicLink("inner:", "\\Device\\Other");
   REQUIRE_FALSE(again);
   CHECK(CodeOf(again.error()) == FileSystemError::kExists);
-  CHECK(GetFileSystem().FindLink("inner:") == std::string(kRoot));
+  CHECK(GetFileSystem().FindSymbolicLink("inner:") == std::string(kRoot));
 
-  REQUIRE(GetFileSystem().Unlink("INNER:"));
-  CHECK(GetFileSystem().FindLink("inner:") == std::nullopt);
-  auto missing = GetFileSystem().Unlink("inner:");
+  REQUIRE(GetFileSystem().RemoveSymbolicLink("INNER:"));
+  CHECK(GetFileSystem().FindSymbolicLink("inner:") == std::nullopt);
+  auto missing = GetFileSystem().RemoveSymbolicLink("inner:");
   REQUIRE_FALSE(missing);
   CHECK(CodeOf(missing.error()) == FileSystemError::kNotFound);
   CHECK(OpenError(*this, "outer:\\a.txt", {}) == FileSystemError::kNoMount);
@@ -107,14 +107,14 @@ REX_TEST_CASE_METHOD(Fixture, "Links and mounts match whole path components",
                      "[filesystem][links]") {
   WriteHost(GetTemp() / "a.txt", "alpha");
   MountTemp("\\Device\\Cdrom0");
-  REQUIRE(GetFileSystem().Link("cd:", "\\Device\\Cdrom0"));
+  REQUIRE(GetFileSystem().AddSymbolicLink("cd:", "\\Device\\Cdrom0"));
 
   CHECK(ReadText(*Open("\\Device\\Cdrom0\\a.txt").file) == "alpha");
   CHECK(ReadText(*Open("cd:\\a.txt").file) == "alpha");
   CHECK(OpenError(*this, "\\Device\\Cdrom01\\a.txt", {}) == FileSystemError::kNoMount);
-  CHECK(GetFileSystem().FindLink("cdx:\\a.txt") == std::nullopt);
+  CHECK(GetFileSystem().FindSymbolicLink("cdx:\\a.txt") == std::nullopt);
 
-  auto again = GetFileSystem().Link("CD:", "\\Device\\Other");
+  auto again = GetFileSystem().AddSymbolicLink("CD:", "\\Device\\Other");
   REQUIRE_FALSE(again);
   CHECK(CodeOf(again.error()) == FileSystemError::kExists);
 }
@@ -138,18 +138,18 @@ REX_TEST_CASE_METHOD(Fixture, "The link with the longest name wins", "[filesyste
                                  {},
                                  {},
                                  {}}));
-  REQUIRE(GetFileSystem().Link("a:", "\\Device\\One"));
-  REQUIRE(GetFileSystem().Link("a:\\b", "\\Device\\Two"));
+  REQUIRE(GetFileSystem().AddSymbolicLink("a:", "\\Device\\One"));
+  REQUIRE(GetFileSystem().AddSymbolicLink("a:\\b", "\\Device\\Two"));
 
   CHECK(ReadText(*Open("a:\\x.txt").file) == "from outer");
   CHECK(ReadText(*Open("a:\\b\\x.txt").file) == "from inner");
-  CHECK(GetFileSystem().FindLink("a:\\b\\x.txt") == "\\Device\\Two");
-  CHECK(GetFileSystem().FindLink("a:\\c\\x.txt") == "\\Device\\One");
+  CHECK(GetFileSystem().FindSymbolicLink("a:\\b\\x.txt") == "\\Device\\Two");
+  CHECK(GetFileSystem().FindSymbolicLink("a:\\c\\x.txt") == "\\Device\\One");
 }
 
 REX_TEST_CASE_METHOD(Fixture, "A link that never ends is kInvalidPath", "[filesystem][links]") {
   MountTemp(kRoot);
-  REQUIRE(GetFileSystem().Link("loop:", "loop:\\again"));
+  REQUIRE(GetFileSystem().AddSymbolicLink("loop:", "loop:\\again"));
   CHECK(OpenError(*this, "loop:\\a.txt", {}) == FileSystemError::kInvalidPath);
 }
 
@@ -301,10 +301,12 @@ REX_TEST_CASE_METHOD(Fixture, "A missing folder is kPathNotFound and a missing f
         FileSystemError::kNotFound);
   CHECK_FALSE(std::filesystem::exists(GetTemp() / "gone"));
 
-  CHECK(CodeOf(GetFileSystem().Stat(missing_folder).error()) == FileSystemError::kPathNotFound);
-  CHECK(CodeOf(GetFileSystem().Stat(deep_folder).error()) == FileSystemError::kPathNotFound);
-  CHECK(CodeOf(GetFileSystem().Stat(through_file).error()) == FileSystemError::kPathNotFound);
-  CHECK(CodeOf(GetFileSystem().Stat(missing_file).error()) == FileSystemError::kNotFound);
+  CHECK(CodeOf(GetFileSystem().GetFileInfo(missing_folder).error()) ==
+        FileSystemError::kPathNotFound);
+  CHECK(CodeOf(GetFileSystem().GetFileInfo(deep_folder).error()) == FileSystemError::kPathNotFound);
+  CHECK(CodeOf(GetFileSystem().GetFileInfo(through_file).error()) ==
+        FileSystemError::kPathNotFound);
+  CHECK(CodeOf(GetFileSystem().GetFileInfo(missing_file).error()) == FileSystemError::kNotFound);
   CHECK(CodeOf(GetFileSystem().List("\\Device\\Test\\gone\\sub", "").error()) ==
         FileSystemError::kPathNotFound);
   CHECK(CodeOf(GetFileSystem().Remove(missing_folder).error()) == FileSystemError::kPathNotFound);
@@ -328,8 +330,8 @@ REX_TEST_CASE_METHOD(Fixture, "Open creates files and directories in present par
   CHECK(file.action == OpenAction::kCreated);
   CHECK(std::filesystem::is_regular_file(GetTemp() / "one" / "two" / "file.txt"));
 
-  auto folder =
-      Open("\\Device\\Test\\made", {.disposition = Disposition::kCreate, .create_directory = true});
+  auto folder = Open("\\Device\\Test\\made",
+                     {.disposition = Disposition::kCreate, .require_directory = true});
   CHECK(std::filesystem::is_directory(GetTemp() / "made"));
   CHECK(rex::HasFlags(folder.file->GetInfo().attributes,
                       rex::filesystem::FileAttributes::kDirectory));
@@ -378,17 +380,17 @@ REX_TEST_CASE_METHOD(Fixture, "OpenRelative opens and creates below an open dire
   CHECK(std::filesystem::exists(GetTemp() / "folder" / "d.txt"));
 }
 
-REX_TEST_CASE_METHOD(Fixture, "Stat, List, CreateDirectories, Rename and Remove",
+REX_TEST_CASE_METHOD(Fixture, "GetFileInfo, List, CreateDirectories, Rename and Remove",
                      "[filesystem][paths]") {
   WriteHost(GetTemp() / "a.txt", "alpha");
   WriteHost(GetTemp() / "b.bin", "bravo");
   MountTemp(kRoot);
 
-  auto info = GetFileSystem().Stat("\\Device\\Test\\a.txt");
+  auto info = GetFileSystem().GetFileInfo("\\Device\\Test\\a.txt");
   REQUIRE(info);
   CHECK(info->size == 5);
   CHECK(info->name == "a.txt");
-  auto missing = GetFileSystem().Stat("\\Device\\Test\\none.txt");
+  auto missing = GetFileSystem().GetFileInfo("\\Device\\Test\\none.txt");
   REQUIRE_FALSE(missing);
   CHECK(CodeOf(missing.error()) == FileSystemError::kNotFound);
 
@@ -449,7 +451,7 @@ REX_TEST_CASE("Standard mounts serve game, d, update and the Harddisk0 mounts",
                                                            .update_root = {},
                                                            .game_flags = MountFlags::kNone}));
   CHECK(fixture.GetFileSystem().GetMounts().size() == 4);
-  CHECK(fixture.GetFileSystem().FindLink("update:\\patch.bin") == std::nullopt);
+  CHECK(fixture.GetFileSystem().FindSymbolicLink("update:\\patch.bin") == std::nullopt);
 
   auto missing =
       fixture.GetFileSystem().ConfigureStandardMounts({.game_root = fixture.GetTemp() / "missing",
@@ -517,14 +519,14 @@ REX_TEST_CASE("A cache partition opens as raw bytes and lists as a folder",
     CHECK(*count == read.size());
     CHECK(read == written);
   }
-  auto info = fixture.GetFileSystem().Stat("\\Device\\Harddisk0\\Cache0");
+  auto info = fixture.GetFileSystem().GetFileInfo("\\Device\\Harddisk0\\Cache0");
   REQUIRE(info);
   CHECK(rex::HasFlags(info->attributes, FileAttributes::kDirectory));
   {
     auto created = fixture.Open("\\Device\\Harddisk0\\Cache0\\f.bin",
                                 {.disposition = Disposition::kCreate,
                                  .access = Access::kReadAccess | Access::kWriteAccess,
-                                 .create_directory = false,
+                                 .require_directory = false,
                                  .require_file = true});
     CHECK(created.action == OpenAction::kCreated);
   }
@@ -535,7 +537,7 @@ REX_TEST_CASE("A cache partition opens as raw bytes and lists as a folder",
     names.push_back(entry->name);
   }
   CHECK(names == std::vector<std::string>{"f.bin"});
-  CHECK_FALSE(fixture.GetFileSystem().Stat("\\Device\\Harddisk0\\Cache1\\f.bin"));
+  CHECK_FALSE(fixture.GetFileSystem().GetFileInfo("\\Device\\Harddisk0\\Cache1\\f.bin"));
 }
 
 REX_TEST_CASE("A FATX header in the raw bytes of a cache partition sets its cluster size",
@@ -558,8 +560,8 @@ REX_TEST_CASE("A FATX header in the raw bytes of a cache partition sets its clus
 REX_TEST_CASE("The standard mounts create no cache link", "[filesystem][mounts]") {
   Fixture fixture;
   ConfigureMounts(fixture);
-  CHECK(fixture.GetFileSystem().FindLink("cache:\\x") == std::nullopt);
-  auto info = fixture.GetFileSystem().Stat("cache:\\x");
+  CHECK(fixture.GetFileSystem().FindSymbolicLink("cache:\\x") == std::nullopt);
+  auto info = fixture.GetFileSystem().GetFileInfo("cache:\\x");
   REQUIRE_FALSE(info);
   CHECK(CodeOf(info.error()) == FileSystemError::kNoMount);
 }
@@ -671,7 +673,7 @@ REX_TEST_CASE("Standard mounts serve update from a package or a disc image",
        .scratch_root = {},
        .update_root = fixture.GetTemp() / "other.bin",
        .game_flags = MountFlags::kNone}));
-  CHECK(fixture.GetFileSystem().FindLink("update:\\a.txt") == std::nullopt);
+  CHECK(fixture.GetFileSystem().FindSymbolicLink("update:\\a.txt") == std::nullopt);
   CHECK(fixture.GetFileSystem().GetMounts().size() == 4);
 }
 

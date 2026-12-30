@@ -87,7 +87,7 @@ bool IsMacAppBundle() {
 
 }  // namespace
 
-std::filesystem::path GetUserFolder() {
+std::filesystem::path GetUserDataFolder() {
   if (auto xdg = GetEnvironmentValue("XDG_DATA_HOME"); xdg && !xdg->empty()) {
     return {*xdg};
   }

@@ -181,7 +181,7 @@ REX_TEST_CASE("A layout without the fetch constants refuses a shader with a text
 
   Program no_fetch;
   no_fetch.Add(Exec(0, 1, Sequence({false}), true));
-  no_fetch.AddBody(VectorOp(AluVectorOpcode::kAdd));
+  no_fetch.AddBody(VectorOp(ALUVectorOpcode::kAdd));
   CHECK(Emit(no_fetch, Pixel(), layout).ok);
 }
 
@@ -501,8 +501,8 @@ TexFetchFields TapFetch(u32 destination, u32 slot = 0) {
 }
 
 /** A greater-than compare of two registers into the x component of a register. */
-Alu TapCompare(u32 destination, u32 tap, u32 ref) {
-  Alu alu = VectorOp(AluVectorOpcode::kSgt, destination, 0b0001);
+ALU TapCompare(u32 destination, u32 tap, u32 ref) {
+  ALU alu = VectorOp(ALUVectorOpcode::kSgt, destination, 0b0001);
   alu.src1_register = tap;
   alu.src2_register = ref;
   return alu;
@@ -594,7 +594,7 @@ REX_TEST_CASE("A write to the tap register forgets the tap", "[gpu][shader][hlsl
   Program program;
   program.Add(Exec(0, 3, Sequence({true, false, false}), true));
   program.AddBody(TapFetch(1));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 1, 0b0001));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 1, 0b0001));
   program.AddBody(TapCompare(2, 1, 3));
   HLSLShaderTranslator::RuleReport report;
   const Emitted emitted =
@@ -789,7 +789,7 @@ REX_TEST_CASE("A jump between the fetch and the compare forgets the tap", "[gpu]
 
 REX_TEST_CASE("A trimmed shader keeps the fetch whose value a compare rewrite reads",
               "[gpu][shader][hlsl]") {
-  Alu colour = VectorOp(AluVectorOpcode::kAdd, 0);
+  ALU colour = VectorOp(ALUVectorOpcode::kAdd, 0);
   colour.export_data = true;
   colour.src1_register = 2;
   colour.src2_register = 2;

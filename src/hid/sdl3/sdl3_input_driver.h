@@ -33,7 +33,7 @@ class SDL3InputDriver final : public Module, public IInputDriver, public Setting
  public:
   REX_MODULE_NAME(rex::modules::kInputSDL3)
   REX_SERVES(::rex::hid::IInputDriver)
-  REX_NEEDS(::rex::ISettingsRegistry, ::rex::IUIThread)
+  REX_REQUIRES(::rex::ISettingsRegistry, ::rex::IUIThread)
 
   REX_SETTING(std::filesystem::path, mappings_file, "{app.root}/gamecontrollerdb.txt",
               "SDL gamepad mappings file", kInitOnly);

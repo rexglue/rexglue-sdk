@@ -25,7 +25,7 @@ NodeFile::~NodeFile() {
   node_->ReleaseOpen();
 }
 
-FileStat NodeFile::GetInfo() const {
+FileInfo NodeFile::GetInfo() const {
   const std::shared_lock operation(*provider_);
   return node_->GetInfo();
 }
@@ -35,7 +35,7 @@ void NodeFile::Refresh() {
   node_->Refresh();
 }
 
-VolumeStat NodeFile::GetVolume() const {
+VolumeInfo NodeFile::GetVolume() const {
   const std::shared_lock operation(*provider_);
   return node_->GetProvider().GetVolume();
 }
@@ -75,19 +75,19 @@ void NodeFile::SetDeleteOnClose(bool delete_on_close) {
   node_->SetDeleteOnClose(delete_on_close);
 }
 
-Result<std::unique_ptr<IDirectory>> NodeFile::List(std::string_view pattern) {
+Result<std::unique_ptr<IDirectoryIterator>> NodeFile::List(std::string_view pattern) {
   const std::shared_lock operation(*provider_);
   if (!node_->IsDirectory()) {
-    return Err<std::unique_ptr<IDirectory>>(
+    return Err<std::unique_ptr<IDirectoryIterator>>(
         BuildError(FileSystemError::kNotDirectory,
                    std::format("'{}' is not a directory", node_->GetAbsolutePath())));
   }
-  return std::unique_ptr<IDirectory>(std::make_unique<NodeDirectory>(*node_, pattern));
+  return std::unique_ptr<IDirectoryIterator>(std::make_unique<NodeDirectory>(*node_, pattern));
 }
 
-Result<std::span<const u8>> NodeFile::View() {
+Result<std::span<const u8>> NodeFile::GetBytes() {
   const std::shared_lock operation(*provider_);
-  return stream_->View();
+  return stream_->GetBytes();
 }
 
 NodeDirectory::NodeDirectory(Node& node, std::string_view pattern)
@@ -99,7 +99,7 @@ NodeDirectory::~NodeDirectory() {
   node_->ReleaseOpen();
 }
 
-std::optional<FileStat> NodeDirectory::Next() {
+std::optional<FileInfo> NodeDirectory::Next() {
   const std::shared_lock operation(*provider_);
   Node* child = node_->IterateChildren(matcher_, &index_);
   if (!child) {

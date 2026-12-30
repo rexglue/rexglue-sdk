@@ -9,9 +9,8 @@ function (rexglue_audit_raw_memory)
       TranslateRelative
       GetVirtualMembase
       GetPhysicalMembase
-      HostToGuestVirtual
-      HostPtrToGuest
-      "GuestPtr[<(]"
+      HostToGuestAddress
+      "GuestToHostPointer[<(]"
   )
   list(JOIN raw_names "|" raw_pattern)
   set(allowed_files src/kernel/memory.cpp src/kernel/guest_memory.cpp include/rex/kernel/heap.h

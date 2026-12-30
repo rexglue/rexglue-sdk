@@ -22,7 +22,7 @@ void SDLCALL OnPull(void* userdata, SDL_AudioStream* stream, int additional_amou
 
 Result<void> SDL3AudioDriver::Connect(IInterfaceFactory& factory) {
   ui_thread_ = factory.Get<IUIThread>();
-  rex::memory::SetTagName(rex::apu::kAPU, "APU");
+  rex::memory::SetTagName(rex::apu::kAPUMemoryTag, "APU");
   for (const char* name : {"audio_frame_latency_us", "buffer_queue_depth"}) {
     if (auto counter = rex::platform::RegisterCounter(name); !counter) {
       REXAPU_WARN("{}", counter.error().message);
@@ -61,7 +61,7 @@ void SDL3AudioDriver::Shutdown() {
   }
 }
 
-Result<u32> SDL3AudioDriver::OpenDevice(u32 channels, AudioFill fill) {
+Result<u32> SDL3AudioDriver::OpenDevice(u32 channels, AudioFillCallback fill) {
   CloseDevice();
   fill_ = std::move(fill);
   if (channels > 2) {

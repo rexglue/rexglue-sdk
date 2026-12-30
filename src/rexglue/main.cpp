@@ -61,7 +61,7 @@ rex::ScopeGuard g_ui_sink_guard;
 [[nodiscard]] rex::Result<void> StartLogging(rex::log::Level parsed_level,
                                              const std::string& log_file) {
   rex::Logger& logger = REX_LOGGER();
-  REX_TRY_VOID(logger.level.Set(std::string(rex::log::LevelName(parsed_level))));
+  REX_TRY_VOID(logger.level.Set(std::string(rex::log::GetLevelName(parsed_level))));
   REX_TRY_VOID(logger.console.Set(false));
   REX_TRY_VOID(logger.debugger.Set(false));
   REX_TRY_VOID(logger.pattern.Set("%^%Y-%m-%d %H:%M:%S.%e %Q %j %v%$"));

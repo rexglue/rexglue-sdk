@@ -41,7 +41,7 @@ void ThreadRegistry::Dispose(std::unique_ptr<KernelThread> thread) {
 }
 
 Result<X_HANDLE> ThreadRegistry::CreateTaskThread(u32 start_address, u32 start_context) {
-  return Launch(
+  return StartKernelThread(
       std::make_unique<KernelThread>(runtime_, 0, 0, start_address, start_context, 0, true));
 }
 
@@ -60,7 +60,7 @@ X_STATUS ThreadRegistry::WaitGuestObject(X_HANDLE handle, u32 wait_reason, u32 p
   if (!object) {
     return X_STATUS_INVALID_HANDLE;
   }
-  return Wait(runtime_, object, wait_reason, processor_mode, alertable, opt_timeout);
+  return WaitPinnedObject(runtime_, object, wait_reason, processor_mode, alertable, opt_timeout);
 }
 
 X_STATUS ThreadRegistry::WaitGuestObjects(std::span<const X_HANDLE> handles, u32 wait_type,
@@ -71,8 +71,8 @@ X_STATUS ThreadRegistry::WaitGuestObjects(std::span<const X_HANDLE> handles, u32
   if (!objects) {
     return X_STATUS_INVALID_PARAMETER;
   }
-  const X_STATUS result = WaitMultiple(runtime_, *objects, wait_type, wait_reason, processor_mode,
-                                       alertable, opt_timeout);
+  const X_STATUS result = WaitPinnedObjects(runtime_, *objects, wait_type, wait_reason,
+                                            processor_mode, alertable, opt_timeout);
   if (alertable && result == X_STATUS_USER_APC) {
     KernelThread::GetCallingThread()->DeliverAPCs();
   }
@@ -88,7 +88,7 @@ void ThreadRegistry::SleepCurrentThread(std::chrono::microseconds duration) {
   KernelThread::SleepFor(duration);
 }
 
-Result<X_HANDLE> ThreadRegistry::Launch(std::unique_ptr<KernelThread> thread) {
+Result<X_HANDLE> ThreadRegistry::StartKernelThread(std::unique_ptr<KernelThread> thread) {
   KernelThread* raw = thread.get();
   raw->thread_id_ = ++next_id_;
   raw->registry_ = this;
@@ -100,10 +100,11 @@ Result<X_HANDLE> ThreadRegistry::Launch(std::unique_ptr<KernelThread> thread) {
   if (!(raw->creation_params_.creation_flags & 8)) {
     object_size += title_process->tls_data_size;
   }
-  ObjectBlock block = AllocObjectBlock(
-      raw->GetAddressSpace(), object_size,
-      StateOf(runtime_).GetObjectTypeAddress(ObjectType::kThread), nullptr,
-      ObjectBlockOptions{.attributes = system_thread ? 0x2000u : 0x1000u, .thread = true});
+  ObjectBlock block =
+      AllocObjectBlock(raw->GetAddressSpace(), object_size,
+                       StateOf(runtime_).GetObjectTypeAddress(ObjectType::kThread), nullptr,
+                       ObjectBlockOptions{.attributes = system_thread ? 0x2000u : 0x1000u,
+                                          .is_thread_object = true});
   if (!block.address) {
     return Err<X_HANDLE>(StatusError(X_STATUS_NO_MEMORY));
   }
@@ -157,7 +158,7 @@ ThreadPin ThreadRegistry::FindByHandle(X_HANDLE handle) {
   return Find(ref->thread_id);
 }
 
-std::vector<ThreadPin> ThreadRegistry::All() {
+std::vector<ThreadPin> ThreadRegistry::GetAll() {
   std::vector<ThreadPin> results;
   std::shared_lock lock(mutex_);
   results.reserve(threads_.size());
@@ -298,7 +299,7 @@ void ThreadRegistry::FreeTLS(PPCContext* context, u32 slot) {
     return;
   }
 
-  const std::vector<ThreadPin> threads = All();
+  const std::vector<ThreadPin> threads = GetAll();
   u32 current_process_ptr = static_cast<u32>(current_kthread->process);
 
   for (const ThreadPin& thread : threads) {
@@ -348,7 +349,7 @@ const char* ThreadRegistry::GetOrCreateFiberName(u32 address, const char* thread
 }
 
 void ThreadRegistry::WaitForHosts(std::chrono::milliseconds interval) {
-  host_fence_->WaitIdle(KernelThread::IsInThread() ? 1 : 0, interval, [interval](u32 running) {
+  host_fence_->WaitIdle(KernelThread::IsCallingThread() ? 1 : 0, interval, [interval](u32 running) {
     REXSYS_WARN("{} host threads still run after {} ms, teardown waits for them", running,
                 interval.count());
   });
@@ -368,7 +369,7 @@ void ThreadRegistry::DestroyFibers() {
       FreeGuestStack(*StateOf(runtime_).GetAddressSpace(), info.guest_stack_bottom);
     }
     if (info.guest_context_addr) {
-      StateOf(runtime_).GetAddressSpace()->SystemHeapFree(info.guest_context_addr);
+      StateOf(runtime_).GetAddressSpace()->Free(info.guest_context_addr);
     }
   }
 }

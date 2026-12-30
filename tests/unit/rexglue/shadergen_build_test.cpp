@@ -900,23 +900,23 @@ std::string TranslateFixture(
 }
 
 /** A program of ALU instructions in exec blocks of four, the last of which ends the shader. */
-shader_test::Program MakeALUProgram(const std::vector<shader_test::Alu>& instructions) {
+shader_test::Program MakeALUProgram(const std::vector<shader_test::ALU>& instructions) {
   shader_test::Program program;
   const rex::u32 count = static_cast<rex::u32>(instructions.size());
   for (rex::u32 first = 0; first < count; first += 4) {
     const rex::u32 block = std::min<rex::u32>(4, count - first);
     program.Add(shader_test::Exec(first, block, 0, first + block == count));
   }
-  for (const shader_test::Alu& instruction : instructions) {
+  for (const shader_test::ALU& instruction : instructions) {
     program.AddBody(instruction);
   }
   return program;
 }
 
 /** The instruction that adds two registers into the position or the first color output. */
-shader_test::Alu MakeOutputInstruction(bool vertex, rex::u32 first, rex::u32 second) {
-  shader_test::Alu alu;
-  alu.vector_opcode = shader_test::AluVectorOpcode::kAdd;
+shader_test::ALU MakeOutputInstruction(bool vertex, rex::u32 first, rex::u32 second) {
+  shader_test::ALU alu;
+  alu.vector_opcode = shader_test::ALUVectorOpcode::kAdd;
   alu.vector_dest = vertex ? 62 : 0;
   alu.vector_mask = 0b1111;
   alu.export_data = true;
@@ -1011,8 +1011,8 @@ std::string Disassemble(const DxcRun& run, const std::string& name) {
 
 /** A vertex shader that writes an element of a constant array plus a register to the position. */
 std::string MakeVertexFixture() {
-  shader_test::Alu alu;
-  alu.vector_opcode = shader_test::AluVectorOpcode::kAdd;
+  shader_test::ALU alu;
+  alu.vector_opcode = shader_test::ALUVectorOpcode::kAdd;
   alu.vector_dest = 62;
   alu.vector_mask = 0b1111;
   alu.export_data = true;
@@ -1029,8 +1029,8 @@ std::string MakeVertexFixture() {
 
 /** A pixel shader that writes a constant times a register to the first color output. */
 std::string MakePixelFixture() {
-  shader_test::Alu alu;
-  alu.vector_opcode = shader_test::AluVectorOpcode::kMul;
+  shader_test::ALU alu;
+  alu.vector_opcode = shader_test::ALUVectorOpcode::kMul;
   alu.vector_dest = 0;
   alu.vector_mask = 0b1111;
   alu.export_data = true;
@@ -1116,9 +1116,9 @@ REX_TEST_CASE(
       rexglue::cli::RenderShaderCache(shaders, {ShaderTarget::kDXIL, ShaderTarget::kSPIRV});
   INFO((files ? std::string() : files.error().message));
   REQUIRE(files);
-  const rex::xenos::ShaderCache cache(files->entries,
-                                      rex::xenos::ShaderBlock{files->dxil, files->dxil_size},
-                                      rex::xenos::ShaderBlock{files->spirv, files->spirv_size});
+  const rex::xenos::ShaderCache cache(
+      files->entries, rex::xenos::CompressedShaderObjects{files->dxil, files->dxil_size},
+      rex::xenos::CompressedShaderObjects{files->spirv, files->spirv_size});
   const auto dxil_objects = cache.LoadDXIL();
   INFO((dxil_objects ? std::string() : dxil_objects.error().message));
   REQUIRE(dxil_objects);
@@ -1143,44 +1143,44 @@ namespace {
  * One instruction for each sum, product, limit, transcendental and address register operation,
  * then the output.
  */
-std::vector<shader_test::Alu> MakeArithmeticInstructions(bool vertex) {
-  using shader_test::AluScalarOpcode;
-  using shader_test::AluVectorOpcode;
-  std::vector<shader_test::Alu> instructions;
-  for (const AluVectorOpcode opcode :
-       {AluVectorOpcode::kAdd, AluVectorOpcode::kMul, AluVectorOpcode::kMad, AluVectorOpcode::kDp4,
-        AluVectorOpcode::kDp3, AluVectorOpcode::kDp2Add, AluVectorOpcode::kMax,
-        AluVectorOpcode::kMin, AluVectorOpcode::kMax4, AluVectorOpcode::kDst,
-        AluVectorOpcode::kMaxA, AluVectorOpcode::kFrc, AluVectorOpcode::kSetpGtPush}) {
-    shader_test::Alu alu;
+std::vector<shader_test::ALU> MakeArithmeticInstructions(bool vertex) {
+  using shader_test::ALUScalarOpcode;
+  using shader_test::ALUVectorOpcode;
+  std::vector<shader_test::ALU> instructions;
+  for (const ALUVectorOpcode opcode :
+       {ALUVectorOpcode::kAdd, ALUVectorOpcode::kMul, ALUVectorOpcode::kMad, ALUVectorOpcode::kDp4,
+        ALUVectorOpcode::kDp3, ALUVectorOpcode::kDp2Add, ALUVectorOpcode::kMax,
+        ALUVectorOpcode::kMin, ALUVectorOpcode::kMax4, ALUVectorOpcode::kDst,
+        ALUVectorOpcode::kMaxA, ALUVectorOpcode::kFrc, ALUVectorOpcode::kSetpGtPush}) {
+    shader_test::ALU alu;
     alu.vector_opcode = opcode;
     alu.vector_dest = 2;
     alu.vector_mask = 0b1111;
-    alu.vector_clamp = opcode == AluVectorOpcode::kFrc;
+    alu.vector_clamp = opcode == ALUVectorOpcode::kFrc;
     alu.src1_register = 0x80;
     alu.src2_register = 1;
     alu.src2_negate = true;
     alu.src3_register = 2;
     instructions.push_back(alu);
   }
-  for (const AluScalarOpcode opcode :
-       {AluScalarOpcode::kAdds,      AluScalarOpcode::kSubs,   AluScalarOpcode::kAddsPrev,
-        AluScalarOpcode::kSubsPrev,  AluScalarOpcode::kMuls,   AluScalarOpcode::kMulsPrev,
-        AluScalarOpcode::kMulsPrev2, AluScalarOpcode::kMaxs,   AluScalarOpcode::kMins,
-        AluScalarOpcode::kExp,       AluScalarOpcode::kLog,    AluScalarOpcode::kLogc,
-        AluScalarOpcode::kRcp,       AluScalarOpcode::kRcpc,   AluScalarOpcode::kRcpf,
-        AluScalarOpcode::kRsq,       AluScalarOpcode::kRsqc,   AluScalarOpcode::kRsqf,
-        AluScalarOpcode::kSqrt,      AluScalarOpcode::kSin,    AluScalarOpcode::kCos,
-        AluScalarOpcode::kMaxAs,     AluScalarOpcode::kMaxAsf, AluScalarOpcode::kFrcs,
-        AluScalarOpcode::kSetpPop}) {
-    shader_test::Alu alu;
+  for (const ALUScalarOpcode opcode :
+       {ALUScalarOpcode::kAdds,      ALUScalarOpcode::kSubs,   ALUScalarOpcode::kAddsPrev,
+        ALUScalarOpcode::kSubsPrev,  ALUScalarOpcode::kMuls,   ALUScalarOpcode::kMulsPrev,
+        ALUScalarOpcode::kMulsPrev2, ALUScalarOpcode::kMaxs,   ALUScalarOpcode::kMins,
+        ALUScalarOpcode::kExp,       ALUScalarOpcode::kLog,    ALUScalarOpcode::kLogc,
+        ALUScalarOpcode::kRcp,       ALUScalarOpcode::kRcpc,   ALUScalarOpcode::kRcpf,
+        ALUScalarOpcode::kRsq,       ALUScalarOpcode::kRsqc,   ALUScalarOpcode::kRsqf,
+        ALUScalarOpcode::kSqrt,      ALUScalarOpcode::kSin,    ALUScalarOpcode::kCos,
+        ALUScalarOpcode::kMaxAs,     ALUScalarOpcode::kMaxAsf, ALUScalarOpcode::kFrcs,
+        ALUScalarOpcode::kSetpPop}) {
+    shader_test::ALU alu;
     alu.scalar_opcode = opcode;
     alu.scalar_dest = 3;
     alu.scalar_mask = 0b0001;
-    alu.scalar_clamp = opcode == AluScalarOpcode::kFrcs;
+    alu.scalar_clamp = opcode == ALUScalarOpcode::kFrcs;
     alu.src3_register = 1;
     alu.src3_swizzle =
-        shader_test::AluSwizzle(shader_test::kY, shader_test::kY, shader_test::kZ, shader_test::kX);
+        shader_test::ALUSwizzle(shader_test::kY, shader_test::kY, shader_test::kZ, shader_test::kX);
     instructions.push_back(alu);
   }
   instructions.push_back(MakeOutputInstruction(vertex, 2, 3));
@@ -1259,8 +1259,8 @@ REX_TEST_CASE(
   for (const bool trim : {false, true}) {
     layout.trim_output = trim;
     for (const bool vertex : {true, false}) {
-      shader_test::Alu relative;
-      relative.vector_opcode = shader_test::AluVectorOpcode::kMaxA;
+      shader_test::ALU relative;
+      relative.vector_opcode = shader_test::ALUVectorOpcode::kMaxA;
       relative.vector_dest = 2;
       relative.vector_mask = 0b1111;
       relative.src1_register = 10;
@@ -1268,8 +1268,8 @@ REX_TEST_CASE(
       relative.const_0_relative = true;
       relative.const_address_register_relative = true;
       relative.src2_register = 1;
-      shader_test::Alu named;
-      named.vector_opcode = shader_test::AluVectorOpcode::kMad;
+      shader_test::ALU named;
+      named.vector_opcode = shader_test::ALUVectorOpcode::kMad;
       named.vector_dest = 3;
       named.vector_mask = 0b1111;
       named.src1_register = 4;
@@ -1306,9 +1306,9 @@ REX_TEST_CASE("Vertex shaders with and without a point size write compile to DXI
   WriteHeaders(run, layout);
   std::vector<fs::path> modules;
   for (const bool writes_size : {false, true}) {
-    std::vector<shader_test::Alu> instructions = {MakeOutputInstruction(true, 0, 1)};
+    std::vector<shader_test::ALU> instructions = {MakeOutputInstruction(true, 0, 1)};
     if (writes_size) {
-      shader_test::Alu size = MakeOutputInstruction(true, 0, 1);
+      shader_test::ALU size = MakeOutputInstruction(true, 0, 1);
       size.vector_dest = 63;
       size.vector_mask = 0b0001;
       instructions.push_back(size);
@@ -1529,14 +1529,14 @@ REX_TEST_CASE("A fast vertex shader keeps every float addition and product stric
   shader_test::VtxFetchFields normal;
   normal.destination = 2;
   normal.exp_adjust = 1;
-  shader_test::Alu address;
-  address.vector_opcode = shader_test::AluVectorOpcode::kMaxA;
+  shader_test::ALU address;
+  address.vector_opcode = shader_test::ALUVectorOpcode::kMaxA;
   address.vector_dest = 3;
   address.vector_mask = 0b1111;
   address.src1_register = 1;
   address.src2_register = 1;
-  shader_test::Alu skinned;
-  skinned.vector_opcode = shader_test::AluVectorOpcode::kMad;
+  shader_test::ALU skinned;
+  skinned.vector_opcode = shader_test::ALUVectorOpcode::kMad;
   skinned.vector_dest = 4;
   skinned.vector_mask = 0b1111;
   skinned.src1_register = 1;
@@ -1545,8 +1545,8 @@ REX_TEST_CASE("A fast vertex shader keeps every float addition and product stric
   skinned.const_0_relative = true;
   skinned.const_address_register_relative = true;
   skinned.src3_register = 2;
-  shader_test::Alu dot = MakeOutputInstruction(true, 4, 3);
-  dot.vector_opcode = shader_test::AluVectorOpcode::kDp4;
+  shader_test::ALU dot = MakeOutputInstruction(true, 4, 3);
+  dot.vector_opcode = shader_test::ALUVectorOpcode::kDp4;
   shader_test::Program program;
   program.Add(
       shader_test::Exec(0, 5, shader_test::Sequence({true, true, false, false, false}), true));
@@ -1571,8 +1571,8 @@ REX_TEST_CASE("A fast vertex shader keeps every float addition and product stric
 }
 
 REX_TEST_CASE("A fast pixel shader has no strict float operation", "[rexglue][shadergen][dxc]") {
-  using shader_test::AluScalarOpcode;
-  using shader_test::AluVectorOpcode;
+  using shader_test::ALUScalarOpcode;
+  using shader_test::ALUVectorOpcode;
   constexpr rex::u32 kFirstResult = 2;
   constexpr rex::u32 kSum = 8;
   constexpr rex::u32 kFetched = 9;
@@ -1581,10 +1581,10 @@ REX_TEST_CASE("A fast pixel shader has no strict float operation", "[rexglue][sh
   constexpr rex::u32 kFeedScale = 8;
   constexpr rex::u32 kSumScale = 9;
   const rex::u32 replicate_x =
-      shader_test::AluSwizzle(shader_test::kX, shader_test::kX, shader_test::kX, shader_test::kX);
-  const auto make_vector = [](AluVectorOpcode opcode, rex::u32 destination, rex::u32 first,
+      shader_test::ALUSwizzle(shader_test::kX, shader_test::kX, shader_test::kX, shader_test::kX);
+  const auto make_vector = [](ALUVectorOpcode opcode, rex::u32 destination, rex::u32 first,
                               rex::u32 second, bool second_is_register) {
-    shader_test::Alu alu;
+    shader_test::ALU alu;
     alu.vector_opcode = opcode;
     alu.vector_dest = destination;
     alu.vector_mask = 0b1111;
@@ -1593,33 +1593,33 @@ REX_TEST_CASE("A fast pixel shader has no strict float operation", "[rexglue][sh
     alu.src2_temp = second_is_register;
     return alu;
   };
-  const auto make_scalar = [replicate_x](AluScalarOpcode opcode, rex::u32 source) {
-    shader_test::Alu alu;
+  const auto make_scalar = [replicate_x](ALUScalarOpcode opcode, rex::u32 source) {
+    shader_test::ALU alu;
     alu.scalar_opcode = opcode;
     alu.src3_register = source;
     alu.src3_swizzle = replicate_x;
     return alu;
   };
 
-  std::vector<shader_test::Alu> instructions;
+  std::vector<shader_test::ALU> instructions;
   rex::u32 result = kFirstResult;
-  for (const AluScalarOpcode opcode :
-       {AluScalarOpcode::kRcp, AluScalarOpcode::kRcpf, AluScalarOpcode::kRsq,
-        AluScalarOpcode::kRsqf, AluScalarOpcode::kLog, AluScalarOpcode::kExp}) {
-    instructions.push_back(make_vector(AluVectorOpcode::kAdd, 1, 0, result, false));
-    instructions.push_back(make_vector(AluVectorOpcode::kMul, 1, 1, kFeedScale, false));
-    shader_test::Alu scalar = make_scalar(opcode, 1);
+  for (const ALUScalarOpcode opcode :
+       {ALUScalarOpcode::kRcp, ALUScalarOpcode::kRcpf, ALUScalarOpcode::kRsq,
+        ALUScalarOpcode::kRsqf, ALUScalarOpcode::kLog, ALUScalarOpcode::kExp}) {
+    instructions.push_back(make_vector(ALUVectorOpcode::kAdd, 1, 0, result, false));
+    instructions.push_back(make_vector(ALUVectorOpcode::kMul, 1, 1, kFeedScale, false));
+    shader_test::ALU scalar = make_scalar(opcode, 1);
     scalar.scalar_dest = result++;
     scalar.scalar_mask = 0b0001;
     instructions.push_back(scalar);
   }
-  instructions.push_back(make_scalar(AluScalarOpcode::kKillsGt, kFirstResult));
+  instructions.push_back(make_scalar(ALUScalarOpcode::kKillsGt, kFirstResult));
   instructions.push_back(
-      make_vector(AluVectorOpcode::kAdd, kSum, kFirstResult, kFirstResult + 1, true));
+      make_vector(ALUVectorOpcode::kAdd, kSum, kFirstResult, kFirstResult + 1, true));
   for (rex::u32 next = kFirstResult + 2; next < result; ++next) {
-    instructions.push_back(make_vector(AluVectorOpcode::kAdd, kSum, kSum, next, true));
+    instructions.push_back(make_vector(ALUVectorOpcode::kAdd, kSum, kSum, next, true));
   }
-  instructions.push_back(make_vector(AluVectorOpcode::kMul, kSum, kSum, kSumScale, false));
+  instructions.push_back(make_vector(ALUVectorOpcode::kMul, kSum, kSum, kSumScale, false));
 
   shader_test::Program program;
   const rex::u32 count = static_cast<rex::u32>(instructions.size());
@@ -1628,7 +1628,7 @@ REX_TEST_CASE("A fast pixel shader has no strict float operation", "[rexglue][sh
   }
   program.Add(shader_test::Exec(
       count, 6, shader_test::Sequence({true, true, true, false, false, false}), true));
-  for (const shader_test::Alu& instruction : instructions) {
+  for (const shader_test::ALU& instruction : instructions) {
     program.AddBody(instruction);
   }
   shader_test::TexFetchFields fetch;
@@ -1647,8 +1647,8 @@ REX_TEST_CASE("A fast pixel shader has no strict float operation", "[rexglue][sh
   unnormalized_fetch.destination = kUnnormalizedFetched;
   unnormalized_fetch.unnormalized = true;
   program.AddBody(unnormalized_fetch);
-  program.AddBody(make_vector(AluVectorOpcode::kAdd, kSum, kSum, kCubeFetched, true));
-  program.AddBody(make_vector(AluVectorOpcode::kAdd, kSum, kSum, kUnnormalizedFetched, true));
+  program.AddBody(make_vector(ALUVectorOpcode::kAdd, kSum, kSum, kCubeFetched, true));
+  program.AddBody(make_vector(ALUVectorOpcode::kAdd, kSum, kSum, kUnnormalizedFetched, true));
   program.AddBody(MakeOutputInstruction(false, kSum, kFetched));
 
   shader_test::Fixture fixture = MakeStageFixture(false);
@@ -1908,8 +1908,8 @@ REX_TEST_CASE("A fast 2D fetch is one image sample in SPIR-V with no array heap"
   shader_test::TexFetchFields fetch;
   fetch.destination = 1;
   program.AddBody(fetch);
-  shader_test::Alu add;
-  add.vector_opcode = shader_test::AluVectorOpcode::kAdd;
+  shader_test::ALU add;
+  add.vector_opcode = shader_test::ALUVectorOpcode::kAdd;
   add.vector_dest = 0;
   add.vector_mask = 0b1111;
   add.export_data = true;
@@ -1962,8 +1962,8 @@ void CheckFetchShader(ShaderTarget target) {
   }
   for (rex::u32 i = 0; i < kFetchCount; ++i) {
     // Color 0 is the sum of the results in register 0.
-    shader_test::Alu add;
-    add.vector_opcode = shader_test::AluVectorOpcode::kAdd;
+    shader_test::ALU add;
+    add.vector_opcode = shader_test::ALUVectorOpcode::kAdd;
     add.vector_dest = 0;
     add.vector_mask = 0b1111;
     add.export_data = i + 1 == kFetchCount;
@@ -2117,14 +2117,14 @@ REX_TEST_CASE("Shaders with kill operations compile to DXIL and valid SPIR-V",
   WriteHeaders(run, layout);
   std::vector<fs::path> modules;
   for (const bool vertex : {true, false}) {
-    shader_test::Alu vector_kill;
-    vector_kill.vector_opcode = shader_test::AluVectorOpcode::kKillGt;
+    shader_test::ALU vector_kill;
+    vector_kill.vector_opcode = shader_test::ALUVectorOpcode::kKillGt;
     vector_kill.vector_dest = 2;
     vector_kill.vector_mask = 0b1111;
     vector_kill.src1_register = 0x80;
     vector_kill.src2_register = 1;
-    shader_test::Alu scalar_kill;
-    scalar_kill.scalar_opcode = shader_test::AluScalarOpcode::kKillsOne;
+    shader_test::ALU scalar_kill;
+    scalar_kill.scalar_opcode = shader_test::ALUScalarOpcode::kKillsOne;
     scalar_kill.scalar_dest = 3;
     scalar_kill.scalar_mask = 0b0001;
     scalar_kill.src3_register = 1;

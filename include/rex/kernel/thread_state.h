@@ -101,13 +101,13 @@ class REX_KERNEL_API ThreadState {
 
 namespace detail {
 
-/** Logs that GetCurrent() ran on a thread with no runtime and aborts, in every build. */
+/** Logs that GetCurrentRuntime() ran on a thread with no runtime and aborts, in every build. */
 [[noreturn]] REX_KERNEL_API void AbortNoRuntime();
 
 }  // namespace detail
 
 /** Returns the runtime the calling thread belongs to. Aborts on a host thread. */
-inline TitleRuntime& GetCurrent() {
+inline TitleRuntime& GetCurrentRuntime() {
   ThreadState* state = ThreadState::Get();
   if (state == nullptr || state->GetRuntime() == nullptr) [[unlikely]] {
     detail::AbortNoRuntime();

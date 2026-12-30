@@ -59,9 +59,10 @@ struct KernelObject {
   ObjectData data;
   std::string name;              /**< Empty for an unnamed object. */
   std::vector<X_HANDLE> handles; /**< One entry per open, in the order opened. */
-  bool header_hold = false;      /**< Held by ResolveObject until ForgetAddress, like a handle. */
-  u32 pointer_refs = 0;          /**< Pointer references, which keep the object without a handle. */
-  u32 guest_ptr = 0;             /**< Address of the object body, 0 without a guest block. */
+  bool header_hold =
+      false;            /**< Held by ResolveObject until ReleaseResolvedObject, like a handle. */
+  u32 pointer_refs = 0; /**< Pointer references, which keep the object without a handle. */
+  u32 guest_ptr = 0;    /**< Address of the object body, 0 without a guest block. */
   bool owns_guest_block = false; /**< True when the destructor frees the block at guest_ptr. */
   /** Counts the Ke initializers that rewrote the header of an object that owns its block. */
   std::atomic<u32> reinit_requests{0};

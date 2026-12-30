@@ -42,7 +42,7 @@ u64 Clock::GetHostTickCount() noexcept {
 #endif
 }
 
-u64 Clock::QueryHostSystemTime() noexcept {
+u64 Clock::GetHostSystemTime() noexcept {
   constexpr u64 kSecondsPerDay = u64{3600} * 24;
   constexpr u64 kSeconds1601To1970 = ((u64{369} * 365 + 89) * kSecondsPerDay);
 
@@ -55,7 +55,7 @@ u64 Clock::QueryHostSystemTime() noexcept {
                           now.tv_usec * 10);
 }
 
-u64 Clock::QueryHostUptimeMillis() {
+u64 Clock::GetHostUptimeMillis() {
   return GetHostTickCount() * 1000 / GetHostTickFrequency();
 }
 

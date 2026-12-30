@@ -133,7 +133,7 @@ REX_TEST_CASE("a keystroke query without the gamepad bit leaves a pad key queued
   });
 }
 
-REX_TEST_CASE("a keyboard-only keystroke query reports connected only with mnk_passthrough",
+REX_TEST_CASE("a keyboard-only keystroke query reports connected only with keystroke_passthrough",
               "[kernel][xam][input]") {
   using namespace rex::test_input;
   Run("rexhid-fake_a", [](rex::hid::IInputSystem& input) {
@@ -144,7 +144,7 @@ REX_TEST_CASE("a keyboard-only keystroke query reports connected only with mnk_p
     rex::xam::X_INPUT_KEYSTROKE out{};
     const u32 any_user = rex::xam::kXInputFlagAnyUser;
 
-    // With mnk_passthrough off, no keyboard is attached even when gamepads are connected.
+    // With keystroke_passthrough off, no keyboard is attached even when gamepads are connected.
     u32 user = 0;
     CHECK(rex::xam::TakeInputKeystroke(input, user, rex::xam::kXInputFlagKeyboard, out) ==
           rex::kernel::X_ERROR_DEVICE_NOT_CONNECTED);
@@ -153,8 +153,8 @@ REX_TEST_CASE("a keyboard-only keystroke query reports connected only with mnk_p
     CHECK(rex::xam::TakeInputKeystroke(input, user, 0, out) ==
           rex::kernel::X_ERROR_DEVICE_NOT_CONNECTED);
 
-    // With mnk_passthrough on, user 0 has a keyboard (empty queue) while user 1 does not.
-    REQUIRE(input.GetSettings().mnk_passthrough.Set(true));
+    // With keystroke_passthrough on, user 0 has a keyboard (empty queue) while user 1 does not.
+    REQUIRE(input.GetSettings().keystroke_passthrough.Set(true));
     user = 0;
     CHECK(rex::xam::TakeInputKeystroke(input, user, rex::xam::kXInputFlagKeyboard, out) ==
           rex::kernel::X_ERROR_EMPTY);
@@ -173,7 +173,7 @@ REX_TEST_CASE("a keystroke query without the gamepad bit still returns a keyboar
   app.input_drivers = "none";
   REQUIRE(app.Start());
   rex::hid::IInputSystem& input = app.GetInput();
-  REQUIRE(input.GetSettings().mnk_passthrough.Set(true));
+  REQUIRE(input.GetSettings().keystroke_passthrough.Set(true));
   rex::test_ui::DeliverKey(rex::InputEvent::Type::kKeyDown, rex::VirtualKey::kW);
   app.Pump();
   u32 user = 3;
@@ -197,13 +197,13 @@ REX_TEST_CASE("a keystroke query leaves a kept press for the next state read",
     g_fake[0].states[1] = Buttons(0);
     u32 status = 0;
     const auto got = ReadWithinTapGap([&] {
-      REQUIRE(input.GetState(0).has_value());
+      REQUIRE(input.ReadPadState(0).has_value());
       g_fake[0].presses[1] = kPadA;
       u32 user = 0;
       rex::xam::X_INPUT_KEYSTROKE out{};
       status = rex::xam::TakeInputKeystroke(input, user, rex::xam::kXInputFlagGamepad, out);
-      const u16 next = input.GetState(0).value().state.buttons;
-      return std::pair(next, input.GetState(0).value().state.buttons);
+      const u16 next = input.ReadPadState(0).value().state.buttons;
+      return std::pair(next, input.ReadPadState(0).value().state.buttons);
     });
     CHECK(status == rex::kernel::X_ERROR_EMPTY);
     CHECK(got.first == kPadA);
@@ -216,7 +216,7 @@ REX_TEST_CASE("XamInputGetState with no state pointer leaves a kept press for th
   rex::test::KernelFixture fixture;
   rex::hid::IInputSystem* input = REX_INPUT();
   REQUIRE(input != nullptr);
-  REQUIRE(input->GetSettings().mnk_mode.Set(true));
+  REQUIRE(input->GetSettings().keyboard_as_pad.Set(true));
   fixture.RunOnGuestThread([input](rex::test::Caller& c) {
     rex::xam::CurrentXAM().AttachInput(input);
     const u32 state = c.Alloc(sizeof(rex::xam::X_INPUT_STATE));

@@ -137,11 +137,11 @@ REX_TEST_CASE("The user folder follows XDG_DATA_HOME and treats an empty one as 
   rex::test::TempFolder folder;
   {
     EnvGuard xdg("XDG_DATA_HOME", folder.path.string());
-    CHECK(rex::platform::GetUserFolder() == folder.path);
+    CHECK(rex::platform::GetUserDataFolder() == folder.path);
   }
   EnvGuard home("HOME", folder.path.string());
   EnvGuard xdg("XDG_DATA_HOME", "");
-  CHECK(rex::platform::GetUserFolder() == folder.path / ".local" / "share");
+  CHECK(rex::platform::GetUserDataFolder() == folder.path / ".local" / "share");
 }
 #endif
 
@@ -240,15 +240,16 @@ REX_TEST_CASE("Windows device names get an underscore after the base name", "[ba
   CHECK(rex::platform::SanitizeFolderName("com1 ") == "com1_");
 }
 
-REX_TEST_CASE("IsDeviceName matches the Windows device names on every host", "[base][paths]") {
+REX_TEST_CASE("IsReservedDeviceName matches the Windows device names on every host",
+              "[base][paths]") {
   for (const char* name : {"CON", "PRN", "AUX", "NUL", "COM1", "COM9", "LPT1", "LPT9", "con", "Prn",
                            "aUx", "nUl", "com5", "Lpt3", "CON  ", "com1 ", "NUL "}) {
     INFO(name);
-    CHECK(rex::platform::IsDeviceName(name));
+    CHECK(rex::platform::IsReservedDeviceName(name));
   }
   for (const char* name : {"COM0", "COM10", "CONX", "", " ", "LPT", "project", "my.CON"}) {
     INFO(name);
-    CHECK_FALSE(rex::platform::IsDeviceName(name));
+    CHECK_FALSE(rex::platform::IsReservedDeviceName(name));
   }
 }
 

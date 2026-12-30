@@ -55,7 +55,7 @@ constexpr bool IsMMIOBlockAddress(u32 address) {
   return MMIOBlockOf(address).has_value();
 }
 
-struct MMIORecipient {
+struct MMIOHandler {
   /** Passed back to read and write. */
   void* context;
   /** Returns the 32 bit register value at a block address. */
@@ -65,16 +65,16 @@ struct MMIORecipient {
 };
 
 /**
- * Routes the loads and stores of a block to a recipient. A recipient with no read or write handler
+ * Routes the loads and stores of a block to a handler. A handler with no read or write function
  * is refused. Call it only while no guest thread runs.
  *
  * @param block Block whose accesses are routed.
- * @param recipient The handler and its context.
+ * @param handler The handler and its context.
  */
-REX_PPC_API void AttachMMIO(MMIOBlock block, const MMIORecipient& recipient);
+REX_PPC_API void AttachMMIO(MMIOBlock block, const MMIOHandler& handler);
 
 /**
- * Restores the null recipient when the block routes to the context.
+ * Restores the null handler when the block routes to the context.
  *
  * @param block Block to restore.
  * @param context The context the owner attached.
@@ -83,8 +83,8 @@ REX_PPC_API void DetachMMIO(MMIOBlock block, const void* context);
 
 namespace detail {
 
-/** Recipient of each block, indexed by MMIOBlock. */
-REX_PPC_API extern MMIORecipient mmio_slots[2];
+/** Handler of each block, indexed by MMIOBlock. */
+REX_PPC_API extern MMIOHandler mmio_slots[2];
 
 }  // namespace detail
 
@@ -114,6 +114,6 @@ REX_PPC_API u8 MMIOLoad8(u32 address);
 REX_PPC_API u16 MMIOLoad16(u32 address);
 
 /** Ends the process with an error naming a store narrower than a register. */
-[[noreturn]] REX_PPC_API void MMIONarrowStore(u32 address, u32 size);
+[[noreturn]] REX_PPC_API void AbortNarrowMMIOStore(u32 address, u32 size);
 
 }  // namespace rex::ppc

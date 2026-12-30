@@ -31,7 +31,8 @@ REX_TEST_CASE("The file system module names its tag when it connects", "[filesys
   rex::ModuleGroup group;
   REQUIRE(group.Load("rexfilesystem").has_value());
   REQUIRE(group.Connect().has_value());
-  CHECK(std::strcmp(rex::memory::GetTagName(rex::filesystem::kFilesystem), "Filesystem") == 0);
+  CHECK(std::strcmp(rex::memory::GetTagName(rex::filesystem::kFilesystemMemoryTag), "Filesystem") ==
+        0);
 }
 
 REX_TEST_CASE("The file system factory creates the container parsers", "[filesystem][module]") {
@@ -78,7 +79,7 @@ std::string ExecutableWith(const std::array<rex::u8, 0x14>& digest) {
 
 }  // namespace
 
-REX_TEST_CASE("ReadImageDigest reads the digest of an executable in a game source",
+REX_TEST_CASE("ReadSectionDigest reads the digest of an executable in a game source",
               "[filesystem]") {
   rex::ModuleGroup group;
   REQUIRE(group.Load("rexfilesystem").has_value());
@@ -89,12 +90,12 @@ REX_TEST_CASE("ReadImageDigest reads the digest of an executable in a game sourc
   rex::filesystem::test::MemoryProvider tree;
   tree.AddFile("default.xex", ExecutableWith(DigestOf(0x01)));
 
-  auto digest = files->ReadImageDigest(tree, "default.xex");
+  auto digest = files->ReadSectionDigest(tree, "default.xex");
   REQUIRE(digest);
   CHECK(*digest == DigestOf(0x01));
 }
 
-REX_TEST_CASE("ReadImageDigest fails for a missing or short executable", "[filesystem]") {
+REX_TEST_CASE("ReadSectionDigest fails for a missing or short executable", "[filesystem]") {
   rex::ModuleGroup group;
   REQUIRE(group.Load("rexfilesystem").has_value());
   REQUIRE(group.Connect().has_value());
@@ -104,11 +105,11 @@ REX_TEST_CASE("ReadImageDigest fails for a missing or short executable", "[files
   rex::filesystem::test::MemoryProvider tree;
   tree.AddFile("short.xex", std::string(16, 'X'));
 
-  CHECK_FALSE(files->ReadImageDigest(tree, "missing.xex"));
-  CHECK_FALSE(files->ReadImageDigest(tree, "short.xex"));
+  CHECK_FALSE(files->ReadSectionDigest(tree, "missing.xex"));
+  CHECK_FALSE(files->ReadSectionDigest(tree, "short.xex"));
 }
 
-REX_TEST_CASE("ReadImageDigest reads through a mount table", "[filesystem]") {
+REX_TEST_CASE("ReadSectionDigest reads through a mount table", "[filesystem]") {
   rex::ModuleGroup group;
   REQUIRE(group.Load("rexfilesystem").has_value());
   REQUIRE(group.Connect().has_value());
@@ -126,7 +127,7 @@ REX_TEST_CASE("ReadImageDigest reads through a mount table", "[filesystem]") {
                                            .update_root = {},
                                            .game_flags = rex::filesystem::MountFlags::kNone}));
 
-  auto digest = files->ReadImageDigest(*mounts, "game:\\default.xex");
+  auto digest = files->ReadSectionDigest(*mounts, "game:\\default.xex");
   REQUIRE(digest);
   CHECK(*digest == DigestOf(0x01));
 }

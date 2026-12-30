@@ -111,9 +111,9 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
   /** Frees the host thread, the scratch block, the stack, the PCR and the kernel thread block. */
   ~KernelThread();
 
-  static bool IsInThread(const KernelThread* other);
+  static bool IsCallingThread(const KernelThread* other);
 
-  static bool IsInThread();
+  static bool IsCallingThread();
 
   static KernelThread* GetCallingThread();
 
@@ -122,11 +122,11 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
   /**
    * Throws rex::ThreadStop when the calling thread has a stop request or the title is terminating.
    */
-  static void CheckStop();
+  static void ThrowIfStopRequested();
 
   /**
-   * True when CheckStop would throw for the calling thread: it has a stop request, or it is a
-   * guest thread and the title is terminating. Takes no deferred suspend.
+   * True when ThrowIfStopRequested would throw for the calling thread: it has a stop request, or it
+   * is a guest thread and the title is terminating. Takes no deferred suspend.
    *
    * @return True when the calling thread must stop.
    */
@@ -174,9 +174,9 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
 
   const CreationParams* GetCreationParams() const { return &creation_params_; }
 
-  u32 GetTLSPtr() const { return tls_static_address_; }
+  u32 GetTLSAddress() const { return tls_static_address_; }
 
-  u32 GetPCRPtr() const { return pcr_address_; }
+  u32 GetPCRAddress() const { return pcr_address_; }
 
   bool IsGuestThread() const { return guest_thread_; }
 
@@ -316,7 +316,8 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
   bool guest_thread_ = false;
   bool main_thread_ = false;
   std::atomic<bool> running_{false};
-  /** True once the thread began exiting, which makes CheckStop return without throwing. */
+  /** True once the thread began exiting, which makes ThrowIfStopRequested return without throwing.
+   */
   std::atomic<bool> exiting_{false};
   /** Exit code carried by the ThreadStop exception that ends the thread. */
   std::atomic<i32> stop_exit_code_{0};
@@ -339,7 +340,8 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
    * condition variable Resume signals to release a thread waiting in a deferred suspend.
    */
   std::unique_ptr<SuspendWait> suspend_wait_;
-  /** True when Suspend could not stop the thread, which suspends itself at its next CheckStop. */
+  /** True when Suspend could not stop the thread, which suspends itself at its next
+   * ThrowIfStopRequested. */
   std::atomic<bool> suspend_deferred_{false};
 
   mutable std::mutex thread_lock_; /**< Guards thread_name_, crash_name_ and the host name. */

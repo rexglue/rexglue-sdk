@@ -59,7 +59,7 @@ void AddODDContent(StaticItemList& items, rex::kernel::XContentType content_type
         auto item = items.Append<kernel::XCONTENT_AGGREGATE_DATA>();
         REX_ASSERT(item != nullptr);
         if (item) {
-          item->device_id = std::to_underlying(rex::xam::DummyDeviceID::kODD);
+          item->device_id = std::to_underlying(rex::xam::PlaceholderDeviceID::kODD);
           item->content_type = content_type;
           item->SetDisplayName(string::ToUTF16(content_entry->name));
           item->SetFileName(content_entry->name);
@@ -96,7 +96,8 @@ u32 XamContentAggregateCreateEnumerator_entry(u64 xuid, u32 device_id, u32 conte
 
     for (auto& title_id : title_ids) {
       auto contents = CurrentXAM().GetContentManager().ListContent(
-          std::to_underlying(rex::xam::DummyDeviceID::kHDD), xuid, content_type_enum, title_id);
+          std::to_underlying(rex::xam::PlaceholderDeviceID::kHDD), xuid, content_type_enum,
+          title_id);
       for (const auto& content_data : contents) {
         auto item = items.Append<kernel::XCONTENT_AGGREGATE_DATA>();
         REX_ASSERT(item != nullptr);
@@ -107,7 +108,8 @@ u32 XamContentAggregateCreateEnumerator_entry(u64 xuid, u32 device_id, u32 conte
 
       if (profile_xuid != 0) {
         auto common_datas = CurrentXAM().GetContentManager().ListContent(
-            std::to_underlying(rex::xam::DummyDeviceID::kHDD), 0, content_type_enum, title_id);
+            std::to_underlying(rex::xam::PlaceholderDeviceID::kHDD), 0, content_type_enum,
+            title_id);
         for (const auto& content_data : common_datas) {
           auto item = items.Append<kernel::XCONTENT_AGGREGATE_DATA>();
           REX_ASSERT(item != nullptr);

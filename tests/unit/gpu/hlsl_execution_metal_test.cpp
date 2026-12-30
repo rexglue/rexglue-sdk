@@ -40,8 +40,8 @@ using rex::test::HLSLStageDraw;
 using rex::test::kRecordsPerDraw;
 using rex::test::OpInputs;
 using rex::xenos::ShaderContainerType;
-using shader_test::Alu;
-using shader_test::AluVectorOpcode;
+using shader_test::ALU;
+using shader_test::ALUVectorOpcode;
 using shader_test::Program;
 
 /** Where the instruction under test runs. */
@@ -68,7 +68,7 @@ class MetalStageRunner {
    * @param draws The constants of the stage for each point.
    * @return The bits of color 0 of each pixel. A pixel that no draw wrote fails the test.
    */
-  std::vector<Bits4> Run(Stage stage, const Alu& instruction,
+  std::vector<Bits4> Run(Stage stage, const ALU& instruction,
                          std::span<const HLSLStageDraw> draws) {
     // The vertex shader moves vertex element 0 to the position, after the instruction if it has it.
     shader_test::Fixture vertex_fixture;
@@ -427,7 +427,7 @@ REX_TEST_CASE("A fast mad of a Metal library gives the product and the sum in bo
   for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
     INFO(GetStageName(stage));
     const std::vector<Bits4> outputs =
-        runner.Run(stage, rex::test::MakeConstantVector(AluVectorOpcode::kMad), draws);
+        runner.Run(stage, rex::test::MakeConstantVector(ALUVectorOpcode::kMad), draws);
     REQUIRE(outputs.size() == draws.size());
     for (size_t i = 0; i < draws.size(); ++i) {
       CAPTURE(i);
@@ -450,7 +450,7 @@ REX_TEST_CASE("A-MAD: an exact mad of a Metal library gives the console bits in 
       rex::test::MakeOpDraws(rex::test::OpForm::kVector, inputs);
   for (const Stage stage : {Stage::kVertex, Stage::kPixel}) {
     const std::vector<Bits4> outputs =
-        runner.Run(stage, rex::test::MakeConstantVector(AluVectorOpcode::kMad), draws);
+        runner.Run(stage, rex::test::MakeConstantVector(ALUVectorOpcode::kMad), draws);
     REQUIRE(outputs.size() == draws.size());
     u32 matched = 0;
     std::string misses;
@@ -537,7 +537,7 @@ REX_TEST_CASE("A Metal pixel function writes every color target of its output ma
     }
   }
   const auto make_program = [](u32 pixel_outputs) {
-    std::vector<Alu> moves;
+    std::vector<ALU> moves;
     for (u32 target = 0; target < 4; ++target) {
       if (pixel_outputs & (1u << target)) {
         moves.push_back(rex::test::MakeMove(target, true, target, false));
@@ -577,8 +577,8 @@ REX_TEST_CASE("A Metal pixel function writes its depth, and a killed pixel keeps
   constexpr u32 kPixelOutputs = rex::xenos::kPixelOutputColor0 | rex::xenos::kPixelOutputDepth;
   // Constant 0 is the color, component x of constant 1 kills the pixel when it is above 0, and
   // component x of constant 2 is the depth.
-  const Alu instructions[] = {
-      rex::test::ToRegister(rex::test::MakeConstantScalar(shader_test::AluScalarOpcode::kKillsGt, 1,
+  const ALU instructions[] = {
+      rex::test::ToRegister(rex::test::MakeConstantScalar(shader_test::ALUScalarOpcode::kKillsGt, 1,
                                                           shader_test::kX, shader_test::kX),
                             1),
       rex::test::MakeMove(0, true, 0, false),

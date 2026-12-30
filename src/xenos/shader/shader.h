@@ -101,7 +101,7 @@ constexpr SwizzleSource GetSwizzleFromComponentIndex(u32 i) {
 }
 constexpr SwizzleSource GetSwizzledALUSourceComponent(u32 swizzle, u32 component_index) {
   return GetSwizzleFromComponentIndex(
-      xenos::ucode::AluInstruction::GetSwizzledComponentIndex(swizzle, component_index));
+      xenos::ucode::ALUInstruction::GetSwizzledComponentIndex(swizzle, component_index));
 }
 inline char GetCharForSwizzle(SwizzleSource swizzle_source) {
   const static char kChars[] = {'x', 'y', 'z', 'w', '0', '1'};
@@ -492,8 +492,8 @@ struct ParsedTextureFetchInstruction {
 };
 
 struct ParsedALUInstruction {
-  xenos::ucode::AluVectorOpcode vector_opcode = xenos::ucode::AluVectorOpcode::kAdd;
-  xenos::ucode::AluScalarOpcode scalar_opcode = xenos::ucode::AluScalarOpcode::kAdds;
+  xenos::ucode::ALUVectorOpcode vector_opcode = xenos::ucode::ALUVectorOpcode::kAdd;
+  xenos::ucode::ALUScalarOpcode scalar_opcode = xenos::ucode::ALUScalarOpcode::kAdds;
   const char* vector_opcode_name = nullptr;
   const char* scalar_opcode_name = nullptr;
 
@@ -551,7 +551,7 @@ struct ParsedALUInstruction {
    * Reports whether the scalar operation reads a constant relative to a0 beside a vector operation
    * that writes a0. Both use the a0 from before the instruction.
    */
-  bool ScalarNeedsPreviousAddressRegister() const;
+  bool ScalarRequiresPreviousAddressRegister() const;
 
   /**
    * Reports whether the vector and the scalar operation both write the predicate. The predicate
@@ -607,7 +607,7 @@ bool ParseVertexFetchInstruction(const xenos::ucode::VertexFetchInstruction& op,
                                  ParsedVertexFetchInstruction& instr);
 bool ParseTextureFetchInstruction(const xenos::ucode::TextureFetchInstruction& op,
                                   ParsedTextureFetchInstruction& instr);
-void ParseAluInstruction(const xenos::ucode::AluInstruction& op, xenos::ShaderType shader_type,
+void ParseALUInstruction(const xenos::ucode::ALUInstruction& op, xenos::ShaderType shader_type,
                          ParsedALUInstruction& instr);
 
 class Shader : public rex::NonCopyable {
@@ -1033,11 +1033,11 @@ class Shader : public rex::NonCopyable {
   void GatherTextureFetchInformation(const xenos::ucode::TextureFetchInstruction& op,
                                      u32& unique_texture_bindings,
                                      string::StringBuffer* ucode_disasm);
-  void GatherALUInstructionInformation(const xenos::ucode::AluInstruction& op, u32 exec_cf_index,
+  void GatherALUInstructionInformation(const xenos::ucode::ALUInstruction& op, u32 exec_cf_index,
                                        string::StringBuffer* ucode_disasm);
   void GatherOperandInformation(const InstructionOperand& operand);
   void GatherFetchResultInformation(const InstructionResult& result);
-  void GatherAluResultInformation(const InstructionResult& result, u32 exec_cf_index);
+  void GatherALUResultInformation(const InstructionResult& result, u32 exec_cf_index);
 };
 
 }  // namespace rex::gpu

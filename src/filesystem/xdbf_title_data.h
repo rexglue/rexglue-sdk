@@ -33,7 +33,7 @@ class XDBFTitleData final : public IXDBFTitleData {
   XDBFBlock GetEntry(XDBFSection section, u64 id) const override;
   std::string GetStringTableEntry(kernel::XLanguage language, u16 string_id) const override;
   std::vector<XDBFAchievementTableEntry> GetAchievements() const override;
-  kernel::XLanguage GetSupportedLanguage(kernel::XLanguage language_to_check) const override;
+  kernel::XLanguage ResolveLanguage(kernel::XLanguage language_to_check) const override;
   XDBFBlock GetIcon() const override;
   kernel::XLanguage GetDefaultLanguage() const override;
   std::string GetTitle() const override;

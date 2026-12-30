@@ -60,7 +60,7 @@ class REX_APP_API TitleApp : public App {
   ~TitleApp() override;
 
   /**
-   * The launch phase. Runs CreateGameSource, TitleRuntime::Load, OnTitleLaunch, then
+   * The launch phase. Runs CreateTitleFileSystemProvider, TitleRuntime::Load, OnTitleLaunch, then
    * TitleRuntime::Launch. Launch calls OnTitleLaunch of the modules that serve ITitleEvents. Call
    * on the UI thread after Init. Returns Ok and does nothing once shutdown is requested.
    *
@@ -90,7 +90,7 @@ class REX_APP_API TitleApp : public App {
    *         default returns null.
    */
   [[nodiscard]] virtual Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>>
-  CreateGameSource();
+  CreateTitleFileSystemProvider();
 
   /**
    * Runs after TitleRuntime::Load and before TitleRuntime::Launch, ahead of the OnTitleLaunch of
@@ -137,17 +137,17 @@ class REX_APP_API TitleApp : public App {
   /**
    * Ends the frame loop, cancels open prompts and unloads the title, with
    * TitleUnloadReason::kReload when Shutdown accepted a reload and kAppStop otherwise. An
-   * override calls TitleApp::OnStop() first. The rest of the override then runs with the guest
-   * threads stopped and guest memory freed.
+   * override calls TitleApp::OnShutdownBegin() first. The rest of the override then runs with the
+   * guest threads stopped and guest memory freed.
    */
-  void OnStop() override;
+  void OnShutdownBegin() override;
 
-  void OnRelease() override;
+  void OnShutdownEnd() override;
 
   void RestartTitle();
 
  private:
-  void InstallImageSelector();
+  void InstallRecompiledImageSelector();
   void UnloadTitle(rex::kernel::TitleUnloadReason reason);
   struct State;
   std::unique_ptr<State> state_;
@@ -191,7 +191,7 @@ class REX_APP_API TitleApp : public App {
  * @code
  * int GameMain(Game& game, const rex::CLIArgList& args) {
  *   if (game.Init(args)) {
- *     while (game.NeedsInstall() && game.RunFrame()) {
+ *     while (game.RequiresInstall() && game.RunFrame()) {
  *     }
  *     if (game.LaunchTitle()) {
  *       game.Run();

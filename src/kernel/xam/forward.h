@@ -41,7 +41,7 @@ class XAMForward {
   }
 
  private:
-  friend Result<void> BindXAMForwards(std::span<const xam::XAMBody> bodies);
+  friend Result<void> BindXAMForwards(std::span<const xam::XAMExport> bodies);
   friend void UnbindXAMForwards();
 
   void ReportMissing() const;
@@ -57,7 +57,7 @@ class XAMForward {
  * @param bodies The bodies the XAM module serves.
  * @return Ok, or the name of an export that has a forward and no body or a body and no forward.
  */
-[[nodiscard]] Result<void> BindXAMForwards(std::span<const xam::XAMBody> bodies);
+[[nodiscard]] Result<void> BindXAMForwards(std::span<const xam::XAMExport> bodies);
 
 void UnbindXAMForwards();
 

@@ -36,13 +36,48 @@ if (WIN32)
 else ()
   add_executable(foobar src/main.cpp)
 endif ()
-rexglue_setup_target(foobar)
+rexglue_setup_target(
+  foobar
+  REQUIRED_MODULES
+    rex::filesystem
+    rex::xam
+    rex::xbdm
+    rex::kernel
+    rex::hid
+    rex::apu
+    rex::ui
+    rex::gpu
+  SUPPORTED_DRIVERS rex::gpu-xenos-d3d12 rex::gpu-xenos-vulkan rex::apu-sdl3 rex::hid-sdl3
+                    rex::ui-sdl3
+  ON_DEMAND_MODULES rex::gpu-xenos-null
+)
 target_link_libraries(foobar PRIVATE foobar_common)
 ```
 
 The first build runs `rexglue codegen`, which generates the C++ code and the list of generated files. CMake then configures the project again and compiles the code. Later builds run codegen only when one of its inputs changes.
 
 A project links one SDK target, `rex::sdk`, which includes all SDK libraries. The project functions link it for you.
+
+## Module List
+
+The call to [`rexglue_setup_target`](#rexglue_setup_target) contains the list of [modules](../modules/index.md) that the program uses. The build copies these modules, and a setting can select only a module in the list. The list has three parts:
+
+| Argument | Modules |
+|---|---|
+| `REQUIRED_MODULES` | Modules that start with the program. The program does not start if one of them fails to start. |
+| `SUPPORTED_DRIVERS` | [Host modules](../modules/index.md#host-modules) and other modules that a setting selects. A system tries its modules in the order of the list. |
+| `ON_DEMAND_MODULES` | Modules that start only when a setting or a call to `Load` names them. |
+
+Write an SDK module as a target, which is its name with `rex::` in place of `rex`. For example, the target of `rexgpu-xenos-vulkan` is `rex::gpu-xenos-vulkan`. Write your own module with the name from [`rexglue_add_module`](#rexglue_add_module), and call that function first.
+
+These rules apply:
+
+- A module appears in the list once.
+- When a module requires another module, the list contains both. For example, `rex::ui` requires `rex::apu` and `rex::gpu`. A [replacement](../modules/creating-modules.md#replace-an-sdk-module) counts as the module that it replaces.
+- A list for `rexglue_setup_target` contains `rex::kernel` and `rex::ui`.
+- `SUPPORTED_DRIVERS` and `ON_DEMAND_MODULES` can contain modules of another platform, such as `rex::gpu-xenos-d3d12` on Linux. They are ignored there.
+
+The configure step stops with an error if the list breaks a rule or contains an unknown module.
 
 ## Finding the SDK {#sdk-discovery}
 
@@ -90,22 +125,21 @@ A program needs the libraries and modules of the SDK next to its executable or i
 
 | Group | Files |
 |---|---|
-| SDK libraries | `rexbase`, `rexppc`, `rexkernel`, `rexapp`, and `TracyClient` if the SDK was built with Tracy |
-| [SDK modules](../modules/index.md#sdk-modules) | `rexfilesystem`, `rexhid`, `rexapu`, `rexui`, `rexgpu`, `rexxam`, `rexxbdm` |
-| [Host modules](../modules/index.md#host-modules) | `rexgpu-xenos-vulkan`, `rexgpu-xenos-null`, `rexapu-sdl3`, `rexhid-sdl3`, `rexui-sdl3` |
-| Host modules on Windows | `rexgpu-xenos-d3d12`, `rexhid-xinput` |
-| Your modules | Every module that you add with [`rexglue_add_module`](#rexglue_add_module) |
+| SDK libraries | `rexbase`, `rexppc`, `rexkernel`, `rexapp`, `rexxam`, `rexxbdm`, and `TracyClient` if the SDK was built with Tracy |
+| Modules | Every module in the [module list](#module-list), except modules with `COMPILED_IN` |
 | SDL | `SDL3`, with the versioned file name on Linux and macOS, such as `libSDL3.so.0` |
 | Vulkan on macOS | The Vulkan loader, MoltenVK (the library that runs Vulkan on macOS) and the JSON file that gives the loader the path of MoltenVK, in a `vulkan` folder |
 | Windows only | The DLLs of other shared libraries that the program links, and the PDB files |
 
-To leave out files that your program does not use, pass their names to `EXCLUDE`. It accepts the names of SDK libraries, SDK modules and host modules, and `SDL3`:
+To leave out a module, remove it from the module list. To leave out an SDK library or SDL, for example because your installer provides it, pass its name to `EXCLUDE`. It accepts `rexbase`, `rexppc`, `rexkernel`, `rexapp`, `TracyClient` and `SDL3`:
 
 ```cmake
-rexglue_setup_target(foobar EXCLUDE rexhid-xinput rexgpu-xenos-null)
+rexglue_setup_target(
+  foobar
+  EXCLUDE SDL3
+  # The module list follows.
+)
 ```
-
-Exclude a host module only if no setting of your program selects it. You can list a module of another platform, and it is ignored there. An unknown name is an error.
 
 To install the files with your program, get their paths from [`rexglue_get_runtime_files`](#rexglue_get_runtime_files).
 
@@ -114,7 +148,11 @@ To install the files with your program, get their paths from [`rexglue_get_runti
 By default, the runtime files are next to the executable. To put them in a folder of their own, pass the name of the folder to `LIBRARY_FOLDER`:
 
 ```cmake
-rexglue_setup_target(foobar LIBRARY_FOLDER bin)
+rexglue_setup_target(
+  foobar
+  LIBRARY_FOLDER bin
+  # The module list follows.
+)
 ```
 
 The program folder then has this layout:
@@ -212,15 +250,24 @@ rexglue_setup_host_library(<library>)
 Turns an executable into the program of the project. It adds the recompiled code, the shader cache and the SDK, and copies the [runtime files](#runtime-files).
 
 ```
-rexglue_setup_target(<target> [NO_COPY] [LIBRARY_FOLDER <name>] [EXCLUDE <name>...])
+rexglue_setup_target(<target>
+  [NO_COPY]
+  [LIBRARY_FOLDER <name>]
+  [EXCLUDE <name>...]
+  REQUIRED_MODULES <module>...
+  [SUPPORTED_DRIVERS <module>...]
+  [ON_DEMAND_MODULES <module>...])
 ```
 
 | Argument | Description |
 |---|---|
 | `<target>` | The executable target, or a shared library in an [Android](android.md) build. |
-| `EXCLUDE` | The names of runtime files that are not copied. |
+| `EXCLUDE` | The names of SDK libraries that are not copied, or `SDL3`. |
 | `LIBRARY_FOLDER` | The name of a folder beside the executable that receives the runtime files. See [Library Folder](#library-folder). |
 | `NO_COPY` | Copies no runtime files. You cannot combine it with `EXCLUDE` or `LIBRARY_FOLDER`. |
+| `REQUIRED_MODULES` | Required. The modules that start with the program. See [Module List](#module-list). |
+| `SUPPORTED_DRIVERS` | The modules that a setting selects. |
+| `ON_DEMAND_MODULES` | The modules that start only by name. |
 
 If the project has a `metadata/icons` folder, such as the one from [`rexglue init achievements`](cli.md#init-achievements), its files are embedded in the program.
 
@@ -228,22 +275,33 @@ The recompiled code is compiled in a separate target, `<name>_recompiled`, where
 
 ### `rexglue_add_module`
 
-Builds a [module](../modules/creating-modules.md) as a shared library and copies it to the folder of the [runtime files](#runtime-files).
+Builds a [module](../modules/creating-modules.md) as a shared library, or as a part of the program with `COMPILED_IN`. Add its name to the [module list](#module-list) of the program to use it.
 
 ```
-rexglue_add_module(<name> <source>...)
+rexglue_add_module(<name>
+  [COMPILED_IN]
+  [KEEP_ON_RELOAD]
+  [REPLACES_MODULE <module>]
+  <source>...
+  [REQUIRES_MODULES <module>...]
+  [SUPPORTED_PLATFORMS <system>...])
 ```
 
 | Argument | Description |
 |---|---|
 | `<name>` | The module name, as in `REX_MODULE_NAME`. The target has the same name. A name has 1 to 63 characters, which are letters, digits, `-`, `_` and `.`. |
 | `<source>` | One or more source files. |
+| `COMPILED_IN` | Compiles the sources into each program that lists the module. |
+| `KEEP_ON_RELOAD` | The module continues to run during a [reload](../modules/module-lifecycle.md#reload). Such a module can only be in `REQUIRED_MODULES`. |
+| `REPLACES_MODULE` | The module that this one replaces, such as `rex::apu`. |
+| `REQUIRES_MODULES` | Modules that a list with this module must contain too. |
+| `SUPPORTED_PLATFORMS` | The systems that the module supports, as values of `CMAKE_SYSTEM_NAME`, such as `Windows`. The module is not built on other systems. |
 
 ```cmake
 rexglue_add_module(foo-storage-file file_storage.cpp)
 ```
 
-The function links the SDK. You can call it before or after `rexglue_setup_target`, and building the program builds the module. If the program uses `NO_COPY`, the module is built but not copied.
+The function links the SDK. Call it before `rexglue_setup_target`. A build of the program builds the modules in its list. If the program uses `NO_COPY`, the module is built but not copied.
 
 ### `rexglue_get_runtime_files`
 
@@ -259,12 +317,11 @@ rexglue_get_runtime_files(<target> <out_var>)
 | `<out_var>` | The variable that receives the list. |
 
 ```cmake
-rexglue_setup_target(foobar)
 rexglue_get_runtime_files(foobar foobar_runtime_files)
 install(FILES ${foobar_runtime_files} TYPE BIN)
 ```
 
-Call it after `rexglue_setup_target` or `rexglue_configure_target`, and after all calls to `rexglue_add_module`. The list can contain generator expressions, so use it only in commands that accept them, such as `install(FILES)`.
+Call it after `rexglue_setup_target` or `rexglue_configure_target`. The list can contain generator expressions, so use it only in commands that accept them, such as `install(FILES)`.
 
 The list contains the SDK libraries, the modules, SDL, and the manifest of a [library folder](#library-folder) on Windows. It does not contain the `vulkan` folder on macOS, or the PDB files and other DLLs on Windows.
 
@@ -303,10 +360,16 @@ The project functions call the functions in this section for you. Use them for t
 Applies the SDK compile settings to an executable and copies the [runtime files](#runtime-files). It does not add recompiled code. Use it for a program that uses the SDK without a manifest.
 
 ```
-rexglue_configure_target(<target> [NO_COPY] [LIBRARY_FOLDER <name>] [EXCLUDE <name>...])
+rexglue_configure_target(<target>
+  [NO_COPY]
+  [LIBRARY_FOLDER <name>]
+  [EXCLUDE <name>...]
+  REQUIRED_MODULES <module>...
+  [SUPPORTED_DRIVERS <module>...]
+  [ON_DEMAND_MODULES <module>...])
 ```
 
-The arguments are the same as for [`rexglue_setup_target`](#rexglue_setup_target). Link `rex::sdk` yourself. On Windows, the function selects the discrete GPU for the program on systems with two GPUs.
+The arguments are the same as for [`rexglue_setup_target`](#rexglue_setup_target). Link `rex::sdk` yourself. The [module list](#module-list) does not have to contain `rex::kernel` or `rex::ui`. On Windows, the function selects the discrete GPU for the program on systems with two GPUs.
 
 ### `rexglue_configure_module_target`
 

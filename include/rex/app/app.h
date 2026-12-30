@@ -58,7 +58,7 @@ namespace rex::app {
  */
 enum class AppPhase : u8 {
   kStart,       /**< Init. Modules load and connect, and the settings layers apply. */
-  kProviders,   /**< Host modules load, and every module starts. */
+  kModuleStart, /**< Host modules load, and every module starts. */
   kRunning,     /**< Window, input, audio, UI and overlays work, with no title. */
   kTitleLaunch, /**< rex::kernel::TitleRuntime loads and launches. */
   kTitleRunning,
@@ -77,7 +77,7 @@ class REX_APP_API App : public SettingOwner {
               "Folder the app keeps its files in, the folder of the executable when empty",
               kInitOnly);
   REX_SETTING(std::filesystem::path, log_root, "{app.root}/logs", "Log folder", kInitOnly);
-  REX_SETTING(std::string, single_instance, "",
+  REX_SETTING(std::string, instance_lock, "",
               "Lock name only one running copy may hold, empty for none", kInitOnly);
 
   /**
@@ -96,7 +96,7 @@ class REX_APP_API App : public SettingOwner {
   /**
    * Returns the positional command line arguments the framework did not consume.
    */
-  std::span<const std::string> GetArgs() const;
+  std::span<const std::string> GetPositionalArgs() const;
 
   /**
    * Returns the command line that Init received, with every option and positional argument.
@@ -112,7 +112,7 @@ class REX_APP_API App : public SettingOwner {
    * @return The action and the text given with it, valid from the start of OnConfigure until the
    *         app is destroyed, including OnShutdown.
    */
-  const CLIActionHit* FindToolAction() const;
+  const CLIActionMatch* FindToolAction() const;
 
   /**
    * Returns the input system of a program that lists one. Its settings register in Init and it
@@ -204,10 +204,10 @@ class REX_APP_API App : public SettingOwner {
    * Init, after the command line is read, once for each action given. A shutdown or restart
    * requested here ends startup once the log file is open, before any host module loads.
    *
-   * @param hit The action and the text given with it.
+   * @param match The action and the text given with it.
    * @return Ok, or an error that fails Init.
    */
-  [[nodiscard]] virtual Result<void> OnAction(const CLIActionHit& hit);
+  [[nodiscard]] virtual Result<void> OnAction(const CLIActionMatch& match);
 
   /**
    * Init, in place of OnInit in a tool run, once the modules start. No host module is loaded and no
@@ -219,11 +219,11 @@ class REX_APP_API App : public SettingOwner {
    * owner registered here can get the early warning for its names. A tool registers its owners in
    * OnConfigure.
    *
-   * @param hit The tool action and the text given with it.
+   * @param match The tool action and the text given with it.
    * @return The exit code, which Shutdown returns, or an error, which fails Init and makes
    *         Shutdown return rex::ExitCode::kFailure.
    */
-  [[nodiscard]] virtual Result<i32> OnToolAction(const CLIActionHit& hit);
+  [[nodiscard]] virtual Result<i32> OnToolAction(const CLIActionMatch& match);
 
   /**
    * Init, last. The systems run and the window is open. Add fonts, styles and overlays here.
@@ -262,24 +262,24 @@ class REX_APP_API App : public SettingOwner {
    * @param step Name of the step, used in the report.
    * @return The error, for the step to return.
    */
-  [[nodiscard]] Result<void> Fail(std::string_view step, Error error);
+  [[nodiscard]] Result<void> ReportStepFailure(std::string_view step, Error error);
 
   /** Stops what a derived app type runs. Shutdown calls it first, before OnShutdown. */
-  virtual void OnStop();
+  virtual void OnShutdownBegin();
 
   /**
    * Releases what a derived app type created after Init. Runs after OnShutdown.
    */
-  virtual void OnRelease();
+  virtual void OnShutdownEnd();
 
   /** Returns the internal interfaces of the systems, for TitleRuntime::Launch. */
-  IInterfaceFactory& GetControlFactory();
+  IInterfaceFactory& GetPrivateInterfaceFactory();
 
   /**
    * Returns the internal interfaces of the systems, or null before the modules connect and after a
    * failed Init.
    */
-  IInterfaceFactory* FindControlFactory();
+  IInterfaceFactory* FindPrivateInterfaceFactory();
 
   /** Moves the app to a phase between kRunning and kTitleStop, for an app that runs a title. */
   void SetPhase(AppPhase phase);
@@ -315,9 +315,10 @@ REX_APP_API void RequestRestart(std::vector<std::string> args = {});
  * program in the same process. Shutdown unloads everything above the core modules and the entry
  * point builds a new app. Settings values and the log file stay. Any thread. A pending
  * RequestRestart wins and no new run starts. A tool run and a run that failed to start end the
- * process. Shutdown accepts or refuses the reload before OnStop runs. A request that arrives later
- * starts no new run. A failed step or a requested exit code other than 0 during OnStop, OnShutdown
- * or OnRelease cancels an accepted reload, and the process ends with that code.
+ * process. Shutdown accepts or refuses the reload before OnShutdownBegin runs. A request that
+ * arrives later starts no new run. A failed step or a requested exit code other than 0 during
+ * OnShutdownBegin, OnShutdown or OnShutdownEnd cancels an accepted reload, and the process ends
+ * with that code.
  */
 REX_APP_API void RequestReload();
 

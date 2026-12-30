@@ -34,10 +34,10 @@
 
 namespace rex {
 namespace filesystem {
-class IDirectory;
+class IDirectoryIterator;
 class IFile;
 class IFileSystem;
-struct FileStat;
+struct FileInfo;
 }  // namespace filesystem
 namespace kernel {
 class TitleRuntime;
@@ -151,7 +151,7 @@ class IOpenedFile {
   /**
    * @return The entry, empty when the listing is exhausted or absent.
    */
-  virtual std::optional<filesystem::FileStat> FindNext() = 0;
+  virtual std::optional<filesystem::FileInfo> FindNext() = 0;
 
   virtual u64 GetSize() = 0;
 
@@ -179,7 +179,7 @@ struct FileObject : IOpenedFile {
   /** Table that owns the handles in completion_ports, set when the first port registers. */
   IObjectTable* port_table = nullptr;
   /** Directory listing a find call is walking, null before the first find. */
-  PropagateConst<std::unique_ptr<filesystem::IDirectory>> find;
+  PropagateConst<std::unique_ptr<filesystem::IDirectoryIterator>> find;
   bool is_synchronous = false;
   /** True when the file was opened with no intermediate buffering. */
   bool is_unbuffered = false;
@@ -280,7 +280,7 @@ struct FileObject : IOpenedFile {
 
   REX_KERNEL_API void SetFindPattern(std::string_view pattern) override;
 
-  REX_KERNEL_API std::optional<filesystem::FileStat> FindNext() override;
+  REX_KERNEL_API std::optional<filesystem::FileInfo> FindNext() override;
 
   REX_KERNEL_API u64 GetSize() override;
 

@@ -21,8 +21,8 @@
 namespace shader_test {
 
 using rex::u32;
-using rex::xenos::ucode::AluScalarOpcode;
-using rex::xenos::ucode::AluVectorOpcode;
+using rex::xenos::ucode::ALUScalarOpcode;
+using rex::xenos::ucode::ALUVectorOpcode;
 using rex::xenos::ucode::ControlFlowOpcode;
 
 /** The component selectors of a swizzle, x to w. */
@@ -115,14 +115,14 @@ inline Cf Return() {
 }
 
 /** Component relative swizzle field for ALU operands from four selectors. */
-inline u32 AluSwizzle(u32 x, u32 y, u32 z, u32 w) {
+inline u32 ALUSwizzle(u32 x, u32 y, u32 z, u32 w) {
   return ((x - 0) & 3) | (((y - 1) & 3) << 2) | (((z - 2) & 3) << 4) | (((w - 3) & 3) << 6);
 }
 
 constexpr u32 kIdentitySwizzle = 0;
 
 /** The fields of one ALU instruction. */
-struct Alu {
+struct ALU {
   u32 vector_dest = 0;
   bool vector_dest_relative = false;
   bool abs_constants = false;
@@ -133,8 +133,8 @@ struct Alu {
   u32 scalar_mask = 0;
   bool vector_clamp = false;
   bool scalar_clamp = false;
-  AluScalarOpcode scalar_opcode = AluScalarOpcode::kRetainPrev;
-  AluVectorOpcode vector_opcode = AluVectorOpcode::kMax;
+  ALUScalarOpcode scalar_opcode = ALUScalarOpcode::kRetainPrev;
+  ALUVectorOpcode vector_opcode = ALUVectorOpcode::kMax;
   u32 src1_register = 0;
   u32 src2_register = 0;
   u32 src3_register = 0;
@@ -154,7 +154,7 @@ struct Alu {
   bool const_0_relative = false;
 };
 
-inline std::array<u32, 3> Encode(const Alu& a) {
+inline std::array<u32, 3> Encode(const ALU& a) {
   std::array<u32, 3> w{};
   w[0] = a.vector_dest | ((a.vector_dest_relative ? 1u : 0u) << 6) |
          ((a.abs_constants ? 1u : 0u) << 7) | (a.scalar_dest << 8) |
@@ -278,7 +278,7 @@ class Program {
     body_.push_back(words);
     return static_cast<u32>(body_.size() - 1);
   }
-  u32 AddBody(const Alu& a) { return AddBody(Encode(a)); }
+  u32 AddBody(const ALU& a) { return AddBody(Encode(a)); }
   u32 AddBody(const TexFetchFields& f) { return AddBody(Encode(f)); }
   u32 AddBody(const VtxFetchFields& f) { return AddBody(Encode(f)); }
 

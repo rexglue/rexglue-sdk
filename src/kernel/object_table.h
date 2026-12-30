@@ -80,7 +80,7 @@ class ObjectTable final : public IObjectTable {
   [[nodiscard]] Result<void> AddName(std::string_view name, X_HANDLE handle) override;
   [[nodiscard]] Result<X_HANDLE> OpenByName(std::string_view name) override;
   ObjectPin ResolveObject(u32 address, i32 as_type) override;
-  void ForgetAddress(u32 address) override;
+  void ReleaseResolvedObject(u32 address) override;
 
  private:
   struct Slot {

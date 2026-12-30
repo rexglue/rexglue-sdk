@@ -308,8 +308,135 @@ function (_rexglue_write_module_list target_name)
            "\n"
            "}  // namespace rex::app::detail\n"
   )
-  file(CONFIGURE OUTPUT "${source}" CONTENT "${content}" @ONLY)
+  set(current "")
+  if (EXISTS "${source}")
+    file(READ "${source}" current)
+  endif ()
+  if (NOT current STREQUAL content)
+    file(WRITE "${source}" "${content}")
+  endif ()
   target_sources(${target_name} PRIVATE "${source}")
+endfunction ()
+
+# Fails configure when two compiled in modules of modules give the same function name. names has the
+# module name of each.
+function (_rexglue_check_compiled_in_names prefix modules names)
+  set(compiled_in_ids "")
+  set(compiled_in_names "")
+  foreach (module name IN ZIP_LISTS modules names)
+    get_target_property(compiled_in ${module} REXGLUE_MODULE_COMPILED_IN)
+    if (NOT compiled_in)
+      continue()
+    endif ()
+    string(MAKE_C_IDENTIFIER "${name}" id)
+    if (id IN_LIST compiled_in_ids)
+      list(FIND compiled_in_ids "${id}" index)
+      list(GET compiled_in_names ${index} first)
+      message(FATAL_ERROR "${prefix}: the compiled in modules '${first}' and '${name}' have names "
+                          "that differ only in punctuation. Rename one of them"
+      )
+    endif ()
+    list(APPEND compiled_in_ids "${id}")
+    list(APPEND compiled_in_names "${name}")
+  endforeach ()
+endfunction ()
+
+# Fails configure when two modules replace the same one, or when a module is listed with its
+# replacement. Sets replaced_names to the names of the replaced modules, and replaced_by_required to
+# those that a required module replaces, in the scope of the caller.
+function (_rexglue_check_replaced_modules prefix modules names required_names)
+  set(replaced_names "")
+  set(replacing_names "")
+  set(replaced_by_required "")
+  foreach (module name IN ZIP_LISTS modules names)
+    get_target_property(replaced ${module} REXGLUE_MODULE_REPLACES)
+    if (NOT replaced)
+      continue()
+    endif ()
+    if (replaced IN_LIST replaced_names)
+      list(FIND replaced_names "${replaced}" index)
+      list(GET replacing_names ${index} first)
+      message(FATAL_ERROR "${prefix}: '${first}' and '${name}' both replace '${replaced}'")
+    endif ()
+    if (replaced IN_LIST names)
+      message(FATAL_ERROR "${prefix}: '${name}' replaces '${replaced}', and both are listed")
+    endif ()
+    list(APPEND replaced_names "${replaced}")
+    list(APPEND replacing_names "${name}")
+    if (name IN_LIST required_names)
+      list(APPEND replaced_by_required "${replaced}")
+    endif ()
+  endforeach ()
+  set(replaced_names
+      "${replaced_names}"
+      PARENT_SCOPE
+  )
+  set(replaced_by_required
+      "${replaced_by_required}"
+      PARENT_SCOPE
+  )
+endfunction ()
+
+# Fails configure when a module requires one that is neither in names nor in replaced_names, or
+# stays loaded across a reload and is not in required_names.
+function (_rexglue_check_module_requirements prefix modules names replaced_names required_names)
+  foreach (module name IN ZIP_LISTS modules names)
+    get_target_property(required_modules ${module} REXGLUE_MODULE_REQUIRES)
+    if (required_modules)
+      foreach (required IN LISTS required_modules)
+        if (NOT required IN_LIST names AND NOT required IN_LIST replaced_names)
+          message(FATAL_ERROR "${prefix}: '${name}' requires '${required}', which is neither "
+                              "listed nor replaced by a listed module"
+          )
+        endif ()
+      endforeach ()
+    endif ()
+    get_target_property(keep_on_reload ${module} REXGLUE_MODULE_KEEP_ON_RELOAD)
+    if (keep_on_reload AND NOT name IN_LIST required_names)
+      message(FATAL_ERROR "${prefix}: '${name}' stays loaded across a reload, which requires it "
+                          "in REQUIRED_MODULES"
+      )
+    endif ()
+  endforeach ()
+endfunction ()
+
+# Fails configure when rexkernel or rexui is in neither list of names.
+function (_rexglue_check_title_modules prefix required_names replaced_by_required)
+  foreach (title_module IN ITEMS kernel ui)
+    if (NOT "rex${title_module}" IN_LIST required_names AND NOT "rex${title_module}" IN_LIST
+                                                            replaced_by_required
+    )
+      message(FATAL_ERROR "${prefix}: a program with a title requires rex::${title_module} or "
+                          "its replacement in REQUIRED_MODULES"
+      )
+    endif ()
+  endforeach ()
+endfunction ()
+
+# Makes a build of the target build the modules, links the compiled in ones, and sets out_var to the
+# others.
+function (_rexglue_add_listed_modules out_var target_name modules)
+  set(libraries "")
+  foreach (module IN LISTS modules)
+    get_target_property(real ${module} ALIASED_TARGET)
+    if (NOT real)
+      set(real ${module})
+    endif ()
+    get_target_property(imported ${real} IMPORTED)
+    if (NOT imported)
+      add_dependencies(${target_name} ${real})
+    endif ()
+    get_target_property(compiled_in ${real} REXGLUE_MODULE_COMPILED_IN)
+    if (compiled_in)
+      target_link_libraries(${target_name} PRIVATE ${real})
+    else ()
+      list(APPEND libraries ${module})
+    endif ()
+  endforeach ()
+  set(${out_var}
+      "${libraries}"
+      PARENT_SCOPE
+  )
 endfunction ()
 
 # _rexglue_declare_modules(<caller> <target> REQUIRED_MODULES <module>...
@@ -360,96 +487,16 @@ function (_rexglue_declare_modules caller target_name)
     endforeach ()
   endforeach ()
 
-  set(compiled_in_ids "")
-  set(compiled_in_names "")
-  foreach (module name IN ZIP_LISTS modules names)
-    get_target_property(compiled_in ${module} REXGLUE_MODULE_COMPILED_IN)
-    if (NOT compiled_in)
-      continue()
-    endif ()
-    string(MAKE_C_IDENTIFIER "${name}" id)
-    if (id IN_LIST compiled_in_ids)
-      list(FIND compiled_in_ids "${id}" index)
-      list(GET compiled_in_names ${index} first)
-      message(FATAL_ERROR "${prefix}: the compiled in modules '${first}' and '${name}' have names "
-                          "that differ only in punctuation. Rename one of them"
-      )
-    endif ()
-    list(APPEND compiled_in_ids "${id}")
-    list(APPEND compiled_in_names "${name}")
-  endforeach ()
-
-  set(replaced_names "")
-  set(replacing_names "")
-  set(replaced_by_required "")
-  foreach (module name IN ZIP_LISTS modules names)
-    get_target_property(replaced ${module} REXGLUE_MODULE_REPLACES)
-    if (NOT replaced)
-      continue()
-    endif ()
-    if (replaced IN_LIST replaced_names)
-      list(FIND replaced_names "${replaced}" index)
-      list(GET replacing_names ${index} first)
-      message(FATAL_ERROR "${prefix}: '${first}' and '${name}' both replace '${replaced}'")
-    endif ()
-    if (replaced IN_LIST names)
-      message(FATAL_ERROR "${prefix}: '${name}' replaces '${replaced}', and both are listed")
-    endif ()
-    list(APPEND replaced_names "${replaced}")
-    list(APPEND replacing_names "${name}")
-    if (name IN_LIST required_names)
-      list(APPEND replaced_by_required "${replaced}")
-    endif ()
-  endforeach ()
-
-  foreach (module name IN ZIP_LISTS modules names)
-    get_target_property(required_modules ${module} REXGLUE_MODULE_REQUIRES)
-    if (required_modules)
-      foreach (required IN LISTS required_modules)
-        if (NOT required IN_LIST names AND NOT required IN_LIST replaced_names)
-          message(FATAL_ERROR "${prefix}: '${name}' requires '${required}', which is neither "
-                              "listed nor replaced by a listed module"
-          )
-        endif ()
-      endforeach ()
-    endif ()
-    get_target_property(keep_on_reload ${module} REXGLUE_MODULE_KEEP_ON_RELOAD)
-    if (keep_on_reload AND NOT name IN_LIST required_names)
-      message(FATAL_ERROR "${prefix}: '${name}' stays loaded across a reload, which requires it "
-                          "in REQUIRED_MODULES"
-      )
-    endif ()
-  endforeach ()
-
+  _rexglue_check_compiled_in_names("${prefix}" "${modules}" "${names}")
+  _rexglue_check_replaced_modules("${prefix}" "${modules}" "${names}" "${required_names}")
+  _rexglue_check_module_requirements(
+    "${prefix}" "${modules}" "${names}" "${replaced_names}" "${required_names}"
+  )
   if (caller STREQUAL "rexglue_setup_target")
-    foreach (title_module IN ITEMS kernel ui)
-      if (NOT "rex${title_module}" IN_LIST required_names AND NOT "rex${title_module}" IN_LIST
-                                                              replaced_by_required
-      )
-        message(FATAL_ERROR "${prefix}: a program with a title requires rex::${title_module} or "
-                            "its replacement in REQUIRED_MODULES"
-        )
-      endif ()
-    endforeach ()
+    _rexglue_check_title_modules("${prefix}" "${required_names}" "${replaced_by_required}")
   endif ()
 
-  set(libraries "")
-  foreach (module IN LISTS modules)
-    get_target_property(real ${module} ALIASED_TARGET)
-    if (NOT real)
-      set(real ${module})
-    endif ()
-    get_target_property(imported ${real} IMPORTED)
-    if (NOT imported)
-      add_dependencies(${target_name} ${real})
-    endif ()
-    get_target_property(compiled_in ${real} REXGLUE_MODULE_COMPILED_IN)
-    if (compiled_in)
-      target_link_libraries(${target_name} PRIVATE ${real})
-    else ()
-      list(APPEND libraries ${module})
-    endif ()
-  endforeach ()
+  _rexglue_add_listed_modules(libraries ${target_name} "${modules}")
   set_target_properties(
     ${target_name}
     PROPERTIES REXGLUE_LISTED_MODULES "${libraries}"

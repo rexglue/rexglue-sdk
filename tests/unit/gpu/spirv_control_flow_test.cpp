@@ -44,7 +44,7 @@ std::vector<u32> JumpAfterExecEndProgram() {
   detail::WriteExec(ucode, 1, true, kAddress, 1, 0);
   detail::WriteControlFlow(ucode, 2, 3, kCondition | opcode(Opcode::kCondJmp));
   detail::WriteExec(ucode, 3, true, kAddress, 1, 0);
-  const auto add = detail::Alu(rex::xenos::ucode::AluVectorOpcode::kAdd, 1, false, 0b1111,
+  const auto add = detail::ALU(rex::xenos::ucode::ALUVectorOpcode::kAdd, 1, false, 0b1111,
                                {0, true}, {2, false}, {0, true});
   std::copy(add.words.begin(), add.words.end(),
             ucode.begin() + static_cast<std::ptrdiff_t>(kAddress) * 3);
@@ -111,7 +111,7 @@ REX_TEST_CASE("A return outside a call goes on with the instruction after it", "
                            std::to_underlying(rex::xenos::ucode::ControlFlowOpcode::kReturn) << 12);
   detail::WriteExec(ucode, 2, true, kAddress + 1, 1, 0);
   const detail::Instruction instructions[] = {
-      detail::Alu(rex::xenos::ucode::AluVectorOpcode::kAdd, 1, false, 0b1111, {0, true}, {0, true},
+      detail::ALU(rex::xenos::ucode::ALUVectorOpcode::kAdd, 1, false, 0b1111, {0, true}, {0, true},
                   {0, true}),
       detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)};
   for (size_t i = 0; i < std::size(instructions); ++i) {
@@ -132,14 +132,14 @@ REX_TEST_CASE("A return outside a call goes on with the instruction after it", "
 REX_TEST_CASE("An instruction predicated on the result of setp_clr reads the predicate again",
               "[gpu]") {
   namespace detail = rex::test::ucode_corpus_detail;
-  using Scalar = rex::xenos::ucode::AluScalarOpcode;
-  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  using Scalar = rex::xenos::ucode::ALUScalarOpcode;
+  using Vector = rex::xenos::ucode::ALUVectorOpcode;
   const auto predicate_loads = [](Scalar opcode) {
     // Two instructions predicated on true with the scalar operation in the first.
     detail::Instruction set =
-        detail::Alu(Vector::kMax, 1, false, 0, {0, true}, {0, true}, {0, true}, opcode, 1, 0b0001);
+        detail::ALU(Vector::kMax, 1, false, 0, {0, true}, {0, true}, {0, true}, opcode, 1, 0b0001);
     detail::Instruction add =
-        detail::Alu(Vector::kAdd, 2, false, 0b1111, {0, true}, {0, true}, {0, true});
+        detail::ALU(Vector::kAdd, 2, false, 0b1111, {0, true}, {0, true}, {0, true});
     set.words[1] |= 0b11u << 27;
     add.words[1] |= 0b11u << 27;
     const std::vector<u32> words = rex::test::TranslateSPIRV(detail::AssembleExecs(
@@ -167,8 +167,8 @@ REX_TEST_CASE("An instruction predicated on the result of setp_clr reads the pre
 REX_TEST_CASE("SPIR-V keeps the predicate of the vector operation when both operations write one",
               "[gpu]") {
   namespace detail = rex::test::ucode_corpus_detail;
-  using Scalar = rex::xenos::ucode::AluScalarOpcode;
-  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  using Scalar = rex::xenos::ucode::ALUScalarOpcode;
+  using Vector = rex::xenos::ucode::ALUVectorOpcode;
   constexpr u32 kOpName = 5;
   constexpr u32 kOpLoad = 61;
   constexpr u32 kOpStore = 62;
@@ -176,7 +176,7 @@ REX_TEST_CASE("SPIR-V keeps the predicate of the vector operation when both oper
   // V for each store of the predicate of the vector operation and S for each other store.
   const auto predicate_stores = [](Vector vector, Scalar scalar) {
     const std::vector<u32> words = rex::test::TranslateSPIRV(detail::AssembleExecs(
-        {detail::Alu(vector, 1, false, 0b1111, {0, true}, {1, true}, {2, true}, scalar, 2, 0b0001),
+        {detail::ALU(vector, 1, false, 0b1111, {0, true}, {1, true}, {2, true}, scalar, 2, 0b0001),
          detail::Export(std::to_underlying(rex::xenos::ucode::ExportRegister::kPSColor0), 1)}));
     u32 predicate = 0;
     std::set<u32> vector_results;
@@ -215,12 +215,12 @@ REX_TEST_CASE("SPIR-V keeps the predicate of the vector operation when both oper
 
 REX_TEST_CASE("Only pixel shaders demote in SPIR-V for a kill", "[gpu]") {
   namespace detail = rex::test::ucode_corpus_detail;
-  using Scalar = rex::xenos::ucode::AluScalarOpcode;
-  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  using Scalar = rex::xenos::ucode::ALUScalarOpcode;
+  using Vector = rex::xenos::ucode::ALUVectorOpcode;
   constexpr u32 kOpDemoteToHelperInvocation = 5380;
   const std::vector<u32> ucode = detail::AssembleExecs(
-      {detail::Alu(Vector::kKillGt, 1, false, 0b1111, {0, true}, {1, true}, {0, true}),
-       detail::Alu(Vector::kMax, 2, false, 0, {0, true}, {0, true}, {0, true}, Scalar::kKillsGt, 2,
+      {detail::ALU(Vector::kKillGt, 1, false, 0b1111, {0, true}, {1, true}, {0, true}),
+       detail::ALU(Vector::kMax, 2, false, 0, {0, true}, {0, true}, {0, true}, Scalar::kKillsGt, 2,
                    0b0001)});
   rex::test::SPIRVTranslateOptions options;
   CHECK(CountOpcode(rex::test::TranslateSPIRV(ucode, options), kOpDemoteToHelperInvocation) == 2);

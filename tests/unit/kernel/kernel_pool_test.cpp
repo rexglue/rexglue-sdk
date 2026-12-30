@@ -227,7 +227,7 @@ REX_TEST_CASE("A named object block takes the console size and a thread block mo
 
   rex::kernel::ObjectBlock thread = rex::kernel::AllocObjectBlock(
       &memory, 0x10, type, nullptr,
-      rex::kernel::ObjectBlockOptions{.attributes = 0x2000, .thread = true});
+      rex::kernel::ObjectBlockOptions{.attributes = 0x2000, .is_thread_object = true});
   REQUIRE(thread.address != 0);
   const u32 block = thread.address - 16;
   CHECK(block % 32 == 16);

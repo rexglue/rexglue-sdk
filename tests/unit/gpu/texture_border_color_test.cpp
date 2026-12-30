@@ -144,7 +144,7 @@ struct BorderSample {
 
 /** @param linear_gamma Whether the gamma components are loaded as linear. */
 BorderSample MakeBorderSample(const TextureFetch& fetch, bool linear_gamma = false) {
-  const u8 signs = rex::xenos::SwizzleSigns(fetch);
+  const u8 signs = rex::xenos::GetSwizzledSigns(fetch);
   u8 host_signs = signs;
   // The border values take the signs from before the two's complement replacement.
   u8 border_signs = signs;
@@ -352,7 +352,7 @@ REX_TEST_CASE("Host border values are set only where they differ from the unsign
   const auto get_values = [](TextureSign sign, BorderColor border_color) {
     const TextureFetch fetch = MakeBorderFetch(TextureFormat::k_8_8_8_8, {sign, sign, sign, sign},
                                                border_color, false, false);
-    return rex::gpu::GetTextureBorderValues(fetch, rex::xenos::SwizzleSigns(fetch), 0);
+    return rex::gpu::GetTextureBorderValues(fetch, rex::xenos::GetSwizzledSigns(fetch), 0);
   };
   for (BorderColor border_color : kBorderColors) {
     CHECK(get_values(TextureSign::kUnsigned, border_color) == 0);

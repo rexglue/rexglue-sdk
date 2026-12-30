@@ -62,8 +62,8 @@ class MemoryLayer final : public Layer {
    * Returns the volume, named FATX. With raw_root and the bytes XTAF at raw offset 0, the unit is
    * the big endian sector count at raw offset 8 times 0x200.
    */
-  [[nodiscard]] VolumeStat GetVolume() const override;
-  [[nodiscard]] Result<LayerEntry> Stat(std::string_view path) override;
+  [[nodiscard]] VolumeInfo GetVolume() const override;
+  [[nodiscard]] Result<LayerEntry> GetEntry(std::string_view path) override;
   [[nodiscard]] Result<std::vector<LayerEntry>> List(std::string_view path) override;
   [[nodiscard]] Result<std::unique_ptr<NodeStream>> Open(std::string_view path,
                                                          Access access) override;

@@ -35,7 +35,7 @@ namespace rex::app::detail {
  * @param hits Receives each declared action found, in command line order. May be null.
  */
 void ParseCommandLine(const CLIArgList& args, std::span<const CLIAction> actions = {},
-                      std::vector<CLIActionHit>* hits = nullptr);
+                      std::vector<CLIActionMatch>* hits = nullptr);
 
 /**
  * Writes the REX_ environment variables and the command line options that name a setting

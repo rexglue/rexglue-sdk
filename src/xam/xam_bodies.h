@@ -25,7 +25,7 @@ namespace rex::xam {
 /** The bodies REX_XAM_BODY registered, served as IXAMExports. */
 class XAMExports final : public IXAMExports {
  public:
-  [[nodiscard]] std::span<const XAMBody> GetBodies() const override;
+  [[nodiscard]] std::span<const XAMExport> GetExports() const override;
 };
 
 /** Adds a body to the list XAMExports serves. REX_XAM_BODY creates one per body. */
@@ -36,7 +36,7 @@ class XAMBodyRegistrar {
  private:
   friend class XAMExports;
 
-  XAMBody body_;
+  XAMExport body_;
   XAMBodyRegistrar* next_ = nullptr;
 };
 

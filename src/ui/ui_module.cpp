@@ -39,7 +39,7 @@ void UIModule::Disconnect() {
   settings_->Unregister(system_->GetSettings());
   logger_->RemoveCategories(log::kUILog);
   retired_ = true;
-  ::rex::detail::ForgetAppInterfaces();
+  ::rex::detail::ResetAppInterfaces();
   info_ = nullptr;
   settings_ = nullptr;
   logger_ = nullptr;
@@ -49,7 +49,7 @@ void UIModule::Disconnect() {
 }
 
 Result<void> UIModule::PreInit(IModuleManager& modules) {
-  auto loaded = LoadFirst<IUIDriver>(modules, system_->GetSettings().driver);
+  auto loaded = LoadFirstModule<IUIDriver>(modules, system_->GetSettings().driver);
   if (!loaded) {
     return std::unexpected(std::move(loaded.error()));
   }
@@ -70,8 +70,8 @@ Result<void> UIModule::Init() {
     system_->SetHeadless(!driver_ || !driver_->HasDisplay());
     return std::unexpected(std::move(error));
   };
-  if (system_->GetSettings().title.Get().empty() && driver_ && driver_->HasDisplay()) {
-    if (auto set = system_->GetSettings().title.SetText(
+  if (system_->GetSettings().window_title.Get().empty() && driver_ && driver_->HasDisplay()) {
+    if (auto set = system_->GetSettings().window_title.SetText(
             SettingLayer::kTitle,
             std::string(info_->GetAppName()) + " " + std::string(REXGLUE_BUILD_LABEL));
         !set) {
@@ -99,15 +99,15 @@ void UIModule::Shutdown() {
 }
 
 std::span<const InterfaceType> UIModule::GetServedInterfaces() const {
-  return ::rex::detail::kInterfaceTypes<IUISystem, IUIControl, ::rex::IUIThread, IModuleEvents>;
+  return ::rex::detail::kInterfaceTypes<IUISystem, IUISystemImpl, ::rex::IUIThread, IModuleEvents>;
 }
 
 IInterface* UIModule::QueryInterface(std::string_view name, u32 version) {
   if (IInterface* found = FindModuleInterface<IModuleEvents>(*this, name, version)) {
     return found;
   }
-  return FindModuleInterface<IUISystem, IUIControl, ::rex::IUIThread>(GetOrCreateSystem(), name,
-                                                                      version);
+  return FindModuleInterface<IUISystem, IUISystemImpl, ::rex::IUIThread>(GetOrCreateSystem(), name,
+                                                                         version);
 }
 
 Result<void> UIModule::CheckModuleUnload(const ModuleName& name) {

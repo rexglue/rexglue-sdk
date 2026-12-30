@@ -220,7 +220,7 @@ u32 GetCallerSystemThreadID() {
 #endif
 }
 
-void MaybeYield() {
+void YieldWithBarrier() {
 #if REX_PLATFORM_MAC
   thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
 #else
@@ -229,7 +229,7 @@ void MaybeYield() {
   __sync_synchronize();
 }
 
-void SyncMemory() {
+void FullMemoryBarrier() {
   __sync_synchronize();
 }
 
@@ -1014,7 +1014,7 @@ class PosixCondition<Timer> : public PosixConditionBase {
 
     callback_ = std::move(opt_callback);
     signal_ = false;
-    wait_item_ = QueueTimerRecurring(&CompletionRoutine, this, due_time, period);
+    wait_item_ = QueueTimerRepeating(&CompletionRoutine, this, due_time, period);
   }
 
   void Cancel() {
@@ -1796,7 +1796,7 @@ int EventPollFD(WaitHandle* event) {
 
 }  // namespace
 
-int SocketPrepare(SocketHandle handle, WaitHandle* event) {
+int SetSocketWaitEvent(SocketHandle handle, WaitHandle* event) {
   const int flags = fcntl(static_cast<int>(handle), F_GETFL);
   if (flags == -1) {
     return -1;
@@ -1959,7 +1959,7 @@ class PosixEvent : public PosixConditionHandle<Event> {
   bool Pulse() override {
     using namespace std::chrono_literals;
     const bool was_signaled = handle_.Set();
-    MaybeYield();
+    YieldWithBarrier();
     SleepFor(10us);
     handle_.Reset();
     return was_signaled;
@@ -2006,7 +2006,6 @@ std::unique_ptr<Mutant> Mutant::Create(bool initial_owner) {
 }
 
 class PosixTimer : public PosixConditionHandle<Timer> {
-  using WClock = Timer::WindowsClock;
   using GClock = Timer::SteadyClock;
 
  public:
@@ -2017,7 +2016,7 @@ class PosixTimer : public PosixConditionHandle<Timer> {
                     std::function<void()> opt_callback = nullptr) override {
     return SetOnceAt(GClock::now() + rel_time, std::move(opt_callback));
   }
-  bool SetOnceAt(WClock::time_point due_time,
+  bool SetOnceAt(HostSystemClock::time_point due_time,
                  std::function<void()> opt_callback = nullptr) override {
     return SetOnceAt(std::chrono::clock_cast<GClock>(due_time), std::move(opt_callback));
   };
@@ -2031,7 +2030,7 @@ class PosixTimer : public PosixConditionHandle<Timer> {
                          std::function<void()> opt_callback = nullptr) override {
     return SetRepeatingAt(GClock::now() + rel_time, period, std::move(opt_callback));
   }
-  bool SetRepeatingAt(WClock::time_point due_time, std::chrono::milliseconds period,
+  bool SetRepeatingAt(HostSystemClock::time_point due_time, std::chrono::milliseconds period,
                       std::function<void()> opt_callback = nullptr) override {
     return SetRepeatingAt(std::chrono::clock_cast<GClock>(due_time), period,
                           std::move(opt_callback));

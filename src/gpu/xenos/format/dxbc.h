@@ -88,7 +88,7 @@ inline constexpr u32 kBlobCount = 5;
  */
 inline u32 AppendAlignedString(std::vector<u32>& dest, const char* source) {
   size_t size = std::strlen(source) + 1;
-  size_t size_aligned = rex::RoundUpPow2(size, sizeof(u32));
+  size_t size_aligned = rex::AlignUp(size, sizeof(u32));
   size_t dest_position = dest.size();
   dest.resize(dest_position + size_aligned / sizeof(u32));
   std::memcpy(&dest[dest_position], source, size);
@@ -104,7 +104,7 @@ inline u32 AppendAlignedString(std::vector<u32>& dest, const char* source) {
  * @param source Null terminated string.
  */
 inline u32 GetAlignedStringLength(const char* source) {
-  return static_cast<u32>(rex::RoundUpPow2(std::strlen(source) + 1, sizeof(u32)));
+  return static_cast<u32>(rex::AlignUp(std::strlen(source) + 1, sizeof(u32)));
 }
 
 // D3DCOMPILE subset
@@ -1374,11 +1374,11 @@ class Assembler {
   Assembler(std::vector<u32>& code, Statistics& stat) : code_(code), stat_(stat) {}
 
   void OpAdd(const Dest& dest, const Src& src0, const Src& src1, bool saturate = false) {
-    EmitAluOp(Opcode::kAdd, 0b00, dest, src0, src1, saturate);
+    EmitALUOp(Opcode::kAdd, 0b00, dest, src0, src1, saturate);
     ++stat_.float_instruction_count;
   }
   void OpAnd(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kAnd, 0b11, dest, src0, src1);
+    EmitALUOp(Opcode::kAnd, 0b11, dest, src0, src1);
     ++stat_.uint_instruction_count;
   }
   void OpBreak() {
@@ -1408,7 +1408,7 @@ class Assembler {
   }
   void OpDiscard(bool test, const Src& src) { EmitFlowOp(Opcode::kDiscard, src, test); }
   void OpDiv(const Dest& dest, const Src& src0, const Src& src1, bool saturate = false) {
-    EmitAluOp(Opcode::kDiv, 0b00, dest, src0, src1, saturate);
+    EmitALUOp(Opcode::kDiv, 0b00, dest, src0, src1, saturate);
     ++stat_.float_instruction_count;
   }
   void OpDP2(const Dest& dest, const Src& src0, const Src& src1, bool saturate = false) {
@@ -1458,31 +1458,31 @@ class Assembler {
     ++stat_.instruction_count;
   }
   void OpEq(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kEq, 0b00, dest, src0, src1);
+    EmitALUOp(Opcode::kEq, 0b00, dest, src0, src1);
     ++stat_.float_instruction_count;
   }
   void OpExp(const Dest& dest, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kExp, 0b0, dest, src, saturate);
+    EmitALUOp(Opcode::kExp, 0b0, dest, src, saturate);
     ++stat_.float_instruction_count;
   }
   void OpFrc(const Dest& dest, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kFrc, 0b0, dest, src, saturate);
+    EmitALUOp(Opcode::kFrc, 0b0, dest, src, saturate);
     ++stat_.float_instruction_count;
   }
   void OpFToI(const Dest& dest, const Src& src) {
-    EmitAluOp(Opcode::kFToI, 0b0, dest, src);
+    EmitALUOp(Opcode::kFToI, 0b0, dest, src);
     ++stat_.conversion_instruction_count;
   }
   void OpFToU(const Dest& dest, const Src& src) {
-    EmitAluOp(Opcode::kFToU, 0b0, dest, src);
+    EmitALUOp(Opcode::kFToU, 0b0, dest, src);
     ++stat_.conversion_instruction_count;
   }
   void OpGE(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kGE, 0b00, dest, src0, src1);
+    EmitALUOp(Opcode::kGE, 0b00, dest, src0, src1);
     ++stat_.float_instruction_count;
   }
   void OpIAdd(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kIAdd, 0b11, dest, src0, src1);
+    EmitALUOp(Opcode::kIAdd, 0b11, dest, src0, src1);
     ++stat_.int_instruction_count;
   }
   void OpIf(bool test, const Src& src) {
@@ -1490,47 +1490,47 @@ class Assembler {
     ++stat_.dynamic_flow_control_count;
   }
   void OpIEq(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kIEq, 0b11, dest, src0, src1);
+    EmitALUOp(Opcode::kIEq, 0b11, dest, src0, src1);
     ++stat_.int_instruction_count;
   }
   void OpIGE(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kIGE, 0b11, dest, src0, src1);
+    EmitALUOp(Opcode::kIGE, 0b11, dest, src0, src1);
     ++stat_.int_instruction_count;
   }
   void OpILT(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kILT, 0b11, dest, src0, src1);
+    EmitALUOp(Opcode::kILT, 0b11, dest, src0, src1);
     ++stat_.int_instruction_count;
   }
   void OpIMAd(const Dest& dest, const Src& mul0, const Src& mul1, const Src& add) {
-    EmitAluOp(Opcode::kIMAd, 0b111, dest, mul0, mul1, add);
+    EmitALUOp(Opcode::kIMAd, 0b111, dest, mul0, mul1, add);
     ++stat_.int_instruction_count;
   }
   void OpIMax(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kIMax, 0b11, dest, src0, src1);
+    EmitALUOp(Opcode::kIMax, 0b11, dest, src0, src1);
     ++stat_.int_instruction_count;
   }
   void OpIMin(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kIMin, 0b11, dest, src0, src1);
+    EmitALUOp(Opcode::kIMin, 0b11, dest, src0, src1);
     ++stat_.int_instruction_count;
   }
   void OpIMul(const Dest& dest_hi, const Dest& dest_lo, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kIMul, 0b11, dest_hi, dest_lo, src0, src1);
+    EmitALUOp(Opcode::kIMul, 0b11, dest_hi, dest_lo, src0, src1);
     ++stat_.int_instruction_count;
   }
   void OpINE(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kINE, 0b11, dest, src0, src1);
+    EmitALUOp(Opcode::kINE, 0b11, dest, src0, src1);
     ++stat_.int_instruction_count;
   }
   void OpIShL(const Dest& dest, const Src& value, const Src& shift) {
-    EmitAluOp(Opcode::kIShL, 0b11, dest, value, shift);
+    EmitALUOp(Opcode::kIShL, 0b11, dest, value, shift);
     ++stat_.int_instruction_count;
   }
   void OpIShR(const Dest& dest, const Src& value, const Src& shift) {
-    EmitAluOp(Opcode::kIShR, 0b11, dest, value, shift);
+    EmitALUOp(Opcode::kIShR, 0b11, dest, value, shift);
     ++stat_.int_instruction_count;
   }
   void OpIToF(const Dest& dest, const Src& src) {
-    EmitAluOp(Opcode::kIToF, 0b1, dest, src);
+    EmitALUOp(Opcode::kIToF, 0b1, dest, src);
     ++stat_.conversion_instruction_count;
   }
   /** Emits a label. Not counted in stat_.instruction_count. */
@@ -1583,7 +1583,7 @@ class Assembler {
     ++stat_.texture_load_instructions;
   }
   void OpLog(const Dest& dest, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kLog, 0b0, dest, src, saturate);
+    EmitALUOp(Opcode::kLog, 0b0, dest, src, saturate);
     ++stat_.float_instruction_count;
   }
   void OpLoop() {
@@ -1592,20 +1592,20 @@ class Assembler {
     ++stat_.dynamic_flow_control_count;
   }
   void OpLT(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kLT, 0b00, dest, src0, src1);
+    EmitALUOp(Opcode::kLT, 0b00, dest, src0, src1);
     ++stat_.float_instruction_count;
   }
   void OpMAd(const Dest& dest, const Src& mul0, const Src& mul1, const Src& add,
              bool saturate = false) {
-    EmitAluOp(Opcode::kMAd, 0b000, dest, mul0, mul1, add, saturate);
+    EmitALUOp(Opcode::kMAd, 0b000, dest, mul0, mul1, add, saturate);
     ++stat_.float_instruction_count;
   }
   void OpMin(const Dest& dest, const Src& src0, const Src& src1, bool saturate = false) {
-    EmitAluOp(Opcode::kMin, 0b00, dest, src0, src1, saturate);
+    EmitALUOp(Opcode::kMin, 0b00, dest, src0, src1, saturate);
     ++stat_.float_instruction_count;
   }
   void OpMax(const Dest& dest, const Src& src0, const Src& src1, bool saturate = false) {
-    EmitAluOp(Opcode::kMax, 0b00, dest, src0, src1, saturate);
+    EmitALUOp(Opcode::kMax, 0b00, dest, src0, src1, saturate);
     ++stat_.float_instruction_count;
   }
   /**
@@ -1613,7 +1613,7 @@ class Assembler {
    * The padding is filled with kAlignmentPadding.
    */
   void* OpCustomData(CustomDataClass custom_data_class, u32 length_bytes) {
-    u32 length_bytes_aligned = rex::RoundUpPow2(length_bytes, static_cast<u32>(sizeof(u32)));
+    u32 length_bytes_aligned = rex::AlignUp(length_bytes, static_cast<u32>(sizeof(u32)));
     u32 total_length_dwords = length_bytes_aligned / sizeof(u32) + 2;
     size_t offset_dwords = code_.size();
     code_.resize(offset_dwords + total_length_dwords);
@@ -1625,7 +1625,7 @@ class Assembler {
     return data;
   }
   void OpMov(const Dest& dest, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kMov, 0b0, dest, src, saturate);
+    EmitALUOp(Opcode::kMov, 0b0, dest, src, saturate);
     if (dest.type == OperandType::kIndexableTemp || src.type == OperandType::kIndexableTemp) {
       ++stat_.array_instruction_count;
     } else {
@@ -1634,23 +1634,23 @@ class Assembler {
   }
   void OpMovC(const Dest& dest, const Src& test, const Src& src_nz, const Src& src_z,
               bool saturate = false) {
-    EmitAluOp(Opcode::kMovC, 0b001, dest, test, src_nz, src_z, saturate);
+    EmitALUOp(Opcode::kMovC, 0b001, dest, test, src_nz, src_z, saturate);
     ++stat_.movc_instruction_count;
   }
   void OpMul(const Dest& dest, const Src& src0, const Src& src1, bool saturate = false) {
-    EmitAluOp(Opcode::kMul, 0b00, dest, src0, src1, saturate);
+    EmitALUOp(Opcode::kMul, 0b00, dest, src0, src1, saturate);
     ++stat_.float_instruction_count;
   }
   void OpNE(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kNE, 0b00, dest, src0, src1);
+    EmitALUOp(Opcode::kNE, 0b00, dest, src0, src1);
     ++stat_.float_instruction_count;
   }
   void OpNot(const Dest& dest, const Src& src) {
-    EmitAluOp(Opcode::kNot, 0b1, dest, src);
+    EmitALUOp(Opcode::kNot, 0b1, dest, src);
     ++stat_.uint_instruction_count;
   }
   void OpOr(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kOr, 0b11, dest, src0, src1);
+    EmitALUOp(Opcode::kOr, 0b11, dest, src0, src1);
     ++stat_.uint_instruction_count;
   }
   void OpRet() {
@@ -1663,19 +1663,19 @@ class Assembler {
     ++stat_.dynamic_flow_control_count;
   }
   void OpRoundNE(const Dest& dest, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kRoundNE, 0b0, dest, src, saturate);
+    EmitALUOp(Opcode::kRoundNE, 0b0, dest, src, saturate);
     ++stat_.float_instruction_count;
   }
   void OpRoundNI(const Dest& dest, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kRoundNI, 0b0, dest, src, saturate);
+    EmitALUOp(Opcode::kRoundNI, 0b0, dest, src, saturate);
     ++stat_.float_instruction_count;
   }
   void OpRoundZ(const Dest& dest, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kRoundZ, 0b0, dest, src, saturate);
+    EmitALUOp(Opcode::kRoundZ, 0b0, dest, src, saturate);
     ++stat_.float_instruction_count;
   }
   void OpRSq(const Dest& dest, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kRSq, 0b0, dest, src, saturate);
+    EmitALUOp(Opcode::kRSq, 0b0, dest, src, saturate);
     ++stat_.float_instruction_count;
   }
   void OpSampleL(const Dest& dest, const Src& address, u32 address_components, const Src& resource,
@@ -1735,7 +1735,7 @@ class Assembler {
     ++stat_.texture_gradient_instructions;
   }
   void OpSqRt(const Dest& dest, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kSqRt, 0b0, dest, src, saturate);
+    EmitALUOp(Opcode::kSqRt, 0b0, dest, src, saturate);
     ++stat_.float_instruction_count;
   }
   void OpSwitch(const Src& src) {
@@ -1743,48 +1743,48 @@ class Assembler {
     ++stat_.dynamic_flow_control_count;
   }
   void OpSinCos(const Dest& dest_sin, const Dest& dest_cos, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kSinCos, 0b0, dest_sin, dest_cos, src, saturate);
+    EmitALUOp(Opcode::kSinCos, 0b0, dest_sin, dest_cos, src, saturate);
     ++stat_.float_instruction_count;
   }
   void OpUDiv(const Dest& dest_quotient, const Dest& dest_remainder, const Src& src0,
               const Src& src1) {
-    EmitAluOp(Opcode::kUDiv, 0b11, dest_quotient, dest_remainder, src0, src1);
+    EmitALUOp(Opcode::kUDiv, 0b11, dest_quotient, dest_remainder, src0, src1);
     ++stat_.uint_instruction_count;
   }
   void OpULT(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kULT, 0b11, dest, src0, src1);
+    EmitALUOp(Opcode::kULT, 0b11, dest, src0, src1);
     ++stat_.uint_instruction_count;
   }
   void OpUGE(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kUGE, 0b11, dest, src0, src1);
+    EmitALUOp(Opcode::kUGE, 0b11, dest, src0, src1);
     ++stat_.uint_instruction_count;
   }
   void OpUMul(const Dest& dest_hi, const Dest& dest_lo, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kUMul, 0b11, dest_hi, dest_lo, src0, src1);
+    EmitALUOp(Opcode::kUMul, 0b11, dest_hi, dest_lo, src0, src1);
     ++stat_.uint_instruction_count;
   }
   void OpUMAd(const Dest& dest, const Src& mul0, const Src& mul1, const Src& add) {
-    EmitAluOp(Opcode::kUMAd, 0b111, dest, mul0, mul1, add);
+    EmitALUOp(Opcode::kUMAd, 0b111, dest, mul0, mul1, add);
     ++stat_.uint_instruction_count;
   }
   void OpUMax(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kUMax, 0b11, dest, src0, src1);
+    EmitALUOp(Opcode::kUMax, 0b11, dest, src0, src1);
     ++stat_.uint_instruction_count;
   }
   void OpUMin(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kUMin, 0b11, dest, src0, src1);
+    EmitALUOp(Opcode::kUMin, 0b11, dest, src0, src1);
     ++stat_.uint_instruction_count;
   }
   void OpUShR(const Dest& dest, const Src& value, const Src& shift) {
-    EmitAluOp(Opcode::kUShR, 0b11, dest, value, shift);
+    EmitALUOp(Opcode::kUShR, 0b11, dest, value, shift);
     ++stat_.uint_instruction_count;
   }
   void OpUToF(const Dest& dest, const Src& src) {
-    EmitAluOp(Opcode::kUToF, 0b1, dest, src);
+    EmitALUOp(Opcode::kUToF, 0b1, dest, src);
     ++stat_.conversion_instruction_count;
   }
   void OpXOr(const Dest& dest, const Src& src0, const Src& src1) {
-    EmitAluOp(Opcode::kXOr, 0b11, dest, src0, src1);
+    EmitALUOp(Opcode::kXOr, 0b11, dest, src0, src1);
     ++stat_.uint_instruction_count;
   }
   void OpDclResource(ResourceDimension dimension, u32 return_type_token, const Src& operand,
@@ -1992,56 +1992,56 @@ class Assembler {
     ++stat_.cut_instruction_count;
   }
   void OpDerivRTXCoarse(const Dest& dest, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kDerivRTXCoarse, 0b0, dest, src, saturate);
+    EmitALUOp(Opcode::kDerivRTXCoarse, 0b0, dest, src, saturate);
     ++stat_.float_instruction_count;
   }
   void OpDerivRTXFine(const Dest& dest, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kDerivRTXFine, 0b0, dest, src, saturate);
+    EmitALUOp(Opcode::kDerivRTXFine, 0b0, dest, src, saturate);
     ++stat_.float_instruction_count;
   }
   void OpDerivRTYCoarse(const Dest& dest, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kDerivRTYCoarse, 0b0, dest, src, saturate);
+    EmitALUOp(Opcode::kDerivRTYCoarse, 0b0, dest, src, saturate);
     ++stat_.float_instruction_count;
   }
   void OpDerivRTYFine(const Dest& dest, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kDerivRTYFine, 0b0, dest, src, saturate);
+    EmitALUOp(Opcode::kDerivRTYFine, 0b0, dest, src, saturate);
     ++stat_.float_instruction_count;
   }
   void OpRcp(const Dest& dest, const Src& src, bool saturate = false) {
-    EmitAluOp(Opcode::kRcp, 0b0, dest, src, saturate);
+    EmitALUOp(Opcode::kRcp, 0b0, dest, src, saturate);
     ++stat_.float_instruction_count;
   }
   void OpF32ToF16(const Dest& dest, const Src& src) {
-    EmitAluOp(Opcode::kF32ToF16, 0b0, dest, src);
+    EmitALUOp(Opcode::kF32ToF16, 0b0, dest, src);
     ++stat_.conversion_instruction_count;
   }
   void OpF16ToF32(const Dest& dest, const Src& src) {
-    EmitAluOp(Opcode::kF16ToF32, 0b1, dest, src);
+    EmitALUOp(Opcode::kF16ToF32, 0b1, dest, src);
     ++stat_.conversion_instruction_count;
   }
   void OpFirstBitHi(const Dest& dest, const Src& src) {
-    EmitAluOp(Opcode::kFirstBitHi, 0b1, dest, src);
+    EmitALUOp(Opcode::kFirstBitHi, 0b1, dest, src);
     ++stat_.uint_instruction_count;
   }
   void OpFirstBitLo(const Dest& dest, const Src& src) {
-    EmitAluOp(Opcode::kFirstBitLo, 0b1, dest, src);
+    EmitALUOp(Opcode::kFirstBitLo, 0b1, dest, src);
     ++stat_.uint_instruction_count;
   }
   void OpUBFE(const Dest& dest, const Src& width, const Src& offset, const Src& src) {
-    EmitAluOp(Opcode::kUBFE, 0b111, dest, width, offset, src);
+    EmitALUOp(Opcode::kUBFE, 0b111, dest, width, offset, src);
     ++stat_.uint_instruction_count;
   }
   void OpIBFE(const Dest& dest, const Src& width, const Src& offset, const Src& src) {
-    EmitAluOp(Opcode::kIBFE, 0b111, dest, width, offset, src);
+    EmitALUOp(Opcode::kIBFE, 0b111, dest, width, offset, src);
     ++stat_.int_instruction_count;
   }
   void OpBFI(const Dest& dest, const Src& width, const Src& offset, const Src& from,
              const Src& to) {
-    EmitAluOp(Opcode::kBFI, 0b1111, dest, width, offset, from, to);
+    EmitALUOp(Opcode::kBFI, 0b1111, dest, width, offset, from, to);
     ++stat_.uint_instruction_count;
   }
   void OpBFRev(const Dest& dest, const Src& src) {
-    EmitAluOp(Opcode::kBFRev, 0b1, dest, src);
+    EmitALUOp(Opcode::kBFRev, 0b1, dest, src);
     ++stat_.uint_instruction_count;
   }
   void OpDclStream(const Dest& stream) {
@@ -2196,7 +2196,7 @@ class Assembler {
   }
 
  private:
-  void EmitAluOp(Opcode opcode, u32 src_are_integer, const Dest& dest, const Src& src,
+  void EmitALUOp(Opcode opcode, u32 src_are_integer, const Dest& dest, const Src& src,
                  bool saturate = false) {
     u32 dest_write_mask = dest.GetMask();
     u32 operands_length = dest.GetLength() + src.GetLength(dest_write_mask);
@@ -2206,7 +2206,7 @@ class Assembler {
     src.Write(code_, (src_are_integer & 0b1) != 0, dest_write_mask);
     ++stat_.instruction_count;
   }
-  void EmitAluOp(Opcode opcode, u32 src_are_integer, const Dest& dest, const Src& src0,
+  void EmitALUOp(Opcode opcode, u32 src_are_integer, const Dest& dest, const Src& src0,
                  const Src& src1, bool saturate = false) {
     u32 dest_write_mask = dest.GetMask();
     u32 operands_length =
@@ -2218,7 +2218,7 @@ class Assembler {
     src1.Write(code_, (src_are_integer & 0b10) != 0, dest_write_mask);
     ++stat_.instruction_count;
   }
-  void EmitAluOp(Opcode opcode, u32 src_are_integer, const Dest& dest, const Src& src0,
+  void EmitALUOp(Opcode opcode, u32 src_are_integer, const Dest& dest, const Src& src0,
                  const Src& src1, const Src& src2, bool saturate = false) {
     u32 dest_write_mask = dest.GetMask();
     u32 operands_length = dest.GetLength() + src0.GetLength(dest_write_mask) +
@@ -2231,7 +2231,7 @@ class Assembler {
     src2.Write(code_, (src_are_integer & 0b100) != 0, dest_write_mask);
     ++stat_.instruction_count;
   }
-  void EmitAluOp(Opcode opcode, u32 src_are_integer, const Dest& dest, const Src& src0,
+  void EmitALUOp(Opcode opcode, u32 src_are_integer, const Dest& dest, const Src& src0,
                  const Src& src1, const Src& src2, const Src& src3, bool saturate = false) {
     u32 dest_write_mask = dest.GetMask();
     u32 operands_length = dest.GetLength() + src0.GetLength(dest_write_mask) +
@@ -2246,7 +2246,7 @@ class Assembler {
     src3.Write(code_, (src_are_integer & 0b1000) != 0, dest_write_mask);
     ++stat_.instruction_count;
   }
-  void EmitAluOp(Opcode opcode, u32 src_are_integer, const Dest& dest0, const Dest& dest1,
+  void EmitALUOp(Opcode opcode, u32 src_are_integer, const Dest& dest0, const Dest& dest1,
                  const Src& src, bool saturate = false) {
     u32 dest_write_mask = dest0.GetMask() | dest1.GetMask();
     u32 operands_length = dest0.GetLength() + dest1.GetLength() + src.GetLength(dest_write_mask);
@@ -2257,7 +2257,7 @@ class Assembler {
     src.Write(code_, (src_are_integer & 0b1) != 0, dest_write_mask);
     ++stat_.instruction_count;
   }
-  void EmitAluOp(Opcode opcode, u32 src_are_integer, const Dest& dest0, const Dest& dest1,
+  void EmitALUOp(Opcode opcode, u32 src_are_integer, const Dest& dest0, const Dest& dest1,
                  const Src& src0, const Src& src1, bool saturate = false) {
     u32 dest_write_mask = dest0.GetMask() | dest1.GetMask();
     u32 operands_length = dest0.GetLength() + dest1.GetLength() + src0.GetLength(dest_write_mask) +

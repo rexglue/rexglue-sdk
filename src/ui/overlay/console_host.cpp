@@ -13,7 +13,7 @@ void ConsoleDockHost::Undock() {}
 void ConsoleDockHost::Dock() {}
 
 void ConsoleDockHost::Hide() {
-  ui_.PostTask([this] { ui_.ShowOverlay("console", false); });
+  ui_.PostTask([this] { ui_.SetOverlayVisible("console", false); });
 }
 
 void ConsoleDockHost::ToggleWindow() {}

@@ -24,8 +24,8 @@ class ContainerStream final : public NodeStream {
     return container_->Read(source_, offset, buffer);
   }
 
-  [[nodiscard]] Result<std::span<const u8>> View() override {
-    const std::span<const u8> bytes = container_->View(source_);
+  [[nodiscard]] Result<std::span<const u8>> GetBytes() override {
+    const std::span<const u8> bytes = container_->GetBytes(source_);
     if (bytes.empty() && source_.info.size != 0) {
       return Err<std::span<const u8>>(BuildError(
           FileSystemError::kUnsupported, std::format("'{}' is not 1 extent", source_.info.name)));
@@ -49,7 +49,7 @@ LayerEntry MakeEntry(const ContainerNode& node) {
 ContainerLayer::ContainerLayer(Container container)
     : container_(std::make_shared<const Container>(std::move(container))) {}
 
-VolumeStat ContainerLayer::GetVolume() const {
+VolumeInfo ContainerLayer::GetVolume() const {
   if (container_->GetType() == ContainerType::kGDFX) {
     return {"GDFX",
             0,
@@ -81,7 +81,7 @@ VolumeStat ContainerLayer::GetVolume() const {
   return {"STFS", 0, 40, total_units, available_units, kPackageSectorsPerUnit, kBytesPerSector};
 }
 
-Result<LayerEntry> ContainerLayer::Stat(std::string_view path) {
+Result<LayerEntry> ContainerLayer::GetEntry(std::string_view path) {
   const ContainerNode* node = container_->Find(path);
   if (!node) {
     return Err<LayerEntry>(

@@ -148,13 +148,13 @@ The exports that read input take flags that select the devices and users:
 | `kXInputFlagKeyboard` | `0x00000002` | Selects the keyboard, for keystrokes only. |
 | `kXInputFlagAnyUser` | `0x40000000` | Selects a keystroke from any user. For the state and capabilities exports, selects user 0. |
 
-The state and capabilities exports accept a call without device flags. If the call has device flags but not the gamepad flag, it returns `X_ERROR_DEVICE_NOT_CONNECTED`. The keystroke exports need the gamepad flag, the keyboard flag or both, and return `X_ERROR_DEVICE_NOT_CONNECTED` without them. A call with only the keyboard flag returns the same status while `hid.mnk_passthrough` is off.
+The state and capabilities exports accept a call without device flags. If the call has device flags but not the gamepad flag, it returns `X_ERROR_DEVICE_NOT_CONNECTED`. The keystroke exports need the gamepad flag, the keyboard flag or both, and return `X_ERROR_DEVICE_NOT_CONNECTED` without them. A call with only the keyboard flag returns the same status while `hid.keystroke_passthrough` is off.
 
 ### Keystrokes
 
 A game can read input as a series of keystrokes, which is common in menus and for text input.
 
 - A gamepad creates a keystroke for each press and release of a button, a trigger or a stick direction. The last key pressed repeats while the user holds it. A press that ends before the game reads the keystroke is lost, even with `hid.keep_short_presses`.
-- The keyboard creates keystrokes only when the setting `hid.mnk_passthrough` is on. See [Settings](../app/settings.md).
+- The keyboard creates keystrokes only when the setting `hid.keystroke_passthrough` is on. See [Settings](../app/settings.md).
 
 When no keystroke is available, the exports fill the keystroke structure with zeros.

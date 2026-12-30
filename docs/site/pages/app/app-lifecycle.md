@@ -57,7 +57,7 @@ class MygameApp : public rex::app::TitleApp {
 
  protected:
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
-    return settings.SetText(rex::SettingLayer::kTitle, "ui.title", "My Game");
+    return settings.SetText(rex::SettingLayer::kTitle, "ui.window_title", "My Game");
   }
 
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
@@ -75,9 +75,6 @@ These hooks run while the program starts, in this order. `OnAction` runs once fo
 
 | Hook | Use it to |
 |---|---|
-| `OnRegisterCoreModules` | Replace `rexfilesystem`, `rexkernel`, `rexxam` or `rexxbdm` with a module compiled into the program. |
-| `OnModules` | Change the list of module libraries to load. See [Creating Modules](../modules/creating-modules.md#at-startup). |
-| `OnRegisterModules` | Add modules compiled into the program. See [Creating Modules](../modules/creating-modules.md#without-a-library). |
 | `OnConfigure` | Register your settings and change the defaults of SDK settings. See [Settings](settings.md). |
 | `OnAction` | Handle a [command line action](#command-line-actions). |
 | `GetCrashOptions` | Set the program name in crash reports and choose whether a crash shows a dialog. |
@@ -89,7 +86,7 @@ These hooks run while the program starts, in this order. `OnAction` runs once fo
 
 | Hook | When the SDK calls it | Use it to |
 |---|---|---|
-| `CreateGameSource` | Before each launch | Provide the game files from your own [file system provider](../filesystem/filesystem.md#file-system-providers) instead of `title.game_root`. |
+| `CreateTitleFileSystemProvider` | Before each launch | Provide the game files from your own [file system provider](../filesystem/filesystem.md#file-system-providers) instead of `title.game_root`. |
 | `OnTitleLaunch` | After the game loads and before its threads start | Prepare work that needs the memory of the game. |
 | `OnTitleExit` | When the game ends on its own | Replace the default prompt. See [Game Exit](#title-exit). |
 | `OnTitleUnload` | After all threads of the game stop and before its memory is freed | Release what your program holds in the memory of the game. |
@@ -100,21 +97,21 @@ These hooks run once while the program stops, in this order:
 
 | Hook | Use it to |
 |---|---|
-| `OnStop` | Reset pointers into the memory of the game. |
+| `OnShutdownBegin` | Reset pointers into the memory of the game. |
 | `OnShutdown` | Stop what you started in `OnInit` or [`OnToolAction`](#tool-runs). The SDK calls it only if that hook succeeded. |
-| `OnRelease` | Release what you created before `OnInit`, such as in `OnConfigure`. |
+| `OnShutdownEnd` | Release what you created before `OnInit`, such as in `OnConfigure`. |
 
-`TitleApp` unloads the game in its own `OnStop`. When you override `OnStop` or `OnRelease`, call the function of `TitleApp` first:
+`TitleApp` unloads the game in its own `OnShutdownBegin`. When you override `OnShutdownBegin` or `OnShutdownEnd`, call the function of `TitleApp` first:
 
 ```cpp
-void MygameApp::OnStop() {
-  TitleApp::OnStop();
+void MygameApp::OnShutdownBegin() {
+  TitleApp::OnShutdownBegin();
   // The threads of the game have stopped and its memory is freed.
   guest_state_ = nullptr;
 }
 ```
 
-`OnStop` and `OnRelease` run after a failed startup too. The systems may be missing then, so call `FindUI`, which can return null, instead of `GetUI`.
+`OnShutdownBegin` and `OnShutdownEnd` run after a failed startup too. The systems may be missing then, so call `FindUI`, which can return null, instead of `GetUI`.
 
 ### Other Hooks
 
@@ -155,12 +152,12 @@ Each app needs one entry macro, which defines `main`, and `wWinMain` on Windows:
 | `REX_CONSOLE_APP` | Starts the SDK and calls `OnRun`. |
 | `REX_TITLE_APP_MAIN`, `REX_CONSOLE_APP_MAIN` | Call a function that you write. The function starts the SDK, runs the program and shuts it down. |
 
-Use `REX_TITLE_APP_MAIN` to do work between the start of the SDK and the launch of the game, such as an installer. In this example, `NeedsInstall` is a function of your own class:
+Use `REX_TITLE_APP_MAIN` to do work between the start of the SDK and the launch of the game, such as an installer. In this example, `RequiresInstall` is a function of your own class:
 
 ```cpp
 int GameMain(MygameApp& app, const rex::CLIArgList& args) {
   if (app.Init(args)) {
-    while (app.NeedsInstall() && app.RunFrame()) {
+    while (app.RequiresInstall() && app.RunFrame()) {
     }
     if (app.LaunchTitle()) {
       app.Run();
@@ -186,17 +183,17 @@ std::span<const rex::CLIAction> MygameApp::GetActions() const {
   return kActions;
 }
 
-rex::Result<void> MygameApp::OnAction(const rex::CLIActionHit& hit) {
-  if (hit.action.name == "repair") {
+rex::Result<void> MygameApp::OnAction(const rex::CLIActionMatch& match) {
+  if (match.action.name == "repair") {
     repair_ = true;
   }
   return rex::Ok();
 }
 ```
 
-The name of an action starts with a lowercase letter and contains lowercase letters, digits, hyphens and underscores. If the user gives a value, as in `--repair=full`, it is in `hit.option.value`.
+The name of an action starts with a lowercase letter and contains lowercase letters, digits, hyphens and underscores. If the user gives a value, as in `--repair=full`, it is in `match.option.value`.
 
-`OnAction` runs before the config file loads. To read other parts of the command line, call `GetCommandLine` or `GetArgs`. `GetCommandLine` returns the whole command line and works in every startup hook. For example, `GetCommandLine().Get("name")` returns the value of the option `--name`. `GetArgs` returns only the arguments that are not options, and works from `OnAction` on.
+`OnAction` runs before the config file loads. To read other parts of the command line, call `GetCommandLine` or `GetPositionalArgs`. `GetCommandLine` returns the whole command line and works in every startup hook. For example, `GetCommandLine().Get("name")` returns the value of the option `--name`. `GetPositionalArgs` returns only the arguments that are not options, and works from `OnAction` on.
 
 ## Tool Runs
 
@@ -209,8 +206,8 @@ static constexpr std::array<rex::CLIAction, 1> kActions = {
     REX_CLI_TOOL_ACTION(lua-docs, "Writes the Lua API reference to a folder.",
                         rex::CLIToolOption::kLogFile)};
 
-rex::Result<rex::i32> MygameApp::OnToolAction(const rex::CLIActionHit& hit) {
-  const std::string folder = hit.option.value.value_or("docs");
+rex::Result<rex::i32> MygameApp::OnToolAction(const rex::CLIActionMatch& match) {
+  const std::string folder = match.option.value.value_or("docs");
   return WriteDocs(folder) ? 0 : 1;
 }
 ```
@@ -233,7 +230,7 @@ The command line can contain only one tool action. Register the settings of a to
 
 The entry macro calls `Init`, which starts the SDK in this order:
 
-1. `OnRegisterCoreModules`, `OnModules` and `OnRegisterModules` run, and the modules load.
+1. The modules in `REQUIRED_MODULES` of the [module list](../reference/cmake.md#module-list) load.
 2. `OnConfigure` runs.
 3. The app reads the command line and calls `OnAction` for each action.
 4. The app applies the config file and the environment.
@@ -251,7 +248,7 @@ Call `rex::app::RequestShutdown` in `OnConfigure` or `OnAction` to end the progr
 
 `REX_TITLE_APP` calls `LaunchTitle` after `Init`. It runs these steps:
 
-1. The app calls `CreateGameSource`. By default, the game files come from the folder, package or disc image in `title.game_root`.
+1. The app calls `CreateTitleFileSystemProvider`. By default, the game files come from the folder, package or disc image in `title.game_root`.
 2. The game and its recompiled code load.
 3. `OnTitleLaunch` runs in the app, and then in each module that receives [game events](../modules/module-lifecycle.md#game-events).
 4. The main thread of the game starts.
@@ -306,9 +303,9 @@ If the program receives several requests, the first one sets the exit code. In a
 
 The program then stops in this order:
 
-1. `OnStop` runs. In a `TitleApp`, the game unloads.
+1. `OnShutdownBegin` runs. In a `TitleApp`, the game unloads.
 2. `OnShutdown` runs if `OnInit` or `OnToolAction` succeeded. Logging and settings work.
-3. `OnRelease` runs.
+3. `OnShutdownEnd` runs.
 4. The modules stop, in the reverse of the order in which they started.
 5. After `RequestRestart`, the new process starts.
 
@@ -322,14 +319,14 @@ The entry macro destroys the app object and creates a new one with the same comm
 
 - All settings keep their values. Settings that can change only during startup can change again until `OnInit`.
 - The new run continues in the same log file.
-- The modules `rexfilesystem`, `rexkernel`, `rexxam` and `rexxbdm` stay loaded. A module that you add in `OnRegisterCoreModules` must be the same object in every run, so do not make it a member of the app class.
+- The modules `rexfilesystem`, `rexkernel`, `rexxam` and `rexxbdm` stay loaded, and so do your modules with [`KEEP_ON_RELOAD`](../reference/cmake.md#rexglue_add_module).
 
 Request a reload before the shutdown begins. The program ends without a reload in these cases:
 
 - A startup step or a launch of the game failed, even if your program continued after the failed launch.
 - Startup [ended early](#ending-startup-early).
 - The run was a [tool run](#tool-runs).
-- A shutdown with an exit code other than 0 was requested, including in `OnStop`, `OnShutdown` or `OnRelease`.
+- A shutdown with an exit code other than 0 was requested, including in `OnShutdownBegin`, `OnShutdown` or `OnShutdownEnd`.
 - `RequestRestart` was called before the shutdown began.
 
 ## Troubleshooting
@@ -340,11 +337,12 @@ Wrong settings do not stop the startup. The log contains a warning, and the sett
 
 | Error message | Solution |
 |---|---|
-| `another instance holds '...'` | Close the other copy of the program, or change `app.single_instance`. |
+| `another instance holds '...'` | Close the other copy of the program, or change `app.instance_lock`. |
 | `--game_data_root ... does not exist` | Correct the path in `title.game_root`. |
 | `the command line gives more than one tool action, ...` | Start the program once for each tool action. |
 | `the app declares the tool action '...' and does not handle it` | Override `OnToolAction`. |
 | `action '...' shares its name with a command line flag` | Choose another name for the action. The SDK uses this one for an [older option](settings.md#command-line-options). |
 | `action '...' is not a valid action name` | Choose a name that follows the [rules for action names](#command-line-actions). |
 | `action '...' is declared twice` | Remove one of the entries in `GetActions`. |
-| `GetUI is valid from OnConfigure, once the modules connect, until Shutdown` | Call `GetUI` in `OnConfigure` or later, not in the constructor or in `OnModules`. The other system functions have the same rule. |
+| `GetUI is valid from OnConfigure, once the modules connect, until Shutdown, in a program that lists a UI system` | Call `GetUI` in `OnConfigure` or later, not in the constructor, and add `rex::ui` to the [module list](../reference/cmake.md#module-list). The other system functions have the same rules. |
+| `the program has no module list, set REQUIRED_MODULES in rexglue_configure_target` | Add the [module list](../reference/cmake.md#module-list) to `rexglue_setup_target` or `rexglue_configure_target`. |

@@ -23,8 +23,8 @@ using rex::InputSourceToString;
 using rex::InputSourceType;
 using rex::IsSameInput;
 using rex::KeyModifiers;
-using rex::PadAxes;
 using rex::PadInput;
+using rex::PadStick;
 using rex::ParseInputSource;
 using rex::VirtualKey;
 
@@ -66,11 +66,11 @@ REX_TEST_CASE("InputSource Pad names match the text saved configs use", "[hid][i
 
 REX_TEST_CASE("InputSource A whole stick parses and writes back", "[hid][input_source]") {
   for (const auto [text, axes] :
-       {std::pair<std::string_view, PadAxes>{"LStick", PadAxes::kLeft},
-        std::pair<std::string_view, PadAxes>{"RStick", PadAxes::kRight}}) {
+       {std::pair<std::string_view, PadStick>{"LStick", PadStick::kLeft},
+        std::pair<std::string_view, PadStick>{"RStick", PadStick::kRight}}) {
     auto parsed = ParseInputSource(text);
     REQUIRE(parsed);
-    CHECK(parsed->type == InputSourceType::kPadAxes);
+    CHECK(parsed->type == InputSourceType::kPadStick);
     CHECK(parsed->code == static_cast<u16>(axes));
     CHECK(InputSourceToString(*parsed) == text);
   }
@@ -110,14 +110,14 @@ REX_TEST_CASE("InputSource The wheel parses to a direction and writes back",
   auto up = ParseInputSource("WheelUp");
   REQUIRE(up);
   CHECK(up->type == InputSourceType::kMouseWheel);
-  CHECK(up->sign == 1);
+  CHECK(up->wheel_direction == 1);
   CHECK(up->code == 0);
   CHECK(InputSourceToString(*up) == "WheelUp");
 
   auto down = ParseInputSource("Ctrl+WheelDown");
   REQUIRE(down);
   CHECK(down->type == InputSourceType::kMouseWheel);
-  CHECK(down->sign == -1);
+  CHECK(down->wheel_direction == -1);
   CHECK(down->modifiers == KeyModifiers::kCtrl);
   CHECK(InputSourceToString(*down) == "Ctrl+WheelDown");
 }
@@ -144,8 +144,8 @@ REX_TEST_CASE("InputSource A source that names nothing writes as empty text",
   pad.code = 200;
   CHECK(InputSourceToString(pad).empty());
   InputSource axes;
-  axes.type = InputSourceType::kPadAxes;
-  axes.code = static_cast<u16>(PadAxes::kNone);
+  axes.type = InputSourceType::kPadStick;
+  axes.code = static_cast<u16>(PadStick::kNone);
   CHECK(InputSourceToString(axes).empty());
 }
 
@@ -155,7 +155,7 @@ REX_TEST_CASE("InputSource IsSameInput ignores the stick row slot and equality d
   auto second = ParseInputSource("W");
   REQUIRE(first);
   REQUIRE(second);
-  second->axis_slot = 3;
+  second->axis_key_slot = 3;
   CHECK(IsSameInput(*first, *second));
   CHECK_FALSE(*first == *second);
   auto shifted = ParseInputSource("Shift+W");

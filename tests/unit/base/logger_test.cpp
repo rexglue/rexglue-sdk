@@ -287,7 +287,7 @@ REX_TEST_CASE("an absolute file_name picks the log file", "[base][logger]") {
   REQUIRE(ReadFile(named).find("line for the explicit file") != std::string::npos);
 }
 
-REX_TEST_CASE("folder_budget prunes older runs", "[base][logger]") {
+REX_TEST_CASE("max_old_log_bytes prunes older runs", "[base][logger]") {
   ResetLogger();
   rex::test::TempFolder folder("rex_logger_");
   {
@@ -301,7 +301,7 @@ REX_TEST_CASE("folder_budget prunes older runs", "[base][logger]") {
   REQUIRE(first_file.filename() == "harness_001.log");
   {
     HarnessApp second(folder.path);
-    REQUIRE(second.Start({"--log.folder_budget=1"}));
+    REQUIRE(second.Start({"--log.max_old_log_bytes=1"}));
     second.Finish();
   }
   const auto files = LogFiles(folder.path);

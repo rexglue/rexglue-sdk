@@ -40,14 +40,14 @@ X_STATUS LoadXEXContinue(TitleRuntime& runtime, ModuleObject& module) {
     return X_STATUS_SUCCESS;
   }
 
-  if (!module.GetXEX()->LoadContinue()) {
+  if (!module.GetXEX()->CompleteLoad()) {
     return X_STATUS_UNSUCCESSFUL;
   }
 
   auto* memory = StateOf(runtime).GetAddressSpace();
   const auto& image = module.GetXEX()->GetImage();
   const auto header = image.GetHeaderBytes();
-  module.user.guest_xex_header = memory->SystemHeapAlloc(static_cast<u32>(header.size()));
+  module.user.guest_xex_header = memory->Alloc(static_cast<u32>(header.size()));
 
   u8* xex_header_ptr = memory->TranslateVirtual(module.user.guest_xex_header);
   std::memcpy(xex_header_ptr, header.data(), header.size());
@@ -79,14 +79,14 @@ rex::kernel::XEXModule* ModuleObject::GetXEX() {
   if (user.module_format != ModuleFormat::kXEX) {
     return nullptr;
   }
-  return static_cast<rex::kernel::XEXModule*>(processor_module.get());
+  return static_cast<rex::kernel::XEXModule*>(guest_module.get());
 }
 
 const rex::kernel::XEXModule* ModuleObject::GetXEX() const {
   if (user.module_format != ModuleFormat::kXEX) {
     return nullptr;
   }
-  return static_cast<const rex::kernel::XEXModule*>(processor_module.get());
+  return static_cast<const rex::kernel::XEXModule*>(guest_module.get());
 }
 
 std::vector<u32> ModuleObject::GetAlternateTitleIDs() const {
@@ -109,7 +109,7 @@ X_STATUS ModuleObject::LoadFromFile(TitleRuntime& owning_runtime, std::string_vi
   X_STATUS result = X_STATUS_UNSUCCESSFUL;
 
   auto* fs = StateOf(owning_runtime).GetFileSystem();
-  auto fs_entry = fs->Stat(guest_path);
+  auto fs_entry = fs->GetFileInfo(guest_path);
   if (!fs_entry) {
     REXSYS_FAIL(ToXStatus(fs_entry.error()), "File {} was not found", guest_path);
   }
@@ -123,7 +123,7 @@ X_STATUS ModuleObject::LoadFromFile(TitleRuntime& owning_runtime, std::string_vi
   if (!opened) {
     return ToXStatus(opened.error());
   }
-  if (auto view = opened->file->View()) {
+  if (auto view = opened->file->GetBytes()) {
     result = LoadFromMemory(owning_runtime, view->data(), view->size());
   } else {
     std::vector<u8> buffer(fs_entry->size);
@@ -138,7 +138,7 @@ X_STATUS ModuleObject::LoadFromFile(TitleRuntime& owning_runtime, std::string_vi
     return result;
   }
 
-  if (auto patch_entry = fs->Stat(path + "p")) {
+  if (auto patch_entry = fs->GetFileInfo(path + "p")) {
     auto patch_path = patch_entry->absolute_path;
 
     REXSYS_DEBUG("Loading XEX patch from {}", patch_path);
@@ -167,8 +167,8 @@ X_STATUS ModuleObject::LoadFromMemory(TitleRuntime& owning_runtime, const void* 
                                       size_t length) {
   auto* dispatcher = StateOf(owning_runtime).GetFunctionDispatcher();
 
-  BE<memory::FourCCT> magic;
-  magic.value = memory::load<memory::FourCCT>(addr);
+  BE<memory::FourCC> magic;
+  magic.value = memory::load<memory::FourCC>(addr);
 
   if (magic == kernel::kXEX2Signature || magic == kernel::kXEX1Signature) {
     user.module_format = ModuleFormat::kXEX;
@@ -184,7 +184,7 @@ X_STATUS ModuleObject::LoadFromMemory(TitleRuntime& owning_runtime, const void* 
       return X_STATUS_UNSUCCESSFUL;
     }
 
-    processor_module = std::move(xex_module);
+    guest_module = std::move(xex_module);
     return X_STATUS_PENDING;
   }
 
@@ -198,7 +198,7 @@ X_STATUS ModuleObject::LoadFromMemory(TitleRuntime& owning_runtime, const void* 
     user.stack_size = 1024 * 1024;
     user.is_dll_module = false;
 
-    processor_module = std::move(elf_module);
+    guest_module = std::move(elf_module);
     return X_STATUS_SUCCESS;
   }
 
@@ -206,11 +206,11 @@ X_STATUS ModuleObject::LoadFromMemory(TitleRuntime& owning_runtime, const void* 
 }
 
 X_STATUS ModuleObject::Unload() {
-  if (user.module_format == ModuleFormat::kXEX && (!processor_module || !GetXEX()->IsLoaded())) {
+  if (user.module_format == ModuleFormat::kXEX && (!guest_module || !GetXEX()->IsLoaded())) {
     return X_STATUS_SUCCESS;
   }
 
-  if (user.module_format == ModuleFormat::kXEX && processor_module && GetXEX()->Unload()) {
+  if (user.module_format == ModuleFormat::kXEX && guest_module && GetXEX()->Unload()) {
     return X_STATUS_SUCCESS;
   }
 
@@ -275,10 +275,10 @@ X_STATUS ModuleObject::GetOptHeader(const kernel::GuestAddressSpace* memory,
       *out_header_guest_ptr = entry->value;
       break;
     case 0x01:
-      *out_header_guest_ptr = memory->HostToGuestVirtual(&header->headers[entry->index].value);
+      *out_header_guest_ptr = memory->HostToGuestAddress(&header->headers[entry->index].value);
       break;
     default:
-      *out_header_guest_ptr = memory->HostToGuestVirtual(header) + entry->value;
+      *out_header_guest_ptr = memory->HostToGuestAddress(header) + entry->value;
       break;
   }
   return X_STATUS_SUCCESS;

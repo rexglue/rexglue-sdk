@@ -251,7 +251,7 @@ std::string_view utf8_strip_leading_slashes(const std::string_view path) {
   return path.substr(std::min(path.find_first_not_of('/'), path.size()));
 }
 
-std::string NormalizeGuestPath(std::string_view path) {
+std::string MakeGuestPathKey(std::string_view path) {
   std::string result = utf8_fix_path_separators(path, U'/');
 
   auto colon = result.find(':');

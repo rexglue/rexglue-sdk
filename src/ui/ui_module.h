@@ -23,11 +23,11 @@
 
 namespace rex::ui {
 
-/** Serves the UI system and its control interface, and loads the driver module of ui.driver. */
+/** Serves the UI system and its private interface, and loads the driver module of ui.driver. */
 class UIModule final : public Module, public IModuleEvents {
  public:
   REX_MODULE_NAME(rex::modules::kUI)
-  REX_NEEDS(IAppInfo, ISettingsRegistry, ILogger)
+  REX_REQUIRES(IAppInfo, ISettingsRegistry, ILogger)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;

@@ -39,6 +39,7 @@
 #include <utility>
 #include <vector>
 
+#include <rex/math.h>
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
 
@@ -491,8 +492,8 @@ class WARPDevice {
     device_->CreateRenderTargetView(multisample ? multisample_target.Get() : target.Get(), nullptr,
                                     target_view);
     const u32 slice_size = std::max(u32{D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT},
-                                    AlignUp(u32{D3D12_TEXTURE_DATA_PITCH_ALIGNMENT} * height,
-                                            D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT));
+                                    rex::AlignUp(u32{D3D12_TEXTURE_DATA_PITCH_ALIGNMENT} * height,
+                                                 u32{D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT}));
     ComPtr<ID3D12Resource> readback =
         CreateBuffer(rex::u64{slice_size} * draws.size(), D3D12_HEAP_TYPE_READBACK,
                      D3D12_RESOURCE_STATE_COPY_DEST);
@@ -978,10 +979,6 @@ class WARPDevice {
  protected:
   static constexpr rex::u32 kEDRAMDescriptor = 2;
   static constexpr rex::u32 kTextureDescriptor = 3;
-
-  static rex::u32 AlignUp(rex::u32 value, rex::u32 alignment) {
-    return (value + alignment - 1) / alignment * alignment;
-  }
 
   static rex::gpu::DXBCShaderTranslator::SystemConstants GetDefaultSystemConstants() {
     using Translator = rex::gpu::DXBCShaderTranslator;

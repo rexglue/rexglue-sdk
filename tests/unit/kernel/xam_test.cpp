@@ -252,7 +252,7 @@ REX_TEST_CASE("XAM: a new title numbers its content devices from the first again
       data.xuid = xuid;
       data.title_id = 0x52455831;
       REQUIRE(c.GetRuntime().GetContentManager().CreateContent("save", xuid, data));
-      const auto link = c.GetRuntime().GetFileSystem().FindLink("save:");
+      const auto link = c.GetRuntime().GetFileSystem().FindSymbolicLink("save:");
       REQUIRE(link.has_value());
       device = *link;
     });

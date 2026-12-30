@@ -31,7 +31,7 @@ PPCContext g_fake_ctx;
 
 void FakeGuest(PPCContext&, u8*) {}
 
-rex::ppc::BoundThread FakeGetBoundThread() {
+rex::ppc::BoundContext FakeGetBoundContext() {
   return {&g_fake_ctx, &g_fake_base};
 }
 
@@ -65,12 +65,12 @@ REX_TEST_CASE("The PPC runtime functions reach the kernel through registered hoo
   g_debug_text_writes = 0;
 
   const rex::ppc::KernelHooks fake = {
-      FakeGetBoundThread, FakeResolveFunction, nullptr, nullptr, FakeCheckBoundDetourArguments,
-      FakeWriteDebugText,
+      FakeGetBoundContext,           FakeResolveFunction, nullptr, nullptr,
+      FakeCheckBoundDetourArguments, FakeWriteDebugText,
   };
 
   SECTION("Without hooks no thread is bound and an address resolves to a trap") {
-    const rex::ppc::BoundThread bound = rex::ppc::GetBoundThread();
+    const rex::ppc::BoundContext bound = rex::ppc::GetBoundContext();
     CHECK(bound.ctx == nullptr);
     CHECK(bound.base == nullptr);
     PPCFunc* func = rex::ppc::ResolveFunction(0x82001000);
@@ -83,7 +83,7 @@ REX_TEST_CASE("The PPC runtime functions reach the kernel through registered hoo
 
   SECTION("With hooks the calls reach the fake") {
     rex::ppc::SetKernelHooks(&fake);
-    const rex::ppc::BoundThread bound = rex::ppc::GetBoundThread();
+    const rex::ppc::BoundContext bound = rex::ppc::GetBoundContext();
     CHECK(bound.ctx == &g_fake_ctx);
     CHECK(bound.base == &g_fake_base);
     CHECK(rex::ppc::ResolveFunction(0x82001000) == &FakeGuest);
@@ -95,7 +95,7 @@ REX_TEST_CASE("The PPC runtime functions reach the kernel through registered hoo
   SECTION("Clearing the hooks restores the behaviour without a kernel") {
     rex::ppc::SetKernelHooks(&fake);
     rex::ppc::SetKernelHooks(nullptr);
-    CHECK(rex::ppc::GetBoundThread().ctx == nullptr);
+    CHECK(rex::ppc::GetBoundContext().ctx == nullptr);
     CHECK(rex::ppc::ResolveFunction(0x82002000) != &FakeGuest);
     CHECK(g_resolved_address == 0);
     rex::ppc::detail::CheckBoundDetourArguments("Detour", &FakeGuest, 0, 0);

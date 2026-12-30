@@ -99,7 +99,7 @@ class UserProfile {
         : memory::ByteStream(data, data_length, offset), ptr_(ptr) {}
 
     /** Returns the guest address of the current offset. */
-    u32 GetPtr() const { return static_cast<u32>(ptr_ + GetOffset()); }
+    u32 GetGuestAddress() const { return static_cast<u32>(ptr_ + GetOffset()); }
 
    private:
     u32 ptr_;
@@ -197,7 +197,7 @@ class UserProfile {
         size_t size = 2 * count;
         REX_ASSERT(size <= std::numeric_limits<u32>::max());
         data->unicode.size = static_cast<u32>(size);
-        data->unicode.ptr = stream->GetPtr();
+        data->unicode.ptr = stream->GetGuestAddress();
         auto buffer = reinterpret_cast<u16*>(&stream->GetData()[stream->GetOffset()]);
         stream->Advance(size);
         memory::copy_and_swap(buffer, reinterpret_cast<const u16*>(value.data()), count);
@@ -226,7 +226,7 @@ class UserProfile {
         size_t size = value.size();
         REX_ASSERT(size <= std::numeric_limits<u32>::max());
         data->binary.size = static_cast<u32>(size);
-        data->binary.ptr = stream->GetPtr();
+        data->binary.ptr = stream->GetGuestAddress();
         stream->Write(value.data(), size);
       }
     }

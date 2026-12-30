@@ -18,8 +18,8 @@ The window opens when the program starts. You can change it with settings:
 | Set the resolution of the window and the game together | `ui.resolution` |
 | Set the size of the window | `ui.window_width` and `ui.window_height` |
 | Keep a fixed shape or a smallest size | `ui.aspect_ratio`, `ui.min_width` and `ui.min_height` |
-| Set the title | `ui.title` |
-| Hide the mouse pointer when it does not move | `ui.cursor_timeout` |
+| Set the title | `ui.window_title` |
+| Hide the mouse pointer when it does not move | `ui.cursor_hide_delay` |
 
 For example, the following command starts the program in a window of 1600 by 900 pixels:
 
@@ -46,7 +46,7 @@ To set the video mode, use `ui.video_mode_width`, `ui.video_mode_height` and `ui
 
 The settings do not change when the user resizes the window by hand. To return the window to the size in the settings, call `ApplyWindowSize`.
 
-To offer a list of displays in a menu, call `GetDisplays`. Each entry contains the name, position and size of a display, the area without the taskbar or dock, and the `index` that `ui.monitor` expects.
+To offer a list of displays in a menu, call `GetMonitors`. Each entry contains the name, position and size of a display, the area without the taskbar or dock, and the `index` that `ui.monitor` expects.
 
 ### Using the Window in Your Own Renderer {#native-window}
 
@@ -75,10 +75,10 @@ An overlay is a window that the user shows and hides with a hotkey. The SDK has 
 | Achievements | F7 | The achievements of the game |
 | Console | Backtick | The log and a command line for settings and commands |
 
-To change a hotkey, use the setting `ui.bind.` followed by the name of the overlay, such as `ui.bind.console`. To open an overlay from code, call `ShowOverlay` or `ToggleOverlay` with its name in lowercase:
+To change a hotkey, use the setting `ui.bind.` followed by the name of the overlay, such as `ui.bind.console`. To open an overlay from code, call `SetOverlayVisible` or `ToggleOverlay` with its name in lowercase:
 
 ```cpp
-GetUI().ShowOverlay("settings", true);
+GetUI().SetOverlayVisible("settings", true);
 ```
 
 ### Adding an Overlay
@@ -126,7 +126,7 @@ The name of the overlay creates its hotkey setting, which is `ui.bind.stats` in 
 
 `AddOverlays` returns a guard. Keep it for as long as you need the overlays, and release it on the UI thread to remove them. The call fails when no window is open or when an overlay with the same name exists.
 
-By default, the game continues to receive controller input while your overlay is open. To block it, override `WantsExclusiveInput` and return true.
+By default, the game continues to receive controller input while your overlay is open. To block it, override `BlocksTitleInput` and return true.
 
 ### Adding a Dialog
 
@@ -242,10 +242,10 @@ If a game supports only some languages, call `rex::xam::GetLanguageForLocales` f
 Set `ui.driver` to `none` to run a program without a window, for example on a server or in an automated test. This is called headless mode. To run a game without a GPU as well, use the null graphics module:
 
 ```
-mygame --ui.driver=none --gpu.driver=xenos-null
+mygame --ui.driver=none --gpu.driver=rexgpu-xenos-null
 ```
 
-A program that derives from `App` instead of `TitleApp` runs headless by default, and so does a [tool action](../app/app-lifecycle.md#tool-runs).
+A program with no UI module in its [module list](../reference/cmake.md#module-list) runs headless too, and so does a [tool action](../app/app-lifecycle.md#tool-runs).
 
 `IsHeadless` returns true in this mode, and the functions of the UI system behave as follows:
 
@@ -254,7 +254,7 @@ A program that derives from `App` instead of `TitleApp` runs headless by default
 | `ShowMessage` | Writes the message to the log. |
 | `ShowPrompt` | Cancels the prompt immediately. |
 | `ShowChoice`, `ShowFileDialog`, `AddOverlays`, `GetNativeWindow` | Return an error. |
-| `GetDisplays`, `GetPreferredLocales` | Return an empty list. |
+| `GetMonitors`, `GetPreferredLocales` | Return an empty list. |
 
 With any value of `ui.driver` other than `none`, `ShowMessage` logs the message, and shows a message box on Windows or writes the message to the standard error stream on other systems. This applies to a tool action and to a program that derives from `App`. To write the messages only to the log, set `ui.driver` to `none`.
 

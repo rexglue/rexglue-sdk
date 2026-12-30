@@ -17,9 +17,9 @@ XBDMForward::XBDMForward(std::string_view name, PPCFunc* fallback) noexcept
   g_head = this;
 }
 
-Result<void> BindXBDMForwards(std::span<const ::rex::xbdm::XBDMBody> bodies) {
+Result<void> BindXBDMForwards(std::span<const ::rex::xbdm::XBDMExport> bodies) {
   std::unordered_map<std::string_view, PPCFunc*> by_name;
-  for (const ::rex::xbdm::XBDMBody& body : bodies) {
+  for (const ::rex::xbdm::XBDMExport& body : bodies) {
     if (!by_name.emplace(body.name, body.function).second) {
       return Err(ErrorCategory::kModule, std::format("rexxbdm has two bodies for {}", body.name));
     }
@@ -32,7 +32,7 @@ Result<void> BindXBDMForwards(std::span<const ::rex::xbdm::XBDMBody> bodies) {
     }
     forwarded.insert(forward->name_);
   }
-  for (const ::rex::xbdm::XBDMBody& body : bodies) {
+  for (const ::rex::xbdm::XBDMExport& body : bodies) {
     if (!forwarded.contains(body.name)) {
       return Err(ErrorCategory::kModule,
                  std::format("rexxbdm has a body for {} and the kernel forwards nothing to it",

@@ -871,7 +871,7 @@ bool IsHostFormat(u32 format) {
 /** True when the sign modes of a fetch constant have a host view in the harness. */
 bool HasHostView(const std::array<u32, 6>& constant) {
   const TextureFetch fetch = std::bit_cast<TextureFetch>(constant);
-  const u8 signs = rex::xenos::SwizzleSigns(fetch);
+  const u8 signs = rex::xenos::GetSwizzledSigns(fetch);
   return !rex::xenos::HasSignedComponent(signs) ||
          (!rex::xenos::HasNonSignedComponent(signs) && fetch.format == TextureFormat::k_8_8_8_8);
 }
@@ -941,7 +941,7 @@ void AddBlendCases(Batch& batch) {
       continue;
     }
     // The view depends on the texture and on whether its components are signed.
-    const bool is_signed = rex::xenos::HasSignedComponent(rex::xenos::SwizzleSigns(fetch));
+    const bool is_signed = rex::xenos::HasSignedComponent(rex::xenos::GetSwizzledSigns(fetch));
     const std::pair<u32, u32> key = {record.texture, is_signed};
     auto found = views.find(key);
     if (found == views.end()) {

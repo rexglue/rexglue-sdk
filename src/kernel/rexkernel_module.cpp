@@ -77,7 +77,7 @@ Result<void> KernelModule::Connect(IInterfaceFactory& factory) {
   RegisterCounters();
   g_services = {};
   g_services.file_system = factory.Get<filesystem::IFileSystemFactory>();
-  g_services.language = factory.Get<xam::IXAMLanguage>();
+  g_services.language = factory.Get<xam::IXAMLanguageDetector>();
   g_services.xam = factory.Get<xam::IXAMTitleLifecycle>();
   g_services.managers = factory.Get<xam::IXAMTitleServices>();
   g_services.kernel_settings = &kernel_settings_;
@@ -103,11 +103,11 @@ Result<void> KernelModule::Init() {
     return Err(ErrorCategory::kModule, "the kernel was given no controls");
   }
   if (auto* exports = g_services.controls->Get<xam::IXAMExports>()) {
-    REX_TRY_VOID(BindXAMForwards(exports->GetBodies()));
+    REX_TRY_VOID(BindXAMForwards(exports->GetExports()));
     forwards_ = true;
   }
   if (auto* exports = g_services.controls->Get<::rex::xbdm::IXBDMExports>()) {
-    if (auto bound = BindXBDMForwards(exports->GetBodies()); !bound) {
+    if (auto bound = BindXBDMForwards(exports->GetExports()); !bound) {
       if (forwards_) {
         UnbindXAMForwards();
         forwards_ = false;

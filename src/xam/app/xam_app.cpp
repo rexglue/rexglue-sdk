@@ -34,7 +34,7 @@ namespace apps {
 using namespace rex::kernel;
 
 XAMApp::XAMApp(const XAMKernelInterfaces& title, rex::xam::IContentManager& content)
-    : rex::xam::XAMApplet(title, 0xFE), content_(content) {}
+    : rex::xam::XAMAppBase(title, 0xFE), content_(content) {}
 
 kernel::X_HRESULT XAMApp::DispatchMessageSync(u32 message, u32 buffer_ptr, u32 buffer_length) {
   auto buffer = membase_.TranslateVirtual(buffer_ptr);

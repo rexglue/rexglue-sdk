@@ -122,7 +122,7 @@ REX_TEST_CASE_METHOD(Fixture, "headless xenos title runs to first swap", "[gpu][
     REQUIRE(runtime.Launch());
 
     auto& memory = *StateOf(runtime).GetAddressSpace();
-    const rex::u32 block = memory.SystemHeapAlloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
+    const rex::u32 block = memory.Alloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
     REQUIRE(block != 0);
     const rex::u32 ring = memory.GetPhysicalAddress(block);
     const rex::u32 writeback = ring + 0x1000;
@@ -261,7 +261,7 @@ REX_TEST_CASE_METHOD(Fixture, "no graphics driver writes the write pointer back"
   NoDriverApp app;
   app.body = [](NoDriverApp&, rex::kernel::TitleRuntime& runtime) {
     auto* memory = StateOf(runtime).GetAddressSpace();
-    const rex::u32 ring = memory->SystemHeapAlloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
+    const rex::u32 ring = memory->Alloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
     REQUIRE(ring != 0);
     const rex::u32 physical = memory->GetPhysicalAddress(ring);
     const rex::u32 writeback = physical + 0x800;

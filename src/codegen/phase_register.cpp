@@ -634,8 +634,9 @@ u32 FindRestoreHelper(const AnalysisState& state, const MillicodeEntry& entry) {
       u16 ordinal = static_cast<u16>(std::stoul(ordinal_str));
 
       std::string resolved_name;
-      const auto export_module = kernel::ModuleFromName(lib_name);
-      const auto* exp = export_module ? kernel::FindByOrdinal(*export_module, ordinal) : nullptr;
+      const auto export_module = kernel::ExportModuleFromName(lib_name);
+      const auto* exp =
+          export_module ? kernel::FindExportByOrdinal(*export_module, ordinal) : nullptr;
       if (exp) {
         if (exp->type == kernel::ExportType::kFunction) {
           resolved_name = "__imp__" + std::string(exp->name);

@@ -174,7 +174,7 @@ class D3D12TextureCache final : public TextureCache {
   size_t GetCurrentScaledResolveBufferIndex() const {
     return scaled_resolve_1gb_buffer_indices_[scaled_resolve_current_range_start_scaled_ >> 30];
   }
-  void MarkCurrentScaledResolveRangeUAVWritesCommitNeeded() {
+  void MarkCurrentScaledResolveRangeUAVWritesCommitRequired() {
     REX_ASSERT(IsDrawResolutionScaled());
     GetCurrentScaledResolveBuffer().SetUAVBarrierPending();
   }

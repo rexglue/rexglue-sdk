@@ -544,7 +544,7 @@ VkImageView VulkanTextureCache::RequestSwapTexture(u32& width_scaled_out, u32& h
                                                    xenos::TextureFormat& format_out,
                                                    u32* width_unscaled_out,
                                                    u32* height_unscaled_out,
-                                                   bool* swap_source_needs_rb_swap_out) {
+                                                   bool* swap_source_requires_rb_swap_out) {
   const auto& regs = GetRegisterFile();
   xenos::TextureFetch fetch = regs.GetTextureFetch(0);
   TextureKey key;
@@ -557,11 +557,11 @@ VkImageView VulkanTextureCache::RequestSwapTexture(u32& width_scaled_out, u32& h
     return VK_NULL_HANDLE;
   }
   u32 host_swizzle = GuestToHostSwizzle(fetch.swizzle, GetHostFormatSwizzle(key));
-  if (swap_source_needs_rb_swap_out) {
+  if (swap_source_requires_rb_swap_out) {
     auto swizzle_component = [](u32 swizzle, u32 component_index) -> xenos::TextureSwizzle {
       return static_cast<xenos::TextureSwizzle>((swizzle >> (3 * component_index)) & 0b111);
     };
-    *swap_source_needs_rb_swap_out =
+    *swap_source_requires_rb_swap_out =
         swizzle_component(host_swizzle, 0) == xenos::REXGPU_SWIZZLE_B &&
         swizzle_component(host_swizzle, 1) == xenos::REXGPU_SWIZZLE_G &&
         swizzle_component(host_swizzle, 2) == xenos::REXGPU_SWIZZLE_R;
@@ -899,8 +899,8 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
   bool source_whole_shared_memory = UseWholeSharedMemoryDescriptor(
       texture_key.scaled_resolve, shared_memory_descriptor_set_ != VK_NULL_HANDLE);
   if (level_first == 0 && source_whole_shared_memory) {
-    u64 source_base_range = rex::RoundUpPow2(static_cast<u64>(vulkan_texture.GetGuestBaseSize()),
-                                             static_cast<u64>(source_length_alignment));
+    u64 source_base_range = rex::AlignUp(static_cast<u64>(vulkan_texture.GetGuestBaseSize()),
+                                         static_cast<u64>(source_length_alignment));
     if (source_base_range >
         static_cast<u64>(SharedMemory::kBufferSize) - (u64{texture_key.base_page} << 12)) {
       return false;
@@ -924,8 +924,8 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
       write_descriptor_set_source_base_buffer_info.buffer = scaled_resolve_buffer_;
     } else {
       source_base_start = source_base_start_unscaled;
-      source_base_range = rex::RoundUpPow2(static_cast<u64>(vulkan_texture.GetGuestBaseSize()),
-                                           static_cast<u64>(source_length_alignment));
+      source_base_range = rex::AlignUp(static_cast<u64>(vulkan_texture.GetGuestBaseSize()),
+                                       static_cast<u64>(source_length_alignment));
       if (source_base_range > static_cast<u64>(SharedMemory::kBufferSize) - source_base_start) {
         return false;
       }
@@ -947,8 +947,8 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
     write_descriptor_set_source_base.pTexelBufferView = nullptr;
   }
   if (level_last != 0 && source_whole_shared_memory) {
-    u64 source_mips_range = rex::RoundUpPow2(static_cast<u64>(vulkan_texture.GetGuestMipsSize()),
-                                             static_cast<u64>(source_length_alignment));
+    u64 source_mips_range = rex::AlignUp(static_cast<u64>(vulkan_texture.GetGuestMipsSize()),
+                                         static_cast<u64>(source_length_alignment));
     if (source_mips_range >
         static_cast<u64>(SharedMemory::kBufferSize) - (u64{texture_key.mip_page} << 12)) {
       return false;
@@ -972,8 +972,8 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
       write_descriptor_set_source_mips_buffer_info.buffer = scaled_resolve_buffer_;
     } else {
       source_mips_start = source_mips_start_unscaled;
-      source_mips_range = rex::RoundUpPow2(static_cast<u64>(vulkan_texture.GetGuestMipsSize()),
-                                           static_cast<u64>(source_length_alignment));
+      source_mips_range = rex::AlignUp(static_cast<u64>(vulkan_texture.GetGuestMipsSize()),
+                                       static_cast<u64>(source_length_alignment));
       if (source_mips_range > static_cast<u64>(SharedMemory::kBufferSize) - source_mips_start) {
         return false;
       }
@@ -1611,7 +1611,7 @@ bool VulkanTextureCache::GetScaledResolveRange(u32 start_unscaled, u32 length_un
   u64 start_scaled = static_cast<u64>(start_unscaled) * scale_area;
   u64 length_scaled = static_cast<u64>(length_unscaled) * scale_area;
   u64 alignment = static_cast<u64>(1) << length_scaled_alignment_log2;
-  length_scaled = rex::RoundUpPow2(length_scaled, alignment);
+  length_scaled = rex::AlignUp(length_scaled, alignment);
 
   if (start_scaled > scaled_resolve_buffer_size_ ||
       length_scaled > scaled_resolve_buffer_size_ - start_scaled) {
@@ -1632,8 +1632,8 @@ bool VulkanTextureCache::AllocateScaledResolveBuffer(u64 start_scaled, u64 lengt
                                          scaled_resolve_sparse_granularity_log2_);
   while (true) {
     std::pair<size_t, size_t> allocation_range =
-        rex::GetNextRangeUnset(scaled_resolve_sparse_allocated_.data(), allocation_first,
-                               allocation_last - allocation_first + 1);
+        rex::FindNextClearRange(scaled_resolve_sparse_allocated_.data(), allocation_first,
+                                allocation_last - allocation_first + 1);
     if (!allocation_range.second) {
       break;
     }
@@ -2194,20 +2194,20 @@ bool VulkanTextureCache::Initialize() {
     }
   }
 
-  bool load_shaders_needed[kLoadShaderCount] = {};
-  auto mark_host_format_pair_load_shaders_needed = [&](const HostFormatPair& host_format_pair) {
+  bool load_shaders_required[kLoadShaderCount] = {};
+  auto mark_host_format_pair_load_shaders_required = [&](const HostFormatPair& host_format_pair) {
     if (host_format_pair.format_unsigned.load_shader != kLoadShaderIndexUnknown) {
-      load_shaders_needed[host_format_pair.format_unsigned.load_shader] = true;
+      load_shaders_required[host_format_pair.format_unsigned.load_shader] = true;
     }
     if (host_format_pair.format_signed.load_shader != kLoadShaderIndexUnknown) {
-      load_shaders_needed[host_format_pair.format_signed.load_shader] = true;
+      load_shaders_required[host_format_pair.format_signed.load_shader] = true;
     }
   };
   for (size_t i = 0; i < std::size(host_formats_); ++i) {
-    mark_host_format_pair_load_shaders_needed(host_formats_[i]);
+    mark_host_format_pair_load_shaders_required(host_formats_[i]);
     const xenos::TextureFormat format = static_cast<xenos::TextureFormat>(i);
     host_formats_decompressed_[i] = GetDecompressedHostFormatPair(format);
-    mark_host_format_pair_load_shaders_needed(host_formats_decompressed_[i]);
+    mark_host_format_pair_load_shaders_required(host_formats_decompressed_[i]);
     // Blocks with gamma components are decompressed.
     HostFormatPair& host_format_linear = host_formats_linear_[i];
     host_format_linear = host_formats_[i];
@@ -2231,7 +2231,7 @@ bool VulkanTextureCache::Initialize() {
       // The fallbacks with float16 for 16 bits convert gamma too.
       host_format_linear.format_unsigned.load_shader = linear_load_shader;
     }
-    mark_host_format_pair_load_shaders_needed(host_format_linear);
+    mark_host_format_pair_load_shaders_required(host_format_linear);
   }
   if (!rgba16_norm_filterable) {
     for (HostFormatPair& host_format : host_formats_decompressed_) {
@@ -2354,7 +2354,7 @@ bool VulkanTextureCache::Initialize() {
   }
 
   for (size_t i = 0; i < kLoadShaderCount; ++i) {
-    if (!load_shaders_needed[i]) {
+    if (!load_shaders_required[i]) {
       continue;
     }
     const std::pair<const u32*, size_t>& current_load_shader_code = load_shader_code[i];
@@ -2431,7 +2431,7 @@ bool VulkanTextureCache::Initialize() {
         gpu::vulkan::objects::MemoryPurpose::kDeviceLocal);
     if (null_image_memory_type_common != UINT32_MAX) {
       // One allocation for both null images because the total allocation count is limited.
-      VkDeviceSize null_image_memory_offset_3d = rex::RoundUpPow2(
+      VkDeviceSize null_image_memory_offset_3d = rex::AlignUp(
           null_image_memory_requirements_2d_array.size,
           std::max(null_image_memory_requirements_3d.alignment, static_cast<VkDeviceSize>(1)));
       VkMemoryAllocateInfo null_image_memory_allocate_info;

@@ -36,8 +36,8 @@ class NullLayer final : public Layer {
   [[nodiscard]] bool IsWritable() const override { return writable_; }
 
   /** Returns the volume information, named NullDevice. */
-  [[nodiscard]] VolumeStat GetVolume() const override;
-  [[nodiscard]] Result<LayerEntry> Stat(std::string_view path) override;
+  [[nodiscard]] VolumeInfo GetVolume() const override;
+  [[nodiscard]] Result<LayerEntry> GetEntry(std::string_view path) override;
   [[nodiscard]] Result<std::vector<LayerEntry>> List(std::string_view path) override;
   [[nodiscard]] Result<std::unique_ptr<NodeStream>> Open(std::string_view path,
                                                          Access access) override;

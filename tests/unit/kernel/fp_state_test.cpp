@@ -151,7 +151,7 @@ REX_TEST_CASE("A host worker starts with every FP exception masked", "[kernel][f
           host->store(FPSCRPlatform::GetCSR());
           return 0;
         });
-    auto launched = c.GetRuntime().GetThreadRegistry().Launch(std::move(thread));
+    auto launched = c.GetRuntime().GetThreadRegistry().StartKernelThread(std::move(thread));
     CHECKED_ELSE(launched) {
       FAIL_CHECK("the check above failed");
       return;
@@ -208,7 +208,7 @@ REX_TEST_CASE("A new thread starts with VSCR NJ set", "[kernel][fp]") {
       nj->store(rex::kernel::ThreadState::Get()->GetContext()->vscr.nj);
       return 0;
     });
-    auto launched = c.GetRuntime().GetThreadRegistry().Launch(std::move(thread));
+    auto launched = c.GetRuntime().GetThreadRegistry().StartKernelThread(std::move(thread));
     CHECKED_ELSE(launched) {
       FAIL_CHECK("the check above failed");
       return;

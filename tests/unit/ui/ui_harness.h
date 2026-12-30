@@ -29,9 +29,9 @@
 #include <rex/platform/native_window.h>
 #include <rex/cli.h>
 #include <rex/hid/input_system.h>
-#include <rex/ui/ui_control.h>
 #include <rex/ui/ui_driver.h>
 #include <rex/ui/dialog.h>
+#include <rex/ui/ui_system_impl.h>
 #include <rex/ui/window.h>
 #include <rex/ui/ui_event.h>
 #include <rex/ui/ui_system.h>
@@ -69,7 +69,7 @@ struct FakeUIData {
   int set_size_calls = 0;
   int wake_calls = 0;
   std::vector<platform::HostLocale> locales;
-  std::vector<ui::Monitor> displays;
+  std::vector<ui::Monitor> monitors;
   std::vector<std::string> boxes;
   u32 box_choice = 0;
   std::thread::id thread_of_last_call;
@@ -111,17 +111,17 @@ class FakeUIDriver : public Module, public rex::ui::IUIDriver {
     return {};
   }
   void CloseUIWindow() override { g_ui.window_open = false; }
-  void SetTitle(std::string_view title) override {
+  void SetWindowTitle(std::string_view title) override {
     g_ui.thread_of_last_call = std::this_thread::get_id();
     g_ui.title = std::string(title);
   }
-  void SetSize(u32 width, u32 height) override {
+  void SetWindowSize(u32 width, u32 height) override {
     g_ui.thread_of_last_call = std::this_thread::get_id();
     ++g_ui.set_size_calls;
     g_ui.width = width;
     g_ui.height = height;
   }
-  void SetLimits(u32 min_width, u32 min_height, ui::AspectRatio ratio) override {
+  void SetWindowSizeLimits(u32 min_width, u32 min_height, ui::AspectRatio ratio) override {
     g_ui.min_width = min_width;
     g_ui.min_height = min_height;
     g_ui.ratio = ratio;
@@ -182,7 +182,7 @@ class FakeUIDriver : public Module, public rex::ui::IUIDriver {
     }
     g_ui.cv.notify_all();
   }
-  Result<u32> ShowMessageBox(MessageType, std::string_view title, std::string_view,
+  Result<u32> ShowMessageBox(MessageBoxType, std::string_view title, std::string_view,
                              std::span<const std::string>) override {
     g_ui.boxes.emplace_back(title);
     return g_ui.box_choice;
@@ -190,7 +190,7 @@ class FakeUIDriver : public Module, public rex::ui::IUIDriver {
   Result<std::vector<std::filesystem::path>> ShowFileDialog(const ui::FileDialogConfig&) override {
     return std::vector<std::filesystem::path>{};
   }
-  std::vector<ui::Monitor> GetDisplays() override { return g_ui.displays; }
+  std::vector<ui::Monitor> GetMonitors() override { return g_ui.monitors; }
   std::vector<platform::HostLocale> GetPreferredLocales() override { return g_ui.locales; }
   std::string GetClipboardText() override { return g_ui.clipboard; }
   void SetClipboardText(std::string_view text) override { g_ui.clipboard = std::string(text); }
@@ -281,7 +281,9 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
 
   bool Pump() { return RunFrame(); }
 
-  ui::IUIControl* GetUIControl() { return GetControlFactory().Get<ui::IUIControl>(); }
+  ui::IUISystemImpl* GetUIControl() {
+    return GetPrivateInterfaceFactory().Get<ui::IUISystemImpl>();
+  }
 
  protected:
   std::vector<DeclaredModule> DeclareModules() override {
@@ -323,7 +325,7 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
     return Ok();
   }
 
-  void OnRelease() override {
+  void OnShutdownEnd() override {
     if (on_release) {
       on_release();
     }

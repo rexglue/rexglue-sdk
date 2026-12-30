@@ -91,7 +91,7 @@ class NodeStream {
   [[nodiscard]] virtual Result<void> Flush();
 
   /** Returns the whole node as read only bytes, or kUnsupported. */
-  [[nodiscard]] virtual Result<std::span<const u8>> View();
+  [[nodiscard]] virtual Result<std::span<const u8>> GetBytes();
 
   /** Returns the size the layer reports when the stream is opened, or empty when the node has it.
    */
@@ -125,7 +125,7 @@ class Node final : public NonCopyable {
    * @param info The name, attributes, sizes and times.
    * @param backings The layers that hold the path, top first.
    */
-  Node(Provider& provider, Node* parent, std::string path, const FileStat& info,
+  Node(Provider& provider, Node* parent, std::string path, const FileInfo& info,
        std::vector<Backing> backings);
 
   ~Node();
@@ -166,7 +166,7 @@ class Node final : public NonCopyable {
    */
   void ReleaseOpen();
 
-  [[nodiscard]] FileStat GetInfo() const;
+  [[nodiscard]] FileInfo GetInfo() const;
 
   /** Returns the layers that hold the node, top first. */
   [[nodiscard]] const std::vector<Backing>& GetBackings() const { return backings_; }
@@ -314,7 +314,7 @@ class Node final : public NonCopyable {
    */
   [[nodiscard]] Result<Backing> EnsureWriteBacking();
 
-  FileStat info_;                               /**< Name, paths, attributes, sizes and times. */
+  FileInfo info_;                               /**< Name, paths, attributes, sizes and times. */
   std::vector<std::unique_ptr<Node>> children_; /**< Children in insertion order. */
   std::vector<Backing> backings_;  /**< Top first. Never empty for a node in the tree. */
   std::atomic<u32> generation_{0}; /**< Raised when the top backing changes. */

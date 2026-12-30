@@ -90,7 +90,7 @@ struct XCONTENT_DATA {
   /** Compares the fields that locate a package, device_id, content_type and file_name. */
   bool operator==(const XCONTENT_DATA& other) const {
     return device_id == other.device_id && content_type == other.content_type &&
-           rex::string::utf8_equal_case(GetFileName(), other.GetFileName());
+           rex::string::utf8_equal_ignore_case(GetFileName(), other.GetFileName());
   }
 
   /**
@@ -147,7 +147,7 @@ struct XCONTENT_AGGREGATE_DATA : XCONTENT_DATA {
   bool operator==(const XCONTENT_AGGREGATE_DATA& other) const {
     return device_id == other.device_id && title_id == other.title_id &&
            content_type == other.content_type &&
-           rex::string::utf8_equal_case(GetFileName(), other.GetFileName());
+           rex::string::utf8_equal_ignore_case(GetFileName(), other.GetFileName());
   }
 };
 REX_STATIC_ASSERT_SIZE(XCONTENT_AGGREGATE_DATA, 0x148);

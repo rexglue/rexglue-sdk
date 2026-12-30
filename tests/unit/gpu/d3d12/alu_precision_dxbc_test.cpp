@@ -28,8 +28,8 @@ namespace {
 using rex::u32;
 namespace corpus = rex::test::ucode_corpus_detail;
 namespace dxbc = rex::gpu::dxbc;
-using Vector = rex::xenos::ucode::AluVectorOpcode;
-using Scalar = rex::xenos::ucode::AluScalarOpcode;
+using Vector = rex::xenos::ucode::ALUVectorOpcode;
+using Scalar = rex::xenos::ucode::ALUScalarOpcode;
 
 struct XenosOwner : rex::gpu::XenosSettings {
   XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
@@ -45,12 +45,12 @@ constexpr u32 kColor0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kP
 std::vector<u32> Ucode(Vector opcode, rex::xenos::ShaderType type) {
   if (type == rex::xenos::ShaderType::kPixel) {
     return corpus::AssembleExecs({
-        corpus::Alu(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
+        corpus::ALU(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
         corpus::Export(kColor0, 2),
     });
   }
   return corpus::AssembleExecs({
-      corpus::Alu(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
+      corpus::ALU(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
       corpus::Export(kPosition, 1),
       corpus::Export(kInterpolator0, 2),
   });
@@ -102,8 +102,8 @@ REX_TEST_CASE("DXBC cuts products toward zero only in a stage with exact math", 
 /** sge r2, r0, r1, then max r3, r0, r1 with setp_eq of r0, written to the position or the color. */
 std::vector<u32> CompareUcode(rex::xenos::ShaderType type) {
   return corpus::AssembleExecs({
-      corpus::Alu(Vector::kSge, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
-      corpus::Alu(Vector::kMax, 3, false, 0b1111, {0, true}, {1, true}, {0, true}, Scalar::kSetpEq,
+      corpus::ALU(Vector::kSge, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
+      corpus::ALU(Vector::kMax, 3, false, 0b1111, {0, true}, {1, true}, {0, true}, Scalar::kSetpEq,
                   4, 0b0001),
       corpus::Export(type == rex::xenos::ShaderType::kPixel ? kColor0 : kPosition, 3),
   });
@@ -145,13 +145,13 @@ REX_TEST_CASE("DXBC compares read flushed operands only in a stage with exact ma
 /** 4 dp4 of r0 with c0 to c3 into r2, or max of r0 alone without the dp4, then to the position. */
 std::vector<u32> TransformUcode(bool dp4) {
   return corpus::AssembleExecs({
-      corpus::Alu(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b0001, {0, true}, {0, !dp4},
+      corpus::ALU(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b0001, {0, true}, {0, !dp4},
                   {0, true}),
-      corpus::Alu(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b0010, {0, true},
+      corpus::ALU(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b0010, {0, true},
                   {dp4 ? 1u : 0u, !dp4}, {0, true}),
-      corpus::Alu(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b0100, {0, true},
+      corpus::ALU(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b0100, {0, true},
                   {dp4 ? 2u : 0u, !dp4}, {0, true}),
-      corpus::Alu(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b1000, {0, true},
+      corpus::ALU(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b1000, {0, true},
                   {dp4 ? 3u : 0u, !dp4}, {0, true}),
       corpus::Export(kPosition, 2),
   });

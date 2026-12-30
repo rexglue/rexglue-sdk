@@ -52,9 +52,9 @@ using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderContainerType;
 using rex::xenos::ShaderUsage;
 using rex::xenos::ucode::FetchOpcode;
-using shader_test::Alu;
-using shader_test::AluScalarOpcode;
-using shader_test::AluSwizzle;
+using shader_test::ALU;
+using shader_test::ALUScalarOpcode;
+using shader_test::ALUSwizzle;
 using shader_test::Exec;
 using shader_test::Fixture;
 using shader_test::kFetchKeep;
@@ -365,11 +365,11 @@ TexFetchFields MakeFetch(u32 destination) {
 }
 
 /** Sets the predicate for the pixels with r0.z above 0. */
-Alu MakeSetPredicate() {
-  Alu alu;
-  alu.scalar_opcode = AluScalarOpcode::kSetpGt;
+ALU MakeSetPredicate() {
+  ALU alu;
+  alu.scalar_opcode = ALUScalarOpcode::kSetpGt;
   alu.src3_register = 0;
-  alu.src3_swizzle = AluSwizzle(kZ, kY, kZ, kZ);
+  alu.src3_swizzle = ALUSwizzle(kZ, kY, kZ, kZ);
   return alu;
 }
 

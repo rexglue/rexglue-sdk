@@ -56,7 +56,7 @@ inline constexpr size_t kMessageLevelCount = 7;
 [[nodiscard]] REX_API Result<Level> ParseLevel(std::string_view text);
 
 /** Returns the lowercase name of a level. ParseLevel accepts the name. */
-REX_API std::string_view LevelName(Level level);
+REX_API std::string_view GetLevelName(Level level);
 
 }  // namespace rex::log
 
@@ -249,7 +249,7 @@ REX_API void Flush();
  * @param category Category of the log line for a throw.
  */
 template <typename Fn>
-void NoThrow(const LogCategory& category, Fn&& fn) noexcept {
+void RunAndLogExceptions(const LogCategory& category, Fn&& fn) noexcept {
   try {
     std::forward<Fn>(fn)();
   } catch (const std::exception& error) {

@@ -32,7 +32,7 @@ namespace xam {
 using namespace rex::kernel;
 
 u32 XMsgInProcessCall_entry(u32 app, u32 message, u32 arg1, u32 arg2) {
-  auto result = CurrentXAM().GetAppManager().DispatchMessageSync(app, message, arg1, arg2);
+  auto result = CurrentXAM().GetXAMAppManager().DispatchMessageSync(app, message, arg1, arg2);
   if (result == kernel::X_ERROR_NOT_FOUND) {
     REXXAM_ERROR("XMsgInProcessCall: app {:08X} undefined", app);
   }
@@ -41,7 +41,7 @@ u32 XMsgInProcessCall_entry(u32 app, u32 message, u32 arg1, u32 arg2) {
 
 u32 XMsgSystemProcessCall_entry(u32 app, u32 message, u32 buffer, u32 buffer_length) {
   auto result =
-      CurrentXAM().GetAppManager().DispatchMessageAsync(app, message, buffer, buffer_length);
+      CurrentXAM().GetXAMAppManager().DispatchMessageAsync(app, message, buffer, buffer_length);
   if (result == kernel::X_ERROR_NOT_FOUND) {
     REXXAM_ERROR("XMsgSystemProcessCall: app {:08X} undefined", app);
   }
@@ -57,7 +57,7 @@ kernel::X_HRESULT XMsgStartIORequestEx(u32 app, u32 message, u32 overlapped_ptr,
                                        u32 buffer_length,
                                        [[maybe_unused]] XMSGSTARTIOREQUEST_UNKNOWNARG* unknown) {
   auto result =
-      CurrentXAM().GetAppManager().DispatchMessageAsync(app, message, buffer_ptr, buffer_length);
+      CurrentXAM().GetXAMAppManager().DispatchMessageAsync(app, message, buffer_ptr, buffer_length);
   if (result == kernel::X_E_NOTFOUND) {
     REXXAM_ERROR("XMsgStartIORequestEx: app {:08X} undefined", app);
     result = kernel::X_E_INVALIDARG;
@@ -107,7 +107,7 @@ u32 XamGetOverlappedResult_entry(GuestPtrT<kernel::XOVERLAPPED> overlapped_ptr,
                                  MappedU32 length_ptr, [[maybe_unused]] u32 unknown) {
   kernel::XOVERLAPPED* overlapped = overlapped_ptr.GetHostPtr();
   auto read_result = [overlapped] {
-    return CurrentTitle().overlapped_dispatcher.Observe(
+    return CurrentTitle().overlapped_dispatcher.ReadCompletion(
         [&] { return kernel::XOverlappedGetResult(overlapped); });
   };
   u32 result = read_result();

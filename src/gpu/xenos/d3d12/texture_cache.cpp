@@ -1168,16 +1168,16 @@ bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, 
     level_host_layer_layout.Footprint.Height =
         rex::RoundUpNonZero(level_host_layer_layout.Footprint.Height * texture_resolution_scale_y,
                             static_cast<UINT>(host_block_height));
-    level_host_layer_layout.Footprint.RowPitch = rex::RoundUpPow2(
-        rex::RoundUpNonZero(level_host_layer_layout.Footprint.Width / host_block_width,
-                            host_x_blocks_per_thread) *
-            load_shader_info.bytes_per_host_block,
-        static_cast<u32>(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
+    level_host_layer_layout.Footprint.RowPitch =
+        rex::AlignUp(rex::RoundUpNonZero(level_host_layer_layout.Footprint.Width / host_block_width,
+                                         host_x_blocks_per_thread) *
+                         load_shader_info.bytes_per_host_block,
+                     static_cast<u32>(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
     UINT64 level_host_layer_size =
-        rex::RoundUpPow2(static_cast<UINT64>(level_host_layer_layout.Footprint.RowPitch) *
-                             (level_host_layer_layout.Footprint.Height / host_block_height) *
-                             level_host_layer_layout.Footprint.Depth,
-                         static_cast<UINT64>(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT));
+        rex::AlignUp(static_cast<UINT64>(level_host_layer_layout.Footprint.RowPitch) *
+                         (level_host_layer_layout.Footprint.Height / host_block_height) *
+                         level_host_layer_layout.Footprint.Depth,
+                     static_cast<UINT64>(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT));
     (is_base ? host_layer_size_base : host_layer_sizes_mips[level]) = level_host_layer_size;
     copy_buffer_size += level_host_layer_size * array_size;
   }
@@ -1397,13 +1397,13 @@ bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, 
       source_box.top = level_offset_blocks_y * block_height * texture_resolution_scale_y;
       source_box.front = level_offset_z;
       source_box.right =
-          source_box.left + rex::RoundUpPow2(std::max((width * texture_resolution_scale_x) >> level,
-                                                      static_cast<u32>(1)),
-                                             host_block_width);
+          source_box.left +
+          rex::AlignUp(std::max((width * texture_resolution_scale_x) >> level, static_cast<u32>(1)),
+                       host_block_width);
       source_box.bottom =
-          source_box.top + rex::RoundUpPow2(std::max((height * texture_resolution_scale_y) >> level,
-                                                     static_cast<u32>(1)),
-                                            host_block_height);
+          source_box.top + rex::AlignUp(std::max((height * texture_resolution_scale_y) >> level,
+                                                 static_cast<u32>(1)),
+                                        host_block_height);
       source_box.back = source_box.front + std::max(depth >> level, static_cast<u32>(1));
       source_box_ptr = &source_box;
     } else {
@@ -1646,17 +1646,18 @@ u32 D3D12TextureCache::FindOrCreateTextureDescriptor(D3D12Texture& texture,
       descriptor_index = srv_descriptor_cache_free_[--srv_descriptor_cache_free_count_];
     } else {
       // Allocated + 1 including the new descriptor, rounded up to the page size.
-      u32 cache_pages_needed = (srv_descriptor_cache_allocated_ + kSRVDescriptorCachePageSize) /
-                               kSRVDescriptorCachePageSize;
-      if (srv_descriptor_cache_.size() < cache_pages_needed) {
+      u32 cache_pages_required = (srv_descriptor_cache_allocated_ + kSRVDescriptorCachePageSize) /
+                                 kSRVDescriptorCachePageSize;
+      if (srv_descriptor_cache_.size() < cache_pages_required) {
         D3D12_DESCRIPTOR_HEAP_DESC cache_heap_desc;
         cache_heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         cache_heap_desc.NumDescriptors = kSRVDescriptorCachePageSize;
         cache_heap_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
         cache_heap_desc.NodeMask = 0;
-        srv_descriptor_cache_.reserve(cache_pages_needed);
-        srv_descriptor_cache_free_.resize(size_t{cache_pages_needed} * kSRVDescriptorCachePageSize);
-        while (srv_descriptor_cache_.size() < cache_pages_needed) {
+        srv_descriptor_cache_.reserve(cache_pages_required);
+        srv_descriptor_cache_free_.resize(size_t{cache_pages_required} *
+                                          kSRVDescriptorCachePageSize);
+        while (srv_descriptor_cache_.size() < cache_pages_required) {
           Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> cache_heap;
           if (FAILED(device->CreateDescriptorHeap(&cache_heap_desc, IID_PPV_ARGS(&cache_heap)))) {
             REXGPU_FAIL(UINT32_MAX,

@@ -7,7 +7,11 @@ set(_rex_sample_title_modules ${_rex_sample_tool_modules} rex::hid rex::apu rex:
 # Links rexapp and lists the modules of a sample that runs next to the SDK libraries.
 function (rex_sample_target target_name)
   target_link_libraries(${target_name} PRIVATE rexapp)
-  rexglue_configure_target(${target_name} NO_COPY REQUIRED_MODULES ${ARGN})
+  rexglue_configure_target(
+    ${target_name}
+    NO_COPY
+    REQUIRED_MODULES ${ARGN}
+  )
   set_target_properties(
     ${target_name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexkernel>
   )
@@ -40,20 +44,14 @@ if (NOT ANDROID)
   endforeach ()
   rexglue_configure_target(
     rex-sample-library-folder
-    LIBRARY_FOLDER
-    lib
-    REQUIRED_MODULES
-    ${_rex_sample_tool_modules}
-    rex::hid
-    rex-sample-compiled-module
-    SUPPORTED_DRIVERS
-    rex::hid-sdl3
-    ON_DEMAND_MODULES
-    rex-sample-module
+    LIBRARY_FOLDER lib
+    REQUIRED_MODULES ${_rex_sample_tool_modules} rex::hid rex-sample-compiled-module
+    SUPPORTED_DRIVERS rex::hid-sdl3
+    ON_DEMAND_MODULES rex-sample-module
   )
   target_compile_definitions(
     rex-sample-library-folder PRIVATE SDL3_DRIVER_FILE="$<TARGET_FILE_NAME:rexhid-sdl3>"
                                       SAMPLE_MODULE_FILE="$<TARGET_FILE_NAME:rex-sample-module>"
   )
-  add_test(NAME library_folder_runs COMMAND rex-sample-library-folder)
+  add_test(NAME library_folder_runs COMMAND rex-sample-library-folder --hid.drivers=none)
 endif ()

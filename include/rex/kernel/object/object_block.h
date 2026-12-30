@@ -35,7 +35,7 @@ struct ObjectBlockOptions {
   u32 name_length = 0;
   /** True for a thread object, which the console moves up by 8 bytes when it is not page aligned.
    */
-  bool thread = false;
+  bool is_thread_object = false;
 };
 
 enum class ObjectBlockHeap : u8 {

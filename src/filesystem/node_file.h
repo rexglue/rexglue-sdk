@@ -43,10 +43,10 @@ class NodeFile final : public IFile {
 
   [[nodiscard]] Node& GetNode() const { return *node_; }
 
-  [[nodiscard]] FileStat GetInfo() const override;
+  [[nodiscard]] FileInfo GetInfo() const override;
   void Refresh() override;
   [[nodiscard]] Access GetAccess() const override { return access_; }
-  [[nodiscard]] VolumeStat GetVolume() const override;
+  [[nodiscard]] VolumeInfo GetVolume() const override;
   [[nodiscard]] Result<size_t> Read(std::span<u8> buffer, u64 offset) override;
   [[nodiscard]] Result<size_t> Write(std::span<const u8> buffer, u64 offset) override;
   [[nodiscard]] Result<void> SetLength(u64 length) override;
@@ -54,8 +54,8 @@ class NodeFile final : public IFile {
   [[nodiscard]] Result<void> SetAttributes(FileAttributes attributes) override;
   [[nodiscard]] Result<void> SetTimes(const FileTimes& times) override;
   void SetDeleteOnClose(bool delete_on_close) override;
-  [[nodiscard]] Result<std::unique_ptr<IDirectory>> List(std::string_view pattern) override;
-  [[nodiscard]] Result<std::span<const u8>> View() override;
+  [[nodiscard]] Result<std::unique_ptr<IDirectoryIterator>> List(std::string_view pattern) override;
+  [[nodiscard]] Result<std::span<const u8>> GetBytes() override;
 
  private:
   std::shared_ptr<Provider> provider_;
@@ -65,7 +65,7 @@ class NodeFile final : public IFile {
 };
 
 /** A walk of the children of a directory node. */
-class NodeDirectory final : public IDirectory {
+class NodeDirectory final : public IDirectoryIterator {
  public:
   /**
    * Starts a walk.
@@ -77,7 +77,7 @@ class NodeDirectory final : public IDirectory {
 
   ~NodeDirectory() override;
 
-  [[nodiscard]] std::optional<FileStat> Next() override;
+  [[nodiscard]] std::optional<FileInfo> Next() override;
   void Restart() override { index_ = 0; }
   [[nodiscard]] u64 GetPosition() const override { return index_; }
 

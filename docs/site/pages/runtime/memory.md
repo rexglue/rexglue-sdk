@@ -38,7 +38,7 @@ Common calls of `rex::kernel::GuestMemory`:
 | `ReadString`, `ReadString16` | Read a string that ends with a zero, in 8 bit characters or in UTF-16. |
 | `CopyFrom`, `CopyTo` | Copy a range of bytes from or to guest memory. |
 | `GetReadOnlySpan`, `GetWritableSpan` | Access a range of guest memory in place. |
-| `HostToGuest` | Convert a host pointer into guest memory to a guest address. |
+| `HostToGuestAddress` | Convert a host pointer into guest memory to a guest address. |
 
 Each call checks the range first. If the game cannot access a page of the range, the call returns an error of the category `kMemory` and changes nothing.
 
@@ -134,7 +134,7 @@ To use a different heap, pass it as the fourth argument:
 - To free the memory, pass the address from `Allocate` to `Free`.
 - To make memory read only or writable, call `Protect`. The range must be inside one allocation. The change applies to whole pages.
 
-Every allocation uses at least one page. If you need many small blocks, create a `rex::kernel::GuestAllocator` from `rex/kernel/guest_allocator.h`. It allocates one range of guest memory and divides it into blocks. `GuestAllocator::Allocate` returns a host pointer, which `GuestMemory::HostToGuest` converts to a guest address.
+Every allocation uses at least one page. If you need many small blocks, create a `rex::kernel::GuestAllocator` from `rex/kernel/guest_allocator.h`. It allocates one range of guest memory and divides it into blocks. `GuestAllocator::Allocate` returns a host pointer, which `GuestMemory::HostToGuestAddress` converts to a guest address.
 
 ### Title Budget
 
@@ -165,13 +165,13 @@ The guest address space has the following regions:
 
 The SDK keeps the ranges `0x30000000` to `0x3FFFFFFF` and `0x70000000` to `0x7EFFFFFF` for its own allocations, such as kernel objects and thread stacks. The game allocates its virtual memory below them.
 
-Any access to the first 64 KiB stops the program, because it usually comes from a null pointer. Some games access this range on purpose. For such a game, set `runtime.protect_zero` to `false`.
+Any access to the first 64 KiB stops the program, because it usually comes from a null pointer. Some games access this range on purpose. For such a game, set `runtime.protect_null_page` to `false`.
 
 ### Address Translation
 
 The SDK maps the guest address space at one base address of the host. Every recompiled function and every hook that receives the register context gets this address as `base`. The host address of a guest address `A` is `base + A`.
 
-On a host with memory pages larger than 4 KiB, addresses from `0xE0000000` need an extra offset of `0x1000`. macOS on arm64 is such a host, and Linux on aarch64 can be one. `rex::memory::GuestPtr`, `rex::memory::HostPtrToGuest` and the calls on this page add the offset for you, so prefer them to your own calculation.
+On a host with memory pages larger than 4 KiB, addresses from `0xE0000000` need an extra offset of `0x1000`. macOS on arm64 is such a host, and Linux on aarch64 can be one. `rex::memory::GuestToHostPointer`, `rex::memory::HostToGuestAddress` and the calls on this page add the offset for you, so prefer them to your own calculation.
 
 On Linux on aarch64, the CMake option [`REX_PHYSICAL_OFFSET_IN_CODE`](../reference/cmake.md) selects this behavior when the SDK is built. If the build does not match the page size of the host, `TitleRuntime::Load` fails and the log contains the value to use.
 
@@ -186,17 +186,17 @@ On the Xbox 360, a program controls the GPU and the audio decoder through regist
 
 Codegen turns each access to these blocks into a function call. If it does not recognize an access, the program stops with a message such as `GPU register read 0x7FC80714`. To fix this, declare the access in the manifest and run codegen again. See [Hardware Registers](../codegen/index.md#memory-accesses).
 
-### Attaching a Recipient
+### Attaching an MMIO Handler
 
-The object that handles the registers of a block is its recipient. At launch, the SDK connects the GPU block to the graphics system and the APU block to the audio decoder.
+The object that receives the register accesses of a block is its MMIO handler. At launch, the SDK connects the GPU block to the graphics system and the APU block to the audio decoder.
 
-To handle a block yourself, fill an `MMIORecipient` from `rex/ppc/mmio.h` with a context pointer, a read function and a write function. The functions receive one 32 bit register at a time, and a 64 bit access of the game becomes two calls, the lower address first. Pass the object to `AttachMMIO`, and call `DetachMMIO` with the same context pointer when you finish.
+To handle a block yourself, fill an `MMIOHandler` from `rex/ppc/mmio.h` with a context pointer, a read function and a write function. The functions receive one 32 bit register at a time, and a 64 bit access of the game becomes two calls, the lower address first. Pass the object to `AttachMMIO`, and call `DetachMMIO` with the same context pointer when you finish.
 
 Attach and detach only while no thread of the game runs, such as in the `OnTitleLaunch` and `OnTitleUnload` functions of a [module](../modules/module-lifecycle.md#game-events).
 
-### Blocks Without a Recipient and Narrow Writes {#misses}
+### Blocks Without an MMIO Handler and Narrow Writes {#misses}
 
-If a block has no recipient, a read returns 0 and a write has no effect. The log contains a warning for the first such access.
+If a block has no MMIO handler, a read returns 0 and a write has no effect. The log contains a warning for the first such access.
 
 A write of fewer than 32 bits to a register ends the program.
 

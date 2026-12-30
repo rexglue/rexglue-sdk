@@ -282,11 +282,11 @@ void KeyboardMousePad::RefreshBinds() {
 }
 
 bool KeyboardMousePad::IsEnabled() const {
-  return settings_.mnk_mode.Get() || settings_.mnk_passthrough.Get();
+  return settings_.keyboard_as_pad.Get() || settings_.keystroke_passthrough.Get();
 }
 
 bool KeyboardMousePad::IsPassthrough() const {
-  return settings_.mnk_passthrough.Get();
+  return settings_.keystroke_passthrough.Get();
 }
 
 u64 KeyboardMousePad::GetDeviceRevision() const {
@@ -334,7 +334,7 @@ Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceI
   }
 
   const bool focused = focused_.load(std::memory_order_relaxed);
-  pointer_lock_.store(settings_.mnk_mouse.Get() && focused, std::memory_order_relaxed);
+  pointer_lock_.store(settings_.mouse_as_right_stick.Get() && focused, std::memory_order_relaxed);
   if (!focused) {
     return rex::hid::PadState{};
   }
@@ -378,8 +378,8 @@ Result<rex::hid::PadState> KeyboardMousePad::GetDeviceState(rex::hid::PadDeviceI
     ry -= INT16_MAX;
   }
 
-  if (settings_.mnk_mouse.Get()) {
-    const f64 sensitivity = settings_.mnk_sensitivity.Get();
+  if (settings_.mouse_as_right_stick.Get()) {
+    const f64 sensitivity = settings_.mouse_sensitivity.Get();
     rx += static_cast<i32>(static_cast<f64>(mouse_dx_) * sensitivity * kMouseBaseScale);
     ry += static_cast<i32>(static_cast<f64>(-mouse_dy_) * sensitivity * kMouseBaseScale);
   }

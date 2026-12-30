@@ -31,8 +31,7 @@ namespace rex::kernel {
 
 namespace {
 
-void NotifyIOCompletionPorts(TitleRuntime& runtime, FileObject& file,
-                             IONotification& notification) {
+void NotifyIOCompletionPorts(TitleRuntime& runtime, FileObject& file, IOCompletionPacket& packet) {
   std::vector<std::pair<u32, X_HANDLE>> ports;
   {
     std::lock_guard<std::mutex> lock(file.completion_port_lock);
@@ -42,8 +41,8 @@ void NotifyIOCompletionPorts(TitleRuntime& runtime, FileObject& file,
   for (const auto& port : ports) {
     auto pin = runtime.GetObjectTable().Get<IOCompletionObject>(port.second);
     if (pin) {
-      notification.key = port.first;
-      pin->Queue(notification);
+      packet.key = port.first;
+      pin->Queue(packet);
     }
   }
 }
@@ -115,7 +114,7 @@ X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32
   }
 
   if (notify_completion) {
-    IONotification notify;
+    IOCompletionPacket notify;
     notify.apc_context = apc_context;
     notify.num_bytes = static_cast<u32>(bytes_read);
     notify.status = result;
@@ -149,7 +148,7 @@ X_STATUS FileObject::QueryDirectory(TitleRuntime&, X_FILE_DIRECTORY_INFORMATION*
   std::lock_guard<std::mutex> lock(file_lock);
   REX_ASSERT(out_info != nullptr);
 
-  std::optional<filesystem::FileStat> entry;
+  std::optional<filesystem::FileInfo> entry;
 
   if (!file_name.empty()) {
     REX_ASSERT(rex::string::utf8_find_any_of(file_name, "\\") == std::string_view::npos);
@@ -241,7 +240,7 @@ X_STATUS FileObject::ReadScatter(TitleRuntime& runtime, u32 segments_address, u3
     *out_bytes_read = read_total;
   }
 
-  IONotification notify;
+  IOCompletionPacket notify;
   notify.apc_context = apc_context;
   notify.num_bytes = read_total;
   notify.status = result;
@@ -275,7 +274,7 @@ X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer
     position_ += bytes_written;
   }
 
-  IONotification notify;
+  IOCompletionPacket notify;
   notify.apc_context = apc_context;
   notify.num_bytes = static_cast<u32>(bytes_written);
   notify.status = result;
@@ -360,7 +359,7 @@ void FileObject::SetFindPattern(std::string_view pattern) {
   find = listing ? std::move(*listing) : nullptr;
 }
 
-std::optional<filesystem::FileStat> FileObject::FindNext() {
+std::optional<filesystem::FileInfo> FileObject::FindNext() {
   if (!find) {
     return std::nullopt;
   }

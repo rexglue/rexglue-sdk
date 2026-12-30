@@ -20,7 +20,7 @@
 namespace rex::xbdm {
 
 /** One XBDM export body. */
-struct XBDMBody {
+struct XBDMExport {
   std::string_view name; /**< The export symbol, such as __imp__DmGo. */
   PPCFunc* function;     /**< The body the kernel symbol forwards to. */
 };
@@ -35,7 +35,7 @@ REX_DECLARE_PRIVATE_INTERFACE(IXBDMExports, 1)
   /**
    * Lists every export body.
    */
-  [[nodiscard]] virtual std::span<const XBDMBody> GetBodies() const = 0;
+  [[nodiscard]] virtual std::span<const XBDMExport> GetExports() const = 0;
 };
 
 }  // namespace rex::xbdm

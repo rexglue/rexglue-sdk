@@ -54,22 +54,22 @@ class DeclaredModule final : public rex::Module, public IExample, public IOther 
  public:
   REX_MODULE_NAME(rex::ModuleName("declared"))
   REX_SERVES(IExample, IOther)
-  REX_NEEDS(IRequired, IAlso)
-  REX_INIT_AFTER(IEarlier)
+  REX_REQUIRES(IRequired, IAlso)
+  REX_START_AFTER_INTERFACE(IEarlier)
 
   int GetValue() const override { return 5; }
 };
 
-class NeedsOnlyModule final : public rex::Module {
+class RequiresOnlyModule final : public rex::Module {
  public:
-  REX_MODULE_NAME(rex::ModuleName("needs_only"))
-  REX_NEEDS(IRequired)
+  REX_MODULE_NAME(rex::ModuleName("requires_only"))
+  REX_REQUIRES(IRequired)
 };
 
 class InitAfterOnlyModule final : public rex::Module {
  public:
   REX_MODULE_NAME(rex::ModuleName("init_after_only"))
-  REX_INIT_AFTER(IEarlier)
+  REX_START_AFTER_INTERFACE(IEarlier)
 };
 
 class ServedFromModule final : public rex::Module {
@@ -163,8 +163,9 @@ REX_TEST_CASE("the factory returns null for another name", "[base][module]") {
   CHECK(factory.Get<IOther>() == nullptr);
 }
 
-REX_TEST_CASE("a module declared with the class body macros reports its name, interfaces and needs",
-              "[base][module]") {
+REX_TEST_CASE(
+    "a module declared with the class body macros reports its name, interfaces and requirements",
+    "[base][module]") {
   DeclaredModule module;
   CHECK(module.GetName() == rex::ModuleName("declared"));
   CHECK(SameTypes(module.GetServedInterfaces(), {IExample::kInterface, IOther::kInterface}));
@@ -176,9 +177,9 @@ REX_TEST_CASE("a module declared with the class body macros reports its name, in
         nullptr);
   CHECK(module.QueryInterface(IRequired::kInterface.name, IRequired::kInterface.version) ==
         nullptr);
-  const rex::ModuleNeeds needs = module.GetNeeds();
-  CHECK(SameTypes(needs.required, {IRequired::kInterface, IAlso::kInterface}));
-  CHECK(SameTypes(needs.init_after, {IEarlier::kInterface}));
+  const rex::ModuleRequirements requirements = module.GetRequirements();
+  CHECK(SameTypes(requirements.required, {IRequired::kInterface, IAlso::kInterface}));
+  CHECK(SameTypes(requirements.init_after, {IEarlier::kInterface}));
   FakeFactory factory;
   CHECK(module.Connect(factory));
   CHECK(module.Init());
@@ -186,14 +187,15 @@ REX_TEST_CASE("a module declared with the class body macros reports its name, in
   module.Disconnect();
 }
 
-REX_TEST_CASE("REX_NEEDS and REX_INIT_AFTER each fill only their own list", "[base][module]") {
-  NeedsOnlyModule needs_only;
-  CHECK(SameTypes(needs_only.GetNeeds().required, {IRequired::kInterface}));
-  CHECK(needs_only.GetNeeds().init_after.empty());
-  CHECK(needs_only.GetServedInterfaces().empty());
+REX_TEST_CASE("REX_REQUIRES and REX_START_AFTER_INTERFACE each fill only their own list",
+              "[base][module]") {
+  RequiresOnlyModule requires_only;
+  CHECK(SameTypes(requires_only.GetRequirements().required, {IRequired::kInterface}));
+  CHECK(requires_only.GetRequirements().init_after.empty());
+  CHECK(requires_only.GetServedInterfaces().empty());
   InitAfterOnlyModule init_after_only;
-  CHECK(init_after_only.GetNeeds().required.empty());
-  CHECK(SameTypes(init_after_only.GetNeeds().init_after, {IEarlier::kInterface}));
+  CHECK(init_after_only.GetRequirements().required.empty());
+  CHECK(SameTypes(init_after_only.GetRequirements().init_after, {IEarlier::kInterface}));
 }
 
 REX_TEST_CASE("REX_SERVES_FROM answers from the object its expression gives at each lookup",
@@ -218,8 +220,8 @@ REX_TEST_CASE("a Module with a run time name and its own QueryInterface answers 
   CHECK(SameTypes(module.GetServedInterfaces(), {IOther::kInterface}));
   CHECK(module.QueryInterface(IOther::kInterface.name, IOther::kInterface.version) != nullptr);
   CHECK(module.QueryInterface(IExample::kInterface.name, IExample::kInterface.version) == nullptr);
-  CHECK(module.GetNeeds().required.empty());
-  CHECK(module.GetNeeds().init_after.empty());
+  CHECK(module.GetRequirements().required.empty());
+  CHECK(module.GetRequirements().init_after.empty());
 }
 
 static_assert(rex::ModuleName::IsValid("rexapu-sdl3"));

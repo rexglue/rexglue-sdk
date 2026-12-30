@@ -11,9 +11,9 @@ You get the kernel services from the `TitleRuntime` of the loaded game. There ar
 | Call | Use it in | If no game is loaded |
 |---|---|---|
 | `REX_RUNTIME()` | Code on any thread | Returns null. |
-| `rex::kernel::GetCurrent()` | Hooks and other code that runs on a thread of the game | Stops the program. |
+| `rex::kernel::GetCurrentRuntime()` | Hooks and other code that runs on a thread of the game | Stops the program. |
 
-`GetCurrent` stops the program on a host thread, such as the UI thread, even while a game runs. It returns a reference, so hooks need no check.
+`GetCurrentRuntime` stops the program on a host thread, such as the UI thread, even while a game runs. It returns a reference, so hooks need no check.
 
 ## Kernel Objects and Handles
 
@@ -25,7 +25,7 @@ A kernel object represents an object of the console kernel, such as an event, a 
 #include <rex/kernel/object/object_table.h>
 #include <rex/kernel/title_runtime.h>
 
-auto& objects = rex::kernel::GetCurrent().GetObjectTable();
+auto& objects = rex::kernel::GetCurrentRuntime().GetObjectTable();
 auto event = objects.AddEvent(/*manual_reset=*/true, /*initial_state=*/false);
 if (event) {
   rex::kernel::X_HANDLE handle = *event;
@@ -63,7 +63,7 @@ Each thread of the game runs on its own host thread. `rex::kernel::IThreadRegist
 #include <rex/kernel/thread_registry.h>
 #include <rex/logging/log_category.h>
 
-for (const auto& thread : title.GetThreadRegistry().All()) {
+for (const auto& thread : title.GetThreadRegistry().GetAll()) {
   REXLOG_INFO("{:08X} {}", thread->GetThreadID(), thread->GetName());
 }
 ```
@@ -90,7 +90,7 @@ while (!IsDownloadComplete()) {
 }
 ```
 
-In a loop that does not wait, call `KernelThread::CheckStop` regularly. Both functions throw `rex::ThreadStop` when the thread must stop. Do not catch this exception, and release the resources of the hook in destructors.
+In a loop that does not wait, call `KernelThread::ThrowIfStopRequested` regularly. Both functions throw `rex::ThreadStop` when the thread must stop. Do not catch this exception, and release the resources of the hook in destructors.
 
 ### Ending the Game
 
@@ -163,7 +163,7 @@ You can allocate small blocks of guest memory from it:
 ```cpp
 #include <rex/kernel/guest_allocator.h>
 
-rex::kernel::ITitleWorkspace& workspace = title.GetGuestWorkspace();
+rex::kernel::ITitleWorkspace& workspace = title.GetTitleWorkspace();
 REX_TRY(rex::u32 address, workspace.Allocate(256, /*zero=*/true));
 // ...
 workspace.Free(address);
@@ -220,13 +220,13 @@ You can replace an export with your own function. See [Replacing a Kernel Functi
 
 The functions of `rexxbdm` only log the call. Some of them return a fixed value to the game.
 
-To find an export by its number, include `rex/kernel/export.h` and call `FindByOrdinal`:
+To find an export by its number, include `rex/kernel/export.h` and call `FindExportByOrdinal`:
 
 ```cpp
 #include <rex/kernel/export.h>
 
 const auto* entry =
-    rex::kernel::FindByOrdinal(rex::kernel::ExportModule::kXAM, 0x01EA);
+    rex::kernel::FindExportByOrdinal(rex::kernel::ExportModule::kXAM, 0x01EA);
 // entry->name is "XamAlloc".
 ```
 

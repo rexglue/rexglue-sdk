@@ -22,12 +22,12 @@
 
 #include <rex/platform/thread.h>
 #include <rex/apu/audio_system.h>
-#include <rex/ui/ui_control.h>
 #include <rex/ui/ui_system.h>
 #include <rex/platform/timer.h>
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/thread_state.h>
 #include <rex/kernel/heap.h>
+#include <rex/ui/ui_system_impl.h>
 
 #include "../benchmark_pool.h"
 #include "../test_memory.h"
@@ -67,7 +67,7 @@ void TestStart(PPCContext& ctx, u8* base) {
     body = std::move(it->second);
     Bodies().erase(it);
   }
-  Caller caller(ctx, base, kernel::GetCurrent());
+  Caller caller(ctx, base, kernel::GetCurrentRuntime());
   body(caller);
   ctx.r3.u64 = 0;
 }
@@ -123,7 +123,9 @@ class FixtureApp final : public rex::test::ObjectApp<codegen::ToolApp> {
 
   bool Pump() { return RunFrame(); }
 
-  ui::IUIControl* GetUIControl() { return GetControlFactory().Get<ui::IUIControl>(); }
+  ui::IUISystemImpl* GetUIControl() {
+    return GetPrivateInterfaceFactory().Get<ui::IUISystemImpl>();
+  }
 
  protected:
   std::vector<DeclaredModule> DeclareModules() override {
@@ -213,7 +215,7 @@ u32 Caller::XAM(std::string_view name, std::initializer_list<u64> args) {
 
 u32 Caller::Alloc(u32 size) {
   auto* memory = &kernel::GetAddressSpace(runtime_);
-  const u32 address = memory->SystemHeapAlloc(size);
+  const u32 address = memory->Alloc(size);
   std::memset(memory->TranslateVirtual(address), 0, size);
   return address;
 }
@@ -334,7 +336,7 @@ rex::ui::IUISystem& KernelFixture::GetUI() {
   return impl_->app.GetUI();
 }
 
-ui::IUIControl* KernelFixture::GetUIControl() {
+ui::IUISystemImpl* KernelFixture::GetUIControl() {
   return impl_->app.GetUIControl();
 }
 

@@ -24,7 +24,7 @@
 namespace rex::codegen {
 
 std::string CanonicalizeModuleGuestPath(std::string_view path, std::string_view project_name) {
-  std::string guest_path = rex::string::NormalizeGuestPath(path);
+  std::string guest_path = rex::string::MakeGuestPathKey(path);
 
   if (!project_name.empty()) {
     std::string lower_project(project_name);

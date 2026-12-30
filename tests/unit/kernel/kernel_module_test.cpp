@@ -67,19 +67,19 @@ class FakeXAMExports final : public rex::xam::IXAMExports {
  public:
   FakeXAMExports() {
     const rex::xam::XAMExports real;
-    for (const rex::xam::XAMBody& body : real.GetBodies()) {
+    for (const rex::xam::XAMExport& body : real.GetExports()) {
       bodies_.push_back({body.name, &CountingBody});
     }
   }
-  std::span<const rex::xam::XAMBody> GetBodies() const override { return bodies_; }
+  std::span<const rex::xam::XAMExport> GetExports() const override { return bodies_; }
 
  private:
-  std::vector<rex::xam::XAMBody> bodies_;
+  std::vector<rex::xam::XAMExport> bodies_;
 };
 
 class EmptyXBDMExports final : public rex::xbdm::IXBDMExports {
  public:
-  std::span<const rex::xbdm::XBDMBody> GetBodies() const override { return {}; }
+  std::span<const rex::xbdm::XBDMExport> GetExports() const override { return {}; }
 };
 
 class FakeControls final : public rex::IInterfaceFactory {
@@ -133,7 +133,7 @@ REX_TEST_CASE("rexkernel fails to connect without XAM, naming the XAM interface 
   REQUIRE(group.Add(kernel));
   const auto connected = group.Connect();
   REQUIRE_FALSE(connected);
-  CHECK(connected.error().message.find(rex::xam::IXAMLanguage::kInterface.name) !=
+  CHECK(connected.error().message.find(rex::xam::IXAMLanguageDetector::kInterface.name) !=
         std::string::npos);
 }
 

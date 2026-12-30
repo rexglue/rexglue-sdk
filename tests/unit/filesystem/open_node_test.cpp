@@ -77,7 +77,7 @@ REX_TEST_CASE_METHOD(OpenRoot, "Delete on close removes the file at its last clo
   CHECK(std::filesystem::exists(GetHostPath()));
   second.file.reset();
   CHECK_FALSE(std::filesystem::exists(GetHostPath()));
-  CHECK_FALSE(GetFileSystem().Stat(kPath));
+  CHECK_FALSE(GetFileSystem().GetFileInfo(kPath));
 }
 
 REX_TEST_CASE_METHOD(OpenRoot, "A file removed on the host stays readable through its open handle",
@@ -104,7 +104,7 @@ REX_TEST_CASE_METHOD(OpenRoot, "An open file outlives the unmount of its mount",
   REQUIRE(list);
 
   REQUIRE(GetFileSystem().Unmount(kMountPath));
-  CHECK_FALSE(GetFileSystem().Stat(kPath));
+  CHECK_FALSE(GetFileSystem().GetFileInfo(kPath));
 
   CHECK(reader.file->GetInfo().name == "held.dat");
   CHECK(ReadText(*reader.file) == "held");

@@ -31,7 +31,7 @@ std::string FormatFloatBits(f32 value) {
 
 /** The dwords of one element of a vertex format. */
 u32 GetElementDwordCount(xenos::VertexFormat format) {
-  return static_cast<u32>(std::popcount(xenos::GetVertexFormatNeededWords(format, 0b1111)));
+  return static_cast<u32>(std::popcount(xenos::GetVertexFormatRequiredWords(format, 0b1111)));
 }
 
 /** The bits of each component of a fixed point vertex format, in component order. */

@@ -20,7 +20,7 @@
 namespace rex::kernel {
 
 void detail::AbortNoRuntime() {
-  REXSYS_FATAL("GetCurrent() called on thread 0x{:X}, which has no runtime",
+  REXSYS_FATAL("GetCurrentRuntime() called on thread 0x{:X}, which has no runtime",
                rex::platform::GetCallerThreadID());
 }
 

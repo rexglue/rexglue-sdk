@@ -33,8 +33,8 @@ struct EarlyClockReads {
 
   EarlyClockReads() noexcept
       : tick_frequency(rex::Clock::GetGuestTickFrequency()),
-        system_time(rex::Clock::QueryGuestSystemTime()),
-        tick_count(rex::Clock::QueryGuestTickCount()) {}
+        system_time(rex::Clock::GetGuestSystemTime()),
+        tick_count(rex::Clock::GetGuestTickCount()) {}
 };
 
 const EarlyClockReads kEarlyReads;
@@ -51,10 +51,10 @@ REX_TEST_CASE("Guest system time tracks the host after the setters run", "[base]
   const rex::u64 frequency = rex::Clock::GetGuestTickFrequency();
   const rex::u64 base = rex::Clock::GetGuestSystemTimeBase();
   rex::Clock::SetGuestTickFrequency(50000000);
-  rex::Clock::SetGuestSystemTime(rex::Clock::QueryHostSystemTime());
+  rex::Clock::SetGuestSystemTime(rex::Clock::GetHostSystemTime());
   CHECK(rex::Clock::GetGuestTickFrequency() == 50000000);
-  const rex::u64 guest = rex::Clock::QueryGuestSystemTime();
-  const rex::u64 host = rex::Clock::QueryHostSystemTime();
+  const rex::u64 guest = rex::Clock::GetGuestSystemTime();
+  const rex::u64 host = rex::Clock::GetHostSystemTime();
   constexpr rex::u64 kWindow = 10000000;
   CHECK(guest + kWindow > host);
   CHECK(guest < host + kWindow);
@@ -72,7 +72,7 @@ REX_TEST_CASE("Guest tick counts never decrease across threads", "[base][clock][
   std::atomic<bool> readers_done{false};
   std::atomic<size_t> rebases{0};
   const rex::f64 scalar = rex::Clock::GetGuestTimeScalar();
-  const bool rescale = !rex::Clock::IsNoScaling();
+  const bool rescale = rex::Clock::IsTimeScalingEnabled();
   {
     std::jthread retuner([&] {
       for (int i = 0; rescale && !readers_done.load(); ++i) {
@@ -91,8 +91,8 @@ REX_TEST_CASE("Guest tick counts never decrease across threads", "[base][clock][
         for (size_t i = 0; i < kReads; ++i) {
           const rex::u64 before = published.load();
           const rex::u64 before_time = published_time.load();
-          const rex::u64 count = rex::Clock::QueryGuestTickCount();
-          const rex::u64 time = rex::Clock::QueryGuestSystemTime();
+          const rex::u64 count = rex::Clock::GetGuestTickCount();
+          const rex::u64 time = rex::Clock::GetGuestSystemTime();
           backwards += count < last || time < last_time;
           below_published += count < before || time < before_time;
           rex::u64 seen = published.load();
@@ -132,20 +132,20 @@ PollResult PollGuestTicksForOneSecond() {
   const rex::u64 host_frequency = rex::Clock::GetHostTickFrequency();
   const rex::u64 step = std::max<rex::u64>(host_frequency / 1000000, 1);
   const rex::u64 host_start = rex::Clock::GetHostTickCount();
-  const rex::u64 guest_start = rex::Clock::QueryGuestTickCount();
+  const rex::u64 guest_start = rex::Clock::GetGuestTickCount();
   rex::u64 calls = 0;
   rex::u64 next = host_start;
   rex::u64 host_now = host_start;
   while (host_now - host_start < host_frequency) {
     if (host_now >= next) {
-      rex::Clock::QueryGuestTickCount();
+      rex::Clock::GetGuestTickCount();
       ++calls;
       next = host_now + step;
     }
     host_now = rex::Clock::GetHostTickCount();
   }
   const rex::u64 host_end = rex::Clock::GetHostTickCount();
-  const rex::u64 guest_end = rex::Clock::QueryGuestTickCount();
+  const rex::u64 guest_end = rex::Clock::GetGuestTickCount();
   rex::Clock::SetGuestTimeScalar(scalar);
   rex::Clock::SetGuestTickFrequency(frequency);
   const auto expected = static_cast<rex::u64>(static_cast<rex::f64>(host_end - host_start) *
@@ -157,8 +157,8 @@ PollResult PollGuestTicksForOneSecond() {
 }  // namespace
 
 REX_TEST_CASE("The guest tick count follows the host under frequent polling", "[base][clock]") {
-  if (rex::Clock::IsNoScaling()) {
-    SKIP("clock.no_scaling is set");
+  if (!rex::Clock::IsTimeScalingEnabled()) {
+    SKIP("clock.time_scaling is false");
   }
   const PollResult result = PollGuestTicksForOneSecond();
   CAPTURE(result.guest_ticks, result.expected_ticks, result.calls);
@@ -168,8 +168,8 @@ REX_TEST_CASE("The guest tick count follows the host under frequent polling", "[
 }
 
 REX_TEST_CASE("guest tick accuracy", "[base][clock][benchmark]") {
-  if (rex::Clock::IsNoScaling()) {
-    SKIP("clock.no_scaling is set");
+  if (!rex::Clock::IsTimeScalingEnabled()) {
+    SKIP("clock.time_scaling is false");
   }
   const PollResult result = PollGuestTicksForOneSecond();
   WARN("guest ticks after one second of polling " << result.guest_ticks << ", expected "
@@ -178,8 +178,8 @@ REX_TEST_CASE("guest tick accuracy", "[base][clock][benchmark]") {
 }
 
 REX_TEST_CASE("The guest time scalar scales durations and the tick ratio", "[base][clock]") {
-  if (rex::Clock::IsNoScaling()) {
-    SKIP("clock.no_scaling is set");
+  if (!rex::Clock::IsTimeScalingEnabled()) {
+    SKIP("clock.time_scaling is false");
   }
   const rex::f64 scalar = rex::Clock::GetGuestTimeScalar();
   const rex::u64 frequency = rex::Clock::GetGuestTickFrequency();
@@ -223,12 +223,12 @@ REX_TEST_CASE("guest clock cost", "[base][clock][benchmark]") {
   auto none_one = pool(1, NoQuery);
   auto none_four = pool(4, NoQuery);
   auto none_eight = pool(8, NoQuery);
-  auto time_one = pool(1, [] { return rex::Clock::QueryGuestSystemTime(); });
-  auto time_four = pool(4, [] { return rex::Clock::QueryGuestSystemTime(); });
-  auto time_eight = pool(8, [] { return rex::Clock::QueryGuestSystemTime(); });
-  auto tick_one = pool(1, [] { return rex::Clock::QueryGuestTickCount(); });
-  auto tick_four = pool(4, [] { return rex::Clock::QueryGuestTickCount(); });
-  auto tick_eight = pool(8, [] { return rex::Clock::QueryGuestTickCount(); });
+  auto time_one = pool(1, [] { return rex::Clock::GetGuestSystemTime(); });
+  auto time_four = pool(4, [] { return rex::Clock::GetGuestSystemTime(); });
+  auto time_eight = pool(8, [] { return rex::Clock::GetGuestSystemTime(); });
+  auto tick_one = pool(1, [] { return rex::Clock::GetGuestTickCount(); });
+  auto tick_four = pool(4, [] { return rex::Clock::GetGuestTickCount(); });
+  auto tick_eight = pool(8, [] { return rex::Clock::GetGuestTickCount(); });
   auto frequency_eight = pool(8, [] { return rex::Clock::GetGuestTickFrequency(); });
   auto scale_eight =
       pool(8, [] { return static_cast<rex::u64>(rex::Clock::ScaleGuestDurationMillis(16)); });
@@ -241,22 +241,22 @@ REX_TEST_CASE("guest clock cost", "[base][clock][benchmark]") {
   BENCHMARK("baseline: a no-op query, 8 threads, 20000 calls each") {
     none_eight->Run();
   };
-  BENCHMARK("QueryGuestSystemTime, 1 thread, 20000 calls") {
+  BENCHMARK("GetGuestSystemTime, 1 thread, 20000 calls") {
     time_one->Run();
   };
-  BENCHMARK("QueryGuestSystemTime, 4 threads, 20000 calls each") {
+  BENCHMARK("GetGuestSystemTime, 4 threads, 20000 calls each") {
     time_four->Run();
   };
-  BENCHMARK("QueryGuestSystemTime, 8 threads, 20000 calls each") {
+  BENCHMARK("GetGuestSystemTime, 8 threads, 20000 calls each") {
     time_eight->Run();
   };
-  BENCHMARK("QueryGuestTickCount, 1 thread, 20000 calls") {
+  BENCHMARK("GetGuestTickCount, 1 thread, 20000 calls") {
     tick_one->Run();
   };
-  BENCHMARK("QueryGuestTickCount, 4 threads, 20000 calls each") {
+  BENCHMARK("GetGuestTickCount, 4 threads, 20000 calls each") {
     tick_four->Run();
   };
-  BENCHMARK("QueryGuestTickCount, 8 threads, 20000 calls each") {
+  BENCHMARK("GetGuestTickCount, 8 threads, 20000 calls each") {
     tick_eight->Run();
   };
   BENCHMARK("GetGuestTickFrequency, 8 threads, 20000 calls each") {
@@ -265,12 +265,12 @@ REX_TEST_CASE("guest clock cost", "[base][clock][benchmark]") {
   BENCHMARK("ScaleGuestDurationMillis, 8 threads, 20000 calls each") {
     scale_eight->Run();
   };
-  WARN("4 thread QueryGuestSystemTime rounds ran together for " << time_four->GetOverlap() * 100.0
-                                                                << " percent of the round");
-  WARN("4 thread QueryGuestTickCount rounds ran together for " << tick_four->GetOverlap() * 100.0
-                                                               << " percent of the round");
-  WARN("8 thread QueryGuestSystemTime rounds ran together for " << time_eight->GetOverlap() * 100.0
-                                                                << " percent of the round");
-  WARN("8 thread QueryGuestTickCount rounds ran together for " << tick_eight->GetOverlap() * 100.0
-                                                               << " percent of the round");
+  WARN("4 thread GetGuestSystemTime rounds ran together for " << time_four->GetOverlap() * 100.0
+                                                              << " percent of the round");
+  WARN("4 thread GetGuestTickCount rounds ran together for " << tick_four->GetOverlap() * 100.0
+                                                             << " percent of the round");
+  WARN("8 thread GetGuestSystemTime rounds ran together for " << time_eight->GetOverlap() * 100.0
+                                                              << " percent of the round");
+  WARN("8 thread GetGuestTickCount rounds ran together for " << tick_eight->GetOverlap() * 100.0
+                                                             << " percent of the round");
 }

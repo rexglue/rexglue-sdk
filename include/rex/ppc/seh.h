@@ -69,7 +69,7 @@ REX_PPC_API int SEHFilter(u32 code, void* exception_pointers);
 [[noreturn]] REX_PPC_API void SEHRethrow();
 
 /** Installs the SIGSEGV, SIGBUS, SIGFPE and SIGILL handlers once on POSIX. No effect on Windows. */
-REX_PPC_API void SEHInitialize();
+REX_PPC_API void InitializeSEH();
 
 #if !REX_PLATFORM_WIN32
 /**
@@ -163,7 +163,7 @@ inline void InitializeSEHThread() {
 }
 
 inline void InitializeSEH() {
-  platform::SEHInitialize();
+  platform::InitializeSEH();
 }
 
 #if REX_PLATFORM_WIN32

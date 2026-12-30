@@ -77,8 +77,8 @@ REX_TEST_CASE("CompleteDeferred writes an explicit length on a failure", "[kerne
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 overlapped = c.Alloc(sizeof(XOVERLAPPED));
     StateOf(c.GetRuntime()).GetOverlappedDispatcher().CompleteDeferred(overlapped, [] {
-      return rex::kernel::CompletionOptions{.result = rex::kernel::X_ERROR_FUNCTION_FAILED,
-                                            .length = 0};
+      return rex::kernel::OverlappedResult{.result = rex::kernel::X_ERROR_FUNCTION_FAILED,
+                                           .length = 0};
     });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (c.LoadAcquire32(overlapped + offsetof(XOVERLAPPED, result)) ==

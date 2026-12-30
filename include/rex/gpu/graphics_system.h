@@ -68,7 +68,7 @@ REX_DECLARE_INTERFACE(IFrameEvents, 1)
 /**
  * Runs the present thread when a driver exists and routes the guest kernel's
  * Vd calls and GPU register accesses to a Xenos driver. With no driver a project that presents
- * itself calls ReportFrame and UISystem::DrawOverlays from its own present.
+ * itself calls CountTitleFrame and UISystem::DrawOverlays from its own present.
  */
 REX_DECLARE_INTERFACE(IGraphicsSystem, 6)
   virtual GraphicsSettings& GetSettings() = 0;
@@ -81,7 +81,7 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 6)
   /**
    * Counts one title frame, for a project that presents with its own renderer. Any thread.
    */
-  virtual void ReportFrame() = 0;
+  virtual void CountTitleFrame() = 0;
 
   /**
    * Ends one title frame and calls OnTitleFrame of each receiver. VdSwap calls it. A program that
@@ -100,7 +100,7 @@ REX_DECLARE_INTERFACE(IGraphicsSystem, 6)
    * @return True when the loaded driver presents through a Vulkan surface. With no driver, false on
    *         Windows and true elsewhere.
    */
-  virtual bool RequireVulkanSurface() const = 0;
+  virtual bool RequiresVulkanSurface() const = 0;
 };
 
 }  // namespace rex::gpu

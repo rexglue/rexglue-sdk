@@ -89,7 +89,7 @@ void MountScratch(KernelFixture& fixture) {
                               {},
                               {},
                               {}}));
-  REQUIRE(file_system->Link("scratch:", "\\Device\\Scratch"));
+  REQUIRE(file_system->AddSymbolicLink("scratch:", "\\Device\\Scratch"));
 }
 
 void WriteScratch(const std::filesystem::path& root, const char* name, std::streamsize size) {
@@ -762,7 +762,7 @@ REX_TEST_CASE("files: an overlapped XamContentCreate mounts the root name passed
         .GetOverlappedDispatcher()
         .CompleteDeferred(blocker, [released = overwritten.get_future()] {
           released.wait();
-          return rex::kernel::CompletionOptions{.result = rex::kernel::X_ERROR_SUCCESS};
+          return rex::kernel::OverlappedResult{.result = rex::kernel::X_ERROR_SUCCESS};
         });
 
     CHECK(c.XAM("XamContentCreateInternal", {root, data, 1, 0, 0, 0, 0, overlapped}) ==
@@ -874,8 +874,8 @@ REX_TEST_CASE("files: closing content leaves a sibling root that shares its pref
                               {},
                               {},
                               {}}));
-  REQUIRE(file_system->Link("conta:", "\\Device\\ContA"));
-  REQUIRE(file_system->Link("contab:", "\\Device\\ContAB"));
+  REQUIRE(file_system->AddSymbolicLink("conta:", "\\Device\\ContA"));
+  REQUIRE(file_system->AddSymbolicLink("contab:", "\\Device\\ContAB"));
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 handle_ptr = c.Alloc(4);
     const u32 status_block = c.Alloc(8);
@@ -910,7 +910,7 @@ REX_TEST_CASE(
                               {},
                               {},
                               {}}));
-  REQUIRE(file_system->Link("conta:", "\\DEVICE\\CONTA"));
+  REQUIRE(file_system->AddSymbolicLink("conta:", "\\DEVICE\\CONTA"));
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 handle_ptr = c.Alloc(4);
     const u32 status_block = c.Alloc(8);
@@ -1750,22 +1750,22 @@ REX_TEST_CASE(
     "[kernel][files][xam]") {
   KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "t.bin", 4); });
   MountScratch(fixture);
-  auto stat = StateOf(fixture.GetRuntime()).GetFileSystem()->Stat("scratch:\\t.bin");
-  REQUIRE(stat);
-  const u64 write_time = stat->write_time;
+  auto file_info = StateOf(fixture.GetRuntime()).GetFileSystem()->GetFileInfo("scratch:\\t.bin");
+  REQUIRE(file_info);
+  const u64 write_time = file_info->write_time;
   REQUIRE((write_time >> 32) != (write_time & 0xFFFFFFFF));
   fixture.RunOnGuestThread([&](Caller& c) {
     const u32 info = c.Alloc(36);
     CHECK(c.XAM("GetFileAttributesExA", {0, c.AllocString("scratch:\\t.bin"), info}) == 1);
-    CHECK(LoadGuestTime(c, info + 4) == stat->create_time);
-    CHECK(LoadGuestTime(c, info + 12) == stat->access_time);
+    CHECK(LoadGuestTime(c, info + 4) == file_info->create_time);
+    CHECK(LoadGuestTime(c, info + 12) == file_info->access_time);
     CHECK(LoadGuestTime(c, info + 20) == write_time);
 
     const u32 find = c.Alloc(0x140);
     const u32 handle = c.XAM("FindFirstFileA", {c.AllocString("scratch:\\t.bin"), find});
     REQUIRE(handle != rex::kernel::kXInvalidHandleValue);
-    CHECK(LoadGuestTime(c, find + 4) == stat->create_time);
-    CHECK(LoadGuestTime(c, find + 12) == stat->access_time);
+    CHECK(LoadGuestTime(c, find + 4) == file_info->create_time);
+    CHECK(LoadGuestTime(c, find + 12) == file_info->access_time);
     CHECK(LoadGuestTime(c, find + 20) == write_time);
     c.Kernel("NtClose", {handle});
   });
@@ -1941,7 +1941,7 @@ REX_TEST_CASE("files: an async read is pending in an STFS package and inline in 
                               {},
                               {},
                               {}}));
-  REQUIRE(file_system->Link("package:", "\\Device\\Package"));
+  REQUIRE(file_system->AddSymbolicLink("package:", "\\Device\\Package"));
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 block = PrefilledBlock(c);
     const u32 buffer = c.Alloc(8);
@@ -2114,12 +2114,12 @@ REX_TEST_CASE("files: CreateDirectoryA creates one level and fails on a missing 
   fixture.RunOnGuestThread([&](Caller& c) {
     CallingThread(c).SetLastError(kSentinelError);
     CHECK(c.XAM("CreateDirectoryA", {c.AllocString("scratch:\\one"), 0}) == 1);
-    CHECK(file_system->Stat("scratch:\\one"));
+    CHECK(file_system->GetFileInfo("scratch:\\one"));
 
     CallingThread(c).SetLastError(kSentinelError);
     CHECK(c.XAM("CreateDirectoryA", {c.AllocString("scratch:\\missing\\two"), 0}) == 0);
     CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_OBJECT_PATH_NOT_FOUND));
-    CHECK_FALSE(file_system->Stat("scratch:\\missing"));
+    CHECK_FALSE(file_system->GetFileInfo("scratch:\\missing"));
   });
 }
 
@@ -2265,7 +2265,7 @@ REX_TEST_CASE("files: MoveFileA and RemoveDirectoryA set the last error when the
                               {},
                               {},
                               {}}));
-  REQUIRE(file_system->Link("other:", "\\Device\\Other"));
+  REQUIRE(file_system->AddSymbolicLink("other:", "\\Device\\Other"));
   fixture.RunOnGuestThread([](Caller& c) {
     constexpr u32 kErrorNotSameDevice = 17;
     const auto move_file = Caller::Resolve(rexshim_MoveFileA);

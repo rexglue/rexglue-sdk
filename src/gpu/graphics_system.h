@@ -15,7 +15,7 @@
 #include <memory>
 #include <string>
 
-#include <rex/gpu/graphics_control.h>
+#include <rex/gpu/graphics_system_impl.h>
 #include <rex/overlay_renderer.h>
 #include <rex/gpu/graphics_driver.h>
 #include <rex/gpu/graphics_system.h>
@@ -28,7 +28,7 @@ REXLOG_TABLE(kGraphicsLog, gpu)
 namespace rex::gpu {
 
 /** Runs the graphics driver and routes the Vd calls. The graphics module attaches the driver. */
-class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsControl {
+class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsSystemImpl {
  public:
   GraphicsSystem();
   ~GraphicsSystem() override;
@@ -36,10 +36,10 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   rex::gpu::GraphicsSettings& GetSettings() override { return settings_; }
   bool HasDriver() const override;
   std::string GetDriverName() const override;
-  void ReportFrame() override;
+  void CountTitleFrame() override;
   void EndTitleFrame() override;
   rex::gpu::FrameStats GetFrameStats() const override;
-  bool RequireVulkanSurface() const override;
+  bool RequiresVulkanSurface() const override;
 
   /**
    * Takes the driver the module loaded, which the queries report before it is attached.
@@ -66,7 +66,7 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsC
   void WriteRegister(u32 index, u32 value) override;
   void OnSurfaceResized(u32 width, u32 height) override;
   void OnNativeWindowChanged(const NativeWindow& window) override;
-  void SetUIPump(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) override;
+  void SetTaskRunner(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) override;
 
   /**
    * Gives a driver the window, then the loaded title and its ring buffer and write back values, and
