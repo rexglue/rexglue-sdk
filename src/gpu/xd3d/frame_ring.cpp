@@ -191,6 +191,7 @@ u64 FrameRing::Submit(const nri::FenceSubmitDesc* wait, const nri::FenceSubmitDe
   }
   if (!list->End()) {
     REXGPU_ERROR("Ending a command list failed");
+    device_->CheckDeviceLost(nri::Result::DEVICE_LOST, "command list end");
     return 0;
   }
   const u64 value = submitted_value_ + 1;
@@ -210,9 +211,8 @@ u64 FrameRing::Submit(const nri::FenceSubmitDesc* wait, const nri::FenceSubmitDe
   submit.signalFenceNum = signal_count;
   const nri::Result result = GetNRI().QueueSubmit(device_->GetQueue(), submit);
   if (result != nri::Result::SUCCESS) {
-    if (!device_->CheckDeviceLost(result, "queue submit")) {
-      REXGPU_ERROR("Queue submit failed with result {}", static_cast<i32>(result));
-    }
+    REXGPU_ERROR("Queue submit failed with result {}", static_cast<i32>(result));
+    device_->CheckDeviceLost(nri::Result::DEVICE_LOST, "queue submit");
     return 0;
   }
   submitted_value_ = value;
