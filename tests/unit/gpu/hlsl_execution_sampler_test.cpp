@@ -285,8 +285,8 @@ SampleCase MakeLevelCase(u32 texture, u32 sampler, f32 u, f32 v, f32 level = 0.0
  * Checks samplers of fetch constants with every clamp mode, with border colors and with a linear
  * filter on a row of four texels.
  *
- * The first two border colors are black and white, which every host has. The next two are the blacks
- * of the video formats, which a Metal sampler lacks.
+ * The first two border colors are black and white, which every host has. The next two are the
+ * blacks of the video formats, which a Metal sampler lacks.
  */
 void CheckClampAndBorderSamplers() {
   const u32 color_count = rex::test::kHLSLRunTarget == rexglue::cli::ShaderTarget::kMetal ? 2 : 4;
