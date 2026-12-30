@@ -562,9 +562,12 @@ bool QueryManager::Impl::HasOpenSlot() const {
 }
 
 void QueryManager::Impl::BeginCoveredDraw(CommandList& list) const {
+  const std::optional<QuerySlot>& slot = queries->open_slot;
+  if (!slot) {
+    return;
+  }
   EndHostQuery(*queries, list);
-  queries->suspended_queries =
-      std::exchange(queries->running_queries, {queries->open_slot->covered});
+  queries->suspended_queries = std::exchange(queries->running_queries, {slot->covered});
   ResumeQueries(list);
 }
 
@@ -575,12 +578,16 @@ void QueryManager::Impl::EndCoveredDraw(CommandList& list) const {
 }
 
 void QueryManager::Impl::CloseSlot() const {
-  if (!HasOpenSlot()) {
+  if (queries == nullptr) {
     return;
   }
+  std::optional<QuerySlot>& slot = queries->open_slot;
+  if (!slot) {
+    return;
+  }
+  const std::shared_ptr<Query> passed = slot->passed;
+  slot.reset();
   RenderDevice& device = owner.GetRenderDevice();
-  const std::shared_ptr<Query> passed = queries->open_slot->passed;
-  queries->open_slot.reset();
   device.GetDrawManager().GetImpl().query_slot_open = false;
   IssueQuery(*queries, device.GetImpl(), device.GetStateManager().GetImpl(), passed, false);
 }
