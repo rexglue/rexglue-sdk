@@ -341,14 +341,15 @@ REX_TEST_CASE(
 
 REX_TEST_CASE("A cube map sample of Metal with gradients takes them through rexCubeGradient",
               "[gpu][shader][hlsl]") {
-  const std::string header = rex::test::GetReferenceShaderText();
+  const std::string& header = rex::test::GetReferenceShaderText();
+  const std::string_view result =
+      "return isX ? gradientcube(d.xxy, d.zzw) : (isY ? gradientcube(d.xyy, d.zww) : "
+      "gradientcube(d.xyx, d.zwz));";
   CHECK(InOrder(
       header,
       {"inline gradientcube rexCubeGradient(float3 location, float3 gradientH, float3 gradientV)",
        "bool isX = size.x >= max(size.y, size.z);", "bool isY = size.y >= size.z;",
-       "float4 d = float4(h.xy, v.xy) - (q.xy / q.z).xyxy * float4(h.zz, v.zz);",
-       "return isX ? gradientcube(d.xxy, d.zzw) : (isY ? gradientcube(d.xyy, d.zww) : "
-       "gradientcube(d.xyx, d.zwz));",
+       "float4 d = float4(h.xy, v.xy) - (q.xy / q.z).xyxy * float4(h.zz, v.zz);", result,
        "struct rexTextureCube"}));
   CHECK_HAS(header,
             "return view.sample(state, location, rexCubeGradient(location, gradientH, "
@@ -358,7 +359,7 @@ REX_TEST_CASE("A cube map sample of Metal with gradients takes them through rexC
 
 REX_TEST_CASE("The large functions of an exact fetch are out of line in a Metal library",
               "[gpu][shader][hlsl]") {
-  const std::string header = rex::test::GetReferenceShaderText();
+  const std::string& header = rex::test::GetReferenceShaderText();
   const std::string_view outline =
       "#ifdef __METAL_VERSION__\n[[clang::noinline, clang::minsize]]\n#endif\n";
   for (const std::string_view function :
@@ -374,7 +375,7 @@ REX_TEST_CASE("The large functions of an exact fetch are out of line in a Metal 
 
 REX_TEST_CASE("A Metal shader loads its constants through the addresses of the entry point",
               "[gpu][shader][hlsl]") {
-  const std::string header = rex::test::GetReferenceShaderText();
+  const std::string& header = rex::test::GetReferenceShaderText();
   // The load of the Vulkan branch is a read through a pointer of the device address space.
   CHECK_HAS(header,
             "template <typename T> inline T RawBufferLoad(ulong address, uint alignment = "
@@ -412,7 +413,7 @@ REX_TEST_CASE("A kill of a Metal pixel shader is the deferred kill of the Vulkan
                 {"bool pixelKilled = false;", "#ifdef __spirv__", "pixelKilled = true;", "#else",
                  "discard;", "#endif", "if (pixelKilled)", "discard;", "#ifdef __METAL_VERSION__",
                  "};", "fragment rexPixelOutput shaderMain("}));
-  const std::string header = rex::test::GetReferenceShaderText();
+  const std::string& header = rex::test::GetReferenceShaderText();
   CHECK_HAS(header, "#define discard discard_fragment()\n");
 }
 

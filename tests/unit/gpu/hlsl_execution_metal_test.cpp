@@ -153,12 +153,13 @@ class MetalStageRunner {
     const u32 height = (count + kTargetWidth - 1) / kTargetWidth;
     std::vector<Float4> positions(count);
     for (u32 i = 0; i < count; ++i) {
-      positions[i] = {(2.0f * (static_cast<rex::f32>(i % kTargetWidth) + 0.5f)) /
-                              static_cast<rex::f32>(kTargetWidth) -
-                          1.0f,
-                      1.0f - (2.0f * (static_cast<rex::f32>(i / kTargetWidth) + 0.5f)) /
-                                 static_cast<rex::f32>(height),
-                      0.0f, 1.0f};
+      const u32 row = i / kTargetWidth;
+      positions[i] = {
+          (2.0f * (static_cast<rex::f32>(i % kTargetWidth) + 0.5f)) /
+                  static_cast<rex::f32>(kTargetWidth) -
+              1.0f,
+          1.0f - (2.0f * (static_cast<rex::f32>(row) + 0.5f)) / static_cast<rex::f32>(height), 0.0f,
+          1.0f};
     }
     rex::test::HLSLVertexInput input;
     input.bytes.resize(sizeof(Float4) * positions.size());
@@ -532,7 +533,7 @@ REX_TEST_CASE("A Metal pixel function writes every color target of its output ma
   std::vector<std::vector<Float4>> constants(records.size());
   for (size_t i = 0; i < records.size(); ++i) {
     for (size_t target = 0; target < 4; ++target) {
-      constants[i].push_back(FromBits(records[(i + 5 * target) % records.size()]));
+      constants[i].push_back(FromBits(records[(i + size_t{5} * target) % records.size()]));
     }
   }
   const auto make_program = [](u32 pixel_outputs) {
@@ -550,7 +551,7 @@ REX_TEST_CASE("A Metal pixel function writes every color target of its output ma
     REQUIRE(target < pixels.colors.size());
     for (size_t i = 0; i < records.size(); ++i) {
       CAPTURE(target, i);
-      CHECK(pixels.colors[target][i] == records[(i + 5 * target) % records.size()]);
+      CHECK(pixels.colors[target][i] == records[(i + size_t{5} * target) % records.size()]);
     }
   };
 
