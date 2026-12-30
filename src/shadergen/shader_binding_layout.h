@@ -41,6 +41,17 @@ inline constexpr std::string_view kReferenceShaderExactTextureName =
     "rexglue_shader_exact_texture.hlsli";
 
 /**
+ * The HLSL forms of the macros that the texture files and the translated shaders use, each for a
+ * project header that does not define it.
+ */
+inline constexpr std::string_view kShaderMacroDefaults =
+    "#ifndef REX_OUT\n#define REX_OUT(type) out type\n#endif\n"
+    "#ifndef REX_BRANCH\n#define REX_BRANCH [branch]\n#endif\n"
+    "#ifndef REX_LOOP\n#define REX_LOOP [loop]\n#endif\n"
+    "#ifndef REX_NOINLINE\n#define REX_NOINLINE [noinline]\n#endif\n"
+    "#ifndef REX_TABLE\n#define REX_TABLE static const\n#endif\n";
+
+/**
  * The file name of the HLSL include that `rexglue shadergen` writes from the shared constant
  * table. The arithmetic file of the reference header includes it.
  */
@@ -216,6 +227,14 @@ enum class VertexInputClass : u8 {
 [[nodiscard]] bool IsVertexInputPacked(const VertexInputBinding& input);
 
 /**
+ * @param input A vertex input with a format the layout knows.
+ * @return True when the host binds the whole element as one 32 bit unsigned integer on Metal only,
+ *     and the Metal entry point takes it apart into the type GetVertexInputType returns. This is
+ *     the unsigned 2_10_10_10, which no Metal vertex format reads as integers.
+ */
+[[nodiscard]] bool IsVertexInputMetalWord(const VertexInputBinding& input);
+
+/**
  * Returns the HLSL type of the host attribute. A 32 bit float format is `float`. A 16 bit float
  * format is `uint` with the bits of each component, an unsigned format `uint` and a signed format
  * `int`, each with one component for each component of the format. A packed element is one `uint`.
@@ -243,6 +262,16 @@ enum class VertexInputClass : u8 {
  * @return The VkFormat value, or 0 for a format that is not a vertex format.
  */
 [[nodiscard]] u32 GetVertexInputVulkanFormat(const VertexInputBinding& input);
+
+/**
+ * Returns the format of the host attribute a vertex input reads on Metal. It is the format with
+ * the components GetVertexInputVulkanFormat returns, or one 32 bit unsigned integer for an input
+ * of IsVertexInputMetalWord.
+ *
+ * @param input A vertex input that passed CheckVertexInput.
+ * @return The MTLVertexFormat value, or 0 for a format that is not a vertex format.
+ */
+[[nodiscard]] u32 GetVertexInputMetalFormat(const VertexInputBinding& input);
 
 /**
  * The host view that the reference header reads for a texture format. The view holds the stored
@@ -437,6 +466,58 @@ struct CompileArguments {
   bool operator==(const CompileArguments&) const = default;
 };
 
+/**
+ * The arguments Apple's Metal compiler gets for a shader, the TOML table `[compile.metal]`. The
+ * three lists follow the arguments the tool fixes.
+ */
+struct MetalCompileArguments {
+  /** Arguments for every shader. */
+  std::vector<std::string> arguments;
+  /** Arguments for vertex shaders only, after `arguments`. */
+  std::vector<std::string> vertex_arguments;
+  /** Arguments for pixel shaders only, after `arguments`. */
+  std::vector<std::string> pixel_arguments;
+  /** The language standard, the value of -std. */
+  std::string standard = "metal3.0";
+  /** The lowest OS version the libraries run on, the value of the version-min argument. */
+  std::string minimum_os = "13.0";
+  /** The SDK xcrun selects: macosx, iphoneos or iphonesimulator. */
+  std::string sdk = "macosx";
+
+  bool operator==(const MetalCompileArguments&) const = default;
+};
+
+/**
+ * Where the Metal entry point of an emitted shader finds its inputs, the TOML table `[metal]`. The
+ * address buffer holds the three 64 bit addresses of the constant blocks, in the order of the push
+ * constant struct. Each heap is an argument buffer that holds one array of textures or samplers.
+ */
+struct MetalBindings {
+  /** The name of the vertex or fragment function. The vertex function writes no point size. */
+  std::string entry = "shaderMain";
+  /** The buffer index of the addresses of the constant blocks. */
+  u32 address_buffer = 0;
+  /** The buffer indexes of the heaps of float views. */
+  u32 texture_2d_heap = 1;
+  u32 texture_3d_heap = 2;
+  u32 texture_cube_heap = 3;
+  u32 texture_2d_array_heap = 4;
+  /** The buffer index of the sampler heap. */
+  u32 sampler_heap = 5;
+  /** The buffer indexes of the heaps of integer views, which exact slots read. */
+  u32 exact_texture_2d_heap = 6;
+  u32 exact_texture_3d_heap = 7;
+  u32 exact_texture_cube_heap = 8;
+  u32 exact_texture_2d_array_heap = 9;
+  /**
+   * The name of the second function of a vertex shader, which also writes the point size. Empty
+   * leaves the function out.
+   */
+  std::string point_entry = "shaderMainPoints";
+
+  bool operator==(const MetalBindings&) const = default;
+};
+
 /** The accuracy of one group of operations of the emitted shaders. */
 enum class Accuracy : u8 {
   kFast,  /**< Host operations and host samplers, results can differ from the console. */
@@ -585,6 +666,11 @@ struct ShaderBindingLayout {
   CompileArguments dxil;
   /** The arguments of the SPIR-V compile, which the tool starts with -spirv. */
   CompileArguments spirv;
+  /** The arguments of the Metal compile. */
+  MetalCompileArguments metal_compile;
+
+  /** The inputs of the Metal entry point. */
+  MetalBindings metal;
 
   /**
    * Finds the host attribute for a vertex shader input.

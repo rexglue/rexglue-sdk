@@ -423,7 +423,7 @@ REX_TEST_CASE("F-YIELD-PREV: an emitted shader keeps its previous scalar over a 
 }
 
 REX_TEST_CASE("An element fetch before a label of the program counter loop compiles",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   rex::xenos::ShaderBindingLayout layout = shader_test::MakeTestLayout();
   for (auto& input : layout.vertex_inputs) {
     if (input.usage == rex::xenos::ShaderUsage::kTexCoord && input.usage_index == 1) {
@@ -448,14 +448,23 @@ REX_TEST_CASE("An element fetch before a label of the program counter loop compi
   const std::string text = rex::test::TranslateHLSL(program, fixture, layout);
   REQUIRE(text.find("switch (pc)") != std::string::npos);
   rex::test::HLSLCompiler compiler(layout);
+  // The object format of the device first, which is another one on an Apple host.
+  std::vector<rexglue::cli::ShaderTarget> targets = {rex::test::kHLSLRunTarget};
   for (const auto target :
        {rexglue::cli::ShaderTarget::kDXIL, rexglue::cli::ShaderTarget::kSPIRV}) {
-    CHECK_FALSE(compiler.Compile(text, rex::xenos::ShaderContainerType::kVertex, target).empty());
+    if (target != rex::test::kHLSLRunTarget) {
+      targets.push_back(target);
+    }
+  }
+  for (const auto target : targets) {
+    const std::vector<rex::u8> object =
+        compiler.Compile(text, rex::xenos::ShaderContainerType::kVertex, target);
+    CHECK_FALSE(object.empty());
   }
 }
 
 REX_TEST_CASE("An emitted loop with a count of 0 runs nothing and keeps the loop address",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   HLSLStageRunner runner(false);
   // The start address of the loop is 2, which a skipped loop must not leave in the loop address.
   constexpr u8 kStart = 2;
@@ -474,7 +483,7 @@ REX_TEST_CASE("An emitted loop with a count of 0 runs nothing and keeps the loop
 }
 
 REX_TEST_CASE("An emitted loop with a count of 0 inside a loop leaves the outer loop its count",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   HLSLStageRunner runner(false);
   struct Case {
     u8 outer;
@@ -502,7 +511,7 @@ REX_TEST_CASE("An emitted loop with a count of 0 inside a loop leaves the outer 
 }
 
 REX_TEST_CASE("Emitted structured control flow runs the blocks the run-time runs",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   HLSLStageRunner runner(false);
   std::vector<HLSLStageDraw> draws;
   for (const f32 input : {-1.0f, 0.0f, 2.0f}) {
@@ -559,7 +568,7 @@ REX_TEST_CASE("Emitted structured control flow runs the blocks the run-time runs
 }
 
 REX_TEST_CASE("Emitted switch form control flow repeats a block as the run-time does",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   HLSLStageRunner runner(false);
   // The block runs again while c0.x is above the counter. It runs once, twice and four times.
   std::vector<HLSLStageDraw> draws;
@@ -583,7 +592,8 @@ REX_TEST_CASE("Emitted switch form control flow repeats a block as the run-time 
   CheckValue(outputs[2], {0.0f, 4.0f, 0.0f, 0.0f}, "four passes");
 }
 
-REX_TEST_CASE("An emitted shader ends at an early end as the run-time does", "[gpu][hlsl][dxc]") {
+REX_TEST_CASE("An emitted shader ends at an early end as the run-time does",
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   HLSLStageRunner runner(false);
   std::vector<HLSLStageDraw> draws;
   for (const f32 input : {-1.0f, 2.0f}) {

@@ -6,14 +6,16 @@ This page is the reference for a project that has its own renderer. See [Shaders
 
 Without a layout file, `shadergen` uses the reference layout. It puts the inputs in these places:
 
-| Input | Direct3D 12 | Vulkan | Details |
-|---|---|---|---|
-| Float constants of the vertex shader | Constant buffer at `b0, space4` | Address in `VertexShaderConstants`, bytes 0 to 7 of the push constants | [Float Constants](#constants-of-each-stage) |
-| Float constants of the pixel shader | Constant buffer at `b1, space4` | Address in `PixelShaderConstants`, bytes 8 to 15 of the push constants | [Float Constants](#constants-of-each-stage) |
-| Shared constants of both shaders | Constant buffer at `b2, space4` | Address in `SharedConstants`, bytes 16 to 23 of the push constants | [Shared Constants](#shared-constants) |
-| Vertex attributes | Semantic and index, such as `TEXCOORD0` | Input location | [Vertex Inputs](#vertex-inputs) |
-| Vertex buffers that a shader reads itself | Descriptor heap at `t0, space9` | Address in the shared constants | [Vertex Buffer Reads](#vertex-buffer-reads) |
-| Textures and samplers | Descriptor heaps in spaces 0 to 8 | Descriptor sets 0 to 3 | [Host Textures](host-textures.md) |
+| Input | Direct3D 12 | Vulkan | Metal | Details |
+|---|---|---|---|---|
+| Float constants of the vertex shader | Constant buffer at `b0, space4` | Address in `VertexShaderConstants`, bytes 0 to 7 of the push constants | Address in bytes 0 to 7 of buffer 0 | [Float Constants](#constants-of-each-stage) |
+| Float constants of the pixel shader | Constant buffer at `b1, space4` | Address in `PixelShaderConstants`, bytes 8 to 15 of the push constants | Address in bytes 8 to 15 of buffer 0 | [Float Constants](#constants-of-each-stage) |
+| Shared constants of both shaders | Constant buffer at `b2, space4` | Address in `SharedConstants`, bytes 16 to 23 of the push constants | Address in bytes 16 to 23 of buffer 0 | [Shared Constants](#shared-constants) |
+| Vertex attributes | Semantic and index, such as `TEXCOORD0` | Input location | Attribute index | [Vertex Inputs](#vertex-inputs) |
+| Vertex buffers that a shader reads itself | Descriptor heap at `t0, space9` | Address in the shared constants | Address in the shared constants | [Vertex Buffer Reads](#vertex-buffer-reads) |
+| Textures and samplers | Descriptor heaps in spaces 0 to 8 | Descriptor sets 0 to 3 | Argument buffers at buffers 1 to 9 | [Host Textures](host-textures.md) |
+
+The Metal column applies to the `metal` target. [Metal](#metal) describes everything that a Metal renderer provides.
 
 ## Creating a Layout File
 
@@ -43,13 +45,13 @@ These keys are at the top level of the file:
 | `alpha_test_variants` | `false` | Compiles each pixel shader that has the alpha test a second time without it. See [Shaders Without the Alpha Test](#shaders-without-the-alpha-test). |
 | `half_pixel_offset` | `true` | Adds `g_HalfPixelOffset`, multiplied by w, to the x and y position at the end of each vertex shader. |
 | `pixel_position_expression` | `float4((iPos.xy - 0.5) * float2(iFace ? 1.0 : -1.0, 1.0), 0.0, 0.0)` | The `float4` expression for the register that receives the pixel position. `iPos` is the position input and `iFace` the front face input. |
-| `shared_push_member` | `SharedConstants` | The push constant member that holds the address of the shared constants on Vulkan. |
+| `shared_push_member` | `SharedConstants` | The push constant member that holds the address of the shared constants on Vulkan. On Metal, it is the member of the [address buffer](#metal-addresses). |
 | `shared_block_name` | `SharedConstants` | The name of the constant buffer with the shared constants on Direct3D 12. |
 | `shared_cbuffer_register` | `b2, space4` | The register and space of that constant buffer on Direct3D 12. |
 | `descriptor_table_bytes` | `64` | The size in bytes of one table of texture or sampler indexes in the [shared constants](#shared-constants). It is a multiple of 16 and at least 16. Each texture slot takes 4 bytes, so the default holds 16 slots. |
 | `texture_class_limit` | `4` | The highest number of [texture classes](#texture-classes) that one texture slot of one shader uses. |
 
-The keys `vertex_profile` and `pixel_profile` are in [Compiler Arguments](#compile).
+The keys `vertex_profile` and `pixel_profile` are in [Compiler Arguments](#compile). The `[metal]` table is in [Metal](#metal).
 
 ### Shader Names
 
@@ -141,7 +143,7 @@ cbuffer_register = "b1, space4"
 
 | Key | Meaning |
 |---|---|
-| `push_member` | The push constant member that holds the address of the buffer on Vulkan. |
+| `push_member` | The push constant member that holds the address of the buffer on Vulkan. On Metal, it is the member of the [address buffer](#metal-addresses). |
 | `block_name` | The name of the constant buffer on Direct3D 12. |
 | `cbuffer_register` | The register and space of the constant buffer on Direct3D 12. |
 
@@ -243,13 +245,13 @@ The following mistakes in the table are errors, and the message names the entry:
 |---|---|
 | `SharedConstants` | A struct with each value at its offset |
 | `k<Usage><Index>Location` | The location of each [vertex input](#vertex-inputs), such as `kPosition0Location` |
-| `k<Usage><Index>DXGIFormat`, `k<Usage><Index>VulkanFormat` | The format of each vertex attribute as a `DXGI_FORMAT` and a `VkFormat` value |
+| `k<Usage><Index>DXGIFormat`, `k<Usage><Index>VulkanFormat`, `k<Usage><Index>MetalFormat` | The format of each vertex attribute as a `DXGI_FORMAT`, a `VkFormat` and an `MTLVertexFormat` value |
 | `kTextureFetchConstantSlots` | The number of texture slots in `g_TextureFetchConstants` |
 | `kTextureViews` | The [view format](host-textures.md#view-formats) of each texture format for exact slots |
 
 The last two exist when the table has `g_TextureFetchConstants`.
 
-`shared_constants.hlsli` gives the shaders access to the values. The reference header includes it. If you read an array in HLSL of your own, the syntax depends on the target. Row `i` is `name[i]` on Direct3D 12 and `name(i)` on Vulkan. Define a macro in a project header when an expression in the layout reads an array for both targets. With `g_TextureFetchConstants` in the table, the file defines `REX_TEXTURE_FETCH_WORD(slot, word)`, which reads one word of a fetch constant on both targets.
+`shared_constants.hlsli` gives the shaders access to the values. The reference header includes it. If you read an array in HLSL of your own, the syntax depends on the target. Row `i` is `name[i]` on Direct3D 12 and `name(i)` on Vulkan and Metal. Define a macro in a project header when an expression in the layout reads an array for every target. With `g_TextureFetchConstants` in the table, the file defines `REX_TEXTURE_FETCH_WORD(slot, word)`, which reads one word of a fetch constant on every target.
 
 ## Vertex Inputs
 
@@ -281,7 +283,7 @@ location = 7
 | `integer` | `false` | The element is an integer. Otherwise, a format that is not floating point holds a normalized fraction. |
 | `swizzle` | `xyzw` | Four characters from `x`, `y`, `z`, `w`, `0` and `1` that select the value of each component. It applies to a fetch that takes its format from this table. |
 | `endian` | `8in32` | The byte order of the element, `8in32` or `8in16`. |
-| `location` | `0` | The Vulkan location of the attribute, and the row of the element in `g_VertexElements`. Each entry needs its own location. |
+| `location` | `0` | The Vulkan location and the Metal attribute index of the attribute, and the row of the element in `g_VertexElements`. Each entry needs its own location. |
 | `wrapper` | empty | An expression that changes the converted element before the shader reads it. `{value}` stands for the element as a `float4`, and `{index}` for the usage index. The result is a `float4`. |
 
 The usages are `Position`, `PositionT`, `BlendWeight`, `BlendIndices`, `Normal`, `Tangent`, `Binormal`, `TexCoord`, `Color`, `PointSize`, `TessFactor`, `Fog`, `Depth` and `Sample`.
@@ -322,6 +324,20 @@ Bind each element with the host format that has the same bit layout. Use the for
 | `10_11_11`, `11_11_10` and signed `2_10_10_10` | `uint` | `R32_UINT` | Unpacked first, then converted as above |
 
 The HLSL input has one component for each component of the format. The shader converts and reorders the components.
+
+On Metal, use the `k<Usage><Index>MetalFormat` constants, or select the `MTLVertexFormat` from this table:
+
+| Format of the element | Unsigned | Signed |
+|---|---|---|
+| `8_8_8_8` | `MTLVertexFormatUChar4` | `MTLVertexFormatChar4` |
+| `16_16` | `MTLVertexFormatUShort2` | `MTLVertexFormatShort2` |
+| `16_16_16_16` | `MTLVertexFormatUShort4` | `MTLVertexFormatShort4` |
+| `32`, `32_32`, `32_32_32_32` | `MTLVertexFormatUInt`, `UInt2`, `UInt4` | `MTLVertexFormatInt`, `Int2`, `Int4` |
+| `16_16_FLOAT`, `16_16_16_16_FLOAT` | `MTLVertexFormatUShort2`, `UShort4` | |
+| `32_FLOAT` to `32_32_32_32_FLOAT` | `MTLVertexFormatFloat` to `Float4` | |
+| `10_11_11`, `11_11_10`, `2_10_10_10` | `MTLVertexFormatUInt` | `MTLVertexFormatUInt` |
+
+Metal has no vertex format that reads the components of `2_10_10_10` as integers. Bind the whole element as one 32 bit word, also when it is unsigned. The shader separates the components.
 
 ### Byte Order
 
@@ -391,6 +407,8 @@ Vertex 0 is the element at the address in the fetch constant. Do not add the ind
 
 On Direct3D 12, place the views in the heap `g_VertexBufferDescriptorHeap` at `t0, space9`. A raw view starts at a multiple of 16 bytes, and `y` holds the rest of the offset. On Vulkan, create the buffer with the usage `VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT`.
 
+On Metal, fill the row as on Vulkan. The address of vertex 0 is the `gpuAddress` of the `MTLBuffer` plus the offset of the vertex. Call `useResource:usage:stages:` for the buffer in each render pass that draws with it. See [Buffers That Shaders Read by Address](#metal-addresses).
+
 The shader rounds the index down, or to the nearest integer when the fetch instruction requests it. A negative index reads vertex 0. A read past the size in `z` gives the last word of the buffer, or 0 when bit 26 of `z` is set or the size is 0.
 
 ### Inputs of a Single Shader {#per-shader-override}
@@ -445,9 +463,20 @@ Every vertex shader outputs a point size in pixels after the interpolators. The 
 
 Direct3D 12 draws every point as one pixel. If a draw needs larger points, your renderer expands them.
 
+On Metal, the library of each vertex shader holds two functions. Both run the same shader and take the same arguments. Only the second one has the point size among its outputs, as `[[point_size]]`.
+
+| Function | Key of [`[metal]`](#metal) | Point size | Use it for |
+|---|---|---|---|
+| `shaderMain` | `entry` | Not written | Triangles and lines |
+| `shaderMainPoints` | `point_entry` | Written | Point lists |
+
+Metal refuses a pipeline whose `inputPrimitiveTopology` is the triangle or line class if its vertex function writes a point size. The first function fits a pipeline of every topology class, and one that names no class. A point drawn with the first function has no defined size.
+
+If your renderer draws no points with Metal, set `point_entry = ""`. The libraries then hold the first function only, which makes each vertex shader library about half as large.
+
 ## Alpha Test
 
-The Xbox 360 GPU has an alpha test, which discards pixels by their alpha value. Direct3D 12 and Vulkan have no such test. With `alpha_test`, each pixel shader that writes the first color output does the test at its end. It compares the alpha of that output with `g_AlphaTestReference` and discards the pixel when the test fails.
+The Xbox 360 GPU has an alpha test, which discards pixels by their alpha value. Direct3D 12, Vulkan and Metal have no such test. With `alpha_test`, each pixel shader that writes the first color output does the test at its end. It compares the alpha of that output with `g_AlphaTestReference` and discards the pixel when the test fails.
 
 `g_AlphaTestFunction` has the values of the console:
 
@@ -487,7 +516,9 @@ Both versions come from one HLSL file. The macro `REX_NO_ALPHA_TEST` leaves out 
 
 ## Compiler Arguments {#compile}
 
-`shadergen build` compiles the HLSL with the DirectX Shader Compiler (DXC). Two top level keys select the shader profiles:
+`shadergen build` compiles the HLSL with the DirectX Shader Compiler (DXC) for the `dxil` and `spirv` targets, and with Apple's Metal compiler for the `metal` target. [Arguments of the Metal Compiler](#compile-metal) has the keys of that target.
+
+Two top level keys select the shader profiles of DXC:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -524,6 +555,168 @@ The y axis of clip space points up on Direct3D 12 and down on Vulkan. Pass `-fvk
 | `-spirv` | The SPIR-V target |
 | `-D REX_NO_ALPHA_TEST` | The version [without the alpha test](#shaders-without-the-alpha-test) |
 | `-Fo`, `-MF` | The output files |
+
+### Arguments of the Metal Compiler {#compile-metal}
+
+The `[compile.metal]` table has the three argument lists of the other targets and three keys of its own:
+
+```toml
+[compile.metal]
+arguments = ["-D", "REX_TEXTURE_HEAP_SIZE=4096"]
+vertex_arguments = []
+pixel_arguments = []
+standard = "metal3.0"
+minimum_os = "13.0"
+sdk = "macosx"
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `arguments` | empty | Arguments for every shader. |
+| `vertex_arguments` | empty | Arguments for vertex shaders, after `arguments`. |
+| `pixel_arguments` | empty | Arguments for pixel shaders, after `arguments`. |
+| `standard` | `metal3.0` | The language standard, which is the value of `-std`. The shaders need `metal3.0` or newer. |
+| `minimum_os` | `13.0` | The lowest OS version that loads the libraries. It consists of digits and dots. |
+| `sdk` | `macosx` | The SDK of the compiler: `macosx`, `iphoneos` or `iphonesimulator`. |
+
+The default of `minimum_os` is for macOS. For the two iOS SDKs, set `16.0` or higher. The compiler accepts a lower version, but the libraries still need the [devices and systems of Metal 3](#host-requirements).
+
+`shadergen` adds these arguments itself, before the arguments of the lists:
+
+| Argument | Purpose |
+|---|---|
+| `-isysroot` | The folder of the Apple SDK that `sdk` selects |
+| `-std` | The value of `standard` |
+| `-mmacosx-version-min`, `-mios-version-min` or `-mios-simulator-version-min` | The value of `minimum_os`, with the argument for the `sdk` |
+| `-fmetal-math-mode=safe`, `-ffp-contract=off`, `-fpreserve-invariance` | Keep the float operations as the shader has them |
+| `-x metal` | Reads the `.hlsl` file as Metal Shading Language |
+| `-I` | One for each include folder |
+
+It adds these arguments after the lists:
+
+| Argument | Purpose |
+|---|---|
+| `-I` | The folder with the files of the reference header, which the compiler searches after your include folders |
+| `-D REX_NO_ALPHA_TEST` | The version [without the alpha test](#shaders-without-the-alpha-test) |
+| `-include-pch` | A precompiled file with the texture types, which `shadergen` creates once for each list of arguments to shorten the compile time |
+| `-ffile-prefix-map` | Removes the temporary folder from the paths in the library, so that the same shaders give the same libraries |
+| `-c`, `-o`, `-MMD`, `-MF` | The output files |
+
+Do not change the three float arguments in your lists. Metal Shading Language has no `precise` keyword. Without these arguments, the compiler can reorder float operations and combine a product and a sum into one operation. This changes the results of [exact arithmetic](#arithmetic) and the positions of vertices.
+
+Do not lower the optimization level with `-Os` or `-Oz` either. In a test on an Apple M2, a pixel shader with exact arithmetic then took 28 times as long to draw or longer.
+
+## Metal
+
+The `metal` target of [`shadergen build`](cli.md#shadergen-build) compiles each translated shader to a Metal library. Apple's Metal compiler reads the same `.hlsl` file as DXC, as Metal Shading Language. The compiler defines `__METAL_VERSION__`, and the reference header and the translated shader contain the Metal form of their code under this macro. Neither DXC nor SPIR-V is part of this target.
+
+The `[metal]` table names the functions of a library and sets the buffer indexes of their inputs:
+
+```toml
+[metal]
+entry = "shaderMain"
+point_entry = "shaderMainPoints"
+address_buffer = 0
+texture_2d_heap = 1
+texture_3d_heap = 2
+texture_cube_heap = 3
+texture_2d_array_heap = 4
+sampler_heap = 5
+exact_texture_2d_heap = 6
+exact_texture_3d_heap = 7
+exact_texture_cube_heap = 8
+exact_texture_2d_array_heap = 9
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `entry` | `shaderMain` | The name of the vertex or fragment function of each library. The vertex function writes no point size. |
+| `point_entry` | `shaderMainPoints` | The name of the second function of a vertex shader library, which writes the [point size](#point-size). If the value is empty, the libraries do not contain this function. |
+| `address_buffer` | `0` | The buffer index of the three [addresses of the constants](#metal-addresses). |
+| `texture_2d_heap` | `1` | The buffer index of the heap of 2D views. |
+| `texture_3d_heap` | `2` | The buffer index of the heap of 3D views. |
+| `texture_cube_heap` | `3` | The buffer index of the heap of cube views. |
+| `texture_2d_array_heap` | `4` | The buffer index of the heap of 2D array views. |
+| `sampler_heap` | `5` | The buffer index of the sampler heap. |
+| `exact_texture_2d_heap` | `6` | The buffer index of the heap of 2D views of [exact slots](host-textures.md#exact-slots). |
+| `exact_texture_3d_heap` | `7` | The buffer index of the heap of 3D views of exact slots. |
+| `exact_texture_cube_heap` | `8` | The buffer index of the heap of cube views of exact slots. |
+| `exact_texture_2d_array_heap` | `9` | The buffer index of the heap of 2D array views of exact slots. |
+
+The following mistakes in the table are errors:
+
+- A function name that is not an identifier, or that is `main`
+- The same name for `entry` and `point_entry`
+- A buffer index above 30
+- Two keys with the same buffer index
+
+### Functions of a Library
+
+A [shader cache](cli.md#shader-cache) entry of the `metal` target is a Metal library, which has the content of a `.metallib` file. Create an `MTLLibrary` from the bytes and get the function by its name:
+
+| Shader | Function | Type |
+|---|---|---|
+| Vertex shader | `shaderMain`, and `shaderMainPoints` for [point lists](#point-size) | `vertex` |
+| Pixel shader | `shaderMain` | `fragment` |
+
+Both stages of a draw use the same buffer indexes. Every vertex function fits every fragment function, because all shaders have the same list of [interpolators](#interpolators). Metal connects the two stages by attributes such as `[[user(TEXCOORD0)]]`, which contain the usage and the index of each interpolator. An interpolator with `centroid` is `centroid_perspective` in the fragment function.
+
+### Buffers That Shaders Read by Address {#metal-addresses}
+
+The shaders read the [float constants](#constants-of-each-stage), the [shared constants](#shared-constants) and the vertex buffers of [vertex buffer reads](#vertex-buffer-reads) through GPU addresses, as on Vulkan. The buffer at `address_buffer` contains three 64 bit addresses, 24 bytes in total:
+
+| Bytes | Address | Key that names the member |
+|---|---|---|
+| 0 to 7 | The float constants of the vertex shader | `push_member` of `[vertex_constants]` |
+| 8 to 15 | The float constants of the pixel shader | `push_member` of `[pixel_constants]` |
+| 16 to 23 | The shared constants | `shared_push_member` |
+
+For each draw:
+
+1. Calculate each address from the `gpuAddress` of the `MTLBuffer` and the offset of the data in it.
+2. Bind the 24 bytes at `address_buffer` in both stages, for example with `setVertexBytes:length:atIndex:` and `setFragmentBytes:length:atIndex:`. Both stages receive all three addresses.
+3. Call `useResource:usage:stages:` in the render pass for every buffer that an address points to. Metal cannot detect that a shader reads a buffer through an address.
+
+The reference header declares the three members with the default names. If you change `push_member` or `shared_push_member`, use a [header of your own](#shader-header-on-metal) that declares the new names.
+
+### Heaps {#metal-heaps}
+
+Each descriptor heap of [Host Textures](host-textures.md) is one argument buffer on Metal. The argument buffer contains one array of textures, or of samplers for the sampler heap. Element n of the array is the view or the sampler with the index n.
+
+- Write the `gpuResourceID` of each texture view or sampler state to its element. An element has 8 bytes.
+- Bind the buffer of each heap at its index in both stages.
+- Call `useResource:usage:stages:` for every texture view that the draw can read.
+- Create each sampler state with `supportArgumentBuffers`.
+
+A function declares only the heaps that its shader needs:
+
+| Shader | Heaps |
+|---|---|
+| Without a texture instruction | None |
+| With a texture instruction | The four texture heaps of fast and fetch constant slots, and the sampler heap |
+| With an exact slot | All nine heaps |
+
+Bind every heap that the function declares.
+
+The header declares each texture array with `REX_TEXTURE_HEAP_SIZE` elements, 65536 by default, and the sampler array with `REX_SAMPLER_HEAP_SIZE` elements, 2048 by default. The API validation layer of Metal refuses a draw with a heap buffer that is shorter than the array. With the defaults, this is 524288 bytes for a texture heap and 16384 bytes for the sampler heap. To use smaller buffers, define the two macros with `-D` in the [`arguments`](#compile-metal) of `[compile.metal]`.
+
+[Host Textures](host-textures.md#metal) lists the texture type of each heap and the differences of Metal samplers.
+
+### Vertex Buffers and Attributes
+
+A [vertex attribute](#host-attributes) is `[[attribute(n)]]`, and n is the `location` of its `[[vertex_input]]` entry. Set the format of attribute n in the `MTLVertexDescriptor` to the [`MTLVertexFormat`](#host-attributes) of the element.
+
+In the vertex stage, Metal uses one set of buffer indexes for the vertex buffers of the `MTLVertexDescriptor` and for the other buffers of a function. Bind the vertex buffers at indexes that the `[metal]` table does not use. For example, count down from index 30.
+
+The vertex index is `[[vertex_id]]`. Draw with a vertex start of 0 and a base vertex of 0, as the [vertex index](#vertex-index) requires.
+
+### Pipelines
+
+- **Topology.** If a pipeline sets `inputPrimitiveTopology` to the triangle or line class, use the function of `entry`. Use the function of `point_entry` only for point lists. See [Point Size](#point-size).
+- **Position.** The y axis of clip space points up on Metal, as on Direct3D 12. The shaders do not negate y.
+- **Color outputs.** A fragment function writes `[[color(n)]]` for each color output of its shader. The number of outputs can differ from the number of color attachments.
+- **Depth output.** A fragment function of a shader that writes the depth has a `[[depth(any)]]` output. Metal refuses a pipeline with such a function and no depth attachment format.
+- **Rasterization.** Metal refuses a pipeline with rasterization off if its vertex function returns a value. The vertex functions of the libraries return their outputs, so they need a pipeline with rasterization on.
 
 ## Changing the Look of Shaders {#look-rules}
 
@@ -753,6 +946,55 @@ With the default `header`, a shader includes only the files that it needs. To re
 
 Your own HLSL can call the texture functions. The texture index must be the same for every vertex or pixel of a draw.
 
+### Shader Header on Metal
+
+Apple's compiler reads your header as Metal Shading Language, together with the translated shader. Code that you write for all three targets must be valid in both languages. Put code for one language inside `#ifdef __METAL_VERSION__`.
+
+On Metal, the reference header places its functions, the functions of your header and the translated shader inside one struct, `rexProgram`. The translated shader closes the struct and adds the [stage functions](#functions-of-a-library) after it. This has these effects on your code:
+
+- Your functions are member functions. They can call the functions of the SDK and read the heaps and the constants.
+- A constant needs `REX_TABLE` in place of `static const`.
+- An `out` parameter is `REX_OUT(type)`. See the macros below.
+- An element of a texture heap of fast and fetch constant slots has the methods `Sample`, `SampleBias`, `SampleLevel`, `SampleGrad` and `CalculateLevelOfDetailUnclamped`. For every other operation, use its member `view`, which is the Metal texture.
+- An element of a texture heap of exact slots has the methods `GetDimensions` and `Load`, and the member `view`.
+- For a cube texture, `SampleGrad` converts the gradients with `rexCubeGradient`. If you call `sample` on the `view` of a cube texture with a `gradientcube` yourself, pass the result of `rexCubeGradient(location, gradientH, gradientV)`. An Apple M2 reads other components of a plain cube gradient than the direction of the face requires, and they differ between language standards.
+
+This header is the Metal form of the example above:
+
+```hlsl
+#include "rexglue_shader.hlsli"
+
+REX_TABLE float g_ShadowScale = 2.0;
+
+float shadowCompare(uint textureIndex, float2 uv, float reference)
+{
+#ifdef __METAL_VERSION__
+    texture2d<float> view = g_Texture2DDescriptorHeap[textureIndex].view;
+    uint2 texel = uint2(uv * float2(view.get_width(), view.get_height()));
+    float depth = view.read(texel, 0).x;
+#else
+    uint width;
+    uint height;
+    g_Texture2DDescriptorHeap[textureIndex].GetDimensions(width, height);
+    int3 texel = int3(uv * float2(width, height), 0);
+    float depth = g_Texture2DDescriptorHeap[textureIndex].Load(texel).x;
+#endif
+    return depth > reference ? 1.0 : 0.0;
+}
+```
+
+The arithmetic file defines these macros for code that both compilers read:
+
+| Macro | HLSL | Metal Shading Language |
+|---|---|---|
+| `REX_OUT(type)` | `out type` | `thread type&` |
+| `REX_INOUT(type)` | `inout type` | `thread type&` |
+| `REX_TABLE` | `static const` | `static constexpr constant` |
+| `REX_NOINLINE` | `[noinline]` | `[[clang::noinline]]` |
+| `REX_LOOP`, `REX_BRANCH`, `REX_FLATTEN`, `REX_UNROLL` | `[loop]`, `[branch]`, `[flatten]`, `[unroll]` | Nothing |
+
+On Metal, it also defines the HLSL names that the translated shaders use and that Metal Shading Language lacks, such as `asuint`, `asfloat`, `mad`, `frac`, `lerp`, `ddx`, `ddy`, `firstbithigh` and `select` with the condition first. The macro `__spirv__` is defined, so code under `#ifdef __spirv__` applies to Metal too. Before the include of the header, a translated shader defines `REX_VERTEX_SHADER` or `REX_PIXEL_SHADER` for its stage.
+
 ### Replacing the Reference Header
 
 A header that does not include the reference files must define the names that the translated shaders use. You can include the arithmetic file and define only the texture functions yourself.
@@ -762,7 +1004,8 @@ Every shader can use these names of the arithmetic file:
 | Name | Purpose |
 |---|---|
 | `REX_FLT_MAX` | The largest finite float. |
-| `g_PushConstants` | On Vulkan, a struct with one 64 bit address for each push constant member. Declare it before you include `shared_constants.hlsli`. |
+| `REX_OUT`, `REX_BRANCH`, `REX_NOINLINE`, `REX_LOOP`, `REX_TABLE` | Five of the [macros](#shader-header-on-metal) for code that both compilers read. The translated shaders and the texture files use them on every target. Each one that a header does not define gets its HLSL form, so a header for Direct3D 12 and Vulkan can omit them. A header for Metal must define them. |
+| `g_PushConstants` | On Vulkan and Metal, a struct with one 64 bit address for each push constant member. Declare it before you include `shared_constants.hlsli`. |
 | `shared_constants.hlsli` | The file with the [shared constants](#shared-constants). Include it in your header. |
 | `g_Booleans(word)` | One 32 bit word of the bool constants. |
 | `BOOL_BIT` | The macro that the `bool_macro` key names. |
@@ -792,6 +1035,13 @@ The arithmetic functions take and return either floats or the bits of floats as 
 | `rexSaturateBits`, `rexSaturate` | Limit a result to the range from 0 to 1. |
 | `rexRcpBits`, `rexRsqBits`, `rexSqrtBits`, `rexLogBits`, `rexExpBits` | Take the bits of the operand and of the host result, and return the bits of the console result. |
 | `rexLimitInfinityBits`, `rexLimitNegativeInfinityBits`, `rexZeroInfinityBits` | Replace an infinity for the `c` and `f` forms of `rcp`, `rsq` and `log`. |
+
+A header that replaces the arithmetic file for the `metal` target must also provide the following. Include the arithmetic file if you can, because it provides all of it.
+
+- The header opens `struct rexProgram` with `{` and does not close it. All names of the tables on this page are members of the struct.
+- `PushConstants` is a struct outside `rexProgram` with one `ulong` for each address of the [address buffer](#metal-addresses). `g_PushConstants` is a member of `rexProgram` with this type.
+- Each descriptor heap of [Host Textures](host-textures.md) is a member of `rexProgram` with a member `buffer`. The stage function assigns the address of its heap argument to `buffer`. The types of the heap arguments are declared outside `rexProgram`. They are `rexTexture2DHeapBuffer`, `rexTexture3DHeapBuffer`, `rexTextureCubeHeapBuffer`, `rexTexture2DArrayHeapBuffer` and `rexSamplerHeapBuffer`, and for exact slots `rexExactTexture2DHeapBuffer`, `rexExactTexture3DHeapBuffer` and `rexExactTexture2DArrayHeapBuffer`. The cube heap of exact slots has the 2D array type.
+- The HLSL names in [Shader Header on Metal](#shader-header-on-metal) are defined.
 
 Shaders with texture instructions use these names too. `*` stands for `1D`, `2D`, `3D` or `Cube`:
 
@@ -896,7 +1146,9 @@ On Vulkan, the shaders read constants through 64 bit addresses and index arrays 
 
 On Direct3D 12, the shaders index the descriptor heaps as unbounded tables.
 
-[Host Textures](host-textures.md) lists the descriptor heaps with their sets and spaces. [Vertex Buffer Reads](#vertex-buffer-reads) has the heap of the vertex buffers.
+On Metal, the shaders read constants through 64 bit addresses and index argument buffers that hold resource IDs. The device must support the GPU family `MTLGPUFamilyMetal3`, and the system must be macOS 13 or iOS 16, or newer.
+
+[Host Textures](host-textures.md) lists the descriptor heaps with their sets, spaces and buffer indexes. [Vertex Buffer Reads](#vertex-buffer-reads) has the heap of the vertex buffers.
 
 ## Unsupported Features {#what-the-back-end-does-not-translate}
 

@@ -422,7 +422,7 @@ void CheckBorderIssue(std::string_view issue) {
 
 REX_TEST_CASE(
     "The point fetch of the reference header equals the console for the texel decode issues",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr std::string_view kIssues[] = {
       "T-BIASED",    "T-INTEGER", "T-WIDEGRID", "T-REPEAT", "T-RGRG",   "T-EXPAND", "T-HALF",
       "T-SIGNFLOAT", "T-EXPADD",  "T-EXPSWZ",   "T-FRAC8",  "T-NOHOST", "T-FRAC4",  "T-POINT",
@@ -433,7 +433,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "The point fetch of the reference header equals the console for the gamma and "
     "depth issues",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr std::string_view kIssues[] = {
       "T-GAMMA8", "T-GAMMA1010", "T-GAMMA16", "T-GAMMA64", "T-GAMMAFLOAT", "T-DEPTHFLOAT",
   };
@@ -442,13 +442,13 @@ REX_TEST_CASE(
 
 REX_TEST_CASE(
     "The point fetch of the reference header equals the console for the video and MPEG issues",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr std::string_view kIssues[] = {"T-VIDEO", "T-MPEG"};
   CheckIssues(kIssues);
 }
 
 REX_TEST_CASE("The point fetch of the reference header equals the console for the block issues",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr std::string_view kIssues[] = {"T-DXT1", "T-DXT3A", "T-DXT5A", "T-DXN", "T-POINTBLOCK"};
   CheckIssues(kIssues);
 }
@@ -456,13 +456,13 @@ REX_TEST_CASE("The point fetch of the reference header equals the console for th
 REX_TEST_CASE(
     "T-BORDERPOINT the point fetches of border texels of the reference header equal the console in "
     "every sign and number mode",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckBorderIssue("T-BORDERPOINT");
 }
 
 REX_TEST_CASE(
     "T-BORDERSIGN the point and linear fetches of border texels of the reference header equal the "
     "console in every sign and number mode",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckBorderIssue("T-BORDERSIGN");
 }

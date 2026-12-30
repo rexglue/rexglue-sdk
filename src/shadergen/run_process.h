@@ -14,6 +14,7 @@
 #include <chrono>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace rexglue::cli {
@@ -48,5 +49,13 @@ struct ProcessResult {
 [[nodiscard]] ProcessResult RunProcess(const std::filesystem::path& executable,
                                        const std::vector<std::string>& arguments,
                                        std::chrono::milliseconds timeout);
+
+/**
+ * States why a finished process did not succeed, or returns an empty string.
+ *
+ * @param name What the messages call the process.
+ */
+[[nodiscard]] std::string DescribeFailure(std::string_view name, const ProcessResult& run,
+                                          std::chrono::milliseconds timeout);
 
 }  // namespace rexglue::cli

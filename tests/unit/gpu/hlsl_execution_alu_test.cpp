@@ -805,7 +805,8 @@ REX_TEST_CASE("An emitted max and min return the unflushed operand bits of a den
   }
 }
 
-REX_TEST_CASE("A fast product with a zero factor is zero in both stages", "[gpu][hlsl][dxc]") {
+REX_TEST_CASE("A fast product with a zero factor is zero in both stages",
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   // Zeros of both signs against infinities and NaNs, in both operand orders.
   const Float4 zeros = FromBits({0x00000000, 0x00000000, 0x80000000, 0x80000000});
   const Float4 others = FromBits({0x7F800000, 0x7FC00000, 0x7F800000, 0xFFC00000});
@@ -841,12 +842,12 @@ REX_TEST_CASE("A fast product with a zero factor is zero in both stages", "[gpu]
 }
 
 REX_TEST_CASE("A fast max and min of a NaN give the result of the host form in both stages",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr Bits4 kFirst = {0x7FC00000, 0x3F800000, 0x7FC00000, 0x40000000};
   constexpr Bits4 kSecond = {0x3F800000, 0x7FC00000, 0xFFC00000, 0x7FC00000};
-  // The max and min of DXIL give the operand that is not a NaN. The compare of SPIR-V gives the
-  // second operand.
-  constexpr bool kIsCompare = rex::test::kHLSLRunTarget == rexglue::cli::ShaderTarget::kSPIRV;
+  // The max and min of DXIL give the operand that is not a NaN. The compare of SPIR-V and of Metal
+  // gives the second operand.
+  constexpr bool kIsCompare = rex::test::kHLSLRunTarget != rexglue::cli::ShaderTarget::kDXIL;
   std::vector<HLSLStageDraw> draws(1);
   draws[0].constants = {FromBits(kFirst), FromBits(kSecond)};
   HLSLStageRunner runner(false, false);
@@ -869,7 +870,8 @@ REX_TEST_CASE("A fast max and min of a NaN give the result of the host form in b
   }
 }
 
-REX_TEST_CASE("A fast normalize of a zero vector gives zero in both stages", "[gpu][hlsl][dxc]") {
+REX_TEST_CASE("A fast normalize of a zero vector gives zero in both stages",
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   Alu dot = MakeConstantVector(AluVectorOpcode::kDp3);
   dot.src2_register = 0;
   dot.export_data = false;
@@ -899,7 +901,8 @@ REX_TEST_CASE("A fast normalize of a zero vector gives zero in both stages", "[g
   }
 }
 
-REX_TEST_CASE("A fast estimate is limited in the c and f forms only", "[gpu][hlsl][dxc]") {
+REX_TEST_CASE("A fast estimate is limited in the c and f forms only",
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr AluScalarOpcode kOpcodes[] = {
       AluScalarOpcode::kExp, AluScalarOpcode::kLog,  AluScalarOpcode::kLogc,
       AluScalarOpcode::kRcp, AluScalarOpcode::kRcpc, AluScalarOpcode::kRcpf,
@@ -949,7 +952,7 @@ REX_TEST_CASE("A fast estimate is limited in the c and f forms only", "[gpu][hls
 }
 
 REX_TEST_CASE("An emitted cube of normal numbers gives the same bits in every mode and stage",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kNormals[] = {0x3F800000, 0xBF800000, 0x3F000000, 0xBE800000,
                               0x40400000, 0xC0E00000, 0x3FC00000, 0xBFA00000};
   std::vector<OpInputs> records;

@@ -210,7 +210,7 @@ class ClassFunction {
       }
     }
     e_.Write(
-        std::format("\t[loop] for (uint i = 0u; i < {}; ++i)\n\t{{\n", blend_.level_count.text),
+        std::format("\tREX_LOOP for (uint i = 0u; i < {}; ++i)\n\t{{\n", blend_.level_count.text),
         {blend_.level_count});
     const Sums next = AddLevel(sums, Value("i"));
     for (size_t component = 0; component < 4; ++component) {
@@ -329,7 +329,7 @@ std::vector<Parameter> GetParameters(const TextureFetchForm& form) {
   }
   for (size_t component = 0; component < kResultNames.size(); ++component) {
     if (form.result_mask & (1u << component)) {
-      parameters.push_back({"out uint", kResultNames[component]});
+      parameters.push_back({"REX_OUT(uint)", kResultNames[component]});
     }
   }
   return parameters;
@@ -394,13 +394,14 @@ std::string RenderTextureClassSwitch(std::span<const TextureClassFunction> funct
   // The first line creates the texture handle in the entry block. The software Direct3D 12 renderer
   // removes the device when it is created inside a condition and the call is under a predicate.
   return std::format(
-      "\n[noinline]\n"
+      "\nREX_NOINLINE\n"
       "void rexFetchByClass(uint classNumber, uint textureIndex, uint word0, uint word1, uint "
       "word2, uint word3, uint word4, uint word5, uint texCoordX, uint texCoordY, uint "
       "unnormalized, uint offsetX, uint offsetY, uint magFilter, uint minFilter, uint mipFilter, "
       "uint anisoFilter, uint computedLOD, uint usesQuadGradients, float pixelX, float pixelY, "
       "uint gradientHX, uint gradientHY, uint gradientVX, uint gradientVY, uint usesRegisterLOD, "
-      "uint registerLOD, uint instructionBias, out uint x, out uint y, out uint z, out uint w)\n"
+      "uint registerLOD, uint instructionBias, REX_OUT(uint) x, REX_OUT(uint) y, REX_OUT(uint) z, "
+      "REX_OUT(uint) w)\n"
       "{{\n"
       "\tw = rexGetLevelCount(0u, textureIndex);\n"
       "\tx = 0u;\n"

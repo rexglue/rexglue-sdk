@@ -893,7 +893,7 @@ REX_TEST_CASE(
       "iPos.y, 0u, 0u, 0u, 0u, 0u, 0u, 0u, fetchX, fetchY, fetchZ, fetchW);";
   CHECK(InOrder(
       emitted.text,
-      {"#ifdef REX_TEXTURE_CLASSES", "[noinline]", "#endif", "void main(",
+      {"#ifdef REX_TEXTURE_CLASSES", "REX_NOINLINE", "#endif", "void main(",
        "#ifdef REX_TEXTURE_CLASSES", "uint slot3Texture = s3_Texture2DDescriptorIndex;",
        "uint slot3Word0 = REX_TEXTURE_FETCH_WORD(3, 0u);",
        "uint slot3Word5 = REX_TEXTURE_FETCH_WORD(3, 5u);", "#endif", "#ifdef REX_TEXTURE_CLASSES",
@@ -919,14 +919,14 @@ REX_TEST_CASE(
   const Emitted emitted = EmitRules(program, Pixel(), MakeTextureClassLayout({0}), report);
   REQUIRE(emitted.ok);
   CHECK(report.texture_class == std::vector<u32>{5});
-  CHECK(CountText(emitted.text, "[noinline]") == 1);
+  CHECK(CountText(emitted.text, "\nREX_NOINLINE\n") == 1);
   CHECK(CountText(emitted.text, "void rexFetchClass") == 3);
   CHECK(CountText(emitted.text, "void rexFetchClass2(") == 1);
   CHECK(CountText(emitted.text, "bool slot0Class0 = ") == 1);
   CHECK(CountText(emitted.text, "bool slot5Class0 = ") == 1);
   CHECK_HAS(emitted.text, "rexFetchByClass(slot5Class0 ? 1u : 0u, slot5Texture, ");
   CHECK_HAS(emitted.text, "rexFetchByClass(slot0Class0 ? 3u : 0u, slot0Texture, ");
-  CHECK_HAS(emitted.text, "pixelX, float pixelY, out uint z)");
+  CHECK_HAS(emitted.text, "pixelX, float pixelY, REX_OUT(uint) z)");
   CHECK_STATEMENT(emitted.text, "r1.x = asfloat(uint4(fetchX, fetchY, fetchZ, fetchW)).z;");
 }
 

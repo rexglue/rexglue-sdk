@@ -1,6 +1,7 @@
 /**
  * @file        shadergen/shadergen_build.h
- * @brief       Compiles translated shaders with DXC for the targets of a build
+ * @brief       Compiles translated shaders with DXC or Apple's Metal compiler for the targets of a
+ * build
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -29,6 +30,7 @@ namespace rexglue::cli {
 enum class ShaderTarget : rex::u8 {
   kDXIL,
   kSPIRV,
+  kMetal,
 };
 
 /** The name of a target as the command line and the manifest write it. */
@@ -37,17 +39,19 @@ enum class ShaderTarget : rex::u8 {
 /**
  * Reads target names.
  *
- * @param names The names, dxil or spirv. An empty list means both.
- * @return The targets in the order dxil, spirv without repeats, or an error naming the names
+ * @param names The names, dxil, spirv or metal. An empty list means dxil and spirv.
+ * @return The targets in the order dxil, spirv, metal without repeats, or an error naming the names
  * allowed.
  */
 [[nodiscard]] rex::Result<std::vector<ShaderTarget>> ParseShaderTargets(
     const std::vector<std::string>& names);
 
 /**
- * Builds the DXC arguments of one shader. They are the entry point, the profile, the include
- * directories, for SPIR-V the -spirv argument, then the arguments of the layout for the target and
- * the stage.
+ * Builds the compiler arguments of one shader. For DXC they are the entry point, the profile, the
+ * include directories, for SPIR-V the -spirv argument, then the arguments of the layout for the
+ * target and the stage. For the Metal compiler they are the language standard, the minimum OS, the
+ * arguments that keep float operations as written, the include directories, then the arguments of
+ * the layout for all shaders and for the stage.
  */
 [[nodiscard]] std::vector<std::string> MakeCompileArguments(
     const rex::xenos::ShaderBindingLayout& layout, ShaderTarget target,
@@ -96,34 +100,44 @@ struct CompiledShader {
   std::vector<rex::u8> dxil_no_alpha_test;
   /** The SPIR-V object without the alpha test, empty for a shader with one object. */
   std::vector<rex::u8> spirv_no_alpha_test;
+  /** The Metal library. */
+  std::vector<rex::u8> metal;
+  /** The Metal library without the alpha test, empty for a shader with one object. */
+  std::vector<rex::u8> metal_no_alpha_test;
   /** The vertex inputs the shader reads from their buffers, bit n for location n. */
   rex::u32 vertex_buffer_inputs = 0;
 };
 
 /** What a build produced. */
 struct BuildOutput {
-  /** The text that `dxc --version` printed. */
+  /** The text that `dxc --version` printed, empty when no target needed dxc. */
   std::string dxc_version;
   /** The dxc executable the build ran. */
   std::filesystem::path dxc_path;
+  /** The version of the Metal compiler, empty when the Metal target was not built. */
+  std::string metal_version;
+  /** The Metal compiler the build ran. */
+  std::filesystem::path metal_path;
   /** The shaders that compiled for every target, sorted by hash. */
   std::vector<CompiledShader> shaders;
   /** One message for each object that failed, sorted by hash. */
   std::vector<std::string> failures;
-  /** The files dxc read through #include. */
+  /** The files the compilers read through #include. */
   std::set<std::filesystem::path> includes;
 };
 
 /**
- * Compiles every shader for every target by running dxc, two processes for each object, in
- * parallel across the objects. A shader with the alpha test variants has two objects for each
- * target, the second compiled with REX_NO_ALPHA_TEST defined. The count of processes at one time
- * is the count of hardware threads.
+ * Compiles every shader for every target, two processes for each object, in parallel across the
+ * objects. The DXIL and SPIR-V targets run dxc and the Metal target runs Apple's Metal compiler and
+ * then metallib, with the texture types of the Metal library precompiled once for each list of
+ * arguments. A tool that no target needs is not searched for. A shader with the alpha test
+ * variants has two objects for each target, the second compiled with REX_NO_ALPHA_TEST defined.
+ * The count of processes at one time is the count of hardware threads.
  *
  * @param input What to compile.
  * @param output Receives the objects, the failures and the files included.
- * @return An error when the dxc executable is not found or the temporary files cannot be written.
- *         Shaders that fail to compile are in `output.failures`.
+ * @return An error when a compiler a target needs is not found or the temporary files cannot be
+ *         written. Shaders that fail to compile are in `output.failures`.
  */
 [[nodiscard]] rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output);
 
@@ -148,9 +162,14 @@ class ShaderInputs {
  private:
   struct Entry {
     std::string file;
-    std::string text;
+    /** The length and the XXH3 hash of the text, which stand for it in the comparison. */
+    size_t text_size = 0;
+    rex::u64 text_hash = 0;
   };
   std::map<rex::u64, Entry> entries_;
 };
+
+/** Reports whether a path is inside a folder, comparing the paths as written. */
+[[nodiscard]] bool IsInside(const std::filesystem::path& path, const std::filesystem::path& folder);
 
 }  // namespace rexglue::cli

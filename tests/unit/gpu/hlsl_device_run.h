@@ -19,6 +19,7 @@
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
 
+#include "gpu/xenos/texture_border_color.h"
 #include "hlsl_run.h"
 #include "xenos/shader/shader_container.h"
 
@@ -131,6 +132,20 @@ struct HLSLSampler {
   rex::xenos::BorderColor border_color = rex::xenos::BorderColor::k_ABGR_Black;
   bool force_w_to_max = false;
 };
+
+/**
+ * @return True when a sampler reads a border color other than transparent black, opaque black and
+ *     opaque white, which are the border colors of a Metal sampler.
+ */
+inline bool ReadsCustomBorderColor(const HLSLSampler& sampler) {
+  const auto is_border = [](rex::xenos::ClampMode mode) {
+    return mode == rex::xenos::ClampMode::kClampToBorder ||
+           mode == rex::xenos::ClampMode::kMirrorClampToBorder;
+  };
+  return (is_border(sampler.clamp_x) || is_border(sampler.clamp_y) || is_border(sampler.clamp_z)) &&
+         rex::gpu::GetBuiltinTextureBorderColor(sampler.border_color, sampler.force_w_to_max) ==
+             rex::gpu::BuiltinTextureBorderColor::kNone;
+}
 
 /**
  * One vertex buffer that a shader reads itself and the row of `g_VertexElements` that describes it.

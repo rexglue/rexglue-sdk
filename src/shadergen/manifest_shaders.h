@@ -38,21 +38,40 @@ struct ShaderBuildJob {
   std::filesystem::path layout;
   std::vector<std::filesystem::path> include_directories;
   std::vector<std::string> targets;
+  /** True when the targets hold metal and the system cannot build it. */
+  bool skip_metal = false;
   std::filesystem::path dxc_directory;
 };
 
 /** What a build found out. */
 struct ShaderBuildReport {
+  /** The version of DXC, empty when no target needed it. */
   std::string dxc_version;
-  /** The files DXC read through `#include`. */
+  /** The version of the Metal compiler, empty when the Metal target was not built. */
+  std::string metal_version;
+  /** The files the compilers read through `#include`. */
   std::set<std::filesystem::path> includes;
 };
 
-/** The two things the step needs from the shader tool, which tests replace. */
+/** The things the step needs from the shader tool, which tests replace. */
 struct ShaderBuildHooks {
-  /** Returns the version of the dxc executable that a build would use. */
+  /**
+   * Returns the version of the dxc executable that a build would use. The step calls it when the
+   * targets hold dxil or spirv.
+   */
   std::function<rex::Result<std::string>(const std::filesystem::path& dxc_directory)>
       get_dxc_version;
+  /**
+   * Returns the version of the Metal compiler that a build would use. The step calls it when the
+   * targets hold metal.
+   */
+  std::function<rex::Result<std::string>(const ShaderBuildJob& job)> get_metal_version;
+  /** False on a system without the Metal compiler, where the step skips the metal target. */
+#ifdef __APPLE__
+  bool has_metal = true;
+#else
+  bool has_metal = false;
+#endif
   /** Translates and compiles the shaders and writes the cache file into `job.output`. */
   std::function<rex::Result<void>(const ShaderBuildJob& job, ShaderBuildReport& report)> build;
 };
@@ -74,19 +93,19 @@ struct ManifestShadersResult {
  * Builds the shader cache of a manifest unless nothing changed.
  *
  * The step skips the build when the stamp in the output folder matches the contents of the shader
- * files, the layout, every file DXC included in the last build, the targets, the include folders,
- * the version of the tool, the format of the cache files, the revision of the translator and the
- * version of DXC, and the cache file exists. A build writes no stamp when a shader file or the
- * layout changes while it runs.
+ * files, the layout, every file a compiler included in the last build, the targets, the include
+ * folders, the version of the tool, the format of the cache files, the revision of the translator
+ * and the version of each compiler the targets need, and the files of the cache exist. A build
+ * writes no stamp when a shader file or the layout changes while it runs.
  *
  * @param config The `[shaders]` section. Its paths are relative to `manifest_dir`.
  * @param manifest_dir The folder of the manifest.
  * @param tool_version The version of the tool. It is part of the stamp.
  * @param cache_format The format number of the cache files. It is part of the stamp.
  * @param translator_revision The revision of the translator output. It is part of the stamp.
- * @param hooks The DXC version query and the build.
+ * @param hooks The compiler version queries and the build.
  * @param force Builds even when the stamp matches.
- * @return What the step did, or the error of the build.
+ * @return What the step did, or the error of the build, a version query or a target name.
  */
 [[nodiscard]] rex::Result<ManifestShadersResult> BuildManifestShaders(
     const rex::codegen::ShadersConfig& config, const std::filesystem::path& manifest_dir,

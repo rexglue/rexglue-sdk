@@ -19,7 +19,9 @@
 #include "shadergen/dxc_tool.h"
 #include "shadergen/hlsl_translator.h"
 #include "shadergen/manifest_shaders.h"
+#include "shadergen/metal_tool.h"
 #include "shadergen/shadergen_cache.h"
+#include "shadergen/shadergen_layout.h"
 #include "shadergen_command.h"
 #include "codegen/project_recompiler.h"
 #include "codegen/tool_runtime.h"
@@ -236,6 +238,25 @@ Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext&
       const auto time = fs::last_write_time(tool->executable, error).time_since_epoch().count();
       return std::format("{} ({}, {} bytes, {})", tool->version,
                          PathToGenericUTF8(tool->executable), size, time);
+    };
+    hooks.get_metal_version = [](const ShaderBuildJob& job) -> Result<std::string> {
+      std::string sdk = rex::xenos::ShaderBindingLayout().metal_compile.sdk;
+      if (!job.layout.empty()) {
+        auto layout = LoadShaderBindingLayout(job.layout);
+        if (!layout) {
+          return Err<std::string>(layout.error());
+        }
+        sdk = layout->metal_compile.sdk;
+      }
+      auto tool = FindMetal(sdk);
+      if (!tool) {
+        return Err<std::string>(tool.error());
+      }
+      std::error_code error;
+      const auto size = fs::file_size(tool->compiler, error);
+      const auto time = fs::last_write_time(tool->compiler, error).time_since_epoch().count();
+      return std::format("{} ({}, {} bytes, {})", tool->version, PathToGenericUTF8(tool->compiler),
+                         size, time);
     };
     hooks.build = [tools = ctx.tools](const ShaderBuildJob& job,
                                       ShaderBuildReport& report) -> Result<void> {

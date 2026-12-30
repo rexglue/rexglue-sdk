@@ -27,7 +27,7 @@ namespace rex::xenos {
  * builds the cache again when the stamp holds another number. The generated cache source asserts
  * that it was written for this number.
  */
-inline constexpr u32 kShaderCacheFormat = 6;
+inline constexpr u32 kShaderCacheFormat = 7;
 
 /**
  * One shader of a ShaderCache. A pixel shader can have two objects for a target, one with the alpha
@@ -65,6 +65,17 @@ struct ShaderCacheEntry {
   u32 spirv_no_alpha_test_offset = 0;
   /** The size of the SPIR-V object without the alpha test, 0 when the shader has no second one. */
   u32 spirv_no_alpha_test_size = 0;
+  /**
+   * The offset of the Metal library in the decoded Metal libraries. It is the library with the
+   * alpha test when the shader has two.
+   */
+  u32 metal_offset = 0;
+  /** The size of the Metal library. */
+  u32 metal_size = 0;
+  /** The offset of the Metal library without the alpha test in the decoded Metal libraries. */
+  u32 metal_no_alpha_test_offset = 0;
+  /** The size of the Metal library without the alpha test, 0 when the shader has no second one. */
+  u32 metal_no_alpha_test_size = 0;
 };
 
 /**
@@ -87,9 +98,9 @@ struct ShaderBlock {
 };
 
 /**
- * The decoded objects of one target of a ShaderCache, as ShaderCache::LoadDXIL and
- * ShaderCache::LoadSPIRV return them. It holds the memory of the objects. The memory is aligned to
- * 4 bytes and has each object at the offset its entry gives.
+ * The decoded objects of one target of a ShaderCache, as ShaderCache::LoadDXIL,
+ * ShaderCache::LoadSPIRV and ShaderCache::LoadMetal return them. It holds the memory of the
+ * objects. The memory is aligned to 4 bytes and has each object at the offset its entry gives.
  */
 class ShaderObjects {
  public:
@@ -98,7 +109,7 @@ class ShaderObjects {
 
   /** Takes the objects of another value. The other value is left with no objects. */
   ShaderObjects(ShaderObjects&& other) noexcept
-      : spirv_(other.spirv_),
+      : target_(other.target_),
         words_(std::move(other.words_)),
         size_(std::exchange(other.size_, 0)) {}
 
@@ -108,7 +119,7 @@ class ShaderObjects {
    * @return This value.
    */
   ShaderObjects& operator=(ShaderObjects&& other) noexcept {
-    spirv_ = other.spirv_;
+    target_ = other.target_;
     words_ = std::move(other.words_);
     size_ = std::exchange(other.size_, 0);
     return *this;
@@ -141,12 +152,15 @@ class ShaderObjects {
  private:
   friend class ShaderCache;
 
-  ShaderObjects(bool spirv, std::unique_ptr<u32[]> words, u32 size) noexcept
-      : spirv_(spirv), words_(std::move(words)), size_(size) {}
+  /** The target whose fields of an entry place the objects. */
+  enum class Target : u8 { kDXIL, kSPIRV, kMetal };
+
+  ShaderObjects(Target target, std::unique_ptr<u32[]> words, u32 size) noexcept
+      : target_(target), words_(std::move(words)), size_(size) {}
 
   [[nodiscard]] std::span<const u8> GetRange(u32 offset, u32 size) const noexcept;
 
-  bool spirv_ = false;
+  Target target_ = Target::kDXIL;
   std::unique_ptr<u32[]> words_;
   u32 size_ = 0;
 };
@@ -154,9 +168,10 @@ class ShaderObjects {
 /**
  * A view of the compiled shaders of a project. `rexglue shadergen build` and the `[shaders]`
  * section of the manifest generate one instance. The entries are sorted by hash. The objects of
- * each target are compressed, and LoadDXIL and LoadSPIRV decode them. The decoded objects of all
- * entries are stored one after another, each starting at a multiple of 4 bytes. The object of an
- * entry without the alpha test follows its other object.
+ * each target are compressed, and LoadDXIL, LoadSPIRV and LoadMetal decode them. A Metal object is
+ * a Metal library, the bytes of a .metallib file. The decoded objects of all entries are stored one
+ * after another, each starting at a multiple of 4 bytes. The object of an entry without the alpha
+ * test follows its other object.
  */
 class ShaderCache {
  public:
@@ -164,10 +179,11 @@ class ShaderCache {
    * @param entries The entries sorted by hash.
    * @param dxil The compressed DXIL objects of all entries.
    * @param spirv The compressed SPIR-V objects of all entries.
+   * @param metal The compressed Metal libraries of all entries.
    */
   constexpr ShaderCache(std::span<const ShaderCacheEntry> entries, ShaderBlock dxil,
-                        ShaderBlock spirv) noexcept
-      : entries_(entries), dxil_(dxil), spirv_(spirv) {}
+                        ShaderBlock spirv, ShaderBlock metal = {}) noexcept
+      : entries_(entries), dxil_(dxil), spirv_(spirv), metal_(metal) {}
 
   /** @return The entries sorted by hash. */
   [[nodiscard]] constexpr std::span<const ShaderCacheEntry> GetEntries() const noexcept {
@@ -210,10 +226,26 @@ class ShaderCache {
    */
   [[nodiscard]] Result<ShaderObjects> LoadSPIRV() const;
 
+  /**
+   * Decodes the Metal libraries of all entries. Each call decodes them again into new memory. A
+   * frame whose header gives a decoded size other than the size the cache holds for Metal fails
+   * before memory is allocated.
+   *
+   * @return The decoded libraries, with no objects when Metal was not built, or a kFormat error
+   *         when the entries do not end at the size the cache holds for Metal, or the compressed
+   *         bytes are damaged or do not decode to that size.
+   */
+  [[nodiscard]] Result<ShaderObjects> LoadMetal() const;
+
  private:
   std::span<const ShaderCacheEntry> entries_;
   ShaderBlock dxil_;
   ShaderBlock spirv_;
+  ShaderBlock metal_;
+
+  /** Decodes a block that holds the objects at their offsets. */
+  [[nodiscard]] Result<ShaderObjects> LoadObjects(ShaderObjects::Target target,
+                                                  const ShaderBlock& block) const;
 };
 
 /** Defined by the file `rexglue shadergen build` generates. */

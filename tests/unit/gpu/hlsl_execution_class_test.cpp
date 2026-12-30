@@ -578,7 +578,7 @@ void CheckClassStates(std::span<const ClassState> states) {
 REX_TEST_CASE(
     "The class functions give the bits of the general function for generated states of the first "
     "classes",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   const std::vector<ClassState> states = MakeClassStates();
   CheckClassStates(std::span(states).first(states.size() / 2));
 }
@@ -586,7 +586,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "The class functions give the bits of the general function for generated states of the last "
     "classes",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   const std::vector<ClassState> states = MakeClassStates();
   CheckClassStates(std::span(states).subspan(states.size() / 2));
 }
@@ -594,6 +594,6 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "The class functions give the bits of the general function for register gradients and read "
     "masks",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   CheckClassStates(MakeGradientAndMaskStates());
 }

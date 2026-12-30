@@ -39,12 +39,28 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 28;
+inline constexpr u32 kHLSLTranslatorRevision = 36;
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
  * the ShaderBindingLayout names where every input is, so the same shader builds for Direct3D 12 and
  * for Vulkan from one file, with `__spirv__` selecting the host.
+ *
+ * Apple's compiler reads the same file as Metal Shading Language, with `__METAL_VERSION__`
+ * selecting the dialect. The file defines `REX_VERTEX_SHADER` or `REX_PIXEL_SHADER` before the
+ * header. The header then opens the struct `rexProgram`, so its functions, the functions of the
+ * file and `main` are members, and it takes the Vulkan branches. The file ends the struct after
+ * `main` and adds the vertex or fragment function named by `metal.entry` of the layout. The
+ * function takes `PushConstants` as a constant buffer and each heap the shader reads as an
+ * argument buffer, at the buffer indexes of the layout, fills the members and calls `main`, which
+ * is always inlined into it. A vertex input is the attribute at its location. A vertex shader has a
+ * second function, named by `metal.point_entry`, with the same parameters and the point size as one
+ * more output. The first function has no point size output, which only a pipeline that draws points
+ * accepts once it names its primitive topology class. For Metal the header provides the macros
+ * `REX_OUT(type)`, `REX_LOOP`, `REX_NOINLINE` and `REX_TABLE`, which the file uses in place of the
+ * HLSL spellings, the heap types `rexTexture2DHeapBuffer`, `rexTexture3DHeapBuffer`,
+ * `rexTextureCubeHeapBuffer`, `rexTexture2DArrayHeapBuffer`, `rexSamplerHeapBuffer` and the ones
+ * with `Exact`, and the heap members with the names of the HLSL heaps and a member `buffer`.
  *
  * The emitted file includes the header named by the layout. The header must provide the following
  * names, and the tool writes a reference header that defines all of them.
@@ -142,7 +158,8 @@ inline constexpr u32 kHLSLTranslatorRevision = 28;
  * output PSIZE on Direct3D 12. It is the member of the struct `rexPointSizeOutput`, the parameter
  * after the interpolators. It starts as `g_PointSize`. A size
  * the shader writes replaces it within `g_PointSizeMin` and `g_PointSizeMax`, by the steps of
- * point_size_code.h.
+ * point_size_code.h. On Metal it is the output `[[point_size]]` of the function named by
+ * `metal.point_entry`.
  *
  * Control flow is emitted as `if`, `else` and `for` when the jumps and loops of the shader nest.
  * Any other shape runs in a loop over a switch on a program counter, with the same results. A
@@ -399,6 +416,19 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   struct InputUse {
     const xenos::VertexInputBinding* binding = nullptr;
     std::string name;
+  };
+
+  /** A parameter of main, which the Metal entry point takes or returns. */
+  struct MetalStageValue {
+    std::string type;
+    std::string name;
+    /** The attribute of the value in the entry point, without its brackets. */
+    std::string attribute;
+    bool is_output = false;
+    /** A member of the input or the output struct, not a parameter of the entry point. */
+    bool is_member = false;
+    /** The member is one word, and main takes its 10, 10, 10 and 2 bits as four components. */
+    bool is_word = false;
   };
 
   /** The names of a sampler and the dimensions it is fetched with. */
@@ -714,6 +744,12 @@ class HLSLShaderTranslator final : public ShaderTranslator {
 
   // Final text, in hlsl_translator.cpp.
   [[nodiscard]] std::string BuildFile();
+  /**
+   * The text that ends the struct of the Metal dialect and the vertex or fragment function, which
+   * fills the struct from its parameters and calls main. A vertex shader gets the function with
+   * the point size output after it.
+   */
+  [[nodiscard]] std::string RenderMetalEntry(const std::vector<MetalStageValue>& values) const;
 
   const xenos::ShaderContainer& container_;
   const xenos::ShaderBindingLayout& layout_;

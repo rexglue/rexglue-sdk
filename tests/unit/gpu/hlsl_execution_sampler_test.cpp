@@ -83,6 +83,8 @@ float4 main(uint index : SV_VertexID) : SV_Position
 constexpr const char* kSampleShaderHead = R"(
 #include "stage_constants.hlsli"
 
+#ifndef __METAL_VERSION__
+
 #ifdef __spirv__
 #define TEST_BINDING(number, group) [[vk::binding(number, group)]]
 #else
@@ -95,6 +97,8 @@ TEST_BINDING(0, 2) TextureCube<float4> g_TextureCubeDescriptorHeap[] : register(
 TEST_BINDING(1, 1) Texture2DArray<float4> g_Texture2DArrayDescriptorHeap[] : register(t0, space4);
 TEST_BINDING(0, 3) SamplerState g_SamplerDescriptorHeap[] : register(s0, space3);
 TEST_BINDING(1, 0) Texture2D<uint4> g_ExactTexture2DDescriptorHeap[] : register(t0, space5);
+
+#endif
 )";
 
 /**
@@ -277,10 +281,101 @@ SampleCase MakeLevelCase(u32 texture, u32 sampler, f32 u, f32 v, f32 level = 0.0
           {0.0f, 0.0f, 0.0f, static_cast<f32>(sampler)}};
 }
 
+/**
+ * Checks samplers of fetch constants with every clamp mode, with border colors and with a linear
+ * filter on a row of four texels.
+ *
+ * The first two border colors are black and white, which every host has. The next two are the
+ * blacks of the video formats, which a Metal sampler lacks.
+ */
+void CheckClampAndBorderSamplers() {
+  const u32 color_count = rex::test::kHLSLRunTarget == rexglue::cli::ShaderTarget::kMetal ? 2 : 4;
+  constexpr std::array<u8, 4> kReds = {40, 80, 120, 160};
+  ConsoleTexture texture;
+  texture.width = static_cast<u32>(kReds.size());
+  ConsoleBytes memory(texture);
+  for (u32 x = 0; x < kReds.size(); ++x) {
+    const std::array<u8, 4> texel = {kReds[x], 0, 0, 255};
+    memory.Write(0, x, 0, texel);
+  }
+  const std::vector<HLSLTexture> textures = {
+      rex::test::MakeConsoleHostView(0, texture, memory.base, memory.mips, MakeFetch(texture))};
+
+  std::vector<HLSLSampler> samplers;
+  std::vector<SampleCase> cases;
+  std::vector<Float4> expected;
+  std::vector<f32> margins;
+  const auto add = [&](const TextureFetch& fetch, f32 u, const Float4& value, f32 margin) {
+    const u32 sampler = static_cast<u32>(samplers.size());
+    samplers.push_back(rex::test::MakeConsoleSampler(sampler, fetch));
+    cases.push_back(MakeLevelCase(0, sampler, u, 0.5f));
+    expected.push_back(value);
+    margins.push_back(margin);
+  };
+  const auto red = [](u8 value) {
+    return Float4{static_cast<f32>(value) / 255.0f, 0.0f, 0.0f, 1.0f};
+  };
+
+  // The centers of texels 4 and -2.
+  constexpr f32 kAbove = 4.5f / 4;
+  constexpr f32 kBelow = -1.5f / 4;
+  struct Clamp {
+    ClampMode mode;
+    Float4 above;
+    Float4 below;
+  };
+  const Float4 border = {0.0f, 0.0f, 0.0f, 0.0f};
+  const std::array<Clamp, 8> clamps = {{
+      {ClampMode::kRepeat, red(40), red(120)},
+      {ClampMode::kMirroredRepeat, red(160), red(80)},
+      {ClampMode::kClampToEdge, red(160), red(40)},
+      {ClampMode::kMirrorClampToEdge, red(160), red(80)},
+      {ClampMode::kClampToHalfway, border, border},
+      {ClampMode::kMirrorClampToHalfway, border, border},
+      {ClampMode::kClampToBorder, border, border},
+      {ClampMode::kMirrorClampToBorder, border, border},
+  }};
+  for (const Clamp& clamp : clamps) {
+    TextureFetch fetch = MakeFetch(texture);
+    fetch.clamp_x = clamp.mode;
+    add(fetch, kAbove, clamp.above, kExactMargin);
+    add(fetch, kBelow, clamp.below, kExactMargin);
+  }
+
+  // A device may hold a border color in the precision of the texture format.
+  constexpr f32 kBorderMargin = 1.0f / 255;
+  for (u32 color = 0; color < color_count; ++color) {
+    TextureFetch fetch = MakeFetch(texture);
+    fetch.clamp_x = ClampMode::kClampToBorder;
+    fetch.border_color = static_cast<BorderColor>(color);
+    add(fetch, kAbove, rex::gpu::GetTextureBorderColor(fetch.border_color, false), kBorderMargin);
+  }
+  TextureFetch white_w = MakeFetch(texture);
+  white_w.clamp_x = ClampMode::kClampToBorder;
+  white_w.force_bc_w_to_max = 1;
+  add(white_w, kAbove, {0.0f, 0.0f, 0.0f, 1.0f}, kBorderMargin);
+
+  SampleRunner runner;
+  // Halfway between texels 1 and 2, with a weight in the subtexel precision of the device.
+  TextureFetch linear = MakeFetch(texture);
+  linear.mag_filter = TextureFilter::kLinear;
+  linear.min_filter = TextureFilter::kLinear;
+  const f32 weight_step =
+      1.0f / static_cast<f32>(u32{1} << runner.GetDevice().GetSubtexelPrecisionBits());
+  add(linear, 0.5f, red(100), (40 / 255.0f) * weight_step + kExactMargin);
+
+  const std::vector<Float4> results =
+      runner.Run(kLevelShader, textures, std::move(samplers), cases);
+  for (size_t i = 0; i < results.size(); ++i) {
+    CAPTURE(i);
+    CheckResult(expected[i], results[i], margins[i]);
+  }
+}
+
 }  // namespace
 
 REX_TEST_CASE("The HLSL harness samples every float heap beside an integer view",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   SampleRunner runner;
   WARN(runner.GetDevice().GetDescription());
 
@@ -335,7 +430,7 @@ REX_TEST_CASE("The HLSL harness samples every float heap beside an integer view"
 }
 
 REX_TEST_CASE("The HLSL harness builds float views of console memory in the host formats",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kWidth = 8;
   constexpr u32 kHeight = 4;
   struct View {
@@ -455,91 +550,12 @@ REX_TEST_CASE("The HLSL harness builds float views of console memory in the host
 
 REX_TEST_CASE(
     "The HLSL harness samplers follow the clamp modes and border colors of a fetch constant",
-    "[gpu][hlsl][dxc]") {
-  constexpr std::array<u8, 4> kReds = {40, 80, 120, 160};
-  ConsoleTexture texture;
-  texture.width = static_cast<u32>(kReds.size());
-  ConsoleBytes memory(texture);
-  for (u32 x = 0; x < kReds.size(); ++x) {
-    const std::array<u8, 4> texel = {kReds[x], 0, 0, 255};
-    memory.Write(0, x, 0, texel);
-  }
-  const std::vector<HLSLTexture> textures = {
-      rex::test::MakeConsoleHostView(0, texture, memory.base, memory.mips, MakeFetch(texture))};
-
-  std::vector<HLSLSampler> samplers;
-  std::vector<SampleCase> cases;
-  std::vector<Float4> expected;
-  std::vector<f32> margins;
-  const auto add = [&](const TextureFetch& fetch, f32 u, const Float4& value, f32 margin) {
-    const u32 sampler = static_cast<u32>(samplers.size());
-    samplers.push_back(rex::test::MakeConsoleSampler(sampler, fetch));
-    cases.push_back(MakeLevelCase(0, sampler, u, 0.5f));
-    expected.push_back(value);
-    margins.push_back(margin);
-  };
-  const auto red = [](u8 value) {
-    return Float4{static_cast<f32>(value) / 255.0f, 0.0f, 0.0f, 1.0f};
-  };
-
-  // The centers of texels 4 and -2.
-  constexpr f32 kAbove = 4.5f / 4;
-  constexpr f32 kBelow = -1.5f / 4;
-  struct Clamp {
-    ClampMode mode;
-    Float4 above;
-    Float4 below;
-  };
-  const Float4 border = {0.0f, 0.0f, 0.0f, 0.0f};
-  const std::array<Clamp, 8> clamps = {{
-      {ClampMode::kRepeat, red(40), red(120)},
-      {ClampMode::kMirroredRepeat, red(160), red(80)},
-      {ClampMode::kClampToEdge, red(160), red(40)},
-      {ClampMode::kMirrorClampToEdge, red(160), red(80)},
-      {ClampMode::kClampToHalfway, border, border},
-      {ClampMode::kMirrorClampToHalfway, border, border},
-      {ClampMode::kClampToBorder, border, border},
-      {ClampMode::kMirrorClampToBorder, border, border},
-  }};
-  for (const Clamp& clamp : clamps) {
-    TextureFetch fetch = MakeFetch(texture);
-    fetch.clamp_x = clamp.mode;
-    add(fetch, kAbove, clamp.above, kExactMargin);
-    add(fetch, kBelow, clamp.below, kExactMargin);
-  }
-
-  // A device may hold a border color in the precision of the texture format.
-  constexpr f32 kBorderMargin = 1.0f / 255;
-  for (u32 color = 0; color < 4; ++color) {
-    TextureFetch fetch = MakeFetch(texture);
-    fetch.clamp_x = ClampMode::kClampToBorder;
-    fetch.border_color = static_cast<BorderColor>(color);
-    add(fetch, kAbove, rex::gpu::GetTextureBorderColor(fetch.border_color, false), kBorderMargin);
-  }
-  TextureFetch white_w = MakeFetch(texture);
-  white_w.clamp_x = ClampMode::kClampToBorder;
-  white_w.force_bc_w_to_max = 1;
-  add(white_w, kAbove, {0.0f, 0.0f, 0.0f, 1.0f}, kBorderMargin);
-
-  SampleRunner runner;
-  // Halfway between texels 1 and 2, with a weight in the subtexel precision of the device.
-  TextureFetch linear = MakeFetch(texture);
-  linear.mag_filter = TextureFilter::kLinear;
-  linear.min_filter = TextureFilter::kLinear;
-  const f32 weight_step =
-      1.0f / static_cast<f32>(u32{1} << runner.GetDevice().GetSubtexelPrecisionBits());
-  add(linear, 0.5f, red(100), (40 / 255.0f) * weight_step + kExactMargin);
-
-  const std::vector<Float4> results =
-      runner.Run(kLevelShader, textures, std::move(samplers), cases);
-  for (size_t i = 0; i < results.size(); ++i) {
-    CAPTURE(i);
-    CheckResult(expected[i], results[i], margins[i]);
-  }
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
+  CheckClampAndBorderSamplers();
 }
 
 REX_TEST_CASE("The HLSL harness sampler of a fetch constant reads no level below its mip limit",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr std::array<u8, kMipCount> kReds = {50, 100, 150};
   ConsoleTexture texture;
   texture.width = kSize;

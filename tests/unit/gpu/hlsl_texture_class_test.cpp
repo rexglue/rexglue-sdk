@@ -135,9 +135,9 @@ REX_TEST_CASE("The switch of the class functions calls each with its parameters"
   functions[1].form.result_mask = 0b1001;
   const std::string text = rex::gpu::RenderTextureClassSwitch(functions);
   CAPTURE(text);
-  CHECK(
-      text.starts_with("\n[noinline]\nvoid rexFetchByClass(uint classNumber, uint textureIndex, "));
-  CHECK(text.find("out uint w)\n{\n\tw = rexGetLevelCount(0u, textureIndex);\n") !=
+  CHECK(text.starts_with(
+      "\nREX_NOINLINE\nvoid rexFetchByClass(uint classNumber, uint textureIndex, "));
+  CHECK(text.find("REX_OUT(uint) w)\n{\n\tw = rexGetLevelCount(0u, textureIndex);\n") !=
         std::string::npos);
   CHECK(text.find("\tcase 1u:\n\t\trexFetchClass0(textureIndex, word1, word2, word3, word4, word5, "
                   "texCoordX, texCoordY, pixelX, pixelY, x, y, z, w);\n\t\tbreak;\n") !=
@@ -157,12 +157,13 @@ REX_TEST_CASE("A class function computes only the components in the result mask"
   }
   TextureFetchForm form;
   const std::string all = RenderTextureClassFunction(0, words, form);
-  CHECK(all.find("out uint x, out uint y, out uint z, out uint w)") != std::string::npos);
+  CHECK(all.find("REX_OUT(uint) x, REX_OUT(uint) y, REX_OUT(uint) z, REX_OUT(uint) w)") !=
+        std::string::npos);
   form.result_mask = 0b0100;
   const std::string one = RenderTextureClassFunction(0, words, form);
   CAPTURE(one);
-  CHECK(one.find(", out uint z)") != std::string::npos);
-  CHECK(CountText(one, "out uint ") == 1);
+  CHECK(one.find(", REX_OUT(uint) z)") != std::string::npos);
+  CHECK(CountText(one, "REX_OUT(uint) ") == 1);
   CHECK(CountText(one, " = ") < CountText(all, " = "));
   for (const char* sum : {"sumX", "sumY", "sumW"}) {
     CHECK(all.find(sum) != std::string::npos);
@@ -179,7 +180,7 @@ REX_TEST_CASE("A class function computes a level only for a texture with several
   CAPTURE(base_map);
   CHECK(base_map.find("rexGetQuadGradients") == std::string::npos);
   CHECK(base_map.find("rexGetGradientLog") == std::string::npos);
-  CHECK(base_map.find("[loop]") == std::string::npos);
+  CHECK(base_map.find("REX_LOOP") == std::string::npos);
   CHECK(CountText(base_map, "rexLoadUnit(") == 4);
 
   const std::string trilinear = RenderTextureClassFunction(0, MakeBilinearWords(), form);
@@ -188,6 +189,6 @@ REX_TEST_CASE("A class function computes a level only for a texture with several
   REQUIRE(condition != std::string::npos);
   CHECK(trilinear.find("rexGetQuadGradients") > condition);
   CHECK(trilinear.find("rexGetGradientLog") > condition);
-  CHECK(CountText(trilinear, "[loop]") == 1);
+  CHECK(CountText(trilinear, "REX_LOOP") == 1);
   CHECK(CountText(trilinear, "rexLoadUnit(") == 4);
 }

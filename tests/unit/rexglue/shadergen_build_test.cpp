@@ -36,6 +36,7 @@
 #include "reference_shader.h"
 #include "codegen/file_io.h"
 #include "shadergen/dxc_tool.h"
+#include "shadergen/metal_tool.h"
 #include "shadergen/run_process.h"
 #include "shadergen/shadergen_build.h"
 #include "shadergen/shadergen_cache.h"
@@ -194,8 +195,313 @@ REX_TEST_CASE("The targets are read once each in a fixed order", "[rexglue][shad
   auto unknown = rexglue::cli::ParseShaderTargets({"dxbc"});
   REQUIRE_FALSE(unknown);
   CHECK(Mentions(unknown.error().message, "'dxbc'"));
-  CHECK(Mentions(unknown.error().message, "dxil, spirv"));
+  CHECK(Mentions(unknown.error().message, "dxil, spirv, metal"));
+
+  auto metal = rexglue::cli::ParseShaderTargets({"metal"});
+  REQUIRE(metal);
+  CHECK(*metal == std::vector<ShaderTarget>{ShaderTarget::kMetal});
+  auto all = rexglue::cli::ParseShaderTargets({"metal", "spirv", "dxil", "metal"});
+  REQUIRE(all);
+  CHECK(*all ==
+        std::vector<ShaderTarget>{ShaderTarget::kDXIL, ShaderTarget::kSPIRV, ShaderTarget::kMetal});
+  CHECK(std::string(rexglue::cli::GetShaderTargetName(ShaderTarget::kDXIL)) == "dxil");
+  CHECK(std::string(rexglue::cli::GetShaderTargetName(ShaderTarget::kSPIRV)) == "spirv");
+  CHECK(std::string(rexglue::cli::GetShaderTargetName(ShaderTarget::kMetal)) == "metal");
 }
+
+REX_TEST_CASE(
+    "The Metal arguments are the standard, the minimum OS, the float arguments, the "
+    "include directories and the layout arguments",
+    "[rexglue][shadergen]") {
+  const std::vector<fs::path> directories = {"first", "second"};
+  const rex::xenos::ShaderBindingLayout reference = rex::xenos::MakeReferenceLayout();
+  const auto plain = rexglue::cli::MakeCompileArguments(reference, ShaderTarget::kMetal,
+                                                        ShaderContainerType::kPixel, directories);
+  CHECK(plain == std::vector<std::string>{"-std=metal3.0", "-mmacosx-version-min=13.0",
+                                          "-fmetal-math-mode=safe", "-ffp-contract=off",
+                                          "-fpreserve-invariance", "-x", "metal", "-I", "first",
+                                          "-I", "second"});
+
+  auto layout = rexglue::cli::ParseShaderBindingLayout(R"(
+[compile.dxil]
+arguments = ["-HV", "2021"]
+[compile.metal]
+arguments = ["-D", "TITLE"]
+vertex_arguments = ["-D", "VERTEX"]
+pixel_arguments = ["-D", "PIXEL"]
+standard = "metal3.1"
+minimum_os = "17.0"
+sdk = "iphoneos"
+)");
+  REQUIRE(layout);
+  const auto vertex = rexglue::cli::MakeCompileArguments(*layout, ShaderTarget::kMetal,
+                                                         ShaderContainerType::kVertex, {});
+  CHECK(vertex == std::vector<std::string>{"-std=metal3.1", "-mios-version-min=17.0",
+                                           "-fmetal-math-mode=safe", "-ffp-contract=off",
+                                           "-fpreserve-invariance", "-x", "metal", "-D", "TITLE",
+                                           "-D", "VERTEX"});
+  const auto pixel = rexglue::cli::MakeCompileArguments(*layout, ShaderTarget::kMetal,
+                                                        ShaderContainerType::kPixel, {});
+  CHECK(Has(pixel, "PIXEL"));
+  CHECK_FALSE(Has(pixel, "VERTEX"));
+  CHECK_FALSE(Has(pixel, "-HV"));
+  CHECK_FALSE(Has(pixel, "main"));
+
+  layout->metal_compile.sdk = "iphonesimulator";
+  CHECK(Has(rexglue::cli::MakeCompileArguments(*layout, ShaderTarget::kMetal,
+                                               ShaderContainerType::kPixel, {}),
+            "-mios-simulator-version-min=17.0"));
+  // The arguments of the other targets do not change with the Metal table.
+  CHECK(rexglue::cli::MakeCompileArguments(*layout, ShaderTarget::kDXIL,
+                                           ShaderContainerType::kPixel, {}) ==
+        std::vector<std::string>{"-E", "main", "-T", "ps_6_0", "-HV", "2021"});
+}
+
+#ifdef __APPLE__
+
+REX_TEST_CASE("A build for Metal alone compiles a library for each shader without dxc",
+              "[rexglue][shadergen][metal]") {
+  auto tool = rexglue::cli::FindMetal("macosx");
+  if (!tool) {
+    SKIP(tool.error().message);
+  }
+  CHECK(Mentions(tool->version, "metal version"));
+  CHECK(
+      Mentions(tool->version, "(-fmetal-math-mode=safe -ffp-contract=off -fpreserve-invariance)"));
+  CHECK(tool->version.find('\n') == std::string::npos);
+  CHECK(fs::is_regular_file(tool->compiler));
+  CHECK(fs::is_regular_file(tool->linker));
+  CHECK(fs::is_directory(tool->sdk_path));
+
+  rex::test::TempFolder work;
+  rex::test::TempFolder includes;
+  rex::test::WriteText(includes.path / "title.h", "#define TITLE_RED 0.5\n");
+  rexglue::cli::BuildInput input;
+  input.targets = {ShaderTarget::kMetal};
+  input.work_directory = work.path;
+  input.include_directories = {includes.path};
+  // A folder with no dxc in it does not fail the build, since no target runs dxc.
+  input.dxc_directory = work.path / "absent";
+  const auto make = [](rex::u64 hash, const char* name, ShaderContainerType type,
+                       const std::string& text) {
+    rexglue::cli::BuildShader shader;
+    shader.hash = hash;
+    shader.name = name;
+    shader.type = type;
+    shader.text = text;
+    return shader;
+  };
+  const std::string pixel =
+      "#include <metal_stdlib>\n#include \"title.h\"\nusing namespace metal;\n"
+      "fragment float4 shaderMain(float4 position [[position]]) {\n"
+      "#ifdef REX_NO_ALPHA_TEST\n  return float4(TITLE_RED, 0.0, 0.0, 1.0);\n"
+      "#else\n  if (position.x < 4.0) { discard_fragment(); }\n"
+      "  return float4(TITLE_RED, 1.0, 0.0, 1.0);\n#endif\n}\n";
+  const std::string vertex =
+      "#include <metal_stdlib>\nusing namespace metal;\n"
+      "struct Output { float4 position [[position]]; };\n"
+      "vertex Output shaderMain(uint index [[vertex_id]]) {\n"
+      "  Output output; output.position = float4(float(index), 0.0, 0.0, 1.0); return output;\n}\n";
+  input.shaders.push_back(make(0x30, "0000000000000030", ShaderContainerType::kPixel, pixel));
+  input.shaders.push_back(make(0x20, "0000000000000020", ShaderContainerType::kPixel,
+                               "fragment float4 shaderMain() { bad1 }"));
+  input.shaders.push_back(make(0x10, "0000000000000010", ShaderContainerType::kVertex, vertex));
+  input.shaders[0].alpha_test_variants = true;
+
+  rexglue::cli::BuildOutput output;
+  auto status = rexglue::cli::CompileShaders(input, output);
+  INFO((status ? std::string() : status.error().message));
+  REQUIRE(status);
+  CHECK(output.dxc_version.empty());
+  CHECK(output.dxc_path.empty());
+  CHECK(output.metal_version == tool->version);
+  CHECK(output.metal_path == tool->compiler);
+
+  const auto is_library = [](const std::vector<rex::u8>& bytes) {
+    return bytes.size() > 4 && std::equal(bytes.begin(), bytes.begin() + 4, "MTLB");
+  };
+  REQUIRE(output.shaders.size() == 2);
+  CHECK(output.shaders[0].hash == 0x10);
+  CHECK(output.shaders[1].hash == 0x30);
+  CHECK(is_library(output.shaders[0].metal));
+  CHECK(output.shaders[0].metal_no_alpha_test.empty());
+  CHECK(is_library(output.shaders[1].metal));
+  CHECK(is_library(output.shaders[1].metal_no_alpha_test));
+  CHECK(output.shaders[1].metal != output.shaders[1].metal_no_alpha_test);
+  CHECK(output.shaders[0].dxil.empty());
+  CHECK(output.shaders[0].spirv.empty());
+
+  REQUIRE(output.failures.size() == 1);
+  CHECK(Mentions(output.failures[0], "0000000000000020 metal:"));
+  CHECK(Mentions(output.failures[0], "bad1"));
+
+  // The files of the compiler and of the work folder are not among the included files.
+  REQUIRE(output.includes.size() == 1);
+  CHECK(output.includes.begin()->filename() == "title.h");
+
+  // The same sources in another work folder give the same libraries.
+  rex::test::TempFolder other_work;
+  input.work_directory = other_work.path;
+  rexglue::cli::BuildOutput again;
+  REQUIRE(rexglue::cli::CompileShaders(input, again));
+  REQUIRE(again.shaders.size() == 2);
+  CHECK(again.shaders[0].metal == output.shaders[0].metal);
+  CHECK(again.shaders[1].metal == output.shaders[1].metal);
+  CHECK(again.shaders[1].metal_no_alpha_test == output.shaders[1].metal_no_alpha_test);
+}
+
+REX_TEST_CASE("The arguments of the compile.metal table reach the Metal compiler",
+              "[rexglue][shadergen][metal]") {
+  if (auto tool = rexglue::cli::FindMetal("macosx"); !tool) {
+    SKIP(tool.error().message);
+  }
+  rex::test::TempFolder work;
+  rexglue::cli::BuildInput input;
+  input.targets = {ShaderTarget::kMetal};
+  input.work_directory = work.path;
+  rexglue::cli::BuildShader shader;
+  shader.hash = 0x7;
+  shader.name = "0000000000000007";
+  shader.type = ShaderContainerType::kPixel;
+  shader.text =
+      "#include <metal_stdlib>\nusing namespace metal;\n"
+      "fragment float4 shaderMain() { return float4(TITLE_VALUE, STAGE_VALUE, 0.0, 1.0); }\n";
+  input.shaders.push_back(shader);
+
+  rexglue::cli::BuildOutput output;
+  REQUIRE(rexglue::cli::CompileShaders(input, output));
+  REQUIRE(output.failures.size() == 1);
+  CHECK(Mentions(output.failures[0], "TITLE_VALUE"));
+
+  input.layout.metal_compile.arguments = {"-D", "TITLE_VALUE=0.25"};
+  input.layout.metal_compile.pixel_arguments = {"-D", "STAGE_VALUE=0.5"};
+  input.layout.metal_compile.vertex_arguments = {"-D", "STAGE_VALUE=bad"};
+  REQUIRE(rexglue::cli::CompileShaders(input, output));
+  INFO((output.failures.empty() ? std::string() : output.failures[0]));
+  CHECK(output.failures.empty());
+  REQUIRE(output.shaders.size() == 1);
+  CHECK_FALSE(output.shaders[0].metal.empty());
+
+  // A standard the compiler does not know fails the shader with what the compiler printed.
+  input.layout.metal_compile.standard = "metal0.5";
+  REQUIRE(rexglue::cli::CompileShaders(input, output));
+  REQUIRE(output.failures.size() == 1);
+  CHECK(Mentions(output.failures[0], "0000000000000007 metal:"));
+  CHECK(Mentions(output.failures[0], "metal0.5"));
+}
+
+REX_TEST_CASE("A Metal library equals the one the compiler and metallib make through xcrun",
+              "[rexglue][shadergen][metal]") {
+  auto tool = rexglue::cli::FindMetal("macosx");
+  if (!tool) {
+    SKIP(tool.error().message);
+  }
+  rex::test::TempFolder work;
+  const fs::path source = work.path / "shader.metal";
+  rex::test::WriteText(source,
+                       "#include <metal_stdlib>\nusing namespace metal;\n"
+                       "fragment float4 shaderMain(float4 position [[position]]) {\n"
+                       "  return float4(position.x * 0.5, 0.25, 0.0, 1.0);\n}\n");
+  rexglue::cli::MetalRequest request;
+  request.source = source;
+  request.arguments = rexglue::cli::MakeCompileArguments(
+      rex::xenos::MakeReferenceLayout(), ShaderTarget::kMetal, ShaderContainerType::kPixel, {});
+  request.object = work.path / "direct.air";
+  request.library = work.path / "direct.metallib";
+  request.dependencies = work.path / "direct.d";
+  const rexglue::cli::MetalOutput direct =
+      rexglue::cli::RunMetal(*tool, request, std::chrono::minutes(5));
+  INFO(direct.diagnostics);
+  REQUIRE(direct.ok);
+
+  const auto run = [](std::vector<std::string> arguments) {
+    arguments.insert(arguments.begin(), {"-sdk", "macosx"});
+    const rexglue::cli::ProcessResult result =
+        rexglue::cli::RunProcess("/usr/bin/xcrun", arguments, std::chrono::minutes(5));
+    INFO(result.output);
+    REQUIRE(result.started);
+    REQUIRE(result.status == 0);
+  };
+  const std::string object = rex::codegen::PathToGenericUTF8(work.path / "xcrun.air");
+  const fs::path library = work.path / "xcrun.metallib";
+  std::vector<std::string> compile = {"metal"};
+  compile.insert(compile.end(), request.arguments.begin(), request.arguments.end());
+  compile.push_back(
+      std::format("-ffile-prefix-map={}=.", rex::codegen::PathToGenericUTF8(work.path)));
+  compile.insert(compile.end(), {"-c", rex::codegen::PathToGenericUTF8(source), "-o", object});
+  run(compile);
+  run({"metallib", object, "-o", rex::codegen::PathToGenericUTF8(library)});
+  const std::vector<rex::u8> through_xcrun = rex::test::ReadBytes(library);
+  REQUIRE_FALSE(through_xcrun.empty());
+  CHECK(direct.library == through_xcrun);
+}
+
+REX_TEST_CASE("A compile with the precompiled Metal types gives the library of one without",
+              "[rexglue][shadergen][metal]") {
+  auto tool = rexglue::cli::FindMetal("macosx");
+  if (!tool) {
+    SKIP(tool.error().message);
+  }
+  rex::test::TempFolder work;
+  rex::test::TempFolder includes;
+  rex::test::WriteText(includes.path / "title.h", "#define TITLE_RED 0.5\n");
+  const fs::path source = work.path / "shader.metal";
+  rex::test::WriteText(
+      source,
+      "#include <metal_stdlib>\n#include \"title.h\"\nusing namespace metal;\n"
+      "struct Heap { array<texture2d<float>, 4> views; array<texture3d<uint>, 4> bits; };\n"
+      "fragment float4 shaderMain(float4 position [[position]],\n"
+      "    const device Heap& heap [[buffer(1)]], sampler state [[sampler(0)]]) {\n"
+      "  float4 color = heap.views[1].sample(state, position.xy);\n"
+      "  uint4 stored = heap.bits[2].read(uint3(0, 1, 2), 0);\n"
+      "  return color * TITLE_RED + float4(stored);\n}\n");
+  const std::vector<std::string> arguments =
+      rexglue::cli::MakeCompileArguments(rex::xenos::MakeReferenceLayout(), ShaderTarget::kMetal,
+                                         ShaderContainerType::kPixel, {includes.path});
+  const fs::path precompiled = work.path / "types.pch";
+  REQUIRE(
+      rexglue::cli::PrecompileMetalTypes(*tool, arguments, precompiled, std::chrono::minutes(5)));
+  CHECK(fs::is_regular_file(precompiled));
+
+  const auto compile = [&](const char* name, const std::vector<std::string>& with,
+                           const fs::path& loaded) {
+    rexglue::cli::MetalRequest request;
+    request.source = source;
+    request.arguments = with;
+    request.object = work.path / (std::string(name) + ".air");
+    request.library = work.path / (std::string(name) + ".metallib");
+    request.dependencies = work.path / (std::string(name) + ".d");
+    request.precompiled = loaded;
+    return rexglue::cli::RunMetal(*tool, request, std::chrono::minutes(5));
+  };
+  const rexglue::cli::MetalOutput plain = compile("plain", arguments, {});
+  INFO(plain.diagnostics);
+  REQUIRE(plain.ok);
+  const rexglue::cli::MetalOutput loaded = compile("loaded", arguments, precompiled);
+  INFO(loaded.diagnostics);
+  REQUIRE(loaded.ok);
+  CHECK(loaded.library == plain.library);
+  // The header of the precompiled file is not among the included files.
+  REQUIRE(loaded.includes.size() == 1);
+  CHECK(loaded.includes[0].filename() == "title.h");
+  CHECK(loaded.includes == plain.includes);
+
+  // A file made for other arguments is not loaded, and the shader compiles without it.
+  std::vector<std::string> defined = arguments;
+  defined.insert(defined.end(), {"-D", "TITLE_OTHER=1"});
+  const rexglue::cli::MetalOutput other = compile("other", defined, precompiled);
+  INFO(other.diagnostics);
+  REQUIRE(other.ok);
+  CHECK(other.library == plain.library);
+
+  // Arguments the compiler refuses give no file.
+  std::vector<std::string> refused = arguments;
+  refused.push_back("-std=metal0.5");
+  CHECK_FALSE(rexglue::cli::PrecompileMetalTypes(*tool, refused, work.path / "refused.pch",
+                                                 std::chrono::minutes(5)));
+}
+
+#endif  // __APPLE__
 
 REX_TEST_CASE("The dependency file lists the files after the target", "[rexglue][shadergen]") {
   const auto files = rexglue::cli::ParseDependencies(

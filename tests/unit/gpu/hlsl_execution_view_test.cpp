@@ -154,7 +154,7 @@ void CheckRecords(const ConsoleRecords& records, std::span<const Bits4> results)
 }  // namespace
 
 REX_TEST_CASE("T-ENDIAN a translated fetch reads each texel size in each endian mode",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   const ConsoleRecords records = rex::test::ReadConsoleRecords("T-ENDIAN.txt");
   REQUIRE(records.columns == "format,endian,texel_x,texel_y,x,y,z,w");
   constexpr u32 kRowAlignment = 256;
@@ -188,7 +188,7 @@ REX_TEST_CASE("T-ENDIAN a translated fetch reads each texel size in each endian 
 REX_TEST_CASE(
     "T-TAIL2X1 and T-TAILBASE a translated fetch reads the packed mip levels of tiled and linear "
     "textures",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   const ConsoleRecords records = rex::test::ReadConsoleRecords("T-TAIL2X1.txt");
   REQUIRE(records.columns == "bytes,tiled,width,height,level,texel_x,texel_y,x,y,z,w");
   constexpr u32 kFirstBaseValue = 8388608;
@@ -222,7 +222,7 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE("A translated fetch reads every second row of a linear interlaced texture",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   // Each byte holds the number of its row of 256 bytes.
   constexpr u32 kSize = 8;
   constexpr u32 kRowBytes = 256;
@@ -252,7 +252,7 @@ REX_TEST_CASE("A translated fetch reads every second row of a linear interlaced 
 }
 
 REX_TEST_CASE("A translated fetch reads each block of a mip chain that is no power of two",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   // Every block holds one alpha, which is the number of the block.
   constexpr u32 kBlockBytes = 8;
   constexpr u32 kBlockBytesLog2 = 3;

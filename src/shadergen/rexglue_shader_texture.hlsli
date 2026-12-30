@@ -8,6 +8,7 @@
 // fetch constant slot, getWeights and getCompTexLOD return 0 when the fetch constant holds another
 // data dimension than the instruction reads. A cube fetch takes the face in z.
 
+#ifndef __METAL_VERSION__
 Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
 Texture3D<float4> g_Texture3DDescriptorHeap[] : register(t0, space1);
 TextureCube<float4> g_TextureCubeDescriptorHeap[] : register(t0, space2);
@@ -16,6 +17,7 @@ SamplerState g_SamplerDescriptorHeap[] : register(s0, space3);
 [[vk::binding(1, 1)]]
 #endif
 Texture2DArray<float4> g_Texture2DArrayDescriptorHeap[] : register(t0, space4);
+#endif
 
 // The normalized coordinate of one axis with the offset of the instruction, in halves of a texel.
 float rexHostNormalized(float coordinate, float size, bool isUnnormalized, uint offset, uint clampMode)
@@ -121,7 +123,7 @@ float4 rexHostResult(float4 value, rexTextureFetch fetch)
 {
     int exponentBias = rexGetTextureExponentBias(fetch);
     // The high bit of a sign field is set for the unsigned biased and the gamma mode.
-    [branch] if ((fetch.words[0] & 0x2A8u) != 0u || exponentBias != 0)
+    REX_BRANCH if ((fetch.words[0] & 0x2A8u) != 0u || exponentBias != 0)
     {
         value.x = rexHostComponent(value.x, fetch, 0u, exponentBias);
         value.y = rexHostComponent(value.y, fetch, 1u, exponentBias);
@@ -170,7 +172,7 @@ float4 tfetch1DFetchConstant(uint textureIndex, uint samplerIndex, rexTextureFet
     float size = (float)rexGetTextureSize(fetch).x;
     uint clampMode = rexGetTextureClampMode(fetch, 0u);
     float u = rexHostAxis(texCoord, size, isUnnormalized, offset, clampMode);
-    [branch] if ((clampMode & 4u) != 0u)
+    REX_BRANCH if ((clampMode & 4u) != 0u)
     {
         u = rexHostHalfwayClamp(u, size, clampMode);
     }
@@ -191,7 +193,7 @@ float4 tfetch2DFetchConstant(uint textureIndex, uint samplerIndex, rexTextureFet
     float2 uv;
     uv.x = rexHostAxis(texCoord.x, size.x, isUnnormalized, offset.x, clampMode.x);
     uv.y = rexHostAxis(texCoord.y, size.y, isUnnormalized, offset.y, clampMode.y);
-    [branch] if (((clampMode.x | clampMode.y) & 4u) != 0u)
+    REX_BRANCH if (((clampMode.x | clampMode.y) & 4u) != 0u)
     {
         uv.x = rexHostHalfwayClamp(uv.x, size.x, clampMode.x);
         uv.y = rexHostHalfwayClamp(uv.y, size.y, clampMode.y);
@@ -212,7 +214,7 @@ float4 tfetch3DFetchConstant(uint textureIndex, uint samplerIndex, rexTextureFet
     float2 uv;
     uv.x = rexHostAxis(texCoord.x, size.x, isUnnormalized, offset.x, clampMode.x);
     uv.y = rexHostAxis(texCoord.y, size.y, isUnnormalized, offset.y, clampMode.y);
-    [branch] if (((clampMode.x | clampMode.y) & 4u) != 0u)
+    REX_BRANCH if (((clampMode.x | clampMode.y) & 4u) != 0u)
     {
         uv.x = rexHostHalfwayClamp(uv.x, size.x, clampMode.x);
         uv.y = rexHostHalfwayClamp(uv.y, size.y, clampMode.y);
@@ -229,7 +231,7 @@ float4 tfetch3DFetchConstant(uint textureIndex, uint samplerIndex, rexTextureFet
     if (dimension == 2u)
     {
         float w = rexHostAxis(texCoord.z, size.z, isUnnormalized, offset.z, clampMode.z);
-        [branch] if ((clampMode.z & 4u) != 0u)
+        REX_BRANCH if ((clampMode.z & 4u) != 0u)
         {
             w = rexHostHalfwayClamp(w, size.z, clampMode.z);
         }
@@ -316,7 +318,7 @@ float4 tfetchCubeFetchConstant(uint textureIndex, uint samplerIndex, rexTextureF
     float2 margin = float2(rexHostFetchCoordinate(0.0, size.x), rexHostFetchCoordinate(0.0, size.y));
     uv = clamp(uv, margin, 1.0 - margin);
     // The clamp modes apply to what the filter takes past an edge of the face.
-    [branch] if (((clampMode.x | clampMode.y) & 4u) != 0u)
+    REX_BRANCH if (((clampMode.x | clampMode.y) & 4u) != 0u)
     {
         uv.x = rexHostHalfwayClamp(uv.x, size.x, clampMode.x);
         uv.y = rexHostHalfwayClamp(uv.y, size.y, clampMode.y);
@@ -509,7 +511,7 @@ float4 tfetchCubeGrad(uint textureIndex, uint samplerIndex, float3 texCoord, rex
 
 float4 tfetch3D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float3 texCoord)
 {
-    [branch] if (rexGetTextureDimension(fetch) == 1u)
+    REX_BRANCH if (rexGetTextureDimension(fetch) == 1u)
     {
         return g_Texture2DArrayDescriptorHeap[textureIndex].Sample(g_SamplerDescriptorHeap[samplerIndex], rexGetHostLayerCoordinate(fetch, texCoord));
     }
@@ -518,7 +520,7 @@ float4 tfetch3D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, flo
 
 float4 tfetch3DBias(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float3 texCoord, float bias)
 {
-    [branch] if (rexGetTextureDimension(fetch) == 1u)
+    REX_BRANCH if (rexGetTextureDimension(fetch) == 1u)
     {
         return g_Texture2DArrayDescriptorHeap[textureIndex].SampleBias(g_SamplerDescriptorHeap[samplerIndex], rexGetHostLayerCoordinate(fetch, texCoord), bias);
     }
@@ -527,7 +529,7 @@ float4 tfetch3DBias(uint textureIndex, uint samplerIndex, rexTextureFetch fetch,
 
 float4 tfetch3DLevel(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float3 texCoord, float level)
 {
-    [branch] if (rexGetTextureDimension(fetch) == 1u)
+    REX_BRANCH if (rexGetTextureDimension(fetch) == 1u)
     {
         return g_Texture2DArrayDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], rexGetHostLayerCoordinate(fetch, texCoord), level);
     }
@@ -536,7 +538,7 @@ float4 tfetch3DLevel(uint textureIndex, uint samplerIndex, rexTextureFetch fetch
 
 float4 tfetch3DGrad(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float3 texCoord, rexGradients gradients)
 {
-    [branch] if (rexGetTextureDimension(fetch) == 1u)
+    REX_BRANCH if (rexGetTextureDimension(fetch) == 1u)
     {
         return g_Texture2DArrayDescriptorHeap[textureIndex].SampleGrad(g_SamplerDescriptorHeap[samplerIndex], rexGetHostLayerCoordinate(fetch, texCoord), asfloat(gradients.horizontal.xy), asfloat(gradients.vertical.xy));
     }
