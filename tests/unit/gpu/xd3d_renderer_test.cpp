@@ -2024,6 +2024,8 @@ class SamplerReader {
     rex::u32 index = 0;  // 0 is the fixed linear sampler, which replaces a refused one.
   };
 
+  static constexpr rex::u32 kSlot = 3;
+
   explicit SamplerReader(OverrideDrawRenderDevice& device) : device_(device) {
     constexpr rex::u32 kTextureType = 3;
     const rex::u32 texture = device.GetTextureManager().CreateTexture(kWidth, kHeight, 1, kLevels,
@@ -2063,7 +2065,6 @@ class SamplerReader {
   }
 
  private:
-  static constexpr rex::u32 kSlot = 3;
   static constexpr rex::u32 kLevels = 3;
 
   OverrideDrawRenderDevice& device_;
@@ -3940,6 +3941,41 @@ REX_TEST_CASE("the anisotropy setting applies to each XD3D texture with linear f
       CHECK(draw(TextureFilter::kLinear, TextureFilter::kPoint).max_anisotropy == 1);
     }
   }
+}
+
+REX_TEST_CASE("each XD3D sampler state keeps its own host sampler", "[gpu]") {
+  using rex::xenos::AnisoFilter;
+  using rex::xenos::TextureFilter;
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SamplerReader samplers(device);
+  // More states than the renderer keeps for a lookup without the key of the host sampler.
+  constexpr rex::i32 kStates = 200;
+  const auto draw = [&](rex::i32 state) {
+    auto& words = device.GetConstants()->texture_fetch[SamplerReader::kSlot];
+    rex::xenos::TextureFetch fetch{};
+    fetch.dword_4 = words[4];
+    fetch.lod_bias = state - kStates / 2;
+    words[4] = fetch.dword_4;
+    return samplers
+        .Draw(TextureFilter::kLinear, TextureFilter::kLinear, TextureFilter::kPoint,
+              AnisoFilter::kDisabled)
+        .index;
+  };
+  std::vector<rex::u32> indices;
+  for (rex::i32 state = 0; state < kStates; ++state) {
+    indices.push_back(draw(state));
+  }
+  for (rex::i32 state = 0; state < kStates; ++state) {
+    INFO(state);
+    CHECK(draw(state) == indices[static_cast<size_t>(state)]);
+  }
+  std::ranges::sort(indices);
+  CHECK(indices.front() != 0);
+  CHECK(std::ranges::adjacent_find(indices) == indices.end());
 }
 
 REX_TEST_CASE("an XD3D sampler override applies to a slot whose shader reads the fetch constant",

@@ -66,6 +66,14 @@ struct TitleLoad {
   std::atomic<bool> ready{false};     // the thread no longer reads the memory of the title
 };
 
+constexpr u32 kRecentSamplerBits = 7;
+
+struct RecentSampler {
+  // No sampler state has the clamp mode that the initial key holds.
+  std::array<u64, 3> key{~u64{0}};
+  u32 slot = 0;
+};
+
 struct TextureManagerData {
   struct PooledTexture {
     std::unique_ptr<HostTexture> texture;
@@ -78,6 +86,8 @@ struct TextureManagerData {
   u64 last_write_serial = 0;
   std::unordered_map<u64, u32> sampler_slots;
   std::vector<NRIPtr<nri::Descriptor>> samplers;
+  // The slots of sampler_slots by the whole sampler state.
+  std::array<RecentSampler, 1u << kRecentSamplerBits> recent_samplers{};
   rex::log::OncePerKey<64> unsupported_formats;
   // The textures of title headers by the memory and the layout of their texels.
   std::unordered_multimap<std::array<u32, 6>, HostTexture*, TexelLayoutHash> textures_by_layout;
@@ -1927,6 +1937,23 @@ u32 TextureManager::Impl::GetPassTextureSlot(HostTexture& texture, TextureDimens
 }
 
 u32 TextureManager::Impl::GetSamplerSlot(const SamplerState& sampler) const {
+  const auto pair_words = [](u32 low, u32 high) { return u64{low} | (u64{high} << 32); };
+  const std::array<u64, 3> state{
+      u64{static_cast<u8>(sampler.clamp_x)} | (u64{static_cast<u8>(sampler.clamp_y)} << 8) |
+          (u64{static_cast<u8>(sampler.clamp_z)} << 16) |
+          (u64{static_cast<u8>(sampler.mag_filter)} << 24) |
+          (u64{static_cast<u8>(sampler.min_filter)} << 32) |
+          (u64{static_cast<u8>(sampler.mip_filter)} << 40) |
+          (u64{static_cast<u8>(sampler.border_color)} << 48) |
+          (u64{sampler.force_border_alpha} << 56),
+      pair_words(sampler.max_anisotropy, std::bit_cast<u32>(sampler.lod_bias)),
+      pair_words(std::bit_cast<u32>(sampler.min_lod), std::bit_cast<u32>(sampler.max_lod))};
+  constexpr u64 kMix = 0x9E3779B97F4A7C15;
+  const u64 mixed = (((state[0] * kMix) ^ state[1]) * kMix ^ state[2]) * kMix;
+  RecentSampler& recent = textures->recent_samplers[mixed >> (64 - kRecentSamplerBits)];
+  if (recent.key == state) {
+    return recent.slot;
+  }
   auto& render = owner.GetRenderDevice().GetImpl();
   const auto address_mode = [](xenos::ClampMode mode) {
     switch (mode) {
@@ -1991,6 +2018,7 @@ u32 TextureManager::Impl::GetSamplerSlot(const SamplerState& sampler) const {
   const u64 key = XXH3_64bits(key_words.data(), sizeof(key_words));
   if (const auto found = textures->sampler_slots.find(key);
       found != textures->sampler_slots.end()) {
+    recent = {state, found->second};
     return found->second;
   }
   NRIPtr<nri::Descriptor> object = render.host.CreateSampler(desc);
@@ -2001,6 +2029,7 @@ u32 TextureManager::Impl::GetSamplerSlot(const SamplerState& sampler) const {
   }
   textures->samplers.push_back(std::move(object));
   textures->sampler_slots.emplace(key, slot);
+  recent = {state, slot};
   return slot;
 }
 
