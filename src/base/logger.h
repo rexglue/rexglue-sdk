@@ -63,7 +63,7 @@ struct Logger::State {
   void Write(const log::Message& message) const;
 
   /** Keeps a message and hands it to every sink. */
-  void Dispatch(const spdlog::details::log_msg& message, u64 message_sequence);
+  void Dispatch(const spdlog::details::log_msg& message);
 
   /** Flushes every sink. Called by the engine, also from the periodic flusher. */
   void FlushSinks();
@@ -164,7 +164,7 @@ struct Logger::State {
   u64 discarded = 0;
   log::Level flush_level = log::Level::kWarn;
 
-  std::atomic<u64> sequence = 0;
+  u64 sequence = 0;  // under sinks_mutex
   std::chrono::system_clock::time_point start_time;
   std::optional<SinkInputs> applied_sinks;
   ScopeGuard settled_watch;

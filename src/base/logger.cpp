@@ -40,7 +40,6 @@ class DetailAccess {
 namespace {
 
 thread_local u32 t_sinks_depth = 0;
-thread_local u64 t_sequence = 0;
 
 struct InSinks {
   InSinks() { ++t_sinks_depth; }
@@ -257,14 +256,11 @@ class SinkLogger final : public spdlog::logger {
  public:
   explicit SinkLogger(Logger::State& state) : spdlog::logger("rex"), state_(state) {}
 
-  void Emit(const Message& message) {
-    t_sequence = message.sequence;
-    log_it_(ToLogMessage(message), true, false);
-  }
+  void Emit(const Message& message) { log_it_(ToLogMessage(message), true, false); }
 
  protected:
   void sink_it_(const spdlog::details::log_msg& message) override {
-    state_.Dispatch(message, t_sequence);
+    state_.Dispatch(message);
     if (should_flush_(message)) {
       flush_();
     }
@@ -309,8 +305,7 @@ void Write(const LogCategory& category, Level level, std::string_view text) {
 #endif
   Logger::State& logger = GetLoggerInstance();
   logger.Write(Message{level, category.GetName(), text, std::chrono::system_clock::now(),
-                       platform::GetCallerSystemThreadID(),
-                       logger.sequence.fetch_add(1, std::memory_order_relaxed) + 1});
+                       platform::GetCallerSystemThreadID()});
 }
 
 void WriteArgs(const LogCategory& category, Level level, std::string_view fmt,
@@ -628,11 +623,11 @@ void Logger::State::Replay(spdlog::sinks::sink& sink, bool notice) {
   }
 }
 
-void Logger::State::Dispatch(const spdlog::details::log_msg& message, u64 message_sequence) {
+void Logger::State::Dispatch(const spdlog::details::log_msg& message) {
   std::lock_guard lock(sinks_mutex);
   const log::InSinks in_sinks;
-  Keep(log::ToMessage(message, message_sequence));
-  dispatch_sequence = message_sequence;
+  dispatch_sequence = ++sequence;
+  Keep(log::ToMessage(message, dispatch_sequence));
   for (const auto& sink : sinks) {
     log::SafeLog(*sink, message);
   }
@@ -659,19 +654,15 @@ bool Logger::State::LockSinks(std::unique_lock<std::mutex>& lock,
 
 bool Logger::State::TryWrite(const log::LogCategory& category, log::Level severity,
                              std::string_view text, std::chrono::milliseconds timeout) {
-  const log::Message message{severity,
-                             category.GetName(),
-                             text,
-                             std::chrono::system_clock::now(),
-                             platform::GetCallerSystemThreadID(),
-                             sequence.fetch_add(1, std::memory_order_relaxed) + 1};
+  const log::Message message{severity, category.GetName(), text, std::chrono::system_clock::now(),
+                             platform::GetCallerSystemThreadID()};
   std::unique_lock lock(sinks_mutex, std::defer_lock);
   if (!LockSinks(lock, timeout)) {
     return false;
   }
   const log::InSinks in_sinks;
   const spdlog::details::log_msg line = log::ToLogMessage(message);
-  dispatch_sequence = message.sequence;
+  dispatch_sequence = ++sequence;
   for (const auto& sink : sinks) {
     log::SafeLog(*sink, line);
   }
