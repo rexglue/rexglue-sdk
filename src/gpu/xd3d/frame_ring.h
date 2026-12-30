@@ -43,7 +43,15 @@ class FrameRing : public NonCopyable {
   FrameRing() = default;
   ~FrameRing();
 
-  [[nodiscard]] Result<void> Create(HostDevice& device);
+  // With a command thread, another thread makes the NRI calls of the lists and submits them.
+  [[nodiscard]] Result<void> Create(HostDevice& device, bool command_thread = false);
+  // Ends the command thread after its published records.
+  void StopThread();
+  // Ends the command thread and leaks its stream, to which a stopped thread of the title can still
+  // write.
+  void AbandonThread();
+  // Any thread. Waits for the submit of the value. False when the queue did not take the list.
+  bool WaitForSubmit(u64 value) const;
   // Only after WaitIdle. A lost device leaks its objects.
   void Destroy();
 
@@ -100,12 +108,17 @@ class FrameRing : public NonCopyable {
   };
 
   [[nodiscard]] bool CreateChunk(UploadChunk& chunk, u64 size);
-  void WaitForValue(u64 value);
+  // False when the command thread can still use the objects of the value.
+  bool WaitForValue(u64 value);
   void Free(DeferredResources& deferred);
+  static void Leak(DeferredResources& deferred);
 
   HostDevice* device_ = nullptr;
   NRIPtr<nri::Fence> fence_;
   NRIPtr<nri::Buffer> zero_buffer_;
+  // Before the frames, whose lists write to it.
+  std::unique_ptr<CommandStream> stream_;
+  bool keep_stream_ = false;
   std::array<Frame, kFrameCount> frames_;
   u32 frame_index_ = 0;
   CommandList* open_ = nullptr;

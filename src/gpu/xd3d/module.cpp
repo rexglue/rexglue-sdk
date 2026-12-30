@@ -148,7 +148,7 @@ Result<void> XD3DGraphicsDriver::Init(IInterfaceFactory& factory) {
   REX_TRY_VOID(impl.host.Create(
       api, d3d12 ? d3d12_settings_.adapter.Get() : vulkan_settings_.device.Get(),
       d3d12 ? d3d12_settings_.debug.Get() : vulkan_settings_.validation.Get(), nullptr));
-  Result<void> frames = impl.frames.Create(impl.host);
+  Result<void> frames = impl.frames.Create(impl.host, true);
   if (!frames) {
     impl.frames.Destroy();
     impl.host.Destroy();
@@ -161,17 +161,24 @@ void XD3DGraphicsDriver::Shutdown() {
     return;
   }
   RenderDevice::Impl& impl = device_->GetImpl();
+  if (!impl.abandoned) {
+    // A command thread that hangs in the driver makes the device lost here.
+    impl.frames.WaitIdle();
+  }
   if (impl.host.IsLost() || impl.abandoned) {
     // No wait ends on a lost device, and a stopped thread can hold the objects.
     if (!impl.abandoned) {
       device_->GetShaderManager().GetImpl().StopPipelineThreads();
+      impl.frames.StopThread();
+    } else {
+      impl.frames.AbandonThread();
     }
     Abandon(own_device_);
     device_ = nullptr;
     return;
   }
   if (impl.host.IsCreated()) {
-    impl.frames.WaitIdle();
+    impl.frames.StopThread();
     device_->GetShaderManager().GetImpl().SavePipelines();
     device_->GetShaderManager().GetImpl().StopPipelineThreads();
     device_->GetPresentManager().GetImpl().Shutdown();

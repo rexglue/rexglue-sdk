@@ -182,6 +182,8 @@ struct PresentImage {
   bool title_paced = false;
   GammaRamp ramp = IdentityRamp();
   u64 ramp_version = 0;
+  // The submit of the title ring that filled the image.
+  u64 submit_value = 0;
 };
 
 struct SwapChainImage {
@@ -889,7 +891,8 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
         }
       }
       PresentImage* filled = std::exchange(manager_data.filled, nullptr);
-      const bool published = impl.SubmitList() != 0 && manager_data.frame_copied;
+      const u64 submit_value = impl.SubmitList();
+      const bool published = submit_value != 0 && manager_data.frame_copied;
       {
         std::lock_guard images(manager_data.image_mutex);
         if (manager_data.ramp_changed || uses_pwl_ramp != manager_data.uses_pwl_ramp) {
@@ -909,6 +912,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
             filled->frame_number = ++manager_data.publish_count;
             filled->ramp = manager_data.ramp;
             filled->ramp_version = manager_data.ramp_version;
+            filled->submit_value = submit_value;
             if (std::exchange(manager_data.queue_full, false)) {
               manager_data.KeepNewestReadyImage();
             }
@@ -1292,6 +1296,7 @@ bool PresentManager::Impl::BeginPresent() const {
   f32 aspect = 0.0f;
   GammaRamp ramp;
   u64 ramp_version = 0;
+  u64 submit_value = 0;
   {
     std::lock_guard images(manager_data.image_mutex);
     if (new_chain || !manager_data.takes_images ||
@@ -1323,10 +1328,22 @@ bool PresentManager::Impl::BeginPresent() const {
       aspect = shown->aspect;
       ramp = shown->ramp;
       ramp_version = shown->ramp_version;
+      submit_value = shown->submit_value;
     }
   }
-  began = true;
   manager_data.image_taken.notify_all();
+  // After the notify, for which the render thread can wait.
+  if (!impl.frames.WaitForSubmit(submit_value)) {
+    // The list that filled the image never ran. The device is lost.
+    std::lock_guard images(manager_data.image_mutex);
+    for (PresentImage& taken : manager_data.images) {
+      if (taken.use == PresentImageState::kPresenting) {
+        taken.use = PresentImageState::kFree;
+      }
+    }
+    return false;
+  }
+  began = true;
 
   const bool ramp_ready = image != nullptr && manager_data.UploadRamp(*list, ramp, ramp_version);
   const nri::Pipeline* pipeline = ramp_ready ? manager_data.GetPipeline() : nullptr;

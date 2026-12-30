@@ -12,11 +12,17 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <vector>
 
+#include <rex/platform/thread.h>
 #include <rex/types.h>
 #include <rex/utility.h>
 
@@ -64,7 +70,10 @@ struct Attachment {
 };
 
 enum class CommandType : u16 {
+  kPadding,
+  kList,
   kEndList,
+  kSubmit,
   kPipelineLayout,
   kDescriptorSet,
   kRootDescriptor,
@@ -106,10 +115,95 @@ static_assert(sizeof(CommandHeader) == 8);
 // Runs on the thread that calls NRI.
 using NativeQueryBegin = void (*)(const void* context, nri::CommandBuffer& buffer, u32 index);
 
-// Not thread safe. Each command is a record that is turned into its NRI call.
+// A ring of command records and the thread that turns them into NRI calls. One thread writes at a
+// time, and only that thread publishes records and wakes the other thread. After a stop, the writer
+// never sleeps and its records are dropped.
+class CommandStream : public NonCopyable {
+ public:
+  static constexpr u64 kRingBytes = u64{512} * 1024;
+
+  // The size is a power of two, and no record is larger.
+  explicit CommandStream(u64 ring_bytes = kRingBytes);
+  ~CommandStream();
+
+  [[nodiscard]] bool Start(HostDevice& device);
+  // One caller at a time. Runs the published records and ends the thread. When the thread does not
+  // end in time, the device counts as lost, and the stream must not be destroyed.
+  void Stop();
+  // Any thread. True when the thread did not end.
+  bool IsStuck() const { return stuck_.load(std::memory_order_acquire); }
+
+  // Writer. Memory for one record of size bytes, a multiple of 8.
+  std::byte* Reserve(u32 size) {
+    if (position_ + size > limit_) [[unlikely]] {
+      return MakeRoom(size);
+    }
+    std::byte* const memory = ring_ + (position_ & mask_);
+    position_ += size;
+    return memory;
+  }
+  // Writer.
+  void Submit(nri::Queue& queue, nri::Fence& fence, nri::CommandBuffer& buffer, u64 value);
+  // Writer, once per frame.
+  void PlotFrame();
+
+  // From the thread that submitted the list of the value, or skipped it.
+  void SetSubmitted(u64 value, bool succeeded);
+  // Any thread.
+  bool IsSubmitted(u64 value) const { return submitted_.load(std::memory_order_acquire) >= value; }
+  // Any thread, after IsSubmitted. True when the queue took the list of the value.
+  bool IsSuccessful(u64 value) const { return succeeded_.load(std::memory_order_acquire) >= value; }
+  // Any thread. False when the thread ended or the limit passed before the submit.
+  bool WaitForSubmit(u64 value, std::chrono::milliseconds limit = std::chrono::milliseconds::max());
+
+ private:
+  std::byte* MakeRoom(u32 size);
+  // False after a stop.
+  bool WaitForRoom(u64 bytes);
+  std::byte* Drop(u32 size);
+  void Wake();
+  void Run();
+  void Release(u64 read);
+  void RunSubmit(nri::Queue& queue, nri::Fence& fence, nri::CommandBuffer& buffer, u64 value);
+
+  const u64 ring_bytes_;
+  const u64 mask_;
+  const u64 publish_bytes_;
+  const u64 wake_bytes_;
+  HostDevice* device_ = nullptr;
+  std::unique_ptr<u64[]> memory_;
+  std::byte* ring_ = nullptr;
+  std::unique_ptr<rex::platform::Thread> thread_;
+
+  // Writer only.
+  alignas(64) u64 position_ = 0;
+  u64 limit_ = 0;
+  u64 read_cache_ = 0;
+  u64 published_position_ = 0;
+  u32 wakes_ = 0;
+  u32 full_waits_ = 0;
+  std::vector<u64> dropped_;
+
+  alignas(64) std::atomic<u64> published_{0};
+  alignas(64) std::atomic<u64> read_{0};
+  alignas(64) std::atomic<u32> worker_waiting_{0};
+  std::atomic<u32> writer_waiting_{0};
+  std::atomic<bool> stop_{false};
+  std::atomic<bool> stuck_{false};
+
+  std::mutex submit_mutex_;
+  std::condition_variable submit_done_;
+  bool ended_ = false;  // under submit_mutex_
+  std::atomic<u64> submitted_{0};
+  std::atomic<u64> succeeded_{0};
+  std::atomic<u32> submit_waits_{0};
+};
+
+// Not thread safe. Calls NRI, or writes to a stream when it has one.
 class CommandList : public NonCopyable {
  public:
-  [[nodiscard]] bool Init(HostDevice& device, nri::Buffer& zero_buffer);
+  [[nodiscard]] bool Init(HostDevice& device, nri::Buffer& zero_buffer,
+                          CommandStream* stream = nullptr);
 
   [[nodiscard]] bool Begin(const nri::DescriptorPool& pool);
   [[nodiscard]] bool End();
@@ -211,6 +305,8 @@ class CommandList : public NonCopyable {
   NRIPtr<nri::CommandAllocator> allocator_;
   NRIPtr<nri::CommandBuffer> buffer_;
   nri::Buffer* zero_buffer_ = nullptr;
+  CommandStream* stream_ = nullptr;
+  // The record of a list without a stream.
   std::vector<u64> record_;
   bool vulkan_ = false;
   u64 transition_count_ = 0;

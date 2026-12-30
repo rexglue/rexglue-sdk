@@ -12,9 +12,11 @@
 #include "gpu/xd3d/frame_ring.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <utility>
 
+#include <rex/assert.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
 #include <rex/platform/perf.h>
@@ -28,6 +30,8 @@ namespace {
 constexpr u64 kUploadChunkSize = u64{16} * 1024 * 1024;
 constexpr u64 kZeroBufferSize = 4096;
 constexpr u64 kConstantViewSize = 256;
+// A command thread that submits nothing for this long hangs in the driver.
+constexpr std::chrono::seconds kSubmitTimeout{5};
 
 }  // namespace
 
@@ -35,10 +39,11 @@ FrameRing::~FrameRing() {
   Destroy();
 }
 
-Result<void> FrameRing::Create(HostDevice& device) {
+Result<void> FrameRing::Create(HostDevice& device, bool command_thread) {
   device_ = &device;
   submitted_value_ = 0;
   frame_index_ = 0;
+  keep_stream_ = false;
   const NRIFunctions& nri = GetNRI();
 
   zero_buffer_ = device.CreateBuffer({.size = kZeroBufferSize,
@@ -61,6 +66,12 @@ Result<void> FrameRing::Create(HostDevice& device) {
   if (fence_ == nullptr) {
     return Err(ErrorCategory::kRuntime, "creating the frame fence failed");
   }
+  if (command_thread) {
+    stream_ = std::make_unique<CommandStream>();
+    if (!stream_->Start(device)) {
+      return Err(ErrorCategory::kRuntime, "creating the command thread failed");
+    }
+  }
   return Ok();
 }
 
@@ -68,6 +79,7 @@ void FrameRing::Destroy() {
   if (device_ == nullptr) {
     return;
   }
+  StopThread();
   if (device_->IsLost()) {
     for (Frame& frame : frames_) {
       for (auto& list : frame.lists) {
@@ -77,15 +89,7 @@ void FrameRing::Destroy() {
         Abandon(chunk.view);
         Abandon(chunk.buffer);
       }
-      for (auto& view : frame.deferred.views) {
-        Abandon(view);
-      }
-      for (auto& texture : frame.deferred.textures) {
-        Abandon(texture);
-      }
-      for (auto& buffer : frame.deferred.buffers) {
-        Abandon(buffer);
-      }
+      Leak(frame.deferred);
     }
     Abandon(fence_);
     Abandon(zero_buffer_);
@@ -93,10 +97,29 @@ void FrameRing::Destroy() {
     DestroyCompleted();
   }
   frames_ = {};
+  if (stream_ != nullptr && (keep_stream_ || stream_->IsStuck())) {
+    Abandon(stream_);
+  }
+  stream_.reset();
   open_ = nullptr;
   fence_.reset();
   zero_buffer_.reset();
   device_ = nullptr;
+}
+
+void FrameRing::StopThread() {
+  if (stream_ != nullptr) {
+    stream_->Stop();
+  }
+}
+
+void FrameRing::AbandonThread() {
+  StopThread();
+  keep_stream_ = true;
+}
+
+bool FrameRing::WaitForSubmit(u64 value) const {
+  return stream_ == nullptr || (stream_->WaitForSubmit(value) && stream_->IsSuccessful(value));
 }
 
 CommandList* FrameRing::GetList() {
@@ -112,7 +135,7 @@ CommandList* FrameRing::GetList() {
   Frame& frame = frames_[frame_index_];
   if (frame.used == frame.lists.size()) {
     auto list = std::make_unique<CommandList>();
-    if (!list->Init(*device_, *zero_buffer_)) {
+    if (!list->Init(*device_, *zero_buffer_, stream_.get())) {
       REXGPU_ERROR("Creating a command list failed");
       return nullptr;
     }
@@ -136,7 +159,20 @@ u64 FrameRing::Submit(const nri::FenceSubmitDesc* wait, const nri::FenceSubmitDe
   }
   REX_PROFILE_SCOPE("FrameRing::Submit");
   CommandList* list = std::exchange(open_, nullptr);
-  if (device_->IsLost()) {
+  const bool lost = device_->IsLost();
+  if (stream_ != nullptr) {
+    REX_ASSERT(wait == nullptr && signal == nullptr);
+    // No End on a lost device, on which an attachment can point into a destroyed texture. The
+    // submit is queued all the same, and its value covers the records of the list.
+    if (!lost) {
+      [[maybe_unused]] const bool queued = list->End();
+    }
+    const u64 value = ++submitted_value_;
+    frames_[frame_index_].value = value;
+    stream_->Submit(device_->GetQueue(), *fence_, *list->Buffer(), value);
+    return lost ? 0 : value;
+  }
+  if (lost) {
     return 0;
   }
   if (!list->End()) {
@@ -177,24 +213,35 @@ void FrameRing::AdvanceFrame() {
   Submit();
   const u32 next = (frame_index_ + 1) % kFrameCount;
   Frame& frame = frames_[next];
-  WaitForValue(frame.value);
+  const bool idle = WaitForValue(frame.value);
   DeferredResources deferred;
   {
     std::lock_guard lock(deferred_mutex_);
     frame_index_ = next;
     deferred = std::exchange(frame.deferred, {});
   }
-  Free(deferred);
+  if (idle) {
+    Free(deferred);
+  } else {
+    Leak(deferred);
+  }
   frame.used = 0;
   frame.chunk = 0;
   frame.offset = 0;
+  if (stream_ != nullptr) {
+    stream_->PlotFrame();
+  }
 }
 
-void FrameRing::WaitForValue(u64 value) {
+bool FrameRing::WaitForValue(u64 value) {
   if (value == 0) {
-    return;
+    return true;
   }
   REX_PROFILE_SCOPE("FrameRing::WaitForValue");
+  // Also on a lost device, on which the thread can still use the objects of the list.
+  if (stream_ != nullptr && !stream_->WaitForSubmit(value)) {
+    return false;
+  }
   while (!device_->IsLost() && !IsComplete(value)) {
     GetNRI().Wait(*fence_, value);
     if (!IsComplete(value)) {
@@ -203,12 +250,18 @@ void FrameRing::WaitForValue(u64 value) {
                                "frame fence wait");
     }
   }
+  return true;
 }
 
 void FrameRing::WaitIdle() {
-  if (device_ != nullptr) {
-    WaitForValue(submitted_value_);
+  if (device_ == nullptr) {
+    return;
   }
+  if (stream_ != nullptr && !stream_->WaitForSubmit(submitted_value_, kSubmitTimeout)) {
+    device_->CheckDeviceLost(nri::Result::DEVICE_LOST, "command thread wait");
+    stream_->Stop();
+  }
+  WaitForValue(submitted_value_);
 }
 
 bool FrameRing::IsComplete(u64 value) const {
@@ -229,6 +282,18 @@ void FrameRing::Free(DeferredResources& deferred) {
   }
   for (const u32 slot : deferred.vertex_buffer_slots) {
     device_->FreeVertexBufferSlot(slot);
+  }
+}
+
+void FrameRing::Leak(DeferredResources& deferred) {
+  for (auto& view : deferred.views) {
+    Abandon(view);
+  }
+  for (auto& texture : deferred.textures) {
+    Abandon(texture);
+  }
+  for (auto& buffer : deferred.buffers) {
+    Abandon(buffer);
   }
 }
 
