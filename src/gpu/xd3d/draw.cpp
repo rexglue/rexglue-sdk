@@ -96,6 +96,7 @@ struct DrawManagerData {
   u64 pipeline_generation = 0;
   u64 key_serial = 0;
   std::array<u32, kernel::xd3d::kStreamCount> key_strides{};
+  u32 key_stream_mask = 0;  // of key_strides
   // The last draw that wrote its targets, null after any other draw.
   const VertexDeclarationResource* last_declaration = nullptr;
   xenos::PrimitiveType last_primitive = xenos::PrimitiveType::kNone;
@@ -779,6 +780,18 @@ bool HasEqualState(const DrawCallState& first, const DrawCallState& second) {
          (first.clip_plane_mask == 0 || first.clip_planes == second.clip_planes);
 }
 
+// Reads one stride at a time, to take no wide load of strides that were just written.
+bool HasEqualStrides(const std::array<u32, kernel::xd3d::kStreamCount>& first,
+                     const std::array<u32, kernel::xd3d::kStreamCount>& second, u32 stream_mask) {
+  for (u32 left = stream_mask; left != 0; left &= left - 1) {
+    const u32 slot = static_cast<u32>(std::countr_zero(left));
+    if (first[slot] != second[slot]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool ReadsBlendConstants(const PipelineKey& key) {
   const auto is_constant = [](nri::BlendFactor factor) {
     return factor == nri::BlendFactor::CONSTANT_COLOR ||
@@ -992,7 +1005,8 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
   u64 updated_transition_count = 0;
   if (has_last_values() && has_bound_state()) {
     const bool offset_bindings = FillVertexInput(draw, states, buffers);
-    if (draws->key_strides == input.strides) {
+    if (HasEqualStrides(draws->key_strides, input.strides,
+                        draws->key_stream_mask | input.stream_mask)) {
       const HostTexture& target = *draw.targets.GetMainTarget();
       const ConstantsUpdate update = UpdateSharedConstants(
           states, textures, shaders, state, draw.guest_constants, draw.registers, target.scale_x,
@@ -1154,7 +1168,9 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     const u64 pipeline_generation = shaders.pipeline_generation.load(std::memory_order_acquire);
     bool find_pipeline =
         draws->pipeline == nullptr || draws->pipeline_generation != pipeline_generation;
-    if (draws->key_serial != serial || draws->key_strides != input.strides) {
+    if (draws->key_serial != serial ||
+        !HasEqualStrides(draws->key_strides, input.strides,
+                         draws->key_stream_mask | input.stream_mask)) {
       PipelineDrawInfo draw_info;
       draw_info.topology = values.topology;
       draw_info.rectangle_list = values.rectangle_list;
@@ -1175,6 +1191,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
       draws->pipeline_key = key;
       draws->key_serial = serial;
       draws->key_strides = input.strides;
+      draws->key_stream_mask = input.stream_mask;
     }
     if (find_pipeline) {
       draws->pipeline = shaders.GetPipeline(draws->pipeline_key);
