@@ -377,7 +377,7 @@ bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPas
       pass.constants.size() > kMaxPassConstantBytes ||
       std::ranges::find(pass.textures, pass.target) != pass.textures.end()) {
     REXGPU_ERROR(
-        "A full screen pass needs a target, at most {} textures that are not the "
+        "A full screen pass requires a target, at most {} textures that are not the "
         "target and at most {} bytes of constants",
         kMaxPassTextures, kMaxPassConstantBytes);
     return false;

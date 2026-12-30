@@ -93,3 +93,4 @@ if (UNIX
 )
   target_link_options(rexgpu-xd3d PRIVATE -Wl,--no-undefined)
 endif ()
+_rexglue_set_module_properties(rexgpu-xd3d REQUIRES_MODULES rexgpu rexui)

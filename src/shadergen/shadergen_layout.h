@@ -31,19 +31,22 @@ namespace rexglue::cli {
  * and a `vertex_input` entry replaces the one at its location.
  *
  * @param text The TOML text.
+ * @param has_xd3d_driver True when the program lists rexgpu-xd3d. The XD3D layout is then the
+ *        default, and the `base` key cannot name the reference layout.
  * @return The layout, or an error that names the key that is wrong.
  */
 [[nodiscard]] rex::Result<rex::xenos::ShaderBindingLayout> ParseShaderBindingLayout(
-    std::string_view text);
+    std::string_view text, bool has_xd3d_driver = false);
 
 /**
  * Reads and parses a layout file.
  *
  * @param path The path of the TOML file.
+ * @param has_xd3d_driver As in ParseShaderBindingLayout.
  * @return The layout, or an error that names the file and the key that is wrong.
  */
 [[nodiscard]] rex::Result<rex::xenos::ShaderBindingLayout> LoadShaderBindingLayout(
-    const std::filesystem::path& path);
+    const std::filesystem::path& path, bool has_xd3d_driver = false);
 
 /**
  * Returns the names of the keys at the top level of the layout file, in the order the template

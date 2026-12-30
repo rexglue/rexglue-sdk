@@ -58,7 +58,7 @@ constexpr u32 kTypePixelShader = 7;
 constexpr u32 kMaxElements = 64;
 constexpr u32 kMaxShaderBytes = 16 * 1024 * 1024;
 constexpr u8 kAbsentStream = 15;
-constexpr u32 kXD3DConstantSpace = 10;
+constexpr u32 kXD3DConstantRegisterSpace = 10;
 // The bytes of a shader of the title in front of the virtual part of its container.
 constexpr u32 kVertexShaderHeaderBytes = 872;
 constexpr u32 kPixelShaderHeaderBytes = 40;
@@ -73,7 +73,7 @@ constexpr std::array<const char*, 14> kSemantics = {
 nri::Format GetElementFormat(u32 type) {
   const auto format = static_cast<xenos::VertexFormat>(type & 0x3F);
   const u32 words =
-      static_cast<u32>(std::popcount(xenos::GetVertexFormatNeededWords(format, 0b1111)));
+      static_cast<u32>(std::popcount(xenos::GetVertexFormatRequiredWords(format, 0b1111)));
   switch (words) {
     case 1:
       return nri::Format::R32_UINT;
@@ -252,8 +252,8 @@ u64 ShaderManager::Impl::AddElementDeclaration(
       continue;
     }
     const u32 format = type & 0x3F;
-    if (input->decode_in_shader && layout.vertex_formats != 0 &&
-        ((layout.vertex_formats >> format) & 1) == 0) {
+    if (input->decode_in_shader && layout.converted_vertex_format_mask != 0 &&
+        ((layout.converted_vertex_format_mask >> format) & 1) == 0) {
       const fetch::VertexFormatInfo* info =
           fetch::FindVertexFormatInfo(static_cast<xenos::VertexFormat>(format));
       REXLOG_CAT_FIRST(::rex::log::gpu, ::rex::log::Level::kError, 16,
@@ -271,7 +271,7 @@ u64 ShaderManager::Impl::AddElementDeclaration(
 }
 
 ShaderManager::ShaderManager(RenderDevice& device)
-    : kernel::xd3d::ShaderManager(device), impl_(std::make_unique<Impl>(*this)) {}
+    : kernel::xd3d::ShaderManagerBase(device), impl_(std::make_unique<Impl>(*this)) {}
 
 ShaderManager::~ShaderManager() = default;
 
@@ -497,12 +497,12 @@ u32 ShaderManager::CreatePixelShader(u32 function) {
 }
 
 void ShaderManager::RegisterVertexShader(u32 shader, u32 physical_address) {
-  kernel::xd3d::ShaderManager::RegisterVertexShader(shader, physical_address);
+  kernel::xd3d::ShaderManagerBase::RegisterVertexShader(shader, physical_address);
   GetImpl().RegisterShader(xenos::ShaderType::kVertex, shader, physical_address);
 }
 
 void ShaderManager::RegisterPixelShader(u32 shader, u32 physical_address) {
-  kernel::xd3d::ShaderManager::RegisterPixelShader(shader, physical_address);
+  kernel::xd3d::ShaderManagerBase::RegisterPixelShader(shader, physical_address);
   GetImpl().RegisterShader(xenos::ShaderType::kPixel, shader, physical_address);
 }
 
@@ -592,7 +592,7 @@ Result<void> ShaderManager::OnAttachTitle() {
   if (layout.constants.empty()) {
     return Err(ErrorCategory::kRuntime, "the shader cache has no layout, build it again");
   }
-  if (layout.constant_space != kXD3DConstantSpace) {
+  if (layout.constant_register_space != kXD3DConstantRegisterSpace) {
     return Err(ErrorCategory::kRuntime,
                "the shader layout does not fit the XD3D renderer. Set base to xd3d in the "
                "layout file");

@@ -107,8 +107,8 @@ bool ParseRenderSize(std::string_view text, u32& width_out, u32& height_out) {
 }
 
 // reported holds the last invalid value, which is logged once.
-f32 ParsePictureAspect(const std::string& setting, const VideoMode& video_mode, Size window,
-                       std::string& reported) {
+f32 ParsePresentAspectRatio(const std::string& setting, const VideoMode& video_mode,
+                            PixelSize window, std::string& reported) {
   const f32 video = video_mode.height != 0
                         ? static_cast<f32>(video_mode.width) / static_cast<f32>(video_mode.height)
                         : 0.0f;
@@ -134,7 +134,8 @@ f32 ParsePictureAspect(const std::string& setting, const VideoMode& video_mode, 
   }
   if (std::exchange(reported, setting) != setting) {
     REXGPU_WARN(
-        "gpu.xd3d.present_aspect must be empty, auto, stretch or a ratio such as 16:9, and {} is "
+        "gpu.xd3d.present_aspect_ratio must be empty, auto, stretch or a ratio such as 16:9, and "
+        "{} is "
         "none of them. The ratio of the video mode is used",
         setting);
   }
@@ -179,7 +180,7 @@ struct PresentImage {
   PresentImageState use = PresentImageState::kFree;
   f32 aspect = 0.0f;
   u64 frame_number = 0;
-  bool title_paced = false;
+  bool frame_limit_applied = false;
   GammaRamp ramp = IdentityRamp();
   u64 ramp_version = 0;
   // The submit of the title ring that filled the image.
@@ -340,7 +341,7 @@ struct PresentManagerData {
   bool frame_copied = false;
   PresentImage* filled = nullptr;
 
-  std::atomic<u64> output_size{0};  // the width in the low half
+  std::atomic<u64> window_size{0};  // the width in the low half
 
   std::mutex present_mutex;
   HostDevice* host = nullptr;
@@ -381,7 +382,7 @@ struct PresentManagerData {
   void StopTakingImages();
   // Holds no lock of the renderer while it waits.
   void WaitForImageTaken();
-  void SetOutputSize(u32 new_width, u32 new_height);
+  void SetWindowSize(u32 new_width, u32 new_height);
   void DestroySwapChain();
   bool CreateSwapChain(bool vsync);
   bool UploadRamp(CommandList& list, const GammaRamp& values, u64 version);
@@ -445,13 +446,13 @@ void PresentManagerData::WaitForImageTaken() {
       return;
     }
     lock.unlock();
-    kernel::KernelThread::CheckStop();
+    kernel::KernelThread::ThrowIfStopRequested();
     lock.lock();
   }
 }
 
-void PresentManagerData::SetOutputSize(u32 new_width, u32 new_height) {
-  output_size.store(u64{new_width} | u64{new_height} << 32, std::memory_order_relaxed);
+void PresentManagerData::SetWindowSize(u32 new_width, u32 new_height) {
+  window_size.store(u64{new_width} | u64{new_height} << 32, std::memory_order_relaxed);
 }
 
 void PresentManagerData::DestroySwapChain() {
@@ -550,7 +551,7 @@ bool PresentManagerData::CreateSwapChain(bool vsync) {
   requested_width = width;
   requested_height = height;
   chain_vsync = vsync;
-  SetOutputSize(chain_width, chain_height);
+  SetWindowSize(chain_width, chain_height);
   return true;
 }
 
@@ -651,44 +652,45 @@ DataPtr<PresentManagerData> CreatePresentManagerData() {
 }
 
 PresentManager::PresentManager(RenderDevice& device)
-    : kernel::xd3d::PresentManager(device), impl_(std::make_unique<Impl>(*this)) {}
+    : kernel::xd3d::PresentManagerBase(device), impl_(std::make_unique<Impl>(*this)) {}
 
 PresentManager::~PresentManager() = default;
 
 PresentManager::Impl::Impl(PresentManager& owner)
     : owner(owner), present(CreatePresentManagerData()), overlay(CreateOverlayData()) {}
 
-Size PresentManager::GetOutputSize() const {
+PixelSize PresentManager::GetWindowSize() const {
   const auto& present = GetImpl().present;
-  const u64 size = present != nullptr ? present->output_size.load(std::memory_order_relaxed) : 0;
+  const u64 size = present != nullptr ? present->window_size.load(std::memory_order_relaxed) : 0;
   return {static_cast<u32>(size), static_cast<u32>(size >> 32)};
 }
 
-std::optional<f32> PresentManager::GetAspectRatio() const {
+std::optional<f32> PresentManager::GetPresentAspectRatio() const {
   const Impl& impl = GetImpl();
   std::lock_guard lock(impl.frame_size_mutex);
   return impl.aspect_ratio;
 }
 
-Size TextureManager::GetRenderSize() const {
+PixelSize TextureManager::GetRenderSize() const {
   PresentManager::Impl& frame = GetRenderDevice().GetPresentManager().GetImpl();
   std::lock_guard lock(frame.frame_size_mutex);
   return frame.render_size;
 }
 
-Size TextureManager::ComputeRenderSize(Size title, Size window) {
+PixelSize TextureManager::ComputeRenderSize(PixelSize title, PixelSize window) {
   RenderDevice& device = GetRenderDevice();
   RenderDevice::Impl& render = device.GetImpl();
   std::lock_guard lock(render.mutex);
   const std::string setting =
       render.settings != nullptr ? render.settings->render_size.Get() : std::string();
   std::string& reported = device.GetPresentManager().GetImpl().reported_render_size;
-  Size size = title;
+  PixelSize size = title;
   if (setting == "auto") {
     reported.clear();
     if (window.width != 0 && window.height != 0) {
       size = window;
-      if (const std::optional<f32> aspect = device.GetPresentManager().GetPictureAspect(window)) {
+      if (const std::optional<f32> aspect =
+              device.GetPresentManager().ComputePresentAspectRatio(window)) {
         FitAspect(size.width, size.height, *aspect);
       }
     }
@@ -708,14 +710,14 @@ Size TextureManager::ComputeRenderSize(Size title, Size window) {
   return size;
 }
 
-std::optional<f32> PresentManager::GetPictureAspect(Size window) {
+std::optional<f32> PresentManager::ComputePresentAspectRatio(PixelSize window) {
   RenderDevice& device = GetRenderDevice();
   RenderDevice::Impl& render = device.GetImpl();
   std::lock_guard lock(render.mutex);
   const std::string setting =
-      render.settings != nullptr ? render.settings->present_aspect.Get() : std::string();
-  const f32 aspect =
-      ParsePictureAspect(setting, device.GetVideoMode(), window, GetImpl().reported_present_aspect);
+      render.settings != nullptr ? render.settings->present_aspect_ratio.Get() : std::string();
+  const f32 aspect = ParsePresentAspectRatio(setting, device.GetVideoMode(), window,
+                                             GetImpl().reported_present_aspect_ratio);
   if (aspect <= 0.0f) {
     return std::nullopt;
   }
@@ -799,34 +801,34 @@ void PresentManager::Impl::UpdateFrameSize(bool at_swap, std::optional<f32> aspe
   RenderDevice& device = owner.GetRenderDevice();
   const VideoMode& video_mode = device.GetVideoMode();
 
-  Size title{owner.GetBackBufferWidth(), owner.GetBackBufferHeight()};
+  PixelSize title{owner.GetBackBufferWidth(), owner.GetBackBufferHeight()};
   if (title.width == 0 || title.height == 0) {
-    title = swapped.width != 0 ? swapped : Size{video_mode.width, video_mode.height};
+    title = swapped.width != 0 ? swapped : PixelSize{video_mode.width, video_mode.height};
   }
   title.width = std::max(title.width, 1u);
   title.height = std::max(title.height, 1u);
 
   const bool first = !frame_size_computed;
-  Size output = owner.GetOutputSize();
+  PixelSize window = owner.GetWindowSize();
   if (at_swap && !first) {
     bool settled = true;
-    if (output == used_window) {
+    if (window == used_window) {
       pending_window = used_window;
-    } else if (output != pending_window) {
-      pending_window = output;
+    } else if (window != pending_window) {
+      pending_window = window;
       pending_since = std::chrono::steady_clock::now();
       settled = false;
     } else {
       settled = std::chrono::steady_clock::now() - pending_since >= kWindowSizeSettleTime;
     }
     if (!settled) {
-      output = used_window;
+      window = used_window;
     }
   }
-  used_window = output;
+  used_window = window;
 
-  const Size previous_title = title_size;
-  const Size previous_render = render_size;
+  const PixelSize previous_title = title_size;
+  const PixelSize previous_render = render_size;
   // An override that creates a surface reads the title size.
   if (first) {
     frame_size_computed = true;
@@ -834,7 +836,7 @@ void PresentManager::Impl::UpdateFrameSize(bool at_swap, std::optional<f32> aspe
     title_size = title;
     render_size = title;
   }
-  Size size = device.GetTextureManager().ComputeRenderSize(title, used_window);
+  PixelSize size = device.GetTextureManager().ComputeRenderSize(title, used_window);
   size.width = std::max(size.width, 1u);
   size.height = std::max(size.height, 1u);
   {
@@ -867,7 +869,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
       device.GetQueryManager().GetImpl().CloseSlot();
       CommandList* list = impl.GetCommandList();
       GetImpl().EnsureFrameSize();
-      const std::optional<f32> aspect = GetPictureAspect(GetImpl().used_window);
+      const std::optional<f32> aspect = ComputePresentAspectRatio(GetImpl().used_window);
       manager_data.filled = nullptr;
       manager_data.frame_copied = false;
       bool uses_pwl_ramp = manager_data.uses_pwl_ramp;
@@ -909,7 +911,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
           if (published) {
             filled->use = PresentImageState::kReady;
             filled->aspect = aspect.value_or(0.0f);
-            filled->title_paced = std::exchange(manager_data.limit_applied, false);
+            filled->frame_limit_applied = std::exchange(manager_data.limit_applied, false);
             filled->frame_number = ++manager_data.publish_count;
             filled->ramp = manager_data.ramp;
             filled->ramp_version = manager_data.ramp_version;
@@ -962,7 +964,7 @@ u32 PresentManager::Impl::GetScannedPercent() const {
       title_rate != 0 ? static_cast<f64>(title_rate) : device.GetVideoMode().refresh_rate,
       Clock::GetGuestTickFrequency());
   const u64 last_vblank = vblank_ticks.load(std::memory_order_relaxed);
-  const u64 elapsed = Clock::QueryGuestTickCount() - last_vblank;
+  const u64 elapsed = Clock::GetGuestTickCount() - last_vblank;
   return static_cast<u32>(std::min<u64>(elapsed * 100 / period + 1, 100));
 }
 
@@ -1066,7 +1068,7 @@ void PresentManager::InsertCallback([[maybe_unused]] u32 type, u32 callback, u32
   if (callback == 0) {
     return;
   }
-  const Result<::PPCFunc*> function = kernel::GetCurrent().FindFunction(callback);
+  const Result<::PPCFunc*> function = kernel::GetCurrentRuntime().FindFunction(callback);
   if (!function) {
     REXGPU_WARN_FIRST(4, "A Direct3D command callback did not run, {}", function.error().message);
     return;
@@ -1121,7 +1123,7 @@ void PresentManager::SetPWLGamma([[maybe_unused]] u32 flags, u32 ramp) {
 }
 
 Result<void> PresentManager::OnAttachTitle() {
-  REX_TRY_VOID(kernel::xd3d::PresentManager::OnAttachTitle());
+  REX_TRY_VOID(kernel::xd3d::PresentManagerBase::OnAttachTitle());
   if (GetImpl().present == nullptr) {
     GetImpl().present = CreatePresentManagerData();
   }
@@ -1135,7 +1137,7 @@ Result<void> PresentManager::OnAttachTitle() {
 void PresentManager::OnDetachTitle() {
   GetImpl().ResetFrameSize();
   if (GetImpl().present == nullptr) {
-    kernel::xd3d::PresentManager::OnDetachTitle();
+    kernel::xd3d::PresentManagerBase::OnDetachTitle();
     return;
   }
   PresentManagerData& manager_data = *GetImpl().present;
@@ -1161,7 +1163,7 @@ void PresentManager::OnDetachTitle() {
   manager_data.synchronized = false;
   manager_data.next_frame_time = {};
   manager_data.limit_applied = false;
-  kernel::xd3d::PresentManager::OnDetachTitle();
+  kernel::xd3d::PresentManagerBase::OnDetachTitle();
 }
 
 Result<void> PresentManager::Impl::SetSurface(const NativeWindow& window) {
@@ -1176,11 +1178,11 @@ Result<void> PresentManager::Impl::SetSurface(const NativeWindow& window) {
   manager_data.chain_failed = false;
   manager_data.SetWindow(ToNRIWindow(window));
   if (!manager_data.window) {
-    manager_data.SetOutputSize(0, 0);
+    manager_data.SetWindowSize(0, 0);
   }
   if (manager_data.window && !HasHandle(window)) {
     manager_data.SetWindow(std::nullopt);
-    manager_data.SetOutputSize(0, 0);
+    manager_data.SetWindowSize(0, 0);
     return Err(ErrorCategory::kRuntime, "the window has no handle to present to");
   }
   if (manager_data.window && !impl.host.IsVulkan() && window.type != NativeWindow::Type::kWin32) {
@@ -1206,7 +1208,7 @@ void PresentManager::Impl::ResizeSurface(u32 width, u32 height) const {
   manager_data.height = height;
   manager_data.swap_chain_outdated = true;
   if (manager_data.window && width != 0 && height != 0) {
-    manager_data.SetOutputSize(width, height);
+    manager_data.SetWindowSize(width, height);
   }
 }
 
@@ -1224,7 +1226,8 @@ FrameStatus PresentManager::Impl::WaitForFrame(u32 timeout_ms) const {
       });
   manager_data.last_publish_count = manager_data.publish_count;
   const PresentImage* next = manager_data.FindOldestReadyImage();
-  return {.new_frame = new_frame, .title_paced = new_frame && next != nullptr && next->title_paced};
+  return {.new_frame = new_frame,
+          .frame_limit_applied = new_frame && next != nullptr && next->frame_limit_applied};
 }
 
 bool PresentManager::Impl::BeginPresent() const {
@@ -1461,7 +1464,7 @@ void PresentManager::Impl::Shutdown() const {
     }
   }
   manager_data.SetWindow(std::nullopt);
-  manager_data.SetOutputSize(0, 0);
+  manager_data.SetWindowSize(0, 0);
 }
 
 }  // namespace rex::gpu::xd3d

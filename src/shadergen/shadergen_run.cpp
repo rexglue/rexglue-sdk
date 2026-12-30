@@ -934,11 +934,14 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     build_input.work_directory = output;
   }
   if (translates && !options.layout.empty()) {
-    auto loaded = LoadShaderBindingLayout(rex::string::to_path(options.layout));
+    auto loaded =
+        LoadShaderBindingLayout(rex::string::to_path(options.layout), options.has_xd3d_driver);
     if (!loaded) {
       return rex::Err<void>(loaded.error());
     }
     layout = std::move(*loaded);
+  } else if (options.has_xd3d_driver) {
+    layout = rex::xenos::MakeXD3DLayout();
   }
   if (layout.geometry_shaders && std::ranges::contains(build_input.targets, ShaderTarget::kMetal)) {
     return rex::Err<void>(rex::ErrorCategory::kConfig,

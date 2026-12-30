@@ -64,7 +64,7 @@ void SleepUntil(std::chrono::steady_clock::time_point time) {
     SleepFor(std::chrono::duration_cast<std::chrono::microseconds>(remaining - kYieldTail));
   }
   while (std::chrono::steady_clock::now() < time) {
-    MaybeYield();
+    YieldWithBarrier();
   }
 }
 

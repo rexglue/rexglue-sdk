@@ -31,7 +31,7 @@
 #include <rex/utility.h>
 
 namespace rex::gpu {
-class IGraphicsControl;
+class IGraphicsSystemImpl;
 }  // namespace rex::gpu
 
 namespace rex::ppc {
@@ -50,7 +50,7 @@ namespace rex::kernel::xd3d {
 
 using memory::MappedPtr;
 
-class Device;
+class DeviceBase;
 
 /** An entry of the shim registry, written as the name of the function. */
 struct FunctionID {
@@ -361,17 +361,17 @@ struct DeviceLayout {
 struct TitleLaunchInfo {
   GuestMemory& memory;
   const ppc::PPCImage* image; /**< Null for a runtime without recompiled code. */
-  gpu::IGraphicsControl* graphics;
+  gpu::IGraphicsSystemImpl* graphics;
   VideoMode video_mode;
 };
 
 /** Base class of the managers of a device. */
 class REX_KERNEL_API ManagerBase : public NonCopyable {
  public:
-  explicit ManagerBase(Device& device) : device_(device) {}
+  explicit ManagerBase(DeviceBase& device) : device_(device) {}
   virtual ~ManagerBase();
 
-  Device& GetDevice() const { return device_; }
+  DeviceBase& GetDevice() const { return device_; }
 
   /** Called before the title runs. */
   [[nodiscard]] virtual Result<void> OnAttachTitle();
@@ -379,11 +379,11 @@ class REX_KERNEL_API ManagerBase : public NonCopyable {
   virtual void OnDetachTitle();
 
  private:
-  Device& device_;
+  DeviceBase& device_;
 };
 
 /** Render states, sampler states, render targets and the bound shaders, textures and buffers. */
-class REX_KERNEL_API StateManager : public ManagerBase {
+class REX_KERNEL_API StateManagerBase : public ManagerBase {
  public:
   using ManagerBase::ManagerBase;
 
@@ -429,7 +429,7 @@ class REX_KERNEL_API StateManager : public ManagerBase {
 };
 
 /** Clears and draws. */
-class REX_KERNEL_API DrawManager : public ManagerBase {
+class REX_KERNEL_API DrawManagerBase : public ManagerBase {
  public:
   using ManagerBase::ManagerBase;
 
@@ -488,7 +488,7 @@ class REX_KERNEL_API DrawManager : public ManagerBase {
 };
 
 /** Textures and surfaces. */
-class REX_KERNEL_API TextureManager : public ManagerBase {
+class REX_KERNEL_API TextureManagerBase : public ManagerBase {
  public:
   using ManagerBase::ManagerBase;
 
@@ -526,7 +526,7 @@ class REX_KERNEL_API TextureManager : public ManagerBase {
 };
 
 /** Vertex and index buffers. */
-class REX_KERNEL_API BufferManager : public ManagerBase {
+class REX_KERNEL_API BufferManagerBase : public ManagerBase {
  public:
   using ManagerBase::ManagerBase;
 
@@ -541,7 +541,7 @@ class REX_KERNEL_API BufferManager : public ManagerBase {
 };
 
 /** Shaders and vertex declarations. */
-class REX_KERNEL_API ShaderManager : public ManagerBase {
+class REX_KERNEL_API ShaderManagerBase : public ManagerBase {
  public:
   using ManagerBase::ManagerBase;
 
@@ -561,7 +561,7 @@ class REX_KERNEL_API ShaderManager : public ManagerBase {
 };
 
 /** Queries. */
-class REX_KERNEL_API QueryManager : public ManagerBase {
+class REX_KERNEL_API QueryManagerBase : public ManagerBase {
  public:
   using ManagerBase::ManagerBase;
 
@@ -580,7 +580,7 @@ class REX_KERNEL_API QueryManager : public ManagerBase {
 };
 
 /** Swaps and vertical blanks. */
-class REX_KERNEL_API PresentManager : public ManagerBase {
+class REX_KERNEL_API PresentManagerBase : public ManagerBase {
  public:
   using ManagerBase::ManagerBase;
 
@@ -664,20 +664,20 @@ class REX_KERNEL_API PresentManager : public ManagerBase {
  * An override of a function that returns a manager must return the same manager while a title is
  * loaded.
  */
-class REX_KERNEL_API Device : public IInterface {
+class REX_KERNEL_API DeviceBase : public IInterface {
  public:
-  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<Device>, 1};
+  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<DeviceBase>, 1};
 
-  Device();
-  virtual ~Device();
+  DeviceBase();
+  virtual ~DeviceBase();
 
-  virtual StateManager& GetStateManager() const { return *state_; }
-  virtual DrawManager& GetDrawManager() const { return *draw_; }
-  virtual TextureManager& GetTextureManager() const { return *texture_; }
-  virtual BufferManager& GetBufferManager() const { return *buffer_; }
-  virtual ShaderManager& GetShaderManager() const { return *shader_; }
-  virtual QueryManager& GetQueryManager() const { return *query_; }
-  virtual PresentManager& GetPresentManager() const { return *present_; }
+  virtual StateManagerBase& GetStateManager() const { return *state_; }
+  virtual DrawManagerBase& GetDrawManager() const { return *draw_; }
+  virtual TextureManagerBase& GetTextureManager() const { return *texture_; }
+  virtual BufferManagerBase& GetBufferManager() const { return *buffer_; }
+  virtual ShaderManagerBase& GetShaderManager() const { return *shader_; }
+  virtual QueryManagerBase& GetQueryManager() const { return *query_; }
+  virtual PresentManagerBase& GetPresentManager() const { return *present_; }
 
   virtual i32 CreateDevice(u32 adapter, u32 type, u32 window, u32 flags,
                            MappedPtr<const PresentParameters> parameters, MappedPtr<be_u32> device);
@@ -743,7 +743,7 @@ class REX_KERNEL_API Device : public IInterface {
   /** Returns the generated shaders of the project, null without a [shaders] section. */
   const xenos::ShaderCache* GetShaderCache() const { return shader_cache_; }
   GuestMemory& GetMemory() const;
-  gpu::IGraphicsControl* GetGraphicsControl() const { return graphics_; }
+  gpu::IGraphicsSystemImpl* GetGraphicsControl() const { return graphics_; }
   const VideoMode& GetVideoMode() const { return video_mode_; }
 
   /** True when the project lists the address of the function. */
@@ -766,13 +766,13 @@ class REX_KERNEL_API Device : public IInterface {
   void DetachTitle();
 
  protected:
-  void SetStateManager(std::unique_ptr<StateManager> manager);
-  void SetDrawManager(std::unique_ptr<DrawManager> manager);
-  void SetTextureManager(std::unique_ptr<TextureManager> manager);
-  void SetBufferManager(std::unique_ptr<BufferManager> manager);
-  void SetShaderManager(std::unique_ptr<ShaderManager> manager);
-  void SetQueryManager(std::unique_ptr<QueryManager> manager);
-  void SetPresentManager(std::unique_ptr<PresentManager> manager);
+  void SetStateManager(std::unique_ptr<StateManagerBase> manager);
+  void SetDrawManager(std::unique_ptr<DrawManagerBase> manager);
+  void SetTextureManager(std::unique_ptr<TextureManagerBase> manager);
+  void SetBufferManager(std::unique_ptr<BufferManagerBase> manager);
+  void SetShaderManager(std::unique_ptr<ShaderManagerBase> manager);
+  void SetQueryManager(std::unique_ptr<QueryManagerBase> manager);
+  void SetPresentManager(std::unique_ptr<PresentManagerBase> manager);
 
   /** Called by AttachTitle before the managers. */
   [[nodiscard]] virtual Result<void> OnAttachTitle();
@@ -803,7 +803,7 @@ class REX_KERNEL_API Device : public IInterface {
  private:
   friend struct ShimAccess;
 
-  Device& GetDevice() { return *this; }
+  DeviceBase& GetDevice() { return *this; }
   template <typename T>
   T* TranslateDeviceMember(u32 offset) const {
     const u32 device = GetDeviceAddress();
@@ -818,21 +818,21 @@ class REX_KERNEL_API Device : public IInterface {
   void ReportMissingOriginal(FunctionID function);
   void ReportNoTitleThread(FunctionID function);
 
-  std::unique_ptr<StateManager> state_;
-  std::unique_ptr<DrawManager> draw_;
-  std::unique_ptr<TextureManager> texture_;
-  std::unique_ptr<BufferManager> buffer_;
-  std::unique_ptr<ShaderManager> shader_;
-  std::unique_ptr<QueryManager> query_;
-  std::unique_ptr<PresentManager> present_;
+  std::unique_ptr<StateManagerBase> state_;
+  std::unique_ptr<DrawManagerBase> draw_;
+  std::unique_ptr<TextureManagerBase> texture_;
+  std::unique_ptr<BufferManagerBase> buffer_;
+  std::unique_ptr<ShaderManagerBase> shader_;
+  std::unique_ptr<QueryManagerBase> query_;
+  std::unique_ptr<PresentManagerBase> present_;
   // What the getters return, for the shims. Null while no title is loaded.
-  std::atomic<StateManager*> attached_state_{nullptr};
-  std::atomic<DrawManager*> attached_draw_{nullptr};
-  std::atomic<TextureManager*> attached_texture_{nullptr};
-  std::atomic<BufferManager*> attached_buffer_{nullptr};
-  std::atomic<ShaderManager*> attached_shader_{nullptr};
-  std::atomic<QueryManager*> attached_query_{nullptr};
-  std::atomic<PresentManager*> attached_present_{nullptr};
+  std::atomic<StateManagerBase*> attached_state_{nullptr};
+  std::atomic<DrawManagerBase*> attached_draw_{nullptr};
+  std::atomic<TextureManagerBase*> attached_texture_{nullptr};
+  std::atomic<BufferManagerBase*> attached_buffer_{nullptr};
+  std::atomic<ShaderManagerBase*> attached_shader_{nullptr};
+  std::atomic<QueryManagerBase*> attached_query_{nullptr};
+  std::atomic<PresentManagerBase*> attached_present_{nullptr};
   std::array<PPCFunc*, shim::kRegistry.size()> originals_{};
   std::array<std::atomic<bool>, shim::kRegistry.size()> reported_{};
   std::array<bool, shim::kRegistry.size()> missing_from_title_{};
@@ -841,13 +841,13 @@ class REX_KERNEL_API Device : public IInterface {
   std::atomic<u32> unread_ring_{0};
   GuestMemory* memory_ = nullptr;
   rex::memory::GuestMembase membase_;
-  gpu::IGraphicsControl* graphics_ = nullptr;
+  gpu::IGraphicsSystemImpl* graphics_ = nullptr;
   const xenos::ShaderCache* shader_cache_ = nullptr;
   VideoMode video_mode_{};
 };
 
 template <typename R, typename... Args>
-R Device::CallOriginal(FunctionID function, Args... arguments) {
+R DeviceBase::CallOriginal(FunctionID function, Args... arguments) {
   PPCFunc* original = originals_[function.index];
   if (original == nullptr) {
     ReportMissingOriginal(function);
@@ -860,7 +860,7 @@ R Device::CallOriginal(FunctionID function, Args... arguments) {
   if (ppc::detail::DetourFrame* frame = FindShimFrame(function)) {
     return ppc::detail::CallOriginal<R>(*frame, *original, arguments...);
   }
-  if (ppc::GetBoundThread().ctx == nullptr) {
+  if (ppc::GetBoundContext().ctx == nullptr) {
     ReportNoTitleThread(function);
     if constexpr (std::is_void_v<R>) {
       return;
@@ -872,7 +872,7 @@ R Device::CallOriginal(FunctionID function, Args... arguments) {
 }
 
 /** Returns the device of the loaded title, null without a title. */
-REX_KERNEL_API Device* GetTitleDevice();
+REX_KERNEL_API DeviceBase* GetTitleDevice();
 
 }  // namespace rex::kernel::xd3d
 

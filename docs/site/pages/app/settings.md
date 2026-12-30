@@ -526,8 +526,8 @@ Graphics output. See [Graphics](../devices/graphics.md).
 
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
-| `gpu.driver` | `string` | `"any"` | requires restart | Graphics module, which is `xenos-d3d12`, `xenos-vulkan`, `xenos-null`, `xd3d` or the name of a module that the program provides. When the value is a list separated by commas, the program uses the first module that loads. `any` is `xenos-d3d12,xenos-vulkan` on Windows and `xenos-vulkan` elsewhere. `xenos-null` runs the graphics commands of the game with no video output. `xd3d` is the [XD3D renderer](../devices/xd3d.md), which needs a project that is set up for it. With `none`, the program loads no graphics module. |
-| `gpu.vsync` | `bool` | `true` |  | Wait for vblank when presenting. `xenos-vulkan` then presents with mailbox, else immediate, and uses FIFO only when neither is allowed and available. `xenos-d3d12` and `xd3d` wait for vblank. |
+| `gpu.driver` | `string` | `""` | requires restart | Graphics modules to try, as module names separated by commas, such as `rexgpu-xenos-vulkan`. The program uses the first one that starts. When the value is empty, it tries the graphics modules in `SUPPORTED_DRIVERS` of its [module list](../reference/cmake.md#module-list) in order. With `none`, it loads no graphics module. |
+| `gpu.vsync` | `bool` | `true` |  | Wait for vblank when presenting. `rexgpu-xenos-vulkan` then presents with mailbox, else immediate, and uses FIFO only when neither is allowed and available. `rexgpu-xenos-d3d12` and `rexgpu-xd3d` wait for vblank. |
 | `gpu.frame_limit` | `f64` | `0.0` |  | Most frames per second. When 0, there is no limit. With the [XD3D renderer](../devices/xd3d.md), the game runs no faster than this rate. With any other graphics module, only the presents are limited. 0.0 to 1000.0, and a value above 0 and below 1.0 counts as 1.0. |
 | `gpu.vblank_rate` | `f64` | `0.0` |  | Guest vblank rate in Hz. When 0, it is the refresh rate that the game requests, or else the refresh rate of the video mode. A game that presents on vblank is capped to this rate, and the refresh rate the game reads does not change. 0.0 to 1000.0, and a value above 0 and below 1.0 counts as 1.0. |
 | `gpu.resolution_scale_x` | `i32` | `1` | requires restart | Horizontal draw resolution scale. 1 to 8. |
@@ -619,7 +619,7 @@ The [XD3D renderer](../devices/xd3d.md). It uses the settings `gpu.d3d12.adapter
 | `gpu.xd3d.host_api` | `string` | `"any"` | init only | Host graphics API of the XD3D renderer, which is `any`, `d3d12` or `vulkan`. `any` is Direct3D 12 on Windows and Vulkan on other systems. |
 | `gpu.xd3d.command_thread` | `string` | `"auto"` | init only | Use of a second thread for the graphics API calls of the XD3D renderer, which is `auto`, `on` or `off`. With `auto`, the renderer uses the thread when the system has more than six logical processors. |
 | `gpu.xd3d.render_size` | `string` | `"title"` |  | Size at which the XD3D renderer draws a frame, which is `title`, `auto` or a size such as `1920x1080`. `title` is the frame size of the game, and `auto` is the size of the image in the window. `gpu.resolution_scale_x` and `gpu.resolution_scale_y` multiply the size. |
-| `gpu.xd3d.present_aspect` | `string` | `""` |  | Aspect ratio of the image, such as `16:9`. When empty, it is the aspect ratio of the video mode. With `auto`, it is the aspect ratio of the window. With `stretch`, the image fills the window. |
+| `gpu.xd3d.present_aspect_ratio` | `string` | `""` |  | Aspect ratio of the image, such as `16:9`. When empty, it is the aspect ratio of the video mode. With `auto`, it is the aspect ratio of the window. With `stretch`, the image fills the window. |
 
 ### gpu.vulkan
 

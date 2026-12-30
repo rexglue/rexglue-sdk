@@ -58,6 +58,7 @@ rex::Result<void> BuildShaderCache(const ShaderBuildJob& job, ShaderBuildReport&
   options.path = PathToGenericUTF8(job.input);
   options.output = PathToGenericUTF8(job.output);
   options.layout = PathToGenericUTF8(job.layout);
+  options.has_xd3d_driver = job.has_xd3d_driver;
   for (const std::filesystem::path& directory : job.include_directories) {
     options.include_directories.push_back(PathToGenericUTF8(directory));
   }

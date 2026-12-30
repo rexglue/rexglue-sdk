@@ -107,15 +107,15 @@ struct ShaderVertexInput {
 struct ShaderLayout {
   std::span<const ShaderLayoutConstant> constants;
   std::span<const ShaderVertexInput> inputs;
-  u32 shared_constants_size = 0; /**< The size of the shared constant block in bytes. */
-  u32 texture_slots = 0;         /**< Entries of each index table. */
-  u32 constant_space = 0;        /**< The register space of the constant blocks. */
-  bool half_pixel_offset = true; /**< True when the vertex shaders add g_HalfPixelOffset. */
+  u32 shared_constants_size = 0;   /**< The size of the shared constant block in bytes. */
+  u32 texture_slot_count = 0;      /**< Entries of each index table. */
+  u32 constant_register_space = 0; /**< The register space of the constant blocks. */
+  bool half_pixel_offset = true;   /**< True when the vertex shaders add g_HalfPixelOffset. */
   /**
    * Bit n is set when the shaders convert the vertex format with the number n. 0 means that they
    * convert every format.
    */
-  u64 vertex_formats = 0;
+  u64 converted_vertex_format_mask = 0;
 };
 
 /** The hash of the cache entry of the geometry shader that expands points. */
@@ -237,8 +237,8 @@ class ShaderCache {
    * @param metal The compressed Metal libraries of all entries.
    * @param layout The layout the shaders were built for. Its spans outlive the cache.
    */
-  constexpr ShaderCache(std::span<const ShaderCacheEntry> entries, ShaderBlock dxil,
-                        ShaderBlock spirv, ShaderBlock metal = {},
+  constexpr ShaderCache(std::span<const ShaderCacheEntry> entries, CompressedShaderObjects dxil,
+                        CompressedShaderObjects spirv, CompressedShaderObjects metal = {},
                         const ShaderLayout& layout = {}) noexcept
       : entries_(entries), dxil_(dxil), spirv_(spirv), metal_(metal), layout_(layout) {}
 
@@ -299,9 +299,9 @@ class ShaderCache {
 
  private:
   std::span<const ShaderCacheEntry> entries_;
-  ShaderBlock dxil_;
-  ShaderBlock spirv_;
-  ShaderBlock metal_;
+  CompressedShaderObjects dxil_;
+  CompressedShaderObjects spirv_;
+  CompressedShaderObjects metal_;
   ShaderLayout layout_;
 
   /** Decodes a block that holds the objects at their offsets. */

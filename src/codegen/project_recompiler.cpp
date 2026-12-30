@@ -43,6 +43,7 @@
 #include "file_io.h"
 #include "tool_runtime.h"
 #include "template_render.h"
+#include "../kernel/shim/function.h"
 
 namespace rex::codegen {
 
@@ -234,6 +235,43 @@ Result<std::vector<u8>> ReadGuestFile(rex::filesystem::IFileSystem& file_system,
   }
   bytes.resize(*count);
   return bytes;
+}
+
+std::string JoinNames(std::span<const std::string_view> names) {
+  std::string list;
+  for (const std::string_view name : names) {
+    if (!list.empty()) {
+      list += ", ";
+    }
+    list += name;
+  }
+  return list;
+}
+
+/** Fails when the config of the entrypoint does not hold what the XD3D renderer reads. */
+Result<void> CheckXD3DRequirements(const RecompilerConfig& cfg, u32 xd3d_library_build,
+                                   std::string_view variant) {
+  const std::string of_variant =
+      variant.empty() ? std::string() : std::format(" of variant '{}'", variant);
+  std::vector<std::string_view> missing;
+  for (const std::string_view name : rex::kernel::shim::kXD3DRequiredFunctions) {
+    if (!cfg.shim_functions.contains(std::string(name))) {
+      missing.push_back(name);
+    }
+  }
+  if (!missing.empty()) {
+    return Err<void>(ErrorCategory::kConfig,
+                     std::format("the driver rexgpu-xd3d requires an address or 0 in [shim] of the "
+                                 "entrypoint{} for {}",
+                                 of_variant, JoinNames(missing)));
+  }
+  const auto offsets = FindMissingXD3DOffsets(cfg.xd3d, xd3d_library_build);
+  if (!offsets.empty()) {
+    return Err<void>(ErrorCategory::kConfig,
+                     std::format("the driver rexgpu-xd3d requires {} in [xd3d] of the entrypoint{}",
+                                 JoinNames(offsets), of_variant));
+  }
+  return Ok();
 }
 
 }  // namespace
@@ -626,6 +664,14 @@ Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
     contexts.push_back({std::move(ctx), &targeted[i + 1], std::move(dll_display)});
   }
 
+  if (opts.has_xd3d_driver) {
+    if (auto checked =
+            CheckXD3DRequirements(contexts[0].ctx.GetConfig(), xd3d_library_build, variant);
+        !checked) {
+      return checked;
+    }
+  }
+
   if (!tree_run) {
     skipped_modules_.clear();
   }
@@ -848,6 +894,9 @@ Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
   written_files_.clear();
   unchanged_files_.clear();
   skipped_modules_.clear();
+  if (opts.has_xd3d_driver && !manifest_.shaders) {
+    return Err<void>(ErrorCategory::kConfig, "the driver rexgpu-xd3d requires a [shaders] section");
+  }
   if (!manifest_.variants.empty()) {
     return RunVariants(opts);
   }

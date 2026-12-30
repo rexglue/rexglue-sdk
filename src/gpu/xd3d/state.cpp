@@ -290,7 +290,7 @@ void StateManager::Impl::UpdateSlotBinding(u32 slot) {
 }
 
 StateManager::StateManager(RenderDevice& device)
-    : kernel::xd3d::StateManager(device), impl_(std::make_unique<Impl>(*this)) {}
+    : kernel::xd3d::StateManagerBase(device), impl_(std::make_unique<Impl>(*this)) {}
 
 StateManager::~StateManager() = default;
 
@@ -345,7 +345,7 @@ HostTexture* StateManager::GetHostDepthTarget() const {
 
 u32 StateManager::GetRenderState(kernel::xd3d::RenderStateType state) {
   if (state != kernel::xd3d::RenderStateType::kScissorTestEnable) {
-    return kernel::xd3d::StateManager::GetRenderState(state);
+    return kernel::xd3d::StateManagerBase::GetRenderState(state);
   }
   RenderDevice::Impl& device = GetRenderDevice().GetImpl();
   std::lock_guard lock(device.mutex);
@@ -371,7 +371,7 @@ void StateManager::SetRenderState(kernel::xd3d::RenderStateType state, u32 value
       render_device.GetPresentManager().SetPresentationInterval(value);
     }
   }
-  kernel::xd3d::StateManager::SetRenderState(state, value);
+  kernel::xd3d::StateManagerBase::SetRenderState(state, value);
 }
 
 void StateManager::SetSamplerState(u32 sampler, kernel::xd3d::SamplerStateType state, u32 value) {
@@ -392,7 +392,7 @@ void StateManager::SetSamplerState(u32 sampler, kernel::xd3d::SamplerStateType s
       }
     }
   }
-  kernel::xd3d::StateManager::SetSamplerState(sampler, state, value);
+  kernel::xd3d::StateManagerBase::SetSamplerState(sampler, state, value);
 }
 
 void StateManager::ResetAllState([[maybe_unused]] u32 argument) {
@@ -613,7 +613,7 @@ void StateManager::SetVertexDeclaration(u32 declaration) {
   RenderDevice::Impl& device = GetRenderDevice().GetImpl();
   std::lock_guard lock(device.mutex);
   if (device.IsRunning()) {
-    GetImpl().declaration = declaration;
+    GetImpl().vertex_declaration = declaration;
     GetImpl().declaration_unread = true;
   }
 }
@@ -621,7 +621,7 @@ void StateManager::SetVertexDeclaration(u32 declaration) {
 u32 StateManager::GetVertexDeclaration() {
   RenderDevice::Impl& device = GetRenderDevice().GetImpl();
   std::lock_guard lock(device.mutex);
-  return device.IsRunning() ? GetImpl().declaration : 0;
+  return device.IsRunning() ? GetImpl().vertex_declaration : 0;
 }
 
 void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pending) {
@@ -831,13 +831,13 @@ DrawCallState StateManager::Impl::GetDrawState(const RenderTargets& found,
   const auto shadow = [this](kernel::xd3d::RenderStateType type) {
     return render_states[static_cast<size_t>(type)];
   };
-  draw.vertex_shader = 0;
+  draw.vertex_shader_hash = 0;
   if (const ShaderResource* shader = device.FindShader(vertex_shader)) {
-    draw.vertex_shader = shader->hash;
+    draw.vertex_shader_hash = shader->hash;
   }
-  draw.pixel_shader = 0;
+  draw.pixel_shader_hash = 0;
   if (const ShaderResource* shader = device.FindShader(pixel_shader)) {
-    draw.pixel_shader = shader->hash;
+    draw.pixel_shader_hash = shader->hash;
   }
 
   xenos::reg::PA_SU_SC_MODE_CNTL mode{};
@@ -986,7 +986,7 @@ Result<void> StateManager::OnAttachTitle() {
   impl.auto_depth = 0;
   impl.SetDrawInput(impl.vertex_shader, 0);
   impl.SetDrawInput(impl.pixel_shader, 0);
-  impl.declaration = 0;
+  impl.vertex_declaration = 0;
   impl.indices = 0;
   impl.textures = {};
   impl.title_textures = {};

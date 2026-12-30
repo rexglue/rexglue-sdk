@@ -52,8 +52,8 @@ class XD3DGraphicsDriver final : public IGraphicsDriver {
   [[nodiscard]] Result<void> Init(IInterfaceFactory& factory);
   void Shutdown();
 
-  bool RequireVulkanSurface() const override { return SelectAPI() == HostAPI::kVulkan; }
-  kernel::xd3d::Device* GetXD3DDevice() override { return device_; }
+  bool RequiresVulkanSurface() const override { return SelectAPI() == HostAPI::kVulkan; }
+  kernel::xd3d::DeviceBase* GetXD3DDevice() override { return device_; }
   bool IsDeviceLost() const override {
     return device_ != nullptr && device_->GetImpl().host.IsLost();
   }
@@ -123,12 +123,12 @@ HostAPI XD3DGraphicsDriver::SelectAPI() const {
 Result<void> XD3DGraphicsDriver::Init(IInterfaceFactory& factory) {
   const HostAPI api = SelectAPI();
   if (api == HostAPI::kD3D12 && !REX_PLATFORM_WIN32) {
-    return Err(ErrorCategory::kConfig, "gpu.xd3d.host_api d3d12 needs Windows");
+    return Err(ErrorCategory::kConfig, "gpu.xd3d.host_api d3d12 requires Windows");
   }
   const std::vector<RenderDevice*> served = factory.FindAll<RenderDevice>();
   if (served.size() > 1) {
     return Err(ErrorCategory::kConfig,
-               "more than one module provides an XD3D renderer, register only one");
+               "more than one module provides an XD3D renderer, list only one");
   }
   if (served.empty()) {
     own_device_ = std::make_unique<RenderDevice>();
@@ -261,7 +261,7 @@ void XD3DGraphicsDriver::DetachTitle() {
 void XD3DGraphicsDriver::OnVBlank(IGuestInterrupts& interrupts) {
   if (device_ != nullptr) {
     PresentManager& present = device_->GetPresentManager();
-    present.GetImpl().vblank_ticks.store(Clock::QueryGuestTickCount(), std::memory_order_relaxed);
+    present.GetImpl().vblank_ticks.store(Clock::GetGuestTickCount(), std::memory_order_relaxed);
     present.RaiseVBlank(interrupts);
   }
 }
@@ -297,10 +297,10 @@ class XD3DProvider final : public Module {
  public:
   REX_MODULE_NAME(rex::modules::kGraphicsXD3D)
   REX_SERVES_FROM(*driver_, ::rex::gpu::IGraphicsDriver)
-  REX_NEEDS(IGraphicsSystem, ISettingsRegistry)
+  REX_REQUIRES(IGraphicsSystem, ISettingsRegistry)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override {
-    rex::memory::SetTagName(rex::gpu::kGPU, "GPU");
+    rex::memory::SetTagName(rex::gpu::kGPUMemoryTag, "GPU");
     factory_ = &factory;
     auto driver = std::make_unique<XD3DGraphicsDriver>();
     REX_TRY_VOID(driver->Connect(*factory.Get<ISettingsRegistry>(),

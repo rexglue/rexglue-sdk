@@ -230,7 +230,7 @@ void UISystem::State::OnEvent(ui::UIEvent& event) {
       }
       break;
     }
-    case Type::kClose:
+    case Type::kCloseRequested:
       RequestClose();
       break;
     case Type::kTouch:

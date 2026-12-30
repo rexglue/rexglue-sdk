@@ -51,16 +51,16 @@ The modules `rexfilesystem`, `rexkernel`, `rexxam` and `rexxbdm` are the core mo
 
 The modules `rexgpu`, `rexapu`, `rexhid` and `rexui` each load a host module, which is a module that works with one host API. The SDK contains these host modules:
 
-| Setting | Value | Module | Host API |
-|---|---|---|---|
-| `gpu.driver` | `xenos-d3d12` | `rexgpu-xenos-d3d12` | Direct3D 12, on Windows only |
-| `gpu.driver` | `xenos-vulkan` | `rexgpu-xenos-vulkan` | Vulkan |
-| `gpu.driver` | `xd3d` | `rexgpu-xd3d` | Direct3D 12 or Vulkan. This module is the [XD3D renderer](../devices/xd3d.md). |
-| `gpu.driver` | `xenos-null` | `rexgpu-xenos-null` | None, with no video output |
-| `apu.driver` | `sdl3` | `rexapu-sdl3` | SDL3 |
-| `hid.drivers` | `sdl3` | `rexhid-sdl3` | SDL3 |
-| `hid.drivers` | `xinput` | `rexhid-xinput` | XInput, on Windows only |
-| `ui.driver` | `sdl3` | `rexui-sdl3` | SDL3 |
+| Module | Setting | Host API |
+|---|---|---|
+| `rexgpu-xenos-d3d12` | `gpu.driver` | Direct3D 12, on Windows only |
+| `rexgpu-xenos-vulkan` | `gpu.driver` | Vulkan |
+| `rexgpu-xd3d` | `gpu.driver` | Direct3D 12 or Vulkan. This module is the [XD3D renderer](../devices/xd3d.md). |
+| `rexgpu-xenos-null` | `gpu.driver` | None, with no video output |
+| `rexapu-sdl3` | `apu.driver` | SDL3 |
+| `rexhid-sdl3` | `hid.drivers` | SDL3 |
+| `rexhid-xinput` | `hid.drivers` | XInput, on Windows only |
+| `rexui-sdl3` | `ui.driver` | SDL3 |
 
 You choose the host modules of your program in the [module list](../reference/cmake.md#module-list). The graphics, audio and UI systems each use the first host module in the list that starts. The input system uses every input module that starts. The program does not start when the list contains host modules for a system and none of them starts.
 

@@ -31,7 +31,6 @@
 
 #include <rex/cli.h>
 #include <rex/exit_code.h>
-#include <rex/gpu/graphics_control.h>
 #include <rex/gpu/graphics_driver.h>
 #include <rex/gpu/graphics_system_impl.h>
 #include <rex/gpu/xenos_graphics_driver.h>
@@ -70,7 +69,7 @@ using namespace std::chrono_literals;
 
 struct FakeData {
   std::atomic<bool> every_wait_is_new_frame{true};
-  std::atomic<bool> title_paced{false};
+  std::atomic<bool> frame_limit_applied{false};
   std::atomic<rex::u32> new_frames{0};
   std::atomic<rex::u32> presents{0};
   std::atomic<rex::u32> plain_presents{0};
@@ -98,7 +97,7 @@ struct FakeData {
       events.clear();
     }
     every_wait_is_new_frame = true;
-    title_paced = false;
+    frame_limit_applied = false;
     new_frames = 0;
     presents = 0;
     plain_presents = 0;
@@ -153,7 +152,7 @@ class FakeDriver final : public rex::Module, public rex::gpu::IXenosGraphicsDriv
     if (fresh) {
       ++g_fake.new_frames;
     }
-    return {.new_frame = fresh, .title_paced = g_fake.title_paced.load()};
+    return {.new_frame = fresh, .frame_limit_applied = g_fake.frame_limit_applied.load()};
   }
   void ResizeSurface(rex::u32 width, rex::u32 height) override {
     g_fake.Log("resize " + std::to_string(width) + " " + std::to_string(height));
@@ -384,7 +383,7 @@ REX_TEST_CASE("a new native window reaches the driver before the next begin", "[
 }
 
 REX_TEST_CASE("the driver gets no window area while the window is minimized", "[gpu]") {
-  GraphicsApp app("fake", true);
+  GraphicsApp app("rexgpu-fake", true);
   REQUIRE(app.StartApp());
   const auto has_event = [](std::string_view wanted) {
     const std::vector<std::string> events = g_fake.Events();
@@ -425,9 +424,9 @@ REX_TEST_CASE("frame limit paces presents", "[gpu]") {
   CHECK(presented <= seconds * 50.0 + 2.0);
 }
 
-REX_TEST_CASE("the frame limit does not delay the presents of a paced title", "[gpu]") {
-  GraphicsApp app("fake", false, "1");
-  g_fake.title_paced = true;
+REX_TEST_CASE("the frame limit does not delay the presents after the driver applies it", "[gpu]") {
+  GraphicsApp app("rexgpu-fake", false, "1");
+  g_fake.frame_limit_applied = true;
   REQUIRE(app.StartApp());
   CHECK(WaitFor([] { return g_fake.presents.load() >= 20; }));
   app.Shutdown();
@@ -443,7 +442,7 @@ REX_TEST_CASE("API serves the graphics system only while the app runs", "[gpu]")
 }
 
 REX_TEST_CASE("a lost graphics device ends the program with a failure", "[gpu]") {
-  GraphicsApp app("fake");
+  GraphicsApp app("rexgpu-fake");
   REQUIRE(app.StartApp());
   CHECK(app.Pump());
   CHECK(app.device_losses == 0);
@@ -858,7 +857,7 @@ class DetachOrderDriver final : public rex::gpu::IGraphicsDriver {
 
 class XD3DDriver final : public rex::gpu::IGraphicsDriver {
  public:
-  rex::kernel::xd3d::Device* GetXD3DDevice() override { return &device; }
+  rex::kernel::xd3d::DeviceBase* GetXD3DDevice() override { return &device; }
   rex::gpu::FrameStatus WaitForFrame(rex::u32) override {
     std::this_thread::sleep_for(1ms);
     return {};
@@ -868,7 +867,7 @@ class XD3DDriver final : public rex::gpu::IGraphicsDriver {
   void EndPresent() override {}
   void RenderOverlays(ImDrawData&) override {}
 
-  rex::kernel::xd3d::Device device;
+  rex::kernel::xd3d::DeviceBase device;
 };
 
 }  // namespace
@@ -1043,11 +1042,11 @@ REX_TEST_CASE("a driver with an XD3D device cannot be replaced while a title is 
 REX_TEST_CASE("the device of the graphics driver is selected before the device of a module",
               "[gpu]") {
   XD3DDriver drawing;
-  rex::kernel::xd3d::Device module_device;
+  rex::kernel::xd3d::DeviceBase module_device;
   rex::gpu::GraphicsSystem graphics;
   REQUIRE(graphics.AttachDriver(drawing));
   rex::test::LoadedTitle loaded;
-  const std::array<rex::kernel::xd3d::Device*, 1> devices{&module_device};
+  const std::array<rex::kernel::xd3d::DeviceBase*, 1> devices{&module_device};
   REQUIRE(
       StateOf(loaded.runtime)
           .AttachSystems(&graphics, nullptr, nullptr, nullptr, nullptr, rex::VideoMode{}, devices));

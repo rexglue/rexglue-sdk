@@ -127,11 +127,8 @@ A program needs the libraries and modules of the SDK next to its executable or i
 
 | Group | Files |
 |---|---|
-| SDK libraries | `rexbase`, `rexppc`, `rexkernel`, `rexapp`, and `TracyClient` if the SDK was built with Tracy |
-| [SDK modules](../modules/index.md#sdk-modules) | `rexfilesystem`, `rexhid`, `rexapu`, `rexui`, `rexgpu`, `rexxam`, `rexxbdm` |
-| [Host modules](../modules/index.md#host-modules) | `rexgpu-xenos-vulkan`, `rexgpu-xenos-null`, `rexgpu-xd3d`, `rexapu-sdl3`, `rexhid-sdl3`, `rexui-sdl3` |
-| Host modules on Windows | `rexgpu-xenos-d3d12`, `rexhid-xinput` |
-| Your modules | Every module that you add with [`rexglue_add_module`](#rexglue_add_module) |
+| SDK libraries | `rexbase`, `rexppc`, `rexkernel`, `rexapp`, `rexxam`, `rexxbdm`, and `TracyClient` if the SDK was built with Tracy |
+| Modules | Every module in the [module list](#module-list), except modules with `COMPILED_IN` |
 | SDL | `SDL3`, with the versioned file name on Linux and macOS, such as `libSDL3.so.0` |
 | Vulkan on macOS | The Vulkan loader, MoltenVK (the library that runs Vulkan on macOS) and the JSON file that gives the loader the path of MoltenVK, in a `vulkan` folder |
 | Windows only | The DLLs of other shared libraries that the program links, and the PDB files |
@@ -150,9 +147,9 @@ To install the files with your program, get their paths from [`rexglue_get_runti
 
 ### Direct3D 12 Runtime
 
-On Windows, the build copies `D3D12Core.dll` to a folder named `D3D12` next to the other runtime files. This is the Direct3D 12 Agility SDK, which gives the program the same Direct3D 12 version on every PC. Release the folder with your program.
+On Windows, a program whose [module list](#module-list) contains `rex::gpu-xenos-d3d12` or `rex::gpu-xd3d` gets the file `D3D12Core.dll` in a folder named `D3D12` next to the other runtime files. This is the Direct3D 12 Agility SDK, which gives the program the same Direct3D 12 version on every PC. Release the folder with your program.
 
-The build leaves out the folder when you pass `NO_AGILITY_SDK`, or when `EXCLUDE` lists both `rexgpu-xenos-d3d12` and `rexgpu-xd3d`. With `NO_COPY`, the program expects the folder, and you copy the file yourself.
+To leave out the folder, pass `NO_AGILITY_SDK`. With `NO_COPY`, the program expects the folder, and you copy the file yourself.
 
 ### Library Folder
 
@@ -261,7 +258,14 @@ rexglue_setup_host_library(<library>)
 Turns an executable into the program of the project. It adds the recompiled code, the shader cache and the SDK, and copies the [runtime files](#runtime-files).
 
 ```
-rexglue_setup_target(<target> [NO_COPY] [NO_AGILITY_SDK] [LIBRARY_FOLDER <name>] [EXCLUDE <name>...])
+rexglue_setup_target(<target>
+  [NO_COPY]
+  [NO_AGILITY_SDK]
+  [LIBRARY_FOLDER <name>]
+  [EXCLUDE <name>...]
+  REQUIRED_MODULES <module>...
+  [SUPPORTED_DRIVERS <module>...]
+  [ON_DEMAND_MODULES <module>...])
 ```
 
 | Argument | Description |
@@ -271,6 +275,9 @@ rexglue_setup_target(<target> [NO_COPY] [NO_AGILITY_SDK] [LIBRARY_FOLDER <name>]
 | `LIBRARY_FOLDER` | The name of a folder beside the executable that receives the runtime files. See [Library Folder](#library-folder). |
 | `NO_COPY` | Copies no runtime files. You cannot combine it with `EXCLUDE` or `LIBRARY_FOLDER`. |
 | `NO_AGILITY_SDK` | Uses the Direct3D 12 version of Windows instead of the copy in the SDK. See [Direct3D 12 Runtime](#direct3d-12-runtime). |
+| `REQUIRED_MODULES` | Required. The modules that start with the program. See [Module List](#module-list). |
+| `SUPPORTED_DRIVERS` | The modules that a setting selects. |
+| `ON_DEMAND_MODULES` | The modules that start only by name. |
 
 If the project has a `metadata/icons` folder, such as the one from [`rexglue init achievements`](cli.md#init-achievements), its files are embedded in the program.
 
@@ -363,7 +370,14 @@ The project functions call the functions in this section for you. Use them for t
 Applies the SDK compile settings to an executable and copies the [runtime files](#runtime-files). It does not add recompiled code. Use it for a program that uses the SDK without a manifest.
 
 ```
-rexglue_configure_target(<target> [NO_COPY] [NO_AGILITY_SDK] [LIBRARY_FOLDER <name>] [EXCLUDE <name>...])
+rexglue_configure_target(<target>
+  [NO_COPY]
+  [NO_AGILITY_SDK]
+  [LIBRARY_FOLDER <name>]
+  [EXCLUDE <name>...]
+  REQUIRED_MODULES <module>...
+  [SUPPORTED_DRIVERS <module>...]
+  [ON_DEMAND_MODULES <module>...])
 ```
 
 The arguments are the same as for [`rexglue_setup_target`](#rexglue_setup_target). Link `rex::sdk` yourself. The [module list](#module-list) does not have to contain `rex::kernel` or `rex::ui`. On Windows, the function selects the discrete GPU for the program on systems with two GPUs.

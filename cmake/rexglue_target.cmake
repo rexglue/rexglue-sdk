@@ -668,50 +668,10 @@ function (_rexglue_add_stage_step target_name dll_excludes)
   endif ()
 endfunction ()
 
-# Sets the two variables to the provider module targets and the installed import of each, in the
-# same order.
-function (_rexglue_get_staged_modules out_targets out_aliases)
-  set(${out_targets}
-      rexfilesystem
-      rexapu
-      rexhid
-      rexui
-      rexgpu
-      rexxam
-      rexxbdm
-      rexgpu-xenos-null
-      rexgpu-xenos-vulkan
-      rexgpu-xenos-d3d12
-      rexgpu-xd3d
-      rexapu-sdl3
-      rexhid-sdl3
-      rexui-sdl3
-      rexhid-xinput
-      PARENT_SCOPE
-  )
-  set(${out_aliases}
-      rex::filesystem
-      rex::apu
-      rex::hid
-      rex::ui
-      rex::gpu
-      rex::xam
-      rex::xbdm
-      rex::gpu-xenos-null
-      rex::gpu-xenos-vulkan
-      rex::gpu-xenos-d3d12
-      rex::gpu-xd3d
-      rex::apu-sdl3
-      rex::hid-sdl3
-      rex::ui-sdl3
-      rex::hid-xinput
-      PARENT_SCOPE
-  )
-endfunction ()
-
-# Stages every built provider module for the executable, from the in-tree
-# target when it exists and from the installed import otherwise. The modules load
-# at runtime and are never linked, so TARGET_RUNTIME_DLLS misses them.
+# Stages the listed module libraries of the executable. The modules load at runtime and are never
+# linked, so TARGET_RUNTIME_DLLS misses them. A module that is a linked SDK library, such as
+# rexkernel, is staged with those libraries and not here. On Linux and macOS, rexxam and rexxbdm are
+# staged without an entry in the list too, since a program that links rex::sdk links them.
 function (_rexglue_stage_modules out_var target_name)
   set(commands ${${out_var}})
   set(linked_names "")
@@ -798,8 +758,12 @@ endfunction ()
 function (_rexglue_check_copy_args unparsed missing no_copy library_folder excluded)
   if (unparsed)
     list(GET unparsed 0 rejected)
-    message(FATAL_ERROR "rexglue_configure_target: '${rejected}' is not accepted. The keywords "
-                        "are NO_COPY, NO_AGILITY_SDK, LIBRARY_FOLDER <name> and EXCLUDE <name>..."
+    message(
+      FATAL_ERROR
+        "rexglue_configure_target: '${rejected}' is not accepted. The keywords "
+        "are NO_COPY, NO_AGILITY_SDK, LIBRARY_FOLDER <name>, EXCLUDE <name>..., "
+        "REQUIRED_MODULES <module>..., SUPPORTED_DRIVERS <module>... and "
+        "ON_DEMAND_MODULES <module>..."
     )
   endif ()
   if ("LIBRARY_FOLDER" IN_LIST missing)
@@ -885,10 +849,10 @@ endfunction ()
 
 # Gives a Windows host the Agility SDK: the D3D12SDKVersion and D3D12SDKPath exports, which make the
 # Direct3D 12 runtime load D3D12Core.dll from the D3D12 folder in the folder of the runtime files,
-# and that folder with D3D12Core.dll, plus d3d12SDKLayers.dll for Debug. It applies when the
-# Direct3D 12 driver module or the XD3D renderer exists and is not excluded. With no_copy the
-# exports apply, and the host must put the files in the folder itself.
-function (_rexglue_add_agility_sdk target_name no_copy excluded)
+# and that folder with D3D12Core.dll, plus d3d12SDKLayers.dll for Debug. It applies when the module
+# list of the host has the Direct3D 12 driver module or the XD3D renderer. With no_copy the exports
+# apply, and the host must put the files in the folder itself.
+function (_rexglue_add_agility_sdk target_name no_copy)
   set(agility_subdir D3D12)
   get_target_property(library_folder ${target_name} REXGLUE_LIBRARY_FOLDER)
   if (library_folder)
@@ -899,8 +863,10 @@ function (_rexglue_add_agility_sdk target_name no_copy excluded)
     return()
   endif ()
   set(uses_d3d12 FALSE)
-  foreach (name IN ITEMS gpu-xenos-d3d12 gpu-xd3d)
-    if (NOT "rex${name}" IN_LIST excluded AND (TARGET rex${name} OR TARGET rex::${name}))
+  get_target_property(modules ${target_name} REXGLUE_LISTED_MODULES)
+  foreach (module IN LISTS modules)
+    get_target_property(name ${module} REXGLUE_MODULE_NAME)
+    if (name STREQUAL "rexgpu-xenos-d3d12" OR name STREQUAL "rexgpu-xd3d")
       set(uses_d3d12 TRUE)
     endif ()
   endforeach ()
@@ -930,7 +896,9 @@ function (_rexglue_add_agility_sdk target_name no_copy excluded)
 endfunction ()
 
 # rexglue_configure_target(<target> [NO_COPY] [NO_AGILITY_SDK] [LIBRARY_FOLDER <name>]
-#                          [EXCLUDE <name>...]) - Host application
+#                          [EXCLUDE <name>...] REQUIRED_MODULES <module>...
+#                          [SUPPORTED_DRIVERS <module>...] [ON_DEMAND_MODULES <module>...])
+#   - Host application
 # It adds
 #   - Build-config define for the version stamp
 #   - $ORIGIN RPATH on UNIX so the host finds librexkernel.so next to itself, and in the install
@@ -943,8 +911,8 @@ endfunction ()
 # Keywords:
 #   NO_COPY           Copies nothing. The RPATH, the defines, the allocator, the optimus source
 #                     and the Agility SDK exports apply, and a build of the host still builds the
-#                     modules. On Windows the host then puts D3D12Core.dll in its D3D12 folder
-#                     itself.
+#                     listed modules. On Windows the host then puts D3D12Core.dll in its D3D12
+#                     folder itself.
 #   NO_AGILITY_SDK    Leaves out the Agility SDK exports and the D3D12 folder, for a host that
 #                     manages the Agility SDK itself. The host then uses the system runtime of
 #                     Direct3D 12 unless it exports D3D12SDKVersion and D3D12SDKPath on its own.
@@ -953,14 +921,29 @@ endfunction ()
 #                     load its libraries from there. The DLL modules of the title go there too. An
 #                     APK has one library folder, so Android ignores it. NO_COPY with LIBRARY_FOLDER
 #                     is an error.
-#   EXCLUDE <name>... Skips the named items. A name is a provider module target (rexfilesystem,
-#                     rexapu, rexhid, rexui, rexgpu, rexxam, rexxbdm, rexgpu-xenos-null,
-#                     rexgpu-xenos-vulkan, rexgpu-xenos-d3d12, rexgpu-xd3d, rexapu-sdl3,
-#                     rexhid-sdl3, rexui-sdl3, rexhid-xinput), a linked SDK library (rexbase,
-#                     rexppc, rexkernel, rexapp, TracyClient) or SDL3. A name of another platform
-#                     is accepted and ignored. NO_COPY with EXCLUDE is an error.
+#   EXCLUDE <name>... Skips the named items. A name is a linked SDK library (rexbase, rexppc,
+#                     rexkernel, rexapp, TracyClient) or SDL3. A module is left out of the module
+#                     list instead. NO_COPY with EXCLUDE is an error.
+#   REQUIRED_MODULES <module>...
+#                     Modules that start with the program. A missing one fails the start. The list
+#                     is required.
+#   SUPPORTED_DRIVERS <module>...
+#                     Modules that a system starts when they serve its driver interface, in list
+#                     order.
+#   ON_DEMAND_MODULES <module>...
+#                     Modules that are copied and start only by name.
+# A <module> is a module target, such as rex::gpu, or a name that rexglue_add_module added before
+# this call. A driver or a module on demand that does not support the platform is left out.
 function (rexglue_configure_target target_name)
-  cmake_parse_arguments(PARSE_ARGV 1 ARG "NO_COPY;NO_AGILITY_SDK" "LIBRARY_FOLDER" "EXCLUDE")
+  _rexglue_configure_target(rexglue_configure_target ${target_name} ${ARGN})
+endfunction ()
+
+# The body of rexglue_configure_target. caller is the command the project called.
+function (_rexglue_configure_target caller target_name)
+  cmake_parse_arguments(
+    PARSE_ARGV 2 ARG "NO_COPY;NO_AGILITY_SDK" "LIBRARY_FOLDER"
+    "EXCLUDE;REQUIRED_MODULES;SUPPORTED_DRIVERS;ON_DEMAND_MODULES"
+  )
   rexglue_check_stdlib()
   _rexglue_check_copy_args(
     "${ARG_UNPARSED_ARGUMENTS}" "${ARG_KEYWORDS_MISSING_VALUES}" "${ARG_NO_COPY}"
@@ -1014,9 +997,8 @@ function (rexglue_configure_target target_name)
     endif ()
   endif ()
 
-  _rexglue_register_host(${target_name} ${ARG_NO_COPY})
   if (NOT ARG_NO_AGILITY_SDK)
-    _rexglue_add_agility_sdk(${target_name} "${ARG_NO_COPY}" "${ARG_EXCLUDE}")
+    _rexglue_add_agility_sdk(${target_name} "${ARG_NO_COPY}")
   endif ()
 
   if (NOT ARG_NO_COPY)

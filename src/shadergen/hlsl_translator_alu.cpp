@@ -745,7 +745,7 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
       Line(std::format("s = {};", is_exact_ ? product(first_bits(), second_bits())
                                             : fast_product(first(), second())));
       break;
-    case AluScalarOpcode::kMulsPrev:
+    case ALUScalarOpcode::kMulsPrev:
       Line(std::format("s = {};", is_exact_ ? product(first_bits(), "asuint(ps)")
                                             : fast_product(first(), "ps")));
       break;

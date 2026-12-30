@@ -279,16 +279,16 @@ void AppendLayout(std::string& out, const rex::xenos::ShaderBindingLayout& layou
     }
     out += "};\n\n";
   }
-  u64 vertex_formats = 0;
+  u64 converted_vertex_format_mask = 0;
   for (const rex::xenos::VertexFormat format : layout.vertex_formats) {
-    vertex_formats |= u64{1} << static_cast<u32>(format);
+    converted_vertex_format_mask |= u64{1} << static_cast<u32>(format);
   }
   out += std::format(
       "constexpr rex::xenos::ShaderLayout kLayout = {{{}, {}, {}, {}, {}, {}, 0x{:X}}};\n\n",
       layout.shared_constants.empty() ? "{}" : "kConstants",
       layout.vertex_inputs.empty() ? "{}" : "kInputs", shared_constants_size,
       layout.descriptor_table_bytes / 4, GetRegisterSpace(layout.shared_cbuffer_register),
-      layout.half_pixel_offset, vertex_formats);
+      layout.half_pixel_offset, converted_vertex_format_mask);
 }
 
 std::string RenderSource(const ShaderCacheFiles& files,
@@ -345,9 +345,12 @@ std::string RenderSource(const ShaderCacheFiles& files,
   out += "const ShaderCache& GetShaderCache() {\n";
   out += std::format(
       "  static const ShaderCache cache(std::span<const ShaderCacheEntry>(kEntries, {}),\n"
-      "                                 ShaderBlock{{std::span<const u8>(kDXIL, {}), {}}},\n"
-      "                                 ShaderBlock{{std::span<const u8>(kSPIRV, {}), {}}},\n"
-      "                                 ShaderBlock{{std::span<const u8>(kMetal, {}), {}}}{});\n",
+      "                                 CompressedShaderObjects{{std::span<const u8>(kDXIL, {}), "
+      "{}}},\n"
+      "                                 CompressedShaderObjects{{std::span<const u8>(kSPIRV, {}), "
+      "{}}},\n"
+      "                                 CompressedShaderObjects{{std::span<const u8>(kMetal, {}), "
+      "{}}}{});\n",
       files.entries.size(), files.dxil.size(), files.dxil_size, files.spirv.size(),
       files.spirv_size, files.metal.size(), files.metal_size, layout ? ", kLayout" : "");
   out += "  return cache;\n";

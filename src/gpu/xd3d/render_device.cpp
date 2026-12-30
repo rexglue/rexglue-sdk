@@ -21,6 +21,7 @@
 #include <rex/logging/log_category.h>
 
 #include "gpu/xd3d/device_state.h"
+#include "kernel/shim/function.h"
 
 namespace rex::gpu::xd3d {
 
@@ -33,38 +34,7 @@ constexpr u32 kResourceTypeMask = 0xF;
 constexpr u32 kZonesPerList = 256;
 #endif
 
-constexpr kernel::xd3d::FunctionID kRequiredFunctions[] = {
-    "D3DDevice_Swap",
-    "D3DDevice_CreateTexture",
-    "D3DDevice_CreateSurface",
-    "D3DDevice_CreateVertexBuffer",
-    "D3DDevice_CreateIndexBuffer",
-    "D3DDevice_CreateVertexShader",
-    "D3DDevice_CreatePixelShader",
-    "D3DDevice_CreateVertexDeclaration",
-    "D3DDevice_SetTexture",
-    "D3DDevice_SetStreamSource",
-    "D3DDevice_SetIndices",
-    "D3DDevice_SetVertexShader",
-    "D3DDevice_SetPixelShader",
-    "D3DDevice_SetVertexDeclaration",
-    "D3DDevice_SetRenderTarget",
-    "D3DDevice_SetDepthStencilSurface",
-    "D3DDevice_SetViewport",
-    "D3DDevice_Clear",
-    "D3DDevice_DrawVertices",
-    "D3DDevice_DrawIndexedVertices",
-    "D3DDevice_Resolve",
-    "D3DDevice_SetRenderState_ZEnable",
-    "D3DDevice_SetRenderState_StencilEnable",
-    "D3DDevice_SetRenderState_ColorWriteEnable",
-    "D3DDevice_SetRenderState_ColorWriteEnable1",
-    "D3DDevice_SetRenderState_ColorWriteEnable2",
-    "D3DDevice_SetRenderState_ColorWriteEnable3",
-    "D3DDevice_SetRenderState_AlphaBlendEnable",
-};
-
-kernel::xd3d::ResourceHeader* HeaderAt(const kernel::xd3d::Device& device, u32 address) {
+kernel::xd3d::ResourceHeader* HeaderAt(const kernel::xd3d::DeviceBase& device, u32 address) {
   return device.GetMemory().GetView().TranslateVirtual<kernel::xd3d::ResourceHeader*>(address);
 }
 
@@ -72,7 +42,7 @@ template <typename Resource>
 Resource* FindResource(const RendererMutex& mutex,
                        const std::unordered_map<u32, std::unique_ptr<Resource>>& registry,
                        u32 address) {
-  REX_ASSERT(mutex.IsHeldByCurrentThread(), "A resource lookup needs the renderer mutex");
+  REX_ASSERT(mutex.IsHeldByCurrentThread(), "A resource lookup requires the renderer mutex");
   const auto found = registry.find(address);
   return found != registry.end() ? found->second.get() : nullptr;
 }
@@ -93,7 +63,7 @@ size_t FindTextureEntry(const std::vector<TextureEntry>& entries, u32 address) {
 RenderDevice::Impl::Impl(RenderDevice& owner) : owner(owner) {}
 
 HostTexture* RenderDevice::Impl::FindTexture(u32 address) const {
-  REX_ASSERT(mutex.IsHeldByCurrentThread(), "A resource lookup needs the renderer mutex");
+  REX_ASSERT(mutex.IsHeldByCurrentThread(), "A resource lookup requires the renderer mutex");
   return texture_entries[FindTextureEntry(texture_entries, address)].texture;
 }
 
@@ -160,7 +130,7 @@ u32 RenderDevice::Impl::AllocateGuestMemory(u32 size, u32 alignment) {
     REXGPU_ERROR("The guest heap of the renderer has no room for {} bytes", size);
     return 0;
   }
-  const Result<u32> address = owner.GetMemory().HostToGuest(block);
+  const Result<u32> address = owner.GetMemory().HostToGuestAddress(block);
   if (!address) {
     heap->Free(block);
     return 0;
@@ -337,6 +307,12 @@ RenderDevice::~RenderDevice() {
   Abandon(impl_);
 }
 
+void detail::DestroyRenderDevice(std::unique_ptr<RenderDevice> device) {
+  if (device != nullptr && (device->GetImpl().abandoned || device->GetImpl().host.IsLost())) {
+    Abandon(device);
+  }
+}
+
 RenderDevice& StateManager::GetRenderDevice() const {
   return static_cast<RenderDevice&>(GetDevice());
 }
@@ -366,59 +342,59 @@ RenderDevice& PresentManager::GetRenderDevice() const {
 }
 
 StateManager& RenderDevice::GetStateManager() const {
-  return static_cast<StateManager&>(kernel::xd3d::Device::GetStateManager());
+  return static_cast<StateManager&>(kernel::xd3d::DeviceBase::GetStateManager());
 }
 
 DrawManager& RenderDevice::GetDrawManager() const {
-  return static_cast<DrawManager&>(kernel::xd3d::Device::GetDrawManager());
+  return static_cast<DrawManager&>(kernel::xd3d::DeviceBase::GetDrawManager());
 }
 
 TextureManager& RenderDevice::GetTextureManager() const {
-  return static_cast<TextureManager&>(kernel::xd3d::Device::GetTextureManager());
+  return static_cast<TextureManager&>(kernel::xd3d::DeviceBase::GetTextureManager());
 }
 
 BufferManager& RenderDevice::GetBufferManager() const {
-  return static_cast<BufferManager&>(kernel::xd3d::Device::GetBufferManager());
+  return static_cast<BufferManager&>(kernel::xd3d::DeviceBase::GetBufferManager());
 }
 
 ShaderManager& RenderDevice::GetShaderManager() const {
-  return static_cast<ShaderManager&>(kernel::xd3d::Device::GetShaderManager());
+  return static_cast<ShaderManager&>(kernel::xd3d::DeviceBase::GetShaderManager());
 }
 
 QueryManager& RenderDevice::GetQueryManager() const {
-  return static_cast<QueryManager&>(kernel::xd3d::Device::GetQueryManager());
+  return static_cast<QueryManager&>(kernel::xd3d::DeviceBase::GetQueryManager());
 }
 
 PresentManager& RenderDevice::GetPresentManager() const {
-  return static_cast<PresentManager&>(kernel::xd3d::Device::GetPresentManager());
+  return static_cast<PresentManager&>(kernel::xd3d::DeviceBase::GetPresentManager());
 }
 
 void RenderDevice::SetStateManager(std::unique_ptr<StateManager> manager) {
-  kernel::xd3d::Device::SetStateManager(std::move(manager));
+  kernel::xd3d::DeviceBase::SetStateManager(std::move(manager));
 }
 
 void RenderDevice::SetDrawManager(std::unique_ptr<DrawManager> manager) {
-  kernel::xd3d::Device::SetDrawManager(std::move(manager));
+  kernel::xd3d::DeviceBase::SetDrawManager(std::move(manager));
 }
 
 void RenderDevice::SetTextureManager(std::unique_ptr<TextureManager> manager) {
-  kernel::xd3d::Device::SetTextureManager(std::move(manager));
+  kernel::xd3d::DeviceBase::SetTextureManager(std::move(manager));
 }
 
 void RenderDevice::SetBufferManager(std::unique_ptr<BufferManager> manager) {
-  kernel::xd3d::Device::SetBufferManager(std::move(manager));
+  kernel::xd3d::DeviceBase::SetBufferManager(std::move(manager));
 }
 
 void RenderDevice::SetShaderManager(std::unique_ptr<ShaderManager> manager) {
-  kernel::xd3d::Device::SetShaderManager(std::move(manager));
+  kernel::xd3d::DeviceBase::SetShaderManager(std::move(manager));
 }
 
 void RenderDevice::SetQueryManager(std::unique_ptr<QueryManager> manager) {
-  kernel::xd3d::Device::SetQueryManager(std::move(manager));
+  kernel::xd3d::DeviceBase::SetQueryManager(std::move(manager));
 }
 
 void RenderDevice::SetPresentManager(std::unique_ptr<PresentManager> manager) {
-  kernel::xd3d::Device::SetPresentManager(std::move(manager));
+  kernel::xd3d::DeviceBase::SetPresentManager(std::move(manager));
 }
 
 void RenderDevice::BeginGPUEvent(std::string_view name) {
@@ -491,7 +467,7 @@ i32 RenderDevice::InitializeHardwareDevice(
     return 0;
   }
   if (HasOriginal("D3DDevice_ReleaseThreadOwnership")) {
-    kernel::xd3d::Device::ReleaseThreadOwnership();
+    kernel::xd3d::DeviceBase::ReleaseThreadOwnership();
   }
   Impl& impl = GetImpl();
   std::lock_guard lock(impl.mutex);
@@ -595,7 +571,7 @@ u32 RenderDevice::AddResourceReference(u32 resource) {
                      impl.FindDeclaration(resource);
   if (!known) {
     lock.unlock();
-    return kernel::xd3d::Device::AddResourceReference(resource);
+    return kernel::xd3d::DeviceBase::AddResourceReference(resource);
   }
   kernel::xd3d::ResourceHeader* header = HeaderAt(*this, resource);
   const u32 count = header->reference_count + 1;
@@ -612,7 +588,7 @@ u32 RenderDevice::ReleaseResource(u32 resource) {
                      impl.FindDeclaration(resource);
   if (!known) {
     lock.unlock();
-    return kernel::xd3d::Device::ReleaseResource(resource);
+    return kernel::xd3d::DeviceBase::ReleaseResource(resource);
   }
   kernel::xd3d::ResourceHeader* header = HeaderAt(*this, resource);
   const u32 count = header->reference_count;
@@ -646,7 +622,7 @@ void RenderDevice::DestroyResource(u32 resource) {
   }
   lock.unlock();
   if (!known || mirror) {
-    kernel::xd3d::Device::DestroyResource(resource);
+    kernel::xd3d::DeviceBase::DestroyResource(resource);
   }
 }
 
@@ -660,7 +636,7 @@ void RenderDevice::UnlockDeviceResource(u32 resource, u32 base_address, u32 mips
     }
     if (from_title_header) {
       lock.unlock();
-      kernel::xd3d::Device::UnlockDeviceResource(resource, base_address, mips);
+      kernel::xd3d::DeviceBase::UnlockDeviceResource(resource, base_address, mips);
     }
     return;
   }
@@ -678,7 +654,7 @@ void RenderDevice::UnlockDeviceResource(u32 resource, u32 base_address, u32 mips
     GetTextureManager().GetImpl().ReloadSharedTextures(resource);
   }
   lock.unlock();
-  kernel::xd3d::Device::UnlockDeviceResource(resource, base_address, mips);
+  kernel::xd3d::DeviceBase::UnlockDeviceResource(resource, base_address, mips);
   GetBufferManager().GetImpl().UploadRendererBuffer(resource);
 }
 
@@ -691,7 +667,7 @@ u32 RenderDevice::GetResourceType(u32 resource) {
       return HeaderAt(*this, resource)->common & kResourceTypeMask;
     }
   }
-  return kernel::xd3d::Device::GetResourceType(resource);
+  return kernel::xd3d::DeviceBase::GetResourceType(resource);
 }
 
 Result<void> RenderDevice::OnAttachTitle() {
@@ -700,13 +676,16 @@ Result<void> RenderDevice::OnAttachTitle() {
     return Err(ErrorCategory::kRuntime, "the graphics device was lost. Restart the program");
   }
   if (!impl.host.IsCreated()) {
-    return Err(ErrorCategory::kRuntime, "set gpu.driver to xd3d to use the XD3D renderer");
+    return Err(ErrorCategory::kRuntime,
+               "the XD3D renderer did not start. Add rex::gpu-xd3d to SUPPORTED_DRIVERS of the "
+               "program");
   }
-  for (const kernel::xd3d::FunctionID function : kRequiredFunctions) {
+  for (const std::string_view name : kernel::shim::kXD3DRequiredFunctions) {
+    const kernel::xd3d::FunctionID function(
+        static_cast<size_t>(kernel::shim::Find(name) - kernel::shim::kRegistry.data()));
     if (!HasOriginal(function) && !IsMissingFromTitle(function)) {
       return Err(ErrorCategory::kRuntime,
-                 std::format("the XD3D renderer needs the address of {} in [shim]",
-                             kernel::shim::kRegistry[function.index].name));
+                 std::format("the XD3D renderer requires the address of {} in [shim]", name));
     }
   }
   const kernel::xd3d::DeviceLayout& layout = GetLayout();
@@ -716,7 +695,7 @@ Result<void> RenderDevice::OnAttachTitle() {
   for (const auto& [name, value] : values) {
     if (value == kernel::xd3d::kNoOffset) {
       return Err(ErrorCategory::kRuntime,
-                 std::format("the XD3D renderer needs {} in [xd3d]", name));
+                 std::format("the XD3D renderer requires {} in [xd3d]", name));
     }
   }
   if (impl.abandoned) {

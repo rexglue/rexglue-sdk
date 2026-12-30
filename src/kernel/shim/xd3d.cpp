@@ -16,7 +16,7 @@
 #include <format>
 #include <string_view>
 
-#include <rex/gpu/graphics_control.h>
+#include <rex/gpu/graphics_system_impl.h>
 #include <rex/kernel/xd3d.h>
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
@@ -47,7 +47,7 @@ struct ShimFrame {
 };
 
 thread_local constinit ShimFrame* t_shim_frame = nullptr;
-constinit std::atomic<Device*> g_title_device{nullptr};
+constinit std::atomic<DeviceBase*> g_title_device{nullptr};
 
 class ShimScope : public NonCopyable {
  public:
@@ -66,15 +66,15 @@ bool IsShimRunning(FunctionID function) {
   return t_shim_frame != nullptr && t_shim_frame->function == function;
 }
 
-Device& RequireTitleDevice() {
-  Device* device = g_title_device.load(std::memory_order_acquire);
+DeviceBase& RequireTitleDevice() {
+  DeviceBase* device = g_title_device.load(std::memory_order_acquire);
   REX_ASSERT(device != nullptr,
              "A Direct3D function of the title was called while no title is loaded");
   return *device;
 }
 
-Device& EnterShim(u32 address) {
-  Device& device = RequireTitleDevice();
+DeviceBase& EnterShim(u32 address) {
+  DeviceBase& device = RequireTitleDevice();
   if (address != 0) {
     device.SetDeviceAddress(address);
   }
@@ -85,23 +85,23 @@ Device& EnterShim(u32 address) {
 
 struct ShimAccess {
   template <typename Class>
-  static Class& GetInstance(Device& device) {
-    if constexpr (std::is_same_v<Class, StateManager>) {
-      return Resolve(device, device.attached_state_, &Device::GetStateManager);
-    } else if constexpr (std::is_same_v<Class, DrawManager>) {
-      return Resolve(device, device.attached_draw_, &Device::GetDrawManager);
-    } else if constexpr (std::is_same_v<Class, TextureManager>) {
-      return Resolve(device, device.attached_texture_, &Device::GetTextureManager);
-    } else if constexpr (std::is_same_v<Class, BufferManager>) {
-      return Resolve(device, device.attached_buffer_, &Device::GetBufferManager);
-    } else if constexpr (std::is_same_v<Class, ShaderManager>) {
-      return Resolve(device, device.attached_shader_, &Device::GetShaderManager);
-    } else if constexpr (std::is_same_v<Class, QueryManager>) {
-      return Resolve(device, device.attached_query_, &Device::GetQueryManager);
-    } else if constexpr (std::is_same_v<Class, PresentManager>) {
-      return Resolve(device, device.attached_present_, &Device::GetPresentManager);
+  static Class& GetInstance(DeviceBase& device) {
+    if constexpr (std::is_same_v<Class, StateManagerBase>) {
+      return Resolve(device, device.attached_state_, &DeviceBase::GetStateManager);
+    } else if constexpr (std::is_same_v<Class, DrawManagerBase>) {
+      return Resolve(device, device.attached_draw_, &DeviceBase::GetDrawManager);
+    } else if constexpr (std::is_same_v<Class, TextureManagerBase>) {
+      return Resolve(device, device.attached_texture_, &DeviceBase::GetTextureManager);
+    } else if constexpr (std::is_same_v<Class, BufferManagerBase>) {
+      return Resolve(device, device.attached_buffer_, &DeviceBase::GetBufferManager);
+    } else if constexpr (std::is_same_v<Class, ShaderManagerBase>) {
+      return Resolve(device, device.attached_shader_, &DeviceBase::GetShaderManager);
+    } else if constexpr (std::is_same_v<Class, QueryManagerBase>) {
+      return Resolve(device, device.attached_query_, &DeviceBase::GetQueryManager);
+    } else if constexpr (std::is_same_v<Class, PresentManagerBase>) {
+      return Resolve(device, device.attached_present_, &DeviceBase::GetPresentManager);
     } else {
-      static_assert(std::is_same_v<Class, Device>);
+      static_assert(std::is_same_v<Class, DeviceBase>);
       return device;
     }
   }
@@ -109,8 +109,8 @@ struct ShimAccess {
  private:
   // A thread that is in a shim while the title detaches calls the getter.
   template <typename Class>
-  static Class& Resolve(Device& device, const std::atomic<Class*>& attached,
-                        Class& (Device::*get)() const) {
+  static Class& Resolve(DeviceBase& device, const std::atomic<Class*>& attached,
+                        Class& (DeviceBase::*get)() const) {
     Class* const manager = attached.load(std::memory_order_relaxed);
     return manager != nullptr ? *manager : (device.*get)();
   }
@@ -120,7 +120,7 @@ struct ShimAccess {
 
 namespace rex::kernel {
 
-void SetRunningDevice(xd3d::Device* device) {
+void SetRunningDevice(xd3d::DeviceBase* device) {
   xd3d::g_title_device.store(device, std::memory_order_release);
 }
 
@@ -177,78 +177,78 @@ Result<void> ManagerBase::OnAttachTitle() {
 
 void ManagerBase::OnDetachTitle() {}
 
-Device::Device()
-    : state_(std::make_unique<StateManager>(*this)),
-      draw_(std::make_unique<DrawManager>(*this)),
-      texture_(std::make_unique<TextureManager>(*this)),
-      buffer_(std::make_unique<BufferManager>(*this)),
-      shader_(std::make_unique<ShaderManager>(*this)),
-      query_(std::make_unique<QueryManager>(*this)),
-      present_(std::make_unique<PresentManager>(*this)) {}
+DeviceBase::DeviceBase()
+    : state_(std::make_unique<StateManagerBase>(*this)),
+      draw_(std::make_unique<DrawManagerBase>(*this)),
+      texture_(std::make_unique<TextureManagerBase>(*this)),
+      buffer_(std::make_unique<BufferManagerBase>(*this)),
+      shader_(std::make_unique<ShaderManagerBase>(*this)),
+      query_(std::make_unique<QueryManagerBase>(*this)),
+      present_(std::make_unique<PresentManagerBase>(*this)) {}
 
-Device::~Device() = default;
+DeviceBase::~DeviceBase() = default;
 
-void Device::SetStateManager(std::unique_ptr<StateManager> manager) {
+void DeviceBase::SetStateManager(std::unique_ptr<StateManagerBase> manager) {
   REX_ASSERT(memory_ == nullptr,
              "SetStateManager was called while a title is loaded. Call it in the constructor of "
              "the device");
   state_ = std::move(manager);
 }
 
-void Device::SetDrawManager(std::unique_ptr<DrawManager> manager) {
+void DeviceBase::SetDrawManager(std::unique_ptr<DrawManagerBase> manager) {
   REX_ASSERT(memory_ == nullptr,
              "SetDrawManager was called while a title is loaded. Call it in the constructor of the "
              "device");
   draw_ = std::move(manager);
 }
 
-void Device::SetTextureManager(std::unique_ptr<TextureManager> manager) {
+void DeviceBase::SetTextureManager(std::unique_ptr<TextureManagerBase> manager) {
   REX_ASSERT(memory_ == nullptr,
              "SetTextureManager was called while a title is loaded. Call it in the constructor of "
              "the device");
   texture_ = std::move(manager);
 }
 
-void Device::SetBufferManager(std::unique_ptr<BufferManager> manager) {
+void DeviceBase::SetBufferManager(std::unique_ptr<BufferManagerBase> manager) {
   REX_ASSERT(memory_ == nullptr,
              "SetBufferManager was called while a title is loaded. Call it in the constructor of "
              "the device");
   buffer_ = std::move(manager);
 }
 
-void Device::SetShaderManager(std::unique_ptr<ShaderManager> manager) {
+void DeviceBase::SetShaderManager(std::unique_ptr<ShaderManagerBase> manager) {
   REX_ASSERT(memory_ == nullptr,
              "SetShaderManager was called while a title is loaded. Call it in the constructor of "
              "the device");
   shader_ = std::move(manager);
 }
 
-void Device::SetQueryManager(std::unique_ptr<QueryManager> manager) {
+void DeviceBase::SetQueryManager(std::unique_ptr<QueryManagerBase> manager) {
   REX_ASSERT(memory_ == nullptr,
              "SetQueryManager was called while a title is loaded. Call it in the constructor of "
              "the device");
   query_ = std::move(manager);
 }
 
-void Device::SetPresentManager(std::unique_ptr<PresentManager> manager) {
+void DeviceBase::SetPresentManager(std::unique_ptr<PresentManagerBase> manager) {
   REX_ASSERT(memory_ == nullptr,
              "SetPresentManager was called while a title is loaded. Call it in the constructor of "
              "the device");
   present_ = std::move(manager);
 }
 
-GuestMemory& Device::GetMemory() const {
+GuestMemory& DeviceBase::GetMemory() const {
   REX_ASSERT(memory_ != nullptr,
              "GetMemory of the XD3D device was called while no title is loaded");
   return *memory_;
 }
 
-std::array<ManagerBase*, 7> Device::GetAttachOrder() const {
+std::array<ManagerBase*, 7> DeviceBase::GetAttachOrder() const {
   return {texture_.get(), buffer_.get(), shader_.get(), state_.get(),
           query_.get(),   draw_.get(),   present_.get()};
 }
 
-Result<void> Device::ReadTitleImage(const ppc::PPCImage& image) {
+Result<void> DeviceBase::ReadTitleImage(const ppc::PPCImage& image) {
   for (const ppc::PPCOriginalFunction* row = image.shim_originals;
        row != nullptr && row->name != nullptr; ++row) {
     const shim::Entry* entry = shim::Find(row->name);
@@ -284,7 +284,7 @@ Result<void> Device::ReadTitleImage(const ppc::PPCImage& image) {
   return Ok();
 }
 
-Result<void> Device::AttachTitle(const TitleLaunchInfo& title) {
+Result<void> DeviceBase::AttachTitle(const TitleLaunchInfo& title) {
   memory_ = &title.memory;
   membase_ = rex::memory::GuestMembase(title.memory.GetView().GetVirtualMembase());
   graphics_ = title.graphics;
@@ -316,7 +316,7 @@ Result<void> Device::AttachTitle(const TitleLaunchInfo& title) {
   return attached;
 }
 
-void Device::DetachTitle() {
+void DeviceBase::DetachTitle() {
   attached_state_.store(nullptr, std::memory_order_relaxed);
   attached_draw_.store(nullptr, std::memory_order_relaxed);
   attached_texture_.store(nullptr, std::memory_order_relaxed);
@@ -346,18 +346,18 @@ void Device::DetachTitle() {
   membase_ = {};
 }
 
-Result<void> Device::OnAttachTitle() {
+Result<void> DeviceBase::OnAttachTitle() {
   return Ok();
 }
 
-void Device::OnDetachTitle() {}
+void DeviceBase::OnDetachTitle() {}
 
-ppc::detail::DetourFrame* Device::FindShimFrame(FunctionID function) {
+ppc::detail::DetourFrame* DeviceBase::FindShimFrame(FunctionID function) {
   const ShimFrame* innermost = t_shim_frame;
   return innermost != nullptr && innermost->function == function ? innermost->frame : nullptr;
 }
 
-void Device::ReportMissingOriginal(FunctionID function) {
+void DeviceBase::ReportMissingOriginal(FunctionID function) {
   if (!reported_[function.index].exchange(true, std::memory_order_relaxed)) {
     REXSYS_ERROR(
         "Direct3D function {} was called and the project lists no address for it in [shim]",
@@ -365,14 +365,14 @@ void Device::ReportMissingOriginal(FunctionID function) {
   }
 }
 
-void Device::ReportNoTitleThread(FunctionID function) {
+void DeviceBase::ReportNoTitleThread(FunctionID function) {
   if (!reported_[function.index].exchange(true, std::memory_order_relaxed)) {
     REXSYS_ERROR("Direct3D function {} was called on a thread that does not belong to the title",
                  shim::kRegistry[function.index].name);
   }
 }
 
-Result<void> Device::InitializeWithoutRing(MappedPtr<const PresentParameters> parameters) {
+Result<void> DeviceBase::InitializeWithoutRing(MappedPtr<const PresentParameters> parameters) {
   if (layout_.ring_buffer_offset == kNoOffset) {
     return Err(ErrorCategory::kRuntime,
                "the offset of the ring buffer in the device of the title is unknown. Set "
@@ -383,11 +383,11 @@ Result<void> Device::InitializeWithoutRing(MappedPtr<const PresentParameters> pa
         FunctionID("D3D__InitializeApiState")}) {
     if (!HasOriginal(function)) {
       return Err(ErrorCategory::kRuntime,
-                 std::format("the XD3D device needs the address of {} in [shim]",
+                 std::format("the XD3D device requires the address of {} in [shim]",
                              shim::kRegistry[function.index].name));
     }
   }
-  if (ppc::GetBoundThread().ctx == nullptr) {
+  if (ppc::GetBoundContext().ctx == nullptr) {
     return Err(ErrorCategory::kRuntime, "only a thread of the title can set up the XD3D device");
   }
 
@@ -413,7 +413,7 @@ Result<void> Device::InitializeWithoutRing(MappedPtr<const PresentParameters> pa
   return Ok();
 }
 
-u32 Device::RewindRing() {
+u32 DeviceBase::RewindRing() {
   const u32 ring = unread_ring_.load(std::memory_order_relaxed);
   const u32 address = GetDeviceAddress();
   if (ring == 0 || address == 0 || layout_.ring_buffer_offset == kNoOffset) {
@@ -426,12 +426,12 @@ u32 Device::RewindRing() {
   return stored ? ring : 0;
 }
 
-Result<void> Device::SetGlobalDevice(u32 address) const {
+Result<void> DeviceBase::SetGlobalDevice(u32 address) const {
   constexpr u16 kGlobalDeviceOrdinal = 0x01BE;
-  if (ppc::GetBoundThread().ctx == nullptr) {
+  if (ppc::GetBoundContext().ctx == nullptr) {
     return Err(ErrorCategory::kRuntime, "only a thread of the title can set up the XD3D device");
   }
-  TitleRuntime& runtime = kernel::GetCurrent();
+  TitleRuntime& runtime = kernel::GetCurrentRuntime();
   if (const auto handle = runtime.GetModuleRegistry().FindKernelModule("xboxkrnl.exe")) {
     if (auto module = runtime.GetObjectTable().Get<ModuleObject>(*handle)) {
       if (const u32 variable = module->GetVariable(kGlobalDeviceOrdinal)) {
@@ -442,8 +442,9 @@ Result<void> Device::SetGlobalDevice(u32 address) const {
   return Ok();
 }
 
-i32 Device::CreateDevice(u32 adapter, u32 type, u32 window, u32 flags,
-                         MappedPtr<const PresentParameters> parameters, MappedPtr<be_u32> device) {
+i32 DeviceBase::CreateDevice(u32 adapter, u32 type, u32 window, u32 flags,
+                             MappedPtr<const PresentParameters> parameters,
+                             MappedPtr<be_u32> device) {
   if (parameters) {
     present_->SetPresentParameters(*parameters);
   }
@@ -462,143 +463,148 @@ static i32 Direct3D_CreateDevice_shim(u32 adapter, u32 type, u32 window, u32 fla
 }
 REX_XD3D_SHIM(Direct3D_CreateDevice)
 
-i32 Device::InitializeHardwareDevice(MappedPtr<const PresentParameters> parameters) {
+i32 DeviceBase::InitializeHardwareDevice(MappedPtr<const PresentParameters> parameters) {
   if (parameters) {
     present_->SetPresentParameters(*parameters);
   }
   return CallOriginal<i32>("D3D__InitializeHardwareDevice", GetDeviceAddress(), parameters);
 }
-REX_XD3D_SHIM_FN(D3D__InitializeHardwareDevice, Device, InitializeHardwareDevice, i32,
+REX_XD3D_SHIM_FN(D3D__InitializeHardwareDevice, DeviceBase, InitializeHardwareDevice, i32,
                  (MappedPtr<const PresentParameters> parameters), (parameters))
 
-REX_XD3D_FN(D3D__UninitializeDevice, Device, UninitializeDevice, void, (), ())
+REX_XD3D_FN(D3D__UninitializeDevice, DeviceBase, UninitializeDevice, void, (), ())
 
 REX_XD3D_ORIGINAL_SHIM(D3D__XenonGpu_Initialize, (), ())
 REX_XD3D_ORIGINAL_SHIM(D3D__InitializePresentationParameters,
                        (MappedPtr<const PresentParameters> parameters), (parameters))
 REX_XD3D_ORIGINAL_SHIM(D3D__InitializeApiState, (), ())
 
-i32 Device::Reset(MappedPtr<const PresentParameters> parameters) {
+i32 DeviceBase::Reset(MappedPtr<const PresentParameters> parameters) {
   if (parameters) {
     present_->SetPresentParameters(*parameters);
   }
   return CallOriginal<i32>("D3DDevice_Reset", GetDeviceAddress(), parameters);
 }
-REX_XD3D_SHIM_FN(D3DDevice_Reset, Device, Reset, i32,
+REX_XD3D_SHIM_FN(D3DDevice_Reset, DeviceBase, Reset, i32,
                  (MappedPtr<const PresentParameters> parameters), (parameters))
 
-REX_XD3D_FN(D3DDevice_AcquireThreadOwnership, Device, AcquireThreadOwnership, void, (), ())
-REX_XD3D_FN(D3DDevice_ReleaseThreadOwnership, Device, ReleaseThreadOwnership, void, (), ())
-REX_XD3D_FN(D3DDevice_AddRef, Device, AddReference, u32, (), ())
-REX_XD3D_FN(D3DDevice_Release, Device, ReleaseReference, u32, (), ())
-REX_XD3D_FN(D3DDevice_BlockUntilIdle, Device, BlockUntilIdle, void, (), ())
-REX_XD3D_FN(D3DDevice_InsertFence, Device, InsertFence, u32, (), ())
-REX_XD3D_NO_DEVICE_FN(D3DDevice_BlockOnFence, Device, WaitForFence, void, (u32 fence), (fence))
-REX_XD3D_NO_DEVICE_FN(D3DDevice_IsFencePending, Device, IsFencePending, u32, (u32 fence), (fence))
-REX_XD3D_FN(D3DDevice_SetRingBufferParameters, Device, SetRingBufferParameters, i32,
+REX_XD3D_FN(D3DDevice_AcquireThreadOwnership, DeviceBase, AcquireThreadOwnership, void, (), ())
+REX_XD3D_FN(D3DDevice_ReleaseThreadOwnership, DeviceBase, ReleaseThreadOwnership, void, (), ())
+REX_XD3D_FN(D3DDevice_AddRef, DeviceBase, AddReference, u32, (), ())
+REX_XD3D_FN(D3DDevice_Release, DeviceBase, ReleaseReference, u32, (), ())
+REX_XD3D_FN(D3DDevice_BlockUntilIdle, DeviceBase, BlockUntilIdle, void, (), ())
+REX_XD3D_FN(D3DDevice_InsertFence, DeviceBase, InsertFence, u32, (), ())
+REX_XD3D_NO_DEVICE_FN(D3DDevice_BlockOnFence, DeviceBase, WaitForFence, void, (u32 fence), (fence))
+REX_XD3D_NO_DEVICE_FN(D3DDevice_IsFencePending, DeviceBase, IsFencePending, u32, (u32 fence),
+                      (fence))
+REX_XD3D_FN(D3DDevice_SetRingBufferParameters, DeviceBase, SetRingBufferParameters, i32,
             (u32 parameters), (parameters))
-REX_XD3D_FN(D3D__RingBufferDeviceAllocate, Device, AllocateRingBuffer, u32,
+REX_XD3D_FN(D3D__RingBufferDeviceAllocate, DeviceBase, AllocateRingBuffer, u32,
             (u32 argument1, u32 argument2, u32 argument3), (argument1, argument2, argument3))
-REX_XD3D_FN(D3D__CDevice__KickOff, Device, KickOff, u32, (), ())
-REX_XD3D_FN(D3D__CDevice__AddCallsToPrimaryBuffer, Device, AddCallsToPrimaryBuffer, u32,
+REX_XD3D_FN(D3D__CDevice__KickOff, DeviceBase, KickOff, u32, (), ())
+REX_XD3D_FN(D3D__CDevice__AddCallsToPrimaryBuffer, DeviceBase, AddCallsToPrimaryBuffer, u32,
             (u32 argument1, u32 argument2), (argument1, argument2))
-REX_XD3D_FN(D3D__CDevice__BlockOnFence, Device, BlockOnFence, u32,
+REX_XD3D_FN(D3D__CDevice__BlockOnFence, DeviceBase, BlockOnFence, u32,
             (u32 fence, u32 argument2, u32 argument3, u32 argument4),
             (fence, argument2, argument3, argument4))
-REX_XD3D_FN(D3D__CDevice__BlockOnSecondaryPosition, Device, BlockOnSecondaryPosition, void,
+REX_XD3D_FN(D3D__CDevice__BlockOnSecondaryPosition, DeviceBase, BlockOnSecondaryPosition, void,
             (u32 argument1, u32 argument2), (argument1, argument2))
-REX_XD3D_NO_DEVICE_FN(D3D__CBlocker__Check, Device, CheckBlocker, u32, (u32 blocker), (blocker))
+REX_XD3D_NO_DEVICE_FN(D3D__CBlocker__Check, DeviceBase, CheckBlocker, u32, (u32 blocker), (blocker))
 
-REX_XD3D_NO_DEVICE_FN(D3DResource_AddRef, Device, AddResourceReference, u32, (u32 resource),
+REX_XD3D_NO_DEVICE_FN(D3DResource_AddRef, DeviceBase, AddResourceReference, u32, (u32 resource),
                       (resource))
-REX_XD3D_NO_DEVICE_FN(D3DResource_Release, Device, ReleaseResource, u32, (u32 resource), (resource))
+REX_XD3D_NO_DEVICE_FN(D3DResource_Release, DeviceBase, ReleaseResource, u32, (u32 resource),
+                      (resource))
 
-void Device::DestroyResource(u32 resource) {
+void DeviceBase::DestroyResource(u32 resource) {
   const FunctionID function =
       IsShimRunning("D3D__DestroyResource") || !HasOriginal("D3DResource_Destroy")
           ? FunctionID("D3D__DestroyResource")
           : FunctionID("D3DResource_Destroy");
   CallOriginal<void>(function, resource);
 }
-REX_XD3D_NO_DEVICE_SHIM_FN(D3DResource_Destroy, Device, DestroyResource, void, (u32 resource),
+REX_XD3D_NO_DEVICE_SHIM_FN(D3DResource_Destroy, DeviceBase, DestroyResource, void, (u32 resource),
                            (resource))
-REX_XD3D_NO_DEVICE_SHIM_FN(D3D__DestroyResource, Device, DestroyResource, void, (u32 resource),
+REX_XD3D_NO_DEVICE_SHIM_FN(D3D__DestroyResource, DeviceBase, DestroyResource, void, (u32 resource),
                            (resource))
 
-REX_XD3D_NO_DEVICE_FN(D3DResource_Unlock, Device, UnlockDeviceResource, void,
+REX_XD3D_NO_DEVICE_FN(D3DResource_Unlock, DeviceBase, UnlockDeviceResource, void,
                       (u32 resource, u32 base_address, u32 mips), (resource, base_address, mips))
-REX_XD3D_NO_DEVICE_FN(D3DResource_GetType, Device, GetResourceType, u32, (u32 resource), (resource))
+REX_XD3D_NO_DEVICE_FN(D3DResource_GetType, DeviceBase, GetResourceType, u32, (u32 resource),
+                      (resource))
 
-REX_XD3D_FN(D3D__ResetAllState, StateManager, ResetAllState, void, (u32 argument), (argument))
-REX_XD3D_FN(D3D__SetSurfaceInfo, StateManager, SetSurfaceInfo, void, (u32 argument), (argument))
-REX_XD3D_FN(D3DDevice_SetViewport, StateManager, SetViewport, void,
+REX_XD3D_FN(D3D__ResetAllState, StateManagerBase, ResetAllState, void, (u32 argument), (argument))
+REX_XD3D_FN(D3D__SetSurfaceInfo, StateManagerBase, SetSurfaceInfo, void, (u32 argument), (argument))
+REX_XD3D_FN(D3DDevice_SetViewport, StateManagerBase, SetViewport, void,
             (MappedPtr<const Viewport> viewport), (viewport))
-REX_XD3D_FN(D3DDevice_GetViewport, StateManager, GetViewport, void, (MappedPtr<Viewport> viewport),
-            (viewport))
-REX_XD3D_FN(D3DDevice_SetScissorRect, StateManager, SetScissorRect, void,
+REX_XD3D_FN(D3DDevice_GetViewport, StateManagerBase, GetViewport, void,
+            (MappedPtr<Viewport> viewport), (viewport))
+REX_XD3D_FN(D3DDevice_SetScissorRect, StateManagerBase, SetScissorRect, void,
             (MappedPtr<const Rect> rect), (rect))
-REX_XD3D_FN(D3DDevice_GetScissorRect, StateManager, GetScissorRect, void, (MappedPtr<Rect> rect),
-            (rect))
-REX_XD3D_FN(D3DDevice_SetClipPlane, StateManager, SetClipPlane, void,
+REX_XD3D_FN(D3DDevice_GetScissorRect, StateManagerBase, GetScissorRect, void,
+            (MappedPtr<Rect> rect), (rect))
+REX_XD3D_FN(D3DDevice_SetClipPlane, StateManagerBase, SetClipPlane, void,
             (u32 index, MappedPtr<const be_f32> plane), (index, plane))
-REX_XD3D_FN(D3DDevice_GetClipPlane, StateManager, GetClipPlane, void,
+REX_XD3D_FN(D3DDevice_GetClipPlane, StateManagerBase, GetClipPlane, void,
             (u32 index, MappedPtr<be_f32> plane), (index, plane))
-REX_XD3D_FN(D3DDevice_SetRenderTarget, StateManager, SetRenderTarget, void,
+REX_XD3D_FN(D3DDevice_SetRenderTarget, StateManagerBase, SetRenderTarget, void,
             (u32 index, u32 surface), (index, surface))
-REX_XD3D_FN(D3DDevice_GetRenderTarget, StateManager, GetRenderTarget, u32, (u32 index), (index))
-REX_XD3D_FN(D3DDevice_SetDepthStencilSurface, StateManager, SetDepthStencilSurface, void,
+REX_XD3D_FN(D3DDevice_GetRenderTarget, StateManagerBase, GetRenderTarget, u32, (u32 index), (index))
+REX_XD3D_FN(D3DDevice_SetDepthStencilSurface, StateManagerBase, SetDepthStencilSurface, void,
             (u32 surface), (surface))
-REX_XD3D_FN(D3DDevice_GetDepthStencilSurface, StateManager, GetDepthStencilSurface, u32, (), ())
-REX_XD3D_FN(D3DDevice_SetVertexShader, StateManager, SetVertexShader, void, (u32 shader), (shader))
-REX_XD3D_FN(D3DDevice_GetVertexShader, StateManager, GetVertexShader, void,
+REX_XD3D_FN(D3DDevice_GetDepthStencilSurface, StateManagerBase, GetDepthStencilSurface, u32, (), ())
+REX_XD3D_FN(D3DDevice_SetVertexShader, StateManagerBase, SetVertexShader, void, (u32 shader),
+            (shader))
+REX_XD3D_FN(D3DDevice_GetVertexShader, StateManagerBase, GetVertexShader, void,
             (MappedPtr<be_u32> shader), (shader))
-REX_XD3D_FN(D3DDevice_SetPixelShader, StateManager, SetPixelShader, void, (u32 shader), (shader))
-REX_XD3D_FN(D3DDevice_GetPixelShader, StateManager, GetPixelShader, void,
+REX_XD3D_FN(D3DDevice_SetPixelShader, StateManagerBase, SetPixelShader, void, (u32 shader),
+            (shader))
+REX_XD3D_FN(D3DDevice_GetPixelShader, StateManagerBase, GetPixelShader, void,
             (MappedPtr<be_u32> shader), (shader))
-REX_XD3D_FN(D3DDevice_SetVertexDeclaration, StateManager, SetVertexDeclaration, void,
+REX_XD3D_FN(D3DDevice_SetVertexDeclaration, StateManagerBase, SetVertexDeclaration, void,
             (u32 declaration), (declaration))
-REX_XD3D_FN(D3DDevice_GetVertexDeclaration, StateManager, GetVertexDeclaration, u32, (), ())
-REX_XD3D_FN(D3DDevice_SetIndices, StateManager, SetIndices, void, (u32 buffer), (buffer))
-REX_XD3D_FN(D3DDevice_GetIndices, StateManager, GetIndices, u32, (), ())
-REX_XD3D_FN(D3DDevice_SetTexture, StateManager, SetTexture, void,
+REX_XD3D_FN(D3DDevice_GetVertexDeclaration, StateManagerBase, GetVertexDeclaration, u32, (), ())
+REX_XD3D_FN(D3DDevice_SetIndices, StateManagerBase, SetIndices, void, (u32 buffer), (buffer))
+REX_XD3D_FN(D3DDevice_GetIndices, StateManagerBase, GetIndices, u32, (), ())
+REX_XD3D_FN(D3DDevice_SetTexture, StateManagerBase, SetTexture, void,
             (u32 sampler, u32 texture, u64 pending), (sampler, texture, pending))
-REX_XD3D_FN(D3DDevice_GetTexture, StateManager, GetTexture, u32, (u32 sampler), (sampler))
-REX_XD3D_FN(D3DDevice_SetStreamSource, StateManager, SetStreamSource, void,
+REX_XD3D_FN(D3DDevice_GetTexture, StateManagerBase, GetTexture, u32, (u32 sampler), (sampler))
+REX_XD3D_FN(D3DDevice_SetStreamSource, StateManagerBase, SetStreamSource, void,
             (u32 stream, u32 buffer, u32 offset, u32 stride, u64 pending),
             (stream, buffer, offset, stride, pending))
-REX_XD3D_FN(D3DDevice_GetStreamSource, StateManager, GetStreamSource, u32,
+REX_XD3D_FN(D3DDevice_GetStreamSource, StateManagerBase, GetStreamSource, u32,
             (u32 stream, MappedPtr<be_u32> offset, MappedPtr<be_u32> stride),
             (stream, offset, stride))
-REX_XD3D_FN(D3DDevice_UnsetAll, StateManager, UnsetAll, void, (), ())
+REX_XD3D_FN(D3DDevice_UnsetAll, StateManagerBase, UnsetAll, void, (), ())
 
-u32 StateManager::GetRenderState(RenderStateType state) {
+u32 StateManagerBase::GetRenderState(RenderStateType state) {
   const FunctionID get(shim::kFirstRenderStateEntry + 2 * static_cast<size_t>(state));
   return GetDevice().CallOriginal<u32>(get, GetDevice().GetDeviceAddress());
 }
 
-void StateManager::SetRenderState(RenderStateType state, u32 value) {
+void StateManagerBase::SetRenderState(RenderStateType state, u32 value) {
   const FunctionID set(shim::kFirstRenderStateEntry + 2 * static_cast<size_t>(state) + 1);
   GetDevice().CallOriginal<void>(set, GetDevice().GetDeviceAddress(), value);
 }
 
-u32 StateManager::GetSamplerState(u32 sampler, SamplerStateType state) {
+u32 StateManagerBase::GetSamplerState(u32 sampler, SamplerStateType state) {
   const FunctionID get(shim::kFirstSamplerStateEntry + 2 * static_cast<size_t>(state));
   return GetDevice().CallOriginal<u32>(get, GetDevice().GetDeviceAddress(), sampler);
 }
 
-void StateManager::SetSamplerState(u32 sampler, SamplerStateType state, u32 value) {
+void StateManagerBase::SetSamplerState(u32 sampler, SamplerStateType state, u32 value) {
   const FunctionID set(shim::kFirstSamplerStateEntry + 2 * static_cast<size_t>(state) + 1);
   GetDevice().CallOriginal<void>(set, GetDevice().GetDeviceAddress(), sampler, value);
 }
 
 #define REX_XD3D_RENDER_STATE_SHIMS(NAME)                                     \
   static u32 D3DDevice_GetRenderState_##NAME##_shim(u32 device) {             \
-    return ShimAccess::GetInstance<StateManager>(EnterShim(device))           \
+    return ShimAccess::GetInstance<StateManagerBase>(EnterShim(device))       \
         .GetRenderState(RenderStateType::k##NAME);                            \
   }                                                                           \
   REX_XD3D_SHIM(D3DDevice_GetRenderState_##NAME)                              \
   static void D3DDevice_SetRenderState_##NAME##_shim(u32 device, u32 value) { \
-    ShimAccess::GetInstance<StateManager>(EnterShim(device))                  \
+    ShimAccess::GetInstance<StateManagerBase>(EnterShim(device))              \
         .SetRenderState(RenderStateType::k##NAME, value);                     \
   }                                                                           \
   REX_XD3D_SHIM(D3DDevice_SetRenderState_##NAME)
@@ -607,203 +613,204 @@ REX_DETAIL_XD3D_RENDER_STATES(REX_XD3D_RENDER_STATE_SHIMS)
 
 #define REX_XD3D_SAMPLER_STATE_SHIMS(NAME)                                                  \
   static u32 D3DDevice_GetSamplerState_##NAME##_shim(u32 device, u32 sampler) {             \
-    return ShimAccess::GetInstance<StateManager>(EnterShim(device))                         \
+    return ShimAccess::GetInstance<StateManagerBase>(EnterShim(device))                     \
         .GetSamplerState(sampler, SamplerStateType::k##NAME);                               \
   }                                                                                         \
   REX_XD3D_SHIM(D3DDevice_GetSamplerState_##NAME)                                           \
   static void D3DDevice_SetSamplerState_##NAME##_shim(u32 device, u32 sampler, u32 value) { \
-    ShimAccess::GetInstance<StateManager>(EnterShim(device))                                \
+    ShimAccess::GetInstance<StateManagerBase>(EnterShim(device))                            \
         .SetSamplerState(sampler, SamplerStateType::k##NAME, value);                        \
   }                                                                                         \
   REX_XD3D_SHIM(D3DDevice_SetSamplerState_##NAME)
 REX_DETAIL_XD3D_SAMPLER_STATES(REX_XD3D_SAMPLER_STATE_SHIMS)
 #undef REX_XD3D_SAMPLER_STATE_SHIMS
 
-REX_XD3D_FN(D3DDevice_Clear, DrawManager, Clear, i32,
+REX_XD3D_FN(D3DDevice_Clear, DrawManagerBase, Clear, i32,
             (u32 rect_count, MappedPtr<const Rect> rects, u32 flags, u32 color, f64 z, u32 stencil,
              u32 edram_clear),
             (rect_count, rects, flags, color, z, stencil, edram_clear))
-REX_XD3D_FN(D3DDevice_ClearF, DrawManager, ClearF, void,
+REX_XD3D_FN(D3DDevice_ClearF, DrawManagerBase, ClearF, void,
             (u32 flags, MappedPtr<const Rect> rect, MappedPtr<const be_f32> color, f64 z,
              u32 stencil),
             (flags, rect, color, z, stencil))
-REX_XD3D_FN(D3DDevice_DrawVertices, DrawManager, DrawVertices, i32,
+REX_XD3D_FN(D3DDevice_DrawVertices, DrawManagerBase, DrawVertices, i32,
             (u32 primitive_type, u32 start_vertex, u32 vertex_count),
             (primitive_type, start_vertex, vertex_count))
-REX_XD3D_FN(D3DDevice_DrawIndexedVertices, DrawManager, DrawIndexedVertices, i32,
+REX_XD3D_FN(D3DDevice_DrawIndexedVertices, DrawManagerBase, DrawIndexedVertices, i32,
             (u32 primitive_type, i32 base_vertex, u32 start_index, u32 index_count),
             (primitive_type, base_vertex, start_index, index_count))
-REX_XD3D_FN(D3DDevice_DrawVerticesUP, DrawManager, DrawVerticesUP, i32,
+REX_XD3D_FN(D3DDevice_DrawVerticesUP, DrawManagerBase, DrawVerticesUP, i32,
             (u32 primitive_type, u32 vertex_count, u32 data, u32 stride),
             (primitive_type, vertex_count, data, stride))
-REX_XD3D_FN(D3DDevice_DrawIndexedVerticesUP, DrawManager, DrawIndexedVerticesUP, i32,
+REX_XD3D_FN(D3DDevice_DrawIndexedVerticesUP, DrawManagerBase, DrawIndexedVerticesUP, i32,
             (u32 primitive_type, u32 first_vertex, u32 vertex_count, u32 index_count,
              u32 index_data, u32 index_format, u32 vertex_data, u32 stride),
             (primitive_type, first_vertex, vertex_count, index_count, index_data, index_format,
              vertex_data, stride))
-REX_XD3D_FN(D3DDevice_BeginVertices, DrawManager, BeginVertices, u32,
+REX_XD3D_FN(D3DDevice_BeginVertices, DrawManagerBase, BeginVertices, u32,
             (u32 primitive_type, u32 vertex_count, u32 stride),
             (primitive_type, vertex_count, stride))
-REX_XD3D_FN(D3DDevice_EndVertices, DrawManager, EndVertices, i32, (), ())
-REX_XD3D_FN(D3DDevice_BeginIndexedVertices, DrawManager, BeginIndexedVertices, i32,
+REX_XD3D_FN(D3DDevice_EndVertices, DrawManagerBase, EndVertices, i32, (), ())
+REX_XD3D_FN(D3DDevice_BeginIndexedVertices, DrawManagerBase, BeginIndexedVertices, i32,
             (u32 primitive_type, i32 base_vertex, u32 vertex_count, u32 index_count,
              u32 index_format, u32 stride, MappedPtr<be_u32> index_data,
              MappedPtr<be_u32> vertex_data),
             (primitive_type, base_vertex, vertex_count, index_count, index_format, stride,
              index_data, vertex_data))
-REX_XD3D_FN(D3DDevice_EndIndexedVertices, DrawManager, EndIndexedVertices, void, (), ())
-REX_XD3D_FN(D3DDevice_BeginTiling, DrawManager, BeginTiling, i32,
+REX_XD3D_FN(D3DDevice_EndIndexedVertices, DrawManagerBase, EndIndexedVertices, void, (), ())
+REX_XD3D_FN(D3DDevice_BeginTiling, DrawManagerBase, BeginTiling, i32,
             (u32 flags, u32 count, MappedPtr<const Rect> rects, MappedPtr<const be_f32> clear_color,
              f64 clear_z, u32 clear_stencil),
             (flags, count, rects, clear_color, clear_z, clear_stencil))
-REX_XD3D_FN(D3DDevice_EndTiling, DrawManager, EndTiling, i32,
+REX_XD3D_FN(D3DDevice_EndTiling, DrawManagerBase, EndTiling, i32,
             (u32 resolve_flags, MappedPtr<const Rect> rects, u32 texture,
              MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil, u32 parameters),
             (resolve_flags, rects, texture, clear_color, clear_z, clear_stencil, parameters))
-REX_XD3D_FN(D3DDevice_BeginZPass, DrawManager, BeginZPass, void, (u32 flags), (flags))
-REX_XD3D_FN(D3DDevice_EndZPass, DrawManager, EndZPass, i32, (), ())
+REX_XD3D_FN(D3DDevice_BeginZPass, DrawManagerBase, BeginZPass, void, (u32 flags), (flags))
+REX_XD3D_FN(D3DDevice_EndZPass, DrawManagerBase, EndZPass, i32, (), ())
 
-REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateTexture, TextureManager, CreateTexture, u32,
+REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateTexture, TextureManagerBase, CreateTexture, u32,
                       (u32 width, u32 height, u32 depth, u32 levels, u32 usage, u32 format,
                        u32 pool, u32 type),
                       (width, height, depth, levels, usage, format, pool, type))
-REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateSurface, TextureManager, CreateSurface, u32,
+REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateSurface, TextureManagerBase, CreateSurface, u32,
                       (u32 width, u32 height, u32 format, u32 multisample, u32 parameters),
                       (width, height, format, multisample, parameters))
-REX_XD3D_NO_DEVICE_FN(D3D__SetTextureHeader, TextureManager, SetTextureHeader, void,
+REX_XD3D_NO_DEVICE_FN(D3D__SetTextureHeader, TextureManagerBase, SetTextureHeader, void,
                       (u32 type, u32 width, u32 height, u32 depth, u32 levels, u32 usage,
                        u32 format, u32 mip_packing, u32 argument8, u32 argument9, u32 argument10,
                        u32 header, u32 base_size, u32 mip_size),
                       (type, width, height, depth, levels, usage, format, mip_packing, argument8,
                        argument9, argument10, header, base_size, mip_size))
-REX_XD3D_NO_DEVICE_FN(XGSurfaceSize, TextureManager, GetSurfaceSize, u32,
+REX_XD3D_NO_DEVICE_FN(XGSurfaceSize, TextureManagerBase, GetSurfaceSize, u32,
                       (u32 width, u32 height, u32 format, u32 multisample),
                       (width, height, format, multisample))
-REX_XD3D_NO_DEVICE_FN(D3DSurface_LockRect, TextureManager, LockSurface, void,
+REX_XD3D_NO_DEVICE_FN(D3DSurface_LockRect, TextureManagerBase, LockSurface, void,
                       (u32 surface, MappedPtr<LockedRect> locked, MappedPtr<const Rect> rect,
                        u32 flags),
                       (surface, locked, rect, flags))
 
-void TextureManager::LockRect(u32 texture, u32 level, MappedPtr<LockedRect> locked,
-                              MappedPtr<const Rect> rect, u32 flags) {
+void TextureManagerBase::LockRect(u32 texture, u32 level, MappedPtr<LockedRect> locked,
+                                  MappedPtr<const Rect> rect, u32 flags) {
   const FunctionID function =
       IsShimRunning("D3DLineTexture_LockRect") || !GetDevice().HasOriginal("D3DTexture_LockRect")
           ? FunctionID("D3DLineTexture_LockRect")
           : FunctionID("D3DTexture_LockRect");
   GetDevice().CallOriginal<void>(function, texture, level, locked, rect, flags);
 }
-REX_XD3D_NO_DEVICE_SHIM_FN(D3DTexture_LockRect, TextureManager, LockRect, void,
+REX_XD3D_NO_DEVICE_SHIM_FN(D3DTexture_LockRect, TextureManagerBase, LockRect, void,
                            (u32 texture, u32 level, MappedPtr<LockedRect> locked,
                             MappedPtr<const Rect> rect, u32 flags),
                            (texture, level, locked, rect, flags))
-REX_XD3D_NO_DEVICE_SHIM_FN(D3DLineTexture_LockRect, TextureManager, LockRect, void,
+REX_XD3D_NO_DEVICE_SHIM_FN(D3DLineTexture_LockRect, TextureManagerBase, LockRect, void,
                            (u32 texture, u32 level, MappedPtr<LockedRect> locked,
                             MappedPtr<const Rect> rect, u32 flags),
                            (texture, level, locked, rect, flags))
 
-REX_XD3D_NO_DEVICE_FN(D3D__Lock3DSurface, TextureManager, LockBox, void,
+REX_XD3D_NO_DEVICE_FN(D3D__Lock3DSurface, TextureManagerBase, LockBox, void,
                       (u32 texture, u32 level, MappedPtr<LockedBox> locked,
                        MappedPtr<const Box> box, u32 flags),
                       (texture, level, locked, box, flags))
-REX_XD3D_NO_DEVICE_FN(D3DTexture_GetSurfaceLevel, TextureManager, GetSurfaceLevel, u32,
+REX_XD3D_NO_DEVICE_FN(D3DTexture_GetSurfaceLevel, TextureManagerBase, GetSurfaceLevel, u32,
                       (u32 texture, u32 level), (texture, level))
-REX_XD3D_NO_DEVICE_FN(D3DSurface_GetDesc, TextureManager, GetSurfaceDesc, void,
+REX_XD3D_NO_DEVICE_FN(D3DSurface_GetDesc, TextureManagerBase, GetSurfaceDesc, void,
                       (u32 surface, MappedPtr<SurfaceDesc> info), (surface, info))
-REX_XD3D_NO_DEVICE_FN(D3DTexture_GetLevelDesc, TextureManager, GetLevelDesc, void,
+REX_XD3D_NO_DEVICE_FN(D3DTexture_GetLevelDesc, TextureManagerBase, GetLevelDesc, void,
                       (u32 texture, u32 level, MappedPtr<SurfaceDesc> info), (texture, level, info))
-REX_XD3D_NO_DEVICE_FN(D3DVolumeTexture_GetLevelDesc, TextureManager, GetVolumeLevelDesc, void,
+REX_XD3D_NO_DEVICE_FN(D3DVolumeTexture_GetLevelDesc, TextureManagerBase, GetVolumeLevelDesc, void,
                       (u32 texture, u32 level, MappedPtr<VolumeDesc> info), (texture, level, info))
-REX_XD3D_FN(D3DDevice_Resolve, TextureManager, Resolve, i32,
+REX_XD3D_FN(D3DDevice_Resolve, TextureManagerBase, Resolve, i32,
             (u32 flags, MappedPtr<const Rect> source, u32 texture,
              MappedPtr<const Point> destination, u32 level, u32 slice,
              MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil, u32 parameters),
             (flags, source, texture, destination, level, slice, clear_color, clear_z, clear_stencil,
              parameters))
-REX_XD3D_FN(D3DXCreateTextureFromFileInMemoryEx, TextureManager, CreateTextureFromFile, i32,
+REX_XD3D_FN(D3DXCreateTextureFromFileInMemoryEx, TextureManagerBase, CreateTextureFromFile, i32,
             (u32 data, u32 size, u32 width, u32 height, u32 levels, u32 usage, u32 format, u32 pool,
              u32 filter, u32 mip_filter, u32 color_key, u32 source_info, u32 palette,
              MappedPtr<be_u32> texture),
             (data, size, width, height, levels, usage, format, pool, filter, mip_filter, color_key,
              source_info, palette, texture))
-REX_XD3D_FN(D3DXCreateCubeTextureFromFileInMemoryEx, TextureManager, CreateCubeTextureFromFile, i32,
+REX_XD3D_FN(D3DXCreateCubeTextureFromFileInMemoryEx, TextureManagerBase, CreateCubeTextureFromFile,
+            i32,
             (u32 data, u32 size, u32 edge, u32 levels, u32 usage, u32 format, u32 pool, u32 filter,
              u32 mip_filter, u32 color_key, u32 source_info, u32 palette,
              MappedPtr<be_u32> texture),
             (data, size, edge, levels, usage, format, pool, filter, mip_filter, color_key,
              source_info, palette, texture))
-REX_XD3D_NO_DEVICE_FN(D3DXFillTexture, TextureManager, FillTexture, i32,
+REX_XD3D_NO_DEVICE_FN(D3DXFillTexture, TextureManagerBase, FillTexture, i32,
                       (u32 texture, u32 callback, u32 data), (texture, callback, data))
 
-REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateVertexBuffer, BufferManager, CreateVertexBuffer, u32,
+REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateVertexBuffer, BufferManagerBase, CreateVertexBuffer, u32,
                       (u32 size, u32 usage, u32 pool), (size, usage, pool))
-REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateIndexBuffer, BufferManager, CreateIndexBuffer, u32,
+REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateIndexBuffer, BufferManagerBase, CreateIndexBuffer, u32,
                       (u32 size, u32 usage, u32 format, u32 pool), (size, usage, format, pool))
-REX_XD3D_NO_DEVICE_FN(D3DVertexBuffer_Lock, BufferManager, LockVertexBuffer, u32,
+REX_XD3D_NO_DEVICE_FN(D3DVertexBuffer_Lock, BufferManagerBase, LockVertexBuffer, u32,
                       (u32 buffer, u32 offset, u32 size, u32 flags), (buffer, offset, size, flags))
-REX_XD3D_NO_DEVICE_FN(D3DIndexBuffer_Lock, BufferManager, LockIndexBuffer, u32,
+REX_XD3D_NO_DEVICE_FN(D3DIndexBuffer_Lock, BufferManagerBase, LockIndexBuffer, u32,
                       (u32 buffer, u32 offset, u32 size, u32 flags), (buffer, offset, size, flags))
-REX_XD3D_NO_DEVICE_FN(D3DVertexBuffer_Unlock, BufferManager, UnlockVertexBuffer, void, (u32 buffer),
-                      (buffer))
-REX_XD3D_NO_DEVICE_FN(D3DIndexBuffer_Unlock, BufferManager, UnlockIndexBuffer, void, (u32 buffer),
-                      (buffer))
-REX_XD3D_NO_DEVICE_FN(XGOffsetResourceAddress, BufferManager, OffsetResourceAddress, void,
+REX_XD3D_NO_DEVICE_FN(D3DVertexBuffer_Unlock, BufferManagerBase, UnlockVertexBuffer, void,
+                      (u32 buffer), (buffer))
+REX_XD3D_NO_DEVICE_FN(D3DIndexBuffer_Unlock, BufferManagerBase, UnlockIndexBuffer, void,
+                      (u32 buffer), (buffer))
+REX_XD3D_NO_DEVICE_FN(XGOffsetResourceAddress, BufferManagerBase, OffsetResourceAddress, void,
                       (u32 resource, u32 base_address), (resource, base_address))
 
-REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateVertexShader, ShaderManager, CreateVertexShader, u32,
+REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateVertexShader, ShaderManagerBase, CreateVertexShader, u32,
                       (u32 function), (function))
-REX_XD3D_NO_DEVICE_FN(D3DDevice_CreatePixelShader, ShaderManager, CreatePixelShader, u32,
+REX_XD3D_NO_DEVICE_FN(D3DDevice_CreatePixelShader, ShaderManagerBase, CreatePixelShader, u32,
                       (u32 function), (function))
-REX_XD3D_NO_DEVICE_FN(XGRegisterVertexShader, ShaderManager, RegisterVertexShader, void,
+REX_XD3D_NO_DEVICE_FN(XGRegisterVertexShader, ShaderManagerBase, RegisterVertexShader, void,
                       (u32 shader, u32 physical_address), (shader, physical_address))
-REX_XD3D_NO_DEVICE_FN(XGRegisterPixelShader, ShaderManager, RegisterPixelShader, void,
+REX_XD3D_NO_DEVICE_FN(XGRegisterPixelShader, ShaderManagerBase, RegisterPixelShader, void,
                       (u32 shader, u32 physical_address), (shader, physical_address))
-REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateVertexDeclaration, ShaderManager, CreateVertexDeclaration,
+REX_XD3D_NO_DEVICE_FN(D3DDevice_CreateVertexDeclaration, ShaderManagerBase, CreateVertexDeclaration,
                       u32, (MappedPtr<const VertexElement> elements), (elements))
-REX_XD3D_FN(D3DDevice_SetShaderGPRAllocation, ShaderManager, SetShaderGPRAllocation, void,
+REX_XD3D_FN(D3DDevice_SetShaderGPRAllocation, ShaderManagerBase, SetShaderGPRAllocation, void,
             (u32 flags, u32 vertex_count, u32 pixel_count), (flags, vertex_count, pixel_count))
 
-REX_XD3D_NO_DEVICE_FN(D3DQuery_Issue, QueryManager, Issue, i32, (u32 query, u32 flags),
+REX_XD3D_NO_DEVICE_FN(D3DQuery_Issue, QueryManagerBase, Issue, i32, (u32 query, u32 flags),
                       (query, flags))
-REX_XD3D_NO_DEVICE_FN(D3DQuery_GetData, QueryManager, GetData, i32,
+REX_XD3D_NO_DEVICE_FN(D3DQuery_GetData, QueryManagerBase, GetData, i32,
                       (u32 query, u32 data, u32 size, u32 flags), (query, data, size, flags))
-REX_XD3D_NO_DEVICE_FN(D3DOcclusionQueryBatch_Issue, QueryManager, IssueBatch, void, (u32 batch),
+REX_XD3D_NO_DEVICE_FN(D3DOcclusionQueryBatch_Issue, QueryManagerBase, IssueBatch, void, (u32 batch),
                       (batch))
-REX_XD3D_NO_DEVICE_FN(D3DOcclusionQueryBatch_Lock, QueryManager, LockBatch, void, (u32 batch),
+REX_XD3D_NO_DEVICE_FN(D3DOcclusionQueryBatch_Lock, QueryManagerBase, LockBatch, void, (u32 batch),
                       (batch))
-REX_XD3D_FN(D3DDevice_SetScreenExtentQueryMode, QueryManager, SetScreenExtentMode, void, (u32 mode),
-            (mode))
+REX_XD3D_FN(D3DDevice_SetScreenExtentQueryMode, QueryManagerBase, SetScreenExtentMode, void,
+            (u32 mode), (mode))
 
-i32 PresentManager::Swap(u32 texture, u32 scaler) {
+i32 PresentManagerBase::Swap(u32 texture, u32 scaler) {
   const i32 result = GetDevice().CallOriginal<i32>("D3DDevice_Swap", GetDevice().GetDeviceAddress(),
                                                    texture, scaler);
   CountSwap();
   return result;
 }
-REX_XD3D_SHIM_FN(D3DDevice_Swap, PresentManager, Swap, i32, (u32 texture, u32 scaler),
+REX_XD3D_SHIM_FN(D3DDevice_Swap, PresentManagerBase, Swap, i32, (u32 texture, u32 scaler),
                  (texture, scaler))
 
-REX_XD3D_FN(D3DDevice_Present, PresentManager, Present, void, (), ())
-REX_XD3D_FN(D3DDevice_SynchronizeToPresentationInterval, PresentManager,
+REX_XD3D_FN(D3DDevice_Present, PresentManagerBase, Present, void, (), ())
+REX_XD3D_FN(D3DDevice_SynchronizeToPresentationInterval, PresentManagerBase,
             SynchronizeToPresentationInterval, void, (), ())
 
-void PresentManager::SetVerticalBlankCallback(u32 callback) {
+void PresentManagerBase::SetVerticalBlankCallback(u32 callback) {
   callback_.store(callback, std::memory_order_release);
   if (callback != 0 || GetDevice().HasOriginal("D3DDevice_SetVerticalBlankCallback")) {
     GetDevice().CallOriginal<void>("D3DDevice_SetVerticalBlankCallback",
                                    GetDevice().GetDeviceAddress(), callback);
   }
 }
-REX_XD3D_SHIM_FN(D3DDevice_SetVerticalBlankCallback, PresentManager, SetVerticalBlankCallback, void,
-                 (u32 callback), (callback))
+REX_XD3D_SHIM_FN(D3DDevice_SetVerticalBlankCallback, PresentManagerBase, SetVerticalBlankCallback,
+                 void, (u32 callback), (callback))
 
-REX_XD3D_FN(D3DDevice_InsertCallback, PresentManager, InsertCallback, void,
+REX_XD3D_FN(D3DDevice_InsertCallback, PresentManagerBase, InsertCallback, void,
             (u32 type, u32 callback, u32 context), (type, callback, context))
-REX_XD3D_FN(D3DDevice_SetGammaRamp, PresentManager, SetGammaRamp, void, (u32 flags, u32 ramp),
+REX_XD3D_FN(D3DDevice_SetGammaRamp, PresentManagerBase, SetGammaRamp, void, (u32 flags, u32 ramp),
             (flags, ramp))
-REX_XD3D_FN(D3DDevice_SetPWLGamma, PresentManager, SetPWLGamma, void, (u32 flags, u32 ramp),
+REX_XD3D_FN(D3DDevice_SetPWLGamma, PresentManagerBase, SetPWLGamma, void, (u32 flags, u32 ramp),
             (flags, ramp))
 
-void PresentManager::RaiseVBlank(IGuestInterrupts& interrupts) {
+void PresentManagerBase::RaiseVBlank(IGuestInterrupts& interrupts) {
   const u32 count = vblank_count_.fetch_add(1, std::memory_order_acq_rel) + 1;
   const u32 callback = callback_.load(std::memory_order_acquire);
   if (callback == 0) {
@@ -820,18 +827,18 @@ void PresentManager::RaiseVBlank(IGuestInterrupts& interrupts) {
   }
 }
 
-void PresentManager::SetPresentParameters(const PresentParameters& parameters) {
+void PresentManagerBase::SetPresentParameters(const PresentParameters& parameters) {
   const u32 rate = parameters.refresh_rate;
   refresh_rate_.store(rate, std::memory_order_relaxed);
   interval_.store(parameters.presentation_interval, std::memory_order_relaxed);
   back_buffer_width_.store(parameters.back_buffer_width, std::memory_order_relaxed);
   back_buffer_height_.store(parameters.back_buffer_height, std::memory_order_relaxed);
-  if (gpu::IGraphicsControl* graphics = GetDevice().GetGraphicsControl()) {
+  if (gpu::IGraphicsSystemImpl* graphics = GetDevice().GetGraphicsControl()) {
     graphics->SetRefreshRate(rate);
   }
 }
 
-Result<void> PresentManager::OnAttachTitle() {
+Result<void> PresentManagerBase::OnAttachTitle() {
   vblank_count_.store(0, std::memory_order_relaxed);
   swap_count_.store(0, std::memory_order_relaxed);
   callback_failed_.store(false, std::memory_order_relaxed);
@@ -840,7 +847,7 @@ Result<void> PresentManager::OnAttachTitle() {
   return Ok();
 }
 
-void PresentManager::OnDetachTitle() {
+void PresentManagerBase::OnDetachTitle() {
   if (callback_data_ != 0) {
     if (auto freed = GetDevice().GetMemory().Free(callback_data_); !freed) {
       REXSYS_ERROR("the vertical blank data was not freed, {}", freed.error().message);
@@ -854,13 +861,13 @@ void PresentManager::OnDetachTitle() {
   back_buffer_height_.store(0, std::memory_order_relaxed);
 }
 
-void PresentManager::WaitForVBlank(u32 count) const {
+void PresentManagerBase::WaitForVBlank(u32 count) const {
   while (static_cast<i32>(count - GetVBlankCount()) > 0) {
     KernelThread::SleepFor(std::chrono::microseconds{500});
   }
 }
 
-u32 PresentManager::GetVBlanksPerSwap() const {
+u32 PresentManagerBase::GetVBlanksPerSwap() const {
   const u32 interval = GetPresentationInterval();
   switch (interval) {
     case 0:
@@ -879,7 +886,7 @@ u32 PresentManager::GetVBlanksPerSwap() const {
   }
 }
 
-Device* GetTitleDevice() {
+DeviceBase* GetTitleDevice() {
   return g_title_device.load(std::memory_order_acquire);
 }
 

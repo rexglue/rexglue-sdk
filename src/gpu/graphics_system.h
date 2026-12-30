@@ -37,7 +37,7 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsS
   bool HasDriver() const override;
   std::string GetDriverName() const override;
   bool IsDeviceLost() const override;
-  void ReportFrame() override;
+  void CountTitleFrame() override;
   void EndTitleFrame() override;
   rex::gpu::FrameStats GetFrameStats() const override;
   bool RequiresVulkanSurface() const override;
@@ -67,8 +67,8 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsS
   void WriteRegister(u32 index, u32 value) override;
   void OnSurfaceResized(u32 width, u32 height) override;
   void OnNativeWindowChanged(const NativeWindow& window) override;
-  void SetUIPump(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) override;
-  kernel::xd3d::Device* GetXD3DDevice() override;
+  void SetTaskRunner(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) override;
+  kernel::xd3d::DeviceBase* GetXD3DDevice() override;
   void SetRefreshRate(u32 hz) override;
 
   /**

@@ -23,7 +23,7 @@
 #include <rex/types.h>
 
 namespace rex::kernel::xd3d {
-class Device;
+class DeviceBase;
 }  // namespace rex::kernel::xd3d
 
 namespace rex::gpu {
@@ -33,7 +33,7 @@ namespace rex::gpu {
  * and forwards the GPU calls of the guest. The app forwards window changes. A module can serve it.
  * Only the app and the kernel find it.
  */
-REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 4)
+REX_DECLARE_PRIVATE_INTERFACE(IGraphicsSystemImpl, 4)
 /**
  * @return Ok, or the error that stops the launch.
  */
@@ -94,10 +94,10 @@ REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 4)
    * @param serve Waits up to the given time for UI work, runs it, and returns false once the UI
    *        has ended. An empty function serves nothing.
    */
-  virtual void SetUIPump(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) = 0;
+  virtual void SetTaskRunner(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) = 0;
 
   /** Returns the XD3D device of the driver, null without a driver or when it has none. */
-  virtual kernel::xd3d::Device* GetXD3DDevice() = 0;
+  virtual kernel::xd3d::DeviceBase* GetXD3DDevice() = 0;
 
   /**
    * Sets the refresh rate the title asked for. The system keeps it until DetachTitle.

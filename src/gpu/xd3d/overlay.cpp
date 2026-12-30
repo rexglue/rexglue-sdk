@@ -95,7 +95,7 @@ OverlayTexture CreateOverlayTexture(HostDevice& host, const OverlayTarget& targe
   }
 
   const u32 row = width * 4;
-  const u32 pitch = rex::RoundUpPow2(row, kUploadRowAlignment);
+  const u32 pitch = rex::AlignUp(row, kUploadRowAlignment);
   const UploadAllocation upload =
       target.frames->Allocate(pitch * height, kUploadPlacementAlignment);
   if (upload.memory == nullptr) {

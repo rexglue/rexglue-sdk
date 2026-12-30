@@ -903,8 +903,9 @@ REX_TEST_CASE("The generated source holds the shader layout and marks geometry s
 REX_TEST_CASE("A shader cache returns the layout it was made with", "[rexglue][shadergen][cache]") {
   static constexpr rex::xenos::ShaderLayoutConstant kConstants[] = {{"g_PointSize", 16, 4}};
   const rex::xenos::ShaderLayout layout{kConstants, {}, 32, 32, 10};
-  const ShaderCache cache({}, ShaderBlock{}, ShaderBlock{}, ShaderBlock{}, layout);
+  const ShaderCache cache({}, CompressedShaderObjects{}, CompressedShaderObjects{},
+                          CompressedShaderObjects{}, layout);
   CHECK(cache.GetLayout().constants.size() == 1);
   CHECK(cache.GetLayout().shared_constants_size == 32);
-  CHECK(cache.GetLayout().constant_space == 10);
+  CHECK(cache.GetLayout().constant_register_space == 10);
 }

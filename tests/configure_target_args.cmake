@@ -1,11 +1,13 @@
-# Checks the arguments rexglue_configure_target refuses. Run with
-# cmake -DREXGLUE_ROOT=<root> -DARGS=<arguments, as a list> -P.
+# Configures a project with placeholder module targets that calls rexglue_configure_target, or
+# rexglue_setup_target when SETUP is ON, with the arguments. Run with
+# cmake -DREXGLUE_ROOT=<root> -DWORK_DIR=<folder> -DGENERATOR=<generator>
+# -DMAKE_PROGRAM=<program> -DARGS=<arguments, as a list> [-DSETUP=ON] -P.
 cmake_minimum_required(VERSION 3.30)
 
 file(REMOVE_RECURSE "${WORK_DIR}")
 set(_project
     [[
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.30)
 project(configure_target_args NONE)
 
 include("@REXGLUE_ROOT@/cmake/rexglue_module.cmake")

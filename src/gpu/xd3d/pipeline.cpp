@@ -169,7 +169,7 @@ u64 GetGeometryShader(const PipelineKey& key) {
 }
 
 std::string GetPipelineName(const PipelineKey& key) {
-  return std::format("{:016X} {:016X}", u64{key.vertex_shader}, u64{key.pixel_shader});
+  return std::format("{:016X} {:016X}", u64{key.vertex_shader_hash}, u64{key.pixel_shader_hash});
 }
 
 f64 GetMillisecondsSince(std::chrono::steady_clock::time_point start) {
@@ -193,23 +193,23 @@ NRIPtr<nri::Pipeline> BuildPipeline(HostDevice& host, Shaders& shaders,
   const auto add_stage = [&](nri::StageBits stage, std::span<const u8> bytes) {
     stages[stage_count++] = MakeShaderDesc(stage, bytes);
   };
-  const std::span<const u8> vertex = shaders.GetBytecode(key.vertex_shader, true);
+  const std::span<const u8> vertex = shaders.GetBytecode(key.vertex_shader_hash, true);
   if (vertex.empty()) {
     return nullptr;
   }
   add_stage(nri::StageBits::VERTEX_SHADER, vertex);
-  const bool needs_geometry_shader = key.rectangle_list || key.clip_planes;
+  const bool requires_geometry_shader = key.rectangle_list || key.clip_planes;
   const u64 geometry_shader = GetGeometryShader(key);
-  if (geometry_shader != 0 && (needs_geometry_shader || host.HasGeometryShader())) {
+  if (geometry_shader != 0 && (requires_geometry_shader || host.HasGeometryShader())) {
     const std::span<const u8> geometry = shaders.GetBytecode(geometry_shader, true);
     if (!geometry.empty()) {
       add_stage(nri::StageBits::GEOMETRY_SHADER, geometry);
-    } else if (needs_geometry_shader) {
+    } else if (requires_geometry_shader) {
       return nullptr;
     }
   }
-  if (key.pixel_shader != 0) {
-    const std::span<const u8> pixel = shaders.GetBytecode(key.pixel_shader, key.alpha_test);
+  if (key.pixel_shader_hash != 0) {
+    const std::span<const u8> pixel = shaders.GetBytecode(key.pixel_shader_hash, key.alpha_test);
     if (pixel.empty()) {
       return nullptr;
     }
@@ -303,7 +303,7 @@ NRIPtr<nri::Pipeline> BuildPipeline(HostDevice& host, Shaders& shaders,
   return host.CreatePipeline(desc, GetPipelineName(key));
 }
 
-// Needs the pipeline mutex, which it releases while the pipeline is built.
+// Requires the pipeline mutex, which it releases while the pipeline is built.
 template <typename Shaders>
 void BuildEntry(HostDevice& host, Shaders& shaders, PipelineData& manager_data,
                 const PipelineKey& key, PipelineEntry& entry, std::unique_lock<std::mutex>& lock) {
@@ -331,7 +331,7 @@ void BuildEntry(HostDevice& host, Shaders& shaders, PipelineData& manager_data,
   manager_data.built.notify_all();
 }
 
-// Needs the pipeline mutex.
+// Requires the pipeline mutex.
 PipelineEntry& GetEntry(PipelineData& manager_data, const PipelineKey& key) {
   const auto [found, inserted] = manager_data.entries.try_emplace(key);
   if (inserted) {
@@ -340,7 +340,7 @@ PipelineEntry& GetEntry(PipelineData& manager_data, const PipelineKey& key) {
   return found->second;
 }
 
-// Needs the pipeline mutex. The list file holds the pipelines that a draw used.
+// Requires the pipeline mutex. The list file holds the pipelines that a draw used.
 const nri::Pipeline* UseEntry(PipelineData& manager_data, PipelineEntry& entry) {
   entry.used = true;
   if (!entry.listed || entry.last_run != manager_data.run) {
@@ -350,7 +350,7 @@ const nri::Pipeline* UseEntry(PipelineData& manager_data, PipelineEntry& entry) 
   return entry.pipeline.get();
 }
 
-// Needs the pipeline mutex.
+// Requires the pipeline mutex.
 void SetQueued(std::atomic<u64>& progress, PipelineEntry& entry) {
   entry.state = BuildState::kQueued;
   if (!entry.pending) {
@@ -359,7 +359,7 @@ void SetQueued(std::atomic<u64>& progress, PipelineEntry& entry) {
   }
 }
 
-// Needs the pipeline mutex.
+// Requires the pipeline mutex.
 void QueueRequestedKey(std::atomic<u64>& progress, PipelineData& manager_data,
                        const PipelineKey& key, PipelineEntry& entry) {
   SetQueued(progress, entry);
@@ -625,7 +625,7 @@ Result<void> ShaderManager::Impl::StartPipelineThreads() {
 
   const u32 count = GetWorkerCount();
   for (u32 i = 0; i < count; ++i) {
-    manager_data.workers.push_back(rex::platform::Spawn(
+    manager_data.workers.push_back(rex::platform::StartHostThread(
         "xd3d pipelines", [this, i, &manager_data, &host](const std::stop_token& stop) {
           rex::platform::SetCurrentThreadPriority(rex::platform::ThreadPriority::kLowest);
           std::unique_lock lock(manager_data.mutex);
@@ -657,7 +657,7 @@ Result<void> ShaderManager::Impl::StartPipelineThreads() {
           }
         }));
   }
-  manager_data.file_thread = rex::platform::Spawn(
+  manager_data.file_thread = rex::platform::StartHostThread(
       "xd3d pipeline files", [this, &manager_data](const std::stop_token& stop) {
         std::unique_lock lock(manager_data.mutex);
         while (manager_data.save_wake.wait(
@@ -699,7 +699,7 @@ const nri::Pipeline* ShaderManager::Impl::GetPipeline(const PipelineKey& key) {
       REXGPU_INFO(
           "A draw waited {:.1f} ms for the pipeline of vertex shader {:016X} and pixel "
           "shader {:016X}",
-          GetMillisecondsSince(start), u64{key.vertex_shader}, u64{key.pixel_shader});
+          GetMillisecondsSince(start), u64{key.vertex_shader_hash}, u64{key.pixel_shader_hash});
       return pipeline;
     }
   }
@@ -720,13 +720,13 @@ const nri::Pipeline* ShaderManager::Impl::GetPipeline(const PipelineKey& key) {
     REXGPU_INFO(
         "A draw built the {} pipeline of vertex shader {:016X} and pixel shader {:016X} "
         "in {:.1f} ms",
-        queued ? "queued" : "unknown", u64{key.vertex_shader}, u64{key.pixel_shader},
+        queued ? "queued" : "unknown", u64{key.vertex_shader_hash}, u64{key.pixel_shader_hash},
         GetMillisecondsSince(start));
   } else if (first_failure) {
     REXGPU_ERROR(
         "Creating the pipeline of vertex shader {:016X} and pixel shader {:016X} failed, "
         "draws with it are skipped until a later attempt succeeds",
-        u64{key.vertex_shader}, u64{key.pixel_shader});
+        u64{key.vertex_shader_hash}, u64{key.pixel_shader_hash});
   }
   return pipeline;
 }
@@ -742,7 +742,7 @@ void ShaderManager::Impl::RebuildPipelines(u64 shader) {
       return;
     }
     for (auto& [key, entry] : manager_data.entries) {
-      if (key.vertex_shader != shader && key.pixel_shader != shader &&
+      if (key.vertex_shader_hash != shader && key.pixel_shader_hash != shader &&
           GetGeometryShader(key) != shader) {
         continue;
       }
@@ -816,7 +816,7 @@ bool ShaderManager::Impl::UsesClipPlanes(const DrawCallState& state, xenos::Prim
   }
   if (!owner.GetRenderDevice().GetImpl().host.HasGeometryShader() ||
       GetBytecode(GetGeometryShaderHash(topology, false, true), true).empty()) {
-    REXGPU_WARN_FIRST(1, "user clip planes need geometry shaders and are ignored");
+    REXGPU_WARN_FIRST(1, "user clip planes require geometry shaders and are ignored");
     return false;
   }
   return true;
@@ -826,8 +826,8 @@ PipelineKey ShaderManager::Impl::MakePipelineKey(const DrawCallState& state,
                                                  const VertexDeclarationResource& declaration,
                                                  const PipelineDrawInfo& draw_info) {
   PipelineKey key;
-  key.vertex_shader = state.vertex_shader;
-  key.pixel_shader = state.pixel_shader;
+  key.vertex_shader_hash = state.vertex_shader_hash;
+  key.pixel_shader_hash = state.pixel_shader_hash;
   key.declaration = declaration.hash;
   key.rectangle_list = draw_info.rectangle_list;
   key.clip_planes = draw_info.clip_planes;
@@ -922,13 +922,13 @@ PipelineKey ShaderManager::Impl::MakePipelineKey(const DrawCallState& state,
 void ShaderManager::PreparePipeline(const PipelineRequest& request) {
   RenderDevice::Impl& device = GetRenderDevice().GetImpl();
   Impl& impl = GetImpl();
-  if (!device.IsRunning() || impl.pipelines == nullptr || request.state.vertex_shader == 0) {
+  if (!device.IsRunning() || impl.pipelines == nullptr || request.state.vertex_shader_hash == 0) {
     return;
   }
   u64 hash = 0;
   if (request.elements.empty()) {
     std::shared_lock registry_lock(device.registry_mutex);
-    const auto found = device.declarations.find(request.declaration);
+    const auto found = device.declarations.find(request.vertex_declaration);
     if (found == device.declarations.end()) {
       return;
     }

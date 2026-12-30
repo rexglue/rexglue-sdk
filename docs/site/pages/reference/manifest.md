@@ -370,7 +370,7 @@ layout = "config/shader_layout.toml"
 |---|---|---|
 | `input` | string | Required. The file or folder to search for shaders. See [Shader Input](cli.md#shader-input). |
 | `out_directory_path` | string | Required. The folder for the shader cache and `shared_constants.h`. |
-| `layout` | string | The [shader binding layout](shader-layout.md) file. The default is the reference layout. |
+| `layout` | string | The [shader binding layout](shader-layout.md) file. See its key [`base`](shader-layout.md#keys) for the default layout. |
 | `targets` | array of strings | Any of `dxil` for Direct3D 12, `spirv` for Vulkan and `metal` for Metal. The default is `dxil` and `spirv`. The [`metal` target](cli.md#metal-target) needs macOS. On other systems, codegen skips it. An unknown name is an error. |
 | `include_directories` | array of strings | Folders that the compilers search for include files. |
 | `dxc_directory` | string | The folder to search first for `dxc`. |

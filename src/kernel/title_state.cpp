@@ -7,7 +7,7 @@
 #include <rex/chrono.h>
 #include <rex/filesystem/mount.h>
 #include <rex/filesystem/file_system.h>
-#include <rex/gpu/graphics_control.h>
+#include <rex/gpu/graphics_system_impl.h>
 #include <rex/kernel/xd3d.h>
 #include <rex/kernel/types/thread.h>
 #include <rex/ppc/mmio.h>
@@ -273,10 +273,11 @@ Result<void> TitleState::LoadKernel() {
   return Ok();
 }
 
-Result<void> TitleState::AttachSystems(gpu::IGraphicsControl* graphics, rex::ui::IUISystem* ui,
-                                       ui::IUIControl* ui_control, rex::hid::IInputSystem* input,
-                                       rex::apu::IAudioSystem* audio, const VideoMode& video_mode,
-                                       std::span<xd3d::Device* const> devices) {
+Result<void> TitleState::AttachSystems(gpu::IGraphicsSystemImpl* graphics, rex::ui::IUISystem* ui,
+                                       ui::IUISystemImpl* ui_system_impl,
+                                       rex::hid::IInputSystem* input, rex::apu::IAudioSystem* audio,
+                                       const VideoMode& video_mode,
+                                       std::span<xd3d::DeviceBase* const> devices) {
   if (!setup_complete_ || attached_) {
     return Err(SetupError(X_STATUS_UNSUCCESSFUL, "the runtime is not loaded or is attached"));
   }
@@ -330,20 +331,20 @@ Result<void> TitleState::AttachSystems(gpu::IGraphicsControl* graphics, rex::ui:
   return Ok();
 }
 
-Result<void> TitleState::AttachDevice(std::span<xd3d::Device* const> devices) {
-  xd3d::Device* selected = graphics_ ? graphics_->GetXD3DDevice() : nullptr;
+Result<void> TitleState::AttachDevice(std::span<xd3d::DeviceBase* const> devices) {
+  xd3d::DeviceBase* selected = graphics_ ? graphics_->GetXD3DDevice() : nullptr;
   if (selected) {
     if (!devices.empty()) {
       REXSYS_INFO("The XD3D device of a module is not used, the graphics driver has its own");
     }
   } else if (devices.size() > 1) {
     return Err(ErrorCategory::kRuntime,
-               std::format("{} modules provide an XD3D device, register only one", devices.size()));
+               std::format("{} modules provide an XD3D device, list only one", devices.size()));
   } else if (!devices.empty()) {
     selected = devices.front();
   } else {
     if (!device_) {
-      device_ = std::make_unique<xd3d::Device>();
+      device_ = std::make_unique<xd3d::DeviceBase>();
     }
     selected = device_.get();
   }
@@ -895,8 +896,9 @@ Result<void> TitleState::Launch() {
   }
   rex::hid::IInputSystem* input = controls.Get<rex::hid::IInputSystem>();
   rex::apu::IAudioSystem* audio = controls.Get<rex::apu::IAudioSystem>();
-  if (auto attached = AttachSystems(controls.Get<gpu::IGraphicsControl>(), ui, ui_control, input,
-                                    audio, ui->GetVideoMode(), controls.FindAll<xd3d::Device>());
+  if (auto attached =
+          AttachSystems(controls.Get<gpu::IGraphicsSystemImpl>(), ui, ui_system_impl, input, audio,
+                        ui->GetVideoMode(), controls.FindAll<xd3d::DeviceBase>());
       !attached) {
     Unload(TitleUnloadReason::kLaunchFailed);
     return Err(ErrorCategory::kRuntime,

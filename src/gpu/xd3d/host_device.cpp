@@ -514,7 +514,7 @@ Result<void> HostDevice::CheckVulkanVersion() const {
   get_properties(physical, &properties);
   if (properties.apiVersion < VK_API_VERSION_1_3) {
     return Err(ErrorCategory::kRuntime,
-               std::format("the XD3D renderer needs Vulkan 1.3, the device {} has {}.{}",
+               std::format("the XD3D renderer requires Vulkan 1.3, the device {} has {}.{}",
                            properties.deviceName, VK_API_VERSION_MAJOR(properties.apiVersion),
                            VK_API_VERSION_MINOR(properties.apiVersion)));
   }

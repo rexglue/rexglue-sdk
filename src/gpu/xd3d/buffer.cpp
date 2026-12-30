@@ -145,7 +145,7 @@ NRIPtr<nri::Buffer> CreateGeometryBuffer(HostDevice& host, u32 size, nri::Buffer
                                          nri::MemoryLocation location, const char* name,
                                          u32& vertex_buffer_slot) {
   const bool vertex = (usage & nri::BufferUsageBits::VERTEX) != 0;
-  const u32 used_size = rex::RoundUpPow2(std::max(size, 4u), 4u);
+  const u32 used_size = rex::AlignUp(std::max(size, 4u), 4u);
   const nri::BufferDesc desc{.size = std::max(used_size, host.GetSharedBufferSize()),
                              .structureStride = {},
                              .usage = usage,
@@ -717,7 +717,7 @@ std::span<const std::byte> BufferManager::Impl::GetIndexMemory(u32 header, u64 s
   } else if (!ReadHeader(memory, header, current)) {
     return {};
   }
-  const u64 whole_words = rex::RoundUpPow2(size, u64{sizeof(u32)});
+  const u64 whole_words = rex::AlignUp(size, u64{sizeof(u32)});
   if (whole_words > UINT32_MAX) {
     return {};
   }
@@ -793,7 +793,7 @@ bool BufferManager::Impl::UploadRendererBuffer(u32 buffer) const {
 }
 
 BufferManager::BufferManager(RenderDevice& device)
-    : kernel::xd3d::BufferManager(device), impl_(std::make_unique<Impl>(*this)) {}
+    : kernel::xd3d::BufferManagerBase(device), impl_(std::make_unique<Impl>(*this)) {}
 
 BufferManager::~BufferManager() = default;
 
@@ -940,8 +940,8 @@ u32 BufferManager::LockVertexBuffer(u32 buffer, u32 offset, u32 size, u32 flags)
     return offset < resource->size ? resource->data_address + offset : 0;
   }
   lock.unlock();
-  return kernel::xd3d::BufferManager::LockVertexBuffer(buffer, offset, size,
-                                                       flags | kLockNoGPUCacheInvalidation);
+  return kernel::xd3d::BufferManagerBase::LockVertexBuffer(buffer, offset, size,
+                                                           flags | kLockNoGPUCacheInvalidation);
 }
 
 u32 BufferManager::LockIndexBuffer(u32 buffer, u32 offset, u32 size, u32 flags) {
@@ -954,24 +954,24 @@ u32 BufferManager::LockIndexBuffer(u32 buffer, u32 offset, u32 size, u32 flags) 
     return offset < resource->size ? resource->data_address + offset : 0;
   }
   lock.unlock();
-  return kernel::xd3d::BufferManager::LockIndexBuffer(buffer, offset, size,
-                                                      flags | kLockNoGPUCacheInvalidation);
+  return kernel::xd3d::BufferManagerBase::LockIndexBuffer(buffer, offset, size,
+                                                          flags | kLockNoGPUCacheInvalidation);
 }
 
 void BufferManager::UnlockVertexBuffer(u32 buffer) {
   if (!GetImpl().UploadRendererBuffer(buffer)) {
-    kernel::xd3d::BufferManager::UnlockVertexBuffer(buffer);
+    kernel::xd3d::BufferManagerBase::UnlockVertexBuffer(buffer);
   }
 }
 
 void BufferManager::UnlockIndexBuffer(u32 buffer) {
   if (!GetImpl().UploadRendererBuffer(buffer)) {
-    kernel::xd3d::BufferManager::UnlockIndexBuffer(buffer);
+    kernel::xd3d::BufferManagerBase::UnlockIndexBuffer(buffer);
   }
 }
 
 void BufferManager::OffsetResourceAddress(u32 resource, u32 base_address) {
-  kernel::xd3d::BufferManager::OffsetResourceAddress(resource, base_address);
+  kernel::xd3d::BufferManagerBase::OffsetResourceAddress(resource, base_address);
   auto& render = GetRenderDevice().GetImpl();
   std::lock_guard lock(render.mutex);
   if (!render.IsRunning() || render.FindBuffer(resource) != nullptr) {
@@ -1006,7 +1006,7 @@ void BufferManager::OnDetachTitle() {
       ++manager_data.generation;
     }
   }
-  kernel::xd3d::BufferManager::OnDetachTitle();
+  kernel::xd3d::BufferManagerBase::OnDetachTitle();
 }
 
 }  // namespace rex::gpu::xd3d

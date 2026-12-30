@@ -438,8 +438,8 @@ i32 TextureManager::FillTexture(u32 texture, u32 callback, u32 data) {
     render.FreeGuestMemory(address);
   };
   const u32 texel = GetTexelSize(info.format);
-  const ppc::BoundThread thread = ppc::GetBoundThread();
-  if (arguments == 0 || callback == 0 || texel == 0 || thread.ctx == nullptr ||
+  const ppc::BoundContext bound = ppc::GetBoundContext();
+  if (arguments == 0 || callback == 0 || texel == 0 || bound.ctx == nullptr ||
       info.dimension != TextureDimension::k2D) {
     REXGPU_ERROR("Filling the texture at {:08X} is not supported", texture);
     release(arguments);
@@ -448,9 +448,9 @@ i32 TextureManager::FillTexture(u32 texture, u32 callback, u32 data) {
 
   auto* block = GetDevice().GetMemory().GetView().TranslateVirtual<FillArguments*>(arguments);
   PPCFunc* function = ppc::ResolveFunction(callback);
-  PPCContext& ctx = *thread.ctx;
+  PPCContext& ctx = *bound.ctx;
   const PPCContext saved = ctx;
-  ppc::OpenCallFrame(ctx, thread.base, 0);
+  ppc::OpenCallFrame(ctx, bound.base, 0);
   std::vector<std::vector<u8>> levels(info.levels);
   for (u32 level = 0; level < info.levels; ++level) {
     const u32 width = std::max(info.width >> level, 1u);
@@ -467,7 +467,7 @@ i32 TextureManager::FillTexture(u32 texture, u32 callback, u32 data) {
         ctx.r4.u64 = arguments + offsetof(FillArguments, texture_coordinate);
         ctx.r5.u64 = arguments + offsetof(FillArguments, texel_size);
         ctx.r6.u64 = data;
-        function(ctx, thread.base);
+        function(ctx, bound.base);
         WriteTexel(out, info.format, title_format, block->color);
       }
     }

@@ -22,7 +22,7 @@
 #include <rex/types.h>
 
 namespace rex::kernel::xd3d {
-class Device;
+class DeviceBase;
 }  // namespace rex::kernel::xd3d
 
 namespace rex::gpu {
@@ -36,7 +36,7 @@ struct FrameStatus {
    * The driver applied gpu.frame_limit to the title before this frame. The present thread then
    * presents without a wait for the limit.
    */
-  bool title_paced = false;
+  bool frame_limit_applied = false;
 };
 
 class IXenosGraphicsDriver;
@@ -48,7 +48,6 @@ class IXenosGraphicsDriver;
 class IGraphicsDriver : public IInterface, public IOverlayRenderer {
  public:
   static constexpr InterfaceType kInterface{::rex::detail::kTypeName<IGraphicsDriver>, 4};
-  REX_MODULE_PREFIX(modules::kGraphics)
 
   /**
    * Returns what the window needs to have for this driver, called before the window opens.
@@ -70,7 +69,7 @@ class IGraphicsDriver : public IInterface, public IOverlayRenderer {
    *
    * @return The device, or nullptr for a driver that draws from the commands of the GPU.
    */
-  virtual kernel::xd3d::Device* GetXD3DDevice() { return nullptr; }
+  virtual kernel::xd3d::DeviceBase* GetXD3DDevice() { return nullptr; }
 
   /**
    * Reports whether the host graphics device is lost. Any thread.

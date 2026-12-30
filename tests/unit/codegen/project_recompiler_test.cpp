@@ -13,10 +13,12 @@
 #include "temp_folder.h"
 #include "codegen/tool_runtime.h"
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <string>
 #include <string_view>
@@ -25,6 +27,7 @@
 #include "codegen/manifest.h"
 #include "codegen/project_recompiler.h"
 #include <rex/filesystem/xex.h>
+#include <rex/kernel/shim.h>
 #include <rex/platform/file.h>
 #include <rex/logging/logger.h>
 #include <rex/logging/log_category.h>
@@ -122,8 +125,8 @@ rex::Result<void> RunProject(const rex::test::TempFolder& folder, u32 entry_base
                              u32 second_base, std::string_view shared_text = {},
                              std::string_view extra_text = {},
                              std::vector<std::string> targets = {},
-                             std::string_view first_module_text = {},
-                             bool from_disc_image = false) {
+                             std::string_view first_module_text = {}, bool from_disc_image = false,
+                             bool has_xd3d_driver = false) {
   if (from_disc_image) {
     const auto disc = rex::test::BuildGDFXImage({
         {"entry.xex", BuildImageFile(entry_base, kLoadFirst)},
@@ -170,12 +173,89 @@ out_directory_path = "generated/b"
   options.tools = &tools;
   options.force = true;
   options.targets = std::move(targets);
+  options.has_xd3d_driver = has_xd3d_driver;
   auto result = recompiler.Run(options);
   logger.RemoveCategories(rexglue::kLogCategories);
   return result;
 }
 
+constexpr std::string_view kShadersSection = R"([shaders]
+input = "shaders"
+out_directory_path = "generated/shaders"
+)";
+
+/** A [shim] table of the entrypoint with 0 for each XD3D function but the ones left out. */
+std::string XD3DShimTable(std::initializer_list<std::string_view> left_out = {}) {
+  std::string text = "[entrypoint.shim]\n";
+  for (const auto& entry : rex::kernel::shim::kRegistry) {
+    if (entry.group == rex::kernel::shim::Group::kXD3D &&
+        !std::ranges::contains(left_out, entry.name)) {
+      text += std::format("{} = 0\n", entry.name);
+    }
+  }
+  return text;
+}
+
+constexpr std::string_view kXD3DOffsets = R"([entrypoint.xd3d]
+constants_offset = 0x480
+registers_offset = 0x2880
+dirty_masks_offset = 0x0
+)";
+
+rex::Result<void> RunXD3DProject(const rex::test::TempFolder& folder,
+                                 const std::string& extra_text) {
+  return RunProject(folder, kEntryBase, kDLLBase, kSecondDLLBase, {}, extra_text, {}, {}, false,
+                    true);
+}
+
 }  // namespace
+
+REX_TEST_CASE("Codegen with the XD3D driver accepts an address or 0 for each required function",
+              "[codegen][project][xd3d]") {
+  rex::test::TempFolder folder;
+  const auto result = RunXD3DProject(
+      folder, XD3DShimTable() + std::string(kXD3DOffsets) + std::string(kShadersSection));
+  INFO((result ? std::string() : result.error().message));
+  REQUIRE(result);
+}
+
+REX_TEST_CASE("Codegen with the XD3D driver names every missing function in one error",
+              "[codegen][project][xd3d]") {
+  rex::test::TempFolder folder;
+  const auto result =
+      RunXD3DProject(folder, XD3DShimTable({"D3DDevice_Swap", "D3DDevice_Clear"}) +
+                                 std::string(kXD3DOffsets) + std::string(kShadersSection));
+  REQUIRE_FALSE(result);
+  CHECK(result.error().message.find("D3DDevice_Swap, D3DDevice_Clear") != std::string::npos);
+}
+
+REX_TEST_CASE("A shim table of a DLL module does not count for the XD3D driver",
+              "[codegen][project][xd3d]") {
+  rex::test::TempFolder folder;
+  const auto result = RunProject(
+      folder, kEntryBase, kDLLBase, kSecondDLLBase, {},
+      XD3DShimTable({"D3DDevice_Swap"}) + std::string(kXD3DOffsets) + std::string(kShadersSection),
+      {}, "[modules.shim]\nD3DDevice_Swap = 0\n", false, true);
+  REQUIRE_FALSE(result);
+  CHECK(result.error().message.find("D3DDevice_Swap") != std::string::npos);
+}
+
+REX_TEST_CASE("Codegen with the XD3D driver names the missing device offsets",
+              "[codegen][project][xd3d]") {
+  rex::test::TempFolder folder;
+  const auto result = RunXD3DProject(folder, XD3DShimTable() + std::string(kShadersSection));
+  REQUIRE_FALSE(result);
+  CHECK(result.error().message.find("constants_offset, registers_offset, dirty_masks_offset") !=
+        std::string::npos);
+}
+
+REX_TEST_CASE("Codegen with the XD3D driver requires a shaders section",
+              "[codegen][project][xd3d]") {
+  rex::test::TempFolder folder;
+  const auto result = RunXD3DProject(folder, XD3DShimTable() + std::string(kXD3DOffsets));
+  REQUIRE_FALSE(result);
+  CHECK(result.error().message == "the driver rexgpu-xd3d requires a [shaders] section");
+}
 
 REX_TEST_CASE("Code generation reads each DLL module from its own bytes at a shared base",
               "[codegen][project]") {

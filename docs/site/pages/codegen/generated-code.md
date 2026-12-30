@@ -172,6 +172,7 @@ The folder of the entrypoint contains these additional files:
 | `dll_targets.cmake` | Defines a CMake target for each DLL module. Written only if the project has any. |
 | `rex_variants.h` | Lists the [variants](variants.md) for the hook macros. |
 | `shaders.cmake` | Adds the shader cache to the build if the manifest has a [`[shaders]`](../reference/manifest.md#shaders) section. |
+| `program_modules.txt` | Contains the names of the modules in the [module list](../reference/cmake.md#module-list) of the program. CMake writes this file. |
 | `codegen.build.stamp` | Marks the last codegen run. The build compares it with the inputs to determine whether codegen must run again. |
 
 ### Variants

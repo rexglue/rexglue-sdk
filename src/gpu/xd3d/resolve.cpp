@@ -383,8 +383,8 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
   }
   if (area) {
     constexpr i32 kLastEdge = INT32_MAX - (kResolveAlignment - 1);
-    area->right = RoundUpPow2(std::min<i32>(area->right, kLastEdge), kResolveAlignment);
-    area->bottom = RoundUpPow2(std::min<i32>(area->bottom, kLastEdge), kResolveAlignment);
+    area->right = AlignUp(std::min<i32>(area->right, kLastEdge), kResolveAlignment);
+    area->bottom = AlignUp(std::min<i32>(area->bottom, kLastEdge), kResolveAlignment);
   }
 
   HostTexture* from =
@@ -519,7 +519,7 @@ void TextureManager::ClearTexture(HostTexture& texture, const f32 (&color)[4]) {
   impl.PrepareForRendering(texture, true);
   CommandList* list = render.GetCommandList();
   if (texture.attachment == nullptr || list == nullptr) {
-    REXGPU_WARN_FIRST(4, "ClearTexture needs a texture that can be drawn to");
+    REXGPU_WARN_FIRST(4, "ClearTexture requires a texture that can be drawn to");
     return;
   }
   ClearLevels(render.host, render.frames, *list, texture, {color[0], color[1], color[2], color[3]},

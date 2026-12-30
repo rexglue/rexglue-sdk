@@ -316,7 +316,7 @@ rex::xenos::GuestTextureLayout GetTiledLayout(const HostTexture& texture) {
       volume ? xenos::DataDimension::k3D
       : cube ? xenos::DataDimension::kCube
              : xenos::DataDimension::k2DOrStacked,
-      rex::RoundUpPow2(texture.title_width, 32 * blocks.width) >> 5, texture.title_width,
+      rex::AlignUp(texture.title_width, 32 * blocks.width) >> 5, texture.title_width,
       texture.title_height, volume ? info.depth : GetLayerCount(info),
       info.dimension == TextureDimension::k2DArray, true, GetTitleFormat(texture.title_format),
       texture.packed_mips, true, std::max(info.levels, 1u) - 1);
@@ -358,8 +358,8 @@ LevelLayout GetLevelLayout(const HostTexture& texture, u32 level, u32 layer) {
   for (u32 i = 0; i <= level; ++i) {
     const u32 columns = (GetLevelSize(texture.title_width, i) + blocks.width - 1) / blocks.width;
     const u32 rows = (GetLevelSize(texture.title_height, i) + blocks.height - 1) / blocks.height;
-    result.row_pitch = rex::RoundUpPow2(columns * blocks.bytes, kUploadRowAlignment);
-    result.slice_pitch = result.row_pitch * rex::RoundUpPow2(rows, 32u);
+    result.row_pitch = rex::AlignUp(columns * blocks.bytes, kUploadRowAlignment);
+    result.slice_pitch = result.row_pitch * rex::AlignUp(rows, 32u);
     const u32 slices = IsVolume(texture.info) ? GetLevelSize(texture.info.depth, i) : 1;
     result.offset += result.slice_pitch * slices * (i < level ? layers : layer);
   }
@@ -493,8 +493,8 @@ bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& textur
   const u32 slices = IsVolume(texture.info) ? GetLevelSize(texture.info.depth, level) : 1;
   const u32 columns = (width + props->blockWidth - 1) / props->blockWidth;
   const u32 rows = (height + props->blockHeight - 1) / props->blockHeight;
-  const u32 staged_row = rex::RoundUpPow2(columns * props->stride, kUploadRowAlignment);
-  const u32 staged_slice = rex::RoundUpPow2(staged_row * rows, kUploadPlacementAlignment);
+  const u32 staged_row = rex::AlignUp(columns * props->stride, kUploadRowAlignment);
+  const u32 staged_slice = rex::AlignUp(staged_row * rows, kUploadPlacementAlignment);
   const UploadAllocation upload = frames.Allocate(staged_slice * slices, kUploadPlacementAlignment);
   if (upload.memory == nullptr) {
     REXGPU_WARN_FIRST(8, "No upload memory for a texture of {} by {}", width, height);
@@ -852,7 +852,7 @@ u32 TitleFormatOfFetch(const xenos::TextureFetch& fetch) {
 }
 
 // BGRA8 has no signed view.
-bool NeedsSignedView(u32 title_format) {
+bool RequiresSignedView(u32 title_format) {
   constexpr nri::Format kColor = nri::Format::RGBA8_UNORM;
   return rex::xenos::GetBaseFormat(GetTitleFormat(title_format)) ==
              xenos::TextureFormat::k_8_8_8_8 &&
@@ -860,13 +860,13 @@ bool NeedsSignedView(u32 title_format) {
 }
 
 bool LacksSignedView(const HostTexture& texture, u32 title_format) {
-  return texture.info.format == HostFormat::kBGRA8 && NeedsSignedView(title_format);
+  return texture.info.format == HostFormat::kBGRA8 && RequiresSignedView(title_format);
 }
 
 // Sets `bgra` as GetHostFormat does.
 HostFormat GetTextureFormat(u32 title_format, bool& bgra) {
   const HostFormat format = GetHostFormat(title_format, bgra);
-  return bgra && NeedsSignedView(title_format) ? HostFormat::kRGBA8 : format;
+  return bgra && RequiresSignedView(title_format) ? HostFormat::kRGBA8 : format;
 }
 
 template <typename Predicate>
@@ -885,11 +885,11 @@ HostFormat GetDefaultHostFormat(const HostTexture& texture) {
   if (format != HostFormat::kRGBA8 && format != HostFormat::kBGRA8) {
     return format;
   }
-  const auto needs_signed_view = [](const HostTexture& header) {
-    return NeedsSignedView(TitleFormatOfFetch(std::bit_cast<xenos::TextureFetch>(header.fetch)));
+  const auto requires_signed_view = [](const HostTexture& header) {
+    return RequiresSignedView(TitleFormatOfFetch(std::bit_cast<xenos::TextureFetch>(header.fetch)));
   };
-  const bool is_signed = !texture.surface && (NeedsSignedView(texture.title_format) ||
-                                              AnyTitleHeader(texture, needs_signed_view));
+  const bool is_signed = !texture.surface && (RequiresSignedView(texture.title_format) ||
+                                              AnyTitleHeader(texture, requires_signed_view));
   return texture.bgra && !is_signed ? HostFormat::kBGRA8 : HostFormat::kRGBA8;
 }
 
@@ -1252,7 +1252,7 @@ bool VisitTitleLevels(const kernel::GuestMemory& memory, const HostTexture& text
     for (u32 layer = 0; layer < layers; ++layer) {
       const auto span = memory.GetReadOnlySpan(
           address + layer * source.array_layer_stride_bytes,
-          rex::RoundUpPow2(source.array_layer_data_extent_bytes, static_cast<u32>(sizeof(u32))));
+          rex::AlignUp(source.array_layer_data_extent_bytes, static_cast<u32>(sizeof(u32))));
       if (!span) {
         REXGPU_WARN_FIRST(8, "The memory of a texture at {:08X} is not readable", address);
         continue;
@@ -2755,7 +2755,7 @@ void TextureManager::Impl::DestroyIdleSurfaces() {
 }
 
 TextureManager::TextureManager(RenderDevice& device)
-    : kernel::xd3d::TextureManager(device), impl_(std::make_unique<Impl>(*this)) {}
+    : kernel::xd3d::TextureManagerBase(device), impl_(std::make_unique<Impl>(*this)) {}
 
 TextureManager::~TextureManager() = default;
 
@@ -2900,9 +2900,9 @@ void TextureManager::WriteHostTexture(HostTexture& texture, u32 level, u32 layer
       (GetLevelSize(texture.info.height, level) + props->blockHeight - 1) / props->blockHeight;
   const u32 slices = IsVolume(texture.info) ? GetLevelSize(texture.info.depth, level) : 1;
   const u32 row_bytes = columns * props->stride;
-  const u64 needed = (u64{rows} * slices - 1) * row_pitch + row_bytes;
-  if (row_pitch < row_bytes || data.size() < needed) {
-    REXGPU_ERROR("WriteHostTexture needs {} bytes and rows of at least {} bytes", needed,
+  const u64 required_size = (u64{rows} * slices - 1) * row_pitch + row_bytes;
+  if (row_pitch < row_bytes || data.size() < required_size) {
+    REXGPU_ERROR("WriteHostTexture requires {} bytes and rows of at least {} bytes", required_size,
                  row_bytes);
     return;
   }
@@ -2977,7 +2977,7 @@ void TextureManager::DiscardResolve(u32 address) const {
   }
 }
 
-void TextureManager::RefreshTexture(u32 address) {
+void TextureManager::ReloadTexture(u32 address) {
   auto& render = GetRenderDevice().GetImpl();
   std::lock_guard lock(render.mutex);
   if (!render.IsRunning()) {
@@ -3007,7 +3007,7 @@ void TextureManager::EvictTexture(u32 address) {
   }
 }
 
-void TextureManager::RefreshSurfaces() const {
+void TextureManager::RecreateRenderTargets() const {
   GetRenderDevice().GetPresentManager().GetImpl().surfaces_requested.store(
       true, std::memory_order_release);
 }
@@ -3145,9 +3145,9 @@ u32 TextureManager::CreateTexture(u32 width, u32 height, u32 depth, u32 levels, 
       return 0;
     }
     lock.unlock();
-    kernel::xd3d::TextureManager::SetTextureHeader(type, width, height, depth, levels, usage,
-                                                   format, kDefaultMipPacking, 0, 0, 0, address,
-                                                   sizes, sizes + 4);
+    kernel::xd3d::TextureManagerBase::SetTextureHeader(type, width, height, depth, levels, usage,
+                                                       format, kDefaultMipPacking, 0, 0, 0, address,
+                                                       sizes, sizes + 4);
     lock.lock();
     render.FreeGuestMemory(sizes);
     if (!render.IsAttached()) {
@@ -3163,7 +3163,7 @@ u32 TextureManager::CreateTexture(u32 width, u32 height, u32 depth, u32 levels, 
     fetch.sign_y = static_cast<xenos::TextureSign>((format >> (kSignShift + 2)) & 3);
     fetch.sign_z = static_cast<xenos::TextureSign>((format >> (kSignShift + 4)) & 3);
     fetch.sign_w = static_cast<xenos::TextureSign>((format >> (kSignShift + 6)) & 3);
-    fetch.pitch = rex::RoundUpPow2(width, 32 * blocks.width) >> 5;
+    fetch.pitch = rex::AlignUp(width, 32 * blocks.width) >> 5;
     fetch.tiled = IsTitleTiled(format) ? 1 : 0;
     fetch.format = GetTitleFormat(format);
     fetch.endianness = GetTitleEndian(format);
@@ -3388,7 +3388,7 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
 
 u32 TextureManager::GetSurfaceSize(u32 width, u32 height, u32 format, u32 multisample) {
   if (GetDevice().HasOriginal("XGSurfaceSize")) {
-    return kernel::xd3d::TextureManager::GetSurfaceSize(width, height, format, multisample);
+    return kernel::xd3d::TextureManagerBase::GetSurfaceSize(width, height, format, multisample);
   }
   const u32 samples_x = multisample >= 2 ? 2 : 1;
   const u32 samples_y = multisample >= 1 ? 2 : 1;
@@ -3407,8 +3407,8 @@ void TextureManager::LockSurface(u32 surface, MappedPtr<kernel::xd3d::LockedRect
   HostTexture* entry = render.FindTexture(surface);
   if (entry == nullptr) {
     lock.unlock();
-    kernel::xd3d::TextureManager::LockSurface(surface, locked, rect,
-                                              flags | kLockNoGPUCacheInvalidation);
+    kernel::xd3d::TextureManagerBase::LockSurface(surface, locked, rect,
+                                                  flags | kLockNoGPUCacheInvalidation);
     return;
   }
   locked->pitch = 0;
@@ -3449,8 +3449,8 @@ void TextureManager::LockRect(u32 texture, u32 level, MappedPtr<kernel::xd3d::Lo
   HostTexture* entry = render.FindTexture(texture);
   if (entry == nullptr || entry->from_title_header) {
     lock.unlock();
-    kernel::xd3d::TextureManager::LockRect(texture, level, locked, rect,
-                                           flags | kLockNoGPUCacheInvalidation);
+    kernel::xd3d::TextureManagerBase::LockRect(texture, level, locked, rect,
+                                               flags | kLockNoGPUCacheInvalidation);
     return;
   }
   locked->pitch = 0;
@@ -3479,8 +3479,8 @@ void TextureManager::LockBox(u32 texture, u32 level, MappedPtr<kernel::xd3d::Loc
   HostTexture* entry = render.FindTexture(texture);
   if (entry == nullptr || entry->from_title_header) {
     lock.unlock();
-    kernel::xd3d::TextureManager::LockBox(texture, level, locked, box,
-                                          flags | kLockNoGPUCacheInvalidation);
+    kernel::xd3d::TextureManagerBase::LockBox(texture, level, locked, box,
+                                              flags | kLockNoGPUCacheInvalidation);
     return;
   }
   locked->row_pitch = 0;
@@ -3508,7 +3508,7 @@ u32 TextureManager::GetSurfaceLevel(u32 texture, u32 level) {
   HostTexture* parent = render.FindTexture(texture);
   if (parent == nullptr || parent->from_title_header) {
     lock.unlock();
-    return kernel::xd3d::TextureManager::GetSurfaceLevel(texture, level);
+    return kernel::xd3d::TextureManagerBase::GetSurfaceLevel(texture, level);
   }
   if (level >= parent->info.levels) {
     return 0;
@@ -3549,7 +3549,7 @@ void TextureManager::GetSurfaceDesc(u32 surface, MappedPtr<kernel::xd3d::Surface
   const HostTexture* entry = render.FindTexture(surface);
   if (entry == nullptr) {
     lock.unlock();
-    kernel::xd3d::TextureManager::GetSurfaceDesc(surface, info);
+    kernel::xd3d::TextureManagerBase::GetSurfaceDesc(surface, info);
     return;
   }
   const auto* header =
@@ -3576,7 +3576,7 @@ void TextureManager::GetLevelDesc(u32 texture, u32 level,
   const HostTexture* entry = render.FindTexture(texture);
   if (entry == nullptr || entry->from_title_header) {
     lock.unlock();
-    kernel::xd3d::TextureManager::GetLevelDesc(texture, level, info);
+    kernel::xd3d::TextureManagerBase::GetLevelDesc(texture, level, info);
     return;
   }
   info->format = entry->title_format;
@@ -3599,7 +3599,7 @@ void TextureManager::GetVolumeLevelDesc(u32 texture, u32 level,
   const HostTexture* entry = render.FindTexture(texture);
   if (entry == nullptr || entry->from_title_header) {
     lock.unlock();
-    kernel::xd3d::TextureManager::GetVolumeLevelDesc(texture, level, info);
+    kernel::xd3d::TextureManagerBase::GetVolumeLevelDesc(texture, level, info);
     return;
   }
   info->format = entry->title_format;
@@ -3636,7 +3636,7 @@ void TextureManager::OnDetachTitle() {
       impl.textures->pool.clear();
     }
   }
-  kernel::xd3d::TextureManager::OnDetachTitle();
+  kernel::xd3d::TextureManagerBase::OnDetachTitle();
 }
 
 }  // namespace rex::gpu::xd3d

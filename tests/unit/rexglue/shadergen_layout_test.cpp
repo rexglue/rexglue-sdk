@@ -47,6 +47,26 @@ REX_TEST_CASE("An empty layout file gives the reference layout", "[rexglue][shad
   CHECK(layout->interpolators.size() == reference.interpolators.size());
 }
 
+REX_TEST_CASE("With the XD3D driver a layout without a base starts from the XD3D layout",
+              "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout("", true);
+  REQUIRE(layout);
+  auto named = rexglue::cli::ParseShaderBindingLayout("base = \"xd3d\"\n", true);
+  REQUIRE(named);
+  const auto xd3d = rex::xenos::MakeXD3DLayout();
+  CHECK(layout->header == xd3d.header);
+  CHECK(layout->geometry_shaders == xd3d.geometry_shaders);
+  CHECK(layout->vertex_inputs.size() == xd3d.vertex_inputs.size());
+  CHECK(named->vertex_inputs.size() == xd3d.vertex_inputs.size());
+}
+
+REX_TEST_CASE("The reference base does not fit the XD3D driver", "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout("base = \"reference\"\n", true);
+  REQUIRE_FALSE(layout);
+  CHECK(layout.error().message ==
+        "shader layout: base 'reference' does not fit the driver rexgpu-xd3d");
+}
+
 REX_TEST_CASE("The keys of a layout file replace the fields they name", "[rexglue][shadergen]") {
   auto layout = rexglue::cli::ParseShaderBindingLayout(R"toml(
 header = "title.hlsli"
@@ -96,7 +116,7 @@ REX_TEST_CASE("The alpha test variants are off by default and need the alpha tes
       rexglue::cli::ParseShaderBindingLayout("alpha_test = false\nalpha_test_variants = true\n");
   REQUIRE_FALSE(refused);
   CHECK(refused.error().category == rex::ErrorCategory::kConfig);
-  CHECK(Mentions(refused.error().message, "alpha_test_variants needs alpha_test"));
+  CHECK(Mentions(refused.error().message, "alpha_test_variants requires alpha_test"));
 }
 
 REX_TEST_CASE("Two vertex inputs with one usage and index are an error that names both",

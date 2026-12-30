@@ -276,9 +276,9 @@ const SubKeys& GetMetalCompileKeys() {
        "-fpreserve-invariance and the include directories first."},
       {"vertex_arguments", "Arguments of vertex shaders only, after the arguments."},
       {"pixel_arguments", "Arguments of pixel shaders only, after the arguments."},
-      {"standard", "The language standard, the value of -std. The emitted code needs metal3.0."},
+      {"standard", "The language standard, the value of -std. The emitted code requires metal3.0."},
       {"minimum_os",
-       "The lowest OS version the libraries run on. Metal 3.0 needs macOS 13.0 or iOS 16.0."},
+       "The lowest OS version the libraries run on. Metal 3.0 requires macOS 13.0 or iOS 16.0."},
       {"sdk", "The SDK xcrun selects: macosx, iphoneos or iphonesimulator."},
   };
   return kKeys;
@@ -1871,7 +1871,7 @@ std::string MakeShaderBindingLayoutTemplate() {
   std::string out =
       "# Shader binding layout for rexglue shadergen hlsl --layout.\n"
       "# Every key is at its reference value, so this file gives the reference layout. Edit the\n"
-      "# values you need and delete the keys you do not change. A key that is not here is an "
+      "# values you require and delete the keys you do not change. A key that is not here is an "
       "error.\n"
       "# Lines that start with # and then a table name are examples for tables that are empty by\n"
       "# default. Remove the leading # of a whole example to turn it on.\n\n";
@@ -1885,13 +1885,22 @@ std::string MakeShaderBindingLayoutTemplate() {
   return out;
 }
 
-Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text) {
+Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text, bool has_xd3d_driver) {
   toml::table root;
   try {
     root = toml::parse(text);
   } catch (const toml::parse_error& error) {
     return Err<ShaderBindingLayout>(ErrorCategory::kConfig,
                                     std::format("shader layout: {}", error.what()));
+  }
+
+  if (has_xd3d_driver) {
+    if (root["base"].value<std::string>() == "reference") {
+      return Err<ShaderBindingLayout>(
+          ErrorCategory::kConfig,
+          "shader layout: base 'reference' does not fit the driver rexgpu-xd3d");
+    }
+    root.insert("base", "xd3d");
   }
 
   ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
@@ -1909,7 +1918,7 @@ Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text) {
   }
   if (layout.alpha_test_variants && !layout.alpha_test) {
     return Err<ShaderBindingLayout>(ErrorCategory::kConfig,
-                                    "shader layout: alpha_test_variants needs alpha_test");
+                                    "shader layout: alpha_test_variants requires alpha_test");
   }
   if (auto status = rex::xenos::CheckSharedConstants(layout); !status) {
     return Err<ShaderBindingLayout>(status.error().category,
@@ -1918,7 +1927,8 @@ Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text) {
   return layout;
 }
 
-Result<ShaderBindingLayout> LoadShaderBindingLayout(const std::filesystem::path& path) {
+Result<ShaderBindingLayout> LoadShaderBindingLayout(const std::filesystem::path& path,
+                                                    bool has_xd3d_driver) {
   std::ifstream in(path, std::ios::binary);
   if (!in) {
     return Err<ShaderBindingLayout>(
@@ -1926,7 +1936,7 @@ Result<ShaderBindingLayout> LoadShaderBindingLayout(const std::filesystem::path&
         std::format("shader layout {} cannot be read", PathToGenericUTF8(path)));
   }
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  auto layout = ParseShaderBindingLayout(text);
+  auto layout = ParseShaderBindingLayout(text, has_xd3d_driver);
   if (!layout) {
     return Err<ShaderBindingLayout>(
         layout.error().category,

@@ -377,10 +377,8 @@ Result<void> App::ReportStepFailure(std::string_view step, Error error) {
 
 bool App::RunFrame() {
   State& state = *state_;
-  if (!state.ui_control) {
-    return false;
-  }
-  const bool running = state.ui_control->RunFrame(kFrameWaitMs);
+  const bool running = state.ui_system_impl ? state.ui_system_impl->RunFrame(kFrameWaitMs)
+                                            : state.private_host != nullptr;
   const bool lost = state.graphics != nullptr && state.graphics->IsDeviceLost();
   const bool was_lost = std::exchange(state.device_lost, lost);
   if (lost && !was_lost) {

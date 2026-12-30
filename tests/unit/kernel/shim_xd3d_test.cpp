@@ -107,7 +107,7 @@ u32 g_stack_argument = 0;
 
 REX_FUNC(OriginalBeginIndexedVertices) {
   g_forwarded = {{ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r9.u32, ctx.r10.u32}, 0.0};
-  g_stack_argument = *rex::memory::GuestPtr<rex::be_u32*>(base, ctx.r1.u32 + 0x54);
+  g_stack_argument = *rex::memory::GuestToHostPointer<rex::be_u32*>(base, ctx.r1.u32 + 0x54);
   ctx.r3.u64 = 7;
 }
 
@@ -153,7 +153,7 @@ rex::ppc::PPCImage MakeImage() {
   return image;
 }
 
-void Attach(rex::test::LoadedTitle& title, std::span<xd3d::Device* const> devices = {}) {
+void Attach(rex::test::LoadedTitle& title, std::span<xd3d::DeviceBase* const> devices = {}) {
   const auto attached =
       StateOf(title.runtime)
           .AttachSystems(nullptr, nullptr, nullptr, nullptr, nullptr, rex::VideoMode{}, devices);
@@ -161,19 +161,19 @@ void Attach(rex::test::LoadedTitle& title, std::span<xd3d::Device* const> device
   REQUIRE(attached);
 }
 
-class CountingPresentManager final : public xd3d::PresentManager {
+class CountingPresentManager final : public xd3d::PresentManagerBase {
  public:
-  using PresentManager::PresentManager;
+  using PresentManagerBase::PresentManagerBase;
 
   rex::i32 Swap(u32 texture, u32 scaler) override {
     ++calls;
-    return PresentManager::Swap(texture, scaler) + 1;
+    return PresentManagerBase::Swap(texture, scaler) + 1;
   }
 
   int calls = 0;
 };
 
-class CountingDevice final : public xd3d::Device {
+class CountingDevice final : public xd3d::DeviceBase {
  public:
   CountingDevice() {
     auto manager = std::make_unique<CountingPresentManager>(*this);
@@ -184,9 +184,9 @@ class CountingDevice final : public xd3d::Device {
   CountingPresentManager* present = nullptr;
 };
 
-class RinglessSetupDevice final : public xd3d::Device {
+class RinglessSetupDevice final : public xd3d::DeviceBase {
  public:
-  using Device::InitializeWithoutRing;
+  using DeviceBase::InitializeWithoutRing;
 };
 
 class RecordingInterrupts final : public rex::IGuestInterrupts {
@@ -217,7 +217,7 @@ REX_TEST_CASE("An XD3D shim calls the replaced manager and the base manager call
   const rex::ppc::PPCImage image = MakeImage();
   CountingDevice device;
   rex::test::LoadedTitle title(&image);
-  const std::array<xd3d::Device*, 1> devices{&device};
+  const std::array<xd3d::DeviceBase*, 1> devices{&device};
   Attach(title, devices);
   CHECK(xd3d::GetTitleDevice() == &device);
 
@@ -335,7 +335,7 @@ REX_TEST_CASE("The XD3D shim of indexed vertices passes the argument on the stac
   ctx.r5.u64 = 5;
   ctx.r9.u64 = 8;
   ctx.r10.u64 = kTexture;
-  *rex::memory::GuestPtr<rex::be_u32*>(base, ctx.r1.u32 + 0x54) = kCallback;
+  *rex::memory::GuestToHostPointer<rex::be_u32*>(base, ctx.r1.u32 + 0x54) = kCallback;
   rexshim_D3DDevice_BeginIndexedVertices(ctx, base);
 
   CHECK(ctx.r3.u32 == 7);
@@ -360,7 +360,7 @@ REX_TEST_CASE("A Direct3D call without an original or a title thread returns zer
   const rex::ppc::PPCImage image = MakeImage();
   rex::test::LoadedTitle title(&image);
   Attach(title);
-  xd3d::Device* device = xd3d::GetTitleDevice();
+  xd3d::DeviceBase* device = xd3d::GetTitleDevice();
   REQUIRE(device != nullptr);
 
   CHECK_FALSE(device->HasOriginal("D3DDevice_GetViewport"));
@@ -382,9 +382,9 @@ REX_TEST_CASE("The XD3D device counts vertical blanks and calls the title's call
   const rex::ppc::PPCImage image = MakeImage();
   rex::test::LoadedTitle title(&image);
   Attach(title);
-  xd3d::Device* device = xd3d::GetTitleDevice();
+  xd3d::DeviceBase* device = xd3d::GetTitleDevice();
   REQUIRE(device != nullptr);
-  xd3d::PresentManager& present = device->GetPresentManager();
+  xd3d::PresentManagerBase& present = device->GetPresentManager();
   RecordingInterrupts interrupts;
 
   present.RaiseVBlank(interrupts);
@@ -423,7 +423,7 @@ REX_TEST_CASE("The XD3D device counts vertical blanks and calls the title's call
 REX_TEST_CASE("An XD3D device attaches without recompiled code", "[kernel][shim]") {
   rex::test::LoadedTitle title;
   Attach(title);
-  xd3d::Device* device = xd3d::GetTitleDevice();
+  xd3d::DeviceBase* device = xd3d::GetTitleDevice();
   REQUIRE(device != nullptr);
   CHECK_FALSE(device->HasOriginal("D3DDevice_Swap"));
   CHECK(device->GetLayout().ring_buffer_offset == xd3d::kNoOffset);
@@ -447,7 +447,7 @@ REX_TEST_CASE("The XD3D device returns its structures only for a title and a dev
   rex::test::LoadedTitle title;
   auto& memory = StateOf(title.runtime).GetGuestMemory();
   const rex::kernel::MemoryView view = memory.GetView();
-  xd3d::Device device;
+  xd3d::DeviceBase device;
   const auto check_null = [&device] {
     CHECK(device.GetConstants() == nullptr);
     CHECK(device.GetRegisters() == nullptr);
@@ -482,7 +482,7 @@ REX_TEST_CASE("An XD3D attach reports a function the runtime does not have", "[k
   rex::ppc::PPCImage image = MakeImage();
   image.shim_originals = kUnknownOriginals;
   rex::test::LoadedTitle title;
-  xd3d::Device device;
+  xd3d::DeviceBase device;
 
   const auto attached = device.AttachTitle(
       {StateOf(title.runtime).GetGuestMemory(), &image, nullptr, rex::VideoMode{}});
@@ -494,10 +494,10 @@ REX_TEST_CASE("An XD3D attach reports a function the runtime does not have", "[k
 }
 
 REX_TEST_CASE("A title does not attach when two modules provide an XD3D device", "[kernel][shim]") {
-  xd3d::Device first;
-  xd3d::Device second;
+  xd3d::DeviceBase first;
+  xd3d::DeviceBase second;
   rex::test::LoadedTitle title;
-  const std::array<xd3d::Device*, 2> devices{&first, &second};
+  const std::array<xd3d::DeviceBase*, 2> devices{&first, &second};
 
   const auto attached =
       StateOf(title.runtime)
@@ -507,7 +507,7 @@ REX_TEST_CASE("A title does not attach when two modules provide an XD3D device",
   CHECK(attached.error().message.contains("modules provide an XD3D device"));
 }
 
-REX_TEST_CASE("An XD3D setup without a ring reports what it needs", "[kernel][shim]") {
+REX_TEST_CASE("An XD3D setup without a ring reports what it requires", "[kernel][shim]") {
   rex::ppc::PPCImage image = MakeImage();
   rex::test::LoadedTitle title;
   auto& memory = StateOf(title.runtime).GetGuestMemory();

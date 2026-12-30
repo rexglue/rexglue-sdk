@@ -91,7 +91,7 @@ struct CachedSampler {
   const HostTexture* texture = nullptr;
   u32 texture_slot = 0;
   std::array<u32, 6> fetch{};
-  u64 pixel_shader = 0;
+  u64 pixel_shader_hash = 0;
   i32 anisotropy = 0;
   bool fetch_constant_slot = false;
   // The words of the fetch constant with the clamp modes and the LOD bias that the shader reads.
@@ -121,8 +121,8 @@ static_assert(sizeof(kernel::xd3d::DeviceConstants) -
               (kBooleanCount + kLoopCount) * sizeof(u32));
 
 struct DrawTextureSlots {
-  u64 vertex_shader = 0;
-  u64 pixel_shader = 0;
+  u64 vertex_shader_hash = 0;
+  u64 pixel_shader_hash = 0;
   u32 vertex_buffer_inputs = 0;  // of the vertex shader
   // Bit n is set for a slot that a shader reads by the fetch constant method or as a cube.
   u32 fetch_constant = 0;
@@ -386,15 +386,16 @@ xenos::TextureFetch BuildTextureFetch(const HostTexture& texture, u32 title_form
   return fetch;
 }
 
-DrawTextureSlots FindTextureSlots(const xenos::ShaderCache* cache, u64 vertex_shader,
-                                  u64 pixel_shader) {
-  DrawTextureSlots slots{.vertex_shader = vertex_shader, .pixel_shader = pixel_shader};
-  for (const u64 hash : {vertex_shader, pixel_shader}) {
+DrawTextureSlots FindTextureSlots(const xenos::ShaderCache* cache, u64 vertex_shader_hash,
+                                  u64 pixel_shader_hash) {
+  DrawTextureSlots slots{.vertex_shader_hash = vertex_shader_hash,
+                         .pixel_shader_hash = pixel_shader_hash};
+  for (const u64 hash : {vertex_shader_hash, pixel_shader_hash}) {
     if (const xenos::ShaderCacheEntry* entry =
             cache != nullptr ? cache->FindEntry(hash) : nullptr) {
       slots.fetch_constant |= entry->fetch_constant_textures;
       slots.cube |= entry->cube_textures;
-      if (hash == vertex_shader) {
+      if (hash == vertex_shader_hash) {
         slots.vertex_buffer_inputs = entry->vertex_buffer_inputs;
       }
     }
@@ -496,12 +497,12 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
   };
   compare_slots();
   const u64 generation_before_copies = read_generation();
-  const u32 table_slots = layout.texture_slots;
+  const u32 table_slots = layout.texture_slot_count;
   const u32 used_slots =
       std::min(std::min(table_slots, kSharedTableSlots), kernel::xd3d::kTextureCount);
   const u32 used_mask = (1u << used_slots) - 1;
   const i32 anisotropy = rs.graphics != nullptr ? rs.graphics->anisotropy.Get() : 0;
-  const auto needs_preparation = [&rs, &manager_data](CommandList& list) {
+  const auto requires_preparation = [&rs, &manager_data](CommandList& list) {
     return manager_data.prepare_textures ||
            manager_data.prepared_list_number != rs.frames.GetListNumber() ||
            manager_data.prepared_transition_count != list.GetTransitionCount();
@@ -523,7 +524,7 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
       return false;
     }
     CommandList* const list = rs.GetCommandList();
-    return list != nullptr && !needs_preparation(*list) &&
+    return list != nullptr && !requires_preparation(*list) &&
            HasEqualBytes(std::as_bytes(std::span(manager_data.integers)),
                          std::as_bytes(std::span(guest, 1))
                              .subspan(offsetof(kernel::xd3d::DeviceConstants, vertex_bools)));
@@ -587,14 +588,14 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
     manager_data.dirty_slots = ~0u;
   }
   DrawTextureSlots& texture_slots = manager_data.texture_slots;
-  if (texture_slots.vertex_shader != state.vertex_shader ||
-      texture_slots.pixel_shader != state.pixel_shader) {
+  if (texture_slots.vertex_shader_hash != state.vertex_shader_hash ||
+      texture_slots.pixel_shader_hash != state.pixel_shader_hash) {
     const DrawTextureSlots previous = texture_slots;
-    texture_slots =
-        FindTextureSlots(device.GetShaderCache(), state.vertex_shader, state.pixel_shader);
+    texture_slots = FindTextureSlots(device.GetShaderCache(), state.vertex_shader_hash,
+                                     state.pixel_shader_hash);
     manager_data.dirty_slots |= (previous.fetch_constant ^ texture_slots.fetch_constant) |
                                 (previous.cube ^ texture_slots.cube);
-    if (previous.pixel_shader != texture_slots.pixel_shader) {
+    if (previous.pixel_shader_hash != texture_slots.pixel_shader_hash) {
       manager_data.dirty_slots |= bound_slots;
     }
   }
@@ -674,7 +675,7 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
       const std::array<u32, 6> source = {fetch.dword_0, fetch.dword_1, fetch.dword_2,
                                          fetch.dword_3, fetch.dword_4, fetch.dword_5};
       if (cached.texture != texture || cached.texture_slot != texture->slot ||
-          cached.fetch != source || cached.pixel_shader != state.pixel_shader ||
+          cached.fetch != source || cached.pixel_shader_hash != state.pixel_shader_hash ||
           cached.anisotropy != anisotropy || cached.fetch_constant_slot != fetch_constant_slot) {
         SamplerState sampler{};
         sampler.clamp_x = fetch.clamp_x;
@@ -723,7 +724,7 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
         cached = {texture,
                   texture->slot,
                   source,
-                  state.pixel_shader,
+                  state.pixel_shader_hash,
                   anisotropy,
                   fetch_constant_slot,
                   fetch.dword_0,
@@ -765,7 +766,8 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
   }
   manager_data.texture_generation = slot_generation;
 
-  if (CommandList* const list = rs.GetCommandList(); list != nullptr && needs_preparation(*list)) {
+  if (CommandList* const list = rs.GetCommandList();
+      list != nullptr && requires_preparation(*list)) {
     manager_data.prepare_textures = false;
     // FillSharedConstants can sample a texture that needs a transition, a clear or a copy again.
     ++manager_data.change_serial;

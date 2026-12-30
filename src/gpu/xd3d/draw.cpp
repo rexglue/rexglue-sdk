@@ -62,8 +62,8 @@ struct DerivedDraw {
   RenderTargets targets;
   DrawCallState state{};
   u64 serial = 0;  // of state, an equal serial means an equal state
-  u64 title_vertex_shader = 0;
-  u64 title_pixel_shader = 0;
+  u64 title_vertex_shader_hash = 0;
+  u64 title_pixel_shader_hash = 0;
 };
 
 // The bound state, the pipeline key without its strides and most shared constants derive from this.
@@ -155,8 +155,8 @@ struct DrawCall::Impl {
   u32 first_index = 0;
   bool primitive_restart = false;
   bool apply_transform = false;
-  u64 vertex_shader = 0;  // the shaders that the title bound
-  u64 pixel_shader = 0;
+  u64 vertex_shader_hash = 0;  // the shaders that the title bound
+  u64 pixel_shader_hash = 0;
   bool base_called = false;
   bool drawn = false;
 };
@@ -235,7 +235,7 @@ bool IsStripType(xenos::PrimitiveType type) {
   return type == xenos::PrimitiveType::kTriangleStrip || type == xenos::PrimitiveType::kLineStrip;
 }
 
-bool NeedsConversion(xenos::PrimitiveType type) {
+bool RequiresConversion(xenos::PrimitiveType type) {
   switch (type) {
     case xenos::PrimitiveType::kTriangleFan:
     case xenos::PrimitiveType::kPolygon:
@@ -387,7 +387,7 @@ void ReadIndices(std::span<const std::byte> memory, const BufferEncoding& encodi
   // The byte order can exchange the two indices of a 32 bit word, which are read as a pair.
   const size_t skipped = start % 2;
   const size_t offset = (start - skipped) * sizeof(u16);
-  const size_t count = std::min(rex::RoundUpPow2(skipped + indices.size(), size_t{2}),
+  const size_t count = std::min(rex::AlignUp(skipped + indices.size(), size_t{2}),
                                 (memory.size() - offset) / sizeof(u16));
   short_indices.resize(count);
   CopyBufferData(encoding, short_indices.data(), memory.subspan(offset, count * sizeof(u16)));
@@ -414,17 +414,17 @@ auto GetMembers(const DrawCallState::HostViewport& viewport) {
 
 // Without the arrays, which HasEqualState compares.
 auto GetMembers(const DrawCallState& state) {
-  const auto& [vertex_shader, pixel_shader, blend, blend_factor, depth_test, depth_write,
+  const auto& [vertex_shader_hash, pixel_shader_hash, blend, blend_factor, depth_test, depth_write,
                depth_function, stencil_test, stencil_front, stencil_back, stencil_read_mask,
                stencil_write_mask, stencil_reference, cull_front, cull_back, front_clockwise,
                wireframe, depth_clamp, depth_bias, depth_bias_slope, alpha_test, alpha_function,
                alpha_reference, alpha_to_coverage, clip_plane_mask, clip_plane_cull_only,
                clip_planes, viewport] = state;
   return std::tuple_cat(
-      std::tie(vertex_shader, pixel_shader, depth_test, depth_write, depth_function, stencil_test,
-               stencil_read_mask, stencil_write_mask, stencil_reference, cull_front, cull_back,
-               front_clockwise, wireframe, depth_clamp, depth_bias, depth_bias_slope, alpha_test,
-               alpha_function, alpha_reference, alpha_to_coverage, clip_plane_mask,
+      std::tie(vertex_shader_hash, pixel_shader_hash, depth_test, depth_write, depth_function,
+               stencil_test, stencil_read_mask, stencil_write_mask, stencil_reference, cull_front,
+               cull_back, front_clockwise, wireframe, depth_clamp, depth_bias, depth_bias_slope,
+               alpha_test, alpha_function, alpha_reference, alpha_to_coverage, clip_plane_mask,
                clip_plane_cull_only),
       GetMembers(stencil_front), GetMembers(stencil_back), GetMembers(viewport));
 }
@@ -546,8 +546,8 @@ void DrawManager::Impl::UpdateDerivedDraw(StateManager::Impl& states,
   const RenderTargets targets = FindDrawTargets(states);
   DrawCallState state = states.GetDrawState(targets, primitive, &registers);
   derived.input_serial = states.draw_input_serial;
-  derived.title_vertex_shader = state.vertex_shader;
-  derived.title_pixel_shader = state.pixel_shader;
+  derived.title_vertex_shader_hash = state.vertex_shader_hash;
+  derived.title_pixel_shader_hash = state.pixel_shader_hash;
   owner.OverrideDrawState(state);
   if (!HasEqualState(derived.state, state)) {
     derived.serial = ++draws->derived_serial;
@@ -601,16 +601,16 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
 
   DerivedDraw& derived = draws->derived;
   const SavedDrawState outer(derived, draws->draws_in_progress != 0);
-  if (derived.declaration == nullptr || derived.declaration_address != states.declaration ||
+  if (derived.declaration == nullptr || derived.declaration_address != states.vertex_declaration ||
       derived.declaration_generation != rs.texture_generation.load(std::memory_order_relaxed) ||
       (derived.title_declaration && states.declaration_unread)) {
-    derived.declaration = rs.FindDeclaration(states.declaration);
+    derived.declaration = rs.FindDeclaration(states.vertex_declaration);
     derived.title_declaration = derived.declaration == nullptr;
     if (derived.title_declaration) {
       states.declaration_unread = false;
-      derived.declaration = shaders.ReadTitleDeclaration(states.declaration);
+      derived.declaration = shaders.ReadTitleDeclaration(states.vertex_declaration);
     }
-    derived.declaration_address = states.declaration;
+    derived.declaration_address = states.vertex_declaration;
     // A changed declaration of the title raises the generation.
     derived.declaration_generation = rs.texture_generation.load(std::memory_order_relaxed);
   }
@@ -630,17 +630,17 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
   if (primitive == xenos::PrimitiveType::kRectangleList &&
       (!rs.host.HasGeometryShader() ||
        shaders.GetBytecode(xenos::kRectangleGeometryShaderHash, true).empty())) {
-    REXGPU_WARN_FIRST(1, "rectangle lists need geometry shaders, the draws are skipped");
+    REXGPU_WARN_FIRST(1, "rectangle lists require geometry shaders, the draws are skipped");
     return false;
   }
 
   nri::Topology topology{};
   const bool direct_type = GetDirectTopology(primitive, topology);
-  if (!direct_type && !NeedsConversion(primitive)) {
+  if (!direct_type && !RequiresConversion(primitive)) {
     REXGPU_WARN_FIRST(1, "primitive type {} is not supported", static_cast<u32>(primitive));
     return false;
   }
-  bool convert = NeedsConversion(primitive);
+  bool convert = RequiresConversion(primitive);
   BufferEncoding encoding;
   bool reset_enabled = false;
   u32 reset_index = 0;
@@ -662,7 +662,7 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
     if (call.indices.empty()) {
       // A byte order of 32 bit words reads 16 bit indices in pairs.
       const bool reads_pairs = !wide && encoding.endian > xenos::Endian::k8in16;
-      const u64 read_end = reads_pairs ? rex::RoundUpPow2(end, u64{sizeof(u32)}) : end;
+      const u64 read_end = reads_pairs ? rex::AlignUp(end, u64{sizeof(u32)}) : end;
       upload_indices = read_end > index_data.size;
     }
     const u32 all_ones = wide ? kIndexMask : 0xFFFFu;
@@ -763,8 +763,8 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
                       .project_vertices = call.project_vertices,
                       .vertex_copy = {},
                       .primitive_restart = mode.multi_prim_ib_ena != 0,
-                      .vertex_shader = derived.title_vertex_shader,
-                      .pixel_shader = derived.title_pixel_shader};
+                      .vertex_shader_hash = derived.title_vertex_shader_hash,
+                      .pixel_shader_hash = derived.title_pixel_shader_hash};
   u32 first_index = call.start;
   if (upload_indices && !convert) {
     // A pair of 16 bit indices stays together, the byte order can exchange the two.
@@ -1042,8 +1042,8 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
   }
 
   const std::array<u64, 2> selected_shaders{
-      state.vertex_shader != draw.vertex_shader ? state.vertex_shader : 0,
-      state.pixel_shader != draw.pixel_shader ? state.pixel_shader : 0};
+      state.vertex_shader_hash != draw.vertex_shader_hash ? state.vertex_shader_hash : 0,
+      state.pixel_shader_hash != draw.pixel_shader_hash ? state.pixel_shader_hash : 0};
   const auto is_ready = [](const HostTexture* target) {
     return target == nullptr || IsReadyForRendering(*target);
   };
@@ -1133,8 +1133,8 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     // A shader of the project can write to other resources.
     const bool writes_targets = WritesTargets(state, targets);
     if (!writes_targets && !rs.query_manager->HasRunningQueries() &&
-        shaders.IsCachedShader(state.vertex_shader) &&
-        (state.pixel_shader == 0 || shaders.IsCachedShader(state.pixel_shader))) {
+        shaders.IsCachedShader(state.vertex_shader_hash) &&
+        (state.pixel_shader_hash == 0 || shaders.IsCachedShader(state.pixel_shader_hash))) {
       break;
     }
 
@@ -1355,7 +1355,7 @@ std::span<std::byte> DrawCall::GetVertices() {
 }
 
 DrawManager::DrawManager(RenderDevice& device)
-    : kernel::xd3d::DrawManager(device), impl_(std::make_unique<Impl>(*this)) {}
+    : kernel::xd3d::DrawManagerBase(device), impl_(std::make_unique<Impl>(*this)) {}
 
 DrawManager::~DrawManager() = default;
 
@@ -1462,7 +1462,7 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
   std::array<Attachment, kernel::xd3d::kRenderTargetCount> colors{};
   Attachment depth;
   // On Vulkan, the pass ends at the smallest bound target.
-  Size pass_size{UINT32_MAX, UINT32_MAX};
+  PixelSize pass_size{UINT32_MAX, UINT32_MAX};
   const auto limit_pass = [&device, &textures, &pass_size](HostTexture& target) {
     // This can create the target again at the resolution scale.
     textures.GetAttachment(target);
@@ -1748,7 +1748,7 @@ i32 DrawManager::BeginIndexedVertices(u32 primitive_type, i32 base_vertex, u32 v
   const bool wide = index_format == kIndexFormat32;
   const u64 vertex_size = u64{vertex_count} * stride;
   const u64 index_size = u64{index_count} * (wide ? sizeof(u32) : sizeof(u16));
-  const u64 index_offset = rex::RoundUpPow2(vertex_size, u64{kStreamedDataAlignment});
+  const u64 index_offset = rex::AlignUp(vertex_size, u64{kStreamedDataAlignment});
   const u64 size = index_offset + index_size;
   if (!index_data || !vertex_data || vertex_size == 0 || index_size == 0 || size > UINT32_MAX) {
     return kOutOfMemoryResult;

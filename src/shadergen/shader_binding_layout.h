@@ -561,7 +561,7 @@ struct ShaderBindingLayout {
   /** The accuracy of the emitted shaders, the TOML table `[accuracy]`. */
   AccuracyConfig accuracy;
   /**
-   * Leaves out what the shader does not need, which is registers and components nothing reads,
+   * Leaves out what the shader does not require, which is registers and components nothing reads,
    * constants nothing uses, and the temporaries of an instruction that writes one value. The
    * results are the same. False emits every instruction the way the hardware executes it, for
    * comparing.
@@ -605,7 +605,7 @@ struct ShaderBindingLayout {
 
   /**
    * Builds each pixel shader with the alpha test a second time without it. The shader cache then
-   * holds both objects. It needs alpha_test.
+   * holds both objects. It requires alpha_test.
    */
   bool alpha_test_variants = false;
 
@@ -783,10 +783,10 @@ struct ReferenceShaderFile {
 
 /**
  * Returns the files of the reference shader header. The file named kReferenceShaderHeaderName
- * includes three of the others. The arithmetic file needs no other file than the shared constants,
- * the texture file includes the arithmetic file and the exact texture file includes the texture
- * file. The XD3D file includes the file named kReferenceShaderHeaderName, except in a geometry
- * shader and in a full screen shader.
+ * includes three of the others. The arithmetic file requires no other file than the shared
+ * constants, the texture file includes the arithmetic file and the exact texture file includes the
+ * texture file. The XD3D file includes the file named kReferenceShaderHeaderName, except in a
+ * geometry shader and in a full screen shader.
  */
 [[nodiscard]] std::span<const ReferenceShaderFile> GetReferenceShaderFiles();
 

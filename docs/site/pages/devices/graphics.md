@@ -14,12 +14,12 @@ mygame --gpu.driver=rexgpu-xenos-vulkan
 
 | Goal | Value |
 |---|---|
-| Draw with Direct3D 12 on Windows | `xenos-d3d12` |
-| Draw with Vulkan | `xenos-vulkan` |
-| Try Direct3D 12 first and use Vulkan if it fails | `xenos-d3d12,xenos-vulkan` |
-| Run the game without a usable GPU | `xenos-null` |
-| Draw the Direct3D calls of the game without GPU emulation | `xd3d`, the [XD3D renderer](xd3d.md) |
-| Use a module that you write | The name of the module without the prefix `rexgpu-` |
+| Draw with Direct3D 12 on Windows | `rexgpu-xenos-d3d12` |
+| Draw with Vulkan | `rexgpu-xenos-vulkan` |
+| Try Vulkan first and use Direct3D 12 if it fails | `rexgpu-xenos-vulkan,rexgpu-xenos-d3d12` |
+| Run the game without a usable GPU | `rexgpu-xenos-null` |
+| Draw the Direct3D calls of the game without GPU emulation | `rexgpu-xd3d`, the [XD3D renderer](xd3d.md) |
+| Use a module that you write | The name of the module |
 | Run without a graphics module | `none` |
 
 See [Host Modules](../modules/index.md#host-modules) for the rules of the setting.
@@ -45,7 +45,7 @@ The following settings change the image and the frame rate. See [Settings](../ap
 | Change the display refresh rate that paces the game | `gpu.vblank_rate` |
 | Smooth jagged edges | `gpu.xenos.swap_post_effect` |
 | Fill the window instead of adding black bars | `gpu.xenos.present_letterbox` |
-| Change the aspect ratio of the image | `gpu.xenos.present_aspect` or `gpu.xd3d.present_aspect` |
+| Change the aspect ratio of the image | `gpu.xenos.present_aspect` or `gpu.xd3d.present_aspect_ratio` |
 | Follow the calculations of the console more closely | `gpu.xenos.vertex_math`, `gpu.xenos.pixel_math` and `gpu.xenos.texture_fetch` |
 
 The `gpu.xenos` settings apply only to the Xenos graphics modules of the SDK, and the `gpu.xd3d` settings only to the [XD3D renderer](xd3d.md).
@@ -205,7 +205,7 @@ The SDK presents frames in a loop on a thread of its own, the present thread. In
 3. `RenderOverlays` draws the overlays of the SDK on top of the frame. The draw data comes from ImGui and is valid only during the call.
 4. `EndPresent` shows the image.
 
-The loop runs even when no game is running, so the overlays remain visible. The SDK applies `gpu.frame_limit` between passes. If your module slows the game down to this limit, set `title_paced` in the result of `WaitForFrame`, and the SDK presents the frame without another wait. Your module applies the other display settings that it supports, such as `gpu.vsync`.
+The loop runs even when no game is running, so the overlays remain visible. The SDK applies `gpu.frame_limit` between passes. If your module slows the game down to this limit, set `frame_limit_applied` in the result of `WaitForFrame`, and the SDK presents the frame without another wait. Your module applies the other display settings that it supports, such as `gpu.vsync`.
 
 ### Game Launch and End
 

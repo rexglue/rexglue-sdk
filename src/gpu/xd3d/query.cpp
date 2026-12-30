@@ -626,7 +626,7 @@ void QueryManager::Impl::OnSubmitted(u64 value) const {
 QueryManager::Impl::Impl(QueryManager& owner) : owner(owner), queries(CreateQueryManagerData()) {}
 
 QueryManager::QueryManager(RenderDevice& device)
-    : kernel::xd3d::QueryManager(device), impl_(std::make_unique<Impl>(*this)) {}
+    : kernel::xd3d::QueryManagerBase(device), impl_(std::make_unique<Impl>(*this)) {}
 
 QueryManager::~QueryManager() = default;
 
@@ -756,8 +756,8 @@ i32 QueryManager::GetData(u32 query, u32 data, u32 size, [[maybe_unused]] u32 fl
     if (finished && size >= sizeof(ScreenExtent)) {
       ScreenExtent extent{};
       if (samples != 0) {
-        extent.max_x = rex::RoundUpPow2(entry->extent_width, kExtentAlignment);
-        extent.max_y = rex::RoundUpPow2(entry->extent_height, kExtentAlignment);
+        extent.max_x = rex::AlignUp(entry->extent_width, kExtentAlignment);
+        extent.max_y = rex::AlignUp(entry->extent_height, kExtentAlignment);
         extent.max_z = 1.0f;
       }
       write(extent);

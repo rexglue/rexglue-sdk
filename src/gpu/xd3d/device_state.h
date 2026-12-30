@@ -210,8 +210,8 @@ struct BlendKey {
 
 // Hashed and written by its bytes, without padding. A layout change raises kPipelineKeyVersion.
 REX_PACKED_STRUCT(PipelineKey, {
-  u64 vertex_shader = 0;
-  u64 pixel_shader = 0;
+  u64 vertex_shader_hash = 0;
+  u64 pixel_shader_hash = 0;
   u64 declaration = 0;
   bool rectangle_list = false;
   bool primitive_restart = false;
@@ -363,7 +363,7 @@ struct ColorConversion {
 // counts are above 1.
 u32 GetHostSamples(u32 title_count, u32 title_sample, u32 host_count);
 
-// The functions below need the renderer mutex, unless stated otherwise.
+// The functions below require the renderer mutex, unless stated otherwise.
 
 class TimestampQueries {
  public:
@@ -814,7 +814,7 @@ struct StateManager::Impl {
   u32 auto_depth = 0;
   u32 vertex_shader = 0;
   u32 pixel_shader = 0;
-  u32 declaration = 0;
+  u32 vertex_declaration = 0;
   // Set by SetVertexDeclaration. A draw with a declaration of the title reads it again.
   bool declaration_unread = false;
   u32 indices = 0;
@@ -1050,24 +1050,24 @@ struct PresentManager::Impl {
 
   // Under the renderer mutex.
   bool frame_size_computed = false;
-  Size used_window;     // the size that ComputeRenderSize and GetPictureAspect get
-  Size pending_window;  // a window size that is not used yet
+  PixelSize used_window;     // the size that ComputeRenderSize and ComputePresentAspectRatio get
+  PixelSize pending_window;  // a window size that is not used yet
   std::chrono::steady_clock::time_point pending_since;
-  Size swapped;  // the first swapped texture, for a title without a back buffer size
+  PixelSize swapped;  // the first swapped texture, for a title without a back buffer size
   std::string reported_render_size;  // the last value of a setting that was logged as invalid
-  std::string reported_present_aspect;
+  std::string reported_present_aspect_ratio;
 
   std::atomic<bool> surfaces_requested{false};
   mutable std::mutex frame_size_mutex;  // a leaf lock, for the two sizes and the aspect ratio
-  Size title_size;
-  Size render_size;
+  PixelSize title_size;
+  PixelSize render_size;
   std::optional<f32> aspect_ratio;
 
   std::atomic<u64> vblank_ticks{0};  // the guest ticks of the last vertical blank
   // Returns the part of the picture that the display scanned since the last blank, 1 to 100.
   u32 GetScannedPercent() const;
 
-  // Both need the renderer mutex.
+  // Both require the renderer mutex.
   void UpdateFrameSize(bool at_swap, std::optional<f32> aspect = std::nullopt);
   // Computes the frame size when nothing computed it yet.
   void EnsureFrameSize();

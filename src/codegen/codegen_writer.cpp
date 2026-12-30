@@ -406,16 +406,21 @@ constexpr std::array<XD3DDeviceOffsets, 5> kXD3DDeviceOffsets = {{
     {5632, 0x480, 0x2880, 0x0, 0x30},
 }};
 
-/** Adds the values of the group xd3d, from [xd3d] and the layout of the library build. */
-void AppendXD3DValues(const CodegenContext& ctx, nlohmann::json& values) {
-  const XD3DConfig& configured = ctx.GetConfig().xd3d;
-  const u32 build = ctx.GetXD3DLibraryBuild();
+const XD3DDeviceOffsets* FindXD3DDeviceOffsets(u32 build) {
   const XD3DDeviceOffsets* layout = nullptr;
   for (const XD3DDeviceOffsets& row : kXD3DDeviceOffsets) {
     if (build >= row.first_build) {
       layout = &row;
     }
   }
+  return layout;
+}
+
+/** Adds the values of the group xd3d, from [xd3d] and the layout of the library build. */
+void AppendXD3DValues(const CodegenContext& ctx, nlohmann::json& values) {
+  const XD3DConfig& configured = ctx.GetConfig().xd3d;
+  const u32 build = ctx.GetXD3DLibraryBuild();
+  const XD3DDeviceOffsets* layout = FindXD3DDeviceOffsets(build);
   if (!layout && !(configured.constants_offset && configured.registers_offset &&
                    configured.dirty_masks_offset && configured.ring_buffer_offset)) {
     if (build == 0) {
@@ -493,6 +498,21 @@ void AddShimTables(const CodegenContext& ctx,
 }
 
 }  // namespace
+
+std::vector<std::string_view> FindMissingXD3DOffsets(const XD3DConfig& configured, u32 build) {
+  const XD3DDeviceOffsets* layout = FindXD3DDeviceOffsets(build);
+  std::vector<std::string_view> missing;
+  if (!configured.constants_offset && !layout) {
+    missing.emplace_back("constants_offset");
+  }
+  if (!configured.registers_offset && !(layout && layout->registers_offset)) {
+    missing.emplace_back("registers_offset");
+  }
+  if (!configured.dirty_masks_offset && !layout) {
+    missing.emplace_back("dirty_masks_offset");
+  }
+  return missing;
+}
 
 CodegenWriter::CodegenWriter(CodegenContext& ctx) : ctx_(ctx) {}
 

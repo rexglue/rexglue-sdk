@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include <rex/assert.h>
 #include <rex/kernel/xd3d.h>
@@ -107,10 +108,10 @@ struct HostTextureInfo {
 };
 
 /** A width and a height in pixels. */
-struct Size {
+struct PixelSize {
   u32 width = 0;
   u32 height = 0;
-  bool operator==(const Size&) const = default;
+  bool operator==(const PixelSize&) const = default;
 };
 
 /** A surface, or a texture that is a render target, as the title created it. */
@@ -166,8 +167,8 @@ struct DrawCallState {
     i32 scissor_bottom;
   };
 
-  u64 vertex_shader; /**< The hash of the bound shader. */
-  u64 pixel_shader;  /**< The hash of the bound shader, 0 without a pixel shader. */
+  u64 vertex_shader_hash; /**< The hash of the bound shader. */
+  u64 pixel_shader_hash;  /**< The hash of the bound shader, 0 without a pixel shader. */
   BlendState blend[kernel::xd3d::kRenderTargetCount];
   f32 blend_factor[4];
   bool depth_test;
@@ -236,7 +237,7 @@ struct ResolveCopy {
 struct PipelineRequest {
   DrawCallState state{};
   /** The address that CreateVertexDeclaration returned, not used with elements. */
-  u32 declaration = 0;
+  u32 vertex_declaration = 0;
   /** The elements of a vertex declaration that the title builds itself or has not created yet. */
   std::span<const kernel::xd3d::VertexElement> elements;
   std::array<u32, kernel::xd3d::kStreamCount> strides{};
@@ -270,8 +271,8 @@ struct FullscreenPass {
   /**
    * At most 4. The shader reads the values that the texture stores, without the gamma curve of the
    * title. It reads the channels of a color surface without the swizzle of the title format.
-   * Negative values of a signed texture need a target with a float format. A texture with more than
-   * one sample needs Texture2DMS in the shader.
+   * Negative values of a signed texture require a target with a float format. A texture with more
+   * than one sample requires Texture2DMS in the shader.
    */
   std::span<HostTexture* const> textures;
   std::span<const std::byte> constants; /**< At most 80 bytes. */
@@ -300,7 +301,7 @@ class REX_GPU_XD3D_API OcclusionQuery : public NonCopyable {
 };
 
 /** Textures, surfaces, uploads and resolves. */
-class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
+class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManagerBase {
  public:
   explicit TextureManager(RenderDevice& device);
   ~TextureManager() override;
@@ -317,14 +318,14 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * use outside a texture slot.
    *
    * The memory of a texture without a create function is read again when the title unlocks one of
-   * these headers and after RefreshTexture. A new header shows the last resolve, draw or host write
+   * these headers and after ReloadTexture. A new header shows the last resolve, draw or host write
    * of the others, or the memory when the title wrote to it since. For a texture of format kBGRA8
    * with more than one level, slice or face, a new header with signed components shows the memory.
    * The renderer can miss a write that the title makes without any call.
    *
    * Any thread. To load a texture before the title draws with it, call the function on another
-   * thread. Other calls of the renderer continue while it reads the texels, and a call that needs
-   * the same texels waits for them.
+   * thread. Other calls of the renderer continue while it reads the texels, and a call that
+   * requires the same texels waits for them.
    *
    * @param address The address of the header.
    * @return The texture, null for no texture, for a format that the renderer does not support and
@@ -386,7 +387,7 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * Reads the memory of a texture again after the title wrote to it without a call. For a texture
    * from a create function, this is the memory that the last lock returned.
    */
-  void RefreshTexture(u32 address);
+  void ReloadTexture(u32 address);
   /**
    * Destroys the host texture of a texture that the title made without a create function. The host
    * texture stays while another header with the same texels uses it. A load of the texture on
@@ -398,7 +399,7 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * Returns the host pixels of a surface that has the size of the title frame, 0 before the
    * renderer computed it. Any thread.
    */
-  Size GetRenderSize() const;
+  PixelSize GetRenderSize() const;
   /**
    * Creates every surface and every texture that is drawn to again at the end of the next swap,
    * with new results of GetSurfaceScale, GetSurfaceSampleCount and GetSurfaceFormat. Call it after
@@ -409,7 +410,7 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * scale after the source was released. The contents are copied to the new size. Depth contents
    * are kept with one sample, stencil contents are not kept.
    */
-  void RefreshSurfaces() const;
+  void RecreateRenderTargets() const;
 
   u32 CreateTexture(u32 width, u32 height, u32 depth, u32 levels, u32 usage, u32 format, u32 pool,
                     u32 type) override;
@@ -450,15 +451,15 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * @param title The back buffer of the title.
    * @param window The window after its size stopped changing, 0 with no window.
    */
-  virtual Size ComputeRenderSize(Size title, Size window);
+  virtual PixelSize ComputeRenderSize(PixelSize title, PixelSize window);
   /**
    * Returns the host pixels for each pixel of the title. The base returns the scale of
    * resolve_source when there is one, else the render size divided by the size of the title frame.
    * Called before a surface is created, before the first partial resolve or draw to a texture, and
-   * for both after the render size changed or RefreshSurfaces. A resolve of a whole surface that
-   * covers a texture with one level gives the texture the scale of the surface, without a call.
-   * The renderer reduces a scale whose size the host cannot create. Return the same scale for a
-   * color surface and the depth surface of the same draws.
+   * for both after the render size changed or RecreateRenderTargets. A resolve of a whole surface
+   * that covers a texture with one level gives the texture the scale of the surface, without a
+   * call. The renderer reduces a scale whose size the host cannot create. Return the same scale for
+   * a color surface and the depth surface of the same draws.
    */
   virtual Vec2 GetSurfaceScale(const TitleSurfaceInfo& surface);
   /**
@@ -484,7 +485,7 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
    * GetSurfaceFormat replaced get the exact values.
    *
    * The copy can run later than the resolve. There is no call when all draws read the surface in
-   * place of the texture. Override Resolve for an effect that each resolve needs.
+   * place of the texture. Override Resolve for an effect that each resolve requires.
    */
   virtual void CopyResolve(const ResolveCopy& copy);
 
@@ -505,7 +506,7 @@ class REX_GPU_XD3D_API TextureManager : public kernel::xd3d::TextureManager {
 };
 
 /** Vertex and index buffers. */
-class REX_GPU_XD3D_API BufferManager : public kernel::xd3d::BufferManager {
+class REX_GPU_XD3D_API BufferManager : public kernel::xd3d::BufferManagerBase {
  public:
   explicit BufferManager(RenderDevice& device);
   ~BufferManager() override;
@@ -557,7 +558,7 @@ struct PipelineProgress {
 };
 
 /** Shaders, vertex declarations and pipelines. */
-class REX_GPU_XD3D_API ShaderManager : public kernel::xd3d::ShaderManager {
+class REX_GPU_XD3D_API ShaderManager : public kernel::xd3d::ShaderManagerBase {
  public:
   explicit ShaderManager(RenderDevice& device);
   ~ShaderManager() override;
@@ -636,7 +637,7 @@ class REX_GPU_XD3D_API ShaderManager : public kernel::xd3d::ShaderManager {
 };
 
 /** Render states, sampler states, render targets and the bound shaders, textures and buffers. */
-class REX_GPU_XD3D_API StateManager : public kernel::xd3d::StateManager {
+class REX_GPU_XD3D_API StateManager : public kernel::xd3d::StateManagerBase {
  public:
   explicit StateManager(RenderDevice& device);
   ~StateManager() override;
@@ -748,7 +749,7 @@ class REX_GPU_XD3D_API DrawCall : public NonCopyable {
 };
 
 /** Clears, draws, constants and full screen passes. */
-class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
+class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManagerBase {
  public:
   explicit DrawManager(RenderDevice& device);
   ~DrawManager() override;
@@ -835,7 +836,7 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
    *
    * min_lod is 0 for a texture with a base address and the mip filter kBaseMap. When the function
    * selects another mip filter and leaves min_lod at 0, the renderer uses the lowest level of the
-   * title. A 2D fetch with a filter of its own needs the mip filter and the levels of the title.
+   * title. A 2D fetch with a filter of its own requires the mip filter and the levels of the title.
    */
   virtual void OverrideSamplerState(u32 slot, SamplerState& sampler);
   /**
@@ -868,7 +869,7 @@ class REX_GPU_XD3D_API DrawManager : public kernel::xd3d::DrawManager {
 };
 
 /** Occlusion queries of the title and of the project. */
-class REX_GPU_XD3D_API QueryManager : public kernel::xd3d::QueryManager {
+class REX_GPU_XD3D_API QueryManager : public kernel::xd3d::QueryManagerBase {
  public:
   explicit QueryManager(RenderDevice& device);
   ~QueryManager() override;
@@ -903,7 +904,7 @@ class REX_GPU_XD3D_API QueryManager : public kernel::xd3d::QueryManager {
 };
 
 /** Frames, the window and gamma. */
-class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
+class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManagerBase {
  public:
   explicit PresentManager(RenderDevice& device);
   ~PresentManager() override;
@@ -911,15 +912,15 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
   RenderDevice& GetRenderDevice() const;
 
   /** Returns the size of the window in pixels, 0 while there is no window. Any thread. */
-  Size GetOutputSize() const;
+  PixelSize GetWindowSize() const;
 
   /**
-   * Returns width divided by height of the picture of the last swap, as GetPictureAspect returned
-   * it. Any thread.
+   * Returns width divided by height of the picture of the last swap, as ComputePresentAspectRatio
+   * returned it. Any thread.
    *
    * @return The ratio, or empty for a picture that fills the window and before the first swap.
    */
-  std::optional<f32> GetAspectRatio() const;
+  std::optional<f32> GetPresentAspectRatio() const;
 
   i32 Swap(u32 texture, u32 scaler) override;
   void Present() override;
@@ -934,14 +935,14 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
  protected:
   /**
    * Returns width divided by height of the picture in the window, empty for a picture that fills
-   * the window. The base reads gpu.xd3d.present_aspect, and with auto it returns the ratio of the
-   * window, or of the video mode with no window. Called for each swap on the thread that swaps.
+   * the window. The base reads gpu.xd3d.present_aspect_ratio, and with auto it returns the ratio of
+   * the window, or of the video mode with no window. Called for each swap on the thread that swaps.
    * With gpu.xd3d.render_size at auto, the base ComputeRenderSize calls it too, on the thread that
    * ComputeRenderSize runs on.
    *
    * @param window The window after its size stopped changing, 0 with no window.
    */
-  virtual std::optional<f32> GetPictureAspect(Size window);
+  virtual std::optional<f32> ComputePresentAspectRatio(PixelSize window);
   /**
    * Shows a frame in the window. The base copies the whole texture. An override calls the base
    * with another texture, or returns without the call to keep the last picture. The base can be
@@ -976,15 +977,25 @@ class REX_GPU_XD3D_API PresentManager : public kernel::xd3d::PresentManager {
   std::unique_ptr<Impl> impl_;
 };
 
+namespace detail {
+
 /**
- * The device that draws the Direct3D calls of a title. The driver xd3d uses the device that a
- * module of the project provides, or creates one.
+ * Destroys a device. A device whose renderer was abandoned or whose graphics device was lost is
+ * released without a destructor call.
+ */
+REX_GPU_XD3D_API void DestroyRenderDevice(std::unique_ptr<RenderDevice> device);
+
+}  // namespace detail
+
+/**
+ * The device that draws the Direct3D calls of a title. The driver rexgpu-xd3d uses the device that
+ * a module of the project provides, or creates one.
  *
  * The renderer holds its lock while it calls TextureManager::GetHostTexture and the protected
  * virtual functions of the managers, except PresentManager::WaitAfterSwap. An override must not
  * wait for a thread that calls the renderer.
  */
-class REX_GPU_XD3D_API RenderDevice : public kernel::xd3d::Device {
+class REX_GPU_XD3D_API RenderDevice : public kernel::xd3d::DeviceBase {
  public:
   static constexpr InterfaceType kInterface{::rex::detail::kTypeName<RenderDevice>, 1};
 
@@ -1065,6 +1076,7 @@ class REX_GPU_XD3D_API RenderDevice : public kernel::xd3d::Device {
   friend class ShaderManager;
   friend class StateManager;
   friend class TextureManager;
+  friend void detail::DestroyRenderDevice(std::unique_ptr<RenderDevice> device);
 
   struct Impl;
   Impl& GetImpl() const { return *impl_; }
@@ -1073,8 +1085,9 @@ class REX_GPU_XD3D_API RenderDevice : public kernel::xd3d::Device {
 };
 
 /**
- * A module with the name xd3d-device that provides a device to the driver xd3d, so a project writes
- * no module class.
+ * A module that provides a device to the driver rexgpu-xd3d, so a project writes no module class.
+ * It creates the device when it connects and destroys it when it disconnects. rexglue_add_module
+ * gives the module its name. In other targets, a class that derives gives the name.
  *
  * @tparam DeviceType RenderDevice or a class that derives from it, built with its default
  * constructor.
@@ -1085,14 +1098,30 @@ class DeviceModule : public Module {
                 "A device module holds a RenderDevice");
 
  public:
-  REX_MODULE_NAME(::rex::ModuleName{"xd3d-device"})
-  REX_SERVES_FROM(device_, ::rex::gpu::xd3d::RenderDevice)
+#if defined(REX_MODULE_TARGET_NAME)
+  REX_MODULE_NAME(::rex::ModuleName{REX_MODULE_TARGET_NAME})
+#endif
 
-  /** Returns the device of the module. */
-  DeviceType& GetDevice() { return device_; }
+  std::span<const InterfaceType> GetServedInterfaces() const override {
+    return ::rex::detail::kInterfaceTypes<RenderDevice>;
+  }
+
+  IInterface* QueryInterface(std::string_view name, u32 version) override {
+    return device_ ? ::rex::FindModuleInterface<RenderDevice>(*device_, name, version) : nullptr;
+  }
+
+  [[nodiscard]] Result<void> Connect(IInterfaceFactory&) override {
+    device_ = std::make_unique<DeviceType>();
+    return Ok();
+  }
+
+  void Disconnect() override { detail::DestroyRenderDevice(std::move(device_)); }
+
+  /** Returns the device of the module. Call it only while the module is connected. */
+  DeviceType& GetDevice() { return *device_; }
 
  private:
-  DeviceType device_;
+  std::unique_ptr<DeviceType> device_;
 };
 
 /** The settings of the XD3D driver, in the scope gpu.xd3d. */
@@ -1115,7 +1144,7 @@ class XD3DSettings : public SettingOwner {
               "image in the window. gpu.resolution_scale_x and gpu.resolution_scale_y multiply the "
               "size");
   REX_SETTING(
-      std::string, present_aspect, "",
+      std::string, present_aspect_ratio, "",
       "Aspect ratio of the image, such as 16:9. When empty, it is the aspect ratio of the "
       "video mode. With auto, it is the aspect ratio of the window. With stretch, the image "
       "fills the window");
@@ -1123,7 +1152,7 @@ class XD3DSettings : public SettingOwner {
 
 /**
  * Returns the settings of the XD3D driver, null while the driver is not loaded. The driver loads
- * after OnConfigure, and the settings are valid until it unloads. A title is not needed.
+ * after OnConfigure, and the settings are valid until it unloads. A title is not required.
  */
 REX_GPU_XD3D_API XD3DSettings* GetSettings();
 

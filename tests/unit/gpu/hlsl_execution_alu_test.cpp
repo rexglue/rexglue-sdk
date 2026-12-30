@@ -902,10 +902,10 @@ REX_TEST_CASE("A fast normalize of a zero vector gives zero in both stages",
 }
 
 REX_TEST_CASE("A fast estimate is limited to the finite floats", "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
-  constexpr AluScalarOpcode kOpcodes[] = {
-      AluScalarOpcode::kExp, AluScalarOpcode::kLog,  AluScalarOpcode::kLogc,
-      AluScalarOpcode::kRcp, AluScalarOpcode::kRcpc, AluScalarOpcode::kRcpf,
-      AluScalarOpcode::kRsq, AluScalarOpcode::kRsqc, AluScalarOpcode::kRsqf};
+  constexpr ALUScalarOpcode kOpcodes[] = {
+      ALUScalarOpcode::kExp, ALUScalarOpcode::kLog,  ALUScalarOpcode::kLogc,
+      ALUScalarOpcode::kRcp, ALUScalarOpcode::kRcpc, ALUScalarOpcode::kRcpf,
+      ALUScalarOpcode::kRsq, ALUScalarOpcode::kRsqc, ALUScalarOpcode::kRsqf};
   // Zero, negative zero, infinity, an exponent past the largest float, negative infinity, the two
   // smallest denormals and a NaN.
   constexpr u32 kInputs[] = {0x00000000, 0x80000000, 0x7F800000, 0x447A0000,
@@ -924,22 +924,22 @@ REX_TEST_CASE("A fast estimate is limited to the finite floats", "[gpu][hlsl]" R
       for (size_t i = 0; i < draws.size(); ++i) {
         INFO("input " << std::format("{:08X}", kInputs[i]));
         // logc keeps the infinity of the host at +infinity.
-        if (opcode == AluScalarOpcode::kLogc) {
+        if (opcode == ALUScalarOpcode::kLogc) {
           CHECK(outputs[i][0] != 0xFF800000);
         } else {
           CHECK((outputs[i][0] & 0x7FFFFFFF) != 0x7F800000);
         }
       }
-      if (opcode == AluScalarOpcode::kRcp || opcode == AluScalarOpcode::kRsq) {
+      if (opcode == ALUScalarOpcode::kRcp || opcode == ALUScalarOpcode::kRsq) {
         CHECK(outputs[0][0] == 0x7F7FFFFF);
       }
-      if (opcode == AluScalarOpcode::kRcp) {
+      if (opcode == ALUScalarOpcode::kRcp) {
         CHECK(outputs[1][0] == 0xFF7FFFFF);
       }
-      if (opcode == AluScalarOpcode::kLog) {
+      if (opcode == ALUScalarOpcode::kLog) {
         CHECK(outputs[0][0] == 0xFF7FFFFF);
       }
-      if (opcode == AluScalarOpcode::kExp) {
+      if (opcode == ALUScalarOpcode::kExp) {
         CHECK(outputs[2][0] == 0x7F7FFFFF);
         CHECK(outputs[3][0] == 0x7F7FFFFF);
       }

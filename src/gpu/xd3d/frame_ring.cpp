@@ -402,7 +402,7 @@ UploadAllocation FrameRing::Allocate(u32 size, u32 alignment) {
     return allocation;
   }
   Frame& frame = frames_[frame_index_];
-  u32 offset = rex::RoundUpPow2(frame.offset, std::max(alignment, 1u));
+  u32 offset = rex::AlignUp(frame.offset, std::max(alignment, 1u));
   if (offset + u64{size} > kUploadChunkSize) {
     ++frame.chunk;
     offset = 0;

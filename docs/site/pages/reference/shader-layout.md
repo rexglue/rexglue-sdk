@@ -4,7 +4,7 @@ A shader reads constants, vertices and textures that your renderer provides. The
 
 This page is the reference for a project that has its own renderer. See [Shaders](../shaders/index.md) for the steps to translate shaders and load them.
 
-Without a layout file, `shadergen` uses the reference layout. It puts the inputs in these places:
+Without a layout file, `shadergen` uses the reference layout. A program with the [XD3D renderer](../devices/xd3d.md) uses the layout of this renderer instead. See the key [`base`](#keys). The reference layout puts the inputs in these places:
 
 | Input | Direct3D 12 | Vulkan | Metal | Details |
 |---|---|---|---|---|
@@ -37,7 +37,7 @@ These keys are at the top level of the file:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `base` | `reference` | The layout that supplies the defaults of all other keys, which is `reference` or `xd3d`. Use `xd3d` for the [XD3D renderer](../devices/xd3d.md). The defaults on this page are those of `reference`. |
+| `base` | `reference` | The layout that supplies the defaults of all other keys, which is `reference` or `xd3d`. The project build uses `xd3d` when the [module list](cmake.md#module-list) contains the [XD3D renderer](../devices/xd3d.md), and `reference` is then an error. The defaults on this page are those of `reference`. |
 | `header` | `rexglue_shader.hlsli` | The HLSL header that the translated shaders include. The default is the reference header of the SDK. See [Shader Header](#names-the-header-provides) to use your own. |
 | `trim_output` | `true` | Removes registers, components, constants and temporaries that nothing reads. The results are the same. Set it to `false` to see every instruction of the original shader in the HLSL. |
 | `bool_macro` | `BOOL_BIT` | The macro that tests a bool constant by its index. Indexes 0 to 127 are the bools of the vertex shader, and 128 to 255 the bools of the pixel shader. |

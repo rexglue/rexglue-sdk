@@ -41,7 +41,7 @@ bool GraphicsSystem::IsDeviceLost() const {
   return state_->driver != nullptr && state_->driver->IsDeviceLost();
 }
 
-bool GraphicsSystem::RequireVulkanSurface() const {
+bool GraphicsSystem::RequiresVulkanSurface() const {
   if (state_->loaded_driver != nullptr) {
     return state_->loaded_driver->RequiresVulkanSurface();
   }
@@ -200,7 +200,7 @@ void GraphicsSystem::State::VblankLoop(const std::stop_token& stop) {
                                   : static_cast<f64>(title_info.video_mode.refresh_rate);
     const u64 interval_ticks =
         GetVblankIntervalTicks(settings.vblank_rate.Get(), title_rate_hz, guest_tick_frequency);
-    ApplyVblankInterval(Clock::QueryGuestTickCount(), last_frame_time, scheduled_interval,
+    ApplyVblankInterval(Clock::GetGuestTickCount(), last_frame_time, scheduled_interval,
                         interval_ticks);
     DeliverVblanks(
         Clock::GetGuestTickCount(), last_frame_time, interval_ticks, kMaxVblankCatchUp,
@@ -360,7 +360,7 @@ void GraphicsSystem::OnNativeWindowChanged(const NativeWindow& window) {
   state_->window_changed = true;
 }
 
-kernel::xd3d::Device* GraphicsSystem::GetXD3DDevice() {
+kernel::xd3d::DeviceBase* GraphicsSystem::GetXD3DDevice() {
   return state_->driver != nullptr ? state_->driver->GetXD3DDevice() : nullptr;
 }
 
