@@ -420,8 +420,8 @@ u32 CompareTextureSlots(const kernel::xd3d::DeviceConstants& guest,
     changed |= static_cast<u32>(difference != 0) << slot;
     inputs.bound |= static_cast<u32>(bindings[slot].texture != nullptr) << slot;
     inputs.fetches[slot] = fetch;
+    inputs.bindings[slot] = bindings[slot];
   }
-  inputs.bindings = bindings;
   return changed;
 }
 
@@ -752,10 +752,10 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
   }
 
   std::array<u32, kBooleanCount + kLoopCount> integers{};
-  std::memcpy(integers.data(),
-              reinterpret_cast<const std::byte*>(guest) +
-                  offsetof(kernel::xd3d::DeviceConstants, vertex_bools),
-              sizeof(integers));
+  __builtin_memcpy_inline(integers.data(),
+                          reinterpret_cast<const std::byte*>(guest) +
+                              offsetof(kernel::xd3d::DeviceConstants, vertex_bools),
+                          sizeof(integers));
   for (const u64 shader : selected_shaders) {
     if (shader == 0) {
       continue;
@@ -775,7 +775,7 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
                            !HasEqualBlock<kLoopCount * sizeof(u32)>(last_integers + kBooleanBytes,
                                                                     next_integers + kBooleanBytes);
   if (write_booleans || write_loops) {
-    manager_data.integers = integers;
+    __builtin_memcpy_inline(manager_data.integers.data(), integers.data(), sizeof(integers));
     manager_data.integers_written = true;
   }
   if (write_booleans) {
