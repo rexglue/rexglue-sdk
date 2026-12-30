@@ -1884,7 +1884,7 @@ void DrawManager::Draw(DrawCall& draw) {
   if (!std::exchange(draw.impl_.base_called, true)) {
     Impl& impl = GetImpl();
     draw.impl_.drawn = impl.RecordDraw(draw.impl_, draw.state);
-    if (draw.impl_.drawn) {
+    if (draw.impl_.drawn && impl.query_slot_open) {
       impl.CountCoveredSamples(draw.impl_, draw.state);
     }
   }

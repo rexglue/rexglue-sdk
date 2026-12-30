@@ -581,6 +581,7 @@ void QueryManager::Impl::CloseSlot() const {
   RenderDevice& device = owner.GetRenderDevice();
   const std::shared_ptr<Query> passed = queries->open_slot->passed;
   queries->open_slot.reset();
+  device.GetDrawManager().GetImpl().query_slot_open = false;
   IssueQuery(*queries, device.GetImpl(), device.GetStateManager().GetImpl(), passed, false);
 }
 
@@ -802,6 +803,7 @@ void QueryManager::IssueBatch(u32 batch) {
     const QuerySlot& slot = slots.emplace_back();
     IssueQuery(*impl.queries, device, render_device.GetStateManager().GetImpl(), slot.passed, true);
     impl.queries->open_slot = slot;
+    render_device.GetDrawManager().GetImpl().query_slot_open = true;
   }
   header->issued_count = issued + 1;
   header->next_slot = header->next_slot + header->slot_size;
@@ -899,6 +901,7 @@ void QueryManager::OnDetachTitle() {
   manager_data.suspended_queries.clear();
   manager_data.batches.clear();
   manager_data.open_slot.reset();
+  GetRenderDevice().GetDrawManager().GetImpl().query_slot_open = false;
   manager_data.open_query.reset();
   manager_data.closed_queries.clear();
 }

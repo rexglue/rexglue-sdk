@@ -912,6 +912,7 @@ struct DrawManager::Impl {
   DataPtr<DrawManagerData> draws;
   DataPtr<ConstantBufferData> constants;
   DataPtr<FullscreenData> fullscreen;
+  bool query_slot_open = false;  // QueryManager::Impl::HasOpenSlot, for the check of each draw
   // Returns the bound targets with a texture in each empty slot in front of a color target.
   RenderTargets FindDrawTargets(const StateManager::Impl& states) const;
   // Finds the targets and the state of a draw again when a value they derive from changed.
