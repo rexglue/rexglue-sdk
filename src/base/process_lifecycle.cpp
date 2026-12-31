@@ -37,8 +37,8 @@ IInterfaceFactory* GetAppInterfaceFactory() {
   return g_api_factory.load();
 }
 
-u64 GetAppInterfaceGeneration() {
-  return g_interface_generation.load();
+const std::atomic<u64>& GetAppInterfaceCounter() {
+  return g_interface_generation;
 }
 
 void ResetAppInterfaces() {

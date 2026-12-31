@@ -612,10 +612,23 @@ namespace detail {
 REX_API IInterfaceFactory* GetAppInterfaceFactory();
 
 /**
+ * Returns the counter of GetAppInterfaceGeneration, which lives as long as the process.
+ */
+REX_API const std::atomic<u64>& GetAppInterfaceCounter();
+
+/**
  * Returns the count of times the interfaces of the running app may have changed. Each call to
  * ResetAppInterfaces and each change of the app factory raises it.
  */
-REX_API u64 GetAppInterfaceGeneration();
+inline u64 GetAppInterfaceGeneration() {
+  static constinit std::atomic<const std::atomic<u64>*> counter{nullptr};
+  const std::atomic<u64>* kept = counter.load(std::memory_order_relaxed);
+  if (kept == nullptr) {
+    kept = &GetAppInterfaceCounter();
+    counter.store(kept, std::memory_order_relaxed);
+  }
+  return kept->load();
+}
 
 /**
  * Makes every later AppInterfaces::Get ask the factory again. Call it after any change that makes
