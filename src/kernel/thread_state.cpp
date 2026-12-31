@@ -45,12 +45,18 @@ ThreadState::ThreadState(u32 thread_id, u32 stack_base, u32 pcr_address, GuestAd
 
 ThreadState::~ThreadState() {
   if (thread_state == this) {
-    thread_state = nullptr;
+    Bind(nullptr);
   }
 }
 
 void ThreadState::Bind(ThreadState* state) {
   thread_state = state;
+  rex::ppc::BoundContext bound{nullptr, nullptr};
+  if (state != nullptr) {
+    bound.ctx = state->context_;
+    bound.base = state->memory_ != nullptr ? state->memory_->GetVirtualMembase() : nullptr;
+  }
+  rex::ppc::detail::GetCallingThread().bound = bound;
 }
 
 ThreadState* ThreadState::Get() {

@@ -22,15 +22,6 @@ namespace rex::kernel {
 
 namespace {
 
-ppc::BoundContext ReadBoundContext() {
-  const ThreadState* state = ThreadState::Get();
-  if (!state) {
-    return {nullptr, nullptr};
-  }
-  GuestAddressSpace* memory = state->GetAddressSpace();
-  return {state->GetContext(), memory ? memory->GetVirtualMembase() : nullptr};
-}
-
 FunctionDispatcher* GetBoundFunctionDispatcher() {
   ThreadState* state = ThreadState::Get();
   TitleRuntime* instance = state != nullptr ? state->GetRuntime() : nullptr;
@@ -97,16 +88,13 @@ std::mutex g_hooks_mutex;
 u32 g_hooks_count = 0;
 
 const ppc::KernelHooks kHooks = {
-    ReadBoundContext,
     ResolveBoundFunction,
 #ifndef NDEBUG
     CheckHookRegisterFile,
 #else
     nullptr,
 #endif
-    CheckKernelDetourLocalWrites,
-    CheckKernelDetourArguments,
-    WriteDebugText,
+    CheckKernelDetourLocalWrites, CheckKernelDetourArguments, WriteDebugText,
 };
 
 }  // namespace

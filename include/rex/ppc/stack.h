@@ -57,12 +57,6 @@ template <typename T>
 inline constexpr bool kHoldsHostPointer = HoldsHostPointer<std::remove_cv_t<T>>::value;
 
 /**
- * Returns the innermost open StackFrame of the calling thread, shared by every module, null when
- * none is open.
- */
-REX_PPC_API StackFrame*& GetInnermostStackFrame();
-
-/**
  * Returns the register file and memory base of the calling thread, whose register file must be
  * bound.
  */
@@ -90,16 +84,16 @@ class StackFrame : public rex::NonCopyable {
    * @param base Guest memory base.
    */
   StackFrame(PPCContext& ctx, u8* base)
-      : ctx_(ctx), base_(base), saved_r1_(ctx.r1.u32), previous_(detail::GetInnermostStackFrame()) {
-    detail::GetInnermostStackFrame() = this;
+      : ctx_(ctx), base_(base), saved_r1_(ctx.r1.u32), previous_(ctx.stack_frame) {
+    ctx.stack_frame = this;
   }
 
   /** Restores r1. */
   ~StackFrame() {
-    REX_ASSERT(detail::GetInnermostStackFrame() == this,
+    REX_ASSERT(ctx_.stack_frame == this,
                "StackFrame closed out of order, an inner frame is still open");
     ctx_.r1.u32 = saved_r1_;
-    detail::GetInnermostStackFrame() = previous_;
+    ctx_.stack_frame = previous_;
   }
 
   /**

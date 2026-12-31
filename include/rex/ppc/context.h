@@ -118,6 +118,28 @@ struct DetourFrame;
 }  // namespace rex::ppc::detail
 
 namespace rex::ppc {
+class StackFrame;
+}  // namespace rex::ppc
+
+namespace rex::platform {
+
+#if !REX_PLATFORM_WIN32
+struct SEHScope;
+#endif
+
+/** The exception state of one host thread. */
+struct SEHThreadState {
+  u32 code = 0;               /**< Exception code in Windows EXCEPTION_ form. */
+  uintptr_t info[2] = {0, 0}; /**< Access type and fault address. */
+#if !REX_PLATFORM_WIN32
+  SEHScope* top = nullptr;
+  u32 host_depth = 0; /**< The number of host frames that recompiled code called into. */
+#endif
+};
+
+}  // namespace rex::platform
+
+namespace rex::ppc {
 
 union Register {
   i8 s8;
@@ -464,6 +486,9 @@ struct alignas(0x40) PPCContext {
   /** The innermost detour running on this register file. */
   rex::ppc::detail::DetourFrame* detour_frame = nullptr;
 
+  /** The innermost StackFrame open on this register file. */
+  rex::ppc::StackFrame* stack_frame = nullptr;
+
   /**
    * 64 bit floating point registers. f1 to f13 are the float arguments, f1 the float result and f14
    * to f31 are saved across calls.
@@ -733,11 +758,38 @@ struct BoundContext {
   u8* base;        /**< The guest memory base the thread runs in. */
 };
 
+namespace detail {
+
+/** The state the PPC runtime keeps for one host thread. */
+struct CallingThread {
+  BoundContext bound; /**< The register file and base ThreadState::Bind set, or null members. */
+  DetourFrame* detour_frame; /**< The innermost detour whose body takes no context. */
+#if !REX_PLATFORM_WIN32
+  rex::platform::SEHThreadState seh; /**< The exception state. */
+#endif
+};
+
+/** Returns the block of the calling thread, valid until the thread exits. Cold. */
+REX_PPC_API CallingThread& FindCallingThread();
+
+/** Returns the block of the calling thread without a call after the first one on it. */
+inline CallingThread& GetCallingThread() {
+  static constinit thread_local CallingThread* calling = nullptr;
+  if (calling == nullptr) [[unlikely]] {
+    calling = &FindCallingThread();
+  }
+  return *calling;
+}
+
+}  // namespace detail
+
 /**
  * Returns the register file and memory base of the calling thread, null when no thread state is
  * bound to the calling thread.
  */
-REX_PPC_API BoundContext GetBoundContext();
+inline BoundContext GetBoundContext() {
+  return detail::GetCallingThread().bound;
+}
 
 namespace detail {
 

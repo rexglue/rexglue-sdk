@@ -26,14 +26,8 @@ u32 g_detour_checks = 0;
 u32 g_debug_text_writes = 0;
 u32 g_debug_text_address = 0;
 u32 g_debug_text_length = 0;
-u8 g_fake_base = 0;
-PPCContext g_fake_ctx;
 
 void FakeGuest(PPCContext&, u8*) {}
-
-rex::ppc::BoundContext FakeGetBoundContext() {
-  return {&g_fake_ctx, &g_fake_base};
-}
 
 PPCFunc* FakeResolveFunction(u32 guest_address) {
   g_resolved_address = guest_address;
@@ -65,14 +59,10 @@ REX_TEST_CASE("The PPC runtime functions reach the kernel through registered hoo
   g_debug_text_writes = 0;
 
   const rex::ppc::KernelHooks fake = {
-      FakeGetBoundContext,           FakeResolveFunction, nullptr, nullptr,
-      FakeCheckBoundDetourArguments, FakeWriteDebugText,
+      FakeResolveFunction, nullptr, nullptr, FakeCheckBoundDetourArguments, FakeWriteDebugText,
   };
 
-  SECTION("Without hooks no thread is bound and an address resolves to a trap") {
-    const rex::ppc::BoundContext bound = rex::ppc::GetBoundContext();
-    CHECK(bound.ctx == nullptr);
-    CHECK(bound.base == nullptr);
+  SECTION("Without hooks an address resolves to a trap") {
     PPCFunc* func = rex::ppc::ResolveFunction(0x82001000);
     CHECK(func != nullptr);
     CHECK(func != &FakeGuest);
@@ -83,9 +73,6 @@ REX_TEST_CASE("The PPC runtime functions reach the kernel through registered hoo
 
   SECTION("With hooks the calls reach the fake") {
     rex::ppc::SetKernelHooks(&fake);
-    const rex::ppc::BoundContext bound = rex::ppc::GetBoundContext();
-    CHECK(bound.ctx == &g_fake_ctx);
-    CHECK(bound.base == &g_fake_base);
     CHECK(rex::ppc::ResolveFunction(0x82001000) == &FakeGuest);
     CHECK(g_resolved_address == 0x82001000);
     rex::ppc::detail::CheckBoundDetourArguments("Detour", &FakeGuest, 1, 2);
@@ -95,7 +82,6 @@ REX_TEST_CASE("The PPC runtime functions reach the kernel through registered hoo
   SECTION("Clearing the hooks restores the behaviour without a kernel") {
     rex::ppc::SetKernelHooks(&fake);
     rex::ppc::SetKernelHooks(nullptr);
-    CHECK(rex::ppc::GetBoundContext().ctx == nullptr);
     CHECK(rex::ppc::ResolveFunction(0x82002000) != &FakeGuest);
     CHECK(g_resolved_address == 0);
     rex::ppc::detail::CheckBoundDetourArguments("Detour", &FakeGuest, 0, 0);
@@ -109,7 +95,7 @@ REX_TEST_CASE("Debug print service traps reach the kernel hook with the text add
   rex::ppc::SetKernelHooks(nullptr);
   g_debug_text_writes = 0;
   const rex::ppc::KernelHooks fake = {
-      nullptr, nullptr, nullptr, nullptr, nullptr, FakeWriteDebugText,
+      nullptr, nullptr, nullptr, nullptr, FakeWriteDebugText,
   };
   PPCContext ctx{};
   ctx.r3.u64 = 0x82000100;

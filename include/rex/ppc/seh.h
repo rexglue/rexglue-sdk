@@ -26,6 +26,7 @@
 
 #include <rex/platform.h>
 #include <rex/platform/thread.h>
+#include <rex/ppc/context.h>
 #include <rex/types.h>
 #include <rex/utility.h>
 
@@ -44,17 +45,14 @@ struct SEHScope {
 };
 #endif
 
-struct SEHThreadState {
-  u32 code = 0;               /**< Exception code in Windows EXCEPTION_ form. */
-  uintptr_t info[2] = {0, 0}; /**< Access type and fault address. */
-#if !REX_PLATFORM_WIN32
-  SEHScope* top = nullptr;
-  u32 host_depth = 0; /**< The number of host frames that recompiled code called into. */
-#endif
-};
-
 /** Returns the SEH state of the calling thread. */
+#if REX_PLATFORM_WIN32
 REX_PPC_API SEHThreadState& GetSEHThreadState();
+#else
+inline SEHThreadState& GetSEHThreadState() {
+  return rex::ppc::detail::GetCallingThread().seh;
+}
+#endif
 
 /**
  * Filter for the Windows __except clause that captures the exception. Always 0 on POSIX.
@@ -99,8 +97,11 @@ inline void SEHLeave(SEHScope& scope) {
 /** Counts a host frame that recompiled code called into for its lifetime. */
 class HostCallDepth : public NonCopyable {
  public:
-  HostCallDepth() { ++GetSEHThreadState().host_depth; }
-  ~HostCallDepth() { --GetSEHThreadState().host_depth; }
+  HostCallDepth() : state_(GetSEHThreadState()) { ++state_.host_depth; }
+  ~HostCallDepth() { --state_.host_depth; }
+
+ private:
+  SEHThreadState& state_;
 };
 #endif
 
