@@ -779,8 +779,7 @@ __attribute__((noinline)) void RunDetour(PPCContext& ctx, u8* base, const char* 
 
 /**
  * Defines a typed hook whose body reads the arguments as parameters and calls original(args...) on
- * every path, or original(ctx, args...) when the first parameter is PPCContext& ctx. No detour
- * stays running across a guest SwitchToFiber, since the detour chain is thread local.
+ * every path, or original(ctx, args...) when the first parameter is PPCContext& ctx.
  *
  * @param name The recompiled function symbol.
  * @param Ret The return type, written to r3 or f1 for the caller.

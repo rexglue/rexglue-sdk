@@ -69,8 +69,8 @@ inline BoundContext GetBoundContextChecked() {
 }  // namespace detail
 
 /**
- * Guest stack space pushed during a scope, released at scope exit. Frames close in reverse order
- * and none stays open across a guest SwitchToFiber.
+ * Guest stack space pushed during a scope, released at scope exit. The frames of a fiber close in
+ * reverse order.
  */
 class StackFrame : public rex::NonCopyable {
  public:

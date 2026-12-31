@@ -84,6 +84,9 @@ static void FiberEntryPoint(void* raw_arg) {
 
   auto* fiber = mem->TranslateVirtual<X_FIBER_CONTEXT*>(args->guest_fiber_addr);
   ctx.r3.u64 = static_cast<u32>(fiber->fiber_data);
+  rex::ppc::detail::GetCallingThread().detour_frame = nullptr;
+  ctx.detour_frame = nullptr;
+  ctx.stack_frame = nullptr;
 #if !REX_PLATFORM_WIN32
   rex::platform::GetSEHThreadState().top = nullptr;
 #endif
@@ -332,10 +335,17 @@ REX_SHIM_FN(SwitchToFiber, void, MappedVoid lpFiber) {
 #if !REX_PLATFORM_WIN32
   rex::platform::SEHScope* const scope = rex::platform::GetSEHThreadState().top;
 #endif
+  rex::ppc::detail::CallingThread& calling = rex::ppc::detail::GetCallingThread();
+  rex::ppc::detail::DetourFrame* const thread_detour = calling.detour_frame;
+  rex::ppc::detail::DetourFrame* const context_detour = ctx->detour_frame;
+  rex::ppc::StackFrame* const stack_frame = ctx->stack_frame;
   rex::platform::Fiber::SwitchTo(target_info->host_fiber);
 #if !REX_PLATFORM_WIN32
   rex::platform::GetSEHThreadState().top = scope;
 #endif
+  calling.detour_frame = thread_detour;
+  ctx->detour_frame = context_detour;
+  ctx->stack_frame = stack_frame;
   ctx->fpscr.SetCSR(ctx->fpscr.csr);
   if (t_deleted_fiber) {
     ReleaseFiber(runtime, mem, std::exchange(t_deleted_fiber, 0u));
