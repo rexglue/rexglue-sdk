@@ -742,7 +742,11 @@ class REX_KERNEL_API DeviceBase : public IInterface {
 
   /** Returns the generated shaders of the project, null without a [shaders] section. */
   const xenos::ShaderCache* GetShaderCache() const { return shader_cache_; }
-  GuestMemory& GetMemory() const;
+  GuestMemory& GetMemory() const {
+    REX_ASSERT(memory_ != nullptr,
+               "GetMemory of the XD3D device was called while no title is loaded");
+    return *memory_;
+  }
   gpu::IGraphicsSystemImpl* GetGraphicsControl() const { return graphics_; }
   const VideoMode& GetVideoMode() const { return video_mode_; }
 

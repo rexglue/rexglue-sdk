@@ -56,7 +56,8 @@ struct GuestMemory::State {
   }
 };
 
-GuestMemory::GuestMemory(kernel::GuestAddressSpace& memory) : state_(new State{&memory}) {}
+GuestMemory::GuestMemory(kernel::GuestAddressSpace& memory)
+    : state_(new State{&memory}), mapping_(&memory.GetMapping()) {}
 
 kernel::GuestAddressSpace& GuestMemory::GetAddressSpace() const {
   return *state_->memory;
@@ -163,10 +164,6 @@ Result<void> GuestMemory::Protect(u32 address, u32 length, GuestProtect protect)
     return BadRange(address, length, "cannot change its access");
   }
   return {};
-}
-
-kernel::MemoryView GuestMemory::GetView() const {
-  return kernel::MemoryView(*state_->memory);
 }
 
 Result<u32> GuestMemory::HostToGuestAddress(const void* host) const {

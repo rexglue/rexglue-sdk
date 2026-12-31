@@ -18,6 +18,7 @@
 #include <type_traits>
 #include <utility>
 
+#include <rex/kernel/guest_memory.h>
 #include <rex/kernel/heap.h>
 #include <rex/ppc/image.h>
 #include <rex/types.h>
@@ -203,6 +204,10 @@ class MemoryView {
 
   detail::GuestMapping mapping_;
 };
+
+inline MemoryView GuestMemory::GetView() const {
+  return MemoryView(*mapping_);
+}
 
 }  // namespace rex::kernel
 

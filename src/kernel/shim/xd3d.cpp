@@ -237,12 +237,6 @@ void DeviceBase::SetPresentManager(std::unique_ptr<PresentManagerBase> manager) 
   present_ = std::move(manager);
 }
 
-GuestMemory& DeviceBase::GetMemory() const {
-  REX_ASSERT(memory_ != nullptr,
-             "GetMemory of the XD3D device was called while no title is loaded");
-  return *memory_;
-}
-
 std::array<ManagerBase*, 7> DeviceBase::GetAttachOrder() const {
   return {texture_.get(), buffer_.get(), shader_.get(), state_.get(),
           query_.get(),   draw_.get(),   present_.get()};
