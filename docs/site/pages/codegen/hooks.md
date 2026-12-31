@@ -107,7 +107,6 @@ Follow these rules:
 
 - Call `original` on every path through the body. If you do not need the original, use `REX_HOOK`.
 - Declare every argument that the function uses. A Debug build logs a warning if you leave out a register that the function reads.
-- Do not use a detour for a function that switches to another fiber with `SwitchToFiber`.
 - Do not change the registers `r2` and `r13`.
 - Do not return a structure of more than eight bytes by value.
 
@@ -173,7 +172,7 @@ void ShowVersion() {
 | `PushString`, `PushWideString` | A string with its terminator |
 | `PushBytes` | A copy of the bytes |
 
-Each function returns a `MappedPtr` that is valid until the end of the C++ scope. A structure must use big endian types for its fields and cannot contain host pointers. Do not call a function that switches fibers while a `StackFrame` exists.
+Each function returns a `MappedPtr` that is valid until the end of the C++ scope. A structure must use big endian types for its fields and cannot contain host pointers.
 
 To access other data of the game, use `REX_GUEST_MEMORY()`. See [Reading and Writing Memory](../runtime/memory.md#checked-access). The macro `REX_RUNTIME()` returns the [runtime](../runtime/kernel.md#reaching-the-runtime), which gives access to the threads, files and other services of the game. Both macros are in `rex/kernel/title_runtime.h` and return null when no game is loaded.
 

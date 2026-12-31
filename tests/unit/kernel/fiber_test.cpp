@@ -17,6 +17,8 @@
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/heap.h>
+#include <rex/ppc/hook.h>
+#include <rex/ppc/stack.h>
 
 #include "kernel_fixture.h"
 #include "kernel/guest_stack.h"
@@ -82,6 +84,47 @@ void FiberBody(PPCContext& ctx, u8* base) {
   rexshim_SwitchToFiber(ctx, base);
 }
 
+u32 g_detour_fiber = 0;
+u32 g_outer_originals = 0;
+bool g_fiber_started_clean = false;
+
+}  // namespace
+
+extern "C" void __imp__FiberDetourOuter(PPCContext&, u8*) {
+  ++g_outer_originals;
+}
+extern "C" void __imp__FiberDetourInner(PPCContext&, u8*) {}
+
+REX_DETOUR(FiberDetourInner, void, (u32 value)) {
+  const rex::ppc::BoundContext bound = rex::ppc::GetBoundContext();
+  g_fiber_started_clean = bound.ctx->stack_frame == nullptr &&
+                          rex::ppc::detail::GetCallingThread().detour_frame->previous == nullptr;
+  const rex::ppc::StackFrame frame(*bound.ctx, bound.base);
+  bound.ctx->r3.u64 = g_main_fiber;
+  rexshim_SwitchToFiber(*bound.ctx, bound.base);
+  original(value);
+}
+
+REX_DETOUR(FiberDetourOuter, void, (u32 value)) {
+  const rex::ppc::BoundContext bound = rex::ppc::GetBoundContext();
+  const auto& calling = rex::ppc::detail::GetCallingThread();
+  const auto* const thread_detour = calling.detour_frame;
+  const auto* const context_detour = bound.ctx->detour_frame;
+  const rex::ppc::StackFrame frame(*bound.ctx, bound.base);
+  bound.ctx->r3.u64 = g_detour_fiber;
+  rexshim_SwitchToFiber(*bound.ctx, bound.base);
+  CHECK(calling.detour_frame == thread_detour);
+  CHECK(bound.ctx->detour_frame == context_detour);
+  CHECK(bound.ctx->stack_frame == &frame);
+  original(value);
+}
+
+namespace {
+
+void DetourFiberBody(PPCContext& ctx, u8* base) {
+  FiberDetourInner(ctx, base);
+}
+
 }  // namespace
 
 REX_TEST_CASE("fibers: a switch away and back keeps the nonvolatile state", "[kernel][fibers]") {
@@ -142,6 +185,41 @@ REX_TEST_CASE("fibers: a switch away and back keeps the nonvolatile state", "[ke
     CHECK(memory->GetTitlePages() == used);
     rexshim_ConvertFiberToThread(ctx, base);
     ctx.fpscr.StoreToHost(rex::ppc::kRoundNearest);
+  });
+}
+
+REX_TEST_CASE("fibers: detour and stack frames stay with their fiber", "[kernel][fibers]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    PPCContext& ctx = c.GetContext();
+    u8* base = StateOf(c.GetRuntime()).GetAddressSpace()->GetVirtualMembase();
+    ctx.r3.u64 = 0;
+    rexshim_ConvertThreadToFiber(ctx, base);
+    g_main_fiber = ctx.r3.u32;
+    REQUIRE(g_main_fiber != 0);
+    const u32 body =
+        StateOf(c.GetRuntime()).GetFunctionDispatcher()->AllocateThunk(&DetourFiberBody, 0);
+    REQUIRE(body != 0);
+    ctx.r3.u64 = 0;
+    ctx.r4.u64 = body;
+    ctx.r5.u64 = 0;
+    rexshim_CreateFiber(ctx, base);
+    g_detour_fiber = ctx.r3.u32;
+    REQUIRE(g_detour_fiber != 0);
+
+    g_outer_originals = 0;
+    g_fiber_started_clean = false;
+    ctx.r3.u64 = 1;
+    FiberDetourOuter(ctx, base);
+
+    CHECK(g_fiber_started_clean);
+    CHECK(g_outer_originals == 1);
+    CHECK(ctx.detour_frame == nullptr);
+    CHECK(ctx.stack_frame == nullptr);
+
+    ctx.r3.u64 = g_detour_fiber;
+    rexshim_DeleteFiber(ctx, base);
+    rexshim_ConvertFiberToThread(ctx, base);
   });
 }
 
