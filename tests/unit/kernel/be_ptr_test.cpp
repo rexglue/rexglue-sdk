@@ -286,13 +286,13 @@ REX_TEST_CASE("GuestStdVector: TryAt resolves elements the title can read", "[ke
     CHECK(vector->TryAt(3) == nullptr);
     CHECK(vector->TryAt(3, view) == nullptr);
     const Pair* seen = nullptr;
-    const Pair* unbound = seen + 1;
+    const Pair* unbound = nullptr;
     std::thread host([&] {
       unbound = vector->TryAt(0);
       seen = vector->TryAt(0, view);
     });
     host.join();
-    CHECK(unbound == nullptr);
+    CHECK(unbound == &(*vector)[0]);
     CHECK(seen == &(*vector)[0]);
   });
 }

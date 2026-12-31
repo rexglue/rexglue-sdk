@@ -44,6 +44,7 @@
 #include <rex/utility.h>
 #include "kernel/physical_heap_observer.h"
 #include "kernel/settings_access.h"
+#include "kernel/title_state.h"
 
 #if REX_PLATFORM_MAC
 #include <sys/mman.h>
@@ -56,6 +57,16 @@ u32 GetPageCount(u32 value, u32 page_size, u32 page_size_shift) {
 }
 
 static std::atomic<kernel::GuestAddressSpace*> g_active_memory{nullptr};
+
+namespace detail {
+
+constinit GuestMappingSlots g_guest_mapping_slots{};
+
+const GuestMappingSlots& GetGuestMappingSlots() {
+  return g_guest_mapping_slots;
+}
+
+}  // namespace detail
 
 namespace {
 
@@ -237,6 +248,7 @@ GuestAddressSpace::~GuestAddressSpace() {
   REX_ASSERT(g_active_memory.load() == this);
   platform::SetCrashAddressFormatter(nullptr);
   g_active_memory.store(nullptr, std::memory_order_release);
+  detail::g_guest_mapping_slots.process.store(nullptr, std::memory_order_release);
   if (const u32 count = g_recovered_protect_count.exchange(0, std::memory_order_relaxed)) {
     REXSYS_WARN("Recovered stale physical page protection {} times, last at title {:08X}", count,
                 g_recovered_protect_address.load(std::memory_order_relaxed));
@@ -329,6 +341,7 @@ bool GuestAddressSpace::Initialize() {
   virtual_membase_ = mapping_base_;
   physical_membase_ = mapping_base_ + 0x100000000ull;
   guest_mapping_.membase = virtual_membase_;
+  detail::g_guest_mapping_slots.process.store(&guest_mapping_, std::memory_order_release);
 
   REXSYS_INFO("Guest memory mapped at virtual base 0x{:016X}, physical base 0x{:016X}",
               reinterpret_cast<uintptr_t>(virtual_membase_),

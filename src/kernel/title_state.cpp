@@ -267,6 +267,7 @@ Result<void> TitleState::LoadKernel() {
 
   setup_complete_ = true;
   g_active.store(&owner_, std::memory_order_release);
+  detail::g_guest_mapping_slots.title.store(&memory_->GetMapping(), std::memory_order_release);
   if (tool_mode_) {
     REXSYS_DEBUG("Runtime initialized in tool mode (no GPU)");
   }
@@ -515,7 +516,9 @@ void TitleState::Shutdown() {
   }
   rex::ScopeGuard clear_active(rex::MoveOnlyFunction<void()>([this] {
     TitleRuntime* self = &owner_;
-    g_active.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);
+    if (g_active.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel)) {
+      detail::g_guest_mapping_slots.title.store(nullptr, std::memory_order_release);
+    }
   }));
   if (!setup_complete_ && !memory_) {
     return;

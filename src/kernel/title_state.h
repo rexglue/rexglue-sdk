@@ -43,6 +43,7 @@
 #include <rex/filesystem/xdbf.h>
 #include <rex/kernel/guest_allocator.h>
 #include <rex/kernel/guest_memory.h>
+#include <rex/kernel/heap.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/kernel_settings.h>
 #include <rex/kernel/title_exit.h>
@@ -110,6 +111,13 @@ class WorkspaceHeap;
 }  // namespace kernel
 
 namespace kernel {
+
+namespace detail {
+
+/** The slots GetGuestMappingSlots returns. */
+extern constinit GuestMappingSlots g_guest_mapping_slots;
+
+}  // namespace detail
 
 /**
  * Everything one TitleRuntime owns, and the operations that load, run and stop the title. The
