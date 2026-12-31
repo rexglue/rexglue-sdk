@@ -247,10 +247,10 @@ After the call, your `CMakeLists.txt` can read these variables:
 
 ### `rexglue_setup_host_library`
 
-Prepares a library that contains your own code. The library can then include SDK headers and generated headers.
+Prepares a library that contains your own code, or a module that `rexglue_add_module` added. The library or module can then include SDK headers and generated headers, and it builds after codegen.
 
 ```
-rexglue_setup_host_library(<library>)
+rexglue_setup_host_library(<target>)
 ```
 
 ### `rexglue_setup_target`
