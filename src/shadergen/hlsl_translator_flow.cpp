@@ -432,6 +432,10 @@ std::vector<std::string> HLSLShaderTranslator::GetEpilogue(u32 indent) const {
       }
     }
   } else {
+    if (layout_.FindSharedConstant(kPositionScale)) {
+      lines.push_back(tabs + std::format("oPos.xy = oPos.xy * {} + {} * oPos.w;", kPositionScale,
+                                         kPositionOffset));
+    }
     if (layout_.half_pixel_offset) {
       lines.push_back(tabs + std::format("oPos.xy += {} * oPos.w;", kHalfPixelOffset));
     }

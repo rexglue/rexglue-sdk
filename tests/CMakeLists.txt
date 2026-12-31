@@ -9,6 +9,7 @@ rexglue_audit_provider_init(rexapu)
 rexglue_audit_provider_init(rexhid)
 rexglue_audit_provider_init(rexui)
 rexglue_audit_provider_init(rexgpu)
+rexglue_audit_provider_init(rexgpu-xd3d)
 rexglue_audit_provider_init(rexxam)
 rexglue_audit_provider_init(rexxbdm)
 rexglue_audit_provider_init(rexapu-sdl3)
@@ -141,6 +142,31 @@ add_configure_target_args_test(
   configure_target_rejects_title_without_ui
   "REQUIRED_MODULES$<SEMICOLON>rex::filesystem$<SEMICOLON>rex::kernel"
   "with[ \n]+a[ \n]+title[ \n]+requires[ \n]+rex::ui[ \n]+or[ \n]+its" SETUP
+)
+
+# Codegen gets every module of the programs once, a replaced module under the name it had
+string(
+  JOIN
+  "$<SEMICOLON>"
+  _program_modules
+  REQUIRED_MODULES
+  rex::kernel
+  rex::other-apu
+  SUPPORTED_DRIVERS
+  rex::elsewhere
+)
+add_test(
+  NAME setup_target_writes_program_modules
+  COMMAND
+    ${CMAKE_COMMAND} -DREXGLUE_ROOT=${PROJECT_SOURCE_DIR}
+    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/configure_target_args/program_modules
+    -DGENERATOR=${CMAKE_GENERATOR} -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
+    "-DARGS=${_program_modules}" -DSETUP=MODULES -P
+    ${CMAKE_CURRENT_SOURCE_DIR}/configure_target_args.cmake
+)
+set_tests_properties(
+  setup_target_writes_program_modules PROPERTIES PASS_REGULAR_EXPRESSION
+                                                 "rexkernel\nrexapu\nrexelsewhere\nrexui\n"
 )
 
 # The rexglue tool ends with 0, 1 or 64

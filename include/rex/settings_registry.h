@@ -124,8 +124,10 @@ REX_DECLARE_INTERFACE(ISettingsRegistry, 3)
    * runtime layer writes its entry, including a value equal to its default. A setting at the
    * default or title layer, and a setting marked kNoSave, removes its entry. A setting at the
    * environment, command line or lock layer leaves the entry as the file holds it, and so does a
-   * key with no registered setting. A file that does not parse is left untouched. A save waits
-   * briefly for another save to the same file, and writes the file without its comments.
+   * key with no registered setting. An old name whose value has another scale is removed, and
+   * its value moves to the new key when the file does not hold that key. A file that does not parse
+   * is left untouched. A save waits briefly for another save to the same file, and writes the file
+   * without its comments.
    *
    * @param file The config file. A missing file starts empty.
    * @return Ok, or an error when the file does not parse, a setting cannot be written or the file
@@ -189,7 +191,10 @@ class REX_API SettingsRegistry final : public ISettingsRegistry {
    */
   void EndSession();
 
-  /** Applies the REX_<SCOPE>_<NAME> environment variables at the environment layer. */
+  /**
+   * Applies the REX_<SCOPE>_<NAME> environment variables at the environment layer, those of old
+   * names whose value has another scale included.
+   */
   void ApplyEnvironment();
 
   /** Returns once every commit in progress on another thread has stored. */

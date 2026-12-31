@@ -108,13 +108,12 @@ std::string Join(const std::vector<std::string>& values) {
 
 }  // namespace
 
-rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::ShadersConfig& config,
-                                                        const fs::path& manifest_dir,
-                                                        const std::string& tool_version,
-                                                        rex::u32 cache_format,
-                                                        rex::u32 translator_revision,
-                                                        const ShaderBuildHooks& hooks, bool force) {
+rex::Result<ManifestShadersResult> BuildManifestShaders(
+    const rex::codegen::ShadersConfig& config, const fs::path& manifest_dir,
+    const std::string& tool_version, rex::u32 cache_format, rex::u32 translator_revision,
+    const ShaderBuildHooks& hooks, bool force, bool has_xd3d_driver) {
   ShaderBuildJob job;
+  job.has_xd3d_driver = has_xd3d_driver;
   job.input = manifest_dir / rex::string::to_path(config.input);
   job.output = manifest_dir / rex::string::to_path(config.out_directory_path);
   if (!config.layout.empty()) {
@@ -180,6 +179,9 @@ rex::Result<ManifestShadersResult> BuildManifestShaders(const rex::codegen::Shad
                                     Join(target_names)};
   for (const fs::path& directory : job.include_directories) {
     flags.push_back(PathToGenericUTF8(directory));
+  }
+  if (has_xd3d_driver) {
+    flags.emplace_back("rexgpu-xd3d");
   }
 
   std::vector<fs::path> inputs = ListShaderFiles(job.input);

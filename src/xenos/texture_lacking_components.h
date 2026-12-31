@@ -1,5 +1,5 @@
 /**
- * @file        gpu/xenos/texture_lacking_components.h
+ * @file        xenos/texture_lacking_components.h
  * @brief       The components that 2- and 3-component texture formats lack, read as on the console.
  *
  * @copyright   Copyright (c) 2026 Rien Gupta <rgupta9@scu.edu>

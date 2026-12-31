@@ -4,6 +4,7 @@
 #include "project_scan.h"
 
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <span>
@@ -35,6 +36,21 @@ namespace {
 
 namespace fs = std::filesystem;
 using rex::codegen::PathToGenericUTF8;
+
+constexpr std::string_view kXD3DModuleName = "rexgpu-xd3d";
+constexpr std::string_view kProgramModulesFileName = "program_modules.txt";
+
+/** True when the list of program modules that the project build wrote contains the name. */
+bool HasProgramModule(const fs::path& output_dir, std::string_view name) {
+  std::ifstream file(output_dir / kProgramModulesFileName);
+  std::string line;
+  while (std::getline(file, line)) {
+    if (line == name) {
+      return true;
+    }
+  }
+  return false;
+}
 
 void EmitManualReview(std::span<const SourceWarning> warnings, std::string_view header) {
   if (warnings.empty())
@@ -71,8 +87,8 @@ void ReportStaleIncludes(const fs::path& manifest_path,
                                             const std::vector<std::string>& targets,
                                             bool ignore_stamp, const rex::codegen::Limits& limits,
                                             const fs::path& depfile,
-                                            const std::vector<fs::path>& extra_inputs,
-                                            u32 threads) {
+                                            const std::vector<fs::path>& extra_inputs, u32 threads,
+                                            bool has_xd3d_driver) {
   auto manifest = rex::codegen::ManifestConfig::Load(manifest_path);
   if (!manifest) {
     return Err<void>(rex::ErrorCategory::kConfig, "Failed to load manifest");
@@ -89,7 +105,8 @@ void ReportStaleIncludes(const fs::path& manifest_path,
       .threads = threads,
       .depfile = depfile,
       .extra_inputs = extra_inputs,
-      .sdk_version = REXGLUE_VERSION_FLOOR "-" REXGLUE_VERSION_CHANNEL,
+      .sdk_version = REXGLUE_VERSION_STRING,
+      .has_xd3d_driver = has_xd3d_driver,
       .tools = ctx.tools,
   };
   auto result = recompiler.Run(opts);
@@ -223,6 +240,8 @@ Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext&
 
   // The shaders build first, so the files they depend on reach the depfile of this run.
   const fs::path manifest_dir = manifest_path.parent_path();
+  const bool has_xd3d_driver =
+      HasProgramModule(manifest_dir / summary.entrypoint_out_dir, kXD3DModuleName);
   std::vector<fs::path> shader_inputs;
   std::optional<fs::path> cache_source;
   if (summary.shaders) {
@@ -242,7 +261,7 @@ Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext&
     hooks.get_metal_version = [](const ShaderBuildJob& job) -> Result<std::string> {
       std::string sdk = rex::xenos::ShaderBindingLayout().metal_compile.sdk;
       if (!job.layout.empty()) {
-        auto layout = LoadShaderBindingLayout(job.layout);
+        auto layout = LoadShaderBindingLayout(job.layout, job.has_xd3d_driver);
         if (!layout) {
           return Err<std::string>(layout.error());
         }
@@ -263,10 +282,10 @@ Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext&
       REX_TRY_VOID(tools->Start());
       return BuildShaderCache(job, report);
     };
-    auto shaders = BuildManifestShaders(
-        *summary.shaders, manifest_dir, REXGLUE_VERSION_FLOOR "-" REXGLUE_VERSION_CHANNEL,
-        rex::xenos::kShaderCacheFormat, rex::gpu::kHLSLTranslatorRevision, hooks,
-        ignore_stamp || ctx.generate_despite_errors);
+    auto shaders =
+        BuildManifestShaders(*summary.shaders, manifest_dir, REXGLUE_VERSION_STRING,
+                             rex::xenos::kShaderCacheFormat, rex::gpu::kHLSLTranslatorRevision,
+                             hooks, ignore_stamp || ctx.generate_despite_errors, has_xd3d_driver);
     if (!shaders) {
       return Err<void>(shaders.error());
     }
@@ -279,7 +298,7 @@ Result<void> CodegenFromConfig(const std::string& config_path, const CLIContext&
   }
 
   if (auto run_result = RecompileProject(manifest_path, ctx, targets, ignore_stamp, limits, depfile,
-                                         shader_inputs, threads);
+                                         shader_inputs, threads, has_xd3d_driver);
       !run_result) {
     return run_result;
   }

@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.30)
 
 # Fails when raw guest memory access appears outside the memory implementation and what recompiled
 # code calls. Run with cmake -DREXGLUE_ROOT=<root> -P.

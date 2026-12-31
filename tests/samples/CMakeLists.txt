@@ -39,9 +39,6 @@ if (NOT ANDROID)
   )
   rexglue_add_module(rex-sample-module sample_module.cpp)
   rexglue_add_module(rex-sample-compiled-module COMPILED_IN sample_module.cpp)
-  foreach (_module IN ITEMS rex-sample-module rex-sample-compiled-module)
-    target_compile_definitions(${_module} PRIVATE SAMPLE_MODULE_NAME="${_module}")
-  endforeach ()
   rexglue_configure_target(
     rex-sample-library-folder
     LIBRARY_FOLDER lib

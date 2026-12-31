@@ -40,8 +40,10 @@ struct ShaderRunOptions {
   std::string path;
   /** The disassembly target for kDisasm, the HLSL folder for kHLSL, the cache folder for kBuild. */
   std::string output;
-  /** The layout file, or empty for the reference layout. */
+  /** The layout file, or empty for the default layout. */
   std::string layout;
+  /** True when the program lists rexgpu-xd3d, which makes the XD3D layout the default. */
+  bool has_xd3d_driver = false;
   std::vector<std::string> include_directories;
   /** The targets to compile for, or empty for every target. */
   std::vector<std::string> targets;

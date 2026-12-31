@@ -212,6 +212,20 @@ bool ApplyTOML(const toml::table& root, RecompilerConfig& cfg, const std::string
     }
   }
 
+  if (auto* xd3d_table = root["xd3d"].as_table()) {
+    const std::pair<const char*, std::optional<u32>*> keys[] = {
+        {"constants_offset", &cfg.xd3d.constants_offset},
+        {"registers_offset", &cfg.xd3d.registers_offset},
+        {"dirty_masks_offset", &cfg.xd3d.dirty_masks_offset},
+        {"ring_buffer_offset", &cfg.xd3d.ring_buffer_offset},
+    };
+    for (const auto& [key, value] : keys) {
+      if (auto v = (*xd3d_table)[key].value<i64>()) {
+        *value = static_cast<u32>(*v);
+      }
+    }
+  }
+
   if (auto* addresses_table = root["addresses"].as_table()) {
     for (const auto& [name, val] : *addresses_table) {
       const std::string key(name.str());
@@ -627,7 +641,17 @@ void RecompilerConfig::MergeSharedEntriesIn(const RecompilerConfig& shared, u32 
     setjmp_address = shared.setjmp_address;
   }
   for (const auto& [name, address] : shared.shim_functions) {
-    if (InImage(address, base, size)) {
+    if (address != 0 && InImage(address, base, size)) {
+      shim_functions.try_emplace(name, address);
+    }
+  }
+  // The address 0 is in no image. It goes to the images that hold a function of its group.
+  for (const auto& [name, address] : shared.shim_functions) {
+    const auto* entry = address == 0 ? rex::kernel::shim::Find(name) : nullptr;
+    if (entry && std::ranges::any_of(shim_functions, [entry](const auto& own) {
+          const auto* other = own.second != 0 ? rex::kernel::shim::Find(own.first) : nullptr;
+          return other && other->group == entry->group;
+        })) {
       shim_functions.try_emplace(name, address);
     }
   }
@@ -676,7 +700,9 @@ std::vector<std::string> RecompilerConfig::ListEntriesOutside(
     check("[mmio]", address);
   }
   for (const auto& [name, address] : shim_functions) {
-    check("[shim]", address);
+    if (address != 0) {
+      check("[shim]", address);
+    }
   }
   for (u32 address : exception_handler_func_hints) {
     check("analysis.exception_handler_funcs", address);
@@ -721,6 +747,19 @@ RecompilerConfig::ValidationResult RecompilerConfig::Validate() const {
   }
   for (const auto& entry : declared_mmio_accesses) {
     check_alignment(entry.first, "mmio");
+  }
+
+  const std::pair<const char*, const std::optional<u32>*> xd3d_values[] = {
+      {"constants_offset", &xd3d.constants_offset},
+      {"registers_offset", &xd3d.registers_offset},
+      {"dirty_masks_offset", &xd3d.dirty_masks_offset},
+      {"ring_buffer_offset", &xd3d.ring_buffer_offset},
+  };
+  for (const auto& [key, value] : xd3d_values) {
+    if (*value && (**value & 0x3) != 0) {
+      result.errors.push_back(std::format("[xd3d] {} 0x{:X} is not 4-byte aligned", key, **value));
+      result.valid = false;
+    }
   }
 
   for (const auto& [name, addr] : shim_functions) {
@@ -868,6 +907,32 @@ RecompilerConfig::ValidationResult RecompilerConfig::Validate() const {
     }
   }
 
+  std::vector<std::string_view> sets;
+  for (const auto& entry : rex::kernel::shim::kRegistry) {
+    if (!entry.function_set.empty() && shim_functions.contains(std::string(entry.name)) &&
+        !std::ranges::contains(sets, entry.function_set)) {
+      sets.push_back(entry.function_set);
+    }
+  }
+  for (const std::string_view set : sets) {
+    std::string missing;
+    for (const auto& entry : rex::kernel::shim::kRegistry) {
+      if (entry.function_set == set && !shim_functions.contains(std::string(entry.name))) {
+        if (!missing.empty()) {
+          missing += ", ";
+        }
+        missing += entry.name;
+      }
+    }
+    if (!missing.empty()) {
+      result.errors.push_back(std::format(
+          "[shim] set '{}' is incomplete, missing {}. Set a function to 0 when the title does not "
+          "contain it",
+          set, missing));
+      result.valid = false;
+    }
+  }
+
   if (file_path.empty()) {
     result.warnings.push_back("file_path is empty");
   }
@@ -880,8 +945,11 @@ RecompilerConfig::ValidationResult RecompilerConfig::Validate() const {
 
 bool RecompilerConfig::UsesShimHeap() const {
   return std::ranges::any_of(rex::kernel::shim::kRegistry, [this](const auto& entry) {
-    return rex::HasFlags(entry.flags, rex::kernel::shim::Flag::kRequiresHeap) &&
-           shim_functions.contains(std::string(entry.name));
+    if (!rex::HasFlags(entry.flags, rex::kernel::shim::Flag::kRequiresHeap)) {
+      return false;
+    }
+    const auto found = shim_functions.find(std::string(entry.name));
+    return found != shim_functions.end() && found->second != 0;
   });
 }
 

@@ -36,6 +36,7 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsS
   rex::gpu::GraphicsSettings& GetSettings() override { return settings_; }
   bool HasDriver() const override;
   std::string GetDriverName() const override;
+  bool IsDeviceLost() const override;
   void CountTitleFrame() override;
   void EndTitleFrame() override;
   rex::gpu::FrameStats GetFrameStats() const override;
@@ -67,14 +68,18 @@ class GraphicsSystem final : public rex::gpu::IGraphicsSystem, public IGraphicsS
   void OnSurfaceResized(u32 width, u32 height) override;
   void OnNativeWindowChanged(const NativeWindow& window) override;
   void SetTaskRunner(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) override;
+  kernel::xd3d::DeviceBase* GetXD3DDevice() override;
+  void SetRefreshRate(u32 hz) override;
 
   /**
    * Gives a driver the window, then the loaded title and its ring buffer and write back values, and
    * starts the vblank thread and the present thread. An attached driver is detached first. No title
-   * thread may be in a graphics call.
+   * thread may be in a graphics call. With a title loaded, the call fails and changes nothing when
+   * the new driver has an XD3D device or the title launched with one.
    *
    * @param driver An initialized driver, which must outlive the attachment.
-   * @return Success, or the reason the driver cannot run. The system then has no driver.
+   * @return Success, or the reason the driver cannot run. The system then has no driver, except
+   *         after the refusal above, which keeps the attached one.
    */
   [[nodiscard]] Result<void> AttachDriver(rex::gpu::IGraphicsDriver& driver);
 

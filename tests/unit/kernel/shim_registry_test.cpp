@@ -39,3 +39,16 @@ REX_TEST_CASE("Shim heap group is atomic and every heap entry requires the heap"
     }
   }
 }
+
+REX_TEST_CASE("Entries of one set share a group", "[kernel][shim]") {
+  for (const Entry& entry : kRegistry) {
+    if (entry.function_set.empty()) {
+      continue;
+    }
+    for (const Entry& other : kRegistry) {
+      if (other.function_set == entry.function_set) {
+        CHECK(other.group == entry.group);
+      }
+    }
+  }
+}

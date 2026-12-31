@@ -123,6 +123,12 @@ struct PushConstants
 struct rexTexture2D
 {
     texture2d<float> view;
+    void GetDimensions(uint mip, thread uint& width, thread uint& height, thread uint& levelCount) const
+    {
+        width = view.get_width(mip);
+        height = view.get_height(mip);
+        levelCount = view.get_num_mip_levels();
+    }
     float4 Sample(sampler state, float2 location) const { return view.sample(state, location); }
     float4 SampleBias(sampler state, float2 location, float lodBias) const { return view.sample(state, location, bias(lodBias)); }
     float4 SampleLevel(sampler state, float2 location, float lod) const { return view.sample(state, location, level(lod)); }
@@ -388,14 +394,6 @@ float4 cube(float4 value)
 {
     return cube(value, -value, value, value.xyz * 2.0);
 }
-
-#define rexMul(a, b)                                                                     \
-    select(min(asuint(a) & 0x7FFFFFFFu, asuint(b) & 0x7FFFFFFFu) < 0x00800000u,          \
-           asfloat(asuint(a) & 0u), (a) * (b))
-
-// The product with a factor k that is finite and not a zero or a denormal.
-#define rexMulK(a, k) \
-    select((asuint(a) & 0x7FFFFFFFu) < 0x00800000u, asfloat(asuint(a) & 0u), (a) * (k))
 
 // The host max and min for DXIL. For SPIR-V a compare, which gives b for a NaN in either operand.
 template<typename T> T rexMax(T a, T b)

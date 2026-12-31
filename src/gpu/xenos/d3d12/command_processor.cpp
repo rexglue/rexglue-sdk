@@ -1115,7 +1115,7 @@ bool D3D12CommandProcessor::SetupContext() {
   if (!texture_cache_) {
     REXGPU_FAIL(false, "Failed to initialize the texture cache");
   }
-  base_texture_cache_ = texture_cache_.get();
+  common_texture_cache_ = texture_cache_.get();
 
   pipeline_cache_ = std::make_unique<PipelineCache>(*this, *register_file_, *render_target_cache_,
                                                     bindless_resources_used_);
@@ -1594,7 +1594,7 @@ void D3D12CommandProcessor::ShutdownContext() {
   gamma_ramp_upload_buffer_.Reset();
   gamma_ramp_buffer_.Reset();
 
-  base_texture_cache_ = nullptr;
+  common_texture_cache_ = nullptr;
   texture_cache_.reset();
 
   pipeline_cache_.reset();
@@ -2776,9 +2776,9 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
     if (queue_operations_done_since_submission_signal_) {
       UINT64 fence_value = ++queue_operations_since_submission_fence_last_;
       ID3D12CommandQueue* direct_queue = GetD3D12Provider().GetDirectQueue();
-      if (SUCCEEDED(direct_queue->Signal(queue_operations_since_submission_fence_, fence_value) &&
-                    SUCCEEDED(queue_operations_since_submission_fence_->SetEventOnCompletion(
-                        fence_value, fence_completion_event_)))) {
+      if (SUCCEEDED(direct_queue->Signal(queue_operations_since_submission_fence_, fence_value)) &&
+          SUCCEEDED(queue_operations_since_submission_fence_->SetEventOnCompletion(
+              fence_value, fence_completion_event_))) {
         REX_PERF_INC("command_buffer_stalls");
         wait_for_fence_event();
         queue_operations_done_since_submission_signal_ = false;

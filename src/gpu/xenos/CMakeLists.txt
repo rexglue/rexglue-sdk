@@ -6,7 +6,6 @@ set(REXGPU_XENOS_BASE_SOURCES
     command_processor.cpp
     draw_extent_estimator.cpp
     draw_state.cpp
-    index_conversion.cpp
     primitive_processor.cpp
     pipeline/render_target/cache.cpp
     shared_memory.cpp
@@ -80,7 +79,7 @@ set(REXGPU_XENOS_HOST_SOURCES host/graphics_upload_buffer_pool.cpp host/fixed_po
 
 set(REXGPU_XENOS_HOST_VULKAN_SOURCES
     host/vulkan/linked_type_descriptor_set_allocator.cpp
-    host/vulkan/vulkan_moltenvk.cpp
+    ../vulkan_moltenvk.cpp
     host/vulkan/single_layout_descriptor_set_pool.cpp
     host/vulkan/ui_sampler.cpp
     host/vulkan/vulkan_device.cpp

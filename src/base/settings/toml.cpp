@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <format>
@@ -214,6 +215,41 @@ Result<void> SettingsRegistry::Save(const std::filesystem::path& file) const {
   toml::table root = std::move(*parsed);
   {
     std::lock_guard registry_lock(state_->mutex);
+    std::vector<std::pair<std::string, std::string>> leaves;
+    std::vector<std::string> unused_notices;
+    CollectLeaves(root, {}, file, leaves, unused_notices);
+    const auto has_leaf = [&leaves](const std::string& name) {
+      return std::ranges::find(leaves, name, &std::pair<std::string, std::string>::first) !=
+             leaves.end();
+    };
+    for (const auto& [old_name, old_text] : leaves) {
+      const auto alias = state_->aliases.find(old_name);
+      if (alias == state_->aliases.end() || state_->settings.contains(old_name)) {
+        continue;
+      }
+      const std::string& new_name = alias->second;
+      const auto target = state_->settings.find(new_name);
+      if (target == state_->settings.end()) {
+        continue;
+      }
+      if (!has_leaf(new_name)) {
+        auto table = TableFor(root, new_name);
+        if (!table) {
+          return std::unexpected(table.error());
+        }
+        const auto scaled =
+            std::ranges::find_if(GetScaledAliases(), [&](const ScaledAlias& candidate) {
+              return candidate.old_name == old_name && candidate.new_name == new_name;
+            });
+        if (scaled == GetScaledAliases().end()) {
+          (*table)->insert_or_assign(std::string(SplitName(new_name).back()),
+                                     root.at_path(old_name));
+        } else if (const auto converted = scaled->convert(old_text)) {
+          REX_TRY_VOID(InsertValue(**table, *target->second, *converted));
+        }
+      }
+      RemoveEntry(root, old_name);
+    }
     for (auto& [name, setting] : state_->settings) {
       const SettingEntry entry = setting->GetEntry();
       if (setting->GetConstraints().no_save) {
@@ -265,6 +301,9 @@ Result<void> SettingsRegistry::Load(const std::filesystem::path& file, SettingLa
     return alias != state_->aliases.end() && !state_->settings.contains(name) ? alias->second
                                                                               : name;
   };
+  // The last value of a setting wins, which is the one under its new name.
+  std::ranges::stable_partition(
+      leaves, [&](const auto& leaf) { return resolve_alias(leaf.first) != leaf.first; });
   for (auto& [name, text] : leaves) {
     if (resolve_alias(name) == kConfigFileSetting) {
       state_->AddNotice(std::format("{}: {} cannot be set from the config file, so it is ignored",

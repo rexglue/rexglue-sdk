@@ -89,14 +89,17 @@ function (_rexglue_add_compiled_in_module name sources properties)
                POSITION_INDEPENDENT_CODE ON
                REXGLUE_MODULE_COMPILED_IN TRUE
   )
-  target_compile_definitions(${name} PRIVATE REX_COMPILED_MODULE=${identifier})
+  target_compile_definitions(
+    ${name} PRIVATE REX_COMPILED_MODULE=${identifier} REX_MODULE_TARGET_NAME="${name}"
+  )
   _rexglue_set_module_properties(${name} ${properties})
 endfunction ()
 
 # rexglue_add_module(<name> [COMPILED_IN] [KEEP_ON_RELOAD] [REPLACES_MODULE <module>] <source>...
 #                    [REQUIRES_MODULES <module>...] [SUPPORTED_PLATFORMS <system>...])
 # Adds the module <name>, which a module list of rexglue_configure_target names to use it. It is a
-# shared library under the file name the SDK loads it by.
+# shared library under the file name the SDK loads it by. Its sources are compiled with
+# REX_MODULE_TARGET_NAME set to <name> as a string literal.
 # Keywords:
 #   COMPILED_IN      Builds the sources into the program that lists the module, not into a library.
 #                    The sources are compiled with REX_COMPILED_MODULE set to the C identifier of
@@ -151,6 +154,7 @@ function (rexglue_add_module)
 
   add_library(${name} SHARED ${sources})
   target_link_libraries(${name} PRIVATE rex::sdk)
+  target_compile_definitions(${name} PRIVATE REX_MODULE_TARGET_NAME="${name}")
   rexglue_apply_target_settings(${name})
   rexglue_link_host_allocator(${name})
   set_target_properties(

@@ -49,6 +49,13 @@ bool FlushOutputs(const std::filesystem::path& output_path, std::string_view pro
                   std::vector<std::string>& deleted, std::span<const std::string> kept = {});
 
 /**
+ * Returns the keys of [xd3d] that the XD3D renderer requires and that neither `configured` nor the
+ * layout of the Direct3D library build gives. The build is 0 when it is unknown.
+ */
+[[nodiscard]] std::vector<std::string_view> FindMissingXD3DOffsets(const XD3DConfig& configured,
+                                                                   u32 build);
+
+/**
  * Generates the source files of a recompiled title from a CodegenContext and writes them to disk.
  */
 class CodegenWriter {

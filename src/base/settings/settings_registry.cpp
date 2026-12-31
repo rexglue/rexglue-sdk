@@ -38,6 +38,21 @@ std::string ToUpperEnv(std::string_view name) {
   return out;
 }
 
+Result<std::string> ConvertAliasValue(std::string_view name, std::string_view resolved,
+                                      std::string_view text) {
+  for (const ScaledAlias& alias : GetScaledAliases()) {
+    if (alias.old_name != name || alias.new_name != resolved) {
+      continue;
+    }
+    if (auto converted = alias.convert(text)) {
+      return *converted;
+    }
+    return Err<std::string>(ErrorCategory::kConfig,
+                            std::format("{} does not accept '{}'", name, text));
+  }
+  return std::string(text);
+}
+
 }  // namespace
 
 SettingsRegistry::SettingsRegistry() : state_(std::make_unique<State>()) {
@@ -159,6 +174,14 @@ void SettingsRegistry::ApplyEnvironment() {
     std::lock_guard lock(state_->mutex);
     state_->env_active = true;
   }
+  // Before the new names, which win over the old ones.
+  for (const ScaledAlias& alias : GetScaledAliases()) {
+    if (auto env = platform::GetEnvironmentValue(ToUpperEnv(alias.old_name))) {
+      if (auto r = SetText(SettingLayer::kEnvironment, alias.old_name, *env); !r) {
+        state_->AddNotice(r.error().GetDescription());
+      }
+    }
+  }
   for (SettingBase* setting : Enumerate()) {
     if (auto env = platform::GetEnvironmentValue(ToUpperEnv(setting->GetName()))) {
       if (setting->GetLayer() > SettingLayer::kEnvironment)
@@ -266,6 +289,7 @@ Result<void> SettingsRegistry::SetText(SettingLayer layer, std::string_view name
     return converted;
   }
   SettingBase* setting = nullptr;
+  std::string value;
   {
     std::lock_guard lock(state_->mutex);
     std::string resolved(name);
@@ -278,9 +302,14 @@ Result<void> SettingsRegistry::SetText(SettingLayer layer, std::string_view name
       resolved = alias->second;
       state_->notices.push_back(std::format("{} is now {}", name, resolved));
     }
+    auto converted = ConvertAliasValue(name, resolved, text);
+    if (!converted) {
+      return std::unexpected(converted.error());
+    }
+    value = std::move(*converted);
     auto it = state_->settings.find(resolved);
     if (it == state_->settings.end()) {
-      state_->waiting[resolved][static_cast<size_t>(layer)] = std::string(text);
+      state_->waiting[resolved][static_cast<size_t>(layer)] = value;
       state_->awaiting.insert(resolved);
       return Ok();
     }
@@ -289,7 +318,7 @@ Result<void> SettingsRegistry::SetText(SettingLayer layer, std::string_view name
   if (layer < setting->GetLayer()) {
     return Ok();
   }
-  return setting->SetText(layer, text);
+  return setting->SetText(layer, value);
 }
 
 Result<void> SettingsRegistry::SetText(std::string_view name, std::string_view text) {
@@ -310,11 +339,15 @@ Result<void> SettingsRegistry::SetText(std::string_view name, std::string_view t
       state_->notices.push_back(std::format("{} is now {}", name, resolved));
     }
   }
+  auto converted = ConvertAliasValue(name, resolved, text);
+  if (!converted) {
+    return std::unexpected(converted.error());
+  }
   auto found = Find(resolved);
   if (!found) {
     return std::unexpected(found.error());
   }
-  return (*found)->SetText(SettingLayer::kRuntime, text);
+  return (*found)->SetText(SettingLayer::kRuntime, *converted);
 }
 
 void SettingsRegistry::AddAlias(std::string_view old_name, std::string_view new_name) {

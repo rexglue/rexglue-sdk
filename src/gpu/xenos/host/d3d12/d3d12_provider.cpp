@@ -10,21 +10,21 @@
  */
 
 #include <cstdlib>
+#include <filesystem>
 #include <format>
+#include <string>
 
 #include <rex/assert.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
+#include <rex/string/text.h>
 #include "gpu/xenos/host/d3d12/d3d12_immediate_drawer.h"
 #include "gpu/xenos/host/d3d12/d3d12_presenter.h"
 #include "gpu/xenos/host/d3d12/d3d12_provider.h"
 
 #include <malloc.h>
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
-#include <string>
-
 #include <rex/platform/perf.h>
-#include <rex/string/text.h>
 #endif
 
 namespace rex::gpu::d3d12 {
@@ -49,6 +49,41 @@ void PublishAdapterRunInfo(IDXGIAdapter* adapter, const DXGI_ADAPTER_DESC& desc)
 
 }  // namespace
 #endif
+
+namespace {
+
+/**
+ * Logs the Agility SDK version that the executable asks for, and whether the Direct3D 12 runtime
+ * loaded D3D12Core.dll from the application folder or from the system. Called once the device
+ * exists, since the runtime loads D3D12Core.dll when it creates one.
+ */
+void LogAgilitySDK() {
+  const HMODULE host = GetModuleHandleW(nullptr);
+  const auto* asked = reinterpret_cast<const UINT*>(GetProcAddress(host, "D3D12SDKVersion"));
+  const std::string asked_text = asked ? std::to_string(*asked) : "none, the system runtime";
+
+  wchar_t host_path[MAX_PATH] = {};
+  wchar_t core_path[MAX_PATH] = {};
+  const HMODULE core = GetModuleHandleW(L"D3D12Core.dll");
+  if (!core || !GetModuleFileNameW(host, host_path, MAX_PATH) ||
+      !GetModuleFileNameW(core, core_path, MAX_PATH)) {
+    REXGPU_DEBUG(
+        "Direct3D 12 Agility SDK: the executable asks for version {}, D3D12Core.dll path unknown",
+        asked_text);
+    return;
+  }
+  const std::wstring application_folder = std::filesystem::path(host_path).parent_path().wstring();
+  const bool from_application =
+      _wcsnicmp(core_path, application_folder.c_str(), application_folder.size()) == 0 &&
+      core_path[application_folder.size()] == L'\\';
+  REXGPU_DEBUG(
+      "Direct3D 12 Agility SDK: the executable asks for version {}, D3D12Core.dll loaded from {} "
+      "({})",
+      asked_text, from_application ? "the application folder" : "the system",
+      rex::string::PathToUTF8(core_path));
+}
+
+}  // namespace
 
 bool D3D12Provider::IsD3D12APIAvailable() {
   HMODULE library_d3d12 = LoadLibraryW(L"D3D12.dll");
@@ -312,6 +347,7 @@ Result<void> D3D12Provider::Initialize(i32 adapter_index_wanted) {
   PublishAdapterRunInfo(adapter, adapter_desc);
 #endif
   adapter->Release();
+  LogAgilitySDK();
 
   ID3D12InfoQueue* d3d12_info_queue;
   if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&d3d12_info_queue)))) {

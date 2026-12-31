@@ -88,7 +88,7 @@ runs:
       env:
         DEBIAN_FRONTEND: noninteractive
       run: |
-        sudo apt-get install -y cmake ninja-build build-essential git curl unzip zip autoconf python3-venv xz-utils \
+        sudo apt-get install -y ninja-build build-essential git curl unzip zip autoconf python3-venv xz-utils \
           libgtk-3-dev libx11-xcb-dev libxss-dev \
           libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libdecor-0-dev \
           libasound2-dev libpulse-dev libpipewire-0.3-dev
@@ -100,7 +100,15 @@ runs:
         DEBIAN_FRONTEND: noninteractive
       run: |
         sudo apt update
-        sudo apt install -y cmake ninja-build build-essential git curl unzip autoconf python3.12-venv \
+        sudo apt install -y ninja-build build-essential git curl unzip autoconf python3.12-venv \
           libgtk-3-dev libx11-xcb-dev libxss-dev \
           libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libdecor-0-dev \
           libasound2-dev libpulse-dev libpipewire-0.3-dev
+
+    - name: Install CMake (Linux)
+      if: startsWith(inputs.platform, 'linux-')
+      shell: bash
+      run: |
+        python3 -m venv "$HOME/cmake-venv"
+        "$HOME/cmake-venv/bin/pip" install "cmake>=3.30"
+        echo "$HOME/cmake-venv/bin" >> "$GITHUB_PATH"

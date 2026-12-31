@@ -24,7 +24,7 @@ inline constexpr u32 kMaxVblankCatchUp = 4;
  * Returns the guest ticks between vertical blanks.
  *
  * @param vblank_rate_hz The configured rate. A value that is not above 0 selects the refresh rate.
- * @param refresh_rate_hz The refresh rate of the title's video mode.
+ * @param refresh_rate_hz The refresh rate the title asked for, or of its video mode.
  * @param tick_frequency Guest ticks per second.
  */
 inline u64 GetVblankIntervalTicks(f64 vblank_rate_hz, f64 refresh_rate_hz, u64 tick_frequency) {

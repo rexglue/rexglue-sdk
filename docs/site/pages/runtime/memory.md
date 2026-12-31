@@ -46,14 +46,15 @@ Each call checks the range first. If the game cannot access a page of the range,
 - A span is checked once, when you get it. It is valid until the game unloads.
 - `ReadString` and `ReadString16` read at most 4096 characters by default. A longer string is cut off and is not an error.
 
-### Reading a Single Value {#from-any-thread}
+### Accessing a Single Value {#from-any-thread}
 
-Two macros from `rex/kernel/memory_view.h` read guest memory in one line. You can use them on any thread:
+The macros of `rex/kernel/memory_view.h` read or write guest memory in one line. You can use them on any thread:
 
 ```cpp
 #include <rex/kernel/memory_view.h>
 
 rex::u32 count = REX_GUEST_LOAD(rex::u32, count_address, 0);
+bool written = REX_GUEST_STORE(rex::u32, count_address, count + 1);
 
 if (const auto* item = REX_GUEST_PTR(const GuestItem, item_address)) {
   rex::u32 id = item->id;
@@ -63,6 +64,7 @@ if (const auto* item = REX_GUEST_PTR(const GuestItem, item_address)) {
 | Macro | Returns |
 |---|---|
 | `REX_GUEST_LOAD(type, address, fallback)` | The number at the address, in the byte order of the host. Returns `fallback` if no game is loaded or the game cannot read the address. |
+| `REX_GUEST_STORE(type, address, value)` | True after it wrote the number in the byte order of the game. Returns false if no game is loaded or the game cannot write to the address. |
 | `REX_GUEST_PTR(type, address)` | A host pointer to the type at the address. Returns null if no game is loaded, the address is not aligned for the type or the game cannot access it. |
 
 `REX_GUEST_PTR` needs write access as well when the type is not `const`. Put a type that contains a comma in parentheses, such as `REX_GUEST_PTR((std::pair<be_u32, be_u32>), address)`. The pointer is valid until the game unloads.
@@ -84,7 +86,7 @@ void ShowFrameCount() {
 }
 ```
 
-`TryGetHost` returns null when no game is loaded or the game cannot read the address. In code that runs only during a game, such as a hook, you can use `*kFrameCount` without this check. The address can be a [named address](../codegen/variants.md#named-addresses) of the project manifest.
+`TryGetHost` returns null when no game is loaded or the game cannot read the address. In code that runs only during a game, such as a hook, you can use `*kFrameCount` without this check. For a number, `kFrameCount.TryLoad(0)` returns the value, or 0 when it cannot be read. `kFrameCount.TryStore(1)` writes the value and returns false when it cannot be written. The address can be a [named address](../codegen/variants.md#named-addresses) of the project manifest.
 
 ## Byte Order
 

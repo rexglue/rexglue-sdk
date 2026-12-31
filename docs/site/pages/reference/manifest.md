@@ -156,9 +156,11 @@ Replaces library routines that are compiled into the game with functions of the 
 CreateFileA = 0x82000400
 ```
 
+Set a routine to 0 when the game does not contain it.
+
 Run [`rexglue list shim`](cli.md#list-shim) to list the names, or see [Shims](../runtime/shims.md) for the groups. An unknown name is an error.
 
-The routines of the `heap` group depend on each other. If one of them is missing, validation fails with `group is incomplete`. The fiber routines of the `threading` group depend on each other too, but codegen does not check this group.
+The routines of the `heap` group depend on each other. If one of them is missing, validation fails with `group is incomplete`. The fiber routines of the `threading` group depend on each other too, but codegen does not check this group. The `xd3d` group has [rules of its own](../runtime/shims.md#xd3d).
 
 ### `[[midasm_hook]]`
 
@@ -287,6 +289,27 @@ write = [0x82010020, 0x82010040]
 
 `[mmio.gpu]` and `[mmio.apu]` each accept `read` and `write`, which are arrays of instruction addresses. An address can appear only once in the whole table.
 
+### `[xd3d]`
+
+Sets the offsets of data in the XD3D device structure of the game. The [XD3D renderer](../devices/xd3d.md) reads this data. Codegen selects the offsets from the version of the Direct3D library in the XEX, so set a key only when codegen reports that it does not know the version.
+
+```toml
+[xd3d]
+constants_offset = 0x480
+registers_offset = 0x2880
+dirty_masks_offset = 0x0
+ring_buffer_offset = 0x30
+```
+
+| Key | Data at the offset |
+|---|---|
+| `constants_offset` | The shader constants |
+| `registers_offset` | The copies of the GPU registers |
+| `dirty_masks_offset` | The five masks of changed state, with 64 bits each |
+| `ring_buffer_offset` | The write position of the command buffer, its limit and its guaranteed end |
+
+Each value must be a multiple of 4.
+
 ### Address Alignment
 
 Addresses in `[functions]`, `[shim]`, `[mmio]`, `setjmp_address` and `longjmp_address` must be a multiple of 4.
@@ -347,7 +370,7 @@ layout = "config/shader_layout.toml"
 |---|---|---|
 | `input` | string | Required. The file or folder to search for shaders. See [Shader Input](cli.md#shader-input). |
 | `out_directory_path` | string | Required. The folder for the shader cache and `shared_constants.h`. |
-| `layout` | string | The [shader binding layout](shader-layout.md) file. The default is the reference layout. |
+| `layout` | string | The [shader binding layout](shader-layout.md) file. See its key [`base`](shader-layout.md#keys) for the default layout. |
 | `targets` | array of strings | Any of `dxil` for Direct3D 12, `spirv` for Vulkan and `metal` for Metal. The default is `dxil` and `spirv`. The [`metal` target](cli.md#metal-target) needs macOS. On other systems, codegen skips it. An unknown name is an error. |
 | `include_directories` | array of strings | Folders that the compilers search for include files. |
 | `dxc_directory` | string | The folder to search first for `dxc`. |
@@ -406,6 +429,7 @@ Some mistakes are errors instead. An unknown key is an error in `[shaders]` and 
 |---|---|
 | `Manifest entries are in no binary image` | A shared address is outside every binary. Correct the address, or move the entry to the binary that it belongs to. |
 | `group is incomplete` | Add the missing routines of the group to `[shim]`. |
+| `set ... is incomplete` | Add the listed functions to `[shim]`, with 0 for each function that the game does not contain. |
 | An error names `[rexcrt]` | The table was renamed to `[shim]`. The error prints the converted text. |
 | A warning names `[vector_math]` | Move the keys to `[accuracy]`. |
 | A shared key has no effect | Check that the key is above the first table header of the file. |

@@ -159,6 +159,8 @@ rexglue_add_module(foo-storage-file COMPILED_IN file_storage.cpp)
 
 The source code and the module list stay the same.
 
+If the source code includes headers that codegen writes, call [`rexglue_setup_host_library`](../reference/cmake.md#rexglue_setup_host_library) with the name of the module after `rexglue_add_module`.
+
 ## Use Another Module
 
 List the interfaces that your module requires with `REX_REQUIRES`. The SDK then starts the modules that implement them first. It does not load those modules for you, and your module fails to start when no loaded module implements the interface.

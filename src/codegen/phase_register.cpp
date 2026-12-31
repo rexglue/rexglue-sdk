@@ -33,6 +33,7 @@
 #include <rex/filesystem/xex.h>
 #include <rex/ppc/image.h>
 #include <rex/kernel/export.h>
+#include <rex/kernel/shim.h>
 #include <rex/types.h>
 
 #include <ppc.h>
@@ -843,6 +844,16 @@ u32 FindRestoreHelper(const AnalysisState& state, const MillicodeEntry& entry) {
   }
 
   REXCG_TRACE("Analyze: added {} functions from PDATA", pdata_added);
+
+  if (!ctx.IsDLLModule()) {
+    for (const auto& entry : kernel::shim::kRegistry) {
+      const auto shim = config.shim_functions.find(std::string(entry.name));
+      if (kernel::shim::TraitsOf(entry.group).keeps_original &&
+          shim != config.shim_functions.end() && binary.IsExecutable(shim->second)) {
+        graph.AddFunction(shim->second, 0, FunctionAuthority::kDiscovered, true);
+      }
+    }
+  }
 
   size_t eh_funcs_queued = 0;
   for (u32 addr : eh_discovered_funcs) {

@@ -18,6 +18,7 @@ mygame --gpu.driver=rexgpu-xenos-vulkan
 | Draw with Vulkan | `rexgpu-xenos-vulkan` |
 | Try Vulkan first and use Direct3D 12 if it fails | `rexgpu-xenos-vulkan,rexgpu-xenos-d3d12` |
 | Run the game without a usable GPU | `rexgpu-xenos-null` |
+| Draw the Direct3D calls of the game without GPU emulation | `rexgpu-xd3d`, the [XD3D renderer](xd3d.md) |
 | Use a module that you write | The name of the module |
 | Run without a graphics module | `none` |
 
@@ -37,19 +38,19 @@ The following settings change the image and the frame rate. See [Settings](../ap
 
 | Goal | Setting |
 |---|---|
-| Draw the game at a higher resolution | `gpu.resolution_scale_x` and `gpu.resolution_scale_y` |
-| Make textures sharper at steep angles | `gpu.anisotropic_override` |
+| Draw the game at a higher resolution | `gpu.resolution_scale_x` and `gpu.resolution_scale_y`, or `gpu.xd3d.render_size` |
+| Make textures sharper at steep angles | `gpu.anisotropy` |
 | Prevent tearing | `gpu.vsync` |
-| Limit how many frames are shown per second | `gpu.frame_limit` |
+| Limit the frame rate | `gpu.frame_limit` |
 | Change the display refresh rate that paces the game | `gpu.vblank_rate` |
 | Smooth jagged edges | `gpu.xenos.swap_post_effect` |
 | Fill the window instead of adding black bars | `gpu.xenos.present_letterbox` |
-| Change the aspect ratio of the image | `gpu.xenos.present_aspect` |
-| Follow the calculations of the console more closely | `gpu.xenos.vertex_math` and `gpu.xenos.texture_fetch` |
+| Change the aspect ratio of the image | `gpu.xenos.present_aspect` or `gpu.xd3d.present_aspect_ratio` |
+| Follow the calculations of the console more closely | `gpu.xenos.vertex_math`, `gpu.xenos.pixel_math` and `gpu.xenos.texture_fetch` |
 
-The `gpu.xenos` settings apply only to the Xenos graphics modules of the SDK.
+The `gpu.xenos` settings apply only to the Xenos graphics modules of the SDK, and the `gpu.xd3d` settings only to the [XD3D renderer](xd3d.md).
 
-Many games wait for the vertical blank, the signal that a display sends after each refresh. The SDK sends this signal to the game at the rate of `gpu.vblank_rate`. When `gpu.vsync` is off, the SDK ignores this rate and sends the signal every millisecond.
+Many games wait for the vertical blank, the signal that a display sends after each refresh. The SDK sends this signal to the game at the rate of `gpu.vblank_rate`. `gpu.vsync` does not change this rate. To run such a game faster than its display rate, increase `gpu.vblank_rate`.
 
 ### Changing the Aspect Ratio
 
@@ -97,7 +98,7 @@ if (auto* graphics = REX_GRAPHICS()) {
 
 ## Using Your Own Renderer
 
-A project can replace the rendering functions of a game with [hooks](../codegen/hooks.md) and draw the game itself. You can build such a renderer in two ways:
+If the game draws with [XD3D](../reference/glossary.md#xd3d), the Direct3D library of the Xbox 360, start with the [XD3D renderer](xd3d.md) and override the functions that you want to change. For other games, or to write everything yourself, replace the rendering functions of the game with [hooks](../codegen/hooks.md). You can build such a renderer in two ways:
 
 - As a graphics module. The SDK then handles the present loop, the overlays and changes of the window. See [Writing a Graphics Module](#writing-a-graphics-module).
 - As part of your program, without a graphics module. Your code then presents the frames.
@@ -193,18 +194,18 @@ The window can change while the program runs. An Android app loses its window wh
 
 A window of the type `rex::NativeWindow::Type::kNone` means that there is nothing to draw to. Release the previous window in this case. The SDK passes the same type before it shuts the module down.
 
-After the window changes size, the SDK calls `ResizeSurface` before the next frame.
+After the window changes size, the SDK calls `ResizeSurface` before the next frame. Both sizes are 0 while the window is minimized.
 
 ### Presenting Frames {#presenting}
 
 The SDK presents frames in a loop on a thread of its own, the present thread. In each pass, it calls these functions of the module:
 
 1. `WaitForFrame` waits until the game finishes a frame or the time in `timeout_ms` is over. Set `new_frame` in the result when there is a new frame. The frame statistics count these frames.
-2. `BeginPresent` draws the latest frame into the next image of the swap chain. Return false when there is nothing to draw to, such as when the window is minimized. The SDK then skips the rest of the pass.
+2. `BeginPresent` draws the next frame of the game, or the last one again when there is no new frame, into the next image of the swap chain. Return false when there is nothing to draw to, such as when the window is minimized. The SDK then skips the rest of the pass.
 3. `RenderOverlays` draws the overlays of the SDK on top of the frame. The draw data comes from ImGui and is valid only during the call.
 4. `EndPresent` shows the image.
 
-The loop runs even when no game is running, so the overlays remain visible. The SDK applies `gpu.frame_limit` between passes. Your module applies the other display settings that it supports, such as `gpu.vsync`.
+The loop runs even when no game is running, so the overlays remain visible. The SDK applies `gpu.frame_limit` between passes. If your module slows the game down to this limit, set `frame_limit_applied` in the result of `WaitForFrame`, and the SDK presents the frame without another wait. Your module applies the other display settings that it supports, such as `gpu.vsync`.
 
 ### Game Launch and End
 

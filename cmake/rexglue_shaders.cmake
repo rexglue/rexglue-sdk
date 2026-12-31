@@ -4,7 +4,7 @@
 #   cmake -DSOURCE=<shader> -DHEADER=<header> -DDEPFILE=<depfile> -P rexglue_shaders.cmake
 
 if (DEFINED CMAKE_SCRIPT_MODE_FILE)
-  cmake_minimum_required(VERSION 3.25)
+  cmake_minimum_required(VERSION 3.30)
   set(PENDING "${SOURCE}")
   set(FILES "")
   while (PENDING)
@@ -72,9 +72,10 @@ function (_rexglue_find_fxc out_var)
   )
 endfunction ()
 
-# Adds the command that builds src/gpu/shader_compiler and sets <out_var> to the program. It is a
-# project of its own that is built once, in Release, for the build machine. Cross builds can run it,
-# and a change of the configuration does not compile the shaders again.
+# Adds the target rexglue-shader-compiler, which builds src/gpu/shader_compiler, on the first call
+# and sets <out_var> to the program. It is a project of its own that is built once, in Release, for
+# the build machine. Cross builds can run it, and a change of the configuration does not compile the
+# shaders again.
 function (_rexglue_add_shader_compiler out_var)
   set(source_dir "${REXGLUE_ROOT}/src/gpu/shader_compiler")
   set(glslang_dir "${REXGLUE_ROOT}/thirdparty/glslang")
@@ -82,6 +83,13 @@ function (_rexglue_add_shader_compiler out_var)
   set(compiler "${build_dir}/bin/shader_compiler")
   if (CMAKE_HOST_WIN32)
     string(APPEND compiler ".exe")
+  endif ()
+  set(${out_var}
+      "${compiler}"
+      PARENT_SCOPE
+  )
+  if (TARGET rexglue-shader-compiler)
+    return()
   endif ()
 
   set(generator "${CMAKE_GENERATOR}")
@@ -123,10 +131,12 @@ function (_rexglue_add_shader_compiler out_var)
     COMMENT "Building the shader compiler"
     VERBATIM
   )
-  set(${out_var}
-      "${compiler}"
-      PARENT_SCOPE
+  add_custom_target(
+    rexglue-shader-compiler
+    DEPENDS "${compiler}"
+    COMMENT "Shader compiler"
   )
+  set_target_properties(rexglue-shader-compiler PROPERTIES FOLDER "sdk/utility")
 endfunction ()
 
 # rexglue_add_shaders(<name> FORMAT <DXBC|SPIRV> SHADERS <folder>/<file>.<stage>=<array>...)
@@ -209,6 +219,9 @@ function (rexglue_add_shaders name)
     DEPENDS ${headers}
   )
   set_target_properties(${name}-headers PROPERTIES FOLDER "sdk/utility")
+  if (ARG_FORMAT STREQUAL "SPIRV")
+    add_dependencies(${name}-headers rexglue-shader-compiler)
+  endif ()
   add_library(${name} INTERFACE)
   target_include_directories(${name} INTERFACE "${include_dir}")
   add_dependencies(${name} ${name}-headers)

@@ -9,7 +9,7 @@ The SDK includes a CMake package that connects a project to code generation, com
 This is the `CMakeLists.txt` of a project named `foobar`:
 
 ```cmake
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.30)
 project(foobar LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
@@ -54,7 +54,7 @@ rexglue_setup_target(
 target_link_libraries(foobar PRIVATE foobar_common)
 ```
 
-The first build runs `rexglue codegen`, which generates the C++ code and the list of generated files. CMake then configures the project again and compiles the code. Later builds run codegen only when one of its inputs changes.
+The first build runs `rexglue codegen`, which generates the C++ code and the list of generated files. CMake then configures the project again and compiles the code. Later builds run codegen only when one of its inputs or the SDK version changes.
 
 A project links one SDK target, `rex::sdk`, which includes all SDK libraries. The project functions link it for you.
 
@@ -90,6 +90,8 @@ cmake --preset linux-amd64 -DCMAKE_PREFIX_PATH=/path/to/rexglue-sdk/out/install/
 ```
 
 As an alternative, set `rexglue_DIR` to the `lib/cmake/rexglue` folder of the install.
+
+Install the SDK in the configuration that your project uses. A Release or MinSizeRel project uses a RelWithDebInfo SDK when the install has no Release libraries, and a RelWithDebInfo project uses a Release SDK in the same way.
 
 The version in `find_package` is the oldest SDK that the project accepts. CMake accepts a newer version only if it has the same major version.
 
@@ -142,6 +144,12 @@ rexglue_setup_target(
 ```
 
 To install the files with your program, get their paths from [`rexglue_get_runtime_files`](#rexglue_get_runtime_files).
+
+### Direct3D 12 Runtime
+
+On Windows, a program whose [module list](#module-list) contains `rex::gpu-xenos-d3d12` or `rex::gpu-xd3d` gets the file `D3D12Core.dll` in a folder named `D3D12` next to the other runtime files. This is the Direct3D 12 Agility SDK, which gives the program the same Direct3D 12 version on every PC. Release the folder with your program.
+
+To leave out the folder, pass `NO_AGILITY_SDK`. With `NO_COPY`, the program expects the folder, and you copy the file yourself.
 
 ### Library Folder
 
@@ -239,10 +247,10 @@ After the call, your `CMakeLists.txt` can read these variables:
 
 ### `rexglue_setup_host_library`
 
-Prepares a library that contains your own code. The library can then include SDK headers and generated headers.
+Prepares a library that contains your own code, or a module that `rexglue_add_module` added. The library or module can then include SDK headers and generated headers, and it builds after codegen.
 
 ```
-rexglue_setup_host_library(<library>)
+rexglue_setup_host_library(<target>)
 ```
 
 ### `rexglue_setup_target`
@@ -252,6 +260,7 @@ Turns an executable into the program of the project. It adds the recompiled code
 ```
 rexglue_setup_target(<target>
   [NO_COPY]
+  [NO_AGILITY_SDK]
   [LIBRARY_FOLDER <name>]
   [EXCLUDE <name>...]
   REQUIRED_MODULES <module>...
@@ -265,6 +274,7 @@ rexglue_setup_target(<target>
 | `EXCLUDE` | The names of SDK libraries that are not copied, or `SDL3`. |
 | `LIBRARY_FOLDER` | The name of a folder beside the executable that receives the runtime files. See [Library Folder](#library-folder). |
 | `NO_COPY` | Copies no runtime files. You cannot combine it with `EXCLUDE` or `LIBRARY_FOLDER`. |
+| `NO_AGILITY_SDK` | Uses the Direct3D 12 version of Windows instead of the copy in the SDK. See [Direct3D 12 Runtime](#direct3d-12-runtime). |
 | `REQUIRED_MODULES` | Required. The modules that start with the program. See [Module List](#module-list). |
 | `SUPPORTED_DRIVERS` | The modules that a setting selects. |
 | `ON_DEMAND_MODULES` | The modules that start only by name. |
@@ -323,7 +333,7 @@ install(FILES ${foobar_runtime_files} TYPE BIN)
 
 Call it after `rexglue_setup_target` or `rexglue_configure_target`. The list can contain generator expressions, so use it only in commands that accept them, such as `install(FILES)`.
 
-The list contains the SDK libraries, the modules, SDL, and the manifest of a [library folder](#library-folder) on Windows. It does not contain the `vulkan` folder on macOS, or the PDB files and other DLLs on Windows.
+The list contains the SDK libraries, the modules, SDL, and the manifest of a [library folder](#library-folder) on Windows. It does not contain the `vulkan` folder on macOS, or the `D3D12` folder, the PDB files and other DLLs on Windows. Install the `D3D12` folder with a separate `install(DIRECTORY)` rule.
 
 ## Android
 
@@ -362,6 +372,7 @@ Applies the SDK compile settings to an executable and copies the [runtime files]
 ```
 rexglue_configure_target(<target>
   [NO_COPY]
+  [NO_AGILITY_SDK]
   [LIBRARY_FOLDER <name>]
   [EXCLUDE <name>...]
   REQUIRED_MODULES <module>...
@@ -489,7 +500,7 @@ rexglue_add_codegen(<target> MANIFEST <file> OUTPUT_DIR <folder> WORKING_DIRECTO
 | `linux-amd64`, `linux-arm64` | Linux | debug, release, relwithdebinfo |
 | `mac-amd64`, `mac-arm64` | macOS | debug, release, relwithdebinfo |
 | `linux-amd64-tsan` | Linux | debug, with ThreadSanitizer |
-| `android-arm64` | Linux or macOS with the Android NDK | debug, release |
+| `android-arm64` | Linux or macOS with the Android NDK | debug, release, relwithdebinfo |
 
 The name of a build preset is the name of the configure preset and the configuration, such as `win-amd64-release`. The build preset of `linux-amd64-tsan` has no suffix. Every build preset has a test preset with the same name, except the Android presets.
 

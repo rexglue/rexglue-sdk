@@ -81,6 +81,12 @@ void SleepFor(std::chrono::duration<Rep, Period> duration) {
   SleepFor(std::chrono::duration_cast<std::chrono::microseconds>(duration));
 }
 
+/**
+ * Sleeps the calling thread until the time, to well below 1 ms. Returns immediately when the time
+ * has passed.
+ */
+REX_API void SleepUntil(std::chrono::steady_clock::time_point time);
+
 /** Returns the CPU time the calling thread has used. It is kernel plus user time. */
 REX_API std::chrono::milliseconds GetCurrentThreadCPUTime();
 

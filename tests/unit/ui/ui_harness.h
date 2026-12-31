@@ -60,6 +60,7 @@ struct FakeUIData {
   u32 min_height = 0;
   ui::AspectRatio ratio = ui::AspectRatio::kStretch;
   std::string title;
+  std::string opened_title;
   std::string clipboard;
   PointerMode pointer_mode = PointerMode::kFree;
   bool cursor_visible = true;
@@ -100,6 +101,7 @@ class FakeUIDriver : public Module, public rex::ui::IUIDriver {
     }
     g_ui.window_open = true;
     g_ui.title = config.title;
+    g_ui.opened_title = config.title;
     g_ui.fullscreen = config.fullscreen;
     g_ui.exclusive = config.fullscreen_exclusive;
     g_ui.monitor = config.monitor;
@@ -276,6 +278,7 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
   std::function<void(rex::ui::IUISystem&)> configure;
   std::function<void(rex::ui::IUISystem&)> body;
   std::function<void()> on_release;
+  std::function<std::string()> window_title;
 
   Result<void> Start() { return Init(CLIArgList::Parse(std::vector<std::string>{})); }
 
@@ -323,6 +326,10 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
       configure(GetUI());
     }
     return Ok();
+  }
+
+  std::string GetWindowTitle() override {
+    return window_title ? window_title() : ObjectApp::GetWindowTitle();
   }
 
   void OnShutdownEnd() override {

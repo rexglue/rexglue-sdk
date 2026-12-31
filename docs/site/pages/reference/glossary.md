@@ -358,6 +358,10 @@ Xbox Debug Monitor, the debug functions of Xbox 360 development kits. The module
 
 The data format in a XEX that contains the achievements, texts and icons of the game.
 
+### XD3D
+
+The Direct3D library of the Xbox 360, which is linked into each game that uses it. The [XD3D renderer](../devices/xd3d.md) replaces it.
+
 ### Xenos
 
 The GPU of the Xbox 360. The Xenos graphics modules run its commands on Direct3D 12 or Vulkan. See [Graphics](../devices/graphics.md).

@@ -17,6 +17,7 @@
 #include <rex/result.h>
 #include <rex/xenos/shader_cache.h>
 
+#include "shadergen/shader_binding_layout.h"
 #include "shadergen_build.h"
 
 namespace rexglue::cli {
@@ -74,11 +75,13 @@ struct ShaderCacheFiles {
  *
  * @param shaders The compiled shaders.
  * @param targets The targets the shaders were built for. A target that was not built gets no bytes.
+ * @param layout The layout the shaders were built for, which the source then holds, or null.
  * @return The source, the bytes of each file, the entries and the decoded sizes, or an error when
  *         the decoded objects of a target pass 4 GiB, when the smol-v encoding of a module does not
  *         decode to the module again, or when zstd fails.
  */
 [[nodiscard]] rex::Result<ShaderCacheFiles> RenderShaderCache(
-    const std::vector<CompiledShader>& shaders, const std::vector<ShaderTarget>& targets);
+    const std::vector<CompiledShader>& shaders, const std::vector<ShaderTarget>& targets,
+    const rex::xenos::ShaderBindingLayout* layout = nullptr);
 
 }  // namespace rexglue::cli

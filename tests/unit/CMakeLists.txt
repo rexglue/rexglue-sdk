@@ -5,7 +5,9 @@ file(
   RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
   CONFIGURE_DEPENDS "*_test.cpp"
 )
-list(FILTER _rex_unit_test_sources EXCLUDE REGEX "^(gpu/d3d12|kernel/cross_module)/")
+list(FILTER _rex_unit_test_sources EXCLUDE REGEX
+     "^((gpu/d3d12|kernel/cross_module)/|gpu/xd3d_renderer_test)"
+)
 list(
   APPEND
   _rex_unit_test_sources
@@ -189,8 +191,9 @@ target_compile_definitions(
 
 # Links the rexkernel library, as the cross modules do, and none of the kernel objects.
 add_executable(
-  cross_module_tests test_memory.cpp kernel/cross_module/cross_module_import_test.cpp
-                     kernel/cross_module/hook_override_test.cpp kernel/kernel_fixture.cpp
+  cross_module_tests
+  test_memory.cpp kernel/cross_module/cross_module_import_test.cpp
+  kernel/cross_module/hook_override_test.cpp kernel/kernel_fixture.cpp gpu/xd3d_renderer_test.cpp
 )
 target_include_directories(
   cross_module_tests PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/tests
@@ -198,13 +201,17 @@ target_include_directories(
 )
 target_link_libraries(
   cross_module_tests
-  PRIVATE rexcodegen
+  PRIVATE rexshadergen
+          smolv
+          rexcodegen
           rexkernel
           rexapp
           rexppc
           excrypt
           simde
           rexbase
+          rexgpu-xd3d
+          rex-vulkan-headers
           Catch2::Catch2WithMain
 )
 target_compile_definitions(
@@ -729,6 +736,11 @@ catch_discover_tests(
   TEST_PREFIX
   "unit."
   ADD_TAGS_AS_LABELS
+  EXTRA_ARGS
+  --benchmark-samples
+  1
+  --benchmark-warmup-time
+  0
   PROPERTIES
   TIMEOUT
   60

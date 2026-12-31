@@ -34,6 +34,12 @@ namespace detail {
 template <typename T>
 concept GuestScalar = std::is_arithmetic_v<T> && !std::is_same_v<T, bool>;
 
+/** A big endian number as the title stores it. */
+template <typename T>
+concept BigEndianGuestScalar = requires {
+  typename T::value_type;
+} && std::same_as<T, BE<typename T::value_type>> && GuestScalar<typename T::value_type>;
+
 }  // namespace detail
 
 /**
@@ -260,6 +266,22 @@ T TryGuestLoad(u32 address, T fallback) {
 }
 
 /**
+ * Writes a big endian value through the process runtime only when the title could write every byte.
+ *
+ * @tparam T The number to write.
+ * @param address The guest virtual address, any alignment.
+ * @param value The value in native byte order.
+ * @return True when the value was written, false when no title is loaded or the title could not
+ * write the address.
+ */
+template <typename T>
+  requires(GuestScalar<T>)
+bool TryGuestStore(u32 address, T value) {
+  const std::optional<MemoryView> view = GetProcessView();
+  return view && view->TryStore<T>(address, value);
+}
+
+/**
  * Resolves a guest address that a derived global provides through GetAddress. The derived global
  * is the template argument.
  *
@@ -316,9 +338,47 @@ struct GuestGlobalAccess {
     return view.TryTranslateVirtual<T*>(Derived::GetAddress());
   }
 
+  /**
+   * Reads the big endian number of the global only when the title could read every byte, through
+   * the memory GetHost uses.
+   *
+   * @param fallback The value to return when nothing could be read.
+   * @return The value in native byte order, the fallback when the calling thread has no guest state
+   * and no title is loaded, or when the title could not read the value.
+   */
+  template <BigEndianGuestScalar Value = T>
+  Value::value_type TryLoad(Value::value_type fallback) const {
+    const std::optional<MemoryView> view = GetCallingView();
+    return view
+               ? view->TryLoad<typename Value::value_type>(Derived::GetAddress()).value_or(fallback)
+               : fallback;
+  }
+
+  /**
+   * Writes the big endian number of the global only when the title could write every byte, through
+   * the memory GetHost uses.
+   *
+   * @param value The value in native byte order.
+   * @return True when the value was written.
+   */
+  template <BigEndianGuestScalar Value = T>
+  bool TryStore(Value::value_type value) const {
+    const std::optional<MemoryView> view = GetCallingView();
+    return view && view->TryStore<typename Value::value_type>(Derived::GetAddress(), value);
+  }
+
   T* operator->() const { return GetHost(); }
 
   T& operator*() const { return *GetHost(); }
+
+ private:
+  static std::optional<MemoryView> GetCallingView() {
+    auto* thread_state = rex::kernel::ThreadState::Get();
+    if (thread_state != nullptr && thread_state->GetAddressSpace() != nullptr) {
+      return MemoryView(*thread_state->GetAddressSpace());
+    }
+    return GetProcessView();
+  }
 };
 
 }  // namespace detail
@@ -536,3 +596,19 @@ using GuestGlobalType = detail::GuestGlobalSelect<T, Address>::Type;
  */
 #define REX_GUEST_LOAD(type, address, fallback) \
   ::rex::kernel::detail::TryGuestLoad<type>(address, fallback)
+
+/**
+ * Writes a big endian value through the process runtime from any thread, as MemoryView::TryStore
+ * does.
+ *
+ * @param type The type of the number, such as u32.
+ * @param address The guest virtual address, any alignment.
+ * @param value The value in native byte order.
+ * @return True when the value was written.
+ *
+ * @code
+ * bool written = REX_GUEST_STORE(u32, address, 100);
+ * @endcode
+ */
+#define REX_GUEST_STORE(type, address, value) \
+  ::rex::kernel::detail::TryGuestStore<type>(address, value)

@@ -143,6 +143,7 @@ set(REXKERNEL_SOURCES
     xboxkrnl/loaded_command_line.cpp
     xboxkrnl/xboxkrnl_audio.cpp
     xboxkrnl/xboxkrnl_audio_xma.cpp
+    shim/xd3d.cpp
     shim/heap.cpp
     shim/file.cpp
     shim/math.cpp

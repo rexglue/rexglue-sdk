@@ -48,6 +48,8 @@ struct Emitted {
   std::string text;
   std::string error;
   u32 vertex_buffer_inputs = 0;
+  u32 fetch_constant_textures = 0;
+  u32 cube_textures = 0;
 };
 
 inline Emitted EmitWith(const Program& program, Fixture fixture, const ShaderBindingLayout& layout,
@@ -62,6 +64,8 @@ inline Emitted EmitWith(const Program& program, Fixture fixture, const ShaderBin
   if (result) {
     emitted.text = result->text;
     emitted.vertex_buffer_inputs = result->vertex_buffer_inputs;
+    emitted.fetch_constant_textures = result->fetch_constant_textures;
+    emitted.cube_textures = result->cube_textures;
   } else {
     emitted.error = result.error().message;
   }

@@ -1,4 +1,4 @@
-#include "gpu/xenos/index_conversion.h"
+#include "xenos/index_conversion.h"
 
 namespace rex::gpu {
 

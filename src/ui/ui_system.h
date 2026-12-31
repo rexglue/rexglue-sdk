@@ -12,6 +12,7 @@
 
 #include <chrono>
 #include <memory>
+#include <string>
 
 #include <rex/ui/ui_system.h>
 #include <rex/ui/ui_system_impl.h>
@@ -124,6 +125,9 @@ class UISystem final : public rex::ui::IUISystem, public IUISystemImpl, public I
    * @param headless True when the UI has no display.
    */
   void SetHeadless(bool headless);
+
+  /** Sets the title of the window while ui.window_title is empty. Call it before Start. */
+  void SetDefaultWindowTitle(std::string title);
 
   bool RunFrame(u32 timeout_ms) override;
 

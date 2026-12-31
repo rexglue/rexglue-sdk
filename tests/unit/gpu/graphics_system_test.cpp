@@ -11,6 +11,7 @@
 #include "rex_test.h"
 #include "object_app.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -29,10 +30,12 @@
 #include <imgui.h>
 
 #include <rex/cli.h>
+#include <rex/exit_code.h>
 #include <rex/gpu/graphics_driver.h>
 #include <rex/gpu/graphics_system_impl.h>
 #include <rex/gpu/xenos_graphics_driver.h>
 #include <rex/gpu/graphics_system.h>
+#include <rex/kernel/xd3d.h>
 #include <rex/logging/logger.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/mmio.h>
@@ -66,6 +69,7 @@ using namespace std::chrono_literals;
 
 struct FakeData {
   std::atomic<bool> every_wait_is_new_frame{true};
+  std::atomic<bool> frame_limit_applied{false};
   std::atomic<rex::u32> new_frames{0};
   std::atomic<rex::u32> presents{0};
   std::atomic<rex::u32> plain_presents{0};
@@ -73,6 +77,7 @@ struct FakeData {
   std::atomic<rex::u32> write_back_calls{0};
   std::atomic<rex::u32> last_write_index{0};
   std::atomic<rex::u32> last_write_value{0};
+  std::atomic<bool> device_lost{false};
   std::mutex mutex;
   std::vector<std::string> events;
 
@@ -92,6 +97,7 @@ struct FakeData {
       events.clear();
     }
     every_wait_is_new_frame = true;
+    frame_limit_applied = false;
     new_frames = 0;
     presents = 0;
     plain_presents = 0;
@@ -99,6 +105,7 @@ struct FakeData {
     write_back_calls = 0;
     last_write_index = 0;
     last_write_value = 0;
+    device_lost = false;
   }
 };
 
@@ -145,7 +152,7 @@ class FakeDriver final : public rex::Module, public rex::gpu::IXenosGraphicsDriv
     if (fresh) {
       ++g_fake.new_frames;
     }
-    return {fresh};
+    return {.new_frame = fresh, .frame_limit_applied = g_fake.frame_limit_applied.load()};
   }
   void ResizeSurface(rex::u32 width, rex::u32 height) override {
     g_fake.Log("resize " + std::to_string(width) + " " + std::to_string(height));
@@ -159,6 +166,7 @@ class FakeDriver final : public rex::Module, public rex::gpu::IXenosGraphicsDriv
     return true;
   }
   void RenderOverlays(ImDrawData&) override { g_fake.Log("overlays"); }
+  bool IsDeviceLost() const override { return g_fake.device_lost.load(); }
   void EndPresent() override {
     g_fake.Log("end");
     ++g_fake.presents;
@@ -214,6 +222,8 @@ class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
 
   bool Pump() { return RunFrame(); }
 
+  int device_losses = 0;
+
   rex::Result<rex::codegen::ToolRuntime> OpenTitle() { return Open(folder_.path); }
 
   rex::gpu::IGraphicsSystemImpl* GetGraphicsControl() {
@@ -237,6 +247,11 @@ class GraphicsApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
       list.push_back({.name = rex::ModuleName("rexui-fake")});
     }
     return list;
+  }
+
+  void OnGraphicsDeviceLost() override {
+    ++device_losses;
+    ToolApp::OnGraphicsDeviceLost();
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
@@ -358,13 +373,40 @@ REX_TEST_CASE("a new native window reaches the driver before the next begin", "[
     if (events[i].starts_with("surface")) {
       surfaces.push_back(events[i]);
       if (events[i] != "surface 1234" && i + 1 < events.size()) {
-        CHECK(events[i + 1] == "begin");
+        CHECK((events[i + 1] == "begin" || events[i + 1].starts_with("resize")));
       }
     }
   }
   CHECK(surfaces ==
         std::vector<std::string>{"surface 1234", "surface 0", "surface 5678", "surface 0"});
   CHECK(events.back() == "surface 0");
+}
+
+REX_TEST_CASE("the driver gets no window area while the window is minimized", "[gpu]") {
+  GraphicsApp app("rexgpu-fake", true);
+  REQUIRE(app.StartApp());
+  const auto has_event = [](std::string_view wanted) {
+    const std::vector<std::string> events = g_fake.Events();
+    return std::ranges::find(events, wanted) != events.end();
+  };
+  const auto deliver = [&app](rex::ui::UIEvent::Type type) {
+    rex::test_ui::Deliver([type](rex::ui::IUIEventListener& listener) {
+      listener.OnUIEvent(rex::ui::UIEvent(type));
+    });
+    app.Pump();
+  };
+  deliver(rex::ui::UIEvent::Type::kMinimized);
+  REQUIRE(WaitFor([&] { return has_event("resize 0 0"); }));
+
+  rex::test_ui::DeliverResize(800, 600);
+  app.Pump();
+  const rex::u32 presents = g_fake.presents.load();
+  REQUIRE(WaitFor([presents] { return g_fake.presents.load() >= presents + 2; }));
+  CHECK_FALSE(has_event("resize 800 600"));
+
+  deliver(rex::ui::UIEvent::Type::kRestored);
+  CHECK(WaitFor([&] { return has_event("resize 800 600"); }));
+  app.Shutdown();
 }
 
 REX_TEST_CASE("frame limit paces presents", "[gpu]") {
@@ -382,6 +424,14 @@ REX_TEST_CASE("frame limit paces presents", "[gpu]") {
   CHECK(presented <= seconds * 50.0 + 2.0);
 }
 
+REX_TEST_CASE("the frame limit does not delay the presents after the driver applies it", "[gpu]") {
+  GraphicsApp app("rexgpu-fake", false, "1");
+  g_fake.frame_limit_applied = true;
+  REQUIRE(app.StartApp());
+  CHECK(WaitFor([] { return g_fake.presents.load() >= 20; }));
+  app.Shutdown();
+}
+
 REX_TEST_CASE("API serves the graphics system only while the app runs", "[gpu]") {
   GraphicsApp app("rexgpu-fake");
   CHECK(REX_INTERFACE(rex::gpu::IGraphicsSystem) == nullptr);
@@ -389,6 +439,18 @@ REX_TEST_CASE("API serves the graphics system only while the app runs", "[gpu]")
   CHECK(REX_INTERFACE(rex::gpu::IGraphicsSystem) == &app.GetGraphics());
   app.Shutdown();
   CHECK(REX_INTERFACE(rex::gpu::IGraphicsSystem) == nullptr);
+}
+
+REX_TEST_CASE("a lost graphics device ends the program with a failure", "[gpu]") {
+  GraphicsApp app("rexgpu-fake");
+  REQUIRE(app.StartApp());
+  CHECK(app.Pump());
+  CHECK(app.device_losses == 0);
+  g_fake.device_lost = true;
+  CHECK_FALSE(app.Pump());
+  CHECK_FALSE(app.Pump());
+  CHECK(app.device_losses == 1);
+  CHECK(app.Shutdown() == static_cast<int>(rex::ExitCode::kFailure));
 }
 
 REX_TEST_CASE("frame stats count new frames", "[gpu]") {
@@ -793,6 +855,21 @@ class DetachOrderDriver final : public rex::gpu::IGraphicsDriver {
   std::atomic<bool> detaching_{false};
 };
 
+class XD3DDriver final : public rex::gpu::IGraphicsDriver {
+ public:
+  rex::kernel::xd3d::DeviceBase* GetXD3DDevice() override { return &device; }
+  rex::gpu::FrameStatus WaitForFrame(rex::u32) override {
+    std::this_thread::sleep_for(1ms);
+    return {};
+  }
+  void ResizeSurface(rex::u32, rex::u32) override {}
+  bool BeginPresent() override { return false; }
+  void EndPresent() override {}
+  void RenderOverlays(ImDrawData&) override {}
+
+  rex::kernel::xd3d::DeviceBase device;
+};
+
 }  // namespace
 
 REX_TEST_CASE("a graphics driver is exchanged under a loaded title", "[gpu]") {
@@ -902,6 +979,78 @@ REX_TEST_CASE("the vblank thread runs a guest function until the driver detaches
   CHECK(driver.failed.load() == 0);
   CHECK(driver.accepted.load() == 0);
   graphics.DetachTitle();
+}
+
+REX_TEST_CASE("the guest vblank rate follows the title and gpu.vblank_rate, not gpu.vsync",
+              "[gpu]") {
+  rex::test::ReleaseTestMemory();
+  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+  DetachOrderDriver driver;
+  rex::gpu::GraphicsSystem graphics;
+  REQUIRE(graphics.GetSettings().vsync.Set(false));
+  const rex::TitleInfo one_hertz{.video_mode = {.refresh_rate = 1.0f}};
+  REQUIRE(graphics.AttachDriver(driver));
+
+  REQUIRE(graphics.AttachTitle(one_hertz, title, title, title));
+  std::this_thread::sleep_for(300ms);
+  CHECK(driver.vblanks.load() == 0);
+  graphics.SetRefreshRate(1000);
+  REQUIRE(WaitFor([&] { return driver.vblanks.load() >= 20; }));
+  graphics.DetachTitle();
+
+  REQUIRE(graphics.AttachTitle(one_hertz, title, title, title));
+  const rex::u32 before = driver.vblanks.load();
+  std::this_thread::sleep_for(300ms);
+  CHECK(driver.vblanks.load() == before);
+  graphics.SetRefreshRate(1);
+  REQUIRE(graphics.GetSettings().vblank_rate.Set(1000.0));
+  REQUIRE(WaitFor([&] { return driver.vblanks.load() >= before + 20; }));
+  graphics.DetachTitle();
+  graphics.DetachDriver();
+}
+
+REX_TEST_CASE("a driver with an XD3D device cannot be replaced while a title is loaded", "[gpu]") {
+  rex::test::ReleaseTestMemory();
+  rex::test::FakeTitleContext title(rex::test::GetTestMemory());
+  DetachOrderDriver plain;
+  XD3DDriver drawing;
+  rex::gpu::GraphicsSystem graphics;
+  CHECK(graphics.GetXD3DDevice() == nullptr);
+
+  REQUIRE(graphics.AttachDriver(plain));
+  REQUIRE(graphics.AttachTitle(rex::TitleInfo{}, title, title, title));
+  const auto to_device = graphics.AttachDriver(drawing);
+  REQUIRE_FALSE(to_device);
+  CHECK(to_device.error().message.find("cannot be added or replaced while a title is loaded") !=
+        std::string::npos);
+  CHECK(graphics.HasDriver());
+  CHECK(graphics.GetXD3DDevice() == nullptr);
+  graphics.DetachTitle();
+
+  REQUIRE(graphics.AttachDriver(drawing));
+  CHECK(graphics.GetXD3DDevice() == &drawing.device);
+  REQUIRE(graphics.AttachTitle(rex::TitleInfo{}, title, title, title));
+  CHECK_FALSE(graphics.AttachDriver(plain));
+  CHECK(graphics.GetXD3DDevice() == &drawing.device);
+  graphics.DetachDriver();
+  CHECK_FALSE(graphics.AttachDriver(plain));
+  graphics.DetachTitle();
+  REQUIRE(graphics.AttachDriver(plain));
+  graphics.DetachDriver();
+}
+
+REX_TEST_CASE("the device of the graphics driver is selected before the device of a module",
+              "[gpu]") {
+  XD3DDriver drawing;
+  rex::kernel::xd3d::DeviceBase module_device;
+  rex::gpu::GraphicsSystem graphics;
+  REQUIRE(graphics.AttachDriver(drawing));
+  rex::test::LoadedTitle loaded;
+  const std::array<rex::kernel::xd3d::DeviceBase*, 1> devices{&module_device};
+  REQUIRE(
+      StateOf(loaded.runtime)
+          .AttachSystems(&graphics, nullptr, nullptr, nullptr, nullptr, rex::VideoMode{}, devices));
+  CHECK(rex::kernel::xd3d::GetTitleDevice() == &drawing.device);
 }
 
 }  // namespace driver_exchange_tests

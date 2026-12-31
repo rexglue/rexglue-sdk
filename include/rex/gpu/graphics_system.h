@@ -37,17 +37,21 @@ class GraphicsSettings final : public SettingOwner {
               "none, it loads no graphics module",
               kRequiresRestart);
   REX_SETTING(bool, vsync, true, "Wait for vertical blank when presenting");
-  REX_SETTING(f64, frame_limit, 0.0, "Most presents per second, 0 for no limit",
+  REX_SETTING(f64, frame_limit, 0.0,
+              "Most frames per second, 0 for no limit. With the XD3D renderer, the title runs no "
+              "faster than this rate. With any other graphics module, only the presents are "
+              "limited. A value above 0 and below 1 counts as 1",
               Range{0.0, 1000.0});
   REX_SETTING(f64, vblank_rate, 0.0,
-              "Guest vblank rate in Hz, 0 for the refresh rate of the title's video mode. Ignored "
-              "when vsync is off",
+              "Guest vblank rate in Hz. When 0, it is the refresh rate that the title requests, or "
+              "else the refresh rate of the video mode",
               Range{0.0, 1000.0});
   REX_SETTING(i32, resolution_scale_x, 1, "Draw resolution scale X", Range{1, 8}, kRequiresRestart);
   REX_SETTING(i32, resolution_scale_y, 1, "Draw resolution scale Y", Range{1, 8}, kRequiresRestart);
-  REX_SETTING(i32, anisotropic_override, 3,
-              "Anisotropic filtering, -1 for the title's choice, 0 for off, 1 to 5 for 1x to 16x",
-              Range{-1, 5});
+  REX_SETTING(i32, anisotropy, 4,
+              "Anisotropic filtering level of textures, which is 2, 4, 8 or 16. With 1, textures "
+              "have no anisotropic filtering. With 0, the title chooses the level",
+              Allowed("0", "1", "2", "4", "8", "16"));
 };
 
 /** What a frame event carries. */
@@ -70,13 +74,21 @@ REX_DECLARE_INTERFACE(IFrameEvents, 1)
  * Vd calls and GPU register accesses to a Xenos driver. With no driver a project that presents
  * itself calls CountTitleFrame and UISystem::DrawOverlays from its own present.
  */
-REX_DECLARE_INTERFACE(IGraphicsSystem, 6)
+REX_DECLARE_INTERFACE(IGraphicsSystem, 7)
   virtual GraphicsSettings& GetSettings() = 0;
 
   virtual bool HasDriver() const = 0;
 
   /** Returns the module name of the selected driver, or none. */
   virtual std::string GetDriverName() const = 0;
+
+  /**
+   * Returns whether the graphics driver lost its host graphics device. Any thread while no driver
+   * attaches or detaches.
+   *
+   * @return True when the device of the attached driver is lost, false with no driver.
+   */
+  virtual bool IsDeviceLost() const = 0;
 
   /**
    * Counts one title frame, for a project that presents with its own renderer. Any thread.

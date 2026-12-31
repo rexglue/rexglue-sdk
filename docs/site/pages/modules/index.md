@@ -55,6 +55,7 @@ The modules `rexgpu`, `rexapu`, `rexhid` and `rexui` each load a host module, wh
 |---|---|---|
 | `rexgpu-xenos-d3d12` | `gpu.driver` | Direct3D 12, on Windows only |
 | `rexgpu-xenos-vulkan` | `gpu.driver` | Vulkan |
+| `rexgpu-xd3d` | `gpu.driver` | Direct3D 12 or Vulkan. This module is the [XD3D renderer](../devices/xd3d.md). |
 | `rexgpu-xenos-null` | `gpu.driver` | None, with no video output |
 | `rexapu-sdl3` | `apu.driver` | SDL3 |
 | `rexhid-sdl3` | `hid.drivers` | SDL3 |

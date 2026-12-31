@@ -34,8 +34,10 @@ inline constexpr const char* kShadersCMakeFileName = "shaders.cmake";
 struct ShaderBuildJob {
   std::filesystem::path input;
   std::filesystem::path output;
-  /** The layout file, or empty for the reference layout. */
+  /** The layout file, or empty for the default layout. */
   std::filesystem::path layout;
+  /** True when the program lists rexgpu-xd3d, which makes the XD3D layout the default. */
+  bool has_xd3d_driver = false;
   std::vector<std::filesystem::path> include_directories;
   std::vector<std::string> targets;
   /** True when the targets hold metal and the system cannot build it. */
@@ -105,12 +107,13 @@ struct ManifestShadersResult {
  * @param translator_revision The revision of the translator output. It is part of the stamp.
  * @param hooks The compiler version queries and the build.
  * @param force Builds even when the stamp matches.
+ * @param has_xd3d_driver True when the program lists rexgpu-xd3d. It is part of the stamp.
  * @return What the step did, or the error of the build, a version query or a target name.
  */
 [[nodiscard]] rex::Result<ManifestShadersResult> BuildManifestShaders(
     const rex::codegen::ShadersConfig& config, const std::filesystem::path& manifest_dir,
     const std::string& tool_version, rex::u32 cache_format, rex::u32 translator_revision,
-    const ShaderBuildHooks& hooks, bool force);
+    const ShaderBuildHooks& hooks, bool force, bool has_xd3d_driver = false);
 
 /**
  * Renders `shaders.cmake`, which sets `REXGLUE_SHADER_CACHE_SOURCE` to the cache file and the list

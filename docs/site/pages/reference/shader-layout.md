@@ -4,7 +4,7 @@ A shader reads constants, vertices and textures that your renderer provides. The
 
 This page is the reference for a project that has its own renderer. See [Shaders](../shaders/index.md) for the steps to translate shaders and load them.
 
-Without a layout file, `shadergen` uses the reference layout. It puts the inputs in these places:
+Without a layout file, `shadergen` uses the reference layout. A program with the [XD3D renderer](../devices/xd3d.md) uses the layout of this renderer instead. See the key [`base`](#keys). The reference layout puts the inputs in these places:
 
 | Input | Direct3D 12 | Vulkan | Metal | Details |
 |---|---|---|---|---|
@@ -37,6 +37,7 @@ These keys are at the top level of the file:
 
 | Key | Default | Meaning |
 |---|---|---|
+| `base` | `reference` | The layout that supplies the defaults of all other keys, which is `reference` or `xd3d`. The project build uses `xd3d` when the [module list](cmake.md#module-list) contains the [XD3D renderer](../devices/xd3d.md), and `reference` is then an error. The defaults on this page are those of `reference`. |
 | `header` | `rexglue_shader.hlsli` | The HLSL header that the translated shaders include. The default is the reference header of the SDK. See [Shader Header](#names-the-header-provides) to use your own. |
 | `trim_output` | `true` | Removes registers, components, constants and temporaries that nothing reads. The results are the same. Set it to `false` to see every instruction of the original shader in the HLSL. |
 | `bool_macro` | `BOOL_BIT` | The macro that tests a bool constant by its index. Indexes 0 to 127 are the bools of the vertex shader, and 128 to 255 the bools of the pixel shader. |
@@ -50,6 +51,7 @@ These keys are at the top level of the file:
 | `shared_cbuffer_register` | `b2, space4` | The register and space of that constant buffer on Direct3D 12. |
 | `descriptor_table_bytes` | `64` | The size in bytes of one table of texture or sampler indexes in the [shared constants](#shared-constants). It is a multiple of 16 and at least 16. Each texture slot takes 4 bytes, so the default holds 16 slots. |
 | `texture_class_limit` | `4` | The highest number of [texture classes](#texture-classes) that one texture slot of one shader uses. |
+| `vertex_formats` | `[]` | The vertex formats that `rexDecodeVertexInput` converts. An empty list converts every format. See [Vertex Formats of the XD3D Layout](#vertex-formats-of-the-xd3d-layout). |
 
 The keys `vertex_profile` and `pixel_profile` are in [Compiler Arguments](#compile). The `[metal]` table is in [Metal](#metal).
 
@@ -211,7 +213,9 @@ offset = 288
 | `offset` | required | The offset in bytes from the start of the block. |
 | `count` | a single value | The number of rows of an array, each 16 bytes. |
 
-Your entries replace the whole reference table. Include every value that your shaders need:
+With `base = "xd3d"`, your entries are added to the values of that layout, which the [XD3D renderer](../devices/xd3d.md) fills. Use a new name and an offset of 2520 or higher. Your renderer class fills the added values in `DrawManager::FillSharedConstants`. [Common Changes](../devices/xd3d.md#common-changes) shows how to change them while the game runs.
+
+With `base = "reference"`, your entries replace the whole reference table. Include every value that your shaders need:
 
 | Value | Shaders that need it |
 |---|---|
@@ -229,7 +233,7 @@ Your entries replace the whole reference table. Include every value that your sh
 
 The following mistakes in the table are errors, and the message names the entry:
 
-- A name that is not an HLSL identifier, or that two entries share
+- A name that is not an HLSL identifier, that two entries share, or that `base = "xd3d"` contains
 - A type that differs from the reference table for a name in that table
 - An offset that is not a multiple of 4, or not a multiple of 16 for an array
 - A single value that crosses a 16 byte row
@@ -284,11 +288,11 @@ location = 7
 | `swizzle` | `xyzw` | Four characters from `x`, `y`, `z`, `w`, `0` and `1` that select the value of each component. It applies to a fetch that takes its format from this table. |
 | `endian` | `8in32` | The byte order of the element, `8in32` or `8in16`. |
 | `location` | `0` | The Vulkan location and the Metal attribute index of the attribute, and the row of the element in `g_VertexElements`. Each entry needs its own location. |
-| `wrapper` | empty | An expression that changes the converted element before the shader reads it. `{value}` stands for the element as a `float4`, and `{index}` for the usage index. The result is a `float4`. |
+| `wrapper` | empty | An expression that changes the converted element before the shader reads it. `{value}` stands for the converted element as a `float4`, `{input}` for the element before the conversion and `{index}` for the usage index. The result is a `float4`. |
 
 The usages are `Position`, `PositionT`, `BlendWeight`, `BlendIndices`, `Normal`, `Tangent`, `Binormal`, `TexCoord`, `Color`, `PointSize`, `TessFactor`, `Fog`, `Depth` and `Sample`.
 
-Your entries replace the whole reference table. `shadergen` refuses a shader that fetches an element missing from the table. The reference table gives every element the format `32_32_32_32_FLOAT` and these locations:
+With `base = "reference"`, your entries replace the whole reference table. See [Vertex Inputs of the XD3D Layout](#vertex-inputs-of-the-xd3d-layout) for the other base. `shadergen` refuses a shader that fetches an element missing from the table. The reference table gives every element the format `32_32_32_32_FLOAT` and these locations:
 
 | Element | Location |
 |---|---|
@@ -308,6 +312,47 @@ The following mistakes in an entry are errors:
 - A floating point format with `signed` or `integer`
 - The endian `8in16` for a format whose components do not have 16 bits
 - A swizzle that selects a component missing from the format. The check follows the exchange of components for [`8in16`](#byte-order).
+
+### Vertex Inputs of the XD3D Layout
+
+The layout with `base = "xd3d"` has these elements:
+
+| Element | Location |
+|---|---|
+| `Position` 0 | 0 |
+| `BlendWeight` 0 | 1 |
+| `BlendIndices` 0 | 2 |
+| `Normal` 0 | 3 |
+| `Tangent` 0 | 4 |
+| `TexCoord` 0 to 7 | 5 to 12 |
+| `Color` 0 and 1 | 13 and 14 |
+| `Binormal` 0 | 15 |
+
+If your game uses another element, put it at the location of an element that the game does not use. The entry replaces that element, and all other elements stay:
+
+```toml
+base = "xd3d"
+
+[[vertex_input]]
+usage = "Position"
+index = 1
+location = 12
+```
+
+These entries have only the keys `usage`, `index` and `location`. The renderer takes the format of each element from the vertex declaration of the game.
+
+### Vertex Formats of the XD3D Layout
+
+By default, each vertex shader of the XD3D layout contains the conversion of every vertex format. If you know the formats that your game declares, list them in `vertex_formats`. The shaders are then smaller, and the graphics driver compiles them in less time:
+
+```toml
+base = "xd3d"
+vertex_formats = ["8_8_8_8", "16_16_16_16", "32_32_FLOAT", "32_32_32_FLOAT"]
+```
+
+The names are the same as for the `format` key of a `[[vertex_input]]` entry.
+
+The renderer logs an error with the name of the format when the game declares a format that is missing from the list. The shaders then read `(0, 0, 0, 1)` for that element. Add the format to the list and build the shaders again.
 
 ### Vertex Attributes {#host-attributes}
 
@@ -609,6 +654,8 @@ Do not lower the optimization level with `-Os` or `-Oz` either. In a test on an 
 ## Metal
 
 The `metal` target of [`shadergen build`](cli.md#shadergen-build) compiles each translated shader to a Metal library. Apple's Metal compiler reads the same `.hlsl` file as DXC, as Metal Shading Language. The compiler defines `__METAL_VERSION__`, and the reference header and the translated shader contain the Metal form of their code under this macro. Neither DXC nor SPIR-V is part of this target.
+
+A layout with `base = "xd3d"` does not support the `metal` target. The build stops with an error.
 
 The `[metal]` table names the functions of a library and sets the buffer indexes of their inputs:
 
@@ -940,11 +987,96 @@ The reference header consists of these files:
 | `rexglue_shader_arithmetic.hlsli` | The constants, the alpha test and the arithmetic functions |
 | `rexglue_shader_texture.hlsli` | The descriptor heaps and texture functions of fast and fetch constant slots |
 | `rexglue_shader_exact_texture.hlsli` | The descriptor heaps and texture functions of exact slots |
-| `rexglue_shader.hlsli` | Includes of the other three files |
+| `rexglue_shader.hlsli` | Includes of the three files above |
+| `rexglue_shader_xd3d.hlsli` | The default header with `base = "xd3d"`. It includes `rexglue_shader.hlsli` and declares the comparison sampler `g_ComparisonSampler`. A [full screen shader](#full-screen-shaders) of an XD3D renderer uses only its own section of this file. A [replacement shader](#replacement-shaders) includes this file too. |
 
 With the default `header`, a shader includes only the files that it needs. To read the files, run `shadergen build` with `--emit-hlsl`, which writes them next to the translated shaders.
 
 Your own HLSL can call the texture functions. The texture index must be the same for every vertex or pixel of a draw.
+
+### Full Screen Shaders
+
+A pixel shader for `DrawManager::DrawFullscreenPass` of the [XD3D renderer](../devices/xd3d.md) includes `rexglue_shader_xd3d.hlsli` for its bindings. Define `REX_FULLSCREEN_CONSTANTS` as the name of your constants struct before the include:
+
+```hlsl
+struct FooConstants
+{
+    float4 tint;
+};
+#define REX_FULLSCREEN_CONSTANTS FooConstants
+#include "rexglue_shader_xd3d.hlsli"
+
+float4 main(float2 uv : TEXCOORD0, float4 position : SV_Position) : SV_Target0
+{
+    Texture2D<float4> source = g_Texture2DDescriptorHeap[g_FullscreenTextureIndexes.x];
+    return source.SampleLevel(g_SamplerDescriptorHeap[0], uv, 0.0) * g_FullscreenConstants.tint;
+}
+```
+
+The header provides these names:
+
+| Name | Contents |
+|---|---|
+| `g_FullscreenTextureIndexes` | The indexes of the four textures of the pass, a `uint4` |
+| `g_FullscreenConstants` | The constants of the pass, of the type of your struct |
+| `g_Texture2DDescriptorHeap`, `g_Texture3DDescriptorHeap`, `g_TextureCubeDescriptorHeap`, `g_Texture2DArrayDescriptorHeap` | The textures of each dimension |
+| `g_SamplerDescriptorHeap` | The samplers. Index 0 filters linearly and index 1 selects the nearest texel. Both clamp the coordinates to the edge. |
+| `g_ComparisonSampler` | The comparison sampler. It passes when the reference is less than the texel, filters linearly and clamps the coordinates to the edge. Use it only when `RenderDevice::HasComparisonSampler` returns true. |
+| `rexFullscreenVertex` | The entry point of a vertex shader that covers the target |
+
+Compile the pixel shader with DXC as DXIL for Direct3D 12 and as SPIR-V for Vulkan. The SPIR-V build needs the argument `-fvk-use-dx-layout`. The built-in vertex shader of a pass is DXBC on Direct3D 12, and Direct3D 12 cannot use it with a DXIL pixel shader. Compile `rexFullscreenVertex` as a second shader and set both in the `FullscreenPass`.
+
+The example was not compiled.
+
+### Replacement Shaders
+
+A replacement shader is a vertex or pixel shader that you write for draws of the game. `ShaderManager::ReplaceShader` and `ShaderManager::CreateHostShader` of the [XD3D renderer](../devices/xd3d.md) take its bytecode. Define `REX_REPLACEMENT_SHADER` before you include `rexglue_shader_xd3d.hlsli`:
+
+```hlsl
+#define REX_REPLACEMENT_SHADER
+#include "rexglue_shader_xd3d.hlsli"
+
+void main(float4 position : SV_Position, float4 uv : TEXCOORD0, out float4 oC0 : SV_Target0)
+{
+    Texture2D<float4> source = g_Texture2DDescriptorHeap[g_Texture2DIndexes(0)];
+    SamplerState state = g_SamplerDescriptorHeap[g_SamplerIndexes(0)];
+    oC0 = source.Sample(state, uv.xy) * g_PixelConstants(5);
+    rexAlphaTest(oC0.w);
+}
+```
+
+The shader can use the names of the header and the [shared constants](#shared-constants) of your layout. The define adds these names, which have the same syntax on Direct3D 12 and Vulkan:
+
+| Name | Contents |
+|---|---|
+| `g_VertexConstants(register)`, `g_PixelConstants(register)` | The [float constant](#constants-of-each-stage) of a register from 0 to 255, a `float4` |
+| `g_Texture2DIndexes(slot)` | The index in `g_Texture2DDescriptorHeap` of the texture in a slot from 0 to 25 |
+| `g_Texture3DIndexes(slot)` | The index in `g_Texture3DDescriptorHeap` for a 3D texture, or in `g_Texture2DArrayDescriptorHeap` for a stacked texture |
+| `g_TextureCubeIndexes(slot)` | The index in `g_TextureCubeDescriptorHeap` |
+| `g_SamplerIndexes(slot)` | The index in `g_SamplerDescriptorHeap` of the sampler of a slot |
+
+A pixel shader follows these rules:
+
+- Declare `SV_Position` first, followed by `TEXCOORD0` to `TEXCOORD15`, `COLOR0`, `COLOR1` and `FOG0`. Direct3D 12 matches them to the outputs of the vertex shader by their order. You can leave out the inputs after the last one that your shader reads.
+- Run the [alpha test](#alpha-test) as in the example if the game uses it for these draws. The renderer has no alpha test of its own. `rexAlphaTest` writes to an output with the name `oC0`.
+- For `ReplaceShader`, read each texture slot with the same [method](#accuracy-of-single-textures) as the shader of the game. In a fetch constant slot, call a `tfetch*FetchConstant` function in place of `Sample`.
+
+A vertex shader follows these rules:
+
+- Declare each input as a `uint4` with its [location](#vertex-inputs-of-the-xd3d-layout) for Vulkan and its semantic for Direct3D 12, such as `[[vk::location(5)]] uint4 uv : TEXCOORD0`. The semantic is the name of the element in capital letters.
+- Convert each input to a `float4` with `rexDecodeVertexInput(rexVertexInputType(location), input)`.
+- Write all outputs that a pixel shader of the game reads, in the order of the list above.
+- Write the point size as the last output, a struct with the member `[[vk::builtin("PointSize")]] float size : PSIZE`. Draws of points, of rectangles and with clip planes need it.
+- Apply the viewport scale and the half pixel offset last:
+
+    ```hlsl
+    oPos.xy = oPos.xy * g_PositionScale + g_PositionOffset * oPos.w;
+    oPos.xy += g_HalfPixelOffset * oPos.w;
+    ```
+
+Compile the shader with DXC as DXIL for Direct3D 12 and as SPIR-V for Vulkan. Both builds need the argument `-HV 2021`, and a vertex shader for Vulkan needs `-fvk-invert-y`.
+
+The examples were not compiled.
 
 ### Shader Header on Metal
 
@@ -1004,7 +1136,7 @@ Every shader can use these names of the arithmetic file:
 | Name | Purpose |
 |---|---|
 | `REX_FLT_MAX` | The largest finite float. |
-| `REX_OUT`, `REX_BRANCH`, `REX_NOINLINE`, `REX_LOOP`, `REX_TABLE` | Five of the [macros](#shader-header-on-metal) for code that both compilers read. The translated shaders and the texture files use them on every target. Each one that a header does not define gets its HLSL form, so a header for Direct3D 12 and Vulkan can omit them. A header for Metal must define them. |
+| `REX_OUT`, `REX_INOUT`, `REX_BRANCH`, `REX_NOINLINE`, `REX_LOOP`, `REX_TABLE` | Six of the [macros](#shader-header-on-metal) for code that both compilers read. The translated shaders and the texture files use them on every target. Each one that a header does not define gets its HLSL form, so a header for Direct3D 12 and Vulkan can omit them. A header for Metal must define them. |
 | `g_PushConstants` | On Vulkan and Metal, a struct with one 64 bit address for each push constant member. Declare it before you include `shared_constants.hlsli`. |
 | `shared_constants.hlsli` | The file with the [shared constants](#shared-constants). Include it in your header. |
 | `g_Booleans(word)` | One 32 bit word of the bool constants. |
@@ -1027,7 +1159,10 @@ The arithmetic functions take and return either floats or the bits of floats as 
 
 | Functions | Purpose |
 |---|---|
-| `rexRcp`, `rexRsq`, `rexLog`, `rexExp` | Limit an infinite result to the largest finite float of its sign. |
+| `rexMax`, `rexMin` | Return the larger or the smaller operand. |
+| `rexRcp`, `rexRsq`, `rexLog`, `rexExp` | Return the result of the host GPU, limited to finite floats. An infinity becomes the largest finite float of its sign, and a NaN the lowest finite float. |
+| `rexRcpc`, `rexRsqc` | Limit an infinite result to the largest finite float of its sign. |
+| `rexLogc` | Returns the lowest finite float for a result of negative infinity. |
 | `rexRcpf`, `rexRsqf` | Return 0 for an infinite result. |
 | `rexAddBits`, `rexMulBits`, `rexMadBits`, `rexFrcBits`, `rexDot2Bits`, `rexDot3Bits`, `rexDot4Bits` | Calculate as the console does, on the bits of floats. |
 | `rexFloat16DecodeBits` | Converts the bits of a 16 bit float to the bits of a 32 bit float as the console does. |
@@ -1090,11 +1225,11 @@ With `"exact"`, the results are those of the console:
 With `"fast"`, the shader uses the float operations of the host GPU. The results differ from the console in these cases:
 
 - The host GPU determines the rounding and the treatment of denormals.
-- In a vertex shader, the product of zero and an infinity or a NaN is a NaN. In a pixel shader, the compiler assumes that operands are finite, and the product can have another value.
-- `rcp`, `rsq`, `log` and `exp` limit an infinite result to the largest finite float of its sign. A shader that normalizes a zero vector gets a zero vector.
-- `max` and `min` return the other operand when one operand is a NaN.
+- When one operand of `max` or `min` is a NaN, the result is the other operand on Direct3D 12 and the second operand on Vulkan.
+- `rcp`, `rsq`, `log` and `exp` return the result of the host GPU. An infinite result becomes the largest finite float of its sign, and a NaN the lowest finite float. A shader that normalizes a zero vector gets a zero vector, as on the console.
+- The product of zero and an infinity or a NaN is a NaN. On the console it is zero.
 
-An infinity or a NaN in a constant, a vertex or a texture can spread through the products of a fast shader. Select `"exact"` for the stage of such a shader.
+An infinity or a NaN can come from a constant, a vertex, a texture or a sum or product that is too large for a float. In a fast shader it can spread through the other calculations and show as black or missing pixels. Select `"exact"` for the stage of such a shader.
 
 Two vertex shaders that calculate the position in the same steps give the same position, with either value. The depth test of a second pass over a surface needs this. The position can differ between shaders that read a texture for it.
 
@@ -1125,9 +1260,9 @@ The LOD (level of detail) of a texture fetch selects the mip level. It is the su
 | The LOD bias of the instruction | Every fetch |
 | The LOD bias of the fetch constant | Every fetch. For a fast slot, the [sampler](host-textures.md#samplers-of-fast-and-fetch-constant-slots) applies it. |
 
-The mip level limits of the fetch constant and the level count of the view then limit the LOD. For an [exact slot](#accuracy), the shader computes the LOD in the steps of the console. For the other slots, the host GPU computes the LOD of the gradients.
+The mip level limits of the fetch constant and the level count of the view then limit the LOD. For an [exact slot](#accuracy), the shader computes the LOD in the steps of the console. For the other slots, the host GPU computes the LOD of the gradients, except in a 2D fetch with a point or linear filter of its own, where the shader computes it.
 
-The filters and the anisotropy of an exact slot come from the instruction when it sets them, and from the fetch constant otherwise. For the other slots, they come from the sampler.
+The filters and the anisotropy of an exact slot come from the instruction when it sets them, and from the fetch constant otherwise. For the other slots, they come from the sampler, except for the [filters of an instruction that these slots accept](host-textures.md#samplers-of-fast-and-fetch-constant-slots).
 
 The gradients and registers follow these rules:
 
@@ -1169,7 +1304,7 @@ A change to the layout can make these shaders work:
 
 | Reason for the refusal | Solution |
 |---|---|
-| A fast or fetch constant slot has an instruction that sets a filter or the anisotropy. The mip filter base map and the `getWeights` instruction are accepted. | List the slot in [`[[exact_texture]]`](#accuracy). |
+| A fast or fetch constant slot has an instruction that sets a filter or the anisotropy. The mip filter base map, the same point or linear filter for magnification and minification of a 2D texture and the `getWeights` instruction are accepted. | List the slot in [`[[exact_texture]]`](#accuracy). |
 | A fast or fetch constant slot has a `getCompTexLOD` in a vertex shader or with `UseRegisterGradients`. | List the slot in `[[exact_texture]]`. |
 | A texture slot is past the end of the index tables, which is slot 16 and above by default. | Increase `descriptor_table_bytes`. |
 | `g_TextureFetchConstants`, `g_ExactTextureIndexes` or `g_VertexElements` is missing or has too few rows. | Add the entry or increase its `count` in the [shared constants](#shared-constants). |

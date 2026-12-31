@@ -88,6 +88,21 @@ REX_TEST_CASE("The HLSL include follows the push member and a table with no entr
   CHECK(Mentions(*empty, "#define REX_SHARED_CONSTANT_MEMBERS\n"));
 }
 
+REX_TEST_CASE("The HLSL include selects the vertex formats of the layout", "[rexglue][shadergen]") {
+  rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeXD3DLayout();
+  auto every = rexglue::cli::RenderSharedConstantsShader(layout);
+  REQUIRE(every);
+  CHECK_FALSE(Mentions(*every, "REX_VERTEX_FORMAT"));
+
+  layout.vertex_formats = {rex::xenos::VertexFormat::k_8_8_8_8,
+                           rex::xenos::VertexFormat::k_32_32_32_FLOAT};
+  auto text = rexglue::cli::RenderSharedConstantsShader(layout);
+  REQUIRE(text);
+  CHECK(Mentions(*text,
+                 "#define REX_VERTEX_FORMATS\n#define REX_VERTEX_FORMAT_6\n"
+                 "#define REX_VERTEX_FORMAT_57\n"));
+}
+
 REX_TEST_CASE("The C++ header of the reference layout places each value at its offset",
               "[rexglue][shadergen]") {
   auto text = rexglue::cli::RenderSharedConstantsHeader(rex::xenos::MakeReferenceLayout());

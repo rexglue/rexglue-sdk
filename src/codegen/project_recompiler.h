@@ -47,6 +47,12 @@ struct ProjectRecompilerOptions {
    */
   std::string sdk_version;
 
+  /**
+   * True when the program lists rexgpu-xd3d. The run then requires a `[shaders]` section, an
+   * address or 0 in [shim] for each function the renderer requires, and the offsets it reads.
+   */
+  bool has_xd3d_driver = false;
+
   ToolApp* tools = nullptr; /**< App that opens the tool runtime for the run. Required. */
 };
 

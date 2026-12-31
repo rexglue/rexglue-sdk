@@ -9,17 +9,13 @@
  *              See LICENSE file in the project root for full license text.
  *
  * @remarks     Exact mode follows the console rules and fast mode computes with the float
- *              operations of the host, with the zero rule, in each stage. Parts of this file
- *              derive from XenosRecomp (hedge-dev and contributors, 2025, MIT license).
+ *              operations of the host, in each stage. Parts of this file derive from
+ *              XenosRecomp (hedge-dev and contributors, 2025, MIT license).
  */
 
 #include <algorithm>
-#include <array>
-#include <bit>
-#include <cmath>
 #include <format>
 #include <iterator>
-#include <limits>
 #include <string_view>
 
 #include <rex/assert.h>
@@ -93,38 +89,6 @@ InstructionOperand WithoutModifiers(InstructionOperand operand) {
   return operand;
 }
 
-/** The forms of a product of the fast mode. Each gives the bits of rexMul for its operands. */
-enum class ProductForm : u8 { kSquare, kLiteralSecond, kLiteralFirst, kRule };
-
-ProductForm SelectProductForm(bool is_square, bool is_literal_first, bool is_literal_second) {
-  if (is_square) {
-    return ProductForm::kSquare;
-  }
-  if (is_literal_second) {
-    return ProductForm::kLiteralSecond;
-  }
-  return is_literal_first ? ProductForm::kLiteralFirst : ProductForm::kRule;
-}
-
-std::string MakeProduct(ProductForm form, const std::string& a, const std::string& b) {
-  switch (form) {
-    case ProductForm::kSquare:
-      return std::format("{} * {}", a, b);
-    case ProductForm::kLiteralSecond:
-      return std::format("rexMulK({}, {})", a, b);
-    case ProductForm::kLiteralFirst:
-      return std::format("rexMulK({}, {})", b, a);
-    default:
-      return std::format("rexMul({}, {})", a, b);
-  }
-}
-
-/** The operand expression with a swizzle after it. */
-std::string Swizzle(const std::string& operand, const std::string& components) {
-  const bool is_one_name = operand.find_first_of(" -()") == std::string::npos;
-  return (is_one_name ? operand : "(" + operand + ")") + "." + components;
-}
-
 std::string NegateBits(const std::string& bits) {
   return std::format("({} ^ 0x80000000u)", bits);
 }
@@ -141,63 +105,6 @@ std::string HLSLShaderTranslator::GetOperandComponentBits(const InstructionOpera
                                                           u32 index) {
   return WithBitModifiers(
       std::format("asuint({})", GetOperandComponent(WithoutModifiers(operand), index)), operand);
-}
-
-bool HLSLShaderTranslator::IsNormalLiteral(const InstructionOperand& operand, u32 component) {
-  if (operand.storage_source != InstructionStorageSource::kConstantFloat ||
-      operand.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
-    return false;
-  }
-  const u32 source = static_cast<u32>(operand.GetComponent(component));
-  f32 value = 0.0f;
-  return source < 4 && GetLiteralComponent(operand.storage_index, source, value) &&
-         std::fabs(value) >= std::numeric_limits<f32>::min() &&
-         RewriteLiteral(operand.storage_index, source, std::bit_cast<u32>(value)).empty();
-}
-
-void HLSLShaderTranslator::EmitFastProduct(std::string_view target, std::string_view type,
-                                           const InstructionOperand& a, const InstructionOperand& b,
-                                           u32 count, u32 used) {
-  const std::string first = GetOperand(a, count);
-  const std::string second = GetOperand(b, count);
-  const u32 identical = a.GetIdenticalComponents(b);
-  std::array<ProductForm, 4> forms = {};
-  for (u32 i = 0; i < count; ++i) {
-    forms[i] = SelectProductForm((identical & (1u << i)) != 0, IsNormalLiteral(a, i),
-                                 IsNormalLiteral(b, i));
-  }
-  // A component nothing reads takes the form of one that is read.
-  for (u32 i = 0; i < count; ++i) {
-    if (!(used & (1u << i)) && used) {
-      forms[i] = forms[std::countr_zero(used)];
-    }
-  }
-  const std::string declaration =
-      type.empty() ? std::string(target) : std::format("{} {}", type, target);
-  if (std::all_of(forms.begin(), forms.begin() + count,
-                  [&](ProductForm form) { return form == forms[0]; })) {
-    Line(std::format("{} = {};", declaration, MakeProduct(forms[0], first, second)));
-    return;
-  }
-  if (!type.empty()) {
-    Line(declaration + ";");
-  }
-  u32 written = 0;
-  for (u32 i = 0; i < count; ++i) {
-    if (written & (1u << i)) {
-      continue;
-    }
-    std::string components;
-    for (u32 k = i; k < count; ++k) {
-      if (forms[k] == forms[i]) {
-        components += "xyzw"[k];
-        written |= 1u << k;
-      }
-    }
-    Line(std::format(
-        "{}.{} = {};", target, components,
-        MakeProduct(forms[i], Swizzle(first, components), Swizzle(second, components))));
-  }
 }
 
 void HLSLShaderTranslator::AddKill(const char* condition, std::vector<std::string>& lines) {
@@ -589,17 +496,6 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
   const auto& operands = instr.vector_operands;
   const char* op = GetCompareOperator(instr.vector_opcode);
 
-  // The components of v that the result takes.
-  u32 used = 0;
-  const InstructionResult& result = instr.vector_and_constant_result;
-  const u32 live = layout_.trim_output ? GetLiveMask(result) : result.GetUsedWriteMask();
-  for (u32 i = 0; i < 4; ++i) {
-    if ((live & (1u << i)) && result.components[i] >= SwizzleSource::kX &&
-        result.components[i] <= SwizzleSource::kW) {
-      used |= 1u << static_cast<u32>(result.components[i]);
-    }
-  }
-
   Line(std::format("{} v;", float4_type));
   switch (instr.vector_opcode) {
     case ALUVectorOpcode::kAdd:
@@ -615,7 +511,7 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
         Line(std::format("v = asfloat(rexMulBits({}, {}));", GetOperandBits(operands[0], 4),
                          GetOperandBits(operands[1], 4)));
       } else {
-        EmitFastProduct("v", "", operands[0], operands[1], 4, used);
+        Line(std::format("v = {} * {};", GetOperand(operands[0], 4), GetOperand(operands[1], 4)));
       }
       break;
     case ALUVectorOpcode::kMax:
@@ -659,7 +555,8 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
         break;
       }
       const std::string c = GetOperand(operands[2], 4);
-      EmitFastProduct("m", "float4", operands[0], operands[1], 4, used);
+      Line(std::format("float4 m = {} * {};", GetOperand(operands[0], 4),
+                       GetOperand(operands[1], 4)));
       Line(std::format("v = m + {};", c));
       break;
     }
@@ -691,8 +588,8 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
       const std::string c = instr.vector_opcode == ALUVectorOpcode::kDp2Add
                                 ? GetOperand(operands[2], 1)
                                 : std::string();
-      EmitFastProduct("p", std::format("float{}", count), operands[0], operands[1], count,
-                      (1u << count) - 1);
+      Line(std::format("float{} p = {} * {};", count, GetOperand(operands[0], count),
+                       GetOperand(operands[1], count)));
       std::string sum = "p.x + p.y";
       if (count > 2) {
         sum += " + p.z";
@@ -778,7 +675,7 @@ void HLSLShaderTranslator::EmitVectorOperation(const ParsedALUInstruction& instr
       Line(std::format("float4 vb = {};", GetOperand(operands[1], 4)));
       Line(is_exact_
                ? "v = float4(1.0, asfloat(rexMulBits(asuint(va.y), asuint(vb.y))), va.z, vb.w);"
-               : "v = float4(1.0, rexMul(va.y, vb.y), va.z, vb.w);");
+               : "v = float4(1.0, va.y * vb.y, va.z, vb.w);");
       break;
     case ALUVectorOpcode::kMaxA:
       Line(std::format("float4 va = {};", GetOperand(operands[0], 4)));
@@ -811,11 +708,9 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
   const auto product = [](const std::string& a, const std::string& b) {
     return std::format("asfloat(rexMulBits({}, {}))", a, b);
   };
-  const auto fast_product = [](const std::string& a, const std::string& b, bool is_literal_a,
-                               bool is_literal_b) {
-    return MakeProduct(SelectProductForm(a == b, is_literal_a, is_literal_b), a, b);
+  const auto fast_product = [](const std::string& a, const std::string& b) {
+    return std::format("{} * {}", a, b);
   };
-  const auto is_first_literal = [&]() { return IsNormalLiteral(operands[0], 0); };
 
   switch (instr.scalar_opcode) {
     case ALUScalarOpcode::kAddsPrev:
@@ -848,20 +743,17 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
       break;
     case ALUScalarOpcode::kMuls:
       Line(std::format("s = {};", is_exact_ ? product(first_bits(), second_bits())
-                                            : fast_product(first(), second(), is_first_literal(),
-                                                           IsNormalLiteral(operands[0], 1))));
+                                            : fast_product(first(), second())));
       break;
     case ALUScalarOpcode::kMulsPrev:
-      Line(std::format("s = {};", is_exact_
-                                      ? product(first_bits(), "asuint(ps)")
-                                      : fast_product(first(), "ps", is_first_literal(), false)));
+      Line(std::format("s = {};", is_exact_ ? product(first_bits(), "asuint(ps)")
+                                            : fast_product(first(), "ps")));
       break;
     case ALUScalarOpcode::kMulsPrev2: {
       const std::string b = second();
-      Line(std::format("s = (ps > -REX_FLT_MAX && {} > 0.0) ? {} : -REX_FLT_MAX;",
-                       CompareOperand(b),
-                       is_exact_ ? product(first_bits(), "asuint(ps)")
-                                 : fast_product(first(), "ps", is_first_literal(), false)));
+      Line(std::format(
+          "s = (ps > -REX_FLT_MAX && {} > 0.0) ? {} : -REX_FLT_MAX;", CompareOperand(b),
+          is_exact_ ? product(first_bits(), "asuint(ps)") : fast_product(first(), "ps")));
       break;
     }
     case ALUScalarOpcode::kMaxs:
@@ -965,9 +857,7 @@ void HLSLShaderTranslator::EmitScalarOperation(const ParsedALUInstruction& instr
     case ALUScalarOpcode::kMulsc1:
       Line(std::format("s = {};", is_exact_ ? product(first_bits(), constant_bits())
                                             : fast_product(GetOperandComponent(operands[0], 0),
-                                                           GetOperandComponent(operands[1], 0),
-                                                           is_first_literal(),
-                                                           IsNormalLiteral(operands[1], 0))));
+                                                           GetOperandComponent(operands[1], 0))));
       break;
     case ALUScalarOpcode::kAddsc0:
     case ALUScalarOpcode::kAddsc1:

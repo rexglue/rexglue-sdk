@@ -48,7 +48,7 @@ The program ends when `OnRun` returns. If you do not override `OnRun`, the progr
 
 ## Adding Your Own Code
 
-Override a hook to run code at a stage of the program. This app sets the window title before the systems start and prepares its data before the game runs:
+Override a hook to run code at a stage of the program. This app sets the title of its window and prepares its data before the game runs:
 
 ```cpp
 class MygameApp : public rex::app::TitleApp {
@@ -56,9 +56,7 @@ class MygameApp : public rex::app::TitleApp {
   MygameApp() : TitleApp("mygame", GetRecompiledModule()) {}
 
  protected:
-  rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
-    return settings.SetText(rex::SettingLayer::kTitle, "ui.window_title", "My Game");
-  }
+  std::string GetWindowTitle() override { return "My Game"; }
 
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
     // The game is in memory and its threads have not started.
@@ -78,6 +76,7 @@ These hooks run while the program starts, in this order. `OnAction` runs once fo
 | `OnConfigure` | Register your settings and change the defaults of SDK settings. See [Settings](settings.md). |
 | `OnAction` | Handle a [command line action](#command-line-actions). |
 | `GetCrashOptions` | Set the program name in crash reports and choose whether a crash shows a dialog. |
+| `GetWindowTitle` | Set the title of the window. The window is not open, and the graphics driver is loaded. |
 | `OnInit` | Add fonts, overlays and other parts of your program. The window is open. |
 
 ### Game Hooks
@@ -116,7 +115,8 @@ void MygameApp::OnShutdownBegin() {
 ### Other Hooks
 
 - `OnRun` runs the program until it ends. Override it to replace the frame loop. Call `RunFrame` in your loop until it returns false.
-- `ReportError` receives the text of an error in a startup or launch step. The default writes it to the log, and `TitleApp` shows it in a message box.
+- `OnGraphicsDeviceLost` runs on the UI thread when the graphics device is lost, for example after a crash of the graphics driver. The default calls `ReportError` and ends the program with exit code 1. The game draws nothing more until the program restarts.
+- `ReportError` receives the text of an error in a startup or launch step, or of a lost graphics device. The default writes it to the log, and `TitleApp` shows it in a message box.
 
 ## Using the Systems
 

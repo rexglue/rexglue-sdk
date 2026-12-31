@@ -761,7 +761,7 @@ function (_rexglue_check_copy_args unparsed missing no_copy library_folder exclu
     message(
       FATAL_ERROR
         "rexglue_configure_target: '${rejected}' is not accepted. The keywords "
-        "are NO_COPY, LIBRARY_FOLDER <name>, EXCLUDE <name>..., "
+        "are NO_COPY, NO_AGILITY_SDK, LIBRARY_FOLDER <name>, EXCLUDE <name>..., "
         "REQUIRED_MODULES <module>..., SUPPORTED_DRIVERS <module>... and "
         "ON_DEMAND_MODULES <module>..."
     )
@@ -847,9 +847,57 @@ function (_rexglue_link_library_folder target_name library_folder)
   _rexglue_add_runtime_file(${target_name} "${library_folder}.manifest")
 endfunction ()
 
-# rexglue_configure_target(<target> [NO_COPY] [LIBRARY_FOLDER <name>] [EXCLUDE <name>...]
-#                          REQUIRED_MODULES <module>... [SUPPORTED_DRIVERS <module>...]
-#                          [ON_DEMAND_MODULES <module>...])
+# Gives a Windows host the Agility SDK: the D3D12SDKVersion and D3D12SDKPath exports, which make the
+# Direct3D 12 runtime load D3D12Core.dll from the D3D12 folder in the folder of the runtime files,
+# and that folder with D3D12Core.dll, plus d3d12SDKLayers.dll for Debug. It applies when the module
+# list of the host has the Direct3D 12 driver module or the XD3D renderer. With no_copy the exports
+# apply, and the host must put the files in the folder itself.
+function (_rexglue_add_agility_sdk target_name no_copy)
+  set(agility_subdir D3D12)
+  get_target_property(library_folder ${target_name} REXGLUE_LIBRARY_FOLDER)
+  if (library_folder)
+    set(agility_subdir "${library_folder}/D3D12")
+  endif ()
+  string(REPLACE "/" "\\\\" agility_path "${agility_subdir}")
+  if (NOT WIN32 OR NOT REXGLUE_AGILITY_DIR)
+    return()
+  endif ()
+  set(uses_d3d12 FALSE)
+  get_target_property(modules ${target_name} REXGLUE_LISTED_MODULES)
+  foreach (module IN LISTS modules)
+    get_target_property(name ${module} REXGLUE_MODULE_NAME)
+    if (name STREQUAL "rexgpu-xenos-d3d12" OR name STREQUAL "rexgpu-xd3d")
+      set(uses_d3d12 TRUE)
+    endif ()
+  endforeach ()
+  if (NOT uses_d3d12)
+    return()
+  endif ()
+
+  set(agility_source "${CMAKE_CURRENT_BINARY_DIR}/${target_name}_agility.cpp")
+  configure_file(
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rexglue_agility.cpp.in" "${agility_source}" @ONLY
+  )
+  target_sources(${target_name} PRIVATE "${agility_source}")
+  if (no_copy)
+    return()
+  endif ()
+
+  set(agility_destination "$<TARGET_FILE_DIR:${target_name}>/${agility_subdir}")
+  add_custom_command(
+    TARGET ${target_name}
+    POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${agility_destination}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REXGLUE_AGILITY_DIR}/D3D12Core.dll"
+            "$<$<CONFIG:Debug>:${REXGLUE_AGILITY_DIR}/d3d12SDKLayers.dll>" "${agility_destination}"
+    COMMENT "Copying the Agility SDK for ${target_name}"
+    COMMAND_EXPAND_LISTS VERBATIM
+  )
+endfunction ()
+
+# rexglue_configure_target(<target> [NO_COPY] [NO_AGILITY_SDK] [LIBRARY_FOLDER <name>]
+#                          [EXCLUDE <name>...] REQUIRED_MODULES <module>...
+#                          [SUPPORTED_DRIVERS <module>...] [ON_DEMAND_MODULES <module>...])
 #   - Host application
 # It adds
 #   - Build-config define for the version stamp
@@ -861,8 +909,13 @@ endfunction ()
 #     colocate with the host (see rexglue_configure_module_target), so this single copy handles
 #     them transitively. A build of the host builds the listed modules.
 # Keywords:
-#   NO_COPY           Copies nothing. The RPATH, the defines, the allocator and the optimus source
-#                     still apply, and a build of the host still builds the listed modules.
+#   NO_COPY           Copies nothing. The RPATH, the defines, the allocator, the optimus source
+#                     and the Agility SDK exports apply, and a build of the host still builds the
+#                     listed modules. On Windows the host then puts D3D12Core.dll in its D3D12
+#                     folder itself.
+#   NO_AGILITY_SDK    Leaves out the Agility SDK exports and the D3D12 folder, for a host that
+#                     manages the Agility SDK itself. The host then uses the system runtime of
+#                     Direct3D 12 unless it exports D3D12SDKVersion and D3D12SDKPath on its own.
 #   LIBRARY_FOLDER <name>
 #                     Copies to the folder <name> in the executable folder, and makes the executable
 #                     load its libraries from there. The DLL modules of the title go there too. An
@@ -888,7 +941,7 @@ endfunction ()
 # The body of rexglue_configure_target. caller is the command the project called.
 function (_rexglue_configure_target caller target_name)
   cmake_parse_arguments(
-    PARSE_ARGV 2 ARG "NO_COPY" "LIBRARY_FOLDER"
+    PARSE_ARGV 2 ARG "NO_COPY;NO_AGILITY_SDK" "LIBRARY_FOLDER"
     "EXCLUDE;REQUIRED_MODULES;SUPPORTED_DRIVERS;ON_DEMAND_MODULES"
   )
   rexglue_check_stdlib()
@@ -942,6 +995,10 @@ function (_rexglue_configure_target caller target_name)
     if (library_folder)
       _rexglue_link_library_folder(${target_name} ${library_folder})
     endif ()
+  endif ()
+
+  if (NOT ARG_NO_AGILITY_SDK)
+    _rexglue_add_agility_sdk(${target_name} "${ARG_NO_COPY}")
   endif ()
 
   if (NOT ARG_NO_COPY)

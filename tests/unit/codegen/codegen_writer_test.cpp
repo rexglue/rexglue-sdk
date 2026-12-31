@@ -434,3 +434,72 @@ REX_TEST_CASE("Code generation fails for a project and variant no module name ca
   CodegenWriter writer(*fixture.ctx);
   CHECK_FALSE(writer.Write(false));
 }
+
+REX_TEST_CASE("An XD3D shim keeps the body and writes the shim tables",
+              "[codegen][codegen_writer]") {
+  WriterFixture fx("kept_body");
+  auto& shims = fx.ctx->GetConfig().shim_functions;
+  shims["D3DDevice_Swap"] = kBaseAddress + 4;
+  shims["D3DDevice_SetViewport"] = 0;
+  fx.ctx->SetXD3DLibraryBuild(2732);
+  fx.ctx->SetHasShaderCache(true);
+  fx.ctx->GetConfig().xd3d.ring_buffer_offset = 0x40;
+  CodegenWriter writer(*fx.ctx);
+  REQUIRE(writer.Write(false));
+
+  const auto body = ReadText(fx.GetOutputDir() / "testproj_recomp.0.cpp");
+  CHECK(body.find("DEFINE_REX_SHIMMED_FUNC(D3DDevice_Swap, rexshim_D3DDevice_Swap) {") !=
+        std::string::npos);
+  CHECK(body.find("DEFINE_REX_FUNC(sub_82000008) {") != std::string::npos);
+  const auto declarations = ReadText(fx.GetOutputDir() / "testproj_funcs.h");
+  CHECK(declarations.find("DECLARE_REX_FUNC(D3DDevice_Swap);") != std::string::npos);
+
+  const auto init = ReadText(fx.GetOutputDir() / "testproj_init.cpp");
+  CHECK(init.find("{ 0x82000004, D3DDevice_Swap },") != std::string::npos);
+  CHECK(init.find("{ \"D3DDevice_Swap\", __imp__D3DDevice_Swap },") != std::string::npos);
+  CHECK(init.find(".shim_originals = kPPCShimOriginals,") != std::string::npos);
+  CHECK(init.find(".shim_values = kPPCShimValues,") != std::string::npos);
+  CHECK(init.find(".shader_cache = &rex::xenos::GetShaderCache,") != std::string::npos);
+  size_t at = 0;
+  for (const char* row :
+       {"{ \"xd3d.library_build\", 2732 },", "{ \"xd3d.constants_offset\", 0x400 },",
+        "{ \"xd3d.registers_offset\", 0x2800 },", "{ \"xd3d.dirty_masks_offset\", 0x0 },",
+        "{ \"xd3d.ring_buffer_offset\", 0x40 },",
+        "{ \"xd3d.absent.D3DDevice_SetViewport\", 1 },"}) {
+    INFO(row);
+    const size_t found = init.find(row, at);
+    REQUIRE(found != std::string::npos);
+    at = found;
+  }
+}
+
+REX_TEST_CASE("A variant prefixes the table of originals", "[codegen][codegen_writer]") {
+  WriterFixture fx("kept_body_variant");
+  fx.ctx->GetConfig().variant = "asia";
+  fx.ctx->GetConfig().shim_functions["D3DDevice_Swap"] = kBaseAddress + 4;
+  CodegenWriter writer(*fx.ctx);
+  REQUIRE(writer.Write(false));
+
+  const auto init = ReadText(fx.GetOutputDir() / "testproj_init.cpp");
+  CHECK(init.find("{ \"D3DDevice_Swap\", __imp__asia_D3DDevice_Swap },") != std::string::npos);
+  CHECK(init.find(".shim_originals = asia_kPPCShimOriginals,") != std::string::npos);
+}
+
+REX_TEST_CASE("A binary with no shimmed Direct3D function has no shim tables",
+              "[codegen][codegen_writer]") {
+  WriterFixture fx("no_shim_tables");
+  fx.ctx->GetConfig().shim_functions["memcpy"] = kBaseAddress + 4;
+  CodegenWriter writer(*fx.ctx);
+  REQUIRE(writer.Write(false));
+  const auto init = ReadText(fx.GetOutputDir() / "testproj_init.cpp");
+  CHECK(init.find("kPPCShimOriginals") == std::string::npos);
+  CHECK(init.find(".shader_cache") == std::string::npos);
+}
+
+REX_TEST_CASE("An XD3D shim in a DLL fails the write", "[codegen][codegen_writer]") {
+  WriterFixture fx("dll_shim");
+  fx.ctx->SetDLLModule(true);
+  fx.ctx->GetConfig().shim_functions["D3DDevice_Swap"] = kBaseAddress + 4;
+  CodegenWriter writer(*fx.ctx);
+  CHECK_FALSE(writer.Write(false));
+}

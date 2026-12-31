@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.30)
 
 math(EXPR _last "${CMAKE_ARGC} - 1")
 foreach (_index RANGE 4 ${_last} 1)

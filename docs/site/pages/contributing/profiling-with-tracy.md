@@ -70,7 +70,18 @@ The `GPU emulation` row shows the work of the GPU for the game:
 | `Shared memory upload` | Copies of guest memory to the GPU |
 | `Gamma and FXAA` | Gamma correction and anti-aliasing of the finished frame. The zone `FXAA` inside it shows the anti-aliasing alone. |
 
-The `Presentation` row shows the work for the window. `Guest output` draws the picture of the game, and `UI drawing` draws the overlays.
+With the [XD3D renderer](../devices/xd3d.md), the `XD3D renderer` row shows this work instead:
+
+| Zone | Work |
+|---|---|
+| `Command list` | All work of one command list |
+| `Resolve copy` | A copy from a render target to a texture |
+| `Copy pass` | A copy to a texture that needs a draw, such as one from a multisample render target |
+| `Full screen pass` | An effect of `DrawManager::DrawFullscreenPass` |
+| `Texture upload` | Copies of guest memory to a texture |
+| Name of an event | The commands between `RenderDevice::BeginGPUEvent` and `EndGPUEvent` |
+
+With a Xenos graphics module, the `Presentation` row shows the work for the window. `Guest output` draws the picture of the game, and `UI drawing` draws the overlays.
 
 Single draws have no zones. A `Draws` zone includes the texture loads and uploads that its draws need. Sort the statistics by self time to separate them.
 

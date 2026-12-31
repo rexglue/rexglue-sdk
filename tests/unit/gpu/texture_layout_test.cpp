@@ -14,7 +14,10 @@
 #include <array>
 #include <bit>
 #include <cstddef>
+#include <cstring>
+#include <span>
 #include <utility>
+#include <vector>
 
 #include <rex/math.h>
 #include <rex/types.h>
@@ -361,6 +364,59 @@ REX_TEST_CASE("The extent of a tiled volume level reaches its highest block at t
   }
   CHECK(levels > 100);
   CHECK(padded_levels != 0);
+}
+
+REX_TEST_CASE("The row copy of a tiled texture reads the block at each tiled offset",
+              "[gpu][texture]") {
+  constexpr rex::u32 kRows = 40;
+  constexpr rex::u32 kRowHeight = 64;
+  for (rex::u32 log2 = 0; log2 <= 4; ++log2) {
+    const rex::u32 block_bytes = 1u << log2;
+    for (const rex::u32 pitch : {32u, 96u, 128u}) {
+      for (const rex::i32 z : {-1, 0, 1, 3, 4, 7}) {
+        const auto get_offset = [&](rex::u32 x, rex::i32 y) -> rex::i64 {
+          const auto block = static_cast<rex::i32>(x);
+          return z < 0 ? rex::xenos::GetTiledOffset2D(block, y, pitch, log2)
+                       : rex::xenos::GetTiledOffset3D(block, y, z, pitch, kRowHeight, log2);
+        };
+        rex::i64 last = 0;
+        for (rex::i32 y = 0; y < static_cast<rex::i32>(kRows); ++y) {
+          for (rex::u32 x = 0; x < pitch; ++x) {
+            last = std::max(last, get_offset(x, y));
+          }
+        }
+        std::vector<std::byte> memory(static_cast<size_t>(last) + block_bytes);
+        for (size_t i = 0; i < memory.size(); ++i) {
+          memory[i] = static_cast<std::byte>(i * 31 + i / 251);
+        }
+        // The second size ends inside a run of blocks.
+        for (const size_t size : {memory.size(), memory.size() / 2 + block_bytes}) {
+          const std::span<const std::byte> readable = std::span(memory).first(size);
+          size_t wrong_rows = 0;
+          for (rex::i32 y = 0; y < static_cast<rex::i32>(kRows); ++y) {
+            for (const rex::u32 first : {0u, 1u, 5u, 13u, 31u}) {
+              for (const rex::u32 count : {1u, 7u, pitch - first}) {
+                std::vector<rex::u8> expected(size_t{count} * block_bytes, 0xCD);
+                std::vector<rex::u8> actual = expected;
+                for (rex::u32 x = 0; x < count; ++x) {
+                  const rex::i64 offset = get_offset(first + x, y);
+                  if (static_cast<size_t>(offset) + block_bytes <= readable.size()) {
+                    std::memcpy(&expected[size_t{x} * block_bytes],
+                                &readable[static_cast<size_t>(offset)], block_bytes);
+                  }
+                }
+                rex::xenos::CopyTiledRow(readable, first, count, log2, actual.data(),
+                                         [&](rex::u32 x) { return get_offset(x, y); });
+                wrong_rows += actual != expected;
+              }
+            }
+          }
+          CAPTURE(block_bytes, pitch, z, size);
+          CHECK(wrong_rows == 0);
+        }
+      }
+    }
+  }
 }
 
 REX_TEST_CASE("CopySwapBlock writes only the block in every endian mode", "[gpu]") {

@@ -648,7 +648,7 @@ bool VulkanCommandProcessor::SetupContext() {
   if (!texture_cache_) {
     REXGPU_FAIL(false, "Failed to initialize the texture cache");
   }
-  base_texture_cache_ = texture_cache_.get();
+  common_texture_cache_ = texture_cache_.get();
 
   VkDescriptorPoolSize descriptor_pool_sizes[1];
   descriptor_pool_sizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1577,7 +1577,7 @@ void VulkanCommandProcessor::ShutdownContext() {
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyDescriptorPool, device,
                                              shared_memory_and_edram_descriptor_pool_);
 
-  base_texture_cache_ = nullptr;
+  common_texture_cache_ = nullptr;
   texture_cache_.reset();
 
   pipeline_cache_.reset();
@@ -4632,6 +4632,9 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 }
 
 bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+  if (device_lost_) {
+    return false;
+  }
   REX_PROFILE_SCOPE("Submission");
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();

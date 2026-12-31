@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.30)
 project(install_times NONE)
 
 include(${REXGLUE_ROOT}/cmake/rexglue_install_times.cmake)

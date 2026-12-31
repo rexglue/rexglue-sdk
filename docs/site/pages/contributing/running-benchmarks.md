@@ -81,6 +81,12 @@ To see the name and tags of each benchmark, run the test program from the folder
 
 You can use a name from this list as the filter. A filter that matches no benchmark makes the run fail.
 
+The benchmark of the [XD3D renderer](../devices/xd3d.md) needs a graphics device and is in another test program. Run it from the same folder:
+
+```
+./cross_module_tests "[benchmark]"
+```
+
 These variables change how the benchmarks run:
 
 | Variable | Default | Purpose |
@@ -127,7 +133,7 @@ The benchmarks measure single functions. To measure the effect of a change on a 
 2. Start the program with these options, and use a different file for each run:
 
     ```
-    mygame --gpu.vsync=false --gpu.frame_limit=0 --perf.counters_csv=run1/counters.csv --perf.exit_after_seconds=60
+    mygame --gpu.vsync=false --gpu.vblank_rate=1000 --gpu.frame_limit=0 --perf.counters_csv=run1/counters.csv --perf.exit_after_seconds=60
     ```
 
 The program ends 60 seconds after the first frame. These settings control the measurement:

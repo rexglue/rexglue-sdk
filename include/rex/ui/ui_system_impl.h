@@ -61,11 +61,11 @@ REX_DECLARE_PRIVATE_INTERFACE(IUISystemImpl, 3)
   virtual void SetCloseHandler(MoveOnlyFunction<void()> handler) = 0;
 
   /**
-   * Sets the function the UI calls when the window changed size. The app points it at the graphics
-   * system.
+   * Sets the function the UI calls when the window changed size, was minimized or was restored. The
+   * app points it at the graphics system.
    *
    * @param handler The function, or an empty one for none. It receives the client width and
-   *        height.
+   *        height, which are 0 while the window is minimized.
    */
   virtual void SetResizeHandler(MoveOnlyFunction<void(u32, u32)> handler) = 0;
 

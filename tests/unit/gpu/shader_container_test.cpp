@@ -38,7 +38,7 @@ Fixture FullVertex() {
   f.floats = {{8, {0x3F800000, 0x40000000, 0x40400000, 0x40800000}},
               {12, {0x41200000, 0x41A00000}}};
   f.ints = {{8992 + 12, {0x01020304}}, {8992 + 20, {0x0A0B0C0D, 0x0E0F1011}}};
-  f.bools = {0x00000001, 0x00000004};
+  f.bools = {{8960, {{0xFFFFFFFE, 0x00000001}}}, {8964, {{0xFFFF0000, 0x00000004}, {0, 7}}}};
   f.elements = {{ShaderUsage::kPosition, 0, 0}, {ShaderUsage::kTexCoord, 2, 5}};
   f.interpolators = {{ShaderUsage::kTexCoord, 1, 3}, {ShaderUsage::kColor, 0, 7}};
   return f;
@@ -108,8 +108,15 @@ REX_TEST_CASE("A vertex container with every table parses", "[gpu][shader]") {
   CHECK(ShaderContainer::GetIntLiteralRegister(c.GetIntLiterals()[1]) == 5);
   CHECK(c.GetIntLiterals()[1].values == std::vector<u32>{0x0A0B0C0D, 0x0E0F1011});
 
-  CHECK(c.GetBoolLiteralWordCount() == 2);
-  CHECK(c.GetBoolLiteralWords().size() == 8);
+  REQUIRE(c.GetBoolLiterals().size() == 2);
+  CHECK(c.GetBoolLiterals()[0].register_index == 8960);
+  REQUIRE(c.GetBoolLiterals()[0].words.size() == 1);
+  CHECK(c.GetBoolLiterals()[0].words[0].mask == 0xFFFFFFFE);
+  CHECK(c.GetBoolLiterals()[0].words[0].value == 1);
+  CHECK(c.GetBoolLiterals()[1].register_index == 8964);
+  REQUIRE(c.GetBoolLiterals()[1].words.size() == 2);
+  CHECK(c.GetBoolLiterals()[1].words[1].mask == 0);
+  CHECK(c.GetBoolLiterals()[1].words[1].value == 7);
 
   REQUIRE(c.GetVertexElements().size() == 2);
   CHECK(c.GetVertexElements()[1].usage == ShaderUsage::kTexCoord);
@@ -155,7 +162,7 @@ REX_TEST_CASE("A container without a definition table has no literals", "[gpu][s
   REQUIRE(result.has_value());
   CHECK(result->GetFloatLiterals().empty());
   CHECK(result->GetIntLiterals().empty());
-  CHECK(result->GetBoolLiteralWordCount() == 0);
+  CHECK(result->GetBoolLiterals().empty());
 }
 
 REX_TEST_CASE("A container truncated inside the constant table is an error", "[gpu][shader]") {
@@ -349,6 +356,6 @@ REX_TEST_CASE("A definition table that ends at the int literals has no bool lite
   auto result = ShaderContainer::Parse(Build(f).bytes);
   REQUIRE(result.has_value());
   CHECK(result->GetIntLiterals().size() == 2);
-  CHECK(result->GetBoolLiteralWordCount() == 0);
+  CHECK(result->GetBoolLiterals().empty());
   CHECK(result->GetInterpolators().size() == 2);
 }

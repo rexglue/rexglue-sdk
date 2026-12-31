@@ -805,7 +805,7 @@ REX_TEST_CASE("An emitted max and min return the unflushed operand bits of a den
   }
 }
 
-REX_TEST_CASE("A fast product with a zero factor is zero in both stages",
+REX_TEST_CASE("A fast product of a zero and an infinity or a NaN is a NaN in both stages",
               "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   // Zeros of both signs against infinities and NaNs, in both operand orders.
   const Float4 zeros = FromBits({0x00000000, 0x00000000, 0x80000000, 0x80000000});
@@ -827,7 +827,7 @@ REX_TEST_CASE("A fast product with a zero factor is zero in both stages",
       REQUIRE(outputs.size() == draws.size());
       for (const Bits4& output : outputs) {
         for (const u32 bits : output) {
-          CHECK(bits == 0);
+          CHECK((bits & 0x7FFFFFFF) > 0x7F800000);
         }
       }
     }
@@ -836,7 +836,7 @@ REX_TEST_CASE("A fast product with a zero factor is zero in both stages",
         RunStage(runner, stage, MakeProgram(instructions), scalar_draws);
     REQUIRE(outputs.size() == scalar_draws.size());
     for (const Bits4& output : outputs) {
-      CHECK(output[0] == 0);
+      CHECK((output[0] & 0x7FFFFFFF) > 0x7F800000);
     }
   }
 }
@@ -901,15 +901,14 @@ REX_TEST_CASE("A fast normalize of a zero vector gives zero in both stages",
   }
 }
 
-REX_TEST_CASE("A fast estimate is limited in the c and f forms only",
-              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
+REX_TEST_CASE("A fast estimate is limited to the finite floats", "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr ALUScalarOpcode kOpcodes[] = {
       ALUScalarOpcode::kExp, ALUScalarOpcode::kLog,  ALUScalarOpcode::kLogc,
       ALUScalarOpcode::kRcp, ALUScalarOpcode::kRcpc, ALUScalarOpcode::kRcpf,
       ALUScalarOpcode::kRsq, ALUScalarOpcode::kRsqc, ALUScalarOpcode::kRsqf};
   // Zero, negative zero, infinity, an exponent past the largest float, negative infinity, the two
   // smallest denormals and a NaN.
-  constexpr u32 kInputs[] = {0x00000000, 0x80000000, 0x7F800000, 0x43480000,
+  constexpr u32 kInputs[] = {0x00000000, 0x80000000, 0x7F800000, 0x447A0000,
                              0xFF800000, 0x00000001, 0x80000001, 0x7FC00000};
   std::vector<HLSLStageDraw> draws;
   for (const u32 input : kInputs) {
@@ -924,23 +923,25 @@ REX_TEST_CASE("A fast estimate is limited in the c and f forms only",
       REQUIRE(outputs.size() == draws.size());
       for (size_t i = 0; i < draws.size(); ++i) {
         INFO("input " << std::format("{:08X}", kInputs[i]));
-        if (opcode == ALUScalarOpcode::kRcpc || opcode == ALUScalarOpcode::kRsqc ||
-            opcode == ALUScalarOpcode::kRcpf || opcode == ALUScalarOpcode::kRsqf) {
-          CHECK((outputs[i][0] & 0x7FFFFFFF) != 0x7F800000);
-        }
+        // logc keeps the infinity of the host at +infinity.
         if (opcode == ALUScalarOpcode::kLogc) {
           CHECK(outputs[i][0] != 0xFF800000);
+        } else {
+          CHECK((outputs[i][0] & 0x7FFFFFFF) != 0x7F800000);
         }
       }
-      // The plain forms keep the infinity of the host, at +0 and for exp at +infinity.
       if (opcode == ALUScalarOpcode::kRcp || opcode == ALUScalarOpcode::kRsq) {
-        CHECK(outputs[0][0] == 0x7F800000);
+        CHECK(outputs[0][0] == 0x7F7FFFFF);
+      }
+      if (opcode == ALUScalarOpcode::kRcp) {
+        CHECK(outputs[1][0] == 0xFF7FFFFF);
       }
       if (opcode == ALUScalarOpcode::kLog) {
-        CHECK(outputs[0][0] == 0xFF800000);
+        CHECK(outputs[0][0] == 0xFF7FFFFF);
       }
       if (opcode == ALUScalarOpcode::kExp) {
-        CHECK(outputs[2][0] == 0x7F800000);
+        CHECK(outputs[2][0] == 0x7F7FFFFF);
+        CHECK(outputs[3][0] == 0x7F7FFFFF);
       }
       const bool gives_zero = opcode == ALUScalarOpcode::kRcpf || opcode == ALUScalarOpcode::kRsqf;
       if (gives_zero) {

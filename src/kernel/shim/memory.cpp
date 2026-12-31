@@ -11,10 +11,35 @@
 
 #include <cstring>
 
+#include <simde/x86/sse2.h>
+
 #include <rex/ppc/hook.h>
 #include "kernel/shim/function.h"
 
 namespace rex::kernel::shim {
+
+namespace {
+
+// Small blocks are filled here, without a call into the C runtime. Without the attribute, the
+// compiler can turn the stores back into a memset call.
+[[clang::no_builtin("memset")]] void* FillBytes(void* dst, int val, u32 n) {
+  constexpr u32 kStore = sizeof(simde__m128i);
+  constexpr u32 kSmallest = 2 * kStore;
+  constexpr u32 kLargest = 1024;
+  if (n < kSmallest || n > kLargest) {
+    return std::memset(dst, val, n);
+  }
+  auto* const bytes = static_cast<u8*>(dst);
+  const simde__m128i pattern = simde_mm_set1_epi8(static_cast<char>(val));
+  for (u32 offset = 0; offset < n - kStore; offset += kStore) {
+    simde_mm_storeu_si128(reinterpret_cast<simde__m128i*>(bytes + offset), pattern);
+  }
+  // The last store can overlap the one before it.
+  simde_mm_storeu_si128(reinterpret_cast<simde__m128i*>(bytes + n - kStore), pattern);
+  return dst;
+}
+
+}  // namespace
 
 REX_SHIM_FN(memcpy, void*, void* dst, const void* src, u32 n) {
   return std::memcpy(dst, src, n);
@@ -25,7 +50,7 @@ REX_SHIM_FN(memmove, void*, void* dst, const void* src, u32 n) {
 }
 
 REX_SHIM_FN(memset, void*, void* dst, int val, u32 n) {
-  return std::memset(dst, val, n);
+  return FillBytes(dst, val, n);
 }
 
 REX_SHIM_FN(memchr, void*, const void* ptr, int val, u32 n) {

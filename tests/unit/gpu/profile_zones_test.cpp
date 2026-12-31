@@ -143,3 +143,15 @@ REX_TEST_CASE("Submissions reuse timestamp queries only after they complete", "[
   CHECK(pop(4) == 0);
   CHECK(use(6, 8) == 0);
 }
+
+REX_TEST_CASE("A range of timestamp queries counts the queries still free", "[gpu]") {
+  GPUZoneRing ring(8);
+  REQUIRE(ring.Open(1, 1, 4));
+  CHECK(ring.GetFree() == 4);
+  ring.Take();
+  ring.Take();
+  CHECK(ring.GetFree() == 2);
+  ring.Close();
+  REQUIRE(ring.Open(2, 1, 6));
+  CHECK(ring.GetFree() == 6);
+}

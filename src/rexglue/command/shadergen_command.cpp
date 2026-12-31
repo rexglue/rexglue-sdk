@@ -58,6 +58,7 @@ rex::Result<void> BuildShaderCache(const ShaderBuildJob& job, ShaderBuildReport&
   options.path = PathToGenericUTF8(job.input);
   options.output = PathToGenericUTF8(job.output);
   options.layout = PathToGenericUTF8(job.layout);
+  options.has_xd3d_driver = job.has_xd3d_driver;
   for (const std::filesystem::path& directory : job.include_directories) {
     options.include_directories.push_back(PathToGenericUTF8(directory));
   }
@@ -145,7 +146,7 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
       ->check(CLI::ExistingPath);
   hlsl->add_option("--output", hlsl_options->output,
                    "The folder that receives one .hlsl file per shader named by hash, the files of "
-                   "the reference header and shared_constants.hlsli")
+                   "the shader header and shared_constants.hlsli")
       ->required()
       ->type_name("FOLDER");
   hlsl->add_option("--layout", hlsl_options->layout,

@@ -15,6 +15,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <array>
 #include <memory>
 #include <string>
@@ -32,6 +33,16 @@ namespace rex {
 inline constexpr size_t kSettingLayerCount = 7;
 
 void RegisterAliases(SettingsRegistry& settings);
+
+/** An old name whose value has another scale than the setting it maps to. */
+struct ScaledAlias {
+  std::string_view old_name;
+  std::string_view new_name;
+  /** Returns the value on the new scale, empty for a value that the old name refuses. */
+  std::optional<std::string> (*convert)(std::string_view text);
+};
+
+std::span<const ScaledAlias> GetScaledAliases();
 
 /**
  * Refuses a write from inside a log sink. A debug build reports it as a lock order violation.

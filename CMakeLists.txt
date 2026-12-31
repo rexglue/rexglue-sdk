@@ -1,5 +1,5 @@
 # ReXGlue SDK Recompilation Toolkit
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.30)
 
 if (APPLE)
   set(REXGLUE_LANGUAGES C CXX OBJC OBJCXX)
@@ -35,6 +35,8 @@ project(
 )
 # Floor only. Bump MAJOR.MINOR for API changes. Patch is derived from git tags
 # in cmake/rex_version.cmake. See docs/RELEASING.md.
+
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 # Build Options
 # Group targets into folders in IDEs. A consumer that adds the SDK as a subdirectory keeps its own
@@ -327,6 +329,7 @@ add_subdirectory(src/apu)
 add_subdirectory(src/hid)
 add_subdirectory(src/ui)
 add_subdirectory(src/kernel)
+add_subdirectory(src/gpu/xd3d)
 add_subdirectory(src/xam)
 add_subdirectory(src/xbdm)
 add_subdirectory(src/app)

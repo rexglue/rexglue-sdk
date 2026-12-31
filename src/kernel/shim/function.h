@@ -10,8 +10,53 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <string_view>
+
 #include <rex/ppc/hook.h>
 #include <rex/kernel/shim.h>
+
+namespace rex::kernel::shim {
+
+/**
+ * The functions whose address the XD3D renderer requires in [shim], or 0 when the title does not
+ * contain the function.
+ */
+inline constexpr std::array<std::string_view, 28> kXD3DRequiredFunctions = {
+    "D3DDevice_Swap",
+    "D3DDevice_CreateTexture",
+    "D3DDevice_CreateSurface",
+    "D3DDevice_CreateVertexBuffer",
+    "D3DDevice_CreateIndexBuffer",
+    "D3DDevice_CreateVertexShader",
+    "D3DDevice_CreatePixelShader",
+    "D3DDevice_CreateVertexDeclaration",
+    "D3DDevice_SetTexture",
+    "D3DDevice_SetStreamSource",
+    "D3DDevice_SetIndices",
+    "D3DDevice_SetVertexShader",
+    "D3DDevice_SetPixelShader",
+    "D3DDevice_SetVertexDeclaration",
+    "D3DDevice_SetRenderTarget",
+    "D3DDevice_SetDepthStencilSurface",
+    "D3DDevice_SetViewport",
+    "D3DDevice_Clear",
+    "D3DDevice_DrawVertices",
+    "D3DDevice_DrawIndexedVertices",
+    "D3DDevice_Resolve",
+    "D3DDevice_SetRenderState_ZEnable",
+    "D3DDevice_SetRenderState_StencilEnable",
+    "D3DDevice_SetRenderState_ColorWriteEnable",
+    "D3DDevice_SetRenderState_ColorWriteEnable1",
+    "D3DDevice_SetRenderState_ColorWriteEnable2",
+    "D3DDevice_SetRenderState_ColorWriteEnable3",
+    "D3DDevice_SetRenderState_AlphaBlendEnable",
+};
+static_assert(std::ranges::all_of(kXD3DRequiredFunctions, IsRegistered),
+              "kXD3DRequiredFunctions: a name is not in the shim registry");
+
+}  // namespace rex::kernel::shim
 
 /**
  * Defines a shim function and its hook symbol `rexshim_<NAME>` at namespace scope. The name must

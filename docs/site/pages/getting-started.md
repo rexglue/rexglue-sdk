@@ -43,10 +43,17 @@ Select your system and follow the steps.
     3. Install the other tools and libraries:
 
         ```
-        sudo apt install git cmake ninja-build lld-20 g++-13 libstdc++-13-dev \
+        sudo apt install git pipx ninja-build lld-20 g++-13 libstdc++-13-dev \
           libgtk-3-dev libx11-xcb-dev libxss-dev \
           libwayland-dev libwayland-bin wayland-protocols libxkbcommon-dev libdecor-0-dev \
           libasound2-dev libpulse-dev libpipewire-0.3-dev
+        ```
+
+    4. Install CMake with `pipx`, because the CMake package of Ubuntu 24.04 is too old. Then open a new terminal:
+
+        ```
+        pipx install cmake
+        pipx ensurepath
         ```
 
 === "macOS"
@@ -57,7 +64,7 @@ Select your system and follow the steps.
     2. Install CMake and Ninja with `brew install cmake ninja`.
     3. Install the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) 1.4.328 or newer. Run `source setup-env.sh` from its folder in the shell that you build from.
 
-CMake must be version 3.25 or newer.
+CMake must be version 3.30 or newer.
 
 ## Build and Install the SDK
 
@@ -68,7 +75,7 @@ CMake must be version 3.25 or newer.
     cd rexglue-sdk
     ```
 
-2. Configure, build and install the SDK. The last command adds the `rexglue` tool to the `PATH` of this shell:
+2. Configure, build and install the SDK. On Windows, the first command downloads the Direct3D 12 Agility SDK from nuget.org. The last command adds the `rexglue` tool to the `PATH` of this shell:
 
     === "Windows"
 

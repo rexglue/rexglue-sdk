@@ -76,6 +76,7 @@ void XenosGraphicsDriverBase::Disconnect() {
 
 Result<void> XenosGraphicsDriverBase::Init(bool with_presentation) {
   REX_TRY_VOID(CreateProvider(with_presentation));
+  device_lost_.store(false, std::memory_order_release);
   with_presentation_ = with_presentation;
   return Ok();
 }
@@ -100,13 +101,13 @@ Result<void> XenosGraphicsDriverBase::SetSurface(const NativeWindow& window) {
 }
 
 void XenosGraphicsDriverBase::ResizeSurface(u32 width, u32 height) {
-  if (presentation_) {
+  if (presentation_ && !IsDeviceLost()) {
     presentation_->Resize(width, height);
   }
 }
 
 bool XenosGraphicsDriverBase::BeginPresent() {
-  return presentation_ && presentation_->ConnectToWindow();
+  return !IsDeviceLost() && presentation_ && presentation_->ConnectToWindow();
 }
 
 void XenosGraphicsDriverBase::RenderOverlays(ImDrawData& draw_data) {
@@ -135,8 +136,8 @@ u32 XenosGraphicsDriverBase::GetResolutionScaleY() const {
       1, graphics_settings_ != nullptr ? graphics_settings_->resolution_scale_y.Get() : 1));
 }
 
-i32 XenosGraphicsDriverBase::GetAnisotropicOverride() const {
-  return graphics_settings_ != nullptr ? graphics_settings_->anisotropic_override.Get() : 3;
+i32 XenosGraphicsDriverBase::GetAnisotropy() const {
+  return graphics_settings_ != nullptr ? graphics_settings_->anisotropy.Get() : 4;
 }
 
 Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysicalMemory& memory,
@@ -144,6 +145,9 @@ Result<void> XenosGraphicsDriverBase::AttachTitle(const TitleInfo& info, IPhysic
                                                   IGuestInterrupts& interrupts) {
   if (settings_ == nullptr) {
     return Err(ErrorCategory::kRuntime, "AttachTitle needs Connect first");
+  }
+  if (IsDeviceLost()) {
+    return Err(ErrorCategory::kRuntime, "the graphics device was lost. Restart the program");
   }
   title_info_ = info;
   physical_memory_ = &memory;
@@ -182,11 +186,12 @@ void XenosGraphicsDriverBase::Shutdown() {
   provider_.reset();
 }
 
-void XenosGraphicsDriverBase::OnHostGPULossFromAnyThread([[maybe_unused]] bool is_responsible) {
-  if (host_gpu_loss_reported_.test_and_set(std::memory_order_relaxed)) {
+void XenosGraphicsDriverBase::OnHostGPULossFromAnyThread(bool is_responsible) {
+  if (device_lost_.exchange(true, std::memory_order_acq_rel)) {
     return;
   }
-  REXGPU_FATAL("Graphics device lost (probably due to an internal error)");
+  REXGPU_ERROR("The graphics device was lost{}. Rendering stops",
+               is_responsible ? ", probably due to an internal error" : "");
 }
 
 u32 XenosGraphicsDriverBase::ReadRegister(u32 r) {

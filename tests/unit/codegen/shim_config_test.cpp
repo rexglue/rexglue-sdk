@@ -139,3 +139,99 @@ REX_TEST_CASE("A shim at an address with no function warns and the run succeeds"
     return message.text.contains("[shim] memcpy at 0x82001800 has no function");
   }));
 }
+
+REX_TEST_CASE("A shim set with a function left out is rejected", "[codegen][shim]") {
+  RecompilerConfig config;
+  config.file_path = "game.xex";
+  config.out_directory_path = "out";
+  config.shim_functions["D3DDevice_SetViewport"] = 0x82000000;
+  auto result = config.Validate();
+  CHECK_FALSE(result.valid);
+  CHECK(HasError(result, "[shim] set 'Viewport' is incomplete, missing D3DDevice_GetViewport"));
+}
+
+REX_TEST_CASE("The address 0 completes a shim set", "[codegen][shim]") {
+  RecompilerConfig config;
+  config.file_path = "game.xex";
+  config.out_directory_path = "out";
+  config.shim_functions["D3DDevice_SetViewport"] = 0x82000000;
+  config.shim_functions["D3DDevice_GetViewport"] = 0;
+  CHECK(config.Validate().valid);
+  config.shim_functions["D3DDevice_SetViewport"] = 0;
+  CHECK(config.Validate().valid);
+}
+
+REX_TEST_CASE("The shared address 0 reaches an image that holds a function of its group",
+              "[codegen][shim]") {
+  RecompilerConfig shared;
+  shared.shim_functions["D3DDevice_SetViewport"] = 0x82000000;
+  shared.shim_functions["D3DDevice_GetViewport"] = 0;
+  RecompilerConfig title;
+  title.MergeSharedEntriesIn(shared, 0x82000000, 0x1000);
+  CHECK(title.shim_functions.size() == 2);
+  RecompilerConfig library;
+  library.MergeSharedEntriesIn(shared, 0x90000000, 0x1000);
+  CHECK(library.shim_functions.empty());
+}
+
+REX_TEST_CASE("The xd3d table loads and refuses a misaligned value", "[codegen][shim]") {
+  Scratch scratch("xd3d");
+  RecompilerConfig config;
+  REQUIRE(
+      config.Load(scratch.Write("[xd3d]\nconstants_offset = 0x480\nring_buffer_offset = 0x30\n")));
+  CHECK(config.xd3d.constants_offset == 0x480u);
+  CHECK(config.xd3d.ring_buffer_offset == 0x30u);
+  CHECK_FALSE(config.xd3d.registers_offset);
+  CHECK(config.load_warnings.empty());
+  config.xd3d.dirty_masks_offset = 0x12;
+  auto result = config.Validate();
+  CHECK_FALSE(result.valid);
+  CHECK(HasError(result, "[xd3d] dirty_masks_offset 0x12 is not 4-byte aligned"));
+}
+
+REX_TEST_CASE("Two shim names at one address are an error for a Direct3D function",
+              "[codegen][shim]") {
+  constexpr rex::u32 kBlr = 0x4E800020;
+  constexpr rex::u32 kEntry = rex::test::kCodeImageBase + rex::test::kCodeImageCodeOffset;
+  const std::vector<rex::u32> words{kBlr, kBlr};
+  const std::vector<rex::test::PDataEntry> pdata{{kEntry, 1}};
+  rex::test::TempFolder folder;
+  const auto result = rex::test::GenerateFromImage(
+      folder, rex::test::BuildCodeImage(words, pdata),
+      std::format("[shim]\nD3DDevice_Swap = 0x{0:08X}\nmemcpy = 0x{0:08X}\n", kEntry), true);
+  CHECK_FALSE(result);
+}
+
+REX_TEST_CASE("The address of a Direct3D shim starts a function", "[codegen][shim]") {
+  constexpr rex::u32 kNop = 0x60000000;
+  constexpr rex::u32 kBlr = 0x4E800020;
+  constexpr rex::u32 kEntry = rex::test::kCodeImageBase + rex::test::kCodeImageCodeOffset;
+  const std::vector<rex::u32> words{kBlr, kNop, kBlr};
+  const std::vector<rex::test::PDataEntry> pdata{{kEntry, 1}};
+  rex::test::TempFolder folder;
+  const auto result = rex::test::GenerateFromImage(
+      folder, rex::test::BuildCodeImage(words, pdata),
+      std::format("[shim]\nD3DDevice_Swap = 0x{:08X}\n", kEntry + 8), true);
+  INFO((result ? std::string() : result.error().message));
+  CHECK(result);
+}
+
+REX_TEST_CASE("A Direct3D function that reads more than its shim takes warns", "[codegen][shim]") {
+  constexpr rex::u32 kMoveR6ToR3 = 0x7CC33378;
+  constexpr rex::u32 kBlr = 0x4E800020;
+  constexpr rex::u32 kEntry = rex::test::kCodeImageBase + rex::test::kCodeImageCodeOffset;
+  const std::vector<rex::u32> words{kMoveR6ToR3, kBlr};
+  const std::vector<rex::test::PDataEntry> pdata{{kEntry, 2}};
+  rex::log::LogCaptureSink sink;
+  rex::test::TempFolder folder;
+  const auto result = rex::test::GenerateFromImage(
+      folder, rex::test::BuildCodeImage(words, pdata),
+      std::format("[shim]\nD3DDevice_Swap = 0x{:08X}\n", kEntry), true, {}, &sink);
+  INFO((result ? std::string() : result.error().message));
+  REQUIRE(result);
+  std::vector<rex::log::CapturedMessage> messages;
+  sink.CopySince(0, messages);
+  CHECK(std::ranges::any_of(messages, [](const rex::log::CapturedMessage& message) {
+    return message.text.contains("[shim] D3DDevice_Swap at 0x82001000 reads r6");
+  }));
+}

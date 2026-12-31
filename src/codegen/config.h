@@ -113,6 +113,14 @@ struct AccuracyConfig {
   Accuracy stfs = Accuracy::kFast; /**< stfs, stfsx, stfsu and stfsux. */
 };
 
+/** TOML table `[xd3d]`. Each value replaces the one selected by the Direct3D library build. */
+struct XD3DConfig {
+  std::optional<u32> constants_offset;
+  std::optional<u32> registers_offset;
+  std::optional<u32> dirty_masks_offset;
+  std::optional<u32> ring_buffer_offset;
+};
+
 /** Settings that control how a binary is analyzed and emitted, loaded from TOML. */
 struct RecompilerConfig {
   RecompilerConfig() = default;
@@ -202,6 +210,7 @@ struct RecompilerConfig {
   bool generate_exception_handlers = false;
 
   AccuracyConfig accuracy; /**< TOML table `[accuracy]`. */
+  XD3DConfig xd3d;         /**< TOML table `[xd3d]`. */
 
   /**
    * Overrides the DLL module flag. When unset the orchestrator infers it from the module
@@ -241,7 +250,10 @@ struct RecompilerConfig {
    */
   u32 function_table_base = 0;
 
-  /** Shim function addresses keyed by registry name, read from the [shim] TOML table. */
+  /**
+   * Shim function addresses keyed by registry name, read from the [shim] TOML table. The address 0
+   * states that the title does not contain the function.
+   */
   std::unordered_map<std::string, u32> shim_functions;
 
   std::unordered_map<u32, u32> invalid_instruction_hints; /**< Maps address to size */

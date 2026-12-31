@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <utility>
 
 #include <rex/logging/log_category.h>
 #include <rex/apu/audio_system.h>
@@ -198,7 +199,7 @@ void UISystem::State::OnEvent(ui::UIEvent& event) {
   }
   switch (event.GetType()) {
     case Type::kResize: {
-      if (resize_handler) {
+      if (resize_handler && !minimized) {
         resize_handler(window_width, window_height);
       }
       if (input) {
@@ -221,9 +222,14 @@ void UISystem::State::OnEvent(ui::UIEvent& event) {
       break;
     }
     case Type::kMinimized:
-    case Type::kRestored:
+    case Type::kRestored: {
+      const bool was_minimized = std::exchange(minimized, event.GetType() == Type::kMinimized);
       ReportNativeWindow();
+      if (resize_handler && minimized != was_minimized) {
+        resize_handler(minimized ? 0 : window_width, minimized ? 0 : window_height);
+      }
       break;
+    }
     case Type::kCloseRequested:
       RequestClose();
       break;

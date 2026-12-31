@@ -306,3 +306,29 @@ REX_TEST_CASE("REX_GUEST_PTR and REX_GUEST_LOAD give null and the fallback with 
   CHECK(pointer == nullptr);
   CHECK(loaded == 7);
 }
+
+REX_TEST_CASE("A guest global loads and stores a number only when the title could",
+              "[kernel][guest_global]") {
+  rex::test::KernelFixture fixture;
+  fixture.RunOnGuestThread([](rex::test::Caller& c) {
+    MapRegion(c);
+    CHECK(kCounter.TryStore(0xCAFE));
+    CHECK(c.Load32(kRegion + 0x10) == 0xCAFE);
+    CHECK(kCounter.TryLoad(7) == 0xCAFE);
+    bool stored = false;
+    u32 loaded = 0;
+    std::thread host([&] {
+      stored = REX_GUEST_STORE(u32, kRegion + 0x10, 5);
+      loaded = kCounter.TryLoad(7);
+    });
+    host.join();
+    CHECK(stored);
+    CHECK(loaded == 5);
+    ProtectRange(c, kRegion, 0x10000, 0x02);
+    CHECK(kCounter.TryLoad(7) == 5);
+    CHECK_FALSE(kCounter.TryStore(9));
+    CHECK_FALSE(REX_GUEST_STORE(u32, kRegion + 0x10, 9));
+    CHECK_FALSE(REX_GUEST_STORE(u32, kRegion + 0x20000, 9));
+    CHECK(kCounter.TryLoad(7) == 5);
+  });
+}

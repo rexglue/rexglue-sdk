@@ -221,12 +221,6 @@ bool OnAccessViolation(rex::platform::Exception* ex, void* data) {
   return false;
 }
 
-PageEntry LoadPageEntry(PageEntry& slot) {
-  PageEntry entry;
-  entry.qword = std::atomic_ref<u64>(slot.qword).load(std::memory_order_acquire);
-  return entry;
-}
-
 void StorePageEntry(PageEntry& slot, PageEntry entry) {
   std::atomic_ref<u64>(slot.qword).store(entry.qword, std::memory_order_release);
 }
@@ -530,31 +524,6 @@ void GuestAddressSpace::UnmapViews() {
       rex::memory::UnmapFileView(mapping_, views_.all_views[n], length);
     }
   }
-}
-
-const BaseHeap* GuestAddressSpace::LookupHeap(u32 address) const {
-  if (address < 0x40000000) {
-    return &heaps_.v00000000;
-  }
-  if (address < 0x7F000000) {
-    return &heaps_.v40000000;
-  }
-  if (address < 0x80000000 || address >= 0xFFD00000) {
-    return nullptr;
-  }
-  if (address < 0x90000000) {
-    return &heaps_.v80000000;
-  }
-  if (address < 0xA0000000) {
-    return &heaps_.v90000000;
-  }
-  if (address < 0xC0000000) {
-    return &heaps_.va0000000;
-  }
-  if (address < 0xE0000000) {
-    return &heaps_.vc0000000;
-  }
-  return &heaps_.ve0000000;
 }
 
 BaseHeap* GuestAddressSpace::LookupHeapByType(bool physical, u32 page_size) {
@@ -1884,23 +1853,8 @@ bool BaseHeap::QuerySize(u32 address, u32* out_size) {
   return true;
 }
 
-bool BaseHeap::QueryProtect(u32 address, u32* out_protect) {
-  u32 state;
-  return QueryProtect(address, out_protect, &state);
-}
-
-bool BaseHeap::QueryProtect(u32 address, u32* out_protect, u32* out_state) {
-  u32 page_number = (address - heap_base_) >> page_size_shift_;
-  if (page_number >= page_table_.size()) {
-    DeferLog(rex::log::Level::kError, "BaseHeap::QueryProtect base page out of range");
-    *out_protect = 0;
-    *out_state = 0;
-    return false;
-  }
-  const PageEntry page_entry = LoadPageEntry(page_table_[page_number]);
-  *out_protect = page_entry.current_protect;
-  *out_state = page_entry.state;
-  return true;
+void BaseHeap::LogQueryProtectOutOfRange() const {
+  DeferLog(rex::log::Level::kError, "BaseHeap::QueryProtect base page out of range");
 }
 
 rex::memory::PageAccess BaseHeap::QueryRangeAccess(u32 low_address, u32 high_address) {

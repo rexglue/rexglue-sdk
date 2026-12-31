@@ -47,7 +47,7 @@ constexpr Expected kSettings[] = {
     {"gpu.frame_limit", "0"},
     {"gpu.resolution_scale_x", "1"},
     {"gpu.resolution_scale_y", "1"},
-    {"gpu.anisotropic_override", "3"},
+    {"gpu.anisotropy", "4"},
     {"hid.drivers", ""},
     {"hid.all_pads_as_user_0", "false"},
     {"hid.vibration", "true"},

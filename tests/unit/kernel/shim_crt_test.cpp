@@ -170,6 +170,23 @@ REX_TEST_CASE("CRT memset fills with the low byte of the value", "[kernel][shim]
   CHECK(IsUntouched(kDestination + 8, 8));
 }
 
+REX_TEST_CASE("CRT memset fills every size and alignment and nothing around it",
+              "[kernel][shim][crt]") {
+  constexpr u32 kMargin = 32;
+  constexpr u32 kLargestSize = 1100;
+  for (const u32 alignment : {0u, 1u, 4u, 8u, 15u}) {
+    for (u32 size = 0; size <= kLargestSize; ++size) {
+      INFO("alignment " << alignment << ", size " << size);
+      const u32 address = kDestination + alignment;
+      std::memset(g_guest + address - kMargin, kGuard, size_t{size} + size_t{2} * kMargin);
+      REQUIRE(CallAddress(rexshim_memset, {address, 0x1AB, size}) == address);
+      REQUIRE(GetBytes(address, size) == std::string(size, '\xAB'));
+      REQUIRE(IsUntouched(address - kMargin, kMargin));
+      REQUIRE(IsUntouched(address + size, kMargin));
+    }
+  }
+}
+
 REX_TEST_CASE("CRT memchr finds the first match and reports a miss as null",
               "[kernel][shim][crt]") {
   ResetGuest();
