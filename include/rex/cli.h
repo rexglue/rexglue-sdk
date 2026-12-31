@@ -36,7 +36,7 @@ struct CLIOption {
  * The command line, split into options and positional arguments. An option is --name or
  * --name=value, and a token after --name that does not start with -- is its value.
  */
-class REX_API CLIArgList {
+class CLIArgList {
  public:
   /**
    * Parses the command line main receives.
@@ -44,14 +44,14 @@ class REX_API CLIArgList {
    * @param argc Argument count, including the program name.
    * @param argv Argument vector. argv[0] is the program name and is skipped.
    */
-  static CLIArgList Parse(i32 argc, char** argv);
+  REX_API static CLIArgList Parse(i32 argc, char** argv);
 
   /**
    * Parses command line arguments held as strings.
    *
    * @param args Command line arguments without the program name.
    */
-  static CLIArgList Parse(std::span<const std::string> args);
+  REX_API static CLIArgList Parse(std::span<const std::string> args);
 
   /**
    * Reports whether an option is present.
@@ -59,7 +59,7 @@ class REX_API CLIArgList {
    * @param name Option name without the leading dashes.
    * @return True when --name or --name=value is present.
    */
-  bool Has(std::string_view name) const;
+  REX_API bool Has(std::string_view name) const;
 
   /**
    * Reads the value of an option.
@@ -68,18 +68,18 @@ class REX_API CLIArgList {
    * @return The value given as --name=value or --name value, or std::nullopt when the option
    *         is absent or has no value.
    */
-  std::optional<std::string_view> Get(std::string_view name) const;
+  REX_API std::optional<std::string_view> Get(std::string_view name) const;
 
   /** Returns the options in the order given. Each option has a name and a value if it has one. */
-  std::span<const CLIOption> GetOptions() const;
+  REX_API std::span<const CLIOption> GetOptions() const;
 
   /** Returns the arguments that are not options or option values. */
-  std::span<const std::string> GetPositionals() const;
+  REX_API std::span<const std::string> GetPositionals() const;
 
   /**
    * @return The arguments in their original order, without the program name.
    */
-  std::span<const std::string> GetAll() const;
+  REX_API std::span<const std::string> GetAll() const;
 
  private:
   std::vector<std::string> all_;

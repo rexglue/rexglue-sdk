@@ -32,11 +32,11 @@ namespace rex {
  * reverse list order when the group is destroyed. It serves itself as IModuleManager. The thread
  * that creates the group is the one that may call Register and Load(ModuleName).
  */
-class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManager {
+class REX_EXPORT_TYPE_INFO ModuleGroup final : public IInterfaceFactory, public IModuleManager {
  public:
-  ModuleGroup();
+  REX_API ModuleGroup();
 
-  ~ModuleGroup() override;
+  REX_API ~ModuleGroup() override;
 
   /**
    * Serves a host interface, found before those of the modules.
@@ -44,12 +44,12 @@ class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManage
    * @param iface The interface, which must outlive the group.
    * @param type The name and version it is served under.
    */
-  void Serve(IInterface& iface, InterfaceType type);
+  REX_API void Serve(IInterface& iface, InterfaceType type);
 
   /**
    * Returns the factory that also finds private interfaces. Only the app and the kernel take it.
    */
-  IInterfaceFactory& GetPrivateFactory();
+  REX_API IInterfaceFactory& GetPrivateFactory();
 
   /**
    * Adds a module compiled into the program at the end of the list. A module added after Connect
@@ -59,7 +59,7 @@ class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManage
    * @param module The module, which must outlive the group.
    * @return Success, or why the module could not connect or init.
    */
-  [[nodiscard]] Result<void> Add(IModule& module);
+  [[nodiscard]] REX_API Result<void> Add(IModule& module);
 
   /**
    * Adds modules compiled into the program at the end of the list. When the group is connected,
@@ -73,7 +73,7 @@ class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManage
    * @return Success, why a module could not connect or init, or an error of the order as Connect
    *         returns.
    */
-  [[nodiscard]] Result<void> Add(std::span<IModule* const> modules);
+  [[nodiscard]] REX_API Result<void> Add(std::span<IModule* const> modules);
 
   /**
    * Loads one module by name from the folder rexbase was loaded from, then from the executable
@@ -87,22 +87,22 @@ class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManage
    *         from module_name, or fails to connect or init. An error ends with a line that names
    *         the build of the host and of each loaded library when they are not all the same.
    */
-  [[nodiscard]] Result<void> Load(std::string_view module_name);
+  [[nodiscard]] REX_API Result<void> Load(std::string_view module_name);
 
-  [[nodiscard]] Result<void> Register(IModule& module) override;
+  [[nodiscard]] REX_API Result<void> Register(IModule& module) override;
 
-  [[nodiscard]] Result<void> Load(ModuleName name) override;
+  [[nodiscard]] REX_API Result<void> Load(ModuleName name) override;
 
-  [[nodiscard]] Result<void> Unload(ModuleName name) override;
+  [[nodiscard]] REX_API Result<void> Unload(ModuleName name) override;
 
-  IInterface* FindInterface(ModuleName module, InterfaceType type) override;
+  REX_API IInterface* FindInterface(ModuleName module, InterfaceType type) override;
 
   /** Sets the module list that GetDeclaredModules returns. */
-  void SetDeclaredModules(std::vector<DeclaredModule> modules);
+  REX_API void SetDeclaredModules(std::vector<DeclaredModule> modules);
 
-  std::span<const DeclaredModule> GetDeclaredModules() const override;
+  REX_API std::span<const DeclaredModule> GetDeclaredModules() const override;
 
-  std::vector<ModuleName> FindDeclaredModules(InterfaceType type) override;
+  REX_API std::vector<ModuleName> FindDeclaredModules(InterfaceType type) override;
 
   /**
    * Finds the declared modules on demand that serve an interface. Opens their libraries without a
@@ -110,20 +110,20 @@ class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManage
    *
    * @return The names in list order.
    */
-  std::vector<ModuleName> FindOnDemandModules(InterfaceType type);
+  REX_API std::vector<ModuleName> FindOnDemandModules(InterfaceType type);
 
   /** Returns the errors of the declared driver libraries that could not be opened. */
-  std::vector<Error> GetOpenErrors() const;
+  REX_API std::vector<Error> GetOpenErrors() const;
 
   /**
    * Sets a function called after each module inits and before each module shuts down.
    *
    * @param observer Called with the module and true after its Init, false before its Shutdown.
    */
-  void Observe(std::function<void(IModule&, bool inited)> observer);
+  REX_API void Observe(std::function<void(IModule&, bool inited)> observer);
 
   /** Returns the number of modules in the list. */
-  [[nodiscard]] size_t GetModuleCount() const;
+  [[nodiscard]] REX_API size_t GetModuleCount() const;
 
   /**
    * Orders the unconnected modules by their requirements, connects them in that order and holds the
@@ -134,7 +134,7 @@ class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManage
    * @return Success, the error of the first module that failed to connect, or an error of the
    *         order as Connect returns.
    */
-  [[nodiscard]] Result<void> ConnectCore();
+  [[nodiscard]] REX_API Result<void> ConnectCore();
 
   /**
    * Shuts down every inited module above the core in reverse Init order, then disconnects every
@@ -144,13 +144,13 @@ class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManage
    *
    * @param stopped Called after the last Disconnect.
    */
-  void UnloadNonCoreModules(const std::function<void()>& stopped = {});
+  REX_API void UnloadNonCoreModules(const std::function<void()>& stopped = {});
 
   /**
    * Removes every module above the core and closes their libraries, in reverse list order. The
    * modules must be disconnected. It resets the registered modules.
    */
-  void RemoveUnloaded();
+  REX_API void RemoveUnloaded();
 
   /**
    * Orders the unconnected modules by their requirements and connects them in that order. A module
@@ -169,7 +169,7 @@ class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManage
    * name each one waits on, or gives a module that starts after itself or after a name no module
    * has.
    */
-  [[nodiscard]] Result<void> Connect();
+  [[nodiscard]] REX_API Result<void> Connect();
 
   /**
    * Inits the uninited core modules, calls PreInit of every uninited module above the core, then
@@ -182,13 +182,13 @@ class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManage
    *
    * @return Success, or the error of the first module that failed.
    */
-  [[nodiscard]] Result<void> Init(bool pre_init = true);
+  [[nodiscard]] REX_API Result<void> Init(bool pre_init = true);
 
   /** Shuts down every inited module in reverse Init order. */
-  void Shutdown();
+  REX_API void Shutdown();
 
   /** Disconnects every connected module in reverse connect order. */
-  void Disconnect();
+  REX_API void Disconnect();
 
   /**
    * The host interfaces come first, then each connected module in list order.
@@ -197,7 +197,7 @@ class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManage
    * @return The interface, or null when nothing serves the name. A name served only at other
    *         versions stops the program, as IInterfaceFactory::Find states.
    */
-  IInterface* Find(std::string_view name, u32 version) override;
+  REX_API IInterface* Find(std::string_view name, u32 version) override;
 
   /**
    * Finds the interface of every connected module that serves it.
@@ -206,7 +206,7 @@ class REX_API ModuleGroup final : public IInterfaceFactory, public IModuleManage
    * @return The interfaces in list order. When none serves the asked version and a module serves
    *         the name at another version, the lookup stops the program.
    */
-  std::vector<IInterface*> FindAll(std::string_view name, u32 version) override;
+  REX_API std::vector<IInterface*> FindAll(std::string_view name, u32 version) override;
 
   using IInterfaceFactory::FindAll;
 

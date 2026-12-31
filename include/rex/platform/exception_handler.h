@@ -459,7 +459,7 @@ class Exception {
 };
 
 /** Process wide chain of host exception handlers. */
-class REX_API ExceptionHandler {
+class ExceptionHandler {
  public:
   /**
    * Exception callback. Returns true when the exception is handled, which resumes the thread with
@@ -468,14 +468,14 @@ class REX_API ExceptionHandler {
   using Handler = bool (*)(Exception* ex, void* data);
 
   /** Adds a handler to the end of the chain. */
-  static void Install(Handler fn, void* data);
+  REX_API static void Install(Handler fn, void* data);
 
   /**
    * Removes a handler added with the same fn and data.
    *
    * @param data The value it was installed with.
    */
-  static void Uninstall(Handler fn, void* data);
+  REX_API static void Uninstall(Handler fn, void* data);
 };
 
 #if !REX_PLATFORM_WIN32

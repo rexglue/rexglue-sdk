@@ -101,17 +101,17 @@ REX_API const char* GetTagName(Tag tag) noexcept;
 REX_API void SetTagName(Tag tag, const char* name) noexcept;
 
 /** Sets the tag of the calling thread for the lifetime of the object. Scopes nest. */
-class REX_API TagScope {
+class TagScope {
  public:
   /**
    * Sets the tag of the calling thread.
    *
    * @param tag The tag that new allocations on this thread receive.
    */
-  explicit TagScope(Tag tag) noexcept;
+  REX_API explicit TagScope(Tag tag) noexcept;
 
   /** Restores the tag that was set before this scope. */
-  ~TagScope();
+  REX_API ~TagScope();
 
   TagScope(const TagScope&) = delete;
   TagScope& operator=(const TagScope&) = delete;

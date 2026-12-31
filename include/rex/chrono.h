@@ -29,89 +29,89 @@ namespace rex {
 /**
  * Host clock queries and the scaled guest clock.
  */
-class REX_API Clock {
+class Clock {
  public:
   /**
    * Reports whether guest time is scaled.
    *
    * @return True when the clock.time_scaling cvar is set.
    */
-  static bool IsTimeScalingEnabled();
+  REX_API static bool IsTimeScalingEnabled();
 
-  static u64 GetHostTickFrequency() noexcept;
+  REX_API static u64 GetHostTickFrequency() noexcept;
 
-  static u64 GetHostTickCount() noexcept;
+  REX_API static u64 GetHostTickCount() noexcept;
 
   /**
    * @return The host system time as a FILETIME, in 100ns units since Jan 1 1601.
    */
-  static u64 GetHostSystemTime() noexcept;
+  REX_API static u64 GetHostSystemTime() noexcept;
 
   /** Returns the host uptime in milliseconds. */
-  static u64 GetHostUptimeMillis();
+  REX_API static u64 GetHostUptimeMillis();
 
   /** Returns the guest time scalar. 1 is normal speed. */
-  static f64 GetGuestTimeScalar();
+  REX_API static f64 GetGuestTimeScalar();
 
   /**
    * Sets the guest time scalar. 2 runs at double speed and 0.5 at half speed. Ignored when
    * time_scaling is false.
    */
-  static void SetGuestTimeScalar(f64 scalar);
+  REX_API static void SetGuestTimeScalar(f64 scalar);
 
   /**
    * @return The host to guest tick ratio with time scaling applied, as a reduced numerator and
    *         denominator pair.
    */
-  static std::pair<u64, u64> GetGuestTickRatio();
+  REX_API static std::pair<u64, u64> GetGuestTickRatio();
 
-  static u64 GetGuestTickFrequency();
+  REX_API static u64 GetGuestTickFrequency();
 
   /**
    * Sets the guest tick frequency and recomputes the tick ratio.
    *
    * @param frequency Guest ticks per second.
    */
-  static void SetGuestTickFrequency(u64 frequency);
+  REX_API static void SetGuestTickFrequency(u64 frequency);
 
   /**
    * Returns the FILETIME base of the guest system time. It defaults to the host system time at
    * startup.
    */
-  static u64 GetGuestSystemTimeBase();
+  REX_API static u64 GetGuestSystemTimeBase();
 
   /**
    * Sets the FILETIME base the guest system time counts from.
    *
    * @param time_base The new base as a FILETIME.
    */
-  static void SetGuestSystemTimeBase(u64 time_base);
+  REX_API static void SetGuestSystemTimeBase(u64 time_base);
 
   /** Advances and reads the guest tick count, with frequency adjustment and scaling applied. */
-  static u64 GetGuestTickCount();
+  REX_API static u64 GetGuestTickCount();
 
   /**
    * @return The guest system time as a scaled FILETIME. It equals host system time when
    *         time_scaling is false.
    */
-  static u64 GetGuestSystemTime();
+  REX_API static u64 GetGuestSystemTime();
 
   /** Returns the title uptime in milliseconds. The time is scaled and clamped to the u32 range. */
-  static u32 GetGuestUptimeMillis();
+  REX_API static u32 GetGuestUptimeMillis();
 
   /**
    * Sets the guest system time by moving the time base. Ignored when time_scaling is false.
    *
    * @param system_time The new guest system time as a FILETIME.
    */
-  static void SetGuestSystemTime(u64 system_time);
+  REX_API static void SetGuestSystemTime(u64 system_time);
 
   /**
    * Scales a guest duration in milliseconds by the time scalar.
    *
    * @return The scaled duration, clamped to the u32 range.
    */
-  static u32 ScaleGuestDurationMillis(u32 guest_ms);
+  REX_API static u32 ScaleGuestDurationMillis(u32 guest_ms);
 
   /**
    * Scales a guest FILETIME duration by the time scalar. A positive value is an absolute time,
@@ -121,7 +121,7 @@ class REX_API Clock {
    * @param guest_file_time The guest time in 100ns units.
    * @return The scaled time in 100ns units.
    */
-  static i64 ScaleGuestDurationFileTime(i64 guest_file_time);
+  REX_API static i64 ScaleGuestDurationFileTime(i64 guest_file_time);
 
   /**
    * Scales a guest timeval duration in place by the time scalar.
@@ -129,7 +129,7 @@ class REX_API Clock {
    * @param tv_sec The seconds field, read and written.
    * @param tv_usec The microseconds field, read and written.
    */
-  static void ScaleGuestDurationTimeval(i32* tv_sec, i32* tv_usec);
+  REX_API static void ScaleGuestDurationTimeval(i32* tv_sec, i32* tv_usec);
 };
 
 /** Ratio of 1 FILETIME tick, 100ns, to 1 second. */

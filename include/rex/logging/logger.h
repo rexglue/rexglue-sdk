@@ -93,7 +93,7 @@ class ILogSink : public NonCopyable {
 };
 
 /** A log file with a level letter column (T, V, D, I, W, E, C) after the timestamp. */
-class REX_API LogFileSink final : public ILogSink {
+class REX_EXPORT_TYPE_INFO LogFileSink final : public ILogSink {
  public:
   /**
    * Opens a file for appending.
@@ -102,24 +102,24 @@ class REX_API LogFileSink final : public ILogSink {
    * @param format What to write around each message. color is ignored.
    * @return The sink, or an error naming the path.
    */
-  [[nodiscard]] static Result<std::unique_ptr<LogFileSink>> Open(const std::filesystem::path& path,
-                                                                 LineFormat format);
+  [[nodiscard]] REX_API static Result<std::unique_ptr<LogFileSink>> Open(
+      const std::filesystem::path& path, LineFormat format);
 
-  void Write(const Message& message) override;
+  REX_API void Write(const Message& message) override;
 
-  void Flush() override;
+  REX_API void Flush() override;
 
   /**
    * @return The path passed to Open.
    */
-  const std::filesystem::path& GetPath() const;
+  REX_API const std::filesystem::path& GetPath() const;
 
   /**
    * Wraps an open stream. Open is the usual way to build the sink.
    *
    * @param format What to write around each message. color is ignored.
    */
-  LogFileSink(std::filesystem::path path, std::ofstream file, LineFormat format);
+  REX_API LogFileSink(std::filesystem::path path, std::ofstream file, LineFormat format);
 
  private:
   std::filesystem::path path_;
@@ -138,17 +138,17 @@ struct CapturedMessage {
 };
 
 /** Keeps the newest messages in memory for the console. Safe to read from any thread. */
-class REX_API LogCaptureSink final : public ILogSink {
+class REX_EXPORT_TYPE_INFO LogCaptureSink final : public ILogSink {
  public:
   static constexpr size_t kCapacity = 4096;
 
   /**
    * Keeps a message, discarding the oldest at capacity.
    */
-  void Write(const Message& message) override;
+  REX_API void Write(const Message& message) override;
 
   /** Does nothing, the messages are in memory. */
-  void Flush() override;
+  REX_API void Flush() override;
 
   /**
    * Copies the messages newer than a sequence, oldest first.
@@ -157,10 +157,10 @@ class REX_API LogCaptureSink final : public ILogSink {
    * @param out Receives the messages. Cleared first.
    * @return The sequence of the newest message kept, or after when nothing is newer.
    */
-  u64 CopySince(u64 after, std::vector<CapturedMessage>& out) const;
+  REX_API u64 CopySince(u64 after, std::vector<CapturedMessage>& out) const;
 
   /** Returns the sequence of the newest message kept, 0 before the first message. */
-  u64 GetLatestSequence() const;
+  REX_API u64 GetLatestSequence() const;
 
  private:
   mutable std::mutex mutex_;
@@ -214,9 +214,9 @@ REX_DECLARE_INTERFACE(ILogger, 3)
  * until the log file opens, then writes them to it, and keeps the last 4096 for sinks added later.
  * The app opens the file once app.log_root resolves.
  */
-class REX_API Logger final : public SettingOwner, public ILogger {
+class REX_EXPORT_TYPE_INFO Logger final : public SettingOwner, public ILogger {
  public:
-  ~Logger() override;
+  REX_API ~Logger() override;
 
   REX_SETTING(std::string, level, "info",
               "Lowest level written by a category without its own level",
@@ -239,16 +239,16 @@ class REX_API Logger final : public SettingOwner, public ILogger {
               kInitOnly);
   REX_SETTING(bool, color, false, "Color the console", kInitOnly);
 
-  [[nodiscard]] Result<void> AddCategories(
+  [[nodiscard]] REX_API Result<void> AddCategories(
       std::span<const log::LogCategory* const> categories) override;
 
-  void RemoveCategories(std::span<const log::LogCategory* const> categories) override;
+  REX_API void RemoveCategories(std::span<const log::LogCategory* const> categories) override;
 
-  [[nodiscard]] ScopeGuard AddSink(log::ILogSink& sink) override;
+  [[nodiscard]] REX_API ScopeGuard AddSink(log::ILogSink& sink) override;
 
-  void Flush() override;
+  REX_API void Flush() override;
 
-  void Emit(const log::Message& message) override;
+  REX_API void Emit(const log::Message& message) override;
 
   struct State;
 

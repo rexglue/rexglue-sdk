@@ -28,20 +28,20 @@ namespace rex {
  * PostTask run the function immediately. From another thread RunSynchronous fails and PostTask
  * discards the function.
  */
-class REX_API HostUIThread final : public IUIThread {
+class REX_EXPORT_TYPE_INFO HostUIThread final : public IUIThread {
  public:
-  HostUIThread();
+  REX_API HostUIThread();
 
-  bool IsUIThread() const override;
-  void PostTask(MoveOnlyFunction<void()> fn) override;
-  [[nodiscard]] bool RunSynchronous(MoveOnlyFunction<void()> fn) override;
+  REX_API bool IsUIThread() const override;
+  REX_API void PostTask(MoveOnlyFunction<void()> fn) override;
+  [[nodiscard]] REX_API bool RunSynchronous(MoveOnlyFunction<void()> fn) override;
 
   /**
    * Sets the UI that the calls go to. Any thread.
    *
    * @param ui The UI system, or null for none.
    */
-  void SetUI(IUIThread* ui);
+  REX_API void SetUI(IUIThread* ui);
 
  private:
   /** Returns the UI that SetUI gave, or null. */

@@ -43,49 +43,49 @@ class Setting;
 namespace detail {
 
 /** One function watching one or more settings, called with their current values. */
-class REX_API SettingWatch : public NonCopyable {
+class REX_EXPORT_TYPE_INFO SettingWatch : public NonCopyable {
  public:
-  virtual ~SettingWatch();
+  REX_API virtual ~SettingWatch();
 
   /**
    * Adds the watch to each of its settings, in registration order after their other watches.
    *
    * @param self The watch, owned by the caller.
    */
-  static void Link(const std::shared_ptr<SettingWatch>& self);
+  REX_API static void Link(const std::shared_ptr<SettingWatch>& self);
 
   /**
    * Returns the guard that removes the watch.
    *
    * @param self The watch.
    */
-  [[nodiscard]] static ScopeGuard Guard(std::shared_ptr<SettingWatch> self);
+  [[nodiscard]] REX_API static ScopeGuard Guard(std::shared_ptr<SettingWatch> self);
 
   /**
    * Calls the function when a watched setting changed since the values of its last call. When a
    * call runs on another thread, it waits for that call and for at most one more call, which it
    * makes itself when that call is handed to it.
    */
-  void Deliver();
+  REX_API void Deliver();
 
   /**
    * Stops every later call, and waits for a call in progress on another thread. Inside the
    * watch's own call it does not wait.
    */
-  void Remove();
+  REX_API void Remove();
 
   /**
    * Stops every later call because a watched setting is destroyed.
    *
    * @param setting The setting being destroyed.
    */
-  void Detach(const SettingBase& setting);
+  REX_API void Detach(const SettingBase& setting);
 
   /** Returns the watched settings, in the order the function receives their values. */
-  std::span<SettingBase* const> GetSettings() const;
+  REX_API std::span<SettingBase* const> GetSettings() const;
 
  protected:
-  explicit SettingWatch(std::vector<SettingBase*> settings);
+  REX_API explicit SettingWatch(std::vector<SettingBase*> settings);
 
   /**
    * Keeps the generation a call read from a setting.
@@ -93,7 +93,7 @@ class REX_API SettingWatch : public NonCopyable {
    * @param index The position of the setting in the watch.
    * @param generation The generation of the value the call receives.
    */
-  void MarkSeen(size_t index, u64 generation);
+  REX_API void MarkSeen(size_t index, u64 generation);
 
   /**
    * Holds the call of a watch while it is linked and its first values are read, without calling
@@ -101,10 +101,10 @@ class REX_API SettingWatch : public NonCopyable {
    * which calls only when a generation is newer than the one marked seen. No user code runs during
    * the hold, so it holds no lock rank.
    */
-  class REX_API Hold : public NonCopyable {
+  class Hold : public NonCopyable {
    public:
-    explicit Hold(SettingWatch& watch);
-    ~Hold();
+    REX_API explicit Hold(SettingWatch& watch);
+    REX_API ~Hold();
 
    private:
     SettingWatch& watch_;
@@ -250,46 +250,46 @@ inline constexpr struct KeyChordTrait {
 } kKeyChord;
 
 /** The untyped part of a setting, which the registry, the console and the overlay use. */
-class REX_API SettingBase : public NonCopyable {
+class REX_EXPORT_TYPE_INFO SettingBase : public NonCopyable {
  public:
-  virtual ~SettingBase();
+  REX_API virtual ~SettingBase();
 
   /** Returns the full name, the owner's scope and the member name, such as "apu.mute". */
-  const std::string& GetName() const;
+  REX_API const std::string& GetName() const;
 
-  const std::string& GetHelp() const;
+  REX_API const std::string& GetHelp() const;
 
-  SettingType GetType() const;
+  REX_API SettingType GetType() const;
 
   /**
    * Returns what the setting accepts.
    */
-  const SettingConstraints& GetConstraints() const;
+  REX_API const SettingConstraints& GetConstraints() const;
 
-  SettingOwner& GetOwner() const;
+  REX_API SettingOwner& GetOwner() const;
 
   /**
    * Returns the layer the current value came from.
    */
-  SettingLayer GetLayer() const;
+  REX_API SettingLayer GetLayer() const;
 
   /** Reports whether the value can no longer change, because it is locked or its mode has closed
    * it. */
-  bool IsFrozen() const;
+  REX_API bool IsFrozen() const;
 
   /** Reports whether a kRequiresRestart setting changed and waits for the next start. */
-  bool IsRestartPending() const;
+  REX_API bool IsRestartPending() const;
 
   /**
    * Returns a count that rises each time the value changes. A cache built from the value keeps the
    * count it was built from, and rebuilds when this is higher. Any thread.
    */
-  u64 GetGeneration() const;
+  REX_API u64 GetGeneration() const;
 
   /** Returns the value as text. A path keeps its {scope.name} references. */
-  std::string GetText() const;
+  REX_API std::string GetText() const;
 
-  std::string GetDefaultText() const;
+  REX_API std::string GetDefaultText() const;
 
   /**
    * Returns the layer and the text of one value. A write that stores between two calls to GetLayer
@@ -297,14 +297,14 @@ class REX_API SettingBase : public NonCopyable {
    *
    * @return The layer and the text, read under the value lock.
    */
-  SettingEntry GetEntry() const;
+  REX_API SettingEntry GetEntry() const;
 
   /**
    * Checks a text against the type and the constraints without storing it.
    *
    * @return Ok, or an error naming the setting and the reason.
    */
-  [[nodiscard]] Result<void> ValidateText(std::string_view text) const;
+  [[nodiscard]] REX_API Result<void> ValidateText(std::string_view text) const;
 
   /**
    * Stores a text at a layer.
@@ -312,12 +312,12 @@ class REX_API SettingBase : public NonCopyable {
    * @return Ok, or an error when the text fails the check, the setting is frozen, or a higher layer
    * holds the value.
    */
-  [[nodiscard]] Result<void> SetText(SettingLayer layer, std::string_view text);
+  [[nodiscard]] REX_API Result<void> SetText(SettingLayer layer, std::string_view text);
 
   /**
    * Returns the setting to its default and clears its layer. It fails when the setting is frozen.
    */
-  [[nodiscard]] Result<void> Reset();
+  [[nodiscard]] REX_API Result<void> Reset();
 
  protected:
   /** What a commit stores. */
@@ -327,19 +327,20 @@ class REX_API SettingBase : public NonCopyable {
     kEnd,   /**< The default at the end of a session, never refused and always published. */
   };
 
-  SettingBase(SettingOwner& owner, std::string_view name, SettingType type, std::string_view help);
+  REX_API SettingBase(SettingOwner& owner, std::string_view name, SettingType type,
+                      std::string_view help);
 
   /**
    * Returns the constraints for a derived class to fill from its traits.
    */
-  SettingConstraints& EditConstraints();
+  REX_API SettingConstraints& EditConstraints();
 
   /**
    * Stores a text written by code, in the title layer before launch and the runtime layer after.
    *
    * @return Ok, or the same errors as SetText.
    */
-  [[nodiscard]] Result<void> SetFromCode(std::string_view text);
+  [[nodiscard]] REX_API Result<void> SetFromCode(std::string_view text);
 
   /**
    * Refuses a commit that the layer, the lock or the frozen state rules out. The commit calls it
@@ -347,7 +348,7 @@ class REX_API SettingBase : public NonCopyable {
    *
    * @return Ok, or the refusal naming the setting.
    */
-  [[nodiscard]] Result<void> Admit(SettingLayer layer, CommitKind kind) const;
+  [[nodiscard]] REX_API Result<void> Admit(SettingLayer layer, CommitKind kind) const;
 
   /**
    * Sets the layer and the restart flag of a stored value. Called under the value lock.
@@ -358,23 +359,23 @@ class REX_API SettingBase : public NonCopyable {
    * @param differs True when the stored text differs from the published value.
    * @return True when the value is published and its watches are called.
    */
-  bool FinishCommit(SettingLayer layer, CommitKind kind, bool changed, bool differs);
+  REX_API bool FinishCommit(SettingLayer layer, CommitKind kind, bool changed, bool differs);
 
   /** Raises the generation of a published value. Called under the value lock. */
-  void AdvanceGeneration();
+  REX_API void AdvanceGeneration();
 
   /**
    * Returns the error for a text that does not parse.
    *
    * @return The error naming the setting.
    */
-  [[nodiscard]] Result<void> StoreFailed(std::string_view text, CommitKind kind) const;
+  [[nodiscard]] REX_API Result<void> StoreFailed(std::string_view text, CommitKind kind) const;
 
   /** Calls the watches of the setting, or queues them while this thread runs a change call. */
-  void Notify();
+  REX_API void Notify();
 
   /** Adds a watch after the other watches of the setting. Takes watches_mutex. */
-  void LinkWatch(std::shared_ptr<detail::SettingWatch> watch);
+  REX_API void LinkWatch(std::shared_ptr<detail::SettingWatch> watch);
 
  private:
   friend class SettingOwner;
@@ -527,22 +528,22 @@ class Setting final : public SettingBase {
 };
 
 /** A class whose members include settings. Its scope prefixes every member name. */
-class REX_API SettingOwner : public NonCopyable {
+class REX_EXPORT_TYPE_INFO SettingOwner : public NonCopyable {
  public:
   /**
    * @param scope The scope, such as "apu" or "gpu.xenos".
    */
-  explicit SettingOwner(std::string_view scope);
+  REX_API explicit SettingOwner(std::string_view scope);
 
   /** Removes the owner and its settings from the registry. */
-  virtual ~SettingOwner();
+  REX_API virtual ~SettingOwner();
 
-  const std::string& GetScope() const;
+  REX_API const std::string& GetScope() const;
 
   /**
    * Returns the settings declared in this owner, in declaration order.
    */
-  std::span<SettingBase* const> GetOwnedSettings() const;
+  REX_API std::span<SettingBase* const> GetOwnedSettings() const;
 
  private:
   friend class SettingBase;
@@ -559,10 +560,10 @@ class REX_API SettingOwner : public NonCopyable {
  * another batch joins it. Other threads see the values immediately and their calls are not held
  * back.
  */
-class REX_API SettingsBatch final : public NonCopyable {
+class SettingsBatch final : public NonCopyable {
  public:
-  SettingsBatch();
-  ~SettingsBatch();
+  REX_API SettingsBatch();
+  REX_API ~SettingsBatch();
 };
 
 namespace detail {

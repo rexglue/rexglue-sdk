@@ -436,15 +436,15 @@ REX_API std::filesystem::path to_path(const std::u16string_view source);
 REX_API size_t utf8_count(const std::string_view view);
 
 /** Growable character buffer that stays NUL terminated after every append. */
-class REX_API StringBuffer {
+class StringBuffer {
  public:
   /**
    * Allocates the buffer.
    *
    * @param initial_capacity Initial capacity in bytes. The buffer holds at least 16 KiB.
    */
-  explicit StringBuffer(size_t initial_capacity = 0);
-  ~StringBuffer();
+  REX_API explicit StringBuffer(size_t initial_capacity = 0);
+  REX_API ~StringBuffer();
 
   /** Returns the characters. The contents are NUL terminated. */
   char* GetBuffer() const { return buffer_; }
@@ -453,16 +453,16 @@ class REX_API StringBuffer {
   size_t GetLength() const { return length_; }
 
   /** Empties the buffer and keeps its capacity. */
-  void Reset();
+  REX_API void Reset();
 
-  void Append(char c);
+  REX_API void Append(char c);
 
   /** Appends a character count times. */
-  void Append(char c, size_t count);
+  REX_API void Append(char c, size_t count);
 
-  void Append(const char* value);
+  REX_API void Append(const char* value);
 
-  void Append(const std::string_view value);
+  REX_API void Append(const std::string_view value);
 
   /**
    * Appends text formatted with std::format.
@@ -479,21 +479,21 @@ class REX_API StringBuffer {
    *
    * @param format printf format string.
    */
-  void AppendVarargs(const char* format, va_list args);
+  REX_API void AppendVarargs(const char* format, va_list args);
 
-  void AppendBytes(const u8* buffer, size_t length);
+  REX_API void AppendBytes(const u8* buffer, size_t length);
 
-  std::string ToString();
+  REX_API std::string ToString();
 
   /** Returns a view of the contents. The view is valid until the next append or destruction. */
-  std::string_view ToStringView() const;
+  REX_API std::string_view ToStringView() const;
 
   /**
    * Copies the contents into a byte vector.
    *
    * @return The contents without the terminator.
    */
-  std::vector<u8> ToBytes() const;
+  REX_API std::vector<u8> ToBytes() const;
 
  private:
   void Grow(size_t additional_length);
