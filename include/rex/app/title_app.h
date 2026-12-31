@@ -39,14 +39,14 @@ namespace rex::app {
  * fresh mapping. When the title exits on its own the app asks the user to restart it or exit, or
  * shuts down when headless. Every step and hook runs on the UI thread that called Init.
  */
-class REX_APP_API TitleApp : public App {
+class REX_EXPORT_TYPE_INFO TitleApp : public App {
  public:
   /**
    * @param app_name The app name.
    * @param code The recompiled module, such as the one GetRecompiledModule returns. It must have
    * static storage duration. The first Load adds it to the module group.
    */
-  TitleApp(std::string_view app_name, kernel::RecompiledModule& code);
+  REX_APP_API TitleApp(std::string_view app_name, kernel::RecompiledModule& code);
 
   /**
    * @param app_name The app name.
@@ -56,8 +56,9 @@ class REX_APP_API TitleApp : public App {
    * game executable and adds it to the module group. A later Load of another variant fails until a
    * reload.
    */
-  TitleApp(std::string_view app_name, std::span<kernel::RecompiledModule* const> variants);
-  ~TitleApp() override;
+  REX_APP_API TitleApp(std::string_view app_name,
+                       std::span<kernel::RecompiledModule* const> variants);
+  REX_APP_API ~TitleApp() override;
 
   /**
    * The launch phase. Runs CreateTitleFileSystemProvider, TitleRuntime::Load, OnTitleLaunch, then
@@ -66,19 +67,19 @@ class REX_APP_API TitleApp : public App {
    *
    * @return Ok, or an error. The app shows the error to the user.
    */
-  [[nodiscard]] Result<void> LaunchTitle();
+  [[nodiscard]] REX_APP_API Result<void> LaunchTitle();
 
   /**
    * The unload phase. Runs TitleRuntime::Unload with TitleUnloadReason::kTitleExit and returns to
    * running. Does nothing while the app unloads the title, such as inside OnTitleUnload. Call on
    * the UI thread.
    */
-  void UnloadTitle();
+  REX_APP_API void UnloadTitle();
 
   /**
    * Returns the title runtime, loaded or not.
    */
-  rex::kernel::TitleRuntime& GetTitleRuntime();
+  REX_APP_API rex::kernel::TitleRuntime& GetTitleRuntime();
 
  protected:
   /**
@@ -89,7 +90,7 @@ class REX_APP_API TitleApp : public App {
    * @return The file tree, null to mount title.game_root, or the error that stops the launch. The
    *         default returns null.
    */
-  [[nodiscard]] virtual Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>>
+  [[nodiscard]] REX_APP_API virtual Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>>
   CreateTitleFileSystemProvider();
 
   /**
@@ -99,14 +100,14 @@ class REX_APP_API TitleApp : public App {
    * @param title The loaded runtime.
    * @return Ok, or an error that stops the launch.
    */
-  [[nodiscard]] virtual Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title);
+  [[nodiscard]] REX_APP_API virtual Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title);
 
   /**
    * The title exited on its own. The default asks the player to restart or exit. With no window or
    * a shutdown requested it requests shutdown with 0 for kNormalExit and kHardExit, and 1 for
    * kTitleDataError and kBugCheck.
    */
-  virtual void OnTitleExit(rex::kernel::TitleExitReason reason);
+  REX_APP_API virtual void OnTitleExit(rex::kernel::TitleExitReason reason);
 
   /**
    * Runs each time a loaded title unloads, after every guest thread has stopped and the modules
@@ -117,22 +118,22 @@ class REX_APP_API TitleApp : public App {
    *
    * @param title The runtime that unloads.
    */
-  virtual void OnTitleUnload(rex::kernel::TitleRuntime& title);
+  REX_APP_API virtual void OnTitleUnload(rex::kernel::TitleRuntime& title);
 
   /** Runs the title until it exits or shutdown is requested. */
-  void OnRun() override;
+  REX_APP_API void OnRun() override;
 
   /**
    * Reports an error through the host.
    *
    * @param message The error text.
    */
-  void ReportError(std::string_view message) override;
+  REX_APP_API void ReportError(std::string_view message) override;
 
   /**
    * Returns the options the crash reporter starts with.
    */
-  platform::CrashReporterOptions GetCrashOptions() override;
+  REX_APP_API platform::CrashReporterOptions GetCrashOptions() override;
 
   /**
    * Ends the frame loop, cancels open prompts and unloads the title, with
@@ -140,11 +141,11 @@ class REX_APP_API TitleApp : public App {
    * override calls TitleApp::OnShutdownBegin() first. The rest of the override then runs with the
    * guest threads stopped and guest memory freed.
    */
-  void OnShutdownBegin() override;
+  REX_APP_API void OnShutdownBegin() override;
 
-  void OnShutdownEnd() override;
+  REX_APP_API void OnShutdownEnd() override;
 
-  void RestartTitle();
+  REX_APP_API void RestartTitle();
 
  private:
   void InstallRecompiledImageSelector();
