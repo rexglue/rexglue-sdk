@@ -114,8 +114,8 @@ namespace kernel {
 
 namespace detail {
 
-/** The slots GetGuestMappingSlots returns. */
-extern constinit GuestMappingSlots g_guest_mapping_slots;
+/** The slots GetRuntimeSlots returns. */
+extern constinit RuntimeSlots g_runtime_slots;
 
 }  // namespace detail
 
@@ -230,7 +230,7 @@ class TitleState : public ITitleExit,
    */
   kernel::GuestAddressSpace* GetAddressSpace() const { return memory_.get(); }
 
-  GuestMemory& GetGuestMemory() const { return *guest_memory_; }
+  GuestMemory& GetGuestMemory() const { return owner_.GetGuestMemory(); }
 
   /**
    * @return The file system, null before Load.
@@ -546,7 +546,6 @@ class TitleState : public ITitleExit,
   bool attached_ = false;
 
   std::unique_ptr<kernel::GuestAddressSpace> memory_;
-  GuestMemory* guest_memory_ = nullptr;
   std::unique_ptr<kernel::FunctionDispatcher> function_dispatcher_;
   std::unique_ptr<filesystem::IFileSystem> file_system_;
   STFSDeviceRegistry stfs_devices_;

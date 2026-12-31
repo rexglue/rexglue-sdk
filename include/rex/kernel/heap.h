@@ -40,6 +40,8 @@ inline constexpr u32 kPageSize64KiB = 64 * 1024;
 
 inline constexpr u32 kPageSize16MiB = 16 * 1024 * 1024;
 
+class TitleRuntime;
+
 }  // namespace rex::kernel
 
 namespace rex::kernel::detail {
@@ -121,38 +123,40 @@ T TryTranslateGuest(const GuestMapping& mapping, u32 address, u32 required) {
   return rex::memory::GuestToHostPointer<T>(mapping.membase, address);
 }
 
-/** The mapping of the guest address space, as the two groups of host accessors see it. */
-struct GuestMappingSlots {
+/** Pointers into the kernel library that each binary reads without a call. */
+struct RuntimeSlots {
   /** Set from Initialize of the guest address space to its destructor. */
-  std::atomic<const GuestMapping*> process;
+  std::atomic<const GuestMapping*> process_mapping;
   /** Set while GetProcessRuntime returns a runtime. */
-  std::atomic<const GuestMapping*> title;
+  std::atomic<const GuestMapping*> title_mapping;
+  /** The runtime GetProcessRuntime returns. */
+  std::atomic<TitleRuntime*> runtime;
 };
 
 /** Returns the slots, which exist for the life of the process. Cold. */
-REX_KERNEL_API const GuestMappingSlots& GetGuestMappingSlots();
+REX_KERNEL_API const RuntimeSlots& GetRuntimeSlots();
 
-/** The slots as GetGuestMappingSlots returns them, one copy for each binary. */
-inline constinit std::atomic<const GuestMappingSlots*> kept_guest_mapping_slots{nullptr};
+/** The slots as GetRuntimeSlots returns them, one copy for each binary. */
+inline constinit std::atomic<const RuntimeSlots*> kept_runtime_slots{nullptr};
 
 /** Returns the slots without a call after the first one in a binary. */
-inline const GuestMappingSlots& GetKeptGuestMappingSlots() {
-  const GuestMappingSlots* slots = kept_guest_mapping_slots.load(std::memory_order_relaxed);
+inline const RuntimeSlots& GetKeptRuntimeSlots() {
+  const RuntimeSlots* slots = kept_runtime_slots.load(std::memory_order_relaxed);
   if (slots == nullptr) [[unlikely]] {
-    slots = &GetGuestMappingSlots();
-    kept_guest_mapping_slots.store(slots, std::memory_order_relaxed);
+    slots = &GetRuntimeSlots();
+    kept_runtime_slots.store(slots, std::memory_order_relaxed);
   }
   return *slots;
 }
 
 /** Returns the mapping of the guest address space, null when none exists. */
 inline const GuestMapping* GetGuestMapping() {
-  return GetKeptGuestMappingSlots().process.load(std::memory_order_acquire);
+  return GetKeptRuntimeSlots().process_mapping.load(std::memory_order_acquire);
 }
 
 /** Returns the mapping of the guest address space of the process runtime, null without one. */
 inline const GuestMapping* GetTitleGuestMapping() {
-  return GetKeptGuestMappingSlots().title.load(std::memory_order_acquire);
+  return GetKeptRuntimeSlots().title_mapping.load(std::memory_order_acquire);
 }
 
 }  // namespace rex::kernel::detail
