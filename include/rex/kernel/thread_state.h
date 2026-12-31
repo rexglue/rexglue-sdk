@@ -37,7 +37,7 @@ struct DPCSaveArea {
   PPCVSCRRegister vscr;
 };
 
-class REX_KERNEL_API ThreadState {
+class ThreadState {
  public:
   /**
    * Constructs the state of a guest thread.
@@ -47,10 +47,10 @@ class REX_KERNEL_API ThreadState {
    * @param pcr_address The guest PCR address, loaded into r13.
    * @param runtime The runtime the thread belongs to, null in tests that run without one.
    */
-  ThreadState(u32 thread_id, u32 stack_base, u32 pcr_address, GuestAddressSpace* memory,
-              TitleRuntime* runtime);
+  REX_KERNEL_API ThreadState(u32 thread_id, u32 stack_base, u32 pcr_address,
+                             GuestAddressSpace* memory, TitleRuntime* runtime);
   /** Unbinds the state from the calling host thread when it is the bound one. */
-  ~ThreadState();
+  REX_KERNEL_API ~ThreadState();
 
   GuestAddressSpace* GetAddressSpace() const { return memory_; }
 
@@ -78,13 +78,13 @@ class REX_KERNEL_API ThreadState {
    *
    * @param state The state, null to unbind.
    */
-  static void Bind(ThreadState* state);
+  REX_KERNEL_API static void Bind(ThreadState* state);
   /** Returns the thread state bound to the calling host thread, null when none is bound. */
-  static ThreadState* Get();
+  REX_KERNEL_API static ThreadState* Get();
   /**
    * @return The ID, 0xFFFFFFFF when none is bound.
    */
-  static u32 GetBoundThreadID();
+  REX_KERNEL_API static u32 GetBoundThreadID();
 
  private:
   GuestAddressSpace* memory_;

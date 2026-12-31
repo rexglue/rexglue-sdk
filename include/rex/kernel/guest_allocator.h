@@ -45,7 +45,7 @@ enum class GuestPool : u8 {
  * Reserves and commits a range of guest memory and serves blocks from it. The shim heap is its
  * user.
  */
-class REX_KERNEL_API GuestAllocator : public NonCopyable {
+class GuestAllocator : public NonCopyable {
   /** Limits construction to Create. */
   struct Key {};
 
@@ -67,7 +67,8 @@ class REX_KERNEL_API GuestAllocator : public NonCopyable {
    * @param state The allocator state that Create built over the range.
    * @param pool The pool the blocks are reported to.
    */
-  GuestAllocator(Key, GuestAddressSpace& memory, u32 base, u32 size, void* state, GuestPool pool);
+  REX_KERNEL_API GuestAllocator(Key, GuestAddressSpace& memory, u32 base, u32 size, void* state,
+                                GuestPool pool);
 
   /**
    * Reserves and commits a range and starts the allocator over it.
@@ -79,29 +80,29 @@ class REX_KERNEL_API GuestAllocator : public NonCopyable {
    * @param pool The pool the blocks are reported to.
    * @return An error when the range cannot be committed or the allocator cannot start.
    */
-  [[nodiscard]] static Result<std::unique_ptr<GuestAllocator>> Create(
+  [[nodiscard]] REX_KERNEL_API static Result<std::unique_ptr<GuestAllocator>> Create(
       rex::kernel::GuestMemory& memory, u32 size, u32 alignment, bool physical, u32 page_size,
       u32 flags, GuestPool pool);
 
   /** Returns the name of the profiler graph that plots a pool, a string with static storage. */
-  [[nodiscard]] static const char* GetPoolPlotName(GuestPool pool);
+  [[nodiscard]] REX_KERNEL_API static const char* GetPoolPlotName(GuestPool pool);
 
-  ~GuestAllocator();
+  REX_KERNEL_API ~GuestAllocator();
 
-  [[nodiscard]] u32 GetBase() const;
+  [[nodiscard]] REX_KERNEL_API u32 GetBase() const;
 
-  [[nodiscard]] u32 GetSize() const;
+  [[nodiscard]] REX_KERNEL_API u32 GetSize() const;
 
-  [[nodiscard]] GuestPool GetPool() const;
+  [[nodiscard]] REX_KERNEL_API GuestPool GetPool() const;
 
-  [[nodiscard]] bool Contains(u32 address) const;
+  [[nodiscard]] REX_KERNEL_API bool Contains(u32 address) const;
 
   /**
    * Allocates a block.
    *
    * @return The host pointer of the block, or null when the range is exhausted.
    */
-  [[nodiscard]] void* Allocate(u32 size);
+  [[nodiscard]] REX_KERNEL_API void* Allocate(u32 size);
 
   /**
    * Resizes a block, moving it when it cannot grow in place.
@@ -110,18 +111,18 @@ class REX_KERNEL_API GuestAllocator : public NonCopyable {
    * @return The host pointer of the resized block, or null when the range is exhausted and the
    * block is left as it was.
    */
-  [[nodiscard]] void* Reallocate(void* block, u32 size);
+  [[nodiscard]] REX_KERNEL_API void* Reallocate(void* block, u32 size);
 
   /**
    * Frees a block.
    *
    * @param block A pointer from Allocate, null for none.
    */
-  void Free(void* block);
+  REX_KERNEL_API void Free(void* block);
 
-  [[nodiscard]] AllocatorStats GetStats() const;
+  [[nodiscard]] REX_KERNEL_API AllocatorStats GetStats() const;
 
-  [[nodiscard]] bool IsConsistent() const;
+  [[nodiscard]] REX_KERNEL_API bool IsConsistent() const;
 
  private:
   friend class rex::kernel::shim::GuestHeap;
@@ -175,35 +176,35 @@ class ITitleWorkspace {
  * The title workspace, title memory the system uses on the title's behalf. Blocks are sized to the
  * request and rounded to 16 bytes, so a freed block can be taken again by a request of its size.
  */
-class REX_KERNEL_API WorkspaceHeap : public ITitleWorkspace, public NonCopyable {
+class REX_EXPORT_TYPE_INFO WorkspaceHeap : public ITitleWorkspace, public NonCopyable {
   /** Limits construction to Create. */
   struct Key {};
 
  public:
   /** Wraps a committed range. Only Create can make the key. */
-  WorkspaceHeap(Key, GuestAddressSpace& memory, u32 base, u32 size);
+  REX_KERNEL_API WorkspaceHeap(Key, GuestAddressSpace& memory, u32 base, u32 size);
 
-  ~WorkspaceHeap() override;
+  REX_KERNEL_API ~WorkspaceHeap() override;
 
   /**
    * Reserves and commits the workspace range.
    *
    * @return An error when the memory cannot be committed.
    */
-  [[nodiscard]] static Result<std::unique_ptr<WorkspaceHeap>> Create(GuestAddressSpace& memory,
-                                                                     u32 size);
+  [[nodiscard]] REX_KERNEL_API static Result<std::unique_ptr<WorkspaceHeap>> Create(
+      GuestAddressSpace& memory, u32 size);
 
   /**
    * Resolves the workspace size of a title.
    *
    * @param header_size The XEX workspace size, 0 when the header is missing.
    */
-  [[nodiscard]] static u32 ResolveSize(u32 header_size);
+  [[nodiscard]] REX_KERNEL_API static u32 ResolveSize(u32 header_size);
 
-  [[nodiscard]] u32 GetSize() const;
+  [[nodiscard]] REX_KERNEL_API u32 GetSize() const;
 
   /** Returns the bytes held by live blocks. */
-  [[nodiscard]] u32 GetAllocated() const;
+  [[nodiscard]] REX_KERNEL_API u32 GetAllocated() const;
 
   /**
    * Allocates bytes from the workspace.
@@ -211,7 +212,7 @@ class REX_KERNEL_API WorkspaceHeap : public ITitleWorkspace, public NonCopyable 
    * @param zero True to zero the bytes.
    * @return The guest address, or an error when the workspace is exhausted.
    */
-  [[nodiscard]] Result<u32> Allocate(u32 size, bool zero) override;
+  [[nodiscard]] REX_KERNEL_API Result<u32> Allocate(u32 size, bool zero) override;
 
   /**
    * Frees an address from Allocate. An address outside the workspace, or one that is not a live
@@ -219,7 +220,7 @@ class REX_KERNEL_API WorkspaceHeap : public ITitleWorkspace, public NonCopyable 
    *
    * @param address The guest address, 0 for none.
    */
-  void Free(u32 address) override;
+  REX_KERNEL_API void Free(u32 address) override;
 
  private:
   /** The free ranges and live blocks of the workspace, kept in host memory. */

@@ -76,19 +76,19 @@ struct EnumeratorObject final : kernel::IXAMObject {
 };
 
 /** A fixed list of items that an enumerator hands out in batches. */
-class REX_XAM_API StaticItemList {
+class StaticItemList {
  public:
   /**
    * @param items_per_enumerate The items returned by one Write call.
    */
-  StaticItemList(size_t items_per_enumerate, size_t item_size);
+  REX_XAM_API StaticItemList(size_t items_per_enumerate, size_t item_size);
 
   /**
    * Appends a zeroed item.
    *
    * @return The host address of the item, invalidated by the next Append.
    */
-  u8* Append();
+  REX_XAM_API u8* Append();
 
   /**
    * Appends a zeroed item as a given type.
@@ -109,7 +109,7 @@ class REX_XAM_API StaticItemList {
    * @param written_count Receives the number of items written, may be null.
    * @return X_ERROR_NO_MORE_FILES when no items remain, X_ERROR_SUCCESS otherwise.
    */
-  u32 Write(u8* buffer_data, u32* written_count);
+  REX_XAM_API u32 Write(u8* buffer_data, u32* written_count);
 
  private:
   size_t items_per_enumerate_;

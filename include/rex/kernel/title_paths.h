@@ -18,7 +18,7 @@
 
 namespace rex::kernel {
 
-class REX_KERNEL_API TitlePaths final : public SettingOwner {
+class REX_EXPORT_TYPE_INFO TitlePaths final : public SettingOwner {
  public:
   REX_SETTING(std::filesystem::path, game_root, "",
               "Game folder, package or disc image, mounted as game:. A folder is read only unless "
@@ -47,7 +47,7 @@ class REX_KERNEL_API TitlePaths final : public SettingOwner {
   REX_SETTING(std::string, imports, "",
               "Files under game: the executable may import from, separated by |", kLockedInGame);
 
-  TitlePaths();
+  REX_KERNEL_API TitlePaths();
 };
 
 }  // namespace rex::kernel

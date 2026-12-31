@@ -46,7 +46,7 @@ enum class GuestHeap : u8 {
  * not mapped with the needed access returns a kMemory error and changes nothing. Spans stay valid
  * until TitleRuntime::Unload.
  */
-class REX_KERNEL_API GuestMemory {
+class GuestMemory {
  public:
   GuestMemory(const GuestMemory&) = delete;
   GuestMemory& operator=(const GuestMemory&) = delete;
@@ -57,7 +57,7 @@ class REX_KERNEL_API GuestMemory {
    * @param out The buffer to fill. Its size is the length.
    * @return Ok, or a kMemory error.
    */
-  [[nodiscard]] Result<void> CopyFrom(u32 address, std::span<std::byte> out) const;
+  [[nodiscard]] REX_KERNEL_API Result<void> CopyFrom(u32 address, std::span<std::byte> out) const;
 
   /**
    * Copies bytes into guest memory.
@@ -65,16 +65,18 @@ class REX_KERNEL_API GuestMemory {
    * @param data The bytes to copy.
    * @return Ok, or a kMemory error when any byte is not mapped writable.
    */
-  [[nodiscard]] Result<void> CopyTo(u32 address, std::span<const std::byte> data);
+  [[nodiscard]] REX_KERNEL_API Result<void> CopyTo(u32 address, std::span<const std::byte> data);
 
   /** Returns guest memory to read in place, or a kMemory error. */
-  [[nodiscard]] Result<std::span<const std::byte>> GetReadOnlySpan(u32 address, u32 length) const;
+  [[nodiscard]] REX_KERNEL_API Result<std::span<const std::byte>> GetReadOnlySpan(u32 address,
+                                                                                  u32 length) const;
 
   /**
    * Returns guest memory to write in place, or a kMemory error when any byte is not mapped
    * writable.
    */
-  [[nodiscard]] Result<std::span<std::byte>> GetWritableSpan(u32 address, u32 length);
+  [[nodiscard]] REX_KERNEL_API Result<std::span<std::byte>> GetWritableSpan(u32 address,
+                                                                            u32 length);
 
   /**
    * Reads a guest value.
@@ -102,7 +104,8 @@ class REX_KERNEL_API GuestMemory {
    * @param max_length The character limit when no terminator comes first.
    * @return The string, or a kMemory error.
    */
-  [[nodiscard]] Result<std::string> ReadString(u32 address, u32 max_length = 4096) const;
+  [[nodiscard]] REX_KERNEL_API Result<std::string> ReadString(u32 address,
+                                                              u32 max_length = 4096) const;
 
   /**
    * Reads a zero terminated big endian UTF-16 string.
@@ -110,7 +113,8 @@ class REX_KERNEL_API GuestMemory {
    * @param max_length The character limit when no terminator comes first.
    * @return The string in host byte order, or a kMemory error.
    */
-  [[nodiscard]] Result<std::u16string> ReadString16(u32 address, u32 max_length = 4096) const;
+  [[nodiscard]] REX_KERNEL_API Result<std::u16string> ReadString16(u32 address,
+                                                                   u32 max_length = 4096) const;
 
   /**
    * Allocates guest memory.
@@ -121,8 +125,8 @@ class REX_KERNEL_API GuestMemory {
    * title budget, system memory does not. Physical is the 64 KiB window at 0xA0000000.
    * @return The address, or a kMemory error.
    */
-  [[nodiscard]] Result<u32> Allocate(u32 size, u32 alignment, GuestProtect protect,
-                                     GuestHeap heap = GuestHeap::kTitle);
+  [[nodiscard]] REX_KERNEL_API Result<u32> Allocate(u32 size, u32 alignment, GuestProtect protect,
+                                                    GuestHeap heap = GuestHeap::kTitle);
 
   /**
    * Frees memory from Allocate, from either heap.
@@ -130,7 +134,7 @@ class REX_KERNEL_API GuestMemory {
    * @param address The address Allocate returned.
    * @return Ok, or a kMemory error.
    */
-  [[nodiscard]] Result<void> Free(u32 address);
+  [[nodiscard]] REX_KERNEL_API Result<void> Free(u32 address);
 
   /**
    * Changes the access of mapped pages. The range covers every page from the one holding the first
@@ -138,13 +142,13 @@ class REX_KERNEL_API GuestMemory {
    *
    * @return Ok, or a kMemory error when any page is not mapped.
    */
-  [[nodiscard]] Result<void> Protect(u32 address, u32 length, GuestProtect protect);
+  [[nodiscard]] REX_KERNEL_API Result<void> Protect(u32 address, u32 length, GuestProtect protect);
 
   /**
    * Returns an address view usable from any thread until TitleRuntime::Unload. Defined in
    * memory_view.h.
    */
-  [[nodiscard]] [[gnu::always_inline]] inline kernel::MemoryView GetView() const;
+  [[nodiscard]] inline kernel::MemoryView GetView() const;
 
   /**
    * Translates a host pointer inside guest memory to its guest address.
@@ -152,7 +156,7 @@ class REX_KERNEL_API GuestMemory {
    * @param host A pointer, such as the data of a span from GetWritableSpan.
    * @return The guest address, or a kMemory error when the pointer is outside guest memory.
    */
-  [[nodiscard]] Result<u32> HostToGuestAddress(const void* host) const;
+  [[nodiscard]] REX_KERNEL_API Result<u32> HostToGuestAddress(const void* host) const;
 
  private:
   friend class TitleRuntime;
