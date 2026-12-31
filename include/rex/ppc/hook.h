@@ -472,12 +472,6 @@ struct DetourFrame {
 };
 
 /**
- * Returns the innermost running detour of the calling thread, shared by every module, null when no
- * detour is running.
- */
-REX_PPC_API DetourFrame*& GetInnermostDetourFrame();
-
-/**
  * Reports the first register a detour body changed that the image keeps in a local. Warns once per
  * flag.
  *
@@ -617,12 +611,11 @@ class DetourScope : public rex::NonCopyable {
    *        frame on the thread chain.
    */
   DetourScope(PPCContext& ctx, u8* base, bool chained)
-      : frame_{&ctx,   base,  ctx.r1.u32,
-               ctx.lr, false, chained ? GetInnermostDetourFrame() : nullptr},
-        context_previous_(ctx.detour_frame),
-        chained_(chained) {
-    if (chained_) {
-      GetInnermostDetourFrame() = &frame_;
+      : calling_(chained ? &GetCallingThread() : nullptr),
+        frame_{&ctx, base, ctx.r1.u32, ctx.lr, false, chained ? calling_->detour_frame : nullptr},
+        context_previous_(ctx.detour_frame) {
+    if (calling_ != nullptr) {
+      calling_->detour_frame = &frame_;
     }
     ctx.detour_frame = &frame_;
   }
@@ -632,17 +625,17 @@ class DetourScope : public rex::NonCopyable {
     frame_.ctx->r1.u32 = frame_.entry_r1;
     frame_.ctx->lr = frame_.entry_lr;
     frame_.ctx->detour_frame = context_previous_;
-    if (chained_) {
-      GetInnermostDetourFrame() = frame_.previous;
+    if (calling_ != nullptr) {
+      calling_->detour_frame = frame_.previous;
     }
   }
 
   const DetourFrame& GetFrame() const { return frame_; }
 
  private:
+  CallingThread* calling_; /**< Null for a body that takes the context. */
   DetourFrame frame_;
   DetourFrame* context_previous_;
-  bool chained_;
 };
 
 }  // namespace detail
@@ -663,7 +656,7 @@ struct DetourOriginal<R(Args...)> {
    * registers.
    */
   R operator()(Args... args) const {
-    detail::DetourFrame* frame = detail::GetInnermostDetourFrame();
+    detail::DetourFrame* frame = detail::GetCallingThread().detour_frame;
     REX_ASSERT(frame != nullptr, "A detour original was called outside a detour body");
     return detail::CallOriginal<R>(*frame, fn, args...);
   }

@@ -28,24 +28,19 @@ struct sigaction* PreviousAction(int signal_number) {
 }
 }  // namespace
 
-static thread_local SEHThreadState g_seh_state;
-
-SEHThreadState& GetSEHThreadState() {
-  return g_seh_state;
-}
-
 int SEHFilter(u32 /*code*/, void* /*ep*/) {
   return 0;
 }
 
 [[noreturn]] static void ResumeScope(SEHScope& scope) {
-  g_seh_state.top = scope.outer;
+  rex::ppc::detail::FindCallingThread().seh.top = scope.outer;
   siglongjmp(scope.env, 1);
 }
 
 static void SignalHandler(int sig, siginfo_t* info, void* ucontext) {
-  SEHScope* scope = g_seh_state.top;
-  if (!scope || scope->host_depth != g_seh_state.host_depth ||
+  SEHThreadState& state = rex::ppc::detail::FindCallingThread().seh;
+  SEHScope* scope = state.top;
+  if (!scope || scope->host_depth != state.host_depth ||
       !rex::ppc::IsRecompiledCode(SignalPC(ucontext))) {
     if (struct sigaction* previous = PreviousAction(sig)) {
       ForwardSignal(*previous, sig, info, ucontext);
@@ -76,18 +71,19 @@ static void SignalHandler(int sig, siginfo_t* info, void* ucontext) {
 
   uintptr_t address = info ? reinterpret_cast<uintptr_t>(info->si_addr) : 0;
 
-  g_seh_state.code = static_cast<u32>(code);
-  g_seh_state.info[0] = 0;
-  g_seh_state.info[1] = address;
+  state.code = static_cast<u32>(code);
+  state.info[0] = 0;
+  state.info[1] = address;
 
   ResumeScope(*scope);
 }
 
 [[noreturn]] void SEHRethrow() {
-  if (SEHScope* scope = g_seh_state.top; scope && scope->host_depth == g_seh_state.host_depth) {
+  const SEHThreadState& state = rex::ppc::detail::FindCallingThread().seh;
+  if (SEHScope* scope = state.top; scope && scope->host_depth == state.host_depth) {
     ResumeScope(*scope);
   }
-  u32 code = g_seh_state.code;
+  u32 code = state.code;
   int sig;
   switch (code) {
     case SEHException::kAccessViolation:

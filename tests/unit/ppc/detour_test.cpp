@@ -212,7 +212,7 @@ REX_TEST_CASE("A detour leaves r1, r2, r13 and lr as it found them", "[ppc][deto
   CHECK(ctx.r2.u64 == 0x2222);
   CHECK(ctx.r13.u64 == 0);
   CHECK(ctx.lr == kEntryLR);
-  CHECK(rex::ppc::detail::GetInnermostDetourFrame() == nullptr);
+  CHECK(rex::ppc::detail::GetCallingThread().detour_frame == nullptr);
 }
 
 REX_TEST_CASE("A typed detour returns its own value", "[ppc][detour]") {
@@ -275,7 +275,7 @@ REX_TEST_CASE("Nested detours restore their frames", "[ppc][detour]") {
   CHECK(ctx.r1.u32 == kStackTop);
   CHECK(ctx.lr == kEntryLR);
   CHECK(ctx.detour_frame == nullptr);
-  CHECK(rex::ppc::detail::GetInnermostDetourFrame() == nullptr);
+  CHECK(rex::ppc::detail::GetCallingThread().detour_frame == nullptr);
 }
 
 REX_TEST_CASE("A ctx detour can poke a non argument register", "[ppc][detour]") {
@@ -294,7 +294,7 @@ REX_TEST_CASE("A thread stop inside the detour body restores lr and propagates",
 
   CHECK(ctx.lr == kEntryLR);
   CHECK(ctx.r1.u32 == kStackTop);
-  CHECK(rex::ppc::detail::GetInnermostDetourFrame() == nullptr);
+  CHECK(rex::ppc::detail::GetCallingThread().detour_frame == nullptr);
 }
 
 REX_TEST_CASE("A detour body that throws before running original does not assert",
@@ -304,7 +304,7 @@ REX_TEST_CASE("A detour body that throws before running original does not assert
 
   CHECK_THROWS_AS(DetourFnThrow(ctx, g_mem), std::runtime_error);
 
-  CHECK(rex::ppc::detail::GetInnermostDetourFrame() == nullptr);
+  CHECK(rex::ppc::detail::GetCallingThread().detour_frame == nullptr);
 }
 
 #ifndef NDEBUG
@@ -595,7 +595,7 @@ REX_TEST_CASE("A ctx detour links its frame in the register file and unlinks it"
   CHECK(result == 6);
   CHECK(g_frame_seen);
   CHECK(ctx.detour_frame == nullptr);
-  CHECK(rex::ppc::detail::GetInnermostDetourFrame() == nullptr);
+  CHECK(rex::ppc::detail::GetCallingThread().detour_frame == nullptr);
 }
 
 REX_TEST_CASE("Mixed ctx and plain nesting restores both frame chains", "[ppc][detour]") {
@@ -605,5 +605,5 @@ REX_TEST_CASE("Mixed ctx and plain nesting restores both frame chains", "[ppc][d
 
   CHECK(result == 1112);
   CHECK(ctx.detour_frame == nullptr);
-  CHECK(rex::ppc::detail::GetInnermostDetourFrame() == nullptr);
+  CHECK(rex::ppc::detail::GetCallingThread().detour_frame == nullptr);
 }
