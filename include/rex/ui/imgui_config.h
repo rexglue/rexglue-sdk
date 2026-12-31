@@ -20,4 +20,12 @@
  * IMGUI_API bool Begin(const char* name, bool* p_open, ImGuiWindowFlags flags);
  * @endcode
  */
-#define IMGUI_API REX_API
+#if REX_PLATFORM_WIN32
+#if defined(REX_BUILDING_BASE)
+#define IMGUI_API __declspec(dllexport)
+#else
+#define IMGUI_API __declspec(dllimport)
+#endif
+#else
+#define IMGUI_API __attribute__((visibility("default")))
+#endif
