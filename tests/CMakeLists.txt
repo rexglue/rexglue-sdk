@@ -144,6 +144,31 @@ add_configure_target_args_test(
   "with[ \n]+a[ \n]+title[ \n]+requires[ \n]+rex::ui[ \n]+or[ \n]+its" SETUP
 )
 
+# Codegen gets every module of the programs once, a replaced module under the name it had
+string(
+  JOIN
+  "$<SEMICOLON>"
+  _program_modules
+  REQUIRED_MODULES
+  rex::kernel
+  rex::other-apu
+  SUPPORTED_DRIVERS
+  rex::elsewhere
+)
+add_test(
+  NAME setup_target_writes_program_modules
+  COMMAND
+    ${CMAKE_COMMAND} -DREXGLUE_ROOT=${PROJECT_SOURCE_DIR}
+    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/configure_target_args/program_modules
+    -DGENERATOR=${CMAKE_GENERATOR} -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
+    "-DARGS=${_program_modules}" -DSETUP=MODULES -P
+    ${CMAKE_CURRENT_SOURCE_DIR}/configure_target_args.cmake
+)
+set_tests_properties(
+  setup_target_writes_program_modules PROPERTIES PASS_REGULAR_EXPRESSION
+                                                 "rexkernel\nrexapu\nrexelsewhere\nrexui\n"
+)
+
 # The rexglue tool ends with 0, 1 or 64
 function (add_rexglue_exit_code_test name expected)
   string(JOIN "$<SEMICOLON>" arguments ${ARGN})
