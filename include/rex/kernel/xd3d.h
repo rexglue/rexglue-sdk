@@ -416,15 +416,19 @@ class REX_EXPORT_TYPE_INFO StateManagerBase : public ManagerBase {
   /** Writes the address of the pixel shader, with one more reference, to shader. */
   REX_KERNEL_API virtual void GetPixelShader(MappedPtr<be_u32> shader);
   REX_KERNEL_API virtual void SetVertexDeclaration(u32 declaration);
+  /** Returns the vertex declaration with one more reference. */
   REX_KERNEL_API virtual u32 GetVertexDeclaration();
 
   REX_KERNEL_API virtual void SetTexture(u32 sampler, u32 texture, u64 pending);
+  /** Returns the texture with one more reference. */
   REX_KERNEL_API virtual u32 GetTexture(u32 sampler);
   REX_KERNEL_API virtual void SetStreamSource(u32 stream, u32 buffer, u32 offset, u32 stride,
                                               u64 pending);
+  /** Returns the vertex buffer with one more reference. */
   REX_KERNEL_API virtual u32 GetStreamSource(u32 stream, MappedPtr<be_u32> offset,
                                              MappedPtr<be_u32> stride);
   REX_KERNEL_API virtual void SetIndices(u32 buffer);
+  /** Returns the index buffer with one more reference. */
   REX_KERNEL_API virtual u32 GetIndices();
   /** Unbinds the textures, buffers, shaders, vertex declaration and targets. */
   REX_KERNEL_API virtual void UnsetAll();

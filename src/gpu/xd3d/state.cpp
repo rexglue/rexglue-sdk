@@ -619,9 +619,21 @@ void StateManager::SetVertexDeclaration(u32 declaration) {
 }
 
 u32 StateManager::GetVertexDeclaration() {
-  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
-  std::lock_guard lock(device.mutex);
-  return device.IsRunning() ? GetImpl().vertex_declaration : 0;
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  u32 declaration = 0;
+  {
+    std::lock_guard lock(device.mutex);
+    if (!device.IsRunning()) {
+      return 0;
+    }
+    declaration = GetImpl().vertex_declaration;
+  }
+  // AddResourceReference can call a function of the title, which must not run under the lock.
+  if (declaration != 0) {
+    render_device.AddResourceReference(declaration);
+  }
+  return declaration;
 }
 
 void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pending) {
@@ -698,12 +710,21 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
 }
 
 u32 StateManager::GetTexture(u32 sampler) {
-  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
-  std::lock_guard lock(device.mutex);
-  if (!device.IsRunning() || sampler >= kernel::xd3d::kTextureCount) {
-    return 0;
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  u32 texture = 0;
+  {
+    std::lock_guard lock(device.mutex);
+    if (!device.IsRunning() || sampler >= kernel::xd3d::kTextureCount) {
+      return 0;
+    }
+    texture = GetImpl().textures[sampler];
   }
-  return GetImpl().textures[sampler];
+  // AddResourceReference can call a function of the title, which must not run under the lock.
+  if (texture != 0) {
+    render_device.AddResourceReference(texture);
+  }
+  return texture;
 }
 
 void StateManager::SetStreamSource(u32 stream, u32 buffer, u32 offset, u32 stride,
@@ -773,9 +794,21 @@ void StateManager::SetIndices(u32 buffer) {
 }
 
 u32 StateManager::GetIndices() {
-  RenderDevice::Impl& device = GetRenderDevice().GetImpl();
-  std::lock_guard lock(device.mutex);
-  return device.IsRunning() ? GetImpl().indices : 0;
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  u32 buffer = 0;
+  {
+    std::lock_guard lock(device.mutex);
+    if (!device.IsRunning()) {
+      return 0;
+    }
+    buffer = GetImpl().indices;
+  }
+  // AddResourceReference can call a function of the title, which must not run under the lock.
+  if (buffer != 0) {
+    render_device.AddResourceReference(buffer);
+  }
+  return buffer;
 }
 
 void StateManager::UnsetAll() {
