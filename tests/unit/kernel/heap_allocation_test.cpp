@@ -1252,3 +1252,36 @@ REX_TEST_CASE("QueryProtect reads a whole entry while Protect changes it", "[ker
   CHECK(unexpected.load() == 0);
   heap->Release(addr, nullptr);
 }
+
+REX_TEST_CASE("Each access byte holds what QueryProtect reports", "[kernel][heap]") {
+  auto& memory = GetTestMemory();
+  const std::atomic<u8>* access = memory.GetMapping().page_access;
+  const auto count_wrong_bytes = [&] {
+    u32 wrong = 0;
+    for (u32 page = 0; page < (1u << 20); ++page) {
+      auto* heap = MutableHeap(memory.LookupHeap(page << 12));
+      u32 protect = 0;
+      if (heap != nullptr) {
+        heap->QueryProtect(page << 12, &protect);
+      }
+      wrong += access[page].load(std::memory_order_acquire) != protect ? 1 : 0;
+    }
+    return wrong;
+  };
+  for (const u32 inside : {0x10000000u, 0x50000000u, 0x80000000u, 0x90000000u, 0xA0000000u,
+                           0xC0000000u, 0xE0000000u}) {
+    CAPTURE(inside);
+    auto* heap = MutableHeap(memory.LookupHeap(inside));
+    REQUIRE(heap != nullptr);
+    const u32 size = heap->GetPageSize();
+    u32 address = 0;
+    REQUIRE(heap->Alloc(size, size, kViewReserveCommit, kViewReadWrite, false, &address));
+    CHECK(count_wrong_bytes() == 0);
+    REQUIRE(heap->Protect(address, size, rex::kernel::kMemoryProtectRead));
+    CHECK(count_wrong_bytes() == 0);
+    REQUIRE(heap->Decommit(address, size));
+    CHECK(count_wrong_bytes() == 0);
+    REQUIRE(heap->Release(address));
+    CHECK(count_wrong_bytes() == 0);
+  }
+}

@@ -221,15 +221,13 @@ bool OnAccessViolation(rex::platform::Exception* ex, void* data) {
   return false;
 }
 
-void StorePageEntry(PageEntry& slot, PageEntry entry) {
-  std::atomic_ref<u64>(slot.qword).store(entry.qword, std::memory_order_release);
-}
-
 }  // namespace
 
 GuestAddressSpace::GuestAddressSpace() : pool_(std::make_unique<KernelPool>(*this)) {
   system_page_size_ = static_cast<u32>(rex::memory::GetPageSize());
   system_allocation_granularity_ = static_cast<u32>(rex::memory::GetAllocationGranularity());
+  page_access_ = std::make_unique<std::atomic<u8>[]>(size_t{1} << 20);
+  guest_mapping_.page_access = page_access_.get();
   REX_ASSERT(g_active_memory.load() == nullptr);
   g_active_memory.store(this, std::memory_order_release);
   platform::SetCrashAddressFormatter(FormatCrashAddress);
@@ -330,6 +328,7 @@ bool GuestAddressSpace::Initialize() {
 #endif
   virtual_membase_ = mapping_base_;
   physical_membase_ = mapping_base_ + 0x100000000ull;
+  guest_mapping_.membase = virtual_membase_;
 
   REXSYS_INFO("Guest memory mapped at virtual base 0x{:016X}, physical base 0x{:016X}",
               reinterpret_cast<uintptr_t>(virtual_membase_),
@@ -1071,6 +1070,7 @@ void BaseHeap::Initialize(kernel::GuestAddressSpace* memory, u8* membase, HeapTy
   REX_ASSERT(rex::IsPowerOfTwoOrZero(page_size_));
   page_size_shift_ = rex::log2_floor(page_size_);
   host_address_offset_ = host_address_offset;
+  page_access_ = membase == memory->GetVirtualMembase() ? memory->page_access_.get() : nullptr;
   page_table_.resize(heap_size / page_size);
   unreserved_page_count_ = static_cast<u32>(page_table_.size());
   switch (heap_base) {
@@ -1093,6 +1093,19 @@ void BaseHeap::Initialize(kernel::GuestAddressSpace* memory, u8* membase, HeapTy
       break;
     default:
       break;
+  }
+}
+
+void BaseHeap::StorePageEntry(u32 page_number, PageEntry entry) {
+  std::atomic_ref<u64>(page_table_[page_number].qword)
+      .store(entry.qword, std::memory_order_release);
+  if (page_access_ == nullptr) {
+    return;
+  }
+  const u32 pages = page_size_ >> 12;
+  const u32 first = (heap_base_ >> 12) + page_number * pages;
+  for (u32 page = first; page < first + pages; ++page) {
+    page_access_[page].store(static_cast<u8>(entry.current_protect), std::memory_order_release);
   }
 }
 
@@ -1310,7 +1323,7 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
     page_entry.allocation_protect = protect;
     page_entry.current_protect = protect;
     page_entry.state = kernel::kMemoryAllocationReserve | allocation_type;
-    StorePageEntry(page_table_[page_number], page_entry);
+    StorePageEntry(page_number, page_entry);
   }
 
   if (!SyncHostPageAccess(start_page_number, end_page_number)) {
@@ -1466,7 +1479,7 @@ bool BaseHeap::AllocRangeLocked(u32 low_address, u32 high_address, u32 size, u32
     page_entry.current_protect = protect;
     page_entry.state = kernel::kMemoryAllocationReserve | allocation_type;
     page_entry.title = title_pages != 0;
-    StorePageEntry(page_table_[page_number], page_entry);
+    StorePageEntry(page_number, page_entry);
   }
 
   if (!SyncHostPageAccess(start_page_number, end_page_number)) {
@@ -1503,7 +1516,7 @@ bool BaseHeap::DecommitLocked(u32 address, u32 size) {
       OnPageDecommitted(page_number);
     }
     page_entry.state &= ~kernel::kMemoryAllocationCommit;
-    StorePageEntry(page_table_[page_number], page_entry);
+    StorePageEntry(page_number, page_entry);
   }
   memory_->ReleaseBudgetPages(released * (page_size_ >> 12));
 
@@ -1562,7 +1575,7 @@ bool BaseHeap::ReleaseLocked(u32 base_address, u32* out_region_size) {
     if (page_entry.state & kernel::kMemoryAllocationCommit) {
       OnPageDecommitted(page_number);
     }
-    StorePageEntry(page_table_[page_number], PageEntry{});
+    StorePageEntry(page_number, PageEntry{});
     unreserved_page_count_++;
   }
   memory_->ReleaseBudgetPages(released * (page_size_ >> 12));
@@ -1632,7 +1645,7 @@ bool BaseHeap::ReleaseRangeLocked(u32 address, u32 size, u32* out_address, u32* 
     if (page_entry.state & kernel::kMemoryAllocationCommit) {
       OnPageDecommitted(page_number);
     }
-    StorePageEntry(page_table_[page_number], PageEntry{});
+    StorePageEntry(page_number, PageEntry{});
     unreserved_page_count_++;
   }
   memory_->ReleaseBudgetPages(released * (page_size_ >> 12));
@@ -1641,7 +1654,7 @@ bool BaseHeap::ReleaseRangeLocked(u32 address, u32 size, u32* out_address, u32* 
     for (u32 page_number = region_first; page_number < first_page; ++page_number) {
       PageEntry page_entry = page_table_[page_number];
       page_entry.region_page_count = first_page - region_first;
-      StorePageEntry(page_table_[page_number], page_entry);
+      StorePageEntry(page_number, page_entry);
     }
   }
   if (last_page < region_last) {
@@ -1650,7 +1663,7 @@ bool BaseHeap::ReleaseRangeLocked(u32 address, u32 size, u32* out_address, u32* 
       PageEntry page_entry = page_table_[page_number];
       page_entry.base_address = new_first;
       page_entry.region_page_count = region_last - last_page;
-      StorePageEntry(page_table_[page_number], page_entry);
+      StorePageEntry(page_number, page_entry);
     }
   }
 
@@ -1784,7 +1797,7 @@ bool BaseHeap::ProtectLocked(u32 address, u32 size, u32 protect, u32* old_protec
   for (u32 page_number = start_page_number; page_number <= end_page_number; ++page_number) {
     PageEntry page_entry = page_table_[page_number];
     page_entry.current_protect = protect;
-    StorePageEntry(page_table_[page_number], page_entry);
+    StorePageEntry(page_number, page_entry);
   }
 
   if (!SyncHostPageAccess(start_page_number, end_page_number)) {
