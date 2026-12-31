@@ -6,7 +6,6 @@ add_library(rexbase SHARED)
 target_sources(
   rexbase
   PRIVATE bit_map.cpp
-          bit_stream.cpp
           byte_stream.cpp
           byte_swap.cpp
           cli_arg_list.cpp
@@ -31,7 +30,6 @@ target_sources(
           platform/file.cpp
           platform/locale_parse.cpp
           process_lifecycle.cpp
-          ring_buffer.cpp
           settings/aliases.cpp
           settings/parse.cpp
           settings/setting.cpp
