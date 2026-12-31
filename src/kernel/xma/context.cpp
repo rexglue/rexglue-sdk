@@ -105,6 +105,7 @@ bool XMAContext::Work() {
   memory::RingBuffer output_rb = PrepareOutputRingBuffer(&data);
 
   if (data.IsConsumeOnlyContext()) {
+    FlushCarry(data);
     if (current_frame_remaining_subframes_ == 0) {
       return true;
     }
@@ -126,9 +127,11 @@ bool XMAContext::Work() {
   bool wrote_any = false;
   while (remaining_subframe_blocks_in_output_buffer_ >= minimum_subframe_decode_count) {
     Decode(&data);
+    FlushCarry(data);
     wrote_any |= (Consume(&output_rb, &data) > 0);
 
-    if ((!data.IsAnyInputBufferValid() && current_frame_remaining_subframes_ == 0) ||
+    if ((!data.IsAnyInputBufferValid() && current_frame_remaining_subframes_ == 0 &&
+         !carry_valid_) ||
         data.error_status == 4) {
       break;
     }
@@ -712,6 +715,23 @@ void XMAContext::Decode(XMA_CONTEXT_DATA* data) {
     }
   }
   data->input_buffer_read_offset = next_input_offset;
+}
+
+void XMAContext::FlushCarry(const XMA_CONTEXT_DATA& data) {
+  if (!carry_valid_ || current_frame_remaining_subframes_ != 0 || data.IsAnyInputBufferValid()) {
+    return;
+  }
+  const size_t frame_bytes = size_t{kBytesPerFrameChannel} << data.is_stereo;
+  const size_t pad_bytes = size_t{kDecoderStartPadding} * kBytesPerSample << data.is_stereo;
+  const size_t carry_bytes = frame_bytes - pad_bytes;
+  std::memcpy(raw_frame_.data(), carry_frame_.data(), carry_bytes);
+  std::memset(raw_frame_.data() + carry_bytes, 0, pad_bytes);
+
+  current_frame_remaining_subframes_ = 4 << data.is_stereo;
+  loop_frame_output_limit_ = pending_output_limit_;
+  current_frame_remaining_subframes_ -=
+      std::min(pending_start_skip_, current_frame_remaining_subframes_);
+  carry_valid_ = false;
 }
 
 void XMAContext::ConvertFrame(const u8** samples, bool is_two_channel, u8* output_buffer) {

@@ -563,6 +563,62 @@ REX_TEST_CASE("XMAContext::Work drains remaining subframes after input buffers b
   CHECK(after.output_buffer_valid == 1);
 }
 
+REX_TEST_CASE("XMAContext::Work gives every frame of a stream that ends", "[kernel]") {
+  constexpr rex::u32 kFrames = 3;
+  constexpr rex::u32 kBlocksPerFrame = 4;
+  rex::test::KernelFixture fixture;
+  auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+  const rex::u32 ctx_addr = AllocPhysicalZero(memory, 64);
+  const rex::u32 in_addr = AllocPhysicalZero(memory, rex::kernel::XMAContext::kBytesPerPacket);
+  const rex::u32 out_addr = AllocPhysicalZero(memory, 8192);
+  WriteSilentFrames(memory->TranslateVirtual<rex::u8*>(in_addr), kFrames);
+
+  auto ctx = std::make_unique<rex::kernel::XMAContext>();
+  REQUIRE(ctx->Setup(0, memory, ctx_addr) == 0);
+  ctx->SetAllocated(true);
+
+  rex::kernel::XMA_CONTEXT_DATA init(memory->TranslateVirtual(ctx_addr));
+  init.input_buffer_0_ptr = memory->GetPhysicalAddress(in_addr);
+  init.input_buffer_0_packet_count = 1;
+  init.input_buffer_0_valid = 1;
+  init.input_buffer_read_offset = rex::kernel::XMAContext::kBitsPerPacketHeader;
+  init.output_buffer_ptr = memory->GetPhysicalAddress(out_addr);
+  init.output_buffer_valid = 1;
+  init.subframe_decode_count = 4;
+  init.sample_rate = 3;
+
+  SECTION("in one pass") {
+    init.output_buffer_block_count = 30;
+    init.Store(memory->TranslateVirtual(ctx_addr));
+    ctx->Enable();
+    REQUIRE(ctx->Work());
+    rex::kernel::XMA_CONTEXT_DATA after(memory->TranslateVirtual(ctx_addr));
+    CHECK(after.output_buffer_write_offset == kFrames * kBlocksPerFrame);
+    CHECK(after.input_buffer_0_valid == 0);
+
+    ctx->Enable();
+    REQUIRE(ctx->Work());
+    after = rex::kernel::XMA_CONTEXT_DATA(memory->TranslateVirtual(ctx_addr));
+    CHECK(after.output_buffer_write_offset == kFrames * kBlocksPerFrame);
+  }
+  SECTION("after the title took the input buffers away") {
+    init.output_buffer_block_count = 11;
+    init.Store(memory->TranslateVirtual(ctx_addr));
+    ctx->Enable();
+    REQUIRE(ctx->Work());
+    rex::kernel::XMA_CONTEXT_DATA data(memory->TranslateVirtual(ctx_addr));
+    REQUIRE(data.output_buffer_write_offset == 2 * kBlocksPerFrame);
+    REQUIRE(data.input_buffer_0_valid == 0);
+    data.input_buffer_0_packet_count = 0;
+    data.output_buffer_read_offset = data.output_buffer_write_offset;
+    data.Store(memory->TranslateVirtual(ctx_addr));
+    ctx->Enable();
+    REQUIRE(ctx->Work());
+    data = rex::kernel::XMA_CONTEXT_DATA(memory->TranslateVirtual(ctx_addr));
+    CHECK(data.output_buffer_write_offset == kFrames * kBlocksPerFrame - 11);
+  }
+}
+
 REX_TEST_CASE("XMAContext::Work keeps output_buffer_valid set when zero blocks are written",
               "[kernel]") {
   rex::test::KernelFixture fixture;

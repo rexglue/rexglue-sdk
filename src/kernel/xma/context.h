@@ -254,6 +254,7 @@ class XMAContext {
    * @param data The context data.
    */
   void Decode(XMA_CONTEXT_DATA* data);
+  void FlushCarry(const XMA_CONTEXT_DATA& data);
   u8 Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data);
   void UpdateLoopStatus(XMA_CONTEXT_DATA* data);
   void ClearLocked(XMA_CONTEXT_DATA* data);
