@@ -56,10 +56,6 @@ struct Logger::State {
 
   u16 Resolve(const log::LogCategory& category);
 
-  log::Level GetSlotLevel(u16 slot) const {
-    return log::detail::g_slot_levels[slot].level.load(std::memory_order_relaxed);
-  }
-
   void Write(const log::Message& message) const;
 
   /** Keeps a message and hands it to every sink. */
