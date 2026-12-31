@@ -2466,6 +2466,41 @@ REX_TEST_CASE("the XD3D renderer returns the targets and shaders that were set",
   CHECK(device.AddResourceReference(shader) == references + 2);
 }
 
+REX_TEST_CASE("the XD3D getters of bound resources add one reference", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::StateManager& states = device.GetStateManager();
+  const auto check_reference = [&device](rex::u32 resource, const auto& get) {
+    REQUIRE(resource != 0);
+    const rex::u32 references = device.AddResourceReference(resource);
+    CHECK(get() == resource);
+    CHECK(device.AddResourceReference(resource) == references + 2);
+  };
+
+  const rex::u32 target = BindTarget(device);
+  check_reference(target, [&] { return states.GetRenderTarget(0); });
+
+  const auto elements = GetPositionElements();
+  const rex::u32 declaration = device.GetShaderManager().CreateVertexDeclaration(
+      rex::memory::MappedPtr<const kernel_xd3d::VertexElement>::FromHost(elements.data()));
+  states.SetVertexDeclaration(declaration);
+  check_reference(declaration, [&] { return states.GetVertexDeclaration(); });
+
+  const rex::u32 texture = CreateColorTexture(device);
+  states.SetTexture(0, texture, 0);
+  check_reference(texture, [&] { return states.GetTexture(0); });
+
+  const rex::u32 vertices = device.GetBufferManager().CreateVertexBuffer(64, 0, 0);
+  states.SetStreamSource(0, vertices, 0, 16, 0);
+  check_reference(vertices, [&] { return states.GetStreamSource(0, {}, {}); });
+
+  const rex::u32 indices = device.GetBufferManager().CreateIndexBuffer(64, 0, 1, 0);
+  states.SetIndices(indices);
+  check_reference(indices, [&] { return states.GetIndices(); });
+}
+
 REX_TEST_CASE("an XD3D fence of the renderer is complete when it is inserted", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
