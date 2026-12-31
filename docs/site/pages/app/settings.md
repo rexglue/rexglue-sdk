@@ -773,7 +773,7 @@ Window and video mode. The video mode is the display mode that the console repor
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `ui.driver` | `string` | `""` | requires restart | UI modules to try, as module names separated by commas, such as `rexui-sdl3`. The program uses the first one that starts. When the value is empty, it tries the UI modules in `SUPPORTED_DRIVERS` of its [module list](../reference/cmake.md#module-list) in order. With `none`, the program runs without a window. |
-| `ui.window_title` | `string` | `""` |  | Window title. When empty, the title is the program name and the build label. |
+| `ui.window_title` | `string` | `""` |  | Window title. When empty, the program sets the title, by default to its name and the build label. |
 | `ui.window_width` | `i32` | `0` |  | Window width. It applies only when `ui.window_height` is above 0 too. Otherwise, the window has the size of `ui.resolution`, or of the video mode when that is empty. 0 to 16384. |
 | `ui.window_height` | `i32` | `0` |  | Window height. It applies only when `ui.window_width` is above 0 too. Otherwise, the window has the size of `ui.resolution`, or of the video mode when that is empty. 0 to 16384. |
 | `ui.fullscreen` | `bool` | `true` |  | Show the window in fullscreen. |

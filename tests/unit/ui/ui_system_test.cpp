@@ -23,6 +23,7 @@
 
 #include <imgui.h>
 
+#include <rex/gpu/graphics_system.h>
 #include <rex/hid/input_system.h>
 #include <rex/platform/process.h>
 #include <rex/platform/lock_order.h>
@@ -309,6 +310,37 @@ REX_TEST_CASE("window settings apply live", "[ui]") {
   REQUIRE(ui.GetSettings().window_title.SetText(rex::SettingLayer::kRuntime, "Renamed"));
   app.Pump();
   CHECK(g_ui.title == "Renamed");
+  app.Shutdown();
+}
+
+REX_TEST_CASE("the window opens with the title of the app", "[ui]") {
+  UIApp app;
+  app.window_title = [&app] {
+    CHECK_FALSE(app.GetUI().HasWindow());
+    return app.GetGraphics().RequiresVulkanSurface() ? "Foo (Vulkan)" : "Foo (Direct3D 12)";
+  };
+  REQUIRE(app.Start());
+  const std::string title =
+      app.GetGraphics().RequiresVulkanSurface() ? "Foo (Vulkan)" : "Foo (Direct3D 12)";
+  CHECK(g_ui.opened_title == title);
+  rex::ui::IUISystem& ui = app.GetUI();
+  REQUIRE(ui.GetSettings().window_title.SetText(rex::SettingLayer::kRuntime, "Renamed"));
+  app.Pump();
+  CHECK(g_ui.title == "Renamed");
+  REQUIRE(ui.GetSettings().window_title.SetText(rex::SettingLayer::kRuntime, ""));
+  app.Pump();
+  CHECK(g_ui.title == title);
+  app.Shutdown();
+}
+
+REX_TEST_CASE("the ui.window_title setting replaces the title of the app", "[ui]") {
+  UIApp app;
+  app.window_title = [] { return "Foo"; };
+  app.configure = [](rex::ui::IUISystem& ui) {
+    CHECK(ui.GetSettings().window_title.SetText(rex::SettingLayer::kTitle, "Bar"));
+  };
+  REQUIRE(app.Start());
+  CHECK(g_ui.opened_title == "Bar");
   app.Shutdown();
 }
 

@@ -102,7 +102,7 @@ void UISystem::State::WatchWindowSettings() {
         return;
       }
       applied_title = text;
-      driver->SetWindowTitle(text.empty() ? std::string_view("ReXGlue") : std::string_view(text));
+      driver->SetWindowTitle(text.empty() ? default_title : text);
     });
   }));
   watches.push_back(settings.cursor_hide_delay.OnChange([on_ui_thread, this](const f64&) {

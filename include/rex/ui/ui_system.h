@@ -126,8 +126,10 @@ class UISettings final : public SettingOwner {
               "it tries the UI drivers of its module list in order. With none, the program runs "
               "without a window",
               kRequiresRestart);
-  REX_SETTING(std::string, window_title, "",
-              "Window title. When empty, the title is the program name and the build label");
+  REX_SETTING(
+      std::string, window_title, "",
+      "Window title. When empty, the program sets the title, by default to its name and the build "
+      "label");
   REX_SETTING(i32, window_width, 0,
               "Window width. It applies only when ui.window_height is above 0 too. Otherwise, the "
               "window has the size of ui.resolution, or of the video mode when that is empty",

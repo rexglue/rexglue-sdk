@@ -180,6 +180,7 @@ struct UISystem::State {
   std::optional<std::pair<u32, u32>> applied_size;
   std::optional<AppliedLimits> applied_limits;
   std::optional<std::string> applied_title;
+  std::string default_title;
 
   AppliedFullscreen ResolveFullscreen() const;
   AppliedLimits ResolveLimits() const;

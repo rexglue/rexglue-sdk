@@ -10,14 +10,18 @@
 
 #pragma once
 
+#include <string>
 #include <string_view>
 
 #include <rex/module.h>
 
 namespace rex {
 
-REX_DECLARE_INTERFACE(IAppInfo, 3)
+REX_DECLARE_INTERFACE(IAppInfo, 4)
   virtual std::string_view GetAppName() const = 0;
+
+  /** Returns the title for a window that opens while ui.window_title is empty. */
+  virtual std::string GetWindowTitle() = 0;
 };
 
 }  // namespace rex

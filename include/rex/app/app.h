@@ -251,6 +251,15 @@ class REX_APP_API App : public SettingOwner {
   virtual platform::CrashReporterOptions GetCrashOptions();
 
   /**
+   * Returns the title of the window. Init calls it once, before the window opens. The graphics
+   * driver is loaded, so GetGraphics().RequiresVulkanSurface() is valid. The setting
+   * ui.window_title replaces the title when it has a value.
+   *
+   * @return The title. The default is the app name and the build label.
+   */
+  virtual std::string GetWindowTitle();
+
+  /**
    * Returns the UI system, or null while the systems are not connected, after a failed start
    * released them and after Shutdown.
    */

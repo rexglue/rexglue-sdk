@@ -7,7 +7,6 @@
 #include <rex/logging/logger.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
-#include <rex/version.h>
 #include <rex/ui_thread.h>
 
 namespace rex::ui {
@@ -70,13 +69,8 @@ Result<void> UIModule::Init() {
     system_->SetHeadless(!driver_ || !driver_->HasDisplay());
     return std::unexpected(std::move(error));
   };
-  if (system_->GetSettings().window_title.Get().empty() && driver_ && driver_->HasDisplay()) {
-    if (auto set = system_->GetSettings().window_title.SetText(
-            SettingLayer::kTitle,
-            std::string(info_->GetAppName()) + " " + std::string(REXGLUE_BUILD_LABEL));
-        !set) {
-      REXUI_WARN("window title: {}", set.error().message);
-    }
+  if (driver_ && driver_->HasDisplay()) {
+    system_->SetDefaultWindowTitle(info_->GetWindowTitle());
   }
   if (auto started = system_->Start(driver_, input, *audio, *graphics, *settings_, *logger_);
       !started) {

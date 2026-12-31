@@ -76,6 +76,10 @@ void UISystem::SetHeadless(bool headless) {
   state_->headless = headless;
 }
 
+void UISystem::SetDefaultWindowTitle(std::string title) {
+  state_->default_title = std::move(title);
+}
+
 bool UISystem::HasWindow() const {
   return state_->window_open.load();
 }
@@ -309,7 +313,7 @@ void UISystem::State::CreateImGui() {
 void UISystem::State::OpenWindow() {
   rex::ui::WindowConfig config;
   const std::string window_title = owner.GetSettings().window_title.Get();
-  config.title = window_title.empty() ? std::string("ReXGlue") : window_title;
+  config.title = window_title.empty() ? default_title : window_title;
   i32 width = 1280;
   i32 height = 720;
   const bool sized = ui::detail::ResolveWindowSize(owner.GetSettings(), width, height);
