@@ -60,6 +60,41 @@ struct PointeeAlignment<T, false> {
   static constexpr u32 kValue = static_cast<u32>(alignof(T));
 };
 
+/** What a checked access to guest memory reads. */
+struct GuestMapping {
+  u8* membase; /**< The guest virtual membase. */
+  /** The current protection of each 4 KiB page of the 4 GiB address space, 0 in no heap. */
+  const std::atomic<u8>* page_access;
+};
+
+/** True when a heap of the guest address space holds the address. */
+inline bool IsHeapAddress(u32 address) {
+  return address < 0x7F000000 || (address >= 0x80000000 && address < 0xFFD00000);
+}
+
+/** True when a heap holds the address and its page grants every required bit. */
+inline bool IsPageAccessible(const std::atomic<u8>* page_access, u32 address, u32 required) {
+  return (page_access[address >> 12].load(std::memory_order_acquire) & required) == required &&
+         (required != 0 || IsHeapAddress(address));
+}
+
+/**
+ * Translates a guest virtual address to a host pointer only when the title could access it.
+ *
+ * @return The host pointer, null when the address is 0, misaligned, in no heap, or on a page that
+ * lacks a required bit.
+ */
+template <typename T>
+T TryTranslateGuest(const GuestMapping& mapping, u32 address, u32 required) {
+  static_assert(std::is_pointer_v<T>, "TryTranslateVirtual returns a pointer type");
+  constexpr u32 kAlignment = PointeeAlignment<std::remove_pointer_t<T>>::kValue;
+  if (address == 0 || address % kAlignment != 0 ||
+      !IsPageAccessible(mapping.page_access, address, required)) {
+    return nullptr;
+  }
+  return rex::memory::GuestToHostPointer<T>(mapping.membase, address);
+}
+
 }  // namespace rex::kernel::detail
 
 namespace rex::kernel {
@@ -435,6 +470,12 @@ class REX_KERNEL_API BaseHeap {
   void OnPageDecommitted(u32 page_number);
 
   /**
+   * Writes a page table entry, then the access byte of each 4 KiB page it covers. The caller holds
+   * the heap mutex.
+   */
+  void StorePageEntry(u32 page_number, PageEntry entry);
+
+  /**
    * Initializes the heap properties and allocates the page table.
    *
    * @param heap_base The heap offset relative to membase.
@@ -462,6 +503,8 @@ class REX_KERNEL_API BaseHeap {
   const char* profile_plot_ = nullptr;
   std::recursive_mutex heap_mutex_; /**< Guards the page table and the counters of the heap. */
   std::vector<PageEntry> page_table_;
+  /** The access bytes of the address space, null for the heap of the physical membase. */
+  std::atomic<u8>* page_access_ = nullptr;
 
  private:
   void LogQueryProtectOutOfRange() const;
@@ -731,6 +774,9 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
 
   u8* GetVirtualMembase() const { return virtual_membase_; }
 
+  /** Returns what checked accesses read, valid while this object exists. */
+  const detail::GuestMapping& GetMapping() const { return guest_mapping_; }
+
   /** Returns the translator for guest virtual addresses, which does not depend on this object. */
   rex::memory::GuestMembase GetMembase() const {
     return rex::memory::GuestMembase(virtual_membase_);
@@ -757,18 +803,7 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
    */
   template <typename T = u8*>
   T TryTranslateVirtual(u32 guest_address, u32 required = kMemoryProtectRead) const {
-    static_assert(std::is_pointer_v<T>, "TryTranslateVirtual returns a pointer type");
-    constexpr u32 kAlignment = detail::PointeeAlignment<std::remove_pointer_t<T>>::kValue;
-    if (guest_address == 0 || guest_address % kAlignment != 0) {
-      return nullptr;
-    }
-    const BaseHeap* heap = LookupHeap(guest_address);
-    u32 protect = 0;
-    if (heap == nullptr || !const_cast<BaseHeap*>(heap)->QueryProtect(guest_address, &protect) ||
-        (protect & required) != required) {
-      return nullptr;
-    }
-    return rex::memory::GuestToHostPointer<T>(virtual_membase_, guest_address);
+    return detail::TryTranslateGuest<T>(guest_mapping_, guest_address, required);
   }
 
   u8* GetPhysicalMembase() const { return physical_membase_; }
@@ -985,6 +1020,8 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
   u32 system_allocation_granularity_ = 0;
   u8* virtual_membase_ = nullptr;
   u8* physical_membase_ = nullptr;
+  std::unique_ptr<std::atomic<u8>[]> page_access_;
+  detail::GuestMapping guest_mapping_{};
 
   struct FunctionTableEntry {
     u32 table_base;
