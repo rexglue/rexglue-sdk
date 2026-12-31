@@ -96,9 +96,9 @@ REX_DECLARE_INTERFACE(IXAMLanguageDetector, 2)
   [[nodiscard]] virtual rex::kernel::XLanguage DetectHostLanguage(rex::ui::IUISystem& ui) = 0;
 };
 
-class REX_XAM_API XAMLanguage final : public IXAMLanguageDetector {
+class REX_EXPORT_TYPE_INFO XAMLanguage final : public IXAMLanguageDetector {
  public:
-  rex::kernel::XLanguage DetectHostLanguage(rex::ui::IUISystem& ui) override;
+  REX_XAM_API rex::kernel::XLanguage DetectHostLanguage(rex::ui::IUISystem& ui) override;
 };
 
 /**

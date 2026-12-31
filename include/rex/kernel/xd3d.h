@@ -366,75 +366,77 @@ struct TitleLaunchInfo {
 };
 
 /** Base class of the managers of a device. */
-class REX_KERNEL_API ManagerBase : public NonCopyable {
+class REX_EXPORT_TYPE_INFO ManagerBase : public NonCopyable {
  public:
   explicit ManagerBase(DeviceBase& device) : device_(device) {}
-  virtual ~ManagerBase();
+  REX_KERNEL_API virtual ~ManagerBase();
 
   DeviceBase& GetDevice() const { return device_; }
 
   /** Called before the title runs. */
-  [[nodiscard]] virtual Result<void> OnAttachTitle();
+  [[nodiscard]] REX_KERNEL_API virtual Result<void> OnAttachTitle();
   /** Called after the title threads ended. It can be called without OnAttachTitle. */
-  virtual void OnDetachTitle();
+  REX_KERNEL_API virtual void OnDetachTitle();
 
  private:
   DeviceBase& device_;
 };
 
 /** Render states, sampler states, render targets and the bound shaders, textures and buffers. */
-class REX_KERNEL_API StateManagerBase : public ManagerBase {
+class REX_EXPORT_TYPE_INFO StateManagerBase : public ManagerBase {
  public:
   using ManagerBase::ManagerBase;
 
-  virtual u32 GetRenderState(RenderStateType state);
-  virtual void SetRenderState(RenderStateType state, u32 value);
-  virtual u32 GetSamplerState(u32 sampler, SamplerStateType state);
-  virtual void SetSamplerState(u32 sampler, SamplerStateType state, u32 value);
-  virtual void ResetAllState(u32 argument);
-  virtual void SetSurfaceInfo(u32 argument);
+  REX_KERNEL_API virtual u32 GetRenderState(RenderStateType state);
+  REX_KERNEL_API virtual void SetRenderState(RenderStateType state, u32 value);
+  REX_KERNEL_API virtual u32 GetSamplerState(u32 sampler, SamplerStateType state);
+  REX_KERNEL_API virtual void SetSamplerState(u32 sampler, SamplerStateType state, u32 value);
+  REX_KERNEL_API virtual void ResetAllState(u32 argument);
+  REX_KERNEL_API virtual void SetSurfaceInfo(u32 argument);
 
-  virtual void SetViewport(MappedPtr<const Viewport> viewport);
-  virtual void GetViewport(MappedPtr<Viewport> viewport);
-  virtual void SetScissorRect(MappedPtr<const Rect> rect);
-  virtual void GetScissorRect(MappedPtr<Rect> rect);
+  REX_KERNEL_API virtual void SetViewport(MappedPtr<const Viewport> viewport);
+  REX_KERNEL_API virtual void GetViewport(MappedPtr<Viewport> viewport);
+  REX_KERNEL_API virtual void SetScissorRect(MappedPtr<const Rect> rect);
+  REX_KERNEL_API virtual void GetScissorRect(MappedPtr<Rect> rect);
   /** Sets a user clip plane from its four coefficients in clip space. */
-  virtual void SetClipPlane(u32 index, MappedPtr<const be_f32> plane);
-  virtual void GetClipPlane(u32 index, MappedPtr<be_f32> plane);
+  REX_KERNEL_API virtual void SetClipPlane(u32 index, MappedPtr<const be_f32> plane);
+  REX_KERNEL_API virtual void GetClipPlane(u32 index, MappedPtr<be_f32> plane);
 
-  virtual void SetRenderTarget(u32 index, u32 surface);
+  REX_KERNEL_API virtual void SetRenderTarget(u32 index, u32 surface);
   /** Returns the surface with one more reference. */
-  virtual u32 GetRenderTarget(u32 index);
-  virtual void SetDepthStencilSurface(u32 surface);
+  REX_KERNEL_API virtual u32 GetRenderTarget(u32 index);
+  REX_KERNEL_API virtual void SetDepthStencilSurface(u32 surface);
   /** Returns the surface with one more reference. */
-  virtual u32 GetDepthStencilSurface();
+  REX_KERNEL_API virtual u32 GetDepthStencilSurface();
 
-  virtual void SetVertexShader(u32 shader);
+  REX_KERNEL_API virtual void SetVertexShader(u32 shader);
   /** Writes the address of the vertex shader, with one more reference, to shader. */
-  virtual void GetVertexShader(MappedPtr<be_u32> shader);
-  virtual void SetPixelShader(u32 shader);
+  REX_KERNEL_API virtual void GetVertexShader(MappedPtr<be_u32> shader);
+  REX_KERNEL_API virtual void SetPixelShader(u32 shader);
   /** Writes the address of the pixel shader, with one more reference, to shader. */
-  virtual void GetPixelShader(MappedPtr<be_u32> shader);
-  virtual void SetVertexDeclaration(u32 declaration);
-  virtual u32 GetVertexDeclaration();
+  REX_KERNEL_API virtual void GetPixelShader(MappedPtr<be_u32> shader);
+  REX_KERNEL_API virtual void SetVertexDeclaration(u32 declaration);
+  REX_KERNEL_API virtual u32 GetVertexDeclaration();
 
-  virtual void SetTexture(u32 sampler, u32 texture, u64 pending);
-  virtual u32 GetTexture(u32 sampler);
-  virtual void SetStreamSource(u32 stream, u32 buffer, u32 offset, u32 stride, u64 pending);
-  virtual u32 GetStreamSource(u32 stream, MappedPtr<be_u32> offset, MappedPtr<be_u32> stride);
-  virtual void SetIndices(u32 buffer);
-  virtual u32 GetIndices();
+  REX_KERNEL_API virtual void SetTexture(u32 sampler, u32 texture, u64 pending);
+  REX_KERNEL_API virtual u32 GetTexture(u32 sampler);
+  REX_KERNEL_API virtual void SetStreamSource(u32 stream, u32 buffer, u32 offset, u32 stride,
+                                              u64 pending);
+  REX_KERNEL_API virtual u32 GetStreamSource(u32 stream, MappedPtr<be_u32> offset,
+                                             MappedPtr<be_u32> stride);
+  REX_KERNEL_API virtual void SetIndices(u32 buffer);
+  REX_KERNEL_API virtual u32 GetIndices();
   /** Unbinds the textures, buffers, shaders, vertex declaration and targets. */
-  virtual void UnsetAll();
+  REX_KERNEL_API virtual void UnsetAll();
 };
 
 /** Clears and draws. */
-class REX_KERNEL_API DrawManagerBase : public ManagerBase {
+class REX_EXPORT_TYPE_INFO DrawManagerBase : public ManagerBase {
  public:
   using ManagerBase::ManagerBase;
 
-  virtual i32 Clear(u32 rect_count, MappedPtr<const Rect> rects, u32 flags, u32 color, f64 z,
-                    u32 stencil, u32 edram_clear);
+  REX_KERNEL_API virtual i32 Clear(u32 rect_count, MappedPtr<const Rect> rects, u32 flags,
+                                   u32 color, f64 z, u32 stencil, u32 edram_clear);
   /**
    * Clears the targets to a color of 4 floats.
    *
@@ -442,12 +444,13 @@ class REX_KERNEL_API DrawManagerBase : public ManagerBase {
    * @param rect The area to clear, null for the whole target.
    * @param color Red, green, blue and alpha.
    */
-  virtual void ClearF(u32 flags, MappedPtr<const Rect> rect, MappedPtr<const be_f32> color, f64 z,
-                      u32 stencil);
-  virtual i32 DrawVertices(u32 primitive_type, u32 start_vertex, u32 vertex_count);
-  virtual i32 DrawIndexedVertices(u32 primitive_type, i32 base_vertex, u32 start_index,
-                                  u32 index_count);
-  virtual i32 DrawVerticesUP(u32 primitive_type, u32 vertex_count, u32 data, u32 stride);
+  REX_KERNEL_API virtual void ClearF(u32 flags, MappedPtr<const Rect> rect,
+                                     MappedPtr<const be_f32> color, f64 z, u32 stencil);
+  REX_KERNEL_API virtual i32 DrawVertices(u32 primitive_type, u32 start_vertex, u32 vertex_count);
+  REX_KERNEL_API virtual i32 DrawIndexedVertices(u32 primitive_type, i32 base_vertex,
+                                                 u32 start_index, u32 index_count);
+  REX_KERNEL_API virtual i32 DrawVerticesUP(u32 primitive_type, u32 vertex_count, u32 data,
+                                            u32 stride);
   /**
    * Draws indexed vertices from guest memory.
    *
@@ -457,12 +460,13 @@ class REX_KERNEL_API DrawManagerBase : public ManagerBase {
    * @param index_format The format of the indices, as for CreateIndexBuffer.
    * @return An HRESULT.
    */
-  virtual i32 DrawIndexedVerticesUP(u32 primitive_type, u32 first_vertex, u32 vertex_count,
-                                    u32 index_count, u32 index_data, u32 index_format,
-                                    u32 vertex_data, u32 stride);
+  REX_KERNEL_API virtual i32 DrawIndexedVerticesUP(u32 primitive_type, u32 first_vertex,
+                                                   u32 vertex_count, u32 index_count,
+                                                   u32 index_data, u32 index_format,
+                                                   u32 vertex_data, u32 stride);
   /** Returns guest memory for the vertices, 0 on failure. */
-  virtual u32 BeginVertices(u32 primitive_type, u32 vertex_count, u32 stride);
-  virtual i32 EndVertices();
+  REX_KERNEL_API virtual u32 BeginVertices(u32 primitive_type, u32 vertex_count, u32 stride);
+  REX_KERNEL_API virtual i32 EndVertices();
   /**
    * Returns guest memory for the indices and the vertices of one indexed draw.
    *
@@ -472,130 +476,138 @@ class REX_KERNEL_API DrawManagerBase : public ManagerBase {
    * @param vertex_data Receives the address of the vertices, 0 on failure.
    * @return An HRESULT.
    */
-  virtual i32 BeginIndexedVertices(u32 primitive_type, i32 base_vertex, u32 vertex_count,
-                                   u32 index_count, u32 index_format, u32 stride,
-                                   MappedPtr<be_u32> index_data, MappedPtr<be_u32> vertex_data);
+  REX_KERNEL_API virtual i32 BeginIndexedVertices(u32 primitive_type, i32 base_vertex,
+                                                  u32 vertex_count, u32 index_count,
+                                                  u32 index_format, u32 stride,
+                                                  MappedPtr<be_u32> index_data,
+                                                  MappedPtr<be_u32> vertex_data);
   /** Draws what was written to the memory of BeginIndexedVertices. */
-  virtual void EndIndexedVertices();
-  virtual i32 BeginTiling(u32 flags, u32 count, MappedPtr<const Rect> rects,
-                          MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil);
-  virtual i32 EndTiling(u32 resolve_flags, MappedPtr<const Rect> rects, u32 texture,
-                        MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil,
-                        u32 parameters);
-  virtual void BeginZPass(u32 flags);
+  REX_KERNEL_API virtual void EndIndexedVertices();
+  REX_KERNEL_API virtual i32 BeginTiling(u32 flags, u32 count, MappedPtr<const Rect> rects,
+                                         MappedPtr<const be_f32> clear_color, f64 clear_z,
+                                         u32 clear_stencil);
+  REX_KERNEL_API virtual i32 EndTiling(u32 resolve_flags, MappedPtr<const Rect> rects, u32 texture,
+                                       MappedPtr<const be_f32> clear_color, f64 clear_z,
+                                       u32 clear_stencil, u32 parameters);
+  REX_KERNEL_API virtual void BeginZPass(u32 flags);
   /** @return An HRESULT. */
-  virtual i32 EndZPass();
+  REX_KERNEL_API virtual i32 EndZPass();
 };
 
 /** Textures and surfaces. */
-class REX_KERNEL_API TextureManagerBase : public ManagerBase {
+class REX_EXPORT_TYPE_INFO TextureManagerBase : public ManagerBase {
  public:
   using ManagerBase::ManagerBase;
 
-  virtual u32 CreateTexture(u32 width, u32 height, u32 depth, u32 levels, u32 usage, u32 format,
-                            u32 pool, u32 type);
-  virtual u32 CreateSurface(u32 width, u32 height, u32 format, u32 multisample, u32 parameters);
-  virtual void SetTextureHeader(u32 type, u32 width, u32 height, u32 depth, u32 levels, u32 usage,
-                                u32 format, u32 mip_packing, u32 argument8, u32 argument9,
-                                u32 argument10, u32 header, u32 base_size, u32 mip_size);
+  REX_KERNEL_API virtual u32 CreateTexture(u32 width, u32 height, u32 depth, u32 levels, u32 usage,
+                                           u32 format, u32 pool, u32 type);
+  REX_KERNEL_API virtual u32 CreateSurface(u32 width, u32 height, u32 format, u32 multisample,
+                                           u32 parameters);
+  REX_KERNEL_API virtual void SetTextureHeader(u32 type, u32 width, u32 height, u32 depth,
+                                               u32 levels, u32 usage, u32 format, u32 mip_packing,
+                                               u32 argument8, u32 argument9, u32 argument10,
+                                               u32 header, u32 base_size, u32 mip_size);
   /** Returns the size of a surface in EDRAM tiles of 5120 bytes. */
-  virtual u32 GetSurfaceSize(u32 width, u32 height, u32 format, u32 multisample);
-  virtual void LockSurface(u32 surface, MappedPtr<LockedRect> locked, MappedPtr<const Rect> rect,
-                           u32 flags);
-  virtual void LockRect(u32 texture, u32 level, MappedPtr<LockedRect> locked,
-                        MappedPtr<const Rect> rect, u32 flags);
-  virtual void LockBox(u32 texture, u32 level, MappedPtr<LockedBox> locked,
-                       MappedPtr<const Box> box, u32 flags);
-  virtual u32 GetSurfaceLevel(u32 texture, u32 level);
-  virtual void GetSurfaceDesc(u32 surface, MappedPtr<SurfaceDesc> info);
-  virtual void GetLevelDesc(u32 texture, u32 level, MappedPtr<SurfaceDesc> info);
-  virtual void GetVolumeLevelDesc(u32 texture, u32 level, MappedPtr<VolumeDesc> info);
-  virtual i32 Resolve(u32 flags, MappedPtr<const Rect> source, u32 texture,
-                      MappedPtr<const Point> destination, u32 level, u32 slice,
-                      MappedPtr<const be_f32> clear_color, f64 clear_z, u32 clear_stencil,
-                      u32 parameters);
-  virtual i32 CreateTextureFromFile(u32 data, u32 size, u32 width, u32 height, u32 levels,
-                                    u32 usage, u32 format, u32 pool, u32 filter, u32 mip_filter,
-                                    u32 color_key, u32 source_info, u32 palette,
-                                    MappedPtr<be_u32> texture);
-  virtual i32 CreateCubeTextureFromFile(u32 data, u32 size, u32 edge, u32 levels, u32 usage,
-                                        u32 format, u32 pool, u32 filter, u32 mip_filter,
-                                        u32 color_key, u32 source_info, u32 palette,
-                                        MappedPtr<be_u32> texture);
-  virtual i32 FillTexture(u32 texture, u32 callback, u32 data);
+  REX_KERNEL_API virtual u32 GetSurfaceSize(u32 width, u32 height, u32 format, u32 multisample);
+  REX_KERNEL_API virtual void LockSurface(u32 surface, MappedPtr<LockedRect> locked,
+                                          MappedPtr<const Rect> rect, u32 flags);
+  REX_KERNEL_API virtual void LockRect(u32 texture, u32 level, MappedPtr<LockedRect> locked,
+                                       MappedPtr<const Rect> rect, u32 flags);
+  REX_KERNEL_API virtual void LockBox(u32 texture, u32 level, MappedPtr<LockedBox> locked,
+                                      MappedPtr<const Box> box, u32 flags);
+  REX_KERNEL_API virtual u32 GetSurfaceLevel(u32 texture, u32 level);
+  REX_KERNEL_API virtual void GetSurfaceDesc(u32 surface, MappedPtr<SurfaceDesc> info);
+  REX_KERNEL_API virtual void GetLevelDesc(u32 texture, u32 level, MappedPtr<SurfaceDesc> info);
+  REX_KERNEL_API virtual void GetVolumeLevelDesc(u32 texture, u32 level,
+                                                 MappedPtr<VolumeDesc> info);
+  REX_KERNEL_API virtual i32 Resolve(u32 flags, MappedPtr<const Rect> source, u32 texture,
+                                     MappedPtr<const Point> destination, u32 level, u32 slice,
+                                     MappedPtr<const be_f32> clear_color, f64 clear_z,
+                                     u32 clear_stencil, u32 parameters);
+  REX_KERNEL_API virtual i32 CreateTextureFromFile(u32 data, u32 size, u32 width, u32 height,
+                                                   u32 levels, u32 usage, u32 format, u32 pool,
+                                                   u32 filter, u32 mip_filter, u32 color_key,
+                                                   u32 source_info, u32 palette,
+                                                   MappedPtr<be_u32> texture);
+  REX_KERNEL_API virtual i32 CreateCubeTextureFromFile(u32 data, u32 size, u32 edge, u32 levels,
+                                                       u32 usage, u32 format, u32 pool, u32 filter,
+                                                       u32 mip_filter, u32 color_key,
+                                                       u32 source_info, u32 palette,
+                                                       MappedPtr<be_u32> texture);
+  REX_KERNEL_API virtual i32 FillTexture(u32 texture, u32 callback, u32 data);
 };
 
 /** Vertex and index buffers. */
-class REX_KERNEL_API BufferManagerBase : public ManagerBase {
+class REX_EXPORT_TYPE_INFO BufferManagerBase : public ManagerBase {
  public:
   using ManagerBase::ManagerBase;
 
-  virtual u32 CreateVertexBuffer(u32 size, u32 usage, u32 pool);
-  virtual u32 CreateIndexBuffer(u32 size, u32 usage, u32 format, u32 pool);
+  REX_KERNEL_API virtual u32 CreateVertexBuffer(u32 size, u32 usage, u32 pool);
+  REX_KERNEL_API virtual u32 CreateIndexBuffer(u32 size, u32 usage, u32 format, u32 pool);
   /** Returns the guest address of the data. */
-  virtual u32 LockVertexBuffer(u32 buffer, u32 offset, u32 size, u32 flags);
-  virtual u32 LockIndexBuffer(u32 buffer, u32 offset, u32 size, u32 flags);
-  virtual void UnlockVertexBuffer(u32 buffer);
-  virtual void UnlockIndexBuffer(u32 buffer);
-  virtual void OffsetResourceAddress(u32 resource, u32 base_address);
+  REX_KERNEL_API virtual u32 LockVertexBuffer(u32 buffer, u32 offset, u32 size, u32 flags);
+  REX_KERNEL_API virtual u32 LockIndexBuffer(u32 buffer, u32 offset, u32 size, u32 flags);
+  REX_KERNEL_API virtual void UnlockVertexBuffer(u32 buffer);
+  REX_KERNEL_API virtual void UnlockIndexBuffer(u32 buffer);
+  REX_KERNEL_API virtual void OffsetResourceAddress(u32 resource, u32 base_address);
 };
 
 /** Shaders and vertex declarations. */
-class REX_KERNEL_API ShaderManagerBase : public ManagerBase {
+class REX_EXPORT_TYPE_INFO ShaderManagerBase : public ManagerBase {
  public:
   using ManagerBase::ManagerBase;
 
-  virtual u32 CreateVertexShader(u32 function);
-  virtual u32 CreatePixelShader(u32 function);
+  REX_KERNEL_API virtual u32 CreateVertexShader(u32 function);
+  REX_KERNEL_API virtual u32 CreatePixelShader(u32 function);
   /**
    * Fills the header of a vertex shader that the title loaded in 2 parts.
    *
    * @param shader The address of the header and the data that follows it.
    * @param physical_address The address of the microcode.
    */
-  virtual void RegisterVertexShader(u32 shader, u32 physical_address);
+  REX_KERNEL_API virtual void RegisterVertexShader(u32 shader, u32 physical_address);
   /** Like RegisterVertexShader, for a pixel shader. */
-  virtual void RegisterPixelShader(u32 shader, u32 physical_address);
-  virtual u32 CreateVertexDeclaration(MappedPtr<const VertexElement> elements);
-  virtual void SetShaderGPRAllocation(u32 flags, u32 vertex_count, u32 pixel_count);
+  REX_KERNEL_API virtual void RegisterPixelShader(u32 shader, u32 physical_address);
+  REX_KERNEL_API virtual u32 CreateVertexDeclaration(MappedPtr<const VertexElement> elements);
+  REX_KERNEL_API virtual void SetShaderGPRAllocation(u32 flags, u32 vertex_count, u32 pixel_count);
 };
 
 /** Queries. */
-class REX_KERNEL_API QueryManagerBase : public ManagerBase {
+class REX_EXPORT_TYPE_INFO QueryManagerBase : public ManagerBase {
  public:
   using ManagerBase::ManagerBase;
 
   /** @param flags 1 ends the query, 2 begins it. */
-  virtual i32 Issue(u32 query, u32 flags);
-  virtual i32 GetData(u32 query, u32 data, u32 size, u32 flags);
+  REX_KERNEL_API virtual i32 Issue(u32 query, u32 flags);
+  REX_KERNEL_API virtual i32 GetData(u32 query, u32 data, u32 size, u32 flags);
   /** Ends the draws of one slot of a batch and begins those of the next. */
-  virtual void IssueBatch(u32 batch);
+  REX_KERNEL_API virtual void IssueBatch(u32 batch);
   /**
    * Waits for the sample counts of the issued slots, which the title then reads. With the XD3D
    * renderer, the total count of a slot includes failed samples only of draws that write to no
    * target.
    */
-  virtual void LockBatch(u32 batch);
-  virtual void SetScreenExtentMode(u32 mode);
+  REX_KERNEL_API virtual void LockBatch(u32 batch);
+  REX_KERNEL_API virtual void SetScreenExtentMode(u32 mode);
 };
 
 /** Swaps and vertical blanks. */
-class REX_KERNEL_API PresentManagerBase : public ManagerBase {
+class REX_EXPORT_TYPE_INFO PresentManagerBase : public ManagerBase {
  public:
   using ManagerBase::ManagerBase;
 
-  virtual i32 Swap(u32 texture, u32 scaler);
-  virtual void Present();
-  virtual void SynchronizeToPresentationInterval();
-  virtual void SetVerticalBlankCallback(u32 callback);
-  virtual void InsertCallback(u32 type, u32 callback, u32 context);
-  virtual void SetGammaRamp(u32 flags, u32 ramp);
+  REX_KERNEL_API virtual i32 Swap(u32 texture, u32 scaler);
+  REX_KERNEL_API virtual void Present();
+  REX_KERNEL_API virtual void SynchronizeToPresentationInterval();
+  REX_KERNEL_API virtual void SetVerticalBlankCallback(u32 callback);
+  REX_KERNEL_API virtual void InsertCallback(u32 type, u32 callback, u32 context);
+  REX_KERNEL_API virtual void SetGammaRamp(u32 flags, u32 ramp);
   /**
    * Sets the gamma ramp of 128 linear segments for each color.
    *
    * @param ramp The address of the base and delta of each segment of red, green and then blue.
    */
-  virtual void SetPWLGamma(u32 flags, u32 ramp);
+  REX_KERNEL_API virtual void SetPWLGamma(u32 flags, u32 ramp);
 
   /**
    * Counts one vertical blank and runs the callback of the title. A driver that has the device
@@ -603,13 +615,13 @@ class REX_KERNEL_API PresentManagerBase : public ManagerBase {
    *
    * @param interrupts Runs title code on the calling thread.
    */
-  void RaiseVBlank(IGuestInterrupts& interrupts);
+  REX_KERNEL_API void RaiseVBlank(IGuestInterrupts& interrupts);
 
   /**
    * Keeps the back buffer size, the refresh rate and the interval, and gives the rate to the
    * graphics system.
    */
-  void SetPresentParameters(const PresentParameters& parameters);
+  REX_KERNEL_API void SetPresentParameters(const PresentParameters& parameters);
   /**
    * Changes the interval between two swaps.
    *
@@ -617,7 +629,7 @@ class REX_KERNEL_API PresentManagerBase : public ManagerBase {
    *                 the SDK runs the title as fast as the window shows its frames, and at one swap
    *                 for each vertical blank while the window shows none.
    */
-  [[gnu::always_inline]] void SetPresentationInterval(u32 interval) {
+  void SetPresentationInterval(u32 interval) {
     interval_.store(interval, std::memory_order_relaxed);
   }
 
@@ -632,16 +644,16 @@ class REX_KERNEL_API PresentManagerBase : public ManagerBase {
   u32 GetBackBufferWidth() const { return back_buffer_width_.load(std::memory_order_relaxed); }
   u32 GetBackBufferHeight() const { return back_buffer_height_.load(std::memory_order_relaxed); }
 
-  Result<void> OnAttachTitle() override;
-  void OnDetachTitle() override;
+  REX_KERNEL_API Result<void> OnAttachTitle() override;
+  REX_KERNEL_API void OnDetachTitle() override;
 
  protected:
   /** Counts one swap of the title. */
   void CountSwap() { swap_count_.fetch_add(1, std::memory_order_acq_rel); }
   /** Blocks a title thread until the count reaches the value. The count wraps. */
-  void WaitForVBlank(u32 count) const;
+  REX_KERNEL_API void WaitForVBlank(u32 count) const;
   /** Returns the vertical blanks between two swaps that the title requested, 0 for no wait. */
-  u32 GetVBlanksPerSwap() const;
+  REX_KERNEL_API u32 GetVBlanksPerSwap() const;
 
  private:
   std::atomic<u32> vblank_count_{0};
@@ -664,73 +676,73 @@ class REX_KERNEL_API PresentManagerBase : public ManagerBase {
  * An override of a function that returns a manager must return the same manager while a title is
  * loaded.
  */
-class REX_KERNEL_API DeviceBase : public IInterface {
+class REX_EXPORT_TYPE_INFO DeviceBase : public IInterface {
  public:
   static constexpr InterfaceType kInterface{::rex::detail::kTypeName<DeviceBase>, 1};
 
-  DeviceBase();
-  virtual ~DeviceBase();
+  REX_KERNEL_API DeviceBase();
+  REX_KERNEL_API virtual ~DeviceBase();
 
-  [[gnu::always_inline]] virtual StateManagerBase& GetStateManager() const { return *state_; }
-  [[gnu::always_inline]] virtual DrawManagerBase& GetDrawManager() const { return *draw_; }
-  [[gnu::always_inline]] virtual TextureManagerBase& GetTextureManager() const { return *texture_; }
-  [[gnu::always_inline]] virtual BufferManagerBase& GetBufferManager() const { return *buffer_; }
-  [[gnu::always_inline]] virtual ShaderManagerBase& GetShaderManager() const { return *shader_; }
-  [[gnu::always_inline]] virtual QueryManagerBase& GetQueryManager() const { return *query_; }
-  [[gnu::always_inline]] virtual PresentManagerBase& GetPresentManager() const { return *present_; }
+  virtual StateManagerBase& GetStateManager() const { return *state_; }
+  virtual DrawManagerBase& GetDrawManager() const { return *draw_; }
+  virtual TextureManagerBase& GetTextureManager() const { return *texture_; }
+  virtual BufferManagerBase& GetBufferManager() const { return *buffer_; }
+  virtual ShaderManagerBase& GetShaderManager() const { return *shader_; }
+  virtual QueryManagerBase& GetQueryManager() const { return *query_; }
+  virtual PresentManagerBase& GetPresentManager() const { return *present_; }
 
-  virtual i32 CreateDevice(u32 adapter, u32 type, u32 window, u32 flags,
-                           MappedPtr<const PresentParameters> parameters, MappedPtr<be_u32> device);
-  virtual i32 InitializeHardwareDevice(MappedPtr<const PresentParameters> parameters);
-  virtual void UninitializeDevice();
-  virtual i32 Reset(MappedPtr<const PresentParameters> parameters);
-  virtual void AcquireThreadOwnership();
-  virtual void ReleaseThreadOwnership();
+  REX_KERNEL_API virtual i32 CreateDevice(u32 adapter, u32 type, u32 window, u32 flags,
+                                          MappedPtr<const PresentParameters> parameters,
+                                          MappedPtr<be_u32> device);
+  REX_KERNEL_API virtual i32 InitializeHardwareDevice(
+      MappedPtr<const PresentParameters> parameters);
+  REX_KERNEL_API virtual void UninitializeDevice();
+  REX_KERNEL_API virtual i32 Reset(MappedPtr<const PresentParameters> parameters);
+  REX_KERNEL_API virtual void AcquireThreadOwnership();
+  REX_KERNEL_API virtual void ReleaseThreadOwnership();
   /** Returns the new reference count of the device. */
-  virtual u32 AddReference();
+  REX_KERNEL_API virtual u32 AddReference();
   /**
    * Returns the new reference count of the device. The release of the last reference uninitializes
    * the device.
    */
-  virtual u32 ReleaseReference();
-  virtual void BlockUntilIdle();
+  REX_KERNEL_API virtual u32 ReleaseReference();
+  REX_KERNEL_API virtual void BlockUntilIdle();
   /** Returns a new fence behind the commands of the calls before it. */
-  virtual u32 InsertFence();
+  REX_KERNEL_API virtual u32 InsertFence();
   /** Blocks until the GPU passed the fence. */
-  virtual void WaitForFence(u32 fence);
+  REX_KERNEL_API virtual void WaitForFence(u32 fence);
   /** Returns 1 while the GPU has not passed the fence, else 0. */
-  virtual u32 IsFencePending(u32 fence);
+  REX_KERNEL_API virtual u32 IsFencePending(u32 fence);
 
   /** @return An HRESULT. */
-  virtual i32 SetRingBufferParameters(u32 parameters);
-  virtual u32 AllocateRingBuffer(u32 argument1, u32 argument2, u32 argument3);
-  virtual u32 KickOff();
-  virtual u32 AddCallsToPrimaryBuffer(u32 argument1, u32 argument2);
-  virtual u32 BlockOnFence(u32 fence, u32 argument2, u32 argument3, u32 argument4);
-  virtual void BlockOnSecondaryPosition(u32 argument1, u32 argument2);
+  REX_KERNEL_API virtual i32 SetRingBufferParameters(u32 parameters);
+  REX_KERNEL_API virtual u32 AllocateRingBuffer(u32 argument1, u32 argument2, u32 argument3);
+  REX_KERNEL_API virtual u32 KickOff();
+  REX_KERNEL_API virtual u32 AddCallsToPrimaryBuffer(u32 argument1, u32 argument2);
+  REX_KERNEL_API virtual u32 BlockOnFence(u32 fence, u32 argument2, u32 argument3, u32 argument4);
+  REX_KERNEL_API virtual void BlockOnSecondaryPosition(u32 argument1, u32 argument2);
   /** @param blocker The address of the blocker object, not of the device. */
-  virtual u32 CheckBlocker(u32 blocker);
+  REX_KERNEL_API virtual u32 CheckBlocker(u32 blocker);
 
   /** Returns the new reference count. */
-  virtual u32 AddResourceReference(u32 resource);
-  virtual u32 ReleaseResource(u32 resource);
-  virtual void DestroyResource(u32 resource);
-  virtual void UnlockDeviceResource(u32 resource, u32 base_address, u32 mips);
-  virtual u32 GetResourceType(u32 resource);
+  REX_KERNEL_API virtual u32 AddResourceReference(u32 resource);
+  REX_KERNEL_API virtual u32 ReleaseResource(u32 resource);
+  REX_KERNEL_API virtual void DestroyResource(u32 resource);
+  REX_KERNEL_API virtual void UnlockDeviceResource(u32 resource, u32 base_address, u32 mips);
+  REX_KERNEL_API virtual u32 GetResourceType(u32 resource);
 
   /** Returns the address of the device structure of the title, 0 before the first call. */
-  [[gnu::always_inline]] u32 GetDeviceAddress() const {
-    return device_address_.load(std::memory_order_relaxed);
-  }
+  u32 GetDeviceAddress() const { return device_address_.load(std::memory_order_relaxed); }
   /** Called by the shims with the device argument. */
   void SetDeviceAddress(u32 address) { device_address_.store(address, std::memory_order_relaxed); }
 
   const DeviceLayout& GetLayout() const { return layout_; }
   /** Returns null when the offset is unknown or the title has no device. */
-  [[gnu::always_inline]] DeviceConstants* GetConstants() const {
+  DeviceConstants* GetConstants() const {
     return TranslateDeviceMember<DeviceConstants>(layout_.constants_offset);
   }
-  [[gnu::always_inline]] DeviceRegisters* GetRegisters() const {
+  DeviceRegisters* GetRegisters() const {
     return TranslateDeviceMember<DeviceRegisters>(layout_.registers_offset);
   }
   /**
@@ -738,13 +750,13 @@ class REX_KERNEL_API DeviceBase : public IInterface {
    * second. Bit 63 - n covers the constants from 4n to 4n + 3. Set the bit of each float constant
    * that you write through GetConstants.
    */
-  [[gnu::always_inline]] be_u64* GetDirtyMasks() const {
+  be_u64* GetDirtyMasks() const {
     return TranslateDeviceMember<be_u64>(layout_.dirty_masks_offset);
   }
 
   /** Returns the generated shaders of the project, null without a [shaders] section. */
   const xenos::ShaderCache* GetShaderCache() const { return shader_cache_; }
-  [[gnu::always_inline]] GuestMemory& GetMemory() const {
+  GuestMemory& GetMemory() const {
     REX_ASSERT(memory_ != nullptr,
                "GetMemory of the XD3D device was called while no title is loaded");
     return *memory_;
@@ -753,14 +765,10 @@ class REX_KERNEL_API DeviceBase : public IInterface {
   const VideoMode& GetVideoMode() const { return video_mode_; }
 
   /** True when the project lists the address of the function. */
-  [[gnu::always_inline]] bool HasOriginal(FunctionID function) const {
-    return originals_[function.index] != nullptr;
-  }
+  bool HasOriginal(FunctionID function) const { return originals_[function.index] != nullptr; }
 
   /** True when the project states that the title does not contain the function. */
-  [[gnu::always_inline]] bool IsMissingFromTitle(FunctionID function) const {
-    return missing_from_title_[function.index];
-  }
+  bool IsMissingFromTitle(FunctionID function) const { return missing_from_title_[function.index]; }
 
   /**
    * Runs the function of the title. The first argument is the device address for a function that
@@ -771,36 +779,37 @@ class REX_KERNEL_API DeviceBase : public IInterface {
   R CallOriginal(FunctionID function, Args... arguments);
 
   /** Called by the runtime before the title runs. */
-  [[nodiscard]] Result<void> AttachTitle(const TitleLaunchInfo& title);
+  [[nodiscard]] REX_KERNEL_API Result<void> AttachTitle(const TitleLaunchInfo& title);
   /** Called by the runtime after the title threads ended. */
-  void DetachTitle();
+  REX_KERNEL_API void DetachTitle();
 
  protected:
-  void SetStateManager(std::unique_ptr<StateManagerBase> manager);
-  void SetDrawManager(std::unique_ptr<DrawManagerBase> manager);
-  void SetTextureManager(std::unique_ptr<TextureManagerBase> manager);
-  void SetBufferManager(std::unique_ptr<BufferManagerBase> manager);
-  void SetShaderManager(std::unique_ptr<ShaderManagerBase> manager);
-  void SetQueryManager(std::unique_ptr<QueryManagerBase> manager);
-  void SetPresentManager(std::unique_ptr<PresentManagerBase> manager);
+  REX_KERNEL_API void SetStateManager(std::unique_ptr<StateManagerBase> manager);
+  REX_KERNEL_API void SetDrawManager(std::unique_ptr<DrawManagerBase> manager);
+  REX_KERNEL_API void SetTextureManager(std::unique_ptr<TextureManagerBase> manager);
+  REX_KERNEL_API void SetBufferManager(std::unique_ptr<BufferManagerBase> manager);
+  REX_KERNEL_API void SetShaderManager(std::unique_ptr<ShaderManagerBase> manager);
+  REX_KERNEL_API void SetQueryManager(std::unique_ptr<QueryManagerBase> manager);
+  REX_KERNEL_API void SetPresentManager(std::unique_ptr<PresentManagerBase> manager);
 
   /** Called by AttachTitle before the managers. */
-  [[nodiscard]] virtual Result<void> OnAttachTitle();
+  [[nodiscard]] REX_KERNEL_API virtual Result<void> OnAttachTitle();
   /** Called by DetachTitle after the managers. */
-  virtual void OnDetachTitle();
+  REX_KERNEL_API virtual void OnDetachTitle();
 
   /**
    * Runs the setup functions of the title on ring memory that nothing reads, for a device that
    * writes no ring. RewindRing gives the same memory to the title afterwards.
    */
-  [[nodiscard]] Result<void> InitializeWithoutRing(MappedPtr<const PresentParameters> parameters);
+  [[nodiscard]] REX_KERNEL_API Result<void> InitializeWithoutRing(
+      MappedPtr<const PresentParameters> parameters);
   /**
    * Sets the command ring of the title to the start of memory that nothing reads, for functions of
    * the title that write commands and have no shim.
    *
    * @return The start of the memory, 0 before InitializeWithoutRing.
    */
-  u32 RewindRing();
+  REX_KERNEL_API u32 RewindRing();
 
   /**
    * Stores the device address in the kernel variable that the title reads.
@@ -808,7 +817,7 @@ class REX_KERNEL_API DeviceBase : public IInterface {
    * @param address The address of the device structure, 0 after the title freed it.
    * @return Success, or an error on a thread that is not a title thread.
    */
-  [[nodiscard]] Result<void> SetGlobalDevice(u32 address) const;
+  [[nodiscard]] REX_KERNEL_API Result<void> SetGlobalDevice(u32 address) const;
 
  private:
   friend struct ShimAccess;
@@ -824,9 +833,9 @@ class REX_KERNEL_API DeviceBase : public IInterface {
   }
   [[nodiscard]] Result<void> ReadTitleImage(const ppc::PPCImage& image);
   [[nodiscard]] std::array<ManagerBase*, 7> GetAttachOrder() const;
-  static ppc::detail::DetourFrame* FindShimFrame(FunctionID function);
-  void ReportMissingOriginal(FunctionID function);
-  void ReportNoTitleThread(FunctionID function);
+  REX_KERNEL_API static ppc::detail::DetourFrame* FindShimFrame(FunctionID function);
+  REX_KERNEL_API void ReportMissingOriginal(FunctionID function);
+  REX_KERNEL_API void ReportNoTitleThread(FunctionID function);
 
   std::unique_ptr<StateManagerBase> state_;
   std::unique_ptr<DrawManagerBase> draw_;

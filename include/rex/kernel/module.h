@@ -48,15 +48,15 @@ namespace rex::kernel {
 
 class FunctionDispatcher;
 
-class REX_KERNEL_API GuestModule {
+class REX_EXPORT_TYPE_INFO GuestModule {
  public:
   /**
    * Builds a module.
    *
    * @param function_dispatcher The dispatcher that supplies the memory, may be null.
    */
-  explicit GuestModule(FunctionDispatcher* function_dispatcher);
-  virtual ~GuestModule();
+  REX_KERNEL_API explicit GuestModule(FunctionDispatcher* function_dispatcher);
+  REX_KERNEL_API virtual ~GuestModule();
 
   kernel::GuestAddressSpace* GetAddressSpace() const { return memory_; }
   FunctionDispatcher* GetFunctionDispatcher() const { return function_dispatcher_; }
@@ -93,21 +93,21 @@ class REX_KERNEL_API GuestModule {
   /** Returns the guest address of the PDATA table in the exception data directory, 0 by default. */
   virtual u32 GetExceptionDirectoryAddress() const { return 0; }
 
-  bool IsExecutableAddress(u32 address) const;
+  REX_KERNEL_API bool IsExecutableAddress(u32 address) const;
 
   /**
    * Returns the binary sections, empty by default.
    */
-  virtual std::span<const BinarySection> GetBinarySections() const;
+  REX_KERNEL_API virtual std::span<const BinarySection> GetBinarySections() const;
   /**
    * @return The section, or null when none contains the address.
    */
-  virtual const BinarySection* FindSectionByAddress(u32 address) const;
+  REX_KERNEL_API virtual const BinarySection* FindSectionByAddress(u32 address) const;
 
   /**
    * Returns the binary symbols, empty by default.
    */
-  virtual std::span<const BinarySymbol> GetBinarySymbols() const;
+  REX_KERNEL_API virtual std::span<const BinarySymbol> GetBinarySymbols() const;
 
  protected:
   FunctionDispatcher* function_dispatcher_ = nullptr;
@@ -123,20 +123,20 @@ class REX_KERNEL_API GuestModule {
 namespace rex::kernel {
 
 /** Loads libxenon executables. */
-class REX_KERNEL_API ELFModule : public GuestModule {
+class REX_EXPORT_TYPE_INFO ELFModule : public GuestModule {
  public:
   /**
    * Builds an unloaded module.
    *
    * @param function_dispatcher The dispatcher whose memory the module loads into.
    */
-  explicit ELFModule(FunctionDispatcher* function_dispatcher);
-  virtual ~ELFModule();
+  REX_KERNEL_API explicit ELFModule(FunctionDispatcher* function_dispatcher);
+  REX_KERNEL_API virtual ~ELFModule();
 
   bool IsLoaded() const { return loaded_; }
   const std::string& GetName() const override { return name_; }
   /** Reports whether the image has an entry point. */
-  bool IsExecutable() const override;
+  REX_KERNEL_API bool IsExecutable() const override;
   const std::string& GetPath() const { return path_; }
 
   /** Returns the lowest guest address of the loaded segments, 0 before the image is loaded. */
@@ -150,9 +150,9 @@ class REX_KERNEL_API ELFModule : public GuestModule {
    * @param elf_addr The host address of the ELF image.
    * @return True on success, false when the data is not an ELF or has no entry point.
    */
-  bool Load(const std::string_view name, const std::string_view path, const void* elf_addr,
-            size_t elf_length);
-  bool Unload();
+  REX_KERNEL_API bool Load(const std::string_view name, const std::string_view path,
+                           const void* elf_addr, size_t elf_length);
+  REX_KERNEL_API bool Unload();
 
  private:
   std::string name_;
@@ -180,7 +180,7 @@ constexpr memory::FourCC kXEX2Signature = memory::make_fourcc("XEX2");
 constexpr memory::FourCC kELFSignature = memory::make_fourcc(0x7F, 'E', 'L', 'F');
 
 /** A module loaded from an XEX image, or from an XEX patch image. */
-class REX_KERNEL_API XEXModule : public GuestModule {
+class REX_EXPORT_TYPE_INFO XEXModule : public GuestModule {
  public:
   struct LibraryImport {
    public:
@@ -203,8 +203,8 @@ class REX_KERNEL_API XEXModule : public GuestModule {
    *
    * @param function_dispatcher The dispatcher whose memory the module loads into.
    */
-  XEXModule(FunctionDispatcher* function_dispatcher, TitleRuntime& runtime);
-  ~XEXModule() override;
+  REX_KERNEL_API XEXModule(FunctionDispatcher* function_dispatcher, TitleRuntime& runtime);
+  REX_KERNEL_API ~XEXModule() override;
 
   bool IsLoaded() const { return loaded_; }
   const filesystem::IXEXImage& GetImage() const { return *image_; }
@@ -213,7 +213,7 @@ class REX_KERNEL_API XEXModule : public GuestModule {
   /**
    * @return Size in bytes, summed over the page ranges of the image.
    */
-  u32 GetImageSize() const override;
+  REX_KERNEL_API u32 GetImageSize() const override;
 
   /**
    * @return The guest address, 0 before the image is loaded.
@@ -223,31 +223,31 @@ class REX_KERNEL_API XEXModule : public GuestModule {
   /**
    * @return The guest address, 0 when the image has none.
    */
-  u32 GetEntryPoint() const override;
+  REX_KERNEL_API u32 GetEntryPoint() const override;
 
   /**
    * @return The guest address, 0 when the image has none.
    */
-  u32 GetExportTableAddress() const override;
+  REX_KERNEL_API u32 GetExportTableAddress() const override;
 
-  std::array<u8, 0x14> GetSectionDigest() const override;
+  REX_KERNEL_API std::array<u8, 0x14> GetSectionDigest() const override;
 
-  u32 GetExceptionDirectoryRVA() const override;
-  u32 GetExceptionDirectorySize() const override;
-  u32 GetExceptionDirectoryAddress() const override;
+  REX_KERNEL_API u32 GetExceptionDirectoryRVA() const override;
+  REX_KERNEL_API u32 GetExceptionDirectorySize() const override;
+  REX_KERNEL_API u32 GetExceptionDirectoryAddress() const override;
 
-  std::span<const BinarySection> GetBinarySections() const override;
+  REX_KERNEL_API std::span<const BinarySection> GetBinarySections() const override;
   /**
    * Returns the import symbols of the image.
    */
-  std::span<const BinarySymbol> GetBinarySymbols() const override;
+  REX_KERNEL_API std::span<const BinarySymbol> GetBinarySymbols() const override;
 
   /**
    * Looks up an export by ordinal.
    *
    * @return The guest address, 0 when the module has no such export.
    */
-  u32 GetExportAddress(u16 ordinal) const;
+  REX_KERNEL_API u32 GetExportAddress(u16 ordinal) const;
 
   const std::vector<ImportLibrary>& GetImportLibraries() const { return import_libs_; }
   /**
@@ -255,21 +255,21 @@ class REX_KERNEL_API XEXModule : public GuestModule {
    *
    * @return The guest address, 0 when the module has no such export.
    */
-  u32 GetExportAddress(const std::string_view name) const;
+  REX_KERNEL_API u32 GetExportAddress(const std::string_view name) const;
 
   /**
    * Applies this patch image to a loaded module.
    *
    * @return 0 on success, 1 when this image is not a patch, another nonzero value on failure.
    */
-  int ApplyPatch(XEXModule* module);
+  REX_KERNEL_API int ApplyPatch(XEXModule* module);
   /**
    * Parses and decodes an XEX image into host memory and reserves its guest memory.
    *
    * @param xex_addr The host address of the XEX file.
    */
-  bool Load(const std::string_view name, const std::string_view path, const void* xex_addr,
-            size_t xex_length);
+  REX_KERNEL_API bool Load(const std::string_view name, const std::string_view path,
+                           const void* xex_addr, size_t xex_length);
   /**
    * Returns the decoded image that waits in host memory between Load and CompleteLoad, empty once
    * CompleteLoad has copied the image into guest memory.
@@ -279,12 +279,12 @@ class REX_KERNEL_API XEXModule : public GuestModule {
    * Parses the PE image, copies it into guest memory without its header, then registers the
    * imports and page protections.
    */
-  bool CompleteLoad();
-  bool Unload();
+  REX_KERNEL_API bool CompleteLoad();
+  REX_KERNEL_API bool Unload();
 
   const std::string& GetName() const override { return name_; }
   /** Reports whether the module flags mark a title module. */
-  bool IsExecutable() const override;
+  REX_KERNEL_API bool IsExecutable() const override;
 
  private:
   bool SetupLibraryImports(std::string_view name, const filesystem::XEXImportLibrary& library);

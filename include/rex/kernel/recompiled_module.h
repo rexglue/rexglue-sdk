@@ -24,7 +24,7 @@ namespace rex::kernel {
 class TitleRuntime;
 
 /** The recompiled code of a title, as a module serves it to the runtime. */
-REX_DECLARE_INTERFACE(IRecompiledImage, 2)
+REX_DECLARE_INTERFACE(IRecompiledImage, 3)
 /**
  * Returns the image that codegen wrote for the code.
  *
@@ -57,7 +57,7 @@ REX_DECLARE_INTERFACE(IRecompiledImage, 2)
  * A derived class that serves more interfaces lists IRecompiledImage and its own interfaces in its
  * REX_SERVES.
  */
-class REX_KERNEL_API RecompiledModule : public Module, public IRecompiledImage {
+class REX_EXPORT_TYPE_INFO RecompiledModule : public Module, public IRecompiledImage {
  public:
   REX_SERVES(IRecompiledImage)
 
@@ -65,14 +65,14 @@ class REX_KERNEL_API RecompiledModule : public Module, public IRecompiledImage {
    * @param name The module name. The module that codegen writes takes the project name.
    * @param image The image that codegen wrote. The module keeps a copy.
    */
-  RecompiledModule(std::string_view name, const ppc::PPCImage& image);
-  ~RecompiledModule() override;
+  REX_KERNEL_API RecompiledModule(std::string_view name, const ppc::PPCImage& image);
+  REX_KERNEL_API ~RecompiledModule() override;
 
-  const ModuleName& GetName() const override;
+  REX_KERNEL_API const ModuleName& GetName() const override;
 
-  const ppc::PPCImage& GetImage() const override;
-  [[nodiscard]] Result<void> AttachTitle(TitleRuntime& title) override;
-  void DetachTitle(TitleRuntime& title) override;
+  REX_KERNEL_API const ppc::PPCImage& GetImage() const override;
+  [[nodiscard]] REX_KERNEL_API Result<void> AttachTitle(TitleRuntime& title) override;
+  REX_KERNEL_API void DetachTitle(TitleRuntime& title) override;
 
  private:
   ModuleName name_;

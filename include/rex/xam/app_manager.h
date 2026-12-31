@@ -45,7 +45,7 @@
 namespace rex::xam {
 
 /** Base class of an XAM app, which receives messages dispatched by app ID. */
-class REX_XAM_API XAMAppBase {
+class REX_EXPORT_TYPE_INFO XAMAppBase {
  public:
   u32 GetAppID() const { return app_id_; }
 
@@ -64,7 +64,7 @@ class REX_XAM_API XAMAppBase {
    * @param title The kernel interfaces of the title the app serves.
    * @param app_id The ID the app is registered under.
    */
-  XAMAppBase(const XAMKernelInterfaces& title, u32 app_id);
+  REX_XAM_API XAMAppBase(const XAMKernelInterfaces& title, u32 app_id);
 
   XAMKernelInterfaces title_;
   /** Translates the message buffer addresses. */

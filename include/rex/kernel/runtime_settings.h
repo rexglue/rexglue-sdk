@@ -16,7 +16,7 @@
 
 namespace rex::kernel {
 
-class REX_KERNEL_API RuntimeSettings final : public SettingOwner {
+class REX_EXPORT_TYPE_INFO RuntimeSettings final : public SettingOwner {
  public:
   REX_SETTING(u32, shim_heap_segment_mb, 256, "First shim heap segment in MiB", Range{4, 2048},
               kLockedInGame);
@@ -33,7 +33,7 @@ class REX_KERNEL_API RuntimeSettings final : public SettingOwner {
   REX_SETTING(u32, terminate_timeout_ms, 2000, "Time Unload waits for guest threads to exit",
               Range{0, 60000});
 
-  RuntimeSettings();
+  REX_KERNEL_API RuntimeSettings();
 };
 
 }  // namespace rex::kernel

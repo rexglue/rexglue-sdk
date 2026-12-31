@@ -100,20 +100,20 @@ using RecompiledImageSelector =
  *
  * The service accessors are valid from Load until Unload.
  */
-class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
+class TitleRuntime final : public rex::NonCopyable {
  public:
   /** Creates an unloaded runtime with no image selector. */
-  TitleRuntime();
+  REX_KERNEL_API TitleRuntime();
 
   /** Unloads a loaded title with TitleUnloadReason::kAppStop. */
-  ~TitleRuntime();
+  REX_KERNEL_API ~TitleRuntime();
 
   /**
    * Maps guest memory and loads default.xex, its modules, and its content and achievement data.
    *
    * @return Ok, or an error. Nothing stays mapped on an error.
    */
-  [[nodiscard]] Result<void> Load();
+  [[nodiscard]] REX_KERNEL_API Result<void> Load();
 
   /**
    * Attaches the title to the graphics, UI, input and audio systems of the app, calls OnTitleLaunch
@@ -125,7 +125,7 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    *         inside OnTitleLaunch. An earlier error changes nothing, such as the error of a Launch
    *         that runs during a Launch or an Unload of the runtime.
    */
-  [[nodiscard]] Result<void> Launch();
+  [[nodiscard]] REX_KERNEL_API Result<void> Launch();
 
   /**
    * Ends every guest thread, calls OnTitleUnload of the modules that got OnTitleLaunch, saves
@@ -134,7 +134,7 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    *
    * @param reason Why the title unloads.
    */
-  void Unload(TitleUnloadReason reason);
+  REX_KERNEL_API void Unload(TitleUnloadReason reason);
 
   /**
    * Sets the file tree that Load mounts as the game. It replaces title.game_root, which Load then
@@ -143,7 +143,8 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    * @param source The file tree, or null to mount title.game_root.
    * @return Ok, or kRuntime while a title is loaded.
    */
-  [[nodiscard]] Result<void> SetGameSource(std::shared_ptr<filesystem::IFileSystemProvider> source);
+  [[nodiscard]] REX_KERNEL_API Result<void> SetGameSource(
+      std::shared_ptr<filesystem::IFileSystemProvider> source);
 
   /**
    * Sets the VFS overlays that Load lays over the game, first wins. The folder of
@@ -152,7 +153,8 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    * @param overlays The sources, empty for none.
    * @return Ok, or kRuntime while a title is loaded.
    */
-  [[nodiscard]] Result<void> SetVFSOverlays(std::vector<filesystem::MountSource> overlays);
+  [[nodiscard]] REX_KERNEL_API Result<void> SetVFSOverlays(
+      std::vector<filesystem::MountSource> overlays);
 
   /**
    * Sets the function that Load calls to select the recompiled code. A runtime with no selector
@@ -161,40 +163,42 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    * @param selector The function, or null for tool mode.
    * @return Ok, or kRuntime while a title is loaded.
    */
-  [[nodiscard]] Result<void> SetRecompiledImageSelector(RecompiledImageSelector selector);
+  [[nodiscard]] REX_KERNEL_API Result<void> SetRecompiledImageSelector(
+      RecompiledImageSelector selector);
 
   /**
    * @return True between Load and Unload.
    */
-  bool IsLoaded() const;
+  REX_KERNEL_API bool IsLoaded() const;
 
   /**
    * @return True between Launch and Unload.
    */
-  bool IsRunning() const;
+  REX_KERNEL_API bool IsRunning() const;
 
   /**
    * @return The ID from the image, 0 when no title or no executable is loaded.
    */
-  u32 GetTitleID() const;
+  REX_KERNEL_API u32 GetTitleID() const;
 
   /**
    * Returns the XDBF data of the executable, which reports invalid when the executable has no XDBF
    * section.
    */
-  [[nodiscard]] std::unique_ptr<rex::filesystem::IXDBFTitleData> GetTitleXDBF() const;
+  [[nodiscard]] REX_KERNEL_API std::unique_ptr<rex::filesystem::IXDBFTitleData> GetTitleXDBF()
+      const;
 
   /** Returns the language the kernel reports. English before Load. */
-  rex::kernel::XLanguage GetUserLanguage() const;
+  REX_KERNEL_API rex::kernel::XLanguage GetUserLanguage() const;
 
   /**
    * Parks or resumes the audio worker and the XMA decoder.
    *
    * @param paused True to park.
    */
-  void SetAudioPaused(bool paused);
+  REX_KERNEL_API void SetAudioPaused(bool paused);
 
-  bool IsAudioPaused() const;
+  REX_KERNEL_API bool IsAudioPaused() const;
 
   /**
    * Sets the function called on the thread that exited the title.
@@ -203,7 +207,8 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    * @return The guard. Destroying it removes the callback. It must not be destroyed from inside
    *         the callback.
    */
-  [[nodiscard]] rex::ScopeGuard OnTitleExit(rex::MoveOnlyFunction<void(TitleExitReason)> callback);
+  [[nodiscard]] REX_KERNEL_API rex::ScopeGuard OnTitleExit(
+      rex::MoveOnlyFunction<void(TitleExitReason)> callback);
 
   /**
    * Sets the function Unload calls after every guest thread has stopped and the modules that serve
@@ -214,39 +219,40 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    * @param callback The function. A new callback replaces the earlier one.
    * @return The guard. Destroying it removes the callback.
    */
-  [[nodiscard]] rex::ScopeGuard OnTitleStopped(rex::MoveOnlyFunction<void()> callback);
+  [[nodiscard]] REX_KERNEL_API rex::ScopeGuard OnTitleStopped(
+      rex::MoveOnlyFunction<void()> callback);
 
-  GuestMemory& GetGuestMemory() const;
+  REX_KERNEL_API GuestMemory& GetGuestMemory() const;
 
-  kernel::IModuleRegistry& GetModuleRegistry();
+  REX_KERNEL_API kernel::IModuleRegistry& GetModuleRegistry();
 
-  rex::xam::IContentManager& GetContentManager();
+  REX_KERNEL_API rex::xam::IContentManager& GetContentManager();
 
-  rex::xam::IAchievementManager& GetAchievementManager();
+  REX_KERNEL_API rex::xam::IAchievementManager& GetAchievementManager();
 
-  kernel::IObjectTable& GetObjectTable();
+  REX_KERNEL_API kernel::IObjectTable& GetObjectTable();
 
-  kernel::IThreadRegistry& GetThreadRegistry();
+  REX_KERNEL_API kernel::IThreadRegistry& GetThreadRegistry();
 
-  kernel::ISystemHeap& GetSystemHeap();
+  REX_KERNEL_API kernel::ISystemHeap& GetSystemHeap();
 
-  kernel::ITitleWorkspace& GetTitleWorkspace();
+  REX_KERNEL_API kernel::ITitleWorkspace& GetTitleWorkspace();
 
   /** Returns the host base of the title guest memory. It is valid from Load until Unload. */
-  rex::memory::GuestMembase GetMembase();
+  REX_KERNEL_API rex::memory::GuestMembase GetMembase();
 
-  kernel::ITitleExit& GetTitleExit();
+  REX_KERNEL_API kernel::ITitleExit& GetTitleExit();
 
   /**
    * Returns the output that logs the debug text of the title as lines.
    *
    * @return The output, valid from Load until Unload.
    */
-  kernel::ITitleDebugOutput& GetDebugOutput();
+  REX_KERNEL_API kernel::ITitleDebugOutput& GetDebugOutput();
 
-  kernel::INotificationBroadcaster& GetNotificationBroadcaster();
+  REX_KERNEL_API kernel::INotificationBroadcaster& GetNotificationBroadcaster();
 
-  filesystem::IFileSystem& GetFileSystem();
+  REX_KERNEL_API filesystem::IFileSystem& GetFileSystem();
 
   /**
    * Finds the recompiled function registered at a guest address.
@@ -254,7 +260,7 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    * @return The function, valid from Load until Unload, or kNotFound when none is registered at
    *         the address.
    */
-  [[nodiscard]] Result<::PPCFunc*> FindFunction(u32 address) const;
+  [[nodiscard]] REX_KERNEL_API Result<::PPCFunc*> FindFunction(u32 address) const;
 
   /**
    * Gives a host function a guest address in the thunk pool after the executable's code, so guest
@@ -263,22 +269,22 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
    * @return The address, valid from Load until Unload, or kRuntime when no thunk could be
    *         allocated, such as before Load or with the pool full.
    */
-  [[nodiscard]] Result<u32> AllocateThunk(::PPCFunc* func);
+  [[nodiscard]] REX_KERNEL_API Result<u32> AllocateThunk(::PPCFunc* func);
 
   /**
    * @return The settings, scope "title".
    */
-  TitlePaths& GetTitlePaths();
+  REX_KERNEL_API TitlePaths& GetTitlePaths();
 
   /**
    * @return The settings, scope "runtime".
    */
-  RuntimeSettings& GetRuntimeSettings();
+  REX_KERNEL_API RuntimeSettings& GetRuntimeSettings();
 
   /**
    * @return The settings, scope "kernel".
    */
-  KernelSettings& GetKernelSettings() const;
+  REX_KERNEL_API KernelSettings& GetKernelSettings() const;
 
   friend TitleState& StateOf(const TitleRuntime& runtime);
 
@@ -293,7 +299,7 @@ class REX_KERNEL_API TitleRuntime final : public rex::NonCopyable {
  * OnTitleLaunch, and one that IModuleManager::Unload unloads then gets OnTitleUnload, both on the
  * UI thread while guest threads run. Derive TitleEvents to override only the events a module uses.
  */
-REX_DECLARE_INTERFACE(ITitleEvents, 1)
+REX_DECLARE_INTERFACE(ITitleEvents, 2)
 /**
  * Runs in TitleRuntime::Launch after the systems attach and before the main thread starts, or in
  * IModuleManager::Load while a title runs. Guest memory is mapped and REX_RUNTIME() returns the
