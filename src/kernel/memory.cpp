@@ -348,22 +348,25 @@ bool GuestAddressSpace::Initialize() {
               reinterpret_cast<uintptr_t>(physical_membase_));
 
   heaps_.v00000000.Initialize(this, virtual_membase_, kernel::HeapType::kGuestVirtual, 0x00000000,
-                              0x40000000, kPageSize4KiB);
+                              detail::GetHeapEnd(0x00000000), kPageSize4KiB);
   heaps_.v40000000.Initialize(this, virtual_membase_, kernel::HeapType::kGuestVirtual, 0x40000000,
-                              0x40000000 - 0x01000000, kPageSize64KiB);
+                              detail::GetHeapEnd(0x40000000) - 0x40000000, kPageSize64KiB);
   heaps_.v80000000.Initialize(this, virtual_membase_, kernel::HeapType::kGuestXEX, 0x80000000,
-                              0x10000000, kPageSize64KiB);
+                              detail::GetHeapEnd(0x80000000) - 0x80000000, kPageSize64KiB);
   heaps_.v90000000.Initialize(this, virtual_membase_, kernel::HeapType::kGuestXEX, 0x90000000,
-                              0x10000000, kPageSize4KiB);
+                              detail::GetHeapEnd(0x90000000) - 0x90000000, kPageSize4KiB);
 
   heaps_.physical.Initialize(this, physical_membase_, kernel::HeapType::kGuestPhysical, 0x00000000,
                              0x20000000, kPageSize4KiB);
   heaps_.va0000000.Initialize(this, virtual_membase_, kernel::HeapType::kGuestPhysical, 0xA0000000,
-                              0x20000000, kPageSize64KiB, &heaps_.physical);
+                              detail::GetHeapEnd(0xA0000000) - 0xA0000000, kPageSize64KiB,
+                              &heaps_.physical);
   heaps_.vc0000000.Initialize(this, virtual_membase_, kernel::HeapType::kGuestPhysical, 0xC0000000,
-                              0x20000000, kPageSize16MiB, &heaps_.physical);
+                              detail::GetHeapEnd(0xC0000000) - 0xC0000000, kPageSize16MiB,
+                              &heaps_.physical);
   heaps_.ve0000000.Initialize(this, virtual_membase_, kernel::HeapType::kGuestPhysical, 0xE0000000,
-                              0x1FD00000, kPageSize4KiB, &heaps_.physical);
+                              detail::GetHeapEnd(0xE0000000) - 0xE0000000, kPageSize4KiB,
+                              &heaps_.physical);
 
   heaps_.v00000000.AllocFixed(0x00000000, 0x10000, 0x10000,
                               kernel::kMemoryAllocationReserve | kernel::kMemoryAllocationCommit,
