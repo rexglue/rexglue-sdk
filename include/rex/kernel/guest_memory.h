@@ -26,6 +26,9 @@ class TitleState;
 class GuestAllocator;
 class GuestAddressSpace;
 class MemoryView;
+namespace detail {
+struct GuestMapping;
+}  // namespace detail
 
 enum class GuestProtect : u8 {
   kReadOnly,
@@ -138,9 +141,10 @@ class REX_KERNEL_API GuestMemory {
   [[nodiscard]] Result<void> Protect(u32 address, u32 length, GuestProtect protect);
 
   /**
-   * Returns an address view usable from any thread until TitleRuntime::Unload.
+   * Returns an address view usable from any thread until TitleRuntime::Unload. Defined in
+   * memory_view.h.
    */
-  [[nodiscard]] kernel::MemoryView GetView() const;
+  [[nodiscard]] inline kernel::MemoryView GetView() const;
 
   /**
    * Translates a host pointer inside guest memory to its guest address.
@@ -160,6 +164,7 @@ class REX_KERNEL_API GuestMemory {
 
   struct State;
   State* state_ = nullptr;
+  const kernel::detail::GuestMapping* mapping_ = nullptr;
 };
 
 /**
