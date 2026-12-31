@@ -38,15 +38,19 @@ void NullWrite(void*, u32 address, u32) {
 
 constexpr MMIOHandler kNullHandler{nullptr, NullRead, NullWrite};
 
+constinit MMIOHandler g_handlers[2]{kNullHandler, kNullHandler};
+
 MMIOHandler& Slot(MMIOBlock block) {
-  return detail::mmio_slots[static_cast<size_t>(block)];
+  return g_handlers[static_cast<size_t>(block)];
 }
 
 }  // namespace
 
 namespace detail {
 
-MMIOHandler mmio_slots[2]{kNullHandler, kNullHandler};
+MMIOHandler* GetMMIOSlots() noexcept {
+  return g_handlers;
+}
 
 }  // namespace detail
 

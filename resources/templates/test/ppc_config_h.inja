@@ -120,12 +120,12 @@
 {% include "codegen/_stack_access.inja" %}
 
 
-#define REX_GPU_LOAD32(addr) rex::ppc::detail::mmio_slots[0].read(rex::ppc::detail::mmio_slots[0].context, (addr))
+#define REX_GPU_LOAD32(addr) rex::ppc::detail::kMMIOSlots[0].read(rex::ppc::detail::kMMIOSlots[0].context, (addr))
 #define REX_GPU_STORE32(addr, val) \
-  rex::ppc::detail::mmio_slots[0].write(rex::ppc::detail::mmio_slots[0].context, (addr), static_cast<u32>(val))
-#define REX_APU_LOAD32(addr) rex::ppc::detail::mmio_slots[1].read(rex::ppc::detail::mmio_slots[1].context, (addr))
+  rex::ppc::detail::kMMIOSlots[0].write(rex::ppc::detail::kMMIOSlots[0].context, (addr), static_cast<u32>(val))
+#define REX_APU_LOAD32(addr) rex::ppc::detail::kMMIOSlots[1].read(rex::ppc::detail::kMMIOSlots[1].context, (addr))
 #define REX_APU_STORE32(addr, val) \
-  rex::ppc::detail::mmio_slots[1].write(rex::ppc::detail::mmio_slots[1].context, (addr), static_cast<u32>(val))
+  rex::ppc::detail::kMMIOSlots[1].write(rex::ppc::detail::kMMIOSlots[1].context, (addr), static_cast<u32>(val))
 
 #define REX_MM_STORE_U8(addr, val)                                                                      \
   do {                                                                                                  \

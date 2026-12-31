@@ -83,8 +83,11 @@ REX_PPC_API void DetachMMIO(MMIOBlock block, const void* context);
 
 namespace detail {
 
-/** Handler of each block, indexed by MMIOBlock. */
-REX_PPC_API extern MMIOHandler mmio_slots[2];
+/** Returns the handler of each block, indexed by MMIOBlock. Cold. */
+[[gnu::const]] REX_PPC_API MMIOHandler* GetMMIOSlots() noexcept;
+
+/** The table of GetMMIOSlots, one pointer for each binary. */
+inline MMIOHandler* const kMMIOSlots = GetMMIOSlots();
 
 }  // namespace detail
 

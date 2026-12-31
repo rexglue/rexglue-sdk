@@ -81,8 +81,8 @@ REX_TEST_CASE("The null handler returns 0 and drops stores", "[ppc][mmio]") {
   CHECK(rex::ppc::MMIOLoad32(0x7FC80000) == 0u);
   rex::ppc::MMIOStore32(0x7FEA0000, 0x44);
   CHECK(rex::ppc::MMIOLoad32(0x7FEA0000) == 0u);
-  CHECK(rex::ppc::detail::mmio_slots[0].context == nullptr);
-  CHECK(rex::ppc::detail::mmio_slots[1].context == nullptr);
+  CHECK(rex::ppc::detail::kMMIOSlots[0].context == nullptr);
+  CHECK(rex::ppc::detail::kMMIOSlots[1].context == nullptr);
 }
 
 REX_TEST_CASE("Guarded accesses pick the slot by block", "[ppc][mmio]") {
@@ -102,7 +102,7 @@ REX_TEST_CASE("Guarded accesses pick the slot by block", "[ppc][mmio]") {
 REX_TEST_CASE("An incomplete handler is refused", "[ppc][mmio]") {
   Recorder recorder;
   rex::ppc::AttachMMIO(rex::ppc::MMIOBlock::kGPU, {&recorder, nullptr, RecorderWrite});
-  CHECK(rex::ppc::detail::mmio_slots[0].context == nullptr);
+  CHECK(rex::ppc::detail::kMMIOSlots[0].context == nullptr);
   CHECK(rex::ppc::MMIOLoad32(0x7FC80000) == 0u);
 }
 
