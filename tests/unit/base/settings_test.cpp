@@ -1859,6 +1859,62 @@ REX_TEST_CASE("settings: save keeps unknown and unregistered keys", "[base][sett
   CHECK(Contains(text, "count = 12"));
 }
 
+REX_TEST_CASE("settings: a value under the new name wins over one under an old name",
+              "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_load_old_name_");
+  const auto file = temp.path / "config.toml";
+  WriteText(file, "[audio]\ncount = 12\n[zold]\ncount = 5\n");
+  RunInInit([&] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    REX_SETTINGS().AddAlias("zold.count", "audio.count");
+    REQUIRE(REX_SETTINGS().Load(file, SettingLayer::kFile));
+    CHECK(audio.count.Get() == 12);
+  });
+}
+
+REX_TEST_CASE("settings: save moves a value from an old name to the new name", "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_save_old_name_");
+  const auto file = temp.path / "config.toml";
+  RunInInit([&] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    REX_SETTINGS().AddAlias("zold.count", "audio.count");
+    REX_SETTINGS().AddAlias("zold.later", "later.count");
+
+    SECTION("the loaded value") {
+      WriteText(file, "[zold]\ncount = 5\nlater = 7\n");
+      REQUIRE(REX_SETTINGS().Load(file, SettingLayer::kFile));
+      REQUIRE(REX_SETTINGS().Save(file));
+      CHECK(Contains(ReadText(file), "[audio]\ncount = 5"));
+    }
+    SECTION("a changed value") {
+      WriteText(file, "[zold]\ncount = 5\nlater = 7\n");
+      REQUIRE(REX_SETTINGS().Load(file, SettingLayer::kFile));
+      REQUIRE(audio.count.Set(SettingLayer::kRuntime, 12));
+      REQUIRE(REX_SETTINGS().Save(file));
+      CHECK(Contains(ReadText(file), "[audio]\ncount = 12"));
+    }
+    SECTION("a value that the command line replaces for one run") {
+      WriteText(file, "[zold]\ncount = 5\nlater = 7\n");
+      REQUIRE(REX_SETTINGS().Load(file, SettingLayer::kFile));
+      REQUIRE(audio.count.SetText(SettingLayer::kCommandLine, "9"));
+      REQUIRE(REX_SETTINGS().Save(file));
+      CHECK(Contains(ReadText(file), "[audio]\ncount = 5"));
+    }
+    SECTION("no value after a reset") {
+      WriteText(file, "[zold]\ncount = 5\nlater = 7\n");
+      REQUIRE(REX_SETTINGS().Load(file, SettingLayer::kFile));
+      REQUIRE(audio.count.Reset());
+      REQUIRE(REX_SETTINGS().Save(file));
+      CHECK_FALSE(Contains(ReadText(file), "count"));
+    }
+    const std::string text = ReadText(file);
+    CHECK_FALSE(Contains(text, "zold]\ncount"));
+    CHECK(Contains(text, "later = 7"));
+  });
+}
+
 REX_TEST_CASE("settings: a u64 above the i64 maximum saves and loads back", "[base][settings]") {
   rex::test::TempFolder temp("rex_settings_save_u64_");
   const auto file = temp.path / "config.toml";

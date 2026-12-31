@@ -368,7 +368,7 @@ The layer of a value decides what happens to its entry in the file:
 
 A value that your code writes at the title layer is therefore not saved. In an app that does not run a game, write the choices of the user at the runtime layer. Settings with `kNoSave` are always removed.
 
-Saving removes the comments from the file. Entries with an unknown name stay, and so do entries with an [old name](#old-names), except `gpu.anisotropic_override`. If the file has a syntax error, saving fails and the file does not change.
+Saving removes the comments from the file. Entries with an unknown name stay. An entry with an [old name](#old-names) moves to the new name. If the file has a syntax error, saving fails and the file does not change.
 
 To apply settings that require a restart from code, save the settings and then call `rex::app::RequestRestart()`.
 
@@ -843,7 +843,7 @@ The older option `--modules` has no effect and logs a warning. Select modules wi
 
 You can use the old names in the config file, on the command line and in the console. In the environment, only the old name `REX_GPU_ANISOTROPIC_OVERRIDE` works. The program logs a warning with the new name when it finds an old name in the config file or on the command line.
 
-Rename the keys in your config file to remove the warnings. **Save to config** writes the new names but keeps the old entries, and an old entry can replace the saved value at the next start. The entry `gpu.anisotropic_override` is different. Saving replaces it with `gpu.anisotropy` and converts its value.
+To remove the warnings, use **Save to config**, which replaces the old names in the file with the new names, or rename the keys yourself. If the file has an entry under both names, the program uses the value under the new name.
 
 The values of `gpu.anisotropic_override` change with the name:
 
