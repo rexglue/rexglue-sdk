@@ -48,6 +48,7 @@ namespace {
 
 std::array<std::atomic<i64>, kMaxCounters> g_counters{};
 std::array<std::atomic<i64>, kMaxCounters> g_snapshot{};
+std::atomic<i64> g_spare_counter{0};
 
 constexpr size_t kNameCapacity = 48;
 using CounterName = std::array<char, kNameCapacity>;
@@ -244,6 +245,11 @@ void SnapshotFrameCounters() {
 i64 GetCounterSnapshot(CounterID id) {
   const size_t idx = static_cast<size_t>(id);
   return idx < kMaxCounters ? g_snapshot[idx].load(std::memory_order_relaxed) : 0;
+}
+
+std::atomic<i64>& detail::FindCounterValue(std::string_view name) {
+  const std::optional<CounterID> id = FindCounter(name);
+  return id ? g_counters[static_cast<size_t>(*id)] : g_spare_counter;
 }
 
 void ResetCounters() {
