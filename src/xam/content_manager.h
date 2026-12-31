@@ -119,6 +119,8 @@ class ContentManager final : public rex::xam::IContentManager {
       const std::filesystem::path& package_path) const override;
   [[nodiscard]] Result<kernel::XCONTENT_AGGREGATE_DATA> InstallContent(
       const std::filesystem::path& package_path, const InstallOptions& options = {}) override;
+  [[nodiscard]] Result<void> AddFolderContent(kernel::XCONTENT_AGGREGATE_DATA data,
+                                              const std::filesystem::path& folder) override;
   [[nodiscard]] Result<void> SetContentEnabled(const kernel::XCONTENT_AGGREGATE_DATA& data,
                                                bool enabled, std::optional<u64> xuid) override;
   [[nodiscard]] std::vector<InstalledPackage> ListInstalledPackages(
@@ -144,6 +146,12 @@ class ContentManager final : public rex::xam::IContentManager {
     bool enabled = true;
   };
 
+  /** A host folder served as a package by AddFolderContent. */
+  struct FolderContent {
+    kernel::XCONTENT_AGGREGATE_DATA data;
+    std::filesystem::path folder;
+  };
+
   std::unique_ptr<ContentPackage> ResolvePackage(const std::string_view root_name, u64 xuid,
                                                  const kernel::XCONTENT_AGGREGATE_DATA& data);
   std::unique_ptr<rex::filesystem::IXDBFTitleData> GetModuleXDBF(
@@ -162,6 +170,10 @@ class ContentManager final : public rex::xam::IContentManager {
                                             const kernel::XCONTENT_AGGREGATE_DATA& data) const;
   std::optional<std::filesystem::path> FindInPlaceSource(
       u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) const;
+  std::optional<std::filesystem::path> FindFolderContent(
+      const kernel::XCONTENT_AGGREGATE_DATA& data) const;
+  const FolderContent* FindFolderContentLocked(u32 title_id, kernel::XContentType content_type,
+                                               std::string_view file_name) const;
   std::optional<u32> FindRunningTitleID() const;
   bool IsContentEnabled(u32 title_id, kernel::XContentType content_type,
                         std::string_view file_name) const;
@@ -188,6 +200,7 @@ class ContentManager final : public rex::xam::IContentManager {
       open_packages_;
   mutable std::optional<std::vector<EnableEntry>> enable_entries_;
   std::vector<std::filesystem::path> installing_;
+  std::vector<FolderContent> folder_contents_;
   mutable std::condition_variable_any install_done_;
   std::vector<std::pair<u64, std::shared_ptr<rex::MoveOnlyFunction<void()>>>> listeners_;
   u64 listener_serial_ = 0;
