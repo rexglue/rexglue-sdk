@@ -16,6 +16,7 @@
 #include <string>
 #include <type_traits>
 
+#include <rex/kernel/heap.h>
 #include <rex/platform.h>
 #include <rex/result.h>
 #include <rex/types.h>
@@ -26,9 +27,6 @@ class TitleState;
 class GuestAllocator;
 class GuestAddressSpace;
 class MemoryView;
-namespace detail {
-struct GuestMapping;
-}  // namespace detail
 
 enum class GuestProtect : u8 {
   kReadOnly,
@@ -68,15 +66,14 @@ class GuestMemory {
   [[nodiscard]] REX_KERNEL_API Result<void> CopyTo(u32 address, std::span<const std::byte> data);
 
   /** Returns guest memory to read in place, or a kMemory error. */
-  [[nodiscard]] REX_KERNEL_API Result<std::span<const std::byte>> GetReadOnlySpan(u32 address,
-                                                                                  u32 length) const;
+  [[nodiscard]] inline Result<std::span<const std::byte>> GetReadOnlySpan(u32 address,
+                                                                          u32 length) const;
 
   /**
    * Returns guest memory to write in place, or a kMemory error when any byte is not mapped
    * writable.
    */
-  [[nodiscard]] REX_KERNEL_API Result<std::span<std::byte>> GetWritableSpan(u32 address,
-                                                                            u32 length);
+  [[nodiscard]] inline Result<std::span<std::byte>> GetWritableSpan(u32 address, u32 length);
 
   /**
    * Reads a guest value.
@@ -166,10 +163,48 @@ class GuestMemory {
   kernel::GuestAddressSpace& GetAddressSpace() const;
   ~GuestMemory();
 
+  /**
+   * Translates a range that lies in one heap and whose pages grant every required bit.
+   *
+   * @param required MemoryProtectFlag bits, 0 for any page.
+   * @return The host address, or a kMemory error.
+   */
+  [[nodiscard]] inline Result<u8*> Resolve(u32 address, u64 length, u32 required) const;
+
+  /** Returns the error of a range that Resolve refuses. */
+  [[nodiscard]] REX_KERNEL_API Error GetRangeError(u32 address, u64 length, u32 required) const;
+
   struct State;
   State* state_ = nullptr;
   const kernel::detail::GuestMapping* mapping_ = nullptr;
 };
+
+inline Result<u8*> GuestMemory::Resolve(u32 address, u64 length, u32 required) const {
+  const u64 end = static_cast<u64>(address) + length;
+  if (end <= detail::GetHeapEnd(address)) {
+    u64 page = address >> 12;
+    const u64 page_end = length != 0 ? (end + 0xFFF) >> 12 : page;
+    while (page < page_end &&
+           (mapping_->page_access[page].load(std::memory_order_acquire) & required) == required) {
+      ++page;
+    }
+    if (page == page_end) {
+      return rex::memory::GuestToHostPointer<u8*>(mapping_->membase, address);
+    }
+  }
+  return std::unexpected(GetRangeError(address, length, required));
+}
+
+inline Result<std::span<const std::byte>> GuestMemory::GetReadOnlySpan(u32 address,
+                                                                       u32 length) const {
+  REX_TRY(u8 * source, Resolve(address, length, kMemoryProtectRead));
+  return std::span<const std::byte>(reinterpret_cast<const std::byte*>(source), length);
+}
+
+inline Result<std::span<std::byte>> GuestMemory::GetWritableSpan(u32 address, u32 length) {
+  REX_TRY(u8 * destination, Resolve(address, length, kMemoryProtectWrite));
+  return std::span<std::byte>(reinterpret_cast<std::byte*>(destination), length);
+}
 
 /**
  * Reads a guest value.

@@ -67,9 +67,35 @@ struct GuestMapping {
   const std::atomic<u8>* page_access;
 };
 
+/** Returns the end of the guest address space heap that holds the address, 0 when none does. */
+constexpr u32 GetHeapEnd(u32 address) {
+  if (address < 0x40000000) {
+    return 0x40000000;
+  }
+  if (address < 0x7F000000) {
+    return 0x7F000000;
+  }
+  if (address < 0x80000000 || address >= 0xFFD00000) {
+    return 0;
+  }
+  if (address < 0x90000000) {
+    return 0x90000000;
+  }
+  if (address < 0xA0000000) {
+    return 0xA0000000;
+  }
+  if (address < 0xC0000000) {
+    return 0xC0000000;
+  }
+  if (address < 0xE0000000) {
+    return 0xE0000000;
+  }
+  return 0xFFD00000;
+}
+
 /** True when a heap of the guest address space holds the address. */
 inline bool IsHeapAddress(u32 address) {
-  return address < 0x7F000000 || (address >= 0x80000000 && address < 0xFFD00000);
+  return GetHeapEnd(address) != 0;
 }
 
 /** True when a heap holds the address and its page grants every required bit. */
