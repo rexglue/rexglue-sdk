@@ -180,31 +180,31 @@ class BitStream {
 };
 
 /** Byte cursor over a buffer the caller owns. Values are copied in host byte order. */
-class REX_API ByteStream {
+class ByteStream {
  public:
   /**
    * Wraps a buffer.
    *
    * @param offset Initial cursor position in bytes.
    */
-  ByteStream(u8* data, size_t data_length, size_t offset = 0);
+  REX_API ByteStream(u8* data, size_t data_length, size_t offset = 0);
   ~ByteStream() = default;
 
-  void Advance(size_t num_bytes);
+  REX_API void Advance(size_t num_bytes);
 
   /**
    * Copies bytes from the cursor into a buffer and moves past them.
    *
    * @param buf Destination. Its size is the byte count.
    */
-  void Read(std::span<u8> buf);
+  REX_API void Read(std::span<u8> buf);
 
   /**
    * Copies bytes from a buffer to the cursor and moves past them.
    *
    * @param buf Source. Its size is the byte count.
    */
-  void Write(std::span<const u8> buf);
+  REX_API void Write(std::span<const u8> buf);
 
   /** Copies bytes from the cursor into a buffer and moves past them. */
   void Read(void* buf, size_t len) { return Read(std::span<u8>(reinterpret_cast<u8*>(buf), len)); }

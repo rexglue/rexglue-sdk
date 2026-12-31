@@ -302,7 +302,7 @@ class PropagateConst : public MoveOnly {
 };
 
 /** Runs a function once when it is destroyed, reset or assigned over. Move only and nullable. */
-class REX_API ScopeGuard {
+class ScopeGuard {
  public:
   ScopeGuard() = default;
 
@@ -311,26 +311,26 @@ class REX_API ScopeGuard {
    *
    * @param release Runs once, on destruction, Reset or reassignment.
    */
-  explicit ScopeGuard(MoveOnlyFunction<void()> release);
+  REX_API explicit ScopeGuard(MoveOnlyFunction<void()> release);
 
   /**
    * Takes the function of another guard.
    *
    * @param other The guard to take from, which then does nothing.
    */
-  ScopeGuard(ScopeGuard&& other) noexcept;
+  REX_API ScopeGuard(ScopeGuard&& other) noexcept;
 
   /**
    * Runs this function and takes the function of another guard.
    *
    * @param other The guard to take from, which then does nothing.
    */
-  ScopeGuard& operator=(ScopeGuard&& other) noexcept;
+  REX_API ScopeGuard& operator=(ScopeGuard&& other) noexcept;
 
-  ~ScopeGuard();
+  REX_API ~ScopeGuard();
 
   /** Runs the function now and leaves the guard doing nothing. */
-  void Reset();
+  REX_API void Reset();
 
  private:
   MoveOnlyFunction<void()> release_;

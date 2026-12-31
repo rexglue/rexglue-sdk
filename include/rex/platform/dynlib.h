@@ -27,13 +27,13 @@ enum class SymbolResolution : u8 {
 };
 
 /** Loads a shared library and resolves symbols from it. Move only. */
-class REX_API DynamicLibrary : public rex::MoveOnly {
+class DynamicLibrary : public rex::MoveOnly {
  public:
   DynamicLibrary() = default;
-  ~DynamicLibrary();
+  REX_API ~DynamicLibrary();
 
-  DynamicLibrary(DynamicLibrary&& other) noexcept;
-  DynamicLibrary& operator=(DynamicLibrary&& other) noexcept;
+  REX_API DynamicLibrary(DynamicLibrary&& other) noexcept;
+  REX_API DynamicLibrary& operator=(DynamicLibrary&& other) noexcept;
 
   /**
    * Loads the library at the path, closing any held library.
@@ -41,13 +41,14 @@ class REX_API DynamicLibrary : public rex::MoveOnly {
    * @param mode Symbol resolution mode. Informational on Windows.
    * @return True on success. On failure GetLastError() holds the OS text.
    */
-  bool Load(const std::filesystem::path& path, SymbolResolution mode = SymbolResolution::kLazy);
+  REX_API bool Load(const std::filesystem::path& path,
+                    SymbolResolution mode = SymbolResolution::kLazy);
 
   /**
    * Loads a library target from the folder rexbase was loaded from, or else from the executable
    * folder, adding the platform prefix and extension. Closes any held library.
    */
-  bool LoadNamed(std::string_view name, SymbolResolution mode = SymbolResolution::kLazy);
+  REX_API bool LoadNamed(std::string_view name, SymbolResolution mode = SymbolResolution::kLazy);
 
   /**
    * Opens the library only when the process has it mapped. Closes any held library.
@@ -55,10 +56,10 @@ class REX_API DynamicLibrary : public rex::MoveOnly {
    * @param path Full path or file name of the library.
    * @return True when the library was mapped. It is never loaded.
    */
-  bool Attach(const std::filesystem::path& path);
+  REX_API bool Attach(const std::filesystem::path& path);
 
   /** Closes the library. Safe when nothing is loaded. */
-  void Close();
+  REX_API void Close();
 
   explicit operator bool() const { return handle_ != nullptr; }
 
@@ -66,7 +67,7 @@ class REX_API DynamicLibrary : public rex::MoveOnly {
    * Returns the address of an exported symbol, or null when the library is not loaded or has no
    * such symbol.
    */
-  void* GetRawSymbol(const char* name) const;
+  REX_API void* GetRawSymbol(const char* name) const;
 
   /**
    * Typed form of GetRawSymbol.

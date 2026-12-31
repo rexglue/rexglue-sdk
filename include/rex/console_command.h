@@ -23,24 +23,24 @@
 namespace rex {
 
 /** A console command an owner registers, declared with REX_COMMAND. Runs on the calling thread. */
-class REX_API ConsoleCommand : public NonCopyable {
+class ConsoleCommand : public NonCopyable {
  public:
   /**
    * @param run Called with the argument text.
    */
-  ConsoleCommand(SettingOwner* owner, std::string_view name, std::string_view help,
-                 MoveOnlyFunction<Result<void>(std::string_view args)> run);
+  REX_API ConsoleCommand(SettingOwner* owner, std::string_view name, std::string_view help,
+                         MoveOnlyFunction<Result<void>(std::string_view args)> run);
 
-  ~ConsoleCommand();
+  REX_API ~ConsoleCommand();
 
   /**
    * Returns the full name.
    */
-  const std::string& GetName() const;
+  REX_API const std::string& GetName() const;
 
-  const std::string& GetHelp() const;
+  REX_API const std::string& GetHelp() const;
 
-  [[nodiscard]] Result<void> Run(std::string_view args);
+  [[nodiscard]] REX_API Result<void> Run(std::string_view args);
 
  private:
   struct State;

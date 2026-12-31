@@ -31,7 +31,7 @@ namespace rex::platform {
 class TimerQueue;
 
 /** Pending timer in the process timer queue. */
-struct REX_API TimerQueueWaitItem {
+struct TimerQueueWaitItem {
   using clock = std::chrono::steady_clock;
 
   /**
@@ -54,7 +54,7 @@ struct REX_API TimerQueueWaitItem {
    * Cancels the item. No callback runs after it returns. Blocks while the callback runs unless
    * called from that callback. Holding a lock the callback also takes can deadlock.
    */
-  void Disarm();
+  REX_API void Disarm();
 
   friend TimerQueue;
 
@@ -121,7 +121,7 @@ class HighResolutionTimer {
  * Waitable timer modeled on the Win32 waitable timer. The optional callback runs as a user callback
  * on the thread that set the timer on Windows, and on the timer queue thread on POSIX.
  */
-class REX_API Timer : public WaitHandle {
+class REX_EXPORT_TYPE_INFO Timer : public WaitHandle {
  public:
   using SteadyClock = std::chrono::steady_clock;
 
@@ -130,14 +130,14 @@ class REX_API Timer : public WaitHandle {
    *
    * @return The timer, or null on failure.
    */
-  static std::unique_ptr<Timer> CreateManualResetTimer();
+  REX_API static std::unique_ptr<Timer> CreateManualResetTimer();
 
   /**
    * Creates a timer that resets after a wait on it completes.
    *
    * @return The timer, or null on failure.
    */
-  static std::unique_ptr<Timer> CreateSynchronizationTimer();
+  REX_API static std::unique_ptr<Timer> CreateSynchronizationTimer();
 
   /**
    * Arms the timer to fire once after a delay.

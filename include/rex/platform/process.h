@@ -46,11 +46,11 @@ REX_API std::wstring BuildCommandLine(std::wstring_view exe, std::span<const std
 }  // namespace detail
 
 /** A named lock across processes, held for the life of the object. */
-class REX_API InstanceLock : public MoveOnly {
+class InstanceLock : public MoveOnly {
  public:
-  InstanceLock(InstanceLock&& other) noexcept;
-  InstanceLock& operator=(InstanceLock&& other) noexcept;
-  ~InstanceLock();
+  REX_API InstanceLock(InstanceLock&& other) noexcept;
+  REX_API InstanceLock& operator=(InstanceLock&& other) noexcept;
+  REX_API ~InstanceLock();
 
   /**
    * Takes the lock.
@@ -60,7 +60,7 @@ class REX_API InstanceLock : public MoveOnly {
    *         process holds carries the platform code, EWOULDBLOCK on POSIX and ERROR_ALREADY_EXISTS
    *         on Windows.
    */
-  [[nodiscard]] static Result<InstanceLock> Acquire(std::string_view name);
+  [[nodiscard]] REX_API static Result<InstanceLock> Acquire(std::string_view name);
 
  private:
   explicit InstanceLock(std::unique_ptr<detail::LockHandle> handle);

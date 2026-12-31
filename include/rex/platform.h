@@ -295,6 +295,20 @@
 #endif
 
 /**
+ * Exports the type information of a class with virtual functions, or of one that is thrown, for
+ * use in other libraries. The functions of the class need their own export macro.
+ *
+ * @code
+ * class REX_EXPORT_TYPE_INFO RenderDevice : public kernel::xd3d::DeviceBase {
+ * @endcode
+ */
+#if REX_PLATFORM_WIN32
+#define REX_EXPORT_TYPE_INFO
+#else
+#define REX_EXPORT_TYPE_INFO __attribute__((type_visibility("default")))
+#endif
+
+/**
  * Marks a translation entry point definition for export. It expands to nothing outside rexkernel,
  * so a hook a consumer defines stays local to it.
  *

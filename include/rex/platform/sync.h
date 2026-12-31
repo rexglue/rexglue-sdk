@@ -25,21 +25,21 @@
 namespace rex::platform {
 
 /** Event that clears its own signal once the last waiter returns from Wait. */
-class REX_API Fence {
+class Fence {
  public:
   /** Creates an unsignaled fence. */
-  Fence();
+  REX_API Fence();
 
   Fence(const Fence&) = delete;
   Fence& operator=(const Fence&) = delete;
 
-  ~Fence();
+  REX_API ~Fence();
 
   /** Signals the fence and wakes every waiter. */
-  void Signal();
+  REX_API void Signal();
 
   /** Blocks until the fence is signaled. The last waiter to return clears the signal. */
-  void Wait();
+  REX_API void Wait();
 
  private:
   struct Impl;
@@ -139,21 +139,21 @@ inline std::pair<WaitResult, size_t> WaitAny(
 }
 
 /** Event object modeled on the Win32 event. */
-class REX_API Event : public WaitHandle {
+class REX_EXPORT_TYPE_INFO Event : public WaitHandle {
  public:
   /**
    * Creates an event that stays signaled until Reset.
    *
    * @return The event, or null on failure.
    */
-  static std::unique_ptr<Event> CreateManualResetEvent(bool initial_state);
+  REX_API static std::unique_ptr<Event> CreateManualResetEvent(bool initial_state);
 
   /**
    * Creates an event that resets after it releases one waiter.
    *
    * @return The event, or null on failure.
    */
-  static std::unique_ptr<Event> CreateAutoResetEvent(bool initial_state);
+  REX_API static std::unique_ptr<Event> CreateAutoResetEvent(bool initial_state);
 
   /**
    * Signals the event. An auto reset event stays signaled until one wait is satisfied.
@@ -178,7 +178,7 @@ class REX_API Event : public WaitHandle {
 };
 
 /** Semaphore object modeled on the Win32 semaphore. */
-class REX_API Semaphore : public WaitHandle {
+class REX_EXPORT_TYPE_INFO Semaphore : public WaitHandle {
  public:
   /**
    * Creates a semaphore, signaled while its count is above 0.
@@ -186,7 +186,7 @@ class REX_API Semaphore : public WaitHandle {
    * @param initial_count Starting count, from 0 to maximum_count.
    * @return The semaphore, or null on failure.
    */
-  static std::unique_ptr<Semaphore> Create(int initial_count, int maximum_count);
+  REX_API static std::unique_ptr<Semaphore> Create(int initial_count, int maximum_count);
 
   /**
    * Raises the count.
@@ -199,7 +199,7 @@ class REX_API Semaphore : public WaitHandle {
 };
 
 /** Mutant object modeled on the Win32 mutex. */
-class REX_API Mutant : public WaitHandle {
+class REX_EXPORT_TYPE_INFO Mutant : public WaitHandle {
  public:
   /**
    * Creates a mutant.
@@ -207,7 +207,7 @@ class REX_API Mutant : public WaitHandle {
    * @param initial_owner True to give ownership to the calling thread.
    * @return The mutant, or null on failure.
    */
-  static std::unique_ptr<Mutant> Create(bool initial_owner);
+  REX_API static std::unique_ptr<Mutant> Create(bool initial_owner);
 
   /**
    * Releases ownership.
