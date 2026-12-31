@@ -1183,6 +1183,7 @@ REX_TEST_CASE("A fetch of a fetch constant slot calls the functions that apply i
     fetch.destination = 1;
     const Emitted emitted = EmitFetchConstantSlot(fetch);
     REQUIRE(emitted.ok);
+    CHECK(emitted.cube_textures == (c.dimension == 3 ? 1u : 0u));
     CHECK_HAS(emitted.text, "#include \"rexglue_shader_texture.hlsli\"");
     CHECK_LACKS(emitted.text, "g_ExactTextureIndexes");
     CHECK_LACKS(emitted.text, "rexGetQuadGradients");
@@ -1498,6 +1499,60 @@ REX_TEST_CASE("A predicated cube fetch of a fast slot samples before the predica
   CHECK_LACKS(emitted.text, "fetchSample");
 }
 
+REX_TEST_CASE("A fast slot reads a 2D texture with the filter of the instruction",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.dimension = 1;
+  fetch.destination = 1;
+  struct Filter {
+    rex::u32 value;
+    std::string_view name;
+  };
+  for (const Filter filter : {Filter{0, "Point"}, Filter{1, "Linear"}}) {
+    CAPTURE(filter.name);
+    fetch.mag_filter = filter.value;
+    fetch.min_filter = filter.value;
+    const auto call = [&filter](std::string_view ending, std::string_view argument) {
+      return std::format(
+          "r1.xyzw = tfetch2D{}{}(s0_Texture2DDescriptorIndex, s0_SamplerDescriptorIndex, "
+          "r0.xy{});",
+          filter.name, ending, argument);
+    };
+    const Emitted computed = EmitFastFetch(fetch);
+    REQUIRE(computed.ok);
+    CHECK_STATEMENT(computed.text, call("", ""));
+
+    TexFetchFields biased_fetch = fetch;
+    biased_fetch.lod_bias = 8;
+    const Emitted biased = EmitFastFetch(biased_fetch);
+    REQUIRE(biased.ok);
+    CHECK_STATEMENT(biased.text, call("Bias", ", 0.5"));
+
+    TexFetchFields base_map = fetch;
+    base_map.mip_filter = 2;
+    const Emitted level = EmitFastFetch(base_map);
+    REQUIRE(level.ok);
+    CHECK_STATEMENT(level.text, call("Level", ", 0.0"));
+
+    const Emitted fetch_constant = EmitFetchConstantSlot(fetch);
+    REQUIRE(fetch_constant.ok);
+    CHECK_HAS(fetch_constant.text, std::format("uint4({0}u, {0}u, 3u, 7u)", filter.value));
+  }
+
+  std::array<TexFetchFields, 5> refused_fetches;
+  refused_fetches.fill(fetch);
+  refused_fetches[0].min_filter = 0;
+  refused_fetches[1].mag_filter = 3;
+  refused_fetches[2].mip_filter = 1;
+  refused_fetches[3].aniso_filter = 1;
+  refused_fetches[4].dimension = 3;
+  for (const TexFetchFields& refused_fetch : refused_fetches) {
+    const Emitted refused = EmitFastFetch(refused_fetch);
+    CHECK_FALSE(refused.ok);
+    CHECK_HAS(refused.error, "with a filter or an anisotropy that the instruction sets");
+  }
+}
+
 REX_TEST_CASE("A fetch of a fast slot normalizes a coordinate with an offset or in texels",
               "[gpu][shader][hlsl]") {
   struct Case {
@@ -1595,9 +1650,11 @@ REX_TEST_CASE("The slots of the fetch constant texture rules apply the fetch con
   CHECK_HAS(emitted.text, "r1.xyzw = tfetch2DFetchConstant(s3_Texture2DDescriptorIndex, ");
   CHECK_HAS(emitted.text, "r2.xyzw = tfetch2D(s2_Texture2DDescriptorIndex, ");
   CHECK(report.fetch_constant_texture == std::vector<u32>{1, 0});
+  CHECK(emitted.fetch_constant_textures == 1u << 3);
 
   layout.exact_texture_rules.push_back({{}, {3}, false});
   const Emitted exact = EmitRules(program, Pixel(), layout, report);
   REQUIRE(exact.ok);
   CHECK_HAS(exact.text, "r1.xyzw = tfetch2DExact(s3_Texture2DDescriptorIndex, ");
+  CHECK(exact.fetch_constant_textures == 0);
 }

@@ -57,6 +57,17 @@ void Fence::Wait() {
   }
 }
 
+void SleepUntil(std::chrono::steady_clock::time_point time) {
+  constexpr std::chrono::microseconds kYieldTail{500};
+  const auto remaining = time - std::chrono::steady_clock::now();
+  if (remaining > kYieldTail) {
+    SleepFor(std::chrono::duration_cast<std::chrono::microseconds>(remaining - kYieldTail));
+  }
+  while (std::chrono::steady_clock::now() < time) {
+    YieldWithBarrier();
+  }
+}
+
 u32 GetLogicalProcessorCount() {
   static u32 value = 0;
   if (!value) {

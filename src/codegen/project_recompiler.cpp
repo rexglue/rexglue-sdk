@@ -43,6 +43,7 @@
 #include "file_io.h"
 #include "tool_runtime.h"
 #include "template_render.h"
+#include "../kernel/shim/function.h"
 
 namespace rex::codegen {
 
@@ -51,7 +52,7 @@ namespace {
 [[maybe_unused]] const bool kTagNamed = (memory::SetTagName(kCodegenMemoryTag, "Codegen"), true);
 
 /** Revision of the emitted code, part of the module fingerprint. */
-constexpr u32 kEmitterRevision = 12;
+constexpr u32 kEmitterRevision = 13;
 
 std::string GuestRelativePath(std::string path) {
   std::replace(path.begin(), path.end(), '/', '\\');
@@ -164,6 +165,24 @@ void ReportBinaryInfo(IProgressReporter* reporter, std::string_view display_name
   reporter->BinaryLoaded(info);
 }
 
+/** Returns the build of the Direct3D library the executable lists, 0 when it lists none. */
+u32 ReadXD3DLibraryBuild(const rex::kernel::XEXModule& xex) {
+  const auto* list =
+      xex.GetImage().GetOptHeader<kernel::XEXOptStaticLibraries>(kernel::kXEXHeaderStaticLibraries);
+  if (!list) {
+    return 0;
+  }
+  constexpr u32 kEntrySize = sizeof(kernel::XEXOptStaticLibrary);
+  const u32 count = (static_cast<u32>(list->size) - 4u) / kEntrySize;
+  const std::span<const kernel::XEXOptStaticLibrary> libraries(list->libraries, count);
+  for (const auto& library : libraries) {
+    if (std::string_view(library.name, sizeof(library.name)).starts_with("D3D9")) {
+      return library.version_build;
+    }
+  }
+  return 0;
+}
+
 /**
  * Reads the base address and image size of an XEX from its header without decoding the image.
  *
@@ -216,6 +235,43 @@ Result<std::vector<u8>> ReadGuestFile(rex::filesystem::IFileSystem& file_system,
   }
   bytes.resize(*count);
   return bytes;
+}
+
+std::string JoinNames(std::span<const std::string_view> names) {
+  std::string list;
+  for (const std::string_view name : names) {
+    if (!list.empty()) {
+      list += ", ";
+    }
+    list += name;
+  }
+  return list;
+}
+
+/** Fails when the config of the entrypoint does not hold what the XD3D renderer reads. */
+Result<void> CheckXD3DRequirements(const RecompilerConfig& cfg, u32 xd3d_library_build,
+                                   std::string_view variant) {
+  const std::string of_variant =
+      variant.empty() ? std::string() : std::format(" of variant '{}'", variant);
+  std::vector<std::string_view> missing;
+  for (const std::string_view name : rex::kernel::shim::kXD3DRequiredFunctions) {
+    if (!cfg.shim_functions.contains(std::string(name))) {
+      missing.push_back(name);
+    }
+  }
+  if (!missing.empty()) {
+    return Err<void>(ErrorCategory::kConfig,
+                     std::format("the driver rexgpu-xd3d requires an address or 0 in [shim] of the "
+                                 "entrypoint{} for {}",
+                                 of_variant, JoinNames(missing)));
+  }
+  const auto offsets = FindMissingXD3DOffsets(cfg.xd3d, xd3d_library_build);
+  if (!offsets.empty()) {
+    return Err<void>(ErrorCategory::kConfig,
+                     std::format("the driver rexgpu-xd3d requires {} in [xd3d] of the entrypoint{}",
+                                 JoinNames(offsets), of_variant));
+  }
+  return Ok();
 }
 
 }  // namespace
@@ -435,10 +491,12 @@ Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
   rex::kernel::TitleRuntime* runtime = &tool->GetRuntime();
 
   auto entry_display_name = std::filesystem::path(targeted[0].config.file_path).filename().string();
+  u32 xd3d_library_build = 0;
   auto entry_view = [&] {
     auto executable = runtime->GetObjectTable().Get<rex::kernel::ModuleObject>(
         runtime->GetModuleRegistry().GetExecutable().value_or(0));
     ReportBinaryInfo(opts.reporter, entry_display_name, *executable->GetXEX());
+    xd3d_library_build = ReadXD3DLibraryBuild(*executable->GetXEX());
     return BinaryView::FromModule(*executable->GetXEX());
   }();
 
@@ -576,6 +634,8 @@ Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
     ctx.GetAnalysisState().entry_point = ctx.GetBinary().GetEntryPoint();
     ctx.GetAnalysisState().image_size = ctx.GetBinary().GetImageSize();
     ctx.SetHasDLLModules(!manifest_.modules.empty());
+    ctx.SetHasShaderCache(manifest_.shaders.has_value());
+    ctx.SetXD3DLibraryBuild(xd3d_library_build);
     if (const auto& is_dll = ctx.GetConfig().is_dll)
       ctx.SetDLLModule(*is_dll);
 
@@ -602,6 +662,14 @@ Result<void> ProjectRecompiler::RunTree(const ProjectRecompilerOptions& opts,
     ctx.SetHasDLLModules(true);
 
     contexts.push_back({std::move(ctx), &targeted[i + 1], std::move(dll_display)});
+  }
+
+  if (opts.has_xd3d_driver) {
+    if (auto checked =
+            CheckXD3DRequirements(contexts[0].ctx.GetConfig(), xd3d_library_build, variant);
+        !checked) {
+      return checked;
+    }
   }
 
   if (!tree_run) {
@@ -826,6 +894,9 @@ Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
   written_files_.clear();
   unchanged_files_.clear();
   skipped_modules_.clear();
+  if (opts.has_xd3d_driver && !manifest_.shaders) {
+    return Err<void>(ErrorCategory::kConfig, "the driver rexgpu-xd3d requires a [shaders] section");
+  }
   if (!manifest_.variants.empty()) {
     return RunVariants(opts);
   }

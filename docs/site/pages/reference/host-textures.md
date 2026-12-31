@@ -36,6 +36,8 @@ For each texture of these slots:
 
 The vertex and pixel shader of a draw share the indexes of a slot. If a slot is fast in one shader and a fetch constant slot in the other, list it in [`[[fetch_constant_texture]]`](shader-layout.md#accuracy) for both shaders.
 
+The field `fetch_constant_textures` of the [shader cache](cli.md#shader-cache) entry lists the fetch constant slots of a shader. Bit n is set for slot n.
+
 ### Descriptor Heaps {#heaps-of-fast-and-fetch-constant-slots}
 
 | Texture | Heap | View | Direct3D 12 | Vulkan | Metal |
@@ -102,7 +104,10 @@ When the mip filter field of the fetch constant is 2 (base map), the GPU reads o
 | Lowest level | 0 for a texture with a base address other than 0. Otherwise, the lowest mip level limit. |
 | Highest level | 0 with an anisotropic filter and 0.25 with any other filter, but never less than the lowest level |
 
-A slot has one sampler. `shadergen` refuses a shader in which an instruction sets its own filter or anisotropy for one of these slots, except for the mip filter base map. The message names the slot to list in [`[[exact_texture]]`](shader-layout.md#accuracy).
+A slot has one sampler. `shadergen` refuses a shader in which an instruction sets its own filter or anisotropy for one of these slots. The message names the slot to list in [`[[exact_texture]]`](shader-layout.md#accuracy). These settings of an instruction are accepted:
+
+- The mip filter base map.
+- The same point or linear filter for magnification and minification of a 2D texture. The shader reads the centers of one or four texels, where every filter gives the value of that texel. In a texture with mip levels and a linear mip filter, the second level is filtered. A fast slot can blend texels when its fetch constant has a LOD bias or a mip level limit. List the slot in [`[[fetch_constant_texture]]`](shader-layout.md#accuracy) to prevent this.
 
 ### Unsupported Textures
 
@@ -118,7 +123,7 @@ Fast and fetch constant slots do not support the following textures. List their 
 The results of both methods differ from the console in these cases:
 
 - The weights of a filter have the precision of the host GPU.
-- The host GPU computes the LOD of implicit gradients and the anisotropic filter.
+- The host GPU computes the LOD of implicit gradients and the anisotropic filter. For a 2D fetch with a point or linear filter of its own, the shader computes the LOD, and no anisotropic filter applies.
 - A cube map filter blends across the edges of the faces.
 - A stacked texture has no filter between its layers.
 - A 3D texture has one filter for all three axes.

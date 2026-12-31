@@ -6,12 +6,16 @@
 
 #include <algorithm>
 #include <array>
+#include <format>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 #include <rex/platform/process.h>
 #include <rex/platform/file.h>
+
+#include "gpu/xenos/host/library_name.h"
 
 namespace rex::gpu::vulkan {
 namespace {
@@ -32,6 +36,11 @@ constexpr std::array<std::string_view, 3> kICDFiles = {"share/vulkan/icd.d/Molte
 constexpr std::array<std::string_view, 2> kSDKEnvironmentVariables = {"REX_VULKAN_SDK",
                                                                       "VULKAN_SDK"};
 constexpr std::array<std::string_view, 2> kFallbackRoots = {"/usr/local", "/opt/homebrew"};
+constexpr std::array<std::pair<std::string_view, std::string_view>, 3> kSubmissionVariables = {{
+    {"MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", "1"},
+    {"MVK_CONFIG_VK_SEMAPHORE_SUPPORT_STYLE", "3"},
+    {"MVK_CONFIG_PRESENT_WITH_COMMAND_BUFFER", "1"},
+}};
 
 bool PathExists(const fs::path& path) {
   std::error_code ec;
@@ -206,6 +215,31 @@ void ConfigureMacOSVulkanEnvironment(const MacOSVulkanRuntimePaths& paths) {
     SetIfUnset("VK_DRIVER_FILES", paths.moltenvk_icd);
     SetIfUnset("VK_ICD_FILENAMES", paths.moltenvk_icd);
   }
+}
+
+void ConfigureMoltenVKSubmission() {
+  for (const auto& [name, value] : kSubmissionVariables) {
+    SetIfUnset(name, value);
+  }
+}
+
+Result<std::filesystem::path> LoadMacOSVulkanLoader(const MacOSVulkanRuntimePaths& paths,
+                                                    rex::platform::DynamicLibrary& loader) {
+  std::vector<std::filesystem::path> candidates = paths.loader_candidates;
+  candidates.emplace_back(kVulkanLoader);
+  candidates.emplace_back("libvulkan.dylib");
+  candidates.emplace_back("libMoltenVK.dylib");
+
+  std::string tried;
+  for (const std::filesystem::path& candidate : candidates) {
+    if (loader.Load(candidate)) {
+      return candidate;
+    }
+    tried += std::format(" {}", candidate.string());
+  }
+  return Err<std::filesystem::path>(
+      ErrorCategory::kRuntime,
+      std::format("no Vulkan runtime loads on macOS, these were tried:{}", tried));
 }
 
 }  // namespace rex::gpu::vulkan

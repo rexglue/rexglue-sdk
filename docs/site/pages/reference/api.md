@@ -13,7 +13,7 @@ The other pages of this site explain how to use these parts together. The first 
 | Replace or extend a function of the game | `REX_HOOK` | `rex/ppc/hook.h` | [Hooks](../codegen/hooks.md) |
 | Access the loaded game | `REX_RUNTIME()` | `rex/kernel/title_runtime.h` | [Runtime](../runtime/index.md) |
 | Read or write guest memory | `REX_GUEST_MEMORY()` | `rex/kernel/title_runtime.h` | [Guest Memory](../runtime/memory.md) |
-| Read one value from guest memory | `REX_GUEST_LOAD` | `rex/kernel/memory_view.h` | [Guest Memory](../runtime/memory.md) |
+| Read or write one value in guest memory | `REX_GUEST_LOAD`, `REX_GUEST_STORE` | `rex/kernel/memory_view.h` | [Guest Memory](../runtime/memory.md) |
 | Use graphics, audio, input or the UI | `REX_INTERFACE` | `rex/module.h` | [Modules](../modules/index.md) |
 | Write a module | `rex::IModule` | `rex/module.h` | [Creating Modules](../modules/creating-modules.md) |
 | Read or change a setting | `REX_SETTINGS()` | `rex/settings_registry.h` | [Settings](../app/settings.md) |

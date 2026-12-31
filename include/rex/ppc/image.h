@@ -32,6 +32,10 @@ namespace rex::kernel {
 class IModuleRegistry;
 }  // namespace rex::kernel
 
+namespace rex::xenos {
+class ShaderCache;
+}  // namespace rex::xenos
+
 namespace rex::ppc {
 
 /**
@@ -131,6 +135,18 @@ inline u32 AddressOf(const NamedAddress& address) {
   return value;
 }
 
+/** The recompiled body of a function that a shim replaces. */
+struct PPCOriginalFunction {
+  const char* name; /**< The name in the shim registry. */
+  PPCFunc* function;
+};
+
+/** A number codegen gives a shim group, such as an offset. */
+struct PPCShimConfigValue {
+  const char* name; /**< The TOML section and key, such as "xd3d.registers_offset". */
+  u32 value;
+};
+
 /**
  * PPC image layout that codegen writes for each binary. The recompiled module of the entrypoint
  * holds the one of the entrypoint.
@@ -172,6 +188,12 @@ struct PPCImage {
   NamedAddress* const* addresses = nullptr;
   /** Set by codegen with variant tables to the count of names in address_values and addresses. */
   u32 address_count = 0;
+  /** Set by codegen to the bodies that shims call, ended by a null name. */
+  const PPCOriginalFunction* shim_originals = nullptr;
+  /** Set by codegen to the values of the shim groups, ended by a null name. */
+  const PPCShimConfigValue* shim_values = nullptr;
+  /** Set by codegen to the shader cache function of a project with a [shaders] section. */
+  const xenos::ShaderCache& (*shader_cache)() = nullptr;
 };
 
 /** An embedded metadata asset found by path. */

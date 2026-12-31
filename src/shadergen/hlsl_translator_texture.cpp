@@ -89,6 +89,25 @@ bool SetsSamplerState(const ParsedTextureFetchInstruction& instr) {
           (is_set(attributes.vol_mag_filter) || is_set(attributes.vol_min_filter)));
 }
 
+/**
+ * Returns the part of a function name for the filter that an instruction sets for a 2D texture.
+ * Empty without one, and for an instruction that sets more of a sampler or different filters.
+ */
+std::string_view GetSetFilter(const ParsedTextureFetchInstruction& instr) {
+  const auto& attributes = instr.attributes;
+  if (instr.opcode != xenos::ucode::FetchOpcode::kTextureFetch ||
+      instr.dimension != xenos::FetchOpDimension::k2D ||
+      attributes.mag_filter != attributes.min_filter ||
+      (attributes.mip_filter != xenos::TextureFilter::kUseFetchConst &&
+       attributes.mip_filter != xenos::TextureFilter::kBaseMap) ||
+      attributes.aniso_filter != xenos::AnisoFilter::kUseFetchConst) {
+    return {};
+  }
+  return attributes.mag_filter == xenos::TextureFilter::kPoint    ? "Point"
+         : attributes.mag_filter == xenos::TextureFilter::kLinear ? "Linear"
+                                                                  : "";
+}
+
 }  // namespace
 
 void HLSLShaderTranslator::ForgetCompareTaps(u32 register_index, u32 component_mask) {
@@ -169,7 +188,7 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
   CountFetchConstantInstruction(fetch_constant);
   const bool is_weights = instr.opcode == FetchOpcode::kGetTextureWeights;
   const bool is_computed_lod = instr.opcode == FetchOpcode::kGetTextureComputedLOD;
-  if (!is_exact && !is_weights && SetsSamplerState(instr)) {
+  if (!is_exact && !is_weights && SetsSamplerState(instr) && GetSetFilter(instr).empty()) {
     Refuse(std::format(
         "texture fetch from fetch constant {}, which is not exact, with a filter or an anisotropy "
         "that the instruction sets. List the slot in [[exact_texture]]",
@@ -185,6 +204,12 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
     return;
   }
   uses_texture_functions_ = true;
+  if (is_fetch_constant_slot) {
+    fetch_constant_textures_ |= u32{1} << fetch_constant;
+  }
+  if (is_fetch && !is_exact && instr.dimension == xenos::FetchOpDimension::kCube) {
+    cube_textures_ |= u32{1} << fetch_constant;
+  }
   if (is_exact) {
     uses_exact_textures_ = true;
     CountExactInstruction(fetch_constant);
@@ -444,9 +469,9 @@ std::string HLSLShaderTranslator::GetFastFetch(const ParsedTextureFetchInstructi
     reads_fetch = true;
     fetch_argument = std::format(", {}", operands.fetch);
   }
-  std::string call = std::format("tfetch{}{}({}, {}{}, {}{}{})", form.function, suffix,
-                                 operands.resource, operands.sampler, fetch_argument, location,
-                                 argument.empty() ? "" : ", ", argument);
+  std::string call = std::format("tfetch{}{}{}({}, {}{}, {}{}{})", form.function,
+                                 GetSetFilter(instr), suffix, operands.resource, operands.sampler,
+                                 fetch_argument, location, argument.empty() ? "" : ", ", argument);
   if (samples_before_predicate) {
     quad_statement = std::format("float4 fetchSample = {};", call);
     return "fetchSample";

@@ -266,6 +266,7 @@ Each group of SDK settings has a class. The following table shows how to get it 
 | `app` | `rex::PathSettings` | `REX_PATHS()`, for `config_file`, `user_root` and `cache_root` |
 | `log` | `rex::Logger` | `REX_LOGGER()` |
 | `gpu` | `rex::gpu::GraphicsSettings` | `GetGraphics().GetSettings()` |
+| `gpu.xd3d` | `rex::gpu::xd3d::XD3DSettings` | `rex::gpu::xd3d::GetSettings()`, which returns null in `OnConfigure` and with another graphics module |
 | `apu` | `rex::apu::AudioSettings` | `GetAudio().GetSettings()` |
 | `hid` | `rex::hid::InputSettings` | `GetInput().GetSettings()` |
 | `ui` | `rex::ui::UISettings` | `GetUI().GetSettings()` |
@@ -367,7 +368,7 @@ The layer of a value decides what happens to its entry in the file:
 
 A value that your code writes at the title layer is therefore not saved. In an app that does not run a game, write the choices of the user at the runtime layer. Settings with `kNoSave` are always removed.
 
-Saving removes the comments from the file. Entries with an unknown name or an [old name](#old-names) stay. If the file has a syntax error, saving fails and the file does not change.
+Saving removes the comments from the file. Entries with an unknown name stay. An entry with an [old name](#old-names) moves to the new name. If the file has a syntax error, saving fails and the file does not change.
 
 To apply settings that require a restart from code, save the settings and then call `rex::app::RequestRestart()`.
 
@@ -526,12 +527,12 @@ Graphics output. See [Graphics](../devices/graphics.md).
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `gpu.driver` | `string` | `""` | requires restart | Graphics modules to try, as module names separated by commas, such as `rexgpu-xenos-vulkan`. The program uses the first one that starts. When the value is empty, it tries the graphics modules in `SUPPORTED_DRIVERS` of its [module list](../reference/cmake.md#module-list) in order. With `none`, it loads no graphics module. |
-| `gpu.vsync` | `bool` | `true` |  | Wait for vblank when presenting. Vulkan then presents with mailbox, else immediate, and uses FIFO only when neither is allowed and available. D3D12 waits for vblank. |
-| `gpu.frame_limit` | `f64` | `0.0` |  | Most presents per second. When 0, there is no limit. 0.0 to 1000.0. |
-| `gpu.vblank_rate` | `f64` | `0.0` |  | Guest vblank rate in Hz. When 0, it is the refresh rate of the video mode. A game that presents on vblank is capped to this rate, and the refresh rate the game reads does not change. Ignored when `gpu.vsync` is off. 0.0 to 1000.0, and a value above 0 and below 1.0 counts as 1.0. |
+| `gpu.vsync` | `bool` | `true` |  | Wait for vblank when presenting. `rexgpu-xenos-vulkan` then presents with mailbox, else immediate, and uses FIFO only when neither is allowed and available. `rexgpu-xenos-d3d12` and `rexgpu-xd3d` wait for vblank. |
+| `gpu.frame_limit` | `f64` | `0.0` |  | Most frames per second. When 0, there is no limit. With the [XD3D renderer](../devices/xd3d.md), the game runs no faster than this rate. With any other graphics module, only the presents are limited. 0.0 to 1000.0, and a value above 0 and below 1.0 counts as 1.0. |
+| `gpu.vblank_rate` | `f64` | `0.0` |  | Guest vblank rate in Hz. When 0, it is the refresh rate that the game requests, or else the refresh rate of the video mode. A game that presents on vblank is capped to this rate, and the refresh rate the game reads does not change. 0.0 to 1000.0, and a value above 0 and below 1.0 counts as 1.0. |
 | `gpu.resolution_scale_x` | `i32` | `1` | requires restart | Horizontal draw resolution scale. 1 to 8. |
 | `gpu.resolution_scale_y` | `i32` | `1` | requires restart | Vertical draw resolution scale. 1 to 8. |
-| `gpu.anisotropic_override` | `i32` | `3` |  | Anisotropic filter. When -1, the game chooses the filter. When 0, the filter is off. Values 1 to 5 select 1x to 16x. |
+| `gpu.anisotropy` | `i32` | `4` |  | Anisotropic filtering level of textures, which is 2, 4, 8 or 16. With 1, textures have no anisotropic filtering. With 0, the game chooses the level. |
 
 ### gpu.xenos
 
@@ -597,7 +598,8 @@ Leave these settings at the default. Change one only to test whether it removes 
 | `gpu.xenos.exact_write_invalidation` | `bool` | `false` | requires restart | Invalidate only the pages a CPU write touches, which gives fewer texture reloads and uploads but more write faults. When off, a write invalidates the pages around it too, within a block of 64 pages, up to the nearest page the GPU wrote or the nearest loaded texture of 16 pages or more. |
 | `gpu.xenos.occlusion_query_enable` | `bool` | `true` |  | Handle occlusion queries on the host. |
 | `gpu.xenos.native_2x_msaa` | `bool` | `true` |  | Use native 2x MSAA. |
-| `gpu.xenos.vertex_math` | `string` | `"fast"` | requires restart | How vertex shaders calculate sums, products and compares, `fast` or `exact`. With `fast`, results differ from the console in rounding. With `exact`, they match the console, and vertex shaders have many more instructions. Applies to Direct3D 12 and Vulkan. |
+| `gpu.xenos.vertex_math` | `string` | `"fast"` | requires restart | How vertex shaders calculate sums, products, compares, reciprocals, square roots, logarithms and powers of two, `fast` or `exact`. With `fast`, the float math of the host GPU sets the rounding. With `exact`, sums, products and compares match the console, and the shaders have many more instructions. Applies to Direct3D 12 and Vulkan. |
+| `gpu.xenos.pixel_math` | `string` | `"fast"` | requires restart | How pixel shaders calculate sums, products, compares, reciprocals, square roots, logarithms and powers of two, `fast` or `exact`. With `fast`, the float math of the host GPU sets the rounding. With `exact`, sums, products and compares match the console, and the shaders have many more instructions. Applies to Direct3D 12 and Vulkan. |
 | `gpu.xenos.texture_fetch` | `string` | `"fast"` | requires restart | How shaders place the coordinates of a texture fetch and round its result, and how DXT1, DXT2_3, DXT4_5, DXN and DXT5A textures are decoded, `fast` or `exact`. With `fast`, the GPU of the host does this at its own precision. With `exact`, the results follow the console, and each fetch has more instructions. Signed or gamma textures of these formats, and those with a width or height that is not a multiple of 4, are decoded as on the console with either value. When a shader calls `getWeights` on a texture, its fetches of that texture use the console coordinates with either value. Applies to Direct3D 12 and Vulkan. |
 | `gpu.xenos.depth_float24_round` | `bool` | `false` |  | Round float24 depth values. |
 | `gpu.xenos.depth_float24_convert_in_pixel_shader` | `bool` | `false` |  | Convert float24 depth in the pixel shader. |
@@ -607,6 +609,17 @@ Leave these settings at the default. Change one only to test whether it removes 
 | `gpu.xenos.direct_host_resolve` | `bool` | `true` |  | Resolve from host render targets to shared memory when possible. |
 | `gpu.xenos.texture_3d_to_2d` | `bool` | `true` |  | Sample 3D textures as 2D textures. |
 | `gpu.xenos.draw_resolution_scaled_texture_offsets` | `bool` | `true` | requires restart | With draw resolution scaling, fetches of a texture loaded from resolution scaled resolves take their instruction offsets (`OffsetX`, `OffsetY`) in host texels, and `getWeights` returns the weights between host texels. Blur and shadow filters then sample neighboring host texels. When off, both are in guest texels. Applies to Direct3D 12 and Vulkan. |
+
+### gpu.xd3d {#gpu-xd3d}
+
+The [XD3D renderer](../devices/xd3d.md). It uses the settings `gpu.d3d12.adapter`, `gpu.d3d12.debug`, `gpu.vulkan.device` and `gpu.vulkan.validation` too.
+
+| Name | Type | Default | Restriction | Meaning |
+|---|---|---|---|---|
+| `gpu.xd3d.host_api` | `string` | `"any"` | init only | Host graphics API of the XD3D renderer, which is `any`, `d3d12` or `vulkan`. `any` is Direct3D 12 on Windows and Vulkan on other systems. |
+| `gpu.xd3d.command_thread` | `string` | `"auto"` | init only | Use of a second thread for the graphics API calls of the XD3D renderer, which is `auto`, `on` or `off`. With `auto`, the renderer uses the thread when the system has more than six logical processors. |
+| `gpu.xd3d.render_size` | `string` | `"title"` |  | Size at which the XD3D renderer draws a frame, which is `title`, `auto` or a size such as `1920x1080`. `title` is the frame size of the game, and `auto` is the size of the image in the window. `gpu.resolution_scale_x` and `gpu.resolution_scale_y` multiply the size. |
+| `gpu.xd3d.present_aspect_ratio` | `string` | `""` |  | Aspect ratio of the image, such as `16:9`. When empty, it is the aspect ratio of the video mode. With `auto`, it is the aspect ratio of the window. With `stretch`, the image fills the window. |
 
 ### gpu.vulkan
 
@@ -760,7 +773,7 @@ Window and video mode. The video mode is the display mode that the console repor
 | Name | Type | Default | Restriction | Meaning |
 |---|---|---|---|---|
 | `ui.driver` | `string` | `""` | requires restart | UI modules to try, as module names separated by commas, such as `rexui-sdl3`. The program uses the first one that starts. When the value is empty, it tries the UI modules in `SUPPORTED_DRIVERS` of its [module list](../reference/cmake.md#module-list) in order. With `none`, the program runs without a window. |
-| `ui.window_title` | `string` | `""` |  | Window title. When empty, the title is the program name and the build label. |
+| `ui.window_title` | `string` | `""` |  | Window title. When empty, the program sets the title, by default to its name and the build label. |
 | `ui.window_width` | `i32` | `0` |  | Window width. It applies only when `ui.window_height` is above 0 too. Otherwise, the window has the size of `ui.resolution`, or of the video mode when that is empty. 0 to 16384. |
 | `ui.window_height` | `i32` | `0` |  | Window height. It applies only when `ui.window_width` is above 0 too. Otherwise, the window has the size of `ui.resolution`, or of the video mode when that is empty. 0 to 16384. |
 | `ui.fullscreen` | `bool` | `true` |  | Show the window in fullscreen. |
@@ -828,9 +841,22 @@ The older option `--modules` has no effect and logs a warning. Select modules wi
 
 ### Renamed Settings {#old-names}
 
-You can use the old names in the config file, on the command line and in the console, but not in the environment. The program logs a warning with the new name when it finds an old name in the config file or on the command line.
+You can use the old names in the config file, on the command line and in the console. In the environment, only the old name `REX_GPU_ANISOTROPIC_OVERRIDE` works. The program logs a warning with the new name when it finds an old name in the config file or on the command line.
 
-Rename the keys in your config file to remove the warnings. **Save to config** writes the new names but keeps the old entries, and an old entry can replace the saved value at the next start.
+To remove the warnings, use **Save to config**, which replaces the old names in the file with the new names, or rename the keys yourself. If the file has an entry under both names, the program uses the value under the new name.
+
+The values of `gpu.anisotropic_override` change with the name:
+
+| `gpu.anisotropic_override` | `gpu.anisotropy` |
+|---|---|
+| `-1` | `0` |
+| `0`, `1` | `1` |
+| `2` | `2` |
+| `3` | `4` |
+| `4` | `8` |
+| `5` | `16` |
+
+The other old names are:
 
 | Old name | New name |
 |---|---|

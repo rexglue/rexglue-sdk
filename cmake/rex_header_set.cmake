@@ -1,11 +1,13 @@
-# rex_target_headers(<target> [TOP] [DIRS <folder>...] [GENERATED <file>...])
+# rex_target_headers(<target> [TOP] [DIRS <folder>...] [EXCLUDE <file>...] [FILES <file>...]
+#                    [GENERATED <file>...])
 # declares the public headers a library owns as its PUBLIC HEADERS file set. With
 # REXGLUE_VERIFY_HEADERS ON, CMake also creates the targets that compile each header alone against
 # the usage requirements of the library. TOP takes the headers directly in include/rex, DIRS the
 # headers below each named folder of include/rex, and GENERATED the headers CMake writes to the
-# build include directory, given relative to it.
+# build include directory, given relative to it. EXCLUDE leaves headers out of TOP and DIRS and
+# FILES adds single headers, both given relative to include/rex.
 function (rex_target_headers target)
-  cmake_parse_arguments(ARG "TOP" "" "DIRS;GENERATED" ${ARGN})
+  cmake_parse_arguments(ARG "TOP" "" "DIRS;EXCLUDE;FILES;GENERATED" ${ARGN})
   set(headers "")
   set(base_dirs "${REXGLUE_ROOT}/include")
   if (ARG_TOP)
@@ -15,6 +17,12 @@ function (rex_target_headers target)
   foreach (dir IN LISTS ARG_DIRS)
     file(GLOB_RECURSE found CONFIGURE_DEPENDS "${REXGLUE_ROOT}/include/rex/${dir}/*.h")
     list(APPEND headers ${found})
+  endforeach ()
+  foreach (file IN LISTS ARG_EXCLUDE)
+    list(REMOVE_ITEM headers "${REXGLUE_ROOT}/include/rex/${file}")
+  endforeach ()
+  foreach (file IN LISTS ARG_FILES)
+    list(APPEND headers "${REXGLUE_ROOT}/include/rex/${file}")
   endforeach ()
   set(owned ${headers})
   if (ARG_GENERATED)

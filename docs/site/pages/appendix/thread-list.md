@@ -36,9 +36,11 @@ On Windows, the system creates a thread when the user presses Ctrl+C or closes t
 | Thread | Purpose | Lifetime |
 |---|---|---|
 | Present thread, which has no name | Shows the frames in the window and draws the overlays. | While a graphics module is active |
-| `GPU VSync` | Raises the vertical blank interrupt of the console at the rate that `gpu.vblank_rate` and `gpu.vsync` set. | While the game runs |
+| `GPU VSync` | Raises the vertical blank interrupt of the console at the rate that `gpu.vblank_rate` sets. | While the game runs |
 | `GPU Commands` | Reads the graphics commands of the game and sends work to the GPU. | While the game runs with a Xenos graphics module |
 | `D3D12 Pipelines`, `Vulkan Pipelines` | Create graphics pipelines in the background. The settings `gpu.d3d12.pipeline_creation_threads` and `gpu.vulkan.pipeline_creation_threads` set the number of threads. | While the game runs |
+| `xd3d pipelines` | Create graphics pipelines in the background. | While the game runs with the `rexgpu-xd3d` module |
+| `xd3d pipeline files` | Writes the list of graphics pipelines to the cache folder. | While the game runs with the `rexgpu-xd3d` module |
 | `Shader Translation` | Translates the [saved shaders](../filesystem/filesystem.md#saved-shaders-and-pipelines) of the game. | While the game loads |
 | `D3D12 Storage writer`, `Vulkan Storage writer` | Write shaders and pipelines to the cache folder. | While the files are open |
 | `DXGI UI Tick` | Waits for each refresh of the display, so that the overlays are drawn once for each refresh. Exists on Windows only. | While a graphics module is active |

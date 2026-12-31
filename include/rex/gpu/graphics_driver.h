@@ -21,13 +21,22 @@
 #include <rex/title.h>
 #include <rex/types.h>
 
+namespace rex::kernel::xd3d {
+class DeviceBase;
+}  // namespace rex::kernel::xd3d
+
 namespace rex::gpu {
 
 /** The memory tag of graphics emulation, named "GPU". */
 inline constexpr memory::Tag kGPUMemoryTag{3};
 
 struct FrameStatus {
-  bool new_frame = false; /**< The title finished a frame since the last call. */
+  bool new_frame = false; /**< A finished frame of the title waits for its present. */
+  /**
+   * The driver applied gpu.frame_limit to the title before this frame. The present thread then
+   * presents without a wait for the limit.
+   */
+  bool frame_limit_applied = false;
 };
 
 class IXenosGraphicsDriver;
@@ -38,7 +47,8 @@ class IXenosGraphicsDriver;
  */
 class IGraphicsDriver : public IInterface, public IOverlayRenderer {
  public:
-  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<IGraphicsDriver>, 1};
+  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<IGraphicsDriver>, 4};
+
   /**
    * Returns what the window needs to have for this driver, called before the window opens.
    *
@@ -52,6 +62,22 @@ class IGraphicsDriver : public IInterface, public IOverlayRenderer {
    * @return The Xenos driver, or nullptr for a native driver.
    */
   virtual IXenosGraphicsDriver* AsXenos() { return nullptr; }
+
+  /**
+   * Returns the XD3D device of a driver that draws from the Direct3D calls of the title. The
+   * runtime uses it for the shims of the group xd3d. The driver holds the object.
+   *
+   * @return The device, or nullptr for a driver that draws from the commands of the GPU.
+   */
+  virtual kernel::xd3d::DeviceBase* GetXD3DDevice() { return nullptr; }
+
+  /**
+   * Reports whether the host graphics device is lost. Any thread.
+   *
+   * @return True from the loss of the device until the driver creates a new one. The default is
+   *         false.
+   */
+  virtual bool IsDeviceLost() const { return false; }
 
   /**
    * Gives the driver the window to present to. Called after Initialize, before AttachTitle and the
@@ -108,12 +134,15 @@ class IGraphicsDriver : public IInterface, public IOverlayRenderer {
   /** Waits until the title finishes a frame or the time runs out. */
   virtual FrameStatus WaitForFrame(u32 timeout_ms) = 0;
 
-  /** Resizes the swap chain. Called before BeginPresent after the window changed size. */
+  /**
+   * Resizes the swap chain. Called before BeginPresent after the window changed size. Both sizes
+   * are 0 while the window is minimized.
+   */
   virtual void ResizeSurface(u32 width, u32 height) = 0;
 
   /**
-   * Starts a present by drawing the latest title frame, scaled to the window, into the next swap
-   * chain image.
+   * Starts a present by drawing the next title frame, scaled to the window, into the next swap
+   * chain image. Without a new frame it draws the last one again.
    *
    * @return True when there is an image to draw to, false while minimized or the surface is lost,
    *         and the present is skipped.

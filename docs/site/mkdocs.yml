@@ -96,6 +96,7 @@ nav:
       - Filesystem: filesystem/filesystem.md
   - Systems:
       - Graphics: devices/graphics.md
+      - XD3D Renderer: devices/xd3d.md
       - Audio: devices/audio.md
       - Input: devices/input.md
       - UI: devices/ui.md

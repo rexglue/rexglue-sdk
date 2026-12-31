@@ -239,7 +239,12 @@ REX_TEST_CASE("The reference header opens the struct of the Metal dialect before
     CHECK(CountText(text.substr(other), define) == 1);
   }
   // The defaults for a project header without the macros are HLSL and stand in the texture files.
-  std::string all = rex::test::GetReferenceShaderText();
+  std::string all;
+  for (const rex::xenos::ReferenceShaderFile& file : files) {
+    if (file.name != rex::xenos::kReferenceShaderXD3DName) {
+      all += file.text;
+    }
+  }
   const std::string_view defaults = rex::xenos::kShaderMacroDefaults;
   CHECK(CountText(all, defaults) == 2);
   for (size_t at = all.find(defaults, text.size()); at != std::string::npos;
@@ -247,7 +252,7 @@ REX_TEST_CASE("The reference header opens the struct of the Metal dialect before
     all.erase(at, defaults.size());
   }
   for (const std::string_view spelling :
-       {"[branch] ", "[loop] ", "[noinline]\n", ", out ", "(out ", "static const "}) {
+       {"[branch] ", "[loop] ", "[noinline]\n", ", out ", "(out ", ", inout ", "static const "}) {
     INFO(spelling);
     CHECK(CountText(all.substr(text.size()), spelling) == 0);
   }

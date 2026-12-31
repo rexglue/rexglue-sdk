@@ -69,6 +69,10 @@ struct GraphicsSystem::State {
   /** The interface generation frame_events holds the receivers of, empty with no title. */
   std::optional<u64> frame_generation;
   std::atomic<u64> title_frames{0};
+  /** The refresh rate the title asked for, 0 for the rate of the video mode. */
+  std::atomic<u32> refresh_rate{0};
+  /** True when the title launched with the XD3D device of a driver. */
+  bool title_uses_driver_device = false;
   MoveOnlyFunction<bool(std::chrono::milliseconds)> serve_ui;
   rex::gpu::IXenosGraphicsDriver* xenos = nullptr;
   std::jthread present_thread;

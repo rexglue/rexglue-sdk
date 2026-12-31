@@ -4,6 +4,8 @@
 
 The SDK installs the tool in its `bin` folder. See [Getting Started](../getting-started.md#build-and-install-the-sdk) to install the SDK and add the folder to your `PATH`. An SDK package for Android has the tool in `host/bin`.
 
+An install of the RelWithDebInfo configuration names the tool `rexgluerd`. An install of the Debug configuration does not include the tool.
+
 ```
 rexglue [global options] <command> [options]
 ```
@@ -228,14 +230,15 @@ An unknown name fails with `Unknown --target value(s)`.
 
 A run has these steps:
 
-1. Builds the shader cache, if the manifest has a [`[shaders]`](manifest.md#shaders) section and an input of the cache changed.
-2. Skips each binary whose inputs did not change and whose generated files all exist. See [Incremental Output](../codegen/index.md#incremental-output) for the list of inputs.
-3. Analyzes the other binaries. If validation fails, the command stops and writes no code.
-4. Writes the generated files. A file with unchanged content keeps its time stamp, and the compiler does not build it again. Generated files that are no longer needed are removed.
-5. Searches `src` for includes of headers that were removed, and lists each file and line.
-6. Writes the SDK version to `[project].sdk_version` in the manifest.
+1. Reads the modules of the program from `program_modules.txt` in the output folder, which the CMake configure step writes.
+2. Builds the shader cache, if the manifest has a [`[shaders]`](manifest.md#shaders) section and an input of the cache changed.
+3. Skips each binary whose inputs did not change and whose generated files all exist. See [Incremental Output](../codegen/index.md#incremental-output) for the list of inputs.
+4. Analyzes the other binaries. If validation fails or the manifest lacks an entry that the [XD3D renderer](../devices/xd3d.md#setting-up-the-renderer) of the program requires, the command stops and writes no code.
+5. Writes the generated files. A file with unchanged content keeps its time stamp, and the compiler does not build it again. Generated files that are no longer needed are removed.
+6. Searches `src` for includes of headers that were removed, and lists each file and line.
+7. Writes the SDK version to `[project].sdk_version` in the manifest.
 
-`--ignore-stamp` and `--force` turn off the skip in steps 1 and 2. With `--force`, validation errors in step 3 become warnings, and the code is written. That code can stop the program when it reaches one of the reported places.
+`--ignore-stamp` and `--force` turn off the skip in steps 2 and 3. With `--force`, validation errors in step 4 become warnings, and the code is written. A missing entry for the XD3D renderer remains an error. That code can stop the program when it reaches one of the reported places.
 
 The command keeps the state of the last run in two stamp files. `codegen.stamp` is in the output folder of each binary. `codegen.build.stamp` is in the output folder of the main XEX, or in the top level output folder of a manifest with [variants](manifest.md#variants).
 

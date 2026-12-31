@@ -14,7 +14,7 @@
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 
-#include "gpu/xenos/texture_lacking_components.h"
+#include "xenos/texture_lacking_components.h"
 
 using rex::gpu::FillLackingComponents;
 using rex::xenos::TextureFormat;

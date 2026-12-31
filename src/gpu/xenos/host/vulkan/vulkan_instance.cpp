@@ -24,7 +24,7 @@
 #include "gpu/xenos/host/vulkan/vulkan_to_string.h"
 
 #if REX_PLATFORM_MAC
-#include "vulkan_moltenvk.h"
+#include "gpu/vulkan_moltenvk.h"
 #endif
 
 namespace rex {
@@ -41,39 +41,18 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
   Functions& ifn = vulkan_instance->functions_;
 
   bool functions_loaded = true;
-  bool loader_loaded = false;
 #if REX_PLATFORM_MAC
   const MacOSVulkanRuntimePaths macos_runtime_paths = DetectMacOSVulkanRuntimePaths();
   ConfigureMacOSVulkanEnvironment(macos_runtime_paths);
-
-  std::vector<std::filesystem::path> loader_candidates = macos_runtime_paths.loader_candidates;
-  loader_candidates.emplace_back(kVulkanLoader);
-  loader_candidates.emplace_back("libvulkan.dylib");
-  loader_candidates.emplace_back("libMoltenVK.dylib");
-
-  std::vector<std::string> attempted_loader_paths;
-  attempted_loader_paths.reserve(loader_candidates.size());
-  for (const std::filesystem::path& candidate : loader_candidates) {
-    if (candidate.empty()) {
-      continue;
-    }
-    attempted_loader_paths.push_back(candidate.string());
-    if (vulkan_instance->loader_.Load(candidate)) {
-      loader_loaded = true;
-      REXUI_INFO("Loaded Vulkan runtime from {}", candidate.string());
-      break;
-    }
-  }
-  if (!loader_loaded) {
-    REXUI_ERROR("Failed to load a Vulkan runtime on macOS");
-    for (const std::string& attempted_loader_path : attempted_loader_paths) {
-      REXUI_ERROR("* tried {}", attempted_loader_path);
-    }
+  const Result<std::filesystem::path> loader_path =
+      LoadMacOSVulkanLoader(macos_runtime_paths, vulkan_instance->loader_);
+  if (!loader_path) {
+    REXUI_ERROR("{}", loader_path.error().message);
     return nullptr;
   }
+  REXUI_INFO("Loaded Vulkan runtime from {}", loader_path->string());
 #else
-  loader_loaded = vulkan_instance->loader_.Load(kVulkanLoader);
-  if (!loader_loaded) {
+  if (!vulkan_instance->loader_.Load(kVulkanLoader)) {
     REXUI_FAIL(nullptr, "Failed to load {}", kVulkanLoader);
   }
 #endif

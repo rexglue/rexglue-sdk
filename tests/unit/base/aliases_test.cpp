@@ -12,11 +12,15 @@
 #include "rex_test.h"
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <rex/logging/logger.h>
+#include <rex/platform/process.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
 
@@ -45,7 +49,7 @@ constexpr OldName kOldCvars[] = {
     {"d3d12.break_on_warning", "gpu.d3d12.break_on_warning"},
     {"d3d12.debug", "gpu.d3d12.debug"},
     {"d3d12.queue_priority", "gpu.d3d12.queue_priority"},
-    {"gpu.anisotropic_override", "gpu.anisotropic_override"},
+    {"gpu.anisotropic_override", "gpu.anisotropy"},
     {"gpu.debug_markers", "gpu.d3d12.debug_markers"},
     {"gpu.d3d12_adapter", "gpu.d3d12.adapter"},
     {"gpu.vulkan.async_skip_incomplete_frames", "gpu.xenos.async_skip_incomplete_frames"},
@@ -319,6 +323,10 @@ void TurnDriversOff() {
   }
 }
 
+std::string GetAnisotropy() {
+  return REX_SETTINGS().Find("gpu.anisotropy").value()->GetText();
+}
+
 }  // namespace
 
 REX_TEST_CASE("aliases cover every old name", "[base][aliases]") {
@@ -348,6 +356,58 @@ REX_TEST_CASE("aliases cover every old name", "[base][aliases]") {
     return rex::Ok();
   };
   REQUIRE(app.Start());
+  app.Finish();
+}
+
+REX_TEST_CASE("an old anisotropy value converts from a config file", "[base][aliases]") {
+  HarnessApp app;
+  const std::filesystem::path file = app.folder / "old.toml";
+  app.configure = [&](rex::SettingsRegistry& settings) -> rex::Result<void> {
+    std::ofstream(file, std::ios::binary) << "[gpu]\nanisotropic_override = 4\n";
+    CHECK(settings.Load(file, SettingLayer::kFile));
+    CHECK(GetAnisotropy() == "8");
+    CHECK_FALSE(settings.SetText(SettingLayer::kFile, "gpu.anisotropic_override", "8"));
+    CHECK(GetAnisotropy() == "8");
+    CHECK(settings.Save(file));
+    std::ifstream in(file, std::ios::binary);
+    const std::string saved(std::istreambuf_iterator<char>(in), {});
+    CHECK(saved.find("anisotropic_override") == std::string::npos);
+    CHECK(saved.find("anisotropy = 8") != std::string::npos);
+    return rex::Ok();
+  };
+  REQUIRE(app.Start());
+  app.Finish();
+}
+
+REX_TEST_CASE("an old anisotropy value converts from the command line", "[base][aliases]") {
+  HarnessApp app;
+  const std::filesystem::path file = app.folder / "old.toml";
+  app.configure = [&](rex::SettingsRegistry& settings) -> rex::Result<void> {
+    const std::vector<std::string> args = {"--gpu.anisotropic_override=-1"};
+    rex::app::detail::ParseCommandLine(rex::CLIArgList::Parse(args));
+    CHECK(GetAnisotropy() == "0");
+    CHECK(REX_SETTINGS().Find("gpu.anisotropy").value()->GetLayer() == SettingLayer::kCommandLine);
+    // The file keeps its own value under the new key.
+    std::ofstream(file, std::ios::binary) << "[gpu]\nanisotropic_override = 5\n";
+    CHECK(settings.Save(file));
+    std::ifstream in(file, std::ios::binary);
+    const std::string saved(std::istreambuf_iterator<char>(in), {});
+    CHECK(saved.find("anisotropic_override") == std::string::npos);
+    CHECK(saved.find("anisotropy = 16") != std::string::npos);
+    return rex::Ok();
+  };
+  REQUIRE(app.Start());
+  app.Finish();
+}
+
+REX_TEST_CASE("an old anisotropy value converts from the environment", "[base][aliases]") {
+  REQUIRE(rex::platform::SetEnvironmentValue("REX_GPU_ANISOTROPIC_OVERRIDE", "5"));
+  const rex::ScopeGuard clear(
+      [] { (void)rex::platform::UnsetEnvironmentValue("REX_GPU_ANISOTROPIC_OVERRIDE"); });
+  HarnessApp app;
+  REQUIRE(app.Start());
+  CHECK(GetAnisotropy() == "16");
+  CHECK(REX_SETTINGS().Find("gpu.anisotropy").value()->GetLayer() == SettingLayer::kEnvironment);
   app.Finish();
 }
 

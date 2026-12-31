@@ -57,3 +57,10 @@
 [submodule "thirdparty/smol-v"]
 	path = thirdparty/smol-v
 	url = https://github.com/aras-p/smol-v.git
+[submodule "thirdparty/NRI"]
+	path = thirdparty/NRI
+	url = https://github.com/NVIDIA-RTX/NRI.git
+	ignore = untracked
+[submodule "thirdparty/D3D12MemoryAllocator"]
+	path = thirdparty/D3D12MemoryAllocator
+	url = https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator.git

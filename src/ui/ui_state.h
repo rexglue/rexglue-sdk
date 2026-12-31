@@ -147,6 +147,7 @@ struct UISystem::State {
 
   u32 window_width = 0;
   u32 window_height = 0;
+  bool minimized = false;
   f32 content_scale = 1.0f;
   PointerMode applied_pointer_mode = PointerMode::kFree;
   bool cursor_hidden_by_timeout = false;
@@ -179,6 +180,7 @@ struct UISystem::State {
   std::optional<std::pair<u32, u32>> applied_size;
   std::optional<AppliedLimits> applied_limits;
   std::optional<std::string> applied_title;
+  std::string default_title;
 
   AppliedFullscreen ResolveFullscreen() const;
   AppliedLimits ResolveLimits() const;

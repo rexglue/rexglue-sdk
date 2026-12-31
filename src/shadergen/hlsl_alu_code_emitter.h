@@ -293,9 +293,10 @@ class HLSLShaderTranslator::ALUCodeEmitter {
  * - `rexFrcBits` takes and returns float bits, as `uint` or for each component of a `uint4`.
  * - `rexDot2Bits`, `rexDot3Bits` and `rexDot4Bits` take the bits of two vectors, `rexDot2Bits` an
  * addend too, and return the bits of the sum.
- * - `rexRcp`, `rexRsq`, `rexLog` and `rexExp` return the host result of the operation. `rexRcpc`
- *   and `rexRsqc` limit it to the finite floats, `rexLogc` gives the lowest finite float for
- *   negative infinity, and `rexRcpf` and `rexRsqf` return 0 for an infinite result.
+ * - `rexRcp`, `rexRsq`, `rexLog` and `rexExp` return the host result of the operation limited to
+ *   the finite floats, and the lowest finite float for a NaN. `rexRcpc` and `rexRsqc` clamp the
+ *   host result to the finite floats, `rexLogc` gives the lowest finite float for negative
+ *   infinity, and `rexRcpf` and `rexRsqf` return 0 for an infinite result.
  * - `rexRcpBits`, `rexRsqBits`, `rexSqrtBits`, `rexLogBits` and `rexExpBits` take the float bits
  *   of the operand and of the host result, and return the bits of the console result by the steps
  *   of alu_estimate_code.h.
@@ -415,7 +416,7 @@ inline std::string RenderALUFunctions() {
       "}\n"
       "\nfloat rexRcp(float a)\n"
       "{\n"
-      "\treturn 1.0 / a;\n"
+      "\treturn rexMin(rexMax(1.0 / a, -REX_FLT_MAX), REX_FLT_MAX);\n"
       "}\n"
       "\nfloat rexRcpc(float a)\n"
       "{\n"
@@ -428,7 +429,7 @@ inline std::string RenderALUFunctions() {
       "}\n"
       "\nfloat rexRsq(float a)\n"
       "{\n"
-      "\treturn 1.0 / sqrt(a);\n"
+      "\treturn rexMin(rexMax(1.0 / sqrt(a), -REX_FLT_MAX), REX_FLT_MAX);\n"
       "}\n"
       "\nfloat rexRsqc(float a)\n"
       "{\n"
@@ -441,7 +442,7 @@ inline std::string RenderALUFunctions() {
       "}\n"
       "\nfloat rexLog(float a)\n"
       "{\n"
-      "\treturn log2(a);\n"
+      "\treturn rexMin(rexMax(log2(a), -REX_FLT_MAX), REX_FLT_MAX);\n"
       "}\n"
       "\nfloat rexLogc(float a)\n"
       "{\n"
@@ -449,7 +450,7 @@ inline std::string RenderALUFunctions() {
       "}\n"
       "\nfloat rexExp(float a)\n"
       "{\n"
-      "\treturn exp2(a);\n"
+      "\treturn rexMin(rexMax(exp2(a), -REX_FLT_MAX), REX_FLT_MAX);\n"
       "}\n";
 
   out += "\n#endif\n";

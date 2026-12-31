@@ -97,7 +97,8 @@ rex::Result<std::vector<ShaderTarget>> ParseShaderTargets(const std::vector<std:
 
 std::vector<std::string> MakeCompileArguments(const rex::xenos::ShaderBindingLayout& layout,
                                               ShaderTarget target, ShaderContainerType type,
-                                              const std::vector<fs::path>& include_directories) {
+                                              const std::vector<fs::path>& include_directories,
+                                              bool is_geometry_shader) {
   const bool vertex = type == ShaderContainerType::kVertex;
   if (target == ShaderTarget::kMetal) {
     const rex::xenos::MetalCompileArguments& chosen = layout.metal_compile;
@@ -120,8 +121,9 @@ std::vector<std::string> MakeCompileArguments(const rex::xenos::ShaderBindingLay
     arguments.insert(arguments.end(), stage.begin(), stage.end());
     return arguments;
   }
+  const std::string& profile = vertex ? layout.vertex_profile : layout.pixel_profile;
   std::vector<std::string> arguments = {"-E", "main", "-T",
-                                        vertex ? layout.vertex_profile : layout.pixel_profile};
+                                        is_geometry_shader ? "gs_6_0" : profile};
   for (const fs::path& directory : include_directories) {
     arguments.push_back("-I");
     arguments.push_back(PathToGenericUTF8(directory));
@@ -132,8 +134,11 @@ std::vector<std::string> MakeCompileArguments(const rex::xenos::ShaderBindingLay
   const rex::xenos::CompileArguments& chosen =
       target == ShaderTarget::kDXIL ? layout.dxil : layout.spirv;
   arguments.insert(arguments.end(), chosen.arguments.begin(), chosen.arguments.end());
-  const std::vector<std::string>& stage = vertex ? chosen.vertex_arguments : chosen.pixel_arguments;
-  arguments.insert(arguments.end(), stage.begin(), stage.end());
+  if (!is_geometry_shader) {
+    const std::vector<std::string>& stage =
+        vertex ? chosen.vertex_arguments : chosen.pixel_arguments;
+    arguments.insert(arguments.end(), stage.begin(), stage.end());
+  }
   return arguments;
 }
 
@@ -329,7 +334,8 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
       const BuildShader& shader = input.shaders[job.shader];
       const fs::path source = source_folder / (shader.name + ".hlsl");
       std::vector<std::string> arguments =
-          MakeCompileArguments(input.layout, job.target, shader.type, input.include_directories);
+          MakeCompileArguments(input.layout, job.target, shader.type, input.include_directories,
+                               shader.is_geometry_shader);
       arguments.push_back("-I");
       arguments.push_back(PathToGenericUTF8(header_folder));
       if (job.no_alpha_test) {
@@ -426,6 +432,9 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
     compiled.hash = input.shaders[shader_index].hash;
     compiled.type = input.shaders[shader_index].type;
     compiled.vertex_buffer_inputs = input.shaders[shader_index].vertex_buffer_inputs;
+    compiled.is_geometry_shader = input.shaders[shader_index].is_geometry_shader;
+    compiled.fetch_constant_textures = input.shaders[shader_index].fetch_constant_textures;
+    compiled.cube_textures = input.shaders[shader_index].cube_textures;
     for (size_t i = 0; i < jobs.size(); ++i) {
       if (jobs[i].shader != shader_index) {
         continue;

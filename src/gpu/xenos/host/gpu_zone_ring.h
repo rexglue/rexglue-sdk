@@ -77,6 +77,9 @@ class GPUZoneRing {
     return ranges_.back();
   }
 
+  /** Returns the queries of the open range that Take has not returned. */
+  u32 GetFree() const { return GetOpen().capacity - GetOpen().used; }
+
   /** Takes the next query of the open range. */
   u32 Take() {
     REX_ASSERT(open_ && ranges_.back().used < ranges_.back().capacity);

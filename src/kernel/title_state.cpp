@@ -8,6 +8,7 @@
 #include <rex/filesystem/mount.h>
 #include <rex/filesystem/file_system.h>
 #include <rex/gpu/graphics_system_impl.h>
+#include <rex/kernel/xd3d.h>
 #include <rex/kernel/types/thread.h>
 #include <rex/ppc/mmio.h>
 #include <rex/logging/log_category.h>
@@ -275,7 +276,8 @@ Result<void> TitleState::LoadKernel() {
 Result<void> TitleState::AttachSystems(gpu::IGraphicsSystemImpl* graphics, rex::ui::IUISystem* ui,
                                        ui::IUISystemImpl* ui_system_impl,
                                        rex::hid::IInputSystem* input, rex::apu::IAudioSystem* audio,
-                                       const VideoMode& video_mode) {
+                                       const VideoMode& video_mode,
+                                       std::span<xd3d::DeviceBase* const> devices) {
   if (!setup_complete_ || attached_) {
     return Err(SetupError(X_STATUS_UNSUCCESSFUL, "the runtime is not loaded or is attached"));
   }
@@ -306,6 +308,11 @@ Result<void> TitleState::AttachSystems(gpu::IGraphicsSystemImpl* graphics, rex::
 
   title_context_ = std::make_unique<TitleContext>(owner_);
   graphics_ = graphics;
+  if (auto attached = AttachDevice(devices); !attached) {
+    graphics_ = nullptr;
+    return fail(X_STATUS_UNSUCCESSFUL,
+                std::format("XD3D device attach failed, {}", attached.error().message));
+  }
   if (graphics_) {
     if (auto status = graphics_->AttachTitle(GetTitleInfo(), *title_context_, *title_context_,
                                              *title_context_);
@@ -321,6 +328,33 @@ Result<void> TitleState::AttachSystems(gpu::IGraphicsSystemImpl* graphics, rex::
 
   attached_ = true;
   REXSYS_DEBUG("Runtime initialized successfully");
+  return Ok();
+}
+
+Result<void> TitleState::AttachDevice(std::span<xd3d::DeviceBase* const> devices) {
+  xd3d::DeviceBase* selected = graphics_ ? graphics_->GetXD3DDevice() : nullptr;
+  if (selected) {
+    if (!devices.empty()) {
+      REXSYS_INFO("The XD3D device of a module is not used, the graphics driver has its own");
+    }
+  } else if (devices.size() > 1) {
+    return Err(ErrorCategory::kRuntime,
+               std::format("{} modules provide an XD3D device, list only one", devices.size()));
+  } else if (!devices.empty()) {
+    selected = devices.front();
+  } else {
+    if (!device_) {
+      device_ = std::make_unique<xd3d::DeviceBase>();
+    }
+    selected = device_.get();
+  }
+  if (auto attached = selected->AttachTitle(
+          {*guest_memory_, image_ ? &image_->GetImage() : nullptr, graphics_, video_mode_});
+      !attached) {
+    return attached;
+  }
+  running_device_ = selected;
+  SetRunningDevice(selected);
   return Ok();
 }
 
@@ -450,6 +484,11 @@ void TitleState::DetachSystems() {
     rex::ppc::DetachMMIO(rex::ppc::MMIOBlock::kGPU, this);
     graphics_->DetachTitle();
     graphics_attached_ = false;
+  }
+  if (running_device_) {
+    SetRunningDevice(nullptr);
+    running_device_->DetachTitle();
+    running_device_ = nullptr;
   }
   graphics_ = nullptr;
   if (ui_control_) {
@@ -857,8 +896,9 @@ Result<void> TitleState::Launch() {
   }
   rex::hid::IInputSystem* input = controls.Get<rex::hid::IInputSystem>();
   rex::apu::IAudioSystem* audio = controls.Get<rex::apu::IAudioSystem>();
-  if (auto attached = AttachSystems(controls.Get<gpu::IGraphicsSystemImpl>(), ui, ui_system_impl,
-                                    input, audio, ui->GetVideoMode());
+  if (auto attached =
+          AttachSystems(controls.Get<gpu::IGraphicsSystemImpl>(), ui, ui_system_impl, input, audio,
+                        ui->GetVideoMode(), controls.FindAll<xd3d::DeviceBase>());
       !attached) {
     Unload(TitleUnloadReason::kLaunchFailed);
     return Err(ErrorCategory::kRuntime,
@@ -995,7 +1035,7 @@ TitleInfo TitleState::GetTitleInfo() {
 }
 
 u32 TitleState::GetTitleID() const {
-  return setup_complete_ ? xam_managers_->GetTitleID() : 0;
+  return setup_complete_ && module_registry_->GetExecutable() ? xam_managers_->GetTitleID() : 0;
 }
 
 std::unique_ptr<rex::filesystem::IXDBFTitleData> TitleState::GetTitleXDBF() const {

@@ -37,6 +37,10 @@ std::string GraphicsSystem::GetDriverName() const {
   return state_->loaded_name.empty() ? std::string("none") : state_->loaded_name;
 }
 
+bool GraphicsSystem::IsDeviceLost() const {
+  return state_->driver != nullptr && state_->driver->IsDeviceLost();
+}
+
 bool GraphicsSystem::RequiresVulkanSurface() const {
   if (state_->loaded_driver != nullptr) {
     return state_->loaded_driver->RequiresVulkanSurface();
@@ -172,6 +176,8 @@ void GraphicsSystem::State::ClearTitle() {
   memory = nullptr;
   watch = nullptr;
   interrupts = nullptr;
+  title_uses_driver_device = false;
+  refresh_rate.store(0, std::memory_order_relaxed);
   ring_buffer.reset();
   writeback_block_log2 = 0;
   null_writeback.store(0, std::memory_order_release);
@@ -182,18 +188,18 @@ void GraphicsSystem::State::ClearTitle() {
 
 void GraphicsSystem::State::VblankLoop(const std::stop_token& stop) {
   const rex::gpu::GraphicsSettings& settings = owner.GetSettings();
-  const f64 refresh_rate_hz = std::max(1.0, static_cast<f64>(title_info.video_mode.refresh_rate));
   const u64 guest_tick_frequency = Clock::GetGuestTickFrequency();
-  const u64 no_vsync_interval_ticks = std::max(static_cast<u64>(1), guest_tick_frequency / 1000);
   const f64 nanoseconds_per_tick = 1e9 / static_cast<f64>(guest_tick_frequency);
   constexpr std::chrono::milliseconds kLongestSleep{50};
   u64 last_frame_time = Clock::GetGuestTickCount();
   u64 scheduled_interval = 0;
   while (!stop.stop_requested()) {
-    const u64 interval_ticks = settings.vsync.Get()
-                                   ? GetVblankIntervalTicks(settings.vblank_rate.Get(),
-                                                            refresh_rate_hz, guest_tick_frequency)
-                                   : no_vsync_interval_ticks;
+    const u32 asked_rate = refresh_rate.load(std::memory_order_relaxed);
+    const f64 title_rate_hz = asked_rate != 0
+                                  ? static_cast<f64>(asked_rate)
+                                  : static_cast<f64>(title_info.video_mode.refresh_rate);
+    const u64 interval_ticks =
+        GetVblankIntervalTicks(settings.vblank_rate.Get(), title_rate_hz, guest_tick_frequency);
     ApplyVblankInterval(Clock::GetGuestTickCount(), last_frame_time, scheduled_interval,
                         interval_ticks);
     DeliverVblanks(
@@ -238,8 +244,14 @@ Result<void> GraphicsSystem::State::AttachTitleToDriver() {
 }
 
 Result<void> GraphicsSystem::AttachDriver(rex::gpu::IGraphicsDriver& driver) {
-  DetachDriver();
   State& state = *state_;
+  if (state.memory != nullptr &&
+      (state.title_uses_driver_device || driver.GetXD3DDevice() != nullptr)) {
+    return Err(ErrorCategory::kRuntime,
+               "the XD3D renderer cannot be added or replaced while a title is loaded. Unload the "
+               "title first");
+  }
+  DetachDriver();
   std::optional<NativeWindow> window;
   {
     std::lock_guard lock(state.resize_mutex);
@@ -303,6 +315,7 @@ Result<void> GraphicsSystem::AttachTitle(const TitleInfo& info, IPhysicalMemory&
   state.memory = &memory;
   state.watch = &watch;
   state.interrupts = &interrupts;
+  state.title_uses_driver_device = GetXD3DDevice() != nullptr;
   if (state.driver != nullptr) {
     if (auto attached = state.AttachTitleToDriver(); !attached) {
       state.ClearTitle();
@@ -347,10 +360,18 @@ void GraphicsSystem::OnNativeWindowChanged(const NativeWindow& window) {
   state_->window_changed = true;
 }
 
+kernel::xd3d::DeviceBase* GraphicsSystem::GetXD3DDevice() {
+  return state_->driver != nullptr ? state_->driver->GetXD3DDevice() : nullptr;
+}
+
+void GraphicsSystem::SetRefreshRate(u32 hz) {
+  state_->refresh_rate.store(hz, std::memory_order_relaxed);
+}
+
 void GraphicsSystem::InitializeRingBuffer(u32 address, u32 size_log2) {
   state_->ring_buffer = {address, size_log2};
   if (state_->xenos == nullptr) {
-    if (state_->driver != nullptr) {
+    if (state_->driver != nullptr && state_->driver->GetXD3DDevice() == nullptr) {
       state_->WarnNoXenos("VdInitializeRingBuffer");
     }
     return;

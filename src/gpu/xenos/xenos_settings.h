@@ -101,15 +101,15 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, native_2x_msaa, true, "Enable native 2x MSAA");
   REX_SETTING(std::string, vertex_math, "fast",
               "How vertex shaders calculate sums, products, compares, reciprocals, square roots, "
-              "logarithms and powers of two. \"fast\" uses the float math of the host, and the "
-              "product of zero and an infinity or a NaN is not zero. With \"exact\", sums, "
-              "products and compares match the console, with more instructions",
+              "logarithms and powers of two. With \"fast\", the float math of the host sets the "
+              "rounding. With \"exact\", sums, products and compares match the console, with "
+              "more instructions",
               Allowed("fast", "exact"), kRequiresRestart);
   REX_SETTING(std::string, pixel_math, "fast",
               "How pixel shaders calculate sums, products, compares, reciprocals, square roots, "
-              "logarithms and powers of two. \"fast\" uses the float math of the host, and the "
-              "product of zero and an infinity or a NaN is not zero. With \"exact\", sums, "
-              "products and compares match the console, with more instructions",
+              "logarithms and powers of two. With \"fast\", the float math of the host sets the "
+              "rounding. With \"exact\", sums, products and compares match the console, with "
+              "more instructions",
               Allowed("fast", "exact"), kRequiresRestart);
   REX_SETTING(std::string, texture_fetch, "fast",
               "How texture fetches place their coordinates and round their results, and how DXT1, "

@@ -58,6 +58,15 @@
   REX_EXTERN(__imp__##name)
 #endif
 
+#ifndef DEFINE_REX_SHIMMED_FUNC
+#define DEFINE_REX_SHIMMED_FUNC(name, shim)                                  \
+  REX_EXTERN(shim);                                                          \
+  extern "C" __attribute__((noinline)) REX_FUNC(name) {                      \
+    REX_MUSTTAIL return shim(ctx, base);                                     \
+  }                                                                          \
+  REX_RECOMPILED_CODE_SECTION REX_EXTERN(__imp__##name)
+#endif
+
 #ifndef DEFINE_REX_FUNC
 #if defined(__APPLE__)
 // Darwin has no overridable alias (see codegen/pch_h.inja), so use a weak

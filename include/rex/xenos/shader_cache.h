@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <memory>
 #include <span>
+#include <string_view>
 #include <utility>
 
 #include <rex/result.h>
@@ -27,7 +28,7 @@ namespace rex::xenos {
  * builds the cache again when the stamp holds another number. The generated cache source asserts
  * that it was written for this number.
  */
-inline constexpr u32 kShaderCacheFormat = 7;
+inline constexpr u32 kShaderCacheFormat = 15;
 
 /**
  * One shader of a ShaderCache. A pixel shader can have two objects for a target, one with the alpha
@@ -65,6 +66,15 @@ struct ShaderCacheEntry {
   u32 spirv_no_alpha_test_offset = 0;
   /** The size of the SPIR-V object without the alpha test, 0 when the shader has no second one. */
   u32 spirv_no_alpha_test_size = 0;
+  /** True for a geometry shader. The type has no meaning then. */
+  bool is_geometry_shader = false;
+  /**
+   * The texture slots that the shader reads by the fetch constant method, bit n for slot n. The
+   * sampler of such a slot has no LOD bias, and a clamp mode from 4 to 7 selects the border color.
+   */
+  u32 fetch_constant_textures = 0;
+  /** The texture slots that the shader reads as a cube through a sampler, bit n for slot n. */
+  u32 cube_textures = 0;
   /**
    * The offset of the Metal library in the decoded Metal libraries. It is the library with the
    * alpha test when the shader has two.
@@ -77,6 +87,51 @@ struct ShaderCacheEntry {
   /** The size of the Metal library without the alpha test, 0 when the shader has no second one. */
   u32 metal_no_alpha_test_size = 0;
 };
+
+/** One constant of the shared constant block. */
+struct ShaderLayoutConstant {
+  std::string_view name;
+  u32 offset = 0;
+  u32 size = 0; /**< The size of all elements in bytes. */
+};
+
+/** One vertex input of the shader layout. */
+struct ShaderVertexInput {
+  u8 usage = 0;
+  u8 usage_index = 0;
+  u8 location = 0;
+  bool decode_in_shader = false; /**< True when the shader decodes the vertex data. */
+};
+
+/** The values of the shader layout that a renderer reads at run time. */
+struct ShaderLayout {
+  std::span<const ShaderLayoutConstant> constants;
+  std::span<const ShaderVertexInput> inputs;
+  u32 shared_constants_size = 0;   /**< The size of the shared constant block in bytes. */
+  u32 texture_slot_count = 0;      /**< Entries of each index table. */
+  u32 constant_register_space = 0; /**< The register space of the constant blocks. */
+  bool half_pixel_offset = true;   /**< True when the vertex shaders add g_HalfPixelOffset. */
+  /**
+   * Bit n is set when the shaders convert the vertex format with the number n. 0 means that they
+   * convert every format.
+   */
+  u64 converted_vertex_format_mask = 0;
+};
+
+/** The hash of the cache entry of the geometry shader that expands points. */
+inline constexpr u64 kPointGeometryShaderHash = 0x5245585F504F494E;
+/** The hash of the cache entry of the geometry shader that expands rectangles. */
+inline constexpr u64 kRectangleGeometryShaderHash = 0x5245585F52454354;
+/** The hash of the cache entry of the geometry shader that clips triangles by the user clip planes.
+ */
+inline constexpr u64 kClipPlaneGeometryShaderHash = 0x5245585F434C4950;
+/** The hash of the cache entry of the geometry shader that clips lines by the user clip planes. */
+inline constexpr u64 kClipPlaneLineGeometryShaderHash = 0x5245585F434C4C4E;
+/**
+ * The hash of the cache entry of the geometry shader that expands the points inside the user clip
+ * planes.
+ */
+inline constexpr u64 kClipPlanePointGeometryShaderHash = 0x5245585F434C5054;
 
 /**
  * Returns the hash of a compiled shader file as `shadergen info` prints it. The hash covers the
@@ -180,10 +235,15 @@ class ShaderCache {
    * @param dxil The compressed DXIL objects of all entries.
    * @param spirv The compressed SPIR-V objects of all entries.
    * @param metal The compressed Metal libraries of all entries.
+   * @param layout The layout the shaders were built for. Its spans outlive the cache.
    */
   constexpr ShaderCache(std::span<const ShaderCacheEntry> entries, CompressedShaderObjects dxil,
-                        CompressedShaderObjects spirv, CompressedShaderObjects metal = {}) noexcept
-      : entries_(entries), dxil_(dxil), spirv_(spirv), metal_(metal) {}
+                        CompressedShaderObjects spirv, CompressedShaderObjects metal = {},
+                        const ShaderLayout& layout = {}) noexcept
+      : entries_(entries), dxil_(dxil), spirv_(spirv), metal_(metal), layout_(layout) {}
+
+  /** @return The layout, with no constants for a cache built without one. */
+  [[nodiscard]] constexpr const ShaderLayout& GetLayout() const noexcept { return layout_; }
 
   /** @return The entries sorted by hash. */
   [[nodiscard]] constexpr std::span<const ShaderCacheEntry> GetEntries() const noexcept {
@@ -242,6 +302,7 @@ class ShaderCache {
   CompressedShaderObjects dxil_;
   CompressedShaderObjects spirv_;
   CompressedShaderObjects metal_;
+  ShaderLayout layout_;
 
   /** Decodes a block that holds the objects at their offsets. */
   [[nodiscard]] Result<ShaderObjects> LoadObjects(ShaderObjects::Target target,

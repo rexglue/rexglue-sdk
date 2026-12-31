@@ -142,6 +142,13 @@ rex::Result<std::string> RenderSharedConstantsShader(
     out += "\n" + RenderTextureFetchWordMacro(*fetch_constants, false);
   }
   out += "\n#endif\n\n";
+  if (!layout.vertex_formats.empty()) {
+    out += "#define REX_VERTEX_FORMATS\n";
+    for (const rex::xenos::VertexFormat format : layout.vertex_formats) {
+      out += std::format("#define REX_VERTEX_FORMAT_{}\n", static_cast<u32>(format));
+    }
+    out += "\n";
+  }
   out += "#endif\n";
   return out;
 }

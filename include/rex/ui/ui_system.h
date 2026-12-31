@@ -126,8 +126,10 @@ class UISettings final : public SettingOwner {
               "it tries the UI drivers of its module list in order. With none, the program runs "
               "without a window",
               kRequiresRestart);
-  REX_SETTING(std::string, window_title, "",
-              "Window title. When empty, the title is the program name and the build label");
+  REX_SETTING(
+      std::string, window_title, "",
+      "Window title. When empty, the program sets the title, by default to its name and the build "
+      "label");
   REX_SETTING(i32, window_width, 0,
               "Window width. It applies only when ui.window_height is above 0 too. Otherwise, the "
               "window has the size of ui.resolution, or of the video mode when that is empty",
@@ -163,7 +165,7 @@ class UISettings final : public SettingOwner {
 
 /**
  * Owns the window, the UI thread and frame loop, ImGui, the overlays, dialogs,
- * prompts and message boxes. With no host module, or one with no display, it is headless. The
+ * prompts and message boxes. With no UI host module, or one with no display, it is headless. The
  * frame loop runs, message boxes only log and prompts cancel immediately.
  *
  * Window, ImGui, overlay and dialog calls belong on the UI thread. Calls marked "any thread" are
@@ -176,7 +178,7 @@ REX_DECLARE_INTERFACE(IUISystem, 8)
   /**
    * Reports whether there is no display. Any thread.
    *
-   * @return True with no host module or one with no display.
+   * @return True with no UI host module or one with no display.
    */
   virtual bool IsHeadless() const = 0;
 

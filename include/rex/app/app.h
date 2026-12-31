@@ -235,6 +235,12 @@ class REX_APP_API App : public SettingOwner {
   /** The default calls RunFrame until a shutdown is requested. */
   virtual void OnRun();
 
+  /**
+   * RunFrame, on its thread, once for each loss of the graphics device. The default reports the
+   * loss with ReportError and requests shutdown with rex::ExitCode::kFailure.
+   */
+  virtual void OnGraphicsDeviceLost();
+
   /** Shutdown, before the modules shut down. Logging and settings work. */
   virtual void OnShutdown();
 
@@ -243,6 +249,15 @@ class REX_APP_API App : public SettingOwner {
 
   /** The base class names the app after the executable and shows no dialog. */
   virtual platform::CrashReporterOptions GetCrashOptions();
+
+  /**
+   * Returns the title of the window. Init calls it once, before the window opens. The graphics
+   * driver is loaded, so GetGraphics().RequiresVulkanSurface() is valid. The setting
+   * ui.window_title replaces the title when it has a value.
+   *
+   * @return The title. The default is the app name and the build label.
+   */
+  virtual std::string GetWindowTitle();
 
   /**
    * Returns the UI system, or null while the systems are not connected, after a failed start

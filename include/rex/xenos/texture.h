@@ -18,8 +18,10 @@
 
 #include <memory>
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <functional>
+#include <span>
 
 #include <rex/platform.h>
 #include <rex/assert.h>
@@ -140,6 +142,50 @@ i32 GetTiledOffset2D(i32 x, i32 y, u32 pitch, u32 bytes_per_block_log2);
  * @param bytes_per_block_log2 log2_floor of the bytes per block.
  */
 i32 GetTiledOffset3D(i32 x, i32 y, i32 z, u32 pitch, u32 height, u32 bytes_per_block_log2);
+
+/**
+ * Copies blocks of one row of a tiled texture to consecutive blocks.
+ *
+ * @tparam GetOffset A callable that returns the offset of a block of the row from its X, by
+ *     GetTiledOffset2D or GetTiledOffset3D.
+ * @param memory The texture memory. A block outside of it leaves its output unchanged.
+ * @param x The first block of the row.
+ * @param bytes_per_block_log2 At most 4.
+ * @param output Receives `count` blocks.
+ */
+template <typename GetOffset>
+void CopyTiledRow(std::span<const std::byte> memory, u32 x, u32 count, u32 bytes_per_block_log2,
+                  u8* output, const GetOffset& get_offset) {
+  // The blocks of a run are consecutive in memory.
+  const u32 run_blocks = bytes_per_block_log2 == 0 ? 8 : 16u >> bytes_per_block_log2;
+  const u32 block_bytes = 1u << bytes_per_block_log2;
+  const u32 end = x + count;
+  i64 tile_offset = 0;
+  bool new_tile = true;
+  while (x < end) {
+    if (new_tile) {
+      tile_offset = get_offset(x & ~(xenos::kTextureTileWidthHeight - 1));
+    }
+    const u32 blocks = std::min(run_blocks - x % run_blocks, end - x);
+    const u32 column = (x & 7) << bytes_per_block_log2;
+    const u32 split = ((column & ~15u) << 1) | (column & 15);
+    const i64 offset =
+        (tile_offset ^ (i64{(x >> 3) & 3} << 6)) + (((split & 0x1C0) << 2) | (split & 0x3F));
+    const u32 bytes = blocks << bytes_per_block_log2;
+    if (offset >= 0 && static_cast<u64>(offset) + bytes <= memory.size()) {
+      std::memcpy(output, memory.data() + offset, bytes);
+    } else {
+      for (u32 byte = 0; byte < bytes; byte += block_bytes) {
+        if (offset >= 0 && static_cast<u64>(offset) + byte + block_bytes <= memory.size()) {
+          std::memcpy(output + byte, memory.data() + offset + byte, block_bytes);
+        }
+      }
+    }
+    output += bytes;
+    x += blocks;
+    new_tile = x % xenos::kTextureTileWidthHeight == 0;
+  }
+}
 
 /**
  * Returns the lowest address a 2D region can touch, the origin of its first 32x32 tile. The offset

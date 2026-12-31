@@ -2,8 +2,11 @@
 #
 # The SDK package provides rexglue_project and the rexglue_setup_* functions.
 
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.30)
 project({{ names.original }} LANGUAGES CXX)
+
+# The project has no C++ modules, so the scan for them is off.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

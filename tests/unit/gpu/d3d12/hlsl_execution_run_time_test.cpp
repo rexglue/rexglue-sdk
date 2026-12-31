@@ -84,6 +84,15 @@ bool IsZero(u32 bits) {
   return (bits & 0x7FFFFFFF) == 0;
 }
 
+bool IsFinite(u32 bits) {
+  return (bits & 0x7F800000) != 0x7F800000;
+}
+
+/** The bits with an infinity replaced by the largest finite float of its sign. */
+u32 LimitInfinity(u32 bits) {
+  return (bits & 0x7FFFFFFF) == 0x7F800000 ? bits - 1 : bits;
+}
+
 /** Records in which every pair of the values meets as a and b, with a third value as c. */
 std::vector<OpInputs> MakeValueRecords(std::span<const u32> values) {
   std::vector<OpInputs> records;
@@ -107,6 +116,14 @@ enum class ResultRule : rex::u8 {
    * a NaN is counted in `skipped`.
    */
   kEstimate,
+  /** As kEstimate, with an infinite result of the run-time limited to the finite floats. */
+  kFiniteEstimate,
+  /**
+   * For a product with an infinity or a NaN as an operand. The same bits, or two zeros of any sign.
+   * The run-time gives 0 for its product with a zero, and the fast HLSL gives a NaN. A component
+   * whose fast HLSL result alone is a NaN is counted in `skipped`.
+   */
+  kPlainProduct,
 };
 
 /**
@@ -140,9 +157,14 @@ struct RunTimeComparison {
       ++excluded;
       return;
     }
-    if (rule == ResultRule::kEstimate && IsNaN(run_time)) {
+    const bool is_estimate = rule == ResultRule::kEstimate || rule == ResultRule::kFiniteEstimate;
+    if ((is_estimate && IsNaN(run_time)) ||
+        (rule == ResultRule::kPlainProduct && IsNaN(emitted) && !IsNaN(run_time))) {
       ++skipped;
       return;
+    }
+    if (rule == ResultRule::kFiniteEstimate) {
+      run_time = LimitInfinity(run_time);
     }
     ++compared;
     if (IsMatch(emitted, run_time)) {
@@ -310,37 +332,63 @@ REX_TEST_CASE("The fast scalar sums and functions of an emitted pixel shader equ
   CHECK(comparison.excluded != 0);
 }
 
-REX_TEST_CASE("The fast products and min and max of an emitted pixel shader equal the run-time",
+REX_TEST_CASE("The fast min and max of an emitted pixel shader equal the run-time",
               "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
   const std::vector<OpInputs> records = MakeValueRecords(kValues);
   const VectorCase vector_cases[] = {
-      {ALUVectorOpcode::kMul, "mul"},       {ALUVectorOpcode::kMad, "mad"},
-      {ALUVectorOpcode::kDp4, "dp4"},       {ALUVectorOpcode::kDp3, "dp3"},
-      {ALUVectorOpcode::kDp2Add, "dp2add"}, {ALUVectorOpcode::kDst, "dst"},
-      {ALUVectorOpcode::kMax, "max"},       {ALUVectorOpcode::kMin, "min"},
+      {ALUVectorOpcode::kMax, "max"},
+      {ALUVectorOpcode::kMin, "min"},
       {ALUVectorOpcode::kMaxA, "maxa"},
   };
   const ScalarCase scalar_cases[] = {
-      {ALUScalarOpcode::kMuls, "muls"},
-      {ALUScalarOpcode::kMulsPrev, "muls_prev"},
-      {ALUScalarOpcode::kMulsPrev2, "muls_prev2"},
       {ALUScalarOpcode::kMaxs, "maxs"},
       {ALUScalarOpcode::kMins, "mins"},
       {ALUScalarOpcode::kMaxAs, "maxas"},
       {ALUScalarOpcode::kMaxAsf, "maxasf"},
   };
-  const ScalarCase constant_cases[] = {{ALUScalarOpcode::kMulsc1, "mulsc"}};
   RunTimeComparison comparison;
   comparison.rule = ResultRule::kAnyZeroSign;
   CompareVectorOps(runner, records, vector_cases, comparison);
   CompareScalarOps(runner, records, scalar_cases, comparison);
-  CompareConstantScalarOps(runner, records, constant_cases, comparison);
   INFO(comparison.misses);
   CHECK(comparison.different == 0);
   CHECK(comparison.compared + comparison.excluded ==
-        records.size() *
-            (std::size(vector_cases) + std::size(scalar_cases) + std::size(constant_cases)));
+        records.size() * (std::size(vector_cases) + std::size(scalar_cases)));
+}
+
+REX_TEST_CASE("The fast products of an emitted pixel shader equal the run-time for finite operands",
+              "[gpu][hlsl][dxc]") {
+  HLSLStageRunner runner(false);
+  std::vector<u32> finite_values;
+  std::ranges::copy_if(kValues, std::back_inserter(finite_values), IsFinite);
+  const VectorCase vector_cases[] = {
+      {ALUVectorOpcode::kMul, "mul"},       {ALUVectorOpcode::kMad, "mad"},
+      {ALUVectorOpcode::kDp4, "dp4"},       {ALUVectorOpcode::kDp3, "dp3"},
+      {ALUVectorOpcode::kDp2Add, "dp2add"}, {ALUVectorOpcode::kDst, "dst"},
+  };
+  const ScalarCase scalar_cases[] = {
+      {ALUScalarOpcode::kMuls, "muls"},
+      {ALUScalarOpcode::kMulsPrev, "muls_prev"},
+      {ALUScalarOpcode::kMulsPrev2, "muls_prev2"},
+  };
+  const ScalarCase constant_cases[] = {{ALUScalarOpcode::kMulsc1, "mulsc"}};
+  for (const bool is_finite : {true, false}) {
+    CAPTURE(is_finite);
+    const std::vector<OpInputs> records = MakeValueRecords(
+        is_finite ? std::span<const u32>(finite_values) : std::span<const u32>(kValues));
+    RunTimeComparison comparison;
+    comparison.rule = is_finite ? ResultRule::kAnyZeroSign : ResultRule::kPlainProduct;
+    CompareVectorOps(runner, records, vector_cases, comparison);
+    CompareScalarOps(runner, records, scalar_cases, comparison);
+    CompareConstantScalarOps(runner, records, constant_cases, comparison);
+    INFO(comparison.misses);
+    CHECK(comparison.different == 0);
+    CHECK((comparison.skipped == 0) == is_finite);
+    CHECK(comparison.compared + comparison.excluded + comparison.skipped ==
+          records.size() *
+              (std::size(vector_cases) + std::size(scalar_cases) + std::size(constant_cases)));
+  }
 }
 
 REX_TEST_CASE("The fast estimates of an emitted pixel shader equal the run-time",
@@ -348,22 +396,30 @@ REX_TEST_CASE("The fast estimates of an emitted pixel shader equal the run-time"
   HLSLStageRunner runner(false);
   const std::vector<OpInputs> records = MakeValueRecords(kValues);
   const ScalarCase cases[] = {
-      {ALUScalarOpcode::kExp, "exp"},   {ALUScalarOpcode::kLogc, "logc"},
-      {ALUScalarOpcode::kLog, "log"},   {ALUScalarOpcode::kRcpc, "rcpc"},
-      {ALUScalarOpcode::kRcpf, "rcpf"}, {ALUScalarOpcode::kRcp, "rcp"},
-      {ALUScalarOpcode::kRsqc, "rsqc"}, {ALUScalarOpcode::kRsqf, "rsqf"},
-      {ALUScalarOpcode::kRsq, "rsq"},   {ALUScalarOpcode::kSqrt, "sqrt"},
+      {ALUScalarOpcode::kLogc, "logc"}, {ALUScalarOpcode::kRcpc, "rcpc"},
+      {ALUScalarOpcode::kRcpf, "rcpf"}, {ALUScalarOpcode::kRsqc, "rsqc"},
+      {ALUScalarOpcode::kRsqf, "rsqf"}, {ALUScalarOpcode::kSqrt, "sqrt"},
+  };
+  // The run-time gives an infinity where the emitted code gives the largest finite float.
+  const ScalarCase finite_cases[] = {
+      {ALUScalarOpcode::kExp, "exp"},
+      {ALUScalarOpcode::kLog, "log"},
+      {ALUScalarOpcode::kRcp, "rcp"},
+      {ALUScalarOpcode::kRsq, "rsq"},
   };
   RunTimeComparison comparison;
   comparison.rule = ResultRule::kEstimate;
   CompareScalarOps(runner, records, cases, comparison);
+  comparison.rule = ResultRule::kFiniteEstimate;
+  CompareScalarOps(runner, records, finite_cases, comparison);
   INFO(comparison.misses);
   CHECK(comparison.different == 0);
   CHECK(comparison.compared + comparison.excluded + comparison.skipped ==
-        records.size() * std::size(cases));
+        records.size() * (std::size(cases) + std::size(finite_cases)));
 }
 
-REX_TEST_CASE("The shorter forms of a fast product equal the run-time", "[gpu][hlsl][dxc]") {
+REX_TEST_CASE("A fast product with a literal or of an operand with itself equals the run-time",
+              "[gpu][hlsl][dxc]") {
   HLSLStageRunner runner(false);
   const std::vector<OpInputs> records = MakeValueRecords(kValues);
   // c1 is a literal of the emitted shader. The run-time reads the same bits from the draw.

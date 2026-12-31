@@ -200,3 +200,10 @@ REX_TEST_CASE("A function table base inside the heap range loads", "[codegen][co
 REX_TEST_CASE("A misaligned function table base fails the load", "[codegen][config][keys]") {
   CHECK_FALSE(LoadBody("function_table_base = 0x8E001000\n").ok);
 }
+
+REX_TEST_CASE("The keys of the xd3d table are known and others warn", "[codegen][config][keys]") {
+  const auto loaded = LoadBody("[xd3d]\nconstants_offset = 0x480\nstride = 4\n");
+  CHECK(loaded.ok);
+  CHECK_FALSE(Mentions(loaded.config.load_warnings, "xd3d.constants_offset"));
+  CHECK(Mentions(loaded.config.load_warnings, "xd3d.stride"));
+}

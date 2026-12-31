@@ -541,8 +541,8 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
   } else if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0) &&
              index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_31_5)) {
     InvalidateConstantBuffer(ConstantBuffer::kFetch);
-    if (base_texture_cache_) {
-      base_texture_cache_->TextureFetchConstantWritten(
+    if (common_texture_cache_) {
+      common_texture_cache_->TextureFetchConstantWritten(
           (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)) / 6);
     }
     InvalidateVertexBufferResidency(
@@ -712,9 +712,9 @@ void CommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u32 num
         start_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0);
     u32 last_fetch_dword =
         end_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0);
-    if (base_texture_cache_) {
-      base_texture_cache_->TextureFetchConstantsWritten(first_fetch_dword / 6,
-                                                        last_fetch_dword / 6);
+    if (common_texture_cache_) {
+      common_texture_cache_->TextureFetchConstantsWritten(first_fetch_dword / 6,
+                                                          last_fetch_dword / 6);
     }
     InvalidateVertexBufferResidencyRange(first_fetch_dword / 2, last_fetch_dword / 2);
     return;
@@ -1323,7 +1323,9 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   u32 frontbuffer_height = reader->ReadAndSwap<u32>();
   reader->AdvanceRead((count - 4) * sizeof(u32));
 
-  IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
+  if (!graphics_system_ || !graphics_system_->IsDeviceLost()) {
+    IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
+  }
   if (graphics_system_) {
     graphics_system_->NotifySwap();
   }
@@ -1694,7 +1696,7 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
 
   reader->AdvanceRead(count_remaining * sizeof(u32));
 
-  if (draw_succeeded) {
+  if (draw_succeeded && (!graphics_system_ || !graphics_system_->IsDeviceLost())) {
     auto viz_query = register_file_->Get<xenos::reg::PA_SC_VIZ_QUERY>();
     if (!(viz_query.viz_query_ena && viz_query.kill_pix_post_hi_z)) {
       bool major_mode_explicit =

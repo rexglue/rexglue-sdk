@@ -89,6 +89,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
                                          IPhysicalWriteWatch& watch,
                                          IGuestInterrupts& interrupts) override;
   void DetachTitle() override;
+  bool IsDeviceLost() const override { return device_lost_.load(std::memory_order_acquire); }
 
   FrameStatus WaitForFrame(u32 timeout_ms) override;
   void ResizeSurface(u32 width, u32 height) override;
@@ -142,11 +143,11 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   u32 GetResolutionScaleY() const;
 
   /**
-   * Reads gpu.anisotropic_override.
+   * Reads gpu.anisotropy.
    *
-   * @return The anisotropic filtering level, or a negative value to follow the title.
+   * @return The anisotropic filtering level, 1 for off, or 0 to follow the title.
    */
-  i32 GetAnisotropicOverride() const;
+  i32 GetAnisotropy() const;
 
   virtual void ClearCaches();
   virtual void InvalidateGPUMemory();
@@ -192,7 +193,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
  private:
   std::unique_ptr<XenosPresentation> presentation_;
 
-  std::atomic_flag host_gpu_loss_reported_;
+  std::atomic<bool> device_lost_{false};
   bool shader_storage_opened_ = false;
   std::mutex frame_mutex_;
   std::condition_variable frame_signal_;

@@ -370,4 +370,32 @@ struct alignas(u32) DepthSampleCounts {
 };
 REX_STATIC_ASSERT_SIZE(DepthSampleCounts, sizeof(u32) * 8);
 
+/** Whether a blend operation ignores its factors on the host. */
+constexpr bool IsBlendMinMax(BlendOp op) {
+  return op == BlendOp::kMin || op == BlendOp::kMax;
+}
+
+/**
+ * Returns the factor as the alpha slot reads it. The color factors read the alpha, and the constant
+ * alpha is the constant color. Undefined values are returned unchanged.
+ */
+constexpr BlendFactor GetAlphaSlotFactor(BlendFactor factor) {
+  switch (factor) {
+    case BlendFactor::kSrcColor:
+      return BlendFactor::kSrcAlpha;
+    case BlendFactor::kOneMinusSrcColor:
+      return BlendFactor::kOneMinusSrcAlpha;
+    case BlendFactor::kDstColor:
+      return BlendFactor::kDstAlpha;
+    case BlendFactor::kOneMinusDstColor:
+      return BlendFactor::kOneMinusDstAlpha;
+    case BlendFactor::kConstantAlpha:
+      return BlendFactor::kConstantColor;
+    case BlendFactor::kOneMinusConstantAlpha:
+      return BlendFactor::kOneMinusConstantColor;
+    default:
+      return factor;
+  }
+}
+
 }  // namespace rex::xenos

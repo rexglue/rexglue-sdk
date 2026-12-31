@@ -171,6 +171,9 @@ class AppInfoModule final : public Module {
 struct App::State final : IAppInfo {
   enum class Stage : u8 { kNone, kStarted, kShutdown };
 
+  explicit State(App& owner) : app(owner) {}
+
+  App& app;
   std::string name;
   std::atomic<AppPhase> phase{AppPhase::kStart};
   CLIArgList args;
@@ -185,6 +188,7 @@ struct App::State final : IAppInfo {
   bool init_done = false;
   bool headless = false;
   bool on_init_done = false;
+  bool device_lost = false;
   std::set<std::string> reported_unknown;
   bool ended_early = false;
   i32 final_code = 0;
@@ -202,6 +206,7 @@ struct App::State final : IAppInfo {
   AppInfoModule info_module{*this};
 
   std::string_view GetAppName() const override { return name; }
+  std::string GetWindowTitle() override { return app.GetWindowTitle(); }
 
   void DetectHeadless() {
     if (ui && ui->GetSettings().driver.Get() == "none") {
@@ -256,7 +261,7 @@ std::filesystem::path DefaultRoot(const std::string& name) {
 
 }  // namespace
 
-App::App(std::string_view name) : SettingOwner("app"), state_(std::make_unique<State>()) {
+App::App(std::string_view name) : SettingOwner("app"), state_(std::make_unique<State>(*this)) {
   state_->name = name;
 }
 
@@ -339,6 +344,12 @@ void App::OnRun() {
   }
 }
 
+void App::OnGraphicsDeviceLost() {
+  rex::app::RequestShutdown(static_cast<i32>(ExitCode::kFailure));
+  ReportError(
+      "The graphics device was lost and the program has to close. The log file has the details.");
+}
+
 void App::OnShutdown() {}
 
 void App::OnShutdownBegin() {}
@@ -351,6 +362,10 @@ void App::ReportError(std::string_view message) {
 
 platform::CrashReporterOptions App::GetCrashOptions() {
   return {};
+}
+
+std::string App::GetWindowTitle() {
+  return std::format("{} {}", GetName(), REXGLUE_BUILD_LABEL);
 }
 
 rex::ui::IUISystem* App::FindUI() {
@@ -369,10 +384,15 @@ Result<void> App::ReportStepFailure(std::string_view step, Error error) {
 }
 
 bool App::RunFrame() {
-  if (!state_->ui_system_impl) {
-    return state_->private_host && !IsShutdownRequested();
+  State& state = *state_;
+  const bool running = state.ui_system_impl ? state.ui_system_impl->RunFrame(kFrameWaitMs)
+                                            : state.private_host != nullptr;
+  const bool lost = state.graphics != nullptr && state.graphics->IsDeviceLost();
+  const bool was_lost = std::exchange(state.device_lost, lost);
+  if (lost && !was_lost) {
+    OnGraphicsDeviceLost();
   }
-  return state_->ui_system_impl->RunFrame(kFrameWaitMs) && !IsShutdownRequested();
+  return running && !IsShutdownRequested();
 }
 
 Result<void> App::Init(const CLIArgList& args) {

@@ -97,41 +97,15 @@ StencilReferenceMasks GetStencilReferenceMasks(const xenos::RegisterFile& regs,
                                                bool primitive_polygonal,
                                                xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                                bool separate_back_face) {
-  auto front = regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK);
-  StencilReferenceMasks masks{front, front};
-  if (!primitive_polygonal || !normalized_depth_control.backface_enable) {
-    return masks;
-  }
-  auto back = regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF);
-  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
-  if (pa_su_sc_mode_cntl.cull_front) {
-    masks = {back, back};
-  } else if (!pa_su_sc_mode_cntl.cull_back && separate_back_face) {
-    masks.back = back;
-  }
-  return masks;
+  return GetStencilReferenceMasks(
+      regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK),
+      regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF),
+      regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>(), primitive_polygonal, normalized_depth_control,
+      separate_back_face);
 }
 
 RasterizerState GetRasterizerState(const xenos::RegisterFile& regs, bool primitive_polygonal) {
-  RasterizerState state{};
-  state.front_polygon_type = xenos::PolygonType::kTriangles;
-  state.back_polygon_type = xenos::PolygonType::kTriangles;
-  if (!primitive_polygonal) {
-    return state;
-  }
-  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
-  state.cull_front = pa_su_sc_mode_cntl.cull_front != 0;
-  state.cull_back = pa_su_sc_mode_cntl.cull_back != 0;
-  state.front_face_clockwise = pa_su_sc_mode_cntl.face != 0;
-  if (pa_su_sc_mode_cntl.poly_mode == xenos::PolygonModeEnable::kDualMode) {
-    if (!state.cull_front) {
-      state.front_polygon_type = pa_su_sc_mode_cntl.polymode_front_ptype;
-    }
-    if (!state.cull_back) {
-      state.back_polygon_type = pa_su_sc_mode_cntl.polymode_back_ptype;
-    }
-  }
-  return state;
+  return GetRasterizerState(regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>(), primitive_polygonal);
 }
 
 xenos::reg::RB_DEPTHCONTROL GetNormalizedDepthControl(const xenos::RegisterFile& regs) {
@@ -141,12 +115,7 @@ xenos::reg::RB_DEPTHCONTROL GetNormalizedDepthControl(const xenos::RegisterFile&
     disabled.value = 0;
     return disabled;
   }
-  xenos::reg::RB_DEPTHCONTROL depthcontrol = regs.Get<xenos::reg::RB_DEPTHCONTROL>();
-  if (depthcontrol.z_enable && !depthcontrol.z_write_enable &&
-      depthcontrol.zfunc == xenos::CompareFunction::kAlways) {
-    depthcontrol.z_enable = 0;
-  }
-  return depthcontrol;
+  return GetNormalizedDepthControl(regs.Get<xenos::reg::RB_DEPTHCONTROL>());
 }
 
 const i8 kD3D10StandardSamplePositions2x[2][2] = {{4, 4}, {-4, -4}};
@@ -154,26 +123,14 @@ const i8 kD3D10StandardSamplePositions4x[4][2] = {{-2, -6}, {6, -2}, {-6, 2}, {2
 
 void GetPreferredFacePolygonOffset(const xenos::RegisterFile& regs, bool primitive_polygonal,
                                    f32& scale_out, f32& offset_out) {
-  f32 scale = 0.0f, offset = 0.0f;
-  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
-  if (primitive_polygonal) {
-    if (pa_su_sc_mode_cntl.poly_offset_front_enable && !pa_su_sc_mode_cntl.cull_front) {
-      scale = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_SCALE);
-      offset = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_OFFSET);
-    }
-    if (pa_su_sc_mode_cntl.poly_offset_back_enable && !pa_su_sc_mode_cntl.cull_back &&
-        scale == 0.0f && offset == 0.0f) {
-      scale = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_BACK_SCALE);
-      offset = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_BACK_OFFSET);
-    }
-  } else {
-    if (pa_su_sc_mode_cntl.poly_offset_para_enable) {
-      scale = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_SCALE);
-      offset = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_OFFSET);
-    }
-  }
-  scale_out = scale;
-  offset_out = offset;
+  const PolygonOffset preferred = GetPreferredFacePolygonOffset(
+      regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>(), primitive_polygonal,
+      {regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_SCALE),
+       regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_OFFSET)},
+      {regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_BACK_SCALE),
+       regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_BACK_OFFSET)});
+  scale_out = preferred.scale;
+  offset_out = preferred.offset;
 }
 
 f32 GetFloat24ViewportPolygonOffset(const xenos::RegisterFile& regs, bool primitive_polygonal,

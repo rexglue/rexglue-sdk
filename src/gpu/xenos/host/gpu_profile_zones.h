@@ -36,7 +36,8 @@ namespace rex::gpu {
  * The results go to Tracy after the submission completes. Zones exist only for the submissions
  * begun with a connected profiler. Not thread safe.
  *
- * @tparam Timestamps The timestamp queries of the graphics API.
+ * @tparam Timestamps The timestamp queries of the graphics API, with kContextType or
+ * GetContextType().
  */
 template <typename Timestamps>
 class GPUProfileZones {
@@ -72,7 +73,7 @@ class GPUProfileZones {
         .period = static_cast<f32>(timestamps_.GetNsPerTick()),
         .context = context_,
         .flags = static_cast<u8>(calibrated_ ? tracy::GpuContextCalibration : 0),
-        .type = static_cast<u8>(Timestamps::kContextType),
+        .type = static_cast<u8>(GetContextType()),
     });
     ___tracy_emit_gpu_context_name_serial(
         {.context = context_, .name = name.data(), .len = static_cast<u16>(name.size())});
@@ -100,7 +101,7 @@ class GPUProfileZones {
    *
    * @param list The open command list, outside a render pass.
    * @param submission The submission number, above the previous one.
-   * @param zone_count The most zones that Begin adds.
+   * @param zone_count The zones that Begin can add. It refuses more.
    * @param location The source location of the outer zone.
    */
   void BeginSubmission(Timestamps::CommandList list, u64 submission, u32 zone_count,
@@ -119,6 +120,7 @@ class GPUProfileZones {
     }
     list_ = list;
     recording_ = true;
+    open_zones_ = 0;
     timestamps_.Reset(list, ring_.GetOpen().first, ring_.GetOpen().capacity);
     Begin(location);
   }
@@ -138,27 +140,51 @@ class GPUProfileZones {
    * Begins a zone in the command list of the submission.
    *
    * @param location The source location, which stays valid until the profiler stops.
-   * @return The zone for End, 0 when the submission has no zones.
+   * @return The zone for End, 0 when the submission has no zones or no free queries.
    */
   u32 Begin(const tracy::SourceLocationData* location) {
-    if (!recording_) {
+    const std::optional<u32> query = WriteBeginQuery();
+    if (!query) {
       return 0;
     }
-    const u32 query = ring_.Take();
-    timestamps_.Write(list_, query);
     if (HasConnection(ring_.GetOpen().connection)) {
       ___tracy_emit_gpu_zone_begin_serial({.srcloc = reinterpret_cast<u64>(location),
-                                           .queryId = static_cast<u16>(query),
+                                           .queryId = static_cast<u16>(*query),
                                            .context = context_});
+    }
+    return 1;
+  }
+
+  /**
+   * Begins a zone with a name made at run time.
+   *
+   * @param name The zone name, copied by the call.
+   * @return The zone for End, 0 when the submission has no zones or no free queries.
+   */
+  u32 Begin(std::string_view name) {
+    const std::optional<u32> query = WriteBeginQuery();
+    if (!query) {
+      return 0;
+    }
+    if (HasConnection(ring_.GetOpen().connection)) {
+      const std::string_view file = __FILE__;
+      const std::string_view function = __func__;
+      const std::string_view zone = name.substr(0, kMaxNameLength);
+      const u64 location =
+          ___tracy_alloc_srcloc_name(__LINE__, file.data(), file.size(), function.data(),
+                                     function.size(), zone.data(), zone.size(), 0);
+      ___tracy_emit_gpu_zone_begin_alloc_serial(
+          {.srcloc = location, .queryId = static_cast<u16>(*query), .context = context_});
     }
     return 1;
   }
 
   /** Ends the innermost zone. */
   void End() {
-    if (!recording_) {
+    if (!recording_ || open_zones_ == 0) {
       return;
     }
+    --open_zones_;
     const u32 query = ring_.Take();
     timestamps_.Write(list_, query);
     if (HasConnection(ring_.GetOpen().connection)) {
@@ -219,6 +245,29 @@ class GPUProfileZones {
 
  private:
   static constexpr auto kCalibrationInterval = std::chrono::seconds(1);
+  static constexpr size_t kMaxNameLength = 1024;
+
+  tracy::GpuContextType GetContextType() const {
+    if constexpr (requires { timestamps_.GetContextType(); }) {
+      return timestamps_.GetContextType();
+    } else {
+      return Timestamps::kContextType;
+    }
+  }
+
+  /**
+   * Writes the begin query of a new zone, or returns empty when the range cannot also hold the
+   * end of that zone and of every open zone.
+   */
+  std::optional<u32> WriteBeginQuery() {
+    if (!recording_ || ring_.GetFree() < open_zones_ + 2) {
+      return std::nullopt;
+    }
+    ++open_zones_;
+    const u32 query = ring_.Take();
+    timestamps_.Write(list_, query);
+    return query;
+  }
 
   /** True while the profiler connection is the given one, not a later one. */
   static bool HasConnection(u64 connection) {
@@ -258,6 +307,7 @@ class GPUProfileZones {
   /** Connection numbers start at 1. */
   u64 calibrated_connection_ = 0;
   u64 synced_connection_ = 0;
+  u32 open_zones_ = 0;
   u8 context_ = 0;
   bool usable_ = false;
   bool recording_ = false;

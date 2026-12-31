@@ -22,6 +22,10 @@
 #include <rex/title.h>
 #include <rex/types.h>
 
+namespace rex::kernel::xd3d {
+class DeviceBase;
+}  // namespace rex::kernel::xd3d
+
 namespace rex::gpu {
 
 /**
@@ -29,7 +33,7 @@ namespace rex::gpu {
  * and forwards the GPU calls of the guest. The app forwards window changes. A module can serve it.
  * Only the app and the kernel find it.
  */
-REX_DECLARE_PRIVATE_INTERFACE(IGraphicsSystemImpl, 3)
+REX_DECLARE_PRIVATE_INTERFACE(IGraphicsSystemImpl, 4)
 /**
  * @return Ok, or the error that stops the launch.
  */
@@ -40,8 +44,9 @@ REX_DECLARE_PRIVATE_INTERFACE(IGraphicsSystemImpl, 3)
   virtual void DetachTitle() = 0;
 
   /**
-   * Sets up the command processor ring buffer. The system keeps the values until DetachTitle. With
-   * a driver that is not Xenos it warns once and does nothing else.
+   * Sets up the command processor ring buffer. The system keeps the values until DetachTitle. A
+   * driver that is not Xenos does not receive them, and the system warns once when that driver has
+   * no XD3D device.
    *
    * @param address Guest physical address of the ring buffer.
    * @param size_log2 Log2 of the ring buffer size.
@@ -69,7 +74,8 @@ REX_DECLARE_PRIVATE_INTERFACE(IGraphicsSystemImpl, 3)
 
   /**
    * Notifies the present thread that the window changed size. The driver resizes before the next
-   * BeginPresent, and the system keeps the size for a later driver.
+   * BeginPresent, and the system keeps the size for a later driver. Both sizes are 0 while the
+   * window is minimized.
    */
   virtual void OnSurfaceResized(u32 width, u32 height) = 0;
 
@@ -89,6 +95,16 @@ REX_DECLARE_PRIVATE_INTERFACE(IGraphicsSystemImpl, 3)
    *        has ended. An empty function serves nothing.
    */
   virtual void SetTaskRunner(MoveOnlyFunction<bool(std::chrono::milliseconds)> serve) = 0;
+
+  /** Returns the XD3D device of the driver, null without a driver or when it has none. */
+  virtual kernel::xd3d::DeviceBase* GetXD3DDevice() = 0;
+
+  /**
+   * Sets the refresh rate the title asked for. The system keeps it until DetachTitle.
+   *
+   * @param hz The rate, 0 for the refresh rate of the video mode.
+   */
+  virtual void SetRefreshRate(u32 hz) = 0;
 };
 
 }  // namespace rex::gpu

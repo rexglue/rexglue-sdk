@@ -30,9 +30,11 @@ When you add a dependency to the SDK, add a row to this table. The configure ste
 | spdlog | submodule | [gabime/spdlog](https://github.com/gabime/spdlog) `79524dd` | MIT | `rexbase` | attribution |
 | tlsf | submodule | [mattconte/tlsf](https://github.com/mattconte/tlsf) `deff9ab` | BSD-3-Clause, text in `docs/licenses` | `rexkernel`, installed library | attribution |
 | VulkanMemoryAllocator | submodule | [GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) `0f1a757` | MIT | `rexgpu-xenos-vulkan` | attribution |
-| Vulkan-Headers | submodule | [KhronosGroup/Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) v1.4.367 | Apache-2.0 AND MIT | `rexgpu-xenos-vulkan` | license text |
+| Vulkan-Headers | submodule | [KhronosGroup/Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) v1.4.367 | Apache-2.0 AND MIT | `rexgpu-xenos-vulkan`, `rexgpu-xd3d` | license text |
 | zstd | submodule | [facebook/zstd](https://github.com/facebook/zstd) v1.6.0 | BSD-3-Clause OR GPL-2.0-only | `rexbase` (the decoder only), `rexglue` tool | attribution |
 | smol-v | submodule | [aras-p/smol-v](https://github.com/aras-p/smol-v) `6303e97` | MIT OR Unlicense | `rexxenos`, `rexglue` tool | none under the Unlicense |
+| NRI | submodule | [NVIDIA-RTX/NRI](https://github.com/NVIDIA-RTX/NRI) v192 | MIT | `rexgpu-xd3d`, installed headers | attribution |
+| D3D12MemoryAllocator | submodule | [GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator) v3.2.1 | MIT | NRI Direct3D 12 backend, Windows | attribution |
 | disasm | vendored | the PowerPC disassembler of [GNU binutils](https://sourceware.org/binutils/), copyright years up to 2007 | GPL-2.0-or-later, text in `docs/licenses` | `rexglue` tool only | GPL source of the tool |
 | dxbc | vendored | [GPUOpen-Archive/common-src-ShaderUtils](https://github.com/GPUOpen-Archive/common-src-ShaderUtils) `545195d`, `DX10/DXBCChecksum.cpp` | MIT AND RSA-MD, text in `docs/licenses` | `rexgpu-xenos-d3d12`, Windows | attribution, MD5 identification |
 | dxc | vendored | [microsoft/DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler) `6b6f402`, two headers | NCSA, text in `docs/licenses` | `rexgpu-xenos-d3d12`, Windows | attribution |
@@ -56,6 +58,7 @@ When you add a dependency to the SDK, add a row to this table. The configure ste
 |---|---|---|---|---|---|
 | Vulkan loader | [KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) vulkan-sdk-1.4.363.0, from the Vulkan SDK 1.4.363.1 | Apache-2.0 and others | `docs/licenses/Vulkan-Loader/LICENSE.txt`, `docs/licenses/Vulkan-Loader/LICENSES` | macOS install | license text |
 | MoltenVK | [KhronosGroup/MoltenVK](https://github.com/KhronosGroup/MoltenVK) v1.4.1, from the Vulkan SDK 1.4.363.1 | Apache-2.0 | `docs/licenses/MoltenVK/LICENSE` | macOS install | license text |
+| Direct3D 12 Agility SDK | [Microsoft.Direct3D.D3D12](https://www.nuget.org/packages/Microsoft.Direct3D.D3D12) 1.620.1 | Microsoft | `docs/licenses/AgilitySDK` | Windows install, and the `D3D12` folder of a program | license text |
 | Windows SDK | the Windows SDK of the build | Microsoft SDK license | none | build only | none |
 | D3DCompiler and DXC | `D3DCompiler_47.dll` and `dxcompiler.dll`, loaded from the system at run time | Microsoft | none | not copied | none |
 

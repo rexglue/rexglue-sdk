@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cfloat>
 #include <cstdint>
 #include <cstring>
@@ -150,8 +151,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    *
    * @param binding Sampler binding with fetch_constant and the filters of the instruction.
    * @param forced_filtering True when a texture fetch of a used shader filters the constant.
-   * @param anisotropic_override Anisotropic filter of mipmapped bilinear and trilinear samplers,
-   *     or -1 for the requested one.
+   * @param anisotropy Anisotropic filtering level of mipmapped bilinear and trilinear samplers,
+   *     which is 2, 4, 8 or 16, 1 for off, or 0 for the requested filter.
    * @param limits Sampler abilities of the host device.
    * @param is_linear_filterable Called with the fetch constant for a sampler with a linear or
    *     anisotropic filter. True when the host filters its format.
@@ -159,7 +160,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    */
   template <typename Binding, typename IsLinearFilterable>
   SamplerParameters MakeSamplerParameters(const Binding& binding, bool forced_filtering,
-                                          i32 anisotropic_override, const SamplerHostLimits& limits,
+                                          i32 anisotropy, const SamplerHostLimits& limits,
                                           IsLinearFilterable&& is_linear_filterable) const {
     const xenos::TextureFetch fetch = GetRegisterFile().GetTextureFetch(binding.fetch_constant);
 
@@ -214,9 +215,13 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
     const bool mip_filter_bilinear_or_trilinear =
         mip_filter == xenos::TextureFilter::kPoint || mip_filter == xenos::TextureFilter::kLinear;
-    if (anisotropic_override > -1 && anisotropic_override < 6 && has_mips && !mip_base_map &&
-        parameters.mag_linear && parameters.min_linear && mip_filter_bilinear_or_trilinear) {
-      aniso_filter = static_cast<xenos::AnisoFilter>(anisotropic_override);
+    if (anisotropy > 0 && has_mips && !mip_base_map && parameters.mag_linear &&
+        parameters.min_linear && mip_filter_bilinear_or_trilinear) {
+      // kMax21 to kMax161 are the bit widths of 2 to 16.
+      aniso_filter =
+          anisotropy > 1
+              ? static_cast<xenos::AnisoFilter>(std::bit_width(static_cast<u32>(anisotropy)))
+              : xenos::AnisoFilter::kDisabled;
     }
     aniso_filter = std::min(aniso_filter, limits.max_anisotropy);
     if (aniso_filter != xenos::AnisoFilter::kDisabled) {

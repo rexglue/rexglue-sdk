@@ -145,6 +145,7 @@ inline constexpr ModuleName kGraphics{"rexgpu"};
 inline constexpr ModuleName kGraphicsXenosD3D12{"rexgpu-xenos-d3d12"};
 inline constexpr ModuleName kGraphicsXenosNull{"rexgpu-xenos-null"};
 inline constexpr ModuleName kGraphicsXenosVulkan{"rexgpu-xenos-vulkan"};
+inline constexpr ModuleName kGraphicsXD3D{"rexgpu-xd3d"};
 inline constexpr ModuleName kAudio{"rexapu"};
 inline constexpr ModuleName kAudioSDL3{"rexapu-sdl3"};
 inline constexpr ModuleName kInput{"rexhid"};

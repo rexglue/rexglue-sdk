@@ -34,6 +34,7 @@ namespace {
 class FakeAppInfo final : public rex::IAppInfo {
  public:
   std::string_view GetAppName() const override { return "xenos_provider_test"; }
+  std::string GetWindowTitle() override { return "xenos_provider_test"; }
 };
 
 struct GraphicsGroup {

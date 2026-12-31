@@ -40,6 +40,7 @@ struct Project {
   int dxc_queries = 0;
   int metal_queries = 0;
   bool has_metal = true;
+  bool has_xd3d_driver = false;
   std::string tool_version = "0.11.0-dev";
   rex::u32 cache_format = 2;
   rex::u32 translator_revision = 1;
@@ -97,7 +98,7 @@ struct Project {
 
   rex::Result<rexglue::cli::ManifestShadersResult> Run(bool force = false) {
     return rexglue::cli::BuildManifestShaders(config, folder.path, tool_version, cache_format,
-                                              translator_revision, Hooks(), force);
+                                              translator_revision, Hooks(), force, has_xd3d_driver);
   }
 };
 
@@ -213,6 +214,20 @@ REX_TEST_CASE("A new shader file, a new target or a new include folder builds ag
   CHECK(project.builds == 4);
   REQUIRE(project.Run());
   CHECK(project.builds == 4);
+}
+
+REX_TEST_CASE("A change of the XD3D driver builds again and reaches the job",
+              "[rexglue][shadergen][manifest]") {
+  Project project;
+  REQUIRE(project.Run());
+  CHECK_FALSE(project.last_job.has_xd3d_driver);
+
+  project.has_xd3d_driver = true;
+  REQUIRE(project.Run());
+  CHECK(project.builds == 2);
+  CHECK(project.last_job.has_xd3d_driver);
+  REQUIRE(project.Run());
+  CHECK(project.builds == 2);
 }
 
 REX_TEST_CASE("A new tool version or DXC version builds again", "[rexglue][shadergen][manifest]") {

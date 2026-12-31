@@ -44,6 +44,14 @@ REX_TEST_CASE("Sleep never returns before a multi millisecond duration", "[base]
   }
 }
 
+REX_TEST_CASE("SleepUntil never returns before its time", "[base][sleep]") {
+  for (int i = 0; i < 10; ++i) {
+    const auto time = std::chrono::steady_clock::now() + std::chrono::microseconds(3500);
+    rex::platform::SleepUntil(time);
+    CHECK(std::chrono::steady_clock::now() >= time);
+  }
+}
+
 #if REX_PLATFORM_WIN32
 // Proves SleepFor reached its high resolution timer every time, since a fallback to the system
 // timer period is counted, and that no sleep returned early.

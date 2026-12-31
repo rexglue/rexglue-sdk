@@ -49,7 +49,7 @@ class D3D12Settings : public SettingOwner {
               "Native stencil value output for Intel");
   REX_SETTING(
       std::string, render_target_path, "",
-      "How render targets are emulated, not a folder. rtv uses render target views and rov uses "
+      "How render targets are emulated. rtv uses render target views and rov uses "
       "rasterizer ordered views. When empty, the module uses rasterizer ordered views on an Intel "
       "adapter that supports them, and render target views on any other adapter",
       Allowed("", "rtv", "rov"), kInitOnly);

@@ -51,12 +51,13 @@ enum class ShaderTarget : rex::u8 {
  * include directories, for SPIR-V the -spirv argument, then the arguments of the layout for the
  * target and the stage. For the Metal compiler they are the language standard, the minimum OS, the
  * arguments that keep float operations as written, the include directories, then the arguments of
- * the layout for all shaders and for the stage.
+ * the layout for all shaders and for the stage. A geometry shader has the profile gs_6_0 and no
+ * arguments of a stage.
  */
 [[nodiscard]] std::vector<std::string> MakeCompileArguments(
     const rex::xenos::ShaderBindingLayout& layout, ShaderTarget target,
     rex::xenos::ShaderContainerType type,
-    const std::vector<std::filesystem::path>& include_directories);
+    const std::vector<std::filesystem::path>& include_directories, bool is_geometry_shader = false);
 
 /** A translated shader waiting to be compiled. */
 struct BuildShader {
@@ -68,8 +69,15 @@ struct BuildShader {
   std::string text;
   /** The vertex inputs the shader reads from their buffers, bit n for location n. */
   rex::u32 vertex_buffer_inputs = 0;
+  /** True for a geometry shader, which compiles with the profile gs_6_0. The type is unused then.
+   */
+  bool is_geometry_shader = false;
   /** True for a pixel shader that is compiled with the alpha test and again without it. */
   bool alpha_test_variants = false;
+  /** The texture slots the shader reads by the fetch constant method, bit n for slot n. */
+  rex::u32 fetch_constant_textures = 0;
+  /** The texture slots the shader reads as a cube through a sampler, bit n for slot n. */
+  rex::u32 cube_textures = 0;
 };
 
 /** What a build compiles. */
@@ -106,6 +114,12 @@ struct CompiledShader {
   std::vector<rex::u8> metal_no_alpha_test;
   /** The vertex inputs the shader reads from their buffers, bit n for location n. */
   rex::u32 vertex_buffer_inputs = 0;
+  /** True for a geometry shader. The type is unused then. */
+  bool is_geometry_shader = false;
+  /** The texture slots the shader reads by the fetch constant method, bit n for slot n. */
+  rex::u32 fetch_constant_textures = 0;
+  /** The texture slots the shader reads as a cube through a sampler, bit n for slot n. */
+  rex::u32 cube_textures = 0;
 };
 
 /** What a build produced. */

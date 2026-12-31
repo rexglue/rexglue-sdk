@@ -40,12 +40,18 @@ inline constexpr std::string_view kReferenceShaderTextureName = "rexglue_shader_
 inline constexpr std::string_view kReferenceShaderExactTextureName =
     "rexglue_shader_exact_texture.hlsli";
 
+/** The file name of the header of the XD3D layout. */
+inline constexpr std::string_view kReferenceShaderXD3DName = "rexglue_shader_xd3d.hlsli";
+/** The function that converts the words of a vertex element in the XD3D header. */
+inline constexpr std::string_view kVertexInputDecoderName = "rexDecodeVertexInput";
+
 /**
  * The HLSL forms of the macros that the texture files and the translated shaders use, each for a
  * project header that does not define it.
  */
 inline constexpr std::string_view kShaderMacroDefaults =
     "#ifndef REX_OUT\n#define REX_OUT(type) out type\n#endif\n"
+    "#ifndef REX_INOUT\n#define REX_INOUT(type) inout type\n#endif\n"
     "#ifndef REX_BRANCH\n#define REX_BRANCH [branch]\n#endif\n"
     "#ifndef REX_LOOP\n#define REX_LOOP [loop]\n#endif\n"
     "#ifndef REX_NOINLINE\n#define REX_NOINLINE [noinline]\n#endif\n"
@@ -164,8 +170,8 @@ struct VertexInputBinding {
   u32 location = 0;
   /**
    * Text that wraps every read of the input, or empty for a plain read. The text "{value}" is
-   * replaced by the converted element as a float4 and "{index}" by the usage index. The wrapper
-   * returns a float4.
+   * replaced by the converted element as a float4, "{input}" by the element in the type of the host
+   * input and "{index}" by the usage index. The wrapper returns a float4.
    */
   std::string wrapper;
 
@@ -555,7 +561,7 @@ struct ShaderBindingLayout {
   /** The accuracy of the emitted shaders, the TOML table `[accuracy]`. */
   AccuracyConfig accuracy;
   /**
-   * Leaves out what the shader does not need, which is registers and components nothing reads,
+   * Leaves out what the shader does not require, which is registers and components nothing reads,
    * constants nothing uses, and the temporaries of an instruction that writes one value. The
    * results are the same. False emits every instruction the way the hardware executes it, for
    * comparing.
@@ -599,7 +605,7 @@ struct ShaderBindingLayout {
 
   /**
    * Builds each pixel shader with the alpha test a second time without it. The shader cache then
-   * holds both objects. It needs alpha_test.
+   * holds both objects. It requires alpha_test.
    */
   bool alpha_test_variants = false;
 
@@ -652,11 +658,16 @@ struct ShaderBindingLayout {
    * that a shader fetches each entry of a declared table.
    */
   bool declares_vertex_inputs = false;
+  /** The formats that rexDecodeVertexInput converts. Empty converts every vertex format. */
+  std::vector<VertexFormat> vertex_formats;
   /** Per shader replacements of entries of `vertex_inputs`. */
   std::vector<VertexInputOverride> vertex_input_overrides;
 
   /** The interpolators every vertex shader writes and every pixel shader can read. */
   std::vector<InterpolatorSignature> interpolators;
+
+  /** Builds each GeometryShaderType into the shader cache. */
+  bool geometry_shaders = false;
 
   /** The DXC profile of a vertex shader. */
   std::string vertex_profile = "vs_6_0";
@@ -722,9 +733,9 @@ struct ShaderBindingLayout {
  * the rows of locations 0 to 15. A vertex shader computes the vertex
  * index of the console as `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to
  * the range from `g_VertexIndexMin` to `g_VertexIndexMax`. The host sets the three entries from the
- * index offset and the index limits of the draw, and draws with a base vertex of 0 and a first
- * vertex of 0 on Direct3D 12 and on Vulkan. `SV_VertexID` is then the value from the index buffer,
- * or the number of the vertex in a draw without an index buffer, on both.
+ * index offset and the index limits of the draw. On Vulkan `SV_VertexID` includes the base vertex
+ * and the first vertex of the host draw, and the host subtracts them from `g_VertexIndexOffset`. On
+ * Direct3D 12 `SV_VertexID` includes neither.
  *
  * The entries `g_PointSize`, `g_PointSizeMin` and `g_PointSizeMax` are point sizes in 1/8 pixel,
  * which the host copies from the point size registers of the draw. `g_PointSize` is the width field
@@ -732,6 +743,36 @@ struct ShaderBindingLayout {
  * fields of PA_SU_POINT_MINMAX, the limits of a size the shader writes.
  */
 [[nodiscard]] ShaderBindingLayout MakeReferenceLayout();
+
+/**
+ * Returns the layout of the shaders that an XD3D renderer draws with. Every vertex input
+ * arrives as four words, which rexDecodeVertexInput converts by the type word of the vertex
+ * declaration, and the header is rexglue_shader_xd3d.hlsli.
+ */
+[[nodiscard]] ShaderBindingLayout MakeXD3DLayout();
+
+/**
+ * Returns a vertex input of the XD3D layout.
+ *
+ * @param usage The usage of the vertex element.
+ * @param index The usage index of the vertex element.
+ * @param location The location, from 0 to 15.
+ */
+[[nodiscard]] VertexInputBinding MakeXD3DVertexInput(ShaderUsage usage, u8 index, u32 location);
+
+/** The geometry shaders of the XD3D layout. The header selects the shader by the value. */
+enum class GeometryShaderType : u8 {
+  kPoint = 1,         /**< Expands a point of the vertex shader output into a square. */
+  kRectangle = 2,     /**< Expands a rectangle list triangle into its rectangle. */
+  kClipPlane = 3,     /**< Clips a triangle by the user clip planes. */
+  kClipPlaneLine = 4, /**< Clips a line by the user clip planes. */
+  /** Expands a point whose center is inside every user clip plane into a square. */
+  kClipPlanePoint = 5,
+};
+
+/** Returns the source of a geometry shader for a layout. */
+[[nodiscard]] std::string RenderGeometryShader(const ShaderBindingLayout& layout,
+                                               GeometryShaderType type);
 
 /** One file of the reference shader header. */
 struct ReferenceShaderFile {
@@ -742,8 +783,10 @@ struct ReferenceShaderFile {
 
 /**
  * Returns the files of the reference shader header. The file named kReferenceShaderHeaderName
- * includes the other three. The arithmetic file needs no other file than the shared constants, the
- * texture file includes the arithmetic file and the exact texture file includes the texture file.
+ * includes three of the others. The arithmetic file requires no other file than the shared
+ * constants, the texture file includes the arithmetic file and the exact texture file includes the
+ * texture file. The XD3D file includes the file named kReferenceShaderHeaderName, except in a
+ * geometry shader and in a full screen shader.
  */
 [[nodiscard]] std::span<const ReferenceShaderFile> GetReferenceShaderFiles();
 

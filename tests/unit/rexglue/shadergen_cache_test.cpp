@@ -212,13 +212,13 @@ REX_TEST_CASE("The cache sorts the entries by hash and aligns the decoded object
 
   // The DXIL objects are 4, 1 and 6 bytes in hash order, each starting at a multiple of 4.
   CHECK(Mentions(text, std::format("{{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0, "
-                                   "4, 0, {}, 32769, 0, 0, 0, 0, 0, 0, 0, 0}},",
+                                   "4, 0, {}, 32769, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0}},",
                                    module_10)));
   CHECK(Mentions(text, std::format("{{0x0000000000000020, rex::xenos::ShaderType::kPixel, 4, "
-                                   "1, {}, {}, 0, 0, 0, 0, 0, 0, 0, 0, 0}},",
+                                   "1, {}, {}, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0}},",
                                    module_10, module_20)));
   CHECK(Mentions(text, std::format("{{0x0000000000000030, rex::xenos::ShaderType::kPixel, 8, "
-                                   "6, {}, {}, 0, 0, 0, 0, 0, 0, 0, 0, 0}},",
+                                   "6, {}, {}, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0}},",
                                    module_10 + module_20, module_30)));
   CHECK(text.find("0000000000000010") < text.find("0000000000000020"));
   CHECK(text.find("0000000000000020") < text.find("0000000000000030"));
@@ -337,7 +337,7 @@ REX_TEST_CASE("A target that was not built has an empty file and loads empty",
   const ShaderCacheFiles files = Render(MakeShaders(), {ShaderTarget::kDXIL});
   CHECK(Mentions(files.source,
                  "{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0, 4, 0, 0, 32769, 0, 0, "
-                 "0, 0, 0, 0, 0, 0},"));
+                 "0, 0, false, 0, 0, 0, 0, 0, 0},"));
   CHECK(Mentions(files.source, "constexpr u8 kSPIRV[1] = {0};"));
   CHECK_FALSE(Mentions(files.source, "shader_cache_spirv.bin"));
   CHECK(files.spirv.empty());
@@ -881,4 +881,31 @@ REX_TEST_CASE("The cache view finds a shader by hash", "[rexglue][shadergen][cac
   CHECK(kCache.FindEntry(0x05) == nullptr);
   CHECK(kCache.FindEntry(0x30) == nullptr);
   CHECK(kCache.FindEntry(0x50) == nullptr);
+}
+
+REX_TEST_CASE("The generated source holds the shader layout and marks geometry shaders",
+              "[rexglue][shadergen][cache]") {
+  std::vector<CompiledShader> shaders = MakeShaders();
+  shaders.front().is_geometry_shader = true;
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeXD3DLayout();
+  auto files = rexglue::cli::RenderShaderCache(shaders, Both(), &layout);
+  REQUIRE(files);
+  CHECK_FALSE(files->entries.front().is_geometry_shader);
+  CHECK(files->entries.back().is_geometry_shader);
+  CHECK(Mentions(files->source, "{\"g_AlphaToCoverage\", 2408, 4},"));
+  CHECK(Mentions(files->source, "constexpr rex::xenos::ShaderVertexInput kInputs[16] = {"));
+  CHECK(Mentions(files->source,
+                 "constexpr rex::xenos::ShaderLayout kLayout = {kConstants, kInputs, 2528, 32, 10, "
+                 "true, 0x0};"));
+  CHECK(Mentions(files->source, ", kLayout);"));
+}
+
+REX_TEST_CASE("A shader cache returns the layout it was made with", "[rexglue][shadergen][cache]") {
+  static constexpr rex::xenos::ShaderLayoutConstant kConstants[] = {{"g_PointSize", 16, 4}};
+  const rex::xenos::ShaderLayout layout{kConstants, {}, 32, 32, 10};
+  const ShaderCache cache({}, CompressedShaderObjects{}, CompressedShaderObjects{},
+                          CompressedShaderObjects{}, layout);
+  CHECK(cache.GetLayout().constants.size() == 1);
+  CHECK(cache.GetLayout().shared_constants_size == 32);
+  CHECK(cache.GetLayout().constant_register_space == 10);
 }

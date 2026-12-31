@@ -14,7 +14,7 @@ namespace {
 
 bool g_started = false;
 
-constexpr rex::ModuleName kSampleModule{SAMPLE_MODULE_NAME};
+constexpr rex::ModuleName kSampleModule{REX_MODULE_TARGET_NAME};
 
 class SampleModule final : public rex::Module {
  public:

@@ -39,7 +39,17 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 36;
+inline constexpr u32 kHLSLTranslatorRevision = 43;
+
+/**
+ * Returns the HLSL function rexDecodeVertexInput, which converts the words of a vertex element by
+ * the type word of its declaration. The word holds the format in bits 0 to 5, the signed flag in
+ * bit 8, the integer flag in bit 9 and the four component selectors in bits 10 to 21. A selector of
+ * 0 to 3 takes that component of the element, 4 gives 0.0 and 5 gives 1.0. The type word 0 gives an
+ * absent input, which reads (0, 0, 0, 1). With REX_VERTEX_FORMATS defined, the function converts
+ * only the formats n with REX_VERTEX_FORMAT_n defined.
+ */
+[[nodiscard]] std::string BuildVertexInputDecoder();
 
 /**
  * Translates a compiled shader to HLSL text for DXC. The translator knows what the shader does and
@@ -123,9 +133,8 @@ inline constexpr u32 kHLSLTranslatorRevision = 36;
  * - For the texture classes of a layout, the macro `REX_TEXTURE_CLASSES` and the function
  *   `rexFetchAnyClass`, which gives the bits of `tfetch2DExact`. A header without the macro gets
  * the calls of a layout without classes.
- * - The functions `rexMul`, `rexMulK`, `rexMax`, `rexMin`, `rexRcp`, `rexRcpc`, `rexRcpf`,
- *   `rexRsq`, `rexRsqc`, `rexRsqf`, `rexLog`, `rexLogc`, `rexExp` and `rexAddress`, and
- *   `rexAddBits`,
+ * - The functions `rexMax`, `rexMin`, `rexRcp`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc`,
+ *   `rexRsqf`, `rexLog`, `rexLogc`, `rexExp` and `rexAddress`, and `rexAddBits`,
  *   `rexMulBits`, `rexMadBits`, `rexFrcBits`, `rexDot2Bits`, `rexDot3Bits`, `rexDot4Bits`,
  *   `rexFloat16DecodeBits`, `rexFlushBits`, `rexSaturateBits`, `rexRcpBits`, `rexRsqBits`,
  *   `rexSqrtBits`, `rexLogBits`, `rexExpBits`, `rexLimitInfinityBits`,
@@ -136,9 +145,9 @@ inline constexpr u32 kHLSLTranslatorRevision = 36;
  *
  * A vertex shader starts with the vertex index of the console in component x of register 0, as a
  * float. The index is `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to the
- * range from `g_VertexIndexMin` to `g_VertexIndexMax`. The host draws with a base vertex of 0 and
- * a first vertex of 0, which makes `SV_VertexID` the same number on both hosts. A vertex shader
- * with fast vertex math declares its float registers, its float locals and its outputs precise.
+ * range from `g_VertexIndexMin` to `g_VertexIndexMax`. `SV_VertexID` plus `g_VertexIndexOffset` is
+ * the same number on Vulkan and on Direct3D 12. A vertex shader with fast vertex math declares its
+ * float registers, its float locals and its outputs precise.
  *
  * A vertex fetch whose index is component x of register 0 with the vertex index in it reads the
  * host input of its vertex element. A fetch with another index, a fetch after a write to that
@@ -241,6 +250,10 @@ class HLSLShaderTranslator final : public ShaderTranslator {
      * kNoAlphaTestDefine defined, without it.
      */
     bool alpha_test_variants = false;
+    /** Bit n is set when the shader reads the texture slot n by the fetch constant method. */
+    u32 fetch_constant_textures = 0;
+    /** Bit n is set when the shader reads the texture slot n as a cube through a sampler. */
+    u32 cube_textures = 0;
   };
 
   /** What a translation reports besides the text. */
@@ -268,6 +281,13 @@ class HLSLShaderTranslator final : public ShaderTranslator {
 
   /** The name of the shared constant a vertex shader reads for the half pixel offset. */
   static constexpr std::string_view kHalfPixelOffset = "g_HalfPixelOffset";
+
+  /**
+   * The names of the shared constants that place a position of a draw without a viewport transform.
+   * A vertex shader applies them when the layout has the scale.
+   */
+  static constexpr std::string_view kPositionScale = "g_PositionScale";
+  static constexpr std::string_view kPositionOffset = "g_PositionOffset";
 
   /** The name of the shared constant a vertex shader adds to `SV_VertexID`, an `int`. */
   static constexpr std::string_view kVertexIndexOffset = "g_VertexIndexOffset";
@@ -298,6 +318,13 @@ class HLSLShaderTranslator final : public ShaderTranslator {
 
   /** Writes the shared ALU code steps as HLSL statements, see hlsl_alu_code_emitter.h. */
   class ALUCodeEmitter;
+
+  /**
+   * Returns the statements of a function that converts its argument `input`, a vertex element of
+   * the binding, to floats and returns them.
+   */
+  static std::string BuildVertexElementBody(const xenos::VertexInputBinding& binding,
+                                            i32 exp_adjust, std::string_view precise);
 
   /**
    * Creates a translator.
@@ -502,18 +529,6 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   [[nodiscard]] bool GetOperandBase(const InstructionOperand& operand, std::string& base);
   [[nodiscard]] std::string GetOperand(const InstructionOperand& operand, u32 component_count);
   [[nodiscard]] std::string GetOperandComponent(const InstructionOperand& operand, u32 index);
-  /** True for a component of a float literal that is finite and at least FLT_MIN in magnitude. */
-  [[nodiscard]] bool IsNormalLiteral(const InstructionOperand& operand, u32 component);
-  /**
-   * Writes the products of the first `count` components of two operands in the fast mode, each in
-   * the shortest form that gives the bits of rexMul.
-   *
-   * @param target The variable that receives the products.
-   * @param type The type that declares `target`, or empty for a declared one.
-   * @param used The components of `target` that something reads.
-   */
-  void EmitFastProduct(std::string_view target, std::string_view type, const InstructionOperand& a,
-                       const InstructionOperand& b, u32 count, u32 used);
   void NotePreviousScalarRead();
   void StoreResult(const InstructionResult& result, const std::string& value,
                    bool value_is_scalar = false);
@@ -756,8 +771,7 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   bool is_pixel_ = false;
   /**
    * The arithmetic is the one of the console, as `accuracy.pixel_math` or `accuracy.vertex_math`
-   * selects for the stage. Any other shader computes with the float operations of the host, with
-   * the zero rule.
+   * selects for the stage. Any other shader computes with the float operations of the host.
    */
   bool is_exact_ = false;
   /** A vertex shader with fast math, which declares its floats precise. */
@@ -786,6 +800,10 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   std::string vertex_buffer_functions_;
   /** Bit n is set when the shader reads the input at location n from its buffer. */
   u32 vertex_buffer_inputs_ = 0;
+  /** Bit n is set when the shader reads the texture slot n by the fetch constant method. */
+  u32 fetch_constant_textures_ = 0;
+  /** Bit n is set when the shader reads the texture slot n as a cube through a sampler. */
+  u32 cube_textures_ = 0;
   /** A vertex fetch reads a vertex buffer, which needs `g_VertexElements`. */
   bool reads_vertex_buffers_ = false;
   /** The addresses of the full fetches whose vertex index main holds in a local. */
