@@ -617,7 +617,7 @@ class REX_KERNEL_API PresentManagerBase : public ManagerBase {
    *                 the SDK runs the title as fast as the window shows its frames, and at one swap
    *                 for each vertical blank while the window shows none.
    */
-  void SetPresentationInterval(u32 interval) {
+  [[gnu::always_inline]] void SetPresentationInterval(u32 interval) {
     interval_.store(interval, std::memory_order_relaxed);
   }
 
@@ -671,13 +671,13 @@ class REX_KERNEL_API DeviceBase : public IInterface {
   DeviceBase();
   virtual ~DeviceBase();
 
-  virtual StateManagerBase& GetStateManager() const { return *state_; }
-  virtual DrawManagerBase& GetDrawManager() const { return *draw_; }
-  virtual TextureManagerBase& GetTextureManager() const { return *texture_; }
-  virtual BufferManagerBase& GetBufferManager() const { return *buffer_; }
-  virtual ShaderManagerBase& GetShaderManager() const { return *shader_; }
-  virtual QueryManagerBase& GetQueryManager() const { return *query_; }
-  virtual PresentManagerBase& GetPresentManager() const { return *present_; }
+  [[gnu::always_inline]] virtual StateManagerBase& GetStateManager() const { return *state_; }
+  [[gnu::always_inline]] virtual DrawManagerBase& GetDrawManager() const { return *draw_; }
+  [[gnu::always_inline]] virtual TextureManagerBase& GetTextureManager() const { return *texture_; }
+  [[gnu::always_inline]] virtual BufferManagerBase& GetBufferManager() const { return *buffer_; }
+  [[gnu::always_inline]] virtual ShaderManagerBase& GetShaderManager() const { return *shader_; }
+  [[gnu::always_inline]] virtual QueryManagerBase& GetQueryManager() const { return *query_; }
+  [[gnu::always_inline]] virtual PresentManagerBase& GetPresentManager() const { return *present_; }
 
   virtual i32 CreateDevice(u32 adapter, u32 type, u32 window, u32 flags,
                            MappedPtr<const PresentParameters> parameters, MappedPtr<be_u32> device);
@@ -719,7 +719,9 @@ class REX_KERNEL_API DeviceBase : public IInterface {
   virtual u32 GetResourceType(u32 resource);
 
   /** Returns the address of the device structure of the title, 0 before the first call. */
-  u32 GetDeviceAddress() const { return device_address_.load(std::memory_order_relaxed); }
+  [[gnu::always_inline]] u32 GetDeviceAddress() const {
+    return device_address_.load(std::memory_order_relaxed);
+  }
   /** Called by the shims with the device argument. */
   void SetDeviceAddress(u32 address) { device_address_.store(address, std::memory_order_relaxed); }
 
@@ -742,7 +744,7 @@ class REX_KERNEL_API DeviceBase : public IInterface {
 
   /** Returns the generated shaders of the project, null without a [shaders] section. */
   const xenos::ShaderCache* GetShaderCache() const { return shader_cache_; }
-  GuestMemory& GetMemory() const {
+  [[gnu::always_inline]] GuestMemory& GetMemory() const {
     REX_ASSERT(memory_ != nullptr,
                "GetMemory of the XD3D device was called while no title is loaded");
     return *memory_;
@@ -751,10 +753,14 @@ class REX_KERNEL_API DeviceBase : public IInterface {
   const VideoMode& GetVideoMode() const { return video_mode_; }
 
   /** True when the project lists the address of the function. */
-  bool HasOriginal(FunctionID function) const { return originals_[function.index] != nullptr; }
+  [[gnu::always_inline]] bool HasOriginal(FunctionID function) const {
+    return originals_[function.index] != nullptr;
+  }
 
   /** True when the project states that the title does not contain the function. */
-  bool IsMissingFromTitle(FunctionID function) const { return missing_from_title_[function.index]; }
+  [[gnu::always_inline]] bool IsMissingFromTitle(FunctionID function) const {
+    return missing_from_title_[function.index];
+  }
 
   /**
    * Runs the function of the title. The first argument is the device address for a function that
