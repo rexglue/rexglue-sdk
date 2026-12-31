@@ -20,6 +20,7 @@
 #include <rex/utility.h>
 #include <rex/ppc/recompiled_code.h>
 #include <rex/kernel/guest_memory.h>
+#include <rex/kernel/heap.h>
 #include <rex/memory/mapped_ptr.h>
 #include <rex/kernel/types/content.h>
 #include <rex/types.h>
@@ -222,7 +223,7 @@ class TitleRuntime final : public rex::NonCopyable {
   [[nodiscard]] REX_KERNEL_API rex::ScopeGuard OnTitleStopped(
       rex::MoveOnlyFunction<void()> callback);
 
-  REX_KERNEL_API GuestMemory& GetGuestMemory() const;
+  GuestMemory& GetGuestMemory() const { return *guest_memory_; }
 
   REX_KERNEL_API kernel::IModuleRegistry& GetModuleRegistry();
 
@@ -287,8 +288,10 @@ class TitleRuntime final : public rex::NonCopyable {
   REX_KERNEL_API KernelSettings& GetKernelSettings() const;
 
   friend TitleState& StateOf(const TitleRuntime& runtime);
+  friend class kernel::TitleState;
 
  private:
+  GuestMemory* guest_memory_ = nullptr;
   std::unique_ptr<kernel::TitleState> state_;
 };
 
@@ -299,7 +302,7 @@ class TitleRuntime final : public rex::NonCopyable {
  * OnTitleLaunch, and one that IModuleManager::Unload unloads then gets OnTitleUnload, both on the
  * UI thread while guest threads run. Derive TitleEvents to override only the events a module uses.
  */
-REX_DECLARE_INTERFACE(ITitleEvents, 2)
+REX_DECLARE_INTERFACE(ITitleEvents, 3)
 /**
  * Runs in TitleRuntime::Launch after the systems attach and before the main thread starts, or in
  * IModuleManager::Load while a title runs. Guest memory is mapped and REX_RUNTIME() returns the
@@ -342,7 +345,9 @@ class TitleEvents : public ITitleEvents {
  * Valid only until the title stopped callback of Shutdown returns. The call does not keep the
  * runtime alive. Unlike GetCurrentRuntime(), it needs no title or worker thread and never aborts.
  */
-[[nodiscard]] REX_KERNEL_API TitleRuntime* GetProcessRuntime();
+[[nodiscard]] inline TitleRuntime* GetProcessRuntime() {
+  return detail::GetKeptRuntimeSlots().runtime.load(std::memory_order_acquire);
+}
 
 #define REX_RUNTIME() ::rex::kernel::GetProcessRuntime()
 

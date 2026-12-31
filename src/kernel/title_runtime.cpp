@@ -121,10 +121,6 @@ rex::ScopeGuard TitleRuntime::OnTitleStopped(rex::MoveOnlyFunction<void()> callb
   return state_->OnTitleStopped(std::move(callback));
 }
 
-GuestMemory& TitleRuntime::GetGuestMemory() const {
-  return state_->GetGuestMemory();
-}
-
 kernel::IModuleRegistry& TitleRuntime::GetModuleRegistry() {
   return state_->GetModuleRegistry();
 }
@@ -204,10 +200,6 @@ RuntimeSettings& TitleRuntime::GetRuntimeSettings() {
 
 KernelSettings& TitleRuntime::GetKernelSettings() const {
   return StateOf(*this).GetKernelSettings();
-}
-
-TitleRuntime* GetProcessRuntime() {
-  return kernel::TitleState::GetActive();
 }
 
 }  // namespace rex::kernel

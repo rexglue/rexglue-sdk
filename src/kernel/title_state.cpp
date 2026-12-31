@@ -86,8 +86,6 @@ rex::kernel::XLanguage ResolveUserLanguage(u32 value, rex::ui::IUISystem* ui) {
   return language;
 }
 
-std::atomic<TitleRuntime*> g_active{nullptr};
-
 /** The title the kernel module serves, from before XAM attaches to after its subsystems end. */
 std::atomic<TitleState*> g_serving{nullptr};
 std::atomic<ui::IUISystemImpl*> g_ui_control{nullptr};
@@ -159,7 +157,7 @@ void TitleState::EndServing() {
 }
 
 TitleRuntime* TitleState::GetActive() {
-  return g_active.load(std::memory_order_acquire);
+  return detail::g_runtime_slots.runtime.load(std::memory_order_acquire);
 }
 
 std::optional<std::filesystem::path> TitleState::FindMetadataPath(
@@ -226,7 +224,7 @@ Result<void> TitleState::LoadKernel() {
     return fail(X_STATUS_UNSUCCESSFUL, "memory init failed");
   }
   memory_->SetBudget(rex::kernel::GetRuntimeSettings().title_memory_mb.Get());
-  guest_memory_ = new GuestMemory(*memory_);
+  owner_.guest_memory_ = new GuestMemory(*memory_);
 
   function_dispatcher_ = std::make_unique<kernel::FunctionDispatcher>(memory_.get());
 
@@ -266,8 +264,8 @@ Result<void> TitleState::LoadKernel() {
   }
 
   setup_complete_ = true;
-  g_active.store(&owner_, std::memory_order_release);
-  detail::g_guest_mapping_slots.title.store(&memory_->GetMapping(), std::memory_order_release);
+  detail::g_runtime_slots.title_mapping.store(&memory_->GetMapping(), std::memory_order_release);
+  detail::g_runtime_slots.runtime.store(&owner_, std::memory_order_release);
   if (tool_mode_) {
     REXSYS_DEBUG("Runtime initialized in tool mode (no GPU)");
   }
@@ -350,7 +348,7 @@ Result<void> TitleState::AttachDevice(std::span<xd3d::DeviceBase* const> devices
     selected = device_.get();
   }
   if (auto attached = selected->AttachTitle(
-          {*guest_memory_, image_ ? &image_->GetImage() : nullptr, graphics_, video_mode_});
+          {*owner_.guest_memory_, image_ ? &image_->GetImage() : nullptr, graphics_, video_mode_});
       !attached) {
     return attached;
   }
@@ -516,8 +514,9 @@ void TitleState::Shutdown() {
   }
   rex::ScopeGuard clear_active(rex::MoveOnlyFunction<void()>([this] {
     TitleRuntime* self = &owner_;
-    if (g_active.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel)) {
-      detail::g_guest_mapping_slots.title.store(nullptr, std::memory_order_release);
+    if (detail::g_runtime_slots.runtime.compare_exchange_strong(self, nullptr,
+                                                                std::memory_order_acq_rel)) {
+      detail::g_runtime_slots.title_mapping.store(nullptr, std::memory_order_release);
     }
   }));
   if (!setup_complete_ && !memory_) {
@@ -557,8 +556,8 @@ void TitleState::Shutdown() {
     file_system_->Clear();
     file_system_.reset();
   }
-  delete guest_memory_;
-  guest_memory_ = nullptr;
+  delete owner_.guest_memory_;
+  owner_.guest_memory_ = nullptr;
   heap.Shutdown();
   fiber_count = 0;
   audio_submit_logs = 0;
