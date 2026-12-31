@@ -43,7 +43,6 @@
 #include "gpu/xenos/screen_extent.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/readback_policy.h"
-#include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
 
@@ -75,7 +74,7 @@ enum class GammaRampType : u8 {
   kPWL,
 };
 
-class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
+class CommandProcessor : public rex::NonCopyable {
  public:
   enum class SwapPostEffect : u8 {
     kNone,

@@ -17,7 +17,6 @@
 #include "gpu/xenos/host/presenter.h"
 #include <rex/types.h>
 #include <rex/utility.h>
-#include "gpu/xenos/xenos_export.h"
 
 namespace rex {
 namespace gpu {
@@ -30,7 +29,7 @@ class Window;
  * Contexts created by the same provider can share resources under the rules of the backing
  * graphics API.
  */
-class REX_GPU_XENOS_API GraphicsProvider : public rex::NonCopyable {
+class GraphicsProvider : public rex::NonCopyable {
  public:
   enum class GPUVendorID : u16 {
     kAMD = 0x1002,

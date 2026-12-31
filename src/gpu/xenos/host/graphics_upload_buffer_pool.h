@@ -17,7 +17,6 @@
 
 #include <rex/types.h>
 #include <rex/utility.h>
-#include "gpu/xenos/xenos_export.h"
 
 namespace rex {
 namespace gpu {
@@ -27,7 +26,7 @@ namespace gpu {
  *
  * A submission index is the fence value or a value derived from it.
  */
-class REX_GPU_XENOS_API GraphicsUploadBufferPool : public rex::NonCopyable {
+class GraphicsUploadBufferPool : public rex::NonCopyable {
  public:
   /** Matches the Direct3D 12 MiniEngine sample LinearAllocator kCpuAllocatorPageSize. */
   static constexpr size_t kDefaultPageSize = 2_MiB;
@@ -42,7 +41,7 @@ class REX_GPU_XENOS_API GraphicsUploadBufferPool : public rex::NonCopyable {
   void FlushWrites();
 
  protected:
-  struct REX_GPU_XENOS_API Page {
+  struct Page {
     virtual ~Page();
     u64 last_submission_index;
     Page* next;

@@ -13,7 +13,6 @@
 
 #include <memory>
 
-#include "gpu/xenos/xenos_export.h"
 #include <rex/platform/native_window.h>
 #include "gpu/xenos/host/graphics_provider.h"
 #include "gpu/xenos/host/imgui_overlay.h"
@@ -31,7 +30,7 @@ class XenosGraphicsDriverBase;
  * Owns the presenter, overlay drawer and surface of a Xenos driver. Every method after Create
  * runs on the present thread, which is the presenter UI thread.
  */
-class REX_GPU_XENOS_API XenosPresentation final : public IPresentationHost, public IOverlayLayer {
+class XenosPresentation final : public IPresentationHost, public IOverlayLayer {
  public:
   /**
    * Builds the presenter and the drawer.

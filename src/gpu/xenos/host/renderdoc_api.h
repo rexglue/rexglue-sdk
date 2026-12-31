@@ -13,11 +13,10 @@
 
 #include <memory>
 
+#include <rex/platform.h>
 #include <rex/platform/dynlib.h>
 #include <rex/types.h>
 #include <rex/utility.h>
-
-#include "gpu/xenos/xenos_export.h"
 
 #if REX_PLATFORM_MAC
 struct RENDERDOC_API_1_0_0;
@@ -28,7 +27,7 @@ struct RENDERDOC_API_1_0_0;
 namespace rex {
 namespace gpu {
 
-class REX_GPU_XENOS_API RenderDocAPI : public rex::NonCopyable {
+class RenderDocAPI : public rex::NonCopyable {
   struct Key {};
 
  public:

@@ -38,7 +38,6 @@
 #include <rex/platform.h>
 
 #include "xenos/index_conversion.h"
-#include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
 
@@ -79,8 +78,7 @@ namespace rex::gpu {
  * are at least naturally aligned to two or four bytes, as INDEX_BASE_LO in DRAW_INDEX is word
  * aligned, which host graphics APIs also require.
  */
-class REX_GPU_XENOS_API PrimitiveProcessor : public rex::NonCopyable,
-                                             public IPhysicalWriteListener {
+class PrimitiveProcessor : public rex::NonCopyable, public IPhysicalWriteListener {
  public:
   enum ProcessedIndexBufferType : u8 {
     kNone, /**< Auto indexed on the host. */
