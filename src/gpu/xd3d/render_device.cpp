@@ -213,10 +213,6 @@ void RenderDevice::Impl::DrainDestroyQueue() {
   }
 }
 
-bool RenderDevice::Impl::IsRunning() const {
-  return !stopped.load(std::memory_order_acquire) && !host.IsLost();
-}
-
 CommandList* RenderDevice::Impl::BeginCommandList() {
   CommandList* list = frames.GetList();
   if (list != nullptr && frames.GetListNumber() != open_list_number) {
@@ -311,34 +307,6 @@ void detail::DestroyRenderDevice(std::unique_ptr<RenderDevice> device) {
   if (device != nullptr && (device->GetImpl().abandoned || device->GetImpl().host.IsLost())) {
     Abandon(device);
   }
-}
-
-RenderDevice& StateManager::GetRenderDevice() const {
-  return static_cast<RenderDevice&>(GetDevice());
-}
-
-RenderDevice& DrawManager::GetRenderDevice() const {
-  return static_cast<RenderDevice&>(GetDevice());
-}
-
-RenderDevice& TextureManager::GetRenderDevice() const {
-  return static_cast<RenderDevice&>(GetDevice());
-}
-
-RenderDevice& BufferManager::GetRenderDevice() const {
-  return static_cast<RenderDevice&>(GetDevice());
-}
-
-RenderDevice& ShaderManager::GetRenderDevice() const {
-  return static_cast<RenderDevice&>(GetDevice());
-}
-
-RenderDevice& QueryManager::GetRenderDevice() const {
-  return static_cast<RenderDevice&>(GetDevice());
-}
-
-RenderDevice& PresentManager::GetRenderDevice() const {
-  return static_cast<RenderDevice&>(GetDevice());
 }
 
 StateManager& RenderDevice::GetStateManager() const {

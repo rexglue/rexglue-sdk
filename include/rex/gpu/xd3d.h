@@ -306,7 +306,7 @@ class REX_EXPORT_TYPE_INFO TextureManager : public kernel::xd3d::TextureManagerB
   REX_GPU_XD3D_API explicit TextureManager(RenderDevice& device);
   REX_GPU_XD3D_API ~TextureManager() override;
 
-  REX_GPU_XD3D_API RenderDevice& GetRenderDevice() const;
+  RenderDevice& GetRenderDevice() const;
 
   /**
    * Returns the host texture of a texture or surface address of the title. SetTexture and the
@@ -517,7 +517,7 @@ class REX_EXPORT_TYPE_INFO BufferManager : public kernel::xd3d::BufferManagerBas
   REX_GPU_XD3D_API explicit BufferManager(RenderDevice& device);
   REX_GPU_XD3D_API ~BufferManager() override;
 
-  REX_GPU_XD3D_API RenderDevice& GetRenderDevice() const;
+  RenderDevice& GetRenderDevice() const;
 
   /**
    * Creates a host copy of physical memory that the title allocated for vertex or index data and
@@ -569,7 +569,7 @@ class REX_EXPORT_TYPE_INFO ShaderManager : public kernel::xd3d::ShaderManagerBas
   REX_GPU_XD3D_API explicit ShaderManager(RenderDevice& device);
   REX_GPU_XD3D_API ~ShaderManager() override;
 
-  REX_GPU_XD3D_API RenderDevice& GetRenderDevice() const;
+  RenderDevice& GetRenderDevice() const;
 
   /**
    * Uses other bytecode for a vertex or pixel shader of the title until the title ends. The bytes
@@ -650,7 +650,7 @@ class REX_EXPORT_TYPE_INFO StateManager : public kernel::xd3d::StateManagerBase 
   REX_GPU_XD3D_API explicit StateManager(RenderDevice& device);
   REX_GPU_XD3D_API ~StateManager() override;
 
-  REX_GPU_XD3D_API RenderDevice& GetRenderDevice() const;
+  RenderDevice& GetRenderDevice() const;
 
   /**
    * Uses a host texture in place of the texture the title set in a slot. It applies until the
@@ -765,7 +765,7 @@ class REX_EXPORT_TYPE_INFO DrawManager : public kernel::xd3d::DrawManagerBase {
   REX_GPU_XD3D_API explicit DrawManager(RenderDevice& device);
   REX_GPU_XD3D_API ~DrawManager() override;
 
-  REX_GPU_XD3D_API RenderDevice& GetRenderDevice() const;
+  RenderDevice& GetRenderDevice() const;
 
   /** Runs one full screen pass and restores the state of the title before its next draw. */
   REX_GPU_XD3D_API bool DrawFullscreenPass(const FullscreenPass& pass);
@@ -891,7 +891,7 @@ class REX_EXPORT_TYPE_INFO QueryManager : public kernel::xd3d::QueryManagerBase 
   REX_GPU_XD3D_API explicit QueryManager(RenderDevice& device);
   REX_GPU_XD3D_API ~QueryManager() override;
 
-  REX_GPU_XD3D_API RenderDevice& GetRenderDevice() const;
+  RenderDevice& GetRenderDevice() const;
 
   REX_GPU_XD3D_API std::unique_ptr<OcclusionQuery> CreateOcclusionQuery();
 
@@ -926,7 +926,7 @@ class REX_EXPORT_TYPE_INFO PresentManager : public kernel::xd3d::PresentManagerB
   REX_GPU_XD3D_API explicit PresentManager(RenderDevice& device);
   REX_GPU_XD3D_API ~PresentManager() override;
 
-  REX_GPU_XD3D_API RenderDevice& GetRenderDevice() const;
+  RenderDevice& GetRenderDevice() const;
 
   /** Returns the size of the window in pixels, 0 while there is no window. Any thread. */
   REX_GPU_XD3D_API PixelSize GetWindowSize() const;
@@ -1101,6 +1101,34 @@ class REX_EXPORT_TYPE_INFO RenderDevice : public kernel::xd3d::DeviceBase {
 
   std::unique_ptr<Impl> impl_;
 };
+
+inline RenderDevice& TextureManager::GetRenderDevice() const {
+  return static_cast<RenderDevice&>(GetDevice());
+}
+
+inline RenderDevice& BufferManager::GetRenderDevice() const {
+  return static_cast<RenderDevice&>(GetDevice());
+}
+
+inline RenderDevice& ShaderManager::GetRenderDevice() const {
+  return static_cast<RenderDevice&>(GetDevice());
+}
+
+inline RenderDevice& StateManager::GetRenderDevice() const {
+  return static_cast<RenderDevice&>(GetDevice());
+}
+
+inline RenderDevice& DrawManager::GetRenderDevice() const {
+  return static_cast<RenderDevice&>(GetDevice());
+}
+
+inline RenderDevice& QueryManager::GetRenderDevice() const {
+  return static_cast<RenderDevice&>(GetDevice());
+}
+
+inline RenderDevice& PresentManager::GetRenderDevice() const {
+  return static_cast<RenderDevice&>(GetDevice());
+}
 
 /**
  * A module that provides a device to the driver rexgpu-xd3d, so a project writes no module class.

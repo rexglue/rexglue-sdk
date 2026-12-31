@@ -581,7 +581,7 @@ struct RenderDevice::Impl {
   void QueueDestroy(u32 address);   // any thread
   void CancelDestroy(u32 address);  // any thread
   void DrainDestroyQueue();
-  bool IsRunning() const;
+  bool IsRunning() const { return !stopped.load(std::memory_order_acquire) && !host.IsLost(); }
   bool IsAttached() const { return !stopped.load(std::memory_order_acquire); }
   CommandList* GetCommandList() {
     CommandList* const list = frames.GetOpenList();
