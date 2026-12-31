@@ -144,7 +144,7 @@ class REX_KERNEL_API GuestMemory {
    * Returns an address view usable from any thread until TitleRuntime::Unload. Defined in
    * memory_view.h.
    */
-  [[nodiscard]] inline kernel::MemoryView GetView() const;
+  [[nodiscard]] [[gnu::always_inline]] inline kernel::MemoryView GetView() const;
 
   /**
    * Translates a host pointer inside guest memory to its guest address.
