@@ -51,9 +51,9 @@ REX_TEST_CASE("An XMA decoder serves the APU block until it is destroyed", "[ker
   auto decoder = std::make_unique<rex::kernel::XMADecoder>(
       StateOf(fixture.GetRuntime()).GetFunctionDispatcher());
   REQUIRE(decoder->Setup() == rex::kernel::X_STATUS_SUCCESS);
-  CHECK(rex::ppc::detail::mmio_slots[1].context == decoder.get());
+  CHECK(rex::ppc::detail::kMMIOSlots[1].context == decoder.get());
   decoder.reset();
-  CHECK(rex::ppc::detail::mmio_slots[1].context == nullptr);
+  CHECK(rex::ppc::detail::kMMIOSlots[1].context == nullptr);
 }
 
 namespace {
