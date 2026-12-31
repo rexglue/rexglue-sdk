@@ -51,8 +51,6 @@
 #include <wrl/client.h>
 #endif  // REX_PLATFORM_WIN32
 
-#include "gpu/xenos/xenos_export.h"
-
 namespace rex {
 namespace gpu {
 
@@ -68,7 +66,7 @@ class XenosGraphicsDriverBase;
  * Only the UI thread manages the painting connection to the Surface. The refreshing thread may
  * mark the connection outdated and request painting, but must never reconnect itself.
  */
-class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+class Presenter : public gpu::IPresenter {
  public:
   /**
    * Called on host GPU loss.

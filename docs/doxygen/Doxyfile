@@ -41,7 +41,6 @@ PREDEFINED             = __attribute__(x)= \
                          _M_AMD64=1 \
                          REX_API= \
                          REX_KERNEL_API= \
-                         REX_GPU_XENOS_API= \
                          REX_IMGUI_API= \
                          REX_EXPORT= \
                          REX_IMPORT= \

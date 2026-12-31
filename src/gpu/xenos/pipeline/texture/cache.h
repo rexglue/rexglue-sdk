@@ -36,7 +36,6 @@
 #include <rex/logging/log_category.h>
 #include <rex/platform/lock_order.h>
 #include <rex/types.h>
-#include "gpu/xenos/xenos_export.h"
 #include "xenos/shader/translator.h"
 
 namespace rex::gpu {
@@ -51,7 +50,7 @@ namespace rex::gpu {
  * constant or a fetch of a used shader has the base map mip filter. With a mip address and a base
  * address of 0 or equal to the mip address it is mipmapped with min/max LOD clamped to at least 1.
  */
-class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
+class TextureCache : public rex::NonCopyable {
  public:
   /**
    * The half pixel offset fill in the resolve shaders covers up to three pixels. The bit counts
@@ -368,7 +367,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   static_assert(std::is_trivially_copyable_v<TextureKey> &&
                 std::has_unique_object_representations_v<TextureKey>);
 
-  class REX_GPU_XENOS_API Texture : public rex::NonCopyable {
+  class Texture : public rex::NonCopyable {
    public:
     virtual ~Texture();
 

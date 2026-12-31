@@ -290,7 +290,6 @@ add_dependencies(
 if (TARGET rexgpu-xenos-d3d12)
   add_dependencies(unit_tests rexgpu-xenos-d3d12)
 endif ()
-target_compile_definitions(unit_tests PRIVATE REX_GPU_XENOS_STATIC)
 
 add_dependencies(
   unit_tests

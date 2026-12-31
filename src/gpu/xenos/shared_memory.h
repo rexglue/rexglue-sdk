@@ -23,7 +23,6 @@
 #include <rex/guest.h>
 #include <rex/types.h>
 #include <rex/utility.h>
-#include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
 
@@ -31,7 +30,7 @@ namespace rex::gpu {
  * Manages memory for unconverted textures, resolve targets, vertex and index buffers that shaders
  * access by guest physical address, tracked per system page.
  */
-class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysicalWriteListener {
+class SharedMemory : public rex::NonCopyable, public IPhysicalWriteListener {
  public:
   static constexpr u32 kBufferSizeLog2 = 29;
   static constexpr u32 kBufferSize = 1 << kBufferSizeLog2;

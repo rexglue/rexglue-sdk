@@ -35,7 +35,6 @@
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/host/xenos_presentation.h"
 #include "gpu/xenos/xenos_settings.h"
-#include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
 
@@ -48,8 +47,7 @@ class GraphicsSettings;
  *
  * AttachTitle starts the command processor and DetachTitle stops it.
  */
-class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
-                                                  public XenosSettings {
+class XenosGraphicsDriverBase : public IXenosGraphicsDriver, public XenosSettings {
  public:
   ~XenosGraphicsDriverBase() override;
 

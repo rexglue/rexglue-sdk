@@ -17,7 +17,6 @@
 
 #include <rex/types.h>
 #include "gpu/xenos/host/overlay.h"
-#include "gpu/xenos/xenos_export.h"
 
 struct ImDrawData;
 struct ImTextureData;
@@ -28,7 +27,7 @@ namespace rex::gpu {
  * Serves the texture requests of ImGui and draws its lists. Every method runs on the thread that
  * paints.
  */
-class REX_GPU_XENOS_API ImGuiOverlay {
+class ImGuiOverlay {
  public:
   /**
    * @param drawer The drawer that creates the textures and draws the lists. It must outlive the

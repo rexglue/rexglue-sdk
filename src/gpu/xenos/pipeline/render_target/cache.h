@@ -34,13 +34,12 @@
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
 #include <rex/types.h>
-#include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
 
 class SharedMemory;
 
-class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
+class RenderTargetCache : public rex::NonCopyable {
  public:
   /** Output merger emulation path. */
   enum class Path : u8 {
@@ -276,7 +275,7 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
    * Range of EDRAM 80x16 sample tiles whose contents move between host render targets. A transfer
    * writes the depth or color part, the stencil of a depth render target, or both.
    */
-  struct REX_GPU_XENOS_API Transfer {
+  struct Transfer {
     u32 start_tiles;
     u32 end_tiles;
     RenderTarget* source;
