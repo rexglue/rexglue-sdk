@@ -102,14 +102,14 @@ REX_DECLARE_MODULE(rex::gpu::xd3d::DeviceModule<MyDevice>)
 Compile the file as a module of the program, and link the library of the renderer:
 
 ```cmake
-rexglue_add_module(mygame-render-device
+rexglue_add_module(mygame-xd3d
   COMPILED_IN src/render_device.cpp
   REQUIRES_MODULES rex::gpu-xd3d
 )
-target_link_libraries(mygame-render-device PRIVATE rex::gpu-xd3d)
+target_link_libraries(mygame-xd3d PRIVATE rex::gpu-xd3d)
 ```
 
-Then add `mygame-render-device` to `REQUIRED_MODULES` in the module list.
+Then add `mygame-xd3d` to `REQUIRED_MODULES` in the module list.
 
 An override can call the function of its base class to keep the original behavior and add to it. The header `rex/gpu/xd3d.h` documents all functions.
 
