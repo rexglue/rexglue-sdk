@@ -182,6 +182,8 @@ constexpr u32 kExponentBiasMask = ((1u << kExponentBiasBits) - 1) << kExponentBi
 constexpr u32 kEndianShift = 6;
 constexpr u32 kTiledShift = 8;
 constexpr u32 kSwizzleMask = 0xFFF;
+// The bits of a title format that GetSwizzle reads.
+constexpr u32 kSwizzleFields = kFormatMask | (kSwizzleMask << kSwizzleShift);
 constexpr u32 kViewFields =
     (0xFFu << kSignShift) | (1u << kNumFormatShift) | (kSwizzleMask << kSwizzleShift);
 
@@ -1863,6 +1865,9 @@ HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture,
     return &texture;
   }
   const u32 sampled_format = title_format.value_or(texture.title_format);
+  const bool has_equal_swizzle_fields =
+      ((source->title_format ^ sampled_format) & kSwizzleFields) == 0 &&
+      (sampled_format & kSwizzleFields) != 0 && source->bgra == texture.bgra;
   const auto get_swizzle = [](const HostTexture& used, u32 format) {
     const nri::ComponentMapping mapping = GetSwizzle(format, used.info.format, used.bgra);
     return std::array{mapping.r, mapping.g, mapping.b, mapping.a};
@@ -1881,7 +1886,8 @@ HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture,
       texture.resolve_exponent_scale == 1.0f && !texture.resolve_swaps_red_blue &&
       !ClampsResolvedColor(*source, texture) &&
       texture.linear_content == HasLinearValues(*source) &&
-      get_swizzle(*source, source->title_format) == get_swizzle(texture, sampled_format);
+      (has_equal_swizzle_fields ||
+       get_swizzle(*source, source->title_format) == get_swizzle(texture, sampled_format));
   if (same) {
     return source;
   }
