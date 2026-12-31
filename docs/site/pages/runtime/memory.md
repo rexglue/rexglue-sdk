@@ -86,7 +86,7 @@ void ShowFrameCount() {
 }
 ```
 
-`TryGetHost` returns null when no game is loaded or the game cannot read the address. In code that runs only during a game, such as a hook, you can use `*kFrameCount` without this check. For a number, `kFrameCount.TryLoad(0)` returns the value, or 0 when it cannot be read. `kFrameCount.TryStore(1)` writes the value and returns false when it cannot be written. The address can be a [named address](../codegen/variants.md#named-addresses) of the project manifest.
+`TryGetHost` returns null when no game is loaded or the game cannot read the address. It can return a pointer while a game loads or unloads. To check that a game is loaded, use `REX_GUEST_MEMORY()`. In code that runs only during a game, such as a hook, you can use `*kFrameCount` without this check. For a number, `kFrameCount.TryLoad(0)` returns the value, or 0 when it cannot be read. `kFrameCount.TryStore(1)` writes the value and returns false when it cannot be written. The address can be a [named address](../codegen/variants.md#named-addresses) of the project manifest.
 
 ## Byte Order
 

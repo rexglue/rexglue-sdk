@@ -95,6 +95,40 @@ T TryTranslateGuest(const GuestMapping& mapping, u32 address, u32 required) {
   return rex::memory::GuestToHostPointer<T>(mapping.membase, address);
 }
 
+/** The mapping of the guest address space, as the two groups of host accessors see it. */
+struct GuestMappingSlots {
+  /** Set from Initialize of the guest address space to its destructor. */
+  std::atomic<const GuestMapping*> process;
+  /** Set while GetProcessRuntime returns a runtime. */
+  std::atomic<const GuestMapping*> title;
+};
+
+/** Returns the slots, which exist for the life of the process. Cold. */
+REX_KERNEL_API const GuestMappingSlots& GetGuestMappingSlots();
+
+/** The slots as GetGuestMappingSlots returns them, one copy for each binary. */
+inline constinit std::atomic<const GuestMappingSlots*> kept_guest_mapping_slots{nullptr};
+
+/** Returns the slots without a call after the first one in a binary. */
+inline const GuestMappingSlots& GetKeptGuestMappingSlots() {
+  const GuestMappingSlots* slots = kept_guest_mapping_slots.load(std::memory_order_relaxed);
+  if (slots == nullptr) [[unlikely]] {
+    slots = &GetGuestMappingSlots();
+    kept_guest_mapping_slots.store(slots, std::memory_order_relaxed);
+  }
+  return *slots;
+}
+
+/** Returns the mapping of the guest address space, null when none exists. */
+inline const GuestMapping* GetGuestMapping() {
+  return GetKeptGuestMappingSlots().process.load(std::memory_order_acquire);
+}
+
+/** Returns the mapping of the guest address space of the process runtime, null without one. */
+inline const GuestMapping* GetTitleGuestMapping() {
+  return GetKeptGuestMappingSlots().title.load(std::memory_order_acquire);
+}
+
 }  // namespace rex::kernel::detail
 
 namespace rex::kernel {
