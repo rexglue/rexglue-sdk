@@ -34,6 +34,7 @@
 #endif
 
 #include "gpu/xd3d/command_list.h"
+#include "gpu/xd3d/format.h"
 #if REX_PLATFORM_MAC
 #include "gpu/vulkan_moltenvk.h"
 #endif
@@ -778,6 +779,11 @@ NRIPtr<nri::Texture> HostDevice::CreateTexture(const nri::TextureDesc& desc,
   const bool color = (desc.usage & nri::TextureUsageBits::COLOR_ATTACHMENT) != 0;
   if (depth) {
     cleared.optimizedClearValue.depthStencil = {1.0f, 0};
+  }
+  // NRI creates a typeless texture for any other usage. The drivers of AMD compress most color
+  // formats only in a typed texture, whose views all have its format.
+  if (!IsVulkan() && color && HasOneViewFormat(desc.format)) {
+    cleared.usage |= nri::TextureUsageBits::SHADING_RATE_ATTACHMENT;
   }
   return CreateObject<nri::Texture>(*this, "texture", name, [&](nri::Texture*& texture) {
     // A suballocated attachment needs a discard or a clear before its first use.
