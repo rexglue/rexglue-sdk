@@ -171,7 +171,7 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
                           : region_size_ptr.GetValue();
   // The size is in pages, while a region placed without a base starts on a 64 KB boundary whatever
   // its page size.
-  adjusted_size = rex::RoundUpNonZero(adjusted_size, page_size);
+  adjusted_size = rex::RoundUpNonZero((*base_addr_ptr % page_size) + adjusted_size, page_size);
 
   if (alloc_type & kXMemReset) {
     *base_addr_ptr = adjusted_base;
