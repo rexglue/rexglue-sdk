@@ -38,6 +38,40 @@ namespace rex::kernel {
 const u32 XMAContext::kBitsPerPacketHeader;
 const u32 XMAContext::kOutputMaxSizeBytes;
 
+namespace {
+
+void MergeDecodedFields(const XMA_CONTEXT_DATA& data, const XMA_CONTEXT_DATA& initial_data,
+                        XMA_CONTEXT_DATA* fresh) {
+  // A loop count or a read offset the title wrote during the decode wins.
+  if (data.loop_count != initial_data.loop_count && fresh->loop_count == initial_data.loop_count) {
+    fresh->loop_count = data.loop_count;
+  }
+  if (data.input_buffer_0_valid != initial_data.input_buffer_0_valid) {
+    fresh->input_buffer_0_valid = data.input_buffer_0_valid;
+  }
+  if (data.input_buffer_1_valid != initial_data.input_buffer_1_valid) {
+    fresh->input_buffer_1_valid = data.input_buffer_1_valid;
+  }
+  if (data.output_buffer_write_offset != initial_data.output_buffer_write_offset) {
+    fresh->output_buffer_write_offset = data.output_buffer_write_offset;
+  }
+  if (data.output_buffer_valid != initial_data.output_buffer_valid) {
+    fresh->output_buffer_valid = data.output_buffer_valid;
+  }
+  if (data.input_buffer_read_offset != initial_data.input_buffer_read_offset &&
+      fresh->input_buffer_read_offset == initial_data.input_buffer_read_offset) {
+    fresh->input_buffer_read_offset = data.input_buffer_read_offset;
+  }
+  if (data.error_status != initial_data.error_status) {
+    fresh->error_status = data.error_status;
+  }
+  if (data.current_buffer != initial_data.current_buffer) {
+    fresh->current_buffer = data.current_buffer;
+  }
+}
+
+}  // namespace
+
 XMAContext::XMAContext()
     : work_completion_event_(rex::platform::Event::CreateAutoResetEvent(false)) {}
 
@@ -387,26 +421,12 @@ PacketFrame XMAContext::GetPacketInfo(u8* packet, u32 frame_offset) {
 
 void XMAContext::StoreContextMerged(const XMA_CONTEXT_DATA& data,
                                     const XMA_CONTEXT_DATA& initial_data, u8* context_ptr) {
-  XMA_CONTEXT_DATA fresh(context_ptr);
-
-  fresh.loop_count = data.loop_count;
-  fresh.output_buffer_write_offset = data.output_buffer_write_offset;
-  if (initial_data.input_buffer_0_valid && !data.input_buffer_0_valid) {
-    fresh.input_buffer_0_valid = 0;
+  // Dword 1 precedes dword 0, so a full output ring never reads as empty.
+  for (size_t index : {size_t{4}, size_t{2}, size_t{1}, size_t{0}}) {
+    ChangeXMAContextDword(context_ptr, index, [&](XMA_CONTEXT_DATA& fresh) {
+      MergeDecodedFields(data, initial_data, &fresh);
+    });
   }
-  if (initial_data.input_buffer_1_valid && !data.input_buffer_1_valid) {
-    fresh.input_buffer_1_valid = 0;
-  }
-
-  if (initial_data.output_buffer_valid && !data.output_buffer_valid) {
-    fresh.output_buffer_valid = 0;
-  }
-
-  fresh.input_buffer_read_offset = data.input_buffer_read_offset;
-  fresh.error_status = data.error_status;
-  fresh.current_buffer = data.current_buffer;
-
-  fresh.Store(context_ptr);
 }
 
 u8 XMAContext::Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data) {

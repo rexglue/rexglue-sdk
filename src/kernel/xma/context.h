@@ -13,6 +13,7 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <mutex>
 
 #include <rex/kernel/heap.h>
@@ -150,6 +151,32 @@ struct XMA_CONTEXT_DATA {
   }
 };
 REX_STATIC_ASSERT_SIZE(XMA_CONTEXT_DATA, 64);
+
+/**
+ * Changes one dword of a context in guest memory with a compare and exchange, so that a write to
+ * other bits of it stays.
+ *
+ * @param context_ptr The context in guest memory.
+ * @param index The dword to change.
+ * @param change Sets fields of the dword. It runs again when the dword changed meanwhile, and what
+ * it does to other dwords is dropped.
+ */
+template <typename Change>
+void ChangeXMAContextDword(void* context_ptr, size_t index, Change&& change) {
+  using Words = std::array<u32, sizeof(XMA_CONTEXT_DATA) / sizeof(u32)>;
+  be_u32& guest = static_cast<be_u32*>(context_ptr)[index];
+  u32 stored = guest.Load(std::memory_order_acquire);
+  while (true) {
+    Words words{};
+    words[index] = stored;
+    auto fields = std::bit_cast<XMA_CONTEXT_DATA>(words);
+    change(fields);
+    const u32 changed = std::bit_cast<Words>(fields)[index];
+    if (changed == stored || guest.CompareExchange(stored, changed, std::memory_order_acq_rel)) {
+      return;
+    }
+  }
+}
 
 struct PacketFrame {
   u8 frame_count = 0;
