@@ -246,10 +246,10 @@ struct FileObject : IOpenedFile {
    * Writes the next directory entry that matches a pattern.
    *
    * @param out_info Receives the entry.
-   * @param file_name The pattern, empty to continue the current listing.
+   * @param file_name The pattern, empty for every entry. Calls after the first one ignore it.
    * @return X_STATUS_SUCCESS; X_STATUS_NO_SUCH_FILE when this call started the listing and nothing
    *         matches; X_STATUS_NO_MORE_FILES when a started listing has no entry left;
-   *         X_STATUS_BUFFER_OVERFLOW when the name does not fit.
+   *         X_STATUS_BUFFER_OVERFLOW when the name is cut to fit.
    */
   REX_KERNEL_API X_STATUS QueryDirectory(TitleRuntime& runtime,
                                          X_FILE_DIRECTORY_INFORMATION* out_info, size_t length,
