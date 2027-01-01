@@ -784,6 +784,10 @@ REX_TEST_CASE("files: an overlapped XamContentCreate mounts the root name passed
             rex::kernel::X_ERROR_SUCCESS);
     CHECK(c.Load32(disposition) == 0xCDCDCDCD);
 
+    const u32 png = c.Alloc(15617);
+    CHECK(c.XAM("XamContentSetThumbnail", {0, data, png, 15617, 0}) ==
+          rex::kernel::X_ERROR_INVALID_PARAMETER);
+
     const u32 handle_ptr = c.Alloc(4);
     const u32 status_block = c.Alloc(8);
     REQUIRE(

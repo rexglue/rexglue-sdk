@@ -400,6 +400,11 @@ u32 XamContentGetThumbnail_entry([[maybe_unused]] u32 user_index, MappedVoid con
 u32 XamContentSetThumbnail_entry([[maybe_unused]] u32 user_index, MappedVoid content_data_ptr,
                                  MappedVoid buffer_ptr, u32 buffer_size,
                                  MappedVoid overlapped_ptr) {
+  constexpr u32 kMaxThumbnailSize = 15616;
+  if (buffer_size > kMaxThumbnailSize) {
+    return kernel::X_ERROR_INVALID_PARAMETER;
+  }
+
   u64 xuid = CurrentXAM().GetUserProfile().GetXUID();
   kernel::XCONTENT_AGGREGATE_DATA content_data = *content_data_ptr.As<kernel::XCONTENT_DATA*>();
 
