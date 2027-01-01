@@ -21,6 +21,7 @@
 #include <rex/filesystem/file_stat.h>
 #include <rex/filesystem/file_open.h>
 #include <rex/filesystem/file.h>
+#include <rex/filesystem/directory.h>
 #include <rex/filesystem/file_system.h>
 #include <rex/filesystem/stfs.h>
 #include <rex/string/path.h>
@@ -592,6 +593,54 @@ u32 NtQueryFullAttributesFile_entry(GuestPtrT<X_OBJECT_ATTRIBUTES> object_attrs,
   return status;
 }
 
+u32 NtDeleteFile_entry(GuestPtrT<X_OBJECT_ATTRIBUTES> object_attrs) {
+  constexpr X_STATUS kDirectoryNotEmpty = 0xC0000101;
+  if (!object_attrs) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  auto object_name = kernel::GetCurrentState().GetAddressSpace()->TranslateVirtual<X_ANSI_STRING*>(
+      object_attrs->name_ptr);
+  auto target_path = StripDosDevicePrefix(
+      kernel::TranslateAnsiPath(kernel::GetCurrentState().GetAddressSpace(), object_name));
+  REXKRNL_TRACE("NtDeleteFile path={}", target_path);
+
+  if (!IsValidPath(target_path, PathUse::kExisting)) {
+    return X_STATUS_OBJECT_NAME_INVALID;
+  }
+
+  Pinned<FileObject> root_file;
+  if (object_attrs->root_directory != 0xFFFFFFFD && object_attrs->root_directory != 0) {
+    root_file =
+        kernel::GetCurrentRuntime().GetObjectTable().Get<FileObject>(object_attrs->root_directory);
+    if (!root_file) {
+      return X_STATUS_INVALID_HANDLE;
+    }
+  }
+
+  auto* file_system = kernel::GetCurrentState().GetFileSystem();
+  filesystem::OpenOptions options;
+  options.access = filesystem::Access::kNone;
+  auto opened = root_file ? file_system->OpenRelative(*root_file->file, target_path, options)
+                          : file_system->Open(target_path, options);
+  if (!opened) {
+    return ToXStatus(opened.error());
+  }
+  const filesystem::FileInfo info = opened->file->GetInfo();
+  if (HasFlags(info.attributes, filesystem::FileAttributes::kDirectory)) {
+    auto listing = opened->file->List({});
+    if (!listing) {
+      return ToXStatus(listing.error());
+    }
+    if ((*listing)->Next()) {
+      return kDirectoryNotEmpty;
+    }
+  }
+  opened->file.reset();
+
+  auto removed = file_system->Remove(info.absolute_path);
+  return removed ? X_STATUS_SUCCESS : ToXStatus(removed.error());
+}
+
 u32 NtQueryDirectoryFile_entry(u32 file_handle, u32 event_handle, u32 apc_routine,
                                MappedVoid apc_context, GuestPtrT<X_IO_STATUS_BLOCK> io_status_block,
                                GuestPtrT<X_FILE_DIRECTORY_INFORMATION> file_info_ptr, u32 length,
@@ -1159,6 +1208,7 @@ REX_EXPORT(__imp__NtOpenFile, rex::kernel::xboxkrnl::NtOpenFile_entry)
 REX_EXPORT(__imp__NtReadFile, rex::kernel::xboxkrnl::NtReadFile_entry)
 REX_EXPORT(__imp__NtReadFileScatter, rex::kernel::xboxkrnl::NtReadFileScatter_entry)
 REX_EXPORT(__imp__NtWriteFile, rex::kernel::xboxkrnl::NtWriteFile_entry)
+REX_EXPORT(__imp__NtDeleteFile, rex::kernel::xboxkrnl::NtDeleteFile_entry)
 REX_EXPORT(__imp__NtCreateIoCompletion, rex::kernel::xboxkrnl::NtCreateIoCompletion_entry)
 REX_EXPORT(__imp__NtSetIoCompletion, rex::kernel::xboxkrnl::NtSetIoCompletion_entry)
 REX_EXPORT(__imp__NtRemoveIoCompletion, rex::kernel::xboxkrnl::NtRemoveIoCompletion_entry)
@@ -1202,7 +1252,6 @@ REX_EXPORT_STUB(__imp__IoStartNextPacket);
 REX_EXPORT_STUB(__imp__IoStartNextPacketByKey);
 REX_EXPORT_STUB(__imp__IoStartPacket);
 REX_EXPORT_STUB(__imp__IoSynchronousFsdRequest);
-REX_EXPORT_STUB(__imp__NtDeleteFile);
 REX_EXPORT_STUB(__imp__NtSetSystemTime);
 REX_EXPORT_STUB(__imp__NtWriteFileGather);
 REX_EXPORT_STUB(__imp__IoAcquireCancelSpinLock);

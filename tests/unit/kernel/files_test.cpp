@@ -2496,3 +2496,26 @@ REX_TEST_CASE("files: ReadFile and WriteFile report the count, the block, the ev
     CHECK(c.Kernel("NtClose", {read_only}) == 0);
   });
 }
+
+REX_TEST_CASE("files: NtDeleteFile removes a file and an empty directory", "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) {
+    WriteScratch(root, "r.bin", 4);
+    std::filesystem::create_directories(root / "scratch" / "full");
+    std::filesystem::create_directories(root / "scratch" / "empty");
+    std::ofstream(root / "scratch" / "full" / "kept.bin") << "kept";
+  });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    const auto remove = [&](const char* path) {
+      return c.Kernel("NtDeleteFile", {c.AllocAttributes(path)});
+    };
+    CHECK(remove("scratch:\\r.bin") == 0);
+    CHECK(remove("scratch:\\empty") == 0);
+    CHECK(remove("scratch:\\full") == 0xC0000101);
+    CHECK(remove("scratch:\\absent") == rex::kernel::X_STATUS_OBJECT_NAME_NOT_FOUND);
+  });
+  const std::filesystem::path scratch = fixture.GetRoot() / "scratch";
+  CHECK_FALSE(std::filesystem::exists(scratch / "r.bin"));
+  CHECK_FALSE(std::filesystem::exists(scratch / "empty"));
+  CHECK(std::filesystem::file_size(scratch / "full" / "kept.bin") == 4);
+}

@@ -63,7 +63,7 @@ When `NtReadFile`, `NtReadFileScatter` or `NtWriteFile` returns an error, it doe
 
 ### Path Rules
 
-The following rules apply when a game opens, queries, lists or renames a file:
+The following rules apply when a game opens, queries, lists, renames or deletes a file:
 
 - A path can start with `\??\`. The SDK removes this prefix. The new name in a rename cannot have it.
 - A path cannot contain control characters, characters outside ASCII or any of `" + , < > |`.
