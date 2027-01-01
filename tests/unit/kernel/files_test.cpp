@@ -399,6 +399,8 @@ REX_TEST_CASE("files: a directory query with no match is no such file only when 
   KernelFixture fixture([](const std::filesystem::path& root) {
     WriteScratch(root, "q.bin", 4);
     std::filesystem::create_directories(root / "scratch" / "empty");
+    std::filesystem::create_directories(root / "scratch" / "long");
+    std::ofstream(root / "scratch" / "long" / "abcdefghij.bin");
   });
   MountScratch(fixture);
   fixture.RunOnGuestThread([](Caller& c) {
@@ -436,6 +438,24 @@ REX_TEST_CASE("files: a directory query with no match is no such file only when 
     CHECK(query(full, 0) == rex::kernel::X_STATUS_NO_MORE_FILES);
     CHECK(query(full, 1) == 0);
     CHECK(c.Kernel("NtClose", {full}) == 0);
+
+    const u32 long_named = open_directory("scratch:\\long");
+    if (long_named == 0) {
+      return;
+    }
+    const u32 event = NewEvent(c);
+    c.Store32(info + 0x48, 0xCDCDCDCD);
+    CHECK(c.Kernel("NtQueryDirectoryFile", {long_named, event, 0, 0, status_block, info, 0x4A, 0,
+                                            0}) == rex::kernel::X_STATUS_BUFFER_OVERFLOW);
+    CHECK(c.Load32(status_block) == rex::kernel::X_STATUS_BUFFER_OVERFLOW);
+    CHECK(c.Load32(info + 0x3C) == 14);
+    CHECK(c.Load32(info + 0x40) == 0x61626364);
+    CHECK(c.Load32(info + 0x44) == 0x65666768);
+    CHECK(c.Load32(info + 0x48) == 0xCDCDCDCD);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {event, 1, 0, c.AllocQuad(0)}) == 0);
+    CHECK(query(long_named, 0) == rex::kernel::X_STATUS_NO_MORE_FILES);
+    CHECK(c.Kernel("NtClose", {event}) == 0);
+    CHECK(c.Kernel("NtClose", {long_named}) == 0);
   });
 }
 

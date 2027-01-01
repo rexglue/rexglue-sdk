@@ -25,6 +25,7 @@
 #include <rex/platform/sync.h>
 #include <rex/utility.h>
 
+#include <cstddef>
 #include <span>
 #include <string>
 #include <utility>
@@ -207,13 +208,6 @@ X_STATUS FileObject::QueryDirectory(TitleRuntime&, X_FILE_DIRECTORY_INFORMATION*
     }
   }
 
-  auto end = reinterpret_cast<u8*>(out_info) + length;
-  const std::string& entry_name = entry->name;
-  if (reinterpret_cast<u8*>(&out_info->file_name[0]) + entry_name.size() > end) {
-    REX_ASSERT_ALWAYS("Buffer overflow?");
-    return X_STATUS_BUFFER_OVERFLOW;
-  }
-
   out_info->next_entry_offset = 0;
   out_info->file_index = static_cast<u32>(find->GetPosition());
   out_info->creation_time = entry->create_time;
@@ -223,10 +217,14 @@ X_STATUS FileObject::QueryDirectory(TitleRuntime&, X_FILE_DIRECTORY_INFORMATION*
   out_info->end_of_file = entry->size;
   out_info->allocation_size = entry->allocation_size;
   out_info->attributes = std::to_underlying(entry->attributes);
+  const std::string& entry_name = entry->name;
   out_info->file_name_length = static_cast<u32>(entry_name.size());
-  std::memcpy(out_info->file_name, entry_name.data(), entry_name.size());
+  const size_t name_room = length - offsetof(X_FILE_DIRECTORY_INFORMATION, file_name);
+  const bool fits = entry_name.size() <= name_room;
+  std::memcpy(out_info->file_name, entry_name.data(),
+              fits ? entry_name.size() : name_room & ~size_t{3});
 
-  return X_STATUS_SUCCESS;
+  return fits ? X_STATUS_SUCCESS : X_STATUS_BUFFER_OVERFLOW;
 }
 
 X_STATUS FileObject::Read(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
