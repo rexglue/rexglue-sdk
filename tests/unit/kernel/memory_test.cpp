@@ -256,8 +256,7 @@ REX_TEST_CASE("memory: encrypted memory is freed at the address that allocated i
       return c.Load32(address_ptr);
     };
     const auto free_at = [&](u32 address) {
-      c.Store32(address_ptr, address);
-      return c.Kernel("NtFreeEncryptedMemory", {0, address_ptr});
+      return c.Kernel("NtFreeEncryptedMemory", {0, address});
     };
     const u32 address = allocate();
     CHECK(free_at(address + kPageSize) == rex::kernel::X_STATUS_INVALID_PARAMETER);

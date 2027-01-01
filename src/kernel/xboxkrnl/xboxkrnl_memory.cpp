@@ -771,10 +771,7 @@ u32 NtAllocateEncryptedMemory_entry([[maybe_unused]] u32 unk, u32 region_size,
   return X_STATUS_SUCCESS;
 }
 
-u32 NtFreeEncryptedMemory_entry([[maybe_unused]] u32 region_type, MappedU32 base_address_ptr) {
-  REX_KERNEL_REQUIRE_NONNULL(base_address_ptr);
-
-  const u32 address = *base_address_ptr;
+u32 NtFreeEncryptedMemory_entry([[maybe_unused]] u32 region_type, u32 address) {
   if (address < kEncryptedRangeFirst || address > kEncryptedRangeLast) {
     return X_STATUS_INVALID_PARAMETER;
   }
