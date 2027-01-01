@@ -32,6 +32,7 @@ using rex::filesystem::MountFlags;
 using rex::filesystem::MountSource;
 using rex::filesystem::OpenOptions;
 using rex::filesystem::ProviderType;
+using rex::filesystem::ShareAccess;
 using rex::filesystem::test::Fixture;
 using rex::filesystem::test::MemoryProvider;
 using rex::filesystem::test::ReadText;
@@ -107,6 +108,23 @@ REX_TEST_CASE_METHOD(Fixture, "A provider is a VFS overlay over a game folder",
 
   REQUIRE(GetFileSystem().RemoveVFSOverlay("game:", source));
   CHECK(ReadText(*Open("game:\\a.txt").file) == "game alpha");
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A game mount with a scratch folder does not check sharing",
+                     "[filesystem][file_system_provider]") {
+  WriteHost(GetTemp() / "game" / "a.txt", "alpha");
+  REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = GetTemp() / "game",
+                                                   .provider = {},
+                                                   .vfs_overlays = {},
+                                                   .vfs_write_overlay = {},
+                                                   .scratch_root = GetTemp() / "scratch",
+                                                   .update_root = {},
+                                                   .game_flags = MountFlags::kNone}));
+  constexpr OpenOptions kExclusiveRead{.access = Access::kReadAccess, .share = ShareAccess::kNone};
+  auto first = Open("game:\\a.txt", kExclusiveRead);
+  auto second = Open("game:\\a.txt", kExclusiveRead);
+  auto writer = Open("game:\\a.txt", {.access = Access::kWriteAccess, .share = ShareAccess::kNone});
+  CHECK(ReadText(*second.file) == "alpha");
 }
 
 REX_TEST_CASE_METHOD(Fixture, "A file that grew after the mount reports its new size when opened",

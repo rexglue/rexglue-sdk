@@ -86,6 +86,15 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   /** Reports whether the mount has no layer that takes writes. */
   [[nodiscard]] bool IsReadOnly() const { return write_layer_ == kNoLayer; }
 
+  /** True when the root of the mount holds the raw bytes of a disk partition. */
+  [[nodiscard]] bool HasRawRoot() const { return layers_.back()->HasRawRoot(); }
+
+  /** Lets every open of the mount pass the share check, as the file system of a disc does. */
+  void DisableShareCheck() { checks_share_ = false; }
+
+  /** True when an open is checked against the share access of the open files. */
+  [[nodiscard]] bool ChecksShare() const { return checks_share_; }
+
   /** Returns the volume information titles see. */
   [[nodiscard]] VolumeInfo GetVolume() const;
 
@@ -218,7 +227,8 @@ class Provider final : public NonCopyable, public std::enable_shared_from_this<P
   std::mutex copy_mutex_;
   std::filesystem::path write_root_; /**< Host folder of a separate write layer, else empty. */
   bool discard_writes_ = false;      /**< True when write_root_ is a scratch folder. */
-  bool persist_whiteouts_ = false;   /**< True when whiteouts_ live in write_root_. */
+  bool checks_share_ = true;
+  bool persist_whiteouts_ = false; /**< True when whiteouts_ live in write_root_. */
   std::unique_ptr<Node> root_;
   std::vector<std::unique_ptr<Node>> detached_;
   std::mutex lock_mutex_; /**< Guards lock_owner_, lock_depth_, operations_ and locks_released_. */

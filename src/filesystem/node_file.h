@@ -34,9 +34,10 @@ class NodeFile final : public IFile {
    *
    * @param node The node. The file keeps it and its provider alive.
    * @param access The access bits, generic bits expanded.
+   * @param share The accesses the other handles of the node may have while the file is open.
    * @param stream The provider stream.
    */
-  NodeFile(Node& node, Access access, std::unique_ptr<NodeStream> stream);
+  NodeFile(Node& node, Access access, ShareAccess share, std::unique_ptr<NodeStream> stream);
 
   /** Closes the stream, then releases the node, which deletes it when delete on close is set. */
   ~NodeFile() override;
@@ -61,6 +62,7 @@ class NodeFile final : public IFile {
   std::shared_ptr<Provider> provider_;
   Node* node_;
   Access access_;
+  ShareAccess share_;
   std::unique_ptr<NodeStream> stream_;
 };
 

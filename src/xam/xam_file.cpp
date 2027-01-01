@@ -104,10 +104,9 @@ static filesystem::Disposition MapDisposition(u32 win32_disp) {
   }
 }
 
-REX_XAM_SHIM_FN(CreateFileA, u32, MappedString lpFileName, u32 dwDesiredAccess,
-                [[maybe_unused]] u32 dwShareMode, [[maybe_unused]] MappedVoid lpSecurityAttributes,
-                u32 dwCreationDisposition, u32 dwFlagsAndAttributes,
-                [[maybe_unused]] u32 hTemplateFile) {
+REX_XAM_SHIM_FN(CreateFileA, u32, MappedString lpFileName, u32 dwDesiredAccess, u32 dwShareMode,
+                [[maybe_unused]] MappedVoid lpSecurityAttributes, u32 dwCreationDisposition,
+                u32 dwFlagsAndAttributes, [[maybe_unused]] u32 hTemplateFile) {
   const char* path = static_cast<const char*>(lpFileName);
   auto disposition = MapDisposition(dwCreationDisposition);
 
@@ -118,6 +117,7 @@ REX_XAM_SHIM_FN(CreateFileA, u32, MappedString lpFileName, u32 dwDesiredAccess,
     options.access |= static_cast<filesystem::Access>(kDeleteAccess);
   }
   options.require_file = (dwFlagsAndAttributes & kFlagBackupSemantics) == 0;
+  options.share = static_cast<filesystem::ShareAccess>(dwShareMode);
   auto opened = CurrentTitle().file_system.Open(path, options);
   if (!opened) {
     REXXAM_DEV("rexshim_CreateFileA: FAILED path='{}' status={:#x}", path,

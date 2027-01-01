@@ -3334,3 +3334,99 @@ REX_TEST_CASE("files: StfsCreateDevice empties a volume with nested folders", "[
     CHECK_FALSE(file_system.GetFileInfo("cache:\\d"));
   });
 }
+
+REX_TEST_CASE("files: the opens of a title pass their share access", "[kernel][files][xam]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "s.bin", 4); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kErrorSharingViolation = 32;
+    constexpr u32 kGenericRead = 0x80000000;
+    constexpr u32 kGenericWrite = 0x40000000;
+    constexpr u32 kWin32OpenExisting = 3;
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 status_block = c.Alloc(8);
+    const auto create = [&](u32 access, u32 share) {
+      return c.Kernel("NtCreateFile", {handle_ptr, access, c.AllocAttributes("scratch:\\s.bin"),
+                                       status_block, 0, 0, share, 1, 0x20});
+    };
+    const auto open = [&](u32 access, u32 share) {
+      return c.Kernel("NtOpenFile", {handle_ptr, access, c.AllocAttributes("scratch:\\s.bin"),
+                                     status_block, share, 0x20});
+    };
+    const auto win32 = [&](u32 access, u32 share) {
+      CallingThread(c).SetLastError(kSentinelError);
+      return c.XAM("CreateFileA",
+                   {c.AllocString("scratch:\\s.bin"), access, share, 0, kWin32OpenExisting, 0, 0});
+    };
+
+    REQUIRE(create(kReadWriteAccess, 1) == 0);
+    const u32 holder = c.Load32(handle_ptr);
+    CHECK(create(kReadWriteAccess, 3) == rex::kernel::X_STATUS_SHARING_VIOLATION);
+    CHECK(open(kReadAccess, 1) == rex::kernel::X_STATUS_SHARING_VIOLATION);
+    CHECK(win32(kGenericWrite, 7) == 0xFFFFFFFF);
+    CHECK(CallingThread(c).GetLastError() == kErrorSharingViolation);
+    CHECK(win32(kGenericRead, 1) == 0xFFFFFFFF);
+    CHECK(CallingThread(c).GetLastError() == kErrorSharingViolation);
+    REQUIRE(open(kReadAccess, 3) == 0);
+    CHECK(c.Kernel("NtClose", {c.Load32(handle_ptr)}) == 0);
+    const u32 reader = win32(kGenericRead, 3);
+    CHECK(reader != 0xFFFFFFFF);
+    CHECK(c.XAM("CloseHandle", {reader}) == 1);
+    CHECK(c.Kernel("NtClose", {holder}) == 0);
+
+    const u32 exclusive = win32(kGenericRead, 0);
+    REQUIRE(exclusive != 0xFFFFFFFF);
+    CHECK(create(kReadAccess, 7) == rex::kernel::X_STATUS_SHARING_VIOLATION);
+    const u32 copy_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtDuplicateObject", {exclusive, copy_ptr, 0}) == 0);
+    CHECK(c.XAM("CloseHandle", {exclusive}) == 1);
+    CHECK(create(kReadAccess, 7) == rex::kernel::X_STATUS_SHARING_VIOLATION);
+    CHECK(c.Kernel("NtClose", {c.Load32(copy_ptr)}) == 0);
+    REQUIRE(create(kReadWriteAccess, 0) == 0);
+    CHECK(c.Kernel("NtClose", {c.Load32(handle_ptr)}) == 0);
+  });
+}
+
+REX_TEST_CASE("files: a file held without delete share is not deleted or moved by its path",
+              "[kernel][files][xam]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "h.bin", 4); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kErrorSharingViolation = 32;
+    const u32 held = CreateFileHandle(c, "scratch:\\h.bin", kReadAccess, 3, 1, 0x20);
+    CHECK(c.Kernel("NtDeleteFile", {c.AllocAttributes("scratch:\\h.bin")}) ==
+          rex::kernel::X_STATUS_SHARING_VIOLATION);
+    CallingThread(c).SetLastError(kSentinelError);
+    CHECK(c.XAM("DeleteFileA", {c.AllocString("scratch:\\h.bin")}) == 0);
+    CHECK(CallingThread(c).GetLastError() == kErrorSharingViolation);
+    CallingThread(c).SetLastError(kSentinelError);
+    CHECK(Caller::Resolve(rexshim_MoveFileA)(
+              c, {c.AllocString("scratch:\\h.bin"), c.AllocString("scratch:\\i.bin")}) == 0);
+    CHECK(CallingThread(c).GetLastError() == kErrorSharingViolation);
+    CHECK(c.Kernel("NtClose", {held}) == 0);
+    CHECK(c.Kernel("NtDeleteFile", {c.AllocAttributes("scratch:\\h.bin")}) == 0);
+  });
+  CHECK_FALSE(std::filesystem::exists(fixture.GetRoot() / "scratch" / "h.bin"));
+}
+
+REX_TEST_CASE("files: the SDK opens of an attribute query and an STFS device refuse no open",
+              "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "q.bin", 4); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 folder = OpenFileHandle(c, "scratch:\\", kReadAccess, kShareAll, kDirectoryFile);
+    const u32 held = CreateFileHandle(c, "scratch:\\q.bin", kReadAccess, 0, 1, 0x20);
+    const u32 attributes = c.AllocAttributes("q.bin");
+    c.Store32(attributes, folder);
+    CHECK(c.Kernel("NtQueryFullAttributesFile", {attributes, c.Alloc(56)}) == 0);
+    CHECK(c.Kernel("NtClose", {held}) == 0);
+    CHECK(c.Kernel("NtClose", {folder}) == 0);
+
+    const u32 raw = OpenCachePartition(c);
+    const u32 block = AllocSTFSParameters(c, "\\Device\\cache0", raw);
+    REQUIRE(c.Kernel("StfsCreateDevice", {block, kSTFSParametersSize, 0}) == 0);
+    const u32 root = OpenFileHandle(c, "\\Device\\cache0\\", kReadAccess, 0, kDirectoryFile);
+    CHECK(c.Kernel("NtClose", {root}) == 0);
+    CHECK(c.Kernel("NtClose", {raw}) == 0);
+  });
+}

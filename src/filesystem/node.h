@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -32,6 +33,9 @@ class Layer;
 class Node;
 class Provider;
 class WildcardMatcher;
+
+/** The delete bit of an NT access mask. */
+inline constexpr Access kDeleteAccess{0x00010000};
 
 /**
  * Reports whether access allows reading.
@@ -183,6 +187,24 @@ class Node final : public NonCopyable {
    */
   void ReleaseOpen();
 
+  /**
+   * Checks a new open against the open files of the node. An access that does not read, execute,
+   * write or delete is not checked, and neither is the game mount, a read only mount or the raw
+   * root of a disk partition.
+   *
+   * @param access The access bits of the new open.
+   * @param share The accesses the new open lets the other handles have.
+   * @return Ok, or kSharingViolation when an open file does not share what the new open does, or
+   *         the new open does not share what an open file does.
+   */
+  [[nodiscard]] Result<void> CheckShare(Access access, ShareAccess share) const;
+
+  /** Counts the access and the share access of one open file. */
+  void AddShare(Access access, ShareAccess share);
+
+  /** Removes what AddShare counted, with the same arguments. */
+  void RemoveShare(Access access, ShareAccess share);
+
   [[nodiscard]] FileInfo GetInfo() const;
 
   /** Returns the layers that hold the node, top first. */
@@ -327,6 +349,16 @@ class Node final : public NonCopyable {
   void GrowSize(u64 size);
 
  private:
+  /** The open files that read, write or delete. Each array is in the order of the share bits. */
+  struct ShareCounts {
+    u32 open = 0;
+    std::array<u32, 3> used{};   /**< Files that read, that write and that delete. */
+    std::array<u32, 3> shared{}; /**< Files that share reads, writes and deletes. */
+  };
+
+  /** Adds step to each count of share_counts_ that an open with these arguments is part of. */
+  void CountShare(Access access, ShareAccess share, u32 step);
+
   /** Returns the backing in a layer, or null. */
   [[nodiscard]] const Backing* FindBacking(u32 layer) const;
 
@@ -349,6 +381,7 @@ class Node final : public NonCopyable {
   Provider* provider_;
   Node* parent_;
   u32 open_count_ = 0;
+  ShareCounts share_counts_;
   bool delete_on_close_ = false;
   u64 sequence_ = 0;      /**< Number of the node among the additions to its parent. */
   u64 last_sequence_ = 0; /**< Number of the child added last. */

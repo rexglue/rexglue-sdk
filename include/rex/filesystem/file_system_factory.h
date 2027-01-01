@@ -31,7 +31,7 @@ class IContainerImage;
 struct XContentPackageHeader;
 
 /** Creates file systems and parsers. Its objects must be destroyed before the module unloads. */
-REX_DECLARE_INTERFACE(IFileSystemFactory, 5)
+REX_DECLARE_INTERFACE(IFileSystemFactory, 6)
 /**
  * Creates an empty mount table.
  *

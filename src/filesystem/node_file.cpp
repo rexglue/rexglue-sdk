@@ -13,16 +13,19 @@
 
 namespace rex::filesystem {
 
-NodeFile::NodeFile(Node& node, Access access, std::unique_ptr<NodeStream> stream)
+NodeFile::NodeFile(Node& node, Access access, ShareAccess share, std::unique_ptr<NodeStream> stream)
     : provider_(node.GetProvider().shared_from_this()),
       node_(&node),
       access_(access),
+      share_(share),
       stream_(std::move(stream)) {
   node_->AddOpen();
+  node_->AddShare(access_, share_);
 }
 
 NodeFile::~NodeFile() {
   stream_.reset();
+  node_->RemoveShare(access_, share_);
   node_->ReleaseOpen();
 }
 

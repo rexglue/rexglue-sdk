@@ -247,6 +247,10 @@ Result<OpenResult> FileSystem::OpenFrom(Node* root, std::string_view requested,
     access = Access::kReadAccess | Access::kReadData;
   }
 
+  if (node) {
+    REX_TRY_VOID(node->CheckShare(access, options.share));
+  }
+
   auto replace = [&](OpenAction replaced) -> Result<OpenAction> {
     if (node->IsDirectory()) {
       return Err<OpenAction>(
@@ -303,7 +307,8 @@ Result<OpenResult> FileSystem::OpenFrom(Node* root, std::string_view requested,
   }
 
   REX_TRY(std::unique_ptr<NodeStream> stream, node->Open(access));
-  return OpenResult{std::make_unique<NodeFile>(*node, access, std::move(stream)), action};
+  return OpenResult{std::make_unique<NodeFile>(*node, access, options.share, std::move(stream)),
+                    action};
 }
 
 Result<void> FileSystem::Mount(const MountEntry& entry) {
@@ -434,6 +439,7 @@ Result<void> FileSystem::ConfigureStandardMounts(const StandardMounts& mounts) {
     return Err(BuildError(CodeOf(mounted.error()), std::format("game source cannot be mounted, {}",
                                                                mounted.error().message)));
   }
+  providers_.back()->DisableShareCheck();
   REX_TRY_VOID(AddSymbolicLink("game:", kGamePartition));
   REX_TRY_VOID(AddSymbolicLink("d:", kGamePartition));
 
@@ -606,6 +612,7 @@ Result<void> FileSystem::Remove(std::string_view path) {
   REX_TRY_VOID(CheckMounted(operation, path));
   const auto mount_lock = LockTree(path);
   REX_TRY(Node * node, ResolveNode(path));
+  REX_TRY_VOID(node->CheckShare(kDeleteAccess, ShareAccess::kAll));
   return node->Delete();
 }
 
@@ -615,6 +622,7 @@ Result<void> FileSystem::Rename(std::string_view from, std::string_view to, bool
   REX_TRY_VOID(CheckMounted(operation, from));
   const auto mount_lock = LockTree(from);
   REX_TRY(Node * node, ResolveNode(from));
+  REX_TRY_VOID(node->CheckShare(kDeleteAccess, ShareAccess::kAll));
   return Move(*node, to, replace_existing, nullptr);
 }
 
