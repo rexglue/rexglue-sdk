@@ -46,7 +46,7 @@ struct ListShimOptions {
       });
     } else {
       std::fputs(
-          std::format("{:<{}}{:<12}{}\n", entry.name, name_width, traits.name, entry.description)
+          std::format("{:<{}}{:<14}{}\n", entry.name, name_width, traits.name, entry.description)
               .c_str(),
           stdout);
     }

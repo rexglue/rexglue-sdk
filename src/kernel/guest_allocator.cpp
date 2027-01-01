@@ -17,6 +17,14 @@ namespace {
 [[maybe_unused]] constexpr const char* kPoolNames[] = {"Guest heap", "Guest workspace", "Title"};
 constexpr const char* kPoolPlotNames[] = {"Guest heap in use", "Guest workspace in use", "Title"};
 
+#ifdef REXGLUE_ENABLE_PROFILING
+void ReportFreedBlock(void* block, size_t, int used, [[maybe_unused]] void* pool_name) {
+  if (used) {
+    REX_PROFILE_FREE_NAMED(block, static_cast<const char*>(pool_name));
+  }
+}
+#endif
+
 }  // namespace
 
 GuestAllocator::GuestAllocator(Key, GuestAddressSpace& memory, u32 base, u32 size, void* state,
@@ -36,6 +44,11 @@ GuestAllocator::~GuestAllocator() {
     std::lock_guard lock(memory_.allocators_mutex_);
     std::erase(memory_.allocators_, this);
   }
+#ifdef REXGLUE_ENABLE_PROFILING
+  // The profiler rejects an allocation at an address that it holds as live.
+  tlsf_walk_pool(tlsf_get_pool(state_), ReportFreedBlock,
+                 const_cast<char*>(kPoolNames[static_cast<size_t>(pool_)]));
+#endif
   memory_.LookupHeap(base_)->Release(base_);
 }
 
