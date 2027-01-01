@@ -257,6 +257,34 @@ REX_TEST_CASE("threads: a queued user APC runs during an alertable wait",
   });
 }
 
+REX_TEST_CASE("threads: KeInsertQueueApc ends the alertable wait of another thread",
+              "[kernel][threads][apc]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 routine = StateOf(c.GetRuntime())
+                            .GetFunctionDispatcher()
+                            ->AllocateThunk(+[](PPCContext& ctx, u8*) { ctx.r3.u64 = 0; }, 0);
+    auto waiting = std::make_shared<std::atomic<u32>>(0);
+    auto finished = std::make_shared<std::promise<u32>>();
+    auto done = finished->get_future();
+    const u32 thread = c.Spawn([waiting, finished](Caller& o) {
+      const u32 due = o.AllocQuad(-100000000);
+      waiting->store(KThread(o));
+      finished->set_value(o.Kernel("KeDelayExecutionThread", {1, 1, due}));
+    });
+    while (waiting->load() == 0) {
+      std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const u32 apc = c.Alloc(rex::kernel::XAPC::kSize);
+    c.Kernel("KeInitializeApc", {apc, waiting->load(), routine, 0, routine, 1, 0});
+    CHECK(c.Kernel("KeInsertQueueApc", {apc, 0, 0, 0}) == 1);
+    CHECK(done.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    CHECK(done.get() == rex::kernel::X_STATUS_USER_APC);
+    Join(c, thread);
+  });
+}
+
 REX_TEST_CASE("threads: a guest APC with a kernel routine is delivered without freeing its memory",
               "[kernel][threads][apc]") {
   static std::atomic<u32> g_sequence;
