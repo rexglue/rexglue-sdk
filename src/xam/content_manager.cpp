@@ -463,19 +463,13 @@ Result<void> ContentManager::SetContentThumbnail(u64 xuid,
   std::unique_lock lock(mutex_);
   install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
   std::error_code ec;
-  std::filesystem::create_directories(package_path, ec);
-  if (ec) {
-    return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
-  }
-  if (std::filesystem::exists(package_path, ec)) {
-    auto thumb_path = package_path / detail::kThumbnailFileName;
-    if (!platform::WriteHostFile(thumb_path, buffer)) {
-      return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
-    }
-    return Ok();
-  } else {
+  if (!std::filesystem::is_directory(package_path, ec)) {
     return Err(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
   }
+  if (!platform::WriteHostFile(package_path / detail::kThumbnailFileName, buffer)) {
+    return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+  }
+  return Ok();
 }
 
 Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
