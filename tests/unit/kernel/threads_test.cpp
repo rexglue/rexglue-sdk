@@ -420,6 +420,95 @@ REX_TEST_CASE("threads: an APC queued before a non-alertable wait runs at the ne
   });
 }
 
+REX_TEST_CASE("threads: a suspend and resume leaves an alertable wait waiting",
+              "[kernel][threads][apc]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 event_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtCreateEvent", {event_ptr, 0, 0, 0}) == 0);
+    const u32 event = c.Load32(event_ptr);
+    for (const bool delay : {false, true}) {
+      auto entered = std::make_shared<std::atomic<bool>>(false);
+      auto finished = std::make_shared<std::promise<u32>>();
+      auto done = finished->get_future();
+      const u32 thread = c.Spawn([event, delay, entered, finished](Caller& o) {
+        const u32 due = o.AllocQuad(delay ? -10000000 : -100000000);
+        const auto start = std::chrono::steady_clock::now();
+        entered->store(true);
+        const u32 status = delay ? o.Kernel("KeDelayExecutionThread", {1, 1, due})
+                                 : o.Kernel("NtWaitForSingleObjectEx", {event, 1, 1, due});
+        if (delay) {
+          CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(1000));
+        }
+        finished->set_value(status);
+      });
+      while (!entered->load()) {
+        std::this_thread::yield();
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      CHECK(c.Kernel("NtSuspendThread", {thread, 0}) == 0);
+      CHECK(c.Kernel("NtResumeThread", {thread, 0}) == 0);
+      CHECK(done.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout);
+      if (!delay) {
+        CHECK(c.Kernel("NtSetEvent", {event, 0}) == 0);
+      }
+      CHECK(done.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+      CHECK(done.get() == 0);
+      Join(c, thread);
+    }
+    c.Kernel("NtClose", {event});
+  });
+}
+
+REX_TEST_CASE("threads: an APC taken before a wait leaves the next alertable wait waiting",
+              "[kernel][threads][apc]") {
+  static std::atomic<u32> g_apc_calls;
+  g_apc_calls = 0;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 routine = StateOf(c.GetRuntime())
+                            .GetFunctionDispatcher()
+                            ->AllocateThunk(
+                                +[](PPCContext& ctx, u8*) {
+                                  ++g_apc_calls;
+                                  ctx.r3.u64 = 0;
+                                },
+                                0);
+    const u32 events = c.Alloc(8);
+    REQUIRE(c.Kernel("NtCreateEvent", {events, 0, 0, 0}) == 0);
+    REQUIRE(c.Kernel("NtCreateEvent", {events + 4, 0, 0, 0}) == 0);
+    const u32 idle = c.Load32(events);
+    const u32 other = c.Load32(events + 4);
+    const u32 due = c.AllocQuad(-200000);
+    const auto take_without_waiting = [&] {
+      rex::kernel::KernelThread::GetCallingThread()->EnqueueAPC(routine, 0, 0, 0);
+      CHECK(c.Kernel("KeDelayExecutionThread", {1, 1, due}) == rex::kernel::X_STATUS_USER_APC);
+    };
+
+    take_without_waiting();
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {idle, 1, 1, due}) == rex::kernel::X_STATUS_TIMEOUT);
+
+    take_without_waiting();
+    CHECK(c.Kernel("NtWaitForMultipleObjectsEx", {2, events, 1, 1, 1, due}) ==
+          rex::kernel::X_STATUS_TIMEOUT);
+
+    take_without_waiting();
+    CHECK(c.Kernel("NtWaitForMultipleObjectsEx", {2, events, 0, 1, 1, due}) ==
+          rex::kernel::X_STATUS_TIMEOUT);
+
+    take_without_waiting();
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {other, idle, 1, 0, due}) ==
+          rex::kernel::X_STATUS_TIMEOUT);
+
+    take_without_waiting();
+    CHECK(c.Kernel("KeDelayExecutionThread", {1, 1, due}) == 0);
+
+    CHECK(g_apc_calls == 5);
+    c.Kernel("NtClose", {idle});
+    c.Kernel("NtClose", {other});
+  });
+}
+
 REX_TEST_CASE("threads: title termination ends a thread that suspends itself",
               "[kernel][threads][terminate]") {
   KernelFixture fixture;

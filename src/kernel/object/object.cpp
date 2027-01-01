@@ -103,7 +103,7 @@ auto WaitGuest(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
       return result;
     }
     KernelThread::ThrowIfStopRequested();
-    if (alertable) {
+    if (alertable && KernelThread::GetCallingThread()->HasPendingAPCs()) {
       return result;
     }
     if (!infinite) {
