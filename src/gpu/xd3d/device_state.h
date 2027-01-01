@@ -717,6 +717,9 @@ struct TextureManager::Impl {
   HostTexture* CreateSurface(u32 title_surface, u32 width, u32 height, u32 format, u32 multisample,
                              std::optional<u32> edram_base, i32 exponent_bias);
   HostTexture* CreateTitleSurface(u32 address);
+  // Gives a surface of the renderer a new size, format and sample count with the same header. A
+  // width, height or format of 0 stays as it is. Takes the renderer mutex.
+  void ResetSurface(u32 address, u32 width, u32 height, u32 format, u32 multisample);
   // Null for a header whose texture has to be created with the mutex.
   std::shared_ptr<TitleLoad> StartLoad(u32 address, const xenos::TextureFetch& fetch) const;
   // Creates the texture of a ready load, unless another thread did or the header has one.

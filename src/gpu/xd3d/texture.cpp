@@ -3447,6 +3447,94 @@ HostTexture* TextureManager::Impl::CreateSurface(u32 title_surface, u32 width, u
   return &result;
 }
 
+void TextureManager::Impl::ResetSurface(u32 address, u32 width, u32 height, u32 format,
+                                        u32 multisample) {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  std::unique_lock lock(render.mutex);
+  const auto find = [&render, address]() -> HostTexture* {
+    HostTexture* const found =
+        render.IsRunning() && address != 0 ? render.FindTexture(address) : nullptr;
+    return found != nullptr && found->surface && !IsTitleHeader(*found) && !found->released
+               ? found
+               : nullptr;
+  };
+  HostTexture* surface = find();
+  if (surface == nullptr) {
+    return;
+  }
+  width = width != 0 ? width : surface->title_width;
+  height = height != 0 ? height : surface->title_height;
+  format = format != 0 ? format : surface->title_format;
+  if (width == surface->title_width && height == surface->title_height &&
+      format == surface->title_format &&
+      GetSampleCount(multisample) == surface->title_sample_count) {
+    return;
+  }
+  bool bgra = false;
+  const HostFormat base_format = GetHostFormat(format, bgra);
+  if (base_format == HostFormat::kUnknown || IsBlockCompressed(base_format)) {
+    REXGPU_WARN_ONCE(textures->unsupported_formats, format & kFormatMask,
+                     "surface format {} (0x{:08X}) is not supported", format & kFormatMask, format);
+    return;
+  }
+  // Can run a function of the title, called without the lock.
+  lock.unlock();
+  const u32 tiles = owner.GetSurfaceSize(width, height, format, multisample);
+  lock.lock();
+  surface = find();
+  if (surface == nullptr) {
+    return;
+  }
+
+  // The other surfaces and the textures take the old content before it is destroyed.
+  for (HostTexture* other : textures->surfaces) {
+    if (other->content_source == surface) {
+      CopyStartContent(*other);
+      other->content_source = nullptr;
+    }
+  }
+  CopyPendingResolvesFrom(*surface);
+
+  const TitleSurfaceInfo info{.is_texture = false,
+                              .address = address,
+                              .width = width,
+                              .height = height,
+                              .format = GetTitleFormat(format),
+                              .sample_count = GetSampleCount(multisample),
+                              .host_format = base_format,
+                              .edram_base = surface->edram_base,
+                              .exponent_bias = surface->exponent_bias,
+                              .resolve_source = nullptr};
+  Vec2 scale = owner.GetSurfaceScale(info);
+  LimitScale(width, height, render.host.GetMaxTextureSize(), scale.x, scale.y);
+  const HostFormat host_format = GetAllowedHostFormat(owner.GetSurfaceFormat(info), base_format);
+
+  surface->info.render_target = !IsDepth(host_format);
+  surface->info.title_width = width;
+  surface->info.title_height = height;
+  surface->title_width = width;
+  surface->title_height = height;
+  surface->title_format = format;
+  surface->title_sample_count = info.sample_count;
+  surface->bgra = bgra;
+  surface->takes_content = false;
+  surface->content_source = nullptr;
+  surface->write_serial = 0;
+  RecreateHostResources(render.host, render.frames, *surface, scale.x, scale.y, host_format,
+                        SupportedSampleCount(owner.GetSurfaceSampleCount(info),
+                                             render.host.GetSupportedSampleCounts()),
+                        render.texture_generation);
+
+  auto* header =
+      render.owner.GetMemory().GetView().TranslateVirtual<kernel::xd3d::SurfaceHeader*>(address);
+  FillSurfaceHeader(*header, width, height, format);
+  header->surface_info = (multisample & 3) << kMultisampleShift;
+  header->size = tiles * kEdramTileBytes;
+  StateManager::Impl& states = owner.GetRenderDevice().GetStateManager().GetImpl();
+  states.targets_dirty = true;
+  states.viewport_dirty = true;
+}
+
 u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisample,
                                   u32 parameters) {
   auto& render = GetRenderDevice().GetImpl();
