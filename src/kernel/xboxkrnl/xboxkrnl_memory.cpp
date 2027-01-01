@@ -267,8 +267,14 @@ u32 NtProtectVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size_
   if (!heap || heap->GetHeapType() != kernel::HeapType::kGuestVirtual) {
     return X_STATUS_INVALID_PARAMETER;
   }
-  u32 adjusted_base = *base_addr_ptr - (*base_addr_ptr % heap->GetPageSize());
-  u32 adjusted_size = rex::RoundUpNonZero(*region_size_ptr, heap->GetPageSize());
+  const u32 page_size = heap->GetPageSize();
+  const u32 base = *base_addr_ptr;
+  const u32 size = static_cast<i32>(*region_size_ptr) < 0
+                       ? -static_cast<i32>(region_size_ptr.GetValue())
+                       : region_size_ptr.GetValue();
+  u32 adjusted_base = base - (base % page_size);
+  u32 adjusted_size =
+      static_cast<u32>(rex::RoundUpNonZero(u64{base} + size, u64{page_size}) - adjusted_base);
   u32 protect = FromXdkProtectFlags(protect_bits);
 
   u32 tmp_old_protect = 0;
