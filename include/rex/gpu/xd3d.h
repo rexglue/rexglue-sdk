@@ -1017,7 +1017,7 @@ REX_GPU_XD3D_API void DestroyRenderDevice(std::unique_ptr<RenderDevice> device);
  */
 class REX_EXPORT_TYPE_INFO RenderDevice : public kernel::xd3d::DeviceBase {
  public:
-  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<RenderDevice>, 2};
+  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<RenderDevice>, 3};
 
   REX_GPU_XD3D_API RenderDevice();
   REX_GPU_XD3D_API ~RenderDevice() override;
