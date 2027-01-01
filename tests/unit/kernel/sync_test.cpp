@@ -202,6 +202,7 @@ REX_TEST_CASE("timers: create set wait cancel", "[kernel][timers]") {
     CHECK(c.Kernel("NtCancelTimer", {handle, 0}) == 0);
     CHECK(c.Kernel("NtSetTimerEx", {handle, c.AllocQuad(-100000), 0, 1, 0, 1, 0, 0}) ==
           rex::kernel::X_STATUS_TIMER_RESUME_IGNORED);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, c.AllocQuad(-5000000)}) == 0);
     CHECK(c.Kernel("NtSetTimerEx", {0xF8001230, c.AllocQuad(-100000), 0, 1, 0, 0, 0, 0}) ==
           kInvalidHandle);
     CHECK(c.Kernel("NtClose", {handle}) == 0);
