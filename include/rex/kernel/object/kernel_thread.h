@@ -21,6 +21,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <rex/assert.h>
 #include <rex/kernel/types/status.h>
@@ -38,6 +39,9 @@ namespace rex {
 namespace kernel {
 class TitleRuntime;
 }  // namespace kernel
+namespace platform {
+struct TimerQueueWaitItem;
+}  // namespace platform
 }  // namespace rex
 
 namespace rex::kernel {
@@ -351,6 +355,7 @@ class REX_EXPORT_TYPE_INFO KernelThread : public ICallingThread, public rex::Non
 
  private:
   friend class ThreadRegistry;
+  friend struct TimerObject;
 
   /**
    * Writes the guest object and creates the host thread without running it.
@@ -409,6 +414,8 @@ class REX_EXPORT_TYPE_INFO KernelThread : public ICallingThread, public rex::Non
   /** Milliseconds on the steady clock when WriteKernelTime last wrote, 0 before the first. */
   u64 kernel_time_written_ms_ = 0;
   rex::MoveOnlyFunction<int()> host_fn_;
+  /** Expiries of the waitable timers this thread set, canceled when it ends. Only it reads them. */
+  std::vector<std::weak_ptr<rex::platform::TimerQueueWaitItem>> set_timers_;
   std::atomic<bool> released_{false};
   std::atomic<bool> abandoned_{false};
   bool exited_ = false;
