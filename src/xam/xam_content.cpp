@@ -148,8 +148,8 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
 
   auto* content_manager = &CurrentXAM().GetContentManager();
 
-  if (overlapped_ptr && disposition_ptr) {
-    *disposition_ptr = 0;
+  if (overlapped_ptr) {
+    disposition_ptr = nullptr;
   }
 
   auto run = [content_manager, xuid, root_name = std::string(root_name.GetValue()), flags,

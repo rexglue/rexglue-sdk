@@ -766,8 +766,11 @@ REX_TEST_CASE("files: an overlapped XamContentCreate mounts the root name passed
           return rex::kernel::OverlappedResult{.result = rex::kernel::X_ERROR_SUCCESS};
         });
 
-    CHECK(c.XAM("XamContentCreateInternal", {root, data, 1, 0, 0, 0, 0, overlapped}) ==
+    const u32 disposition = c.Alloc(4);
+    c.Store32(disposition, 0xCDCDCDCD);
+    CHECK(c.XAM("XamContentCreateInternal", {root, data, 1, disposition, 0, 0, 0, overlapped}) ==
           rex::kernel::X_ERROR_IO_PENDING);
+    CHECK(c.Load32(disposition) == 0xCDCDCDCD);
     std::memcpy(memory->TranslateVirtual<char*>(root), "gone", 4);
     overwritten.set_value();
 
@@ -779,6 +782,7 @@ REX_TEST_CASE("files: an overlapped XamContentCreate mounts the root name passed
     }
     REQUIRE(c.LoadAcquire32(overlapped + offsetof(XOVERLAPPED, result)) ==
             rex::kernel::X_ERROR_SUCCESS);
+    CHECK(c.Load32(disposition) == 0xCDCDCDCD);
 
     const u32 handle_ptr = c.Alloc(4);
     const u32 status_block = c.Alloc(8);
