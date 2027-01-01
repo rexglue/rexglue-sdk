@@ -247,7 +247,9 @@ REX_TEST_CASE("threads: a queued user APC runs during an alertable wait",
       std::this_thread::yield();
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    c.Kernel("NtQueueApcThread", {thread, routine, 5, 6, 7});
+    CHECK(c.Kernel("NtQueueApcThread", {thread, routine, 5, 6, 7}) == 0);
+    CHECK(c.Kernel("NtQueueApcThread", {0xF8001230, routine, 0, 0, 0}) ==
+          rex::kernel::X_STATUS_INVALID_HANDLE);
     CHECK(done.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
     CHECK(done.get() == rex::kernel::X_STATUS_USER_APC);
     CHECK(g_apc_calls == 1);
@@ -1025,7 +1027,8 @@ REX_TEST_CASE("threads: an APC for an ended thread is rejected and takes no pool
     c.Kernel("KeInitializeApc", {apc, c.Load32(object_ptr), routine, 0, routine, 1, 0});
     CHECK(c.Kernel("KeInsertQueueApc", {apc, 0, 0, 0}) == 0);
 
-    c.Kernel("NtQueueApcThread", {handle, routine, 0, 0, 0});
+    CHECK(c.Kernel("NtQueueApcThread", {handle, routine, 0, 0, 0}) ==
+          rex::kernel::X_STATUS_UNSUCCESSFUL);
     const u32 used = memory->GetTitlePages();
     for (u32 i = 0; i < 2000; ++i) {
       c.Kernel("NtQueueApcThread", {handle, routine, 0, 0, 0});

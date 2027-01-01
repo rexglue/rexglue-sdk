@@ -1261,24 +1261,24 @@ u32 KfRaiseIrql_entry(u32 new_irql) {
                      static_cast<u8>(new_irql));
 }
 
-void NtQueueApcThread_entry(u32 thread_handle, MappedVoid apc_routine,
-                            MappedVoid apc_routine_context, MappedVoid arg1, MappedVoid arg2) {
+u32 NtQueueApcThread_entry(u32 thread_handle, MappedVoid apc_routine,
+                           MappedVoid apc_routine_context, MappedVoid arg1, MappedVoid arg2) {
   auto mem = kernel::GetCurrentState().GetAddressSpace();
   auto thread = kernel::GetCurrentRuntime().GetThreadRegistry().FindByHandle(thread_handle);
 
   if (!thread) {
     REXKRNL_ERROR("NtQueueApcThread: Incorrect thread handle! Might cause crash");
-    return;
+    return X_STATUS_INVALID_HANDLE;
   }
 
   if (!apc_routine) {
     REXKRNL_ERROR("NtQueueApcThread: Incorrect apc routine! Might cause crash");
-    return;
+    return X_STATUS_INVALID_PARAMETER;
   }
 
   u32 apc_ptr = mem->GetPool().Allocate(XAPC::kSize, 0x70617845, 0);
   if (!apc_ptr) {
-    return;
+    return X_STATUS_NO_MEMORY;
   }
   XAPC* apc = mem->TranslateVirtual<XAPC*>(apc_ptr);
   // apc_mode 1 is user mode.
@@ -1291,10 +1291,11 @@ void NtQueueApcThread_entry(u32 thread_handle, MappedVoid apc_routine,
     if (thread->GetGuestObject<X_KTHREAD>()->terminated) {
       REXKRNL_DEBUG("NtQueueApcThread: the thread {:08X} has ended", thread_handle);
     }
-    return;
+    return X_STATUS_UNSUCCESSFUL;
   }
   // The callback is a wakeup hint and alertable wait handling delivers the APCs.
   thread->GetThread()->QueueUserCallback([]() {});
+  return X_STATUS_SUCCESS;
 }
 
 void KeInitializeApc_entry(GuestPtrT<XAPC> apc, MappedVoid thread_ptr, MappedVoid kernel_routine,
