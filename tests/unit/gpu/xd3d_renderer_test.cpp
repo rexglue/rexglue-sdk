@@ -1137,12 +1137,19 @@ class ExtraFramePresentManager final : public xd3d::PresentManager {
   using xd3d::PresentManager::PresentManager;
 
   bool swaps_extra_frame = false;
+  bool swaps_frame_between = false;
 
  protected:
   void WaitAfterSwap() override {
-    if (!swaps_extra_frame) {
-      xd3d::PresentManager::WaitAfterSwap();
+    if (swaps_extra_frame) {
+      return;
     }
+    if (swaps_frame_between) {
+      swaps_extra_frame = true;
+      Swap(0, 0);
+      swaps_extra_frame = false;
+    }
+    xd3d::PresentManager::WaitAfterSwap();
   }
 };
 
@@ -3221,6 +3228,146 @@ REX_TEST_CASE("a project swaps an extra XD3D frame without a wait", "[gpu]") {
   std::future<void> next = std::async(std::launch::async, [&device] { ClearAndSwap(device); });
   CHECK(next.wait_for(50ms) == std::future_status::timeout);
   present.RaiseVBlank(interrupts);
+  CHECK(next.wait_for(5s) == std::future_status::ready);
+  UnblockSwap(next, present);
+}
+
+REX_TEST_CASE("a project swaps an XD3D frame between two frames at the pace of the title",
+              "[gpu]") {
+  ExtraFrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::PresentManager& present = device.GetPresentManager();
+  BindTarget(device);
+  NoInterrupts interrupts;
+
+  ClearAndSwap(device);
+  device.present_manager->swaps_frame_between = true;
+  for (int i = 0; i < 2; ++i) {
+    std::future<void> next = std::async(std::launch::async, [&device] { ClearAndSwap(device); });
+    CHECK(next.wait_for(50ms) == std::future_status::timeout);
+    present.RaiseVBlank(interrupts);
+    CHECK(next.wait_for(5s) == std::future_status::ready);
+    UnblockSwap(next, present);
+  }
+  CHECK(present.GetSwapCount() == 5);
+}
+
+kernel_xd3d::SwapStatus QuerySwaps(xd3d::RenderDevice& device) {
+  kernel_xd3d::SwapStatus status{};
+  device.GetPresentManager().QuerySwapStatus(
+      rex::memory::MappedPtr<kernel_xd3d::SwapStatus>::FromHost(&status));
+  return status;
+}
+
+REX_TEST_CASE("the XD3D swap status counts the swaps until their vertical blank", "[gpu]") {
+  ExtraFrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::PresentManager& present = device.GetPresentManager();
+  BindTarget(device);
+  NoInterrupts interrupts;
+  present.SetSwapMode(1);
+  device.present_manager->swaps_extra_frame = true;
+
+  for (int i = 0; i < 3; ++i) {
+    ClearAndSwap(device);
+  }
+  CHECK(u32{QuerySwaps(device).swap} == 3);
+  CHECK(u32{QuerySwaps(device).enqueued_count} == 3);
+  present.RaiseVBlank(interrupts);
+  CHECK(u32{QuerySwaps(device).enqueued_count} == 2);
+}
+
+REX_TEST_CASE("an asynchronous XD3D title waits until no swap is queued", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::PresentManager& present = device.GetPresentManager();
+  BindTarget(device);
+  present.SetSwapMode(1);
+
+  std::future<void> title = std::async(std::launch::async, [&device] {
+    for (int i = 0; i < 3; ++i) {
+      ClearAndSwap(device);
+    }
+    while (u32{QuerySwaps(device).enqueued_count} != 0) {
+      std::this_thread::sleep_for(1ms);
+    }
+  });
+  NoInterrupts interrupts;
+  for (int i = 0; i < 500 && title.wait_for(10ms) != std::future_status::ready; ++i) {
+    present.RaiseVBlank(interrupts);
+  }
+  CHECK(title.wait_for(0ms) == std::future_status::ready);
+}
+
+std::vector<rex::u32> g_swap_numbers;
+
+REX_FUNC(RecordSwapNumber) {
+  g_swap_numbers.push_back(
+      rex::memory::GuestToHostPointer<kernel_xd3d::SwapData*>(base, ctx.r3.u32)->swap);
+}
+
+REX_TEST_CASE("the XD3D swap callback runs once for each swap", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
+  rex::kernel::FunctionDispatcher& dispatcher =
+      rex::kernel::GetFunctionDispatcher(renderer.GetRuntime());
+  constexpr rex::u32 kCodeBase = 0x8F000000;
+  REQUIRE(dispatcher.InitializeFunctionTable(kCodeBase, 0x10000, kCodeBase, 0x100000,
+                                             /*is_entrypoint=*/true));
+  const rex::u32 callback = dispatcher.AllocateThunk(&RecordSwapNumber, 0);
+  REQUIRE(callback != 0);
+  xd3d::PresentManager& present = device.GetPresentManager();
+  present.SetPresentationInterval(kImmediate);
+  BindTarget(device);
+  present.SetSwapCallback(callback);
+  g_swap_numbers.clear();
+
+  ClearAndSwap(device);
+  ClearAndSwap(device);
+
+  CHECK(g_swap_numbers == std::vector<rex::u32>{1, 2});
+}
+
+REX_FUNC(ShowSwapImmediately) {
+  auto* data = rex::memory::GuestToHostPointer<kernel_xd3d::SwapData*>(base, ctx.r3.u32);
+  data->swap_vblank = data->last_vblank;
+}
+
+REX_TEST_CASE("an XD3D swap that its callback shows earlier sets the pace of the next swap",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
+  rex::kernel::FunctionDispatcher& dispatcher =
+      rex::kernel::GetFunctionDispatcher(renderer.GetRuntime());
+  constexpr rex::u32 kCodeBase = 0x8F000000;
+  REQUIRE(dispatcher.InitializeFunctionTable(kCodeBase, 0x10000, kCodeBase, 0x100000,
+                                             /*is_entrypoint=*/true));
+  const rex::u32 callback = dispatcher.AllocateThunk(&ShowSwapImmediately, 0);
+  REQUIRE(callback != 0);
+  xd3d::PresentManager& present = device.GetPresentManager();
+  present.SetPresentationInterval(1);
+  BindTarget(device);
+  NoInterrupts interrupts;
+  present.RaiseVBlank(interrupts);
+
+  present.SetSwapCallback(callback);
+  ClearAndSwap(device);
+  present.SetSwapCallback(0);
+  CHECK(present.GetLastSwapVBlank() == 1);
+
+  std::future<void> next = StartSwap(device);
   CHECK(next.wait_for(5s) == std::future_status::ready);
   UnblockSwap(next, present);
 }

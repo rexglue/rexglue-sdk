@@ -140,7 +140,7 @@ An override can call the function of its base class to keep the original behavio
 | Show another texture in the window, or skip a frame | `PresentManager::ShowFrame` |
 | Run the game without a wait for the vertical blank | `PresentManager::SetPresentationInterval` with the value `0x80000000`. The game then runs as fast as the window shows its frames, which is the refresh rate of the display when [`gpu.vsync`](../app/settings.md#gpu) is on. While the window is minimized, the game draws one frame for each vertical blank. Call the function again after the game sets an interval of its own. [`gpu.frame_limit`](../app/settings.md#gpu) continues to limit the game. |
 | Change how long the game waits after a frame | `PresentManager::WaitAfterSwap`. The function of the base class waits for the vertical blank or the window, as the interval of the game requires, and for `gpu.frame_limit`. To wait until a time of your own, call `rex::platform::SleepUntil` from `rex/platform/thread.h`. |
-| Show a frame of your own between two frames of the game | `PresentManager::WaitAfterSwap`. Return without a call to the function of the base class while you swap this frame. |
+| Show a frame of your own between two frames of the game | `PresentManager::WaitAfterSwap`. Return without a call to the function of the base class while you swap this frame. In a game with asynchronous swaps, for which `PresentManager::HasAsynchronousSwaps` returns true, your frame takes as long as a frame of the game. |
 | Show the time that the GPU needs for a frame | `RenderDevice::GetGPUFrameTime` |
 | Name a group of commands in a GPU capture and in [Tracy](../contributing/profiling-with-tracy.md#gpu-zones) | `RenderDevice::BeginGPUEvent` |
 

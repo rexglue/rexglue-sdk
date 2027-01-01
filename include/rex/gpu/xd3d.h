@@ -943,6 +943,8 @@ class REX_EXPORT_TYPE_INFO PresentManager : public kernel::xd3d::PresentManagerB
   REX_GPU_XD3D_API i32 Swap(u32 texture, u32 scaler) override;
   REX_GPU_XD3D_API void Present() override;
   REX_GPU_XD3D_API void SynchronizeToPresentationInterval() override;
+  REX_GPU_XD3D_API void SetSwapMode(u32 asynchronous) override;
+  REX_GPU_XD3D_API void QuerySwapStatus(MappedPtr<kernel::xd3d::SwapStatus> status) override;
   REX_GPU_XD3D_API void InsertCallback(u32 type, u32 callback, u32 context) override;
   REX_GPU_XD3D_API void SetGammaRamp(u32 flags, u32 ramp) override;
   REX_GPU_XD3D_API void SetPWLGamma(u32 flags, u32 ramp) override;
@@ -1015,7 +1017,7 @@ REX_GPU_XD3D_API void DestroyRenderDevice(std::unique_ptr<RenderDevice> device);
  */
 class REX_EXPORT_TYPE_INFO RenderDevice : public kernel::xd3d::DeviceBase {
  public:
-  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<RenderDevice>, 1};
+  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<RenderDevice>, 2};
 
   REX_GPU_XD3D_API RenderDevice();
   REX_GPU_XD3D_API ~RenderDevice() override;

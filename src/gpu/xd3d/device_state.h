@@ -1100,6 +1100,11 @@ struct PresentManager::Impl {
   std::atomic<u64> vblank_ticks{0};  // the guest ticks of the last vertical blank
   // Returns the part of the picture that the display scanned since the last blank, 1 to 100.
   u32 GetScannedPercent() const;
+  // Returns the vertical blanks between two swaps, 0 for no wait.
+  u32 GetSwapInterval() const;
+  // Returns the target, and for a target that passed the current vertical blank or the next one.
+  // Requires the renderer mutex.
+  u32 ComputeSwapVBlank(u32 target, bool immediate) const;
 
   // Both require the renderer mutex.
   void UpdateFrameSize(bool at_swap, std::optional<f32> aspect = std::nullopt);

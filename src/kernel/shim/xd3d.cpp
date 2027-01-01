@@ -39,6 +39,15 @@ namespace {
 
 constexpr u32 kRingSize = 0x10000;
 constexpr u32 kRingMargin = 0x1000;
+constexpr u32 kHardwareDeviceType = 1;
+constexpr u32 kAsynchronousSwapsFlag = 0x4;
+// The data of the swap callback follows that of the vertical blank callback.
+constexpr u32 kSwapDataOffset = 0x10;
+
+// The counts of vertical blanks wrap.
+constexpr u32 LaterVBlank(u32 first, u32 second) {
+  return static_cast<i32>(first - second) >= 0 ? first : second;
+}
 
 struct ShimFrame {
   FunctionID function;
@@ -442,6 +451,9 @@ i32 DeviceBase::CreateDevice(u32 adapter, u32 type, u32 window, u32 flags,
   if (parameters) {
     present_->SetPresentParameters(*parameters);
   }
+  if (type == kHardwareDeviceType) {
+    present_->SetAsynchronousSwaps((flags & kAsynchronousSwapsFlag) != 0);
+  }
   const i32 result =
       CallOriginal<i32>("Direct3D_CreateDevice", adapter, type, window, flags, parameters, device);
   REXSYS_DEBUG("Direct3D_CreateDevice: type={} flags={:#x} result={:#x}", type, flags,
@@ -779,7 +791,7 @@ REX_XD3D_FN(D3DDevice_SetScreenExtentQueryMode, QueryManagerBase, SetScreenExten
 i32 PresentManagerBase::Swap(u32 texture, u32 scaler) {
   const i32 result = GetDevice().CallOriginal<i32>("D3DDevice_Swap", GetDevice().GetDeviceAddress(),
                                                    texture, scaler);
-  CountSwap();
+  swap_count_.fetch_add(1, std::memory_order_acq_rel);
   return result;
 }
 REX_XD3D_SHIM_FN(D3DDevice_Swap, PresentManagerBase, Swap, i32, (u32 texture, u32 scaler),
@@ -799,6 +811,27 @@ void PresentManagerBase::SetVerticalBlankCallback(u32 callback) {
 REX_XD3D_SHIM_FN(D3DDevice_SetVerticalBlankCallback, PresentManagerBase, SetVerticalBlankCallback,
                  void, (u32 callback), (callback))
 
+void PresentManagerBase::SetSwapMode(u32 asynchronous) {
+  SetAsynchronousSwaps(asynchronous != 0);
+  GetDevice().CallOriginal<void>("D3DDevice_SetSwapMode", GetDevice().GetDeviceAddress(),
+                                 asynchronous);
+}
+REX_XD3D_SHIM_FN(D3DDevice_SetSwapMode, PresentManagerBase, SetSwapMode, void, (u32 asynchronous),
+                 (asynchronous))
+
+REX_XD3D_FN(D3DDevice_QuerySwapStatus, PresentManagerBase, QuerySwapStatus, void,
+            (MappedPtr<SwapStatus> status), (status))
+
+void PresentManagerBase::SetSwapCallback(u32 callback) {
+  swap_callback_.store(callback, std::memory_order_release);
+  if (callback != 0 || GetDevice().HasOriginal("D3DDevice_SetSwapCallback")) {
+    GetDevice().CallOriginal<void>("D3DDevice_SetSwapCallback", GetDevice().GetDeviceAddress(),
+                                   callback);
+  }
+}
+REX_XD3D_SHIM_FN(D3DDevice_SetSwapCallback, PresentManagerBase, SetSwapCallback, void,
+                 (u32 callback), (callback))
+
 REX_XD3D_FN(D3DDevice_InsertCallback, PresentManagerBase, InsertCallback, void,
             (u32 type, u32 callback, u32 context), (type, callback, context))
 REX_XD3D_FN(D3DDevice_SetGammaRamp, PresentManagerBase, SetGammaRamp, void, (u32 flags, u32 ramp),
@@ -806,14 +839,87 @@ REX_XD3D_FN(D3DDevice_SetGammaRamp, PresentManagerBase, SetGammaRamp, void, (u32
 REX_XD3D_FN(D3DDevice_SetPWLGamma, PresentManagerBase, SetPWLGamma, void, (u32 flags, u32 ramp),
             (flags, ramp))
 
+u32 PresentManagerBase::QueueSwap(u32 vblank, u32 percent_scanned) {
+  u32 number = 0;
+  u32 last = 0;
+  u32 previous = 0;
+  {
+    std::lock_guard lock(swap_mutex_);
+    last = vblank_count_.load(std::memory_order_relaxed);
+    previous = last_swap_vblank_.load(std::memory_order_relaxed);
+    number = swap_count_.fetch_add(1, std::memory_order_acq_rel) + 1;
+  }
+  const u32 first = LaterVBlank(last, previous);
+  u32 target = LaterVBlank(vblank, first);
+  if (const u32 callback = swap_callback_.load(std::memory_order_acquire); callback != 0) {
+    const u32 address = callback_data_ + kSwapDataOffset;
+    GuestMemory& memory = GetDevice().GetMemory();
+    Result<void> ran =
+        memory.Store(address, SwapData{.flags = be_u32(HasAsynchronousSwaps() ? 1 : 0),
+                                       .swap = be_u32(number),
+                                       .last_vblank = be_u32(last),
+                                       .last_swap_vblank = be_u32(previous),
+                                       .percent_scanned = be_u32(std::min(percent_scanned, 100u)),
+                                       .swap_vblank = be_u32(target)});
+    if (ran && ppc::GetBoundContext().ctx == nullptr) {
+      ran = Err(ErrorCategory::kRuntime, "the swap is not on a thread of the title");
+    }
+    if (ran) {
+      if (const Result<PPCFunc*> function = kernel::GetCurrentRuntime().FindFunction(callback)) {
+        ppc::HostToGuestCall<void>(*function, address);
+        if (const Result<SwapData> data = memory.Load<SwapData>(address)) {
+          const i32 delay = static_cast<i32>(u32{data->swap_vblank} - first);
+          target = first + static_cast<u32>(std::clamp(delay, 0, 4));
+        }
+      } else {
+        ran = Err(function.error());
+      }
+    }
+    if (!ran && !swap_callback_failed_.exchange(true, std::memory_order_relaxed)) {
+      REXSYS_WARN("the swap callback of the title did not run, {}", ran.error().message);
+    }
+  }
+  std::lock_guard lock(swap_mutex_);
+  last_swap_vblank_.store(target, std::memory_order_release);
+  if (static_cast<i32>(target - vblank_count_.load(std::memory_order_relaxed)) <= 0) {
+    shown_swap_count_.store(number, std::memory_order_release);
+    queued_swap_count_ = 0;
+    return target;
+  }
+  if (queued_swap_count_ == queued_swaps_.size()) {
+    shown_swap_count_.store(queued_swaps_.front().first, std::memory_order_release);
+    std::shift_left(queued_swaps_.begin(), queued_swaps_.end(), 1);
+    --queued_swap_count_;
+  }
+  queued_swaps_[queued_swap_count_++] = {number, target};
+  return target;
+}
+
 void PresentManagerBase::RaiseVBlank(IGuestInterrupts& interrupts) {
-  const u32 count = vblank_count_.fetch_add(1, std::memory_order_acq_rel) + 1;
+  u32 count = 0;
+  u32 swap = 0;
+  {
+    std::lock_guard lock(swap_mutex_);
+    count = vblank_count_.load(std::memory_order_relaxed) + 1;
+    u32 reached = 0;
+    while (reached < queued_swap_count_ &&
+           static_cast<i32>(queued_swaps_[reached].second - count) <= 0) {
+      ++reached;
+    }
+    if (reached != 0) {
+      shown_swap_count_.store(queued_swaps_[reached - 1].first, std::memory_order_release);
+      std::shift_left(queued_swaps_.begin(), queued_swaps_.end(), reached);
+      queued_swap_count_ -= reached;
+    }
+    swap = HasAsynchronousSwaps() ? GetShownSwapCount() : GetSwapCount();
+    vblank_count_.store(count, std::memory_order_release);
+  }
   const u32 callback = callback_.load(std::memory_order_acquire);
   if (callback == 0) {
     return;
   }
   Result<void> ran = GetDevice().GetMemory().Store(
-      callback_data_, std::array<be_u32, 3>{be_u32(count), be_u32(GetSwapCount()), be_u32(0)});
+      callback_data_, std::array<be_u32, 3>{be_u32(count), be_u32(swap), be_u32(0)});
   if (ran) {
     const std::array<u64, 1> arguments{callback_data_};
     ran = interrupts.RunInterruptRoutine(callback, arguments, 0xFFFFFFFF);
@@ -838,19 +944,28 @@ Result<void> PresentManagerBase::OnAttachTitle() {
   vblank_count_.store(0, std::memory_order_relaxed);
   swap_count_.store(0, std::memory_order_relaxed);
   callback_failed_.store(false, std::memory_order_relaxed);
+  queued_swap_count_ = 0;
+  shown_swap_count_.store(0, std::memory_order_relaxed);
+  last_swap_vblank_.store(0, std::memory_order_relaxed);
+  swap_callback_.store(0, std::memory_order_relaxed);
+  swap_callback_failed_.store(false, std::memory_order_relaxed);
+  asynchronous_swaps_.store(false, std::memory_order_relaxed);
   REX_TRY(callback_data_,
-          GetDevice().GetMemory().Allocate(12, 16, GuestProtect::kReadWrite, GuestHeap::kSystem));
+          GetDevice().GetMemory().Allocate(kSwapDataOffset + sizeof(SwapData), 16,
+                                           GuestProtect::kReadWrite, GuestHeap::kSystem));
   return Ok();
 }
 
 void PresentManagerBase::OnDetachTitle() {
   if (callback_data_ != 0) {
     if (auto freed = GetDevice().GetMemory().Free(callback_data_); !freed) {
-      REXSYS_ERROR("the vertical blank data was not freed, {}", freed.error().message);
+      REXSYS_ERROR("the callback data of the swaps was not freed, {}", freed.error().message);
     }
     callback_data_ = 0;
   }
   callback_.store(0, std::memory_order_relaxed);
+  swap_callback_.store(0, std::memory_order_relaxed);
+  asynchronous_swaps_.store(false, std::memory_order_relaxed);
   interval_.store(0, std::memory_order_relaxed);
   refresh_rate_.store(0, std::memory_order_relaxed);
   back_buffer_width_.store(0, std::memory_order_relaxed);

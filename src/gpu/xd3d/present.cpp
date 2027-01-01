@@ -332,6 +332,8 @@ struct PresentManagerData {
   bool ramp_changed = false;
   bool uses_pwl_ramp = false;
   u32 next_swap_vblank = 0;
+  // At which the last swap is shown, when that does not follow from next_swap_vblank.
+  std::optional<u32> moved_swap_vblank;
   bool synchronized = false;  // the title waited for next_swap_vblank before its next swap
   std::chrono::steady_clock::time_point next_frame_time;
   bool limit_applied = false;
@@ -945,7 +947,32 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
     waits = waits || impl.host.IsLost();
   }
 
-  CountSwap();
+  u32 vblank = 0;
+  u32 percent_scanned = 0;
+  {
+    std::lock_guard lock(impl.mutex);
+    const bool running = impl.IsRunning();
+    const bool immediate = GetVBlanksPerSwap() == 0;
+    const u32 interval = GetImpl().GetSwapInterval();
+    percent_scanned = GetImpl().GetScannedPercent();
+    vblank = GetVBlankCount();
+    if (running && interval != 0) {
+      vblank = GetImpl().ComputeSwapVBlank(manager_data.next_swap_vblank + interval, immediate);
+    } else if (!running && impl.host.IsLost()) {
+      vblank += interval;
+    }
+  }
+  const u32 swap_vblank = QueueSwap(vblank, percent_scanned);
+  {
+    std::lock_guard lock(impl.mutex);
+    manager_data.moved_swap_vblank.reset();
+    if (HasAsynchronousSwaps()) {
+      manager_data.next_swap_vblank = swap_vblank;
+      manager_data.moved_swap_vblank = swap_vblank;
+    } else if (swap_vblank != vblank) {
+      manager_data.moved_swap_vblank = swap_vblank;
+    }
+  }
   if (IGraphicsSystem* graphics = REX_GRAPHICS()) {
     graphics->EndTitleFrame();
   }
@@ -969,10 +996,30 @@ u32 PresentManager::Impl::GetScannedPercent() const {
   return static_cast<u32>(std::min<u64>(elapsed * 100 / period + 1, 100));
 }
 
+u32 PresentManager::Impl::GetSwapInterval() const {
+  const u32 interval = owner.GetVBlanksPerSwap();
+  if (interval != 0) {
+    return interval;
+  }
+  std::lock_guard images(present->image_mutex);
+  return present->has_window && !present->takes_images ? 1 : 0;
+}
+
+u32 PresentManager::Impl::ComputeSwapVBlank(u32 target, bool immediate) const {
+  const u32 now = owner.GetVBlankCount();
+  if (static_cast<i32>(target - now) > 0) {
+    return target;
+  }
+  const auto& render_states = owner.GetRenderDevice().GetStateManager().GetImpl().render_states;
+  const u32 threshold =
+      render_states[static_cast<size_t>(kernel::xd3d::RenderStateType::kPresentImmediateThreshold)]
+          .value_or(0);
+  return !immediate && GetScannedPercent() > threshold ? now + 1 : now;
+}
+
 void PresentManager::WaitAfterSwap() {
   using Clock = std::chrono::steady_clock;
-  u32 interval = GetVBlanksPerSwap();
-  const bool immediate = interval == 0;
+  const bool immediate = GetVBlanksPerSwap() == 0;
   RenderDevice::Impl& impl = GetRenderDevice().GetImpl();
   std::optional<u32> target_blank;
   Clock::time_point frame_time;
@@ -984,22 +1031,12 @@ void PresentManager::WaitAfterSwap() {
     }
     PresentManagerData& manager_data = *GetImpl().present;
     const bool synchronized = std::exchange(manager_data.synchronized, false);
-    if (immediate) {
-      std::lock_guard images(manager_data.image_mutex);
-      interval = manager_data.has_window && !manager_data.takes_images ? 1 : 0;
-    }
+    const u32 interval = GetImpl().GetSwapInterval();
+    const std::optional<u32> moved = std::exchange(manager_data.moved_swap_vblank, std::nullopt);
     if (interval != 0 && running) {
-      const u32 now = GetVBlankCount();
-      u32 next_swap_vblank = manager_data.next_swap_vblank + interval;
-      if (static_cast<i32>(next_swap_vblank - now) <= 0) {
-        const auto& render_states = GetRenderDevice().GetStateManager().GetImpl().render_states;
-        const u32 threshold =
-            render_states[static_cast<size_t>(
-                              kernel::xd3d::RenderStateType::kPresentImmediateThreshold)]
-                .value_or(0);
-        const bool deferred = !immediate && GetImpl().GetScannedPercent() > threshold;
-        next_swap_vblank = deferred ? now + 1 : now;
-      }
+      const u32 next_swap_vblank =
+          moved ? *moved
+                : GetImpl().ComputeSwapVBlank(manager_data.next_swap_vblank + interval, immediate);
       manager_data.next_swap_vblank = next_swap_vblank;
       if (!synchronized) {
         target_blank = next_swap_vblank - 1;
@@ -1063,6 +1100,25 @@ void PresentManager::SynchronizeToPresentationInterval() {
     manager_data.synchronized = true;
   }
   WaitForVBlank(next_swap_vblank);
+}
+
+void PresentManager::SetSwapMode(u32 asynchronous) {
+  SetAsynchronousSwaps(asynchronous != 0);
+}
+
+void PresentManager::QuerySwapStatus(MappedPtr<kernel::xd3d::SwapStatus> status) {
+  if (!status) {
+    return;
+  }
+  u32 submitted = 0;
+  u32 shown = 0;
+  do {
+    submitted = GetSwapCount();
+    shown = GetShownSwapCount();
+  } while (submitted != GetSwapCount());
+  status->flags = 0;
+  status->swap = submitted;
+  status->enqueued_count = submitted - shown;
 }
 
 void PresentManager::InsertCallback([[maybe_unused]] u32 type, u32 callback, u32 context) {
@@ -1161,6 +1217,7 @@ void PresentManager::OnDetachTitle() {
   manager_data.ramp_changed = false;
   manager_data.uses_pwl_ramp = false;
   manager_data.next_swap_vblank = 0;
+  manager_data.moved_swap_vblank.reset();
   manager_data.synchronized = false;
   manager_data.next_frame_time = {};
   manager_data.limit_applied = false;
