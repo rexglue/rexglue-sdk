@@ -329,7 +329,7 @@ void BuilderContext::EmitFunctionCall(u32 address) {
     Println("\t{}", kSyncToCtx);
     Println("\t{} = ctx;", Env());
     Println("\t{}.s64 = ppc_setjmp({}.u32);", Temp(), R(3));
-    Println("\tif ({}.s64 != 0) ctx = {};", Temp(), Env());
+    Println("\tif ({}.s64 != 0) rex::ppc::detail::RestoreContext(ctx, {});", Temp(), Env());
     Println("\t{}", kSyncFromCtx);
     Println("\t{} = {};", R(3), Temp());
     return;

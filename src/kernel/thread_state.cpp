@@ -14,6 +14,7 @@
 #include <rex/assert.h>
 #include <rex/logging/log_category.h>
 #include <rex/kernel/thread_state.h>
+#include <rex/kernel/types/thread.h>
 #include <rex/ppc/context.h>
 #include <rex/platform/thread.h>
 
@@ -28,7 +29,7 @@ thread_local ThreadState* thread_state = nullptr;
 
 ThreadState::ThreadState(u32 thread_id, u32 stack_base, u32 pcr_address, GuestAddressSpace* memory,
                          TitleRuntime* runtime)
-    : memory_(memory), runtime_(runtime), thread_id_(thread_id) {
+    : memory_(memory), runtime_(runtime), thread_id_(thread_id), pcr_address_(pcr_address) {
   if (thread_id_ == UINT_MAX) {
     // System thread IDs set bit 31.
     u32 system_thread_id = rex::platform::GetCallerSystemThreadID();
@@ -46,6 +47,19 @@ ThreadState::ThreadState(u32 thread_id, u32 stack_base, u32 pcr_address, GuestAd
 ThreadState::~ThreadState() {
   if (thread_state == this) {
     Bind(nullptr);
+  }
+}
+
+void ThreadState::SetContext(::PPCContext& context) {
+  context_ = &context;
+  context.r13.u64 = pcr_address_;
+  context.thread_state = this;
+  context.stop_requested = &stop_requested_;
+  if (memory_ != nullptr && pcr_address_ != 0) {
+    memory_->TranslateVirtual<X_KPCR*>(pcr_address_)->host_stash = reinterpret_cast<u64>(&context);
+  }
+  if (thread_state == this) {
+    Bind(this);
   }
 }
 

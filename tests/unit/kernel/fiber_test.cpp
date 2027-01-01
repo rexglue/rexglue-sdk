@@ -10,15 +10,20 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <atomic>
+#include <csetjmp>
 #include <cstring>
+#include <functional>
 
 #include <rex/platform/lock_order.h>
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/heap.h>
 #include <rex/kernel/object/kernel_thread.h>
+#include <rex/kernel/thread_state.h>
 #include <rex/ppc/hook.h>
+#include <rex/ppc/recompiled_code.h>
 #include <rex/ppc/stack.h>
 
 #include "kernel_fixture.h"
@@ -35,6 +40,7 @@ using rex::u32;
 using rex::u64;
 using rex::u8;
 using rex::test::Caller;
+using rex::test::Join;
 using rex::test::KernelFixture;
 
 namespace {
@@ -402,4 +408,197 @@ REX_TEST_CASE("fibers: fibers created, deleted and converted again keep the heap
     CHECK(heap->GetUnreservedPageCount() == unreserved);
     rexshim_ConvertFiberToThread(ctx, c.GetBase());
   });
+}
+
+namespace {
+
+constexpr u32 kJumpAddress = 0x82000100;
+
+/** What a fiber reads about itself once a second thread continued it. */
+struct ContinuedFiber {
+  bool registers;
+  bool cr;
+  bool lr;
+  bool rounding;
+  bool r13;
+  bool kthread;
+  bool context;
+  bool detour;
+  u32 originals;
+};
+
+ContinuedFiber g_continued{};
+u32 g_moved_fiber = 0;
+u32 g_second_pcr = 0;
+u32 g_second_kthread = 0;
+u32 g_switch_back = 0;
+u32 g_trap_r13 = 0;
+u32 g_call_r13 = 0;
+bool g_jumped = false;
+
+bool IsFilled(const PPCContext& ctx, u64 gpr, rex::f64 fpr, u8 vr) {
+  const u64 lane = vr * 0x0101010101010101ull;
+  return std::ranges::all_of(kGPRs, [&](auto reg) { return (ctx.*reg).u64 == gpr; }) &&
+         std::ranges::all_of(kFPRs, [&](auto reg) { return (ctx.*reg).f64 == fpr; }) &&
+         std::ranges::all_of(kVRs, [&](auto reg) {
+           return (ctx.*reg).u64[0] == lane && (ctx.*reg).u64[1] == lane;
+         });
+}
+
+}  // namespace
+
+extern "C" void __imp__FiberMigrate(PPCContext&, u8*) {
+  ++g_continued.originals;
+}
+
+REX_DETOUR(FiberMigrate, void, (u32 value)) {
+  const rex::ppc::BoundContext bound = rex::ppc::GetBoundContext();
+  const auto* const frame = rex::ppc::detail::ReloadCallingThread().detour_frame;
+  bound.ctx->r3.u64 = g_main_fiber;
+  rexshim_SwitchToFiber(*bound.ctx, bound.base);
+  g_continued.detour = rex::ppc::detail::ReloadCallingThread().detour_frame == frame;
+  original(value);
+}
+
+namespace {
+
+void MigratingBody(PPCContext& ctx, u8* base) {
+  Fill(ctx, 0xBAD, -1.0, 0xEE);
+  ctx.SetCR(0x12345678);
+  ctx.lr = 0x82000200;
+  ctx.fpscr.StoreToHost(rex::ppc::kRoundUp);
+  ctx.r3.u64 = 1;
+  FiberMigrate(ctx, base);
+
+  Caller c(ctx, base, rex::kernel::GetCurrentRuntime());
+  g_continued.registers = IsFilled(ctx, 0xBAD, -1.0, 0xEE);
+  g_continued.cr = ctx.GetCR() == 0x12345678;
+  g_continued.lr = ctx.lr == 0x82000200;
+  g_continued.rounding = ctx.fpscr.LoadFromHost() == rex::ppc::kRoundUp;
+  g_continued.r13 = ctx.r13.u32 == g_second_pcr;
+  g_continued.kthread = c.Load32(ctx.r13.u32 + 0x100) == g_second_kthread;
+  g_continued.context = &ctx == rex::kernel::ThreadState::Get()->GetContext() &&
+                        &ctx == rex::ppc::GetBoundContext().ctx;
+}
+
+void TrappingBody(PPCContext& ctx, u8*) {
+  StateOf(rex::kernel::GetCurrentRuntime())
+      .GetFunctionDispatcher()
+      ->ExecuteTrap(rex::kernel::ThreadState::Get(), g_switch_back, nullptr, 0);
+  g_trap_r13 = ctx.r13.u32;
+}
+
+void CallingBody(PPCContext& ctx, u8* base) {
+  if (setjmp(rex::ppc::GetJumpBuffer(kJumpAddress)) == 0) {
+    rex::ppc::Call<void>(ctx, base, TrappingBody);
+    g_call_r13 = ctx.r13.u32;
+    rex::ppc::LongJump(kJumpAddress, 1);
+  }
+  g_jumped = true;
+}
+
+void TerminatingBody(PPCContext& ctx, u8* base) {
+  SwitchBackBody(ctx, base);
+  Caller(ctx, base, rex::kernel::GetCurrentRuntime()).Kernel("ExTerminateThread", {0});
+}
+
+/**
+ * Runs a new fiber on one guest thread until it switches back, then runs a body on a second thread
+ * that the first one waits for. The second thread is a fiber and continues g_moved_fiber.
+ */
+void ContinueOnSecondThread(Caller& c, PPCFunc* body, const std::function<void(Caller&)>& second) {
+  Join(c, c.Spawn([body, second](Caller& first) {
+    PPCContext& ctx = first.GetContext();
+    ctx.r3.u64 = 0;
+    rexshim_ConvertThreadToFiber(ctx, first.GetBase());
+    g_main_fiber = ctx.r3.u32;
+    g_moved_fiber = CreateFiberFor(first, body);
+    REQUIRE(g_moved_fiber != 0);
+    ctx.r3.u64 = g_moved_fiber;
+    rexshim_SwitchToFiber(ctx, first.GetBase());
+    Join(first, first.Spawn([second](Caller& t) {
+      PPCContext& other = t.GetContext();
+      other.r3.u64 = 0;
+      rexshim_ConvertThreadToFiber(other, t.GetBase());
+      g_main_fiber = other.r3.u32;
+      g_second_pcr = other.r13.u32;
+      g_second_kthread = t.Load32(other.r13.u32 + 0x100);
+      second(t);
+    }));
+    rexshim_ConvertFiberToThread(ctx, first.GetBase());
+  }));
+}
+
+/** Switches to g_moved_fiber and deletes it once it switched back. */
+void FinishMovedFiber(Caller& t) {
+  PPCContext& ctx = t.GetContext();
+  ctx.r3.u64 = g_moved_fiber;
+  rexshim_SwitchToFiber(ctx, t.GetBase());
+  CHECK(ctx.r13.u32 == g_second_pcr);
+  ctx.r3.u64 = g_moved_fiber;
+  rexshim_DeleteFiber(ctx, t.GetBase());
+  rexshim_ConvertFiberToThread(ctx, t.GetBase());
+}
+
+}  // namespace
+
+REX_TEST_CASE("fibers: a fiber continued on a second thread runs with its own registers",
+              "[kernel][fibers]") {
+  g_continued = {};
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    ContinueOnSecondThread(c, &MigratingBody, [](Caller& t) {
+      PPCContext& ctx = t.GetContext();
+      Fill(ctx, 0x1234, 3.25, 0x5A);
+      ctx.SetCR(0x89ABCDEF);
+      ctx.lr = 0x82000300;
+      ctx.fpscr.StoreToHost(rex::ppc::kRoundDown);
+      FinishMovedFiber(t);
+      CHECK(IsFilled(ctx, 0x1234, 3.25, 0x5A));
+      CHECK(ctx.GetCR() == 0x89ABCDEF);
+      CHECK(ctx.lr == 0x82000300);
+      CHECK(ctx.fpscr.LoadFromHost() == rex::ppc::kRoundDown);
+      ctx.fpscr.StoreToHost(rex::ppc::kRoundNearest);
+    });
+  });
+  CHECK(g_continued.registers);
+  CHECK(g_continued.cr);
+  CHECK(g_continued.lr);
+  CHECK(g_continued.rounding);
+  CHECK(g_continued.r13);
+  CHECK(g_continued.kthread);
+  CHECK(g_continued.context);
+  CHECK(g_continued.detour);
+  CHECK(g_continued.originals == 1);
+}
+
+REX_TEST_CASE("fibers: guest calls that return on a second thread keep its r13",
+              "[kernel][fibers]") {
+  g_trap_r13 = 0;
+  g_call_r13 = 0;
+  g_jumped = false;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    g_switch_back =
+        StateOf(c.GetRuntime()).GetFunctionDispatcher()->AllocateThunk(&SwitchBackBody, 0);
+    REQUIRE(g_switch_back != 0);
+    ContinueOnSecondThread(c, &CallingBody, &FinishMovedFiber);
+  });
+  CHECK(g_trap_r13 == g_second_pcr);
+  CHECK(g_call_r13 == g_second_pcr);
+  CHECK(g_jumped);
+}
+
+REX_TEST_CASE("fibers: a second thread ends from a fiber that it continued", "[kernel][fibers]") {
+  std::atomic<bool> returned{false};
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&returned](Caller& c) {
+    ContinueOnSecondThread(c, &TerminatingBody, [&returned](Caller& t) {
+      PPCContext& ctx = t.GetContext();
+      ctx.r3.u64 = g_moved_fiber;
+      rexshim_SwitchToFiber(ctx, t.GetBase());
+      returned = true;
+    });
+  });
+  CHECK_FALSE(returned.load());
 }

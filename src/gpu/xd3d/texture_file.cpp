@@ -474,7 +474,7 @@ i32 TextureManager::FillTexture(u32 texture, u32 callback, u32 data) {
       }
     }
   }
-  ctx = saved;
+  ppc::detail::RestoreContext(ctx, saved);
   release(arguments);
 
   std::lock_guard lock(render.mutex);

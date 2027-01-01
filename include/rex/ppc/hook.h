@@ -22,6 +22,7 @@
 
 #include <rex/memory/mapped_ptr.h>
 #include <rex/platform.h>
+#include <rex/platform/thread.h>
 #include <rex/logging/log_category.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/recompiled_code.h>
@@ -611,11 +612,12 @@ class DetourScope : public rex::NonCopyable {
    *        frame on the thread chain.
    */
   DetourScope(PPCContext& ctx, u8* base, bool chained)
-      : calling_(chained ? &GetCallingThread() : nullptr),
-        frame_{&ctx, base, ctx.r1.u32, ctx.lr, false, chained ? calling_->detour_frame : nullptr},
+      : chained_(chained),
+        frame_{&ctx,   base,  ctx.r1.u32,
+               ctx.lr, false, chained ? GetCallingThread().detour_frame : nullptr},
         context_previous_(ctx.detour_frame) {
-    if (calling_ != nullptr) {
-      calling_->detour_frame = &frame_;
+    if (chained_) {
+      GetCallingThread().detour_frame = &frame_;
     }
     ctx.detour_frame = &frame_;
   }
@@ -625,15 +627,15 @@ class DetourScope : public rex::NonCopyable {
     frame_.ctx->r1.u32 = frame_.entry_r1;
     frame_.ctx->lr = frame_.entry_lr;
     frame_.ctx->detour_frame = context_previous_;
-    if (calling_ != nullptr) {
-      calling_->detour_frame = frame_.previous;
+    if (chained_) {
+      ReloadCallingThread().detour_frame = frame_.previous;
     }
   }
 
   const DetourFrame& GetFrame() const { return frame_; }
 
  private:
-  CallingThread* calling_; /**< Null for a body that takes the context. */
+  bool chained_; /**< False for a body that takes the context. */
   DetourFrame frame_;
   DetourFrame* context_previous_;
 };
@@ -656,7 +658,7 @@ struct DetourOriginal<R(Args...)> {
    * registers.
    */
   R operator()(Args... args) const {
-    detail::DetourFrame* frame = detail::GetCallingThread().detour_frame;
+    detail::DetourFrame* frame = detail::ReloadCallingThread().detour_frame;
     REX_ASSERT(frame != nullptr, "A detour original was called outside a detour body");
     return detail::CallOriginal<R>(*frame, fn, args...);
   }
@@ -705,6 +707,7 @@ __attribute__((noinline)) void RunDetour(PPCContext& ctx, u8* base, const char* 
   static constinit std::atomic_flag warned;
   static constinit std::atomic_flag arguments_checked;
   const PPCContext at_entry = ctx;
+  const u32 entry_thread = rex::platform::GetCallerSystemThreadID();
   if (!arguments_checked.test_and_set()) {
     constexpr detail::DeclaredArguments kDeclared =
         detail::GetDeclaredArguments<typename Traits::Guest>();
@@ -736,10 +739,13 @@ __attribute__((noinline)) void RunDetour(PPCContext& ctx, u8* base, const char* 
       REXCPU_ERROR("REX_DETOUR {} changed r2", name);
     }
     REX_ASSERT(ctx.r2.u64 == at_entry.r2.u64, "REX_DETOUR changed r2");
-    if (ctx.r13.u64 != at_entry.r13.u64) {
+    const bool moved = ctx.thread_state != at_entry.thread_state ||
+                       rex::platform::GetCallerSystemThreadID() != entry_thread;
+    const bool r13_kept = moved || ctx.r13.u64 == at_entry.r13.u64;
+    if (!r13_kept) {
       REXCPU_ERROR("REX_DETOUR {} changed r13", name);
     }
-    REX_ASSERT(ctx.r13.u64 == at_entry.r13.u64, "REX_DETOUR changed r13");
+    REX_ASSERT(r13_kept, "REX_DETOUR changed r13");
     detail::CheckBoundDetourLocalWrites(name, at_entry, ctx, warned);
 #else
     (void)name;

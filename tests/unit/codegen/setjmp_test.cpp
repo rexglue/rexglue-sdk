@@ -56,7 +56,7 @@ std::string GenerateOwner(std::string_view flags) {
 
 bool SnapshotsAndReloads(const std::string& body, std::string_view reg) {
   const auto snapshot = body.find("env = ctx;");
-  const auto restore = body.find("ctx = env;");
+  const auto restore = body.find("RestoreContext(ctx, env);");
   REQUIRE(snapshot != std::string::npos);
   REQUIRE(restore != std::string::npos);
   const auto stored = body.find(std::format("ctx.{0} = {0};", reg));

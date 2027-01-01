@@ -35,6 +35,12 @@
 
 namespace rex::kernel::xd3d {
 
+struct ShimFrame {
+  FunctionID function;
+  ppc::detail::DetourFrame* frame;
+  ShimFrame* previous;
+};
+
 namespace {
 
 constexpr u32 kRingSize = 0x10000;
@@ -50,12 +56,6 @@ constexpr u32 LaterVBlank(u32 first, u32 second) {
   return static_cast<i32>(first - second) >= 0 ? first : second;
 }
 
-struct ShimFrame {
-  FunctionID function;
-  ppc::detail::DetourFrame* frame;
-  ShimFrame* previous;
-};
-
 thread_local constinit ShimFrame* t_shim_frame = nullptr;
 constinit std::atomic<DeviceBase*> g_title_device{nullptr};
 
@@ -66,7 +66,8 @@ class ShimScope : public NonCopyable {
     t_shim_frame = &link_;
   }
 
-  ~ShimScope() { t_shim_frame = link_.previous; }
+  // A fiber switch inside the shim can move it to another thread.
+  __attribute__((noinline)) ~ShimScope() { t_shim_frame = link_.previous; }
 
  private:
   ShimFrame link_;
@@ -458,6 +459,14 @@ Result<void> DeviceBase::OnAttachTitle() {
 }
 
 void DeviceBase::OnDetachTitle() {}
+
+ShimFrame* GetShimFrame() noexcept {
+  return t_shim_frame;
+}
+
+void SetShimFrame(ShimFrame* frame) noexcept {
+  t_shim_frame = frame;
+}
 
 ppc::detail::DetourFrame* DeviceBase::FindShimFrame(FunctionID function) {
   const ShimFrame* innermost = t_shim_frame;

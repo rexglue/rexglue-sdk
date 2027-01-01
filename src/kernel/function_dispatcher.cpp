@@ -42,7 +42,9 @@ bool FunctionDispatcher::Run(ThreadState* thread_state, u32 address, std::span<c
 
   auto* ctx = thread_state->GetContext();
   auto* previous_thread_state = ThreadState::Get();
-  ThreadState::Bind(thread_state);
+  if (previous_thread_state != thread_state) {
+    ThreadState::Bind(thread_state);
+  }
 
   const u32 stack_bytes = args.size() > 8 ? static_cast<u32>(args.size() - 8) * 8 : 0;
   const u64 previous_lr = ctx->lr;
@@ -64,7 +66,9 @@ bool FunctionDispatcher::Run(ThreadState* thread_state, u32 address, std::span<c
 
   ctx->lr = previous_lr;
   ctx->r1.u64 = caller_r1;
-  ThreadState::Bind(previous_thread_state);
+  if (previous_thread_state != thread_state) {
+    ThreadState::Bind(previous_thread_state);
+  }
 
   return true;
 }
@@ -76,7 +80,7 @@ u64 FunctionDispatcher::Execute(ThreadState* thread_state, u32 address, u64 args
   const u64 result =
       Run(thread_state, address, std::span(args, arg_count)) ? ctx->r3.u64 : 0xDEADBABE;
   const PPCFPSCRRegister fpscr = ctx->fpscr;
-  *ctx = saved;
+  rex::ppc::detail::RestoreContext(*ctx, saved);
   ctx->fpscr = fpscr;
   return result;
 }
@@ -89,7 +93,7 @@ u64 FunctionDispatcher::ExecuteTrap(ThreadState* thread_state, u32 address, u64 
 
   const u64 result = Execute(thread_state, address, args, arg_count);
 
-  *ctx = saved;
+  rex::ppc::detail::RestoreContext(*ctx, saved);
   ctx->fpscr.csr = saved_csr;
   ctx->fpscr.SetCSR(saved_csr);
   return result;
@@ -115,7 +119,7 @@ u64 FunctionDispatcher::RunInterrupt(ThreadState* thread_state, u32 address, u64
 
   pcr->current_irql = old_irql;
   pcr->tls_ptr = old_tls_ptr;
-  *ctx = saved;
+  rex::ppc::detail::RestoreContext(*ctx, saved);
   ctx->fpscr.csr = saved_csr;
   ctx->fpscr.SetCSR(saved_csr);
   return result;

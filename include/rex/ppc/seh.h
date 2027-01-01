@@ -76,7 +76,7 @@ REX_PPC_API void InitializeSEH();
  * @param scope The scope REX_SEH_TRY opens.
  */
 inline void SEHEnter(SEHScope& scope) {
-  SEHThreadState& state = GetSEHThreadState();
+  SEHThreadState& state = rex::ppc::detail::ReloadCallingThread().seh;
   scope.outer = state.top;
   scope.host_depth = state.host_depth;
   state.top = &scope;
@@ -88,7 +88,7 @@ inline void SEHEnter(SEHScope& scope) {
  * @param scope The scope REX_SEH_TRY opened.
  */
 inline void SEHLeave(SEHScope& scope) {
-  SEHThreadState& state = GetSEHThreadState();
+  SEHThreadState& state = rex::ppc::detail::ReloadCallingThread().seh;
   if (state.top == &scope) {
     state.top = scope.outer;
   }
@@ -97,11 +97,8 @@ inline void SEHLeave(SEHScope& scope) {
 /** Counts a host frame that recompiled code called into for its lifetime. */
 class HostCallDepth : public NonCopyable {
  public:
-  HostCallDepth() : state_(GetSEHThreadState()) { ++state_.host_depth; }
-  ~HostCallDepth() { --state_.host_depth; }
-
- private:
-  SEHThreadState& state_;
+  HostCallDepth() { ++GetSEHThreadState().host_depth; }
+  ~HostCallDepth() { --rex::ppc::detail::ReloadCallingThread().seh.host_depth; }
 };
 #endif
 

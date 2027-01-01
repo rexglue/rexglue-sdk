@@ -781,6 +781,31 @@ inline CallingThread& GetCallingThread() {
   return *calling;
 }
 
+/**
+ * Returns the block of the thread that runs now. Not inlined, to stop a function that a fiber
+ * switch moved to another thread from reusing a thread local address it computed before the switch.
+ */
+__attribute__((noinline)) inline CallingThread& ReloadCallingThread() {
+  return GetCallingThread();
+}
+
+/**
+ * Restores a saved register file and keeps r13, the thread state and the stop flag, which belong to
+ * the thread that runs now. A fiber switch can change that thread after the save.
+ *
+ * @param ctx The register file to restore.
+ * @param saved The copy taken before the call.
+ */
+inline void RestoreContext(PPCContext& ctx, const PPCContext& saved) noexcept {
+  const PPCRegister r13 = ctx.r13;
+  rex::kernel::ThreadState* const thread_state = ctx.thread_state;
+  const std::atomic<bool>* const stop_requested = ctx.stop_requested;
+  ctx = saved;
+  ctx.r13 = r13;
+  ctx.thread_state = thread_state;
+  ctx.stop_requested = stop_requested;
+}
+
 }  // namespace detail
 
 /**
@@ -788,7 +813,7 @@ inline CallingThread& GetCallingThread() {
  * bound to the calling thread.
  */
 inline BoundContext GetBoundContext() {
-  return detail::GetCallingThread().bound;
+  return detail::ReloadCallingThread().bound;
 }
 
 namespace detail {

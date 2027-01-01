@@ -59,6 +59,23 @@ static_assert(std::ranges::all_of(kXD3DRequiredFunctions, IsRegistered),
 
 }  // namespace rex::kernel::shim
 
+namespace rex::kernel::xd3d {
+
+/** A Direct3D shim that runs on a thread, linked to the shim it interrupted. */
+struct ShimFrame;
+
+/** Returns the innermost Direct3D shim running on the calling thread, null for none. */
+ShimFrame* GetShimFrame() noexcept;
+
+/**
+ * Replaces the shim chain of the calling thread.
+ *
+ * @param frame The innermost frame of the chain, null for none.
+ */
+void SetShimFrame(ShimFrame* frame) noexcept;
+
+}  // namespace rex::kernel::xd3d
+
 /**
  * Defines a shim function and its hook symbol `rexshim_<NAME>` at namespace scope. The name must
  * be in the shim registry.
