@@ -493,9 +493,29 @@ i32 RenderDevice::Reset(MappedPtr<const kernel::xd3d::PresentParameters> paramet
     GetPresentManager().SetPresentParameters(*parameters);
   }
   Impl& impl = GetImpl();
+  u32 back_buffer = 0;
+  u32 depth = 0;
+  {
+    std::lock_guard lock(impl.mutex);
+    if (!impl.IsRunning()) {
+      return 0;
+    }
+    GetPresentManager().GetImpl().UpdateFrameSize(false);
+    back_buffer = GetStateManager().GetImpl().auto_back_buffer;
+    depth = GetStateManager().GetImpl().auto_depth;
+  }
+  if (parameters) {
+    const kernel::xd3d::PresentParameters& values = *parameters;
+    TextureManager::Impl& textures = GetTextureManager().GetImpl();
+    textures.ResetSurface(back_buffer, values.back_buffer_width, values.back_buffer_height,
+                          values.back_buffer_format, values.multisample_type);
+    if (values.auto_depth_stencil != 0) {
+      textures.ResetSurface(depth, values.back_buffer_width, values.back_buffer_height,
+                            values.auto_depth_stencil_format, values.multisample_type);
+    }
+  }
   std::lock_guard lock(impl.mutex);
   if (impl.IsRunning()) {
-    GetPresentManager().GetImpl().UpdateFrameSize(false);
     GetStateManager().GetImpl().SetDefaultViewport();
   }
   return 0;
