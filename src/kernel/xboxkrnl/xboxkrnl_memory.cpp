@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -190,6 +191,10 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
   u32 address = 0;
   kernel::BaseHeap* heap;
   std::vector<std::pair<u32, u32>> uncommitted;
+  std::unique_lock<rex::platform::RankedMutex> commit_lock;
+  if (alloc_type & kXMemCommit) {
+    commit_lock = std::unique_lock(kernel::GetCurrentState().virtual_commit_mutex);
+  }
 
   if (adjusted_base != 0) {
     heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(adjusted_base);
@@ -212,9 +217,20 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
       return X_STATUS_NO_MEMORY;
     }
 
-    if (heap->AllocFixed(adjusted_base, adjusted_size, page_size, allocation_type, protect)) {
-      address = adjusted_base;
+    if ((alloc_type & kXMemReserve) &&
+        !heap->AllocFixed(adjusted_base, adjusted_size, page_size, kernel::kMemoryAllocationReserve,
+                          protect)) {
+      return X_STATUS_NO_MEMORY;
     }
+    if ((alloc_type & kXMemCommit) &&
+        !heap->AllocFixed(adjusted_base, adjusted_size, page_size,
+                          allocation_type & ~u32{kernel::kMemoryAllocationReserve}, protect)) {
+      if (alloc_type & kXMemReserve) {
+        heap->Release(adjusted_base);
+      }
+      return X_STATUS_NO_MEMORY;
+    }
+    address = adjusted_base;
   } else {
     bool top_down = !!(alloc_type & kXMemTopDown);
     heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeapByType(false, page_size);
@@ -279,6 +295,7 @@ u32 NtProtectVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size_
 
   u32 tmp_old_protect = 0;
 
+  const std::lock_guard commit_lock(kernel::GetCurrentState().virtual_commit_mutex);
   if (!heap->Protect(adjusted_base, adjusted_size, protect, &tmp_old_protect)) {
     return X_STATUS_ACCESS_DENIED;
   }
@@ -318,6 +335,7 @@ u32 NtFreeVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size_ptr
     return X_STATUS_INVALID_PARAMETER;
   }
   bool result = false;
+  const std::lock_guard commit_lock(kernel::GetCurrentState().virtual_commit_mutex);
   if (free_type == kXMemDecommit) {
     const u32 page_size = heap->GetPageSize();
     if (region_size_value == 0) {
@@ -497,6 +515,10 @@ void MmSetAddressProtect_entry(MappedVoid base_address, u32 region_size, u32 pro
     return;
   }
 
+  std::unique_lock<rex::platform::RankedMutex> commit_lock;
+  if (heap->GetHeapType() == kernel::HeapType::kGuestVirtual) {
+    commit_lock = std::unique_lock(kernel::GetCurrentState().virtual_commit_mutex);
+  }
   heap->Protect(base_address.GetGuestAddress(), region_size, protect);
 }
 

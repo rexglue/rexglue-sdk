@@ -430,6 +430,36 @@ u32 PageState(BaseHeap* heap, u32 address) {
 
 }  // namespace
 
+REX_TEST_CASE("NtAllocateVirtualMemory past the budget leaves a fixed base unreserved",
+              "[kernel][budget]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    GuestAddressSpace& memory = *StateOf(c.GetRuntime()).GetAddressSpace();
+    BaseHeap* heap = memory.LookupHeap(0x40000000);
+    CHECKED_ELSE(PageState(heap, 0x40000000) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 base_ptr = c.Alloc(4);
+    const u32 size_ptr = c.Alloc(4);
+    const auto allocate = [&] {
+      c.Store32(base_ptr, 0x40000000);
+      c.Store32(size_ptr, 0x200000);
+      return c.Kernel("NtAllocateVirtualMemory", {base_ptr, size_ptr, 0x3000, 0x04, 0});
+    };
+    const u32 before = memory.GetTitlePages();
+    memory.SetBudget(before / 256 + 1);
+    CHECK(allocate() == 0xC0000017);
+    CHECK(PageState(heap, 0x40000000) == 0);
+    CHECK(memory.GetTitlePages() == before);
+    memory.SetBudget(0);
+    CHECK(allocate() == 0);
+    CHECK(PageState(heap, 0x40000000) == kCommit);
+    FreeVirtual(c, 0x40000000);
+    memory.SetBudget(480);
+  });
+}
+
 REX_TEST_CASE("A decommit of size 0 at a region base succeeds and changes nothing",
               "[kernel][budget]") {
   KernelFixture fixture;
