@@ -9,8 +9,6 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
-#include <chrono>
-
 #include <rex/logging/log_category.h>
 #include <rex/kernel/object/event_object.h>
 #include <rex/platform/sync.h>
@@ -46,14 +44,7 @@ void EventObject::Query(u32* out_type, u32* out_state) {
     *out_type = manual_reset ? 0x00 : 0x01;
   }
   if (out_state) {
-    rex::platform::Event* host = event.get();
-    auto result = rex::platform::Wait(host, false, std::chrono::milliseconds(0));
-    if (result == rex::platform::WaitResult::kSuccess) {
-      *out_state = 1;
-      host->Set();
-    } else {
-      *out_state = 0;
-    }
+    *out_state = event->IsSignaled() ? 1 : 0;
   }
 }
 
