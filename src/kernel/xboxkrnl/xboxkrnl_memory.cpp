@@ -120,9 +120,9 @@ u32 FromXdkProtectFlags(u32 protect) {
 /**
  * Reserves, commits or resets virtual memory. Region types 0 to 2 all use the guest heap.
  *
- * @param base_addr_ptr The base address, or 0 to choose one. A reserve rounds it down to 64 KB, and
- * a base that rounds to 0 chooses one. Receives the allocated base. A reset of a given base writes
- * neither pointer, and a reset without a base reserves memory.
+ * @param base_addr_ptr The base address, or 0 to choose one. Any other base below 64 KB is invalid.
+ * A reserve rounds the base down to 64 KB. Receives the allocated base. A reset of a given base
+ * writes neither pointer, and a reset without a base reserves memory.
  * @param region_size_ptr The size in bytes. Receives the rounded size.
  * @param alloc_type The X_MEM_ allocation flags.
  * @param protect_bits The X_PAGE_ protection flags.
@@ -164,10 +164,11 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
   const u32 rounded_base =
       (alloc_type & kXMemReserve) ? requested_base & ~(kernel::kPageSize64KiB - 1) : requested_base;
   u32 page_size;
-  if (rounded_base != 0) {
+  if (requested_base != 0) {
     // The specified page size is ignored when a base address is given.
-    auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(*base_addr_ptr);
-    if (!heap || heap->GetHeapType() != kernel::HeapType::kGuestVirtual) {
+    auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(requested_base);
+    if (requested_base < kernel::kPageSize64KiB || !heap ||
+        heap->GetHeapType() != kernel::HeapType::kGuestVirtual) {
       return X_STATUS_INVALID_PARAMETER;
     }
     if (*region_size_ptr > heap->GetHeapBase() + heap->GetHeapSize() - requested_base) {
