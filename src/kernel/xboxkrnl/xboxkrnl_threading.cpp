@@ -129,6 +129,8 @@ u32 ExCreateThread_entry(MappedU32 handle_ptr, u32 stack_size, MappedU32 thread_
     CloseOwned(table, handle);
   } else if (handle_ptr) {
     *handle_ptr = handle;
+  } else {
+    CloseOwned(runtime.GetObjectTable(), handle);
   }
   if (thread_id_ptr) {
     *thread_id_ptr = thread_id;
