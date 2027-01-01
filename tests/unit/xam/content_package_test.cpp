@@ -374,7 +374,23 @@ REX_TEST_CASE("Content writes under a folder that is a file return an error", "[
     CHECK(rex::kernel::ToXResult(header.error()) == rex::kernel::X_ERROR_ACCESS_DENIED);
     const auto thumbnail = manager.SetContentThumbnail(kBlockedXuid, data, {1, 2, 3});
     REQUIRE_FALSE(thumbnail);
-    CHECK(rex::kernel::ToXResult(thumbnail.error()) == rex::kernel::X_ERROR_ACCESS_DENIED);
+    CHECK(rex::kernel::ToXResult(thumbnail.error()) == rex::kernel::X_ERROR_FILE_NOT_FOUND);
+  });
+}
+
+REX_TEST_CASE("A thumbnail for missing content fails and creates nothing", "[xam][content]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    rex::kernel::XCONTENT_AGGREGATE_DATA data{};
+    data.title_id = kPackageTitleId;
+    data.content_type = rex::kernel::XContentType::kSavedGame;
+    data.SetFileName("absent");
+
+    const auto thumbnail = manager.SetContentThumbnail(0, data, {1, 2, 3});
+    REQUIRE_FALSE(thumbnail);
+    CHECK(rex::kernel::ToXResult(thumbnail.error()) == rex::kernel::X_ERROR_FILE_NOT_FOUND);
+    CHECK(manager.CreateContent("absent", 0, data));
   });
 }
 
