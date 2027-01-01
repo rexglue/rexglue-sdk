@@ -14,8 +14,10 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <cstddef>
 #include <type_traits>
+#include <utility>
 
 #include <rex/assert.h>
 #include <rex/guest.h>
@@ -242,6 +244,24 @@ struct PresentParameters {
 REX_STATIC_ASSERT_SIZE(PresentParameters, 0x7C);
 static_assert(offsetof(PresentParameters, refresh_rate) == 0x30);
 static_assert(offsetof(PresentParameters, presentation_interval) == 0x34);
+
+struct SwapStatus {
+  be_u32 flags;
+  be_u32 swap; /**< The number of submitted swaps. */
+  be_u32 enqueued_count;
+};
+REX_STATIC_ASSERT_SIZE(SwapStatus, 0x0C);
+
+/** What the swap callback of a title gets for one swap. */
+struct SwapData {
+  be_u32 flags; /**< 1 with asynchronous swaps. */
+  be_u32 swap;
+  be_u32 last_vblank;
+  be_u32 last_swap_vblank;
+  be_u32 percent_scanned;
+  be_u32 swap_vblank; /**< The callback can change it. */
+};
+REX_STATIC_ASSERT_SIZE(SwapData, 0x18);
 
 /** The shader and fetch constants inside the device structure of the title. */
 struct DeviceConstants {
@@ -604,6 +624,20 @@ class REX_EXPORT_TYPE_INFO PresentManagerBase : public ManagerBase {
   REX_KERNEL_API virtual void Present();
   REX_KERNEL_API virtual void SynchronizeToPresentationInterval();
   REX_KERNEL_API virtual void SetVerticalBlankCallback(u32 callback);
+  /**
+   * Switches between synchronous and asynchronous swaps.
+   *
+   * @param asynchronous 0 for synchronous swaps.
+   */
+  REX_KERNEL_API virtual void SetSwapMode(u32 asynchronous);
+  /** Writes the number of submitted swaps and of swaps in the queue to status. */
+  REX_KERNEL_API virtual void QuerySwapStatus(MappedPtr<SwapStatus> status);
+  /**
+   * Sets the function that the title runs for each swap.
+   *
+   * @param callback The address of the function, 0 for none.
+   */
+  REX_KERNEL_API virtual void SetSwapCallback(u32 callback);
   REX_KERNEL_API virtual void InsertCallback(u32 type, u32 callback, u32 context);
   REX_KERNEL_API virtual void SetGammaRamp(u32 flags, u32 ramp);
   /**
@@ -640,6 +674,15 @@ class REX_EXPORT_TYPE_INFO PresentManagerBase : public ManagerBase {
   /** Returns the blanks that RaiseVBlank counted. Stays 0 while the title counts its own. */
   u32 GetVBlankCount() const { return vblank_count_.load(std::memory_order_acquire); }
   u32 GetSwapCount() const { return swap_count_.load(std::memory_order_acquire); }
+  /** Returns the number of the newest shown swap. Stays 0 while the title shows its own swaps. */
+  u32 GetShownSwapCount() const { return shown_swap_count_.load(std::memory_order_acquire); }
+  /**
+   * Returns the vertical blank at which the newest swap is shown. Stays 0 while the title shows its
+   * own swaps.
+   */
+  u32 GetLastSwapVBlank() const { return last_swap_vblank_.load(std::memory_order_acquire); }
+  /** True when the title swaps asynchronously. */
+  bool HasAsynchronousSwaps() const { return asynchronous_swaps_.load(std::memory_order_relaxed); }
   u32 GetRefreshRate() const { return refresh_rate_.load(std::memory_order_relaxed); }
   u32 GetPresentationInterval() const { return interval_.load(std::memory_order_relaxed); }
   /**
@@ -652,14 +695,27 @@ class REX_EXPORT_TYPE_INFO PresentManagerBase : public ManagerBase {
   REX_KERNEL_API void OnDetachTitle() override;
 
  protected:
-  /** Counts one swap of the title. */
-  void CountSwap() { swap_count_.fetch_add(1, std::memory_order_acq_rel); }
+  /** Sets the swap mode without a call to the title. */
+  void SetAsynchronousSwaps(bool asynchronous) {
+    asynchronous_swaps_.store(asynchronous, std::memory_order_relaxed);
+  }
+  /**
+   * Counts one swap of the title, queues it until its vertical blank and runs the swap callback on
+   * the calling thread.
+   *
+   * @param vblank The vertical blank at which the swap is to be shown.
+   * @param percent_scanned The part of the picture that the display scanned since the last blank.
+   * @return The vertical blank at which the swap is shown, which the callback can change.
+   */
+  REX_KERNEL_API u32 QueueSwap(u32 vblank, u32 percent_scanned);
   /** Blocks a title thread until the count reaches the value. The count wraps. */
   REX_KERNEL_API void WaitForVBlank(u32 count) const;
   /** Returns the vertical blanks between two swaps that the title requested, 0 for no wait. */
   REX_KERNEL_API u32 GetVBlanksPerSwap() const;
 
  private:
+  friend class DeviceBase;
+
   std::atomic<u32> vblank_count_{0};
   std::atomic<u32> swap_count_{0};
   std::atomic<u32> refresh_rate_{0};
@@ -669,6 +725,14 @@ class REX_EXPORT_TYPE_INFO PresentManagerBase : public ManagerBase {
   std::atomic<u32> callback_{0};
   std::atomic<bool> callback_failed_{false};
   u32 callback_data_ = 0;
+  std::mutex swap_mutex_;
+  std::array<std::pair<u32, u32>, 16> queued_swaps_{};
+  u32 queued_swap_count_ = 0;
+  std::atomic<u32> shown_swap_count_{0};
+  std::atomic<u32> last_swap_vblank_{0};
+  std::atomic<u32> swap_callback_{0};
+  std::atomic<bool> swap_callback_failed_{false};
+  std::atomic<bool> asynchronous_swaps_{false};
 };
 
 /**
@@ -682,7 +746,7 @@ class REX_EXPORT_TYPE_INFO PresentManagerBase : public ManagerBase {
  */
 class REX_EXPORT_TYPE_INFO DeviceBase : public IInterface {
  public:
-  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<DeviceBase>, 1};
+  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<DeviceBase>, 2};
 
   REX_KERNEL_API DeviceBase();
   REX_KERNEL_API virtual ~DeviceBase();

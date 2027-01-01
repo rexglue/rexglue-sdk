@@ -13,20 +13,26 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <future>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 
 #include <rex/guest.h>
 #include <rex/kernel/xd3d.h>
+#include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
+#include <rex/kernel/thread_state.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/image.h>
 #include <rex/ppc/recompiled_code.h>
 
 #include "kernel/title_fixture.h"
+#include "kernel/test_access.h"
 #include "kernel/title_image.h"
 #include "kernel/title_state.h"
 
@@ -34,6 +40,9 @@ REX_EXTERN(rexshim_D3DDevice_Swap);
 REX_EXTERN(rexshim_D3DDevice_AddRef);
 REX_EXTERN(rexshim_D3DDevice_Release);
 REX_EXTERN(rexshim_D3DDevice_SetVerticalBlankCallback);
+REX_EXTERN(rexshim_D3DDevice_SetSwapMode);
+REX_EXTERN(rexshim_D3DDevice_QuerySwapStatus);
+REX_EXTERN(rexshim_D3DDevice_SetSwapCallback);
 REX_EXTERN(rexshim_D3D__CDevice__BlockOnSecondaryPosition);
 REX_EXTERN(rexshim_D3D__CDevice__BlockOnFence);
 REX_EXTERN(rexshim_D3DDevice_BeginIndexedVertices);
@@ -128,6 +137,9 @@ const rex::ppc::PPCOriginalFunction kOriginals[] = {
     {"D3DDevice_ClearF", OriginalRecord},
     {"D3DDevice_SetPWLGamma", OriginalRecord},
     {"D3DDevice_UnsetAll", OriginalRecord},
+    {"D3DDevice_SetSwapMode", OriginalRecord},
+    {"D3DDevice_QuerySwapStatus", OriginalRecord},
+    {"D3DDevice_SetSwapCallback", OriginalRecord},
     {"XGRegisterPixelShader", OriginalRecord},
     {"XGRegisterVertexShader", OriginalRecord},
     {"D3DDevice_Swap", OriginalSwap},
@@ -210,7 +222,249 @@ class RecordingInterrupts final : public rex::IGuestInterrupts {
   u32 data = 0;
 };
 
+class QueuingPresentManager final : public xd3d::PresentManagerBase {
+ public:
+  using PresentManagerBase::PresentManagerBase;
+  using PresentManagerBase::QueueSwap;
+};
+
+class QueuingDevice final : public xd3d::DeviceBase {
+ public:
+  QueuingDevice() {
+    auto manager = std::make_unique<QueuingPresentManager>(*this);
+    present = manager.get();
+    SetPresentManager(std::move(manager));
+  }
+
+  QueuingPresentManager* present = nullptr;
+};
+
+// A loaded title with a thread state, which can run a swap callback.
+class SwapTitle {
+ public:
+  explicit SwapTitle(PPCFunc* callback) : image_(MakeImage()), title_(&image_) {
+    const std::array<xd3d::DeviceBase*, 1> devices{&device_};
+    Attach(title_, devices);
+    const auto stack = StateOf(title_.runtime)
+                           .GetGuestMemory()
+                           .Allocate(0x10000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+    REQUIRE(stack);
+    state_.emplace(0, *stack + 0xF000, 0, StateOf(title_.runtime).GetAddressSpace(),
+                   &title_.runtime);
+    previous_ = rex::kernel::ThreadState::Get();
+    rex::kernel::ThreadState::Bind(&*state_);
+    rex::kernel::FunctionDispatcher& dispatcher =
+        rex::kernel::GetFunctionDispatcher(title_.runtime);
+    const u32 address = dispatcher.AllocateThunk(callback, 0);
+    REQUIRE(address != 0);
+    GetPresent().SetSwapCallback(address);
+  }
+
+  ~SwapTitle() { rex::kernel::ThreadState::Bind(previous_); }
+
+  QueuingPresentManager& GetPresent() const { return *device_.present; }
+
+ private:
+  rex::ppc::PPCImage image_;
+  QueuingDevice device_;
+  rex::test::LoadedTitle title_;
+  std::optional<rex::kernel::ThreadState> state_;
+  rex::kernel::ThreadState* previous_ = nullptr;
+};
+
+struct SeenSwap {
+  u32 flags = 0;
+  u32 swap = 0;
+  u32 last_vblank = 0;
+  u32 last_swap_vblank = 0;
+  u32 percent_scanned = 0;
+  u32 swap_vblank = 0;
+};
+SeenSwap g_seen_swap;
+std::optional<u32> g_new_swap_vblank;
+
+REX_FUNC(SeeSwap) {
+  auto* data = rex::memory::GuestToHostPointer<xd3d::SwapData*>(base, ctx.r3.u32);
+  g_seen_swap = {data->flags,           data->swap,       data->last_vblank, data->last_swap_vblank,
+                 data->percent_scanned, data->swap_vblank};
+  if (g_new_swap_vblank) {
+    data->swap_vblank = *g_new_swap_vblank;
+  }
+}
+
+xd3d::PresentManagerBase* g_blank_present = nullptr;
+std::atomic<bool> g_blank_raised{false};
+std::future<void> g_blank;
+
+REX_FUNC(RaiseBlankOnAnotherThread) {
+  g_blank = std::async(std::launch::async, [] {
+    RecordingInterrupts interrupts;
+    g_blank_present->RaiseVBlank(interrupts);
+  });
+  g_blank_raised = g_blank.wait_for(std::chrono::seconds{5}) == std::future_status::ready;
+}
+
 }  // namespace
+
+REX_TEST_CASE("An XD3D swap is shown at its vertical blank", "[kernel][shim]") {
+  QueuingDevice device;
+  rex::test::LoadedTitle title;
+  const std::array<xd3d::DeviceBase*, 1> devices{&device};
+  Attach(title, devices);
+  QueuingPresentManager& present = *device.present;
+  RecordingInterrupts interrupts;
+
+  CHECK(present.QueueSwap(2, 0) == 2);
+  present.RaiseVBlank(interrupts);
+  CHECK(present.GetShownSwapCount() == 0);
+  present.RaiseVBlank(interrupts);
+  CHECK(present.GetShownSwapCount() == 1);
+  CHECK(present.GetLastSwapVBlank() == 2);
+}
+
+REX_TEST_CASE("A late XD3D swap is shown immediately", "[kernel][shim]") {
+  QueuingDevice device;
+  rex::test::LoadedTitle title;
+  const std::array<xd3d::DeviceBase*, 1> devices{&device};
+  Attach(title, devices);
+  QueuingPresentManager& present = *device.present;
+  RecordingInterrupts interrupts;
+  for (int i = 0; i < 3; ++i) {
+    present.RaiseVBlank(interrupts);
+  }
+
+  CHECK(present.QueueSwap(1, 0) == 3);
+  CHECK(present.GetShownSwapCount() == 1);
+}
+
+REX_TEST_CASE("A full XD3D swap queue shows its oldest swap", "[kernel][shim]") {
+  QueuingDevice device;
+  rex::test::LoadedTitle title;
+  const std::array<xd3d::DeviceBase*, 1> devices{&device};
+  Attach(title, devices);
+
+  for (int i = 0; i < 17; ++i) {
+    device.present->QueueSwap(5, 0);
+  }
+
+  CHECK(device.present->GetShownSwapCount() == 1);
+}
+
+REX_TEST_CASE("The vertical blank counts of XD3D swaps wrap", "[kernel][shim]") {
+  QueuingDevice device;
+  rex::test::LoadedTitle title;
+  const std::array<xd3d::DeviceBase*, 1> devices{&device};
+  Attach(title, devices);
+
+  device.present->QueueSwap(0x7FFFFFFF, 0);
+  CHECK(device.present->QueueSwap(0xFFFFFFFE, 0) == 0xFFFFFFFE);
+  CHECK(device.present->QueueSwap(2, 0) == 2);
+}
+
+REX_TEST_CASE("The XD3D vertical blank data gives the swap of the swap mode", "[kernel][shim]") {
+  const rex::ppc::PPCImage image = MakeImage();
+  QueuingDevice device;
+  rex::test::LoadedTitle title(&image);
+  const std::array<xd3d::DeviceBase*, 1> devices{&device};
+  Attach(title, devices);
+  QueuingPresentManager& present = *device.present;
+  RecordingInterrupts interrupts;
+  present.SetVerticalBlankCallback(kCallback);
+  present.QueueSwap(3, 0);
+  const auto raise = [&] {
+    present.RaiseVBlank(interrupts);
+    const auto data =
+        StateOf(title.runtime).GetGuestMemory().Load<std::array<rex::be_u32, 3>>(interrupts.data);
+    REQUIRE(data);
+    return u32{(*data)[1]};
+  };
+
+  CHECK(raise() == 1);
+  present.SetSwapMode(1);
+  CHECK(raise() == 0);
+  CHECK(raise() == 1);
+}
+
+REX_TEST_CASE("An XD3D title that attaches again has no swaps and synchronous swaps",
+              "[kernel][shim]") {
+  rex::test::LoadedTitle title;
+  auto& memory = StateOf(title.runtime).GetGuestMemory();
+  QueuingDevice device;
+  const rex::ppc::PPCImage image = MakeImage();
+  RecordingInterrupts interrupts;
+  REQUIRE(device.AttachTitle({memory, &image, nullptr, rex::VideoMode{}}));
+  device.present->QueueSwap(2, 0);
+  device.present->SetSwapMode(1);
+  device.DetachTitle();
+  REQUIRE(device.AttachTitle({memory, &image, nullptr, rex::VideoMode{}}));
+
+  device.present->RaiseVBlank(interrupts);
+  device.present->RaiseVBlank(interrupts);
+
+  CHECK(device.present->GetSwapCount() == 0);
+  CHECK(device.present->GetShownSwapCount() == 0);
+  CHECK(device.present->GetLastSwapVBlank() == 0);
+  CHECK_FALSE(device.present->HasAsynchronousSwaps());
+  device.DetachTitle();
+}
+
+REX_TEST_CASE("The creation flags of an XD3D device select the swap mode", "[kernel][shim]") {
+  constexpr u32 kHardware = 1;
+  constexpr u32 kAsynchronousSwaps = 0x4;
+  rex::test::LoadedTitle title;
+  Attach(title);
+  xd3d::DeviceBase* device = xd3d::GetTitleDevice();
+  REQUIRE(device != nullptr);
+
+  device->CreateDevice(0, kHardware, 0, kAsynchronousSwaps, {}, {});
+  CHECK(device->GetPresentManager().HasAsynchronousSwaps());
+  device->CreateDevice(0, kHardware, 0, 0, {}, {});
+  CHECK_FALSE(device->GetPresentManager().HasAsynchronousSwaps());
+}
+
+REX_TEST_CASE("The XD3D swap callback gets the data of its swap", "[kernel][shim]") {
+  g_seen_swap = {};
+  g_new_swap_vblank.reset();
+  SwapTitle title(&SeeSwap);
+  QueuingPresentManager& present = title.GetPresent();
+  RecordingInterrupts interrupts;
+  present.QueueSwap(2, 0);
+  present.RaiseVBlank(interrupts);
+
+  present.QueueSwap(4, 150);
+
+  CHECK(g_seen_swap.flags == 0);
+  CHECK(g_seen_swap.swap == 2);
+  CHECK(g_seen_swap.last_vblank == 1);
+  CHECK(g_seen_swap.last_swap_vblank == 2);
+  CHECK(g_seen_swap.percent_scanned == 100);
+  CHECK(g_seen_swap.swap_vblank == 4);
+}
+
+REX_TEST_CASE("The XD3D swap callback moves its swap within four vertical blanks",
+              "[kernel][shim]") {
+  SwapTitle title(&SeeSwap);
+  QueuingPresentManager& present = title.GetPresent();
+
+  g_new_swap_vblank = 2;
+  CHECK(present.QueueSwap(1, 0) == 2);
+  g_new_swap_vblank = 40;
+  CHECK(present.QueueSwap(3, 0) == 6);
+  g_new_swap_vblank = 0;
+  CHECK(present.QueueSwap(7, 0) == 6);
+  g_new_swap_vblank.reset();
+}
+
+REX_TEST_CASE("The XD3D swap callback runs without the lock of the swaps", "[kernel][shim]") {
+  g_blank_raised = false;
+  SwapTitle title(&RaiseBlankOnAnotherThread);
+  g_blank_present = &title.GetPresent();
+
+  title.GetPresent().QueueSwap(1, 0);
+
+  CHECK(g_blank_raised);
+  g_blank.get();
+}
 
 REX_TEST_CASE("An XD3D shim calls the replaced manager and the base manager calls the original",
               "[kernel][shim]") {
@@ -272,6 +526,13 @@ REX_TEST_CASE("The XD3D base managers pass the arguments of the shims to the ori
 
   call(rexshim_D3DDevice_UnsetAll);
   CHECK(g_forwarded.arguments[0] == kDeviceAddress);
+
+  for (PPCFunc* shim : {rexshim_D3DDevice_SetSwapMode, rexshim_D3DDevice_QuerySwapStatus,
+                        rexshim_D3DDevice_SetSwapCallback}) {
+    call(shim);
+    CHECK(g_forwarded.arguments[0] == kDeviceAddress);
+    CHECK(g_forwarded.arguments[1] == 4);
+  }
 
   call(rexshim_D3DDevice_SetPWLGamma);
   CHECK(g_forwarded.arguments[2] == kTexture);

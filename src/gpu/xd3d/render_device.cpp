@@ -480,8 +480,9 @@ void RenderDevice::UninitializeDevice() {
       }
     }
   }
-  // Clears the callback before the device address, which the function of the title reads.
+  // Clears the callbacks before the device address, which the functions of the title read.
   GetPresentManager().SetVerticalBlankCallback(0);
+  GetPresentManager().SetSwapCallback(0);
   if (const Result<void> result = SetGlobalDevice(0); !result) {
     REXGPU_ERROR("{}", result.error().message);
   }
