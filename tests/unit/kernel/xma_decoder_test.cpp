@@ -11,11 +11,13 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <future>
 #include <iterator>
@@ -25,8 +27,6 @@
 #include <string_view>
 #include <thread>
 #include <vector>
-
-#include <catch2/generators/catch_generators.hpp>
 
 #include "fixture_dir.h"
 #include "kernel/xma/context.h"
@@ -859,16 +859,29 @@ namespace {
 
 constexpr rex::u32 kEnableContextRegister = 0x1940;
 constexpr rex::u32 kDisableContextRegister = 0x1A40;
+constexpr rex::u32 kClearContextRegister = 0x1A80;
 
 constexpr std::size_t kWorkBufferBytes = 512;
 constexpr rex::u32 kNoInputBuffer = 0xFFFFFFFF;
 constexpr std::array<rex::u8, 4> kOutputFill = {0xDE, 0xAD, 0xBE, 0xEF};
 constexpr int kMaxSampleDifference = 1;
 
-enum class XMAEventType : rex::u32 { kInitialize = 1, kKick = 2, kRelease = 4 };
+// A capture runs up to 2 contexts. Each has its own part of the output and of the work buffer.
+constexpr std::size_t kContextCount = 2;
+constexpr std::size_t kContextOutputBytes = 8192;
+
+// Half a step of a 16 bit sample.
+constexpr rex::i64 kMaxOverlapDifference = 16;
+constexpr std::size_t kOverlapBytesPerChannel = 256;
+
+// A kick with this flag goes without the write to the clear register.
+constexpr rex::u32 kKickWithoutClear = 1;
+
+enum class XMAEventType : rex::u8 { kInitialize = 1, kKick = 2, kClear = 3, kRelease = 4 };
 
 struct XMAEvent {
   XMAEventType type;
+  rex::u32 context;
   rex::u32 flags;
   std::span<const rex::u8> before;
   std::span<const rex::u8> after;
@@ -912,18 +925,22 @@ XMACapture ReadXMACapture(std::span<const rex::u8> file) {
 
   XMACapture capture{take(input_size), {}};
   for (rex::u32 i = 0; i < event_count; ++i) {
-    XMAEvent event{};
-    event.type = static_cast<XMAEventType>(take_word());
-    REQUIRE(take_word() == 0);
-    event.flags = take_word();
+    const auto type = static_cast<XMAEventType>(take_word());
+    const rex::u32 context = take_word();
+    REQUIRE(context < kContextCount);
+    const rex::u32 flags = take_word();
     const rex::u32 block_count = take_word();
     take(16);
-    event.before = take(sizeof(rex::kernel::XMA_CONTEXT_DATA));
-    event.after = take(sizeof(rex::kernel::XMA_CONTEXT_DATA));
-    event.work_before = take(kWorkBufferBytes);
-    event.work_after = take(kWorkBufferBytes);
-    event.blocks = take(std::size_t{block_count} * rex::kernel::XMAContext::kOutputBytesPerBlock);
-    capture.events.push_back(event);
+    capture.events.push_back({
+        .type = type,
+        .context = context,
+        .flags = flags,
+        .before = take(sizeof(rex::kernel::XMA_CONTEXT_DATA)),
+        .after = take(sizeof(rex::kernel::XMA_CONTEXT_DATA)),
+        .work_before = take(kWorkBufferBytes),
+        .work_after = take(kWorkBufferBytes),
+        .blocks = take(std::size_t{block_count} * rex::kernel::XMAContext::kOutputBytesPerBlock),
+    });
   }
   REQUIRE(rest.empty());
   return capture;
@@ -952,6 +969,29 @@ void ApplyTitleChanges(rex::u8* guest, std::span<const rex::u8> last_after,
   }
 }
 
+// The title writes whole dwords to the work buffer.
+void ApplyTitleWork(rex::u8* guest, std::span<const rex::u8> last_after,
+                    std::span<const rex::u8> before) {
+  for (std::size_t i = 0; i < before.size(); i += 4) {
+    if (std::memcmp(last_after.data() + i, before.data() + i, 4) != 0) {
+      std::memcpy(guest + i, before.data() + i, 4);
+    }
+  }
+}
+
+void CheckWork(const rex::u8* guest_work, std::span<const rex::u8> console_work,
+               rex::u32 channels) {
+  for (std::size_t i = 0; i < channels * kOverlapBytesPerChannel; i += 4) {
+    const rex::i64 sdk = rex::memory::load<rex::LE<rex::i32>>(guest_work + i).Get();
+    const rex::i64 console = rex::memory::load<rex::LE<rex::i32>>(console_work.data() + i).Get();
+    if (std::abs(sdk - console) > kMaxOverlapDifference) {
+      CAPTURE(i, sdk, console);
+      FAIL_CHECK("The first work buffer dword that differs from the console");
+      break;
+    }
+  }
+}
+
 void FillOutput(std::span<rex::u8> output) {
   for (std::size_t i = 0; i < output.size(); ++i) {
     output[i] = kOutputFill[i % kOutputFill.size()];
@@ -972,6 +1012,7 @@ void CheckContext(const rex::u8* guest_context, std::span<const rex::u8> console
   CHECK(rex::u32{sdk.output_buffer_valid} == rex::u32{console.output_buffer_valid});
   CHECK(rex::u32{sdk.output_buffer_write_offset} == rex::u32{console.output_buffer_write_offset});
   CHECK(rex::u32{sdk.current_subframe} == rex::u32{console.current_subframe});
+  CHECK(rex::u32{sdk.loop_count} == rex::u32{console.loop_count});
   CHECK(rex::u32{sdk.error_status} == rex::u32{console.error_status});
   CHECK(rex::u32{sdk.error_set} == rex::u32{console.error_set});
 }
@@ -1024,74 +1065,112 @@ void CheckOutput(std::span<const rex::u8> output, rex::u32 ring_blocks, rex::u32
   }
 }
 
-}  // namespace
+std::vector<std::string> XMAFixtureNames() {
+  std::vector<std::string> names;
+  for (const auto& entry : std::filesystem::directory_iterator(rex::test::GetXMAFixtureFolder())) {
+    if (entry.path().extension() == ".bin") {
+      names.push_back(entry.path().filename().string());
+    }
+  }
+  std::ranges::sort(names);
+  return names;
+}
 
-REX_TEST_CASE("The XMA decoder gives the context and samples of the console", "[kernel][xma]") {
-  const std::string_view name =
-      GENERATE(as<std::string_view>{}, "mono_one_kick.bin", "stereo_one_kick.bin",
-               "mono_frame_across_late_packet.bin", "mono_output_read_between_kicks.bin",
-               "stereo_start_at_subframe_one.bin");
-  CAPTURE(name);
-  const std::vector<rex::u8> file = ReadXMAFixture(name);
-  const XMACapture capture = ReadXMACapture(file);
+struct XMAReplayContext {
+  rex::u32 context = 0;
+  GuestBytes last_context{};
+  std::span<const rex::u8> last_work;
+};
 
+void ReplayXMACapture(const XMACapture& capture) {
   rex::test::KernelFixture fixture;
   auto decoder = MakeDecoder(fixture);
   auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
 
-  const rex::u32 context = decoder->AllocateContext();
-  REQUIRE(context != 0);
   const rex::u32 input = AllocPhysicalZero(memory, static_cast<rex::u32>(capture.input.size()));
-  const rex::u32 output = AllocPhysicalZero(memory, rex::kernel::XMAContext::kOutputMaxSizeBytes);
-  const rex::u32 work = AllocPhysicalZero(memory, kWorkBufferBytes);
+  const rex::u32 output = AllocPhysicalZero(memory, kContextCount * kContextOutputBytes);
+  const rex::u32 work = AllocPhysicalZero(memory, kContextCount * kWorkBufferBytes);
   std::memcpy(memory->TranslateVirtual(input), capture.input.data(), capture.input.size());
 
-  const rex::u32 context_physical = memory->GetPhysicalAddress(context);
   const XMABufferAddresses addresses{memory->GetPhysicalAddress(input),
                                      memory->GetPhysicalAddress(output),
                                      memory->GetPhysicalAddress(work)};
-  auto* guest_context = memory->TranslateVirtual<rex::u8*>(context);
-  auto* guest_work = memory->TranslateVirtual<rex::u8*>(work);
   const std::span<rex::u8> guest_output(memory->TranslateVirtual<rex::u8*>(output),
-                                        rex::kernel::XMAContext::kOutputMaxSizeBytes);
+                                        kContextCount * kContextOutputBytes);
 
-  GuestBytes last_context{};
-  std::span<const rex::u8> last_work;
+  std::array<XMAReplayContext, kContextCount> replays{};
   for (std::size_t event_index = 0; event_index < capture.events.size(); ++event_index) {
     const XMAEvent& event = capture.events[event_index];
-    CAPTURE(event_index);
-    switch (event.type) {
-      case XMAEventType::kInitialize:
-        last_context = ContextWithAddresses(event.after, addresses);
-        last_work = event.work_after;
-        std::memcpy(guest_context, last_context.data(), last_context.size());
-        std::memcpy(guest_work, last_work.data(), last_work.size());
-        break;
-      case XMAEventType::kKick: {
-        REQUIRE_FALSE(last_work.empty());
-        REQUIRE(event.flags == 0);
-        ApplyTitleChanges(guest_context, last_context,
-                          ContextWithAddresses(event.before, addresses));
-        ApplyTitleChanges(guest_work, last_work, event.work_before);
-        FillOutput(guest_output);
+    CAPTURE(event_index, event.context);
+    XMAReplayContext& replay = replays[event.context];
+    // The work buffer address of a capture holds the part of its context.
+    auto* guest_work = memory->TranslateVirtual<rex::u8*>(work) + event.context * kWorkBufferBytes;
 
-        REQUIRE(decoder->SignalContext(kEnableContextRegister, context_physical));
-        REQUIRE(decoder->SignalContext(kDisableContextRegister, context_physical));
+    if (event.type == XMAEventType::kRelease) {
+      decoder->ReleaseContext(replay.context);
+      replay = {};
+      continue;
+    }
+    if (event.type == XMAEventType::kInitialize) {
+      if (!replay.context) {
+        replay.context = decoder->AllocateContext();
+        REQUIRE(replay.context != 0);
+      }
+      replay.last_context = ContextWithAddresses(event.after, addresses);
+      replay.last_work = event.work_after;
+      std::memcpy(memory->TranslateVirtual<rex::u8*>(replay.context), replay.last_context.data(),
+                  replay.last_context.size());
+      std::memcpy(guest_work, replay.last_work.data(), replay.last_work.size());
+      continue;
+    }
 
-        CheckContext(guest_context, event.after);
-        const rex::kernel::XMA_CONTEXT_DATA console_before(event.before.data());
-        CheckOutput(guest_output, console_before.output_buffer_block_count,
-                    console_before.output_buffer_write_offset, event.blocks);
+    REQUIRE((event.type == XMAEventType::kKick || event.type == XMAEventType::kClear));
+    REQUIRE(replay.context != 0);
+    auto* guest_context = memory->TranslateVirtual<rex::u8*>(replay.context);
+    const rex::u32 context_physical = memory->GetPhysicalAddress(replay.context);
+    ApplyTitleChanges(guest_context, replay.last_context,
+                      ContextWithAddresses(event.before, addresses));
+    ApplyTitleWork(guest_work, replay.last_work, event.work_before);
+    FillOutput(guest_output);
 
-        last_context = ContextWithAddresses(event.after, addresses);
-        last_work = event.work_after;
+    if (event.type == XMAEventType::kClear || (event.flags & kKickWithoutClear) == 0) {
+      REQUIRE(decoder->SignalContext(kClearContextRegister, context_physical));
+    }
+    if (event.type == XMAEventType::kKick) {
+      REQUIRE(decoder->SignalContext(kEnableContextRegister, context_physical));
+      REQUIRE(decoder->SignalContext(kDisableContextRegister, context_physical));
+    }
+
+    CheckContext(guest_context, event.after);
+    const rex::kernel::XMA_CONTEXT_DATA console_before(event.before.data());
+    const std::size_t output_offset = event.context * kContextOutputBytes;
+    CheckOutput(guest_output.subspan(output_offset, kContextOutputBytes),
+                console_before.output_buffer_block_count, console_before.output_buffer_write_offset,
+                event.blocks);
+    for (std::size_t i = 0; i < guest_output.size(); ++i) {
+      if (i / kContextOutputBytes != event.context && !HoldsFill(guest_output, i)) {
+        CAPTURE(i);
+        FAIL_CHECK("The first output byte written in the buffer of the other context");
         break;
       }
-      case XMAEventType::kRelease:
-        decoder->ReleaseContext(context);
-        break;
-      default:
-        FAIL("The capture holds an event the test does not replay");
+    }
+    const rex::kernel::XMA_CONTEXT_DATA console_after(event.after.data());
+    CheckWork(guest_work, event.work_after, 1u << console_after.is_stereo);
+
+    replay.last_context = ContextWithAddresses(event.after, addresses);
+    replay.last_work = event.work_after;
+  }
+}
+
+}  // namespace
+
+REX_TEST_CASE("The XMA decoder gives the context and samples of the console", "[kernel][xma]") {
+  const std::vector<std::string> names = XMAFixtureNames();
+  REQUIRE_FALSE(names.empty());
+  for (const std::string& name : names) {
+    DYNAMIC_SECTION(name) {
+      const std::vector<rex::u8> file = ReadXMAFixture(name);
+      ReplayXMACapture(ReadXMACapture(file));
     }
   }
 }
