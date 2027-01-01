@@ -218,6 +218,11 @@ Result<OpenResult> FileSystem::OpenFrom(Node* root, std::string_view requested,
     }
   }
 
+  if ((parent && parent->IsDeletePending()) ||
+      (node && node->IsDirectory() && node->IsDeletePending())) {
+    return Err<OpenResult>(BuildDeletePendingError(path));
+  }
+
   switch (options.disposition) {
     case Disposition::kOpen:
     case Disposition::kOverwrite:
@@ -283,6 +288,9 @@ Result<OpenResult> FileSystem::OpenFrom(Node* root, std::string_view requested,
         options.require_directory ? FileAttributes::kDirectory : FileAttributes::kNormal;
     auto created = CreatePath(root, path, attributes);
     if (!created) {
+      if (created.error().category == ErrorCategory::kRuntime) {
+        return Err<OpenResult>(created.error());
+      }
       const bool exists = CodeOf(created.error()) == FileSystemError::kExists;
       if (exists && options.disposition != Disposition::kCreate && !retried) {
         return OpenFrom(root, requested, options, true);

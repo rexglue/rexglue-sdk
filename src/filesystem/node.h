@@ -61,6 +61,14 @@ class WildcardMatcher;
  */
 [[nodiscard]] bool IsSafeName(std::string_view name);
 
+/**
+ * Builds the error of a request on a node that is marked for deletion.
+ *
+ * @param path The path of the marked node.
+ * @return A runtime error that carries the delete pending status.
+ */
+[[nodiscard]] rex::Error BuildDeletePendingError(std::string_view path);
+
 /** Byte access of an open node, served by its layer. */
 class NodeStream {
  public:
@@ -159,6 +167,9 @@ class Node final : public NonCopyable {
    */
   [[nodiscard]] Result<void> SetDeleteOnClose(bool delete_on_close);
 
+  /** True when a delete on close request is set. */
+  [[nodiscard]] bool IsDeletePending() const;
+
   /** Returns the count of open files and walks on the node and its descendants. */
   [[nodiscard]] u32 GetOpenCount() const { return open_count_; }
 
@@ -167,7 +178,8 @@ class Node final : public NonCopyable {
 
   /**
    * Removes one open file or walk from the count. At the last close the node is deleted when delete
-   * on close is set, and a detached node is freed. The node may be gone when this returns.
+   * on close is set, and a detached node is freed. A deletion that fails withdraws the request. The
+   * node may be gone when this returns.
    */
   void ReleaseOpen();
 
@@ -213,7 +225,8 @@ class Node final : public NonCopyable {
    * Creates a child in the write layer.
    *
    * @param attributes kDirectory for a directory, kNormal for a file.
-   * @return The child, kAccessDenied on a read only mount or when the layer refuses, kExists.
+   * @return The child, kAccessDenied on a read only mount or when the layer refuses, kExists, or
+   * the delete pending error when this directory is marked for deletion.
    */
   [[nodiscard]] Result<Node*> CreateChild(std::string_view name, FileAttributes attributes);
 
@@ -240,7 +253,8 @@ class Node final : public NonCopyable {
    * @param replace_existing True to replace a closed file with that name.
    * @return kAccessDenied on a read only mount, for the root, for a folder with an open file below
    *         it, or for an open or directory target, kInvalidPath when new_parent is the node or
-   *         below it, kExists, or the layer error.
+   *         below it, kExists, the delete pending error when new_parent is marked for deletion, or
+   *         the layer error.
    */
   [[nodiscard]] Result<void> MoveTo(Node& new_parent, std::string_view name, bool replace_existing);
 

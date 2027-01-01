@@ -22,6 +22,8 @@ namespace rex::filesystem {
 
 namespace {
 
+constexpr u32 kStatusDeletePending = 0xC0000056;
+
 void CopySizeAndTimes(const FileInfo& from, FileInfo& to) {
   to.size = from.size;
   to.allocation_size = from.allocation_size;
@@ -120,6 +122,11 @@ bool IsSafeName(std::string_view name) {
          name.find_first_of("\\/:") == std::string_view::npos;
 }
 
+rex::Error BuildDeletePendingError(std::string_view path) {
+  return {ErrorCategory::kRuntime, std::format("'{}' is marked for deletion", path),
+          static_cast<int>(kStatusDeletePending)};
+}
+
 Result<size_t> NodeStream::Write(std::span<const u8> buffer, u64 offset) {
   (void)buffer;
   (void)offset;
@@ -167,6 +174,11 @@ Result<void> Node::SetDeleteOnClose(bool delete_on_close) {
   }
   delete_on_close_ = delete_on_close;
   return Ok();
+}
+
+bool Node::IsDeletePending() const {
+  std::lock_guard lock(provider_->GetMutex());
+  return delete_on_close_;
 }
 
 bool Node::HasChildren() {
@@ -251,6 +263,7 @@ void Node::ReleaseOpen() {
     --node->open_count_;
   }
   if (open_count_ == 0 && delete_on_close_ && parent_) {
+    delete_on_close_ = false;
     if (auto deleted = parent_->DeleteChild(*this); !deleted) {
       REXFS_WARN("delete on close of '{}' failed, {}", info_.absolute_path,
                  deleted.error().message);
@@ -296,6 +309,9 @@ Result<Node*> Node::CreateChild(std::string_view name, FileAttributes attributes
   if (IsReadOnly()) {
     return Err<Node*>(BuildError(FileSystemError::kAccessDenied,
                                  std::format("'{}' is on a read only mount", info_.absolute_path)));
+  }
+  if (delete_on_close_) {
+    return Err<Node*>(BuildDeletePendingError(info_.absolute_path));
   }
   if (GetChild(name)) {
     return Err<Node*>(BuildError(FileSystemError::kExists,
@@ -365,6 +381,9 @@ Result<void> Node::MoveTo(Node& new_parent, std::string_view name, bool replace_
       return Err(BuildError(FileSystemError::kInvalidPath,
                             std::format("'{}' cannot move below itself", info_.absolute_path)));
     }
+  }
+  if (new_parent.delete_on_close_) {
+    return Err(BuildDeletePendingError(new_parent.info_.absolute_path));
   }
   if (std::ranges::any_of(
           children_, [](const std::unique_ptr<Node>& child) { return child->open_count_ != 0; })) {
