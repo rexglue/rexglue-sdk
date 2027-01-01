@@ -121,6 +121,11 @@ bool IsContentFileName(std::string_view name) {
          });
 }
 
+bool IsSamePackagePath(const std::filesystem::path& left, const std::filesystem::path& right) {
+  return rex::string::utf8_equal_ignore_case(rex::string::PathToUTF8(left),
+                                             rex::string::PathToUTF8(right));
+}
+
 }  // namespace
 
 ContentManager::ContentManager(const XAMTitle& title, rex::xam::UserProfile& user_profile)
@@ -356,17 +361,13 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ReadContentHeaderFile(
 
 Result<void> ContentManager::CreateContent(const std::string_view root_name, u64 xuid,
                                            const kernel::XCONTENT_AGGREGATE_DATA& data) {
-  const std::filesystem::path package_path = ResolvePackagePath(xuid, data);
+  std::filesystem::path package_path = ResolvePackagePath(xuid, data);
   if (package_path.empty()) {
     return Err(kernel::XResultError(kernel::X_ERROR_INVALID_PARAMETER));
   }
-  WaitForInstall(package_path);
-  {
-    std::lock_guard lock(mutex_);
-    if (open_packages_.count(string::StringKeyIgnoreCase(root_name))) {
-      return Err(kernel::XResultError(kernel::X_ERROR_ALREADY_EXISTS));
-    }
-  }
+  REX_TRY_VOID(BeginOpen(root_name, package_path));
+  const rex::ScopeGuard end_open([this, root_name] { EndOpen(root_name); });
+  package_path = ResolvePackagePath(xuid, data);
 
   std::error_code ec;
   const bool exists = std::filesystem::exists(package_path, ec);
@@ -384,9 +385,6 @@ Result<void> ContentManager::CreateContent(const std::string_view root_name, u64
 
   {
     std::lock_guard lock(mutex_);
-    if (open_packages_.count(string::StringKeyIgnoreCase(root_name))) {
-      return Err(kernel::XResultError(kernel::X_ERROR_ALREADY_EXISTS));
-    }
     open_packages_.emplace(string::StringKeyIgnoreCase::Create(root_name), std::move(package));
   }
   return Ok();
@@ -394,17 +392,13 @@ Result<void> ContentManager::CreateContent(const std::string_view root_name, u64
 
 Result<u32> ContentManager::OpenContent(const std::string_view root_name, u64 xuid,
                                         const kernel::XCONTENT_AGGREGATE_DATA& data) {
-  const std::filesystem::path package_path = ResolvePackagePath(xuid, data);
+  std::filesystem::path package_path = ResolvePackagePath(xuid, data);
   if (package_path.empty()) {
     return Err<u32>(kernel::XResultError(kernel::X_ERROR_INVALID_PARAMETER));
   }
-  WaitForInstall(package_path);
-  {
-    std::lock_guard lock(mutex_);
-    if (open_packages_.count(string::StringKeyIgnoreCase(root_name))) {
-      return Err<u32>(kernel::XResultError(kernel::X_ERROR_ALREADY_EXISTS));
-    }
-  }
+  REX_TRY_VOID(BeginOpen(root_name, package_path));
+  const rex::ScopeGuard end_open([this, root_name] { EndOpen(root_name); });
+  package_path = ResolvePackagePath(xuid, data);
 
   const u32 title_id =
       data.title_id == kernel::kRunningTitleID ? GetTitleID() : static_cast<u32>(data.title_id);
@@ -422,9 +416,6 @@ Result<u32> ContentManager::OpenContent(const std::string_view root_name, u64 xu
 
   {
     std::lock_guard lock(mutex_);
-    if (open_packages_.count(string::StringKeyIgnoreCase(root_name))) {
-      return Err<u32>(kernel::XResultError(kernel::X_ERROR_ALREADY_EXISTS));
-    }
     open_packages_.emplace(string::StringKeyIgnoreCase::Create(root_name), std::move(package));
   }
   return license;
@@ -506,7 +497,7 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
     std::unique_lock lock(mutex_);
     install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
 
-    if (IsContentOpen(data)) {
+    if (IsContentOpen(data) || IsOpening(package_path)) {
       return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
     }
 
@@ -567,7 +558,36 @@ void ContentManager::WaitForInstalls() const {
 }
 
 bool ContentManager::IsInstalling(const std::filesystem::path& install_path) const {
-  return std::ranges::find(installing_, install_path) != installing_.end();
+  return std::ranges::any_of(installing_, [&install_path](const std::filesystem::path& installing) {
+    return IsSamePackagePath(installing, install_path);
+  });
+}
+
+bool ContentManager::IsOpening(const std::filesystem::path& package_path) const {
+  return std::ranges::any_of(opening_, [&package_path](const OpeningEntry& opening) {
+    return IsSamePackagePath(opening.package_path, package_path);
+  });
+}
+
+Result<void> ContentManager::BeginOpen(const std::string_view root_name,
+                                       const std::filesystem::path& package_path) {
+  std::unique_lock lock(mutex_);
+  install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
+  if (open_packages_.count(string::StringKeyIgnoreCase(root_name)) ||
+      std::ranges::any_of(opening_, [root_name](const OpeningEntry& opening) {
+        return rex::string::utf8_equal_ignore_case(opening.root_name, root_name);
+      })) {
+    return Err(kernel::XResultError(kernel::X_ERROR_ALREADY_EXISTS));
+  }
+  opening_.push_back({std::string(root_name), package_path});
+  return Ok();
+}
+
+void ContentManager::EndOpen(const std::string_view root_name) {
+  std::lock_guard lock(mutex_);
+  std::erase_if(opening_, [root_name](const OpeningEntry& opening) {
+    return rex::string::utf8_equal_ignore_case(opening.root_name, root_name);
+  });
 }
 
 bool ContentManager::IsContentOpen(const kernel::XCONTENT_AGGREGATE_DATA& data) const {

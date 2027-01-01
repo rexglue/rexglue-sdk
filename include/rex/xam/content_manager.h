@@ -132,7 +132,7 @@ class IContentManager : public NonCopyable {
       u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data, std::vector<u8> buffer) = 0;
 
   /**
-   * Deletes a package that is not open.
+   * Deletes a package that is not open and that no other call is opening or creating.
    *
    * @return Ok, or X_ERROR_ACCESS_DENIED, X_ERROR_FILE_NOT_FOUND, or X_ERROR_INVALID_PARAMETER for
    *         a file name that cannot name a folder.
@@ -186,10 +186,10 @@ class IContentManager : public NonCopyable {
    *
    * @param package_path The package file.
    * @param options Where the package may come from and whether it is extracted.
-   * @return The content data written to the header file, kExists when the package is open, kCorrupt
-   *         for a bad image, kUnsupported for an in place SVOD package, a validation error for a
-   *         package of another title or a file name that cannot name a folder, or the
-   *         Container::Open or Extract error.
+   * @return The content data written to the header file, kExists when the package is open or
+   *         another call is opening or creating it, kCorrupt for a bad image, kUnsupported for an
+   *         in place SVOD package, a validation error for a package of another title or a file name
+   *         that cannot name a folder, or the Container::Open or Extract error.
    */
   [[nodiscard]] virtual Result<kernel::XCONTENT_AGGREGATE_DATA> InstallContent(
       const std::filesystem::path& package_path, const InstallOptions& options = {}) = 0;

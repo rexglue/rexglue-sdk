@@ -95,8 +95,10 @@ void ShortenFileTable(const std::filesystem::path& package) {
 
 class HoldingSink final : public rex::log::ILogSink {
  public:
+  explicit HoldingSink(std::string_view marker) : marker_(marker) {}
+
   void Write(const rex::log::Message& message) override {
-    if (!message.text.contains("directory blocks")) {
+    if (!message.text.contains(marker_)) {
       return;
     }
     std::unique_lock lock(mutex_);
@@ -121,6 +123,7 @@ class HoldingSink final : public rex::log::ILogSink {
   }
 
  private:
+  std::string marker_;
   std::mutex mutex_;
   std::condition_variable changed_;
   bool held_ = false;
@@ -451,11 +454,19 @@ REX_TEST_CASE("A call that reads the content folders waits for an install in pro
     auto& manager = c.GetRuntime().GetContentManager();
     const std::filesystem::path package = CopyPackage(fixture, "package.bin");
     ShortenFileTable(package);
-    HoldingSink sink;
+    const auto info = manager.InspectPackage(package);
+    REQUIRE(info);
+    rex::kernel::XCONTENT_AGGREGATE_DATA upper{};
+    upper.title_id = info->title_id;
+    upper.content_type = info->content_type;
+    upper.SetFileName("PACKAGE.BIN");
+    HoldingSink sink("directory blocks");
     auto sink_guard = REX_LOGGER().AddSink(sink);
     bool installed = false;
     size_t listed = 0;
+    bool found_existing = false;
     std::atomic<bool> reader_done{false};
+    std::atomic<bool> creator_done{false};
     {
       std::jthread installer(
           [&] { installed = static_cast<bool>(manager.InstallContent(package, kAnyTitle)); });
@@ -464,12 +475,87 @@ REX_TEST_CASE("A call that reads the content folders waits for an install in pro
         listed = manager.ListInstalledPackages(kPackageTitleId).size();
         reader_done = true;
       });
+      std::jthread creator([&] {
+        const auto created = manager.CreateContent("upper", 0, upper);
+        found_existing = !created && rex::kernel::ToXResult(created.error()) ==
+                                         rex::kernel::X_ERROR_ALREADY_EXISTS;
+        creator_done = true;
+      });
       std::this_thread::sleep_for(std::chrono::milliseconds(200));
       CHECK_FALSE(reader_done);
+      CHECK_FALSE(creator_done);
       sink.Release();
     }
     sink_guard.Reset();
     CHECK(installed);
     CHECK(listed == 1);
+    CHECK(found_existing);
+  });
+}
+
+REX_TEST_CASE("An open in progress refuses a delete, an install and a second open of its root",
+              "[xam][content]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    auto& files = c.GetRuntime().GetFileSystem();
+    const std::filesystem::path package = CopyPackage(fixture, "package.bin");
+    const auto installed = manager.InstallContent(package, kAnyTitle);
+    REQUIRE(installed);
+    const rex::kernel::XCONTENT_AGGREGATE_DATA data = *installed;
+    rex::kernel::XCONTENT_AGGREGATE_DATA upper = data;
+    upper.SetFileName("PACKAGE.BIN");
+    const auto denied = [](const rex::Result<void>& result) {
+      return !result &&
+             rex::kernel::ToXResult(result.error()) == rex::kernel::X_ERROR_ACCESS_DENIED;
+    };
+
+    REQUIRE(files.AddSymbolicLink("held:", "\\Device\\Held"));
+    HoldingSink open_sink("content root 'held:' is not linked");
+    auto open_sink_guard = REX_LOGGER().AddSink(open_sink);
+    bool opened = false;
+    {
+      std::jthread opener(
+          [&] { opened = static_cast<bool>(manager.OpenContent("held", 0, data)); });
+      REQUIRE(open_sink.WaitHeld());
+      CHECK(denied(manager.DeleteContent(0, data)));
+      CHECK(denied(manager.DeleteContent(0, upper)));
+      const auto replaced = manager.InstallContent(package, kAnyTitle);
+      CHECK((!replaced && rex::filesystem::CodeOf(replaced.error()) ==
+                              rex::filesystem::FileSystemError::kExists));
+      const auto second = manager.OpenContent("HELD", 0, data);
+      CHECK((!second &&
+             rex::kernel::ToXResult(second.error()) == rex::kernel::X_ERROR_ALREADY_EXISTS));
+      CHECK(files.FindSymbolicLink("held:").has_value());
+      open_sink.Release();
+    }
+    CHECK(opened);
+    CHECK(files.FindSymbolicLink("held:").has_value());
+    REQUIRE(manager.CloseContent("held"));
+    CHECK(manager.DeleteContent(0, data));
+
+    rex::kernel::XCONTENT_AGGREGATE_DATA made{};
+    made.title_id = kPackageTitleId;
+    made.content_type = rex::kernel::XContentType::kSavedGame;
+    made.SetFileName("made");
+    REQUIRE(files.AddSymbolicLink("fresh:", "\\Device\\Held"));
+    HoldingSink create_sink("content root 'fresh:' is not linked");
+    auto create_sink_guard = REX_LOGGER().AddSink(create_sink);
+    bool created = false;
+    {
+      std::jthread creator(
+          [&] { created = static_cast<bool>(manager.CreateContent("fresh", 0, made)); });
+      REQUIRE(create_sink.WaitHeld());
+      CHECK(denied(manager.DeleteContent(0, made)));
+      create_sink.Release();
+    }
+    CHECK(created);
+    REQUIRE(manager.CloseContent("fresh"));
+    CHECK(manager.DeleteContent(0, made));
+
+    CHECK_FALSE(manager.OpenContent("gone", 0, made));
+    const auto again = manager.DeleteContent(0, made);
+    REQUIRE_FALSE(again);
+    CHECK(rex::kernel::ToXResult(again.error()) == rex::kernel::X_ERROR_FILE_NOT_FOUND);
   });
 }
