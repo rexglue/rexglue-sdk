@@ -103,18 +103,32 @@ u32 ExCreateThread_entry(MappedU32 handle_ptr, u32 stack_size, MappedU32 thread_
     handle = *launched;
   }
   X_STATUS result = ToXStatus(launched);
+  const bool returns_object = creation_flags & 0x80;
   if (XFAILED(result)) {
+    if (handle_ptr && returns_object) {
+      *handle_ptr = 0;
+    }
     REXKRNL_FAIL(result, "Thread creation failed: {:08X}", result);
   }
 
   const u32 thread_id = raw->GetThreadID();
-  if (handle_ptr) {
-    if (creation_flags & 0x80) {
-      auto created_thread = runtime.GetThreadRegistry().FindByHandle(handle);
-      *handle_ptr = created_thread ? created_thread->GetGuestObject() : 0;
-    } else {
-      *handle_ptr = handle;
+  if (returns_object) {
+    IObjectTable& table = runtime.GetObjectTable();
+    if (handle_ptr) {
+      u32 address = 0;
+      if (const ObjectPin object = table.Get(handle)) {
+        if (auto referenced = table.Reference(object)) {
+          address = object.GetGuestAddress();
+        } else {
+          REXKRNL_WARN("ExCreateThread: no reference to the thread, {}",
+                       referenced.error().message);
+        }
+      }
+      *handle_ptr = address;
     }
+    CloseOwned(table, handle);
+  } else if (handle_ptr) {
+    *handle_ptr = handle;
   }
   if (thread_id_ptr) {
     *thread_id_ptr = thread_id;
