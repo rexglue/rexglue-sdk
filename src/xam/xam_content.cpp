@@ -11,6 +11,7 @@
 
 #include "xam/xam_state.h"
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -66,8 +67,10 @@ u32 XamContentCreateEnumerator_entry([[maybe_unused]] u32 user_index, u32 device
                                      MappedU32 handle_out) {
   REX_ASSERT(handle_out != nullptr);
 
+  const u64 buffer_size = u64{sizeof(kernel::XCONTENT_DATA)} * items_per_enumerate;
   auto device_info = device_id == 0 ? nullptr : rex::xam::GetPlaceholderDevice(device_id);
-  if ((device_id && device_info == nullptr) || !handle_out) {
+  if ((device_id && device_info == nullptr) || !handle_out ||
+      buffer_size > std::numeric_limits<u32>::max()) {
     if (buffer_size_ptr) {
       *buffer_size_ptr = 0;
     }
@@ -75,7 +78,7 @@ u32 XamContentCreateEnumerator_entry([[maybe_unused]] u32 user_index, u32 device
   }
 
   if (buffer_size_ptr) {
-    *buffer_size_ptr = sizeof(kernel::XCONTENT_DATA) * items_per_enumerate;
+    *buffer_size_ptr = static_cast<u32>(buffer_size);
   }
 
   u64 xuid = CurrentXAM().GetUserProfile().GetXUID();
