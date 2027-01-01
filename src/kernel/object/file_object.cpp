@@ -57,6 +57,24 @@ BaseHeap* LookupBufferHeap(GuestAddressSpace& memory, u32 address, u32 length) {
   return start;
 }
 
+/** True when every page of a virtual range is committed and grants the required access. */
+bool IsRangeCommitted(GuestAddressSpace& memory, u32 address, u32 length, bool into_buffer) {
+  const u64 end = u64{address} + length;
+  u64 page = address;
+  while (page < end) {
+    BaseHeap* heap = memory.LookupHeap(static_cast<u32>(page));
+    u32 protect = 0;
+    u32 state = 0;
+    if (!heap || !heap->QueryProtect(static_cast<u32>(page), &protect, &state) ||
+        (state & kMemoryAllocationCommit) == 0 || (protect & kMemoryProtectRead) == 0 ||
+        (into_buffer && (protect & (kMemoryProtectWrite | kMemoryProtectWriteCombine)) == 0)) {
+      return false;
+    }
+    page = (page / heap->GetPageSize() + 1) * heap->GetPageSize();
+  }
+  return true;
+}
+
 /** Locks the mount of an open file for the calling thread. Empty when the mount is gone. */
 ScopeGuard LockMount(filesystem::IFileSystem& file_system, const filesystem::IFile& file) {
   const filesystem::FileInfo info = file.GetInfo();
@@ -99,7 +117,9 @@ X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32
     if (!buffer_heap ||
         (buffer_physical_heap && buffer_physical_heap->QueryRangeAccess(
                                      buffer_address, buffer_address + buffer_length - 1) !=
-                                     memory::PageAccess::kReadWrite)) {
+                                     memory::PageAccess::kReadWrite) ||
+        (!buffer_physical_heap &&
+         !IsRangeCommitted(*memory, buffer_address, buffer_length, true))) {
       result = X_STATUS_ACCESS_VIOLATION;
     } else {
       auto read = file->Read(
@@ -305,10 +325,12 @@ X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer
   auto* memory = StateOf(runtime).GetAddressSpace();
   BaseHeap* buffer_heap =
       buffer_length ? LookupBufferHeap(*memory, buffer_address, buffer_length) : nullptr;
-  if (buffer_length && (!buffer_heap || (buffer_heap->GetHeapType() == HeapType::kGuestPhysical &&
-                                         buffer_heap->QueryRangeAccess(
-                                             buffer_address, buffer_address + buffer_length - 1) ==
-                                             memory::PageAccess::kNoAccess))) {
+  if (buffer_length &&
+      (!buffer_heap ||
+       (buffer_heap->GetHeapType() == HeapType::kGuestPhysical
+            ? buffer_heap->QueryRangeAccess(buffer_address, buffer_address + buffer_length - 1) ==
+                  memory::PageAccess::kNoAccess
+            : !IsRangeCommitted(*memory, buffer_address, buffer_length, false)))) {
     result = X_STATUS_ACCESS_VIOLATION;
   } else {
     auto written = file->Write(

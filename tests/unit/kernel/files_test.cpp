@@ -2950,6 +2950,43 @@ REX_TEST_CASE("files: a transfer refuses a buffer that wraps or leaves the heaps
   CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "w.bin") == 4);
 }
 
+REX_TEST_CASE("files: a transfer refuses reserved, decommitted and protected virtual pages",
+              "[kernel][files]") {
+  KernelFixture fixture(
+      [](const std::filesystem::path& root) { WriteScratch(root, "v.bin", 0x2000); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kViolation = rex::kernel::X_STATUS_ACCESS_VIOLATION;
+    auto* heap = StateOf(c.GetRuntime()).GetAddressSpace()->LookupHeapByType(false, 4096);
+    const auto allocate = [&](u32 type, u32 protect) {
+      u32 address = 0;
+      REQUIRE(heap->Alloc(0x2000, 0x1000, type, protect, false, &address));
+      return address;
+    };
+    constexpr u32 kCommitted =
+        rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit;
+    constexpr u32 kReadWrite = rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite;
+
+    const u32 reserved = allocate(rex::kernel::kMemoryAllocationReserve, kReadWrite);
+    const u32 decommitted = allocate(kCommitted, kReadWrite);
+    REQUIRE(heap->Decommit(decommitted + 0x1000, 0x1000));
+    const u32 read_only = allocate(kCommitted, rex::kernel::kMemoryProtectRead);
+
+    const u32 block = c.Alloc(8);
+    const u32 handle = CreateFileHandle(c, "scratch:\\v.bin", kReadWriteAccess, 7, 1, 0x20);
+    const auto transfer = [&](const char* name, u32 buffer) {
+      return c.Kernel(name, {handle, 0, 0, 0, block, buffer, 0x2000, c.AllocQuad(0)});
+    };
+    for (const u32 buffer : {0x100u, reserved, decommitted}) {
+      CHECK(transfer("NtReadFile", buffer) == kViolation);
+      CHECK(transfer("NtWriteFile", buffer) == kViolation);
+    }
+    CHECK(transfer("NtReadFile", read_only) == kViolation);
+    CHECK(transfer("NtWriteFile", read_only) == 0);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}
+
 REX_TEST_CASE("files: 64 bit file values cross the XAM calls whole", "[kernel][files][xam]") {
   KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "q.bin", 8); });
   MountScratch(fixture);
