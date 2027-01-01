@@ -83,6 +83,28 @@ REX_TEST_CASE("varargs: a 64 bit value in the 9th slot keeps its high word", "[k
   });
 }
 
+REX_TEST_CASE("varargs: _vsnprintf and _vsnwprintf return -1 for text that does not fit",
+              "[kernel][varargs]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 args = c.Alloc(8);
+    const u32 buffer = c.Alloc(8);
+    const u32 format = c.AllocString("abcd");
+    c.Store32(buffer, 0xFFFFFFFF);
+    CHECK(c.Kernel("_vsnprintf", {buffer, 3, format, args}) == 0xFFFFFFFF);
+    CHECK(c.Load32(buffer) == 0x616263FF);
+    CHECK(c.Kernel("_vsnprintf", {buffer, 4, format, args}) == 4);
+
+    const u32 wide_format = c.Alloc(8);
+    c.Store32(wide_format, 0x00610062);
+    c.Store32(wide_format + 4, 0);
+    c.Store32(buffer, 0xFFFFFFFF);
+    CHECK(c.Kernel("_vsnwprintf", {buffer, 1, wide_format, args}) == 0xFFFFFFFF);
+    CHECK(c.Load32(buffer) == 0x0061FFFF);
+    CHECK(c.Kernel("_vsnwprintf", {buffer, 2, wide_format, args}) == 2);
+  });
+}
+
 REX_TEST_CASE("varargs: _snprintf places 32 bit, 64 bit and double arguments like the console",
               "[kernel][varargs]") {
   KernelFixture fixture;
