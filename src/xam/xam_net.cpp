@@ -328,12 +328,14 @@ void CompleteReceive(GuestPtrT<XWSAOVERLAPPED> overlapped, GuestPtrT<XSOCKADDR_I
     overlapped->internal_high = static_cast<u32>(result.received);
     StoreFrom(from_ptr, from_len, result);
   }
+  kernel::Pinned<kernel::IGuestEvent> event;
+  if (event_handle) {
+    event = CurrentTitle().objects.Get<kernel::IGuestEvent>(event_handle);
+  }
   CurrentTitle().overlapped_dispatcher.WriteCompletion([&] {
     overlapped->internal.Store(status, std::memory_order_release);
-    if (event_handle) {
-      if (auto event = CurrentTitle().objects.Get<kernel::IGuestEvent>(event_handle)) {
-        event->Set();
-      }
+    if (event) {
+      event->Set();
     }
   });
 }
@@ -489,10 +491,15 @@ u32 NetDll_WSASendTo_entry([[maybe_unused]] u32 caller, u32 socket_handle,
   }
   if (overlapped) {
     overlapped->internal_high = bytes;
+    const u32 event_handle = overlapped->event_handle;
+    kernel::Pinned<kernel::IGuestEvent> event;
+    if (event_handle) {
+      event = CurrentTitle().objects.Get<kernel::IGuestEvent>(event_handle);
+    }
     CurrentTitle().overlapped_dispatcher.WriteCompletion([&] {
       overlapped->internal.Store(error, std::memory_order_release);
-      if (overlapped->event_handle) {
-        SetGuestEvent(overlapped->event_handle);
+      if (event) {
+        event->Set();
       }
     });
   }
