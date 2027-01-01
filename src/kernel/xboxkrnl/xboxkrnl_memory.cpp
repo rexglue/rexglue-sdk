@@ -50,6 +50,7 @@ constexpr u32 kBaseProtectionBits =
 constexpr u32 kAllocationOperations = kXMemCommit | kXMemReserve | kXMemReset;
 constexpr u32 kMaxAllocationSize = 0x7FFFFFFF;
 constexpr X_STATUS kStatusConflictingAddresses = 0xC0000018;
+constexpr X_STATUS kStatusUnableToFreeVM = 0xC000001A;
 
 bool IsValidMemoryRegionType(u32 region_type) {
   return region_type <= kMaxMemoryRegionType;
@@ -363,10 +364,18 @@ u32 NtFreeVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size_ptr
     if (region_size_value == 0) {
       return X_STATUS_SUCCESS;
     }
-    const u64 end = rex::RoundUpNonZero(u64{base_addr_value} + region_size_value, page_size);
-    base_addr_value -= base_addr_value % page_size;
+    if (region_size_value > heap->GetHeapBase() + heap->GetHeapSize() - base_addr_value) {
+      return X_STATUS_INVALID_PARAMETER;
+    }
+    const u64 end = rex::RoundUp(u64{base_addr_value} + region_size_value, u64{page_size});
+    base_addr_value = static_cast<u32>(rex::RoundUp(u64{base_addr_value}, u64{page_size}));
     region_size_value = static_cast<u32>(end - base_addr_value);
-    result = heap->Decommit(base_addr_value, region_size_value);
+    kernel::HeapRegionInfo region = {};
+    if (region_size_value && heap->QueryRegionInfo(base_addr_value, &region) && region.state &&
+        end > u64{region.allocation_base} + region.allocation_size) {
+      return kStatusUnableToFreeVM;
+    }
+    result = !region_size_value || heap->Decommit(base_addr_value, region_size_value);
   } else {
     if (region_size_value != 0) {
       u32 freed_base = 0;
