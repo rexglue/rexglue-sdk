@@ -10574,6 +10574,7 @@ REX_TEST_CASE("an XD3D query batch counts the passed and all samples of its slot
   header->tile_count = 1;
   header->slot_size = static_cast<rex::u32>(sizeof(kernel_xd3d::OcclusionQueryCounts));
   header->counts = batch + kCountsOffset;
+  header->uncached_counts = batch + 2 * kCountsOffset;
   xd3d::QueryManager& queries = device.GetQueryManager();
   int draws = 0;
   int override_calls = 0;
@@ -10598,16 +10599,16 @@ REX_TEST_CASE("an XD3D query batch counts the passed and all samples of its slot
     device.GetRegisters()->color_mask = 0;
     clear_depth(1.0);
     draw(kTargetStrip);
-    queries.IssueBatch(batch);
+    CHECK(queries.IssueBatch(batch) == 0);
     draw(kTargetStrip);
-    queries.IssueBatch(batch);
+    CHECK(queries.IssueBatch(batch) == 1);
     clear_depth(0.0);
     draw(kLeftStrip);
-    queries.IssueBatch(batch);
+    CHECK(queries.IssueBatch(batch) == 2);
     // The failed samples of a draw that writes to a target are not counted.
     device.GetRegisters()->color_mask = kAllColors;
     draw(kLeftStrip);
-    queries.IssueBatch(batch);
+    CHECK(queries.IssueBatch(batch) == 3);
     clear_depth(1.0);
     draw(kLeftStrip);
     Swap(device);
@@ -10615,7 +10616,7 @@ REX_TEST_CASE("an XD3D query batch counts the passed and all samples of its slot
     CHECK(override_calls == draws);
     CHECK(header->issued_count == 4);
     CHECK(header->next_slot == header->counts + 4 * header->slot_size);
-    queries.LockBatch(batch);
+    CHECK(queries.LockBatch(batch) == header->uncached_counts);
 
     constexpr std::array<rex::u64, 4> kPassed{0, kTargetPixels, kTargetPixels, kTargetPixels};
     constexpr std::array<rex::u64, 4> kTotal{0, kTargetPixels, 3 * kTargetPixels / 2,

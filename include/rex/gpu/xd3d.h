@@ -899,8 +899,8 @@ class REX_EXPORT_TYPE_INFO QueryManager : public kernel::xd3d::QueryManagerBase 
   REX_GPU_XD3D_API i32 Issue(u32 query, u32 flags) override;
   REX_GPU_XD3D_API i32 GetData(u32 query, u32 data, u32 size, u32 flags) override;
   REX_GPU_XD3D_API u32 Release(u32 query) override;
-  REX_GPU_XD3D_API void IssueBatch(u32 batch) override;
-  REX_GPU_XD3D_API void LockBatch(u32 batch) override;
+  REX_GPU_XD3D_API u32 IssueBatch(u32 batch) override;
+  REX_GPU_XD3D_API u32 LockBatch(u32 batch) override;
   REX_GPU_XD3D_API void SetScreenExtentMode(u32 mode) override;
 
   REX_GPU_XD3D_API Result<void> OnAttachTitle() override;
