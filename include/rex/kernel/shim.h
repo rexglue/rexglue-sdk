@@ -176,7 +176,7 @@ inline constexpr auto kRegistry = std::to_array<Entry>(
      {"GetFileSize", Group::kFile, Flag::kNone, "Returns the low 32 bits of a file size"},
      {"GetFileSizeEx", Group::kFile, Flag::kNone, "Returns the 64 bit file size"},
      {"SetEndOfFile", Group::kFile, Flag::kNone, "Truncates a file at the current position"},
-     {"FlushFileBuffers", Group::kFile, Flag::kStub, "Returns success without flushing the file"},
+     {"FlushFileBuffers", Group::kFile, Flag::kNone, "Writes the buffered data of a file to disk"},
      {"DeleteFileA", Group::kFile, Flag::kNone, "Deletes a file"},
      {"CloseHandle", Group::kFile, Flag::kNone, "Closes a file or search handle"},
      {"FindFirstFileA", Group::kFile, Flag::kNone, "Begins a directory search"},

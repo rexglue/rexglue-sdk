@@ -87,7 +87,7 @@ The following sections list the shims of each group.
 | `FindClose` | Ends a directory search. |
 | `FindFirstFileA` | Begins a directory search. |
 | `FindNextFileA` | Returns the next result of a directory search. |
-| `FlushFileBuffers` | Returns success and does nothing. |
+| `FlushFileBuffers` | Writes the buffered data of a file to disk. |
 | `GetFileAttributesA` | Returns the attributes of a file. |
 | `GetFileAttributesExA` | Returns the attributes, times and size of a file. |
 | `GetFileSize` | Returns the low 32 bits of a file size. |

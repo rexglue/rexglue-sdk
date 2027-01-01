@@ -3049,6 +3049,9 @@ REX_TEST_CASE("files: the XAM handle, size and position calls set the last error
     check("GetFileSizeEx", {bad, out}, 0, invalid_handle);
     check("SetEndOfFile", {bad}, 0, invalid_handle);
     check("SetEndOfFile", {read_only}, 0, NtToDos(rex::kernel::X_STATUS_ACCESS_DENIED));
+    check("FlushFileBuffers", {bad}, 0, invalid_handle);
+    check("FlushFileBuffers", {handle}, 1, kSentinelError);
+    check("FlushFileBuffers", {read_only}, 1, kSentinelError);
     check("CloseHandle", {bad}, 0, invalid_handle);
     check("CloseHandle", {0}, 0, invalid_handle);
     check("GetFileAttributesA", {absent}, 0xFFFFFFFF, not_found);
