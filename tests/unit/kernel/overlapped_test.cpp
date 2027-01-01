@@ -22,9 +22,12 @@
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/types/io.h>
+#include <rex/platform/thread.h>
 
 #include "kernel_fixture.h"
+#include "kernel/dispatcher.h"
 #include "kernel/title_state.h"
+#include "thread_wait_state.h"
 
 using rex::kernel::XOVERLAPPED;
 using rex::test::Caller;
@@ -199,5 +202,47 @@ REX_TEST_CASE("XamGetOverlappedResult reports a pending block as incomplete with
     c.Store32(overlapped + offsetof(XOVERLAPPED, event), c.Load32(handle_ptr));
     CHECK(c.XAM("XamGetOverlappedResult", {overlapped, 0, 0}) ==
           rex::kernel::X_ERROR_IO_INCOMPLETE);
+  });
+}
+
+REX_TEST_CASE("XMsgCancelIORequest with wait returns after a pending block completes", "[kernel]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 0}) == 0);
+    const u32 signaled = c.Load32(handle_ptr);
+    REQUIRE(c.Kernel("NtSetEvent", {signaled, 0}) == 0);
+    for (const u32 event : {0u, signaled}) {
+      CAPTURE(event);
+      const u32 overlapped = c.Alloc(sizeof(XOVERLAPPED));
+      c.Store32(overlapped + offsetof(XOVERLAPPED, event), event);
+      StateOf(c.GetRuntime()).GetOverlappedDispatcher().CompleteDeferred(overlapped, [] {
+        return rex::kernel::OverlappedResult{.result = rex::kernel::X_ERROR_SUCCESS, .length = 8};
+      });
+      CHECK(c.XAM("XMsgCancelIORequest", {overlapped, 1}) == 0);
+      CHECK(c.LoadAcquire32(overlapped + offsetof(XOVERLAPPED, result)) ==
+            rex::kernel::X_ERROR_SUCCESS);
+      CHECK(c.Load32(overlapped + offsetof(XOVERLAPPED, length)) == 8);
+    }
+    CHECK(c.Kernel("NtClose", {signaled}) == 0);
+  });
+}
+
+REX_TEST_CASE("XMsgCancelIORequest with wait ends when the dispatcher stops", "[kernel]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 overlapped = c.Alloc(sizeof(XOVERLAPPED));
+    c.Store32(overlapped + offsetof(XOVERLAPPED, result), rex::kernel::X_ERROR_IO_PENDING);
+    std::atomic<u32> id{0};
+    const u32 canceler = c.Spawn([&id, overlapped](Caller& s) {
+      id.store(rex::platform::GetCallerSystemThreadID());
+      id.notify_one();
+      s.XAM("XMsgCancelIORequest", {overlapped, 1});
+    });
+    id.wait(0);
+    CHECK(rex::test::WaitUntilThreadWaitsOnObject(id.load()));
+    static_cast<rex::kernel::Dispatcher&>(StateOf(c.GetRuntime()).GetOverlappedDispatcher())
+        .RequestStop();
+    Join(c, canceler);
   });
 }

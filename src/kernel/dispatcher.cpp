@@ -10,6 +10,7 @@
  */
 
 #include "kernel/dispatcher.h"
+#include "kernel/kernel.h"
 #include "kernel/overlapped.h"
 #include "kernel/thread_wait.h"
 #include "kernel/guest_stack.h"
@@ -24,6 +25,7 @@
 #include <rex/kernel/types/thread.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
+#include <rex/ppc/hook.h>
 #include <rex/ppc/seh.h>
 #include <rex/platform/thread.h>
 #include <rex/platform/timer.h>
@@ -88,31 +90,64 @@ Dispatcher::~Dispatcher() {
 void Dispatcher::CompleteOverlappedEx(u32 overlapped, X_RESULT result, u32 extended_error,
                                       u32 length) {
   auto ptr = StateOf(runtime_).GetAddressSpace()->TranslateVirtual(overlapped);
+  // The title may reuse the block and close the event as soon as it sees the result.
+  const X_HANDLE event_handle = XOverlappedGetEvent(ptr);
+  const u32 routine = XOverlappedGetCompletionRoutine(ptr);
+  const u32 thread_id = XOverlappedGetContext(ptr);
+  Pinned<EventObject> event;
+  if (event_handle) {
+    event = runtime_.GetObjectTable().Get<EventObject>(event_handle);
+    REX_ASSERT(static_cast<bool>(event));
+  }
   rex::kernel::PublishOverlapped([&] {
     XOverlappedSetExtendedError(ptr, extended_error);
     XOverlappedSetLength(ptr, length);
     XOverlappedSetResult(ptr, result);
-    X_HANDLE event_handle = XOverlappedGetEvent(ptr);
-    if (event_handle) {
-      auto ev = runtime_.GetObjectTable().Get<EventObject>(event_handle);
-      REX_ASSERT(static_cast<bool>(ev));
-      if (ev) {
-        ev->Set();
-      }
+    if (event) {
+      event->Set();
     }
+    WakeCompletionWaiters();
   });
-  if (XOverlappedGetCompletionRoutine(ptr)) {
-    const u32 thread_id = XOverlappedGetContext(ptr);
+  if (routine) {
     auto thread = runtime_.GetThreadRegistry().Find(thread_id);
     if (thread) {
-      u32 routine = XOverlappedGetCompletionRoutine(ptr);
       thread->EnqueueAPC(routine, result, length, overlapped);
     }
   }
 }
 
+void Dispatcher::WakeCompletionWaiters() {
+  for (rex::platform::Event* waiter : completion_waiters_) {
+    waiter->Set();
+  }
+}
+
+void Dispatcher::WaitForCompletion(u32 overlapped) {
+  if (IsDispatchThread()) {
+    return;
+  }
+  auto ptr = StateOf(runtime_).GetAddressSpace()->TranslateVirtual(overlapped);
+  const auto pending = [&] {
+    return ObserveOverlapped(
+        [&] { return XOverlappedGetResult(ptr) == X_ERROR_IO_PENDING && IsRunning(); });
+  };
+  if (!pending()) {
+    return;
+  }
+  auto completed = rex::platform::Event::CreateAutoResetEvent(false);
+  REX_ASSERT(completed != nullptr);
+  PublishOverlapped([&] { completion_waiters_.push_back(completed.get()); });
+  const ScopeGuard removed(
+      [&] { PublishOverlapped([&] { std::erase(completion_waiters_, completed.get()); }); });
+  while (pending() && WaitHostObject(completed.get(), std::chrono::milliseconds::max()) ==
+                          rex::platform::WaitResult::kSuccess) {}
+}
+
 void Dispatcher::WriteCompletion(rex::MoveOnlyFunction<void()> write) {
-  rex::kernel::PublishOverlapped(write);
+  rex::kernel::PublishOverlapped([&] {
+    write();
+    WakeCompletionWaiters();
+  });
 }
 
 u32 Dispatcher::ReadCompletion(rex::MoveOnlyFunction<u32()> read) {
@@ -368,6 +403,7 @@ void Dispatcher::RequestStop() {
     dispatch_thread_running_ = false;
   }
   dispatch_cond_.notify_all();
+  PublishOverlapped([this] { WakeCompletionWaiters(); });
   if (ThreadPin thread = runtime_.GetThreadRegistry().FindByHandle(dispatch_thread_)) {
     thread->RequestStop();
   }
@@ -400,4 +436,18 @@ void Dispatcher::Stop(std::chrono::milliseconds interval) {
   }
 }
 
+namespace {
+
+u32 XMsgCancelIORequest_entry(u32 overlapped, u32 wait) {
+  if (wait) {
+    static_cast<Dispatcher&>(GetCurrentState().GetOverlappedDispatcher())
+        .WaitForCompletion(overlapped);
+  }
+  return 0;
+}
+
+}  // namespace
+
 }  // namespace rex::kernel
+
+REX_EXPORT(__imp__XMsgCancelIORequest, rex::kernel::XMsgCancelIORequest_entry)
