@@ -10,8 +10,12 @@
  */
 
 #include "xam/xam_state.h"
+#include <algorithm>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <string>
+#include <vector>
 
 #include "xam/xam_ui.h"
 #include <rex/logging/log_category.h>
@@ -266,12 +270,82 @@ u32 XamUserReadProfileSettingsEx_entry(u32 title_id, u32 user_index, u32 xuid_co
                                       setting_ids, unk_2, buffer_size_ptr, buffer_ptr, overlapped);
 }
 
+namespace {
+
+bool IsValidSettingId(u32 setting_id) {
+  rex::xam::UserProfile::Setting::Key key;
+  key.value = setting_id;
+  return key.id < 0x58 || setting_id == 0x63E83FFF || setting_id == 0x63E83FFE ||
+         setting_id == 0x63E83FFD;
+}
+
+std::unique_ptr<rex::xam::UserProfile::Setting> CreateSetting(
+    u32 setting_id, const rex::xam::X_USER_PROFILE_SETTING_DATA& data) {
+  using Setting = rex::xam::UserProfile::Setting;
+  Setting::Key key;
+  key.value = setting_id;
+  const auto& membase = CurrentTitle().membase;
+  const auto binary = [&](size_t size) {
+    std::vector<u8> bytes(size, 0);
+    if (data.binary.ptr && size) {
+      std::memcpy(bytes.data(), membase.TranslateVirtual(data.binary.ptr), size);
+    }
+    return std::make_unique<rex::xam::UserProfile::BinarySetting>(setting_id, bytes);
+  };
+
+  switch (static_cast<Setting::Type>(key.type)) {
+    case Setting::Type::kInt32:
+      return std::make_unique<rex::xam::UserProfile::Int32Setting>(setting_id, data.s32);
+    case Setting::Type::kInt64:
+      return std::make_unique<rex::xam::UserProfile::Int64Setting>(setting_id, data.s64);
+    case Setting::Type::kDouble:
+      return std::make_unique<rex::xam::UserProfile::DoubleSetting>(setting_id, data.f64);
+    case Setting::Type::kUnicode: {
+      std::u16string value;
+      if (data.unicode.ptr) {
+        const auto* text = membase.TranslateVirtual<const be_u16*>(data.unicode.ptr);
+        const size_t max_length = std::max<size_t>(key.size / 2, 1) - 1;
+        const size_t length = std::min<size_t>(data.unicode.size / 2, max_length);
+        for (size_t i = 0; i < length && text[i].Get() != 0; ++i) {
+          value.push_back(static_cast<char16_t>(text[i].Get()));
+        }
+      }
+      return std::make_unique<rex::xam::UserProfile::UnicodeSetting>(setting_id, value);
+    }
+    case Setting::Type::kFloat:
+      return std::make_unique<rex::xam::UserProfile::FloatSetting>(setting_id, data.f32);
+    case Setting::Type::kBinary:
+      return binary(std::min<size_t>(data.binary.size, key.size));
+    case Setting::Type::kDateTime:
+      return std::make_unique<rex::xam::UserProfile::DateTimeSetting>(
+          setting_id, static_cast<i64>(data.filetime.Get()));
+    default: {
+      const auto data_type = static_cast<Setting::Type>(data.type);
+      if (data_type == Setting::Type::kContext || data_type == Setting::Type::kBinary) {
+        return binary(data.binary.size);
+      }
+      if (data_type != Setting::Type::kUnset) {
+        REX_XAM_STUB("XamUserWriteProfileSettings data type {}", data_type);
+      }
+      return nullptr;
+    }
+  }
+}
+
+}  // namespace
+
 u32 XamUserWriteProfileSettings_entry([[maybe_unused]] u32 title_id, u32 user_index,
                                       u32 setting_count,
                                       GuestPtrT<rex::xam::X_USER_PROFILE_SETTING> settings,
                                       GuestPtrT<kernel::XOVERLAPPED> overlapped) {
   if (!setting_count || !settings) {
     return kernel::X_ERROR_INVALID_PARAMETER;
+  }
+
+  for (u32 n = 0; n < setting_count; ++n) {
+    if (!IsValidSettingId(settings[n].setting_id)) {
+      return kernel::X_ERROR_INVALID_PARAMETER;
+    }
   }
 
   if (user_index) {
@@ -288,38 +362,14 @@ u32 XamUserWriteProfileSettings_entry([[maybe_unused]] u32 title_id, u32 user_in
   for (u32 n = 0; n < setting_count; ++n) {
     const rex::xam::X_USER_PROFILE_SETTING& setting = settings[n];
 
-    auto setting_type = static_cast<rex::xam::UserProfile::Setting::Type>(setting.data.type);
-    if (setting_type == rex::xam::UserProfile::Setting::Type::kUnset) {
-      continue;
-    }
-
     REXXAM_DEBUG(
         "XamUserWriteProfileSettings: setting index [{}]:"
         " from={} setting_id={:08X} data.type={}",
         n, static_cast<u32>(setting.from), static_cast<u32>(setting.setting_id), setting.data.type);
 
-    switch (setting_type) {
-      case rex::xam::UserProfile::Setting::Type::kContext:
-      case rex::xam::UserProfile::Setting::Type::kBinary: {
-        u8* binary_ptr = CurrentTitle().membase.TranslateVirtual(setting.data.binary.ptr);
-        size_t binary_size = setting.data.binary.size;
-        std::vector<u8> bytes(binary_size, 0);
-        if (setting.data.binary.ptr && binary_size) {
-          std::memcpy(bytes.data(), binary_ptr, binary_size);
-        }
-        user_profile.AddSetting(
-            std::make_unique<rex::xam::UserProfile::BinarySetting>(setting.setting_id, bytes));
-      } break;
-      case rex::xam::UserProfile::Setting::Type::kUnicode:
-      case rex::xam::UserProfile::Setting::Type::kDouble:
-      case rex::xam::UserProfile::Setting::Type::kFloat:
-      case rex::xam::UserProfile::Setting::Type::kInt32:
-      case rex::xam::UserProfile::Setting::Type::kInt64:
-      case rex::xam::UserProfile::Setting::Type::kDateTime:
-      default: {
-        REX_XAM_STUB("XamUserWriteProfileSettings data type {}", setting_type);
-      } break;
-    };
+    if (auto created = CreateSetting(setting.setting_id, setting.data)) {
+      user_profile.AddSetting(std::move(created));
+    }
   }
 
   if (overlapped) {
