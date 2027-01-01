@@ -1198,6 +1198,9 @@ class XD3DSettings : public SettingOwner {
       "Aspect ratio of the image, such as 16:9. When empty, it is the aspect ratio of the "
       "video mode. With auto, it is the aspect ratio of the window. With stretch, the image "
       "fills the window");
+  REX_SETTING(std::string, missing_shader_folder, "",
+              "Folder that receives each shader of the title that the shader cache lacks, as a "
+              "file that [shaders] reads. When empty, no file is written");
 };
 
 /**

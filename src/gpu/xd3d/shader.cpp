@@ -13,6 +13,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <unordered_set>
 
@@ -20,6 +21,8 @@
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
 #include <rex/logging/log_category.h>
+#include <rex/platform/file.h>
+#include <rex/string/text.h>
 #include <rex/xenos/format.h>
 
 #include "gpu/xd3d/device_state.h"
@@ -457,6 +460,16 @@ std::optional<u64> ShaderManager::Impl::FindHash(xenos::ShaderType type, u32 add
       shaders->missing_shaders.insert(*hash).second) {
     REXGPU_ERROR("shader {:016X} is not in the shader cache, add it to [shaders] and build again",
                  *hash);
+    const XD3DSettings* settings = owner.GetRenderDevice().GetImpl().settings;
+    const std::string folder = settings != nullptr ? settings->missing_shader_folder.Get() : "";
+    if (!folder.empty()) {
+      const std::filesystem::path path =
+          rex::string::to_path(folder) / std::format("{:016X}.bin", *hash);
+      if (const Result<void> written = platform::WriteHostFile(path, bytes); !written) {
+        REXGPU_ERROR("shader {:016X} cannot be written to {}, {}", *hash, folder,
+                     written.error().message);
+      }
+    }
   }
   return *hash;
 }

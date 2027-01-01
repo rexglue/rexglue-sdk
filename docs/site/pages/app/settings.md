@@ -620,6 +620,7 @@ The [XD3D renderer](../devices/xd3d.md). It uses the settings `gpu.d3d12.adapter
 | `gpu.xd3d.command_thread` | `string` | `"auto"` | init only | Use of a second thread for the graphics API calls of the XD3D renderer, which is `auto`, `on` or `off`. With `auto`, the renderer uses the thread when the system has more than six logical processors. |
 | `gpu.xd3d.render_size` | `string` | `"title"` |  | Size at which the XD3D renderer draws a frame, which is `title`, `auto` or a size such as `1920x1080`. `title` is the frame size of the game, and `auto` is the size of the image in the window. `gpu.resolution_scale_x` and `gpu.resolution_scale_y` multiply the size. |
 | `gpu.xd3d.present_aspect_ratio` | `string` | `""` |  | Aspect ratio of the image, such as `16:9`. When empty, it is the aspect ratio of the video mode. With `auto`, it is the aspect ratio of the window. With `stretch`, the image fills the window. |
+| `gpu.xd3d.missing_shader_folder` | `string` | `""` |  | Folder that receives each shader of the game that the shader cache lacks, as a file that [`[shaders]`](../reference/manifest.md#shaders) reads. When empty, no file is written. |
 
 ### gpu.vulkan
 
