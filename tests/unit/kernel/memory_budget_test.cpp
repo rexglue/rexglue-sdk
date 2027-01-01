@@ -533,7 +533,7 @@ REX_TEST_CASE("A decommit of size 0 inside a region succeeds and changes nothing
   });
 }
 
-REX_TEST_CASE("A decommit range that crosses a page boundary decommits both pages",
+REX_TEST_CASE("A decommit starts at the next page and stays inside its region",
               "[kernel][budget]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
@@ -549,12 +549,14 @@ REX_TEST_CASE("A decommit range that crosses a page boundary decommits both page
     u32 address = 0;
     u32 size = 0;
     CHECK(DecommitVirtual(c, region + 0xFFF, 2, &address, &size) == 0);
-    CHECK(address == region);
-    CHECK(size == 0x2000);
-    CHECK(PageState(heap, region) == rex::kernel::kMemoryAllocationReserve);
+    CHECK(address == region + 0x1000);
+    CHECK(size == 0x1000);
+    CHECK(DecommitVirtual(c, region + 0x2000, 0x2000, &address, &size) == 0xC000001A);
+    CHECK(DecommitVirtual(c, region, 0xFFFFF000, &address, &size) == 0xC000000D);
+    CHECK(PageState(heap, region) == kCommit);
     CHECK(PageState(heap, region + 0x1000) == rex::kernel::kMemoryAllocationReserve);
     CHECK(PageState(heap, region + 0x2000) == kCommit);
-    CHECK(memory.GetTitlePages() == before - 2);
+    CHECK(memory.GetTitlePages() == before - 1);
 
     CHECKED_ELSE(heap->Release(region)) {
       FAIL_CHECK("the check above failed");
