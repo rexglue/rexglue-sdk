@@ -89,7 +89,7 @@ u32 XMsgStartIORequest_entry(u32 app, u32 message, GuestPtrT<kernel::XOVERLAPPED
 u32 XMsgCancelIORequest_entry(GuestPtrT<kernel::XOVERLAPPED> overlapped_ptr, u32 wait) {
   kernel::X_HANDLE event_handle = kernel::XOverlappedGetEvent(overlapped_ptr);
   if (event_handle && wait) {
-    CurrentTitle().threads.GetObjectWaiter().WaitGuestObject(event_handle, 0, 0, true, nullptr);
+    CurrentTitle().threads.GetObjectWaiter().WaitGuestObject(event_handle, 0, 0, false, nullptr);
   }
 
   return 0;
