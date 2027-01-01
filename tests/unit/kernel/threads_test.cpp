@@ -35,6 +35,7 @@
 
 #include "kernel_fixture.h"
 #include "kernel/delay_observer.h"
+#include "kernel/kernel_pool.h"
 #include "kernel/title_state.h"
 
 using rex::u32;
@@ -360,6 +361,22 @@ REX_TEST_CASE("threads: a guest APC with a kernel routine is delivered without f
     REQUIRE(
         StateOf(c.GetRuntime()).GetAddressSpace()->LookupHeap(apc)->QueryRegionInfo(apc, &info));
     CHECK((info.state & rex::kernel::kMemoryAllocationCommit) != 0);
+  });
+}
+
+REX_TEST_CASE("threads: a thread exit frees a queued user APC that has no rundown routine",
+              "[kernel][threads][apc]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 routine = StateOf(c.GetRuntime())
+                            .GetFunctionDispatcher()
+                            ->AllocateThunk(+[](PPCContext& ctx, u8*) { ctx.r3.u64 = 0; }, 0);
+    const u32 apc = c.Kernel("ExAllocatePool", {rex::kernel::XAPC::kSize});
+    Join(c, c.Spawn([apc, routine](Caller& t) {
+      t.Kernel("KeInitializeApc", {apc, KThread(t), routine, 0, routine, 1, 0});
+      CHECK(t.Kernel("KeInsertQueueApc", {apc, 0, 0, 0}) == 1);
+    }));
+    CHECK_FALSE(StateOf(c.GetRuntime()).GetAddressSpace()->GetPool().Owns(apc));
   });
 }
 
