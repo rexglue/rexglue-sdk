@@ -46,6 +46,7 @@ u32 KernelProcAddressByOrdinal(TitleRuntime& runtime, ModuleObject& module, u16 
   const u32 caller_module_base = dispatcher->FindCallerModuleBase(caller_address);
   const KernelModuleState::ThunkKey key{caller_module_base, ordinal};
 
+  const std::lock_guard cache_lock(StateOf(runtime).thunk_cache_mutex);
   auto thunk_it = module.kernel.thunk_cache.find(key);
   if (thunk_it != module.kernel.thunk_cache.end()) {
     REXSYS_DEBUG("GetProcAddressByOrdinal: {} ({:04X}) in {} -> cached thunk {:08X}",
@@ -81,6 +82,7 @@ u32 UserProcAddressByOrdinal(TitleRuntime& runtime, ModuleObject& module, u16 or
   }
 
   const KernelModuleState::ThunkKey key{dispatcher->FindCallerModuleBase(caller_address), ordinal};
+  const std::lock_guard cache_lock(StateOf(runtime).thunk_cache_mutex);
   if (auto cached = module.user.thunk_cache.find(key); cached != module.user.thunk_cache.end()) {
     return cached->second;
   }
