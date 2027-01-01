@@ -191,9 +191,13 @@ const nri::Pipeline* OverlayData::GetPipeline(HostDevice& host, nri::Format form
     pixel = shaders::dxbc::kOverlayPS;
   }
 #endif
+  const bool metal = host.IsMetal();
+  if (metal) {
+    vertex = pixel = GetMetalShaderLibrary();
+  }
   const std::array<nri::ShaderDesc, 2> stages{
-      MakeShaderDesc(nri::StageBits::VERTEX_SHADER, vertex),
-      MakeShaderDesc(nri::StageBits::FRAGMENT_SHADER, pixel)};
+      MakeShaderDesc(nri::StageBits::VERTEX_SHADER, vertex, metal ? "kOverlayVS" : "main"),
+      MakeShaderDesc(nri::StageBits::FRAGMENT_SHADER, pixel, metal ? "kOverlayPS" : "main")};
   const std::array<nri::VertexAttributeDesc, 3> attributes{
       nri::VertexAttributeDesc{.d3d = {"POSITION", 0},
                                .vk = {0},
@@ -337,7 +341,7 @@ void PresentManager::Impl::RecordOverlay(const OverlayTarget& target, ImDrawData
       block.textures[0] =
           id != ImTextureID_Invalid ? static_cast<u32>(id) : manager_data.white_texture.slot;
       list.SetRootConstants(0, &block, sizeof(block),
-                            host.IsVulkan() ? kHostConstantsOffsetVulkan : 0);
+                            host.PassesAddresses() ? kHostConstantsOffsetVulkan : 0);
       list.DrawIndexed({.indexNum = command.ElemCount,
                         .instanceNum = 1,
                         .baseIndex = command.IdxOffset,

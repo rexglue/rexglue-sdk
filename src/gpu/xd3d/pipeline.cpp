@@ -190,8 +190,15 @@ NRIPtr<nri::Pipeline> BuildPipeline(HostDevice& host, Shaders& shaders,
   }
   std::array<nri::ShaderDesc, 3> stages{};
   u32 stage_count = 0;
+  // The functions of a Metal library that shadergen names by default.
+  const bool metal = host.IsMetal();
+  const bool points = key.topology == nri::Topology::POINT_LIST;
   const auto add_stage = [&](nri::StageBits stage, std::span<const u8> bytes) {
-    stages[stage_count++] = MakeShaderDesc(stage, bytes);
+    const char* entry = "main";
+    if (metal) {
+      entry = stage == nri::StageBits::VERTEX_SHADER && points ? "shaderMainPoints" : "shaderMain";
+    }
+    stages[stage_count++] = MakeShaderDesc(stage, bytes, entry);
   };
   const std::span<const u8> vertex = shaders.GetBytecode(key.vertex_shader_hash, true);
   if (vertex.empty()) {
@@ -217,6 +224,12 @@ NRIPtr<nri::Pipeline> BuildPipeline(HostDevice& host, Shaders& shaders,
   }
 
   std::vector<nri::VertexAttributeDesc> attributes = declaration->attributes;
+  if (metal) {
+    // A Metal function takes attribute i from entry i of the list.
+    std::ranges::stable_sort(attributes, {}, [](const nri::VertexAttributeDesc& attribute) {
+      return attribute.vk.location;
+    });
+  }
   std::array<nri::VertexStreamDesc, kernel::xd3d::kStreamCount> streams{};
   std::array<u8, kernel::xd3d::kStreamCount> stream_of_slot{};
   u8 stream_count = 0;

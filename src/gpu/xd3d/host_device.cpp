@@ -44,6 +44,20 @@
 
 namespace rex::gpu::xd3d {
 
+#if REX_XD3D_METAL
+namespace shaders::metal {
+#include "gpu/xd3d/shaders/metal/xd3d_metallib.h"
+}  // namespace shaders::metal
+
+std::span<const u8> GetMetalShaderLibrary() {
+  return {shaders::metal::kLibrary, shaders::metal::kLibrary_len};
+}
+#else
+std::span<const u8> GetMetalShaderLibrary() {
+  return {};
+}
+#endif
+
 namespace {
 
 constinit NRIFunctions g_nri{};
@@ -70,7 +84,14 @@ constexpr std::array<NullTexture, kNullTextureSlots> kNullTextures{{
 }};
 
 const char* APIName(HostAPI api) {
-  return api == HostAPI::kD3D12 ? "Direct3D 12" : "Vulkan";
+  switch (api) {
+    case HostAPI::kD3D12:
+      return "Direct3D 12";
+    case HostAPI::kMetal:
+      return "Metal";
+    default:
+      return "Vulkan";
+  }
 }
 
 void NRI_CALL OnMessage(nri::Message type, const char* /*file*/, uint32_t /*line*/,
@@ -347,6 +368,9 @@ Result<u32> HostDevice::FindAdapter(HostAPI api, i32 adapter,
                                 software ? "software" : "hardware", APIName(api)));
   }
   const u32 index = static_cast<u32>(adapter);
+  if (api == HostAPI::kMetal && index < adapters.size()) {
+    return index;
+  }
   std::optional<AdapterIdentity> identity;
 #if REX_PLATFORM_WIN32
   if (api == HostAPI::kD3D12) {
@@ -413,7 +437,9 @@ Result<void> HostDevice::LoadVulkanLoader() {
 #endif
 
 Result<void> HostDevice::CreateDevice(i32 adapter, bool validation) {
-  const nri::GraphicsAPI graphics = IsVulkan() ? nri::GraphicsAPI::VK : nri::GraphicsAPI::D3D12;
+  const nri::GraphicsAPI graphics = IsMetal()    ? nri::GraphicsAPI::METAL
+                                    : IsVulkan() ? nri::GraphicsAPI::VK
+                                                 : nri::GraphicsAPI::D3D12;
   u32 count = 0;
   if (nri::nriEnumerateAdapters(nullptr, count, graphics) != nri::Result::SUCCESS || count == 0) {
 #if REX_PLATFORM_MAC
@@ -467,7 +493,7 @@ Result<void> HostDevice::CreateDevice(i32 adapter, bool validation) {
       result != nri::Result::SUCCESS) {
     return Err(ErrorCategory::kRuntime,
                std::format("creating the {} device on {} failed with result {}",
-                           IsVulkan() ? "Vulkan 1.3" : "Direct3D 12", chosen.name,
+                           IsVulkan() ? "Vulkan 1.3" : APIName(api_), chosen.name,
                            static_cast<i32>(result)));
   }
   device_.reset(device);
@@ -480,7 +506,11 @@ Result<void> HostDevice::CreateDevice(i32 adapter, bool validation) {
   geometry_shader_ = info.features.geometryShader;
   max_texture_size_ = info.dimensions.texture2DMaxDim;
   max_anisotropy_ = static_cast<u32>(std::clamp(info.other.samplerAnisotropyMax, 1.0f, 16.0f));
-  anisotropic_point_mip_ = IsVulkan();
+  anisotropic_point_mip_ = !IsD3D12();
+  sampler_slot_count_ = kSamplerSlots;
+  if (IsMetal()) {
+    sampler_slot_count_ = std::min(kSamplerSlots, info.descriptorSet.samplerMaxNum);
+  }
 #if REX_PLATFORM_WIN32
   if (!IsVulkan()) {
     anisotropic_point_mip_ = SupportsAnisotropicPointMip(*device);
@@ -489,7 +519,8 @@ Result<void> HostDevice::CreateDevice(i32 adapter, bool validation) {
   }
 #endif
   comparison_sampler_ =
-      !IsVulkan() || info.pipelineLayout.descriptorSetMaxNum >= kComparisonDescriptorSets;
+      IsD3D12() ||
+      (IsVulkan() && info.pipelineLayout.descriptorSetMaxNum >= kComparisonDescriptorSets);
   supported_sample_counts_ = 0xF;
   for (const nri::Format format :
        {nri::Format::RGBA8_UNORM, nri::Format::RGBA16_SFLOAT, nri::Format::D32_SFLOAT_S8_UINT}) {
@@ -540,6 +571,9 @@ Result<void> HostDevice::CheckVulkanVersion() const {
 }
 
 Result<void> HostDevice::CreateLayout() {
+  if (IsMetal()) {
+    return CreateMetalLayout();
+  }
   const bool vulkan = IsVulkan();
   const nri::DescriptorRangeDesc textures{.baseRegisterIndex = 0,
                                           .descriptorNum = kTextureSlots,
@@ -610,13 +644,53 @@ Result<void> HostDevice::CreateLayout() {
   return Ok();
 }
 
+Result<void> HostDevice::CreateMetalLayout() {
+  constexpr nri::StageBits kStages =
+      nri::StageBits::VERTEX_SHADER | nri::StageBits::FRAGMENT_SHADER;
+  const nri::DescriptorRangeDesc textures{.baseRegisterIndex = 0,
+                                          .descriptorNum = kTextureSlots,
+                                          .descriptorType = nri::DescriptorType::TEXTURE,
+                                          .shaderStages = kStages,
+                                          .flags = kBindlessRange};
+  const nri::DescriptorRangeDesc samplers{.baseRegisterIndex = 0,
+                                          .descriptorNum = sampler_slot_count_,
+                                          .descriptorType = nri::DescriptorType::SAMPLER,
+                                          .shaderStages = kStages,
+                                          .flags = kBindlessRange};
+  // The tables of the root block in the order of the shaders: 2D, 3D, cube, 2D array, samplers.
+  std::array<nri::DescriptorSetDesc, kSamplerSetIndexMetal + 1> sets{};
+  for (u32 i = 0; i < kTextureSetCountMetal; ++i) {
+    sets[i] = {.registerSpace = i, .ranges = &textures, .rangeNum = 1};
+  }
+  sets[kSamplerSetIndexMetal] = {
+      .registerSpace = kSamplerSetIndexMetal, .ranges = &samplers, .rangeNum = 1};
+  const nri::RootConstantDesc constants{.registerIndex = 0,
+                                        .size = kHostConstantsOffsetVulkan + kHostConstantBytes,
+                                        .shaderStages = kStages};
+  nri::PipelineLayoutDesc desc{};
+  desc.rootConstants = &constants;
+  desc.rootConstantNum = 1;
+  desc.descriptorSets = sets.data();
+  desc.descriptorSetNum = static_cast<u32>(sets.size());
+  desc.shaderStages = kStages;
+  nri::PipelineLayout* layout = nullptr;
+  if (const nri::Result result = g_nri.CreatePipelineLayout(*device_, desc, layout);
+      result != nri::Result::SUCCESS) {
+    return Err(ErrorCategory::kRuntime,
+               std::format("creating the pipeline layout failed with result {}",
+                           static_cast<i32>(result)));
+  }
+  layout_.reset(layout);
+  return Ok();
+}
+
 Result<void> HostDevice::CreateDescriptorPool() {
   const bool vulkan = IsVulkan();
   nri::DescriptorPoolDesc pool_desc{};
-  pool_desc.descriptorSetMaxNum = vulkan ? 2u : 3u;
-  pool_desc.samplerMaxNum = kSamplerSlots;
+  pool_desc.descriptorSetMaxNum = IsD3D12() ? 3u : 2u;
+  pool_desc.samplerMaxNum = sampler_slot_count_;
   pool_desc.textureMaxNum = kTextureSlots * (vulkan ? 2u : 1u);
-  pool_desc.structuredBufferMaxNum = vulkan ? 0u : kVertexBufferSlots;
+  pool_desc.structuredBufferMaxNum = IsD3D12() ? kVertexBufferSlots : 0u;
   pool_desc.flags = nri::DescriptorPoolBits::ALLOW_UPDATE_AFTER_SET;
   pool_ = CreateObject<nri::DescriptorPool>(
       *this, "descriptor pool", "bindless", [&](nri::DescriptorPool*& pool) {
@@ -629,13 +703,14 @@ Result<void> HostDevice::CreateDescriptorPool() {
     return g_nri.AllocateDescriptorSets(*pool_, *layout_, index, &set, 1, 0) ==
            nri::Result::SUCCESS;
   };
-  if (!allocate(0, texture_set_) || !allocate(kSamplerSetIndex, sampler_set_) ||
-      (!vulkan && !allocate(kVertexBufferSetIndex, vertex_buffer_set_))) {
+  if (!allocate(0, texture_set_) ||
+      !allocate(IsMetal() ? kSamplerSetIndexMetal : kSamplerSetIndex, sampler_set_) ||
+      (IsD3D12() && !allocate(kVertexBufferSetIndex, vertex_buffer_set_))) {
     return Err(ErrorCategory::kRuntime, "allocating the descriptor sets failed");
   }
   texture_slots_.assign(kTextureSlots, false);
   std::fill_n(texture_slots_.begin(), kNullTextureSlots, true);
-  sampler_slots_.assign(kSamplerSlots, false);
+  sampler_slots_.assign(sampler_slot_count_, false);
   std::fill_n(sampler_slots_.begin(), kFixedSamplerCount, true);
   vertex_buffer_slots_.assign(kVertexBufferSlots, false);
   vertex_buffer_slots_[0] = true;
@@ -835,6 +910,13 @@ NRIPtr<nri::QueryPool> HostDevice::CreateQueryPool(const nri::QueryPoolDesc& des
 
 void HostDevice::BindPipelineLayout(CommandList& list) const {
   list.SetPipelineLayout(*layout_);
+  if (IsMetal()) {
+    for (u32 i = 0; i < kTextureSetCountMetal; ++i) {
+      list.SetDescriptorSet(i, texture_set_);
+    }
+    list.SetDescriptorSet(kSamplerSetIndexMetal, sampler_set_);
+    return;
+  }
   for (u32 i = 0; i < kTextureSetCount; ++i) {
     list.SetDescriptorSet(i, texture_set_);
   }

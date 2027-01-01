@@ -53,12 +53,13 @@ inline nri::TextureBarrierDesc MakeTextureBarrier(nri::Texture* texture,
   return barrier;
 }
 
-inline nri::ShaderDesc MakeShaderDesc(nri::StageBits stage, std::span<const u8> bytecode) {
+inline nri::ShaderDesc MakeShaderDesc(nri::StageBits stage, std::span<const u8> bytecode,
+                                      const char* entry = "main") {
   nri::ShaderDesc shader{};
   shader.stage = stage;
   shader.bytecode = bytecode.data();
   shader.size = bytecode.size();
-  shader.entryPointName = "main";
+  shader.entryPointName = entry;
   return shader;
 }
 

@@ -622,9 +622,13 @@ const nri::Pipeline* PresentManagerData::GetPipeline() {
     pixel = shaders::dxbc::kPresentPS;
   }
 #endif
+  const bool metal = host->IsMetal();
+  if (metal) {
+    vertex = pixel = GetMetalShaderLibrary();
+  }
   const std::array<nri::ShaderDesc, 2> stages{
-      MakeShaderDesc(nri::StageBits::VERTEX_SHADER, vertex),
-      MakeShaderDesc(nri::StageBits::FRAGMENT_SHADER, pixel)};
+      MakeShaderDesc(nri::StageBits::VERTEX_SHADER, vertex, metal ? "kFullscreenVS" : "main"),
+      MakeShaderDesc(nri::StageBits::FRAGMENT_SHADER, pixel, metal ? "kPresentPS" : "main")};
   nri::ColorAttachmentDesc color{};
   color.format = chain_format;
   color.colorWriteMask = nri::ColorWriteBits::RGBA;
@@ -1243,7 +1247,7 @@ Result<void> PresentManager::Impl::SetSurface(const NativeWindow& window) {
     manager_data.SetWindowSize(0, 0);
     return Err(ErrorCategory::kRuntime, "the window has no handle to present to");
   }
-  if (manager_data.window && !impl.host.IsVulkan() && window.type != NativeWindow::Type::kWin32) {
+  if (manager_data.window && impl.host.IsD3D12() && window.type != NativeWindow::Type::kWin32) {
     manager_data.SetWindow(std::nullopt);
     return Err(ErrorCategory::kRuntime, "Direct3D 12 presents to a Win32 window only");
   }
@@ -1431,7 +1435,7 @@ bool PresentManager::Impl::BeginPresent() const {
                               source_size[1] / static_cast<f32>(height)};
     list->SetPipeline(*pipeline);
     list->SetRootConstants(0, &block, sizeof(block),
-                           impl.host.IsVulkan() ? kHostConstantsOffsetVulkan : 0);
+                           impl.host.PassesAddresses() ? kHostConstantsOffsetVulkan : 0);
     list->SetViewport({.x = static_cast<f32>(x),
                        .y = static_cast<f32>(y),
                        .width = static_cast<f32>(width),

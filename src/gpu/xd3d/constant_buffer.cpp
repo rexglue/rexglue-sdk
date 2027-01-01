@@ -917,7 +917,7 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
       fetch.size = binding.size / 4;
       const u32 element = (input.strides[source.stream] / 4) | ((u32{source.offset} / 4) << 16);
       std::array<u32, 4> row{};
-      if (rs.host.IsVulkan()) {
+      if (rs.host.PassesAddresses()) {
         row = {static_cast<u32>(binding.address), static_cast<u32>(binding.address >> 32),
                fetch.dword_1, element};
       } else {
@@ -1095,7 +1095,7 @@ bool DrawManager::Impl::BindConstants(CommandList& list,
   const UploadAllocation* const blocks[kConstantRootCount] = {
       &manager_data.floats[0].upload, &manager_data.floats[1].upload, &manager_data.shared_upload};
   for (u32 root = 0; root < kConstantRootCount; ++root) {
-    if (rs.host.IsVulkan()) {
+    if (rs.host.PassesAddresses()) {
       list.SetRootConstants(0, &blocks[root]->address, sizeof(u64),
                             root * static_cast<u32>(sizeof(u64)));
     } else {

@@ -550,6 +550,7 @@ bool CommandList::Init(HostDevice& device, nri::Buffer& zero_buffer, CommandStre
   zero_buffer_ = &zero_buffer;
   stream_ = stream;
   vulkan_ = device.IsVulkan();
+  passes_addresses_ = device.PassesAddresses();
 
   nri::CommandAllocator* allocator = nullptr;
   if (nri.CreateCommandAllocator(device.GetQueue(), allocator) != nri::Result::SUCCESS) {
@@ -817,7 +818,7 @@ void CommandList::BindRootDescriptor(u32 index, nri::Descriptor* view, u32 offse
 }
 
 void CommandList::SetRootConstants(u32 index, const void* data, u32 size, u32 offset) {
-  if (vulkan_ && offset < sizeof(root_addresses_)) {
+  if (passes_addresses_ && offset < sizeof(root_addresses_)) {
     u64& bound = root_addresses_[offset / sizeof(u64)];
     if (size != sizeof(u64) || offset % sizeof(u64) != 0) {
       root_addresses_ = {};
@@ -840,7 +841,7 @@ void CommandList::SetPipeline(const nri::Pipeline& pipeline) {
   }
   pipeline_ = &pipeline;
   ++bind_count_;
-  if (vulkan_) {
+  if (passes_addresses_) {
     stencil_reference_.reset();
     blend_constants_.reset();
     vertex_buffers_ = {};
@@ -932,7 +933,7 @@ void CommandList::SetVertexBuffers(u32 first, std::span<const nri::VertexBufferD
   command->first = first;
   auto* copies = WritableTrailing<nri::VertexBufferDesc>(command);
   std::uninitialized_copy_n(views.data(), count, copies);
-  if (vulkan_) {
+  if (passes_addresses_) {
     for (u32 i = 0; i < count; ++i) {
       if (copies[i].buffer == nullptr) {
         copies[i] = {.buffer = zero_buffer_, .offset = {}, .stride = {}};

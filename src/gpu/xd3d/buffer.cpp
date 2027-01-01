@@ -160,7 +160,7 @@ NRIPtr<nri::Buffer> CreateGeometryBuffer(HostDevice& host, u32 size, nri::Buffer
       GetNRI().UnmapBuffer(*buffer);
     }
   }
-  if (buffer == nullptr || !vertex || host.IsVulkan()) {
+  if (buffer == nullptr || !vertex || host.PassesAddresses()) {
     return buffer;
   }
   const nri::BufferViewDesc view{.buffer = buffer.get(),

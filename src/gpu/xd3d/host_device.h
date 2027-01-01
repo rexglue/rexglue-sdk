@@ -19,6 +19,7 @@
 #include <string_view>
 #include <vector>
 
+#include <rex/gpu/xd3d.h>
 #include <rex/platform.h>
 #include <rex/platform/dynlib.h>
 #include <rex/platform/native_window.h>
@@ -33,7 +34,7 @@ namespace rex::gpu::xd3d {
 
 class CommandList;
 
-enum class HostAPI : u8 { kD3D12, kVulkan };
+enum class HostAPI : u8 { kD3D12, kVulkan, kMetal };
 
 inline constexpr u32 kTextureSlots = 65536;
 inline constexpr u32 kSamplerSlots = 1024;
@@ -65,6 +66,28 @@ inline constexpr u32 kRootSpaceVulkan = 4;
 inline constexpr u32 kArrayTextureRangeVulkan = 1;
 inline constexpr u32 kHostConstantsRegisterD3D12 = 3;
 inline constexpr u32 kHostConstantsOffsetVulkan = 24;
+inline constexpr u32 kTextureSetCountMetal = 4;
+inline constexpr u32 kSamplerSetIndexMetal = 4;
+
+/** The bytecode of a shader for a host API. */
+inline std::span<const u8> SelectBytecode(const ShaderBytecode& shader, HostAPI api) {
+  switch (api) {
+    case HostAPI::kD3D12:
+      return shader.d3d12;
+    case HostAPI::kMetal:
+      return shader.metal;
+    default:
+      return shader.vulkan;
+  }
+}
+
+/** The name of the function of a shader for a host API. */
+inline const char* SelectEntry(const ShaderBytecode& shader, HostAPI api) {
+  return api == HostAPI::kMetal ? shader.metal_entry : "main";
+}
+
+/** The Metal library of the shaders of the renderer, empty in a build without Metal. */
+std::span<const u8> GetMetalShaderLibrary();
 
 class HostDevice : public NonCopyable {
  public:
@@ -78,6 +101,11 @@ class HostDevice : public NonCopyable {
 
   HostAPI GetAPI() const { return api_; }
   bool IsVulkan() const { return api_ == HostAPI::kVulkan; }
+  bool IsD3D12() const { return api_ == HostAPI::kD3D12; }
+  bool IsMetal() const { return api_ == HostAPI::kMetal; }
+  /** True when a shader gets its constants and vertex buffers as addresses in the root constants. */
+  bool PassesAddresses() const { return api_ != HostAPI::kD3D12; }
+  u32 GetSamplerSlotCount() const { return sampler_slot_count_; }
   bool HasGeometryShader() const { return geometry_shader_; }
   u32 GetSupportedSampleCounts() const { return supported_sample_counts_; }
   u32 GetMaxTextureSize() const { return max_texture_size_; }
@@ -122,6 +150,7 @@ class HostDevice : public NonCopyable {
   [[nodiscard]] Result<void> CreateDevice(i32 adapter, bool validation);
   [[nodiscard]] Result<void> CheckVulkanVersion() const;
   [[nodiscard]] Result<void> CreateLayout();
+  [[nodiscard]] Result<void> CreateMetalLayout();
   [[nodiscard]] Result<void> CreateDescriptorPool();
   [[nodiscard]] Result<void> CreateNullDescriptors();
   [[nodiscard]] Result<void> TransitionNullTextures();
@@ -154,6 +183,7 @@ class HostDevice : public NonCopyable {
   u32 max_anisotropy_ = 1;
   u32 supported_sample_counts_ = 1;
   u32 max_texture_size_ = 0;
+  u32 sampler_slot_count_ = kSamplerSlots;
   std::atomic<bool> lost_{false};
 };
 

@@ -216,6 +216,7 @@ class CommandList : public NonCopyable {
   // The record of a list without a stream.
   std::vector<u64> record_;
   bool vulkan_ = false;
+  bool passes_addresses_ = false;
   u64 transition_count_ = 0;
   u64 bind_count_ = 0;
 

@@ -934,7 +934,7 @@ bool DrawManager::Impl::FillVertexInput(const DrawCall::Impl& draw,
       offset_bindings = false;
     }
   }
-  if (!offset_bindings && owner.GetRenderDevice().GetImpl().host.IsVulkan()) {
+  if (!offset_bindings && owner.GetRenderDevice().GetImpl().host.PassesAddresses()) {
     input.vertex_index_offset = 0;
   }
   return offset_bindings;
@@ -948,7 +948,7 @@ bool DrawManager::Impl::RecordVertices(CommandList& list, const DrawCall::Impl& 
   const i32 base = draw.indexed ? draw.base_vertex : static_cast<i32>(draw.start);
   i32 host_base = offset_bindings ? 0 : base;
   // SV_VertexID of Direct3D 12 holds no base vertex, and that of Vulkan does.
-  if (offset_bindings && !rs.host.IsVulkan()) {
+  if (offset_bindings && rs.host.IsD3D12()) {
     std::optional<u64> whole_vertices;
     for (u32 left = draw.declaration->stream_mask; left != 0; left &= left - 1) {
       const u32 slot = static_cast<u32>(std::countr_zero(left));
@@ -1466,7 +1466,7 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
   const auto limit_pass = [&device, &textures, &pass_size](HostTexture& target) {
     // This can create the target again at the resolution scale.
     textures.GetAttachment(target);
-    if (device.host.IsVulkan()) {
+    if (!device.host.IsD3D12()) {
       pass_size.width = std::min(pass_size.width, target.info.width);
       pass_size.height = std::min(pass_size.height, target.info.height);
     }

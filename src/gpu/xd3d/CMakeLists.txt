@@ -78,6 +78,25 @@ target_link_libraries(
 if (WIN32)
   target_link_libraries(rexgpu-xd3d PRIVATE dxgi dxguid)
 endif ()
+if (REXGLUE_GPU_METAL)
+  # One Metal library with a function for each shader, as an array in a header.
+  set(_metal_dir "${PROJECT_BINARY_DIR}/generated/gpu/xd3d/shaders/metal")
+  set(_metal_source "${CMAKE_CURRENT_SOURCE_DIR}/shaders/xd3d.metal")
+  add_custom_command(
+    OUTPUT "${_metal_dir}/xd3d_metallib.h"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_metal_dir}"
+    COMMAND xcrun -sdk macosx metal -std=metal4.0 -mmacosx-version-min=26.0 -c "${_metal_source}"
+            -o "${_metal_dir}/xd3d.air"
+    COMMAND xcrun -sdk macosx metallib "${_metal_dir}/xd3d.air" -o "${_metal_dir}/xd3d.metallib"
+    COMMAND xxd -i -n kLibrary "${_metal_dir}/xd3d.metallib" "${_metal_dir}/xd3d_metallib.h"
+    DEPENDS "${_metal_source}"
+    VERBATIM
+  )
+  add_custom_target(rexgpu-xd3d-metal DEPENDS "${_metal_dir}/xd3d_metallib.h")
+  add_dependencies(rexgpu-xd3d rexgpu-xd3d-metal)
+  target_compile_definitions(rexgpu-xd3d PRIVATE REX_XD3D_METAL=1)
+  target_include_directories(rexgpu-xd3d PRIVATE "${PROJECT_BINARY_DIR}/generated")
+endif ()
 if (REXGLUE_GPU_D3D12)
   rexglue_add_shaders(
     rexgpu-xd3d-dxbc
