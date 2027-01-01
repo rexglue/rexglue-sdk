@@ -9437,6 +9437,52 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits with gamma components reads the texels of the "
+    "title once at its load",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+
+  // The renderer does not see a write of the title before the unlock.
+  SECTION("a header of the title") {
+    const TitleTexture texture = CreateGammaByteTexture(device, 191);
+    REQUIRE(textures.GetHostTexture(texture.address));
+    std::ranges::fill(texture.texels, rex::u8{192});
+    CHECK(CountTexturePixels(device, texture) == 0);
+    device.UnlockDeviceResource(texture.address, 0, 0);
+    CHECK(CountTexturePixels(device, texture) == kTargetPixels);
+  }
+  SECTION("a second header of the same texels") {
+    const rex::u32 texels = AllocateTitleTexels(device, 191);
+    const TitleTexture stored = CreateByteTitleTexture(device, texels);
+    CHECK(CountTexturePixels(device, stored) == kTargetPixels);
+    const TitleTexture gamma = CreateByteTitleTexture(device, texels);
+    gamma.header->fetch[0] = gamma.header->fetch[0] | kGammaFetchSigns;
+    REQUIRE(textures.GetHostTexture(gamma.address));
+    std::ranges::fill(gamma.texels, rex::u8{192});
+    CHECK(CountTexturePixels(device, gamma) == 0);
+    device.UnlockDeviceResource(gamma.address, 0, 0);
+    CHECK(CountTexturePixels(device, gamma) == kTargetPixels);
+  }
+  SECTION("a header that gets the sign mode later reads them again") {
+    const TitleTexture texture = CreateByteTitleTexture(device, AllocateTitleTexels(device, 192));
+    CHECK(CountTexturePixels(device, texture) == kTargetPixels);
+    std::ranges::fill(texture.texels, rex::u8{100});
+    const rex::u32 signs = texture.header->fetch[0];
+    texture.header->fetch[0] = signs | kGammaFetchSigns;
+    CHECK(CountTexturePixels(device, texture) == 0);
+    // Both textures have the texels of the second read.
+    texture.header->fetch[0] = signs;
+    CHECK(CountTexturePixels(device, texture) == 0);
+  }
+}
+
+REX_TEST_CASE(
     "an XD3D texture of one component of 8 bits with gamma components has linear values in each "
     "level",
     "[gpu]") {

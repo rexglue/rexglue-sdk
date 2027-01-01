@@ -951,6 +951,22 @@ bool AnyTitleHeader(const HostTexture& texture, const Predicate& predicate) {
          });
 }
 
+// True for a texture without a linear copy when a view or a header of it reads one.
+bool LacksLinearCopy(const HostTexture& texture) {
+  if (texture.texture == nullptr || texture.linear_copy != nullptr || texture.surface ||
+      texture.info.sample_count > 1 || texture.scale_x != 1.0f || texture.scale_y != 1.0f) {
+    return false;
+  }
+  const auto takes_copy = [&texture](u32 title_format) {
+    return TakesLinearCopy(texture, title_format);
+  };
+  return takes_copy(texture.title_format) ||
+         std::ranges::any_of(texture.other_views, takes_copy, &SampledView::title_format) ||
+         AnyTitleHeader(texture, [&takes_copy](const HostTexture& header) {
+           return takes_copy(TitleFormatOfFetch(std::bit_cast<xenos::TextureFetch>(header.fetch)));
+         });
+}
+
 }  // namespace
 
 HostFormat GetDefaultHostFormat(const HostTexture& texture) {
@@ -1437,18 +1453,24 @@ bool ReadTitleLevels(const kernel::GuestMemory& memory, TitleLoad& load,
       });
 }
 
-// Uploads the levels of a load and frees their memory.
-void UploadLoadedLevels(CommandList& list, FrameRing& frames, HostTexture& texture,
+// Uploads the levels of a load and frees their memory. True when it uploaded every level of the
+// texture from its first one.
+bool UploadLoadedLevels(CommandList& list, FrameRing& frames, HostTexture& texture,
                         TitleLoad& load) {
+  u32 uploaded = 0;
   for (TitleLoad::Level& level : load.levels) {
-    UploadSubresource(list, frames, texture, level.level, level.layer, level.texels.data(),
-                      level.row_pitch, level.slice_pitch, xenos::Endian::kNone,
-                      TexelSource::kConverted);
+    uploaded += UploadSubresource(list, frames, texture, level.level, level.layer,
+                                  level.texels.data(), level.row_pitch, level.slice_pitch,
+                                  xenos::Endian::kNone, TexelSource::kConverted)
+                    ? 1
+                    : 0;
     level.texels = std::vector<u8>();
   }
   if (!texture.content_undefined) {
     list.Transition(texture, kStateShaderRead);
   }
+  const u32 first = std::min(texture.first_level, texture.info.levels);
+  return uploaded == (texture.info.levels - first) * GetLayerCount(texture.info);
 }
 
 // None for an address without the header of a texture.
@@ -1995,6 +2017,34 @@ HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture,
   return &texture;
 }
 
+bool TextureManager::Impl::CreateLinearCopy(HostTexture& texture) const {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  nri::TextureDesc desc = GetNRI().GetTextureDesc(*texture.texture);
+  desc.format = kLinearCopyFormat;
+  desc.usage = nri::TextureUsageBits::SHADER_RESOURCE;
+  texture.linear_copy = render.host.CreateTexture(desc, "linear texture copy");
+  if (texture.linear_copy == nullptr) {
+    return false;
+  }
+  texture.linear_copy_serial = kNoWriteSerial;
+
+  const bool is_array = texture.info.dimension == TextureDimension::k2DArray;
+  const auto add_view = [&](u32 format, NRIPtr<nri::Descriptor>& view, u32& slot) {
+    if (view != nullptr || !TakesLinearCopy(texture, format)) {
+      return;
+    }
+    view = CreateLinearCopyView(render.host, texture, format);
+    if (view != nullptr) {
+      slot = render.host.AllocateTextureSlot(*view, is_array);
+    }
+  };
+  add_view(texture.title_format, texture.linear_view, texture.linear_slot);
+  for (SampledView& other : texture.other_views) {
+    add_view(other.title_format, other.linear_view, other.linear_slot);
+  }
+  return true;
+}
+
 void TextureManager::Impl::EnsureLinearCopy(HostTexture& texture, u32 title_format,
                                             u32 title_address, bool is_slice) {
   if (texture.linear_copy != nullptr || texture.linear_copy_refused) {
@@ -2028,31 +2078,10 @@ void TextureManager::Impl::EnsureLinearCopy(HostTexture& texture, u32 title_form
     return;
   }
 
-  nri::TextureDesc desc = GetNRI().GetTextureDesc(*texture.texture);
-  desc.format = kLinearCopyFormat;
-  desc.usage = nri::TextureUsageBits::SHADER_RESOURCE;
-  texture.linear_copy = render.host.CreateTexture(desc, "linear texture copy");
-  if (texture.linear_copy == nullptr) {
+  if (!CreateLinearCopy(texture)) {
     refuse("the copy cannot be created");
     return;
   }
-  texture.linear_copy_serial = kNoWriteSerial;
-
-  const bool is_array = texture.info.dimension == TextureDimension::k2DArray;
-  const auto add_view = [&](u32 format, NRIPtr<nri::Descriptor>& view, u32& slot) {
-    if (view != nullptr || !TakesLinearCopy(texture, format)) {
-      return;
-    }
-    view = CreateLinearCopyView(render.host, texture, format);
-    if (view != nullptr) {
-      slot = render.host.AllocateTextureSlot(*view, is_array);
-    }
-  };
-  add_view(texture.title_format, texture.linear_view, texture.linear_slot);
-  for (SampledView& other : texture.other_views) {
-    add_view(other.title_format, other.linear_view, other.linear_slot);
-  }
-
   if (texture.from_title_header) {
     bool complete = false;
     std::ignore = LoadTitleLevels(texture, texture.first_level, texture.info.levels, &complete);
@@ -2684,6 +2713,9 @@ void TextureManager::Impl::LoadTitleMemory(HostTexture& texture) {
         std::min(first_level, GetFirstLevel(std::bit_cast<xenos::TextureFetch>(header->fetch)));
   }
   texture.first_level = first_level;
+  if (LacksLinearCopy(texture) && owner.GetRenderDevice().GetImpl().GetCommandList() != nullptr) {
+    std::ignore = CreateLinearCopy(texture);
+  }
   const bool has_linear_copy = texture.linear_copy != nullptr;
   const bool in_step = has_linear_copy && texture.linear_copy_serial == texture.write_serial;
   bool complete = false;
@@ -2812,13 +2844,18 @@ HostTexture* TextureManager::Impl::CreateTitleTexture(u32 address, const xenos::
     DestroyHostResources(render.frames, *texture, render.texture_generation);
     return nullptr;
   }
+  if (LacksLinearCopy(*texture)) {
+    std::ignore = CreateLinearCopy(*texture);
+  }
   {
     REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
-    if (load != nullptr) {
-      UploadLoadedLevels(*list, render.frames, *texture, *load);
-    } else {
-      LoadTitleTexture(*list, render.frames, render.owner.GetMemory(), *texture,
-                       texture->first_level, info.levels, render.texture_generation);
+    const bool complete =
+        load != nullptr
+            ? UploadLoadedLevels(*list, render.frames, *texture, *load)
+            : LoadTitleTexture(*list, render.frames, render.owner.GetMemory(), *texture,
+                               texture->first_level, info.levels, render.texture_generation);
+    if (complete && texture->linear_copy != nullptr) {
+      texture->linear_copy_serial = texture->write_serial;
     }
   }
   HostTexture* result = texture.get();

@@ -706,8 +706,12 @@ struct TextureManager::Impl {
   void HashTitleMemory(HostTexture& texture) const;
   // With by_upload, the write went to the linear copy too.
   void SetLastWritten(HostTexture& target, bool by_upload = false) const;
-  // Creates the linear copy of a texture whose title format requires one. The first slice of a
-  // volume, which has the title address of the volume, gets none.
+  // Creates the linear copy of a texture and the views of it, without texels. False when the host
+  // cannot create it.
+  bool CreateLinearCopy(HostTexture& texture) const;
+  // Creates the linear copy of a texture whose title format requires one and that has none from a
+  // load, and reads the texels of the title again for it. The first slice of a volume, which has
+  // the title address of the volume, gets none.
   void EnsureLinearCopy(HostTexture& texture, u32 title_format, u32 title_address, bool is_slice);
   // Returns the title format in the header of a texture, whose sign modes, number format and
   // swizzle the texture takes. None for a format with other texels.
