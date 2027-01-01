@@ -111,7 +111,7 @@ class IOpenedFile {
    * @param byte_offset The file offset or -2 for the current position, and any other negative value
    *                    is an invalid parameter.
    * @param out_bytes_read Receives the bytes read, may be null.
-   * @param apc_context The context reported to the completion ports.
+   * @param apc_context The context reported to the completion ports, or 0 to queue no packet.
    * @param notify_completion False to skip the completion ports and the async event.
    */
   virtual X_STATUS Read(u32 buffer_address, u32 buffer_length, u64 byte_offset, u32* out_bytes_read,
@@ -123,7 +123,7 @@ class IOpenedFile {
    * @param byte_offset The file offset, -2 for the current position or -1 for the end of the file,
    *                    and any other negative value is an invalid parameter.
    * @param out_bytes_written Receives the bytes written, may be null.
-   * @param apc_context The context reported to the completion ports.
+   * @param apc_context The context reported to the completion ports, or 0 to queue no packet.
    */
   virtual X_STATUS Write(u32 buffer_address, u32 buffer_length, u64 byte_offset,
                          u32* out_bytes_written, u32 apc_context) = 0;
@@ -198,7 +198,7 @@ struct FileObject : IOpenedFile {
    * @param byte_offset The file offset or -2 for the current position, and any other negative value
    *                    is an invalid parameter.
    * @param out_bytes_read Receives the bytes read, may be null.
-   * @param apc_context The context reported to the completion ports.
+   * @param apc_context The context reported to the completion ports, or 0 to queue no packet.
    * @return The status of the first failed read, otherwise X_STATUS_SUCCESS.
    */
   REX_KERNEL_API X_STATUS ReadScatter(TitleRuntime& runtime, u32 segments_address, u32 length,
@@ -210,7 +210,7 @@ struct FileObject : IOpenedFile {
    * @param byte_offset The file offset or -2 for the current position, and any other negative value
    *                    is an invalid parameter.
    * @param out_bytes_read Receives the bytes read, may be null.
-   * @param apc_context The context reported to the completion ports.
+   * @param apc_context The context reported to the completion ports, or 0 to queue no packet.
    * @param notify_completion False to skip the completion ports and the async event.
    */
   REX_KERNEL_API X_STATUS Read(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
@@ -229,7 +229,7 @@ struct FileObject : IOpenedFile {
    * @param byte_offset The file offset, -2 for the current position or -1 for the end of the file,
    *                    and any other negative value is an invalid parameter.
    * @param out_bytes_written Receives the bytes written, may be null.
-   * @param apc_context The context reported to the completion ports.
+   * @param apc_context The context reported to the completion ports, or 0 to queue no packet.
    */
   REX_KERNEL_API X_STATUS Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
                                 u64 byte_offset, u32* out_bytes_written, u32 apc_context);

@@ -25,6 +25,7 @@
 #include <rex/platform/sync.h>
 
 #include <span>
+#include "kernel/overlapped.h"
 #include "kernel/title_state.h"
 
 namespace rex::kernel {
@@ -36,22 +37,6 @@ constexpr u64 kEndOfFileOffset = ~u64{0};
 
 bool IsReadOffset(u64 byte_offset) {
   return byte_offset == kCurrentPositionOffset || static_cast<i64>(byte_offset) >= 0;
-}
-
-void NotifyIOCompletionPorts(TitleRuntime& runtime, FileObject& file, IOCompletionPacket& packet) {
-  std::vector<std::pair<u32, X_HANDLE>> ports;
-  {
-    std::lock_guard<std::mutex> lock(file.completion_port_lock);
-    ports = file.completion_ports;
-  }
-
-  for (const auto& port : ports) {
-    auto pin = runtime.GetObjectTable().Get<IOCompletionObject>(port.second);
-    if (pin) {
-      packet.key = port.first;
-      pin->Queue(packet);
-    }
-  }
 }
 
 BaseHeap* LookupBufferHeap(GuestAddressSpace& memory, u32 address, u32 length) {
@@ -134,7 +119,7 @@ X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32
     notify.num_bytes = static_cast<u32>(bytes_read);
     notify.status = result;
 
-    NotifyIOCompletionPorts(runtime, *this, notify);
+    NotifyIOCompletionPorts(runtime.GetObjectTable(), *this, notify);
 
     async_event->Set();
   }
@@ -268,7 +253,7 @@ X_STATUS FileObject::ReadScatter(TitleRuntime& runtime, u32 segments_address, u3
   notify.num_bytes = read_total;
   notify.status = result;
 
-  NotifyIOCompletionPorts(runtime, *this, notify);
+  NotifyIOCompletionPorts(runtime.GetObjectTable(), *this, notify);
 
   async_event->Set();
 
@@ -319,7 +304,7 @@ X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer
   notify.num_bytes = static_cast<u32>(bytes_written);
   notify.status = result;
 
-  NotifyIOCompletionPorts(runtime, *this, notify);
+  NotifyIOCompletionPorts(runtime.GetObjectTable(), *this, notify);
 
   if (out_bytes_written) {
     *out_bytes_written = static_cast<u32>(bytes_written);

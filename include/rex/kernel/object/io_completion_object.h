@@ -59,7 +59,11 @@ struct IOCompletionObject {
   std::unique_ptr<rex::platform::Semaphore> packet_semaphore;
 
   /** Queues a packet and wakes one waiter. */
-  REX_KERNEL_API void Queue(const IOCompletionPacket& packet);
+  void Queue(const IOCompletionPacket& packet) {
+    std::lock_guard<std::mutex> lock(packet_lock);
+    packets.push(packet);
+    packet_semaphore->Release(1, nullptr);
+  }
 
   /**
    * Waits for a packet and dequeues it.

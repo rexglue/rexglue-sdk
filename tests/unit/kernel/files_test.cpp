@@ -484,6 +484,71 @@ REX_TEST_CASE("io completion: set remove and timeout", "[kernel][files]") {
   });
 }
 
+REX_TEST_CASE("files: a completion port packet carries the context or the overlapped block",
+              "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "c.bin", 8); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 routine = RecordingAPC(c);
+    const u32 port_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtCreateIoCompletion", {port_ptr, 0x1F0003, 0, 1}) == 0);
+    const u32 port = c.Load32(port_ptr);
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 block = c.Alloc(8);
+    REQUIRE(c.Kernel("NtCreateFile",
+                     {handle_ptr, kReadWriteAccess, c.AllocAttributes("scratch:\\c.bin"), block, 0,
+                      0, 3, 1, 0x20}) == 0);
+    const u32 handle = c.Load32(handle_ptr);
+    const u32 info = c.Alloc(8);
+    c.Store32(info, port);
+    c.Store32(info + 4, 7);
+    REQUIRE(c.Kernel("NtSetInformationFile",
+                     {handle, block, info, 8, rex::kernel::XFileCompletionInformation}) == 0);
+
+    const u32 key = c.Alloc(4);
+    const u32 context = c.Alloc(4);
+    const u32 removed_block = c.Alloc(8);
+    const auto remove = [&] {
+      return c.Kernel("NtRemoveIoCompletion", {port, key, context, removed_block, c.AllocQuad(0)});
+    };
+    const auto read = [&](u32 apc, u32 apc_context, i64 offset) {
+      return c.Kernel("NtReadFile",
+                      {handle, 0, apc, apc_context, block, c.Alloc(4), 4, c.AllocQuad(offset)});
+    };
+
+    CHECK(read(0, 0x1234, 0) == 0);
+    CHECK(remove() == 0);
+    CHECK(c.Load32(context) == 0x1234);
+    CHECK(read(0, 0, 0) == 0);
+    CHECK(remove() == rex::kernel::X_STATUS_TIMEOUT);
+    CHECK(read(routine, 0x1234, 0) == 0);
+    CHECK(remove() == rex::kernel::X_STATUS_TIMEOUT);
+    CHECK(read(0, 0x1234, 8) == rex::kernel::X_STATUS_END_OF_FILE);
+    CHECK(remove() == rex::kernel::X_STATUS_TIMEOUT);
+    DeliverAPCs(c);
+
+    const u32 event = NewEvent(c);
+    const u32 overlapped = c.Alloc(20);
+    const u32 buffer = c.Alloc(4);
+    const u32 count = c.Alloc(4);
+    c.Store32(overlapped + 8, 0);
+    c.Store32(overlapped + 12, 0);
+    c.Store32(overlapped + 16, event);
+    CHECK(c.XAM("ReadFile", {handle, buffer, 4, count, overlapped}) == 1);
+    CHECK(remove() == 0);
+    CHECK(c.Load32(context) == overlapped);
+    c.Store32(overlapped + 16, event | 1);
+    CHECK(c.XAM("WriteFile", {handle, buffer, 4, count, overlapped}) == 1);
+    CHECK(remove() == rex::kernel::X_STATUS_TIMEOUT);
+    CHECK(c.XAM("ReadFile", {handle, buffer, 4, count, 0}) == 1);
+    CHECK(remove() == rex::kernel::X_STATUS_TIMEOUT);
+
+    CHECK(c.Kernel("NtClose", {event}) == 0);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+    CHECK(c.Kernel("NtClose", {port}) == 0);
+  });
+}
+
 REX_TEST_CASE("files: a file object has a guest body that ObDereferenceObject destroys",
               "[kernel][files]") {
   KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "o.bin", 16); });
