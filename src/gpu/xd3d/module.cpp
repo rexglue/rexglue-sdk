@@ -117,6 +117,9 @@ HostAPI XD3DGraphicsDriver::SelectAPI() const {
   if (api == "vulkan") {
     return HostAPI::kVulkan;
   }
+  if (api == "metal") {
+    return HostAPI::kMetal;
+  }
   return REX_PLATFORM_WIN32 ? HostAPI::kD3D12 : HostAPI::kVulkan;
 }
 
@@ -124,6 +127,9 @@ Result<void> XD3DGraphicsDriver::Init(IInterfaceFactory& factory) {
   const HostAPI api = SelectAPI();
   if (api == HostAPI::kD3D12 && !REX_PLATFORM_WIN32) {
     return Err(ErrorCategory::kConfig, "gpu.xd3d.host_api d3d12 requires Windows");
+  }
+  if (api == HostAPI::kMetal && !REX_PLATFORM_MAC) {
+    return Err(ErrorCategory::kConfig, "gpu.xd3d.host_api metal requires macOS");
   }
   const std::vector<RenderDevice*> served = factory.FindAll<RenderDevice>();
   if (served.size() > 1) {

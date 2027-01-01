@@ -13,6 +13,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <unordered_set>
 
@@ -20,6 +21,8 @@
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
 #include <rex/logging/log_category.h>
+#include <rex/platform/file.h>
+#include <rex/string/text.h>
 #include <rex/xenos/format.h>
 
 #include "gpu/xd3d/device_state.h"
@@ -150,10 +153,6 @@ void BuildAttributes(const xenos::ShaderLayout& layout, VertexDeclarationResourc
   }
 }
 
-std::span<const u8> SelectBytecode(const ShaderBytecode& shader, bool vulkan) {
-  return vulkan ? shader.vulkan : shader.d3d12;
-}
-
 }  // namespace
 
 ShaderManager::Impl::Impl(ShaderManager& owner)
@@ -168,15 +167,15 @@ std::span<const u8> ShaderManager::Impl::GetBytecode(u64 hash, bool alpha_test) 
   if (shaders == nullptr) {
     return {};
   }
-  const bool vulkan = owner.GetRenderDevice().IsVulkan();
+  const HostAPI api = owner.GetRenderDevice().GetImpl().host.GetAPI();
   std::shared_lock lock(shaders->mutex);
   if (const auto found = shaders->replaced_shaders.find(hash);
       found != shaders->replaced_shaders.end()) {
-    return SelectBytecode(found->second, vulkan);
+    return SelectBytecode(found->second, api);
   }
   if (const auto found = shaders->project_shaders.find(hash);
       found != shaders->project_shaders.end()) {
-    return SelectBytecode(found->second, vulkan);
+    return SelectBytecode(found->second, api);
   }
   if (shaders->cache == nullptr) {
     return {};
@@ -364,7 +363,7 @@ u32 ShaderManager::CreateHostShader(xenos::ShaderType type, const ShaderBytecode
   if (!device.IsAttached() || impl.shaders == nullptr) {
     return 0;
   }
-  const std::span<const u8> bytes = SelectBytecode(shader, device.host.IsVulkan());
+  const std::span<const u8> bytes = SelectBytecode(shader, device.host.GetAPI());
   if (bytes.empty()) {
     return 0;
   }
@@ -457,6 +456,16 @@ std::optional<u64> ShaderManager::Impl::FindHash(xenos::ShaderType type, u32 add
       shaders->missing_shaders.insert(*hash).second) {
     REXGPU_ERROR("shader {:016X} is not in the shader cache, add it to [shaders] and build again",
                  *hash);
+    const XD3DSettings* settings = owner.GetRenderDevice().GetImpl().settings;
+    const std::string folder = settings != nullptr ? settings->missing_shader_folder.Get() : "";
+    if (!folder.empty()) {
+      const std::filesystem::path path =
+          rex::string::to_path(folder) / std::format("{:016X}.bin", *hash);
+      if (const Result<void> written = platform::WriteHostFile(path, bytes); !written) {
+        REXGPU_ERROR("shader {:016X} cannot be written to {}, {}", *hash, folder,
+                     written.error().message);
+      }
+    }
   }
   return *hash;
 }
@@ -608,15 +617,26 @@ Result<void> ShaderManager::OnAttachTitle() {
                "the shader layout does not fit the XD3D renderer. Set base to xd3d in the "
                "layout file");
   }
-  const bool vulkan = device.host.IsVulkan();
-  const bool built = std::ranges::any_of(cache->GetEntries(), [vulkan](const auto& entry) {
-    return (vulkan ? entry.spirv_size : entry.dxil_size) != 0;
+  const HostAPI api = device.host.GetAPI();
+  const bool built = std::ranges::any_of(cache->GetEntries(), [api](const auto& entry) {
+    switch (api) {
+      case HostAPI::kD3D12:
+        return entry.dxil_size != 0;
+      case HostAPI::kMetal:
+        return entry.metal_size != 0;
+      default:
+        return entry.spirv_size != 0;
+    }
   });
   if (!built) {
-    return Err(ErrorCategory::kRuntime,
-               std::format("the shader cache has no {} objects", vulkan ? "SPIR-V" : "DXIL"));
+    return Err(ErrorCategory::kRuntime, std::format("the shader cache has no {} objects",
+                                                    api == HostAPI::kD3D12   ? "DXIL"
+                                                    : api == HostAPI::kMetal ? "Metal"
+                                                                             : "SPIR-V"));
   }
-  REX_TRY(xenos::ShaderObjects objects, vulkan ? cache->LoadSPIRV() : cache->LoadDXIL());
+  REX_TRY(xenos::ShaderObjects objects, api == HostAPI::kD3D12   ? cache->LoadDXIL()
+                                        : api == HostAPI::kMetal ? cache->LoadMetal()
+                                                                 : cache->LoadSPIRV());
   {
     std::lock_guard shader_lock(impl.shaders->mutex);
     impl.shaders->cache = cache;

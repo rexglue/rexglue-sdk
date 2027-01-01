@@ -84,14 +84,14 @@ struct CopyConstants {
 static_assert(sizeof(CopyConstants) <= kMaxPassConstantBytes);
 
 #if REX_PLATFORM_WIN32
-#define REX_XD3D_SHADER(name)                          \
-  ShaderBytecode {                                     \
-    shaders::dxbc::name, AsBytes(shaders::spirv::name) \
+#define REX_XD3D_SHADER(name)                                                          \
+  ShaderBytecode {                                                                     \
+    shaders::dxbc::name, AsBytes(shaders::spirv::name), GetMetalShaderLibrary(), #name \
   }
 #else
-#define REX_XD3D_SHADER(name)         \
-  ShaderBytecode {                    \
-    {}, AsBytes(shaders::spirv::name) \
+#define REX_XD3D_SHADER(name)                                         \
+  ShaderBytecode {                                                    \
+    {}, AsBytes(shaders::spirv::name), GetMetalShaderLibrary(), #name \
   }
 #endif
 
@@ -169,8 +169,8 @@ const nri::Pipeline* FullscreenData::GetPipeline(HostDevice& host, const ShaderB
                                                  const ShaderBytecode& pixel, nri::Format format,
                                                  bool depth, u32 sample_count,
                                                  const std::optional<BlendState>& blend) {
-  const std::span<const u8> vertex_code = host.IsVulkan() ? vertex.vulkan : vertex.d3d12;
-  const std::span<const u8> pixel_code = host.IsVulkan() ? pixel.vulkan : pixel.d3d12;
+  const std::span<const u8> vertex_code = SelectBytecode(vertex, host.GetAPI());
+  const std::span<const u8> pixel_code = SelectBytecode(pixel, host.GetAPI());
   if (vertex_code.empty() || pixel_code.empty()) {
     return nullptr;
   }
@@ -194,8 +194,10 @@ const nri::Pipeline* FullscreenData::GetPipeline(HostDevice& host, const ShaderB
   }
 
   const std::array<nri::ShaderDesc, 2> stages{
-      MakeShaderDesc(nri::StageBits::VERTEX_SHADER, vertex_code),
-      MakeShaderDesc(nri::StageBits::FRAGMENT_SHADER, pixel_code)};
+      MakeShaderDesc(nri::StageBits::VERTEX_SHADER, vertex_code,
+                     SelectEntry(vertex, host.GetAPI())),
+      MakeShaderDesc(nri::StageBits::FRAGMENT_SHADER, pixel_code,
+                     SelectEntry(pixel, host.GetAPI()))};
   nri::ColorAttachmentDesc color{};
   color.format = format;
   color.colorWriteMask = nri::ColorWriteBits::RGBA;
@@ -246,7 +248,8 @@ bool DrawPass(CommandList& list, const HostDevice& host, const PassTarget& targe
     return false;
   }
   list.SetPipeline(pipeline);
-  list.SetRootConstants(0, &block, sizeof(block), host.IsVulkan() ? kHostConstantsOffsetVulkan : 0);
+  list.SetRootConstants(0, &block, sizeof(block),
+                        host.PassesAddresses() ? kHostConstantsOffsetVulkan : 0);
   list.SetFullViewport(target.width, target.height);
   list.SetScissor(scissor);
   list.Draw({.vertexNum = 3, .instanceNum = 1, .baseVertex = {}, .baseInstance = {}});
@@ -408,7 +411,7 @@ bool DrawManager::Impl::RunFullscreenPass(CommandList& list, const FullscreenPas
     return false;
   }
   ShaderBytecode vertex = pass.vertex;
-  if ((device.host.IsVulkan() ? vertex.vulkan : vertex.d3d12).empty()) {
+  if (SelectBytecode(vertex, device.host.GetAPI()).empty()) {
     vertex = REX_XD3D_SHADER(kFullscreenVS);
   }
   const nri::Pipeline* pipeline =

@@ -973,6 +973,9 @@ std::string HLSLShaderTranslator::BuildFile() {
   // Apple's compiler has no macro for the stage, so the file names it for the header.
   add("#ifdef __METAL_VERSION__");
   add(is_pixel_ ? "#define REX_PIXEL_SHADER" : "#define REX_VERTEX_SHADER");
+  if (layout_.metal.table_offset != 0) {
+    add(std::format("#define REX_METAL_TABLE_OFFSET {}", layout_.metal.table_offset));
+  }
   add("#endif");
   add(std::format("#include \"{}\"", header));
   out += xenos::kShaderMacroDefaults;
@@ -1502,6 +1505,19 @@ std::string HLSLShaderTranslator::RenderMetalEntry(
     has_outputs |= value.is_member && value.is_output;
   }
   const bool has_point_entry = has_point_size && !metal.point_entry.empty();
+  const bool has_tables = metal.table_offset != 0;
+  // The pipeline of a table layout passes its sample mask as a function constant.
+  const bool has_sample_mask = is_pixel_ && has_tables;
+  has_outputs |= has_sample_mask;
+  std::string position_name;
+  for (const MetalStageValue& value : values) {
+    if (value.is_member && value.is_output && value.attribute.starts_with("position")) {
+      position_name = value.name;
+    }
+  }
+  const bool has_clip_distances = !is_pixel_ && !position_name.empty() &&
+                                  layout_.FindSharedConstant("g_ClipPlanes") != nullptr &&
+                                  layout_.FindSharedConstant("g_ClipPlaneCullOnly") != nullptr;
 
   add("");
   add("#ifdef __METAL_VERSION__");
@@ -1517,6 +1533,12 @@ std::string HLSLShaderTranslator::RenderMetalEntry(
         add(std::format("\t{} {} [[{}]];", value.is_word ? std::string_view("uint") : value.type,
                         value.name, value.attribute));
       }
+    }
+    if (is_output && has_sample_mask) {
+      add("\tuint rexSampleMask [[sample_mask]];");
+    }
+    if (is_output && has_clip_distances) {
+      add("\tfloat rexClipDistances [[clip_distance]] [6];");
     }
     add("};");
   };
@@ -1540,15 +1562,31 @@ std::string HLSLShaderTranslator::RenderMetalEntry(
       parameters.push_back(std::format("{} {} [[{}]]", value.type, value.name, value.attribute));
     }
   }
-  parameters.push_back(
-      std::format("constant PushConstants& pushConstants [[buffer({})]]", metal.address_buffer));
-  assignments.push_back("program.g_PushConstants = pushConstants;");
+  if (has_tables) {
+    parameters.push_back(
+        std::format("constant rexRootData& root [[buffer({})]]", metal.address_buffer));
+    assignments.push_back("program.g_PushConstants = root.constants;");
+    if (uses_texture_functions_) {
+      for (const auto& [member, table] :
+           {std::pair{"g_Texture2DDescriptorHeap", "texture2D"},
+            std::pair{"g_Texture3DDescriptorHeap", "texture3D"},
+            std::pair{"g_TextureCubeDescriptorHeap", "textureCube"},
+            std::pair{"g_Texture2DArrayDescriptorHeap", "texture2DArray"},
+            std::pair{"g_SamplerDescriptorHeap", "samplers"}}) {
+        assignments.push_back(std::format("program.{}.buffer = root.{};", member, table));
+      }
+    }
+  } else {
+    parameters.push_back(
+        std::format("constant PushConstants& pushConstants [[buffer({})]]", metal.address_buffer));
+    assignments.push_back("program.g_PushConstants = pushConstants;");
+  }
   const auto add_heap = [&](std::string_view type, std::string_view name, std::string_view member,
                             u32 buffer) {
     parameters.push_back(std::format("const device {}& {} [[buffer({})]]", type, name, buffer));
     assignments.push_back(std::format("program.{}.buffer = &{};", member, name));
   };
-  if (uses_texture_functions_) {
+  if (uses_texture_functions_ && !has_tables) {
     add_heap("rexTexture2DHeapBuffer", "texture2DHeap", "g_Texture2DDescriptorHeap",
              metal.texture_2d_heap);
     add_heap("rexTexture3DHeapBuffer", "texture3DHeap", "g_Texture3DDescriptorHeap",
@@ -1559,7 +1597,7 @@ std::string HLSLShaderTranslator::RenderMetalEntry(
              metal.texture_2d_array_heap);
     add_heap("rexSamplerHeapBuffer", "samplerHeap", "g_SamplerDescriptorHeap", metal.sampler_heap);
   }
-  if (uses_exact_textures_) {
+  if (uses_exact_textures_ && !has_tables) {
     add_heap("rexExactTexture2DHeapBuffer", "exactTexture2DHeap", "g_ExactTexture2DDescriptorHeap",
              metal.exact_texture_2d_heap);
     add_heap("rexExactTexture3DHeapBuffer", "exactTexture3DHeap", "g_ExactTexture3DDescriptorHeap",
@@ -1609,6 +1647,16 @@ std::string HLSLShaderTranslator::RenderMetalEntry(
     add(std::format("\tprogram.main({});", arguments));
     if (with_point_size) {
       add(std::format("\toutput.{} = pointSize.size;", point_size_name));
+    }
+    if (has_sample_mask) {
+      add("\toutput.rexSampleMask = NriPipelineSampleMask;");
+    }
+    if (has_clip_distances) {
+      add("\tfor (uint i = 0u; i < 6u; ++i)");
+      add("\t{");
+      add(std::format("\t\toutput.rexClipDistances[i] = program.rexGetClipDistance(output.{}, i);",
+                      position_name));
+      add("\t}");
     }
     if (!result.empty()) {
       add("\treturn output;");

@@ -42,6 +42,38 @@ Program OneTextureFetch() {
 
 }  // namespace
 
+REX_TEST_CASE("A layout with a table offset takes one block with the addresses of the tables",
+              "[gpu][shader][hlsl]") {
+  ShaderBindingLayout layout = MakeTestLayout();
+  layout.metal.address_buffer = 2;
+  layout.metal.table_offset = 120;
+  const Emitted emitted = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Fixture{}, layout);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text, "#define REX_VERTEX_SHADER\n#define REX_METAL_TABLE_OFFSET 120\n#endif");
+  CHECK_HAS(emitted.text, "constant rexRootData& root [[buffer(2)]]");
+  CHECK_HAS(emitted.text, "program.g_PushConstants = root.constants;");
+  CHECK(emitted.text.find("pushConstants [[buffer(") == std::string::npos);
+  CHECK(emitted.text.find("[[sample_mask]]") == std::string::npos);
+
+  const Emitted pixel = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Pixel(), layout);
+  REQUIRE(pixel.ok);
+  CHECK_HAS(pixel.text, "\tuint rexSampleMask [[sample_mask]];\n");
+  CHECK_HAS(pixel.text, "\toutput.rexSampleMask = NriPipelineSampleMask;\n");
+}
+
+REX_TEST_CASE("A vertex function of the XD3D layout writes the user clip distances of Metal",
+              "[gpu][shader][hlsl]") {
+  const Emitted emitted =
+      Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Fixture{}, rex::xenos::MakeXD3DLayout());
+  REQUIRE(emitted.ok);
+  CHECK(CountText(emitted.text, "\tfloat rexClipDistances [[clip_distance]] [6];\n") == 2);
+  CHECK(CountText(emitted.text,
+                  "output.rexClipDistances[i] = program.rexGetClipDistance(output.oPos, i);") == 2);
+  const Emitted reference = Emit(One(VectorOp(ALUVectorOpcode::kAdd)));
+  REQUIRE(reference.ok);
+  CHECK(reference.text.find("clip_distance") == std::string::npos);
+}
+
 REX_TEST_CASE("A vertex shader ends with the struct end and the vertex function of Metal",
               "[gpu][shader][hlsl]") {
   const Emitted emitted = Emit(One(VectorOp(ALUVectorOpcode::kAdd)));

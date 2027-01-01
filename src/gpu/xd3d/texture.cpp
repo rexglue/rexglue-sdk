@@ -2030,6 +2030,13 @@ u32 TextureManager::Impl::GetSamplerSlot(const SamplerState& sampler) const {
     desc.borderColor.f = {static_cast<f32>(color[0]) / 255.0f, static_cast<f32>(color[1]) / 255.0f,
                           static_cast<f32>(color[2]) / 255.0f,
                           sampler.force_border_alpha ? 1.0f : static_cast<f32>(color[3]) / 255.0f};
+    if (render.host.IsMetal()) {
+      // A Metal sampler has transparent black, opaque black and opaque white only.
+      const bool white = color[0] + color[1] + color[2] > 3 * 127;
+      const f32 alpha = white || desc.borderColor.f.w >= 0.5f ? 1.0f : 0.0f;
+      const f32 level = white ? 1.0f : 0.0f;
+      desc.borderColor.f = {level, level, level, alpha};
+    }
   }
 
   const std::array<u32, 8> key_words{

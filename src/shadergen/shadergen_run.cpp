@@ -943,10 +943,6 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
   } else if (options.has_xd3d_driver) {
     layout = rex::xenos::MakeXD3DLayout();
   }
-  if (layout.geometry_shaders && std::ranges::contains(build_input.targets, ShaderTarget::kMetal)) {
-    return rex::Err<void>(rex::ErrorCategory::kConfig,
-                          "a layout with base = \"xd3d\" does not support the metal target");
-  }
   if (translates) {
     for (size_t i = 0; i < layout.compare_fetch.size(); ++i) {
       RuleCount& rule = hlsl_summary.compare_fetch.emplace_back();

@@ -655,7 +655,7 @@ Do not lower the optimization level with `-Os` or `-Oz` either. In a test on an 
 
 The `metal` target of [`shadergen build`](cli.md#shadergen-build) compiles each translated shader to a Metal library. Apple's Metal compiler reads the same `.hlsl` file as DXC, as Metal Shading Language. The compiler defines `__METAL_VERSION__`, and the reference header and the translated shader contain the Metal form of their code under this macro. Neither DXC nor SPIR-V is part of this target.
 
-A layout with `base = "xd3d"` does not support the `metal` target. The build stops with an error.
+With a layout with `base = "xd3d"`, the `metal` target compiles the shaders of the game and no geometry shader, because Metal has none.
 
 The `[metal]` table names the functions of a library and sets the buffer indexes of their inputs:
 
@@ -679,6 +679,7 @@ exact_texture_2d_array_heap = 9
 |---|---|---|
 | `entry` | `shaderMain` | The name of the vertex or fragment function of each library. The vertex function writes no point size. |
 | `point_entry` | `shaderMainPoints` | The name of the second function of a vertex shader library, which writes the [point size](#point-size). If the value is empty, the libraries do not contain this function. |
+| `table_offset` | `0` | With 0, each heap is a buffer of its own. With another value, the buffer of `address_buffer` is one block: the three addresses of the constant blocks at byte 0 and, from this byte, the addresses of five tables for 2D, 3D, cube and 2D array float views and samplers. An entry of a table has 24 bytes, with a view in its second field and a sampler in its first. The integer heaps are absent, so the layout must have no exact slot. A layout with `base = "xd3d"` sets `address_buffer = 2` and `table_offset = 120`, which is the form of the Metal backend of NRI. With a table offset, a fragment function also writes the function constant `NriPipelineSampleMask` (index 65535) to its sample mask, which is how that backend passes the sample mask of a pipeline. |
 | `address_buffer` | `0` | The buffer index of the three [addresses of the constants](#metal-addresses). |
 | `texture_2d_heap` | `1` | The buffer index of the heap of 2D views. |
 | `texture_3d_heap` | `2` | The buffer index of the heap of 3D views. |

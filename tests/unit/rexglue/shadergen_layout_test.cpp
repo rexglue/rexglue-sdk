@@ -584,6 +584,17 @@ REX_TEST_CASE("The metal table names the function and the buffers of a Metal sha
   expected.point_entry = "titlePoints";
   CHECK(layout->metal == expected);
 
+  auto tables = rexglue::cli::ParseShaderBindingLayout("[metal]\ntable_offset = 120\n");
+  REQUIRE(tables);
+  CHECK(tables->metal.table_offset == 120);
+  CHECK(reference.table_offset == 0);
+  CHECK_FALSE(rexglue::cli::ParseShaderBindingLayout("[metal]\ntable_offset = 20\n"));
+  CHECK_FALSE(rexglue::cli::ParseShaderBindingLayout("[metal]\ntable_offset = 36\n"));
+  auto xd3d = rexglue::cli::ParseShaderBindingLayout("base = \"xd3d\"\n");
+  REQUIRE(xd3d);
+  CHECK(xd3d->metal.address_buffer == 2);
+  CHECK(xd3d->metal.table_offset == 120);
+
   auto no_points = rexglue::cli::ParseShaderBindingLayout("[metal]\npoint_entry = \"\"\n");
   REQUIRE(no_points);
   CHECK(no_points->metal.point_entry.empty());

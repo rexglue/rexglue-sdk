@@ -300,11 +300,22 @@ cbuffer SharedConstants : register(b2, space10)
 
 #endif
 
-// The host has this sampler when RenderDevice::HasComparisonSampler returns true.
+#ifdef __METAL_VERSION__
+// The distance of a position to a user clip plane. A disabled plane is 0 and clips nothing, and
+// planes that only cull clip nothing.
+float rexGetClipDistance(float4 position, uint plane)
+{
+    return g_ClipPlaneCullOnly != 0u ? 0.0 : dot(position, g_ClipPlanes(plane));
+}
+#endif
+
+// The host has this sampler when RenderDevice::HasComparisonSampler returns true. Metal has none.
+#ifndef __METAL_VERSION__
 #ifdef __spirv__
 [[vk::binding(0, 4)]]
 #endif
 SamplerComparisonState g_ComparisonSampler : register(s0, space10);
+#endif
 
 // With g_AlphaToCoverage set, the alpha of a pixel that passes the test gives its coverage.
 #undef rexAlphaTest

@@ -254,6 +254,9 @@ struct PipelineRequest {
 struct ShaderBytecode {
   std::span<const u8> d3d12; /**< DXBC or DXIL. One pipeline holds only one of the two. */
   std::span<const u8> vulkan;
+  std::span<const u8> metal; /**< A Metal library. */
+  /** The function of the stage in the Metal library. */
+  const char* metal_entry = "shaderMain";
 };
 
 /**
@@ -1182,7 +1185,7 @@ class XD3DSettings : public SettingOwner {
   REX_SETTING(std::string, host_api, "any",
               "Host graphics API of the XD3D renderer. The default is Direct3D 12 on "
               "Windows and Vulkan on other systems",
-              Allowed("any", "d3d12", "vulkan"), kInitOnly);
+              Allowed("any", "d3d12", "vulkan", "metal"), kInitOnly);
   REX_SETTING(std::string, command_thread, "auto",
               "Use of a second thread for the graphics API calls of the XD3D renderer, which is "
               "auto, on or off. With auto, the renderer uses the thread when the system has more "
@@ -1198,6 +1201,9 @@ class XD3DSettings : public SettingOwner {
       "Aspect ratio of the image, such as 16:9. When empty, it is the aspect ratio of the "
       "video mode. With auto, it is the aspect ratio of the window. With stretch, the image "
       "fills the window");
+  REX_SETTING(std::string, missing_shader_folder, "",
+              "Folder that receives each shader of the title that the shader cache lacks, as a "
+              "file that [shaders] reads. When empty, no file is written");
 };
 
 /**

@@ -301,6 +301,9 @@ install(FILES thirdparty/D3D12MemoryAllocator/LICENSE.txt
               thirdparty/D3D12MemoryAllocator/NOTICES.txt
         DESTINATION ${_licenses}/D3D12MemoryAllocator
 )
+if (REXGLUE_GPU_METAL)
+  install(FILES thirdparty/metal-cpp/LICENSE.txt DESTINATION ${_licenses}/metal-cpp)
+endif ()
 install(FILES docs/licenses/disasm/COPYING DESTINATION ${_licenses}/disasm)
 if (REXGLUE_ENABLE_TRACY)
   install(FILES thirdparty/tracy/LICENSE DESTINATION ${_licenses}/tracy)

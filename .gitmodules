@@ -64,3 +64,6 @@
 [submodule "thirdparty/D3D12MemoryAllocator"]
 	path = thirdparty/D3D12MemoryAllocator
 	url = https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator.git
+[submodule "thirdparty/metal-cpp"]
+	path = thirdparty/metal-cpp
+	url = https://github.com/apple/metal-cpp
