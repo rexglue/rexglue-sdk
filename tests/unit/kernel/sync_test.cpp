@@ -379,6 +379,27 @@ u32 WaitAll(Caller& c, std::initializer_list<u32> objects, i64 timeout) {
 
 }  // namespace
 
+REX_TEST_CASE("events: KeWaitForMultipleObjects takes at most 64 objects", "[kernel][events]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kEventSize = 0x10;
+    constexpr u32 kMostObjects = 64;
+    const u32 events = c.Alloc((kMostObjects + 1) * kEventSize);
+    const u32 array = c.Alloc((kMostObjects + 1) * 4);
+    for (u32 i = 0; i <= kMostObjects; ++i) {
+      c.Kernel("KeInitializeEvent", {events + i * kEventSize, 0, 0});
+      c.Store32(array + i * 4, events + i * kEventSize);
+    }
+    c.Kernel("KeSetEvent", {events + (kMostObjects - 1) * kEventSize, 0, 0});
+    const auto wait_any = [&c, array](u32 count) {
+      return c.Kernel("KeWaitForMultipleObjects", {count, array, 1, 0, 1, 0, Poll(c), 0});
+    };
+
+    CHECK(wait_any(kMostObjects) == kMostObjects - 1);
+    CHECK(wait_any(kMostObjects + 1) == rex::kernel::X_STATUS_INVALID_PARAMETER);
+  });
+}
+
 REX_TEST_CASE("mutants: a Ke mutant initialized with an owner is owned by the caller",
               "[kernel][mutants]") {
   KernelFixture fixture;

@@ -963,6 +963,10 @@ u32 KeWaitForMultipleObjects_entry(u32 count, MappedU32 objects_ptr, u32 wait_ty
                                    [[maybe_unused]] MappedVoid wait_block_array_ptr) {
   REX_ASSERT(wait_type <= 1);
 
+  if (count > 64) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+
   std::vector<ObjectPin> objects;
   objects.reserve(count);
   for (u32 n = 0; n < count; n++) {
