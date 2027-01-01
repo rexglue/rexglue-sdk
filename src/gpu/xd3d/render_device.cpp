@@ -200,6 +200,7 @@ void RenderDevice::Impl::DrainDestroyQueue() {
         frames.FreeVertexBufferSlotDeferred(buffer->vertex_buffer_slot);
       }
       FreeGuestMemory(buffer->data_address);
+      owner.GetBufferManager().GetImpl().DestroyDynamicBuffer(address);
       owner.GetBufferManager().GetImpl().ResetRecentRanges();
       buffers.erase(address);
     } else if (shaders.erase(address) == 0) {
