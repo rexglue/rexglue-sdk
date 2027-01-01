@@ -40,6 +40,7 @@
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/object/kernel_thread.h>
 
+#include "filesystem/memory_provider.h"
 #include "fixture_dir.h"
 #include "kernel_fixture.h"
 #include "kernel/title_state.h"
@@ -2387,6 +2388,196 @@ REX_TEST_CASE("files: CopyFileA of a file onto itself fails and keeps the file",
   });
   CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "c.bin") == 16);
   CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "copy.bin") == 16);
+}
+
+REX_TEST_CASE("files: CopyFileA refuses one host file reached through two mounts",
+              "[kernel][files][xam]") {
+  KernelFixture fixture([](const std::filesystem::path& root) {
+    WriteScratch(root, "c.bin", 16);
+    WriteScratch(root, "d.bin", 4);
+  });
+  MountScratch(fixture);
+  namespace fs = rex::filesystem;
+  auto* file_system = StateOf(fixture.GetRuntime()).GetFileSystem();
+  REQUIRE(file_system->Mount({"\\Device\\Alias",
+                              fs::ProviderType::kHostDirectory,
+                              fixture.GetRoot() / "scratch",
+                              fs::MountFlags::kWritable,
+                              {},
+                              {},
+                              {},
+                              {}}));
+  REQUIRE(file_system->AddSymbolicLink("alias:", "\\Device\\Alias"));
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 source = c.AllocString("scratch:\\c.bin");
+    CallingThread(c).SetLastError(kSentinelError);
+    CHECK(c.XAM("CopyFileA", {source, c.AllocString("alias:\\c.bin"), 0}) == 0);
+    CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_SHARING_VIOLATION));
+    CHECK(c.XAM("CopyFileA", {source, c.AllocString("alias:\\d.bin"), 0}) == 1);
+  });
+  CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "c.bin") == 16);
+  CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "d.bin") == 16);
+}
+
+REX_TEST_CASE("files: CopyFileA compares the host file that a VFS overlay mount reads and writes",
+              "[kernel][files][xam]") {
+  KernelFixture fixture([](const std::filesystem::path& root) {
+    WriteScratch(root, "c.bin", 16);
+    std::filesystem::create_directories(root / "overlay");
+    std::ofstream(root / "overlay" / "c.bin", std::ios::binary) << "over";
+    std::ofstream(root / "overlay" / "o.bin", std::ios::binary) << "only";
+  });
+  MountScratch(fixture);
+  namespace fs = rex::filesystem;
+  auto* file_system = StateOf(fixture.GetRuntime()).GetFileSystem();
+  REQUIRE(file_system->Mount({"\\Device\\Layered",
+                              fs::ProviderType::kHostDirectory,
+                              fixture.GetRoot() / "scratch",
+                              fs::MountFlags::kWritable,
+                              {},
+                              {},
+                              {{fixture.GetRoot() / "overlay", {}}},
+                              {}}));
+  REQUIRE(file_system->AddSymbolicLink("layered:", "\\Device\\Layered"));
+  REQUIRE(file_system->Mount({"\\Device\\Over",
+                              fs::ProviderType::kHostDirectory,
+                              fixture.GetRoot() / "overlay",
+                              fs::MountFlags::kWritable,
+                              {},
+                              {},
+                              {},
+                              {}}));
+  REQUIRE(file_system->AddSymbolicLink("over:", "\\Device\\Over"));
+  fixture.RunOnGuestThread([](Caller& c) {
+    const auto refused = [&](std::string_view source, std::string_view target) {
+      INFO(source << " to " << target);
+      CallingThread(c).SetLastError(kSentinelError);
+      CHECK(c.XAM("CopyFileA", {c.AllocString(source), c.AllocString(target), 0}) == 0);
+      CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_SHARING_VIOLATION));
+    };
+    refused("scratch:\\c.bin", "layered:\\c.bin");
+    refused("layered:\\c.bin", "over:\\c.bin");
+    CHECK(c.XAM("CopyFileA",
+                {c.AllocString("layered:\\c.bin"), c.AllocString("scratch:\\c.bin"), 0}) == 1);
+
+    const u32 handle =
+        c.XAM("CreateFileA", {c.AllocString("layered:\\o.bin"), 0xC0000000, 0, 0, 2, 0, 0});
+    REQUIRE(handle != 0xFFFFFFFF);
+    CHECK(c.XAM("WriteFile", {handle, c.AllocString("new"), 3, 0, 0}) == 1);
+    CHECK(c.XAM("CloseHandle", {handle}) == 1);
+    refused("layered:\\o.bin", "scratch:\\o.bin");
+  });
+  CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "c.bin") == 4);
+  CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "o.bin") == 3);
+  CHECK(std::filesystem::file_size(fixture.GetRoot() / "overlay" / "c.bin") == 4);
+}
+
+REX_TEST_CASE("files: CopyFileA compares the host folders of a provider mount",
+              "[kernel][files][xam]") {
+  KernelFixture fixture([](const std::filesystem::path& root) {
+    std::filesystem::create_directories(root / "writes");
+    std::filesystem::create_directories(root / "overlay");
+    std::ofstream(root / "writes" / "save.bin", std::ios::binary) << "save";
+    std::ofstream(root / "writes" / "both.bin", std::ios::binary) << "written";
+    std::ofstream(root / "overlay" / "both.bin", std::ios::binary) << "under";
+    std::ofstream(root / "overlay" / "over.bin", std::ios::binary) << "over";
+  });
+  namespace fs = rex::filesystem;
+  auto* file_system = StateOf(fixture.GetRuntime()).GetFileSystem();
+  REQUIRE(file_system->Mount({"\\Device\\Packed",
+                              fs::ProviderType::kProvider,
+                              {},
+                              {},
+                              {},
+                              std::make_shared<fs::test::MemoryProvider>(),
+                              {{fixture.GetRoot() / "overlay", {}}},
+                              fixture.GetRoot() / "writes"}));
+  REQUIRE(file_system->AddSymbolicLink("packed:", "\\Device\\Packed"));
+  REQUIRE(file_system->Mount({"\\Device\\Writes",
+                              fs::ProviderType::kHostDirectory,
+                              fixture.GetRoot() / "writes",
+                              fs::MountFlags::kWritable,
+                              {},
+                              {},
+                              {},
+                              {}}));
+  REQUIRE(file_system->AddSymbolicLink("writes:", "\\Device\\Writes"));
+  REQUIRE(file_system->Mount({"\\Device\\Over",
+                              fs::ProviderType::kHostDirectory,
+                              fixture.GetRoot() / "overlay",
+                              fs::MountFlags::kWritable,
+                              {},
+                              {},
+                              {},
+                              {}}));
+  REQUIRE(file_system->AddSymbolicLink("over:", "\\Device\\Over"));
+  fixture.RunOnGuestThread([](Caller& c) {
+    const auto refused = [&](std::string_view source, std::string_view target) {
+      INFO(source << " to " << target);
+      CallingThread(c).SetLastError(kSentinelError);
+      CHECK(c.XAM("CopyFileA", {c.AllocString(source), c.AllocString(target), 0}) == 0);
+      CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_SHARING_VIOLATION));
+    };
+    refused("packed:\\save.bin", "writes:\\save.bin");
+    refused("writes:\\save.bin", "packed:\\save.bin");
+    refused("packed:\\both.bin", "writes:\\both.bin");
+    refused("packed:\\over.bin", "over:\\over.bin");
+    refused("over:\\over.bin", "packed:\\over.bin");
+  });
+  CHECK(std::filesystem::file_size(fixture.GetRoot() / "writes" / "save.bin") == 4);
+  CHECK(std::filesystem::file_size(fixture.GetRoot() / "writes" / "both.bin") == 7);
+  CHECK(std::filesystem::file_size(fixture.GetRoot() / "overlay" / "over.bin") == 4);
+}
+
+REX_TEST_CASE("files: CopyFileA removes the target of a failed copy", "[kernel][files][xam]") {
+  KernelFixture fixture(
+      [](const std::filesystem::path& root) { WriteScratch(root, "old.bin", 4); });
+  MountScratch(fixture);
+  namespace fs = rex::filesystem;
+  auto provider = std::make_shared<fs::test::MemoryProvider>();
+  provider->AddFile("b.bin", "bytes");
+  provider->FailReads(fs::BuildError(fs::FileSystemError::kIO, "the read fails"));
+  auto* file_system = StateOf(fixture.GetRuntime()).GetFileSystem();
+  REQUIRE(file_system->Mount(
+      {"\\Device\\Broken", fs::ProviderType::kProvider, {}, {}, {}, provider, {}, {}}));
+  REQUIRE(file_system->AddSymbolicLink("broken:", "\\Device\\Broken"));
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 source = c.AllocString("broken:\\b.bin");
+    for (const char* target : {"scratch:\\new.bin", "scratch:\\old.bin"}) {
+      INFO(target);
+      CallingThread(c).SetLastError(kSentinelError);
+      CHECK(c.XAM("CopyFileA", {source, c.AllocString(target), 0}) == 0);
+      CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_UNSUCCESSFUL));
+    }
+  });
+  CHECK_FALSE(std::filesystem::exists(fixture.GetRoot() / "scratch" / "new.bin"));
+  CHECK_FALSE(std::filesystem::exists(fixture.GetRoot() / "scratch" / "old.bin"));
+}
+
+REX_TEST_CASE("files: CopyFileA keeps a retried copy onto a target that stays open",
+              "[kernel][files][xam]") {
+  KernelFixture fixture([](const std::filesystem::path& root) {
+    WriteScratch(root, "good.bin", 6);
+    WriteScratch(root, "save.bin", 4);
+  });
+  MountScratch(fixture);
+  namespace fs = rex::filesystem;
+  auto provider = std::make_shared<fs::test::MemoryProvider>();
+  provider->AddFile("b.bin", "bytes");
+  provider->FailReads(fs::BuildError(fs::FileSystemError::kIO, "the read fails"));
+  auto* file_system = StateOf(fixture.GetRuntime()).GetFileSystem();
+  REQUIRE(file_system->Mount(
+      {"\\Device\\Broken", fs::ProviderType::kProvider, {}, {}, {}, provider, {}, {}}));
+  REQUIRE(file_system->AddSymbolicLink("broken:", "\\Device\\Broken"));
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 target = c.AllocString("scratch:\\save.bin");
+    const u32 held = CreateFileHandle(c, "scratch:\\save.bin", kReadWriteAccess, 7, 1, 0x20);
+    CHECK(c.XAM("CopyFileA", {c.AllocString("broken:\\b.bin"), target, 0}) == 0);
+    CHECK(c.XAM("CopyFileA", {c.AllocString("scratch:\\good.bin"), target, 0}) == 1);
+    CHECK(c.Kernel("NtClose", {held}) == 0);
+  });
+  REQUIRE(std::filesystem::exists(fixture.GetRoot() / "scratch" / "save.bin"));
+  CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "save.bin") == 6);
 }
 
 REX_TEST_CASE("files: CreateFileA reports a failed open and a file that existed",
