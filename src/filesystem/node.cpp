@@ -153,9 +153,27 @@ bool Node::IsReadOnly() const {
   return provider_->IsReadOnly();
 }
 
-void Node::SetDeleteOnClose(bool delete_on_close) {
+Result<void> Node::SetDeleteOnClose(bool delete_on_close) {
   std::lock_guard lock(provider_->GetMutex());
+  if (delete_on_close) {
+    if (!parent_ || IsReadOnly()) {
+      return Err(BuildError(FileSystemError::kAccessDenied,
+                            std::format("'{}' cannot be deleted", info_.absolute_path)));
+    }
+    if (HasChildren()) {
+      return Err(BuildError(FileSystemError::kDirectoryNotEmpty,
+                            std::format("'{}' is not empty", info_.absolute_path)));
+    }
+  }
   delete_on_close_ = delete_on_close;
+  return Ok();
+}
+
+bool Node::HasChildren() {
+  std::erase_if(children_, [&](const std::unique_ptr<Node>& child) {
+    return child->open_count_ == 0 && HasChildVanished(*child);
+  });
+  return !children_.empty();
 }
 
 FileInfo Node::GetInfo() const {
@@ -308,6 +326,10 @@ Result<void> Node::DeleteChild(Node& child) {
   if (child.open_count_ != 0) {
     return Err(BuildError(FileSystemError::kAccessDenied,
                           std::format("'{}' is open", child.info_.absolute_path)));
+  }
+  if (child.HasChildren()) {
+    return Err(BuildError(FileSystemError::kDirectoryNotEmpty,
+                          std::format("'{}' is not empty", child.info_.absolute_path)));
   }
   const u32 write = provider_->GetWriteLayer();
   if (const Backing* backing = child.FindBacking(write)) {

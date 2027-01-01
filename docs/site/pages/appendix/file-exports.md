@@ -29,7 +29,7 @@ Opening an existing file for writing on a read only mount does not fail. The gam
 
 A [file system provider](../filesystem/filesystem.md#file-system-providers) can return two more codes. The game receives `kNotDirectory` as `X_STATUS_NOT_A_DIRECTORY` and `kUnsupported` as `X_STATUS_NOT_IMPLEMENTED`.
 
-### Read, Write and Move Status Codes
+### Read, Write, Move and Delete Status Codes
 
 | Export | Status | Cause |
 |---|---|---|
@@ -42,6 +42,10 @@ A [file system provider](../filesystem/filesystem.md#file-system-providers) can 
 | `NtSetInformationFile`, rename | `X_STATUS_OBJECT_NAME_NOT_FOUND` | The folder of the new name does not exist. |
 | `NtSetInformationFile`, rename | `X_STATUS_NOT_SAME_DEVICE` | The new name is on another mount. |
 | `NtSetInformationFile`, size | `X_STATUS_NOT_IMPLEMENTED` | The size of the file is fixed, such as that of a cache partition that the game opens as raw bytes. |
+| `NtSetInformationFile`, delete | `X_STATUS_DIRECTORY_NOT_EMPTY` | The folder contains a file or a folder. |
+| `NtSetInformationFile`, delete | `X_STATUS_ACCESS_DENIED` | The mount is read only, or the path is the root of a mount. |
+| `NtDeleteFile` | `X_STATUS_DIRECTORY_NOT_EMPTY` | The folder contains a file or a folder. |
+| `NtDeleteFile` | `X_STATUS_ACCESS_DENIED` | The file is open, the mount is read only, or the path is the root of a mount. |
 | `NtQueryDirectoryFile` | `X_STATUS_NO_SUCH_FILE` | No file matches the search pattern, or the folder is empty. |
 | `NtQueryDirectoryFile` | `X_STATUS_NO_MORE_FILES` | The listing has reached its end. |
 | `NtQueryDirectoryFile` | `X_STATUS_INVALID_PARAMETER` | The search pattern is [not valid](#path-rules). |

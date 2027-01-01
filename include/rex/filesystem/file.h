@@ -74,7 +74,13 @@ class IFile : public NonCopyable {
    */
   [[nodiscard]] virtual Result<void> SetTimes(const FileTimes& times) = 0;
 
-  virtual void SetDeleteOnClose(bool delete_on_close) = 0;
+  /**
+   * Requests or withdraws the removal of the node at its last close.
+   *
+   * @return Ok when withdrawn. A request returns kDirectoryNotEmpty for a directory with a child,
+   *         or kAccessDenied for a mount root or a read only mount.
+   */
+  [[nodiscard]] virtual Result<void> SetDeleteOnClose(bool delete_on_close) = 0;
 
   /**
    * Starts a walk of the children of this directory.

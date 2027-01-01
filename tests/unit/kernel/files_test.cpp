@@ -2307,6 +2307,21 @@ REX_TEST_CASE("files: MoveFileA and RemoveDirectoryA set the last error when the
     thread->SetLastError(0);
     CHECK(Caller::Resolve(rexshim_RemoveDirectoryA)(c, {c.AllocString("scratch:\\absent")}) == 0);
     CHECK(thread->GetLastError() != 0);
+
+    constexpr u32 kErrorDirNotEmpty = 145;
+    constexpr u32 kErrorDirectory = 267;
+    constexpr u32 kErrorAccessDenied = 5;
+    const auto remove_directory = Caller::Resolve(rexshim_RemoveDirectoryA);
+    CHECK(remove_directory(c, {c.AllocString("scratch:\\n.bin")}) == 0);
+    CHECK(thread->GetLastError() == kErrorDirectory);
+    CHECK(remove_directory(c, {c.AllocString("scratch:\\")}) == 0);
+    CHECK(c.XAM("DeleteFileA", {c.AllocString("scratch:\\")}) == 0);
+    CHECK(thread->GetLastError() == kErrorAccessDenied);
+    rex::filesystem::IFileSystem& files = *StateOf(c.GetRuntime()).GetFileSystem();
+    REQUIRE(files.CreateDirectories("scratch:\\full\\child"));
+    CHECK(remove_directory(c, {c.AllocString("scratch:\\full")}) == 0);
+    CHECK(thread->GetLastError() == kErrorDirNotEmpty);
+    CHECK(files.GetFileInfo("scratch:\\full\\child"));
   });
   CHECK(std::filesystem::exists(fixture.GetRoot() / "scratch" / "n.bin"));
 }
@@ -2519,11 +2534,29 @@ REX_TEST_CASE("files: NtDeleteFile removes a file and an empty directory", "[ker
     };
     CHECK(remove("scratch:\\r.bin") == 0);
     CHECK(remove("scratch:\\empty") == 0);
-    CHECK(remove("scratch:\\full") == 0xC0000101);
+    CHECK(remove("scratch:\\full") == rex::kernel::X_STATUS_DIRECTORY_NOT_EMPTY);
     CHECK(remove("scratch:\\absent") == rex::kernel::X_STATUS_OBJECT_NAME_NOT_FOUND);
   });
   const std::filesystem::path scratch = fixture.GetRoot() / "scratch";
   CHECK_FALSE(std::filesystem::exists(scratch / "r.bin"));
   CHECK_FALSE(std::filesystem::exists(scratch / "empty"));
   CHECK(std::filesystem::file_size(scratch / "full" / "kept.bin") == 4);
+}
+
+REX_TEST_CASE("files: StfsCreateDevice empties a volume with nested folders", "[kernel][files]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 raw = OpenCachePartition(c);
+    const u32 block = AllocSTFSParameters(c, "\\Device\\cache0", raw);
+    REQUIRE(c.Kernel("StfsCreateDevice", {block, kSTFSParametersSize, 0}) == 0);
+    REQUIRE(c.Kernel("ObCreateSymbolicLink",
+                     {AllocAnsi(c, "\\??\\cache:"), AllocAnsi(c, "\\Device\\cache0")}) == 0);
+    rex::filesystem::IFileSystem& file_system = *StateOf(c.GetRuntime()).GetFileSystem();
+    REQUIRE(file_system.CreateDirectories("cache:\\d\\e"));
+    WriteCacheFile(c, "cache:\\d\\e\\f.bin", FillBytes(c, 16, 0x30));
+
+    const u32 again = AllocSTFSParameters(c, "\\Device\\cache0", raw);
+    CHECK(c.Kernel("StfsCreateDevice", {again, kSTFSParametersSize, 0}) == 0);
+    CHECK_FALSE(file_system.GetFileInfo("cache:\\d"));
+  });
 }

@@ -188,9 +188,10 @@ class IFileSystem : public NonCopyable {
   [[nodiscard]] virtual Result<void> CreateDirectories(std::string_view path) = 0;
 
   /**
-   * Deletes a file, or a directory with its contents.
+   * Removes a file or an empty directory.
    *
-   * @return kPathNotFound, kNotFound, or kAccessDenied for a mount root or a read only mount.
+   * @return kPathNotFound, kNotFound, kDirectoryNotEmpty, or kAccessDenied for a mount root or a
+   *         read only mount.
    */
   [[nodiscard]] virtual Result<void> Remove(std::string_view path) = 0;
 

@@ -151,8 +151,13 @@ class Node final : public NonCopyable {
   /** Reports whether the mount of the node refuses writes. */
   [[nodiscard]] bool IsReadOnly() const;
 
-  /** Sets or withdraws a delete on close request. */
-  void SetDeleteOnClose(bool delete_on_close);
+  /**
+   * Sets or withdraws a delete on close request.
+   *
+   * @return Ok when withdrawn. A request returns kDirectoryNotEmpty for a directory with a child,
+   *         or kAccessDenied for a mount root or a read only mount.
+   */
+  [[nodiscard]] Result<void> SetDeleteOnClose(bool delete_on_close);
 
   /** Returns the count of open files and walks on the node and its descendants. */
   [[nodiscard]] u32 GetOpenCount() const { return open_count_; }
@@ -216,7 +221,7 @@ class Node final : public NonCopyable {
    * Deletes a child from the write layer.
    *
    * @return kAccessDenied on a read only mount, when the child or a descendant is open, or when the
-   *         layer refuses.
+   *         layer refuses. kDirectoryNotEmpty for a directory with a child.
    */
   [[nodiscard]] Result<void> DeleteChild(Node& child);
 
@@ -307,6 +312,9 @@ class Node final : public NonCopyable {
  private:
   /** Returns the backing in a layer, or null. */
   [[nodiscard]] const Backing* FindBacking(u32 layer) const;
+
+  /** Reports whether a child is left after the ones that the layers lost. */
+  [[nodiscard]] bool HasChildren();
 
   /**
    * Returns the backing in the write layer. A folder without one is created there with its missing

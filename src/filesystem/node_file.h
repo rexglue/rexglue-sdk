@@ -53,7 +53,7 @@ class NodeFile final : public IFile {
   [[nodiscard]] Result<void> Flush() override;
   [[nodiscard]] Result<void> SetAttributes(FileAttributes attributes) override;
   [[nodiscard]] Result<void> SetTimes(const FileTimes& times) override;
-  void SetDeleteOnClose(bool delete_on_close) override;
+  [[nodiscard]] Result<void> SetDeleteOnClose(bool delete_on_close) override;
   [[nodiscard]] Result<std::unique_ptr<IDirectoryIterator>> List(std::string_view pattern) override;
   [[nodiscard]] Result<std::span<const u8>> GetBytes() override;
 
