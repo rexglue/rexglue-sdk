@@ -710,6 +710,9 @@ u32 MmIsAddressValid_entry(u32 address) {
   return heap->QueryRangeAccess(address, address) != rex::memory::PageAccess::kNoAccess;
 }
 
+constexpr u32 kEncryptedRangeFirst = 0x8C000000;
+constexpr u32 kEncryptedRangeLast = 0x8FFFFFFF;
+
 u32 NtAllocateEncryptedMemory_entry([[maybe_unused]] u32 unk, u32 region_size,
                                     MappedU32 base_addr_ptr) {
   if (!region_size) {
@@ -722,14 +725,14 @@ u32 NtAllocateEncryptedMemory_entry([[maybe_unused]] u32 unk, u32 region_size,
   }
 
   u32 out_address = 0;
-  auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(0x8C000000);
+  auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(kEncryptedRangeFirst);
   if (!heap) {
     return X_STATUS_UNSUCCESSFUL;
   }
-  if (!heap->AllocRange(0x8C000000, 0x8FFFFFFF, region_size_adjusted, kernel::kPageSize64KiB,
-                        kernel::kMemoryAllocationCommit | kernel::kMemoryAllocationTitle,
-                        kernel::kMemoryProtectRead | kernel::kMemoryProtectWrite, false,
-                        &out_address)) {
+  if (!heap->AllocRange(
+          kEncryptedRangeFirst, kEncryptedRangeLast, region_size_adjusted, kernel::kPageSize64KiB,
+          kernel::kMemoryAllocationCommit | kernel::kMemoryAllocationTitle,
+          kernel::kMemoryProtectRead | kernel::kMemoryProtectWrite, false, &out_address)) {
     return X_STATUS_UNSUCCESSFUL;
   }
 
@@ -744,16 +747,16 @@ u32 NtAllocateEncryptedMemory_entry([[maybe_unused]] u32 unk, u32 region_size,
 u32 NtFreeEncryptedMemory_entry([[maybe_unused]] u32 region_type, MappedU32 base_address_ptr) {
   REX_KERNEL_REQUIRE_NONNULL(base_address_ptr);
 
-  auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(0x80000000);
-  REX_KERNEL_REQUIRE_NONNULL(heap);
-  const u32 encrypt_address = heap->GetHeapBase() + heap->GetPageSize() * (*base_address_ptr);
-
-  auto encrypt_heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(encrypt_address);
-  if (!encrypt_heap || encrypt_heap->GetHeapType() != kernel::HeapType::kGuestXEX) {
+  const u32 address = *base_address_ptr;
+  if (address < kEncryptedRangeFirst || address > kEncryptedRangeLast) {
     return X_STATUS_INVALID_PARAMETER;
   }
 
-  kernel::GetCurrentState().GetAddressSpace()->Free(encrypt_address);
+  auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(address);
+  REX_KERNEL_REQUIRE_NONNULL(heap);
+  if (address % heap->GetPageSize() != 0 || !heap->Release(address, nullptr)) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
   return X_STATUS_SUCCESS;
 }
 

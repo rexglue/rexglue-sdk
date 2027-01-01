@@ -135,6 +135,30 @@ REX_TEST_CASE("memory: a protection change covers every page that the range touc
   });
 }
 
+REX_TEST_CASE("memory: encrypted memory is freed at the address that allocated it",
+              "[kernel][memory]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 address_ptr = c.Alloc(4);
+    const auto allocate = [&] {
+      REQUIRE(c.Kernel("NtAllocateEncryptedMemory", {0, u64{2} * kPageSize, address_ptr}) == 0);
+      return c.Load32(address_ptr);
+    };
+    const auto free_at = [&](u32 address) {
+      c.Store32(address_ptr, address);
+      return c.Kernel("NtFreeEncryptedMemory", {0, address_ptr});
+    };
+    const u32 address = allocate();
+    CHECK(free_at(address + kPageSize) == rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(free_at(address + 4) == rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(free_at(0x80000000) == rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(free_at(address) == 0);
+    CHECK(free_at(address) == rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(allocate() == address);
+    CHECK(free_at(address) == 0);
+  });
+}
+
 REX_TEST_CASE("memory: a query rounds the address down and gives reserved pages no protection",
               "[kernel][memory]") {
   KernelFixture fixture;
