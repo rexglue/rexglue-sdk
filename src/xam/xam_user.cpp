@@ -213,7 +213,9 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
 
   u32 required_size = required_header_size + required_data_size;
   if (!buffer || buffer_size < required_size) {
-    *buffer_size_ptr = required_size;
+    if (!buffer_size) {
+      *buffer_size_ptr = required_size;
+    }
     return kernel::X_ERROR_INSUFFICIENT_BUFFER;
   }
 
