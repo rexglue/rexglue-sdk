@@ -151,6 +151,43 @@ REX_TEST_CASE("memory: a reserve over a used page reserves nothing and a second 
   });
 }
 
+REX_TEST_CASE("memory: a reserve at a given base rounds it down to 64 KB", "[kernel][memory]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kSmallPageSize = 0x1000;
+    const u32 base_ptr = c.Alloc(4);
+    const u32 size_ptr = c.Alloc(4);
+    const auto allocate = [&](u32 base, u32 size, u32 type) {
+      c.Store32(base_ptr, base);
+      c.Store32(size_ptr, size);
+      return c.Kernel("NtAllocateVirtualMemory", {base_ptr, size_ptr, type, kPageReadWrite, 0});
+    };
+    const auto release = [&](u32 base) {
+      c.Store32(base_ptr, base);
+      c.Store32(size_ptr, 0);
+      return c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemRelease, 0});
+    };
+    REQUIRE(allocate(0, kPageSize, kMemReserve) == 0);
+    const u32 region = c.Load32(base_ptr);
+    REQUIRE(release(region) == 0);
+
+    for (const u32 type : {kMemReserve, kMemReserve | kMemCommit}) {
+      INFO(type);
+      REQUIRE(allocate(region + kSmallPageSize, kSmallPageSize, type) == 0);
+      CHECK(c.Load32(base_ptr) == region);
+      CHECK(c.Load32(size_ptr) == 2 * kSmallPageSize);
+      CHECK(release(region) == 0);
+    }
+
+    REQUIRE(allocate(kSmallPageSize, kSmallPageSize, kMemReserve) == 0);
+    const u32 chosen = c.Load32(base_ptr);
+    CHECK(chosen >= kPageSize);
+    CHECK(chosen % kPageSize == 0);
+    CHECK(c.Load32(size_ptr) == 2 * kSmallPageSize);
+    CHECK(release(chosen) == 0);
+  });
+}
+
 REX_TEST_CASE("memory: an export size within a page of 4 GiB fails", "[kernel][memory]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
