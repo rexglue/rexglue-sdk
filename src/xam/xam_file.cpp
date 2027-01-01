@@ -11,8 +11,10 @@
 
 #include "xam/xam_state.h"
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <span>
+#include <system_error>
 
 #include <rex/filesystem/file_stat.h>
 #include <rex/filesystem/file_open.h>
@@ -21,6 +23,7 @@
 #include <rex/logging/log_category.h>
 #include "xam/categories.h"
 #include <rex/memory.h>
+#include <rex/platform/file.h>
 #include <rex/ppc/hook.h>
 #include <rex/memory/mapped_ptr.h>
 #include <rex/kernel/object/object_table.h>
@@ -451,6 +454,59 @@ REX_XAM_SHIM_FN(CompareFileTime, u32, MappedVoid lpFileTime1, MappedVoid lpFileT
   return 0u;
 }
 
+/** Returns the host path of a mount relative path below a host folder. */
+static std::filesystem::path JoinHostPath(std::filesystem::path folder, std::string_view path) {
+  for (const std::string_view part : rex::string::utf8_split_path(path)) {
+    folder = platform::ResolveEntryCase(folder, part);
+  }
+  return folder;
+}
+
+/**
+ * Returns the host path of a file in the host folders its mount entry lists, empty when none of
+ * them has it.
+ *
+ * @param for_write True for the path in the folder that takes the writes, which is a host folder
+ *        source or a VFS write overlay. False for the path that reads come from, which can also be
+ *        in a folder VFS overlay.
+ */
+static std::filesystem::path GetHostPath(const filesystem::FileInfo& info, bool for_write) {
+  for (const filesystem::MountEntry& mount : CurrentTitle().file_system.GetMounts()) {
+    if (rex::string::utf8_join_guest_paths(mount.path, info.path) != info.absolute_path) {
+      continue;
+    }
+    const bool host_folder = mount.type == filesystem::ProviderType::kHostDirectory;
+    std::filesystem::path write_path;
+    if (host_folder) {
+      write_path = JoinHostPath(mount.source, info.path);
+    } else if (!mount.vfs_write_overlay.empty() &&
+               (mount.type == filesystem::ProviderType::kSTFS ||
+                mount.type == filesystem::ProviderType::kDiscImage ||
+                mount.type == filesystem::ProviderType::kProvider)) {
+      write_path = JoinHostPath(mount.vfs_write_overlay, info.path);
+    }
+    std::error_code error;
+    if (for_write || (!host_folder && std::filesystem::exists(write_path, error))) {
+      return write_path;
+    }
+    const bool can_be_overlaid = !HasFlags(mount.flags, filesystem::MountFlags::kWritable) ||
+                                 HasFlags(info.attributes, filesystem::FileAttributes::kReadOnly);
+    if (can_be_overlaid) {
+      for (const filesystem::MountSource& overlay : mount.vfs_overlays) {
+        if (overlay.provider) {
+          continue;
+        }
+        std::filesystem::path path = JoinHostPath(overlay.path, info.path);
+        if (std::filesystem::exists(path, error)) {
+          return path;
+        }
+      }
+    }
+    return host_folder ? write_path : std::filesystem::path();
+  }
+  return {};
+}
+
 REX_XAM_SHIM_FN(CopyFileA, u32, MappedString lpExistingFileName, MappedString lpNewFileName,
                 u32 bFailIfExists) {
   const char* src = static_cast<const char*>(lpExistingFileName);
@@ -469,10 +525,17 @@ REX_XAM_SHIM_FN(CopyFileA, u32, MappedString lpExistingFileName, MappedString lp
 
   if (!bFailIfExists) {
     const auto existing = CurrentTitle().file_system.GetFileInfo(dst);
-    if (existing && existing->absolute_path == src_file->file->GetInfo().absolute_path) {
-      REXXAM_DEBUG("rexshim_CopyFileA: '{}' and '{}' are one file", src, dst);
-      SetLastNTError(kernel::X_STATUS_SHARING_VIOLATION);
-      return 0;
+    if (existing) {
+      const filesystem::FileInfo source = src_file->file->GetInfo();
+      const std::filesystem::path read_path = GetHostPath(source, false);
+      std::error_code error;
+      if (source.absolute_path == existing->absolute_path ||
+          std::filesystem::equivalent(read_path, GetHostPath(*existing, false), error) ||
+          std::filesystem::equivalent(read_path, GetHostPath(*existing, true), error)) {
+        REXXAM_DEBUG("rexshim_CopyFileA: '{}' and '{}' are one file", src, dst);
+        SetLastNTError(kernel::X_STATUS_SHARING_VIOLATION);
+        return 0;
+      }
     }
   }
 
@@ -511,6 +574,11 @@ REX_XAM_SHIM_FN(CopyFileA, u32, MappedString lpExistingFileName, MappedString lp
       break;
     }
     offset += *bytes_read;
+  }
+
+  if (auto marked = dst_file->file->SetDeleteOnClose(!ok); !marked) {
+    REXXAM_WARN("rexshim_CopyFileA: cannot set delete on close of '{}' to {}, {}", dst, !ok,
+                marked.error().message);
   }
 
   REXXAM_TRACE("rexshim_CopyFileA: '{}' -> '{}' {}", src, dst, ok ? "OK" : "FAILED");
