@@ -19,6 +19,7 @@
 #include <thread>
 
 #include <rex/platform.h>
+#include <rex/kernel/types/io.h>
 #include <rex/kernel/types/thread.h>
 #include <rex/kernel/xboxkrnl.h>
 #include <rex/kernel/function_dispatcher.h>
@@ -275,6 +276,87 @@ REX_TEST_CASE("timers: completion routine runs as an APC on the setting thread",
     CHECK(g_routine_calls == 1);
     c.Kernel("NtClose", {handle});
     c.Kernel("NtClose", {c.Load32(event_ptr)});
+  });
+}
+
+namespace {
+
+std::atomic<u32> g_routine_args;
+
+void CollectRoutineArg(PPCContext& ctx, u8*) {
+  g_routine_args |= ctx.r3.u32;
+  ctx.r3.u64 = 0;
+}
+
+/**
+ * Expires a timer set with argument 1 on the calling thread, cancels it or sets it again, and
+ * checks that only the routine of a later NtSetTimerEx, with argument 2, runs.
+ *
+ * @param set_again True to set the same timer again, false to cancel it.
+ * @param hold_dispatcher True to cancel or set again before the dispatch thread queues the APC.
+ */
+void ReplaceExpiredTimer(Caller& c, bool set_again, bool hold_dispatcher) {
+  g_routine_args = 0;
+  const u32 routine =
+      StateOf(c.GetRuntime()).GetFunctionDispatcher()->AllocateThunk(&CollectRoutineArg, 0);
+  const u32 handle_ptr = c.Alloc(4);
+  REQUIRE(c.Kernel("NtCreateTimer", {handle_ptr, 0, 0}) == 0);
+  const u32 timer = c.Load32(handle_ptr);
+  REQUIRE(c.Kernel("NtCreateTimer", {handle_ptr, 0, 0}) == 0);
+  const u32 other = c.Load32(handle_ptr);
+  const auto set = [&c, routine](u32 handle, u32 arg) {
+    return c.Kernel("NtSetTimerEx", {handle, c.AllocQuad(-10000), routine, 1, arg, 0, 0, 0});
+  };
+
+  auto release = std::make_shared<std::atomic<bool>>(false);
+  if (hold_dispatcher) {
+    StateOf(c.GetRuntime())
+        .GetOverlappedDispatcher()
+        .CompleteDeferred(
+            c.Alloc(sizeof(rex::kernel::XOVERLAPPED)), [] {}, rex::kernel::OverlappedResult{},
+            [release] { WaitUntil([&] { return release->load(); }); });
+  }
+
+  REQUIRE(set(timer, 1) == 0);
+  if (hold_dispatcher) {
+    REQUIRE(c.Kernel("NtWaitForSingleObjectEx", {timer, 1, 0, c.AllocQuad(-50000000)}) == 0);
+  } else {
+    REQUIRE(
+        WaitUntil([] { return rex::kernel::KernelThread::GetCallingThread()->HasPendingAPCs(); }));
+  }
+  if (set_again) {
+    CHECK(set(timer, 2) == 0);
+  } else {
+    CHECK(c.Kernel("NtCancelTimer", {timer, 0}) == 0);
+    CHECK(set(other, 2) == 0);
+  }
+  release->store(true);
+
+  // The dispatch thread queues in expiry order, so the later APC follows any APC of argument 1.
+  CHECK(WaitUntil([] { return rex::kernel::KernelThread::GetCallingThread()->HasPendingAPCs(); }));
+  c.Kernel("KeDelayExecutionThread", {1, 1, Poll(c)});
+  CHECK(g_routine_args == 2);
+  CHECK(c.Kernel("NtClose", {timer}) == 0);
+  CHECK(c.Kernel("NtClose", {other}) == 0);
+}
+
+}  // namespace
+
+REX_TEST_CASE("timers: NtCancelTimer cancels the completion routine of an expired timer",
+              "[kernel][timers][apc]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    ReplaceExpiredTimer(c, false, false);
+    ReplaceExpiredTimer(c, false, true);
+  });
+}
+
+REX_TEST_CASE("timers: NtSetTimerEx cancels the completion routine of an expired timer",
+              "[kernel][timers][apc]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    ReplaceExpiredTimer(c, true, false);
+    ReplaceExpiredTimer(c, true, true);
   });
 }
 

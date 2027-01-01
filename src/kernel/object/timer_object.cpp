@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <functional>
 #include <mutex>
+#include <utility>
 
 #include <rex/chrono.h>
 #include <rex/logging/log_category.h>
@@ -56,7 +57,12 @@ bool QueueExpiry(TimerObject& timer, TitleRuntime& runtime, i64 due_time, u32 sc
 
 }  // namespace
 
-TimerObject::TimerObject(u32 timer_type) {
+struct TimerObject::CancelCount {
+  std::mutex mutex;
+  u64 count = 0;
+};
+
+TimerObject::TimerObject(u32 timer_type) : cancel_count_(std::make_shared<CancelCount>()) {
   switch (timer_type) {
     case 0:
       timer = rex::platform::Timer::CreateManualResetTimer();
@@ -75,21 +81,37 @@ TimerObject::~TimerObject() {
   Disarm(*this);
 }
 
+void TimerObject::CancelRoutine() {
+  TitleRuntime* const runtime = std::exchange(routine_runtime_, nullptr);
+  if (!runtime) {
+    return;
+  }
+  {
+    const std::lock_guard lock(cancel_count_->mutex);
+    ++cancel_count_->count;
+  }
+  if (const ThreadPin thread = runtime->GetThreadRegistry().Find(callback_thread_id)) {
+    thread->RemoveTimerAPCs(cancel_count_.get());
+  }
+}
+
 X_STATUS TimerObject::Set(TitleRuntime& runtime, i64 due_time, u32 period_ms, u32 routine,
                           u32 routine_arg, bool resume) {
   const std::lock_guard lock(set_mutex);
+  const std::weak_ptr<rex::platform::TimerQueueWaitItem> previous = expiry;
+  Disarm(*this);
+  CancelRoutine();
   callback_thread_id = KernelThread::GetCallingThread()->GetThreadID();
   callback_routine = routine;
   callback_routine_arg = routine_arg;
-  const std::weak_ptr<rex::platform::TimerQueueWaitItem> previous = expiry;
-  Disarm(*this);
   rex::platform::Timer* const host_timer = timer.get();
   if (!host_timer->Reset()) {
     return X_STATUS_UNSUCCESSFUL;
   }
   const u32 scaled_period = Clock::ScaleGuestDurationMillis(period_ms);
   auto callback = [runtime = &runtime, host = host_timer, thread_id = callback_thread_id, routine,
-                   routine_arg](void*) {
+                   routine_arg, cancel_count = cancel_count_,
+                   cancels = cancel_count_->count](void*) {
     host->SetOnceAfter(rex::HundredNanoseconds(0));
     if (!routine) {
       return;
@@ -102,14 +124,21 @@ X_STATUS TimerObject::Set(TitleRuntime& runtime, i64 due_time, u32 period_ms, u3
       REXSYS_WARN("timer completion routine {:08X} dropped, the dispatcher is stopped", routine);
       return;
     }
-    dispatcher.Post([runtime, thread_id, routine, routine_arg, time_low, time_high] {
-      REXSYS_DEBUG("Timer enqueuing APC to {:08X}({:08X}, {:08X}, {:08X})", routine, routine_arg,
-                   time_low, time_high);
-      if (auto thread = runtime->GetThreadRegistry().Find(thread_id)) {
-        thread->EnqueueAPC(routine, routine_arg, time_low, time_high);
-      }
-    });
+    dispatcher.Post(
+        [runtime, thread_id, routine, routine_arg, time_low, time_high, cancel_count, cancels] {
+          const ThreadPin thread = runtime->GetThreadRegistry().Find(thread_id);
+          const std::lock_guard queue_lock(cancel_count->mutex);
+          if (!thread || cancel_count->count != cancels) {
+            return;
+          }
+          REXSYS_DEBUG("Timer enqueuing APC to {:08X}({:08X}, {:08X}, {:08X})", routine,
+                       routine_arg, time_low, time_high);
+          thread->EnqueueAPC(routine, routine_arg, time_low, time_high, cancel_count);
+        });
   };
+  if (routine) {
+    routine_runtime_ = &runtime;
+  }
   if (!QueueExpiry(*this, runtime, due_time, scaled_period, std::move(callback))) {
     return X_STATUS_UNSUCCESSFUL;
   }
@@ -154,6 +183,7 @@ X_STATUS TimerObject::SetDPC(TitleRuntime& runtime, u32 ktimer, i64 due_time, u3
 X_STATUS TimerObject::Cancel() {
   const std::lock_guard lock(set_mutex);
   Disarm(*this);
+  CancelRoutine();
   return timer->Cancel() ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;
 }
 

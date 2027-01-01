@@ -40,7 +40,7 @@ struct AddOptions {
  * the slot. The pseudo handle 0xFFFFFFFF names no object. 0xFFFFFFFE names the calling thread, and
  * closing it changes nothing.
  */
-REX_DECLARE_INTERFACE(IObjectTable, 6)
+REX_DECLARE_INTERFACE(IObjectTable, 7)
   virtual ~IObjectTable() = default;
 
   /**
