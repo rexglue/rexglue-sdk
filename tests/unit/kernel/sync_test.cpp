@@ -209,6 +209,38 @@ REX_TEST_CASE("timers: create set wait cancel", "[kernel][timers]") {
   });
 }
 
+REX_TEST_CASE("timers: a timer is canceled when the thread that set it ends", "[kernel][timers]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtCreateTimer", {handle_ptr, 0, 0}) == 0);
+    const u32 handle = c.Load32(handle_ptr);
+    const auto set = [handle](Caller& t, rex::i64 due, u32 period_ms) {
+      return t.Kernel("NtSetTimerEx", {handle, t.AllocQuad(due), 0, 1, 0, 0, period_ms, 0});
+    };
+    for (const u32 period_ms : {0u, 100u}) {
+      rex::test::Join(
+          c, c.Spawn([set, period_ms](Caller& t) { CHECK(set(t, -5000000, period_ms) == 0); }));
+      CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, c.AllocQuad(-10000000)}) ==
+            kTimeout);
+    }
+
+    auto armed = std::make_shared<std::atomic<bool>>(false);
+    auto release = std::make_shared<std::atomic<bool>>(false);
+    const u32 thread = c.Spawn([set, armed, release](Caller& t) {
+      CHECK(set(t, -100000000, 0) == 0);
+      armed->store(true);
+      CHECK(WaitUntil([&] { return release->load(); }));
+    });
+    CHECK(WaitUntil([&] { return armed->load(); }));
+    CHECK(set(c, -5000000, 0) == 0);
+    release->store(true);
+    rex::test::Join(c, thread);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, c.AllocQuad(-50000000)}) == 0);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}
+
 REX_TEST_CASE("timers: completion routine runs as an APC on the setting thread",
               "[kernel][timers][apc]") {
   KernelFixture fixture;

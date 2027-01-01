@@ -81,6 +81,7 @@ X_STATUS TimerObject::Set(TitleRuntime& runtime, i64 due_time, u32 period_ms, u3
   callback_thread_id = KernelThread::GetCallingThread()->GetThreadID();
   callback_routine = routine;
   callback_routine_arg = routine_arg;
+  const std::weak_ptr<rex::platform::TimerQueueWaitItem> previous = expiry;
   Disarm(*this);
   rex::platform::Timer* const host_timer = timer.get();
   if (!host_timer->Reset()) {
@@ -112,6 +113,11 @@ X_STATUS TimerObject::Set(TitleRuntime& runtime, i64 due_time, u32 period_ms, u3
   if (!QueueExpiry(*this, runtime, due_time, scaled_period, std::move(callback))) {
     return X_STATUS_UNSUCCESSFUL;
   }
+  auto& set_timers = KernelThread::GetCallingThread()->set_timers_;
+  std::erase_if(set_timers, [&previous](const auto& item) {
+    return item.expired() || (!item.owner_before(previous) && !previous.owner_before(item));
+  });
+  set_timers.push_back(expiry);
   return resume ? X_STATUS_TIMER_RESUME_IGNORED : X_STATUS_SUCCESS;
 }
 

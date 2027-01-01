@@ -37,6 +37,7 @@
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/platform/thread.h>
 #include <rex/platform/sync.h>
+#include <rex/platform/timer.h>
 #include <rex/ppc/vec128.h>
 #include <rex/utility.h>
 #include <rex/kernel/title_runtime.h>
@@ -614,6 +615,12 @@ void KernelThread::Finish(int exit_code) {
   kthread->may_queue_apcs = 0;
   kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock, old_irql);
   RundownAPCs();
+  for (const auto& expiry : set_timers_) {
+    if (auto item = expiry.lock()) {
+      item->Disarm();
+    }
+  }
+  set_timers_.clear();
   WriteExitState(static_cast<u32>(exit_code));
   FreeStack();
   if (main_fiber_) {
