@@ -57,6 +57,7 @@ constexpr u32 kDeleteAccess = 0x00010000;
 
 constexpr u32 kFileEnd = 2;
 
+constexpr u32 kErrorFileExists = 80;
 constexpr u32 kErrorNegativeSeek = 131;
 
 constexpr u64 kCurrentPositionOffset = ~u64{1};
@@ -120,9 +121,16 @@ REX_XAM_SHIM_FN(CreateFileA, u32, MappedString lpFileName, u32 dwDesiredAccess, 
   options.share = static_cast<filesystem::ShareAccess>(dwShareMode);
   auto opened = CurrentTitle().file_system.Open(path, options);
   if (!opened) {
-    REXXAM_DEV("rexshim_CreateFileA: FAILED path='{}' status={:#x}", path,
-               rex::kernel::ToXStatus(opened.error()));
-    SetLastNTError(kernel::ToXStatus(opened.error()));
+    const X_STATUS status = kernel::ToXStatus(opened.error());
+    REXXAM_DEV("rexshim_CreateFileA: FAILED path='{}' status={:#x}", path, status);
+    const bool creates = disposition == filesystem::Disposition::kCreate ||
+                         disposition == filesystem::Disposition::kOverwriteIf;
+    if (creates && (status == kernel::X_STATUS_OBJECT_NAME_COLLISION ||
+                    status == kernel::X_STATUS_FILE_IS_A_DIRECTORY)) {
+      CurrentTitle().threads.GetCallingThread()->SetLastError(kErrorFileExists);
+    } else {
+      SetLastNTError(status);
+    }
     return kernel::kXInvalidHandleValue;
   }
 

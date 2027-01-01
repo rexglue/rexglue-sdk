@@ -20,6 +20,7 @@
 #include <future>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <rex/filesystem/mount.h>
@@ -2841,7 +2842,13 @@ REX_TEST_CASE("files: CreateFileA reports a failed open and a file that existed"
 
     fails("scratch:\\absent", kWin32OpenExisting, rex::kernel::X_STATUS_OBJECT_NAME_NOT_FOUND);
     fails("scratch:\\gone\\a.bin", kWin32OpenExisting, rex::kernel::X_STATUS_OBJECT_PATH_NOT_FOUND);
-    fails("scratch:\\e.bin", kWin32CreateNew, rex::kernel::X_STATUS_OBJECT_NAME_COLLISION);
+    REQUIRE(c.XAM("CreateDirectoryA", {c.AllocString("scratch:\\folder"), 0}) == 1);
+    for (const auto& [path, disposition] : {std::pair{"scratch:\\e.bin", kWin32CreateNew},
+                                            std::pair{"scratch:\\folder", kWin32CreateNew},
+                                            std::pair{"scratch:\\folder", kWin32CreateAlways}}) {
+      CHECK(create(path, disposition) == 0xFFFFFFFF);
+      CHECK(CallingThread(c).GetLastError() == 80);
+    }
     opens("scratch:\\e.bin", kWin32OpenAlways, kErrorAlreadyExists);
     opens("scratch:\\e.bin", kWin32CreateAlways, kErrorAlreadyExists);
     opens("scratch:\\open.bin", kWin32OpenAlways, 0);
