@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 
+#include <catch2/generators/catch_generators.hpp>
+
 #include <rex/logging/logger.h>
 
 #include "codegen/config.h"
@@ -233,5 +235,41 @@ REX_TEST_CASE("A Direct3D function that reads more than its shim takes warns", "
   sink.CopySince(0, messages);
   CHECK(std::ranges::any_of(messages, [](const rex::log::CapturedMessage& message) {
     return message.text.contains("[shim] D3DDevice_Swap at 0x82001000 reads r6");
+  }));
+}
+
+REX_TEST_CASE("A Direct3D function that reads the register a float argument skips warns",
+              "[codegen][shim]") {
+  constexpr rex::u32 kOrR7R8 = 0x7CE34378;
+  constexpr rex::u32 kOrR8R9 = 0x7D034B78;
+  constexpr rex::u32 kOrR8R10 = 0x7D035378;
+  constexpr rex::u32 kBlr = 0x4E800020;
+  constexpr rex::u32 kEntry = rex::test::kCodeImageBase + rex::test::kCodeImageCodeOffset;
+  struct Case {
+    std::string_view name;
+    std::string_view rest_of_set;
+    rex::u32 read;
+    std::string_view skipped;
+  };
+  const Case c = GENERATE(
+      Case{"D3DDevice_Clear", "", kOrR8R9, "r8"}, Case{"D3DDevice_ClearF", "", kOrR7R8, "r7"},
+      Case{"D3DDevice_BeginTiling", "D3DDevice_EndTiling = 0\n", kOrR8R9, "r8"},
+      Case{"D3DDevice_EndTiling", "D3DDevice_BeginTiling = 0\n", kOrR8R10, "r8"});
+  const std::vector<rex::u32> words{c.read, kBlr};
+  const std::vector<rex::test::PDataEntry> pdata{{kEntry, 2}};
+  rex::log::LogCaptureSink sink;
+  rex::test::TempFolder folder;
+  const auto result = rex::test::GenerateFromImage(
+      folder, rex::test::BuildCodeImage(words, pdata),
+      std::format("[shim]\n{} = 0x{:08X}\n{}", c.name, kEntry, c.rest_of_set), true, {}, &sink);
+  INFO((result ? std::string() : result.error().message));
+  REQUIRE(result);
+  std::vector<rex::log::CapturedMessage> messages;
+  sink.CopySince(0, messages);
+  const std::string warning =
+      std::format("[shim] {} at 0x{:08X} reads {}, which", c.name, kEntry, c.skipped);
+  INFO(warning);
+  CHECK(std::ranges::any_of(messages, [&](const rex::log::CapturedMessage& message) {
+    return message.text.contains(warning);
   }));
 }
