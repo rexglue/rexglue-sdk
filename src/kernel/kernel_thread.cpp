@@ -889,23 +889,24 @@ void KernelThread::DeliverAPCs() {
     apc->enqueued = 0;
     timer_apcs_.erase(apc_ptr);
 
-    kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock, old_irql);
-
+    // The title can queue the APC again with new arguments once the lock is free.
     auto* args = mem->TranslateVirtual<XAPC_DISPATCH_ARGS*>(scratch_address_);
     args->normal_routine = apc->normal_routine;
     args->normal_context = apc->normal_context;
     args->arg1 = apc->arg1;
     args->arg2 = apc->arg2;
+    const u32 kernel_routine = apc->kernel_routine;
 
-    if (apc->kernel_routine != XAPC::kDummyKernelRoutine) {
-      if (dispatcher->GetFunction(apc->kernel_routine)) {
+    kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock, old_irql);
+
+    if (kernel_routine != XAPC::kDummyKernelRoutine) {
+      if (dispatcher->GetFunction(kernel_routine)) {
         u64 kernel_args[] = {apc_ptr, scratch_address_ + 0, scratch_address_ + 4,
                              scratch_address_ + 8, scratch_address_ + 12};
-        dispatcher->ExecuteTrap(thread_state_.get(), apc->kernel_routine, kernel_args,
+        dispatcher->ExecuteTrap(thread_state_.get(), kernel_routine, kernel_args,
                                 rex::CountOf(kernel_args));
       } else {
-        REXSYS_ERROR("DeliverAPCs: kernel_routine {:08X} not found",
-                     static_cast<u32>(apc->kernel_routine));
+        REXSYS_ERROR("DeliverAPCs: kernel_routine {:08X} not found", kernel_routine);
       }
     } else {
       FreeAPC(mem, apc_ptr);
