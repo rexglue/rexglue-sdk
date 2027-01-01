@@ -518,9 +518,8 @@ Result<void> HostDevice::CreateDevice(i32 adapter, bool validation) {
         SupportsTightAlignment(*device) ? 0 : D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
   }
 #endif
-  comparison_sampler_ =
-      IsD3D12() ||
-      (IsVulkan() && info.pipelineLayout.descriptorSetMaxNum >= kComparisonDescriptorSets);
+  comparison_sampler_ = IsD3D12() || (IsVulkan() && info.pipelineLayout.descriptorSetMaxNum >=
+                                                        kComparisonDescriptorSets);
   supported_sample_counts_ = 0xF;
   for (const nri::Format format :
        {nri::Format::RGBA8_UNORM, nri::Format::RGBA16_SFLOAT, nri::Format::D32_SFLOAT_S8_UINT}) {

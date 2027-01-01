@@ -103,7 +103,8 @@ class HostDevice : public NonCopyable {
   bool IsVulkan() const { return api_ == HostAPI::kVulkan; }
   bool IsD3D12() const { return api_ == HostAPI::kD3D12; }
   bool IsMetal() const { return api_ == HostAPI::kMetal; }
-  /** True when a shader gets its constants and vertex buffers as addresses in the root constants. */
+  /** True when a shader gets its constants and vertex buffers as addresses in the root constants.
+   */
   bool PassesAddresses() const { return api_ != HostAPI::kD3D12; }
   u32 GetSamplerSlotCount() const { return sampler_slot_count_; }
   bool HasGeometryShader() const { return geometry_shader_; }

@@ -629,11 +629,10 @@ Result<void> ShaderManager::OnAttachTitle() {
     }
   });
   if (!built) {
-    return Err(ErrorCategory::kRuntime,
-               std::format("the shader cache has no {} objects",
-                           api == HostAPI::kD3D12   ? "DXIL"
-                           : api == HostAPI::kMetal ? "Metal"
-                                                    : "SPIR-V"));
+    return Err(ErrorCategory::kRuntime, std::format("the shader cache has no {} objects",
+                                                    api == HostAPI::kD3D12   ? "DXIL"
+                                                    : api == HostAPI::kMetal ? "Metal"
+                                                                             : "SPIR-V"));
   }
   REX_TRY(xenos::ShaderObjects objects, api == HostAPI::kD3D12   ? cache->LoadDXIL()
                                         : api == HostAPI::kMetal ? cache->LoadMetal()

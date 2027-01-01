@@ -84,13 +84,13 @@ struct CopyConstants {
 static_assert(sizeof(CopyConstants) <= kMaxPassConstantBytes);
 
 #if REX_PLATFORM_WIN32
-#define REX_XD3D_SHADER(name)                                                        \
-  ShaderBytecode {                                                                   \
+#define REX_XD3D_SHADER(name)                                                          \
+  ShaderBytecode {                                                                     \
     shaders::dxbc::name, AsBytes(shaders::spirv::name), GetMetalShaderLibrary(), #name \
   }
 #else
-#define REX_XD3D_SHADER(name)                                       \
-  ShaderBytecode {                                                  \
+#define REX_XD3D_SHADER(name)                                         \
+  ShaderBytecode {                                                    \
     {}, AsBytes(shaders::spirv::name), GetMetalShaderLibrary(), #name \
   }
 #endif
@@ -248,7 +248,8 @@ bool DrawPass(CommandList& list, const HostDevice& host, const PassTarget& targe
     return false;
   }
   list.SetPipeline(pipeline);
-  list.SetRootConstants(0, &block, sizeof(block), host.PassesAddresses() ? kHostConstantsOffsetVulkan : 0);
+  list.SetRootConstants(0, &block, sizeof(block),
+                        host.PassesAddresses() ? kHostConstantsOffsetVulkan : 0);
   list.SetFullViewport(target.width, target.height);
   list.SetScissor(scissor);
   list.Draw({.vertexNum = 3, .instanceNum = 1, .baseVertex = {}, .baseInstance = {}});
