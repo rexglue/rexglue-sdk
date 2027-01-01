@@ -167,11 +167,12 @@ The renderer reads the memory of a texture or a buffer again when the game unloc
 
 The host has no sRGB format of one component. For an `8` texture (formats 2, 8 and 9) with the gamma sign mode on every component that the swizzle selects, the renderer keeps a second texture. It holds the linear value of each texel in 255ths, as a fetch constant slot returns it. A [fast slot](../reference/host-textures.md#views-of-fast-and-fetch-constant-slots) reads the second texture.
 
-Both textures hold the texels that the memory had when the renderer last read it. The renderer reads the memory again at these times:
+The renderer creates the second texture when it reads the memory of a texture that has the sign mode. Both textures get the texels of each read. The renderer reads the memory at these times:
 
-- When the game unlocks the texture. For a texture that the game created with a Direct3D function, the lock must not be read only.
+- When it loads a texture whose header the game built itself
+- When the game unlocks the texture. For a texture that the game created with a Direct3D function, the lock must not be read only. With several locks at the same time, one lock that is not read only is enough for each unlock that follows.
 - At a call to `TextureManager::ReloadTexture`
-- At the first draw that reads the texture through a fast slot after it got the sign mode. If the game holds only read only locks of a texture that it created with a Direct3D function, this is the first draw after the last unlock.
+- At the first draw that reads the texture through a fast slot after it got the sign mode, if it has no second texture. If the game holds only read only locks of a texture that it created with a Direct3D function, this is the first draw after the last unlock.
 
 A write of `WriteHostTexture` to a texture with a second texture goes to both textures.
 
@@ -181,7 +182,7 @@ These textures have no second texture, and a fast slot reads their stored values
 
 - A volume texture in a 2D fetch, which reads its first slice
 - A texture that the game created with a Direct3D function, before the first unlock of a lock of it that is not read only
-- A texture that the game created with a Direct3D function and holds a lock of, if it had no second texture before the lock. If one of the locks is not read only, the next unlock ends this.
+- A texture that the game created with a Direct3D function and holds a lock of, if it had no second texture before the lock. If one of the locks is not read only, the next unlock ends this. A call to `TextureManager::ReloadTexture` ends it during the lock.
 - A texture that a resolve, a draw, a clear or a full screen pass wrote, or that `WriteHostTexture` wrote while it had no second texture, until the game unlocks it. For a texture that the game created with a Direct3D function, the unlock of a read only lock does not end this.
 - A texture with a level whose memory the renderer could not read at the load, until a load that reads every level
 
