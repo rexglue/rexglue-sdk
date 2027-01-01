@@ -217,6 +217,29 @@ REX_TEST_CASE("enumerate: an overlapped enumeration of an empty enumerator fails
   });
 }
 
+REX_TEST_CASE("enumerate: a content enumerator refuses a buffer size above 32 bits",
+              "[kernel][enumerate]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kSentinel = 0x5A5A5A5A;
+    constexpr u32 kSavedGame = 1;
+    const u32 size_ptr = c.Alloc(4);
+    const u32 handle_ptr = c.Alloc(4);
+    c.Store32(size_ptr, kSentinel);
+    c.Store32(handle_ptr, kSentinel);
+    CHECK(c.XAM("XamContentCreateEnumerator", {0, 0, kSavedGame, 0, 0x01000000, size_ptr,
+                                               handle_ptr}) == rex::kernel::X_E_INVALIDARG);
+    CHECK(c.Load32(size_ptr) == 0);
+    CHECK(c.Load32(handle_ptr) == kSentinel);
+
+    c.Store32(size_ptr, kSentinel);
+    CHECK(c.XAM("XamContentCreateDeviceEnumerator", {0, 0, 0x04000000, size_ptr, handle_ptr}) ==
+          rex::kernel::X_ERROR_INVALID_PARAMETER);
+    CHECK(c.Load32(size_ptr) == kSentinel);
+    CHECK(c.Load32(handle_ptr) == kSentinel);
+  });
+}
+
 namespace {
 
 constexpr u32 kStatsSpecSize = 136;
