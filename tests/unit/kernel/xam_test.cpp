@@ -12,6 +12,8 @@
 
 #include <cstddef>
 #include <cstring>
+#include <memory>
+#include <vector>
 
 #include <rex/kernel/types/content.h>
 #include <rex/kernel/types/io.h>
@@ -231,6 +233,46 @@ REX_TEST_CASE("XAM: a profile write stores the type of the setting ID", "[kernel
     REQUIRE(ReadProfile(c, 0, 0, 0, 1, setting_ids, buffer) == 0);
     CHECK(c.Load32(first + 32) == kMottoBytes);
     CHECK(c.Load32(c.Load32(first + 36) + kMottoBytes - 4) == 0x00410000);
+  });
+}
+
+REX_TEST_CASE("XAM: a profile read writes no setting data past the space of its ID",
+              "[kernel][xam]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kContextSetting = 0x00000050;
+    constexpr u32 kBinaryBytes = 1000;
+    constexpr u32 kGuard = 0x12345678;
+    const u32 setting_ids = c.Alloc(4);
+    const u32 size_ptr = c.Alloc(4);
+    const u32 buffer = c.Alloc(0x1000);
+    const u32 first = buffer + kHeaderSize;
+    const auto read = [&](u32 setting_id, u32 size) {
+      c.Store32(setting_ids, setting_id);
+      c.Store32(size_ptr, size);
+      c.Store32(buffer + size, kGuard);
+      REQUIRE(c.XAM("XamUserReadProfileSettings",
+                    {0, 0, 0, 0, 1, setting_ids, size_ptr, buffer, 0}) == 0);
+      CHECK(c.Load32(buffer + size) == kGuard);
+    };
+
+    const u32 entry = c.Alloc(kEntrySize);
+    c.Store32(entry + 16, kContextSetting);
+    c.Store32(entry + 24, 6u << 24);
+    c.Store32(entry + 32, 0x100);
+    c.Store32(entry + 36, c.Alloc(0x100));
+    REQUIRE(c.XAM("XamUserWriteProfileSettings", {0, 0, 1, entry, 0}) == 0);
+    read(kContextSetting, kHeaderSize + kEntrySize);
+    CHECK(c.Load8(first + 24) == 0);
+    CHECK(c.Load32(first + 32) == 0x100);
+
+    rex::xam::CurrentXAM().GetUserProfile().AddSetting(
+        std::make_unique<rex::xam::UserProfile::BinarySetting>(
+            kBinarySetting, std::vector<rex::u8>(kBinaryBytes + 200, 0xAB)));
+    read(kBinarySetting, kHeaderSize + kEntrySize + kBinaryBytes);
+    CHECK(c.Load32(first + 32) == kBinaryBytes);
+    CHECK(c.Load32(first + 36) == first + kEntrySize);
+    CHECK(c.Load8(first + kEntrySize + kBinaryBytes - 1) == 0xAB);
   });
 }
 

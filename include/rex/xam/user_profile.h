@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <unordered_map>
@@ -142,7 +143,7 @@ class UserProfile {
      * Writes the setting into a guest value.
      *
      * @param data The guest value to fill.
-     * @param stream The stream that receives variable length data.
+     * @param stream The stream that receives variable length data. Data that does not fit is cut.
      */
     virtual void WriteTo(X_USER_PROFILE_SETTING_DATA* data, SettingByteStream* stream) {
       (void)stream;
@@ -189,18 +190,19 @@ class UserProfile {
     std::u16string value;
     void WriteTo(X_USER_PROFILE_SETTING_DATA* data, SettingByteStream* stream) override {
       Setting::WriteTo(data, stream);
-      if (value.empty()) {
+      const size_t room = (stream->GetSize() - stream->GetOffset()) / sizeof(u16);
+      const size_t count = std::min(value.size() + 1, room);
+      if (value.empty() || count == 0) {
         data->unicode.size = 0;
         data->unicode.ptr = 0;
       } else {
-        size_t count = value.size() + 1;
-        size_t size = 2 * count;
-        REX_ASSERT(size <= std::numeric_limits<u32>::max());
+        const size_t size = count * sizeof(u16);
         data->unicode.size = static_cast<u32>(size);
         data->unicode.ptr = stream->GetGuestAddress();
         auto buffer = reinterpret_cast<u16*>(&stream->GetData()[stream->GetOffset()]);
         stream->Advance(size);
-        memory::copy_and_swap(buffer, reinterpret_cast<const u16*>(value.data()), count);
+        memory::copy_and_swap(buffer, reinterpret_cast<const u16*>(value.data()), count - 1);
+        buffer[count - 1] = 0;
       }
     }
   };
@@ -219,12 +221,11 @@ class UserProfile {
     std::vector<u8> value;
     void WriteTo(X_USER_PROFILE_SETTING_DATA* data, SettingByteStream* stream) override {
       Setting::WriteTo(data, stream);
-      if (value.empty()) {
+      const size_t size = std::min(value.size(), stream->GetSize() - stream->GetOffset());
+      if (size == 0) {
         data->binary.size = 0;
         data->binary.ptr = 0;
       } else {
-        size_t size = value.size();
-        REX_ASSERT(size <= std::numeric_limits<u32>::max());
         data->binary.size = static_cast<u32>(size);
         data->binary.ptr = stream->GetGuestAddress();
         stream->Write(value.data(), size);
