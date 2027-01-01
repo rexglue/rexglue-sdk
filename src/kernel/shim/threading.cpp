@@ -10,9 +10,8 @@
  */
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
-#include <memory>
-#include <tuple>
 #include <utility>
 
 #include <rex/kernel/types/thread.h>
@@ -67,22 +66,20 @@ void UpdateGuestStackPointers(X_KTHREAD* kthread, X_KPCR* pcr, PPCContext* ctx, 
   ctx->r1.u64 = sp;
 }
 
-struct FiberEntryData {
-  PPCFunc* start_fn;
-  u32 guest_fiber_addr;
-  TitleRuntime* runtime;
-};
-
 thread_local u32 t_deleted_fiber = 0;
+/** The created fiber the thread runs on after ConvertFiberToThread, 0 for none. */
+thread_local u32 t_converted_fiber = 0;
 
 static void FiberEntryPoint(void* raw_arg) {
-  auto args = std::unique_ptr<FiberEntryData>(static_cast<FiberEntryData*>(raw_arg));
+  const u32 fiber_addr = static_cast<u32>(reinterpret_cast<std::uintptr_t>(raw_arg));
   auto* thread = KernelThread::GetCallingThread();
-  auto* mem = StateOf(*args->runtime).GetAddressSpace();
+  TitleRuntime& runtime = thread->GetRuntime();
+  auto* mem = StateOf(runtime).GetAddressSpace();
   PPCContext& ctx = *thread->GetThreadState()->GetContext();
   ctx.fpscr.SetCSR(ctx.fpscr.csr);
 
-  auto* fiber = mem->TranslateVirtual<X_FIBER_CONTEXT*>(args->guest_fiber_addr);
+  const auto info = runtime.GetThreadRegistry().FindFiber(fiber_addr);
+  auto* fiber = mem->TranslateVirtual<X_FIBER_CONTEXT*>(fiber_addr);
   ctx.r3.u64 = static_cast<u32>(fiber->fiber_data);
   rex::ppc::detail::GetCallingThread().detour_frame = nullptr;
   ctx.detour_frame = nullptr;
@@ -92,11 +89,13 @@ static void FiberEntryPoint(void* raw_arg) {
 #endif
 
   try {
-    args->start_fn(ctx, mem->GetVirtualMembase());
+    info->start_fn(ctx, mem->GetVirtualMembase());
   } catch (const rex::ThreadStop& stop) {
     thread->RequestStop(stop.exit_code);
   }
-  args.reset();
+  if (t_converted_fiber == fiber_addr) {
+    t_deleted_fiber = std::exchange(t_converted_fiber, 0u);
+  }
 
   if (thread->GetMainFiber()) {
     REX_PROFILE_FIBER_LEAVE();
@@ -107,7 +106,8 @@ static void FiberEntryPoint(void* raw_arg) {
 }
 
 /**
- * Converts the fiber of a thread back to a plain thread.
+ * Converts the fiber of a thread back to a plain thread. A created fiber keeps its registry entry,
+ * context block and stack, because the thread goes on running on it.
  *
  * @return 1 on success, 0 when the thread is not a fiber.
  */
@@ -122,15 +122,15 @@ u32 ResetThreadFiber(KernelThread* thread) {
     return 0;
   }
 
+  kthread->fiber_ptr = 0u;
+
   auto info = runtime.GetThreadRegistry().FindFiber(fiber_addr);
-  if (info) {
-    info->host_fiber->Destroy();
-    runtime.GetThreadRegistry().UnregisterFiber(fiber_addr);
+  if (info && !info->is_thread_fiber) {
+    t_converted_fiber = fiber_addr;
+    return 1;
   }
 
-  kthread->fiber_ptr = 0u;
-  // Cleared after Destroy so ~KernelThread does not destroy it again.
-  thread->SetMainFiber(nullptr);
+  runtime.GetThreadRegistry().UnregisterFiber(fiber_addr);
   mem->Free(fiber_addr);
 
   return 1;
@@ -138,16 +138,17 @@ u32 ResetThreadFiber(KernelThread* thread) {
 
 /**
  * Releases a fiber the calling thread is not running on: its guest stack, host fiber,
- * registry entry and context block.
+ * registry entry and context block. The stack and host fiber of a thread fiber stay with the
+ * thread.
  */
 void ReleaseFiber(TitleRuntime& runtime, kernel::GuestAddressSpace* mem, u32 fiber_addr) {
   auto info = runtime.GetThreadRegistry().FindFiber(fiber_addr);
   if (info) {
     if (!info->is_thread_fiber) {
       FreeGuestStack(*mem, info->guest_stack_bottom);
-    }
-    if (info->host_fiber) {
-      info->host_fiber->Destroy();
+      if (info->host_fiber) {
+        info->host_fiber->Destroy();
+      }
     }
     runtime.GetThreadRegistry().UnregisterFiber(fiber_addr);
   }
@@ -165,6 +166,16 @@ REX_SHIM_FN(ConvertThreadToFiber, u32, MappedVoid lpParameter) {
     // ERROR_ALREADY_FIBER
     kthread->last_error = 0x500;
     return 0;
+  }
+
+  if (t_converted_fiber) {
+    const u32 converted_addr = std::exchange(t_converted_fiber, 0u);
+    mem->TranslateVirtual<X_FIBER_CONTEXT*>(converted_addr)->fiber_data =
+        lpParameter.GetGuestAddress();
+    kthread->fiber_ptr = converted_addr;
+    REXKRNL_DEBUG("ConvertThreadToFiber: fiber={:#010x} param={:#010x}", converted_addr,
+                  lpParameter.GetGuestAddress());
+    return converted_addr;
   }
 
   u32 buf_addr = mem->Alloc(sizeof(X_FIBER_CONTEXT));
@@ -247,19 +258,19 @@ REX_SHIM_FN(CreateFiber, u32, u32 dwStackSize, u32 lpStartAddress, MappedVoid lp
 
   size_t host_stack =
       std::max(static_cast<size_t>(guest_stack_size), static_cast<size_t>(256u * 1024u));
-  auto args_owner = std::make_unique<FiberEntryData>(FiberEntryData{
-      start_fn,
-      buf_addr,
-      &runtime,
-  });
-  auto* host_fiber = rex::platform::Fiber::Create(host_stack, FiberEntryPoint, args_owner.get());
-  if (host_fiber) {
-    std::ignore = args_owner.release();
+  auto* host_fiber = rex::platform::Fiber::Create(
+      host_stack, FiberEntryPoint, reinterpret_cast<void*>(static_cast<std::uintptr_t>(buf_addr)));
+  if (!host_fiber) {
+    mem->Free(buf_addr);
+    FreeGuestStack(*mem, stack->alloc_base);
+    // ERROR_NOT_ENOUGH_MEMORY
+    kthread->last_error = 8;
+    return 0;
   }
 
   runtime.GetThreadRegistry().RegisterFiber(
       buf_addr, GuestFiber{host_fiber, kernel::GetCurrentState().fiber_count++, buf_addr,
-                           stack->alloc_base, false});
+                           stack->alloc_base, false, start_fn});
 
   REXKRNL_DEBUG("CreateFiber: fiber={:#010x} start={:#010x} stack={:#x} param={:#010x}", buf_addr,
                 lpStartAddress, guest_stack_size, lpParameter.GetGuestAddress());
@@ -272,6 +283,13 @@ REX_SHIM_FN(DeleteFiber, void, MappedVoid lpFiber) {
   auto* mem = StateOf(runtime).GetAddressSpace();
   auto [kthread, pcr, ctx, _mem] = GetGuestThreadPtrs(thread);
   u32 fiber_addr = lpFiber.GetGuestAddress();
+
+  if (fiber_addr && fiber_addr == t_converted_fiber) {
+    REXKRNL_DEBUG("DeleteFiber: self delete fiber={:#010x}", fiber_addr);
+    t_deleted_fiber = std::exchange(t_converted_fiber, 0u);
+    thread->Exit(1);
+    return;
+  }
 
   if (static_cast<u32>(kthread->fiber_ptr) == fiber_addr) {
     REXKRNL_DEBUG("DeleteFiber: self delete fiber={:#010x}", fiber_addr);
@@ -314,6 +332,11 @@ REX_SHIM_FN(SwitchToFiber, void, MappedVoid lpFiber) {
     current_fiber->lr_save = static_cast<u32>(ctx->lr);
   }
 
+  const u32 caller_sp = ctx->r1.u32;
+  const u32 caller_stack_alloc_base = kthread->stack_alloc_base;
+  const u32 caller_stack_base = kthread->stack_base;
+  const u32 caller_stack_limit = kthread->stack_limit;
+
   kthread->fiber_ptr = target_addr;
 
   auto* target_fiber = mem->TranslateVirtual<X_FIBER_CONTEXT*>(target_addr);
@@ -349,7 +372,13 @@ REX_SHIM_FN(SwitchToFiber, void, MappedVoid lpFiber) {
   ctx->fpscr.SetCSR(ctx->fpscr.csr);
   if (t_deleted_fiber) {
     ReleaseFiber(runtime, mem, std::exchange(t_deleted_fiber, 0u));
-    if (current_addr) {
+    const auto current_info = runtime.GetThreadRegistry().FindFiber(current_addr);
+    if (current_addr &&
+        (!current_info || current_info->host_fiber != rex::platform::Fiber::GetCurrent())) {
+      kthread->fiber_ptr = 0u;
+      UpdateGuestStackPointers(kthread, pcr, ctx, caller_sp, caller_stack_alloc_base,
+                               caller_stack_base, caller_stack_limit);
+    } else if (current_addr) {
       auto* current_fiber = mem->TranslateVirtual<X_FIBER_CONTEXT*>(current_addr);
       kthread->fiber_ptr = current_addr;
       ctx->RestoreNonVolatiles(current_fiber->register_save_area);

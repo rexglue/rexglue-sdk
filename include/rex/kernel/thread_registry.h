@@ -72,6 +72,7 @@ struct GuestFiber {
   u32 guest_context_addr;
   u32 guest_stack_bottom; /**< First byte of the guest stack allocation, 0 for a thread fiber. */
   bool is_thread_fiber;   /**< True for ConvertThreadToFiber, whose stack the thread owns. */
+  PPCFunc* start_fn = nullptr; /**< Function a created fiber runs, null for a thread fiber. */
 };
 
 /** Waits on host and guest objects for XAM. A wait on a guest thread throws ThreadStop when the
@@ -126,7 +127,7 @@ class IObjectWaiter {
 };
 
 /** Owns every `KernelThread`, finds them by ID or handle, and keeps the TLS slots and fibers. */
-REX_DECLARE_INTERFACE(IThreadRegistry, 5)
+REX_DECLARE_INTERFACE(IThreadRegistry, 6)
   virtual ~IThreadRegistry() = default;
 
   /**
