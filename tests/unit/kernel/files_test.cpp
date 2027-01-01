@@ -2877,6 +2877,61 @@ REX_TEST_CASE("files: a byte offset of -2 is the position and -1 on a write is t
   });
 }
 
+REX_TEST_CASE("files: a handle with only append access writes at the end of the file",
+              "[kernel][files]") {
+  KernelFixture fixture;
+  auto* file_system = StateOf(fixture.GetRuntime()).GetFileSystem();
+  REQUIRE(file_system->Mount({"\\Device\\Memory",
+                              rex::filesystem::ProviderType::kMemory,
+                              {},
+                              rex::filesystem::MountFlags::kWritable,
+                              {},
+                              {},
+                              {},
+                              {}}));
+  REQUIRE(file_system->AddSymbolicLink("memory:", "\\Device\\Memory"));
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kAppendAccess = 0x00100004;
+    const u32 bytes = FillBytes(c, 8, 0x10);
+    const u32 handle = CreateFileHandle(c, "memory:\\a.bin", kReadWriteAccess, 7, 2, 0x20);
+    CHECK(WriteAt(c, handle, bytes, 4, 0) == 0);
+
+    const u32 append = CreateFileHandle(c, "memory:\\a.bin", kAppendAccess, 7, 1, 0x20);
+    const u32 block = c.Alloc(8);
+    CHECK(c.Kernel("NtWriteFile", {append, 0, 0, 0, block, bytes + 4, 2, 0}) == 0);
+    CHECK(WriteAt(c, append, bytes + 6, 2, 0) == 0);
+
+    const u32 read = c.Alloc(8);
+    CHECK(ReadAt(c, handle, read, 8, 0) == 0);
+    CHECK(ReadBytes(c, read, 8) == ReadBytes(c, bytes, 8));
+    CHECK(c.Kernel("NtClose", {append}) == 0);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}
+
+REX_TEST_CASE("files: appends of two threads through two handles keep every write",
+              "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "a.bin", 0); });
+  MountScratch(fixture);
+  constexpr int kWrites = 200;
+  constexpr u64 kEndOfFile = ~u64{0};
+  fixture.RunOnGuestThread([](Caller& c) {
+    const auto append = [](Caller& thread) {
+      const u32 bytes = FillBytes(thread, 4, 0x10);
+      const u32 handle = CreateFileHandle(thread, "scratch:\\a.bin", kReadWriteAccess, 7, 1, 0x20);
+      for (int i = 0; i < kWrites; ++i) {
+        CHECK(WriteAt(thread, handle, bytes, 4, kEndOfFile) == 0);
+      }
+      CHECK(thread.Kernel("NtClose", {handle}) == 0);
+    };
+    const u32 first = c.Spawn(append);
+    const u32 second = c.Spawn(append);
+    rex::test::Join(c, first);
+    rex::test::Join(c, second);
+  });
+  CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "a.bin") == u64{8} * kWrites);
+}
+
 REX_TEST_CASE("files: a transfer refuses a buffer that wraps or leaves the heaps",
               "[kernel][files]") {
   KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "w.bin", 4); });
