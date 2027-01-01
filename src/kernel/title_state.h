@@ -453,6 +453,11 @@ class TitleState : public ITitleExit,
   kernel::shim::GuestHeap heap;
   std::atomic<u32> fiber_count{0}; /**< Fibers created, for unique IDs. */
   std::atomic<u32> audio_submit_logs{0};
+  /**
+   * Held by a guest virtual memory commit from its page query to the end of its zero fill, and by
+   * NtFreeVirtualMemory, NtProtectVirtualMemory and MmSetAddressProtect around their page changes.
+   */
+  rex::platform::RankedMutex virtual_commit_mutex{rex::platform::lock_rank::kObjectState};
 
   [[nodiscard]] Result<void> AttachSystems(
       gpu::IGraphicsSystemImpl* graphics, rex::ui::IUISystem* ui, ui::IUISystemImpl* ui_system_impl,

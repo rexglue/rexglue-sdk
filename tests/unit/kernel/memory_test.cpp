@@ -114,6 +114,43 @@ REX_TEST_CASE("memory: a commit zeroes only the pages that it commits", "[kernel
   });
 }
 
+REX_TEST_CASE("memory: a reserve over a used page reserves nothing and a second commit keeps data",
+              "[kernel][memory]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kSmallPageSize = 0x1000;
+    constexpr u32 kKept = 0x12345678;
+    constexpr u32 kMemFree = 0x10000;
+    const u32 base_ptr = c.Alloc(4);
+    const u32 size_ptr = c.Alloc(4);
+    const u32 info = c.Alloc(28);
+    const auto allocate = [&](u32 base, u32 size, u32 type) {
+      c.Store32(base_ptr, base);
+      c.Store32(size_ptr, size);
+      return c.Kernel("NtAllocateVirtualMemory", {base_ptr, size_ptr, type, kPageReadWrite, 0});
+    };
+    REQUIRE(allocate(0, 2 * kSmallPageSize, kMemReserve) == 0);
+    const u32 base = c.Load32(base_ptr);
+    const u32 second = base + kSmallPageSize;
+    c.Store32(size_ptr, kSmallPageSize);
+    REQUIRE(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemRelease, 0}) == 0);
+    REQUIRE(allocate(second, kSmallPageSize, kMemCommit) == 0);
+    c.Store32(second, kKept);
+
+    CHECK(allocate(base, 2 * kSmallPageSize, kMemReserve | kMemCommit) ==
+          rex::kernel::X_STATUS_NO_MEMORY);
+    REQUIRE(c.Kernel("NtQueryVirtualMemory", {base, info, 0}) == 0);
+    CHECK(c.Load32(info + kStateOffset) == kMemFree);
+
+    REQUIRE(allocate(base, kSmallPageSize, kMemReserve | kMemCommit) == 0);
+    c.Store32(base, kKept);
+    REQUIRE(allocate(base, kSmallPageSize, kMemCommit) == 0);
+    REQUIRE(allocate(second, kSmallPageSize, kMemCommit) == 0);
+    CHECK(c.Load32(base) == kKept);
+    CHECK(c.Load32(second) == kKept);
+  });
+}
+
 REX_TEST_CASE("memory: a protection change covers every page that the range touches",
               "[kernel][memory]") {
   KernelFixture fixture;
