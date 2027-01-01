@@ -58,6 +58,8 @@ class MemoryLayer final : public Layer {
 
   [[nodiscard]] bool IsWritable() const override { return true; }
 
+  [[nodiscard]] bool HasRawRoot() const override { return options_.raw_root; }
+
   /**
    * Returns the volume, named FATX. With raw_root and the bytes XTAF at raw offset 0, the unit is
    * the big endian sector count at raw offset 8 times 0x200.

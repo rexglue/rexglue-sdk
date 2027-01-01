@@ -238,6 +238,7 @@ u32 NtCreateFile_entry(MappedU32 handle_out, u32 desired_access,
   options.access = static_cast<filesystem::Access>(desired_access);
   options.require_directory = (create_options & CreateOptions::kFileDirectoryFile) != 0;
   options.require_file = (create_options & CreateOptions::kFileNonDirectoryFile) != 0;
+  options.share = static_cast<filesystem::ShareAccess>(share_access);
   auto opened = root_file ? kernel::GetCurrentState().GetFileSystem()->OpenRelative(
                                 *root_file->file, target_path, options)
                           : kernel::GetCurrentState().GetFileSystem()->Open(target_path, options);
@@ -589,8 +590,10 @@ u32 NtRemoveIoCompletion_entry(u32 handle, MappedU32 key_context, MappedU32 apc_
 
 static Result<filesystem::FileInfo> GetFileInfoRelative(filesystem::IFile& root,
                                                         std::string_view path) {
-  REX_TRY(filesystem::OpenResult opened, kernel::GetCurrentState().GetFileSystem()->OpenRelative(
-                                             root, path, filesystem::OpenOptions{}));
+  filesystem::OpenOptions options;
+  options.access = filesystem::Access::kNone;
+  REX_TRY(filesystem::OpenResult opened,
+          kernel::GetCurrentState().GetFileSystem()->OpenRelative(root, path, options));
   return opened.file->GetInfo();
 }
 
@@ -1145,7 +1148,9 @@ u32 StfsCreateDevice_entry(MappedVoid parameters, u32 length, [[maybe_unused]] M
     devices.RenewSerial(volume_path);
   }
 
-  auto opened = file_system->Open(device_path, {});
+  filesystem::OpenOptions device_options;
+  device_options.access = filesystem::Access::kNone;
+  auto opened = file_system->Open(device_path, device_options);
   if (!opened) {
     return ToXStatus(opened.error());
   }

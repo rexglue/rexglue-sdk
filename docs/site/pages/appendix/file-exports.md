@@ -22,12 +22,26 @@ The file exports use the [filesystem](../filesystem/filesystem.md) of the SDK. W
 | `X_STATUS_OBJECT_NAME_COLLISION` | The game wants to create a new file, but the file exists. | `kExists` |
 | `X_STATUS_FILE_IS_A_DIRECTORY` | The game wants to open or replace a file, but the path is a folder. | `kIsDirectory` |
 | `X_STATUS_ACCESS_DENIED` | The file cannot be created or replaced, for example because the mount is read only, or the host denies access. | `kAccessDenied` |
-| `X_STATUS_SHARING_VIOLATION` | Another program on the host has locked the file. | `kSharingViolation` |
+| `X_STATUS_SHARING_VIOLATION` | The [share access](#share-access) of an open handle or of the new handle does not allow the open, or another program on the host has locked the file. | `kSharingViolation` |
+| `0xC0000056` | The game marked the folder, or the folder that contains the file, for removal, and a handle of the folder is open. | None |
 | `X_STATUS_UNSUCCESSFUL` | Another error occurred, such as an I/O error of the host. | Any other code |
 
 Opening an existing file for writing on a read only mount does not fail. The game receives a handle that can only read.
 
 A [file system provider](../filesystem/filesystem.md#file-system-providers) can return two more codes. The game receives `kNotDirectory` as `X_STATUS_NOT_A_DIRECTORY` and `kUnsupported` as `X_STATUS_NOT_IMPLEMENTED`.
+
+### Share Access
+
+When a game opens a file, it passes a share access. The share access selects whether other handles can read, write or delete the file while the handle is open. An open fails with `X_STATUS_SHARING_VIOLATION` in these cases:
+
+- An open handle does not share an access that the new handle requests.
+- The new handle does not share an access that an open handle has.
+
+The SDK does not check the share access in these cases:
+
+- The file belongs to the game or its update, or is on another read only mount.
+- The game opens a cache partition as raw bytes.
+- The new handle cannot read, write, execute or delete the file, for example because the game only queries its attributes.
 
 ### Read, Write, Move and Delete Status Codes
 
@@ -35,20 +49,37 @@ A [file system provider](../filesystem/filesystem.md#file-system-providers) can 
 |---|---|---|
 | `NtReadFile`, `NtReadFileScatter` | `X_STATUS_END_OF_FILE` | The read starts at or after the end of the file. |
 | `NtReadFile`, `NtReadFileScatter` | `X_STATUS_ACCESS_DENIED` | The handle has no read access. |
+| `NtReadFile`, `NtReadFileScatter`, `NtWriteFile` | `X_STATUS_INVALID_PARAMETER` | The offset is negative and is not a [special offset](#special-offsets) that the call accepts. |
 | `NtWriteFile` | `X_STATUS_ACCESS_DENIED` | The handle has no write access, or the file is read only. |
 | `NtWriteFile` | `X_STATUS_DISK_FULL` | A mount in memory, such as a cache partition, has no space left. |
 | `NtReadFile`, `NtReadFileScatter`, `NtWriteFile` | `X_STATUS_ACCESS_VIOLATION` | The buffer is not in the memory of the game, or the game has no access to it. |
 | `NtSetInformationFile`, rename | `X_STATUS_OBJECT_NAME_COLLISION` | A file with the new name exists, and the game does not want to replace it. |
 | `NtSetInformationFile`, rename | `X_STATUS_OBJECT_NAME_NOT_FOUND` | The folder of the new name does not exist. |
 | `NtSetInformationFile`, rename | `X_STATUS_NOT_SAME_DEVICE` | The new name is on another mount. |
+| `NtSetInformationFile`, rename | `0xC0000056` | The game marked the folder of the new name for removal. |
 | `NtSetInformationFile`, size | `X_STATUS_NOT_IMPLEMENTED` | The size of the file is fixed, such as that of a cache partition that the game opens as raw bytes. |
 | `NtSetInformationFile`, delete | `X_STATUS_DIRECTORY_NOT_EMPTY` | The folder contains a file or a folder. |
-| `NtSetInformationFile`, delete | `X_STATUS_ACCESS_DENIED` | The mount is read only, or the path is the root of a mount. |
+| `NtSetInformationFile`, delete | `X_STATUS_ACCESS_DENIED` | The handle has no delete access, the mount is read only, or the path is the root of a mount. |
+| `NtSetInformationFile`, position | `X_STATUS_INVALID_PARAMETER` | The position is negative. |
+| `NtSetInformationFile`, I/O priority | `X_STATUS_INVALID_PARAMETER` | The priority is above 5. |
+| `NtSetInformationFile`, link, mode or mount partitions | `X_STATUS_INVALID_PARAMETER` | The console does not accept these requests. |
 | `NtDeleteFile` | `X_STATUS_DIRECTORY_NOT_EMPTY` | The folder contains a file or a folder. |
+| `NtDeleteFile` | `X_STATUS_SHARING_VIOLATION` | An open handle of the file does not [share](#share-access) delete access. |
 | `NtDeleteFile` | `X_STATUS_ACCESS_DENIED` | The file is open, the mount is read only, or the path is the root of a mount. |
 | `NtQueryDirectoryFile` | `X_STATUS_NO_SUCH_FILE` | No file matches the search pattern, or the folder is empty. |
 | `NtQueryDirectoryFile` | `X_STATUS_NO_MORE_FILES` | The listing has reached its end. |
 | `NtQueryDirectoryFile` | `X_STATUS_INVALID_PARAMETER` | The search pattern is [not valid](#path-rules). |
+
+### Special Offsets
+
+A game passes a pointer to the offset of a read or write. Without a pointer, the call uses the current position of the handle. Two negative offsets have a special meaning:
+
+| Offset | Meaning | Accepted by |
+|---|---|---|
+| -1 | The end of the file | `NtWriteFile` |
+| -2 | The current position | All three calls, on a handle for synchronous I/O |
+
+A handle with append access but no write access writes at the end of the file for every offset.
 
 ### Pending Requests
 
@@ -59,7 +90,7 @@ The SDK finishes every read and write before the call returns. As on the console
 | An [STFS device](#stfs-devices) | All requests that reach the file, including those that fail there, for example at the end of the file |
 | Any other device | Successful requests on a handle that was opened without intermediate buffering |
 
-A request with an invalid file or event handle, or on a handle without the needed access, returns its error immediately on every device.
+A request with an invalid file handle, event handle or offset, or on a handle without the required access, returns its error immediately on every device.
 
 When a call returns `X_STATUS_PENDING`, the status block contains the final status and the number of bytes. The event of the caller is set, and the callback (APC) is in the queue of the thread.
 

@@ -36,6 +36,15 @@ enum class Access : u32 {
   kReadAccess = 0x80000000,    /**< Read, implies kReadData. */
 };
 
+/** The accesses that an open lets the other open handles of its file have. NT share bits. */
+enum class ShareAccess : u8 {
+  kNone = 0,
+  kRead = 0x1,
+  kWrite = 0x2,
+  kDelete = 0x4,
+  kAll = kRead | kWrite | kDelete,
+};
+
 /** What an open does when the path exists or is absent. NT numbering. */
 enum class Disposition : u8 {
   kSupersede,   /**< Replace when present, create when absent. */
@@ -61,9 +70,13 @@ struct OpenOptions {
   Access access = Access::kReadAccess;
   bool require_directory = false;
   bool require_file = false;
+  ShareAccess share = ShareAccess::kAll;
 };
 
 }  // namespace rex::filesystem
 
 template <>
 inline constexpr bool rex::is_flags_enum<rex::filesystem::Access> = true;
+
+template <>
+inline constexpr bool rex::is_flags_enum<rex::filesystem::ShareAccess> = true;

@@ -29,6 +29,7 @@ using rex::filesystem::Disposition;
 using rex::filesystem::FileSystemError;
 using rex::filesystem::MountFlags;
 using rex::filesystem::ProviderType;
+using rex::filesystem::ShareAccess;
 using rex::filesystem::test::Fixture;
 using rex::filesystem::test::ReadText;
 using rex::filesystem::test::WriteHost;
@@ -239,4 +240,81 @@ REX_TEST_CASE_METHOD(OpenRoot, "Delete on close is refused for what cannot be re
   REQUIRE_FALSE(read_refused);
   CHECK(CodeOf(read_refused.error()) == FileSystemError::kAccessDenied);
   CHECK(read_only.file->SetDeleteOnClose(false));
+}
+
+REX_TEST_CASE_METHOD(OpenRoot,
+                     "A writer and a reader that does not share writes exclude each other",
+                     "[filesystem][open_node]") {
+  const auto refused = [&](Access access, ShareAccess share) {
+    const auto opened = GetFileSystem().Open(kPath, {.access = access, .share = share});
+    return !opened && CodeOf(opened.error()) == FileSystemError::kSharingViolation;
+  };
+  {
+    auto first = Open(kPath, {.access = Access::kReadAccess, .share = ShareAccess::kRead});
+    auto second = Open(kPath, {.access = Access::kReadAccess, .share = ShareAccess::kRead});
+    CHECK(refused(Access::kWriteAccess, ShareAccess::kAll));
+    CHECK(refused(Access::kAppendData, ShareAccess::kAll));
+    first.file.reset();
+    CHECK(refused(Access::kWriteData, ShareAccess::kAll));
+  }
+  {
+    auto writer = Open(kPath, {.access = Access::kWriteAccess});
+    CHECK(refused(Access::kReadAccess, ShareAccess::kRead));
+    CHECK_FALSE(refused(Access::kReadAccess, ShareAccess::kAll));
+  }
+  CHECK_FALSE(refused(Access::kWriteAccess, ShareAccess::kNone));
+}
+
+REX_TEST_CASE_METHOD(OpenRoot, "An open with no data access is not checked for sharing",
+                     "[filesystem][open_node]") {
+  auto holder = Open(kPath, {.access = Access::kReadAccess, .share = ShareAccess::kNone});
+  auto attributes = Open(kPath, {.access = Access::kNone, .share = ShareAccess::kNone});
+  holder.file.reset();
+  CHECK(GetFileSystem().Open(kPath, {.access = Access::kReadAccess, .share = ShareAccess::kNone}));
+}
+
+REX_TEST_CASE_METHOD(OpenRoot, "A refused overwrite keeps the content", "[filesystem][open_node]") {
+  auto reader = Open(kPath, {.access = Access::kReadAccess, .share = ShareAccess::kRead});
+  for (const Disposition disposition :
+       {Disposition::kSupersede, Disposition::kOverwrite, Disposition::kOverwriteIf}) {
+    const auto refused =
+        GetFileSystem().Open(kPath, {.disposition = disposition, .access = Access::kWriteAccess});
+    REQUIRE_FALSE(refused);
+    CHECK(CodeOf(refused.error()) == FileSystemError::kSharingViolation);
+  }
+  CHECK(ReadText(*reader.file) == "held");
+}
+
+REX_TEST_CASE_METHOD(OpenRoot, "A read only mount does not check sharing",
+                     "[filesystem][open_node]") {
+  MountTemp("\\ReadRoot", MountFlags::kNone);
+  auto holder =
+      Open("\\ReadRoot\\held.dat", {.access = Access::kReadAccess, .share = ShareAccess::kNone});
+  auto reader =
+      Open("\\ReadRoot\\held.dat", {.access = Access::kReadAccess, .share = ShareAccess::kNone});
+  auto writer =
+      Open("\\ReadRoot\\held.dat", {.access = Access::kWriteAccess, .share = ShareAccess::kNone});
+  CHECK(ReadText(*writer.file) == "held");
+}
+
+REX_TEST_CASE_METHOD(OpenRoot,
+                     "A path is not removed or renamed past a handle without delete share",
+                     "[filesystem][open_node]") {
+  constexpr Access kDelete{0x00010000};
+  {
+    auto holder = Open(
+        kPath, {.access = Access::kReadAccess, .share = ShareAccess::kRead | ShareAccess::kWrite});
+    const auto removed = GetFileSystem().Remove(kPath);
+    REQUIRE_FALSE(removed);
+    CHECK(CodeOf(removed.error()) == FileSystemError::kSharingViolation);
+    const auto moved = GetFileSystem().Rename(kPath, "\\OpenRoot\\moved.dat", false);
+    REQUIRE_FALSE(moved);
+    CHECK(CodeOf(moved.error()) == FileSystemError::kSharingViolation);
+    const auto deleting = GetFileSystem().Open(kPath, {.access = kDelete});
+    REQUIRE_FALSE(deleting);
+    CHECK(CodeOf(deleting.error()) == FileSystemError::kSharingViolation);
+  }
+  auto sharing = Open(kPath, {.access = Access::kReadAccess});
+  CHECK(GetFileSystem().Rename(kPath, "\\OpenRoot\\moved.dat", false));
+  CHECK(std::filesystem::exists(GetTemp() / "moved.dat"));
 }

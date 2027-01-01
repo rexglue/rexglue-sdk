@@ -42,6 +42,30 @@ bool HoldsOutside(const Node& node, u32 layer) {
   });
 }
 
+/** Returns the share bits of what an access reads, writes and deletes. */
+ShareAccess GetUsedAccess(Access access) {
+  constexpr Access kExecuteData{0x00000020};
+  constexpr Access kReads = Access::kReadData | Access::kReadAccess | Access::kExecuteAccess |
+                            kExecuteData | Access::kAllAccess;
+  constexpr Access kWrites =
+      Access::kWriteData | Access::kAppendData | Access::kWriteAccess | Access::kAllAccess;
+  constexpr Access kDeletes = kDeleteAccess | Access::kAllAccess;
+  ShareAccess used = ShareAccess::kNone;
+  if ((access & kReads) != Access::kNone) {
+    used |= ShareAccess::kRead;
+  }
+  if ((access & kWrites) != Access::kNone) {
+    used |= ShareAccess::kWrite;
+  }
+  if ((access & kDeletes) != Access::kNone) {
+    used |= ShareAccess::kDelete;
+  }
+  return used;
+}
+
+constexpr std::array<ShareAccess, 3> kShareBits{ShareAccess::kRead, ShareAccess::kWrite,
+                                                ShareAccess::kDelete};
+
 /** Follows a node from the layer it was opened on to the write layer after a copy. */
 class LayeredStream final : public NodeStream {
  public:
@@ -179,6 +203,49 @@ Result<void> Node::SetDeleteOnClose(bool delete_on_close) {
 bool Node::IsDeletePending() const {
   std::lock_guard lock(provider_->GetMutex());
   return delete_on_close_;
+}
+
+Result<void> Node::CheckShare(Access access, ShareAccess share) const {
+  std::lock_guard lock(provider_->GetMutex());
+  const ShareAccess used = GetUsedAccess(access);
+  if (used == ShareAccess::kNone || !provider_->ChecksShare() || IsReadOnly() ||
+      (!parent_ && provider_->HasRawRoot())) {
+    return Ok();
+  }
+  for (size_t i = 0; i < kShareBits.size(); ++i) {
+    if ((HasFlags(used, kShareBits[i]) && share_counts_.shared[i] < share_counts_.open) ||
+        (share_counts_.used[i] != 0 && !HasFlags(share, kShareBits[i]))) {
+      return Err(BuildError(
+          FileSystemError::kSharingViolation,
+          std::format("a share access on '{}' refuses the request", info_.absolute_path)));
+    }
+  }
+  return Ok();
+}
+
+void Node::AddShare(Access access, ShareAccess share) {
+  CountShare(access, share, 1);
+}
+
+void Node::RemoveShare(Access access, ShareAccess share) {
+  CountShare(access, share, ~u32{0});
+}
+
+void Node::CountShare(Access access, ShareAccess share, u32 step) {
+  std::lock_guard lock(provider_->GetMutex());
+  const ShareAccess used = GetUsedAccess(access);
+  if (used == ShareAccess::kNone) {
+    return;
+  }
+  share_counts_.open += step;
+  for (size_t i = 0; i < kShareBits.size(); ++i) {
+    if (HasFlags(used, kShareBits[i])) {
+      share_counts_.used[i] += step;
+    }
+    if (HasFlags(share, kShareBits[i])) {
+      share_counts_.shared[i] += step;
+    }
+  }
 }
 
 bool Node::HasChildren() {

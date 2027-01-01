@@ -41,6 +41,9 @@ class Layer : public NonCopyable {
   /** True when the layer creates, writes, moves and removes. */
   [[nodiscard]] virtual bool IsWritable() const { return false; }
 
+  /** True when the root of the layer holds the raw bytes of a disk partition. */
+  [[nodiscard]] virtual bool HasRawRoot() const { return false; }
+
   /** True when files may appear or vanish while mounted. */
   [[nodiscard]] virtual bool CanChange() const { return false; }
 

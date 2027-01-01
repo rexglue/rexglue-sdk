@@ -151,10 +151,12 @@ class IFileSystem : public NonCopyable {
   /**
    * Opens or creates a file or directory.
    *
-   * @param options Disposition, access and type.
+   * @param options Disposition, access, type and share access.
    * @return The file and the action, kPathNotFound when a folder of the path is missing or is a
-   *         file, kNotFound when a disposition that needs the file finds none. A write request on a
-   *         mount with no writable source gets read access.
+   *         file, kNotFound when a disposition that needs the file finds none, kSharingViolation
+   *         when the share access of an open handle or of this request refuses the other. The share
+   *         access is not checked on the game mount or a mount with no writable source. A write
+   *         request on a mount with no writable source gets read access.
    */
   [[nodiscard]] virtual Result<OpenResult> Open(std::string_view path,
                                                 const OpenOptions& options) = 0;
@@ -162,7 +164,7 @@ class IFileSystem : public NonCopyable {
   /**
    * Opens or creates a file or directory relative to an open directory.
    *
-   * @param options Disposition, access and type.
+   * @param options Disposition, access, type and share access.
    * @return The file and the action, or the error.
    */
   [[nodiscard]] virtual Result<OpenResult> OpenRelative(IFile& root, std::string_view path,
@@ -190,7 +192,8 @@ class IFileSystem : public NonCopyable {
   /**
    * Removes a file or an empty directory.
    *
-   * @return kPathNotFound, kNotFound, kDirectoryNotEmpty, or kAccessDenied for a mount root or a
+   * @return kPathNotFound, kNotFound, kDirectoryNotEmpty, kSharingViolation when an open handle
+   *         does not share delete access, or kAccessDenied for an open file, a mount root or a
    *         read only mount.
    */
   [[nodiscard]] virtual Result<void> Remove(std::string_view path) = 0;
@@ -200,8 +203,9 @@ class IFileSystem : public NonCopyable {
    *
    * @param to The new guest path, resolved through links and mounts.
    * @param replace_existing True to replace a closed file at the new path.
-   * @return kPathNotFound, kNotFound, kExists, kNotSameDevice, kInvalidPath, kAccessDenied, or the
-   *         provider error.
+   * @return kPathNotFound, kNotFound, kExists, kNotSameDevice, kInvalidPath, kAccessDenied,
+   *         kSharingViolation when an open handle does not share delete access, or the provider
+   *         error.
    */
   [[nodiscard]] virtual Result<void> Rename(std::string_view from, std::string_view to,
                                             bool replace_existing) = 0;
