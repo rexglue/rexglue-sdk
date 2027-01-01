@@ -1124,8 +1124,11 @@ void BaseHeap::StorePageEntry(u32 page_number, PageEntry entry) {
   }
   const u32 pages = page_size_ >> 12;
   const u32 first = (heap_base_ >> 12) + page_number * pages;
+  const u8 access = (entry.state & kernel::kMemoryAllocationCommit)
+                        ? static_cast<u8>(entry.current_protect)
+                        : u8{0};
   for (u32 page = first; page < first + pages; ++page) {
-    page_access_[page].store(static_cast<u8>(entry.current_protect), std::memory_order_release);
+    page_access_[page].store(access, std::memory_order_release);
   }
 }
 
@@ -1913,7 +1916,9 @@ rex::memory::PageAccess BaseHeap::QueryRangeAccess(u32 low_address, u32 high_add
   {
     std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
     for (u32 i = low_page_number; i <= high_page_number; ++i) {
-      u32 page_protect = page_table_[i].current_protect;
+      const u32 page_protect = (page_table_[i].state & kernel::kMemoryAllocationCommit)
+                                   ? page_table_[i].current_protect
+                                   : 0;
       if (!(page_protect & kernel::kMemoryProtectRead)) {
         all_readable = false;
       }
