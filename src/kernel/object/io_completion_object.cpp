@@ -26,13 +26,6 @@ IOCompletionObject::IOCompletionObject() {
   REX_ASSERT(packet_semaphore != nullptr);
 }
 
-void IOCompletionObject::Queue(const IOCompletionPacket& packet) {
-  std::unique_lock<std::mutex> lock(packet_lock);
-
-  packets.push(packet);
-  packet_semaphore->Release(1, nullptr);
-}
-
 bool IOCompletionObject::Wait(u64 wait_ticks, IOCompletionPacket* out_packet) {
   auto ms = TimeoutFromTicks(static_cast<i64>(wait_ticks));
   auto res = WaitHostObject(packet_semaphore.get(), ms);

@@ -45,6 +45,7 @@
 #include <rex/kernel/types/status.h>
 #include "kernel/argument_check.h"
 #include "kernel/object_lookup.h"
+#include "kernel/overlapped.h"
 #include "kernel/path_check.h"
 #include "kernel/stub_log.h"
 #include "kernel/title_state.h"
@@ -180,6 +181,16 @@ static bool QueueCompletionAPC(u32 apc_routine, u32 apc_context, u32 io_status_b
   }
   KernelThread::GetCallingThread()->EnqueueAPC(routine, apc_context, io_status_block, 0);
   return true;
+}
+
+/** Queues the port packet of a completed request, none when an APC routine takes the completion. */
+static void QueueCompletionPacket(FileObject& file, u32 apc_routine, u32 apc_context,
+                                  X_STATUS status, u32 num_bytes) {
+  IOCompletionPacket packet{};
+  packet.apc_context = (apc_routine & ~3u) != 0 ? 0 : apc_context;
+  packet.status = status;
+  packet.num_bytes = num_bytes;
+  NotifyIOCompletionPorts(GetCurrentRuntime().GetObjectTable(), file, packet);
 }
 
 u32 NtCreateFile_entry(MappedU32 handle_out, u32 desired_access,
@@ -338,7 +349,7 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, MappedVoid apc_routine_p
   if (XSUCCEEDED(result)) {
     u32 bytes_read = 0;
     result = file->Read(kernel::GetCurrentRuntime(), buffer.GetGuestAddress(), buffer_length,
-                        byte_offset, &bytes_read, apc_context.GetGuestAddress());
+                        byte_offset, &bytes_read, 0);
     pending = CompletesPending(*file, result);
 
     if (!IsErrorStatus(result) || pending) {
@@ -346,6 +357,9 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, MappedVoid apc_routine_p
         io_status_block->status = result;
         io_status_block->information = bytes_read;
       }
+
+      QueueCompletionPacket(*file, static_cast<u32>(apc_routine_ptr), apc_context.GetGuestAddress(),
+                            result, bytes_read);
 
       apc_queued =
           QueueCompletionAPC(static_cast<u32>(apc_routine_ptr), apc_context.GetGuestAddress(),
@@ -407,7 +421,7 @@ u32 NtReadFileScatter_entry(u32 file_handle, u32 event_handle, MappedVoid apc_ro
     result = file->ReadScatter(
         kernel::GetCurrentRuntime(), segment_array.GetGuestAddress(), length,
         byte_offset_ptr ? static_cast<u64>(*byte_offset_ptr) : kCurrentPositionOffset, &bytes_read,
-        apc_context.GetGuestAddress());
+        0);
     pending = CompletesPending(*file, result);
 
     if (!IsErrorStatus(result) || pending) {
@@ -415,6 +429,9 @@ u32 NtReadFileScatter_entry(u32 file_handle, u32 event_handle, MappedVoid apc_ro
         io_status_block->status = result;
         io_status_block->information = bytes_read;
       }
+
+      QueueCompletionPacket(*file, static_cast<u32>(apc_routine_ptr), apc_context.GetGuestAddress(),
+                            result, bytes_read);
 
       QueueCompletionAPC(static_cast<u32>(apc_routine_ptr), apc_context.GetGuestAddress(),
                          io_status_block.GetGuestAddress());
@@ -462,7 +479,7 @@ u32 NtWriteFile_entry(u32 file_handle, u32 event_handle, u32 apc_routine, Mapped
     result =
         file->Write(kernel::GetCurrentRuntime(), buffer.GetGuestAddress(), buffer_length,
                     byte_offset_ptr ? static_cast<u64>(*byte_offset_ptr) : kCurrentPositionOffset,
-                    &bytes_written, apc_context.GetGuestAddress());
+                    &bytes_written, 0);
     pending = CompletesPending(*file, result);
 
     if (!IsErrorStatus(result) || pending) {
@@ -470,6 +487,9 @@ u32 NtWriteFile_entry(u32 file_handle, u32 event_handle, u32 apc_routine, Mapped
         io_status_block->status = result;
         io_status_block->information = bytes_written;
       }
+
+      QueueCompletionPacket(*file, apc_routine, apc_context.GetGuestAddress(), result,
+                            bytes_written);
 
       QueueCompletionAPC(apc_routine, apc_context.GetGuestAddress(),
                          io_status_block.GetGuestAddress());

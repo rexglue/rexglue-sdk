@@ -36,6 +36,7 @@
 #include <rex/kernel/object/file_object.h>
 #include <rex/kernel/object/event_object.h>
 #include <rex/kernel/types/status.h>
+#include "kernel/overlapped.h"
 #include "xam/xam_bodies.h"
 
 using rex::kernel::X_STATUS;
@@ -141,16 +142,21 @@ static u32 ReadOrWriteFile(u32 hFile, MappedVoid lpBuffer, u32 length, MappedU32
   auto* overlapped = lpOverlapped ? lpOverlapped.AsArray<u32>() : nullptr;
   u64 offset = kCurrentPositionOffset;
   u32 event_handle = 0;
+  u32 port_context = 0;
   if (overlapped) {
     offset =
         (static_cast<u64>(static_cast<u32>(overlapped[3])) << 32) | static_cast<u32>(overlapped[2]);
     event_handle = overlapped[4];
+    if ((event_handle & 1) == 0) {
+      port_context = lpOverlapped.GetGuestAddress();
+    }
   }
 
   auto file = CurrentTitle().objects.Get<rex::kernel::FileObject>(hFile);
   auto event = CurrentTitle().objects.Get<rex::kernel::EventObject>(event_handle);
   u32 transferred = 0;
   X_STATUS status = kernel::X_STATUS_INVALID_HANDLE;
+  kernel::IOCompletionPacket packet{};
   if (file && (!event_handle || event)) {
     if (event) {
       event->Reset();
@@ -160,6 +166,9 @@ static u32 ReadOrWriteFile(u32 hFile, MappedVoid lpBuffer, u32 length, MappedU32
     } else {
       status = write ? file->Write(lpBuffer.GetGuestAddress(), length, offset, &transferred, 0)
                      : file->Read(lpBuffer.GetGuestAddress(), length, offset, &transferred, 0);
+      if (status != kernel::X_STATUS_INVALID_PARAMETER) {
+        packet.apc_context = port_context;
+      }
     }
   }
 
@@ -169,6 +178,11 @@ static u32 ReadOrWriteFile(u32 hFile, MappedVoid lpBuffer, u32 length, MappedU32
   if (overlapped) {
     overlapped[1] = transferred;
     overlapped[0] = status;
+    if (file) {
+      packet.status = status;
+      packet.num_bytes = transferred;
+      kernel::NotifyIOCompletionPorts(CurrentTitle().objects, *file, packet);
+    }
   }
   if (status == kernel::X_STATUS_END_OF_FILE && !overlapped) {
     return 1;
