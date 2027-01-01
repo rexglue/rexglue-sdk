@@ -2302,6 +2302,7 @@ REX_TEST_CASE("files: IoDismountVolumeByFileHandle checks the handle and leaves 
   });
 }
 
+extern "C" REX_FUNC(rexshim_FindClose);
 extern "C" REX_FUNC(rexshim_MoveFileA);
 extern "C" REX_FUNC(rexshim_RemoveDirectoryA);
 
@@ -2386,6 +2387,120 @@ REX_TEST_CASE("files: CopyFileA of a file onto itself fails and keeps the file",
   });
   CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "c.bin") == 16);
   CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "copy.bin") == 16);
+}
+
+REX_TEST_CASE("files: CreateFileA reports a failed open and a file that existed",
+              "[kernel][files][xam]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "e.bin", 4); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kGenericReadWrite = 0xC0000000;
+    constexpr u32 kWin32CreateNew = 1;
+    constexpr u32 kWin32CreateAlways = 2;
+    constexpr u32 kWin32OpenExisting = 3;
+    constexpr u32 kWin32OpenAlways = 4;
+    constexpr u32 kErrorAlreadyExists = 183;
+    const auto create = [&](std::string_view path, u32 disposition) {
+      CallingThread(c).SetLastError(kSentinelError);
+      return c.XAM("CreateFileA",
+                   {c.AllocString(path), kGenericReadWrite, 0, 0, disposition, 0, 0});
+    };
+    const auto fails = [&](std::string_view path, u32 disposition, rex::kernel::X_STATUS status) {
+      CHECK(create(path, disposition) == 0xFFFFFFFF);
+      CHECK(CallingThread(c).GetLastError() == NtToDos(status));
+    };
+    const auto opens = [&](std::string_view path, u32 disposition, u32 last_error) {
+      const u32 handle = create(path, disposition);
+      CHECK(handle != 0xFFFFFFFF);
+      CHECK(CallingThread(c).GetLastError() == last_error);
+      CHECK(c.XAM("CloseHandle", {handle}) == 1);
+    };
+
+    fails("scratch:\\absent", kWin32OpenExisting, rex::kernel::X_STATUS_OBJECT_NAME_NOT_FOUND);
+    fails("scratch:\\gone\\a.bin", kWin32OpenExisting, rex::kernel::X_STATUS_OBJECT_PATH_NOT_FOUND);
+    fails("scratch:\\e.bin", kWin32CreateNew, rex::kernel::X_STATUS_OBJECT_NAME_COLLISION);
+    opens("scratch:\\e.bin", kWin32OpenAlways, kErrorAlreadyExists);
+    opens("scratch:\\e.bin", kWin32CreateAlways, kErrorAlreadyExists);
+    opens("scratch:\\open.bin", kWin32OpenAlways, 0);
+    opens("scratch:\\create.bin", kWin32CreateAlways, 0);
+    opens("scratch:\\new.bin", kWin32CreateNew, 0);
+  });
+}
+
+REX_TEST_CASE("files: FindFirstFileA, FindNextFileA and FindClose set the last error",
+              "[kernel][files][xam]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "s.bin", 4); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 data = c.Alloc(0x140);
+    const auto first = [&](std::string_view path) {
+      CallingThread(c).SetLastError(kSentinelError);
+      return c.XAM("FindFirstFileA", {c.AllocString(path), data});
+    };
+    CHECK(first("scratch:\\absent\\*") == 0xFFFFFFFF);
+    CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_OBJECT_NAME_NOT_FOUND));
+    CHECK(first("scratch:\\*.none") == 0xFFFFFFFF);
+    CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_NO_SUCH_FILE));
+
+    const u32 search = first("scratch:\\*.bin");
+    REQUIRE(search != 0xFFFFFFFF);
+    CallingThread(c).SetLastError(kSentinelError);
+    CHECK(c.XAM("FindNextFileA", {search, data}) == 0);
+    CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_NO_MORE_FILES));
+
+    const auto find_close = Caller::Resolve(rexshim_FindClose);
+    CHECK(find_close(c, {search}) == 1);
+    for (const u32 closed : {search, 0u}) {
+      CallingThread(c).SetLastError(kSentinelError);
+      CHECK(find_close(c, {closed}) == 0);
+      CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_INVALID_HANDLE));
+    }
+
+    CallingThread(c).SetLastError(kSentinelError);
+    CHECK(c.XAM("FindNextFileA", {rex::kernel::kHandleBase + 0x00FFFFFC, data}) == 0);
+    CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_INVALID_HANDLE));
+  });
+}
+
+REX_TEST_CASE("files: the XAM handle, size and position calls set the last error",
+              "[kernel][files][xam]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "h.bin", 8); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle = CreateFileHandle(c, "scratch:\\h.bin", kReadWriteAccess, 7, 1, 0x20);
+    const u32 read_only = CreateFileHandle(c, "scratch:\\h.bin", 0x80100000, 7, 1, 0x20);
+    const u32 bad = rex::kernel::kHandleBase + 0x00FFFFFC;
+    const u32 out = c.Alloc(8);
+    const u32 absent = c.AllocString("scratch:\\absent");
+    const auto check = [&](const char* name, std::initializer_list<u64> args, u32 result,
+                           u32 last_error) {
+      INFO(name);
+      CallingThread(c).SetLastError(kSentinelError);
+      CHECK(c.XAM(name, args) == result);
+      CHECK(CallingThread(c).GetLastError() == last_error);
+    };
+    const u32 invalid_handle = NtToDos(rex::kernel::X_STATUS_INVALID_HANDLE);
+    const u32 invalid_parameter = NtToDos(rex::kernel::X_STATUS_INVALID_PARAMETER);
+    const u32 not_found = NtToDos(rex::kernel::X_STATUS_OBJECT_NAME_NOT_FOUND);
+
+    check("SetFilePointer", {handle, 0, 0, 2}, 8, 0);
+    check("SetFilePointer", {handle, 0, 0, 3}, 0xFFFFFFFF, invalid_parameter);
+    check("SetFilePointer", {bad, 0, 0, 0}, 0xFFFFFFFF, invalid_handle);
+    check("SetFilePointerEx", {handle, 0, out, 3}, 0, invalid_parameter);
+    check("SetFilePointerEx", {bad, 0, out, 0}, 0, invalid_handle);
+    check("GetFileSize", {handle, 0}, 8, 0);
+    check("GetFileSize", {bad, 0}, 0xFFFFFFFF, invalid_handle);
+    check("GetFileSizeEx", {bad, out}, 0, invalid_handle);
+    check("SetEndOfFile", {bad}, 0, invalid_handle);
+    check("SetEndOfFile", {read_only}, 0, NtToDos(rex::kernel::X_STATUS_ACCESS_DENIED));
+    check("CloseHandle", {bad}, 0, invalid_handle);
+    check("CloseHandle", {0}, 0, invalid_handle);
+    check("GetFileAttributesA", {absent}, 0xFFFFFFFF, not_found);
+    check("GetDiskFreeSpaceExA", {absent, 0, out, 0}, 0, not_found);
+    CHECK(c.Kernel("NtClose", {read_only}) == 0);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+  CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "h.bin") == 8);
 }
 
 REX_TEST_CASE("files: the position follows a transfer at a given offset", "[kernel][files]") {

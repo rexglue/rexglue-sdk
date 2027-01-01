@@ -44,10 +44,14 @@ void SetLastErrorFrom(const rex::Error& error) {
 }  // namespace
 
 REX_SHIM_FN(FindClose, u32, u32 hFindFile) {
-  if (hFindFile == kXInvalidHandleValue || hFindFile == 0)
+  if (hFindFile == kXInvalidHandleValue || hFindFile == 0) {
+    KernelThread::GetCallingThread()->SetLastError(
+        xboxkrnl::RtlNtStatusToDosError(X_STATUS_INVALID_HANDLE));
     return 0;
-  if (!kernel::GetCurrentRuntime().GetObjectTable().Close(hFindFile)) {
+  }
+  if (auto closed = kernel::GetCurrentRuntime().GetObjectTable().Close(hFindFile); !closed) {
     REXKRNL_WARN("rexshim_FindClose: unknown handle {:#x}", hFindFile);
+    SetLastErrorFrom(closed.error());
     return 0;
   }
   return 1;
