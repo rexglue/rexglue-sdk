@@ -660,6 +660,10 @@ struct TextureManager::Impl {
   void ShareTitleContent(u32 address) const;
   void CancelSurfaceDestroy(u32 address) const;
   void CopyPendingResolvesFrom(HostTexture& source);
+  // True for 2D targets with equal sizes, formats and samples whose views have the same values.
+  static bool CanExchangeImages(const HostTexture& first, const HostTexture& second);
+  // Gives each target the host texture of the other, with its content.
+  void ExchangeImages(HostTexture& first, HostTexture& second) const;
   // The caller removed the surface from the registry and from the pool.
   void DestroyReleasedSurface(HostTexture& surface);
   void Unlock(HostTexture& texture, u32 base_address, u32 mips);
@@ -702,6 +706,9 @@ struct TextureManager::Impl {
   void PrepareForSampling(HostTexture& texture);
   // With replaces_content, the caller overwrites every pixel of the target.
   void PrepareForRendering(HostTexture& target, bool replaces_content = false);
+  // True when the target can take the image of a surface at its EDRAM base. The source takes the
+  // picture back when it is used again, as a surface of the title does after each SetRenderTarget.
+  bool MovesContent(const HostTexture& source, const HostTexture& target) const;
   // Copies the picture that a surface starts with. False when nothing is copied.
   bool CopyStartContent(HostTexture& target) const;
   // Before the first resolve, draw or host write after a load of the title memory.
