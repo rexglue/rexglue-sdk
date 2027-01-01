@@ -1472,3 +1472,63 @@ REX_TEST_CASE("A set of an auto-reset event whose waiter is stopping leaves the 
 #endif
 
 }  // namespace handoff_tests
+
+REX_TEST_CASE("timers: sets from 2 threads leave no expiry after the timer closed",
+              "[kernel][timers]") {
+  static std::atomic<u32> g_expiries;
+  g_expiries = 0;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kSets = 500;
+    const u32 routine = StateOf(c.GetRuntime())
+                            .GetFunctionDispatcher()
+                            ->AllocateThunk(
+                                +[](PPCContext& ctx, u8*) {
+                                  ++g_expiries;
+                                  ctx.r3.u64 = 0;
+                                },
+                                0);
+    const u32 handle_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtCreateTimer", {handle_ptr, 0, 0}) == 0);
+    const u32 handle = c.Load32(handle_ptr);
+    auto refused = std::make_shared<std::atomic<u32>>(0);
+    const auto set_many = [handle, routine, refused](Caller& t) {
+      const u32 due = t.AllocQuad(-10000);
+      for (u32 i = 0; i < kSets; ++i) {
+        if (t.Kernel("NtSetTimerEx", {handle, due, routine, 1, 0, 0, 1, 0}) != 0) {
+          ++*refused;
+        }
+      }
+    };
+    const auto run_apcs = [](Caller& t) {
+      const u32 interval = t.AllocQuad(-10000);
+      const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+      while (std::chrono::steady_clock::now() < until) {
+        t.Kernel("KeDelayExecutionThread", {1, 1, interval});
+      }
+    };
+
+    auto other_set = std::make_shared<std::atomic<bool>>(false);
+    auto stop = std::make_shared<std::atomic<bool>>(false);
+    const u32 other = c.Spawn([set_many, other_set, stop](Caller& t) {
+      set_many(t);
+      other_set->store(true);
+      const u32 interval = t.AllocQuad(-10000);
+      while (!stop->load()) {
+        t.Kernel("KeDelayExecutionThread", {1, 1, interval});
+      }
+    });
+    set_many(c);
+    CHECK(WaitUntil([&] { return other_set->load(); }));
+    CHECK(*refused == 0);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+
+    run_apcs(c);
+    const u32 expiries = g_expiries;
+    run_apcs(c);
+    CHECK(g_expiries == expiries);
+
+    stop->store(true);
+    rex::test::Join(c, other);
+  });
+}

@@ -25,6 +25,7 @@
 #include <rex/filesystem/mount.h>
 #include <rex/ppc/recompiled_code.h>
 #include <rex/filesystem/file_system.h>
+#include <rex/kernel/heap.h>
 #include <rex/kernel/types/content.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/types/io.h>
@@ -2279,4 +2280,18 @@ REX_TEST_CASE("files: MoveFileA and RemoveDirectoryA set the last error when the
     CHECK(thread->GetLastError() != 0);
   });
   CHECK(std::filesystem::exists(fixture.GetRoot() / "scratch" / "n.bin"));
+}
+
+REX_TEST_CASE("files: IoDeleteDevice frees what IoCreateDevice allocated", "[kernel][files]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    auto* heap = StateOf(c.GetRuntime()).GetAddressSpace()->LookupHeapByType(false, 4096);
+    const u32 device_ptr = c.Alloc(4);
+    const u32 unreserved = heap->GetUnreservedPageCount();
+    for (u32 i = 0; i < 100; ++i) {
+      REQUIRE(c.Kernel("IoCreateDevice", {0, 0, 0, 0, 0, device_ptr}) == 0);
+      c.Kernel("IoDeleteDevice", {c.Load32(device_ptr)});
+    }
+    CHECK(heap->GetUnreservedPageCount() == unreserved);
+  });
 }

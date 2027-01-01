@@ -30,6 +30,7 @@
 #include <rex/kernel/heap.h>
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/kernel/object/object.h>
+#include <rex/kernel/object/object_table.h>
 #include <rex/kernel/types/status.h>
 
 #include "kernel_fixture.h"
@@ -880,5 +881,91 @@ REX_TEST_CASE("XamTaskSchedule returns a task handle that XamTaskCloseHandle clo
 
     release->set_value();
     CHECK(done.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+  });
+}
+
+REX_TEST_CASE("threads: the current thread pseudo handle works after the creation handle closed",
+              "[kernel][threads]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    auto release = std::make_shared<std::promise<void>>();
+    auto gate = release->get_future().share();
+    auto finished = std::make_shared<std::promise<void>>();
+    auto done = finished->get_future();
+    const u32 handle = c.Spawn([gate, finished](Caller& t) {
+      gate.wait();
+      const u32 copy_ptr = t.Alloc(4);
+      const u32 object_ptr = t.Alloc(4);
+      CHECK(t.Kernel("NtDuplicateObject", {0xFFFFFFFE, copy_ptr, 0}) == 0);
+      CHECK(t.Kernel("ObReferenceObjectByHandle", {0xFFFFFFFE, 0, object_ptr}) == 0);
+      CHECK(t.Load32(object_ptr) == KThread(t));
+      t.Kernel("ObDereferenceObject", {t.Load32(object_ptr)});
+      CHECK(t.Kernel("NtResumeThread", {0xFFFFFFFE, t.Alloc(4)}) == 0);
+      CHECK(t.Kernel("NtClose", {t.Load32(copy_ptr)}) == 0);
+      finished->set_value();
+    });
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+    release->set_value();
+    CHECK(done.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+  });
+}
+
+REX_TEST_CASE("threads: closing the current thread pseudo handle leaves the creation handle open",
+              "[kernel][threads]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle = c.Spawn([](Caller& t) { CHECK(t.Kernel("NtClose", {0xFFFFFFFE}) == 0); });
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, c.AllocQuad(-50000000)}) == 0);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}
+
+REX_TEST_CASE("threads: an APC for an ended thread is rejected and takes no pool memory",
+              "[kernel][threads][apc]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    auto* memory = StateOf(c.GetRuntime()).GetAddressSpace();
+    const u32 routine = StateOf(c.GetRuntime())
+                            .GetFunctionDispatcher()
+                            ->AllocateThunk(+[](PPCContext& ctx, u8*) { ctx.r3.u64 = 0; }, 0);
+    const u32 handle = c.Spawn([](Caller&) {});
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, c.AllocQuad(-50000000)}) == 0);
+    const u32 object_ptr = c.Alloc(4);
+    CHECK(c.Kernel("ObReferenceObjectByHandle", {handle, 0, object_ptr}) == 0);
+    const u32 apc = c.Alloc(rex::kernel::XAPC::kSize);
+    c.Kernel("KeInitializeApc", {apc, c.Load32(object_ptr), routine, 0, routine, 1, 0});
+    CHECK(c.Kernel("KeInsertQueueApc", {apc, 0, 0, 0}) == 0);
+
+    c.Kernel("NtQueueApcThread", {handle, routine, 0, 0, 0});
+    const u32 used = memory->GetTitlePages();
+    for (u32 i = 0; i < 2000; ++i) {
+      c.Kernel("NtQueueApcThread", {handle, routine, 0, 0, 0});
+    }
+    CHECK(memory->GetTitlePages() == used);
+
+    c.Kernel("ObDereferenceObject", {c.Load32(object_ptr)});
+    c.Kernel("NtClose", {handle});
+  });
+}
+
+REX_TEST_CASE("threads: ObDereferenceObject frees a thread ExCreateThread returned as an object",
+              "[kernel][threads]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 object_ptr = c.Alloc(4);
+    const u32 id_ptr = c.Alloc(4);
+    CHECKED_ELSE(c.Kernel("ExCreateThread", {object_ptr, 0x10000, id_ptr, 0, Caller::start_thunk,
+                                             Caller::RegisterBody([](Caller&) {}), 0x80}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 object = c.Load32(object_ptr);
+    REQUIRE(object != 0);
+    CHECK(c.Kernel("KeWaitForSingleObject", {object, 0, 0, 0, c.AllocQuad(-50000000)}) == 0);
+    auto& table = c.GetRuntime().GetObjectTable();
+    CHECK(table.GetByAddress(object));
+    c.Kernel("ObDereferenceObject", {object});
+    CHECK_FALSE(table.GetByAddress(object));
+    CHECK_FALSE(c.GetRuntime().GetThreadRegistry().Find(c.Load32(id_ptr)));
   });
 }
