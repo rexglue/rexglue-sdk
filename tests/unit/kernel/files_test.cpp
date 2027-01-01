@@ -796,7 +796,13 @@ REX_TEST_CASE("files: XamContentCreate fails when the content header cannot be w
                               "rexsave";
     REQUIRE_FALSE(std::filesystem::exists(package_path));
 
-    CHECK(c.XAM("XamContentCreateInternal", {root, data, 1, 0, 0, 0, 0, 0}) != 0);
+    const u32 disposition = c.Alloc(4);
+    const u32 license = c.Alloc(4);
+    c.Store32(disposition, 0xCDCDCDCD);
+    c.Store32(license, 0xCDCDCDCD);
+    CHECK(c.XAM("XamContentCreateInternal", {root, data, 1, disposition, license, 0, 0, 0}) != 0);
+    CHECK(c.Load32(disposition) == 0);
+    CHECK(c.Load32(license) == 0);
     CHECK_FALSE(c.GetRuntime().GetContentManager().IsContentOpen(*host));
     CHECK_FALSE(std::filesystem::exists(package_path));
   });
@@ -834,9 +840,12 @@ REX_TEST_CASE("files: an overlapped XamContentCreate mounts the root name passed
 
     const u32 disposition = c.Alloc(4);
     c.Store32(disposition, 0xCDCDCDCD);
-    CHECK(c.XAM("XamContentCreateInternal", {root, data, 1, disposition, 0, 0, 0, overlapped}) ==
-          rex::kernel::X_ERROR_IO_PENDING);
-    CHECK(c.Load32(disposition) == 0xCDCDCDCD);
+    const u32 license = c.Alloc(4);
+    c.Store32(license, 0xCDCDCDCD);
+    CHECK(c.XAM("XamContentCreateInternal", {root, data, 1, disposition, license, 0, 0,
+                                             overlapped}) == rex::kernel::X_ERROR_IO_PENDING);
+    CHECK(c.Load32(disposition) == 0);
+    CHECK(c.Load32(license) == 0);
     std::memcpy(memory->TranslateVirtual<char*>(root), "gone", 4);
     overwritten.set_value();
 
@@ -848,7 +857,8 @@ REX_TEST_CASE("files: an overlapped XamContentCreate mounts the root name passed
     }
     REQUIRE(c.LoadAcquire32(overlapped + offsetof(XOVERLAPPED, result)) ==
             rex::kernel::X_ERROR_SUCCESS);
-    CHECK(c.Load32(disposition) == 0xCDCDCDCD);
+    CHECK(c.Load32(disposition) == 1);
+    CHECK(c.Load32(license) == 0);
 
     const u32 png = c.Alloc(15617);
     CHECK(c.XAM("XamContentSetThumbnail", {0, data, png, 15617, 0}) ==
