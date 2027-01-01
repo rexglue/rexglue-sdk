@@ -462,3 +462,59 @@ REX_TEST_CASE("XAM: XLIVEBASE XUserMuteListQuery clears pfOnMuteList and out_res
     CHECK(c.Load32(req + 12) == 0x12345678u);
   });
 }
+
+REX_TEST_CASE("XAM: a profile read refuses more than 16 XUIDs and reports the needed size",
+              "[kernel][xam]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 xuids = c.Alloc(17 * 8);
+    const u32 setting_ids = c.Alloc(4);
+    c.Store32(setting_ids, kKnownSetting);
+    const u32 buffer = c.Alloc(0x400);
+    const u32 size_ptr = c.Alloc(4);
+    const auto read = [&](u32 xuid_count, u32 size) {
+      c.Store32(size_ptr, size);
+      return c.XAM("XamUserReadProfileSettings",
+                   {0, 0, xuid_count, xuids, 1, setting_ids, size_ptr, buffer, 0});
+    };
+    CHECK(read(17, 0x400) == rex::kernel::X_ERROR_INVALID_PARAMETER);
+    CHECK(read(0x06666667, 0x400) == rex::kernel::X_ERROR_INVALID_PARAMETER);
+    CHECK(read(2, 16) == rex::kernel::X_ERROR_INSUFFICIENT_BUFFER);
+    CHECK(c.Load32(size_ptr) == kHeaderSize + 2 * kEntrySize);
+    CHECK(read(16, 0x400) == rex::kernel::X_ERROR_SUCCESS);
+  });
+}
+
+REX_TEST_CASE("XAM: an achievement enumerator starts at its offset", "[kernel][xam]") {
+  KernelFixture fixture;
+  for (u32 id = 1; id <= 3; ++id) {
+    rex::Achievement achievement;
+    achievement.id = id;
+    REQUIRE(
+        fixture.GetRuntime().GetAchievementManager().RegisterAchievement(achievement).has_value());
+  }
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 size_ptr = c.Alloc(4);
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 items_ptr = c.Alloc(4);
+    const auto create = [&](u32 offset, u32 count) {
+      return c.XAM("XamUserCreateAchievementEnumerator",
+                   {0, 0, 0, 0, offset, count, size_ptr, handle_ptr});
+    };
+    CHECK(create(0, 0x10000000) == rex::kernel::X_ERROR_INVALID_PARAMETER);
+
+    REQUIRE(create(2, 3) == rex::kernel::X_ERROR_SUCCESS);
+    const u32 buffer = c.Alloc(c.Load32(size_ptr));
+    const auto enumerate = [&] {
+      return c.XAM("XamEnumerate",
+                   {c.Load32(handle_ptr), 0, buffer, c.Load32(size_ptr), items_ptr, 0});
+    };
+    CHECK(enumerate() == rex::kernel::X_ERROR_SUCCESS);
+    CHECK(c.Load32(items_ptr) == 1);
+    CHECK(c.Load32(buffer) == 3);
+    CHECK(enumerate() == rex::kernel::X_ERROR_NO_MORE_FILES);
+
+    REQUIRE(create(5, 3) == rex::kernel::X_ERROR_SUCCESS);
+    CHECK(enumerate() == rex::kernel::X_ERROR_NO_MORE_FILES);
+  });
+}

@@ -11,6 +11,7 @@
 
 #include "xam/xam_state.h"
 #include <cstring>
+#include <limits>
 
 #include "xam/xam_ui.h"
 #include <rex/logging/log_category.h>
@@ -152,6 +153,11 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
   const bool by_xuid = xuid_count && xuids;
   const u32 xuid_entries = by_xuid ? xuid_count : 1;
 
+  constexpr u32 kMaxXuids = 16;
+  if (xuid_count > kMaxXuids) {
+    return kernel::X_ERROR_INVALID_PARAMETER;
+  }
+
   if (setting_count < 1 || setting_count > 32) {
     return kernel::X_ERROR_INVALID_PARAMETER;
   }
@@ -186,9 +192,7 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
 
   u32 required_size = required_header_size + required_data_size;
   if (!buffer || buffer_size < required_size) {
-    if (!buffer_size) {
-      *buffer_size_ptr = required_size;
-    }
+    *buffer_size_ptr = required_size;
     return kernel::X_ERROR_INSUFFICIENT_BUFFER;
   }
 
@@ -474,13 +478,15 @@ class AchievementItemList {
     u32 flags;
   };
 
-  AchievementItemList(size_t items_per_enumerate, u32 flags)
-      : items_per_enumerate_(items_per_enumerate), flags_(flags) {}
+  AchievementItemList(size_t items_per_enumerate, u32 flags, size_t first_item)
+      : items_per_enumerate_(items_per_enumerate), flags_(flags), current_item_(first_item) {}
 
   void Append(AchievementDetails item) { items_.push_back(std::move(item)); }
 
   u32 Write(u32 buffer_ptr, u8* buffer_data, u32* written_count) {
-    size_t count = std::min(items_.size() - current_item_, items_per_enumerate_);
+    size_t count = current_item_ < items_.size()
+                       ? std::min(items_.size() - current_item_, items_per_enumerate_)
+                       : 0;
     if (!count) {
       return kernel::X_ERROR_NO_MORE_FILES;
     }
@@ -540,9 +546,9 @@ class AchievementItemList {
 };
 
 u32 XamUserCreateAchievementEnumerator_entry([[maybe_unused]] u32 title_id, u32 user_index,
-                                             [[maybe_unused]] u32 xuid, u32 flags,
-                                             [[maybe_unused]] u32 offset, u32 count,
-                                             MappedU32 buffer_size_ptr, MappedU32 handle_ptr) {
+                                             [[maybe_unused]] u32 xuid, u32 flags, u32 offset,
+                                             u32 count, MappedU32 buffer_size_ptr,
+                                             MappedU32 handle_ptr) {
   if (!count || !buffer_size_ptr || !handle_ptr) {
     return kernel::X_ERROR_INVALID_PARAMETER;
   }
@@ -556,11 +562,13 @@ u32 XamUserCreateAchievementEnumerator_entry([[maybe_unused]] u32 title_id, u32 
     entry_size += X_ACHIEVEMENT_DETAILS::kStringBufferSize;
   }
 
-  if (buffer_size_ptr) {
-    *buffer_size_ptr = static_cast<u32>(entry_size) * count;
+  const u64 buffer_size = static_cast<u64>(entry_size) * count;
+  if (buffer_size > std::numeric_limits<u32>::max()) {
+    return kernel::X_ERROR_INVALID_PARAMETER;
   }
+  *buffer_size_ptr = static_cast<u32>(buffer_size);
 
-  AchievementItemList items(count, flags);
+  AchievementItemList items(count, flags, offset);
 
   // ACHIEVED and ACHIEVED_ONLINE, the flags a title tests for an earned achievement.
   constexpr u32 kAchievedFlags = 0x00030000;
