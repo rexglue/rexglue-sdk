@@ -178,7 +178,8 @@ REX_XAM_SHIM_FN(SetFilePointer, u32, u32 hFile, u32 lDistanceToMove, MappedU32 l
 
   i64 distance = static_cast<i32>(lDistanceToMove);
   if (lpDistanceToMoveHigh) {
-    distance |= static_cast<i64>(static_cast<i32>(static_cast<u32>(*lpDistanceToMoveHigh))) << 32;
+    distance = static_cast<i64>((static_cast<u64>(static_cast<u32>(*lpDistanceToMoveHigh)) << 32) |
+                                lDistanceToMove);
   }
 
   if (dwMoveMethod > kFileEnd)
@@ -365,26 +366,23 @@ REX_XAM_SHIM_FN(GetFileAttributesExA, u32, [[maybe_unused]] u32 fInfoLevelId,
   return 1;
 }
 
-REX_XAM_SHIM_FN(SetFilePointerEx, u32, u32 hFile, u32 dist_high, u32 dist_low,
-                MappedVoid lpNewFilePointer, u32 dwMoveMethod) {
+REX_XAM_SHIM_FN(SetFilePointerEx, u32, u32 hFile, u64 distance, MappedU64 lpNewFilePointer,
+                u32 dwMoveMethod) {
   auto file = CurrentTitle().objects.Get<rex::kernel::IOpenedFile>(hFile);
   if (!file)
     return 0;
 
-  i64 distance = static_cast<i64>((static_cast<u64>(dist_high) << 32) | dist_low);
-
   if (dwMoveMethod > kFileEnd)
     return 0;
-  const u64 new_pos = file->Seek(distance, static_cast<rex::kernel::SeekOrigin>(dwMoveMethod));
+  const u64 new_pos =
+      file->Seek(static_cast<i64>(distance), static_cast<rex::kernel::SeekOrigin>(dwMoveMethod));
   if (new_pos == ~u64{0}) {
     CurrentTitle().threads.GetCallingThread()->SetLastError(kErrorNegativeSeek);
     return 0;
   }
 
   if (lpNewFilePointer) {
-    auto* out = lpNewFilePointer.AsArray<u32>();
-    out[0] = static_cast<u32>(new_pos & 0xFFFFFFFF);
-    out[1] = static_cast<u32>(new_pos >> 32);
+    *lpNewFilePointer = new_pos;
   }
   return 1;
 }
@@ -477,9 +475,8 @@ REX_XAM_SHIM_FN(CopyFileA, u32, MappedString lpExistingFileName, MappedString lp
   return ok ? 1u : 0u;
 }
 
-u32 GetDiskFreeSpaceExA_entry(MappedString lpDirectoryName, MappedVoid lpFreeBytesAvailableToCaller,
-                              MappedVoid lpTotalNumberOfBytes,
-                              MappedVoid lpTotalNumberOfFreeBytes) {
+u32 GetDiskFreeSpaceExA_entry(MappedString lpDirectoryName, MappedU64 lpFreeBytesAvailableToCaller,
+                              MappedU64 lpTotalNumberOfBytes, MappedU64 lpTotalNumberOfFreeBytes) {
   const char* path = static_cast<const char*>(lpDirectoryName);
   auto* fs = (&CurrentTitle().file_system);
   auto volume = fs->GetVolume(path);
@@ -494,19 +491,13 @@ u32 GetDiskFreeSpaceExA_entry(MappedString lpDirectoryName, MappedVoid lpFreeByt
   u64 free_bytes = static_cast<u64>(volume->available_allocation_units) * bytes_per_allocation_unit;
 
   if (lpFreeBytesAvailableToCaller) {
-    auto* out = lpFreeBytesAvailableToCaller.AsArray<u32>();
-    out[0] = static_cast<u32>(free_bytes & 0xFFFFFFFF);
-    out[1] = static_cast<u32>(free_bytes >> 32);
+    *lpFreeBytesAvailableToCaller = free_bytes;
   }
   if (lpTotalNumberOfBytes) {
-    auto* out = lpTotalNumberOfBytes.AsArray<u32>();
-    out[0] = static_cast<u32>(total_bytes & 0xFFFFFFFF);
-    out[1] = static_cast<u32>(total_bytes >> 32);
+    *lpTotalNumberOfBytes = total_bytes;
   }
   if (lpTotalNumberOfFreeBytes) {
-    auto* out = lpTotalNumberOfFreeBytes.AsArray<u32>();
-    out[0] = static_cast<u32>(free_bytes & 0xFFFFFFFF);
-    out[1] = static_cast<u32>(free_bytes >> 32);
+    *lpTotalNumberOfFreeBytes = free_bytes;
   }
 
   REXXAM_TRACE("rexshim_GetDiskFreeSpaceExA: '{}' total={}MB free={}MB", path, total_bytes >> 20,

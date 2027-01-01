@@ -2377,3 +2377,36 @@ REX_TEST_CASE("files: a transfer refuses a buffer that wraps or leaves the heaps
   });
   CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "w.bin") == 4);
 }
+
+REX_TEST_CASE("files: 64 bit file values cross the XAM calls whole", "[kernel][files][xam]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "q.bin", 8); });
+  MountScratch(fixture);
+  auto* file_system = StateOf(fixture.GetRuntime()).GetFileSystem();
+  fixture.RunOnGuestThread([&](Caller& c) {
+    const u32 handle = CreateFileHandle(c, "scratch:\\q.bin", kReadWriteAccess, 7, 1, 0x20);
+    const u32 out = c.Alloc(8);
+    const auto load64 = [&](u32 address) {
+      return (static_cast<u64>(c.Load32(address)) << 32) | c.Load32(address + 4);
+    };
+    CHECK(c.XAM("SetFilePointerEx", {handle, 0x100000002ull, out, 0}) == 1);
+    CHECK(load64(out) == 0x100000002ull);
+    CHECK(c.XAM("SetFilePointerEx", {handle, static_cast<u64>(-3), out, 1}) == 1);
+    CHECK(load64(out) == 0xFFFFFFFFull);
+    CallingThread(c).SetLastError(kSentinelError);
+    CHECK(c.XAM("SetFilePointerEx", {handle, static_cast<u64>(-1), 0, 0}) == 0);
+    CHECK(CallingThread(c).GetLastError() == 131);
+
+    const u32 high = c.Alloc(4);
+    CHECK(c.XAM("SetFilePointer", {handle, 0x80000000u, high, 0}) == 0x80000000u);
+    CHECK(c.Load32(high) == 0);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+
+    const auto volume = file_system->GetVolume("scratch:");
+    REQUIRE(volume);
+    const u64 total = static_cast<u64>(volume->total_allocation_units) *
+                      volume->sectors_per_allocation_unit * volume->bytes_per_sector;
+    const u32 total_ptr = c.Alloc(8);
+    REQUIRE(c.XAM("GetDiskFreeSpaceExA", {c.AllocString("scratch:"), 0, total_ptr, 0}) == 1);
+    CHECK(load64(total_ptr) == total);
+  });
+}
