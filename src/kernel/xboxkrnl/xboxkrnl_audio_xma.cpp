@@ -13,7 +13,6 @@
 #include <cstring>
 
 #include <rex/memory/mapped_ptr.h>
-#include <rex/kernel/object/kernel_thread.h>
 #include <rex/assert.h>
 #include <rex/logging/log_category.h>
 #include "kernel/categories.h"
@@ -289,16 +288,10 @@ u32 XMADisableContext_entry(MappedVoid context_ptr, u32 wait) {
 }
 
 u32 XMABlockWhileInUse_entry(MappedVoid context_ptr) {
-  do {
-    XMA_CONTEXT_DATA context(context_ptr);
-    if (!context.input_buffer_0_valid && !context.input_buffer_1_valid) {
-      break;
-    }
-    if (!context.work_buffer_ptr) {
-      break;
-    }
-    rex::kernel::KernelThread::SleepFor(std::chrono::milliseconds(1));
-  } while (true);
+  auto* xma_decoder = GetXMADecoder(kernel::GetCurrentRuntime());
+  if (xma_decoder) {
+    xma_decoder->BlockOnContext(context_ptr.GetGuestAddress(), false);
+  }
   return 0;
 }
 

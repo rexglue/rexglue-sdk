@@ -723,3 +723,36 @@ REX_TEST_CASE("XMAContext::Work continues in the second input buffer after the f
   CHECK(after.current_buffer == 1);
   CHECK(after.output_buffer_write_offset == 2);
 }
+
+REX_TEST_CASE("XMABlockWhileInUse returns for a context that is disabled, reset or released",
+              "[kernel][xma]") {
+  rex::test::KernelFixture fixture;
+  auto& state = StateOf(fixture.GetRuntime());
+  REQUIRE(state.AttachSystems(nullptr, nullptr, nullptr, nullptr, nullptr, rex::VideoMode{}));
+  auto* memory = state.GetAddressSpace();
+
+  fixture.RunOnGuestThread([&](rex::test::Caller& c) {
+    const rex::u32 ctx_out = c.Alloc(4);
+    REQUIRE(c.Kernel("XMACreateContext", {ctx_out}) == rex::kernel::X_STATUS_SUCCESS);
+    const rex::u32 context = c.Load32(ctx_out);
+    const rex::u32 init = c.Alloc(56);
+    c.Store32(init + 0, AllocPhysicalZero(memory, 2048 * 4));
+    c.Store32(init + 4, 4);
+    c.Store32(init + 20, AllocPhysicalZero(memory, 2048));
+    c.Store32(init + 24, 8);
+    c.Store32(init + 32, 1);
+    c.Store32(init + 36, 1);
+    c.Store32(init + 40, 3);
+    REQUIRE(c.Kernel("XMAInitializeContext", {context, init}) == 0);
+
+    c.Kernel("XMADisableContext", {context, 1});
+    c.Kernel("XMABlockWhileInUse", {context});
+    c.Kernel("XMAEnableContext", {context});
+    c.Kernel("XMABlockWhileInUse", {context});
+    REQUIRE(c.Kernel("XMAInitializeContext", {context, init}) == 0);
+    c.Kernel("XMABlockWhileInUse", {context});
+    c.Kernel("XMAReleaseContext", {context});
+    c.Kernel("XMABlockWhileInUse", {context});
+    SUCCEED();
+  });
+}
