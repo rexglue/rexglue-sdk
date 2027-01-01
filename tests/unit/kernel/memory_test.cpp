@@ -105,6 +105,36 @@ REX_TEST_CASE("memory: a commit zeroes only the pages that it commits", "[kernel
   });
 }
 
+REX_TEST_CASE("memory: a protection change covers every page that the range touches",
+              "[kernel][memory]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kSmallPageSize = 0x1000;
+    constexpr u32 kProtectOffset = 20;
+    const u32 base_ptr = c.Alloc(4);
+    const u32 size_ptr = c.Alloc(4);
+    const u32 old_ptr = c.Alloc(4);
+    const u32 info = c.Alloc(28);
+    c.Store32(base_ptr, 0);
+    c.Store32(size_ptr, 2 * kSmallPageSize);
+    REQUIRE(c.Kernel("NtAllocateVirtualMemory",
+                     {base_ptr, size_ptr, kMemCommit | kMemReserve, kPageReadWrite, 0}) == 0);
+    const u32 base = c.Load32(base_ptr);
+    for (const u32 size : {2u, static_cast<u32>(-2)}) {
+      c.Store32(base_ptr, base + kSmallPageSize - 1);
+      c.Store32(size_ptr, size);
+      REQUIRE(c.Kernel("NtProtectVirtualMemory", {base_ptr, size_ptr, kPageReadOnly, old_ptr, 0}) ==
+              0);
+      CHECK(c.Load32(base_ptr) == base);
+      CHECK(c.Load32(size_ptr) == 2 * kSmallPageSize);
+      REQUIRE(c.Kernel("NtQueryVirtualMemory", {base + kSmallPageSize, info, 0}) == 0);
+      CHECK(c.Load32(info + kProtectOffset) == kPageReadOnly);
+      REQUIRE(c.Kernel("NtProtectVirtualMemory",
+                       {base_ptr, size_ptr, kPageReadWrite, old_ptr, 0}) == 0);
+    }
+  });
+}
+
 REX_TEST_CASE("memory: a query rounds the address down and gives reserved pages no protection",
               "[kernel][memory]") {
   KernelFixture fixture;
