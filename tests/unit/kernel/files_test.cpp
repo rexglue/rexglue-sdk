@@ -2359,3 +2359,21 @@ REX_TEST_CASE("files: the position follows a transfer at a given offset", "[kern
     CHECK(c.Kernel("NtClose", {async}) == 0);
   });
 }
+
+REX_TEST_CASE("files: a transfer refuses a buffer that wraps or leaves the heaps",
+              "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "w.bin", 4); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 block = c.Alloc(8);
+    const u32 handle = CreateFileHandle(c, "scratch:\\w.bin", kReadWriteAccess, 7, 1, 0x20);
+    for (const u32 buffer : {0xFFFFFFF0u, 0x7EFFFFF0u}) {
+      for (const char* transfer : {"NtReadFile", "NtWriteFile"}) {
+        CHECK(c.Kernel(transfer, {handle, 0, 0, 0, block, buffer, 0x40, c.AllocQuad(0)}) ==
+              rex::kernel::X_STATUS_ACCESS_VIOLATION);
+      }
+    }
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+  CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "w.bin") == 4);
+}

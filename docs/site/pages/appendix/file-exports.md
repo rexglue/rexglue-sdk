@@ -37,6 +37,7 @@ A [file system provider](../filesystem/filesystem.md#file-system-providers) can 
 | `NtReadFile`, `NtReadFileScatter` | `X_STATUS_ACCESS_DENIED` | The handle has no read access. |
 | `NtWriteFile` | `X_STATUS_ACCESS_DENIED` | The handle has no write access, or the file is read only. |
 | `NtWriteFile` | `X_STATUS_DISK_FULL` | A mount in memory, such as a cache partition, has no space left. |
+| `NtReadFile`, `NtReadFileScatter`, `NtWriteFile` | `X_STATUS_ACCESS_VIOLATION` | The buffer is not in the memory of the game, or the game has no access to it. |
 | `NtSetInformationFile`, rename | `X_STATUS_OBJECT_NAME_COLLISION` | A file with the new name exists, and the game does not want to replace it. |
 | `NtSetInformationFile`, rename | `X_STATUS_OBJECT_NAME_NOT_FOUND` | The folder of the new name does not exist. |
 | `NtSetInformationFile`, rename | `X_STATUS_NOT_SAME_DEVICE` | The new name is on another mount. |
