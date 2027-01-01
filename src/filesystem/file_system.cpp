@@ -243,6 +243,10 @@ Result<OpenResult> FileSystem::OpenFrom(Node* root, std::string_view requested,
   }
 
   auto replace = [&](OpenAction replaced) -> Result<OpenAction> {
+    if (node->IsDirectory()) {
+      return Err<OpenAction>(
+          BuildError(FileSystemError::kIsDirectory, std::format("'{}' is a directory", path)));
+    }
     if (!node->Truncate()) {
       if (!node->Delete()) {
         return Err<OpenAction>(

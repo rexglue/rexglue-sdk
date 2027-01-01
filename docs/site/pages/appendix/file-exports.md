@@ -20,7 +20,7 @@ The file exports use the [filesystem](../filesystem/filesystem.md) of the SDK. W
 | `X_STATUS_OBJECT_NAME_NOT_FOUND` | The file does not exist, but its folder does. | `kNotFound` |
 | `X_STATUS_OBJECT_PATH_NOT_FOUND` | A folder in the path does not exist, or the path has no mount. | `kPathNotFound`, `kNoMount` |
 | `X_STATUS_OBJECT_NAME_COLLISION` | The game wants to create a new file, but the file exists. | `kExists` |
-| `X_STATUS_FILE_IS_A_DIRECTORY` | The game wants to open a file, but the path is a folder. | `kIsDirectory` |
+| `X_STATUS_FILE_IS_A_DIRECTORY` | The game wants to open or replace a file, but the path is a folder. | `kIsDirectory` |
 | `X_STATUS_ACCESS_DENIED` | The file cannot be created or replaced, for example because the mount is read only, or the host denies access. | `kAccessDenied` |
 | `X_STATUS_SHARING_VIOLATION` | Another program on the host has locked the file. | `kSharingViolation` |
 | `X_STATUS_UNSUCCESSFUL` | Another error occurred, such as an I/O error of the host. | Any other code |
