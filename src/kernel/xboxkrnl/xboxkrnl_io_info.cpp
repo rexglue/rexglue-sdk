@@ -236,7 +236,12 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
     }
     case XFilePositionInformation: {
       auto info = info_ptr.As<X_FILE_POSITION_INFORMATION*>();
-      file->SetPosition(info->current_byte_offset);
+      const u64 position = info->current_byte_offset;
+      if (static_cast<i64>(position) < 0) {
+        result = X_STATUS_INVALID_PARAMETER;
+        break;
+      }
+      file->SetPosition(position);
       out_length = sizeof(*info);
       break;
     }
