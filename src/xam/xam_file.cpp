@@ -53,6 +53,8 @@ constexpr u32 kFlagBackupSemantics = 0x02000000;
 constexpr u32 kFlagDeleteOnClose = 0x04000000;
 constexpr u32 kFlagOverlapped = 0x40000000;
 
+constexpr u32 kDeleteAccess = 0x00010000;
+
 constexpr u32 kFileEnd = 2;
 
 constexpr u32 kErrorNegativeSeek = 131;
@@ -112,6 +114,9 @@ REX_XAM_SHIM_FN(CreateFileA, u32, MappedString lpFileName, u32 dwDesiredAccess,
   filesystem::OpenOptions options;
   options.disposition = disposition;
   options.access = static_cast<filesystem::Access>(dwDesiredAccess);
+  if ((dwFlagsAndAttributes & kFlagDeleteOnClose) != 0) {
+    options.access |= static_cast<filesystem::Access>(kDeleteAccess);
+  }
   options.require_file = (dwFlagsAndAttributes & kFlagBackupSemantics) == 0;
   auto opened = CurrentTitle().file_system.Open(path, options);
   if (!opened) {
