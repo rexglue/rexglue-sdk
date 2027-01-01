@@ -187,3 +187,17 @@ REX_TEST_CASE("The completion routine runs on a thread whose creation handle is 
     CHECK(g_routine_calls == 1);
   });
 }
+
+REX_TEST_CASE("XamGetOverlappedResult reports a pending block as incomplete without a wait",
+              "[kernel]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 1}) == 0);
+    const u32 overlapped = c.Alloc(sizeof(XOVERLAPPED));
+    c.Store32(overlapped + offsetof(XOVERLAPPED, result), rex::kernel::X_ERROR_IO_PENDING);
+    c.Store32(overlapped + offsetof(XOVERLAPPED, event), c.Load32(handle_ptr));
+    CHECK(c.XAM("XamGetOverlappedResult", {overlapped, 0, 0}) ==
+          rex::kernel::X_ERROR_IO_INCOMPLETE);
+  });
+}

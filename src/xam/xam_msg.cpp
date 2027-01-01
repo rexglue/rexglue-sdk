@@ -104,14 +104,14 @@ u32 XMsgCompleteIORequest_entry(GuestPtrT<kernel::XOVERLAPPED> overlapped_ptr, u
 }
 
 u32 XamGetOverlappedResult_entry(GuestPtrT<kernel::XOVERLAPPED> overlapped_ptr,
-                                 MappedU32 length_ptr, [[maybe_unused]] u32 unknown) {
+                                 MappedU32 length_ptr, u32 wait) {
   kernel::XOVERLAPPED* overlapped = overlapped_ptr.GetHostPtr();
   auto read_result = [overlapped] {
     return CurrentTitle().overlapped_dispatcher.ReadCompletion(
         [&] { return kernel::XOverlappedGetResult(overlapped); });
   };
   u32 result = read_result();
-  if (result == kernel::X_ERROR_IO_PENDING && !overlapped->event) {
+  if (result == kernel::X_ERROR_IO_PENDING && (!wait || !overlapped->event)) {
     result = kernel::X_ERROR_IO_INCOMPLETE;
   } else if (result == kernel::X_ERROR_IO_PENDING) {
     result = CurrentTitle().threads.GetObjectWaiter().WaitGuestObject(overlapped->event, 3, 1, 0,
