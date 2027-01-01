@@ -97,7 +97,8 @@ struct HostTextureBase : NonCopyable {
   // The texels after the gamma curve, for a format without an sRGB view. Null for none.
   NRIPtr<nri::Texture> linear_copy;
   nri::AccessLayoutStage linear_copy_state = kStateUndefined;
-  // The write_serial that the copy has the texels of, or kNoWriteSerial.
+  // The write_serial at the last upload of every texel of the title, or kNoWriteSerial. The copy
+  // has the texels of that upload.
   u64 linear_copy_serial = 0;
   bool linear_copy_refused = false;  // until the next load of the title memory
   nri::AccessLayoutStage state = kStateUndefined;

@@ -2063,8 +2063,13 @@ void TextureManager::Impl::EnsureLinearCopy(HostTexture& texture, u32 title_form
     refuse("it is the first slice of a volume");
     return;
   }
-  if (texture.surface || texture.info.sample_count > 1 || HasHostContent(texture) ||
-      texture.scale_x != 1.0f || texture.scale_y != 1.0f) {
+  // An unlock replaces every texel of a texture of a Direct3D function.
+  const bool host_written =
+      texture.from_title_header
+          ? HasHostContent(texture)
+          : texture.resolve_source != nullptr || texture.linear_copy_serial != texture.write_serial;
+  if (texture.surface || texture.info.sample_count > 1 || host_written || texture.scale_x != 1.0f ||
+      texture.scale_y != 1.0f) {
     refuse("it holds a resolve, a draw or a host write");
     return;
   }

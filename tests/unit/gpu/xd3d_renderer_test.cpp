@@ -9557,11 +9557,36 @@ REX_TEST_CASE(
   }
   SECTION("a texture that the renderer created and wrote before the first fetch") {
     const rex::u32 texture = CreateFilledTexture(device, kByteFormat | kGammaFormatSigns, 191);
+    const auto count_pixels = [&] {
+      device.GetStateManager().SetTexture(0, texture, 0);
+      return CountTargetPixels(device);
+    };
     clear(texture);
-    device.GetStateManager().SetTexture(0, texture, 0);
-    CHECK(CountTargetPixels(device) == kTargetPixels);
-    // The texture has no linear copy.
+    CHECK(count_pixels() == kTargetPixels);
     FillLockedTexture(device, texture, 191);
+    CHECK(count_pixels() == 0);
+    FillLockedTexture(device, texture, 192);
+    CHECK(count_pixels() == kTargetPixels);
+  }
+  SECTION("a texture that the renderer created and wrote before the first lock") {
+    constexpr rex::u32 kTextureType = 3;
+    const rex::u32 texture = textures.CreateTexture(
+        kWidth, kHeight, 1, 1, 0, kByteFormat | kGammaFormatSigns, 0, kTextureType);
+    REQUIRE(texture != 0);
+    clear(texture);
+    FillLockedTexture(device, texture, 191);
+    device.GetStateManager().SetTexture(0, texture, 0);
+    CHECK(CountTargetPixels(device) == 0);
+  }
+  SECTION("a lock without a write keeps the values that the renderer wrote") {
+    const rex::u32 texture = CreateFilledTexture(device, kByteFormat | kGammaFormatSigns, 191);
+    clear(texture);
+    constexpr rex::u32 kReadOnly = 0x10;
+    kernel_xd3d::LockedRect rect{};
+    textures.LockRect(texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect),
+                      {}, kReadOnly);
+    REQUIRE(rect.bits != 0);
+    device.UnlockDeviceResource(texture, 0, 0);
     device.GetStateManager().SetTexture(0, texture, 0);
     CHECK(CountTargetPixels(device) == kTargetPixels);
   }
