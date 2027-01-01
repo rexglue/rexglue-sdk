@@ -241,7 +241,7 @@ struct OverlappedResult {
 };
 
 /** Completes overlapped operations. */
-REX_DECLARE_INTERFACE(IOverlappedDispatcher, 1)
+REX_DECLARE_INTERFACE(IOverlappedDispatcher, 2)
   virtual ~IOverlappedDispatcher() = default;
 
   /**
@@ -293,6 +293,20 @@ REX_DECLARE_INTERFACE(IOverlappedDispatcher, 1)
   virtual void CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<OverlappedResult()> work,
                                 rex::MoveOnlyFunction<void()> pre = {},
                                 rex::MoveOnlyFunction<void()> post = {}) = 0;
+
+  /**
+   * Like CompleteDeferred, for the system UI, which can wait for the user. The work runs on a
+   * second kernel thread, one call at a time in call order, and the deferred completions do not
+   * wait for it.
+   *
+   * @param overlapped The guest address of the XOVERLAPPED.
+   * @param work The work, returning the result, extended error and length to write.
+   * @param pre Runs before the work, may be empty.
+   * @param post Runs after the completion, may be empty.
+   */
+  virtual void CompletePrompt(u32 overlapped, rex::MoveOnlyFunction<OverlappedResult()> work,
+                              rex::MoveOnlyFunction<void()> pre = {},
+                              rex::MoveOnlyFunction<void()> post = {}) = 0;
 };
 
 /** Queues DPCs and runs them one at a time. */

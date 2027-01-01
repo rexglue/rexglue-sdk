@@ -295,3 +295,38 @@ REX_TEST_CASE("a canceled xam message box returns the cancel id", "[ui][xam]") {
   CHECK(status == 0);
   CHECK(picked == 0xFFFFFFFF);
 }
+
+REX_TEST_CASE("an open xam message box holds back the device selector and no deferred completion",
+              "[ui][xam]") {
+  static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
+  rex::test_ui::FakeUIProvider provider;
+  rex::test::KernelFixture fixture({}, {&provider}, {}, "rexui-fake");
+  AttachUI(fixture);
+  rex::u32 prompt = 0;
+  rex::u32 selector = 0;
+  rex::u32 deferred = 0;
+  fixture.RunOnGuestThread([&](rex::test::Caller& caller) {
+    prompt = caller.Alloc(sizeof(XOVERLAPPED));
+    deferred = caller.Alloc(sizeof(XOVERLAPPED));
+    const rex::u32 buttons = caller.Alloc(4);
+    caller.Store32(buttons, PutWide(caller, fixture.GetRuntime(), u"OK"));
+    CHECK(caller.XAM("XamShowMessageBoxUI", {0, 0, PutWide(caller, fixture.GetRuntime(), u"Body"),
+                                             1, buttons, 0, 0, caller.Alloc(4), prompt}) ==
+          kIOPending);
+  });
+  WaitForDialog(fixture);
+  fixture.RunOnGuestThread([&](rex::test::Caller& caller) {
+    selector = caller.Alloc(sizeof(XOVERLAPPED));
+    CHECK(caller.XAM("XamShowDeviceSelectorUI", {0, 1, 0, 0, caller.Alloc(4), selector}) ==
+          kIOPending);
+    StateOf(fixture.GetRuntime()).GetOverlappedDispatcher().CompleteDeferred(deferred, [] {
+      return OverlappedResult{.result = X_ERROR_SUCCESS};
+    });
+  });
+  CHECK(WaitOverlapped(fixture.GetRuntime(), deferred) == X_ERROR_SUCCESS);
+  for (const rex::u32 pending : {prompt, selector}) {
+    CHECK(XOverlappedGetResult(StateOf(fixture.GetRuntime())
+                                   .GetAddressSpace()
+                                   ->TranslateVirtual<XOVERLAPPED*>(pending)) == kIOPending);
+  }
+}
