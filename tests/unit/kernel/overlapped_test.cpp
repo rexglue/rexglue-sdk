@@ -14,9 +14,12 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <future>
+#include <memory>
 #include <thread>
 
 #include <rex/kernel/title_runtime.h>
+#include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/types/io.h>
 
@@ -147,5 +150,40 @@ REX_TEST_CASE("XamGetOverlappedResult sees the event set once the result is comp
     Join(c, completer);
     CHECK(wrong == 0);
     CHECK(unset == 0);
+  });
+}
+
+REX_TEST_CASE("The completion routine runs on a thread whose creation handle is closed",
+              "[kernel]") {
+  static std::atomic<u32> g_routine_calls;
+  g_routine_calls = 0;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 routine = StateOf(c.GetRuntime())
+                            .GetFunctionDispatcher()
+                            ->AllocateThunk(
+                                +[](PPCContext& ctx, u8*) {
+                                  ++g_routine_calls;
+                                  ctx.r3.u64 = 0;
+                                },
+                                0);
+    auto release = std::make_shared<std::promise<void>>();
+    auto gate = release->get_future().share();
+    auto finished = std::make_shared<std::promise<void>>();
+    auto done = finished->get_future();
+    const u32 handle = c.Spawn([gate, finished, routine](Caller& t) {
+      gate.wait();
+      const u32 overlapped = t.Alloc(sizeof(XOVERLAPPED));
+      t.Store32(overlapped + offsetof(XOVERLAPPED, completion_routine), routine);
+      StateOf(t.GetRuntime())
+          .GetOverlappedDispatcher()
+          .Complete(overlapped, {.result = rex::kernel::X_ERROR_SUCCESS});
+      t.Kernel("KeDelayExecutionThread", {1, 1, t.AllocQuad(-10000)});
+      finished->set_value();
+    });
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+    release->set_value();
+    CHECK(done.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    CHECK(g_routine_calls == 1);
   });
 }

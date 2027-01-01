@@ -17,6 +17,7 @@
 #include <rex/kernel/function_dispatcher.h>
 #include <rex/kernel/thread_registry.h>
 #include <rex/kernel/heap.h>
+#include <rex/kernel/object/kernel_thread.h>
 #include <rex/ppc/hook.h>
 #include <rex/ppc/stack.h>
 
@@ -256,4 +257,149 @@ REX_TEST_CASE("Teardown frees a fiber context in a physical heap without breakin
   }
   rex::platform::SetLockOrderHandler(previous);
   CHECK(g_violations == 0);
+}
+
+namespace {
+
+u32 g_own_fiber = 0;
+bool g_fiber_went_on = false;
+u32 g_converted_again = 0;
+
+/** Returns a new fiber of the calling thread that runs a function. */
+u32 CreateFiberFor(Caller& c, PPCFunc* body) {
+  PPCContext& ctx = c.GetContext();
+  const u32 thunk = StateOf(c.GetRuntime()).GetFunctionDispatcher()->AllocateThunk(body, 0);
+  REQUIRE(thunk != 0);
+  ctx.r3.u64 = 0;
+  ctx.r4.u64 = thunk;
+  ctx.r5.u64 = 0;
+  rexshim_CreateFiber(ctx, c.GetBase());
+  return ctx.r3.u32;
+}
+
+void DeleteThreadFiberBody(PPCContext& ctx, u8* base) {
+  ctx.r3.u64 = g_main_fiber;
+  rexshim_DeleteFiber(ctx, base);
+  g_fiber_went_on = true;
+  ctx.r3.u64 = g_own_fiber;
+  rexshim_DeleteFiber(ctx, base);
+}
+
+void ConvertedBody(PPCContext& ctx, u8* base) {
+  Caller c(ctx, base, rex::kernel::GetCurrentRuntime());
+  rexshim_ConvertFiberToThread(ctx, base);
+  g_fiber_went_on = ctx.r3.u32 == 1 && c.Alloc(4) != 0;
+  ctx.r3.u64 = 0;
+  rexshim_ConvertThreadToFiber(ctx, base);
+  g_converted_again = ctx.r3.u32;
+  ctx.r3.u64 = g_main_fiber;
+  rexshim_SwitchToFiber(ctx, base);
+  rexshim_ConvertFiberToThread(ctx, base);
+  c.Kernel("ExTerminateThread", {0});
+}
+
+void SwitchBackBody(PPCContext& ctx, u8* base) {
+  ctx.r3.u64 = g_main_fiber;
+  rexshim_SwitchToFiber(ctx, base);
+}
+
+}  // namespace
+
+REX_TEST_CASE("fibers: a thread ends after a created fiber deleted the thread fiber",
+              "[kernel][fibers]") {
+  g_fiber_went_on = false;
+  KernelFixture fixture;
+  bool returned = false;
+  fixture.RunUntilGuestThreadEnds([&returned](Caller& c) {
+    PPCContext& ctx = c.GetContext();
+    ctx.r3.u64 = 0;
+    rexshim_ConvertThreadToFiber(ctx, c.GetBase());
+    g_main_fiber = ctx.r3.u32;
+    g_own_fiber = CreateFiberFor(c, &DeleteThreadFiberBody);
+    REQUIRE(g_own_fiber != 0);
+    ctx.r3.u64 = g_own_fiber;
+    rexshim_SwitchToFiber(ctx, c.GetBase());
+    returned = true;
+  });
+  CHECK(g_fiber_went_on);
+  CHECK_FALSE(returned);
+  auto& registry = fixture.GetRuntime().GetThreadRegistry();
+  CHECK_FALSE(registry.FindFiber(g_main_fiber));
+  CHECK_FALSE(registry.FindFiber(g_own_fiber));
+}
+
+REX_TEST_CASE("fibers: ConvertFiberToThread on a created fiber keeps the thread running on it",
+              "[kernel][fibers]") {
+  g_fiber_went_on = false;
+  g_converted_again = 0;
+  KernelFixture fixture;
+  fixture.RunUntilGuestThreadEnds([](Caller& c) {
+    PPCContext& ctx = c.GetContext();
+    ctx.r3.u64 = 0;
+    rexshim_ConvertThreadToFiber(ctx, c.GetBase());
+    g_main_fiber = ctx.r3.u32;
+    g_own_fiber = CreateFiberFor(c, &ConvertedBody);
+    REQUIRE(g_own_fiber != 0);
+    ctx.r3.u64 = g_own_fiber;
+    rexshim_SwitchToFiber(ctx, c.GetBase());
+    ctx.r3.u64 = g_own_fiber;
+    rexshim_SwitchToFiber(ctx, c.GetBase());
+  });
+  CHECK(g_fiber_went_on);
+  CHECK(g_converted_again == g_own_fiber);
+  CHECK_FALSE(fixture.GetRuntime().GetThreadRegistry().FindFiber(g_own_fiber));
+}
+
+REX_TEST_CASE("fibers: fibers created, deleted and converted again keep the heap use equal",
+              "[kernel][fibers]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    PPCContext& ctx = c.GetContext();
+    auto* memory = StateOf(c.GetRuntime()).GetAddressSpace();
+    auto* heap = memory->LookupHeapByType(false, 4096);
+    auto& registry = c.GetRuntime().GetThreadRegistry();
+    auto* thread = rex::kernel::KernelThread::GetCallingThread();
+    ctx.r3.u64 = 0;
+    rexshim_ConvertThreadToFiber(ctx, c.GetBase());
+    const auto* const host_fiber = thread->GetMainFiber();
+    rexshim_ConvertFiberToThread(ctx, c.GetBase());
+    CHECK(thread->GetMainFiber() == host_fiber);
+    ctx.r3.u64 = 0;
+    rexshim_ConvertThreadToFiber(ctx, c.GetBase());
+    g_main_fiber = ctx.r3.u32;
+    REQUIRE(g_main_fiber != 0);
+    CHECKED_ELSE(registry.FindFiber(g_main_fiber)) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    CHECK(registry.FindFiber(g_main_fiber)->host_fiber == host_fiber);
+
+    const u32 body =
+        StateOf(c.GetRuntime()).GetFunctionDispatcher()->AllocateThunk(&SwitchBackBody, 0);
+    const auto create = [&] {
+      ctx.r3.u64 = 0;
+      ctx.r4.u64 = body;
+      ctx.r5.u64 = 0;
+      rexshim_CreateFiber(ctx, c.GetBase());
+      return ctx.r3.u32;
+    };
+    const u32 first = create();
+    REQUIRE(first != 0);
+    ctx.r3.u64 = first;
+    rexshim_SwitchToFiber(ctx, c.GetBase());
+    ctx.r3.u64 = first;
+    rexshim_DeleteFiber(ctx, c.GetBase());
+
+    const u32 title_pages = memory->GetTitlePages();
+    const u32 unreserved = heap->GetUnreservedPageCount();
+    for (u32 i = 0; i < 100; ++i) {
+      const u32 fiber = create();
+      REQUIRE(fiber != 0);
+      ctx.r3.u64 = fiber;
+      rexshim_DeleteFiber(ctx, c.GetBase());
+    }
+    CHECK(memory->GetTitlePages() == title_pages);
+    CHECK(heap->GetUnreservedPageCount() == unreserved);
+    rexshim_ConvertFiberToThread(ctx, c.GetBase());
+  });
 }
