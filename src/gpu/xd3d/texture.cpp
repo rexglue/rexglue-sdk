@@ -30,6 +30,7 @@
 
 #include <xxhash.h>
 
+#include <rex/assert.h>
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
 #include <rex/logging/log_category.h>
@@ -433,6 +434,21 @@ void ExchangeRedAndBlue(std::span<u8> row, const nri::FormatProps& props) {
 
 enum class TexelSource : u8 { kTitle, kProject, kConverted };
 
+constexpr nri::Format kLinearCopyFormat = nri::Format::R16_UNORM;
+
+// The linear value of each 8 bit code with the gamma sign mode.
+const std::array<u16, 256>& GetGammaToLinear() {
+  static const std::array<u16, 256> kTable = [] {
+    std::array<u16, 256> values{};
+    for (u32 code = 0; code < values.size(); ++code) {
+      values[code] =
+          static_cast<u16>(std::lround(rex::xenos::PWLGammaByteToRoundTripLinear(code) * 65535.0f));
+    }
+    return values;
+  }();
+  return kTable;
+}
+
 // Converts rows of texels to the format of a host texture.
 class TexelRowConverter {
  public:
@@ -505,8 +521,14 @@ bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& textur
   const u32 rows = (height + props->blockHeight - 1) / props->blockHeight;
   const u32 staged_row = rex::AlignUp(columns * props->stride, kUploadRowAlignment);
   const u32 staged_slice = rex::AlignUp(staged_row * rows, kUploadPlacementAlignment);
+  const bool has_linear_copy = texture.linear_copy != nullptr;
+  const u32 linear_row = rex::AlignUp(columns * static_cast<u32>(sizeof(u16)), kUploadRowAlignment);
+  const u32 linear_slice = rex::AlignUp(linear_row * rows, kUploadPlacementAlignment);
+  const UploadAllocation linear =
+      has_linear_copy ? frames.Allocate(linear_slice * slices, kUploadPlacementAlignment)
+                      : UploadAllocation{};
   const UploadAllocation upload = frames.Allocate(staged_slice * slices, kUploadPlacementAlignment);
-  if (upload.memory == nullptr) {
+  if (upload.memory == nullptr || (has_linear_copy && linear.memory == nullptr)) {
     REXGPU_WARN_FIRST(8, "No upload memory for a texture of {} by {}", width, height);
     return false;
   }
@@ -517,19 +539,44 @@ bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& textur
                         upload.memory + size_t{z} * staged_slice + size_t{y} * staged_row);
     }
   }
+  if (has_linear_copy) {
+    REX_ASSERT(converter.IsCopy());
+    const std::array<u16, 256>& linear_values = GetGammaToLinear();
+    for (u32 z = 0; z < slices; ++z) {
+      for (u32 y = 0; y < rows; ++y) {
+        const u8* const row = data + size_t{z} * slice_pitch + size_t{y} * row_pitch;
+        u8* const output = linear.memory + size_t{z} * linear_slice + size_t{y} * linear_row;
+        for (u32 x = 0; x < columns; ++x) {
+          std::memcpy(output + size_t{x} * sizeof(u16), &linear_values[row[x]], sizeof(u16));
+        }
+      }
+    }
+  }
+  const auto upload_slices = [&](nri::Texture* destination, const UploadAllocation& staged,
+                                 u32 staged_row, u32 staged_slice) {
+    for (u32 z = 0; z < slices; ++z) {
+      nri::TextureRegionDesc region{};
+      region.z = static_cast<nri::Dim_t>(z);
+      region.width = nri::WHOLE_SIZE;
+      region.height = nri::WHOLE_SIZE;
+      region.depth = 1;
+      region.mipOffset = static_cast<nri::Dim_t>(level);
+      region.layerOffset = static_cast<nri::Dim_t>(layer);
+      const nri::TextureDataLayoutDesc layout{
+          .offset = staged.buffer.offset + u64{z} * staged_slice,
+          .rowPitch = staged_row,
+          .slicePitch = staged_slice};
+      list.UploadTexture(destination, region, staged.buffer.buffer, layout);
+    }
+  };
   list.Transition(texture, kStateCopyDestination);
-  for (u32 z = 0; z < slices; ++z) {
-    nri::TextureRegionDesc region{};
-    region.z = static_cast<nri::Dim_t>(z);
-    region.width = nri::WHOLE_SIZE;
-    region.height = nri::WHOLE_SIZE;
-    region.depth = 1;
-    region.mipOffset = static_cast<nri::Dim_t>(level);
-    region.layerOffset = static_cast<nri::Dim_t>(layer);
-    const nri::TextureDataLayoutDesc layout{.offset = upload.buffer.offset + u64{z} * staged_slice,
-                                            .rowPitch = staged_row,
-                                            .slicePitch = staged_slice};
-    list.UploadTexture(texture.texture.get(), region, upload.buffer.buffer, layout);
+  if (has_linear_copy) {
+    list.Transition(texture.linear_copy.get(), texture.linear_copy_state, kStateCopyDestination);
+  }
+  upload_slices(texture.texture.get(), upload, staged_row, staged_slice);
+  if (has_linear_copy) {
+    upload_slices(texture.linear_copy.get(), linear, linear_row, linear_slice);
+    list.Transition(texture.linear_copy.get(), texture.linear_copy_state, kStateShaderRead);
   }
   HostTexture* slice = texture.first_slice.get();
   if (slice != nullptr && slice->texture != nullptr && level < slice->info.levels) {
@@ -624,8 +671,13 @@ void CopyTexels(std::span<const std::byte> memory, const TexelLayout& layout, u3
   }
 }
 
-bool CreateSampledView(HostDevice& host, const HostTexture& texture, u32 title_format,
-                       const std::string& name, SampledView& sampled) {
+// True when a fast fetch of the title format reads the linear copy of the texture.
+bool TakesLinearCopy(const HostTexture& texture, u32 title_format) {
+  return texture.info.format == HostFormat::kR8 && texture.format == nri::Format::R8_UNORM &&
+         RequiresLinearCopy(title_format);
+}
+
+nri::TextureViewDesc GetSampledViewDesc(const HostTexture& texture, u32 title_format) {
   const HostTextureInfo& info = texture.info;
   nri::TextureViewDesc view{};
   view.texture = texture.texture.get();
@@ -638,6 +690,21 @@ bool CreateSampledView(HostDevice& host, const HostTexture& texture, u32 title_f
   view.sliceNum = nri::REMAINING;
   view.planes = IsDepth(info.format) ? nri::PlaneBits::DEPTH : nri::PlaneBits::ALL;
   view.components = GetSwizzle(title_format, info.format, texture.bgra);
+  return view;
+}
+
+NRIPtr<nri::Descriptor> CreateLinearCopyView(HostDevice& host, const HostTexture& texture,
+                                             u32 title_format) {
+  nri::TextureViewDesc view = GetSampledViewDesc(texture, title_format);
+  view.texture = texture.linear_copy.get();
+  view.format = kLinearCopyFormat;
+  return host.CreateTextureView(view, "linear texture copy");
+}
+
+bool CreateSampledView(HostDevice& host, const HostTexture& texture, u32 title_format,
+                       const std::string& name, SampledView& sampled) {
+  const HostTextureInfo& info = texture.info;
+  nri::TextureViewDesc view = GetSampledViewDesc(texture, title_format);
   sampled.title_format = title_format;
   sampled.view = host.CreateTextureView(view, name.c_str());
   if (sampled.view == nullptr) {
@@ -651,6 +718,8 @@ bool CreateSampledView(HostDevice& host, const HostTexture& texture, u32 title_f
     if (sampled.linear_view == nullptr) {
       return false;
     }
+  } else if (texture.linear_copy != nullptr && TakesLinearCopy(texture, title_format)) {
+    sampled.linear_view = CreateLinearCopyView(host, texture, title_format);
   }
 
   const bool is_array = info.dimension == TextureDimension::k2DArray;
@@ -815,6 +884,9 @@ void DestroyHostResources(FrameRing& frames, HostTexture& texture,
   DestroySampledViews(frames, texture);
   frames.DestroyDeferred(std::move(texture.attachment));
   frames.DestroyDeferred(std::move(texture.texture));
+  frames.DestroyDeferred(std::move(texture.linear_copy));
+  texture.linear_copy_state = kStateUndefined;
+  texture.linear_copy_refused = false;
   texture.state = kStateUndefined;
   texture.content_undefined = true;
   if (texture.first_slice != nullptr) {
@@ -1146,6 +1218,21 @@ bool HasHostContent(const HostTexture& texture) {
   return texture.write_serial != 0 || texture.resolve_source != nullptr;
 }
 
+// The title can free a header and its texels without a call.
+bool IsTitleHeaderLive(const kernel::GuestMemory& memory, const HostTexture& header, u32 levels,
+                       const std::array<u32, 6>& layout) {
+  const auto title_header = memory.Load<kernel::xd3d::TextureHeader>(header.title_address);
+  return !header.released && title_header &&
+         GetTexelLayout(ReadFetch(*title_header), levels) == layout;
+}
+
+void WarnOfNoLinearCopy(u32 address, u32 title_format, const char* reason) {
+  REXGPU_WARN_FIRST(8,
+                    "The texture 0x{:08X} of format {:08X} has the gamma sign mode and no linear "
+                    "copy because {}, and a fast texture fetch reads it without the gamma curve",
+                    address, title_format, reason);
+}
+
 // RecreateWithContents copies one level of a 2D texture.
 bool CanAddSignedView(const HostTexture& texture) {
   return texture.info.dimension == TextureDimension::k2D && texture.info.levels <= 1 &&
@@ -1277,32 +1364,38 @@ bool VisitTitleLevels(const kernel::GuestMemory& memory, const HostTexture& text
   return true;
 }
 
-// Reads the levels from `first` to the one before `end`.
-void LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestMemory& memory,
+// Reads the levels from `first` to the one before `end`. True when it uploaded every one of them.
+bool LoadTitleTexture(CommandList& list, FrameRing& frames, const kernel::GuestMemory& memory,
                       HostTexture& texture, u32 first, u32 end,
                       std::atomic<u64>& texture_generation) {
   if (IsDepth(texture.info.format)) {
     REXGPU_WARN_FIRST(1, "Reading a depth texture from memory is not supported");
-    return;
+    return false;
   }
   if (!CanUploadTitleData(texture.title_format, texture.format)) {
     REXGPU_WARN_FIRST(4, "Reading texture format {} from memory is not supported",
                       static_cast<u32>(GetTitleFormat(texture.title_format)));
-    return;
+    return false;
   }
   SetLinearContent(texture, false, texture_generation);
   std::vector<u8> linear;
+  u32 uploaded = 0;
   std::ignore = VisitTitleLevels(memory, texture, first, end, [&](const TitleLevel& source) {
     CopyTexels(source.memory, source.layout, source.columns, source.rows, source.slices,
                source.texel_bytes, source.endian, linear);
     const u32 row_pitch = source.columns * source.texel_bytes;
-    UploadSubresource(list, frames, texture, source.level, source.layer, linear.data(), row_pitch,
-                      row_pitch * source.rows, source.row_endian, TexelSource::kTitle);
+    uploaded += UploadSubresource(list, frames, texture, source.level, source.layer, linear.data(),
+                                  row_pitch, row_pitch * source.rows, source.row_endian,
+                                  TexelSource::kTitle)
+                    ? 1
+                    : 0;
     return true;
   });
   if (!texture.content_undefined) {
     list.Transition(texture, kStateShaderRead);
   }
+  const u32 last = std::min(end, texture.info.levels);
+  return first >= last || uploaded == (last - first) * GetLayerCount(texture.info);
 }
 
 // Reads the levels of a load into its own memory. False when it was canceled.
@@ -1829,6 +1922,7 @@ void TextureManager::Impl::UploadLockedTexels(HostTexture& texture) {
   const bool volume = IsVolume(info);
   const u32 lock_size = GetLockSize(texture);
   std::vector<u8> texels;
+  bool uploaded = true;
   REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
   for (u32 level = 0; level < texture.info.levels; ++level) {
     for (u32 layer = 0; layer < GetLayerCount(texture.info); ++layer) {
@@ -1847,16 +1941,21 @@ void TextureManager::Impl::UploadLockedTexels(HostTexture& texture) {
         CopyTexels(
             std::as_bytes(std::span(memory + layout.tile_offset, lock_size - layout.tile_offset)),
             source, columns, rows, slices, blocks.bytes, endian, texels);
-        UploadSubresource(*list, render.frames, texture, level, layer, texels.data(),
-                          columns * blocks.bytes, columns * blocks.bytes * rows, copied_endian,
-                          TexelSource::kTitle);
+        uploaded &= UploadSubresource(*list, render.frames, texture, level, layer, texels.data(),
+                                      columns * blocks.bytes, columns * blocks.bytes * rows,
+                                      copied_endian, TexelSource::kTitle);
         continue;
       }
-      UploadSubresource(*list, render.frames, texture, level, layer, memory + layout.offset,
-                        layout.row_pitch, layout.slice_pitch, endian, TexelSource::kTitle);
+      uploaded &=
+          UploadSubresource(*list, render.frames, texture, level, layer, memory + layout.offset,
+                            layout.row_pitch, layout.slice_pitch, endian, TexelSource::kTitle);
     }
   }
   list->Transition(texture, kStateShaderRead);
+  if (uploaded) {
+    texture.linear_copy_serial = texture.write_serial;
+  }
+  texture.linear_copy_refused = false;
   render.texture_generation.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -1904,6 +2003,79 @@ HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture,
   return &texture;
 }
 
+void TextureManager::Impl::EnsureLinearCopy(HostTexture& texture, u32 title_format,
+                                            u32 title_address, bool is_slice) {
+  if (texture.linear_copy != nullptr || texture.linear_copy_refused) {
+    return;
+  }
+  auto& render = owner.GetRenderDevice().GetImpl();
+  if (texture.texture == nullptr || texture.content_undefined || texture.lock_count > 0 ||
+      render.GetCommandList() == nullptr) {
+    return;
+  }
+  const auto refuse = [&](const char* reason) {
+    texture.linear_copy_refused = true;
+    WarnOfNoLinearCopy(title_address, title_format, reason);
+  };
+  if (is_slice) {
+    refuse("it is the first slice of a volume");
+    return;
+  }
+  if (texture.surface || texture.info.sample_count > 1 || HasHostContent(texture) ||
+      texture.scale_x != 1.0f || texture.scale_y != 1.0f) {
+    refuse("it holds a resolve, a draw or a host write");
+    return;
+  }
+  const auto is_live = [&](const HostTexture& header) {
+    return IsTitleHeaderLive(render.owner.GetMemory(), header, texture.info.levels,
+                             GetTexelLayout(texture));
+  };
+  if (texture.from_title_header ? !AnyTitleHeader(texture, is_live)
+                                : texture.locked_address == 0 || !texture.cpu_written) {
+    refuse("the title memory has no texels of it");
+    return;
+  }
+
+  nri::TextureDesc desc = GetNRI().GetTextureDesc(*texture.texture);
+  desc.format = kLinearCopyFormat;
+  desc.usage = nri::TextureUsageBits::SHADER_RESOURCE;
+  texture.linear_copy = render.host.CreateTexture(desc, "linear texture copy");
+  if (texture.linear_copy == nullptr) {
+    refuse("the copy cannot be created");
+    return;
+  }
+  texture.linear_copy_serial = kNoWriteSerial;
+
+  const bool is_array = texture.info.dimension == TextureDimension::k2DArray;
+  const auto add_view = [&](u32 format, NRIPtr<nri::Descriptor>& view, u32& slot) {
+    if (view != nullptr || !TakesLinearCopy(texture, format)) {
+      return;
+    }
+    view = CreateLinearCopyView(render.host, texture, format);
+    if (view != nullptr) {
+      slot = render.host.AllocateTextureSlot(*view, is_array);
+    }
+  };
+  add_view(texture.title_format, texture.linear_view, texture.linear_slot);
+  for (SampledView& other : texture.other_views) {
+    add_view(other.title_format, other.linear_view, other.linear_slot);
+  }
+
+  if (texture.from_title_header) {
+    bool complete = false;
+    std::ignore = LoadTitleLevels(texture, texture.first_level, texture.info.levels, &complete);
+    if (complete) {
+      texture.linear_copy_serial = texture.write_serial;
+    }
+  } else {
+    UploadLockedTexels(texture);
+  }
+  if (texture.linear_copy == nullptr || texture.linear_copy_serial != texture.write_serial) {
+    refuse("its texels cannot be read again");
+  }
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
 u32 TextureManager::Impl::GetTextureSlot(HostTexture& texture, TextureDimension dimension,
                                          bool linear, std::optional<u32> title_format,
                                          HostTexture** sampled) {
@@ -1915,7 +2087,20 @@ u32 TextureManager::Impl::GetTextureSlot(HostTexture& texture, TextureDimension 
   if (used != &texture && used != texture.first_slice.get()) {
     title_format.reset();
   }
+  const bool is_slice = used == texture.first_slice.get();
   used = GetSampleSource(*used, title_format);
+  // The format of a fast fetch that requires a linear copy.
+  std::optional<u32> gamma_format;
+  if (linear && !used->linear_content) {
+    const u32 sampled_format =
+        title_format ? (used->title_format & ~kViewFields) | (*title_format & kViewFields)
+                     : used->title_format;
+    if (TakesLinearCopy(*used, sampled_format)) {
+      gamma_format = sampled_format;
+      EnsureLinearCopy(*used, sampled_format,
+                       is_slice ? texture.title_address : used->title_address, is_slice);
+    }
+  }
   PrepareForSampling(*used);
   if (sampled != nullptr) {
     *sampled = used;
@@ -1932,6 +2117,20 @@ u32 TextureManager::Impl::GetTextureSlot(HostTexture& texture, TextureDimension 
         slot = other->slot;
         linear_slot = other->linear_slot;
       }
+    }
+    const bool outdated =
+        used->linear_copy != nullptr && used->linear_copy_serial != used->write_serial;
+    if (outdated) {
+      linear_slot = 0;
+    }
+    if (gamma_format && linear_slot == 0 && !used->linear_copy_refused &&
+        !used->content_undefined) {
+      REXGPU_WARN_FIRST(
+          2,
+          "The texture 0x{:08X} of format {:08X} has the gamma sign mode and {}, and "
+          "a fast texture fetch reads it without the gamma curve",
+          used->title_address, *gamma_format,
+          outdated ? "the renderer wrote to it after its linear copy" : "no linear copy");
     }
     return linear && linear_slot != 0 && !used->linear_content ? linear_slot : slot;
   }
@@ -2454,7 +2653,8 @@ bool TextureManager::Impl::ChangeTitleHeader(HostTexture& header,
   return true;
 }
 
-bool TextureManager::Impl::LoadTitleLevels(HostTexture& texture, u32 first, u32 end) const {
+bool TextureManager::Impl::LoadTitleLevels(HostTexture& texture, u32 first, u32 end,
+                                           bool* complete) const {
   if (first >= end) {
     return true;
   }
@@ -2464,8 +2664,11 @@ bool TextureManager::Impl::LoadTitleLevels(HostTexture& texture, u32 first, u32 
     return false;
   }
   REX_PROFILE_GPU_SCOPE(render.profile_zones, "Texture upload");
-  LoadTitleTexture(*list, render.frames, render.owner.GetMemory(), texture, first, end,
-                   render.texture_generation);
+  const bool uploaded = LoadTitleTexture(*list, render.frames, render.owner.GetMemory(), texture,
+                                         first, end, render.texture_generation);
+  if (complete != nullptr) {
+    *complete = uploaded;
+  }
   texture.first_level = std::min(texture.first_level, first);
   return true;
 }
@@ -2489,9 +2692,17 @@ void TextureManager::Impl::LoadTitleMemory(HostTexture& texture) {
         std::min(first_level, GetFirstLevel(std::bit_cast<xenos::TextureFetch>(header->fetch)));
   }
   texture.first_level = first_level;
-  if (LoadTitleLevels(texture, first_level, texture.info.levels)) {
+  const bool has_linear_copy = texture.linear_copy != nullptr;
+  const bool in_step = has_linear_copy && texture.linear_copy_serial == texture.write_serial;
+  bool complete = false;
+  if (LoadTitleLevels(texture, first_level, texture.info.levels, &complete)) {
     texture.write_serial = 0;
     texture.memory_hash.reset();
+    texture.linear_copy_serial = in_step || complete ? 0 : kNoWriteSerial;
+    if ((has_linear_copy && !in_step) || texture.linear_copy_refused) {
+      owner.GetRenderDevice().GetImpl().texture_generation.fetch_add(1, std::memory_order_relaxed);
+    }
+    texture.linear_copy_refused = false;
   }
 }
 
@@ -2533,11 +2744,8 @@ HostTexture* TextureManager::Impl::FindSharedTexture(const std::array<u32, 6>& l
 
 bool TextureManager::Impl::KeepsHostContent(const HostTexture& texture) const {
   const kernel::GuestMemory& memory = owner.GetRenderDevice().GetImpl().owner.GetMemory();
-  // The title can free a header and its texels without a call.
   const auto is_live = [&](const HostTexture& header) {
-    const auto title_header = memory.Load<kernel::xd3d::TextureHeader>(header.title_address);
-    return !header.released && title_header &&
-           GetTexelLayout(ReadFetch(*title_header), texture.info.levels) == GetTexelLayout(texture);
+    return IsTitleHeaderLive(memory, header, texture.info.levels, GetTexelLayout(texture));
   };
   // The title can write to the memory without a call, and the renderer never writes to it.
   const auto is_unchanged = [&] {
@@ -2757,9 +2965,16 @@ void TextureManager::Impl::HashTitleMemory(HostTexture& texture) const {
   }
 }
 
-void TextureManager::Impl::SetLastWritten(HostTexture& target) const {
+void TextureManager::Impl::SetLastWritten(HostTexture& target, bool by_upload) const {
   HashTitleMemory(target);
+  const bool in_step =
+      target.linear_copy != nullptr && target.linear_copy_serial == target.write_serial;
   target.write_serial = ++textures->last_write_serial;
+  if (in_step && by_upload) {
+    target.linear_copy_serial = target.write_serial;
+  } else if (in_step) {
+    owner.GetRenderDevice().GetImpl().texture_generation.fetch_add(1, std::memory_order_relaxed);
+  }
 }
 
 void TextureManager::Impl::DestroyIdleSurfaces() {
@@ -3084,7 +3299,7 @@ void TextureManager::WriteHostTexture(HostTexture& texture, u32 level, u32 layer
   if (UploadSubresource(*list, render.frames, texture, level, layer,
                         reinterpret_cast<const u8*>(data.data()), row_pitch, row_pitch * rows,
                         xenos::Endian::kNone, TexelSource::kProject)) {
-    GetImpl().SetLastWritten(texture);
+    GetImpl().SetLastWritten(texture, true);
     list->Transition(texture, kStateShaderRead);
     render.texture_generation.fetch_add(1, std::memory_order_relaxed);
   }
