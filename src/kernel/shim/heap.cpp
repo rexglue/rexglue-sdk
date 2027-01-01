@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include <tlsf.h>
+
 #include <rex/math.h>
 #include <rex/ppc/hook.h>
 #include "kernel/shim/function.h"
@@ -29,6 +31,9 @@ constexpr u32 kMinSegmentSize = 4u * 1024u * 1024u;
 constexpr u32 kDefaultGrowthSegmentSize = 64u * 1024u * 1024u;
 
 constexpr u32 kHeapZeroMemory = 0x00000008;
+constexpr u32 kHeapReallocInPlaceOnly = 0x00000010;
+
+constexpr u32 kMaxBlockSize = 0xFFFF0000;
 
 }  // namespace
 
@@ -106,7 +111,10 @@ u32 GuestHeap::GetSize(u32 guest_addr) {
   return static_cast<u32>(hdr->requested_size);
 }
 
-u32 GuestHeap::Realloc(u32 guest_addr, u32 new_size, bool zero_new) {
+u32 GuestHeap::Realloc(u32 guest_addr, u32 new_size, bool zero_new, bool in_place_only) {
+  if (new_size > kMaxBlockSize) {
+    return 0;
+  }
   std::lock_guard lock(mutex_);
   if (!guest_addr) {
     return AllocLocked(new_size, zero_new);
@@ -125,6 +133,9 @@ u32 GuestHeap::Realloc(u32 guest_addr, u32 new_size, bool zero_new) {
 
   auto* old_hdr = static_cast<SizeHeader*>(real_host);
   u32 old_size = static_cast<u32>(old_hdr->requested_size);
+  if (in_place_only && new_size + kHeaderSize > tlsf_block_size(real_host)) {
+    return 0;
+  }
   void* new_ptr = segment->Reallocate(real_host, new_size + kHeaderSize);
   if (!new_ptr) {
     u32 new_guest = AllocLocked(new_size, false);
@@ -180,6 +191,9 @@ bool GuestHeap::AllocateSegmentLocked(u32 segment_size_bytes) {
 }
 
 u32 GuestHeap::AllocLocked(u32 size, bool zero) {
+  if (size > kMaxBlockSize) {
+    return 0;
+  }
   if (size == 0) {
     size = 1;
   }
@@ -273,7 +287,8 @@ REX_SHIM_FN(RtlSizeHeap, u32, [[maybe_unused]] u32 hHeap, [[maybe_unused]] u32 d
 }
 
 REX_SHIM_FN(RtlReAllocateHeap, u32, [[maybe_unused]] u32 hHeap, u32 dwFlags, u32 ptr, u32 dwBytes) {
-  return kernel::GetCurrentState().heap.Realloc(ptr, dwBytes, dwFlags & kHeapZeroMemory);
+  return kernel::GetCurrentState().heap.Realloc(ptr, dwBytes, dwFlags & kHeapZeroMemory,
+                                                dwFlags & kHeapReallocInPlaceOnly);
 }
 
 bool InitHeap(u32 shim_heap_segment_mb, rex::kernel::GuestAddressSpace* memory) {

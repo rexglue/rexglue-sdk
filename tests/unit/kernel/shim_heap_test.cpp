@@ -69,3 +69,33 @@ REX_TEST_CASE("A block keeps its contents through Realloc and reports its size",
   CHECK(*memory->TranslateVirtual<u8*>(grown) == 0x5A);
   heap.Free(grown);
 }
+
+REX_TEST_CASE("A size that would wrap fails and leaves the heap as it was", "[kernel][shim_heap]") {
+  rex::test::KernelFixture fixture;
+  GuestHeap heap;
+  REQUIRE(heap.Init(kHeapBytes, StateOf(fixture.GetRuntime()).GetAddressSpace()));
+  const u32 block = heap.Alloc(32);
+  REQUIRE(block != 0);
+  for (const u32 size : {0xFFFF0000u, 0xFFFF0001u, 0xFFFFFFF0u, 0xFFFFFFFFu}) {
+    INFO("size " << size);
+    CHECK(heap.Alloc(size) == 0);
+    CHECK(heap.Realloc(block, size) == 0);
+    CHECK(heap.Realloc(0, size) == 0);
+    CHECK(heap.GetSize(block) == 32);
+  }
+  CHECK(heap.Alloc(32) != 0);
+  heap.Shutdown();
+}
+
+REX_TEST_CASE("An in place Realloc never moves the block", "[kernel][shim_heap]") {
+  rex::test::KernelFixture fixture;
+  GuestHeap heap;
+  REQUIRE(heap.Init(kHeapBytes, StateOf(fixture.GetRuntime()).GetAddressSpace()));
+  const u32 block = heap.Alloc(32);
+  REQUIRE(heap.Alloc(32) != 0);
+  CHECK(heap.Realloc(block, 4096, false, true) == 0);
+  CHECK(heap.GetSize(block) == 32);
+  CHECK(heap.Realloc(block, 16, false, true) == block);
+  CHECK(heap.GetSize(block) == 16);
+  heap.Shutdown();
+}
