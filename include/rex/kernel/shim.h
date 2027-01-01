@@ -414,6 +414,7 @@ inline constexpr auto kRegistry = std::to_array<Entry>(
      {"D3DQuery_Issue", Group::kXD3D, Flag::kNone, "Begins or ends a query", "Query", 0x03},
      {"D3DQuery_GetData", Group::kXD3D, Flag::kNone, "Returns the result of a query", "Query",
       0x0F},
+     {"D3DQuery_Release", Group::kXD3D, Flag::kNone, "Removes a reference from a query", "", 0x01},
      {"D3DOcclusionQueryBatch_Issue", Group::kXD3D, Flag::kNone,
       "Ends a slot of a query batch and begins the next one", "OcclusionQueryBatch", 0x01},
      {"D3DOcclusionQueryBatch_Lock", Group::kXD3D, Flag::kNone,

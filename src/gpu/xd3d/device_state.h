@@ -1057,6 +1057,7 @@ struct QueryManager::Impl {
   explicit Impl(QueryManager& owner);
   QueryManager& owner;
   DataPtr<QueryManagerData> queries;
+  std::mutex release_mutex;  // held across a release, locked before the renderer mutex
   void ResumeQueries(CommandList& list) const;
   void SuspendQueries(CommandList& list) const;
   void OnListClosing(CommandList& list) const;

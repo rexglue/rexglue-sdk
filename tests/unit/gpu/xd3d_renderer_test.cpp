@@ -9981,6 +9981,60 @@ REX_TEST_CASE("an XD3D event query finishes without a swap", "[gpu]") {
   CHECK(wait());
 }
 
+rex::u32 g_query_references = 0;
+
+REX_FUNC(OriginalQueryRelease) {
+  ctx.r3.u64 = g_query_references;
+}
+
+const rex::ppc::PPCOriginalFunction kQueryOriginals[] = {
+    {"D3DQuery_Release", OriginalQueryRelease},
+    {nullptr, nullptr},
+};
+
+REX_TEST_CASE("the last release of an XD3D query removes its result", "[gpu]") {
+  constexpr rex::u32 kEnd = 1;
+  constexpr rex::u32 kBegin = 2;
+  constexpr rex::u32 kOcclusionType = 9;
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  DrawTitleImage library;
+  library.image.shim_originals = kQueryOriginals;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const rex::Result<rex::u32> query =
+      device.GetMemory().Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(query);
+  const rex::u32 data = *query + 0x100;
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  view.TranslateVirtual<rex::be_u32*>(*query)[1] = kOcclusionType;
+  const auto* count = view.TranslateVirtual<const rex::be_u32*>(data);
+  xd3d::QueryManager& queries = device.GetQueryManager();
+  const TitleThread title_thread(renderer.GetRuntime(), device.GetMemory());
+
+  queries.Issue(*query, kBegin);
+  CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  queries.Issue(*query, kEnd);
+  const auto deadline = std::chrono::steady_clock::now() + 10s;
+  rex::i32 pending = 1;
+  while (pending != 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(1ms);
+    pending = queries.GetData(*query, data, 4, 0);
+  }
+  REQUIRE(pending == 0);
+  REQUIRE(rex::u32{*count} == kTargetPixels);
+
+  g_query_references = 1;
+  CHECK(queries.Release(*query) == 1u);
+  CHECK(queries.GetData(*query, data, 4, 0) == 0);
+  CHECK(rex::u32{*count} == kTargetPixels);
+
+  g_query_references = 0;
+  CHECK(queries.Release(*query) == 0u);
+  CHECK(queries.GetData(*query, data, 4, 0) == 0);
+  CHECK(rex::u32{*count} == 0u);
+}
+
 void DrawWholeTarget(xd3d::RenderDevice& device) {
   CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
 }

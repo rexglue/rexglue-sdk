@@ -787,6 +787,37 @@ i32 QueryManager::GetData(u32 query, u32 data, u32 size, [[maybe_unused]] u32 fl
   return finished ? 0 : 1;
 }
 
+u32 QueryManager::Release(u32 query) {
+  RenderDevice& render_device = GetRenderDevice();
+  RenderDevice::Impl& device = render_device.GetImpl();
+  Impl& impl = GetImpl();
+  std::lock_guard release_lock(impl.release_mutex);
+  // Another thread can get a new query at this address as soon as the title frees this one.
+  std::shared_ptr<Query> released;
+  {
+    std::lock_guard lock(device.mutex);
+    if (impl.queries != nullptr) {
+      if (auto entry = impl.queries->queries.extract(query)) {
+        released = std::move(entry.mapped());
+      }
+    }
+  }
+  const u32 references = kernel::xd3d::QueryManagerBase::Release(query);
+  if (released == nullptr) {
+    return references;
+  }
+  std::lock_guard lock(device.mutex);
+  if (impl.queries == nullptr ||
+      (references != 0 && impl.queries->queries.try_emplace(query, released).second)) {
+    return references;
+  }
+  // A freed or replaced query must stop counting.
+  if (device.IsRunning()) {
+    IssueQuery(*impl.queries, device, render_device.GetStateManager().GetImpl(), released, false);
+  }
+  return references;
+}
+
 void QueryManager::IssueBatch(u32 batch) {
   RenderDevice& render_device = GetRenderDevice();
   RenderDevice::Impl& device = render_device.GetImpl();

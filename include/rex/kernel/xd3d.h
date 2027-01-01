@@ -605,6 +605,8 @@ class REX_EXPORT_TYPE_INFO QueryManagerBase : public ManagerBase {
   /** @param flags 1 ends the query, 2 begins it. */
   REX_KERNEL_API virtual i32 Issue(u32 query, u32 flags);
   REX_KERNEL_API virtual i32 GetData(u32 query, u32 data, u32 size, u32 flags);
+  /** Returns the new reference count of the query. */
+  REX_KERNEL_API virtual u32 Release(u32 query);
   /** Ends the draws of one slot of a batch and begins those of the next. */
   REX_KERNEL_API virtual void IssueBatch(u32 batch);
   /**
