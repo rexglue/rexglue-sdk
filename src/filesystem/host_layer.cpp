@@ -72,7 +72,7 @@ class HostStream final : public NodeStream {
     return Ok();
   }
 
-  [[nodiscard]] Result<void> Flush() override { return file_->Flush(); }
+  [[nodiscard]] Result<void> Flush() override { return CanWrite(access_) ? file_->Flush() : Ok(); }
 
   [[nodiscard]] Result<std::span<const u8>> GetBytes() override {
     if (!map_) {

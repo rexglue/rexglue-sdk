@@ -310,7 +310,15 @@ REX_XAM_SHIM_FN(SetEndOfFile, u32, u32 hFile) {
 }
 
 REX_XAM_SHIM_FN(FlushFileBuffers, u32, u32 hFile) {
-  (void)hFile;
+  auto file = CurrentTitle().objects.Get<rex::kernel::FileObject>(hFile);
+  if (!file) {
+    SetLastNTError(kernel::X_STATUS_INVALID_HANDLE);
+    return 0;
+  }
+  if (auto flushed = file->file->Flush(); !flushed) {
+    SetLastNTError(kernel::ToXStatus(flushed.error()));
+    return 0;
+  }
   return 1;
 }
 
