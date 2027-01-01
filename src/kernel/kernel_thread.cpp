@@ -1120,14 +1120,19 @@ X_STATUS KernelThread::Delay([[maybe_unused]] u32 processor_mode, u32 alertable,
   WriteKernelTime();
   if (alertable) {
     ObserveDelay(duration, true);
-    auto result = rex::platform::AlertableSleep(duration);
-    ThrowIfStopRequested();
-    switch (result) {
-      default:
-      case rex::platform::SleepResult::kSuccess:
+    const auto deadline = std::chrono::steady_clock::now() + duration;
+    for (auto left = duration;;) {
+      const auto result = rex::platform::AlertableSleep(left);
+      ThrowIfStopRequested();
+      if (result != rex::platform::SleepResult::kAlerted) {
         return X_STATUS_SUCCESS;
-      case rex::platform::SleepResult::kAlerted:
+      }
+      if (GetCallingThread()->HasPendingAPCs()) {
         return X_STATUS_USER_APC;
+      }
+      left = std::max(
+          std::chrono::ceil<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now()),
+          std::chrono::microseconds::zero());
     }
   } else {
     if (duration == std::chrono::microseconds::zero()) {
