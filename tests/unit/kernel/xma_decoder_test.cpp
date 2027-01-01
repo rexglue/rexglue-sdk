@@ -398,7 +398,7 @@ REX_TEST_CASE("XMAContext::Work advances past an XMA1 frame whose 15-bit header 
   // 0x7FFF end marker and swapping input buffers) rather than wrapping back into packet 0.
   CHECK(after.input_buffer_0_valid == 0);
   CHECK(after.current_buffer == 1);
-  CHECK(after.error_status == 0);
+  CHECK(after.error_status == rex::kernel::XMAContext::kErrorInputInvalid);
 }
 
 REX_TEST_CASE("XMAContext::Work visits a trailing XMA1 split-header frame after the prior frame",
@@ -414,7 +414,6 @@ REX_TEST_CASE("XMAContext::Work visits a trailing XMA1 split-header frame after 
   REQUIRE(out_phys != UINT32_MAX);
 
   auto* pkt0 = memory->TranslateVirtual<rex::u8*>(in_addr);
-  auto* pkt1 = pkt0 + rex::kernel::XMAContext::kBytesPerPacket;
 
   pkt0[0] = 0x08;  // XMA1 seq=0, offset=0
   pkt0[1] = 0x00;
@@ -429,14 +428,9 @@ REX_TEST_CASE("XMAContext::Work visits a trailing XMA1 split-header frame after 
   WriteBits(pkt0, 8204, 8172, 15);
   WriteBits(pkt0, 8204 + 8172 - 1, 1, 1);
 
-  // Frame 2 (split header at bit 16376): 0x7FFF split across pkt0 (8 bits) and pkt1 (7 bits),
-  // which causes Decode() to set error_status = 4 when reached.
+  // Frame 2 (split header at bit 16376): 8 bits of its size are in pkt0, and the packet with the
+  // other 7 is not there.
   WriteBits(pkt0, 16376, 0xFF, 8);
-  pkt1[0] = 0x18;
-  pkt1[1] = 0x00;
-  pkt1[2] = 0x00;
-  pkt1[3] = 0xFF;  // skip packet 1 if Frame 1 wrongly jumped straight past Frame 2
-  WriteBits(pkt1, 32, 0x7F, 7);
 
   auto ctx = std::make_unique<rex::kernel::XMAContext>();
   REQUIRE(ctx->Setup(0, memory, ctx_addr) == 0);
@@ -445,7 +439,7 @@ REX_TEST_CASE("XMAContext::Work visits a trailing XMA1 split-header frame after 
   auto run_from_frame1 = [&]() {
     rex::kernel::XMA_CONTEXT_DATA init(memory->TranslateVirtual(ctx_addr));
     init.input_buffer_0_ptr = in_phys;
-    init.input_buffer_0_packet_count = 2;
+    init.input_buffer_0_packet_count = 1;
     init.input_buffer_0_valid = 1;
     init.input_buffer_read_offset = 8204;  // Frame 1 (immediately preceding the split-header frame)
     init.output_buffer_ptr = out_phys;
@@ -465,17 +459,17 @@ REX_TEST_CASE("XMAContext::Work visits a trailing XMA1 split-header frame after 
     return rex::kernel::XMA_CONTEXT_DATA(memory->TranslateVirtual(ctx_addr));
   };
 
-  // With Frame 1's more-frames bit = 1, Decode() must advance to Frame 2 at bit 16376.
+  // With Frame 1's more-frames bit = 1, the decoder must advance to Frame 2 at bit 16376.
   const rex::kernel::XMA_CONTEXT_DATA visited = run_from_frame1();
   CHECK(visited.input_buffer_read_offset == 16376);
-  CHECK(visited.error_status == 4);
+  CHECK(visited.error_status == rex::kernel::XMAContext::kErrorFrameSplit);
 
   // With Frame 1's more-frames bit = 0, trailing bits are padding, not a split-header frame.
   WriteBits(pkt0, 8204 + 8172 - 1, 0, 1);
   const rex::kernel::XMA_CONTEXT_DATA skipped_padding = run_from_frame1();
   CHECK(skipped_padding.input_buffer_0_valid == 0);
   CHECK(skipped_padding.current_buffer == 1);
-  CHECK(skipped_padding.error_status == 0);
+  CHECK(skipped_padding.error_status == rex::kernel::XMAContext::kErrorInputInvalid);
 }
 
 REX_TEST_CASE("XMAInitializeContext preserves non-zero input_buffer_read_offset", "[kernel]") {
@@ -518,7 +512,7 @@ REX_TEST_CASE("XMAInitializeContext preserves non-zero input_buffer_read_offset"
   });
 }
 
-REX_TEST_CASE("XMAContext::Work drains remaining subframes after input buffers become invalid",
+REX_TEST_CASE("XMAContext::Work goes on inside a frame only while its input buffer is valid",
               "[kernel]") {
   rex::test::KernelFixture fixture;
   auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
@@ -543,7 +537,6 @@ REX_TEST_CASE("XMAContext::Work drains remaining subframes after input buffers b
   init.input_buffer_read_offset = rex::kernel::XMAContext::kBitsPerPacketHeader;
   init.output_buffer_ptr = out_phys;
   init.output_buffer_block_count = 3;
-  init.output_buffer_padding = 1;
   init.output_buffer_valid = 1;
   init.subframe_decode_count = 1;
   init.sample_rate = 3;
@@ -554,21 +547,34 @@ REX_TEST_CASE("XMAContext::Work drains remaining subframes after input buffers b
   REQUIRE(ctx->Work());
 
   rex::kernel::XMA_CONTEXT_DATA pending(memory->TranslateVirtual(ctx_addr));
-  REQUIRE(pending.output_buffer_write_offset == 2);
-  REQUIRE(pending.output_buffer_valid == 1);
+  REQUIRE(pending.output_buffer_write_offset == 0);
+  REQUIRE(pending.output_buffer_valid == 0);
+  REQUIRE(pending.current_subframe == 3);
   REQUIRE(pending.input_buffer_0_valid == 1);
 
-  pending.input_buffer_0_valid = 0;
-  pending.input_buffer_1_valid = 0;
-  pending.output_buffer_read_offset = 2;
+  pending.output_buffer_valid = 1;
   pending.Store(memory->TranslateVirtual(ctx_addr));
 
   ctx->Enable();
   REQUIRE(ctx->Work());
 
+  rex::kernel::XMA_CONTEXT_DATA resumed(memory->TranslateVirtual(ctx_addr));
+  REQUIRE(resumed.input_buffer_read_offset ==
+          rex::kernel::XMAContext::kBitsPerPacketHeader + kSilentFrameBits);
+  REQUIRE(resumed.current_subframe == 2);
+
+  resumed.input_buffer_0_valid = 0;
+  resumed.output_buffer_valid = 1;
+  resumed.Store(memory->TranslateVirtual(ctx_addr));
+
+  ctx->Enable();
+  REQUIRE(ctx->Work());
+
   const rex::kernel::XMA_CONTEXT_DATA after(memory->TranslateVirtual(ctx_addr));
-  CHECK(after.output_buffer_write_offset == 1);
+  CHECK(after.output_buffer_write_offset == 0);
   CHECK(after.output_buffer_valid == 1);
+  CHECK(after.current_subframe == 2);
+  CHECK(after.error_status == rex::kernel::XMAContext::kErrorInputInvalid);
 }
 
 REX_TEST_CASE("XMAContext::Work keeps output_buffer_valid set when zero blocks are written",
@@ -648,7 +654,7 @@ REX_TEST_CASE("XMAContext::Work clears output_buffer_valid when writes fill and 
 
   const rex::kernel::XMA_CONTEXT_DATA after(memory->TranslateVirtual(ctx_addr));
   CHECK(after.input_buffer_read_offset ==
-        rex::kernel::XMAContext::kBitsPerPacketHeader + 2 * kSilentFrameBits);
+        rex::kernel::XMAContext::kBitsPerPacketHeader + kSilentFrameBits);
   CHECK(after.output_buffer_write_offset == 0);
   CHECK(after.output_buffer_valid == 0);
 }
@@ -684,7 +690,6 @@ rex::u32 WorkWithReadOffsetAtBufferEnd(rex::kernel::GuestAddressSpace* memory,
   init.input_buffer_read_offset = rex::kernel::XMAContext::kBitsPerPacket;
   init.output_buffer_ptr = out_phys;
   init.output_buffer_block_count = 3;
-  init.output_buffer_padding = 1;
   init.output_buffer_valid = 1;
   init.subframe_decode_count = 1;
   init.sample_rate = 3;
@@ -732,7 +737,9 @@ REX_TEST_CASE("XMAContext::Work continues in the second input buffer after the f
   CHECK(after.input_buffer_0_valid == 0);
   CHECK(after.input_buffer_1_valid == 1);
   CHECK(after.current_buffer == 1);
-  CHECK(after.output_buffer_write_offset == 2);
+  CHECK(after.output_buffer_write_offset == 0);
+  CHECK(after.output_buffer_valid == 0);
+  CHECK(after.current_subframe == 3);
 }
 
 REX_TEST_CASE("XMABlockWhileInUse returns for a context that is disabled, reset or released",
@@ -775,7 +782,7 @@ namespace {
 struct DecodeHold {
   rex::u8* page = nullptr;
   std::shared_future<void> released;
-  std::promise<void> reached{};
+  std::promise<void> reached;
 };
 
 bool HoldDecode(rex::platform::Exception* ex, void* data) {
@@ -808,7 +815,8 @@ REX_TEST_CASE("XMADisableContext without wait returns E_FALSE while the context 
   WriteSilentFrames(memory->TranslateVirtual<rex::u8*>(input), 3);
   std::promise<void> release;
   DecodeHold hold{memory->TranslatePhysical(memory->GetPhysicalAddress(input)),
-                  release.get_future().share()};
+                  release.get_future().share(),
+                  {}};
   std::future<void> reached = hold.reached.get_future();
 
   fixture.RunOnGuestThread([&](rex::test::Caller& c) {
@@ -963,7 +971,7 @@ void CheckContext(const rex::u8* guest_context, std::span<const rex::u8> console
   CHECK(rex::u32{sdk.input_buffer_read_offset} == rex::u32{console.input_buffer_read_offset});
   CHECK(rex::u32{sdk.output_buffer_valid} == rex::u32{console.output_buffer_valid});
   CHECK(rex::u32{sdk.output_buffer_write_offset} == rex::u32{console.output_buffer_write_offset});
-  CHECK(rex::u32{sdk.output_buffer_padding} == rex::u32{console.output_buffer_padding});
+  CHECK(rex::u32{sdk.current_subframe} == rex::u32{console.current_subframe});
   CHECK(rex::u32{sdk.error_status} == rex::u32{console.error_status});
   CHECK(rex::u32{sdk.error_set} == rex::u32{console.error_set});
 }

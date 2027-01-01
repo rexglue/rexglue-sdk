@@ -9,8 +9,8 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <array>
 #include <bit>
-#include <cstring>
 
 #include <rex/memory/mapped_ptr.h>
 #include <rex/assert.h>
@@ -122,13 +122,20 @@ u32 XMAInitializeContext_entry(MappedVoid context_ptr, GuestPtrT<XMA_CONTEXT_INI
                  output_buffer_guest_ptr);
   }
 
-  // The clear runs first to keep the input read offset the title passes.
-  StoreXMAContextIndexedRegister(kernel::GetCurrentRuntime(), 0x1A80,
-                                 context_ptr.GetGuestAddress());
+  u32 work_buffer_guest_ptr = context_init->work_buffer_ptr;
+  u32 work_buffer_physical_address = 0;
+  if (work_buffer_guest_ptr) {
+    work_buffer_physical_address =
+        kernel::GetCurrentState().GetAddressSpace()->GetPhysicalAddress(work_buffer_guest_ptr);
+    REX_ASSERT(work_buffer_physical_address != UINT32_MAX);
+    if (work_buffer_physical_address == UINT32_MAX) {
+      REXKRNL_FAIL(X_E_FALSE, "XMAInitializeContext: Invalid work buffer virtual address {:08X}",
+                   work_buffer_guest_ptr);
+    }
+  }
 
-  std::memset(context_ptr, 0, sizeof(XMA_CONTEXT_DATA));
-
-  XMA_CONTEXT_DATA context(context_ptr);
+  const std::array<u8, sizeof(XMA_CONTEXT_DATA)> zeroed{};
+  XMA_CONTEXT_DATA context(zeroed.data());
 
   context.input_buffer_0_ptr = input_buffer_0_physical_address;
   context.input_buffer_0_packet_count = context_init->input_buffer_0_packet_count;
@@ -137,6 +144,7 @@ u32 XMAInitializeContext_entry(MappedVoid context_ptr, GuestPtrT<XMA_CONTEXT_INI
   context.input_buffer_read_offset = context_init->input_buffer_read_offset;
   context.output_buffer_ptr = output_buffer_physical_address;
   context.output_buffer_block_count = context_init->output_buffer_block_count;
+  context.work_buffer_ptr = work_buffer_physical_address;
 
   context.subframe_decode_count = context_init->subframe_decode_count;
   context.is_stereo = context_init->channel_count >= 1;
@@ -144,7 +152,11 @@ u32 XMAInitializeContext_entry(MappedVoid context_ptr, GuestPtrT<XMA_CONTEXT_INI
 
   context.SetLoopData(context_init->loop_data);
 
-  context.Store(context_ptr);
+  // A running decode would write its fields over the new context.
+  auto* xma_decoder = GetXMADecoder(kernel::GetCurrentRuntime());
+  if (!xma_decoder || !xma_decoder->InitializeContext(context_ptr.GetGuestAddress(), context)) {
+    context.Store(context_ptr);
+  }
 
   return 0;
 }

@@ -18,13 +18,8 @@
 namespace rex::kernel::xma {
 
 static constexpr u32 kMaxFrameLength = 0x7FFF;
-
-/**
- * Counts the frames that begin in a packet. Valid only for XMA2 packets.
- */
-inline u8 GetPacketFrameCount(const u8* packet) {
-  return packet[0] >> 2;
-}
+/** The skip count of a packet that has no next packet in its buffer. */
+static constexpr u8 kNoNextPacket = 0xFF;
 
 /**
  * Locates the first frame in a packet.
@@ -34,14 +29,6 @@ inline u8 GetPacketFrameCount(const u8* packet) {
 inline u32 GetPacketFrameOffset(const u8* packet) {
   u32 val = static_cast<u16>(((packet[0] & 0x3) << 13) | (packet[1] << 5) | (packet[2] >> 3));
   return val + 32;
-}
-
-inline u8 GetPacketMetadata(const u8* packet) {
-  return packet[2] & 0x7;
-}
-
-inline bool IsPacketXMA2Type(const u8* packet) {
-  return GetPacketMetadata(packet) == 1;
 }
 
 inline u8 GetPacketSkipCount(const u8* packet) {
