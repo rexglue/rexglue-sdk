@@ -178,12 +178,34 @@ void Dispatcher::CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<Overlapp
                                   rex::MoveOnlyFunction<void()> pre,
                                   rex::MoveOnlyFunction<void()> post) {
   REXSYS_DEBUG("CompleteDeferred: queuing for overlapped {:08X}", overlapped);
+  Post(PrepareCompletion(overlapped, std::move(work), std::move(pre), std::move(post)));
+}
+
+void Dispatcher::CompletePrompt(u32 overlapped, rex::MoveOnlyFunction<OverlappedResult()> work,
+                                rex::MoveOnlyFunction<void()> pre,
+                                rex::MoveOnlyFunction<void()> post) {
+  REXSYS_DEBUG("CompletePrompt: queuing for overlapped {:08X}", overlapped);
+  auto completion = PrepareCompletion(overlapped, std::move(work), std::move(pre), std::move(post));
+  {
+    std::lock_guard lock(dispatch_mutex_);
+    prompts_.queue.push_back(std::move(completion));
+  }
+  prompts_.queued.notify_all();
+  Post([this] {
+    if (!prompts_.handle) {
+      StartThread(prompts_);
+    }
+  });
+}
+
+rex::MoveOnlyFunction<void()> Dispatcher::PrepareCompletion(
+    u32 overlapped, rex::MoveOnlyFunction<OverlappedResult()> work,
+    rex::MoveOnlyFunction<void()> pre, rex::MoveOnlyFunction<void()> post) {
   auto ptr = StateOf(runtime_).GetAddressSpace()->TranslateVirtual(overlapped);
   XOverlappedSetResult(ptr, X_ERROR_IO_PENDING);
   XOverlappedSetContext(ptr, KernelThread::GetCallingThread()->GetThreadID());
-  std::lock_guard lock(dispatch_mutex_);
-  dispatch_queue_.push_back([this, work = std::move(work), overlapped, pre = std::move(pre),
-                             post = std::move(post)]() mutable {
+  return [this, work = std::move(work), overlapped, pre = std::move(pre),
+          post = std::move(post)]() mutable {
     REXSYS_DEBUG("Deferred overlapped {:08X}: running pre", overlapped);
     if (pre) {
       pre();
@@ -201,8 +223,7 @@ void Dispatcher::CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<Overlapp
       REXSYS_DEBUG("Deferred overlapped {:08X}: running post", overlapped);
       post();
     }
-  });
-  dispatch_cond_.notify_all();
+  };
 }
 
 Dispatcher::DPCImpersonationScope Dispatcher::BeginDPCImpersonation(X_KPCR& pcr) {
@@ -306,9 +327,9 @@ void Dispatcher::Drain() {
 void Dispatcher::Post(rex::MoveOnlyFunction<void()> work) {
   {
     std::lock_guard lock(dispatch_mutex_);
-    dispatch_queue_.push_back(std::move(work));
+    dispatch_.queue.push_back(std::move(work));
   }
-  dispatch_cond_.notify_all();
+  dispatch_.queued.notify_all();
 }
 
 void Dispatcher::PostDrain() {
@@ -316,16 +337,16 @@ void Dispatcher::PostDrain() {
 }
 
 bool Dispatcher::IsDispatchThread() const {
-  return dispatch_thread_ && KernelThread::IsCallingThread() &&
-         KernelThread::GetCallingThread()->GetHandle() == dispatch_thread_;
+  return dispatch_.handle && KernelThread::IsCallingThread() &&
+         KernelThread::GetCallingThread()->GetHandle() == dispatch_.handle;
 }
 
 bool Dispatcher::IsRunning() const {
-  return dispatch_thread_running_.load();
+  return running_.load();
 }
 
 ThreadPin Dispatcher::FindThread() const {
-  return dispatch_thread_ ? runtime_.GetThreadRegistry().FindByHandle(dispatch_thread_)
+  return dispatch_.handle ? runtime_.GetThreadRegistry().FindByHandle(dispatch_.handle)
                           : ThreadPin{};
 }
 
@@ -340,7 +361,7 @@ bool Dispatcher::TrackTimerExpiry(std::weak_ptr<rex::platform::TimerQueueWaitIte
 }
 
 void Dispatcher::Start() {
-  if (dispatch_thread_running_) {
+  if (running_) {
     return;
   }
   {
@@ -356,57 +377,85 @@ void Dispatcher::Start() {
       REXSYS_ERROR("Unable to allocate the DPC stack");
     }
   }
-  dispatch_thread_running_ = true;
-  auto thread = std::make_unique<KernelThread>(runtime_, 128 * 1024, 0, [this]() {
-    std::unique_lock lock(dispatch_mutex_);
-    for (;;) {
-      dispatch_cond_.wait(lock,
-                          [this] { return !dispatch_queue_.empty() || !dispatch_thread_running_; });
-      if (!dispatch_thread_running_) {
-        break;
-      }
-      auto fn = std::move(dispatch_queue_.front());
-      dispatch_queue_.pop_front();
-      const size_t remaining = dispatch_queue_.size();
-      lock.unlock();
-      REXSYS_DEV("Dispatch thread processing queued item ({} remaining)", remaining);
-      try {
-        fn();
-      } catch (const rex::ThreadStop&) {
-        throw;
-      } catch (const std::exception& e) {
-        REXSYS_FATAL("Dispatch thread: deferred completion threw '{}'", e.what());
-      } catch (...) {
-        REXSYS_FATAL("Dispatch thread: deferred completion threw non-std exception");
-      }
-      REXSYS_DEV("Dispatch thread completed item");
-      lock.lock();
-    }
+  prompts_.handle = 0;
+  running_ = true;
+  StartThread(dispatch_);
+}
+
+void Dispatcher::StartThread(WorkerThread& worker) {
+  auto thread = std::make_unique<KernelThread>(runtime_, 128 * 1024, 0, [this, &worker]() {
+    RunQueue(worker);
     return 0;
   });
-  thread->SetName("Kernel Dispatch");
+  thread->SetName(worker.name);
   Result<X_HANDLE> launched = runtime_.GetThreadRegistry().StartKernelThread(std::move(thread));
   if (!launched) {
-    dispatch_thread_running_ = false;
-    dispatch_thread_ = 0;
-    REXSYS_FATAL("Failed to create kernel dispatch thread (status {:#x})", ToXStatus(launched));
+    REXSYS_FATAL("Failed to create the {} thread (status {:#x})", worker.name, ToXStatus(launched));
   }
-  dispatch_thread_ = *launched;
+  std::lock_guard lock(dispatch_mutex_);
+  worker.handle = *launched;
+}
+
+void Dispatcher::RunQueue(WorkerThread& worker) {
+  std::unique_lock lock(dispatch_mutex_);
+  for (;;) {
+    worker.queued.wait(lock, [this, &worker] { return !worker.queue.empty() || !running_; });
+    if (!running_) {
+      break;
+    }
+    auto fn = std::move(worker.queue.front());
+    worker.queue.pop_front();
+    const size_t remaining = worker.queue.size();
+    lock.unlock();
+    REXSYS_DEV("{} thread processing queued item ({} remaining)", worker.name, remaining);
+    try {
+      fn();
+    } catch (const rex::ThreadStop&) {
+      throw;
+    } catch (const std::exception& e) {
+      REXSYS_FATAL("{} thread: deferred completion threw '{}'", worker.name, e.what());
+    } catch (...) {
+      REXSYS_FATAL("{} thread: deferred completion threw non-std exception", worker.name);
+    }
+    REXSYS_DEV("{} thread completed item", worker.name);
+    lock.lock();
+  }
 }
 
 void Dispatcher::RequestStop() {
-  if (!dispatch_thread_running_) {
+  if (!running_) {
     return;
   }
+  X_HANDLE prompt_thread = 0;
   {
     std::lock_guard lock(dispatch_mutex_);
-    dispatch_thread_running_ = false;
+    running_ = false;
+    prompt_thread = prompts_.handle;
   }
-  dispatch_cond_.notify_all();
+  dispatch_.queued.notify_all();
+  prompts_.queued.notify_all();
   PublishOverlapped([this] { WakeCompletionWaiters(); });
-  if (ThreadPin thread = runtime_.GetThreadRegistry().FindByHandle(dispatch_thread_)) {
-    thread->RequestStop();
+  for (const X_HANDLE handle : {dispatch_.handle, prompt_thread}) {
+    if (ThreadPin thread = runtime_.GetThreadRegistry().FindByHandle(handle)) {
+      thread->RequestStop();
+    }
   }
+}
+
+void Dispatcher::StopThread(WorkerThread& worker, std::chrono::milliseconds interval) {
+  if (!worker.handle) {
+    return;
+  }
+  if (ThreadPin thread = runtime_.GetThreadRegistry().FindByHandle(worker.handle)) {
+    thread->RequestStop();
+    std::vector<ThreadPin> threads;
+    threads.push_back(std::move(thread));
+    WaitForThreadsToStop(threads, interval, [&worker, interval](const ThreadPin&) {
+      REXSYS_WARN("{} thread still running after {} ms", worker.name, interval.count());
+    });
+  }
+  CloseOwned(runtime_.GetObjectTable(), worker.handle);
+  worker.handle = 0;
 }
 
 void Dispatcher::Stop(std::chrono::milliseconds interval) {
@@ -420,19 +469,14 @@ void Dispatcher::Stop(std::chrono::milliseconds interval) {
     }
     timer_expiries_.clear();
   }
-  if (dispatch_thread_) {
+  if (dispatch_.handle) {
     RequestStop();
-    if (ThreadPin thread = runtime_.GetThreadRegistry().FindByHandle(dispatch_thread_)) {
-      std::vector<ThreadPin> threads;
-      threads.push_back(std::move(thread));
-      WaitForThreadsToStop(threads, interval, [interval](const ThreadPin&) {
-        REXSYS_WARN("Kernel Dispatch thread still running after {} ms", interval.count());
-      });
-    }
-    CloseOwned(runtime_.GetObjectTable(), dispatch_thread_);
-    dispatch_thread_ = 0;
+    // The dispatch thread starts the prompt thread and ends first.
+    StopThread(dispatch_, interval);
+    StopThread(prompts_, interval);
     std::lock_guard lock(dispatch_mutex_);
-    dispatch_queue_.clear();
+    dispatch_.queue.clear();
+    prompts_.queue.clear();
   }
 }
 

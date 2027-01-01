@@ -29,6 +29,7 @@ On Windows, the system creates a thread when the user presses Ctrl+C or closes t
 | `XThread` and a hexadecimal ID, such as `XThread000A` | Runs a thread that the game creates. If the game names the thread, it shows that name. See [Kernel Services](../runtime/kernel.md). | Until the thread exits or the game unloads |
 | `Title Monitor` | Waits for the main thread of the game and reports its exit. | While the game runs |
 | `Kernel Dispatch` | Completes asynchronous kernel operations and runs deferred procedure calls. | While the game is loaded |
+| `Kernel Prompts` | Shows the message boxes, keyboards and other system UI that the game opens without waiting for the result. | From the first of these calls until the game unloads |
 | Socket threads, which have no name | Wait for data when the game starts an asynchronous receive on a socket. | Until the data arrives or the game cancels the receive |
 
 ## Graphics Threads

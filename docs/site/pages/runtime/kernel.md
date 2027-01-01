@@ -114,6 +114,7 @@ if (auto* dispatcher = REX_INTERFACE(rex::kernel::IOverlappedDispatcher)) {
 |---|---|
 | `Complete` | Completes the operation immediately. |
 | `CompleteDeferred` | Marks the operation as pending, runs your function on the `Kernel Dispatch` thread after 100 ms and then completes the operation. |
+| `CompletePrompt` | Works like `CompleteDeferred`, but runs your function on the `Kernel Prompts` thread. Use it for system UI that waits for the user. These operations run one at a time and do not delay those of `CompleteDeferred`. |
 
 The options contain the result, an extended error and a length. Without an extended error, the SDK uses the result. Without a length, it uses 0 for success and `0xFFFFFFFF` for a failure.
 

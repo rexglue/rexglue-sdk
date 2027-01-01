@@ -136,7 +136,7 @@ kernel::X_RESULT XAMDispatchPrompt(ui::PromptConfig config, Close close, u32 ove
       post();
       return result;
     }
-    CurrentTitle().overlapped_dispatcher.CompleteDeferred(
+    CurrentTitle().overlapped_dispatcher.CompletePrompt(
         overlapped,
         [run = std::move(run)]() mutable {
           u32 extended_error = 0;
@@ -158,7 +158,7 @@ kernel::X_RESULT XAMDispatchPrompt(ui::PromptConfig config, Close close, u32 ove
       post();
       return result;
     }
-    CurrentTitle().overlapped_dispatcher.CompleteDeferred(
+    CurrentTitle().overlapped_dispatcher.CompletePrompt(
         overlapped,
         [run = std::move(run)]() mutable {
           return kernel::OverlappedResult{.result = run(), .length = 0};
@@ -185,7 +185,7 @@ kernel::X_RESULT XAMDispatchHeadless(const std::function<kernel::X_RESULT()>& ru
     post();
     return result;
   } else {
-    CurrentTitle().overlapped_dispatcher.CompleteDeferred(
+    CurrentTitle().overlapped_dispatcher.CompletePrompt(
         overlapped,
         [run_callback]() {
           return kernel::OverlappedResult{.result = run_callback(), .length = 0};

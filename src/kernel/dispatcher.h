@@ -70,6 +70,9 @@ class Dispatcher final : public IOverlappedDispatcher, public IDPCQueue {
   void CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<OverlappedResult()> work,
                         rex::MoveOnlyFunction<void()> pre = {},
                         rex::MoveOnlyFunction<void()> post = {}) override;
+  void CompletePrompt(u32 overlapped, rex::MoveOnlyFunction<OverlappedResult()> work,
+                      rex::MoveOnlyFunction<void()> pre = {},
+                      rex::MoveOnlyFunction<void()> post = {}) override;
   bool Queue(u32 dpc, u32 arg1, u32 arg2) override;
   bool Remove(u32 dpc) override;
   void Drain() override;
@@ -78,7 +81,7 @@ class Dispatcher final : public IOverlappedDispatcher, public IDPCQueue {
 
   /**
    * Blocks the calling thread while an overlapped block is pending, until the block completes or
-   * the dispatcher stops. Returns immediately on the dispatch thread, which runs the completions.
+   * the dispatcher stops. Returns immediately on the dispatch thread.
    *
    * @param overlapped The guest address of the XOVERLAPPED.
    */
@@ -110,14 +113,17 @@ class Dispatcher final : public IOverlappedDispatcher, public IDPCQueue {
   /** Allocates the DPC stack and starts the dispatch thread unless it runs. */
   void Start();
 
-  /** Asks the dispatch thread to stop at its next wait or kernel call and returns at once. */
+  /**
+   * Asks the dispatch and prompt threads to stop at their next wait or kernel call and returns
+   * immediately.
+   */
   void RequestStop();
 
   /**
-   * Disarms the KTIMER expiries, stops the dispatch thread, waits for it and closes its handle.
-   * The DPC stack stays allocated until the dispatcher is destroyed.
+   * Disarms the KTIMER expiries, stops the dispatch and prompt threads, waits for them and closes
+   * their handles. The DPC stack stays allocated until the dispatcher is destroyed.
    *
-   * @param timeout The time between reports of a running dispatch thread.
+   * @param timeout The time between reports of a running thread.
    */
   void Stop(std::chrono::milliseconds timeout);
 
@@ -133,6 +139,26 @@ class Dispatcher final : public IOverlappedDispatcher, public IDPCQueue {
   struct DPCImpersonationScope {
     u8 previous_irql;
   };
+
+  /** A kernel thread and the work it runs in queue order, both guarded by dispatch_mutex_. */
+  struct WorkerThread {
+    explicit WorkerThread(const char* thread_name) : name(thread_name) {}
+
+    const char* name;
+    std::list<rex::MoveOnlyFunction<void()>> queue;
+    std::condition_variable_any queued;
+    X_HANDLE handle = 0;
+  };
+
+  /** Marks an overlapped block pending and returns the work that completes it. */
+  rex::MoveOnlyFunction<void()> PrepareCompletion(u32 overlapped,
+                                                  rex::MoveOnlyFunction<OverlappedResult()> work,
+                                                  rex::MoveOnlyFunction<void()> pre,
+                                                  rex::MoveOnlyFunction<void()> post);
+  void StartThread(WorkerThread& worker);
+  void RunQueue(WorkerThread& worker);
+  /** Stops the thread of a worker, waits for it and closes its handle. */
+  void StopThread(WorkerThread& worker, std::chrono::milliseconds timeout);
 
   DPCImpersonationScope BeginDPCImpersonation(X_KPCR& pcr);
   void EndDPCImpersonation(X_KPCR& pcr, const DPCImpersonationScope& scope);
@@ -151,10 +177,10 @@ class Dispatcher final : public IOverlappedDispatcher, public IDPCQueue {
   std::atomic<u32> queued_dpcs_{0};
   rex::platform::RankedMutex dpc_mutex_{rex::platform::lock_rank::kDPC};
   rex::platform::RankedMutex dispatch_mutex_{rex::platform::LockRank::kLeaf};
-  std::condition_variable_any dispatch_cond_;
-  std::list<rex::MoveOnlyFunction<void()>> dispatch_queue_;
-  std::atomic<bool> dispatch_thread_running_{false};
-  X_HANDLE dispatch_thread_ = 0;
+  std::atomic<bool> running_{false};
+  WorkerThread dispatch_{"Kernel Dispatch"};
+  /** Started by the dispatch thread at the first prompt. */
+  WorkerThread prompts_{"Kernel Prompts"};
   rex::platform::RankedMutex expiry_mutex_{rex::platform::LockRank::kLeaf};
   std::vector<std::weak_ptr<rex::platform::TimerQueueWaitItem>> timer_expiries_;
   bool expiries_stopped_ = true;
