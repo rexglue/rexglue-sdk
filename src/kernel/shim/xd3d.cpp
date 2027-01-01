@@ -333,11 +333,16 @@ void SetRunningDevice(xd3d::DeviceBase* device) {
   REX_XD3D_ORIGINAL_FN(NAME, CLASS, METHOD, RET, PARAMS, ARGS) \
   REX_XD3D_SHIM_FN(NAME, CLASS, METHOD, RET, PARAMS, ARGS)
 
-#define REX_XD3D_ANY_DEVICE_FN(NAME, CLASS, METHOD, RET, PARAMS, ARGS)                \
-  REX_XD3D_ORIGINAL_FN(NAME, CLASS, METHOD, RET, PARAMS, ARGS)                        \
-  static RET NAME##_shim([[maybe_unused]] u32 device REX_XD3D_LEADING_COMMA PARAMS) { \
-    return ShimAccess::GetInstance<CLASS>(RequireTitleDevice()).METHOD ARGS;          \
-  }                                                                                   \
+#define REX_XD3D_ANY_DEVICE_FN(NAME, CLASS, METHOD, RET, PARAMS, ARGS)                  \
+  REX_XD3D_ORIGINAL_FN(NAME, CLASS, METHOD, RET, PARAMS, ARGS)                          \
+  static RET NAME##_shim(u32 device REX_XD3D_LEADING_COMMA PARAMS) {                    \
+    DeviceBase& title_device = RequireTitleDevice();                                    \
+    if (!ShimAccess::AcceptDisplayDevice(title_device, device) &&                       \
+        !ShimAccess::SkipsRecordedDraws(title_device)) [[unlikely]] {                   \
+      return title_device.CallOriginal<RET>(#NAME, device REX_XD3D_LEADING_COMMA ARGS); \
+    }                                                                                   \
+    return ShimAccess::GetInstance<CLASS>(title_device).METHOD ARGS;                    \
+  }                                                                                     \
   REX_XD3D_SHIM(NAME)
 
 #define REX_XD3D_NO_DEVICE_SHIM_FN(NAME, CLASS, METHOD, RET, PARAMS, ARGS)   \
