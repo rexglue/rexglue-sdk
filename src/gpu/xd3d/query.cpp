@@ -831,7 +831,13 @@ u32 QueryManager::IssueBatch(u32 batch) {
     return 0;
   }
   const u32 issued = header->issued_count;
-  if (!device.IsRunning() || impl.queries == nullptr) {
+  header->issued_count = issued + 1;
+  if (impl.queries == nullptr) {
+    return issued;
+  }
+  std::vector<QuerySlot>& slots = impl.queries->batches[batch];
+  slots.resize(std::min<size_t>(slots.size(), issued));
+  if (!device.IsRunning()) {
     return issued;
   }
   impl.CloseSlot();
@@ -839,15 +845,13 @@ u32 QueryManager::IssueBatch(u32 batch) {
     return issued;
   }
   // The first issue only begins the first slot.
-  std::vector<QuerySlot>& slots = impl.queries->batches[batch];
-  slots.resize(std::min<size_t>(slots.size(), issued));
   if (issued + 1 < header->slot_count) {
+    slots.resize(issued);
     const QuerySlot& slot = slots.emplace_back();
     IssueQuery(*impl.queries, device, render_device.GetStateManager().GetImpl(), slot.passed, true);
     impl.queries->open_slot = slot;
     render_device.GetDrawManager().GetImpl().query_slot_open = true;
   }
-  header->issued_count = issued + 1;
   header->next_slot = header->next_slot + header->slot_size;
   return issued;
 }

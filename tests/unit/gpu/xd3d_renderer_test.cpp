@@ -10637,6 +10637,9 @@ REX_TEST_CASE("an XD3D query batch counts the passed and all samples of its slot
       CHECK(counts[slot].passed[1] == 0);
       CHECK(counts[slot].total[1] == 0);
     }
+    queries.IssueBatch(batch);
+    CHECK(queries.IssueBatch(batch) == kSlotCount);
+    CHECK(header->issued_count == kSlotCount + 1);
   }
 }
 
