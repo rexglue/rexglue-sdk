@@ -1664,3 +1664,32 @@ REX_TEST_CASE("net: XNetXnAddrToInAddr writes the online address, else the LAN a
     CHECK(c.XAM("NetDll_XNetXnAddrToInAddr", {0, xn_addr, 0, in_addr}) != 0);
   });
 }
+
+REX_TEST_CASE("net: a connected datagram socket sends with no destination", "[kernel][net]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const u32 receiver = c.XAM("NetDll_socket", {0, 2, 2, 17});
+    REQUIRE(receiver != kSocketError);
+    const u32 port = BindAny(c, receiver);
+    const u32 datagram = c.XAM("NetDll_socket", {0, 2, 2, 17});
+    REQUIRE(datagram != kSocketError);
+    REQUIRE(c.XAM("NetDll_connect", {0, datagram, LoopbackAddress(c, port), 16}) == 0);
+    CHECK(c.XAM("NetDll_sendto", {0, datagram, c.Alloc(8), 8, 0, 0, 0}) == 8);
+    const u32 sent = c.Alloc(4);
+    CHECK(c.XAM("NetDll_WSASendTo", {0, datagram, SingleBuffer(c, 8), 1, sent, 0, 0, 0, 0, 0}) ==
+          0);
+    CHECK(c.Load32(sent) == 8);
+
+    const u32 buffers = c.Alloc(16);
+    c.Store32(buffers, 0x80000000);
+    c.Store32(buffers + 4, c.Alloc(16));
+    c.Store32(buffers + 8, 0x80000010);
+    c.Store32(buffers + 12, c.Alloc(16));
+    CHECK(LastErrorOf(c, "NetDll_WSASendTo",
+                      {0, datagram, buffers, 2, c.Alloc(4), 0, 0, 0, 0, 0}) == 0x271E);
+    CHECK(c.XAM("NetDll_closesocket", {0, datagram}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, receiver}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}

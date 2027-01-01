@@ -13,6 +13,7 @@
 #include <bit>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -457,22 +458,29 @@ u32 NetDll_WSASendTo_entry([[maybe_unused]] u32 caller, u32 socket_handle,
   }
 
   // The socket layer takes one buffer, so combine the guest buffers.
-  std::vector<u8> combined_buffer_mem;
-  u32 combined_buffer_size = 0;
+  u64 combined_size = 0;
+  for (u32 i = 0; i < num_buffers; i++) {
+    combined_size += static_cast<u32>(buffers[i].len);
+    if (combined_size > kMaxSocketLength) {
+      CurrentThread().SetLastError(kWSAEFAULT);
+      return -1;
+    }
+  }
+  const u32 combined_buffer_size = static_cast<u32>(combined_size);
+  std::vector<u8> combined_buffer_mem(combined_buffer_size);
   u32 combined_buffer_offset = 0;
   for (u32 i = 0; i < num_buffers; i++) {
-    combined_buffer_size += buffers[i].len;
-    combined_buffer_mem.resize(combined_buffer_size);
-    u8* combined_buffer = combined_buffer_mem.data();
-
-    std::memcpy(combined_buffer + combined_buffer_offset,
+    std::memcpy(combined_buffer_mem.data() + combined_buffer_offset,
                 CurrentTitle().membase.TranslateVirtual(buffers[i].buf_ptr), buffers[i].len);
     combined_buffer_offset += buffers[i].len;
   }
 
-  N_XSOCKADDR_IN native_to(to_ptr);
-  const int sent =
-      socket->SendTo(combined_buffer_mem.data(), combined_buffer_size, flags, &native_to, to_len);
+  std::optional<N_XSOCKADDR_IN> native_to;
+  if (to_ptr) {
+    native_to.emplace(to_ptr);
+  }
+  const int sent = socket->SendTo(combined_buffer_mem.data(), combined_buffer_size, flags,
+                                  native_to ? &*native_to : nullptr, to_len);
   const u32 error = sent == -1 ? CallError(*socket) : 0;
   const u32 bytes = sent == -1 ? 0 : static_cast<u32>(sent);
   if (num_bytes_sent) {
@@ -1209,8 +1217,12 @@ u32 NetDll_sendto_entry([[maybe_unused]] u32 caller, u32 socket_handle, MappedVo
     return -1;
   }
 
-  N_XSOCKADDR_IN native_to(to_ptr);
-  const int ret = socket->SendTo(buf_ptr, buf_len, flags, &native_to, to_len);
+  std::optional<N_XSOCKADDR_IN> native_to;
+  if (to_ptr) {
+    native_to.emplace(to_ptr);
+  }
+  const int ret =
+      socket->SendTo(buf_ptr, buf_len, flags, native_to ? &*native_to : nullptr, to_len);
   if (ret == -1) {
     SetCallError(*socket);
   }
