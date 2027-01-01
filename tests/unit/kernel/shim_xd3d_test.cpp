@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <future>
 #include <memory>
 #include <optional>
@@ -52,6 +53,7 @@ REX_EXTERN(rexshim_D3DDevice_SetSwapCallback);
 REX_EXTERN(rexshim_D3D__CDevice__BlockOnSecondaryPosition);
 REX_EXTERN(rexshim_D3D__CDevice__BlockOnFence);
 REX_EXTERN(rexshim_D3DDevice_BeginIndexedVertices);
+REX_EXTERN(rexshim_D3DDevice_BeginVertices);
 REX_EXTERN(rexshim_D3DDevice_DrawIndexedVerticesUP);
 REX_EXTERN(rexshim_D3DDevice_BlockOnFence);
 REX_EXTERN(rexshim_D3DDevice_EndZPass);
@@ -649,6 +651,45 @@ REX_TEST_CASE("An XD3D device without a ring runs no draw of a recording device"
   CHECK(g_forwarded.arguments[0] == g_recording_device);
   title.Call(rexshim_D3DDevice_Clear, g_display_device);
   CHECK(g_forwarded.arguments[0] == g_display_device);
+
+  // The title writes the vertices and indices of a skipped draw to the memory it gets.
+  const rex::ppc::BoundContext bound = rex::ppc::GetBoundContext();
+  const auto word = [&bound](u32 address) {
+    return rex::memory::GuestToHostPointer<rex::be_u32*>(bound.base, address);
+  };
+  const auto write = [&bound](u32 address, u32 size) {
+    std::memset(rex::memory::GuestToHostPointer<u8*>(bound.base, address), 0xAB, size);
+  };
+  constexpr u32 kStride = 16;
+  const u32 vertices =
+      title.Call(rexshim_D3DDevice_BeginVertices, g_recording_device, 4, 0x1000, kStride);
+  REQUIRE(vertices != 0);
+  write(vertices, 0x1000 * kStride);
+  CHECK(title.Call(rexshim_D3DDevice_BeginVertices, g_recording_device, 4, 0, kStride) == 0);
+
+  const u32 index_pointer = g_display_device + 0x3000;
+  const u32 vertex_pointer = index_pointer + 4;
+  *word(bound.ctx->r1.u32 + 0x54) = vertex_pointer;
+  const auto begin_indexed = [&](u32 index_count) {
+    *word(index_pointer) = 0xFFFFFFFF;
+    *word(vertex_pointer) = 0xFFFFFFFF;
+    bound.ctx->r7.u64 = index_count;
+    bound.ctx->r8.u64 = 1;
+    bound.ctx->r9.u64 = kStride;
+    bound.ctx->r10.u64 = index_pointer;
+    return title.Call(rexshim_D3DDevice_BeginIndexedVertices, g_recording_device, 4, 0, 4);
+  };
+  CHECK(begin_indexed(6) == 0);
+  const u32 index_data = *word(index_pointer);
+  const u32 vertex_data = *word(vertex_pointer);
+  REQUIRE(vertex_data != 0);
+  CHECK(index_data >= vertex_data + 4 * kStride);
+  write(vertex_data, 4 * kStride);
+  write(index_data, 6 * sizeof(u16));
+
+  CHECK(begin_indexed(0) == 0x8007000E);
+  CHECK(*word(index_pointer) == 0);
+  CHECK(*word(vertex_pointer) == 0);
 }
 
 REX_TEST_CASE("The XD3D base managers pass the arguments of the shims to the originals",

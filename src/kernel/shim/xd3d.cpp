@@ -27,6 +27,7 @@
 #include <rex/kernel/thread_state.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/logging/log_category.h>
+#include <rex/math.h>
 #include <rex/ppc/image.h>
 #include <rex/xenos/shader_cache.h>
 
@@ -50,6 +51,8 @@ constexpr u32 kAsynchronousSwapsFlag = 0x4;
 // The data of the swap callback follows that of the vertical blank callback.
 constexpr u32 kSwapDataOffset = 0x10;
 constexpr i32 kOutOfMemoryResult = static_cast<i32>(0x8007000E);
+constexpr u32 kIndexFormat32 = 6;
+constexpr u32 kRecordingDrawAlignment = 0x100;
 
 // The counts of vertical blanks wrap.
 constexpr u32 LaterVBlank(u32 first, u32 second) {
@@ -157,12 +160,78 @@ struct ShimAccess {
       if constexpr (std::is_void_v<R>) {
         return;
       } else {
-        return function == FunctionID("D3DDevice_BeginIndexedVertices")
-                   ? static_cast<R>(kOutOfMemoryResult)
-                   : R{};
+        return R{};
       }
     }
     return device.CallOriginal<R>(function, address, arguments...);
+  }
+
+  static bool SkipsRecordedDraws(const DeviceBase& device) {
+    return device.unread_ring_.load(std::memory_order_relaxed) != 0;
+  }
+
+  // Memory that nothing reads, for a skipped draw of a recording device. 0 on failure.
+  static u32 GetRecordingDrawMemory(DeviceBase& device, u32 recording_device, u64 size) {
+    if (size == 0 || size > UINT32_MAX) {
+      return 0;
+    }
+    std::lock_guard lock(device.recording_draw_mutex_);
+    std::vector<DeviceBase::RecordingDrawMemory>& blocks = device.recording_draw_memory_;
+    const auto found =
+        std::ranges::find(blocks, recording_device, &DeviceBase::RecordingDrawMemory::device);
+    if (found != blocks.end() && found->size >= size) {
+      return found->address;
+    }
+    GuestMemory& memory = device.GetMemory();
+    const Result<u32> address = memory.Allocate(static_cast<u32>(size), kRecordingDrawAlignment,
+                                                GuestProtect::kReadWrite, GuestHeap::kSystem);
+    if (!address) {
+      return 0;
+    }
+    const DeviceBase::RecordingDrawMemory block{
+        .device = recording_device, .address = *address, .size = static_cast<u32>(size)};
+    if (found == blocks.end()) {
+      blocks.push_back(block);
+    } else {
+      // A device ends its draw before it begins the next one.
+      FreeRecordingDrawMemory(memory, *found);
+      *found = block;
+    }
+    return *address;
+  }
+
+  static i32 BeginRecordingIndexedVertices(DeviceBase& device, u32 recording_device,
+                                           u32 vertex_count, u32 index_count, u32 index_format,
+                                           u32 stride, MappedPtr<be_u32> index_data,
+                                           MappedPtr<be_u32> vertex_data) {
+    if (index_data) {
+      *index_data = 0;
+    }
+    if (vertex_data) {
+      *vertex_data = 0;
+    }
+    const u64 vertex_size = u64{vertex_count} * stride;
+    const u64 index_size =
+        u64{index_count} * (index_format == kIndexFormat32 ? sizeof(u32) : sizeof(u16));
+    if (!index_data || !vertex_data || vertex_size == 0 || index_size == 0 ||
+        vertex_size > UINT32_MAX) {
+      return kOutOfMemoryResult;
+    }
+    const u64 index_offset = rex::AlignUp(vertex_size, u64{kRecordingDrawAlignment});
+    const u32 address = GetRecordingDrawMemory(device, recording_device, index_offset + index_size);
+    if (address == 0) {
+      return kOutOfMemoryResult;
+    }
+    *vertex_data = address;
+    *index_data = address + static_cast<u32>(index_offset);
+    return 0;
+  }
+
+  static void FreeRecordingDrawMemory(GuestMemory& memory,
+                                      const DeviceBase::RecordingDrawMemory& block) {
+    if (auto freed = memory.Free(block.address); !freed) {
+      REXSYS_ERROR("the memory of a recorded draw was not freed, {}", freed.error().message);
+    }
   }
 
   template <typename Class>
@@ -447,6 +516,10 @@ void DeviceBase::DetachTitle() {
       REXSYS_ERROR("the XD3D command ring was not freed, {}", freed.error().message);
     }
   }
+  for (const RecordingDrawMemory& block : recording_draw_memory_) {
+    ShimAccess::FreeRecordingDrawMemory(*memory_, block);
+  }
+  recording_draw_memory_.clear();
   shader_cache_ = nullptr;
   device_address_.store(0, std::memory_order_relaxed);
   graphics_ = nullptr;
@@ -776,16 +849,51 @@ REX_XD3D_FN(D3DDevice_DrawIndexedVerticesUP, DrawManagerBase, DrawIndexedVertice
              u32 index_data, u32 index_format, u32 vertex_data, u32 stride),
             (primitive_type, first_vertex, vertex_count, index_count, index_data, index_format,
              vertex_data, stride))
-REX_XD3D_FN(D3DDevice_BeginVertices, DrawManagerBase, BeginVertices, u32,
-            (u32 primitive_type, u32 vertex_count, u32 stride),
-            (primitive_type, vertex_count, stride))
+REX_XD3D_ORIGINAL_FN(D3DDevice_BeginVertices, DrawManagerBase, BeginVertices, u32,
+                     (u32 primitive_type, u32 vertex_count, u32 stride),
+                     (primitive_type, vertex_count, stride))
+static u32 D3DDevice_BeginVertices_shim(u32 device, u32 primitive_type, u32 vertex_count,
+                                        u32 stride) {
+  DeviceBase& title_device = RequireTitleDevice();
+  if (!ShimAccess::AcceptDisplayDevice(title_device, device)) [[unlikely]] {
+    const u32 result = ShimAccess::CallOnRecordingDevice<u32>(
+        title_device, "D3DDevice_BeginVertices", device, primitive_type, vertex_count, stride);
+    return ShimAccess::SkipsRecordedDraws(title_device)
+               ? ShimAccess::GetRecordingDrawMemory(title_device, device,
+                                                    u64{vertex_count} * stride)
+               : result;
+  }
+  return ShimAccess::GetInstance<DrawManagerBase>(title_device)
+      .BeginVertices(primitive_type, vertex_count, stride);
+}
+REX_XD3D_SHIM(D3DDevice_BeginVertices)
 REX_XD3D_FN(D3DDevice_EndVertices, DrawManagerBase, EndVertices, i32, (), ())
-REX_XD3D_FN(D3DDevice_BeginIndexedVertices, DrawManagerBase, BeginIndexedVertices, i32,
-            (u32 primitive_type, i32 base_vertex, u32 vertex_count, u32 index_count,
-             u32 index_format, u32 stride, MappedPtr<be_u32> index_data,
-             MappedPtr<be_u32> vertex_data),
-            (primitive_type, base_vertex, vertex_count, index_count, index_format, stride,
-             index_data, vertex_data))
+REX_XD3D_ORIGINAL_FN(D3DDevice_BeginIndexedVertices, DrawManagerBase, BeginIndexedVertices, i32,
+                     (u32 primitive_type, i32 base_vertex, u32 vertex_count, u32 index_count,
+                      u32 index_format, u32 stride, MappedPtr<be_u32> index_data,
+                      MappedPtr<be_u32> vertex_data),
+                     (primitive_type, base_vertex, vertex_count, index_count, index_format, stride,
+                      index_data, vertex_data))
+static i32 D3DDevice_BeginIndexedVertices_shim(u32 device, u32 primitive_type, i32 base_vertex,
+                                               u32 vertex_count, u32 index_count, u32 index_format,
+                                               u32 stride, MappedPtr<be_u32> index_data,
+                                               MappedPtr<be_u32> vertex_data) {
+  DeviceBase& title_device = RequireTitleDevice();
+  if (!ShimAccess::AcceptDisplayDevice(title_device, device)) [[unlikely]] {
+    const i32 result = ShimAccess::CallOnRecordingDevice<i32>(
+        title_device, "D3DDevice_BeginIndexedVertices", device, primitive_type, base_vertex,
+        vertex_count, index_count, index_format, stride, index_data, vertex_data);
+    return ShimAccess::SkipsRecordedDraws(title_device)
+               ? ShimAccess::BeginRecordingIndexedVertices(title_device, device, vertex_count,
+                                                           index_count, index_format, stride,
+                                                           index_data, vertex_data)
+               : result;
+  }
+  return ShimAccess::GetInstance<DrawManagerBase>(title_device)
+      .BeginIndexedVertices(primitive_type, base_vertex, vertex_count, index_count, index_format,
+                            stride, index_data, vertex_data);
+}
+REX_XD3D_SHIM(D3DDevice_BeginIndexedVertices)
 REX_XD3D_FN(D3DDevice_EndIndexedVertices, DrawManagerBase, EndIndexedVertices, void, (), ())
 REX_XD3D_FN(D3DDevice_BeginTiling, DrawManagerBase, BeginTiling, i32,
             (u32 flags, u32 count, MappedPtr<const Rect> rects, MappedPtr<const be_f32> clear_color,

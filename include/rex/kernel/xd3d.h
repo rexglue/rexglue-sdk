@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include <rex/assert.h>
 #include <rex/guest.h>
@@ -893,6 +894,12 @@ class REX_EXPORT_TYPE_INFO DeviceBase : public IInterface {
  private:
   friend struct ShimAccess;
 
+  struct RecordingDrawMemory {
+    u32 device = 0;
+    u32 address = 0;
+    u32 size = 0;
+  };
+
   DeviceBase& GetDevice() { return *this; }
   template <typename T>
   T* TranslateDeviceMember(u32 offset) const {
@@ -934,6 +941,8 @@ class REX_EXPORT_TYPE_INFO DeviceBase : public IInterface {
   gpu::IGraphicsSystemImpl* graphics_ = nullptr;
   const xenos::ShaderCache* shader_cache_ = nullptr;
   VideoMode video_mode_{};
+  std::mutex recording_draw_mutex_;
+  std::vector<RecordingDrawMemory> recording_draw_memory_;
 };
 
 template <typename R, typename... Args>
