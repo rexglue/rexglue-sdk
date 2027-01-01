@@ -1157,7 +1157,7 @@ void PresentManagerBase::RaiseVBlank(IGuestInterrupts& interrupts) {
       std::shift_left(queued_swaps_.begin(), queued_swaps_.end(), reached);
       queued_swap_count_ -= reached;
     }
-    swap = HasAsynchronousSwaps() ? GetShownSwapCount() : GetSwapCount();
+    swap = GetShownSwapCount();
     vblank_count_.store(count, std::memory_order_release);
   }
   const u32 callback = callback_.load(std::memory_order_acquire);

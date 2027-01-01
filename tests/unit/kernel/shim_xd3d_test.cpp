@@ -479,7 +479,7 @@ REX_TEST_CASE("The vertical blank counts of XD3D swaps wrap", "[kernel][shim]") 
   CHECK(device.present->QueueSwap(2, 0) == 2);
 }
 
-REX_TEST_CASE("The XD3D vertical blank data gives the swap of the swap mode", "[kernel][shim]") {
+REX_TEST_CASE("The XD3D vertical blank data gives the shown swaps", "[kernel][shim]") {
   const rex::ppc::PPCImage image = MakeImage();
   QueuingDevice device;
   rex::test::LoadedTitle title(&image);
@@ -497,7 +497,7 @@ REX_TEST_CASE("The XD3D vertical blank data gives the swap of the swap mode", "[
     return u32{(*data)[1]};
   };
 
-  CHECK(raise() == 1);
+  CHECK(raise() == 0);
   present.SetSwapMode(1);
   CHECK(raise() == 0);
   CHECK(raise() == 1);
