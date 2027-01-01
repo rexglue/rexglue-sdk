@@ -2008,6 +2008,15 @@ REX_TEST_CASE(
     CHECK(LoadGuestTime(c, find + 12) == file_info->access_time);
     CHECK(LoadGuestTime(c, find + 20) == write_time);
     c.Kernel("NtClose", {handle});
+
+    constexpr u64 kNewWriteTime = 0x01D0000000000000;
+    const u32 file =
+        CreateFileHandle(c, "scratch:\\t.bin", kReadWriteAccess, kShareAll, 1, kSynchronousIO);
+    CHECK(c.XAM("SetFileTime", {file, c.AllocQuad(-1), 0, c.AllocQuad(kNewWriteTime)}) == 1);
+    CHECK(c.XAM("GetFileAttributesExA", {c.AllocString("scratch:\\t.bin"), 0, info}) == 1);
+    CHECK(LoadGuestTime(c, info + 4) == file_info->create_time);
+    CHECK(LoadGuestTime(c, info + 20) == kNewWriteTime);
+    CHECK(c.Kernel("NtClose", {file}) == 0);
   });
 }
 
@@ -3049,6 +3058,7 @@ REX_TEST_CASE("files: the XAM handle, size and position calls set the last error
     check("GetFileSizeEx", {bad, out}, 0, invalid_handle);
     check("SetEndOfFile", {bad}, 0, invalid_handle);
     check("SetEndOfFile", {read_only}, 0, NtToDos(rex::kernel::X_STATUS_ACCESS_DENIED));
+    check("SetFileTime", {bad, 0, 0, 0}, 0, invalid_handle);
     check("FlushFileBuffers", {bad}, 0, invalid_handle);
     check("FlushFileBuffers", {handle}, 1, kSentinelError);
     check("FlushFileBuffers", {read_only}, 1, kSentinelError);
