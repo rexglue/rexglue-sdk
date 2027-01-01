@@ -369,6 +369,7 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, MappedVoid apc_routine_p
       // Signal the event only after the info is written.
       signal_event = true;
     }
+    file->async_event->Set();
   }
 
   if (ev && signal_event) {
@@ -440,6 +441,7 @@ u32 NtReadFileScatter_entry(u32 file_handle, u32 event_handle, MappedVoid apc_ro
       // Signal the event only after the info is written.
       signal_event = true;
     }
+    file->async_event->Set();
   }
 
   if (ev && signal_event) {
@@ -498,6 +500,7 @@ u32 NtWriteFile_entry(u32 file_handle, u32 event_handle, u32 apc_routine, Mapped
       // Signal the event only after the info is written.
       signal_event = true;
     }
+    file->async_event->Set();
   }
 
   if (ev && signal_event) {

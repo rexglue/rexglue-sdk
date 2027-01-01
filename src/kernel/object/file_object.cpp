@@ -158,8 +158,6 @@ X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32
     notify.status = result;
 
     NotifyIOCompletionPorts(runtime.GetObjectTable(), *this, notify);
-
-    async_event->Set();
   }
 
   return result;
@@ -280,8 +278,6 @@ X_STATUS FileObject::ReadScatter(TitleRuntime& runtime, u32 segments_address, u3
 
   NotifyIOCompletionPorts(runtime.GetObjectTable(), *this, notify);
 
-  async_event->Set();
-
   return result;
 }
 
@@ -345,7 +341,6 @@ X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer
     *out_bytes_written = static_cast<u32>(bytes_written);
   }
 
-  async_event->Set();
   return result;
 }
 

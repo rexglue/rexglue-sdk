@@ -207,6 +207,7 @@ static u32 ReadOrWriteFile(u32 hFile, MappedVoid lpBuffer, u32 length, MappedU32
   u32 transferred = 0;
   X_STATUS status = kernel::X_STATUS_INVALID_HANDLE;
   kernel::IOCompletionPacket packet{};
+  bool transfer_ended = false;
   if (file && (!event_handle || event)) {
     if (event) {
       event->Reset();
@@ -217,6 +218,7 @@ static u32 ReadOrWriteFile(u32 hFile, MappedVoid lpBuffer, u32 length, MappedU32
       status = write ? file->Write(lpBuffer.GetGuestAddress(), length, offset, &transferred, 0)
                      : file->Read(lpBuffer.GetGuestAddress(), length, offset, &transferred, 0);
       if (status != kernel::X_STATUS_INVALID_PARAMETER) {
+        transfer_ended = true;
         packet.apc_context = port_context;
       }
     }
@@ -238,6 +240,9 @@ static u32 ReadOrWriteFile(u32 hFile, MappedVoid lpBuffer, u32 length, MappedU32
       packet.num_bytes = transferred;
       kernel::NotifyIOCompletionPorts(CurrentTitle().objects, *file, packet);
     }
+  }
+  if (transfer_ended) {
+    file->async_event->Set();
   }
   if (event && kernel::XSUCCEEDED(status)) {
     event->Set();
