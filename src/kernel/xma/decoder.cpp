@@ -185,6 +185,16 @@ void XMADecoder::ReleaseContext(u32 context_ptr) {
   context_bitmap_.ReleaseEntry(context_id);
 }
 
+bool XMADecoder::InitializeContext(u32 context_ptr, const XMA_CONTEXT_DATA& data) {
+  auto context_id = GetContextID(context_ptr);
+  if (context_id < 0) {
+    return false;
+  }
+
+  contexts_[context_id].Initialize(data);
+  return true;
+}
+
 bool XMADecoder::BlockOnContext(u32 context_ptr, bool poll) {
   auto context_id = GetContextID(context_ptr);
   if (context_id < 0) {
