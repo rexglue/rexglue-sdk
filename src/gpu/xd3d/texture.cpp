@@ -40,7 +40,7 @@
 #include <rex/xenos/texture.h>
 
 #include "gpu/xd3d/device_state.h"
-#include "gpu/xd3d/texture_gamma.h"
+#include "gpu/xd3d/format.h"
 #include "xenos/shader/texture_border_code.h"
 
 namespace rex::gpu::xd3d {

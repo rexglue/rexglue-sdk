@@ -70,7 +70,7 @@
 #include "gpu/cpu_code_emitter.h"
 #include "gpu/shader_container_builder.h"
 #include "gpu/vulkan_test_device.h"
-#include "gpu/xd3d/texture_gamma.h"
+#include "gpu/xd3d/format.h"
 #include "kernel/test_access.h"
 #include "kernel/title_fixture.h"
 #include "kernel/title_image.h"
