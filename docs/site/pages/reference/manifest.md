@@ -160,7 +160,7 @@ Set a routine to 0 when the game does not contain it.
 
 Run [`rexglue list shim`](cli.md#list-shim) to list the names, or see [Shims](../runtime/shims.md) for the groups. An unknown name is an error.
 
-The routines of the `heap` group depend on each other. If one of them is missing, validation fails with `group is incomplete`. The fiber routines of the `threading` group depend on each other too, but codegen does not check this group. The `xd3d` group has [rules of its own](../runtime/shims.md#xd3d).
+The routines of the `heap` group depend on each other. If one of them is missing, validation fails with `group is incomplete`. Both routines of the `private_heap` group need an entry, with 0 for a routine that the game does not contain. The fiber routines of the `threading` group depend on each other too, but codegen does not check this group. The `xd3d` group has [rules of its own](../runtime/shims.md#xd3d).
 
 ### `[[midasm_hook]]`
 

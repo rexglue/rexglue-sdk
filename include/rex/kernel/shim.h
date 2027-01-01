@@ -23,10 +23,11 @@ enum class Group : u8 {
   kFile, /**< File I/O backed by the filesystem module. */
   kHeap, /**< The shim heap, all four entries are required together. */
   kMemory,
-  kString,    /**< C, Win32 and UTF-16 string routines. */
-  kMath,      /**< Floating point math and text conversion routines. */
-  kThreading, /**< Fiber routines. */
-  kXD3D,      /**< XD3D device routines. */
+  kString,      /**< C, Win32 and UTF-16 string routines. */
+  kMath,        /**< Floating point math and text conversion routines. */
+  kThreading,   /**< Fiber routines. */
+  kXD3D,        /**< XD3D device routines. */
+  kPrivateHeap, /**< Heap creation and destruction, for heaps with private memory. */
 };
 
 enum class Flag : u8 {
@@ -154,7 +155,7 @@ struct Entry {
   u16 fpr_mask; /**< Bit n is set when the shim takes f(1 + n). */
 };
 
-inline constexpr std::array<GroupTraits, 7> kGroups = {{
+inline constexpr std::array<GroupTraits, 8> kGroups = {{
     {Group::kFile, "file", false, "File I/O backed by the filesystem module"},
     {Group::kHeap, "heap", true, "The shim heap, all 4 routines are required together"},
     {Group::kMemory, "memory", false, "Memory copy and fill routines"},
@@ -162,6 +163,8 @@ inline constexpr std::array<GroupTraits, 7> kGroups = {{
     {Group::kMath, "math", false, "Floating point math and text conversion routines"},
     {Group::kThreading, "threading", false, "Fiber routines"},
     {Group::kXD3D, "xd3d", false, "XD3D device routines, run by the device of the title", true},
+    {Group::kPrivateHeap, "private_heap", false,
+     "Heap creation and destruction with private memory", true},
 }};
 
 inline constexpr auto kRegistry = std::to_array<Entry>(
@@ -199,6 +202,10 @@ inline constexpr auto kRegistry = std::to_array<Entry>(
       "Returns the requested size of an allocation"},
      {"RtlReAllocateHeap", Group::kHeap, Flag::kRequiresHeap,
       "Resizes an allocation in place or by copy"},
+     {"RtlCreateHeap", Group::kPrivateHeap, Flag::kNone, "Creates a heap with private memory",
+      "PrivateHeap", 0x3F},
+     {"RtlDestroyHeap", Group::kPrivateHeap, Flag::kNone, "Destroys a heap and frees its memory",
+      "PrivateHeap", 0x01},
      {"memcpy", Group::kMemory, Flag::kNone, "Copies memory"},
      {"memmove", Group::kMemory, Flag::kNone, "Copies overlapping memory"},
      {"memset", Group::kMemory, Flag::kNone, "Fills memory"},

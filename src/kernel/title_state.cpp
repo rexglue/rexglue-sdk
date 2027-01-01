@@ -561,6 +561,7 @@ void TitleState::Shutdown() {
   delete owner_.guest_memory_;
   owner_.guest_memory_ = nullptr;
   heap.Shutdown();
+  private_heaps.Shutdown();
   fiber_count = 0;
   audio_submit_logs = 0;
   memory_.reset();
@@ -868,6 +869,7 @@ Result<void> TitleState::Load() {
     return fail("shim heap initialization failed");
   }
   if (image_) {
+    private_heaps.ReadTitleImage(image_->GetImage());
     if (auto attached = image_->AttachTitle(owner_); !attached) {
       return fail(std::format("AttachTitle failed, {}", attached.error().message));
     }

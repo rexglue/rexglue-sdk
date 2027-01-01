@@ -28,12 +28,30 @@ static_assert(sizeof(SizeHeader) == rex::kernel::GuestAllocator::kBlockAlignment
 
 constexpr u32 kHeaderSize = rex::kernel::GuestAllocator::kBlockAlignment;
 constexpr u32 kMinSegmentSize = 4u * 1024u * 1024u;
-constexpr u32 kDefaultGrowthSegmentSize = 64u * 1024u * 1024u;
+constexpr u32 kSegmentStep = 64u * 1024u;
+// Covers the alignment gap and the block headers that TLSF adds to a request.
+constexpr u32 kBlockSlack = 64;
+
+constexpr u32 kHeapGrowable = 0x00000002;
+constexpr u32 kHeapLimitStep = 1024u * 1024u;
+constexpr u32 kDefaultHeapLimit = 4u * 1024u * 1024u;
 
 constexpr u32 kHeapZeroMemory = 0x00000008;
 constexpr u32 kHeapReallocInPlaceOnly = 0x00000010;
 
 constexpr u32 kMaxBlockSize = 0xFFFF0000;
+
+/** Returns the limit of a heap of RtlCreateHeap, 0 for a heap that grows. */
+u32 GetHeapLimit(u32 flags, u32 reserve_size, u32 commit_size) {
+  if (flags & kHeapGrowable) {
+    return 0;
+  }
+  u64 limit = rex::AlignUp<u64>(reserve_size, kSegmentStep);
+  if (reserve_size == 0) {
+    limit = commit_size == 0 ? kDefaultHeapLimit : rex::AlignUp<u64>(commit_size, kHeapLimitStep);
+  }
+  return static_cast<u32>(std::min<u64>(limit, UINT32_MAX));
+}
 
 }  // namespace
 
@@ -47,7 +65,8 @@ u32 GuestHeap::HostToGuestAddress(void* host_ptr) const {
   return rex::memory::HostToGuestAddress(membase_, host_ptr);
 }
 
-bool GuestHeap::Init(u32 heap_size_bytes, rex::kernel::GuestAddressSpace* memory) {
+bool GuestHeap::Init(u32 heap_size_bytes, rex::kernel::GuestAddressSpace* memory,
+                     u32 growth_size_bytes, u32 limit_bytes) {
   memory_ = memory;
   auto* mem = memory_;
   if (!mem) {
@@ -60,11 +79,15 @@ bool GuestHeap::Init(u32 heap_size_bytes, rex::kernel::GuestAddressSpace* memory
   }
 
   initial_segment_size_ =
-      rex::AlignUp<u32>(std::max(heap_size_bytes, kMinSegmentSize), kHeaderSize);
+      heap_size_bytes == 0
+          ? 0
+          : rex::AlignUp<u32>(std::max(heap_size_bytes, kMinSegmentSize), kHeaderSize);
+  growth_segment_size_ = growth_size_bytes;
+  limit_ = limit_bytes;
 
   std::lock_guard lock(mutex_);
   segments_.clear();
-  if (!AllocateSegmentLocked(initial_segment_size_)) {
+  if (initial_segment_size_ != 0 && !AllocateSegmentLocked(initial_segment_size_)) {
     return false;
   }
 
@@ -133,12 +156,14 @@ u32 GuestHeap::Realloc(u32 guest_addr, u32 new_size, bool zero_new, bool in_plac
 
   auto* old_hdr = static_cast<SizeHeader*>(real_host);
   u32 old_size = static_cast<u32>(old_hdr->requested_size);
-  if (in_place_only && new_size + kHeaderSize > tlsf_block_size(real_host)) {
+  const u64 old_block_size = tlsf_block_size(real_host);
+  if (new_size + kHeaderSize > old_block_size &&
+      (in_place_only || IsOverLimitLocked(new_size + kHeaderSize, old_block_size))) {
     return 0;
   }
   void* new_ptr = segment->Reallocate(real_host, new_size + kHeaderSize);
   if (!new_ptr) {
-    u32 new_guest = AllocLocked(new_size, false);
+    u32 new_guest = AllocLocked(new_size, false, old_block_size);
     if (!new_guest) {
       REXKRNL_WARN("rexshim_RtlReAllocateHeap: Reallocate({}) failed", new_size);
       return 0;
@@ -173,8 +198,7 @@ bool GuestHeap::AllocateSegmentLocked(u32 segment_size_bytes) {
     REXKRNL_FAIL(false, "shim_heap: kernel memory is null during segment allocation");
   }
 
-  segment_size_bytes =
-      rex::AlignUp<u32>(std::max(segment_size_bytes, kMinSegmentSize), kHeaderSize);
+  segment_size_bytes = rex::AlignUp<u32>(segment_size_bytes, kSegmentStep);
 
   // The system heap range is shared with kernel bookkeeping allocations and cannot hold a segment.
   auto segment = kernel::GuestAllocator::Create(*mem, segment_size_bytes, kHeaderSize, false,
@@ -184,13 +208,19 @@ bool GuestHeap::AllocateSegmentLocked(u32 segment_size_bytes) {
   }
 
   const u32 guest_base = (*segment)->GetBase();
-  REXKRNL_DEBUG("shim_heap: added segment guest=0x{:08X}-0x{:08X} size={}MB", guest_base,
-                guest_base + segment_size_bytes, segment_size_bytes / (1024 * 1024));
+  REXKRNL_DEBUG("shim_heap: added segment guest=0x{:08X}-0x{:08X} size={}KB", guest_base,
+                guest_base + segment_size_bytes, segment_size_bytes / 1024);
   segments_.push_back(std::move(*segment));
   return true;
 }
 
-u32 GuestHeap::AllocLocked(u32 size, bool zero) {
+bool GuestHeap::IsOverLimitLocked(u32 alloc_size, u64 released) const {
+  return limit_ != 0 &&
+         GetStatsLocked().allocated - released + rex::AlignUp<u64>(alloc_size, kHeaderSize) >
+             limit_;
+}
+
+u32 GuestHeap::AllocLocked(u32 size, bool zero, u64 released) {
   if (size > kMaxBlockSize) {
     return 0;
   }
@@ -199,6 +229,9 @@ u32 GuestHeap::AllocLocked(u32 size, bool zero) {
   }
 
   const u32 alloc_size = size + kHeaderSize;
+  if (IsOverLimitLocked(alloc_size, released)) {
+    return 0;
+  }
   auto try_allocate_in_segment = [&](kernel::GuestAllocator& segment) -> u32 {
     void* ptr = segment.Allocate(alloc_size);
     if (!ptr) {
@@ -222,10 +255,13 @@ u32 GuestHeap::AllocLocked(u32 size, bool zero) {
     }
   }
 
-  const u32 min_required_segment = rex::AlignUp<u32>(alloc_size + kHeaderSize, kHeaderSize);
-  const u32 growth_segment_size =
-      std::max({initial_segment_size_, kDefaultGrowthSegmentSize, min_required_segment});
-  if (!AllocateSegmentLocked(growth_segment_size)) {
+  // A new TLSF pool holds its control data, and TLSF rounds a search up by 1/32 of the size.
+  const u64 required_segment =
+      u64{alloc_size} + alloc_size / 32 + kBlockSlack + tlsf_size() + tlsf_pool_overhead();
+  const u64 segment_size = rex::AlignUp<u64>(
+      std::max({u64{initial_segment_size_}, u64{growth_segment_size_}, required_segment}),
+      kSegmentStep);
+  if (segment_size > kMaxBlockSize || !AllocateSegmentLocked(static_cast<u32>(segment_size))) {
     const auto diagnostics = GetStatsLocked();
     bool invariants_ok = true;
     for (const auto& segment : segments_) {
@@ -273,22 +309,121 @@ kernel::GuestAllocator::AllocatorStats GuestHeap::GetStatsLocked() const {
   return diagnostics;
 }
 
-REX_SHIM_FN(RtlAllocateHeap, u32, [[maybe_unused]] u32 hHeap, u32 dwFlags, u32 dwBytes) {
-  return kernel::GetCurrentState().heap.Alloc(dwBytes, dwFlags & kHeapZeroMemory);
+void PrivateHeapRegistry::ReadTitleImage(const ppc::PPCImage& image) {
+  for (const ppc::PPCOriginalFunction* row = image.shim_originals;
+       row != nullptr && row->name != nullptr; ++row) {
+    const std::string_view name = row->name;
+    if (name == "RtlCreateHeap") {
+      create_ = row->function;
+    } else if (name == "RtlDestroyHeap") {
+      destroy_ = row->function;
+    }
+  }
 }
 
-REX_SHIM_FN(RtlFreeHeap, u32, [[maybe_unused]] u32 hHeap, [[maybe_unused]] u32 dwFlags, u32 ptr) {
-  kernel::GetCurrentState().heap.Free(ptr);
-  return 1;
+void PrivateHeapRegistry::Shutdown() {
+  std::unique_lock lock(mutex_);
+  has_heaps_.store(false, std::memory_order_relaxed);
+  heaps_.clear();
+  process_heap_created_.store(false, std::memory_order_relaxed);
+  create_ = nullptr;
+  destroy_ = nullptr;
 }
 
-REX_SHIM_FN(RtlSizeHeap, u32, [[maybe_unused]] u32 hHeap, [[maybe_unused]] u32 dwFlags, u32 ptr) {
-  return kernel::GetCurrentState().heap.GetSize(ptr);
+void PrivateHeapRegistry::Create(::PPCContext& ctx, u8* base,
+                                 rex::kernel::GuestAddressSpace* memory) {
+  const u32 flags = ctx.r3.u32;
+  const u32 heap_base = ctx.r4.u32;
+  const u32 reserve_size = ctx.r5.u32;
+  const u32 commit_size = ctx.r6.u32;
+  const bool process_heap = !process_heap_created_.exchange(true, std::memory_order_relaxed);
+  create_(ctx, base);
+  const u32 handle = ctx.r3.u32;
+  if (handle == 0) {
+    return;
+  }
+  std::shared_ptr<GuestHeap> heap;
+  if (!process_heap && heap_base == 0) {
+    heap = std::make_shared<GuestHeap>();
+    if (!heap->Init(0, memory, kSegmentStep, GetHeapLimit(flags, reserve_size, commit_size))) {
+      heap.reset();
+    }
+  }
+  Exchange(handle, std::move(heap));
 }
 
-REX_SHIM_FN(RtlReAllocateHeap, u32, [[maybe_unused]] u32 hHeap, u32 dwFlags, u32 ptr, u32 dwBytes) {
-  return kernel::GetCurrentState().heap.Realloc(ptr, dwBytes, dwFlags & kHeapZeroMemory,
-                                                dwFlags & kHeapReallocInPlaceOnly);
+void PrivateHeapRegistry::Destroy(::PPCContext& ctx, u8* base) {
+  // The heap is removed before the original can hand the handle to another thread.
+  const std::shared_ptr<GuestHeap> heap = Exchange(ctx.r3.u32, nullptr);
+  destroy_(ctx, base);
+}
+
+std::shared_ptr<GuestHeap> PrivateHeapRegistry::Find(u32 handle) const {
+  std::shared_lock lock(mutex_);
+  const auto found = heaps_.find(handle);
+  return found != heaps_.end() ? found->second : nullptr;
+}
+
+std::shared_ptr<GuestHeap> PrivateHeapRegistry::Exchange(u32 handle,
+                                                         std::shared_ptr<GuestHeap> heap) {
+  std::unique_lock lock(mutex_);
+  std::shared_ptr<GuestHeap> previous;
+  if (const auto found = heaps_.find(handle); found != heaps_.end()) {
+    previous = std::move(found->second);
+    heaps_.erase(found);
+  }
+  if (heap != nullptr) {
+    heaps_.emplace(handle, std::move(heap));
+  }
+  has_heaps_.store(!heaps_.empty(), std::memory_order_relaxed);
+  return previous;
+}
+
+namespace {
+
+/** Runs a call on the private heap of a handle, or on the default heap when it has none. */
+template <typename Call>
+u32 CallOnHeap(u32 handle, Call call) {
+  rex::kernel::TitleState& state = rex::kernel::GetCurrentState();
+  if (!state.private_heaps.IsEmpty()) [[unlikely]] {
+    if (const std::shared_ptr<GuestHeap> heap = state.private_heaps.Find(handle)) {
+      return call(*heap);
+    }
+  }
+  return call(state.heap);
+}
+
+}  // namespace
+
+REX_SHIM_FN(RtlAllocateHeap, u32, u32 hHeap, u32 dwFlags, u32 dwBytes) {
+  return CallOnHeap(
+      hHeap, [&](GuestHeap& heap) { return heap.Alloc(dwBytes, dwFlags & kHeapZeroMemory); });
+}
+
+REX_SHIM_FN(RtlFreeHeap, u32, u32 hHeap, [[maybe_unused]] u32 dwFlags, u32 ptr) {
+  return CallOnHeap(hHeap, [&](GuestHeap& heap) {
+    heap.Free(ptr);
+    return 1u;
+  });
+}
+
+REX_SHIM_FN(RtlSizeHeap, u32, u32 hHeap, [[maybe_unused]] u32 dwFlags, u32 ptr) {
+  return CallOnHeap(hHeap, [&](GuestHeap& heap) { return heap.GetSize(ptr); });
+}
+
+REX_SHIM_FN(RtlReAllocateHeap, u32, u32 hHeap, u32 dwFlags, u32 ptr, u32 dwBytes) {
+  return CallOnHeap(hHeap, [&](GuestHeap& heap) {
+    return heap.Realloc(ptr, dwBytes, dwFlags & kHeapZeroMemory, dwFlags & kHeapReallocInPlaceOnly);
+  });
+}
+
+REX_SHIM_FN_RAW(RtlCreateHeap) {
+  rex::kernel::TitleState& state = rex::kernel::GetCurrentState();
+  state.private_heaps.Create(ctx, base, state.GetAddressSpace());
+}
+
+REX_SHIM_FN_RAW(RtlDestroyHeap) {
+  rex::kernel::GetCurrentState().private_heaps.Destroy(ctx, base);
 }
 
 bool InitHeap(u32 shim_heap_segment_mb, rex::kernel::GuestAddressSpace* memory) {

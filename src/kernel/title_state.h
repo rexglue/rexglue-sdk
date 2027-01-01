@@ -464,6 +464,7 @@ class TitleState : public ITitleExit,
   KernelSettings& GetKernelSettings() const;
 
   kernel::shim::GuestHeap heap;
+  kernel::shim::PrivateHeapRegistry private_heaps;
   std::atomic<u32> fiber_count{0}; /**< Fibers created, for unique IDs. */
   std::atomic<u32> audio_submit_logs{0};
   /**

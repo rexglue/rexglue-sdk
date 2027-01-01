@@ -24,9 +24,10 @@ With a shim, the game calls a native version of the routine instead. This makes 
 
 4. Build the project. All calls to these addresses now run the shims.
 
-You can add most shims one at a time. In three groups, the routines depend on each other:
+You can add most shims one at a time. In four groups, the routines depend on each other:
 
 - Add all four routines of the `heap` group. Codegen reports an error if one is missing.
+- Add both routines of the `private_heap` group, together with the `heap` group. Set a routine to 0 when the game does not contain it.
 - Add every fiber routine of the `threading` group that the game contains. The `SwitchToFiber` shim cannot switch to a fiber that the original `CreateFiber` made. Codegen does not check this group.
 - Add the functions of the `xd3d` group in [sets](#xd3d).
 
@@ -40,6 +41,7 @@ To replace a routine that has no shim, write a [hook](../codegen/hooks.md).
 | [`heap`](#heap) | Allocates memory from a heap of the SDK. |
 | [`math`](#math) | Calculates and parses numbers on the host. |
 | [`memory`](#memory) | Copies and fills memory on the host. |
+| [`private_heap`](#private_heap) | Gives the heaps that the game creates their own memory. |
 | [`string`](#string) | Compares, copies and searches strings on the host. |
 | [`threading`](#threading) | Switches between the fibers of the game. |
 | [`xd3d`](#xd3d) | Connects the Direct3D calls of the game to a renderer. |
@@ -49,6 +51,11 @@ To replace a routine that has no shim, write a [hook](../codegen/hooks.md).
 The routines of the `heap` group allocate memory from the shim heap. The SDK creates this heap when it loads the game, if the manifest contains the group.
 
 You can change the initial size of the heap with the setting [`runtime.shim_heap_segment_mb`](../app/settings.md#runtime). The heap grows when it is full, by at least 64 MiB each time. If no memory is available, the allocation returns 0 to the game.
+
+A game can create more heaps with `RtlCreateHeap` and free all their memory with `RtlDestroyHeap`. Without the `private_heap` group, all heaps of the game share the shim heap, and destroying a heap does not free the allocations in it. With the group, each heap has its own memory, and the SDK frees this memory when the game destroys the heap. Two kinds of heaps always use the shim heap:
+
+- The first heap that the game creates
+- A heap for which the game passes a base address
 
 ## Troubleshooting
 
@@ -128,6 +135,15 @@ Add all of these routines or none of them.
 | `XMemCpy` | Copies memory. Replaces the copy routine of the Xbox 360 libraries. |
 | `XMemSet` | Fills memory with a byte value. Replaces the fill routine of the Xbox 360 libraries. |
 | `XMemSet128` | Fills memory with a byte value. Replaces a second fill routine of the Xbox 360 libraries. |
+
+### `private_heap`
+
+Add both routines and the `heap` group. See [Shim Heap](#shim-heap).
+
+| Name | Purpose |
+|---|---|
+| `RtlCreateHeap` | Creates a heap with its own memory. |
+| `RtlDestroyHeap` | Destroys a heap and frees its memory. |
 
 ### `string`
 

@@ -749,7 +749,7 @@ class REX_EXPORT_TYPE_INFO PresentManagerBase : public ManagerBase {
  */
 class REX_EXPORT_TYPE_INFO DeviceBase : public IInterface {
  public:
-  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<DeviceBase>, 2};
+  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<DeviceBase>, 3};
 
   REX_KERNEL_API DeviceBase();
   REX_KERNEL_API virtual ~DeviceBase();
