@@ -93,6 +93,20 @@ struct TimerObject {
    * @return X_STATUS_SUCCESS, or X_STATUS_UNSUCCESSFUL.
    */
   REX_KERNEL_API X_STATUS Cancel();
+
+ private:
+  /** Count of the canceled completion routines, shared with their posted work. */
+  struct CancelCount;
+
+  /**
+   * Cancels the completion routine of the last Set, both its posted work and its waiting APCs.
+   * The caller holds set_mutex.
+   */
+  void CancelRoutine();
+
+  std::shared_ptr<CancelCount> cancel_count_;
+  /** Runtime of the armed completion routine, null when there is none to cancel. */
+  TitleRuntime* routine_runtime_ = nullptr;
 };
 
 }  // namespace rex::kernel

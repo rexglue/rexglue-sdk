@@ -21,6 +21,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <rex/assert.h>
@@ -405,6 +406,12 @@ class REX_EXPORT_TYPE_INFO KernelThread : public ICallingThread, public rex::Non
   /** Writes the CPU time of the calling thread to the KTHREAD of this thread. */
   void StoreKernelTime();
 
+  /** Queues a user APC, linked to timer when it is not null for RemoveTimerAPCs. */
+  void EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, u32 arg2,
+                  std::shared_ptr<const void> timer);
+  /** Removes and frees the APCs of a timer that wait in the list of this thread. */
+  void RemoveTimerAPCs(const void* timer);
+
   TitleRuntime* runtime_;
   ThreadRegistry* registry_ = nullptr;
   /** Counts this thread while its host thread runs, set by Create. */
@@ -416,6 +423,8 @@ class REX_EXPORT_TYPE_INFO KernelThread : public ICallingThread, public rex::Non
   rex::MoveOnlyFunction<int()> host_fn_;
   /** Expiries of the waitable timers this thread set, canceled when it ends. Only it reads them. */
   std::vector<std::weak_ptr<rex::platform::TimerQueueWaitItem>> set_timers_;
+  /** The timer of each waiting completion routine APC, by APC address. Guarded by apc_lock. */
+  std::unordered_map<u32, std::shared_ptr<const void>> timer_apcs_;
   std::atomic<bool> released_{false};
   std::atomic<bool> abandoned_{false};
   bool exited_ = false;

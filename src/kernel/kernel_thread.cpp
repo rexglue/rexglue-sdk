@@ -757,6 +757,11 @@ void KernelThread::LeaveCriticalRegion() {
 }
 
 void KernelThread::EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, u32 arg2) {
+  EnqueueAPC(normal_routine, normal_context, arg1, arg2, nullptr);
+}
+
+void KernelThread::EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, u32 arg2,
+                              std::shared_ptr<const void> timer) {
   u32 apc_ptr = GetAddressSpace()->Alloc(XAPC::kSize);
   if (!apc_ptr) {
     REXSYS_WARN("EnqueueAPC: allocation failed (thid={}, normal={:08X})", thread_id_,
@@ -774,7 +779,25 @@ void KernelThread::EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, 
   }
   PPCContext* queue_ctx = caller->GetContext();
 
+  auto kthread = GetGuestObject<X_KTHREAD>();
+  const bool linked = timer != nullptr;
+  // Linked before the insert to prevent a delivery that leaves the link behind.
+  if (linked) {
+    const auto old_irql =
+        kernel::xboxkrnl::KeKfAcquireSpinLock(*GetAddressSpace(), queue_ctx, &kthread->apc_lock);
+    timer_apcs_.insert_or_assign(apc_ptr, std::move(timer));
+    kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), queue_ctx, &kthread->apc_lock,
+                                          old_irql);
+  }
+
   if (!kernel::xboxkrnl::KeInsertQueueApc(*GetAddressSpace(), apc, arg1, arg2, 0, queue_ctx)) {
+    if (linked) {
+      const auto old_irql =
+          kernel::xboxkrnl::KeKfAcquireSpinLock(*GetAddressSpace(), queue_ctx, &kthread->apc_lock);
+      timer_apcs_.erase(apc_ptr);
+      kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), queue_ctx, &kthread->apc_lock,
+                                            old_irql);
+    }
     GetAddressSpace()->Free(apc_ptr);
     if (GetGuestObject<X_KTHREAD>()->terminated) {
       REXSYS_DEBUG("EnqueueAPC: the thread has ended (thid={}, normal={:08X})", thread_id_,
@@ -789,6 +812,36 @@ void KernelThread::EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, 
   }
   // The user callback only wakes the thread. Alertable waits deliver APCs.
   thread_->QueueUserCallback([]() {});
+}
+
+void KernelThread::RemoveTimerAPCs(const void* timer) {
+  kernel::ThreadState* caller = kernel::ThreadState::Get();
+  if (!caller) {
+    return;
+  }
+  auto mem = GetAddressSpace();
+  auto* ctx = caller->GetContext();
+  auto kthread = GetGuestObject<X_KTHREAD>();
+  std::vector<u32> removed;
+
+  const auto old_irql = kernel::xboxkrnl::KeKfAcquireSpinLock(*mem, ctx, &kthread->apc_lock);
+  std::erase_if(timer_apcs_, [&](const auto& link) {
+    if (link.second.get() != timer) {
+      return false;
+    }
+    XAPC* apc = mem->TranslateVirtual<XAPC*>(link.first);
+    if (apc->enqueued) {
+      kernel::RemoveEntryList(&apc->list_entry, mem);
+      apc->enqueued = 0;
+      removed.push_back(link.first);
+    }
+    return true;
+  });
+  kernel::xboxkrnl::KeKfReleaseSpinLock(*mem, ctx, &kthread->apc_lock, old_irql);
+
+  for (const u32 apc_ptr : removed) {
+    FreeAPC(mem, apc_ptr);
+  }
 }
 
 bool KernelThread::HasPendingAPCs() {
@@ -834,6 +887,7 @@ void KernelThread::DeliverAPCs() {
 
     kernel::RemoveEntryList(&apc->list_entry, mem);
     apc->enqueued = 0;
+    timer_apcs_.erase(apc_ptr);
 
     kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock, old_irql);
 
@@ -899,6 +953,7 @@ void KernelThread::RundownAPCs() {
 
       kernel::RemoveEntryList(&apc->list_entry, mem);
       apc->enqueued = 0;
+      timer_apcs_.erase(apc_ptr);
 
       kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock, old_irql);
 
