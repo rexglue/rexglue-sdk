@@ -10,6 +10,7 @@
  */
 
 #include "xam/xam_state.h"
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -88,6 +89,18 @@ static auto GetOpenedFile(u32 handle) {
   return file;
 }
 
+/** True when an existing path is on a package that takes no writes. */
+static bool IsOnReadOnlyPackage(std::string_view path) {
+  const auto info = CurrentTitle().file_system.GetFileInfo(path);
+  return info && std::ranges::any_of(CurrentTitle().file_system.GetMounts(),
+                                     [&](const filesystem::MountEntry& mount) {
+                                       return mount.type == filesystem::ProviderType::kSTFS &&
+                                              mount.vfs_write_overlay.empty() &&
+                                              rex::string::utf8_join_guest_paths(
+                                                  mount.path, info->path) == info->absolute_path;
+                                     });
+}
+
 static filesystem::Disposition MapDisposition(u32 win32_disp) {
   using FD = filesystem::Disposition;
   switch (win32_disp) {
@@ -126,11 +139,14 @@ REX_XAM_SHIM_FN(CreateFileA, u32, MappedString lpFileName, u32 dwDesiredAccess, 
     REXXAM_DEV("rexshim_CreateFileA: FAILED path='{}' status={:#x}", path, status);
     const bool creates = disposition == filesystem::Disposition::kCreate ||
                          disposition == filesystem::Disposition::kOverwriteIf;
-    if (creates && (status == kernel::X_STATUS_OBJECT_NAME_COLLISION ||
-                    status == kernel::X_STATUS_FILE_IS_A_DIRECTORY)) {
-      CurrentTitle().threads.GetCallingThread()->SetLastError(kErrorFileExists);
-    } else {
+    const bool taken = creates && (status == kernel::X_STATUS_OBJECT_NAME_COLLISION ||
+                                   status == kernel::X_STATUS_FILE_IS_A_DIRECTORY);
+    if (!taken) {
       SetLastNTError(status);
+    } else if (IsOnReadOnlyPackage(path)) {
+      SetLastNTError(kernel::X_STATUS_ACCESS_DENIED);
+    } else {
+      CurrentTitle().threads.GetCallingThread()->SetLastError(kErrorFileExists);
     }
     return kernel::kXInvalidHandleValue;
   }
