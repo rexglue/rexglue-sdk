@@ -10616,7 +10616,9 @@ REX_TEST_CASE("an XD3D query batch counts the passed and all samples of its slot
     CHECK(override_calls == draws);
     CHECK(header->issued_count == 4);
     CHECK(header->next_slot == header->counts + 4 * header->slot_size);
+    const rex::u32 common = header->resource.common;
     CHECK(queries.LockBatch(batch) == header->uncached_counts);
+    CHECK(header->resource.common == common + kLockCountStep);
 
     constexpr std::array<rex::u64, 4> kPassed{0, kTargetPixels, kTargetPixels, kTargetPixels};
     constexpr std::array<rex::u64, 4> kTotal{0, kTargetPixels, 3 * kTargetPixels / 2,

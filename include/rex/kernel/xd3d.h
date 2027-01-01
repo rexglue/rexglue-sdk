@@ -615,7 +615,7 @@ class REX_EXPORT_TYPE_INFO QueryManagerBase : public ManagerBase {
   /**
    * Waits for the sample counts of the issued slots, which the title then reads. With the XD3D
    * renderer, the total count of a slot includes failed samples only of draws that write to no
-   * target. Returns the address of the counts.
+   * target. Raises the lock count of the batch and returns the address of the counts.
    */
   REX_KERNEL_API virtual u32 LockBatch(u32 batch);
   REX_KERNEL_API virtual void SetScreenExtentMode(u32 mode);
