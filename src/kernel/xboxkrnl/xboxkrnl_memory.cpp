@@ -48,6 +48,7 @@ constexpr u32 kUserProtectionBits = kXPageGuard | 0x1000 | 0x2000;
 constexpr u32 kBaseProtectionBits =
     kXPageNoAccess | kXPageReadOnly | kXPageReadWrite | kXPageExecuteRead | kXPageExecuteReadWrite;
 constexpr u32 kAllocationOperations = kXMemCommit | kXMemReserve | kXMemReset;
+constexpr u32 kMaxAllocationSize = 0x7FFFFFFF;
 
 bool IsValidMemoryRegionType(u32 region_type) {
   return region_type <= kMaxMemoryRegionType;
@@ -141,7 +142,8 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
   REX_ASSERT(base_addr_ptr != nullptr);
   REX_ASSERT(region_size_ptr != nullptr);
 
-  if (!base_addr_ptr || !region_size_ptr || !*region_size_ptr) {
+  if (!base_addr_ptr || !region_size_ptr || !*region_size_ptr ||
+      *region_size_ptr > kMaxAllocationSize) {
     return X_STATUS_INVALID_PARAMETER;
   }
   if (!IsValidAllocationType(alloc_type)) {
@@ -161,6 +163,9 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
     if (!heap || heap->GetHeapType() != kernel::HeapType::kGuestVirtual) {
       return X_STATUS_INVALID_PARAMETER;
     }
+    if (*region_size_ptr > heap->GetHeapBase() + heap->GetHeapSize() - requested_base) {
+      return X_STATUS_INVALID_PARAMETER;
+    }
     page_size = heap->GetPageSize();
   } else {
     page_size = kernel::kPageSize4KiB;
@@ -170,13 +175,10 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
   }
 
   u32 adjusted_base = rounded_base - (rounded_base % page_size);
-  // Titles can pass negative sizes.
-  u32 adjusted_size = static_cast<i32>(*region_size_ptr) < 0
-                          ? -static_cast<i32>(region_size_ptr.GetValue())
-                          : region_size_ptr.GetValue();
   // The size is in pages, while a region placed without a base starts on a 64 KB boundary whatever
   // its page size.
-  adjusted_size = rex::RoundUpNonZero((requested_base - adjusted_base) + adjusted_size, page_size);
+  const u32 adjusted_size =
+      rex::RoundUpNonZero((requested_base - adjusted_base) + *region_size_ptr, page_size);
 
   if (alloc_type & kXMemReset) {
     *base_addr_ptr = adjusted_base;

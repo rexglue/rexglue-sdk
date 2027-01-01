@@ -16,6 +16,7 @@
 #include <rex/platform.h>
 
 #include <cstdint>
+#include <utility>
 
 #if REX_PLATFORM_LINUX
 #include <sys/mman.h>
@@ -213,6 +214,16 @@ REX_TEST_CASE("memory: an export size within a page of 4 GiB fails", "[kernel][m
     CHECK(c.XAM("XamAllocEx", {0, kXamAllocPhysical, kNear4GiB, address_ptr}) ==
           static_cast<u32>(rex::kernel::kXEOutOfMemory));
     CHECK(c.Load32(address_ptr) == 0);
+
+    const u32 size_ptr = c.Alloc(4);
+    for (const auto [base, size] :
+         {std::pair{0u, kNear4GiB}, std::pair{0x7EFF0000u, 2 * kPageSize}}) {
+      INFO(base);
+      c.Store32(address_ptr, base);
+      c.Store32(size_ptr, size);
+      CHECK(c.Kernel("NtAllocateVirtualMemory", {address_ptr, size_ptr, kMemReserve, kPageReadWrite,
+                                                 0}) == rex::kernel::X_STATUS_INVALID_PARAMETER);
+    }
   });
 }
 
