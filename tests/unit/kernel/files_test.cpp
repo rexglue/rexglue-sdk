@@ -1929,7 +1929,7 @@ REX_TEST_CASE(
   REQUIRE((write_time >> 32) != (write_time & 0xFFFFFFFF));
   fixture.RunOnGuestThread([&](Caller& c) {
     const u32 info = c.Alloc(36);
-    CHECK(c.XAM("GetFileAttributesExA", {0, c.AllocString("scratch:\\t.bin"), info}) == 1);
+    CHECK(c.XAM("GetFileAttributesExA", {c.AllocString("scratch:\\t.bin"), 0, info}) == 1);
     CHECK(LoadGuestTime(c, info + 4) == file_info->create_time);
     CHECK(LoadGuestTime(c, info + 12) == file_info->access_time);
     CHECK(LoadGuestTime(c, info + 20) == write_time);
@@ -2318,7 +2318,7 @@ REX_TEST_CASE("files: GetFileAttributesExA on a missing file sets the last error
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 info = c.Alloc(36);
     CallingThread(c).SetLastError(kSentinelError);
-    CHECK(c.XAM("GetFileAttributesExA", {0, c.AllocString("scratch:\\absent.bin"), info}) == 0);
+    CHECK(c.XAM("GetFileAttributesExA", {c.AllocString("scratch:\\absent.bin"), 0, info}) == 0);
     CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_OBJECT_NAME_NOT_FOUND));
   });
 }
