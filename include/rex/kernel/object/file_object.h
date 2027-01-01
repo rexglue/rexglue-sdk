@@ -112,7 +112,7 @@ class IOpenedFile {
    *                    is an invalid parameter.
    * @param out_bytes_read Receives the bytes read, may be null.
    * @param apc_context The context reported to the completion ports, or 0 to queue no packet.
-   * @param notify_completion False to skip the completion ports and the async event.
+   * @param notify_completion False to skip the completion ports.
    */
   virtual X_STATUS Read(u32 buffer_address, u32 buffer_length, u64 byte_offset, u32* out_bytes_read,
                         u32 apc_context, bool notify_completion = true) = 0;
@@ -174,7 +174,10 @@ struct FileObject : IOpenedFile {
   REX_KERNEL_API ~FileObject();
 
   std::unique_ptr<filesystem::IFile> file;
-  /** Auto reset event set when an asynchronous read or write completes, waited on by the handle. */
+  /**
+   * Auto reset event that a wait on the handle uses. The caller of a read or write sets it after it
+   * writes the status block.
+   */
   std::unique_ptr<rex::platform::Event> async_event;
   mutable std::mutex file_lock;    /**< Guards position_, find and the reads and writes of file. */
   std::mutex completion_port_lock; /**< Guards completion_ports and port_table. */
@@ -212,7 +215,7 @@ struct FileObject : IOpenedFile {
    *                    is an invalid parameter.
    * @param out_bytes_read Receives the bytes read, may be null.
    * @param apc_context The context reported to the completion ports, or 0 to queue no packet.
-   * @param notify_completion False to skip the completion ports and the async event.
+   * @param notify_completion False to skip the completion ports.
    */
   REX_KERNEL_API X_STATUS Read(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
                                u64 byte_offset, u32* out_bytes_read, u32 apc_context,
