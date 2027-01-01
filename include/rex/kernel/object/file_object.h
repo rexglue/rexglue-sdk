@@ -118,7 +118,8 @@ class IOpenedFile {
                         u32 apc_context, bool notify_completion = true) = 0;
 
   /**
-   * Writes from guest memory and notifies the IO completion ports of the file.
+   * Writes from guest memory and notifies the IO completion ports of the file. A file opened with
+   * append access and without write access takes every write at its end.
    *
    * @param byte_offset The file offset, -2 for the current position or -1 for the end of the file,
    *                    and any other negative value is an invalid parameter.
@@ -224,7 +225,8 @@ struct FileObject : IOpenedFile {
   }
 
   /**
-   * Writes from guest memory and notifies the IO completion ports of the file.
+   * Writes from guest memory and notifies the IO completion ports of the file. A file opened with
+   * append access and without write access takes every write at its end.
    *
    * @param byte_offset The file offset, -2 for the current position or -1 for the end of the file,
    *                    and any other negative value is an invalid parameter.

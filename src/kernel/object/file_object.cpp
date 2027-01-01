@@ -23,8 +23,11 @@
 #include <rex/kernel/object/io_completion_object.h>
 #include <rex/kernel/object/file_object.h>
 #include <rex/platform/sync.h>
+#include <rex/utility.h>
 
 #include <span>
+#include <string>
+#include <utility>
 #include "kernel/overlapped.h"
 #include "kernel/title_state.h"
 
@@ -52,6 +55,20 @@ BaseHeap* LookupBufferHeap(GuestAddressSpace& memory, u32 address, u32 length) {
     return nullptr;
   }
   return start;
+}
+
+/** Locks the mount of an open file for the calling thread. Empty when the mount is gone. */
+ScopeGuard LockMount(filesystem::IFileSystem& file_system, const filesystem::IFile& file) {
+  const filesystem::FileInfo info = file.GetInfo();
+  std::string mount = info.absolute_path.substr(0, info.absolute_path.size() - info.path.size());
+  if (!file_system.LockMount(mount)) {
+    return {};
+  }
+  return ScopeGuard([&file_system, mount = std::move(mount)] {
+    if (auto unlocked = file_system.UnlockMount(mount); !unlocked) {
+      REXSYS_DEBUG("the mount of a file was not unlocked, {}", unlocked.error().message);
+    }
+  });
 }
 
 }  // namespace
@@ -263,17 +280,24 @@ X_STATUS FileObject::ReadScatter(TitleRuntime& runtime, u32 segments_address, u3
 X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
                            u64 byte_offset, u32* out_bytes_written, u32 apc_context) {
   std::lock_guard<std::mutex> lock(file_lock);
-  const bool at_position = byte_offset == kCurrentPositionOffset;
-  if (at_position) {
-    byte_offset = position_;
-  } else if (byte_offset == kEndOfFileOffset) {
-    file->Refresh();
-    byte_offset = file->GetInfo().size;
-  } else if (static_cast<i64>(byte_offset) < 0) {
+  if (!IsReadOffset(byte_offset) && byte_offset != kEndOfFileOffset) {
     if (out_bytes_written) {
       *out_bytes_written = 0;
     }
     return X_STATUS_INVALID_PARAMETER;
+  }
+  const filesystem::Access access = file->GetAccess();
+  const bool append_only = HasFlags(access, filesystem::Access::kAppendData) &&
+                           !HasFlags(access, filesystem::Access::kWriteData);
+  const bool at_position = byte_offset == kCurrentPositionOffset;
+  // No other handle may move the end of the file between the size and the write.
+  ScopeGuard mount_lock;
+  if (append_only || byte_offset == kEndOfFileOffset) {
+    mount_lock = LockMount(*StateOf(runtime).GetFileSystem(), *file);
+    file->Refresh();
+    byte_offset = file->GetInfo().size;
+  } else if (at_position) {
+    byte_offset = position_;
   }
 
   size_t bytes_written = 0;
@@ -295,6 +319,7 @@ X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer
       result = ToXStatus(written.error());
     }
   }
+  mount_lock.Reset();
   if (XSUCCEEDED(result) && (is_synchronous || at_position)) {
     position_ = byte_offset + bytes_written;
   }
