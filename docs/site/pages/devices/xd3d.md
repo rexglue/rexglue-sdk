@@ -64,10 +64,10 @@ A shader of your own for Metal is a Metal library in `ShaderBytecode::metal`, wi
 
 With Metal, the renderer has these limits in addition to the [limits](#limits) below:
 
-- Metal has no geometry shaders. The renderer skips rectangle lists, ignores user clip planes, and draws each point without the size clamp and the sprite coordinate.
+- Metal has no geometry shaders. The renderer skips rectangle lists, and draws each point without the size clamp and the sprite coordinate. The vertex shaders clip by the user clip planes. Planes that only cull have no effect.
 - The renderer has no comparison sampler.
 - A sampler ignores its mip bias on a GPU before the Apple10 family.
-- A sampler supports only the border colors transparent black, opaque black and opaque white.
+- A sampler has only the border colors transparent black, opaque black and opaque white. The renderer uses the nearest of them.
 
 ## Changing the Renderer
 
