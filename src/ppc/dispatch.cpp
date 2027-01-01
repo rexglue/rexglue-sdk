@@ -1,5 +1,6 @@
 #include <csetjmp>
 #include <cstdlib>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -33,21 +34,37 @@ void Trap(PPCContext& ctx, u8* /*base*/, u16 trap_type) {
 }
 
 namespace {
-std::unordered_map<u32, std::jmp_buf>& JumpBuffers() {
-  thread_local std::unordered_map<u32, std::jmp_buf> buffers;
-  return buffers;
+
+// One table for all threads. A fiber can call setjmp on one thread and longjmp on another.
+struct JumpBufferTable {
+  std::mutex mutex;
+  std::unordered_map<u32, std::jmp_buf> buffers; /**< Keyed by the guest buffer address. */
+};
+
+JumpBufferTable& GetJumpBufferTable() {
+  static JumpBufferTable table;
+  return table;
 }
+
 }  // namespace
 
 std::jmp_buf& GetJumpBuffer(u32 address) {
-  return JumpBuffers()[address];
+  JumpBufferTable& table = GetJumpBufferTable();
+  std::lock_guard lock(table.mutex);
+  return table.buffers[address];
 }
 
 void LongJump(u32 address, int value) {
-  auto& buffers = JumpBuffers();
-  const auto it = buffers.find(address);
-  if (it != buffers.end()) {
-    std::longjmp(it->second, value);
+  JumpBufferTable& table = GetJumpBufferTable();
+  std::jmp_buf* target = nullptr;
+  {
+    std::lock_guard lock(table.mutex);
+    if (const auto it = table.buffers.find(address); it != table.buffers.end()) {
+      target = &it->second;
+    }
+  }
+  if (target) {
+    std::longjmp(*target, value);
   }
   std::abort();
 }

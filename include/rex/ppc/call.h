@@ -875,7 +875,7 @@ R Call(PPCContext& ctx, u8* base, PPCFunc& fn, Args... args) {
   const PPCRegister f1 = ctx.f1;
   const PPCVRegister v1 = ctx.v1;
   const PPCFPSCRRegister fpscr = ctx.fpscr;
-  ctx = saved;
+  detail::RestoreContext(ctx, saved);
   ctx.fpscr = fpscr;
   return LoadGuestResult<R>(base, r3, f1, v1, result_storage);
 }

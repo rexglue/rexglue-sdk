@@ -63,6 +63,15 @@ class ThreadState {
   void ClearStop() { stop_requested_.store(false, std::memory_order_release); }
   ::PPCContext* GetContext() const { return context_; }
 
+  /**
+   * Makes a register file the one the thread runs on. Loads r13, the thread state and the stop flag
+   * of this thread into it, stores its address in the PCR and binds it when this state is bound.
+   * Runs on the thread of this state.
+   *
+   * @param context The register file, which must outlive its use by this state.
+   */
+  REX_KERNEL_API void SetContext(::PPCContext& context);
+
   u32 GetThreadID() const { return thread_id_; }
 
   /** Returns the runtime the thread belongs to, null for a state built without one. */
@@ -91,6 +100,7 @@ class ThreadState {
   TitleRuntime* runtime_;
 
   u32 thread_id_ = 0;
+  u32 pcr_address_ = 0;
 
   alignas(64)::PPCContext context_storage_{};
   ::PPCContext* context_ = &context_storage_;

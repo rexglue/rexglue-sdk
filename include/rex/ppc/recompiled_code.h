@@ -37,15 +37,15 @@ REX_PPC_API PPCFunc* ResolveFunction(u32 guest_address);
 REX_PPC_API void Trap(PPCContext& ctx, u8* base, u16 trap_type);
 
 /**
- * Returns the host jump buffer of the calling thread for a guest jump buffer address, created on
- * first use.
+ * Returns the host jump buffer for a guest jump buffer address, created on first use. All threads
+ * share one buffer for each address.
  *
  * @param address The guest address of the jump buffer.
  */
 REX_PPC_API std::jmp_buf& GetJumpBuffer(u32 address);
 
 /**
- * Jumps to the host jump buffer of the calling thread for a guest jump buffer address.
+ * Jumps to the host jump buffer for a guest jump buffer address.
  *
  * @param address The guest address of the jump buffer.
  * @param value The value setjmp returns.
