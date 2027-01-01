@@ -220,6 +220,51 @@ struct rexExactTexture2DArray
     uint4 Load(int4 location) const { return view.read((uint2)location.xy, (uint)location.z, (uint)location.w); }
 };
 
+#ifdef REX_METAL_TABLE_OFFSET
+
+// A table is an array of entries of 24 bytes. The entry point takes the block that holds the
+// addresses of the constant blocks and, from the byte REX_METAL_TABLE_OFFSET, of the tables.
+template <typename View> struct rexTableEntry
+{
+    constant uchar* address [[id(0)]];
+    View view [[id(1)]];
+    ulong metadata [[id(2)]];
+};
+
+struct rexSamplerEntry
+{
+    sampler state [[id(0)]];
+    ulong unused [[id(1)]];
+    ulong metadata [[id(2)]];
+};
+
+struct rexRootData
+{
+    PushConstants constants;
+#if REX_METAL_TABLE_OFFSET > 24
+    uchar reserved[REX_METAL_TABLE_OFFSET - 24];
+#endif
+    constant rexTableEntry<texture2d<float> >* texture2D;
+    constant rexTableEntry<texture3d<float> >* texture3D;
+    constant rexTableEntry<texturecube<float> >* textureCube;
+    constant rexTableEntry<texture2d_array<float> >* texture2DArray;
+    constant rexSamplerEntry* samplers;
+};
+
+template <typename View, typename Texture> struct rexHeap
+{
+    constant rexTableEntry<View>* buffer;
+    Texture operator[](uint index) const { return Texture{buffer[index].view}; }
+};
+
+struct rexSamplerHeap
+{
+    constant rexSamplerEntry* buffer;
+    sampler operator[](uint index) const { return buffer[index].state; }
+};
+
+#else
+
 // A heap is an argument buffer that holds one array, which the entry point takes as a buffer.
 template <typename View> struct rexHeapBuffer
 {
@@ -250,6 +295,8 @@ struct rexSamplerHeap
     const device rexSamplerHeapBuffer* buffer;
     sampler operator[](uint index) const { return buffer->states[index]; }
 };
+
+#endif
 
 struct rexProgram
 {

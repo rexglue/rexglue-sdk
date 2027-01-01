@@ -520,6 +520,13 @@ struct MetalBindings {
    * leaves the function out.
    */
   std::string point_entry = "shaderMainPoints";
+  /**
+   * 0 when each heap is a buffer of its own. Otherwise the buffer of the addresses is a block
+   * that holds, from this byte, the addresses of five tables of 24 byte entries: 2D, 3D, cube and
+   * 2D array float views and samplers. A view is the second field of an entry and a sampler the
+   * first. The integer heaps are absent.
+   */
+  u32 table_offset = 0;
 
   bool operator==(const MetalBindings&) const = default;
 };

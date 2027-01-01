@@ -127,6 +127,10 @@ const SubKeys& GetMetalKeys() {
       {"point_entry",
        "The name of the second function of a vertex shader, which also writes the point size. A "
        "pipeline that draws points takes it. Empty leaves the function out."},
+      {"table_offset",
+       "0 when each heap is a buffer of its own. Otherwise the byte of the address buffer from "
+       "which it holds the addresses of five tables of 24 byte entries: 2D, 3D, cube and 2D array "
+       "float views and samplers. The integer heaps are absent."},
   };
   return kKeys;
 }
@@ -659,6 +663,11 @@ Result<void> ReadMetal(const toml::table& root, ShaderBindingLayout& layout) {
                                 key, metal.*kMetalBufferMembers[i]));
       }
     }
+  }
+  REX_TRY_VOID(ReadU32(*table, "table_offset", context, metal.table_offset));
+  if (metal.table_offset != 0 && (metal.table_offset < 24 || metal.table_offset % 8 != 0)) {
+    return Fail(std::format("{}'table_offset' must be 0 or a multiple of 8 from 24, not {}",
+                            context, metal.table_offset));
   }
   return {};
 }
@@ -1822,6 +1831,7 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
         values.push_back(std::to_string(reference.metal.*member));
       }
       values.push_back(Quote(reference.metal.point_entry));
+      values.push_back(std::to_string(reference.metal.table_offset));
       AddEntry(out, "[metal]", GetMetalKeys(), values, true);
       out += '\n';
     };

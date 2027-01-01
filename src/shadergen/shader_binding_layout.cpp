@@ -594,6 +594,8 @@ ShaderBindingLayout MakeXD3DLayout() {
   ShaderBindingLayout layout;
   layout.header = std::string(kReferenceShaderXD3DName);
   layout.geometry_shaders = true;
+  layout.metal.address_buffer = 2;
+  layout.metal.table_offset = 120;
   layout.vertex_constants = {"VertexShaderConstants", "VertexShaderConstants", "b0, space10"};
   layout.pixel_constants = {"PixelShaderConstants", "PixelShaderConstants", "b1, space10"};
   layout.shared_cbuffer_register = "b2, space10";
