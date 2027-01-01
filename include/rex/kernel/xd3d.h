@@ -612,7 +612,7 @@ class REX_EXPORT_TYPE_INFO QueryManagerBase : public ManagerBase {
   REX_KERNEL_API virtual u32 Release(u32 query);
   /**
    * Ends the draws of one slot of a batch and begins those of the next. Returns the number of
-   * slots issued before the call.
+   * earlier calls for the batch.
    */
   REX_KERNEL_API virtual u32 IssueBatch(u32 batch);
   /**
