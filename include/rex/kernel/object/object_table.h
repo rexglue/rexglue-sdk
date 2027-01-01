@@ -37,7 +37,8 @@ struct AddOptions {
 
 /**
  * Owns every kernel object and maps handle values to them. Handles are 0xF8000000 plus 4 times
- * the slot. The pseudo handle 0xFFFFFFFF translates to 0 and 0xFFFFFFFE to the calling thread.
+ * the slot. The pseudo handle 0xFFFFFFFF names no object. 0xFFFFFFFE names the calling thread, and
+ * closing it changes nothing.
  */
 REX_DECLARE_INTERFACE(IObjectTable, 6)
   virtual ~IObjectTable() = default;

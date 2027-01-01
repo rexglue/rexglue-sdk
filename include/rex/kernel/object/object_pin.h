@@ -59,9 +59,9 @@ class ObjectPin : public rex::MoveOnly {
   [[nodiscard]] KernelObject& GetKernelObject() const { return *object_; }
 
   /**
-   * Returns the handle value the pin was looked up by, with pseudo handles translated. A pin found
-   * by address carries 0, and a pin from an enumeration carries the first handle of the object, 0
-   * when it has none.
+   * Returns the handle value the pin was looked up by. A pin found by address or by the current
+   * thread pseudo handle carries 0, and a pin from an enumeration carries the first handle of the
+   * object, 0 when it has none.
    */
   [[nodiscard]] X_HANDLE GetHandle() const noexcept { return handle_; }
 
