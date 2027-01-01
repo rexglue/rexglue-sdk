@@ -88,8 +88,9 @@ class ObjectTable final : public IObjectTable {
   };
 
   u32 GetTypeAddress(ObjectType type) const;
-  X_HANDLE Translate(X_HANDLE handle) const;
   Slot* FindSlot(X_HANDLE handle);
+  /** Returns the object a handle names, the calling thread for -2. The caller holds mutex_. */
+  KernelObject* FindObject(X_HANDLE handle);
   u32 AllocSlot();
   X_HANDLE AddSlot(KernelObject* object);
   KernelObject* Register(std::unique_ptr<KernelObject> object, const AddOptions& options);
