@@ -35,6 +35,7 @@ When you add a dependency to the SDK, add a row to this table. The configure ste
 | smol-v | submodule | [aras-p/smol-v](https://github.com/aras-p/smol-v) `6303e97` | MIT OR Unlicense | `rexxenos`, `rexglue` tool | none under the Unlicense |
 | NRI | submodule | [NVIDIA-RTX/NRI](https://github.com/NVIDIA-RTX/NRI) v192 | MIT | `rexgpu-xd3d`, installed headers | attribution |
 | D3D12MemoryAllocator | submodule | [GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator](https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator) v3.2.1 | MIT | NRI Direct3D 12 backend, Windows | attribution |
+| metal-cpp | submodule | [apple/metal-cpp](https://github.com/apple/metal-cpp) macOS 27.0.1 | Apache-2.0 | NRI Metal backend, macOS with `REXGLUE_GPU_METAL` | license text |
 | disasm | vendored | the PowerPC disassembler of [GNU binutils](https://sourceware.org/binutils/), copyright years up to 2007 | GPL-2.0-or-later, text in `docs/licenses` | `rexglue` tool only | GPL source of the tool |
 | dxbc | vendored | [GPUOpen-Archive/common-src-ShaderUtils](https://github.com/GPUOpen-Archive/common-src-ShaderUtils) `545195d`, `DX10/DXBCChecksum.cpp` | MIT AND RSA-MD, text in `docs/licenses` | `rexgpu-xenos-d3d12`, Windows | attribution, MD5 identification |
 | dxc | vendored | [microsoft/DirectXShaderCompiler](https://github.com/microsoft/DirectXShaderCompiler) `6b6f402`, two headers | NCSA, text in `docs/licenses` | `rexgpu-xenos-d3d12`, Windows | attribution |

@@ -59,6 +59,12 @@ if (WIN32)
 else ()
   set(REXGLUE_GPU_D3D12 OFF)
 endif ()
+# The Metal 4 backend of NRI needs macOS 26, Xcode 26 and the Metal toolchain.
+if (APPLE)
+  option(REXGLUE_GPU_METAL "Build the Metal backend of the XD3D renderer" OFF)
+else ()
+  set(REXGLUE_GPU_METAL OFF)
+endif ()
 
 # Root of the SDK source tree
 set(REXGLUE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -361,7 +367,7 @@ message(STATUS "  Compiler: ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSIO
 message(STATUS "  Configurations: ${CMAKE_CONFIGURATION_TYPES}")
 message(STATUS "  Output Dir: ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
 message(STATUS "  C++ Standard: C++${CMAKE_CXX_STANDARD}")
-message(STATUS "  GPU: D3D12=${REXGLUE_GPU_D3D12} Vulkan=ON")
+message(STATUS "  GPU: D3D12=${REXGLUE_GPU_D3D12} Vulkan=ON Metal=${REXGLUE_GPU_METAL}")
 message(STATUS "  Tracy: ${REXGLUE_ENABLE_TRACY}")
 message(STATUS "  Perf Counters: ${REXGLUE_ENABLE_PERF_COUNTERS}")
 message(STATUS "===========================================")

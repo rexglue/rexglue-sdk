@@ -357,12 +357,21 @@ foreach (_nri_on NRI_STATIC_LIBRARY NRI_ENABLE_IMGUI_EXTENSION NRI_ENABLE_VK_SUP
       CACHE BOOL "" FORCE
   )
 endforeach ()
-# Metal stays off because macOS draws through Vulkan on MoltenVK.
+# NRI takes metal-cpp from the submodule. Metal libraries are the only shaders of the backend, so
+# the converter of DXIL stays off.
+set(FETCHCONTENT_SOURCE_DIR_METAL_CPP
+    "${CMAKE_CURRENT_SOURCE_DIR}/metal-cpp"
+    CACHE PATH "" FORCE
+)
+set(NRI_ENABLE_METAL_SUPPORT
+    ${REXGLUE_GPU_METAL}
+    CACHE BOOL "" FORCE
+)
 foreach (
   _nri_off
   NRI_ENABLE_D3D11_SUPPORT
   NRI_ENABLE_WGPU_SUPPORT
-  NRI_ENABLE_METAL_SUPPORT
+  NRI_ENABLE_METAL_SHADER_CONVERTER
   NRI_ENABLE_NVAPI
   NRI_ENABLE_AMDAGS
   NRI_ENABLE_NVTX_SUPPORT
@@ -387,7 +396,7 @@ unset(CMAKE_POLICY_DEFAULT_CMP0170)
 unset(FETCHCONTENT_FULLY_DISCONNECTED)
 # NRI builds its own sources with -Werror. A warning from a newer compiler must not fail the SDK
 # build.
-foreach (_nri_target NRI NRI_Shared NRI_NONE NRI_VK NRI_D3D12 NRI_Validation)
+foreach (_nri_target NRI NRI_Shared NRI_NONE NRI_VK NRI_D3D12 NRI_Metal NRI_Validation)
   if (TARGET ${_nri_target})
     target_compile_options(${_nri_target} PRIVATE -Wno-error)
   endif ()
