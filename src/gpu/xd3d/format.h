@@ -50,8 +50,7 @@ nri::Format GetSampledFormat(u32 title_format, nri::Format format);
 nri::Format GetLinearFormat(u32 title_format, nri::Format format);
 /**
  * True for the format k_8 when every component that the title format selects has the gamma sign
- * mode. The host has no sRGB format for it, and a copy of the texels holds the linear values in 16
- * bits.
+ * mode. The host has no sRGB format for it, and a copy of the texels holds the linear values.
  */
 bool RequiresLinearCopy(u32 title_format);
 /**

@@ -40,6 +40,7 @@
 #include <rex/xenos/texture.h>
 
 #include "gpu/xd3d/device_state.h"
+#include "gpu/xd3d/texture_gamma.h"
 #include "xenos/shader/texture_border_code.h"
 
 namespace rex::gpu::xd3d {
@@ -434,20 +435,16 @@ void ExchangeRedAndBlue(std::span<u8> row, const nri::FormatProps& props) {
 
 enum class TexelSource : u8 { kTitle, kProject, kConverted };
 
-constexpr nri::Format kLinearCopyFormat = nri::Format::R16_UNORM;
+constexpr nri::Format kLinearCopyFormat = nri::Format::R8_UNORM;
 
 // The linear value of each 8 bit code with the gamma sign mode.
-const std::array<u16, 256>& GetGammaToLinear() {
-  static const std::array<u16, 256> kTable = [] {
-    std::array<u16, 256> values{};
-    for (u32 code = 0; code < values.size(); ++code) {
-      values[code] =
-          static_cast<u16>(std::lround(rex::xenos::PWLGammaByteToRoundTripLinear(code) * 65535.0f));
-    }
-    return values;
-  }();
-  return kTable;
-}
+constexpr std::array<u8, 256> kGammaToLinear = [] {
+  std::array<u8, 256> values{};
+  for (u32 code = 0; code < values.size(); ++code) {
+    values[code] = GetLinearByte(code);
+  }
+  return values;
+}();
 
 // Converts rows of texels to the format of a host texture.
 class TexelRowConverter {
@@ -521,11 +518,10 @@ bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& textur
   const u32 rows = (height + props->blockHeight - 1) / props->blockHeight;
   const u32 staged_row = rex::AlignUp(columns * props->stride, kUploadRowAlignment);
   const u32 staged_slice = rex::AlignUp(staged_row * rows, kUploadPlacementAlignment);
+  // The linear copy has texels of one byte, as the texture has.
   const bool has_linear_copy = texture.linear_copy != nullptr;
-  const u32 linear_row = rex::AlignUp(columns * static_cast<u32>(sizeof(u16)), kUploadRowAlignment);
-  const u32 linear_slice = rex::AlignUp(linear_row * rows, kUploadPlacementAlignment);
   const UploadAllocation linear =
-      has_linear_copy ? frames.Allocate(linear_slice * slices, kUploadPlacementAlignment)
+      has_linear_copy ? frames.Allocate(staged_slice * slices, kUploadPlacementAlignment)
                       : UploadAllocation{};
   const UploadAllocation upload = frames.Allocate(staged_slice * slices, kUploadPlacementAlignment);
   if (upload.memory == nullptr || (has_linear_copy && linear.memory == nullptr)) {
@@ -540,20 +536,16 @@ bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& textur
     }
   }
   if (has_linear_copy) {
-    REX_ASSERT(converter.IsCopy());
-    const std::array<u16, 256>& linear_values = GetGammaToLinear();
+    REX_ASSERT(converter.IsCopy() && props->stride == 1);
     for (u32 z = 0; z < slices; ++z) {
       for (u32 y = 0; y < rows; ++y) {
         const u8* const row = data + size_t{z} * slice_pitch + size_t{y} * row_pitch;
-        u8* const output = linear.memory + size_t{z} * linear_slice + size_t{y} * linear_row;
-        for (u32 x = 0; x < columns; ++x) {
-          std::memcpy(output + size_t{x} * sizeof(u16), &linear_values[row[x]], sizeof(u16));
-        }
+        u8* const output = linear.memory + size_t{z} * staged_slice + size_t{y} * staged_row;
+        std::transform(row, row + columns, output, [](u8 code) { return kGammaToLinear[code]; });
       }
     }
   }
-  const auto upload_slices = [&](nri::Texture* destination, const UploadAllocation& staged,
-                                 u32 staged_row, u32 staged_slice) {
+  const auto upload_slices = [&](nri::Texture* destination, const UploadAllocation& staged) {
     for (u32 z = 0; z < slices; ++z) {
       nri::TextureRegionDesc region{};
       region.z = static_cast<nri::Dim_t>(z);
@@ -573,9 +565,9 @@ bool UploadSubresource(CommandList& list, FrameRing& frames, HostTexture& textur
   if (has_linear_copy) {
     list.Transition(texture.linear_copy.get(), texture.linear_copy_state, kStateCopyDestination);
   }
-  upload_slices(texture.texture.get(), upload, staged_row, staged_slice);
+  upload_slices(texture.texture.get(), upload);
   if (has_linear_copy) {
-    upload_slices(texture.linear_copy.get(), linear, linear_row, linear_slice);
+    upload_slices(texture.linear_copy.get(), linear);
     list.Transition(texture.linear_copy.get(), texture.linear_copy_state, kStateShaderRead);
   }
   HostTexture* slice = texture.first_slice.get();

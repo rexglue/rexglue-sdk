@@ -67,14 +67,17 @@
 
 #include "codegen/tool_runtime.h"
 #include "elapsed.h"
+#include "gpu/cpu_code_emitter.h"
 #include "gpu/shader_container_builder.h"
 #include "gpu/vulkan_test_device.h"
+#include "gpu/xd3d/texture_gamma.h"
 #include "kernel/test_access.h"
 #include "kernel/title_fixture.h"
 #include "kernel/title_image.h"
 #include "shadergen/shader_binding_layout.h"
 #include "shadergen/shadergen_build.h"
 #include "shadergen/shadergen_cache.h"
+#include "shadergen/texture_gamma_code.h"
 #include "temp_folder.h"
 #include "test_memory.h"
 
@@ -291,6 +294,7 @@ class DrawShaders {
     constexpr rex::u64 kFilteredTexelHash = 16;
     constexpr rex::u64 kSecondSliceTexelHash = 17;
     constexpr rex::u64 kLastFaceTexelHash = 18;
+    constexpr rex::u64 kPositiveTexelHash = 19;
     const rex::test::TempFolder work{"rex_xd3d_shaders_"};
     rexglue::cli::BuildInput input;
     input.layout = layout_;
@@ -554,6 +558,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
          .name = "blue_texel",
          .type = ShaderContainerType::kPixel,
          .text = "#define ROW 0\n#define CONDITION texel.z > 0.5\n" + texel_text},
+        {.hash = kPositiveTexelHash,
+         .name = "positive_texel",
+         .type = ShaderContainerType::kPixel,
+         .text = "#define ROW 0\n#define CONDITION texel.z > 0.0\n" + texel_text},
         {.hash = kProjectTexelHash,
          .name = "project_texel",
          .type = ShaderContainerType::kPixel,
@@ -630,6 +638,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
          : shader.hash == kFullscreenVertexHash    ? fullscreen_vertex_
          : shader.hash == kPixelHash               ? pixel_
          : shader.hash == kBlueTexelHash           ? blue_texel_
+         : shader.hash == kPositiveTexelHash       ? positive_texel_
          : shader.hash == kProjectTexelHash        ? project_texel_
          : shader.hash == kFilteredTexelHash       ? filtered_texel_
          : shader.hash == kSecondSliceTexelHash    ? second_slice_texel_
@@ -718,6 +727,10 @@ float4 main(float4 position : SV_Position) : SV_Target0
   xd3d::ShaderBytecode GetBlueTexelShader() const {
     return {.d3d12 = blue_texel_.dxil, .vulkan = blue_texel_.spirv};
   }
+  /** Discards every pixel unless the first texel of texture 0 has a blue value above 0. */
+  xd3d::ShaderBytecode GetPositiveTexelShader() const {
+    return {.d3d12 = positive_texel_.dxil, .vulkan = positive_texel_.spirv};
+  }
   /** Reads as GetBlueTexelShader does, with the texture index in g_ProjectTextureIndex. */
   xd3d::ShaderBytecode GetProjectTexelShader() const {
     return {.d3d12 = project_texel_.dxil, .vulkan = project_texel_.spirv};
@@ -776,6 +789,7 @@ float4 main(float4 position : SV_Position) : SV_Target0
   rexglue::cli::CompiledShader pixel_;
   rexglue::cli::CompiledShader negative_texel_;
   rexglue::cli::CompiledShader blue_texel_;
+  rexglue::cli::CompiledShader positive_texel_;
   rexglue::cli::CompiledShader project_texel_;
   rexglue::cli::CompiledShader filtered_texel_;
   rexglue::cli::CompiledShader second_slice_texel_;
@@ -9183,7 +9197,7 @@ REX_TEST_CASE(
     return CountTargetPixels(device);
   };
 
-  // The curve of the console gives 516 / 1023 for 192 and 509 / 1023 for 191, and the sRGB curve
+  // The curve of the console gives 129 / 255 for 192 and 127 / 255 for 191, and the sRGB curve
   // gives more than a half for both.
   CHECK(count_pixels(kByteFormat, 192) == kTargetPixels);
   CHECK(count_pixels(kByteFormat | kGammaFormatSigns, 192) == kTargetPixels);
@@ -9215,23 +9229,52 @@ REX_TEST_CASE(
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   const TexelCounter counter(device);
-  // The linear values have 10 bits.
+  // The linear values are whole 255ths.
   for (const auto& [code, linear] :
-       {std::pair{0u, 0u}, std::pair{2u, 2u}, std::pair{63u, 63u}, std::pair{95u, 126u},
-        std::pair{136u, 289u}, std::pair{191u, 509u}, std::pair{192u, 516u},
-        std::pair{255u, 1023u}}) {
+       {std::pair{0u, 0u}, std::pair{2u, 1u}, std::pair{63u, 16u}, std::pair{95u, 32u},
+        std::pair{136u, 72u}, std::pair{191u, 127u}, std::pair{192u, 129u},
+        std::pair{255u, 255u}}) {
     CAPTURE(code);
     const rex::u32 texture =
         counter.CreateTexture(kWidth, kHeight, kByteFormat | kGammaFormatSigns);
     FillLockedTexture(device, texture, static_cast<rex::u8>(code));
     const auto count = [&](rex::f32 offset) {
-      const rex::f32 value = static_cast<rex::f32>(linear) / 1023.0f + offset / 255.0f;
+      const rex::f32 value = (static_cast<rex::f32>(linear) + offset) / 255.0f;
       return counter.Count(texture, {value, value, value, value}, kWidth, kHeight);
     };
     // The shader accepts a difference of 1.5 / 255, and the two counts accept a fourth of it.
     CHECK(count(1.25f) == kTargetPixels);
     CHECK(count(-1.25f) == kTargetPixels);
   }
+}
+
+REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits with gamma components reads 0 for the code 0",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetPositiveTexelShader());
+  const auto count_pixels = [&](rex::u32 format, rex::u8 value) {
+    device.GetStateManager().SetTexture(0, CreateFilledTexture(device, format, value), 0);
+    return CountTargetPixels(device);
+  };
+
+  CHECK(count_pixels(kByteFormat | kGammaFormatSigns, 0) == 0);
+  CHECK(count_pixels(kByteFormat | kGammaFormatSigns, 2) == kTargetPixels);
+  CHECK(count_pixels(kByteFormat, 1) == kTargetPixels);
+}
+
+REX_TEST_CASE("the gamma curve of the XD3D renderer is that of a fetch constant slot", "[gpu]") {
+  rex::test::CPUCodeEmitter emitter;
+  rex::gpu::fetch::TextureGammaCodeEmitter<rex::test::CPUCodeEmitter> gamma(emitter);
+  for (rex::u32 code = 0; code < 256; ++code) {
+    CAPTURE(code);
+    CHECK(xd3d::GetLinearByte(code) == gamma.Byte(code));
+  }
+  CHECK_FALSE(emitter.IsMisused());
 }
 
 REX_TEST_CASE("an XD3D volume of one component of 8 bits has the gamma curve in a 3D fetch only",
