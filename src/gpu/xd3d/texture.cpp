@@ -24,6 +24,7 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -84,6 +85,7 @@ struct TextureManagerData {
   std::vector<HostTexture*> surfaces;  // every surface that the title created, pooled or not
   u32 title_surface_count = 0;         // the surfaces with title_surface
   u64 last_write_serial = 0;
+  u64 last_cleanup = 0;  // the submit value of the last DestroyIdleTextures
   std::unordered_map<u64, u32> sampler_slots;
   std::vector<NRIPtr<nri::Descriptor>> samplers;
   // The slots of sampler_slots by the whole sampler state.
@@ -192,6 +194,9 @@ constexpr u32 kUploadPlacementAlignment = 512;
 constexpr u32 kLockAlignment = 16;
 constexpr u32 kLockReadOnly = 0x10;
 constexpr u32 kMaxIdleSwaps = 900;
+// Above this count, idle title textures without host content are destroyed even when their header
+// has not changed.
+constexpr size_t kMaxTitleTextures = 4096;
 
 constexpr u32 kEdramTileWidth = 80;
 constexpr u32 kEdramTileHeight = 16;
@@ -2593,6 +2598,7 @@ HostTexture* TextureManager::Impl::CreateTitleTexture(u32 address, const xenos::
     return nullptr;
   }
   if (HostTexture* shared = ShareTitleTexture(address, fetch, layout, title_format)) {
+    shared->last_use = render.frames.GetSubmitValue();
     return shared;
   }
   auto texture = std::make_unique<HostTexture>();
@@ -2611,6 +2617,7 @@ HostTexture* TextureManager::Impl::CreateTitleTexture(u32 address, const xenos::
     }
   }
   HostTexture* result = texture.get();
+  result->last_use = render.frames.GetSubmitValue();
   textures->textures_by_layout.emplace(layout, result);
   render.AddTexture(address, std::move(texture));
   render.texture_generation.fetch_add(1, std::memory_order_relaxed);
@@ -2763,6 +2770,77 @@ void TextureManager::Impl::DestroyIdleSurfaces() {
   }
 }
 
+void TextureManager::Impl::DestroyIdleTextures() {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  const u64 submit = render.frames.GetSubmitValue();
+  if (submit - textures->last_cleanup < kMaxIdleSubmits) {
+    return;
+  }
+  textures->last_cleanup = submit;
+  const bool crowded = textures->textures_by_layout.size() > kMaxTitleTextures;
+  const StateManager::Impl& states = owner.GetRenderDevice().GetStateManager().GetImpl();
+  const kernel::GuestMemory& memory = render.owner.GetMemory();
+
+  // The textures that a level surface or the view of another texture uses.
+  std::unordered_set<const HostTexture*> used;
+  const auto add_views = [&used](const HostTexture& texture) {
+    for (const HostTexture* view : texture.dimension_textures) {
+      if (view != nullptr && view != texture.first_slice.get()) {
+        used.insert(view);
+      }
+    }
+  };
+  for (const auto& [address, texture] : render.textures) {
+    add_views(*texture);
+    if (IsLevelSurface(*texture)) {
+      const auto words = memory.Load<kernel::xd3d::SurfaceHeader>(address);
+      HostTexture* const parent = words ? render.FindTexture(words->surface_info) : nullptr;
+      if (parent != nullptr) {
+        used.insert(&GetSharedTexture(*parent));
+      }
+    }
+  }
+  for (const auto& texture : textures->project_textures) {
+    add_views(*texture);
+  }
+
+  const auto is_bound = [&states](const HostTexture& header) {
+    const u32 address = header.title_address;
+    return std::ranges::contains(states.textures, address) ||
+           std::ranges::contains(states.targets, address) || states.depth == address;
+  };
+  std::vector<HostTexture*> idle;
+  for (const auto& [layout, texture] : textures->textures_by_layout) {
+    if (texture->last_use + kMaxIdleSubmits >= submit || used.contains(texture) ||
+        std::ranges::contains(states.title_textures, texture) ||
+        std::ranges::contains(states.project_textures, texture) ||
+        AnyTitleHeader(*texture, is_bound) || texture->resolve_source != nullptr ||
+        !texture->resolve_destinations.empty() ||
+        textures->FindLoad([&layout](const TitleLoad& load) { return load.layout == layout; })) {
+      continue;
+    }
+    // Only host content is lost with a texture that the title can load again.
+    const bool unused = crowded && !HasHostContent(*texture) &&
+                        std::ranges::all_of(texture->dimension_textures, [texture](auto* view) {
+                          return view == nullptr || view == texture->first_slice.get();
+                        });
+    const auto is_current = [&](const HostTexture& header) {
+      const auto words = memory.Load<kernel::xd3d::TextureHeader>(header.title_address);
+      return words && GetTexelLayout(ReadFetch(*words), texture->info.levels) == layout;
+    };
+    if (unused || !AnyTitleHeader(*texture, is_current)) {
+      idle.push_back(texture);
+    }
+  }
+  for (HostTexture* texture : idle) {
+    // The texture goes with its last header.
+    for (HostTexture* header : std::vector(texture->sharing_headers)) {
+      Destroy(*header);
+    }
+    Destroy(*texture);
+  }
+}
+
 TextureManager::TextureManager(RenderDevice& device)
     : kernel::xd3d::TextureManagerBase(device), impl_(std::make_unique<Impl>(*this)) {}
 
@@ -2817,6 +2895,7 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
       if (revived && !impl.KeepsHostContent(shared)) {
         impl.LoadTitleMemory(shared);
       }
+      shared.last_use = render.frames.GetSubmitValue();
       return &shared;
     }
     StateManager::Impl& states = GetRenderDevice().GetStateManager().GetImpl();

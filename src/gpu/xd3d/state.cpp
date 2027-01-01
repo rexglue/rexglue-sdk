@@ -658,6 +658,9 @@ void StateManager::SetTexture(u32 sampler, u32 texture, [[maybe_unused]] u64 pen
   manager.returned_repeated_texture = false;
   HostTexture* const host_texture = manager.owner.GetHostTexture(texture);
   manager.repeated_texture = nullptr;
+  if (host_texture != nullptr) {
+    host_texture->last_use = device.frames.GetSubmitValue();
+  }
   const bool returned_repeated = std::exchange(manager.returned_repeated_texture, false);
   kernel::xd3d::DeviceConstants* constants = render_device.GetConstants();
   if (returned_repeated && constants != nullptr && host_texture == repeated.texture &&

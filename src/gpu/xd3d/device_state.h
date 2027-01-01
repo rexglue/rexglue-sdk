@@ -126,6 +126,7 @@ struct HostTextureBase : NonCopyable {
   bool locked_for_write = false;  // by one of the open locks
   std::array<u32, 6> fetch{};     // the fetch constant in the header of the title
   u32 first_level = 0;            // the first level that was read from the memory of the title
+  u64 last_use = 0;  // the submit value when a title texture was last looked up or bound
   // The headers of the title for the same texels share one texture. One header holds it in the
   // registry, and each other header has an entry without host objects.
   HostTexture* shared = nullptr;
@@ -508,6 +509,8 @@ struct TextureEntry {
 };
 
 inline constexpr size_t kMinTextureEntries = 1024;
+// Of the cleanups of the caches of title headers.
+inline constexpr u64 kMaxIdleSubmits = 256;
 
 struct RenderDevice::Impl {
   explicit Impl(RenderDevice& owner);
@@ -680,6 +683,9 @@ struct TextureManager::Impl {
                             u32 sample_count, bool swap_red_blue = false) const;
   void RecreateSurfaces();
   void DestroyIdleSurfaces();
+  // Destroys textures of the title that no call used for a while, when their headers are gone or,
+  // above a count, when they have no host content. Bound textures and targets stay.
+  void DestroyIdleTextures();
   void PrepareForSampling(HostTexture& texture);
   // With replaces_content, the caller overwrites every pixel of the target.
   void PrepareForRendering(HostTexture& target, bool replaces_content = false);
