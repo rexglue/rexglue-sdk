@@ -52,6 +52,23 @@ The renderer needs the addresses of the Direct3D functions in the game and the s
 
 The renderer uses Direct3D 12 on Windows and Vulkan on other systems. The setting [`gpu.xd3d.host_api`](../app/settings.md#gpu-xd3d) selects another API.
 
+### Metal
+
+On macOS, the renderer can draw with Metal in place of Vulkan on MoltenVK:
+
+1. Build the SDK with the CMake option [`REXGLUE_GPU_METAL`](../reference/cmake.md). The option needs macOS 26, Xcode 26 and the Metal toolchain of Xcode.
+2. Add `metal` to the `targets` of [`[shaders]`](../reference/manifest.md#shaders), so that the shader cache contains Metal libraries.
+3. Set `gpu.xd3d.host_api` to `metal`.
+
+A shader of your own for Metal is a Metal library in `ShaderBytecode::metal`, with the name of its function in `ShaderBytecode::metal_entry`.
+
+With Metal, the renderer has these limits in addition to the [limits](#limits) below:
+
+- Metal has no geometry shaders. The renderer skips rectangle lists, ignores user clip planes, and draws each point without the size clamp and the sprite coordinate.
+- The renderer has no comparison sampler.
+- A sampler ignores its mip bias on a GPU before the Apple10 family.
+- A sampler supports only the border colors transparent black, opaque black and opaque white.
+
 ## Changing the Renderer
 
 The class `rex::gpu::xd3d::RenderDevice` represents the XD3D device of the game. It has a manager class for each area:

@@ -520,6 +520,7 @@ These options apply when you build the SDK itself.
 | `REXGLUE_BUILD_TESTS` | `ON` if the SDK is the top level project | Adds the unit tests. Build the target `rextest_check_all` to run them, or `rextest_benchmark_all` to run the benchmarks. |
 | `REXGLUE_BUILD_PPC_TESTS` | `OFF` | Adds the tests of PowerPC instructions, which need a PowerPC toolchain. |
 | `REXGLUE_ENABLE_TRACY` | `ON` | Adds support for the Tracy profiler, except in the release configuration. |
+| `REXGLUE_GPU_METAL` | `OFF` | macOS only. Builds the Metal backend of the [XD3D renderer](../devices/xd3d.md#metal). Needs macOS 26, Xcode 26 and the Metal toolchain of Xcode. |
 | `REXGLUE_ENABLE_PERF_COUNTERS` | `ON` | Adds the performance counters and their overlay, except in the release configuration. |
 | `REXGLUE_ENABLE_SANITIZERS` | `OFF` | Builds with UndefinedBehaviorSanitizer. |
 | `REXGLUE_ENABLE_TSAN` | `OFF` | Builds with ThreadSanitizer. |
