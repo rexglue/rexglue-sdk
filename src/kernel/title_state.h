@@ -467,6 +467,8 @@ class TitleState : public ITitleExit,
   kernel::shim::PrivateHeapRegistry private_heaps;
   std::atomic<u32> fiber_count{0}; /**< Fibers created, for unique IDs. */
   std::atomic<u32> audio_submit_logs{0};
+  /** Guards the thunk caches of every module. */
+  std::mutex thunk_cache_mutex;
   /**
    * Held by a guest virtual memory commit from its page query to the end of its zero fill, and by
    * NtFreeVirtualMemory, NtProtectVirtualMemory and MmSetAddressProtect around their page changes.

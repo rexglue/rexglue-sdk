@@ -10,12 +10,14 @@
  */
 
 #include <functional>
+#include <mutex>
 #include <string_view>
 
 #include <rex/string/path.h>
 #include <rex/kernel/object/module_object.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/object/object_table.h>
+#include "kernel/title_state.h"
 
 namespace rex::kernel {
 
@@ -38,6 +40,7 @@ void ModuleObject::InvalidateThunkCache(u32 lo, u32 hi) {
   const auto in_range = [lo, hi](const auto& entry) {
     return entry.second >= lo && entry.second < hi;
   };
+  const std::lock_guard cache_lock(StateOf(*runtime).thunk_cache_mutex);
   std::erase_if(kernel.thunk_cache, in_range);
   std::erase_if(user.thunk_cache, in_range);
 }
