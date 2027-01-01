@@ -151,6 +151,9 @@ class VulkanTestDevice {
   /** @return The fraction bits of a LOD that the device reports. */
   rex::u32 GetMipPrecisionBits() const { return mip_precision_bits_; }
 
+  /** @return The most components that a geometry shader of the device reads. */
+  rex::u32 GetMaxGeometryInputComponents() const { return max_geometry_input_components_; }
+
  protected:
   static constexpr VkFormat kTargetFormat = VK_FORMAT_R32G32B32A32_SFLOAT;
   static constexpr const char* kValidationLayer = "VK_LAYER_KHRONOS_validation";
@@ -366,6 +369,7 @@ class VulkanTestDevice {
     };
     subtexel_precision_bits_ = properties.properties.limits.subTexelPrecisionBits;
     mip_precision_bits_ = properties.properties.limits.mipmapPrecisionBits;
+    max_geometry_input_components_ = properties.properties.limits.maxGeometryInputComponents;
     max_anisotropy_ = properties.properties.limits.maxSamplerAnisotropy;
     description_ = std::format(
         "{} with Vulkan {}, driver {} {}, validation layer {}, float32 denormals preserved {} and "
@@ -690,6 +694,7 @@ class VulkanTestDevice {
   bool has_formatless_border_ = false;
   rex::f32 max_anisotropy_ = 1.0f;
   rex::u32 subtexel_precision_bits_ = 0;
+  rex::u32 max_geometry_input_components_ = 0;
   rex::u32 mip_precision_bits_ = 0;
   VkInstance instance_ = VK_NULL_HANDLE;
   VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;

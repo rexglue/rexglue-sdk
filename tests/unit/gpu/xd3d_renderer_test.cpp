@@ -24,6 +24,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -184,6 +185,8 @@ class RendererApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
 
   rex::Result<rex::codegen::ToolRuntime> OpenTitle() { return Open(folder_.path); }
 
+  void SetValidation(bool enable) { validation_ = enable; }
+
  protected:
   std::vector<rex::DeclaredModule> DeclareModules() override {
     std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
@@ -202,6 +205,9 @@ class RendererApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
                                   kD3D12 ? "d3d12" : "vulkan"));
     REX_TRY_VOID(
         settings.SetText(rex::SettingLayer::kTitle, "gpu.xd3d.command_thread", command_thread_));
+    REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle,
+                                  kD3D12 ? "gpu.d3d12.debug" : "gpu.vulkan.validation",
+                                  validation_ ? "true" : "false"));
     if (kD3D12) {
       REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "gpu.d3d12.adapter", "-2"));
     }
@@ -213,6 +219,7 @@ class RendererApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
   rex::IModule& device_module_;
   Presenter presenter_;
   std::string command_thread_;
+  bool validation_ = true;
   rex::test::TempFolder folder_{"rex_xd3d_"};
 };
 
@@ -807,14 +814,51 @@ struct DrawTitleImage : XD3DTitleImage {
 
 struct VulkanRequirement : rex::test::VulkanTestDevice {};
 
+// Fails the test case when the graphics layer reports an error during its life.
+class GraphicsErrors final : public rex::log::ILogSink {
+ public:
+  GraphicsErrors() : guard_(REX_LOGGER().AddSink(*this)) {
+    // The sink starts with the lines of earlier test cases.
+    std::lock_guard lock(mutex_);
+    errors_.clear();
+  }
+
+  ~GraphicsErrors() override {
+    guard_.Reset();
+    CAPTURE(errors_);
+    CHECK(errors_.empty());
+  }
+
+  void Write(const rex::log::Message& message) override {
+    if (message.level == rex::log::Level::kError && message.text.starts_with("NRI")) {
+      std::lock_guard lock(mutex_);
+      errors_.emplace_back(message.text);
+    }
+  }
+
+  void Flush() override {}
+
+ private:
+  std::mutex mutex_;
+  std::vector<std::string> errors_;
+  rex::ScopeGuard guard_;  // after the members that Write uses
+};
+
+enum class GeometryShader : rex::u8 { kUnused, kUsed };
+
 class XD3DRendererFixture {
  public:
   // The command thread is on unless a test compares it with direct calls, on any processor count.
   explicit XD3DRendererFixture(xd3d::RenderDevice& device, Presenter presenter = Presenter::kSDK,
-                               std::string_view command_thread = "on")
+                               std::string_view command_thread = "on",
+                               GeometryShader geometry_shader = GeometryShader::kUnused)
       : device_(device), provider_(device, presenter), app_(provider_, presenter, command_thread) {
     if constexpr (!kD3D12) {
+      // Validation fails the geometry shaders on a device with the least limit of Vulkan.
+      constexpr rex::u32 kGeometryInputComponents = 81;
       const VulkanRequirement vulkan;
+      app_.SetValidation(geometry_shader == GeometryShader::kUnused ||
+                         vulkan.GetMaxGeometryInputComponents() >= kGeometryInputComponents);
     }
     auto tool = app_.OpenTitle();
     INFO((tool ? std::string() : tool.error().message));
@@ -851,6 +895,7 @@ class XD3DRendererFixture {
   }
 
  private:
+  GraphicsErrors graphics_errors_;  // first, so it sees the shutdown of the app
   xd3d::RenderDevice& device_;
   DeviceProvider provider_;
   RendererApp app_;
@@ -2464,6 +2509,8 @@ REX_TEST_CASE("the XD3D renderer returns the targets and shaders that were set",
   CHECK(current_vertex == shader);
   CHECK(current_pixel == pixel);
   CHECK(device.AddResourceReference(shader) == references + 2);
+  // The count of the create call and the one of the getter.
+  CHECK(device.AddResourceReference(pixel) == 3);
 }
 
 REX_TEST_CASE("the XD3D getters of bound resources add one reference", "[gpu]") {
@@ -2481,6 +2528,29 @@ REX_TEST_CASE("the XD3D getters of bound resources add one reference", "[gpu]") 
 
   const rex::u32 target = BindTarget(device);
   check_reference(target, [&] { return states.GetRenderTarget(0); });
+
+  const rex::u32 depth =
+      device.GetTextureManager().CreateSurface(kWidth, kHeight, kDepthFormat, 0, 0);
+  states.SetDepthStencilSurface(depth);
+  check_reference(depth, [&] { return states.GetDepthStencilSurface(); });
+
+  static constexpr std::array<rex::u8, 16> kBytecode{};
+  const rex::u32 vertex_shader = device.GetShaderManager().CreateHostShader(
+      rex::xenos::ShaderType::kVertex, {.d3d12 = kBytecode, .vulkan = kBytecode});
+  states.SetVertexShader(vertex_shader);
+  check_reference(vertex_shader, [&] {
+    rex::be_u32 current = 0;
+    states.GetVertexShader(rex::memory::MappedPtr<rex::be_u32>::FromHost(&current));
+    return rex::u32{current};
+  });
+  const rex::u32 pixel_shader = device.GetShaderManager().CreateHostShader(
+      rex::xenos::ShaderType::kPixel, {.d3d12 = kBytecode, .vulkan = kBytecode});
+  states.SetPixelShader(pixel_shader);
+  check_reference(pixel_shader, [&] {
+    rex::be_u32 current = 0;
+    states.GetPixelShader(rex::memory::MappedPtr<rex::be_u32>::FromHost(&current));
+    return rex::u32{current};
+  });
 
   const auto elements = GetPositionElements();
   const rex::u32 declaration = device.GetShaderManager().CreateVertexDeclaration(
@@ -3331,7 +3401,7 @@ REX_TEST_CASE("XD3D draws and clears use a color target after an empty slot", "[
 
 REX_TEST_CASE("an XD3D draw is clipped by the user clip planes of the title", "[gpu]") {
   xd3d::RenderDevice device;
-  XD3DRendererFixture renderer(device);
+  XD3DRendererFixture renderer(device, Presenter::kSDK, "on", GeometryShader::kUsed);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
@@ -3356,7 +3426,7 @@ REX_TEST_CASE("an XD3D draw is clipped by the user clip planes of the title", "[
 REX_TEST_CASE("the user clip planes of the title clip XD3D lines and remove points by their center",
               "[gpu]") {
   xd3d::RenderDevice device;
-  XD3DRendererFixture renderer(device);
+  XD3DRendererFixture renderer(device, Presenter::kSDK, "on", GeometryShader::kUsed);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
@@ -3380,7 +3450,7 @@ REX_TEST_CASE("the user clip planes of the title clip XD3D lines and remove poin
 
 REX_TEST_CASE("an XD3D user clip plane that only culls removes whole primitives", "[gpu]") {
   OverrideDrawRenderDevice device;
-  XD3DRendererFixture renderer(device);
+  XD3DRendererFixture renderer(device, Presenter::kSDK, "on", GeometryShader::kUsed);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
@@ -4481,7 +4551,7 @@ REX_TEST_CASE("XD3D draws read each index buffer of a memory block", "[gpu]") {
 
 REX_TEST_CASE("an XD3D rectangle list covers the whole rectangle", "[gpu]") {
   xd3d::RenderDevice device;
-  XD3DRendererFixture renderer(device);
+  XD3DRendererFixture renderer(device, Presenter::kSDK, "on", GeometryShader::kUsed);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
@@ -4495,7 +4565,7 @@ REX_TEST_CASE("an XD3D rectangle list covers the whole rectangle", "[gpu]") {
 
 REX_TEST_CASE("the far plane clips an XD3D triangle and no rectangle", "[gpu]") {
   xd3d::RenderDevice device;
-  XD3DRendererFixture renderer(device);
+  XD3DRendererFixture renderer(device, Presenter::kSDK, "on", GeometryShader::kUsed);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
@@ -5175,7 +5245,7 @@ REX_TEST_CASE("an XD3D draw reads the last buffer of a stream that the title set
 
 REX_TEST_CASE("the shared constants of an XD3D draw follow the title", "[gpu]") {
   OverrideDrawRenderDevice device;
-  XD3DRendererFixture renderer(device);
+  XD3DRendererFixture renderer(device, Presenter::kSDK, "on", GeometryShader::kUsed);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
@@ -5223,7 +5293,7 @@ REX_TEST_CASE("the shared constants of an XD3D draw follow the title", "[gpu]") 
 
 REX_TEST_CASE("XD3D clip planes move with the half pixel offset of the vertex shaders", "[gpu]") {
   OverrideDrawRenderDevice device;
-  XD3DRendererFixture renderer(device);
+  XD3DRendererFixture renderer(device, Presenter::kSDK, "on", GeometryShader::kUsed);
   DrawTitleImage library;
   bool shifted = true;
   SECTION("shaders with the offset") {}
@@ -9538,7 +9608,7 @@ REX_TEST_CASE("an XD3D draw uses the pipeline of a request with vertex elements"
 
 REX_TEST_CASE("a prepared XD3D pipeline has the user clip planes of its draw state", "[gpu]") {
   xd3d::RenderDevice device;
-  XD3DRendererFixture renderer(device);
+  XD3DRendererFixture renderer(device, Presenter::kSDK, "on", GeometryShader::kUsed);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   const auto draw_without_planes = [&device] {
@@ -10900,7 +10970,7 @@ REX_TEST_CASE("the XD3D draw state without a target and shaders has no viewport 
 
 REX_TEST_CASE("XD3D draws of one frame use the clip plane that the title sets", "[gpu]") {
   xd3d::RenderDevice device;
-  XD3DRendererFixture renderer(device);
+  XD3DRendererFixture renderer(device, Presenter::kSDK, "on", GeometryShader::kUsed);
   const DrawTitleImage library;
   renderer.RequireAttach(library);
   PrepareDraws(device);
@@ -12607,4 +12677,183 @@ REX_TEST_CASE("XD3D draws with the bound state follow a vertex constant, a textu
   CHECK(alternate([&](bool whole) {
           SetTitleViewport(device, 0, 0, whole ? kWidth : kWidth / 2, kHeight);
         }) == 3 * kTargetPixels);
+}
+
+REX_TEST_CASE("released XD3D resources leave no memory behind after Swap", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  device.GetPresentManager().SetPresentationInterval(kImmediate);
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  // Equal addresses show that the heap has the same free blocks.
+  const auto cycle = [&] {
+    const rex::u32 vertices = buffers.CreateVertexBuffer(256, 0, 0);
+    const rex::u32 indices = buffers.CreateIndexBuffer(256, 0, 1, 0);
+    const rex::u32 texture = CreateColorTexture(device);
+    const rex::u32 surface = textures.CreateSurface(kWidth, kHeight, kFormat, 0, 0);
+    const rex::u32 level = textures.GetSurfaceLevel(texture, 0);
+    rex::u32 locked = 0;
+    for (int i = 0; i < 2; ++i) {
+      REQUIRE(buffers.LockVertexBuffer(vertices, 0, 0, 0) != 0);
+      buffers.UnlockVertexBuffer(vertices);
+      REQUIRE(buffers.LockIndexBuffer(indices, 0, 0, 0) != 0);
+      buffers.UnlockIndexBuffer(indices);
+      kernel_xd3d::LockedRect rect{};
+      textures.LockRect(texture, 0,
+                        rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
+      locked = rect.bits;
+      REQUIRE(locked != 0);
+      device.UnlockDeviceResource(texture, 0, 0);
+    }
+    const std::array addresses{vertices, indices, texture, surface, level, locked};
+    for (const rex::u32 resource : {level, surface, texture, indices, vertices}) {
+      REQUIRE(resource != 0);
+      device.ReleaseResource(resource);
+    }
+    // The second Swap destroys the texture that the level surface kept.
+    Swap(device);
+    Swap(device);
+    return addresses;
+  };
+  cycle();
+  const auto first = cycle();
+  for (int i = 0; i < 16; ++i) {
+    CHECK(cycle() == first);
+  }
+}
+
+REX_TEST_CASE("an XD3D create reuses released memory without a Swap", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const XD3DTitleImage library;
+  renderer.RequireAttach(library);
+  rex::log::LogCaptureSink sink;
+  const auto sink_guard = REX_LOGGER().AddSink(sink);
+  const rex::u64 start = sink.GetLatestSequence();
+  // Both loops release more than the heap of the renderer has.
+  constexpr rex::u32 kSize = 1024 * 1024;
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  for (int i = 0; i < 96; ++i) {
+    CAPTURE(i);
+    const rex::u32 vertices = buffers.CreateVertexBuffer(kSize, 0, 0);
+    REQUIRE(vertices != 0);
+    device.ReleaseResource(vertices);
+  }
+  constexpr rex::u32 kTextureType = 3;
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  for (int i = 0; i < 32; ++i) {
+    CAPTURE(i);
+    const rex::u32 texture = textures.CreateTexture(1024, 1024, 1, 1, 0, kFormat, 0, kTextureType);
+    REQUIRE(texture != 0);
+    kernel_xd3d::LockedRect rect{};
+    textures.LockRect(texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect),
+                      {}, 0);
+    REQUIRE(rect.bits != 0);
+    device.UnlockDeviceResource(texture, 0, 0);
+    device.ReleaseResource(texture);
+  }
+  std::vector<rex::log::CapturedMessage> messages;
+  sink.CopySince(start, messages);
+  CHECK(std::ranges::count(messages, rex::log::Level::kError, &rex::log::CapturedMessage::level) ==
+        0);
+}
+
+REX_TEST_CASE("an XD3D title header that is built again before Swap shows its new texels",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const TitleTexture texture = CreateTitleTexture(device, AllocateTitleTexels(device, 160));
+  rex::u64 pixels = CountTexturePixels(device, texture);
+  CHECK(pixels == kTargetPixels);
+
+  device.DestroyResource(texture.address);
+  std::ranges::fill(texture.texels, rex::u8{0});
+  pixels = CountTexturePixels(device, texture);
+  CHECK(pixels == 0);
+  Swap(device);
+  pixels = CountTargetPixels(device);
+  CHECK(pixels == 0);
+}
+
+REX_TEST_CASE("an idle XD3D texture of a changed title header is destroyed", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const TitleTexture texture = CreateTitleTexture(device, AllocateTitleTexels(device, 160));
+  WriteTexels(device, texture, {0, 0, 0, 0});
+  rex::u64 pixels = CountTexturePixels(device, texture);
+  CHECK(pixels == 0);
+  // The stage keeps its last texture after a null texture.
+  const rex::u32 other = CreateColorTexture(device);
+  device.GetStateManager().SetTexture(0, other, 0);
+  // More submissions than two cleanups of the title textures are apart.
+  const auto swap_often = [&device] {
+    for (int i = 0; i < 520; ++i) {
+      ClearAndSwap(device);
+    }
+  };
+  swap_often();
+  pixels = CountTexturePixels(device, texture);
+  CHECK(pixels == 0);
+
+  device.GetStateManager().SetTexture(0, other, 0);
+  constexpr rex::u32 kEndian = 1u << 6;
+  const rex::u32 fetch = texture.header->fetch[1];
+  texture.header->fetch[1] = fetch ^ kEndian;
+  swap_often();
+  texture.header->fetch[1] = fetch;
+  // A new texture has the texels of title memory, not those of the write.
+  pixels = CountTexturePixels(device, texture);
+  CHECK(pixels == kTargetPixels);
+}
+
+REX_TEST_CASE("XD3D keeps its automatic surfaces over a second device setup and a Reset", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const OriginalsTitleImage library;
+  renderer.RequireAttach(library);
+  const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
+  const rex::Result<rex::u32> address =
+      device.GetMemory().Allocate(0x4000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(address);
+  kernel_xd3d::PresentParameters parameters = MakeParameters(kWidth, kHeight);
+  parameters.auto_depth_stencil = 1;
+  parameters.auto_depth_stencil_format = kDepthFormat;
+  using ParametersPtr = rex::memory::MappedPtr<const kernel_xd3d::PresentParameters>;
+  g_title_device = {.device = &device};
+  device.SetDeviceAddress(*address);
+  REQUIRE(device.InitializeHardwareDevice(ParametersPtr::FromHost(&parameters)) == 1);
+  const rex::u32 back_buffer = g_title_device.back_buffer;
+  const rex::u32 depth = g_title_device.depth;
+
+  CHECK(device.ReleaseReference() == 0);
+  device.SetDeviceAddress(*address);
+  REQUIRE(device.InitializeHardwareDevice(ParametersPtr::FromHost(&parameters)) == 1);
+  CHECK(g_title_device.back_buffer == back_buffer);
+  CHECK(g_title_device.depth == depth);
+
+  parameters.back_buffer_width = 2 * kWidth;
+  parameters.back_buffer_height = 2 * kHeight;
+  device.Reset(ParametersPtr::FromHost(&parameters));
+  xd3d::StateManager& states = device.GetStateManager();
+  CHECK(states.GetRenderTarget(0) == back_buffer);
+  CHECK(states.GetDepthStencilSurface() == depth);
+  for (const rex::u32 surface : {back_buffer, depth}) {
+    kernel_xd3d::SurfaceDesc desc{};
+    device.GetTextureManager().GetSurfaceDesc(
+        surface, rex::memory::MappedPtr<kernel_xd3d::SurfaceDesc>::FromHost(&desc));
+    CHECK(desc.width == 2 * kWidth);
+    CHECK(desc.height == 2 * kHeight);
+    // The device, the getter above and this call.
+    CHECK(device.AddResourceReference(surface) == 3);
+  }
 }
