@@ -868,21 +868,42 @@ u32 NtDeviceIoControlFile_entry(u32 handle, u32 event_handle, u32 apc_routine, u
  * @param r6 Unused.
  * @param r7 Unused.
  * @param out_struct Receives the guest address of the device structure.
- * @return X_STATUS_SUCCESS.
+ * @return X_STATUS_SUCCESS, or X_STATUS_NO_MEMORY.
  */
 u32 IoCreateDevice_entry([[maybe_unused]] u32 device_struct, [[maybe_unused]] u32 r4,
                          [[maybe_unused]] u32 r5, [[maybe_unused]] u32 r6, [[maybe_unused]] u32 r7,
                          MappedU32 out_struct) {
   auto out_guest = kernel::GetCurrentState().GetAddressSpace()->Alloc(0x24);
+  if (!out_guest) {
+    return X_STATUS_NO_MEMORY;
+  }
+  auto out_guest2 = kernel::GetCurrentState().GetAddressSpace()->Alloc(0x1000);
+  if (!out_guest2) {
+    kernel::GetCurrentState().GetAddressSpace()->Free(out_guest);
+    return X_STATUS_NO_MEMORY;
+  }
 
   auto out = kernel::GetCurrentState().GetAddressSpace()->TranslateVirtual<u8*>(out_guest);
   memset(out, 0, 0x24);
-
-  auto out_guest2 = kernel::GetCurrentState().GetAddressSpace()->Alloc(0x1000);
   memory::store<be_u32>(out + 0x18, out_guest2);
 
   *out_struct = out_guest;
   return X_STATUS_SUCCESS;
+}
+
+/**
+ * Frees a device that IoCreateDevice made, with its buffer. A device of StfsCreateDevice stays.
+ *
+ * @param device The guest address of the device structure.
+ */
+void IoDeleteDevice_entry(u32 device) {
+  if (!device || kernel::GetCurrentState().GetSTFSDevices().FindVolume(device)) {
+    return;
+  }
+  auto* memory = kernel::GetCurrentState().GetAddressSpace();
+  const u32 buffer = *memory->TranslateVirtual<be_u32*>(device + 0x18);
+  memory->Free(buffer);
+  memory->Free(device);
 }
 
 /** Checks the file handle. The mounts hold no cached copy of a volume to write back. */
@@ -1150,6 +1171,7 @@ REX_EXPORT(__imp__FscGetCacheElementCount, rex::kernel::xboxkrnl::FscGetCacheEle
 REX_EXPORT(__imp__FscSetCacheElementCount, rex::kernel::xboxkrnl::FscSetCacheElementCount_entry)
 REX_EXPORT(__imp__NtDeviceIoControlFile, rex::kernel::xboxkrnl::NtDeviceIoControlFile_entry)
 REX_EXPORT(__imp__IoCreateDevice, rex::kernel::xboxkrnl::IoCreateDevice_entry)
+REX_EXPORT(__imp__IoDeleteDevice, rex::kernel::xboxkrnl::IoDeleteDevice_entry)
 REX_EXPORT(__imp__IoDismountVolumeByFileHandle,
            rex::kernel::xboxkrnl::IoDismountVolumeByFileHandle_entry)
 REX_EXPORT(__imp__IoDismountVolumeByName, rex::kernel::xboxkrnl::IoDismountVolumeByName_entry)
@@ -1167,7 +1189,6 @@ REX_EXPORT_STUB(__imp__IoCallDriver);
 REX_EXPORT_STUB(__imp__IoCheckShareAccess);
 REX_EXPORT_STUB(__imp__IoCompleteRequest);
 REX_EXPORT_STUB(__imp__IoCreateFile);
-REX_EXPORT_STUB(__imp__IoDeleteDevice);
 REX_EXPORT_STUB(__imp__IoDismountVolume);
 REX_EXPORT_STUB(__imp__IoFreeIrp);
 REX_EXPORT_STUB(__imp__IoInitializeIrp);
