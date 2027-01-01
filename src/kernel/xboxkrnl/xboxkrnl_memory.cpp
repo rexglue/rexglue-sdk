@@ -116,7 +116,8 @@ u32 FromXdkProtectFlags(u32 protect) {
 /**
  * Reserves, commits or resets virtual memory. Region types 0 to 2 all use the guest heap.
  *
- * @param base_addr_ptr The base address, or 0 to choose one. Receives the allocated base.
+ * @param base_addr_ptr The base address, or 0 to choose one. A reserve rounds it down to 64 KB, and
+ * a base that rounds to 0 chooses one. Receives the allocated base.
  * @param region_size_ptr The size in bytes. Receives the rounded size.
  * @param alloc_type The X_MEM_ allocation flags.
  * @param protect_bits The X_PAGE_ protection flags.
@@ -150,8 +151,11 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
     return X_STATUS_INVALID_PAGE_PROTECTION;
   }
 
+  const u32 requested_base = *base_addr_ptr;
+  const u32 rounded_base =
+      (alloc_type & kXMemReserve) ? requested_base & ~(kernel::kPageSize64KiB - 1) : requested_base;
   u32 page_size;
-  if (*base_addr_ptr != 0) {
+  if (rounded_base != 0) {
     // The specified page size is ignored when a base address is given.
     auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(*base_addr_ptr);
     if (!heap || heap->GetHeapType() != kernel::HeapType::kGuestVirtual) {
@@ -165,14 +169,14 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
     }
   }
 
-  u32 adjusted_base = *base_addr_ptr - (*base_addr_ptr % page_size);
+  u32 adjusted_base = rounded_base - (rounded_base % page_size);
   // Titles can pass negative sizes.
   u32 adjusted_size = static_cast<i32>(*region_size_ptr) < 0
                           ? -static_cast<i32>(region_size_ptr.GetValue())
                           : region_size_ptr.GetValue();
   // The size is in pages, while a region placed without a base starts on a 64 KB boundary whatever
   // its page size.
-  adjusted_size = rex::RoundUpNonZero((*base_addr_ptr % page_size) + adjusted_size, page_size);
+  adjusted_size = rex::RoundUpNonZero((requested_base - adjusted_base) + adjusted_size, page_size);
 
   if (alloc_type & kXMemReset) {
     *base_addr_ptr = adjusted_base;
