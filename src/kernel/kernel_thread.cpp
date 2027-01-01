@@ -606,7 +606,13 @@ void KernelThread::Finish(int exit_code) {
   }
   exiting_ = true;
 
-  GetGuestObject<X_KTHREAD>()->terminated = 1;
+  auto* kthread = GetGuestObject<X_KTHREAD>();
+  kthread->terminated = 1;
+  auto* ctx = thread_state_->GetContext();
+  const auto old_irql =
+      kernel::xboxkrnl::KeKfAcquireSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock);
+  kthread->may_queue_apcs = 0;
+  kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock, old_irql);
   RundownAPCs();
   WriteExitState(static_cast<u32>(exit_code));
   FreeStack();
@@ -754,6 +760,11 @@ void KernelThread::EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, 
 
   if (!kernel::xboxkrnl::KeInsertQueueApc(*GetAddressSpace(), apc, arg1, arg2, 0, queue_ctx)) {
     GetAddressSpace()->Free(apc_ptr);
+    if (GetGuestObject<X_KTHREAD>()->terminated) {
+      REXSYS_DEBUG("EnqueueAPC: the thread has ended (thid={}, normal={:08X})", thread_id_,
+                   normal_routine);
+      return;
+    }
     REXSYS_ERROR(
         "EnqueueAPC: queue rejected (thid={}, normal={:08X}, ctx={:08X}, arg1={:08X}, "
         "arg2={:08X})",

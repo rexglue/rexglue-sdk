@@ -1274,6 +1274,9 @@ void NtQueueApcThread_entry(u32 thread_handle, MappedVoid apc_routine,
   if (!KeInsertQueueApc(*mem, apc, arg1.GetGuestAddress(), arg2.GetGuestAddress(), 0,
                         ThreadState::Get()->GetContext())) {
     mem->GetPool().Free(apc_ptr);
+    if (thread->GetGuestObject<X_KTHREAD>()->terminated) {
+      REXKRNL_DEBUG("NtQueueApcThread: the thread {:08X} has ended", thread_handle);
+    }
     return;
   }
   // The callback is a wakeup hint and alertable wait handling delivers the APCs.
