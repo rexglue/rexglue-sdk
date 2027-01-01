@@ -270,3 +270,28 @@ REX_TEST_CASE("xam keyboard prompt returns typed text", "[ui][xam]") {
   CHECK(completion == 0);
   CHECK(text == u"hi");
 }
+
+REX_TEST_CASE("a canceled xam message box returns the cancel id", "[ui][xam]") {
+  static_cast<rex::test_ui::FakeUIData&>(rex::test_ui::g_ui) = rex::test_ui::FakeUIData{};
+  rex::test_ui::FakeUIProvider provider;
+  rex::test::KernelFixture fixture({}, {&provider}, {}, "rexui-fake");
+  AttachUI(fixture);
+  std::atomic<bool> finished{false};
+  std::atomic<rex::u32> status{0xFFFFFFFF};
+  std::atomic<rex::u32> picked{0};
+  std::thread guest([&] {
+    fixture.RunOnGuestThread([&](rex::test::Caller& caller) {
+      const rex::u32 result_ptr = caller.Alloc(4);
+      rex::u32 code = 0xFFFFFFFF;
+      picked = CallMessageBox(caller, fixture.GetRuntime(), u"Pick", u"Body", 1, result_ptr, &code);
+      status = code;
+    });
+    finished = true;
+  });
+  WaitForDialog(fixture);
+  fixture.GetUI().CancelPrompts();
+  WaitForGuest(fixture, finished);
+  guest.join();
+  CHECK(status == 0);
+  CHECK(picked == 0xFFFFFFFF);
+}
