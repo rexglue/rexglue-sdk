@@ -227,7 +227,7 @@ void TextureManager::Impl::PrepareForRendering(HostTexture& target, bool replace
     }
   }
   if (!target.resolve_destinations.empty()) {
-    CopyPendingResolvesFrom(target);
+    CopyPendingResolvesFrom(target, replaces_content);
   }
   if (target.attachment == nullptr) {
     return;
@@ -421,9 +421,6 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
         whole && from->title_width >= to->title_width && from->title_height >= to->title_height);
     if (whole && !to->volume) {
       impl.QueueResolve(*to, flags, level, slice, swap_red_blue);
-      if (clear_target || clear_depth) {
-        impl.CopyPendingResolve(*to);
-      }
     } else if (right > left && bottom > top) {
       impl.GetAttachment(*to, from);
       impl.PrepareForRendering(*to);
@@ -598,7 +595,10 @@ void TextureManager::Impl::CopyPixels(const ResolveCopy& copy,
                       same_scale && fits && copy.color_scale == 1.0f && !conversion.clamp &&
                       !conversion.swap_red_blue && (!depth || whole);
 
-  if (direct) {
+  if (direct && whole && from.gives_image && to.copy_source == &from &&
+      to.resolve_destinations.empty() && CanExchangeImages(from, to)) {
+    ExchangeImages(from, to);
+  } else if (direct) {
     list->Transition(from, kStateCopySource);
     list->Transition(to, kStateCopyDestination);
     const nri::TextureRegionDesc from_region{.x = static_cast<nri::Dim_t>(copy.source_x),
