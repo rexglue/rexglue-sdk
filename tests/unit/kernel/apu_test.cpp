@@ -28,6 +28,7 @@
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/types/status.h>
 #include <rex/kernel/function_dispatcher.h>
+#include <rex/kernel/heap.h>
 #include <rex/kernel/thread_state.h>
 
 #include "../kernel/kernel_fixture.h"
@@ -266,15 +267,67 @@ REX_TEST_CASE("APU shutdown releases a paused worker", "[kernel]") {
 namespace {
 
 std::atomic<rex::u32> g_callback_event{0};
+std::atomic<rex::u32> g_callback_block{0};
 std::atomic<bool> g_in_callback{false};
 
 void WaitingClientCallback(PPCContext& ctx, rex::u8* base) {
+  g_callback_block.store(ctx.r3.u32);
   g_in_callback.store(true);
   rex::test::Caller caller(ctx, base, *rex::kernel::ThreadState::Get()->GetRuntime());
   caller.Kernel("NtWaitForSingleObjectEx", {g_callback_event.load(), 1, 0, 0});
 }
 
 }  // namespace
+
+REX_TEST_CASE("APU keeps the argument block of an unregistered client while its callback runs",
+              "[kernel]") {
+  rex::test::KernelFixture fixture;
+  g_in_callback.store(false);
+  fixture.RunOnGuestThread([](rex::test::Caller& c) {
+    const rex::u32 handle_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 0}) == 0);
+    g_callback_event.store(c.Load32(handle_ptr));
+  });
+  const rex::u32 callback = StateOf(fixture.GetRuntime())
+                                .GetFunctionDispatcher()
+                                ->AllocateThunk(&WaitingClientCallback, 0);
+  auto* heap = StateOf(fixture.GetRuntime()).GetAddressSpace()->LookupHeapByType(false, 4096);
+  const auto wait_until = [](const auto& is_reached) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!is_reached() && std::chrono::steady_clock::now() < until) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return is_reached();
+  };
+  rex::kernel::APU apu(fixture.GetRuntime(), &fixture.GetAudio());
+  REQUIRE(apu.Setup());
+  const rex::u32 before = heap->GetUnreservedPageCount();
+
+  auto client = apu.RegisterClient(callback, 0);
+  REQUIRE(client);
+  const rex::u32 held = heap->GetUnreservedPageCount();
+  CHECK(held < before);
+  REQUIRE(wait_until([] { return g_in_callback.load(); }));
+  const auto has_block = [heap] {
+    rex::u32 protect = 0;
+    rex::u32 state = 0;
+    REQUIRE(heap->QueryProtect(g_callback_block.load(), &protect, &state));
+    return state != 0;
+  };
+  CHECK(has_block());
+  apu.UnregisterClient(*client);
+  CHECK(heap->GetUnreservedPageCount() == held);
+
+  auto next = apu.RegisterClient(callback, 0);
+  REQUIRE(next);
+  CHECK(heap->GetUnreservedPageCount() < held);
+  apu.UnregisterClient(*next);
+  CHECK(heap->GetUnreservedPageCount() == held);
+
+  fixture.RunOnGuestThread(
+      [](rex::test::Caller& c) { c.Kernel("NtSetEvent", {g_callback_event.load(), 0}); });
+  CHECK(wait_until([&] { return !has_block(); }));
+}
 
 REX_TEST_CASE("APU shutdown stops a worker blocked in its title callback", "[kernel][shutdown]") {
   rex::test::KernelFixture fixture;

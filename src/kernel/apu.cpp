@@ -104,6 +104,7 @@ void APU::WorkerMain() {
         std::lock_guard lock(mutex_);
         client_callback = clients_[index].callback;
         client_callback_arg = clients_[index].wrapped_callback_arg;
+        running_callback_arg_ = client_callback_arg;
       }
       if (client_callback) {
         REX_PROFILE_SCOPE_TEXT("apu", "rex::kernel::APU->client_callback");
@@ -112,6 +113,7 @@ void APU::WorkerMain() {
             KernelThread::GetCallingThread()->GetThreadState(), client_callback, args,
             std::size(args));
       }
+      FinishCallback();
       pumped = true;
     }
 
@@ -125,6 +127,15 @@ void APU::WorkerMain() {
     }
   }
   worker_running_ = false;
+}
+
+void APU::FinishCallback() {
+  std::lock_guard lock(mutex_);
+  if (free_running_callback_arg_) {
+    StateOf(runtime_).GetAddressSpace()->Free(running_callback_arg_);
+  }
+  running_callback_arg_ = 0;
+  free_running_callback_arg_ = false;
 }
 
 void APU::StopWorker() {
@@ -158,15 +169,15 @@ void APU::StopWorker() {
 
 void APU::Shutdown() {
   StopWorker();
+  // A stop can end the worker inside a callback.
+  FinishCallback();
   std::lock_guard lock(mutex_);
   for (Client& client : clients_) {
     if (!client.in_use) {
       continue;
     }
     audio_->CloseStream(client.stream);
-    if (client.wrapped_callback_arg) {
-      StateOf(runtime_).GetAddressSpace()->Free(client.wrapped_callback_arg);
-    }
+    StateOf(runtime_).GetAddressSpace()->Free(client.wrapped_callback_arg);
     client = {};
   }
 }
@@ -182,16 +193,21 @@ Result<u32> APU::RegisterClient(u32 callback, u32 callback_arg) {
     return Err<u32>(StatusError(X_STATUS_NO_MEMORY));
   }
   const u32 index = static_cast<u32>(free - clients_.begin());
+  const u32 block = StateOf(runtime_).GetAddressSpace()->Alloc(0x4);
+  if (!block) {
+    REXAPU_ERROR("no guest memory is left, a render client is refused");
+    return Err<u32>(StatusError(X_STATUS_NO_MEMORY));
+  }
   platform::Semaphore* semaphore = semaphores_[index].get();
   auto stream = audio_->OpenStream([semaphore] { semaphore->Release(1, nullptr); });
   if (!stream) {
+    StateOf(runtime_).GetAddressSpace()->Free(block);
     REXAPU_ERROR("the audio system refused a stream, {}", stream.error().message);
     return Err<u32>(StatusError(X_STATUS_UNSUCCESSFUL));
   }
   semaphore->Release(static_cast<i32>(queued_frames_), nullptr);
-  const u32 ptr = StateOf(runtime_).GetAddressSpace()->Alloc(0x4);
-  *StateOf(runtime_).GetAddressSpace()->TranslateVirtual<be_u32*>(ptr) = callback_arg;
-  *free = {*stream, callback, callback_arg, ptr, true};
+  *StateOf(runtime_).GetAddressSpace()->TranslateVirtual<be_u32*>(block) = callback_arg;
+  *free = {*stream, callback, callback_arg, block, true};
   return index;
 }
 
@@ -202,7 +218,12 @@ void APU::UnregisterClient(u32 index) {
     return;
   }
   audio_->CloseStream(clients_[index].stream);
-  StateOf(runtime_).GetAddressSpace()->Free(clients_[index].wrapped_callback_arg);
+  const u32 block = clients_[index].wrapped_callback_arg;
+  if (block == running_callback_arg_) {
+    free_running_callback_arg_ = true;
+  } else {
+    StateOf(runtime_).GetAddressSpace()->Free(block);
+  }
   clients_[index] = {};
   platform::Semaphore* semaphore = semaphores_[index].get();
   while (platform::Wait(semaphore, false, std::chrono::milliseconds(0)) ==
