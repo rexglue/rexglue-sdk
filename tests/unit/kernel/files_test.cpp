@@ -2249,6 +2249,33 @@ REX_TEST_CASE("files: setting basic information keeps the attributes", "[kernel]
   });
 }
 
+REX_TEST_CASE("files: a negative position is refused and leaves the position", "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "p.bin", 4); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 status_block = c.Alloc(8);
+    REQUIRE(c.Kernel("NtCreateFile",
+                     {handle_ptr, kReadWriteAccess, c.AllocAttributes("scratch:\\p.bin"),
+                      status_block, 0, 0, 3, 1, 0x20}) == 0);
+    const u32 handle = c.Load32(handle_ptr);
+    REQUIRE(c.Kernel("NtSetInformationFile", {handle, status_block, c.AllocQuad(2), 8,
+                                              rex::kernel::XFilePositionInformation}) == 0);
+    c.Store32(status_block + 4, 0xCDCDCDCD);
+    CHECK(c.Kernel("NtSetInformationFile", {handle, status_block, c.AllocQuad(-1), 8,
+                                            rex::kernel::XFilePositionInformation}) ==
+          rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(c.Load32(status_block) == rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(c.Load32(status_block + 4) == 0);
+    const u32 position = c.Alloc(8);
+    CHECK(c.Kernel("NtQueryInformationFile", {handle, status_block, position, 8,
+                                              rex::kernel::XFilePositionInformation}) == 0);
+    CHECK(c.Load32(position) == 0);
+    CHECK(c.Load32(position + 4) == 2);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}
+
 REX_TEST_CASE("files: IoDismountVolumeByFileHandle checks the handle and leaves the file readable",
               "[kernel]") {
   KernelFixture fixture;
