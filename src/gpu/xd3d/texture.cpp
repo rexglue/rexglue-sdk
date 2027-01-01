@@ -1924,6 +1924,9 @@ void TextureManager::Impl::UploadLockedTexels(HostTexture& texture) {
   if (texture.texture == nullptr) {
     return;
   }
+  if (LacksLinearCopy(texture)) {
+    std::ignore = CreateLinearCopy(texture);
+  }
   const kernel::MemoryView view = render.owner.GetMemory().GetView();
   const u8* memory = view.TranslateVirtual<const u8*>(texture.locked_address);
   const xenos::Endian endian = GetTitleEndian(texture.title_format);

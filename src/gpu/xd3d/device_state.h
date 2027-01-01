@@ -663,7 +663,8 @@ struct TextureManager::Impl {
   // The caller removed the surface from the registry and from the pool.
   void DestroyReleasedSurface(HostTexture& surface);
   void Unlock(HostTexture& texture, u32 base_address, u32 mips);
-  // Uploads all levels from the memory that LockRect returned, when there is one.
+  // Uploads all levels from the memory that LockRect returned, when there is one. Creates the
+  // linear copy before that for a texture whose title format requires one.
   void UploadLockedTexels(HostTexture& texture);
   // After the title wrote texels through a header that does not have their texture yet. Reads the
   // memory again for each texture of these texels with a resolve, a draw or a host write.
@@ -711,8 +712,8 @@ struct TextureManager::Impl {
   // cannot create it.
   bool CreateLinearCopy(HostTexture& texture) const;
   // Creates the linear copy of a texture whose title format requires one and that has none from a
-  // load, and reads the texels of the title again for it. The first slice of a volume, which has
-  // the title address of the volume, gets none.
+  // load or an unlock, and reads the texels of the title again for it. The first slice of a volume,
+  // which has the title address of the volume, gets none.
   void EnsureLinearCopy(HostTexture& texture, u32 title_format, u32 title_address, bool is_slice);
   // Returns the title format in the header of a texture, whose sign modes, number format and
   // swizzle the texture takes. None for a format with other texels.

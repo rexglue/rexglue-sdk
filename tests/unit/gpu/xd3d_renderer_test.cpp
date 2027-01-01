@@ -9483,6 +9483,42 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits with gamma components that the renderer created "
+    "reads its texels once at its unlock",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  constexpr rex::u32 kTextureType = 3;
+  const rex::u32 texture = textures.CreateTexture(kWidth, kHeight, 1, 1, 0,
+                                                  kByteFormat | kGammaFormatSigns, 0, kTextureType);
+  REQUIRE(texture != 0);
+  kernel_xd3d::LockedRect rect{};
+  textures.LockRect(texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect),
+                    {}, 0);
+  REQUIRE(rect.bits != 0);
+  const std::span<rex::u8> texels{
+      device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits),
+      static_cast<size_t>(rex::i32{rect.pitch}) * kHeight};
+  const auto count_pixels = [&] {
+    device.GetStateManager().SetTexture(0, texture, 0);
+    return CountTargetPixels(device);
+  };
+  std::ranges::fill(texels, rex::u8{191});
+  device.UnlockDeviceResource(texture, 0, 0);
+
+  // The renderer does not see a write of the title after the unlock.
+  std::ranges::fill(texels, rex::u8{192});
+  CHECK(count_pixels() == 0);
+  textures.ReloadTexture(texture);
+  CHECK(count_pixels() == kTargetPixels);
+}
+
+REX_TEST_CASE(
     "an XD3D texture of one component of 8 bits with gamma components has linear values in each "
     "level",
     "[gpu]") {
@@ -9614,14 +9650,13 @@ REX_TEST_CASE(
       device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits),
       static_cast<size_t>(rex::i32{rect.pitch}) * kHeight};
 
-  // The first fetch is during the lock, and the texture has the stored texels of the last unlock.
-  std::ranges::fill(texels, rex::u8{0});
-  CHECK(count_pixels() == kTargetPixels);
-  std::ranges::fill(texels, rex::u8{191});
-  device.UnlockDeviceResource(texture, 0, 0);
+  // The first fetch is during the lock, and the texture has the texels of the last unlock.
+  std::ranges::fill(texels, rex::u8{192});
   CHECK(count_pixels() == 0);
-  FillLockedTexture(device, texture, 192);
+  device.UnlockDeviceResource(texture, 0, 0);
   CHECK(count_pixels() == kTargetPixels);
+  FillLockedTexture(device, texture, 191);
+  CHECK(count_pixels() == 0);
 }
 
 REX_TEST_CASE(
