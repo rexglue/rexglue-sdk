@@ -47,6 +47,21 @@ void NotifyIOCompletionPorts(TitleRuntime& runtime, FileObject& file, IOCompleti
   }
 }
 
+BaseHeap* LookupBufferHeap(GuestAddressSpace& memory, u32 address, u32 length) {
+  if (UINT32_MAX - address < length) {
+    return nullptr;
+  }
+  BaseHeap* start = memory.LookupHeap(address);
+  const BaseHeap* end = memory.LookupHeap(address + length - 1);
+  if (!start || !end ||
+      (start->GetHeapType() == HeapType::kGuestPhysical) !=
+          (end->GetHeapType() == HeapType::kGuestPhysical) ||
+      (start->GetHeapType() == HeapType::kGuestPhysical && start != end)) {
+    return nullptr;
+  }
+  return start;
+}
+
 }  // namespace
 
 X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
@@ -61,49 +76,36 @@ X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32
   size_t bytes_read = 0;
   X_STATUS result = X_STATUS_SUCCESS;
   if (buffer_length) {
-    if (UINT32_MAX - buffer_address < buffer_length) {
+    BaseHeap* buffer_heap = LookupBufferHeap(*memory, buffer_address, buffer_length);
+    PhysicalHeap* buffer_physical_heap =
+        buffer_heap && buffer_heap->GetHeapType() == HeapType::kGuestPhysical
+            ? static_cast<PhysicalHeap*>(buffer_heap)
+            : nullptr;
+    if (!buffer_heap ||
+        (buffer_physical_heap && buffer_physical_heap->QueryRangeAccess(
+                                     buffer_address, buffer_address + buffer_length - 1) !=
+                                     memory::PageAccess::kReadWrite)) {
       result = X_STATUS_ACCESS_VIOLATION;
     } else {
-      u32 buffer_guest_high_address = buffer_address + buffer_length - 1;
-      rex::kernel::BaseHeap* buffer_start_heap = memory->LookupHeap(buffer_address);
-      const rex::kernel::BaseHeap* buffer_end_heap = memory->LookupHeap(buffer_guest_high_address);
-      if (!buffer_start_heap || !buffer_end_heap ||
-          (buffer_start_heap->GetHeapType() == kernel::HeapType::kGuestPhysical) !=
-              (buffer_end_heap->GetHeapType() == kernel::HeapType::kGuestPhysical) ||
-          (buffer_start_heap->GetHeapType() == kernel::HeapType::kGuestPhysical &&
-           buffer_start_heap != buffer_end_heap)) {
-        result = X_STATUS_ACCESS_VIOLATION;
+      auto read = file->Read(
+          std::span<u8>(buffer_physical_heap
+                            ? memory->TranslatePhysical(
+                                  buffer_physical_heap->GetPhysicalAddress(buffer_address))
+                            : memory->TranslateVirtual(buffer_address),
+                        buffer_length),
+          byte_offset);
+      if (read) {
+        bytes_read = *read;
       } else {
-        rex::kernel::PhysicalHeap* buffer_physical_heap =
-            buffer_start_heap->GetHeapType() == kernel::HeapType::kGuestPhysical
-                ? static_cast<rex::kernel::PhysicalHeap*>(buffer_start_heap)
-                : nullptr;
-        if (buffer_physical_heap &&
-            buffer_physical_heap->QueryRangeAccess(buffer_address, buffer_guest_high_address) !=
-                memory::PageAccess::kReadWrite) {
-          result = X_STATUS_ACCESS_VIOLATION;
-        } else {
-          auto read = file->Read(
-              std::span<u8>(buffer_physical_heap
-                                ? memory->TranslatePhysical(
-                                      buffer_physical_heap->GetPhysicalAddress(buffer_address))
-                                : memory->TranslateVirtual(buffer_address),
-                            buffer_length),
-              byte_offset);
-          if (read) {
-            bytes_read = *read;
-          } else {
-            result = ToXStatus(read.error());
-          }
-          if (XSUCCEEDED(result)) {
-            if (buffer_physical_heap) {
-              buffer_physical_heap->TriggerCallbacks(buffer_address, buffer_length, true, true);
-            }
+        result = ToXStatus(read.error());
+      }
+      if (XSUCCEEDED(result)) {
+        if (buffer_physical_heap) {
+          buffer_physical_heap->TriggerCallbacks(buffer_address, buffer_length, true, true);
+        }
 
-            if (is_synchronous || at_position) {
-              position_ = byte_offset + bytes_read;
-            }
-          }
+        if (is_synchronous || at_position) {
+          position_ = byte_offset + bytes_read;
         }
       }
     }
@@ -260,14 +262,22 @@ X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer
 
   size_t bytes_written = 0;
   X_STATUS result = X_STATUS_SUCCESS;
-  auto written = file->Write(
-      std::span<const u8>(StateOf(runtime).GetAddressSpace()->TranslateVirtual(buffer_address),
-                          buffer_length),
-      byte_offset);
-  if (written) {
-    bytes_written = *written;
+  auto* memory = StateOf(runtime).GetAddressSpace();
+  BaseHeap* buffer_heap =
+      buffer_length ? LookupBufferHeap(*memory, buffer_address, buffer_length) : nullptr;
+  if (buffer_length && (!buffer_heap || (buffer_heap->GetHeapType() == HeapType::kGuestPhysical &&
+                                         buffer_heap->QueryRangeAccess(
+                                             buffer_address, buffer_address + buffer_length - 1) ==
+                                             memory::PageAccess::kNoAccess))) {
+    result = X_STATUS_ACCESS_VIOLATION;
   } else {
-    result = ToXStatus(written.error());
+    auto written = file->Write(
+        std::span<const u8>(memory->TranslateVirtual(buffer_address), buffer_length), byte_offset);
+    if (written) {
+      bytes_written = *written;
+    } else {
+      result = ToXStatus(written.error());
+    }
   }
   if (XSUCCEEDED(result) && (is_synchronous || at_position)) {
     position_ = byte_offset + bytes_written;
