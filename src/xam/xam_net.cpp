@@ -66,6 +66,7 @@ constexpr u32 kWSAEINVAL = 0x2726;
 constexpr u32 kWSAENOTSOCK = 0x2736;
 constexpr u32 kWSAENOPROTOOPT = 0x277A;
 constexpr u32 kWSAEWOULDBLOCK = 0x2733;
+constexpr u32 kWSAENOBUFS = 0x2747;
 constexpr u32 kWSAECANCELLED = 0x2777;
 constexpr u32 kWSAIOIncomplete = 996;
 constexpr u32 kWSAIOPending = 997;
@@ -700,6 +701,10 @@ u32 NetDll_XNetDnsLookup_entry([[maybe_unused]] u32 caller, [[maybe_unused]] Map
                                u32 event_handle, MappedU32 pdns) {
   if (pdns) {
     auto dns_guest = CurrentTitle().heap.Alloc(sizeof(XNDNS));
+    if (!dns_guest) {
+      *pdns = 0;
+      return kWSAENOBUFS;
+    }
     auto dns = CurrentTitle().membase.TranslateVirtual<XNDNS*>(dns_guest);
     // A non zero status is an error.
     dns->status = 1;
@@ -726,6 +731,10 @@ u32 NetDll_XNetQosServiceLookup_entry([[maybe_unused]] u32 caller, [[maybe_unuse
   // Titles read pqos even after a failure, so always set it.
   if (pqos) {
     auto qos_guest = CurrentTitle().heap.Alloc(sizeof(XNQOS));
+    if (!qos_guest) {
+      *pqos = 0;
+      return kWSAENOBUFS;
+    }
     auto qos = CurrentTitle().membase.TranslateVirtual<XNQOS*>(qos_guest);
     qos->count = qos->count_pending = 0;
     *pqos = qos_guest;

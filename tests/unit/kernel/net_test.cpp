@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 #include <rex/kernel/object/object_table.h>
+#include <rex/kernel/heap.h>
 
 #include <chrono>
 #include <future>
@@ -41,6 +42,7 @@ constexpr u32 kSocketError = 0xFFFFFFFF;
 constexpr u32 kLoopback = 0x7F000001;
 constexpr u32 kWSAEINTR = 0x2714;
 constexpr u32 kWSAENOTSOCK = 0x2736;
+constexpr u32 kWSAENOBUFS = 0x2747;
 
 bool NativeOpen(rex::platform::SocketHandle native) {
   int type = 0;
@@ -66,6 +68,18 @@ u32 PortOf(Caller& c, u32 socket) {
   c.Store32(length, 16);
   REQUIRE(c.XAM("NetDll_getsockname", {0, socket, name, length}) == 0);
   return c.Load32(name) & 0xFFFF;
+}
+
+std::vector<u32> ReserveSystemRange(rex::kernel::BaseHeap& heap) {
+  std::vector<u32> regions;
+  for (u32 size = 0x10000000; size >= 0x1000; size >>= 1) {
+    u32 address = 0;
+    while (heap.AllocSystemRange(size, 0x1000, rex::kernel::kMemoryAllocationReserve,
+                                 rex::kernel::kMemoryProtectRead, false, &address)) {
+      regions.push_back(address);
+    }
+  }
+  return regions;
 }
 
 u32 BindAny(Caller& c, u32 socket) {
@@ -1691,5 +1705,28 @@ REX_TEST_CASE("net: a connected datagram socket sends with no destination", "[ke
     CHECK(c.XAM("NetDll_closesocket", {0, datagram}) == 0);
     CHECK(c.XAM("NetDll_closesocket", {0, receiver}) == 0);
     CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+
+REX_TEST_CASE("net: a lookup with no system memory fails and returns no results", "[kernel][net]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kSentinel = 0x5A5A5A5A;
+    const u32 host = c.AllocString("localhost");
+    const u32 dns_ptr = c.Alloc(4);
+    const u32 qos_ptr = c.Alloc(4);
+    c.Store32(dns_ptr, kSentinel);
+    c.Store32(qos_ptr, kSentinel);
+    auto* heap = StateOf(c.GetRuntime()).GetAddressSpace()->LookupHeapByType(false, 4096);
+    const std::vector<u32> regions = ReserveSystemRange(*heap);
+    const u32 dns_result = c.XAM("NetDll_XNetDnsLookup", {0, host, 0, dns_ptr});
+    const u32 qos_result = c.XAM("NetDll_XNetQosServiceLookup", {0, 0, 0, qos_ptr});
+    for (const u32 region : regions) {
+      CHECK(heap->Release(region));
+    }
+    CHECK(dns_result == kWSAENOBUFS);
+    CHECK(c.Load32(dns_ptr) == 0);
+    CHECK(qos_result == kWSAENOBUFS);
+    CHECK(c.Load32(qos_ptr) == 0);
   });
 }
