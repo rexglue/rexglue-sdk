@@ -435,8 +435,8 @@ REX_XAM_SHIM_FN(GetFileAttributesA, u32, MappedString lpFileName) {
   return std::to_underlying(entry->attributes);
 }
 
-REX_XAM_SHIM_FN(GetFileAttributesExA, u32, [[maybe_unused]] u32 fInfoLevelId,
-                MappedString lpFileName, MappedVoid lpFileInformation) {
+REX_XAM_SHIM_FN(GetFileAttributesExA, u32, MappedString lpFileName,
+                [[maybe_unused]] u32 fInfoLevelId, MappedVoid lpFileInformation) {
   const char* path = static_cast<const char*>(lpFileName);
   auto entry = CurrentTitle().file_system.GetFileInfo(path);
   if (!entry) {
