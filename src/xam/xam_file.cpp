@@ -31,6 +31,7 @@
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/thread_state.h>
 #include <rex/kernel/object/file_object.h>
+#include <rex/kernel/object/event_object.h>
 #include <rex/kernel/types/status.h>
 #include "xam/xam_bodies.h"
 
@@ -109,65 +110,63 @@ REX_XAM_SHIM_FN(CreateFileA, u32, MappedString lpFileName, u32 dwDesiredAccess,
   return handle;
 }
 
-REX_XAM_SHIM_FN(ReadFile, u32, u32 hFile, MappedVoid lpBuffer, u32 nNumberOfBytesToRead,
-                MappedU32 lpNumberOfBytesRead, MappedVoid lpOverlapped) {
+static u32 ReadOrWriteFile(u32 hFile, MappedVoid lpBuffer, u32 length, MappedU32 transferred_ptr,
+                           MappedVoid lpOverlapped, bool write) {
+  if (transferred_ptr) {
+    *transferred_ptr = 0;
+  }
+
+  auto* overlapped = lpOverlapped ? lpOverlapped.AsArray<u32>() : nullptr;
+  u64 offset = static_cast<u64>(-1);
+  u32 event_handle = 0;
+  if (overlapped) {
+    offset =
+        (static_cast<u64>(static_cast<u32>(overlapped[3])) << 32) | static_cast<u32>(overlapped[2]);
+    event_handle = overlapped[4];
+  }
+
   auto file = CurrentTitle().objects.Get<rex::kernel::IOpenedFile>(hFile);
-  if (!file) {
-    REXXAM_WARN("rexshim_ReadFile: invalid handle {:#x}", static_cast<u32>(hFile));
-    if (lpNumberOfBytesRead)
-      *lpNumberOfBytesRead = 0;
+  auto event = CurrentTitle().objects.Get<rex::kernel::EventObject>(event_handle);
+  u32 transferred = 0;
+  X_STATUS status = kernel::X_STATUS_INVALID_HANDLE;
+  if (file && (!event_handle || event)) {
+    if (event) {
+      event->Reset();
+    }
+    status = write ? file->Write(lpBuffer.GetGuestAddress(), length, offset, &transferred, 0)
+                   : file->Read(lpBuffer.GetGuestAddress(), length, offset, &transferred, 0);
+  }
+
+  if (transferred_ptr) {
+    *transferred_ptr = transferred;
+  }
+  if (overlapped) {
+    overlapped[1] = transferred;
+    overlapped[0] = status;
+  }
+  if (status == kernel::X_STATUS_END_OF_FILE && !overlapped) {
+    return 1;
+  }
+  if (event && kernel::XSUCCEEDED(status)) {
+    event->Set();
+  }
+  if (!kernel::XSUCCEEDED(status) || status == kernel::X_STATUS_PENDING) {
+    SetLastNTError(status);
     return 0;
   }
+  return 1;
+}
 
-  u64 offset = static_cast<u64>(-1);
-  if (lpOverlapped) {
-    auto* ov = lpOverlapped.AsArray<u32>();
-    offset = (static_cast<u64>(static_cast<u32>(ov[3])) << 32) | static_cast<u32>(ov[2]);
-  }
-
-  u32 bytes_read = 0;
-  X_STATUS status =
-      file->Read(lpBuffer.GetGuestAddress(), nNumberOfBytesToRead, offset, &bytes_read, 0);
-
-  if (lpOverlapped) {
-    auto* ov = lpOverlapped.AsArray<u32>();
-    ov[0] = 0;
-    ov[1] = bytes_read;
-  } else if (lpNumberOfBytesRead) {
-    *lpNumberOfBytesRead = bytes_read;
-  }
-
-  return kernel::XSUCCEEDED(status) ? 1u : 0u;
+REX_XAM_SHIM_FN(ReadFile, u32, u32 hFile, MappedVoid lpBuffer, u32 nNumberOfBytesToRead,
+                MappedU32 lpNumberOfBytesRead, MappedVoid lpOverlapped) {
+  return ReadOrWriteFile(hFile, lpBuffer, nNumberOfBytesToRead, lpNumberOfBytesRead, lpOverlapped,
+                         false);
 }
 
 REX_XAM_SHIM_FN(WriteFile, u32, u32 hFile, MappedVoid lpBuffer, u32 nNumberOfBytesToWrite,
                 MappedU32 lpNumberOfBytesWritten, MappedVoid lpOverlapped) {
-  auto file = CurrentTitle().objects.Get<rex::kernel::IOpenedFile>(hFile);
-  if (!file) {
-    if (lpNumberOfBytesWritten)
-      *lpNumberOfBytesWritten = 0;
-    return 0;
-  }
-
-  u64 offset = static_cast<u64>(-1);
-  if (lpOverlapped) {
-    auto* ov = lpOverlapped.AsArray<u32>();
-    offset = (static_cast<u64>(static_cast<u32>(ov[3])) << 32) | static_cast<u32>(ov[2]);
-  }
-
-  u32 bytes_written = 0;
-  X_STATUS status =
-      file->Write(lpBuffer.GetGuestAddress(), nNumberOfBytesToWrite, offset, &bytes_written, 0);
-
-  if (lpOverlapped) {
-    auto* ov = lpOverlapped.AsArray<u32>();
-    ov[0] = 0;
-    ov[1] = bytes_written;
-  } else if (lpNumberOfBytesWritten) {
-    *lpNumberOfBytesWritten = bytes_written;
-  }
-
-  return kernel::XSUCCEEDED(status) ? 1u : 0u;
+  return ReadOrWriteFile(hFile, lpBuffer, nNumberOfBytesToWrite, lpNumberOfBytesWritten,
+                         lpOverlapped, true);
 }
 
 REX_XAM_SHIM_FN(SetFilePointer, u32, u32 hFile, u32 lDistanceToMove, MappedU32 lpDistanceToMoveHigh,
