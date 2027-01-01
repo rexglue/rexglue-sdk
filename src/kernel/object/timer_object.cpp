@@ -77,9 +77,6 @@ TimerObject::~TimerObject() {
 
 X_STATUS TimerObject::Set(TitleRuntime& runtime, i64 due_time, u32 period_ms, u32 routine,
                           u32 routine_arg, bool resume) {
-  if (resume) {
-    return X_STATUS_TIMER_RESUME_IGNORED;
-  }
   const std::lock_guard lock(set_mutex);
   callback_thread_id = KernelThread::GetCallingThread()->GetThreadID();
   callback_routine = routine;
@@ -115,7 +112,7 @@ X_STATUS TimerObject::Set(TitleRuntime& runtime, i64 due_time, u32 period_ms, u3
   if (!QueueExpiry(*this, runtime, due_time, scaled_period, std::move(callback))) {
     return X_STATUS_UNSUCCESSFUL;
   }
-  return X_STATUS_SUCCESS;
+  return resume ? X_STATUS_TIMER_RESUME_IGNORED : X_STATUS_SUCCESS;
 }
 
 X_STATUS TimerObject::SetDPC(TitleRuntime& runtime, u32 ktimer, i64 due_time, u32 period_ms,

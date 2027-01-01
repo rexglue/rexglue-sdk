@@ -83,7 +83,7 @@ struct TimerObject {
    * @param due_time A negative relative time in 100 nanosecond ticks, or an absolute file time.
    * @param period_ms The repeat period in milliseconds, 0 for a single shot.
    * @param routine The title completion routine, 0 for none.
-   * @param resume True to request a resume from suspend, which is ignored.
+   * @param resume True to request a resume from suspend. The timer is armed without it.
    * @return X_STATUS_SUCCESS, X_STATUS_TIMER_RESUME_IGNORED or X_STATUS_UNSUCCESSFUL.
    */
   REX_KERNEL_API X_STATUS Set(TitleRuntime& runtime, i64 due_time, u32 period_ms, u32 routine,
