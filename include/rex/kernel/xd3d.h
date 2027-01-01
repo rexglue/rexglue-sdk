@@ -805,9 +805,24 @@ class REX_EXPORT_TYPE_INFO DeviceBase : public IInterface {
   REX_KERNEL_API virtual u32 GetResourceType(u32 resource);
 
   /** Returns the address of the display device of the title, 0 while it has none. */
-  u32 GetDeviceAddress() const { return device_address_.load(std::memory_order_relaxed); }
+  u32 GetDeviceAddress() const {
+    return static_cast<u32>(device_addresses_.load(std::memory_order_relaxed));
+  }
   /** Called by the shims at the creation of the display device. */
-  void SetDeviceAddress(u32 address) { device_address_.store(address, std::memory_order_relaxed); }
+  void SetDeviceAddress(u32 address) {
+    u64 expected = device_addresses_.load(std::memory_order_relaxed);
+    u64 desired = 0;
+    do {
+      const u32 display = static_cast<u32>(expected);
+      desired = expected;
+      if (address != 0) {
+        desired = address;
+      } else if (display != 0) {
+        desired = u64{display} << 32;
+      }
+    } while (
+        !device_addresses_.compare_exchange_weak(expected, desired, std::memory_order_relaxed));
+  }
 
   const DeviceLayout& GetLayout() const { return layout_; }
   /** Returns null when the offset is unknown or the title has no device. */
@@ -933,7 +948,7 @@ class REX_EXPORT_TYPE_INFO DeviceBase : public IInterface {
   std::array<PPCFunc*, shim::kRegistry.size()> originals_{};
   std::array<std::atomic<bool>, shim::kRegistry.size()> reported_{};
   std::array<bool, shim::kRegistry.size()> missing_from_title_{};
-  std::atomic<u32> device_address_{0};
+  std::atomic<u64> device_addresses_{0};
   DeviceLayout layout_;
   std::atomic<u32> unread_ring_{0};
   GuestMemory* memory_ = nullptr;

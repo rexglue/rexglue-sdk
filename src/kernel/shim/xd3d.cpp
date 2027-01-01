@@ -144,8 +144,18 @@ struct ShimAccess {
     if (t_device_creation == DeviceCreation::kRecording) {
       return false;
     }
-    u32 none = 0;
-    return device.device_address_.compare_exchange_strong(none, address, std::memory_order_relaxed);
+    // A released display device comes back with its address or from Direct3D_CreateDevice. Any
+    // other device then records command buffers.
+    u64 addresses = device.device_addresses_.load(std::memory_order_relaxed);
+    if (static_cast<u32>(addresses) != 0) {
+      return false;
+    }
+    const u32 released = static_cast<u32>(addresses >> 32);
+    if (released != 0 && released != address && device.HasOriginal("Direct3D_CreateDevice")) {
+      return false;
+    }
+    return device.device_addresses_.compare_exchange_strong(addresses, address,
+                                                            std::memory_order_relaxed);
   }
 
   template <typename R, typename... Args>
@@ -521,7 +531,7 @@ void DeviceBase::DetachTitle() {
   }
   recording_draw_memory_.clear();
   shader_cache_ = nullptr;
-  device_address_.store(0, std::memory_order_relaxed);
+  device_addresses_.store(0, std::memory_order_relaxed);
   graphics_ = nullptr;
   memory_ = nullptr;
   membase_ = {};

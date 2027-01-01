@@ -633,6 +633,25 @@ REX_TEST_CASE("The managers of an XD3D device get no call on a recording device"
   CHECK(device.GetDeviceAddress() == 0);
 }
 
+REX_TEST_CASE("A released XD3D display device is not replaced by a recording device",
+              "[kernel][shim]") {
+  CountingDevice device;
+  DeviceTitle title(device);
+  title.Create(kDisplayType, 0);
+  title.Create(kRecordingType, 0);
+  title.Call(rexshim_D3D__UninitializeDevice, g_display_device);
+  REQUIRE(device.GetDeviceAddress() == 0);
+
+  title.Call(rexshim_D3DDevice_Swap, g_recording_device);
+  CHECK(g_swap_device == g_recording_device);
+  CHECK(device.present->calls == 0);
+  CHECK(device.GetDeviceAddress() == 0);
+
+  title.Call(rexshim_D3DDevice_Swap, g_display_device);
+  CHECK(device.present->calls == 1);
+  CHECK(device.GetDeviceAddress() == g_display_device);
+}
+
 REX_TEST_CASE("An XD3D device without a ring runs no draw of a recording device",
               "[kernel][shim]") {
   constexpr u32 kShader = 0x1234;
