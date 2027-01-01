@@ -222,6 +222,9 @@ struct rexExactTexture2DArray
 
 #ifdef REX_METAL_TABLE_OFFSET
 
+// The sample mask of the pipeline. The Metal backend of NRI finds the constant by this name.
+constant uint NriPipelineSampleMask [[function_constant(65535)]];
+
 // A table is an array of entries of 24 bytes. The entry point takes the block that holds the
 // addresses of the constant blocks and, from the byte REX_METAL_TABLE_OFFSET, of the tables.
 template <typename View> struct rexTableEntry

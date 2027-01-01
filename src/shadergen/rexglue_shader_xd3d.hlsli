@@ -300,6 +300,15 @@ cbuffer SharedConstants : register(b2, space10)
 
 #endif
 
+#ifdef __METAL_VERSION__
+// The distance of a position to a user clip plane. A disabled plane is 0 and clips nothing, and
+// planes that only cull clip nothing.
+float rexGetClipDistance(float4 position, uint plane)
+{
+    return g_ClipPlaneCullOnly != 0u ? 0.0 : dot(position, g_ClipPlanes(plane));
+}
+#endif
+
 // The host has this sampler when RenderDevice::HasComparisonSampler returns true. Metal has none.
 #ifndef __METAL_VERSION__
 #ifdef __spirv__
