@@ -234,6 +234,8 @@ Result<void> TitleState::LoadKernel() {
     return fail(X_STATUS_UNSUCCESSFUL, created.error().message);
   }
 
+  io_devices_.clear();
+
   if (auto initialized = kernel::InitializeKernel(owner_); !initialized) {
     return fail(X_STATUS_UNSUCCESSFUL, initialized.error().message);
   }

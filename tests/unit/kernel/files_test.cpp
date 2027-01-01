@@ -2369,6 +2369,19 @@ REX_TEST_CASE("files: IoDeleteDevice frees what IoCreateDevice allocated", "[ker
   });
 }
 
+REX_TEST_CASE("files: IoDeleteDevice keeps memory that IoCreateDevice did not allocate",
+              "[kernel][files]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    auto* heap = StateOf(c.GetRuntime()).GetAddressSpace()->LookupHeapByType(false, 4096);
+    const u32 block = c.Alloc(0x1000);
+    c.Store32(block + 0x18, c.Alloc(0x1000));
+    const u32 unreserved = heap->GetUnreservedPageCount();
+    c.Kernel("IoDeleteDevice", {block});
+    CHECK(heap->GetUnreservedPageCount() == unreserved);
+  });
+}
+
 REX_TEST_CASE("files: CopyFileA of a file onto itself fails and keeps the file",
               "[kernel][files][xam]") {
   KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "c.bin", 16); });
