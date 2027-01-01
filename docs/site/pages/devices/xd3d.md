@@ -165,6 +165,15 @@ The renderer does not support these features:
 
 The renderer reads the memory of a texture or a buffer again when the game unlocks it. If the game writes to a texture without a call to Direct3D, call `TextureManager::ReloadTexture`.
 
+The host has no sRGB format of one component. For an `8` texture (formats 2, 8 and 9) with the gamma sign mode on every component that the swizzle selects, a [fast slot](../reference/host-textures.md#views-of-fast-and-fetch-constant-slots) reads a second texture that holds the linear values in 16 bits. The renderer creates the second texture at the first such read. It reads the memory of the texture again for that, and both textures get the texels that the memory has then. Writes of the game and of `WriteHostTexture` after that go to both textures. These textures have no second texture, and a fast slot reads their stored values:
+
+- A volume texture in a 2D fetch, which reads its first slice
+- A texture that the game created with a Direct3D function and has not locked
+- A texture that the game holds a lock of, if it had no second texture before the lock
+- A texture that a resolve, a draw, a clear or a full screen pass wrote, or that `WriteHostTexture` wrote before the first such read, until the game unlocks it. For a texture that the game created with a Direct3D function, the unlock ends this only if the second texture existed before the write and the write kept it. A resolve from a surface with another scale does not keep it.
+
+Every other format without an sRGB format needs [`[[fetch_constant_texture]]`](../reference/shader-layout.md#accuracy) for the gamma sign mode.
+
 ## Troubleshooting
 
 | Error message | Solution |
