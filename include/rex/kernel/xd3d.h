@@ -741,6 +741,9 @@ class REX_EXPORT_TYPE_INFO PresentManagerBase : public ManagerBase {
  * class or a manager, sets the manager in its constructor and provides the device from its
  * module. Functions of the title can only be called from a thread with title state.
  *
+ * The managers get the calls on the display device. A call on a device that records command buffers
+ * runs the function of the title with that device.
+ *
  * An override of a function that returns a manager must return the same manager while a title is
  * loaded.
  */
@@ -800,9 +803,9 @@ class REX_EXPORT_TYPE_INFO DeviceBase : public IInterface {
   REX_KERNEL_API virtual void UnlockDeviceResource(u32 resource, u32 base_address, u32 mips);
   REX_KERNEL_API virtual u32 GetResourceType(u32 resource);
 
-  /** Returns the address of the device structure of the title, 0 before the first call. */
+  /** Returns the address of the display device of the title, 0 while it has none. */
   u32 GetDeviceAddress() const { return device_address_.load(std::memory_order_relaxed); }
-  /** Called by the shims with the device argument. */
+  /** Called by the shims at the creation of the display device. */
   void SetDeviceAddress(u32 address) { device_address_.store(address, std::memory_order_relaxed); }
 
   const DeviceLayout& GetLayout() const { return layout_; }
