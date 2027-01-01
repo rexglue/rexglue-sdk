@@ -587,6 +587,7 @@ class SPIRVDevice : public VulkanTestDevice {
     info.minLod = texture.min_lod;
     info.maxLod = texture.max_lod.value_or(VK_LOD_CLAMP_NONE);
     VkSamplerCustomBorderColorCreateInfoEXT custom = {};
+    VkSamplerBorderColorComponentMappingCreateInfoEXT mapping = {};
     if (info.addressModeU == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER ||
         info.addressModeV == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER) {
       REQUIRE(has_custom_border_);
@@ -596,6 +597,13 @@ class SPIRVDevice : public VulkanTestDevice {
                   sizeof(texture.border_color));
       custom.format = has_formatless_border_ ? VK_FORMAT_UNDEFINED : VK_FORMAT_R32G32B32A32_SFLOAT;
       info.pNext = &custom;
+      if (texture.swaps_components) {
+        REQUIRE(has_border_swizzle_);
+        mapping.sType = VK_STRUCTURE_TYPE_SAMPLER_BORDER_COLOR_COMPONENT_MAPPING_CREATE_INFO_EXT;
+        mapping.components = {VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_R,
+                              VK_COMPONENT_SWIZZLE_A, VK_COMPONENT_SWIZZLE_B};
+        custom.pNext = &mapping;
+      }
     }
     VkSampler sampler = VK_NULL_HANDLE;
     Check(vk_.vkCreateSampler(device_, &info, nullptr, &sampler), "vkCreateSampler");

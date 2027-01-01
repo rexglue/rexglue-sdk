@@ -415,11 +415,20 @@ class VulkanTestDevice {
       extensions.push_back(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
       *next = &border;
     }
+    VkPhysicalDeviceBorderColorSwizzleFeaturesEXT border_swizzle = {};
+    border_swizzle.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BORDER_COLOR_SWIZZLE_FEATURES_EXT;
+    const bool has_border_swizzle_extension =
+        has_border_extension && has_extension(VK_EXT_BORDER_COLOR_SWIZZLE_EXTENSION_NAME);
+    if (has_border_swizzle_extension) {
+      extensions.push_back(VK_EXT_BORDER_COLOR_SWIZZLE_EXTENSION_NAME);
+      border.pNext = &border_swizzle;
+    }
     vk_.vkGetPhysicalDeviceFeatures2(physical_device_, &features);
     has_anisotropy_ = features.features.samplerAnisotropy;
     has_mirror_clamp_ = features_12.samplerMirrorClampToEdge;
     has_custom_border_ = border.customBorderColors;
     has_formatless_border_ = border.customBorderColorWithoutFormat;
+    has_border_swizzle_ = border_swizzle.borderColorSwizzle;
 
     // The first six are for the shaders, the others for the captures of the tests.
     const std::pair<const char*, VkBool32> required[] = {
@@ -471,7 +480,7 @@ class VulkanTestDevice {
     enabled.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
     enabled.features.samplerAnisotropy = features.features.samplerAnisotropy;
     enabled.features.textureCompressionBC = features.features.textureCompressionBC;
-    border.pNext = nullptr;
+    border.pNext = has_border_swizzle_extension ? &border_swizzle : nullptr;
     maintenance_5.pNext = has_border_extension ? &border : nullptr;
     feedback.pNext = &maintenance_5;
     feedback.geometryStreams = VK_FALSE;
@@ -692,6 +701,7 @@ class VulkanTestDevice {
   bool has_mirror_clamp_ = false;
   bool has_custom_border_ = false;
   bool has_formatless_border_ = false;
+  bool has_border_swizzle_ = false;
   rex::f32 max_anisotropy_ = 1.0f;
   rex::u32 subtexel_precision_bits_ = 0;
   rex::u32 max_geometry_input_components_ = 0;
