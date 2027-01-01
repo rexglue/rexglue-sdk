@@ -607,14 +607,17 @@ class REX_EXPORT_TYPE_INFO QueryManagerBase : public ManagerBase {
   REX_KERNEL_API virtual i32 GetData(u32 query, u32 data, u32 size, u32 flags);
   /** Returns the new reference count of the query. */
   REX_KERNEL_API virtual u32 Release(u32 query);
-  /** Ends the draws of one slot of a batch and begins those of the next. */
-  REX_KERNEL_API virtual void IssueBatch(u32 batch);
+  /**
+   * Ends the draws of one slot of a batch and begins those of the next. Returns the number of
+   * slots issued before the call.
+   */
+  REX_KERNEL_API virtual u32 IssueBatch(u32 batch);
   /**
    * Waits for the sample counts of the issued slots, which the title then reads. With the XD3D
    * renderer, the total count of a slot includes failed samples only of draws that write to no
-   * target.
+   * target. Returns the address of the counts.
    */
-  REX_KERNEL_API virtual void LockBatch(u32 batch);
+  REX_KERNEL_API virtual u32 LockBatch(u32 batch);
   REX_KERNEL_API virtual void SetScreenExtentMode(u32 mode);
 };
 

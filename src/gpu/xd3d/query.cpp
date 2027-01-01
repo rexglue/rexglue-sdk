@@ -818,7 +818,7 @@ u32 QueryManager::Release(u32 query) {
   return references;
 }
 
-void QueryManager::IssueBatch(u32 batch) {
+u32 QueryManager::IssueBatch(u32 batch) {
   RenderDevice& render_device = GetRenderDevice();
   RenderDevice::Impl& device = render_device.GetImpl();
   std::lock_guard lock(device.mutex);
@@ -826,13 +826,16 @@ void QueryManager::IssueBatch(u32 batch) {
   auto* const header = render_device.GetMemory()
                            .GetView()
                            .TryTranslateVirtual<kernel::xd3d::OcclusionQueryBatchHeader*>(batch);
-  if (!device.IsRunning() || impl.queries == nullptr || header == nullptr) {
-    return;
+  if (header == nullptr || batch == 0) {
+    return 0;
+  }
+  const u32 issued = header->issued_count;
+  if (!device.IsRunning() || impl.queries == nullptr) {
+    return issued;
   }
   impl.CloseSlot();
-  const u32 issued = header->issued_count;
   if (issued >= header->slot_count) {
-    return;
+    return issued;
   }
   // The first issue only begins the first slot.
   std::vector<QuerySlot>& slots = impl.queries->batches[batch];
@@ -845,9 +848,10 @@ void QueryManager::IssueBatch(u32 batch) {
   }
   header->issued_count = issued + 1;
   header->next_slot = header->next_slot + header->slot_size;
+  return issued;
 }
 
-void QueryManager::LockBatch(u32 batch) {
+u32 QueryManager::LockBatch(u32 batch) {
   RenderDevice& render_device = GetRenderDevice();
   RenderDevice::Impl& device = render_device.GetImpl();
   std::lock_guard lock(device.mutex);
@@ -855,8 +859,12 @@ void QueryManager::LockBatch(u32 batch) {
   const kernel::MemoryView view = render_device.GetMemory().GetView();
   const auto* const header =
       view.TryTranslateVirtual<const kernel::xd3d::OcclusionQueryBatchHeader*>(batch);
-  if (!device.IsAttached() || impl.queries == nullptr || header == nullptr || batch == 0) {
-    return;
+  if (header == nullptr || batch == 0) {
+    return 0;
+  }
+  const u32 counts_address = header->uncached_counts;
+  if (!device.IsAttached() || impl.queries == nullptr) {
+    return counts_address;
   }
   QueryManagerData& manager_data = *impl.queries;
   const u32 issued = std::min(u32{header->issued_count}, u32{header->slot_count});
@@ -888,12 +896,13 @@ void QueryManager::LockBatch(u32 batch) {
     }
     auto* const memory = view.TryTranslateVirtual<u8*>(header->counts + i * header->slot_size);
     if (memory == nullptr) {
-      return;
+      return counts_address;
     }
     // The first tile has the counts of the whole target.
     std::memset(memory, 0, header->slot_size);
     std::memcpy(memory, &counts, std::min<size_t>(sizeof(counts), header->slot_size));
   }
+  return counts_address;
 }
 
 void QueryManager::SetScreenExtentMode([[maybe_unused]] u32 mode) {}

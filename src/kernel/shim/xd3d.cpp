@@ -1027,9 +1027,9 @@ REX_XD3D_NO_DEVICE_FN(D3DQuery_Issue, QueryManagerBase, Issue, i32, (u32 query, 
 REX_XD3D_NO_DEVICE_FN(D3DQuery_GetData, QueryManagerBase, GetData, i32,
                       (u32 query, u32 data, u32 size, u32 flags), (query, data, size, flags))
 REX_XD3D_NO_DEVICE_FN(D3DQuery_Release, QueryManagerBase, Release, u32, (u32 query), (query))
-REX_XD3D_NO_DEVICE_FN(D3DOcclusionQueryBatch_Issue, QueryManagerBase, IssueBatch, void, (u32 batch),
+REX_XD3D_NO_DEVICE_FN(D3DOcclusionQueryBatch_Issue, QueryManagerBase, IssueBatch, u32, (u32 batch),
                       (batch))
-REX_XD3D_NO_DEVICE_FN(D3DOcclusionQueryBatch_Lock, QueryManagerBase, LockBatch, void, (u32 batch),
+REX_XD3D_NO_DEVICE_FN(D3DOcclusionQueryBatch_Lock, QueryManagerBase, LockBatch, u32, (u32 batch),
                       (batch))
 REX_XD3D_FN(D3DDevice_SetScreenExtentQueryMode, QueryManagerBase, SetScreenExtentMode, void,
             (u32 mode), (mode))
