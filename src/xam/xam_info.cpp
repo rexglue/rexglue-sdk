@@ -74,6 +74,9 @@ u32 XamGetOnlineSchema_entry() {
 
   if (!schema_address) {
     schema_address = CurrentTitle().heap.Alloc(sizeof(XAMSchema) + sizeof(g_schema_bin));
+    if (!schema_address) {
+      return 0;
+    }
     xam.SetOnlineSchemaAddress(schema_address);
     auto* info = CurrentTitle().membase.TranslateVirtual<XAMSchema*>(schema_address);
     std::memcpy(info + 1, g_schema_bin, sizeof(g_schema_bin));
