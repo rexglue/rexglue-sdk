@@ -30,7 +30,7 @@
 
 #if REX_PLATFORM_WIN32
 #include <d3d12.h>
-#include <dxgi.h>
+#include <dxgi1_3.h>
 #endif
 
 #include "gpu/xd3d/command_list.h"
@@ -142,6 +142,16 @@ bool SupportsAnisotropicPointMip(const nri::Device& device) {
          SUCCEEDED(native->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS19, &options,
                                                sizeof(options))) &&
          options.AnisoFilterWithPointMipSupported != FALSE;
+}
+
+// True when Windows has the debug layers of its Graphics Tools feature.
+bool HasDXGIDebugLayer() {
+  IDXGIFactory2* factory = nullptr;
+  if (FAILED(CreateDXGIFactory2(DXGI_CREATE_FACTORY_DEBUG, IID_PPV_ARGS(&factory)))) {
+    return false;
+  }
+  factory->Release();
+  return true;
 }
 
 // True when a small buffer needs less than the alignment of a heap slot.
@@ -442,6 +452,14 @@ Result<void> HostDevice::CreateDevice(i32 adapter, bool validation) {
   desc.queueFamilyNum = 1;
   desc.enableNRIValidation = validation;
   desc.enableGraphicsAPIValidation = validation;
+#if REX_PLATFORM_WIN32
+  if (validation && !IsVulkan() && !HasDXGIDebugLayer()) {
+    REXGPU_WARN(
+        "The Direct3D 12 debug layer stays off. Install the Graphics Tools feature of "
+        "Windows to use it");
+    desc.enableGraphicsAPIValidation = false;
+  }
+#endif
   desc.disableD3D12BreakOnError = true;
 
   nri::Device* device = nullptr;
