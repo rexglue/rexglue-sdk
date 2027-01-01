@@ -2826,6 +2826,16 @@ REX_TEST_CASE("files: CreateFileA reports a failed open and a file that existed"
               "[kernel][files][xam]") {
   KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "e.bin", 4); });
   MountScratch(fixture);
+  auto* file_system = StateOf(fixture.GetRuntime()).GetFileSystem();
+  REQUIRE(file_system->Mount({"\\Device\\Package",
+                              rex::filesystem::ProviderType::kSTFS,
+                              rex::test::GetFixtureFolder() / "stfs_con.bin",
+                              rex::filesystem::MountFlags::kNone,
+                              {},
+                              {},
+                              {},
+                              {}}));
+  REQUIRE(file_system->AddSymbolicLink("package:", "\\Device\\Package"));
   fixture.RunOnGuestThread([](Caller& c) {
     constexpr u32 kGenericReadWrite = 0xC0000000;
     constexpr u32 kWin32CreateNew = 1;
@@ -2858,6 +2868,8 @@ REX_TEST_CASE("files: CreateFileA reports a failed open and a file that existed"
       CHECK(create(path, disposition) == 0xFFFFFFFF);
       CHECK(CallingThread(c).GetLastError() == 80);
     }
+    CHECK(create("package:\\a.txt", kWin32CreateNew) == 0xFFFFFFFF);
+    CHECK(CallingThread(c).GetLastError() == 5);
     opens("scratch:\\e.bin", kWin32OpenAlways, kErrorAlreadyExists);
     opens("scratch:\\e.bin", kWin32CreateAlways, kErrorAlreadyExists);
     opens("scratch:\\open.bin", kWin32OpenAlways, 0);
