@@ -461,6 +461,25 @@ i32 RenderDevice::InitializeHardwareDevice(
 }
 
 void RenderDevice::UninitializeDevice() {
+  {
+    Impl& impl = GetImpl();
+    std::lock_guard lock(impl.mutex);
+    if (impl.IsAttached()) {
+      StateManager::Impl& states = GetStateManager().GetImpl();
+      // Nothing stays bound, so the next setup takes only its own surfaces as the automatic ones.
+      for (u32& target : states.targets) {
+        states.SetTargetAddress(target, 0);
+      }
+      states.SetTargetAddress(states.depth, 0);
+      for (u32* automatic : {&states.auto_back_buffer, &states.auto_depth}) {
+        const u32 surface = std::exchange(*automatic, 0);
+        const HostTexture* texture = surface != 0 ? impl.FindTexture(surface) : nullptr;
+        if (texture != nullptr && !IsTitleHeader(*texture)) {
+          ReleaseResource(surface);
+        }
+      }
+    }
+  }
   // Clears the callback before the device address, which the function of the title reads.
   GetPresentManager().SetVerticalBlankCallback(0);
   if (const Result<void> result = SetGlobalDevice(0); !result) {
