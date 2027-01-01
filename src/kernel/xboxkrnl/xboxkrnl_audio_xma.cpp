@@ -150,9 +150,11 @@ u32 XMAInitializeContext_entry(MappedVoid context_ptr, GuestPtrT<XMA_CONTEXT_INI
 }
 
 u32 XMASetLoopData_entry(MappedVoid context_ptr, GuestPtrT<XMA_LOOP_DATA> loop_data) {
-  XMA_CONTEXT_DATA context(context_ptr);
-  context.SetLoopData(*loop_data);
-  context.Store(context_ptr);
+  // The count goes last, after the loop points it enables.
+  for (size_t index : {size_t{3}, size_t{4}, size_t{1}, size_t{0}}) {
+    ChangeXMAContextDword(context_ptr, index,
+                          [&](XMA_CONTEXT_DATA& context) { context.SetLoopData(*loop_data); });
+  }
 
   return 0;
 }
@@ -163,9 +165,8 @@ u32 XMAGetInputBufferReadOffset_entry(MappedVoid context_ptr) {
 }
 
 u32 XMASetInputBufferReadOffset_entry(MappedVoid context_ptr, u32 value) {
-  XMA_CONTEXT_DATA context(context_ptr);
-  context.input_buffer_read_offset = value;
-  context.Store(context_ptr);
+  ChangeXMAContextDword(
+      context_ptr, 2, [&](XMA_CONTEXT_DATA& context) { context.input_buffer_read_offset = value; });
 
   return 0;
 }
@@ -179,12 +180,12 @@ u32 XMASetInputBuffer0_entry(MappedVoid context_ptr, MappedVoid buffer, u32 pack
                  buffer.GetGuestAddress());
   }
 
-  XMA_CONTEXT_DATA context(context_ptr);
-
-  context.input_buffer_0_ptr = buffer_physical_address;
-  context.input_buffer_0_packet_count = packet_count;
-
-  context.Store(context_ptr);
+  ChangeXMAContextDword(context_ptr, 5, [&](XMA_CONTEXT_DATA& context) {
+    context.input_buffer_0_ptr = buffer_physical_address;
+  });
+  ChangeXMAContextDword(context_ptr, 0, [&](XMA_CONTEXT_DATA& context) {
+    context.input_buffer_0_packet_count = packet_count;
+  });
 
   return 0;
 }
@@ -195,9 +196,8 @@ u32 XMAIsInputBuffer0Valid_entry(MappedVoid context_ptr) {
 }
 
 u32 XMASetInputBuffer0Valid_entry(MappedVoid context_ptr) {
-  XMA_CONTEXT_DATA context(context_ptr);
-  context.input_buffer_0_valid = 1;
-  context.Store(context_ptr);
+  ChangeXMAContextDword(context_ptr, 0,
+                        [&](XMA_CONTEXT_DATA& context) { context.input_buffer_0_valid = 1; });
 
   return 0;
 }
@@ -211,12 +211,12 @@ u32 XMASetInputBuffer1_entry(MappedVoid context_ptr, MappedVoid buffer, u32 pack
                  buffer.GetGuestAddress());
   }
 
-  XMA_CONTEXT_DATA context(context_ptr);
-
-  context.input_buffer_1_ptr = buffer_physical_address;
-  context.input_buffer_1_packet_count = packet_count;
-
-  context.Store(context_ptr);
+  ChangeXMAContextDword(context_ptr, 6, [&](XMA_CONTEXT_DATA& context) {
+    context.input_buffer_1_ptr = buffer_physical_address;
+  });
+  ChangeXMAContextDword(context_ptr, 1, [&](XMA_CONTEXT_DATA& context) {
+    context.input_buffer_1_packet_count = packet_count;
+  });
 
   return 0;
 }
@@ -227,9 +227,8 @@ u32 XMAIsInputBuffer1Valid_entry(MappedVoid context_ptr) {
 }
 
 u32 XMASetInputBuffer1Valid_entry(MappedVoid context_ptr) {
-  XMA_CONTEXT_DATA context(context_ptr);
-  context.input_buffer_1_valid = 1;
-  context.Store(context_ptr);
+  ChangeXMAContextDword(context_ptr, 0,
+                        [&](XMA_CONTEXT_DATA& context) { context.input_buffer_1_valid = 1; });
 
   return 0;
 }
@@ -240,9 +239,8 @@ u32 XMAIsOutputBufferValid_entry(MappedVoid context_ptr) {
 }
 
 u32 XMASetOutputBufferValid_entry(MappedVoid context_ptr) {
-  XMA_CONTEXT_DATA context(context_ptr);
-  context.output_buffer_valid = 1;
-  context.Store(context_ptr);
+  ChangeXMAContextDword(context_ptr, 1,
+                        [&](XMA_CONTEXT_DATA& context) { context.output_buffer_valid = 1; });
 
   return 0;
 }
@@ -253,9 +251,9 @@ u32 XMAGetOutputBufferReadOffset_entry(MappedVoid context_ptr) {
 }
 
 u32 XMASetOutputBufferReadOffset_entry(MappedVoid context_ptr, u32 value) {
-  XMA_CONTEXT_DATA context(context_ptr);
-  context.output_buffer_read_offset = value;
-  context.Store(context_ptr);
+  ChangeXMAContextDword(context_ptr, 9, [&](XMA_CONTEXT_DATA& context) {
+    context.output_buffer_read_offset = value;
+  });
 
   return 0;
 }
