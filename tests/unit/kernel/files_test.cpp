@@ -2410,3 +2410,68 @@ REX_TEST_CASE("files: 64 bit file values cross the XAM calls whole", "[kernel][f
     CHECK(load64(total_ptr) == total);
   });
 }
+
+REX_TEST_CASE("files: ReadFile and WriteFile report the count, the block, the event and the error",
+              "[kernel][files][xam]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "x.bin", 8); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kErrorInvalidHandle = 6;
+    constexpr u32 kErrorHandleEof = 38;
+    const u32 handle = CreateFileHandle(c, "scratch:\\x.bin", kReadWriteAccess, 7, 1, 0x20);
+    const u32 read_only = CreateFileHandle(c, "scratch:\\x.bin", 0x80100000, 7, 1, 0x20);
+    const u32 event = NewEvent(c);
+    const u32 buffer = c.Alloc(16);
+    const u32 count = c.Alloc(4);
+    const u32 block = c.Alloc(20);
+    const auto signaled = [&] {
+      return c.Kernel("NtWaitForSingleObjectEx", {event, 1, 0, c.AllocQuad(0)}) == 0;
+    };
+    const auto call = [&](const char* name, u32 file, u32 overlapped, u32 offset) {
+      c.Store32(count, 0xCDCDCDCD);
+      c.Store32(block, 0xCDCDCDCD);
+      c.Store32(block + 4, 0xCDCDCDCD);
+      c.Store32(block + 8, offset);
+      c.Store32(block + 12, 0);
+      c.Store32(block + 16, event);
+      CallingThread(c).SetLastError(kSentinelError);
+      return c.XAM(name, {file, buffer, 4, count, overlapped});
+    };
+
+    for (const char* name : {"ReadFile", "WriteFile"}) {
+      INFO(name);
+      CHECK(call(name, handle, 0, 0) == 1);
+      CHECK(c.Load32(count) == 4);
+
+      c.Kernel("NtClearEvent", {event});
+      CHECK(call(name, handle, block, 4) == 1);
+      CHECK(c.Load32(count) == 4);
+      CHECK(c.Load32(block) == 0);
+      CHECK(c.Load32(block + 4) == 4);
+      CHECK(signaled());
+
+      CHECK(call(name, 0xF0000000, block, 0) == 0);
+      CHECK(c.Load32(count) == 0);
+      CHECK(c.Load32(block) == rex::kernel::X_STATUS_INVALID_HANDLE);
+      CHECK(c.Load32(block + 4) == 0);
+      CHECK(CallingThread(c).GetLastError() == kErrorInvalidHandle);
+    }
+
+    CHECK(call("ReadFile", handle, block, 16) == 0);
+    CHECK(c.Load32(count) == 0);
+    CHECK(c.Load32(block) == rex::kernel::X_STATUS_END_OF_FILE);
+    CHECK(CallingThread(c).GetLastError() == kErrorHandleEof);
+    CHECK_FALSE(signaled());
+
+    REQUIRE(c.Kernel("NtSetInformationFile", {handle, block, c.AllocQuad(12), 8,
+                                              rex::kernel::XFilePositionInformation}) == 0);
+    CHECK(call("ReadFile", handle, 0, 0) == 1);
+    CHECK(c.Load32(count) == 0);
+
+    CHECK(call("WriteFile", read_only, block, 0) == 0);
+    CHECK(c.Load32(block) == rex::kernel::X_STATUS_ACCESS_DENIED);
+    CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_ACCESS_DENIED));
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+    CHECK(c.Kernel("NtClose", {read_only}) == 0);
+  });
+}
