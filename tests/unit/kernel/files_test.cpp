@@ -2295,3 +2295,24 @@ REX_TEST_CASE("files: IoDeleteDevice frees what IoCreateDevice allocated", "[ker
     CHECK(heap->GetUnreservedPageCount() == unreserved);
   });
 }
+
+REX_TEST_CASE("files: CopyFileA of a file onto itself fails and keeps the file",
+              "[kernel][files][xam]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "c.bin", 16); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 source = c.AllocString("scratch:\\c.bin");
+    CallingThread(c).SetLastError(kSentinelError);
+    CHECK(c.XAM("CopyFileA", {source, c.AllocString("scratch:\\C.BIN"), 0}) == 0);
+    CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_SHARING_VIOLATION));
+    CallingThread(c).SetLastError(kSentinelError);
+    CHECK(c.XAM("CopyFileA", {source, source, 1}) == 0);
+    CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_OBJECT_NAME_COLLISION));
+    CallingThread(c).SetLastError(kSentinelError);
+    CHECK(c.XAM("CopyFileA", {c.AllocString("scratch:\\absent"), source, 0}) == 0);
+    CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_OBJECT_NAME_NOT_FOUND));
+    CHECK(c.XAM("CopyFileA", {source, c.AllocString("scratch:\\copy.bin"), 0}) == 1);
+  });
+  CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "c.bin") == 16);
+  CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "copy.bin") == 16);
+}
