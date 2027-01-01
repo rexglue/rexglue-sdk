@@ -18,6 +18,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 
 #include <rex/assert.h>
 #include <rex/kernel/object/object.h>
@@ -52,6 +53,8 @@ struct TimerObject {
   /** Disarms the timer. */
   REX_KERNEL_API ~TimerObject();
 
+  /** Held by Set, SetDPC and Cancel for the whole call. */
+  std::mutex set_mutex;
   /** Host timer that signals the object when it expires. */
   PublishedPtr<rex::platform::Timer> timer;
   /** Pending expiry entry the dispatcher tracks, expired when the timer is canceled. */
