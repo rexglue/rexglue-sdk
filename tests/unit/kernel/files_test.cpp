@@ -2316,3 +2316,46 @@ REX_TEST_CASE("files: CopyFileA of a file onto itself fails and keeps the file",
   CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "c.bin") == 16);
   CHECK(std::filesystem::file_size(fixture.GetRoot() / "scratch" / "copy.bin") == 16);
 }
+
+REX_TEST_CASE("files: the position follows a transfer at a given offset", "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) {
+    std::filesystem::create_directories(root / "scratch");
+    std::ofstream out(root / "scratch" / "p.bin", std::ios::binary);
+    const char bytes[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    out.write(bytes, sizeof(bytes));
+  });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 block = c.Alloc(8);
+    const u32 buffer = c.Alloc(16);
+    const auto read = [&](u32 handle, u32 offset_ptr) {
+      CHECK(c.Kernel("NtReadFile", {handle, 0, 0, 0, block, buffer, 4, offset_ptr}) == 0);
+      return c.Load32(buffer);
+    };
+    const u32 handle = CreateFileHandle(c, "scratch:\\p.bin", kReadWriteAccess, 7, 1, 0x20);
+    read(handle, c.AllocQuad(8));
+    CHECK(read(handle, c.AllocQuad(0)) == 0x00010203);
+    CHECK(read(handle, 0) == 0x04050607);
+
+    c.Store32(buffer, 0xAABBCCDD);
+    CHECK(c.Kernel("NtWriteFile", {handle, 0, 0, 0, block, buffer, 4, c.AllocQuad(4)}) == 0);
+    CHECK(read(handle, 0) == 0x08090A0B);
+
+    CallingThread(c).SetLastError(kSentinelError);
+    CHECK(c.XAM("SetFilePointer", {handle, static_cast<u32>(-100), 0, 1}) == 0xFFFFFFFF);
+    CHECK(CallingThread(c).GetLastError() == 131);
+    CHECK(c.XAM("SetFilePointer", {handle, 0, 0, 1}) == 12);
+
+    const u32 segments = c.Alloc(4);
+    c.Store32(segments, buffer);
+    CHECK(c.Kernel("NtReadFileScatter", {handle, 0, 0, 0, block, segments, 4, c.AllocQuad(0)}) ==
+          0);
+    CHECK(c.Load32(buffer) == 0x00010203);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+
+    const u32 async = CreateFileHandle(c, "scratch:\\p.bin", kReadWriteAccess, 7, 1, 0);
+    read(async, c.AllocQuad(8));
+    CHECK(c.XAM("SetFilePointer", {async, 0, 0, 1}) == 0);
+    CHECK(c.Kernel("NtClose", {async}) == 0);
+  });
+}

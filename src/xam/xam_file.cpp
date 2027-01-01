@@ -46,6 +46,8 @@ constexpr u32 kTruncateExisting = 5;
 
 constexpr u32 kFileEnd = 2;
 
+constexpr u32 kErrorNegativeSeek = 131;
+
 /** Stores a time as a guest FILETIME, which is the high word then the low word. */
 static void StoreFileTime(rex::BE<u32>* out, u64 time) {
   out[0] = static_cast<u32>(time >> 32);
@@ -182,6 +184,10 @@ REX_XAM_SHIM_FN(SetFilePointer, u32, u32 hFile, u32 lDistanceToMove, MappedU32 l
   if (dwMoveMethod > kFileEnd)
     return kernel::kXInvalidHandleValue;
   const u64 new_pos = file->Seek(distance, static_cast<rex::kernel::SeekOrigin>(dwMoveMethod));
+  if (new_pos == ~u64{0}) {
+    CurrentTitle().threads.GetCallingThread()->SetLastError(kErrorNegativeSeek);
+    return kernel::kXInvalidHandleValue;
+  }
   if (lpDistanceToMoveHigh)
     *lpDistanceToMoveHigh = static_cast<u32>(new_pos >> 32);
   return static_cast<u32>(new_pos & 0xFFFFFFFF);
@@ -370,6 +376,10 @@ REX_XAM_SHIM_FN(SetFilePointerEx, u32, u32 hFile, u32 dist_high, u32 dist_low,
   if (dwMoveMethod > kFileEnd)
     return 0;
   const u64 new_pos = file->Seek(distance, static_cast<rex::kernel::SeekOrigin>(dwMoveMethod));
+  if (new_pos == ~u64{0}) {
+    CurrentTitle().threads.GetCallingThread()->SetLastError(kErrorNegativeSeek);
+    return 0;
+  }
 
   if (lpNewFilePointer) {
     auto* out = lpNewFilePointer.AsArray<u32>();

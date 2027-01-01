@@ -131,6 +131,7 @@ class IOpenedFile {
    *
    * @param distance The signed byte distance.
    * @param origin The origin the distance is measured from.
+   * @return The new position, or ~0 with the position unchanged for a target before the start.
    */
   virtual u64 Seek(i64 distance, SeekOrigin origin) = 0;
 
