@@ -827,6 +827,10 @@ bool ShaderManager::Impl::UsesClipPlanes(const DrawCallState& state, xenos::Prim
   if (state.clip_plane_mask == 0 || primitive == xenos::PrimitiveType::kRectangleList) {
     return false;
   }
+  // The vertex functions of Metal write the clip distances.
+  if (owner.GetRenderDevice().GetImpl().host.IsMetal()) {
+    return false;
+  }
   if (!owner.GetRenderDevice().GetImpl().host.HasGeometryShader() ||
       GetBytecode(GetGeometryShaderHash(topology, false, true), true).empty()) {
     REXGPU_WARN_FIRST(1, "user clip planes require geometry shaders and are ignored");
