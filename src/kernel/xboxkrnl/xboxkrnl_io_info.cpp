@@ -35,6 +35,12 @@
 namespace rex::kernel::xboxkrnl {
 using namespace rex::kernel;
 
+/** The delete bit of an NT access mask. */
+constexpr u32 kDeleteAccess = 0x00010000;
+
+/** The highest IO priority that a file takes. */
+constexpr u32 kMaxIoPriority = 5;
+
 u32 GetQueryFileMinimumLength(u32 info_class) {
   switch (info_class) {
     case XFileInternalInformation:
@@ -223,6 +229,12 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
       break;
     }
     case XFileDispositionInformation: {
+      constexpr u32 kGrantsDelete =
+          kDeleteAccess | std::to_underlying(filesystem::Access::kAllAccess);
+      if (!(std::to_underlying(file->file->GetAccess()) & kGrantsDelete)) {
+        result = X_STATUS_ACCESS_DENIED;
+        break;
+      }
       auto info = info_ptr.As<X_FILE_DISPOSITION_INFORMATION*>();
       bool delete_on_close = info->delete_file ? true : false;
       if (auto flagged = file->file->SetDeleteOnClose(delete_on_close); !flagged) {
@@ -299,6 +311,17 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
       }
       break;
     }
+    case XFileIoPriorityInformation: {
+      if (*info_ptr.As<be_u32*>() > kMaxIoPriority) {
+        result = X_STATUS_INVALID_PARAMETER;
+      }
+      break;
+    }
+    case XFileLinkInformation:
+    case XFileModeInformation:
+    case XFileMountPartitionsInformation:
+      result = X_STATUS_INVALID_PARAMETER;
+      break;
     default:
       REXKRNL_WARN("NtSetInformationFile class {} is unsupported", info_class);
       out_length = 0;

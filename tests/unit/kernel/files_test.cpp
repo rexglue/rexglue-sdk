@@ -1112,9 +1112,86 @@ REX_TEST_CASE("files: an invalid information class is refused and the mode class
                    {handle, status_block, info, 3, rex::kernel::XFileModeInformation}) ==
           rex::kernel::X_STATUS_INFO_LENGTH_MISMATCH);
     CHECK(c.Kernel("NtSetInformationFile",
-                   {handle, status_block, info, 4, rex::kernel::XFileModeInformation}) == 0);
+                   {handle, status_block, info, 4, rex::kernel::XFileModeInformation}) ==
+          rex::kernel::X_STATUS_INVALID_PARAMETER);
     CHECK(c.Kernel("NtClose", {handle}) == 0);
   });
+}
+
+REX_TEST_CASE(
+    "files: NtSetInformationFile takes IO priorities 0 to 5 and no link or partition list",
+    "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "i.bin", 4); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 status_block = c.Alloc(8);
+    CHECKED_ELSE(c.Kernel("NtCreateFile",
+                          {handle_ptr, kReadWriteAccess, c.AllocAttributes("scratch:\\i.bin"),
+                           status_block, 0, 0, 3, 1, 0x20}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 handle = c.Load32(handle_ptr);
+    const u32 info = c.Alloc(152);
+    const auto set = [&](u32 length, u32 info_class) {
+      return c.Kernel("NtSetInformationFile", {handle, status_block, info, length, info_class});
+    };
+    for (const u32 priority : {0u, 5u}) {
+      c.Store32(info, priority);
+      CHECK(set(4, rex::kernel::XFileIoPriorityInformation) == 0);
+    }
+    for (const u32 priority : {6u, 0xFFFFFFFFu}) {
+      c.Store32(info, priority);
+      CHECK(set(4, rex::kernel::XFileIoPriorityInformation) ==
+            rex::kernel::X_STATUS_INVALID_PARAMETER);
+      CHECK(c.Load32(status_block) == rex::kernel::X_STATUS_INVALID_PARAMETER);
+    }
+    CHECK(set(16, rex::kernel::XFileLinkInformation) == rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(set(152, rex::kernel::XFileMountPartitionsInformation) ==
+          rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}
+
+REX_TEST_CASE("files: setting the disposition requires delete access on the handle",
+              "[kernel][files][xam]") {
+  KernelFixture fixture([](const std::filesystem::path& root) {
+    WriteScratch(root, "d.bin", 4);
+    WriteScratch(root, "kept.bin", 4);
+  });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kDelete = 0x00010000;
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 status_block = c.Alloc(8);
+    const u32 info = c.Alloc(4);
+    const auto open = [&](u32 access) {
+      CHECK(c.Kernel("NtCreateFile", {handle_ptr, access, c.AllocAttributes("scratch:\\d.bin"),
+                                      status_block, 0, 0, 7, 1, 0x20}) == 0);
+      return c.Load32(handle_ptr);
+    };
+    const auto mark = [&](u32 handle, bool delete_file) {
+      c.Store32(info, delete_file ? 0x01000000u : 0u);
+      return c.Kernel("NtSetInformationFile",
+                      {handle, status_block, info, 1, rex::kernel::XFileDispositionInformation});
+    };
+
+    const u32 plain = open(kReadWriteAccess);
+    CHECK(mark(plain, true) == rex::kernel::X_STATUS_ACCESS_DENIED);
+    CHECK(c.Kernel("NtClose", {plain}) == 0);
+    const u32 deleting = open(kReadWriteAccess | kDelete);
+    CHECK(mark(deleting, true) == 0);
+    CHECK(c.Kernel("NtClose", {deleting}) == 0);
+
+    const u32 kept = c.XAM(
+        "CreateFileA", {c.AllocString("scratch:\\kept.bin"), 0x80000000, 7, 0, 3, 0x04000000, 0});
+    REQUIRE(kept != 0xFFFFFFFF);
+    CHECK(mark(kept, false) == 0);
+    CHECK(c.XAM("CloseHandle", {kept}) == 1);
+  });
+  CHECK_FALSE(std::filesystem::exists(fixture.GetRoot() / "scratch" / "d.bin"));
+  CHECK(std::filesystem::exists(fixture.GetRoot() / "scratch" / "kept.bin"));
 }
 
 REX_TEST_CASE("files: a seek moves from each origin and sets the length there", "[kernel][files]") {
