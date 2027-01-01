@@ -51,14 +51,12 @@ rex::platform::WaitHandle* HandleOf(ObjectData& data) {
   return std::visit(
       [](auto& object) -> rex::platform::WaitHandle* {
         using T = std::decay_t<decltype(object)>;
-        if constexpr (std::is_same_v<T, EventObject>) {
+        if constexpr (std::is_same_v<T, EventObject> || std::is_same_v<T, TimerObject>) {
           return object.event.get();
         } else if constexpr (std::is_same_v<T, SemaphoreObject>) {
           return object.semaphore.get();
         } else if constexpr (std::is_same_v<T, MutantObject>) {
           return object.mutant.get();
-        } else if constexpr (std::is_same_v<T, TimerObject>) {
-          return object.timer.get();
         } else if constexpr (std::is_same_v<T, NotifyListenerObject>) {
           return object.wait_handle.get();
         } else if constexpr (std::is_same_v<T, FileObject>) {
@@ -291,6 +289,9 @@ X_STATUS WaitPinnedObject(TitleRuntime& runtime, const ObjectPin& object,
 X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
                        const ObjectPin& wait_object, [[maybe_unused]] u32 wait_reason,
                        [[maybe_unused]] u32 processor_mode, u32 alertable, u64* opt_timeout) {
+  if (std::holds_alternative<TimerObject>(signal_object.GetData())) {
+    return X_STATUS_OBJECT_TYPE_MISMATCH;
+  }
   WaitTarget signal = TargetOf(runtime, signal_object);
   WaitTarget wait = TargetOf(runtime, wait_object);
   if (!wait.handle) {

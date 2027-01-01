@@ -98,7 +98,7 @@ void PublishHostState(ObjectData& live, ObjectData& fresh) {
     mutant->ReplaceState(other);
   } else if (auto* timer = std::get_if<TimerObject>(&live)) {
     auto& other = std::get<TimerObject>(fresh);
-    timer->timer.Replace(other.timer.Take());
+    timer->event.Replace(other.event.Take());
   }
 }
 

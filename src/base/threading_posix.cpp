@@ -806,6 +806,11 @@ class PosixCondition<Event> : public PosixConditionBase {
     return was_signaled;
   }
 
+  bool IsSignaled() {
+    auto lock = std::unique_lock<std::mutex>(mutex_);
+    return signal_;
+  }
+
   /**
    * Returns a descriptor that polls readable while the event is set, creating it on first use, or
    * -1 when it cannot be created.
@@ -1989,6 +1994,7 @@ class PosixEvent : public PosixConditionHandle<Event> {
   ~PosixEvent() override = default;
   bool Set() override { return handle_.Set(); }
   bool Reset() override { return handle_.Reset(); }
+  bool IsSignaled() override { return handle_.IsSignaled(); }
   bool Pulse() override {
     using namespace std::chrono_literals;
     const bool was_signaled = handle_.Set();

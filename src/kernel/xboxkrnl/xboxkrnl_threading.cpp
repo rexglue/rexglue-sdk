@@ -872,10 +872,11 @@ u32 NtCancelTimer_entry(u32 timer_handle, GuestPtrT<u8> current_state_ptr) {
   if (!timer) {
     return X_STATUS_INVALID_HANDLE;
   }
+  const i32 state = timer->Cancel();
   if (current_state_ptr.GetGuestAddress() != 0) {
-    *current_state_ptr = 0;
+    *current_state_ptr = static_cast<u8>(state);
   }
-  return timer->Cancel();
+  return X_STATUS_SUCCESS;
 }
 
 namespace {

@@ -552,13 +552,15 @@ REX_TEST_CASE("threads: a signal and wait whose signal fails acquires nothing",
               "[kernel][threads]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
-    const u32 handles = c.Alloc(12);
+    const u32 handles = c.Alloc(16);
     REQUIRE(c.Kernel("NtCreateMutant", {handles, 0, 0}) == 0);
     REQUIRE(c.Kernel("NtCreateMutant", {handles + 4, 0, 0}) == 0);
     REQUIRE(c.Kernel("NtCreateSemaphore", {handles + 8, 0, 1, 1}) == 0);
+    REQUIRE(c.Kernel("NtCreateTimer", {handles + 12, 0, 0}) == 0);
     const u32 unowned = c.Load32(handles);
     const u32 waited = c.Load32(handles + 4);
     const u32 full = c.Load32(handles + 8);
+    const u32 timer = c.Load32(handles + 12);
     const u32 poll = c.AllocQuad(0);
     const u32 previous = c.Alloc(4);
 
@@ -566,6 +568,10 @@ REX_TEST_CASE("threads: a signal and wait whose signal fails acquires nothing",
           rex::kernel::X_STATUS_MUTANT_NOT_OWNED);
     CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {full, waited, 0, 0, poll}) ==
           rex::kernel::X_STATUS_SEMAPHORE_LIMIT_EXCEEDED);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {timer, waited, 0, 0, poll}) ==
+          rex::kernel::X_STATUS_OBJECT_TYPE_MISMATCH);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {timer, 1, 0, poll}) ==
+          rex::kernel::X_STATUS_TIMEOUT);
     REQUIRE(c.Kernel("NtWaitForSingleObjectEx", {waited, 1, 0, poll}) == 0);
     CHECK(c.Kernel("NtReleaseMutant", {waited, previous}) == 0);
     CHECK(c.Load32(previous) == 0);
@@ -573,6 +579,7 @@ REX_TEST_CASE("threads: a signal and wait whose signal fails acquires nothing",
     c.Kernel("NtClose", {unowned});
     c.Kernel("NtClose", {waited});
     c.Kernel("NtClose", {full});
+    c.Kernel("NtClose", {timer});
   });
 }
 
