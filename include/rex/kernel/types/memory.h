@@ -32,7 +32,7 @@ enum X_MEM : u32 {
   kXMemRelease = 0x00008000,  /**< Releases the whole reservation. */
   kXMemFree = 0x00010000,     /**< State reported for pages neither reserved nor committed. */
   kXMemPrivate = 0x00020000,  /**< Type NtQueryVirtualMemory reports for every region. */
-  kXMemReset = 0x00080000,    /**< Valid only alone. NtAllocateVirtualMemory logs it as a stub. */
+  kXMemReset = 0x00080000,    /**< Valid only alone. Keeps the contents of the pages. */
   kXMemTopDown = 0x00100000,
   kXMemNoZero = 0x00800000,
   kXMemLargePages = 0x20000000, /**< Backs the allocation with 64 KB pages instead of 4 KB pages. */

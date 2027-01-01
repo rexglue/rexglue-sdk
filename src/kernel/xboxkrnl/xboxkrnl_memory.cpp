@@ -121,7 +121,8 @@ u32 FromXdkProtectFlags(u32 protect) {
  * Reserves, commits or resets virtual memory. Region types 0 to 2 all use the guest heap.
  *
  * @param base_addr_ptr The base address, or 0 to choose one. A reserve rounds it down to 64 KB, and
- * a base that rounds to 0 chooses one. Receives the allocated base.
+ * a base that rounds to 0 chooses one. Receives the allocated base. A reset of a given base writes
+ * neither pointer, and a reset without a base reserves memory.
  * @param region_size_ptr The size in bytes. Receives the rounded size.
  * @param alloc_type The X_MEM_ allocation flags.
  * @param protect_bits The X_PAGE_ protection flags.
@@ -157,6 +158,9 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
   }
 
   const u32 requested_base = *base_addr_ptr;
+  if ((alloc_type & kXMemReset) && requested_base == 0) {
+    alloc_type = kXMemReserve;
+  }
   const u32 rounded_base =
       (alloc_type & kXMemReserve) ? requested_base & ~(kernel::kPageSize64KiB - 1) : requested_base;
   u32 page_size;
@@ -188,8 +192,15 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
       static_cast<u32>(rex::RoundUp(requested_end, u64{page_size}) - adjusted_base);
 
   if (alloc_type & kXMemReset) {
-    *base_addr_ptr = adjusted_base;
-    *region_size_ptr = adjusted_size;
+    const u64 first_page = rex::RoundUp(u64{requested_base}, u64{page_size});
+    const u64 end = rex::RoundUp(requested_end, u64{page_size});
+    auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(requested_base);
+    kernel::HeapRegionInfo region = {};
+    if (!heap->QueryRegionInfo(static_cast<u32>(first_page), &region) || !region.state ||
+        end <= region.allocation_base ||
+        end > u64{region.allocation_base} + region.allocation_size) {
+      return kStatusConflictingAddresses;
+    }
     return X_STATUS_SUCCESS;
   }
 
