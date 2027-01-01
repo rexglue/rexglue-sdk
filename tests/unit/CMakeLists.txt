@@ -247,6 +247,17 @@ set_target_properties(
   cross_module_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexkernel>
 )
 rexglue_link_host_allocator(cross_module_tests)
+# The XD3D tests need a newer Direct3D 12 than that of Windows 10, and run with its debug layer.
+if (WIN32)
+  _rexglue_use_agility_sdk(cross_module_tests D3D12 FALSE)
+  add_custom_command(
+    TARGET cross_module_tests
+    POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${REXGLUE_AGILITY_DIR}/d3d12SDKLayers.dll"
+            "$<TARGET_FILE_DIR:cross_module_tests>/D3D12"
+    VERBATIM
+  )
+endif ()
 if (UNIX AND NOT APPLE)
   rexglue_set_rpath(cross_module_tests "$ORIGIN")
 endif ()
