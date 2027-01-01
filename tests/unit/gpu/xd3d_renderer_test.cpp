@@ -53,6 +53,7 @@
 #include <rex/path_settings.h>
 #include <rex/platform/file.h>
 #include <rex/platform/native_window.h>
+#include <rex/platform/process.h>
 #include <rex/platform/thread.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/image.h>
@@ -213,7 +214,10 @@ class RendererApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
                                   kD3D12 ? "gpu.d3d12.debug" : "gpu.vulkan.validation",
                                   validation_ ? "true" : "false"));
     if (kD3D12) {
-      REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "gpu.d3d12.adapter", "-2"));
+      // -1 runs the tests on the graphics card.
+      REX_TRY_VOID(settings.SetText(
+          rex::SettingLayer::kTitle, "gpu.d3d12.adapter",
+          rex::platform::GetEnvironmentValue("REX_TEST_D3D12_ADAPTER").value_or("-2")));
     }
     return GetGraphics().GetSettings().driver.SetText(
         rex::SettingLayer::kTitle, presenter_ == Presenter::kTest ? "none" : "rexgpu-xd3d");
