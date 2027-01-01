@@ -10131,7 +10131,7 @@ REX_TEST_CASE("the XD3D renderer adds a reference to the stream source it return
   CHECK(header->resource.reference_count == references + 1);
 }
 
-REX_TEST_CASE("XD3D UnsetAll binds the automatic surfaces again", "[gpu]") {
+REX_TEST_CASE("XD3D UnsetAll keeps only the bound automatic surfaces", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
   const OriginalsTitleImage library;
@@ -10149,14 +10149,21 @@ REX_TEST_CASE("XD3D UnsetAll binds the automatic surfaces again", "[gpu]") {
                   &parameters)) == 1);
   xd3d::StateManager& states = device.GetStateManager();
   states.SetRenderTarget(0, CreateSurfaceOf(device, kWidth, kHeight));
-  states.SetDepthStencilSurface(0);
   states.SetIndices(*address);
 
   states.UnsetAll();
 
   CHECK(states.GetIndices() == 0);
+  CHECK(states.GetHostRenderTarget(0) == nullptr);
   CHECK(states.GetHostDepthTarget() ==
         device.GetTextureManager().GetHostTexture(g_title_device.depth));
+
+  states.SetRenderTarget(0, g_title_device.back_buffer);
+  states.SetDepthStencilSurface(0);
+
+  states.UnsetAll();
+
+  CHECK(states.GetHostDepthTarget() == nullptr);
   CHECK_FALSE(GetInfo(device, g_title_device.back_buffer).has_content);
   device.GetDrawManager().Clear(0, {}, kClearTarget, 0xFF00FF00, 1.0, 0, 0);
   CHECK(GetInfo(device, g_title_device.back_buffer).has_content);
