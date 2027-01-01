@@ -41,6 +41,7 @@ constexpr u32 kPageReadWrite = 0x04;
 constexpr u32 kPageSize = 0x10000;
 constexpr u32 kStateOffset = 16;
 constexpr u32 kConflictingAddresses = 0xC0000018;
+constexpr u32 kInvalidParameter = 0xC000000D;
 constexpr u32 kFreeVMNotAtBase = 0xC000009F;
 }  // namespace
 
@@ -204,12 +205,11 @@ REX_TEST_CASE("memory: a reserve at a given base rounds it down to 64 KB", "[ker
       CHECK(release(region) == 0);
     }
 
-    REQUIRE(allocate(kSmallPageSize, kSmallPageSize, kMemReserve) == 0);
-    const u32 chosen = c.Load32(base_ptr);
-    CHECK(chosen >= kPageSize);
-    CHECK(chosen % kPageSize == 0);
-    CHECK(c.Load32(size_ptr) == 2 * kSmallPageSize);
-    CHECK(release(chosen) == 0);
+    for (const u32 type : {kMemReserve, kMemCommit, kMemReset}) {
+      INFO(type);
+      CHECK(allocate(kSmallPageSize, kSmallPageSize, type) == kInvalidParameter);
+      CHECK(c.Load32(base_ptr) == kSmallPageSize);
+    }
   });
 }
 
