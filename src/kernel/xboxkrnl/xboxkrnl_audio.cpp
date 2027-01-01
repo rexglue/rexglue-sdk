@@ -86,13 +86,12 @@ u32 XAudioRegisterRenderDriverClient_entry(MappedU32 callback_ptr, MappedU32 dri
 }
 
 u32 XAudioUnregisterRenderDriverClient_entry(MappedVoid driver_ptr) {
-  REX_ASSERT((driver_ptr.GetGuestAddress() & 0xFFFF0000) == 0x41550000);
+  const u32 handle = driver_ptr.GetGuestAddress();
 
   kernel::APU* apu = kernel::GetCurrentState().GetAPU();
-  if (!apu) {
-    return X_ERROR_SUCCESS;
+  if (!apu || (handle & 0xFFFF0000) != 0x41550000 || !apu->UnregisterClient(handle & 0x0000FFFF)) {
+    return X_E_INVALIDARG;
   }
-  apu->UnregisterClient(driver_ptr.GetGuestAddress() & 0x0000FFFF);
   return X_ERROR_SUCCESS;
 }
 
