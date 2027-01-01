@@ -65,6 +65,15 @@ static void SetLastNTError(X_STATUS status) {
       kernel::xboxkrnl::RtlNtStatusToDosError(status));
 }
 
+/** Returns the open file of a handle, or null with ERROR_INVALID_HANDLE as the last error. */
+static auto GetOpenedFile(u32 handle) {
+  auto file = CurrentTitle().objects.Get<rex::kernel::IOpenedFile>(handle);
+  if (!file) {
+    SetLastNTError(kernel::X_STATUS_INVALID_HANDLE);
+  }
+  return file;
+}
+
 static filesystem::Disposition MapDisposition(u32 win32_disp) {
   using FD = filesystem::Disposition;
   switch (win32_disp) {
@@ -98,14 +107,22 @@ REX_XAM_SHIM_FN(CreateFileA, u32, MappedString lpFileName, u32 dwDesiredAccess,
   if (!opened) {
     REXXAM_DEV("rexshim_CreateFileA: FAILED path='{}' status={:#x}", path,
                rex::kernel::ToXStatus(opened.error()));
+    SetLastNTError(kernel::ToXStatus(opened.error()));
     return kernel::kXInvalidHandleValue;
   }
 
   auto added = CurrentTitle().objects.AddFile(std::move(opened->file), true, false);
   if (!added) {
+    SetLastNTError(kernel::ToXStatus(added.error()));
     return kernel::kXInvalidHandleValue;
   }
   const kernel::X_HANDLE handle = *added;
+  if (disposition != filesystem::Disposition::kOpen &&
+      disposition != filesystem::Disposition::kOverwrite) {
+    CurrentTitle().threads.GetCallingThread()->SetLastError(
+        opened->action == filesystem::OpenAction::kCreated ? kernel::X_ERROR_SUCCESS
+                                                           : kernel::X_ERROR_ALREADY_EXISTS);
+  }
   REXXAM_DEV("rexshim_CreateFileA: '{}' -> handle={:#x}", path, handle);
   return handle;
 }
@@ -171,7 +188,7 @@ REX_XAM_SHIM_FN(WriteFile, u32, u32 hFile, MappedVoid lpBuffer, u32 nNumberOfByt
 
 REX_XAM_SHIM_FN(SetFilePointer, u32, u32 hFile, u32 lDistanceToMove, MappedU32 lpDistanceToMoveHigh,
                 u32 dwMoveMethod) {
-  auto file = CurrentTitle().objects.Get<rex::kernel::IOpenedFile>(hFile);
+  auto file = GetOpenedFile(hFile);
   if (!file)
     return kernel::kXInvalidHandleValue;
 
@@ -181,8 +198,10 @@ REX_XAM_SHIM_FN(SetFilePointer, u32, u32 hFile, u32 lDistanceToMove, MappedU32 l
                                 lDistanceToMove);
   }
 
-  if (dwMoveMethod > kFileEnd)
+  if (dwMoveMethod > kFileEnd) {
+    SetLastNTError(kernel::X_STATUS_INVALID_PARAMETER);
     return kernel::kXInvalidHandleValue;
+  }
   const u64 new_pos = file->Seek(distance, static_cast<rex::kernel::SeekOrigin>(dwMoveMethod));
   if (new_pos == ~u64{0}) {
     CurrentTitle().threads.GetCallingThread()->SetLastError(kErrorNegativeSeek);
@@ -190,22 +209,24 @@ REX_XAM_SHIM_FN(SetFilePointer, u32, u32 hFile, u32 lDistanceToMove, MappedU32 l
   }
   if (lpDistanceToMoveHigh)
     *lpDistanceToMoveHigh = static_cast<u32>(new_pos >> 32);
+  SetLastNTError(kernel::X_STATUS_SUCCESS);
   return static_cast<u32>(new_pos & 0xFFFFFFFF);
 }
 
 REX_XAM_SHIM_FN(GetFileSize, u32, u32 hFile, MappedU32 lpFileSizeHigh) {
-  auto file = CurrentTitle().objects.Get<rex::kernel::IOpenedFile>(hFile);
+  auto file = GetOpenedFile(hFile);
   if (!file)
     return kernel::kXInvalidHandleValue;
 
   u64 size = file->GetSize();
   if (lpFileSizeHigh)
     *lpFileSizeHigh = static_cast<u32>(size >> 32);
+  SetLastNTError(kernel::X_STATUS_SUCCESS);
   return static_cast<u32>(size & 0xFFFFFFFF);
 }
 
 REX_XAM_SHIM_FN(GetFileSizeEx, u32, u32 hFile, MappedVoid lpFileSize) {
-  auto file = CurrentTitle().objects.Get<rex::kernel::IOpenedFile>(hFile);
+  auto file = GetOpenedFile(hFile);
   if (!file)
     return 0;
 
@@ -219,11 +240,15 @@ REX_XAM_SHIM_FN(GetFileSizeEx, u32, u32 hFile, MappedVoid lpFileSize) {
 }
 
 REX_XAM_SHIM_FN(SetEndOfFile, u32, u32 hFile) {
-  auto file = CurrentTitle().objects.Get<rex::kernel::IOpenedFile>(hFile);
+  auto file = GetOpenedFile(hFile);
   if (!file)
     return 0;
   X_STATUS status = file->SetLengthToPosition();
-  return kernel::XSUCCEEDED(status) ? 1u : 0u;
+  if (!kernel::XSUCCEEDED(status)) {
+    SetLastNTError(status);
+    return 0;
+  }
+  return 1;
 }
 
 REX_XAM_SHIM_FN(FlushFileBuffers, u32, u32 hFile) {
@@ -248,10 +273,13 @@ REX_XAM_SHIM_FN(DeleteFileA, u32, MappedString lpFileName) {
 
 REX_XAM_SHIM_FN(CloseHandle, u32, u32 hObject) {
   u32 h = hObject;
-  if (h == kernel::kXInvalidHandleValue || h == 0)
+  if (h == kernel::kXInvalidHandleValue || h == 0) {
+    SetLastNTError(kernel::X_STATUS_INVALID_HANDLE);
     return 0;
-  if (!CurrentTitle().objects.Close(h)) {
+  }
+  if (auto closed = CurrentTitle().objects.Close(h); !closed) {
     REXXAM_WARN("rexshim_CloseHandle: unknown handle {:#x}", h);
+    SetLastNTError(kernel::ToXStatus(closed.error()));
     return 0;
   }
   return 1;
@@ -286,11 +314,13 @@ REX_XAM_SHIM_FN(FindFirstFileA, u32, MappedString lpFileName, MappedVoid lpFindF
   auto opened = CurrentTitle().file_system.Open(dir, options);
   if (!opened) {
     REXXAM_DEBUG("rexshim_FindFirstFileA: dir not found '{}'", dir);
+    SetLastNTError(kernel::ToXStatus(opened.error()));
     return kernel::kXInvalidHandleValue;
   }
 
   auto added = CurrentTitle().objects.AddFile(std::move(opened->file), true, false);
   if (!added) {
+    SetLastNTError(kernel::ToXStatus(added.error()));
     return kernel::kXInvalidHandleValue;
   }
   const kernel::X_HANDLE handle = *added;
@@ -301,6 +331,7 @@ REX_XAM_SHIM_FN(FindFirstFileA, u32, MappedString lpFileName, MappedVoid lpFindF
   if (!entry) {
     REXXAM_DEBUG("rexshim_FindFirstFileA: no matches for '{}' in '{}'", pattern, dir);
     kernel::CloseOwned(CurrentTitle().objects, handle);
+    SetLastNTError(kernel::X_STATUS_NO_SUCH_FILE);
     return kernel::kXInvalidHandleValue;
   }
 
@@ -311,13 +342,15 @@ REX_XAM_SHIM_FN(FindFirstFileA, u32, MappedString lpFileName, MappedVoid lpFindF
 }
 
 REX_XAM_SHIM_FN(FindNextFileA, u32, u32 hFindFile, MappedVoid lpFindFileData) {
-  auto file = CurrentTitle().objects.Get<rex::kernel::IOpenedFile>(hFindFile);
+  auto file = GetOpenedFile(hFindFile);
   if (!file)
     return 0;
 
   auto entry = file->FindNext();
-  if (!entry)
+  if (!entry) {
+    SetLastNTError(kernel::X_STATUS_NO_MORE_FILES);
     return 0;
+  }
 
   FillFindData(lpFindFileData, *entry);
   return 1;
@@ -343,6 +376,7 @@ REX_XAM_SHIM_FN(GetFileAttributesA, u32, MappedString lpFileName) {
   auto entry = CurrentTitle().file_system.GetFileInfo(path);
   if (!entry) {
     REXXAM_DEBUG("rexshim_GetFileAttributesA: not found '{}'", path);
+    SetLastNTError(kernel::ToXStatus(entry.error()));
     // INVALID_FILE_ATTRIBUTES
     return kernel::kXInvalidHandleValue;
   }
@@ -374,12 +408,14 @@ REX_XAM_SHIM_FN(GetFileAttributesExA, u32, [[maybe_unused]] u32 fInfoLevelId,
 
 REX_XAM_SHIM_FN(SetFilePointerEx, u32, u32 hFile, u64 distance, MappedU64 lpNewFilePointer,
                 u32 dwMoveMethod) {
-  auto file = CurrentTitle().objects.Get<rex::kernel::IOpenedFile>(hFile);
+  auto file = GetOpenedFile(hFile);
   if (!file)
     return 0;
 
-  if (dwMoveMethod > kFileEnd)
+  if (dwMoveMethod > kFileEnd) {
+    SetLastNTError(kernel::X_STATUS_INVALID_PARAMETER);
     return 0;
+  }
   const u64 new_pos =
       file->Seek(static_cast<i64>(distance), static_cast<rex::kernel::SeekOrigin>(dwMoveMethod));
   if (new_pos == ~u64{0}) {
@@ -485,9 +521,11 @@ u32 GetDiskFreeSpaceExA_entry(MappedString lpDirectoryName, MappedU64 lpFreeByte
                               MappedU64 lpTotalNumberOfBytes, MappedU64 lpTotalNumberOfFreeBytes) {
   const char* path = static_cast<const char*>(lpDirectoryName);
   auto* fs = (&CurrentTitle().file_system);
+  auto info = fs->GetFileInfo(path);
   auto volume = fs->GetVolume(path);
-  if (!fs->GetFileInfo(path) || !volume) {
+  if (!info || !volume) {
     REXXAM_DEBUG("rexshim_GetDiskFreeSpaceExA: path not found '{}'", path);
+    SetLastNTError(kernel::ToXStatus(info ? volume.error() : info.error()));
     return 0;
   }
 
