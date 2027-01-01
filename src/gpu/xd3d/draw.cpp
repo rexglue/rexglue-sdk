@@ -1507,9 +1507,13 @@ void DrawManager::Impl::ClearTargets(std::span<const kernel::xd3d::Rect> areas, 
     }
   }
   if (targets.depth != nullptr) {
-    textures.PrepareForRendering(
-        *targets.depth, clear_depth && (clear_stencil || !HasStencil(targets.depth->info.format)) &&
-                            replaces(*targets.depth));
+    const bool replaced = clear_depth &&
+                          (clear_stencil || !HasStencil(targets.depth->info.format)) &&
+                          replaces(*targets.depth);
+    textures.PrepareForRendering(*targets.depth, replaced);
+    if (replaced) {
+      textures.PrepareForDepthClear(*targets.depth, static_cast<f32>(z));
+    }
   }
   list = device.GetCommandList();
   if (list == nullptr) {

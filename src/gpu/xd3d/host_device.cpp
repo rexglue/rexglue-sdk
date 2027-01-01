@@ -787,9 +787,6 @@ NRIPtr<nri::Texture> HostDevice::CreateTexture(const nri::TextureDesc& desc,
   nri::TextureDesc cleared = desc;
   const bool depth = (desc.usage & nri::TextureUsageBits::DEPTH_STENCIL_ATTACHMENT) != 0;
   const bool color = (desc.usage & nri::TextureUsageBits::COLOR_ATTACHMENT) != 0;
-  if (depth) {
-    cleared.optimizedClearValue.depthStencil = {1.0f, 0};
-  }
   // NRI creates a typeless texture for any other usage. The drivers of AMD compress most color
   // formats only in a typed texture, whose views all have its format.
   if (!IsVulkan() && color && HasOneViewFormat(desc.format)) {

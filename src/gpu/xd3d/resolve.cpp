@@ -126,13 +126,15 @@ void ClearUndefinedContent(HostDevice& host, FrameRing& frames, CommandList& lis
   if (texture.attachment == nullptr) {
     return;
   }
-  const f32 depth =
-      GetTitleFormat(texture.title_format) == xenos::TextureFormat::k_24_8_FLOAT ? 0.0f : 1.0f;
-  ClearLevels(host, frames, list, texture, {}, depth);
+  ClearLevels(host, frames, list, texture, {}, GetFarDepth(texture.title_format));
   texture.content_undefined = false;
 }
 
 }  // namespace
+
+f32 GetFarDepth(u32 title_format) {
+  return GetTitleFormat(title_format) == xenos::TextureFormat::k_24_8_FLOAT ? 0.0f : 1.0f;
+}
 
 bool IsGammaSurface(const HostTexture& texture) {
   constexpr nri::Format kColor = nri::Format::RGBA8_UNORM;
@@ -463,6 +465,9 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
     const bool whole = left == 0 && top == 0 && right == static_cast<i32>(target->info.width) &&
                        bottom == static_cast<i32>(target->info.height);
     impl.PrepareForRendering(*target, whole);
+    if (is_depth && whole) {
+      impl.PrepareForDepthClear(*target, static_cast<f32>(clear_z));
+    }
     const Attachment attachment = impl.GetAttachment(*target);
     CommandList* list = render.GetCommandList();
     if (!attachment || list == nullptr) {
@@ -517,6 +522,7 @@ void TextureManager::ClearTexture(HostTexture& texture, const f32 (&color)[4]) {
   }
   Impl& impl = GetImpl();
   impl.PrepareForRendering(texture, true);
+  impl.PrepareForDepthClear(texture, color[0]);
   CommandList* list = render.GetCommandList();
   if (texture.attachment == nullptr || list == nullptr) {
     REXGPU_WARN_FIRST(4, "ClearTexture requires a texture that can be drawn to");

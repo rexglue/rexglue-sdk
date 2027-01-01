@@ -12784,6 +12784,45 @@ REX_TEST_CASE("XD3D draws of one frame test the depth of the last clear and the 
         }) == 4 * kTargetPixels);
 }
 
+REX_TEST_CASE("an XD3D depth target is created once for the depth that the title clears it to",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 depth = states.GetDepthStencilSurface();
+  constexpr rex::u32 kClearStencil = 0x20;
+  constexpr rex::u32 kDepthSource = 0x4;
+  constexpr rex::u32 kTextureType = 3;
+  const auto clear = [&device](rex::f64 z) {
+    device.GetDrawManager().Clear(0, {}, kClearDepth | kClearStencil, 0, z, 0, 0);
+  };
+  const rex::u32 texture = device.GetTextureManager().CreateTexture(kWidth, kHeight, 1, 1, 0,
+                                                                    kDepthFormat, 0, kTextureType);
+  REQUIRE(texture != 0);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+  const rex::u32 first_image = GetSurfaceIndex(device, depth);
+
+  // A resolve of the earlier depth stays pending until the clear.
+  device.GetTextureManager().Resolve(kDepthSource, {}, texture, {}, 0, 0, {}, 1.0, 0, 0);
+  clear(0.0);
+  const rex::u32 image = GetSurfaceIndex(device, depth);
+  CHECK(image != first_image);
+  CHECK(CountTargetPixels(device) == 0);
+  clear(1.0);
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+  clear(0.0);
+  CHECK(CountTargetPixels(device) == 0);
+  CHECK(GetSurfaceIndex(device, depth) == image);
+
+  states.SetDepthStencilSurface(0);
+  states.SetTexture(0, texture, 0);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  CHECK(CountTargetPixels(device) == kTargetPixels);
+}
+
 REX_TEST_CASE("an XD3D draw with a depth bias is in front of the same depth", "[gpu]") {
   OverrideDrawRenderDevice device;
   XD3DRendererFixture renderer(device);
