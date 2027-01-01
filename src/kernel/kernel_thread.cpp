@@ -621,6 +621,15 @@ void KernelThread::Finish(int exit_code) {
     }
   }
   set_timers_.clear();
+  // Only the thread fiber ends with the thread. Another thread can still run a created fiber.
+  if (const u32 fiber_address = kthread->fiber_ptr) {
+    const auto fiber = registry_->FindFiber(fiber_address);
+    if (fiber && fiber->is_thread_fiber && fiber->host_fiber == main_fiber_) {
+      registry_->UnregisterFiber(fiber_address);
+      GetAddressSpace()->Free(fiber_address);
+      kthread->fiber_ptr = 0u;
+    }
+  }
   WriteExitState(static_cast<u32>(exit_code));
   FreeStack();
   if (main_fiber_) {

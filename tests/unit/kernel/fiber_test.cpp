@@ -12,9 +12,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <csetjmp>
 #include <cstring>
 #include <functional>
+#include <thread>
 
 #include <rex/platform/lock_order.h>
 #include <rex/kernel/function_dispatcher.h>
@@ -601,4 +603,37 @@ REX_TEST_CASE("fibers: a second thread ends from a fiber that it continued", "[k
     });
   });
   CHECK_FALSE(returned.load());
+}
+
+REX_TEST_CASE("fibers: a thread that ends as a fiber keeps the heap use equal",
+              "[kernel][fibers]") {
+  g_main_fiber = 0;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    auto* memory = StateOf(c.GetRuntime()).GetAddressSpace();
+    auto* heap = memory->LookupHeapByType(false, 4096);
+    const u32 handle_address = c.Alloc(4);
+    const u32 timeout = c.AllocQuad(-50000000);
+    const u32 body = Caller::RegisterBody([](Caller& t) {
+      t.GetContext().r3.u64 = 0;
+      rexshim_ConvertThreadToFiber(t.GetContext(), t.GetBase());
+      g_main_fiber = t.GetContext().r3.u32;
+    });
+    const u32 unreserved = heap->GetUnreservedPageCount();
+    REQUIRE(c.Kernel("ExCreateThread",
+                     {handle_address, 0x10000, 0, 0, Caller::start_thunk, body, 0}) == 0);
+    const u32 handle = c.Load32(handle_address);
+    REQUIRE(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, timeout}) == 0);
+    c.Kernel("NtClose", {handle});
+    REQUIRE(g_main_fiber != 0);
+    CHECK_FALSE(c.GetRuntime().GetThreadRegistry().FindFiber(g_main_fiber));
+
+    // The ended thread frees its last pages after the wait on it returns.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (heap->GetUnreservedPageCount() != unreserved &&
+           std::chrono::steady_clock::now() < until) {
+      std::this_thread::yield();
+    }
+    CHECK(heap->GetUnreservedPageCount() == unreserved);
+  });
 }
