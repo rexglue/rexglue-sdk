@@ -800,10 +800,16 @@ u32 NtFreeEncryptedMemory_entry([[maybe_unused]] u32 region_type, u32 address) {
 
   auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(address);
   REX_KERNEL_REQUIRE_NONNULL(heap);
-  if (address % heap->GetPageSize() != 0 || !heap->Release(address, nullptr)) {
+  kernel::HeapRegionInfo region = {};
+  if (!heap->QueryRegionInfo(rex::RoundUp(address, kernel::kPageSize64KiB), &region) ||
+      !region.state) {
     return X_STATUS_INVALID_PARAMETER;
   }
-  return X_STATUS_SUCCESS;
+  if (address - region.allocation_base >= kernel::kPageSize4KiB) {
+    return kStatusFreeVMNotAtBase;
+  }
+  return heap->Release(region.allocation_base, nullptr) ? X_STATUS_SUCCESS
+                                                        : X_STATUS_INVALID_PARAMETER;
 }
 
 }  // namespace rex::kernel::xboxkrnl

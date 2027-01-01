@@ -41,6 +41,7 @@ constexpr u32 kPageReadWrite = 0x04;
 constexpr u32 kPageSize = 0x10000;
 constexpr u32 kStateOffset = 16;
 constexpr u32 kConflictingAddresses = 0xC0000018;
+constexpr u32 kFreeVMNotAtBase = 0xC000009F;
 }  // namespace
 
 REX_TEST_CASE("memory: a reset leaves committed pages committed", "[kernel][memory]") {
@@ -268,7 +269,7 @@ REX_TEST_CASE("memory: a protection change covers every page that the range touc
   });
 }
 
-REX_TEST_CASE("memory: encrypted memory is freed at the address that allocated it",
+REX_TEST_CASE("memory: encrypted memory is freed from the first 4 KB of its allocation",
               "[kernel][memory]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
@@ -281,10 +282,10 @@ REX_TEST_CASE("memory: encrypted memory is freed at the address that allocated i
       return c.Kernel("NtFreeEncryptedMemory", {0, address});
     };
     const u32 address = allocate();
-    CHECK(free_at(address + kPageSize) == rex::kernel::X_STATUS_INVALID_PARAMETER);
-    CHECK(free_at(address + 4) == rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(free_at(address + kPageSize) == kFreeVMNotAtBase);
+    CHECK(free_at(address + 0x1000) == kFreeVMNotAtBase);
     CHECK(free_at(0x80000000) == rex::kernel::X_STATUS_INVALID_PARAMETER);
-    CHECK(free_at(address) == 0);
+    CHECK(free_at(address + 0xFFF) == 0);
     CHECK(free_at(address) == rex::kernel::X_STATUS_INVALID_PARAMETER);
     CHECK(allocate() == address);
     CHECK(free_at(address) == 0);
