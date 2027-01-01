@@ -54,6 +54,8 @@ REX_EXTERN(rexshim_D3D__CDevice__BlockOnSecondaryPosition);
 REX_EXTERN(rexshim_D3D__CDevice__BlockOnFence);
 REX_EXTERN(rexshim_D3DDevice_BeginIndexedVertices);
 REX_EXTERN(rexshim_D3DDevice_BeginVertices);
+REX_EXTERN(rexshim_D3DXCreateCubeTextureFromFileInMemoryEx);
+REX_EXTERN(rexshim_D3DXCreateTextureFromFileInMemoryEx);
 REX_EXTERN(rexshim_D3DDevice_DrawIndexedVerticesUP);
 REX_EXTERN(rexshim_D3DDevice_BlockOnFence);
 REX_EXTERN(rexshim_D3DDevice_EndZPass);
@@ -196,6 +198,8 @@ const rex::ppc::PPCOriginalFunction kDeviceOriginals[] = {
     {"D3DDevice_Clear", OriginalRecord},
     {"D3DDevice_SetVertexShader", OriginalRecord},
     {"D3DDevice_Swap", OriginalSwap},
+    {"D3DXCreateCubeTextureFromFileInMemoryEx", OriginalRecord},
+    {"D3DXCreateTextureFromFileInMemoryEx", OriginalRecord},
     {nullptr, nullptr},
 };
 
@@ -631,6 +635,38 @@ REX_TEST_CASE("The managers of an XD3D device get no call on a recording device"
   CHECK(device.GetDeviceAddress() == g_display_device);
   title.Call(rexshim_D3D__UninitializeDevice, g_display_device);
   CHECK(device.GetDeviceAddress() == 0);
+}
+
+REX_TEST_CASE("The XD3D create from file shims pass a recording device to the title",
+              "[kernel][shim]") {
+  CountingDevice device;
+  DeviceTitle title(device);
+  title.Create(kDisplayType, 0);
+  title.Create(kRecordingType, 0);
+
+  for (PPCFunc* shim : {rexshim_D3DXCreateTextureFromFileInMemoryEx,
+                        rexshim_D3DXCreateCubeTextureFromFileInMemoryEx}) {
+    g_forwarded = {};
+    title.Call(*shim, g_recording_device, kTexture);
+    CHECK(g_forwarded.arguments[0] == g_recording_device);
+    CHECK(g_forwarded.arguments[1] == kTexture);
+    title.Call(*shim, g_display_device);
+    CHECK(g_forwarded.arguments[0] == g_display_device);
+  }
+}
+
+REX_TEST_CASE("An XD3D create from file shim takes the device of the caller as the display device",
+              "[kernel][shim]") {
+  CountingDevice device;
+  DeviceTitle title(device);
+  REQUIRE(device.GetDeviceAddress() == 0);
+
+  g_forwarded = {};
+  title.Call(rexshim_D3DXCreateTextureFromFileInMemoryEx, g_display_device, kTexture);
+
+  CHECK(device.GetDeviceAddress() == g_display_device);
+  CHECK(g_forwarded.arguments[0] == g_display_device);
+  CHECK(g_forwarded.arguments[1] == kTexture);
 }
 
 REX_TEST_CASE("A released XD3D display device is not replaced by a recording device",
