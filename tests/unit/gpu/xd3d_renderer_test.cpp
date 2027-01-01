@@ -2070,6 +2070,12 @@ void WriteTitleSurface(xd3d::RenderDevice& device, rex::u32 address, rex::u32 ba
   header->format = kColorFormat;
 }
 
+rex::u32 CreateTitleSurface(xd3d::RenderDevice& device, rex::u32 base) {
+  const rex::u32 surface = AllocateTitleHeader(device);
+  WriteTitleSurface(device, surface, base, kWidth, kHeight);
+  return surface;
+}
+
 constexpr rex::u32 kLockCountStep = 0x100;
 constexpr rex::u32 kRingBufferOffset = 0x30;
 
@@ -7211,6 +7217,25 @@ REX_TEST_CASE("XD3D surfaces at one EDRAM base keep the picture that was drawn t
   ClearSurface(device, CreateSurfaceAt(device, 0, kWidth, 2 * kHeight), kGreenClear);
   const rex::u32 third = CreateSurfaceAt(device, 0, kWidth, kHeight);
   CHECK(texels.CountResolved(third, kRed, kWidth, kHeight) == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D resolve keeps its picture when the surface takes a later one", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  const rex::u32 first = CreateTitleSurface(device, 0);
+  const rex::u32 second = CreateTitleSurface(device, 0);
+  const rex::u32 resolved = texels.CreateTexture(kWidth, kHeight);
+  for (int frame = 0; frame < 2; ++frame) {
+    CAPTURE(frame);
+    ClearSurface(device, first, kGreenClear);
+    ResolveTarget(device, resolved);
+    ClearSurface(device, second, kRedClear);
+    CHECK(texels.CountResolved(first, kRed, kWidth, kHeight) == kTargetPixels);
+    CHECK(texels.Count(resolved, kGreen, kWidth, kHeight) == kTargetPixels);
+  }
 }
 
 REX_TEST_CASE("the XD3D renderer counts the references of its device", "[gpu]") {
