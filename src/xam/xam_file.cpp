@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <system_error>
 
@@ -505,11 +506,24 @@ REX_XAM_SHIM_FN(SetFilePointerEx, u32, u32 hFile, u64 distance, MappedU64 lpNewF
 
 REX_XAM_SHIM_FN(SetFileTime, u32, u32 hFile, MappedVoid lpCreationTime, MappedVoid lpLastAccessTime,
                 MappedVoid lpLastWriteTime) {
-  // The filesystem cannot modify timestamps, so report success.
-  (void)hFile;
-  (void)lpCreationTime;
-  (void)lpLastAccessTime;
-  (void)lpLastWriteTime;
+  auto file = CurrentTitle().objects.Get<rex::kernel::FileObject>(hFile);
+  if (!file) {
+    SetLastNTError(kernel::X_STATUS_INVALID_HANDLE);
+    return 0;
+  }
+  const auto load = [](MappedVoid guest_time) -> std::optional<u64> {
+    const u64 value = guest_time ? LoadFileTime(guest_time.AsArray<u32>()) : 0;
+    return value != 0 && value != ~u64{0} ? std::optional<u64>(value) : std::nullopt;
+  };
+  const filesystem::FileTimes times{.create = load(lpCreationTime),
+                                    .access = load(lpLastAccessTime),
+                                    .write = load(lpLastWriteTime)};
+  if (auto applied = file->file->SetTimes(times);
+      !applied &&
+      filesystem::CodeOf(applied.error()) != filesystem::FileSystemError::kAccessDenied) {
+    SetLastNTError(kernel::ToXStatus(applied.error()));
+    return 0;
+  }
   return 1;
 }
 

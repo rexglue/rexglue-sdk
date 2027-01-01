@@ -100,7 +100,7 @@ The following sections list the shims of each group.
 | `SetFileAttributesA` | Returns success and does nothing. |
 | `SetFilePointer` | Moves the file position by a distance of 32 bits. |
 | `SetFilePointerEx` | Moves the file position by a distance of 64 bits. |
-| `SetFileTime` | Returns success and does nothing. |
+| `SetFileTime` | Sets the creation, access and write times of a file. The file on your computer keeps its times. |
 | `WriteFile` | Writes to an open file. |
 
 ### `heap`
