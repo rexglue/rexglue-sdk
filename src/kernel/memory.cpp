@@ -74,6 +74,11 @@ constexpr std::string_view kFileMappingPrefix = "xenia_memory_";
 
 enum class GuestFaultType : u8 { kMMIO, kUnhandled, kPhysicalWrite };
 
+/** True when size rounded up to whole pages is above the size of the heap. */
+bool IsLargerThanHeap(u32 size, u32 page_size, u32 heap_size) {
+  return rex::RoundUpNonZero(u64{size}, u64{page_size}) > heap_size;
+}
+
 struct GuestFault {
   GuestFaultType type = GuestFaultType::kUnhandled;
   u32 address = 0;
@@ -727,7 +732,6 @@ u32 GuestAddressSpace::Alloc(u32 size, u32 alignment, u32 system_heap_flags) {
 
 u32 GuestAddressSpace::AllocPhysical(u32 size, u32 page_size, u32 protect, u32 min_address,
                                      u32 max_address, u32 alignment) {
-  const u32 adjusted_size = rex::RoundUpNonZero(size, page_size);
   const u32 adjusted_alignment = rex::RoundUpNonZero(alignment, page_size);
   const u32 allocation_type = kernel::kMemoryAllocationReserve | kernel::kMemoryAllocationCommit |
                               kernel::kMemoryAllocationTitle;
@@ -741,8 +745,8 @@ u32 GuestAddressSpace::AllocPhysical(u32 size, u32 page_size, u32 protect, u32 m
   const u32 heap_max =
       heap_base + std::min(rex::SatSub(max_address, physical_offset), heap_size - 1);
   u32 base_address;
-  if (!heap->AllocRange(heap_min, heap_max, adjusted_size, adjusted_alignment, allocation_type,
-                        protect, true, &base_address)) {
+  if (!heap->AllocRange(heap_min, heap_max, size, adjusted_alignment, allocation_type, protect,
+                        true, &base_address)) {
     return 0;
   }
   return base_address;
@@ -1168,6 +1172,9 @@ u32 BaseHeap::GetSystemRangeBase() const {
 bool BaseHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect, bool top_down,
                      u32* out_address) {
   *out_address = 0;
+  if (IsLargerThanHeap(size, page_size_, heap_size_)) {
+    return false;
+  }
   size = rex::RoundUpNonZero(size, page_size_);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
@@ -1180,6 +1187,9 @@ bool BaseHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect, 
 bool BaseHeap::AllocSystemRange(u32 size, u32 alignment, u32 allocation_type, u32 protect,
                                 bool top_down, u32* out_address) {
   *out_address = 0;
+  if (IsLargerThanHeap(size, page_size_, heap_size_)) {
+    return false;
+  }
   size = rex::RoundUpNonZero(size, page_size_);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
@@ -1223,6 +1233,11 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
              "base={:08X}",
              alignment, page_size_, base_address);
     alignment = page_size_;
+  }
+  if (rex::AlignUp(u64{size}, u64{alignment}) > heap_size_) {
+    DeferLog(rex::log::Level::kError, "BaseHeap::AllocFixed size {:08X} is larger than the heap",
+             size);
+    return false;
   }
   size = rex::AlignUp(size, alignment);
   u32 page_count = GetPageCount(size, page_size_, page_size_shift_);
@@ -1968,6 +1983,9 @@ bool PhysicalHeap::AllocPages(u32 size, u32 alignment, u32 allocation_type, u32 
   // Always top down. The parent heap is bottom up, so this avoids collisions.
   const bool top_down = true;
 
+  if (IsLargerThanHeap(size, page_size_, heap_size_)) {
+    return false;
+  }
   size = rex::RoundUpNonZero(size, page_size_);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
@@ -2021,6 +2039,9 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
 bool PhysicalHeap::AllocFixedPages(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
                                    u32 protect, std::vector<std::pair<u32, u32>>* out_new_runs) {
   out_new_runs->clear();
+  if (IsLargerThanHeap(size, page_size_, heap_size_)) {
+    return false;
+  }
   size = rex::RoundUpNonZero(size, page_size_);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
@@ -2127,6 +2148,9 @@ bool PhysicalHeap::AllocRangePages(u32 low_address, u32 high_address, u32 size, 
                                    u32* out_address) {
   *out_address = 0;
 
+  if (IsLargerThanHeap(size, page_size_, heap_size_)) {
+    return false;
+  }
   size = rex::RoundUpNonZero(size, page_size_);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 

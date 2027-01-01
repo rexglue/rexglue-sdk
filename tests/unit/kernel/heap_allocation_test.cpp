@@ -1285,3 +1285,22 @@ REX_TEST_CASE("Each access byte holds what QueryProtect reports", "[kernel][heap
     CHECK(count_wrong_bytes() == 0);
   }
 }
+
+REX_TEST_CASE("A heap allocation of a size within a page of 4 GiB fails", "[kernel][heap]") {
+  auto& memory = GetTestMemory();
+  constexpr u32 kNear4GiB = 0xFFFFFFF0;
+  for (auto* heap : {MutableHeap(memory.LookupHeap(0x50000000)),
+                     MutableHeap(memory.LookupHeapByType(true, 0x10000))}) {
+    const u32 base = heap->GetHeapBase();
+    const u32 page_size = heap->GetPageSize();
+    u32 address = 0;
+    CHECK_FALSE(
+        heap->Alloc(kNear4GiB, page_size, kViewReserveCommit, kViewReadWrite, false, &address));
+    CHECK_FALSE(heap->AllocSystemRange(kNear4GiB, page_size, kViewReserveCommit, kViewReadWrite,
+                                       false, &address));
+    CHECK_FALSE(heap->AllocFixed(base, kNear4GiB, page_size, kViewReserveCommit, kViewReadWrite));
+    CHECK_FALSE(heap->AllocRange(base, base + heap->GetHeapSize() - 1, kNear4GiB, page_size,
+                                 kViewReserveCommit, kViewReadWrite, false, &address));
+    CHECK(address == 0);
+  }
+}

@@ -151,6 +151,34 @@ REX_TEST_CASE("memory: a reserve over a used page reserves nothing and a second 
   });
 }
 
+REX_TEST_CASE("memory: an export size within a page of 4 GiB fails", "[kernel][memory]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kNear4GiB = 0xFFFFFFF0;
+    constexpr u32 kXamAllocPhysical = 0x40000000;
+    CHECK(c.Kernel("MmAllocatePhysicalMemory", {0, kNear4GiB, kPageReadWrite}) == 0);
+    CHECK(c.Kernel("MmAllocatePhysicalMemoryEx",
+                   {0, kNear4GiB, kPageReadWrite, 0, 0xFFFFFFFF, 0}) == 0);
+    CHECK(c.Kernel("ExAllocatePool", {kNear4GiB}) == 0);
+    CHECK(c.Kernel("ExAllocatePoolWithTag", {kNear4GiB, 0}) == 0);
+    CHECK(c.Kernel("ExAllocatePoolTypeWithTag", {kNear4GiB, 0, 1}) == 0);
+    CHECK(c.Kernel("MmCreateKernelStack", {kNear4GiB, 0}) == 0);
+
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 body = Caller::RegisterBody([](Caller&) {});
+    CHECK(c.Kernel("ExCreateThread", {handle_ptr, kNear4GiB, 0, 0, Caller::start_thunk, body, 0}) ==
+          rex::kernel::X_STATUS_NO_MEMORY);
+
+    const u32 address_ptr = c.Alloc(4);
+    CHECK(c.Kernel("NtAllocateEncryptedMemory", {0, kNear4GiB, address_ptr}) ==
+          rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(c.Load32(address_ptr) == 0);
+    CHECK(c.XAM("XamAllocEx", {0, kXamAllocPhysical, kNear4GiB, address_ptr}) ==
+          static_cast<u32>(rex::kernel::kXEOutOfMemory));
+    CHECK(c.Load32(address_ptr) == 0);
+  });
+}
+
 REX_TEST_CASE("memory: a protection change covers every page that the range touches",
               "[kernel][memory]") {
   KernelFixture fixture;
