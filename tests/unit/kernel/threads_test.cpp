@@ -285,6 +285,47 @@ REX_TEST_CASE("threads: KeInsertQueueApc ends the alertable wait of another thre
   });
 }
 
+REX_TEST_CASE("threads: an APC queued again during its delivery keeps both argument pairs",
+              "[kernel][threads][apc]") {
+  constexpr u32 kQueues = 20000;
+  static std::vector<u32> g_delivered;
+  g_delivered.clear();
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    auto* dispatcher = StateOf(c.GetRuntime()).GetFunctionDispatcher();
+    const u32 kernel_routine =
+        dispatcher->AllocateThunk(+[](PPCContext& ctx, u8*) { ctx.r3.u64 = 0; }, 0);
+    const u32 normal_routine = dispatcher->AllocateThunk(
+        +[](PPCContext& ctx, u8*) {
+          g_delivered.push_back(ctx.r4.u32);
+          ctx.r3.u64 = 0;
+        },
+        0);
+    const u32 apc = c.Alloc(rex::kernel::XAPC::kSize);
+    c.Kernel("KeInitializeApc", {apc, KThread(c), kernel_routine, 0, normal_routine, 1, 0});
+
+    const u32 queuer = c.Spawn([apc](Caller& o) {
+      for (u32 value = 1; value <= kQueues; ++value) {
+        while (o.Kernel("KeInsertQueueApc", {apc, value, 0, 0}) != 1) {}
+      }
+    });
+    const u32 interval = c.AllocQuad(0);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while ((g_delivered.empty() || g_delivered.back() != kQueues) &&
+           std::chrono::steady_clock::now() < deadline) {
+      c.Kernel("KeDelayExecutionThread", {1, 1, interval});
+    }
+    Join(c, queuer);
+
+    u32 wrong = 0;
+    for (u32 i = 0; i < g_delivered.size(); ++i) {
+      wrong += g_delivered[i] != i + 1 ? 1 : 0;
+    }
+    CHECK(g_delivered.size() == kQueues);
+    CHECK(wrong == 0);
+  });
+}
+
 REX_TEST_CASE("threads: a guest APC with a kernel routine is delivered without freeing its memory",
               "[kernel][threads][apc]") {
   static std::atomic<u32> g_sequence;
