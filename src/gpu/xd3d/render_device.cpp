@@ -173,6 +173,14 @@ void RenderDevice::Impl::ResetResourceHeader(u32 address, u32 size, u32 type) co
   header->reference_count = 1;
 }
 
+void RenderDevice::Impl::ReleaseAutomaticSurface(u32& automatic) {
+  const u32 surface = std::exchange(automatic, 0);
+  const HostTexture* texture = surface != 0 ? FindTexture(surface) : nullptr;
+  if (texture != nullptr && !IsTitleHeader(*texture)) {
+    owner.ReleaseResource(surface);
+  }
+}
+
 void RenderDevice::Impl::QueueDestroy(u32 address) {
   std::lock_guard lock(destroy_mutex);
   destroy_queue.push_back(address);
@@ -471,13 +479,8 @@ void RenderDevice::UninitializeDevice() {
         states.SetTargetAddress(target, 0);
       }
       states.SetTargetAddress(states.depth, 0);
-      for (u32* automatic : {&states.auto_back_buffer, &states.auto_depth}) {
-        const u32 surface = std::exchange(*automatic, 0);
-        const HostTexture* texture = surface != 0 ? impl.FindTexture(surface) : nullptr;
-        if (texture != nullptr && !IsTitleHeader(*texture)) {
-          ReleaseResource(surface);
-        }
-      }
+      impl.ReleaseAutomaticSurface(states.auto_back_buffer);
+      impl.ReleaseAutomaticSurface(states.auto_depth);
     }
   }
   // Clears the callbacks before the device address, which the functions of the title read.
@@ -496,23 +499,49 @@ i32 RenderDevice::Reset(MappedPtr<const kernel::xd3d::PresentParameters> paramet
   Impl& impl = GetImpl();
   u32 back_buffer = 0;
   u32 depth = 0;
+  PixelSize frame;
   {
     std::lock_guard lock(impl.mutex);
     if (!impl.IsRunning()) {
       return 0;
     }
-    GetPresentManager().GetImpl().UpdateFrameSize(false);
+    PresentManager::Impl& present = GetPresentManager().GetImpl();
+    present.UpdateFrameSize(false);
     back_buffer = GetStateManager().GetImpl().auto_back_buffer;
     depth = GetStateManager().GetImpl().auto_depth;
+    std::lock_guard size_lock(present.frame_size_mutex);
+    frame = present.title_size;
   }
   if (parameters) {
     const kernel::xd3d::PresentParameters& values = *parameters;
     TextureManager::Impl& textures = GetTextureManager().GetImpl();
     textures.ResetSurface(back_buffer, values.back_buffer_width, values.back_buffer_height,
                           values.back_buffer_format, values.multisample_type);
-    if (values.auto_depth_stencil != 0) {
+    if (values.auto_depth_stencil == 0) {
+      std::lock_guard lock(impl.mutex);
+      if (impl.IsRunning()) {
+        StateManager::Impl& states = GetStateManager().GetImpl();
+        if (states.depth == states.auto_depth) {
+          states.SetTargetAddress(states.depth, 0);
+        }
+        impl.ReleaseAutomaticSurface(states.auto_depth);
+      }
+    } else if (depth != 0) {
       textures.ResetSurface(depth, values.back_buffer_width, values.back_buffer_height,
                             values.auto_depth_stencil_format, values.multisample_type);
+    } else {
+      const u32 width = values.back_buffer_width;
+      const u32 height = values.back_buffer_height;
+      const u32 surface = GetTextureManager().CreateSurface(
+          width != 0 ? width : frame.width, height != 0 ? height : frame.height,
+          values.auto_depth_stencil_format, values.multisample_type, 0);
+      if (surface != 0) {
+        GetStateManager().SetDepthStencilSurface(surface);
+        std::lock_guard lock(impl.mutex);
+        if (impl.IsRunning()) {
+          GetStateManager().GetImpl().auto_depth = surface;
+        }
+      }
     }
   }
   std::lock_guard lock(impl.mutex);

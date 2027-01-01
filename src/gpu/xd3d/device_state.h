@@ -601,6 +601,8 @@ struct RenderDevice::Impl {
   void FreeGuestMemory(u32 address);
   u32 CreateResourceHeader(u32 size, u32 type);
   void ResetResourceHeader(u32 address, u32 size, u32 type) const;
+  // Releases the reference of the device on an automatic surface and clears its address.
+  void ReleaseAutomaticSurface(u32& automatic);
   void QueueDestroy(u32 address);   // any thread
   void CancelDestroy(u32 address);  // any thread
   void DrainDestroyQueue();

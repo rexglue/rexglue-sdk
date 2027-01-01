@@ -13004,3 +13004,43 @@ REX_TEST_CASE("XD3D keeps its automatic surfaces over a second device setup and 
     CHECK(device.AddResourceReference(surface) == 3);
   }
 }
+
+REX_TEST_CASE("an XD3D Reset creates and releases the automatic depth surface", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const OriginalsTitleImage library;
+  renderer.RequireAttach(library);
+  const TitleThread thread(renderer.GetRuntime(), device.GetMemory());
+  AllocateDevice(device);
+  g_title_device = {.device = &device};
+  kernel_xd3d::PresentParameters parameters = MakeParameters(kWidth, kHeight);
+  using ParametersPtr = rex::memory::MappedPtr<const kernel_xd3d::PresentParameters>;
+  REQUIRE(device.InitializeHardwareDevice(ParametersPtr::FromHost(&parameters)) == 1);
+  xd3d::StateManager& states = device.GetStateManager();
+  const auto* first =
+      device.GetMemory().GetView().TranslateVirtual<const kernel_xd3d::SurfaceHeader*>(
+          g_title_device.depth);
+
+  device.Reset(ParametersPtr::FromHost(&parameters));
+  CHECK(first->resource.reference_count == 0);
+  CHECK(states.GetDepthStencilSurface() == 0);
+
+  parameters = MakeParameters(2 * kWidth, 2 * kHeight);
+  parameters.auto_depth_stencil = 1;
+  parameters.auto_depth_stencil_format = kDepthFormat;
+  device.Reset(ParametersPtr::FromHost(&parameters));
+  const rex::u32 depth = states.GetDepthStencilSurface();
+  REQUIRE(depth != 0);
+  CHECK(states.GetHostDepthTarget() == device.GetTextureManager().GetHostTexture(depth));
+  kernel_xd3d::SurfaceDesc desc{};
+  device.GetTextureManager().GetSurfaceDesc(
+      depth, rex::memory::MappedPtr<kernel_xd3d::SurfaceDesc>::FromHost(&desc));
+  CHECK(desc.width == 2 * kWidth);
+  CHECK(desc.height == 2 * kHeight);
+
+  parameters.auto_depth_stencil = 0;
+  device.Reset(ParametersPtr::FromHost(&parameters));
+  CHECK(states.GetDepthStencilSurface() == 0);
+  // The getter above and this call, without the reference of the device.
+  CHECK(device.AddResourceReference(depth) == 2);
+}
