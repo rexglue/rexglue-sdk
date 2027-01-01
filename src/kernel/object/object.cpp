@@ -83,17 +83,10 @@ WaitTarget TargetOf(TitleRuntime& runtime, const ObjectPin& object) {
   return target;
 }
 
+/** Waits again after each user callback until a stop request or, if alertable, a user APC. */
 template <typename Wait, typename IsCallback>
-auto WaitGuest(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
-               IsCallback is_callback) {
-  using Result = decltype(wait(timeout));
-  if (alertable && KernelThread::GetCallingThread()->HasPendingAPCs()) {
-    if constexpr (std::is_same_v<Result, rex::platform::WaitResult>) {
-      return rex::platform::WaitResult::kUserCallback;
-    } else {
-      return Result{rex::platform::WaitResult::kUserCallback, 0};
-    }
-  }
+auto WaitAcrossWakes(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
+                     IsCallback is_callback) {
   using clock = std::chrono::steady_clock;
   const bool infinite = timeout == std::chrono::milliseconds::max();
   const auto deadline = infinite ? clock::time_point::max() : clock::now() + timeout;
@@ -111,6 +104,35 @@ auto WaitGuest(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
                          std::chrono::milliseconds(0));
     }
   }
+}
+
+template <typename Wait, typename IsCallback>
+auto WaitGuest(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
+               IsCallback is_callback) {
+  using Result = decltype(wait(timeout));
+  if (alertable && KernelThread::GetCallingThread()->HasPendingAPCs()) {
+    if constexpr (std::is_same_v<Result, rex::platform::WaitResult>) {
+      return rex::platform::WaitResult::kUserCallback;
+    } else {
+      return Result{rex::platform::WaitResult::kUserCallback, 0};
+    }
+  }
+  return WaitAcrossWakes(alertable, timeout, wait, is_callback);
+}
+
+/**
+ * Removes one hold of the calling thread, before the caller releases the host mutant. False when
+ * the calling thread is not the owner.
+ */
+bool ReleaseHold(MutantObject& mutant) {
+  std::lock_guard lock(mutant.state_mutex);
+  if (mutant.owner_thread_id.load() != KernelThread::GetCallingThread()->GetThreadID()) {
+    return false;
+  }
+  if (mutant.hold_count.fetch_sub(1) == 1) {
+    mutant.owner_thread_id = 0;
+  }
+  return true;
 }
 
 bool IsCallback(rex::platform::WaitResult result) {
@@ -276,18 +298,34 @@ X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
   }
   KernelThread::ThrowIfStopRequested();
   KernelThread::WriteKernelTime();
+  if (signal.mutant && !ReleaseHold(*signal.mutant)) {
+    return X_STATUS_MUTANT_NOT_OWNED;
+  }
+  // A pending user APC ends the wait part only, after the signal.
+  KernelThread* thread = KernelThread::GetCallingThread();
+  if (alertable && thread->HasPendingAPCs()) {
+    thread->GetThread()->QueueUserCallback([] {});
+  }
   bool signaled = !signal.handle;
-  auto result = WaitGuest(
+  bool signal_failed = false;
+  auto result = WaitAcrossWakes(
       alertable, TimeoutOf(opt_timeout),
       [&](std::chrono::milliseconds left) {
         if (signaled) {
           return rex::platform::Wait(wait.handle, true, left);
         }
         signaled = true;
-        return rex::platform::SignalAndWait(signal.handle, wait.handle, true, left);
+        const auto first = rex::platform::SignalAndWait(signal.handle, wait.handle, true, left);
+        signal_failed = first == rex::platform::WaitResult::kFailed;
+        return first;
       },
       IsCallback);
   KernelThread::ThrowIfStopRequested();
+  if (signal_failed) {
+    return std::holds_alternative<SemaphoreObject>(signal_object.GetData())
+               ? X_STATUS_SEMAPHORE_LIMIT_EXCEEDED
+               : X_STATUS_UNSUCCESSFUL;
+  }
   const X_STATUS status = MapResult(result);
   if ((status == X_STATUS_SUCCESS || status == X_STATUS_ABANDONED_WAIT_0) && wait.mutant &&
       wait.mutant->OnAcquired(wait.handle)) {
