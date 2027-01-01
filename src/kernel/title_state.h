@@ -26,6 +26,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <rex/ppc/image.h>
@@ -239,6 +240,18 @@ class TitleState : public ITitleExit,
 
   /** Returns the STFS devices the title created over cache partitions. */
   STFSDeviceRegistry& GetSTFSDevices() { return stfs_devices_; }
+
+  /** Adds the address of a device that IoCreateDevice allocated. */
+  void AddIODevice(u32 device) {
+    std::lock_guard lock(io_devices_mutex_);
+    io_devices_.insert(device);
+  }
+
+  /** Removes a device address. False when AddIODevice did not add it. */
+  bool RemoveIODevice(u32 device) {
+    std::lock_guard lock(io_devices_mutex_);
+    return io_devices_.erase(device) != 0;
+  }
 
   /** Returns the runtime that is loaded in the process, null when none is loaded. */
   [[nodiscard]] static TitleRuntime* GetActive();
@@ -554,6 +567,8 @@ class TitleState : public ITitleExit,
   std::unique_ptr<kernel::FunctionDispatcher> function_dispatcher_;
   std::unique_ptr<filesystem::IFileSystem> file_system_;
   STFSDeviceRegistry stfs_devices_;
+  std::mutex io_devices_mutex_;
+  std::unordered_set<u32> io_devices_; /**< Guest addresses, guarded by io_devices_mutex_. */
   ISettingsRegistryControl* settings_control_ = nullptr;
   std::unique_ptr<kernel::ObjectTable> object_table_;
   std::unique_ptr<kernel::ThreadRegistry> thread_registry_;

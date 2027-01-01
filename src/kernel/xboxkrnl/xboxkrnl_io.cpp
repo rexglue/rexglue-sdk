@@ -926,18 +926,20 @@ u32 IoCreateDevice_entry([[maybe_unused]] u32 device_struct, [[maybe_unused]] u3
   auto out = kernel::GetCurrentState().GetAddressSpace()->TranslateVirtual<u8*>(out_guest);
   memset(out, 0, 0x24);
   memory::store<be_u32>(out + 0x18, out_guest2);
+  kernel::GetCurrentState().AddIODevice(out_guest);
 
   *out_struct = out_guest;
   return X_STATUS_SUCCESS;
 }
 
 /**
- * Frees a device that IoCreateDevice made, with its buffer. A device of StfsCreateDevice stays.
+ * Frees a device that IoCreateDevice made, with its buffer. Any other address stays allocated,
+ * such as a device of StfsCreateDevice.
  *
  * @param device The guest address of the device structure.
  */
 void IoDeleteDevice_entry(u32 device) {
-  if (!device || kernel::GetCurrentState().GetSTFSDevices().FindVolume(device)) {
+  if (!kernel::GetCurrentState().RemoveIODevice(device)) {
     return;
   }
   auto* memory = kernel::GetCurrentState().GetAddressSpace();
