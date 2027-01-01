@@ -793,7 +793,8 @@ u32 NtOpenSymbolicLinkObject_entry(MappedU32 handle_out,
   return X_STATUS_SUCCESS;
 }
 
-u32 NtQuerySymbolicLinkObject_entry(u32 handle, GuestPtrT<X_ANSI_STRING> target) {
+u32 NtQuerySymbolicLinkObject_entry(u32 handle, GuestPtrT<X_ANSI_STRING> target,
+                                    MappedU32 return_length_ptr) {
   auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   if (!table.Get(handle)) {
     return X_STATUS_INVALID_HANDLE;
@@ -809,7 +810,10 @@ u32 NtQuerySymbolicLinkObject_entry(u32 handle, GuestPtrT<X_ANSI_STRING> target)
     std::memcpy(target_buf, symlink->target.c_str(), length);
   }
   target->length = static_cast<u16>(length);
-  return X_STATUS_SUCCESS;
+  if (return_length_ptr) {
+    *return_length_ptr = static_cast<u32>(symlink->target.size());
+  }
+  return length < symlink->target.size() ? X_STATUS_BUFFER_TOO_SMALL : X_STATUS_SUCCESS;
 }
 
 u32 FscGetCacheElementCount_entry([[maybe_unused]] u32 r3) {

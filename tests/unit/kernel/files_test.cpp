@@ -374,7 +374,26 @@ REX_TEST_CASE("files: symbolic link and directory calls report the console statu
           rex::kernel::X_STATUS_OBJECT_NAME_NOT_FOUND);
 
     const u32 target = c.Alloc(12);
-    CHECK(c.Kernel("NtQuerySymbolicLinkObject", {0x1234, target}) == kInvalidHandle);
+    CHECK(c.Kernel("NtQuerySymbolicLinkObject", {0x1234, target, 0}) == kInvalidHandle);
+
+    const u32 scratch = c.AllocAttributes("scratch:");
+    c.Store32(scratch + 8, 0x40);
+    REQUIRE(c.Kernel("NtOpenSymbolicLinkObject", {handle_ptr, scratch}) == 0);
+    const u32 symlink = c.Load32(handle_ptr);
+    const u32 text = c.Alloc(32);
+    const u32 return_length = c.Alloc(4);
+    c.Store32(text + 8, 0xCDCDCDCD);
+    c.Store32(target, 8);
+    c.Store32(target + 4, text);
+    CHECK(c.Kernel("NtQuerySymbolicLinkObject", {symlink, target, return_length}) ==
+          rex::kernel::X_STATUS_BUFFER_TOO_SMALL);
+    CHECK(c.Load32(target) == 0x00080008);
+    CHECK(c.Load32(return_length) == 15);
+    CHECK(c.Load32(text + 8) == 0xCDCDCDCD);
+    c.Store32(target, 32);
+    CHECK(c.Kernel("NtQuerySymbolicLinkObject", {symlink, target, 0}) == 0);
+    CHECK(c.Load32(target) == 0x000F0020);
+    CHECK(c.Kernel("NtClose", {symlink}) == 0);
 
     const u32 status_block = c.Alloc(8);
     const u32 info = c.Alloc(0x100);
@@ -388,7 +407,7 @@ REX_TEST_CASE("files: symbolic link and directory calls report the console statu
       return;
     }
     const u32 file = c.Load32(handle_ptr);
-    CHECK(c.Kernel("NtQuerySymbolicLinkObject", {file, target}) ==
+    CHECK(c.Kernel("NtQuerySymbolicLinkObject", {file, target, 0}) ==
           rex::kernel::X_STATUS_OBJECT_TYPE_MISMATCH);
     CHECK(c.Kernel("NtClose", {file}) == 0);
   });
