@@ -54,8 +54,18 @@ std::string Normalize(const fs::path& path) {
 
 }  // namespace
 
-bool IsPackageRegistered(const fs::path& prefix) {
+bool IsPackageDiscoverable(const fs::path& prefix) {
   const std::string wanted = Normalize(prefix);
+#if REX_PLATFORM_MAC
+  if (wanted == Normalize("/usr/local/rexglue")) {
+    return true;
+  }
+#elif REX_PLATFORM_LINUX
+  if (wanted == Normalize("/opt/rexglue") &&
+      fs::exists("/usr/share/rexglue/cmake/rexglueConfig.cmake")) {
+    return true;
+  }
+#endif
 #if REX_PLATFORM_WIN32
   HKEY key = nullptr;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Kitware\\CMake\\Packages\\rexglue", 0, KEY_READ,

@@ -15,13 +15,11 @@
 namespace rexglue::cli {
 
 /**
- * Reads the CMake user package registry and reports whether it lists an SDK install folder.
- * Nothing is written. The registry is HKCU\Software\Kitware\CMake\Packages\rexglue on Windows
- * and ~/.cmake/packages/rexglue elsewhere.
+ * Checks the Unix installer location and the CMake user package registry.
  *
  * @param prefix The install folder of the SDK.
- * @return True when an entry names the folder.
+ * @return True when CMake can find the folder through one of these locations.
  */
-[[nodiscard]] bool IsPackageRegistered(const std::filesystem::path& prefix);
+[[nodiscard]] bool IsPackageDiscoverable(const std::filesystem::path& prefix);
 
 }  // namespace rexglue::cli
