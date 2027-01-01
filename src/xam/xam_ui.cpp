@@ -232,8 +232,9 @@ u32 ShowMessageBox(MappedWString title_ptr, MappedWString text_ptr, u32 button_c
   } else {
     ui::PromptConfig config{
         .title = title.empty() ? "Message Box" : title, .body = text_str, .buttons = buttons};
-    auto close = [result_ptr, active_button](const ui::PromptResult& prompt) -> kernel::X_RESULT {
-      *result_ptr = prompt.canceled ? static_cast<u32>(active_button) : prompt.button;
+    auto close = [result_ptr](const ui::PromptResult& prompt) -> kernel::X_RESULT {
+      constexpr u32 kMessageBoxCancelId = 0xFFFFFFFF;
+      *result_ptr = prompt.canceled ? kMessageBoxCancelId : prompt.button;
       return kernel::X_ERROR_SUCCESS;
     };
     result = XAMDispatchPrompt(std::move(config), close, overlapped.GetGuestAddress());
