@@ -9548,6 +9548,35 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits with gamma components and a level without "
+    "readable memory has its stored values",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const auto count_pixels = [&](bool readable) {
+    const TitleTexture texture = CreateGammaByteTexture(device, 191);
+    const rex::u32 mips = AllocateTitleTexels(device, 191);
+    if (!readable) {
+      const rex::Result<void> freed = device.GetMemory().Free(mips);
+      REQUIRE(freed);
+    }
+    ChangeHeader(texture, [mips](rex::xenos::TextureFetch& fetch) {
+      fetch.mip_filter = rex::xenos::TextureFilter::kPoint;
+      fetch.mip_max_level = 1;
+      fetch.mip_address = mips >> 12;
+    });
+    return CountTexturePixels(device, texture);
+  };
+
+  CHECK(count_pixels(true) == 0);
+  CHECK(count_pixels(false) == kTargetPixels);
+}
+
+REX_TEST_CASE(
     "an XD3D texture of one component of 8 bits that the renderer writes has its values until the "
     "next unlock",
     "[gpu]") {

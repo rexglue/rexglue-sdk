@@ -2154,12 +2154,14 @@ u32 TextureManager::Impl::GetTextureSlot(HostTexture& texture, TextureDimension 
     }
     if (gamma_format && linear_slot == 0 && !used->linear_copy_refused &&
         !used->content_undefined) {
-      REXGPU_WARN_FIRST(
-          2,
-          "The texture 0x{:08X} of format {:08X} has the gamma sign mode and {}, and "
-          "a fast texture fetch reads it without the gamma curve",
-          used->title_address, *gamma_format,
-          outdated ? "the renderer wrote to it after its linear copy" : "no linear copy");
+      const char* const reason = !outdated ? "no linear copy"
+                                 : used->linear_copy_serial == kNoWriteSerial
+                                     ? "a linear copy without all of its texels"
+                                     : "a write of the renderer after its linear copy";
+      REXGPU_WARN_FIRST(2,
+                        "The texture 0x{:08X} of format {:08X} has the gamma sign mode and {}, and "
+                        "a fast texture fetch reads it without the gamma curve",
+                        used->title_address, *gamma_format, reason);
     }
     return linear && linear_slot != 0 && !used->linear_content ? linear_slot : slot;
   }
