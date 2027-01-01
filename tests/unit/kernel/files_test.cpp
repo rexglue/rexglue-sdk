@@ -2750,6 +2750,68 @@ REX_TEST_CASE("files: the position follows a transfer at a given offset", "[kern
   });
 }
 
+REX_TEST_CASE("files: a byte offset of -2 is the position and -1 on a write is the end",
+              "[kernel][files]") {
+  KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "o.bin", 8); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kInvalid = rex::kernel::X_STATUS_INVALID_PARAMETER;
+    const u32 block = c.Alloc(8);
+    const u32 buffer = c.Alloc(8);
+    const u32 segments = c.Alloc(4);
+    c.Store32(segments, buffer);
+    const auto transfer = [&](const char* name, u32 handle, i64 offset) {
+      return c.Kernel(name, {handle, 0, 0, 0, block,
+                             std::string_view(name).ends_with("Scatter") ? segments : buffer, 2,
+                             c.AllocQuad(offset)});
+    };
+    const u32 info = c.Alloc(0x38);
+    const auto size = [&](u32 handle) {
+      CHECK(c.Kernel("NtQueryInformationFile",
+                     {handle, block, info, 0x38, rex::kernel::XFileNetworkOpenInformation}) == 0);
+      return c.Load32(info + 0x2C);
+    };
+
+    const u32 handle = CreateFileHandle(c, "scratch:\\o.bin", kReadWriteAccess, 7, 1, 0x20);
+    CHECK(transfer("NtReadFile", handle, -2) == 0);
+    CHECK(transfer("NtReadFileScatter", handle, -2) == 0);
+    CHECK(c.XAM("SetFilePointer", {handle, 0, 0, 1}) == 4);
+
+    c.Store32(buffer, 0x61626364);
+    CHECK(transfer("NtWriteFile", handle, -1) == 0);
+    CHECK(size(handle) == 10);
+    CHECK(c.XAM("SetFilePointer", {handle, 0, 0, 1}) == 10);
+
+    CHECK(transfer("NtReadFile", handle, -1) == kInvalid);
+    CHECK(transfer("NtReadFileScatter", handle, -1) == kInvalid);
+    CHECK(transfer("NtReadFile", handle, -3) == kInvalid);
+    CHECK(transfer("NtWriteFile", handle, -3) == kInvalid);
+    CHECK(c.XAM("SetFilePointer", {handle, 0, 0, 1}) == 10);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+
+    const u32 async = CreateFileHandle(c, "scratch:\\o.bin", kReadWriteAccess, 7, 1, 0);
+    CHECK(transfer("NtReadFile", async, -2) == kInvalid);
+    CHECK(transfer("NtWriteFile", async, -2) == kInvalid);
+    CHECK(transfer("NtReadFileScatter", async, -2) == kInvalid);
+    CHECK(transfer("NtWriteFile", async, -1) == 0);
+    CHECK(size(async) == 12);
+
+    const u32 overlapped = c.Alloc(20);
+    const u32 count = c.Alloc(4);
+    c.Store32(overlapped + 12, 0xFFFFFFFF);
+    c.Store32(overlapped + 16, 0);
+    c.Store32(overlapped + 8, 0xFFFFFFFF);
+    CHECK(c.XAM("WriteFile", {async, buffer, 2, count, overlapped}) == 1);
+    CHECK(size(async) == 14);
+    CHECK(c.XAM("ReadFile", {async, buffer, 2, count, overlapped}) == 0);
+    CHECK(c.Load32(overlapped) == kInvalid);
+    c.Store32(overlapped + 8, 0xFFFFFFFE);
+    CHECK(c.XAM("ReadFile", {async, buffer, 2, count, overlapped}) == 0);
+    CHECK(c.Load32(overlapped) == kInvalid);
+    CHECK(c.Kernel("NtClose", {async}) == 0);
+  });
+}
+
 REX_TEST_CASE("files: a transfer refuses a buffer that wraps or leaves the heaps",
               "[kernel][files]") {
   KernelFixture fixture([](const std::filesystem::path& root) { WriteScratch(root, "w.bin", 4); });

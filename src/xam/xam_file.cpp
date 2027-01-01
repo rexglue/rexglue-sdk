@@ -52,6 +52,8 @@ constexpr u32 kFileEnd = 2;
 
 constexpr u32 kErrorNegativeSeek = 131;
 
+constexpr u64 kCurrentPositionOffset = ~u64{1};
+
 /** Stores a time as a guest FILETIME, which is the high word then the low word. */
 static void StoreFileTime(rex::BE<u32>* out, u64 time) {
   out[0] = static_cast<u32>(time >> 32);
@@ -137,7 +139,7 @@ static u32 ReadOrWriteFile(u32 hFile, MappedVoid lpBuffer, u32 length, MappedU32
   }
 
   auto* overlapped = lpOverlapped ? lpOverlapped.AsArray<u32>() : nullptr;
-  u64 offset = static_cast<u64>(-1);
+  u64 offset = kCurrentPositionOffset;
   u32 event_handle = 0;
   if (overlapped) {
     offset =
@@ -145,7 +147,7 @@ static u32 ReadOrWriteFile(u32 hFile, MappedVoid lpBuffer, u32 length, MappedU32
     event_handle = overlapped[4];
   }
 
-  auto file = CurrentTitle().objects.Get<rex::kernel::IOpenedFile>(hFile);
+  auto file = CurrentTitle().objects.Get<rex::kernel::FileObject>(hFile);
   auto event = CurrentTitle().objects.Get<rex::kernel::EventObject>(event_handle);
   u32 transferred = 0;
   X_STATUS status = kernel::X_STATUS_INVALID_HANDLE;
@@ -153,8 +155,12 @@ static u32 ReadOrWriteFile(u32 hFile, MappedVoid lpBuffer, u32 length, MappedU32
     if (event) {
       event->Reset();
     }
-    status = write ? file->Write(lpBuffer.GetGuestAddress(), length, offset, &transferred, 0)
-                   : file->Read(lpBuffer.GetGuestAddress(), length, offset, &transferred, 0);
+    if (overlapped && offset == kCurrentPositionOffset && !file->is_synchronous) {
+      status = kernel::X_STATUS_INVALID_PARAMETER;
+    } else {
+      status = write ? file->Write(lpBuffer.GetGuestAddress(), length, offset, &transferred, 0)
+                     : file->Read(lpBuffer.GetGuestAddress(), length, offset, &transferred, 0);
+    }
   }
 
   if (transferred_ptr) {

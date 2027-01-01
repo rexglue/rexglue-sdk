@@ -31,6 +31,13 @@ namespace rex::kernel {
 
 namespace {
 
+constexpr u64 kCurrentPositionOffset = ~u64{1};
+constexpr u64 kEndOfFileOffset = ~u64{0};
+
+bool IsReadOffset(u64 byte_offset) {
+  return byte_offset == kCurrentPositionOffset || static_cast<i64>(byte_offset) >= 0;
+}
+
 void NotifyIOCompletionPorts(TitleRuntime& runtime, FileObject& file, IOCompletionPacket& packet) {
   std::vector<std::pair<u32, X_HANDLE>> ports;
   {
@@ -67,8 +74,14 @@ BaseHeap* LookupBufferHeap(GuestAddressSpace& memory, u32 address, u32 length) {
 X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
                                   u64 byte_offset, u32* out_bytes_read, u32 apc_context,
                                   bool notify_completion) {
+  if (!IsReadOffset(byte_offset)) {
+    if (out_bytes_read) {
+      *out_bytes_read = 0;
+    }
+    return X_STATUS_INVALID_PARAMETER;
+  }
   auto* memory = StateOf(runtime).GetAddressSpace();
-  const bool at_position = byte_offset == static_cast<u64>(-1);
+  const bool at_position = byte_offset == kCurrentPositionOffset;
   if (at_position) {
     byte_offset = position_;
   }
@@ -205,6 +218,12 @@ X_STATUS FileObject::Read(TitleRuntime& runtime, u32 buffer_address, u32 buffer_
 X_STATUS FileObject::ReadScatter(TitleRuntime& runtime, u32 segments_address, u32 length,
                                  u64 byte_offset, u32* out_bytes_read, u32 apc_context) {
   std::lock_guard<std::mutex> lock(file_lock);
+  if (!IsReadOffset(byte_offset)) {
+    if (out_bytes_read) {
+      *out_bytes_read = 0;
+    }
+    return X_STATUS_INVALID_PARAMETER;
+  }
   X_STATUS result = X_STATUS_SUCCESS;
 
   be_u32* segments = reinterpret_cast<be_u32*>(
@@ -223,10 +242,10 @@ X_STATUS FileObject::ReadScatter(TitleRuntime& runtime, u32 segments_address, u3
     }
 
     u32 bytes_read = 0;
-    result = ReadInternal(
-        runtime, read_buffer, read_length,
-        byte_offset != ~u64{0} && byte_offset != ~u64{1} ? byte_offset + read_total : byte_offset,
-        &bytes_read, apc_context, false);
+    result =
+        ReadInternal(runtime, read_buffer, read_length,
+                     byte_offset == kCurrentPositionOffset ? byte_offset : byte_offset + read_total,
+                     &bytes_read, apc_context, false);
 
     if (result == X_STATUS_END_OF_FILE && read_total != 0) {
       result = X_STATUS_SUCCESS;
@@ -259,9 +278,17 @@ X_STATUS FileObject::ReadScatter(TitleRuntime& runtime, u32 segments_address, u3
 X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
                            u64 byte_offset, u32* out_bytes_written, u32 apc_context) {
   std::lock_guard<std::mutex> lock(file_lock);
-  const bool at_position = byte_offset == static_cast<u64>(-1);
+  const bool at_position = byte_offset == kCurrentPositionOffset;
   if (at_position) {
     byte_offset = position_;
+  } else if (byte_offset == kEndOfFileOffset) {
+    file->Refresh();
+    byte_offset = file->GetInfo().size;
+  } else if (static_cast<i64>(byte_offset) < 0) {
+    if (out_bytes_written) {
+      *out_bytes_written = 0;
+    }
+    return X_STATUS_INVALID_PARAMETER;
   }
 
   size_t bytes_written = 0;
