@@ -161,6 +161,13 @@ u32 GetSettingDataSize(u32 setting_id) {
   return type == Setting::Type::kUnicode || type == Setting::Type::kBinary ? key.size : 0;
 }
 
+bool IsValidSettingId(u32 setting_id) {
+  rex::xam::UserProfile::Setting::Key key;
+  key.value = setting_id;
+  return key.id < 0x58 || setting_id == 0x63E83FFF || setting_id == 0x63E83FFE ||
+         setting_id == 0x63E83FFD;
+}
+
 }  // namespace
 
 u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, u32 xuid_count,
@@ -179,13 +186,19 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
     return kernel::X_ERROR_INVALID_PARAMETER;
   }
 
-  if (!buffer_size_ptr) {
+  if (!buffer_size_ptr || !setting_ids) {
     return kernel::X_ERROR_INVALID_PARAMETER;
   }
 
   auto buffer_size = static_cast<u32>(*buffer_size_ptr);
   if (buffer_size && !buffer) {
     return kernel::X_ERROR_INVALID_PARAMETER;
+  }
+
+  for (u32 i = 0; i < setting_count; ++i) {
+    if (!IsValidSettingId(setting_ids[i])) {
+      return kernel::X_ERROR_INVALID_PARAMETER;
+    }
   }
 
   u32 required_header_size = 0;
@@ -278,13 +291,6 @@ u32 XamUserReadProfileSettingsEx_entry(u32 title_id, u32 user_index, u32 xuid_co
 }
 
 namespace {
-
-bool IsValidSettingId(u32 setting_id) {
-  rex::xam::UserProfile::Setting::Key key;
-  key.value = setting_id;
-  return key.id < 0x58 || setting_id == 0x63E83FFF || setting_id == 0x63E83FFE ||
-         setting_id == 0x63E83FFD;
-}
 
 std::unique_ptr<rex::xam::UserProfile::Setting> CreateSetting(
     u32 setting_id, const rex::xam::X_USER_PROFILE_SETTING_DATA& data) {

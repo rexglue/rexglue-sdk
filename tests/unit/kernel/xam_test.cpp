@@ -104,19 +104,17 @@ REX_TEST_CASE("XAM: a profile read writes 1 entry per XUID and setting", "[kerne
   });
 }
 
-REX_TEST_CASE("XAM: an unknown profile setting reads as no value", "[kernel][xam]") {
+REX_TEST_CASE("XAM: a profile read refuses an unknown setting ID", "[kernel][xam]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 setting_ids = c.Alloc(8);
     c.Store32(setting_ids, kKnownSetting);
     c.Store32(setting_ids + 4, kUnknownSetting);
-    const u32 buffer = c.Alloc(0x200);
-    REQUIRE(ReadProfile(c, 0, 0, 0, 2, setting_ids, buffer) == 0);
-    CHECK(c.Load32(buffer) == 2);
-    const u32 second = buffer + kHeaderSize + kEntrySize;
-    CHECK(c.Load32(buffer + kHeaderSize) != 0);
-    CHECK(c.Load32(second) == 0);
-    CHECK(c.Load32(second + 16) == kUnknownSetting);
+    const u32 size_ptr = c.Alloc(4);
+    c.Store32(size_ptr, 0);
+    CHECK(c.XAM("XamUserReadProfileSettings", {0, 0, 0, 0, 2, setting_ids, size_ptr, 0, 0}) ==
+          rex::kernel::X_ERROR_INVALID_PARAMETER);
+    CHECK(c.Load32(size_ptr) == 0);
   });
 }
 
