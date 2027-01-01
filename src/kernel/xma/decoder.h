@@ -68,6 +68,13 @@ class XMADecoder {
   bool BlockOnContext(u32 context_ptr, bool poll);
 
   /**
+   * Disables a context without waiting for its current packet.
+   *
+   * @return True when the context is idle or the pointer is not a context.
+   */
+  bool DisableContextWithoutWait(u32 context_ptr);
+
+  /**
    * Sets the bit of a context in an indexed register such as the Kick or Lock registers.
    *
    * @param base_register The first register of the indexed set.

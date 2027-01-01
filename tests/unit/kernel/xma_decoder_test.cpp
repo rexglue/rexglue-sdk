@@ -24,7 +24,10 @@
 #include "kernel/xma/context.h"
 #include "kernel/xma/decoder.h"
 #include <rex/logging/logger.h>
+#include <rex/memory/virtual_memory.h>
+#include <rex/platform/exception_handler.h>
 #include <rex/ppc/mmio.h>
+#include <rex/kernel/heap.h>
 #include <rex/kernel/title_runtime.h>
 
 #include "../kernel/kernel_fixture.h"
@@ -746,6 +749,8 @@ REX_TEST_CASE("XMABlockWhileInUse returns for a context that is disabled, reset 
     REQUIRE(c.Kernel("XMAInitializeContext", {context, init}) == 0);
 
     c.Kernel("XMADisableContext", {context, 1});
+    c.Kernel("XMASetInputBuffer0Valid", {context});
+    c.Store32(context + offsetof(rex::kernel::XMA_CONTEXT_DATA, work_buffer_ptr), 1);
     c.Kernel("XMABlockWhileInUse", {context});
     c.Kernel("XMAEnableContext", {context});
     c.Kernel("XMABlockWhileInUse", {context});
@@ -754,5 +759,82 @@ REX_TEST_CASE("XMABlockWhileInUse returns for a context that is disabled, reset 
     c.Kernel("XMAReleaseContext", {context});
     c.Kernel("XMABlockWhileInUse", {context});
     SUCCEED();
+  });
+}
+
+namespace {
+
+struct DecodeHold {
+  rex::u8* page = nullptr;
+  std::shared_future<void> released;
+  std::promise<void> reached{};
+};
+
+bool HoldDecode(rex::platform::Exception* ex, void* data) {
+  auto* hold = static_cast<DecodeHold*>(data);
+  const auto fault = static_cast<uintptr_t>(ex->GetFaultAddress());
+  const auto page = reinterpret_cast<uintptr_t>(hold->page);
+  if (fault < page || fault >= page + rex::kernel::kPageSize64KiB) {
+    return false;
+  }
+  hold->reached.set_value();
+  hold->released.wait_for(std::chrono::seconds(10));
+  return rex::memory::Protect(hold->page, rex::kernel::kPageSize64KiB,
+                              rex::memory::PageAccess::kReadWrite, nullptr);
+}
+
+}  // namespace
+
+REX_TEST_CASE("XMADisableContext without wait returns E_FALSE while the context decodes",
+              "[kernel][xma]") {
+  rex::test::KernelFixture fixture;
+  auto& state = StateOf(fixture.GetRuntime());
+  REQUIRE(state.AttachSystems(nullptr, nullptr, nullptr, nullptr, nullptr, rex::VideoMode{}));
+  auto* memory = state.GetAddressSpace();
+  rex::u32 input = 0;
+  REQUIRE(memory->LookupHeapByType(true, rex::kernel::kPageSize64KiB)
+              ->Alloc(rex::kernel::kPageSize64KiB, rex::kernel::kPageSize64KiB,
+                      rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit,
+                      rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite, false,
+                      &input));
+  WriteSilentFrames(memory->TranslateVirtual<rex::u8*>(input), 3);
+  std::promise<void> release;
+  DecodeHold hold{memory->TranslatePhysical(memory->GetPhysicalAddress(input)),
+                  release.get_future().share()};
+  std::future<void> reached = hold.reached.get_future();
+
+  fixture.RunOnGuestThread([&](rex::test::Caller& c) {
+    const rex::u32 ctx_out = c.Alloc(4);
+    REQUIRE(c.Kernel("XMACreateContext", {ctx_out}) == rex::kernel::X_STATUS_SUCCESS);
+    const rex::u32 context = c.Load32(ctx_out);
+    const rex::u32 init = c.Alloc(56);
+    for (rex::u32 offset = 0; offset < 56; offset += 4) {
+      c.Store32(init + offset, 0);
+    }
+    c.Store32(init + 0, input);
+    c.Store32(init + 4, 1);
+    c.Store32(init + 16, rex::kernel::XMAContext::kBitsPerPacketHeader);
+    c.Store32(init + 20, AllocPhysicalZero(memory, 2048));
+    c.Store32(init + 24, 8);
+    c.Store32(init + 32, 1);
+    c.Store32(init + 36, 1);
+    c.Store32(init + 40, 3);
+    REQUIRE(c.Kernel("XMAInitializeContext", {context, init}) == 0);
+    c.Kernel("XMASetInputBuffer0Valid", {context});
+    c.Kernel("XMASetOutputBufferValid", {context});
+
+    REQUIRE(rex::memory::Protect(hold.page, rex::kernel::kPageSize64KiB,
+                                 rex::memory::PageAccess::kNoAccess, nullptr));
+    rex::platform::ExceptionHandler::Install(HoldDecode, &hold);
+    const rex::u32 decoding =
+        c.Spawn([context](rex::test::Caller& d) { d.Kernel("XMAEnableContext", {context}); });
+    CHECK(reached.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    CHECK(c.Kernel("XMADisableContext", {context, 0}) ==
+          static_cast<rex::u32>(rex::kernel::X_E_FALSE));
+    release.set_value();
+    rex::test::Join(c, decoding);
+    rex::platform::ExceptionHandler::Uninstall(HoldDecode, &hold);
+    CHECK(c.Kernel("XMADisableContext", {context, 0}) == 0);
+    c.Kernel("XMAReleaseContext", {context});
   });
 }

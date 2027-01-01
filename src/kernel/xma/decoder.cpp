@@ -195,6 +195,17 @@ bool XMADecoder::BlockOnContext(u32 context_ptr, bool poll) {
   return context.WaitIdle(poll);
 }
 
+bool XMADecoder::DisableContextWithoutWait(u32 context_ptr) {
+  auto context_id = GetContextID(context_ptr);
+  if (context_id < 0) {
+    return true;
+  }
+
+  XMAContext& context = contexts_[context_id];
+  context.SetEnabled(false);
+  return context.WaitIdle(true);
+}
+
 bool XMADecoder::SignalContext(u32 base_register, u32 context_physical_address) {
   const u32 array_base = GetContextArrayAddress();
   if (context_physical_address < array_base) {

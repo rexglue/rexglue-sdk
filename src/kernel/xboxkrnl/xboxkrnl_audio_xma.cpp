@@ -278,10 +278,12 @@ u32 XMAEnableContext_entry(MappedVoid context_ptr) {
 
 u32 XMADisableContext_entry(MappedVoid context_ptr, u32 wait) {
   X_HRESULT result = X_E_SUCCESS;
-  StoreXMAContextIndexedRegister(kernel::GetCurrentRuntime(), 0x1A40,
-                                 context_ptr.GetGuestAddress());
-  auto* xma_decoder = GetXMADecoder(kernel::GetCurrentRuntime());
-  if (xma_decoder && !xma_decoder->BlockOnContext(context_ptr.GetGuestAddress(), !wait)) {
+  if (wait) {
+    StoreXMAContextIndexedRegister(kernel::GetCurrentRuntime(), 0x1A40,
+                                   context_ptr.GetGuestAddress());
+  } else if (auto* xma_decoder = GetXMADecoder(kernel::GetCurrentRuntime());
+             xma_decoder &&
+             !xma_decoder->DisableContextWithoutWait(context_ptr.GetGuestAddress())) {
     result = X_E_FALSE;
   }
   return result;

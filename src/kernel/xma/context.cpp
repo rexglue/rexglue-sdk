@@ -89,6 +89,9 @@ bool XMAContext::Work() {
   }
 
   std::lock_guard<std::mutex> lock(lock_);
+  if (!IsAllocated() || !IsEnabled()) {
+    return false;
+  }
   SetEnabled(false);
 
   auto context_ptr = GetAddressSpace()->TranslateVirtual(GetGuestPtr());
