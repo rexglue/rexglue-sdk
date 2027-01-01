@@ -36,6 +36,12 @@
 #include "kernel/title_image.h"
 #include "kernel/title_state.h"
 
+REX_EXTERN(rexshim_Direct3D_CreateDevice);
+REX_EXTERN(rexshim_D3D__InitializeHardwareDevice);
+REX_EXTERN(rexshim_D3D__UninitializeDevice);
+REX_EXTERN(rexshim_D3D__XenonGpu_Initialize);
+REX_EXTERN(rexshim_D3DDevice_Clear);
+REX_EXTERN(rexshim_D3DDevice_SetVertexShader);
 REX_EXTERN(rexshim_D3DDevice_Swap);
 REX_EXTERN(rexshim_D3DDevice_AddRef);
 REX_EXTERN(rexshim_D3DDevice_Release);
@@ -147,6 +153,50 @@ const rex::ppc::PPCOriginalFunction kOriginals[] = {
     {nullptr, nullptr},
 };
 
+constexpr u32 kDisplayType = 1;
+constexpr u32 kRecordingType = 2;
+
+// The addresses of the two devices, set by DeviceTitle.
+u32 g_display_device = 0;
+u32 g_recording_device = 0;
+u32 g_gpu_setup_device = 0;
+
+REX_FUNC(OriginalInitializeGPU) {
+  g_gpu_setup_device = ctx.r3.u32;
+}
+
+REX_FUNC(OriginalReturnOne) {
+  ctx.r3.u64 = 1;
+}
+
+REX_FUNC(OriginalCreateDevice) {
+  const u32 result = ctx.r8.u32;
+  const bool recording = ctx.r4.u32 == kRecordingType;
+  const u32 address = recording ? g_recording_device : g_display_device;
+  ctx.r3.u64 = address;
+  ctx.r4.u64 = 0;
+  if (recording) {
+    rexshim_D3D__XenonGpu_Initialize(ctx, base);
+  } else {
+    rexshim_D3D__InitializeHardwareDevice(ctx, base);
+  }
+  *rex::memory::GuestToHostPointer<rex::be_u32*>(base, result) = address;
+  ctx.r3.u64 = 0;
+}
+
+const rex::ppc::PPCOriginalFunction kDeviceOriginals[] = {
+    {"Direct3D_CreateDevice", OriginalCreateDevice},
+    {"D3D__InitializeHardwareDevice", OriginalReturnOne},
+    {"D3D__InitializePresentationParameters", OriginalReturnOne},
+    {"D3D__InitializeApiState", OriginalReturnOne},
+    {"D3D__UninitializeDevice", OriginalRecord},
+    {"D3D__XenonGpu_Initialize", OriginalInitializeGPU},
+    {"D3DDevice_Clear", OriginalRecord},
+    {"D3DDevice_SetVertexShader", OriginalRecord},
+    {"D3DDevice_Swap", OriginalSwap},
+    {nullptr, nullptr},
+};
+
 const rex::ppc::PPCOriginalFunction kUnknownOriginals[] = {
     {"D3DDevice_Unknown", OriginalReturnZero},
     {nullptr, nullptr},
@@ -237,6 +287,68 @@ class QueuingDevice final : public xd3d::DeviceBase {
   }
 
   QueuingPresentManager* present = nullptr;
+};
+
+class RinglessDevice final : public xd3d::DeviceBase {
+ public:
+  rex::i32 InitializeHardwareDevice(
+      rex::memory::MappedPtr<const xd3d::PresentParameters> parameters) override {
+    return InitializeWithoutRing(parameters) ? 1 : 0;
+  }
+};
+
+// A loaded title with a thread state and the memory of a display and a recording device.
+class DeviceTitle {
+ public:
+  explicit DeviceTitle(xd3d::DeviceBase& device) : image_(MakeDeviceImage()), title_(&image_) {
+    const std::array<xd3d::DeviceBase*, 1> devices{&device};
+    Attach(title_, devices);
+    const auto memory = StateOf(title_.runtime)
+                            .GetGuestMemory()
+                            .Allocate(0x10000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+    REQUIRE(memory);
+    g_display_device = *memory;
+    g_recording_device = *memory + 0x1000;
+    result_ = *memory + 0x2000;
+    state_.emplace(0, *memory + 0xF000, 0, StateOf(title_.runtime).GetAddressSpace(),
+                   &title_.runtime);
+    previous_ = rex::kernel::ThreadState::Get();
+    rex::kernel::ThreadState::Bind(&*state_);
+  }
+
+  ~DeviceTitle() { rex::kernel::ThreadState::Bind(previous_); }
+
+  void Create(u32 type, u32 flags) {
+    PPCContext& ctx = *rex::ppc::GetBoundContext().ctx;
+    ctx.r7.u64 = 0;
+    ctx.r8.u64 = result_;
+    Call(rexshim_Direct3D_CreateDevice, 0, type, 0, flags);
+    CHECK(ctx.r3.u32 == 0);
+  }
+
+  u32 Call(PPCFunc& shim, u32 first, u32 second = 0, u32 third = 0, u32 fourth = 0) {
+    const rex::ppc::BoundContext bound = rex::ppc::GetBoundContext();
+    bound.ctx->r3.u64 = first;
+    bound.ctx->r4.u64 = second;
+    bound.ctx->r5.u64 = third;
+    bound.ctx->r6.u64 = fourth;
+    shim(*bound.ctx, bound.base);
+    return bound.ctx->r3.u32;
+  }
+
+ private:
+  static rex::ppc::PPCImage MakeDeviceImage() {
+    rex::ppc::PPCImage image = rex::test::MakeTitleImage();
+    image.shim_originals = kDeviceOriginals;
+    image.shim_values = kValues;
+    return image;
+  }
+
+  rex::ppc::PPCImage image_;
+  rex::test::LoadedTitle title_;
+  std::optional<rex::kernel::ThreadState> state_;
+  rex::kernel::ThreadState* previous_ = nullptr;
+  u32 result_ = 0;
 };
 
 // A loaded title with a thread state, which can run a swap callback.
@@ -488,6 +600,55 @@ REX_TEST_CASE("An XD3D shim calls the replaced manager and the base manager call
   CHECK(ctx.r3.u32 == 8);
   CHECK(device.GetDeviceAddress() == kDeviceAddress);
   CHECK(device.GetPresentManager().GetSwapCount() == 1);
+}
+
+REX_TEST_CASE("The managers of an XD3D device get no call on a recording device",
+              "[kernel][shim]") {
+  CountingDevice device;
+  DeviceTitle title(device);
+
+  title.Create(kDisplayType, 0x4);
+  CHECK(device.GetDeviceAddress() == g_display_device);
+  title.Create(kRecordingType, 0);
+  CHECK(g_gpu_setup_device == g_recording_device);
+  CHECK(device.GetDeviceAddress() == g_display_device);
+  CHECK(device.GetPresentManager().HasAsynchronousSwaps());
+
+  title.Call(rexshim_D3DDevice_Swap, g_recording_device);
+  CHECK(g_swap_device == g_recording_device);
+  CHECK(device.present->calls == 0);
+  title.Call(rexshim_D3DDevice_Swap, g_display_device);
+  CHECK(g_swap_device == g_display_device);
+  CHECK(device.present->calls == 1);
+  g_forwarded = {};
+  title.Call(rexshim_D3DDevice_Clear, g_recording_device);
+  CHECK(g_forwarded.arguments[0] == g_recording_device);
+
+  title.Call(rexshim_D3D__UninitializeDevice, g_recording_device);
+  CHECK(g_forwarded.arguments[0] == g_recording_device);
+  CHECK(device.GetDeviceAddress() == g_display_device);
+  title.Call(rexshim_D3D__UninitializeDevice, g_display_device);
+  CHECK(device.GetDeviceAddress() == 0);
+}
+
+REX_TEST_CASE("An XD3D device without a ring runs no draw of a recording device",
+              "[kernel][shim]") {
+  constexpr u32 kShader = 0x1234;
+  RinglessDevice device;
+  DeviceTitle title(device);
+  title.Create(kDisplayType, 0);
+  REQUIRE(device.GetDeviceAddress() == g_display_device);
+  title.Create(kRecordingType, 0);
+
+  g_forwarded = {};
+  CHECK(title.Call(rexshim_D3DDevice_Clear, g_recording_device) == 0);
+  title.Call(rexshim_D3DDevice_SetVertexShader, g_recording_device, kShader);
+  CHECK(g_forwarded.arguments[0] == 0);
+
+  title.Call(rexshim_D3DDevice_SetVertexShader, g_recording_device, 0);
+  CHECK(g_forwarded.arguments[0] == g_recording_device);
+  title.Call(rexshim_D3DDevice_Clear, g_display_device);
+  CHECK(g_forwarded.arguments[0] == g_display_device);
 }
 
 REX_TEST_CASE("The XD3D base managers pass the arguments of the shims to the originals",

@@ -160,6 +160,7 @@ The renderer does not support these features:
 - Reading a render target on the CPU
 - Drawing to a mip level other than the first
 - Filling cube and volume textures with a function
+- Command buffers. A draw that the game records with a device of the type `D3DDEVTYPE_COMMAND_BUFFER` is not visible.
 - The display settings of `gpu.xenos`. The settings of [`gpu.xd3d`](../app/settings.md#gpu-xd3d) set the render size and the aspect ratio.
 
 The renderer reads the memory of a texture or a buffer again when the game unlocks it. If the game writes to a texture without a call to Direct3D, call `TextureManager::ReloadTexture`.
@@ -176,5 +177,6 @@ The renderer reads the memory of a texture or a buffer again when the game unloc
 | `shader ... is not in the shader cache` in the log | The game uses a shader that `shadergen` did not find or refused. See [Shaders](../shaders/index.md#troubleshooting). |
 | `more than one module provides an XD3D renderer` | Keep one module with a render device in the module list. |
 | `Direct3D function ... was called and the project lists no address for it in [shim]` in the log | Add the address of the function to `[shim]`. |
+| `... was called on a recording device` in the log | The game records draws in a command buffer, which the renderer does not support. See [Limits](#limits). |
 | `The XD3D renderer did not stop` in the log | A thread of the game did not end when the game was unloaded. Restart the program before you load another game. |
 | `The command thread of the XD3D renderer did not end` in the log | The graphics driver did not return from a call. Restart the program before you load another game. |
