@@ -92,6 +92,11 @@ REX_TEST_CASE("semaphores: create release wait and limit", "[kernel][semaphores]
           rex::kernel::X_STATUS_SEMAPHORE_LIMIT_EXCEEDED);
     CHECK(c.Load32(previous) == 0xCDCDCDCD);
     CHECK(c.Kernel("NtReleaseSemaphore", {0xF8001230, 1, previous}) == kInvalidHandle);
+    CHECK(c.Kernel("NtReleaseSemaphore", {0xF8001230, 0, previous}) ==
+          rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(c.Kernel("NtReleaseSemaphore", {handle, 0xFFFFFFFF, previous}) ==
+          rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(c.Load32(previous) == 0xCDCDCDCD);
     CHECK(c.Kernel("NtClose", {handle}) == 0);
   });
 }
