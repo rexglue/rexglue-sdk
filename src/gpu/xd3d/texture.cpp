@@ -1572,8 +1572,17 @@ bool HasPixelsAsSamples(const HostTexture& source, const HostTexture& target) {
          source.title_height == target.title_height * rows;
 }
 
-// True when a color surface can start with the pixels of the source.
+// True when a surface can start with the pixels of the source. Depth surfaces share their pixels
+// only for a header of the title, and only between equal host textures.
 bool HasSamePixels(const HostTexture& source, const HostTexture& target) {
+  if (IsDepth(source.info.format) && IsDepth(target.info.format)) {
+    return (source.title_surface || target.title_surface) &&
+           GetTitleFormat(source.title_format) == GetTitleFormat(target.title_format) &&
+           source.title_width == target.title_width && source.title_height == target.title_height &&
+           source.title_sample_count == target.title_sample_count &&
+           source.info.width == target.info.width && source.info.height == target.info.height &&
+           source.info.sample_count == target.info.sample_count;
+  }
   return !IsDepth(source.info.format) && !IsDepth(target.info.format) &&
          ((source.title_width == target.title_width &&
            source.title_height == target.title_height) ||

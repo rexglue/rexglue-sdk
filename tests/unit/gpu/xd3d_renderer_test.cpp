@@ -7297,6 +7297,41 @@ REX_TEST_CASE("XD3D surfaces of the title at one EDRAM base pass on one image", 
   }
 }
 
+REX_TEST_CASE("XD3D depth surfaces of the title at one EDRAM base share their depth", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const auto create = [&](rex::u32 base) {
+    const rex::u32 surface = CreateTitleSurface(device, base);
+    device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::SurfaceHeader*>(surface)->format =
+        kDepthFormat;
+    return surface;
+  };
+  const rex::u32 first = create(0);
+  const rex::u32 second = create(0);
+  const rex::u32 other = create(100);
+  const auto clear = [&](rex::u32 surface, rex::f64 depth) {
+    states.SetDepthStencilSurface(surface);
+    device.GetDrawManager().Clear(0, {}, kClearDepth, 0, depth, 0, 0);
+  };
+  // The draws pass where the depth is above 0.
+  const auto count_far_pixels = [&](rex::u32 surface) {
+    states.SetDepthStencilSurface(surface);
+    return CountTargetPixels(device);
+  };
+  for (int frame = 0; frame < 2; ++frame) {
+    CAPTURE(frame);
+    clear(first, 0.0);
+    CHECK(count_far_pixels(second) == 0);
+    CHECK(count_far_pixels(other) == kTargetPixels);
+    clear(second, 1.0);
+    CHECK(count_far_pixels(first) == kTargetPixels);
+  }
+}
+
 REX_TEST_CASE("the XD3D renderer counts the references of its device", "[gpu]") {
   UninitializeCountingRenderDevice device;
   XD3DRendererFixture renderer(device);

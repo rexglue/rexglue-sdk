@@ -652,8 +652,8 @@ struct TextureManager::Impl {
   bool IsReleased(const HostTexture& surface) const;
   // The last written of the released surfaces that can become the wanted one, null for none.
   HostTexture* FindReleasedSurface(const HostTexture& wanted) const;
-  // The color surface with the picture that the target starts with, null when the target has the
-  // newest one. With a base of the title, it is a surface at the base, else a released surface.
+  // The surface with the picture that the target starts with, null when the target has the newest
+  // one. With a base of the title, it is a surface at the base, else a released surface.
   HostTexture* FindContentSource(const HostTexture& target) const;
   // Lets a render target that the title sets start with a later picture at its EDRAM base. Only
   // for surfaces with a header of the title, which it makes to share the base.
