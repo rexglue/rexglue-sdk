@@ -228,6 +228,10 @@ X_STATUS FileObject::ReadScatter(TitleRuntime& runtime, u32 segments_address, u3
         byte_offset != ~u64{0} && byte_offset != ~u64{1} ? byte_offset + read_total : byte_offset,
         &bytes_read, apc_context, false);
 
+    if (result == X_STATUS_END_OF_FILE && read_total != 0) {
+      result = X_STATUS_SUCCESS;
+      break;
+    }
     if (result != X_STATUS_SUCCESS) {
       break;
     }

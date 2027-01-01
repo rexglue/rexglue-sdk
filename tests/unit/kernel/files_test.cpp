@@ -1738,6 +1738,27 @@ REX_TEST_CASE("files: an unbuffered async read still queues its APC", "[kernel][
   });
 }
 
+REX_TEST_CASE("files: a scatter read that meets the end of the file keeps the count",
+              "[kernel][files]") {
+  KernelFixture fixture(
+      [](const std::filesystem::path& root) { WriteScratch(root, "sc.bin", 4096); });
+  MountScratch(fixture);
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle = OpenScratch(c, "scratch:\\sc.bin", 0x20);
+    const u32 block = PrefilledBlock(c);
+    const u32 segments = c.Alloc(16);
+    c.Store32(segments, c.Alloc(4096));
+    c.Store32(segments + 4, c.Alloc(4096));
+    CHECK(c.Kernel("NtReadFileScatter", {handle, 0, 0, 0, block, segments, 8192, c.AllocQuad(0)}) ==
+          0);
+    CHECK(c.Load32(block) == 0);
+    CHECK(c.Load32(block + 4) == 4096);
+    CHECK(c.Kernel("NtReadFileScatter", {handle, 0, 0, 0, block, segments, 8192,
+                                         c.AllocQuad(4096)}) == rex::kernel::X_STATUS_END_OF_FILE);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}
+
 namespace {
 
 u64 LoadGuestTime(Caller& c, u32 address) {
