@@ -21,6 +21,7 @@ The file exports use the [filesystem](../filesystem/filesystem.md) of the SDK. W
 | `X_STATUS_OBJECT_PATH_NOT_FOUND` | A folder in the path does not exist, or the path has no mount. | `kPathNotFound`, `kNoMount` |
 | `X_STATUS_OBJECT_NAME_COLLISION` | The game wants to create a new file, but the file exists. | `kExists` |
 | `X_STATUS_FILE_IS_A_DIRECTORY` | The game wants to open or replace a file, but the path is a folder. | `kIsDirectory` |
+| `X_STATUS_NOT_A_DIRECTORY` | The game wants to open a folder, but the path is a file. | `kNotDirectory` |
 | `X_STATUS_ACCESS_DENIED` | The file cannot be created or replaced, for example because the mount is read only, or the host denies access. | `kAccessDenied` |
 | `X_STATUS_SHARING_VIOLATION` | The [share access](#share-access) of an open handle or of the new handle does not allow the open, or another program on the host has locked the file. | `kSharingViolation` |
 | `0xC0000056` | The game marked the folder, or the folder that contains the file, for removal, and a handle of the folder is open. | None |
@@ -28,7 +29,7 @@ The file exports use the [filesystem](../filesystem/filesystem.md) of the SDK. W
 
 Opening an existing file for writing on a read only mount does not fail. The game receives a handle that can only read.
 
-A [file system provider](../filesystem/filesystem.md#file-system-providers) can return two more codes. The game receives `kNotDirectory` as `X_STATUS_NOT_A_DIRECTORY` and `kUnsupported` as `X_STATUS_NOT_IMPLEMENTED`.
+A [file system provider](../filesystem/filesystem.md#file-system-providers) can return one more code, `kUnsupported`. The game receives it as `X_STATUS_NOT_IMPLEMENTED`.
 
 ### Share Access
 

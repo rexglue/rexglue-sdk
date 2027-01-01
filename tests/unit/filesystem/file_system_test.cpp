@@ -345,6 +345,13 @@ REX_TEST_CASE_METHOD(Fixture, "require_file refuses a directory", "[filesystem][
   CHECK(Open("\\Device\\Test\\folder").file->GetInfo().name == "folder");
 }
 
+REX_TEST_CASE_METHOD(Fixture, "require_directory refuses a file", "[filesystem][open]") {
+  WriteHost(GetTemp() / "a.txt", "alpha");
+  MountTemp(kRoot);
+  CHECK(OpenError(*this, "\\Device\\Test\\a.txt", {.require_directory = true}) ==
+        FileSystemError::kNotDirectory);
+}
+
 REX_TEST_CASE_METHOD(Fixture, "A write on a read only mount opens for read", "[filesystem][open]") {
   WriteHost(GetTemp() / "a.txt", "alpha");
   REQUIRE(GetFileSystem().Mount({std::string(kRoot),

@@ -409,11 +409,6 @@ REX_XAM_SHIM_FN(FindFirstFileA, u32, MappedString lpFileName, MappedVoid lpFindF
     SetLastNTError(kernel::ToXStatus(opened.error()));
     return kernel::kXInvalidHandleValue;
   }
-  if (!HasFlags(opened->file->GetInfo().attributes, filesystem::FileAttributes::kDirectory)) {
-    SetLastNTError(kernel::X_STATUS_NOT_A_DIRECTORY);
-    return kernel::kXInvalidHandleValue;
-  }
-
   auto added = CurrentTitle().objects.AddFile(std::move(opened->file), true, false);
   if (!added) {
     SetLastNTError(kernel::ToXStatus(added.error()));

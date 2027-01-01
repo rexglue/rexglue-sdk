@@ -240,6 +240,11 @@ Result<OpenResult> FileSystem::OpenFrom(Node* root, std::string_view requested,
       break;
   }
 
+  if (node && !node->IsDirectory() && options.require_directory) {
+    return Err<OpenResult>(
+        BuildError(FileSystemError::kNotDirectory, std::format("'{}' is not a directory", path)));
+  }
+
   const bool wants_write =
       HasFlags(access, Access::kWriteData) || HasFlags(access, Access::kAppendData);
   if (wants_write && ((parent && parent->IsReadOnly()) || (node && node->IsReadOnly()))) {
