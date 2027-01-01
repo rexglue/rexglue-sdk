@@ -448,6 +448,7 @@ REX_TEST_CASE("files: a directory query with no match is no such file only when 
     CHECK(c.Kernel("NtQueryDirectoryFile", {long_named, event, 0, 0, status_block, info, 0x4A, 0,
                                             0}) == rex::kernel::X_STATUS_BUFFER_OVERFLOW);
     CHECK(c.Load32(status_block) == rex::kernel::X_STATUS_BUFFER_OVERFLOW);
+    CHECK(c.Load32(status_block + 4) == 0x48);
     CHECK(c.Load32(info + 0x3C) == 14);
     CHECK(c.Load32(info + 0x40) == 0x61626364);
     CHECK(c.Load32(info + 0x44) == 0x65666768);
@@ -1317,6 +1318,7 @@ REX_TEST_CASE("files: a directory query signals its event and queues its APC",
     const u32 info = c.Alloc(0x100);
     CHECK(c.Kernel("NtQueryDirectoryFile",
                    {directory, event, routine, 0, status_block, info, 0x100, 0, 0}) == 0);
+    CHECK(c.Load32(status_block + 4) == 0x45);
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {event, 1, 0, c.AllocQuad(0)}) == 0);
     CHECK(DeliverAPCs(c) == rex::kernel::X_STATUS_USER_APC);
     CHECK(g_apc_calls == 1);

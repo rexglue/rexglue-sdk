@@ -710,7 +710,10 @@ u32 NtQueryDirectoryFile_entry(u32 file_handle, u32 event_handle, u32 apc_routin
                                   restart_scan != 0);
     completed = XSUCCEEDED(result) || result == X_STATUS_BUFFER_OVERFLOW;
     if (completed) {
-      info = length;
+      constexpr u32 kNameOffset = offsetof(X_FILE_DIRECTORY_INFORMATION, file_name);
+      info = kNameOffset + (result == X_STATUS_BUFFER_OVERFLOW
+                                ? (length - kNameOffset) & ~3u
+                                : static_cast<u32>(file_info_ptr->file_name_length));
     }
   } else {
     result = X_STATUS_INVALID_HANDLE;
