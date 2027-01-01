@@ -439,6 +439,21 @@ REX_TEST_CASE("files: a directory query with no match is no such file only when 
     CHECK(query(full, 1) == 0);
     CHECK(c.Kernel("NtClose", {full}) == 0);
 
+    const auto query_mask = [&](u32 directory, const char* mask, u32 restart) {
+      const u32 name = c.Load32(c.AllocAttributes(mask) + 4);
+      return c.Kernel("NtQueryDirectoryFile",
+                      {directory, 0, 0, 0, status_block, info, 0x100, name, restart});
+    };
+    const u32 masked = open_directory("scratch:\\");
+    if (masked == 0) {
+      return;
+    }
+    CHECK(query_mask(masked, "q.bin", 0) == 0);
+    CHECK(query_mask(masked, "long", 0) == rex::kernel::X_STATUS_NO_MORE_FILES);
+    CHECK(query_mask(masked, "long", 1) == 0);
+    CHECK(c.Load32(info + 0x40) == 0x712E6269);
+    CHECK(c.Kernel("NtClose", {masked}) == 0);
+
     const u32 long_named = open_directory("scratch:\\long");
     if (long_named == 0) {
       return;

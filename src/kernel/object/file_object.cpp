@@ -186,26 +186,16 @@ X_STATUS FileObject::QueryDirectory(TitleRuntime&, X_FILE_DIRECTORY_INFORMATION*
   std::lock_guard<std::mutex> lock(file_lock);
   REX_ASSERT(out_info != nullptr);
 
-  std::optional<filesystem::FileInfo> entry;
-
-  if (!file_name.empty()) {
+  const bool started = !find;
+  if (started) {
     REX_ASSERT(rex::string::utf8_find_any_of(file_name, "\\") == std::string_view::npos);
     SetFindPattern(file_name);
-    entry = FindNext();
-    if (!entry) {
-      return X_STATUS_NO_SUCH_FILE;
-    }
-  } else {
-    const bool started = !find;
-    if (started) {
-      SetFindPattern({});
-    } else if (restart) {
-      find->Restart();
-    }
-    entry = FindNext();
-    if (!entry) {
-      return started ? X_STATUS_NO_SUCH_FILE : X_STATUS_NO_MORE_FILES;
-    }
+  } else if (restart) {
+    find->Restart();
+  }
+  const std::optional<filesystem::FileInfo> entry = FindNext();
+  if (!entry) {
+    return started ? X_STATUS_NO_SUCH_FILE : X_STATUS_NO_MORE_FILES;
   }
 
   out_info->next_entry_offset = 0;
