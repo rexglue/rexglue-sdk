@@ -176,6 +176,50 @@ REX_TEST_CASE("InspectPackage reads the header and writes nothing", "[xam][conte
   });
 }
 
+REX_TEST_CASE("A content file name that is not one folder leaves the other packages",
+              "[xam][content]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&](Caller& c) {
+    auto& manager = c.GetRuntime().GetContentManager();
+    rex::kernel::XCONTENT_AGGREGATE_DATA kept{};
+    kept.title_id = kPackageTitleId;
+    kept.content_type = rex::kernel::XContentType::kSavedGame;
+    kept.SetFileName("keep");
+    REQUIRE(manager.CreateContent("keep", 0, kept));
+    REQUIRE(manager.CloseContent("keep"));
+    REQUIRE(manager.SetContentThumbnail(0, kept, {1, 2, 3}));
+
+    for (const std::string_view name :
+         {"", ".", "..", "...", " ", "keep.", "keep ", "a/b", "a\\b", "a:b", "a<b", "a>b", "a\"b",
+          "a|b", "a?b", "a*b", "a\x01"}) {
+      INFO("name '" << name << "'");
+      rex::kernel::XCONTENT_AGGREGATE_DATA data = kept;
+      data.SetFileName(name);
+      CHECK_FALSE(manager.HasContent(0, data));
+      const auto refused = [](const auto& result) {
+        return !result &&
+               rex::kernel::ToXResult(result.error()) == rex::kernel::X_ERROR_INVALID_PARAMETER;
+      };
+      CHECK(refused(manager.CreateContent("bad", 0, data)));
+      CHECK(refused(manager.OpenContent("bad", 0, data)));
+      CHECK(refused(manager.DeleteContent(0, data)));
+      CHECK(refused(manager.GetContentThumbnail(0, data)));
+      CHECK(refused(manager.SetContentThumbnail(0, data, {4})));
+      CHECK(refused(manager.WriteContentHeaderFile(0, data)));
+      CHECK(refused(manager.ReadContentHeaderFile(name, 0, kPackageTitleId, data.content_type)));
+
+      const auto thumbnail = manager.GetContentThumbnail(0, kept);
+      REQUIRE(thumbnail);
+      CHECK(*thumbnail == std::vector<rex::u8>{1, 2, 3});
+    }
+
+    const std::string long_name = std::string(41, 'a') + ".bin";
+    const auto installed = manager.InstallContent(CopyPackage(fixture, long_name), kAnyTitle);
+    REQUIRE_FALSE(installed);
+    CHECK(installed.error().category == rex::ErrorCategory::kValidation);
+  });
+}
+
 REX_TEST_CASE("InstallContent refuses a package of another title unless told otherwise",
               "[xam][content]") {
   KernelFixture fixture;
