@@ -241,7 +241,7 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
                                   ? english->second
                                   : rex::string::PathToUTF16(package_path.filename()));
 
-  const std::filesystem::path install_path = ResolvePackagePath(0, content_data);
+  std::filesystem::path install_path = ResolvePackagePath(0, content_data);
   if (install_path.empty()) {
     return Err<kernel::XCONTENT_AGGREGATE_DATA>(
         ErrorCategory::kValidation,
@@ -254,7 +254,9 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
     {
       std::unique_lock lock(mutex_);
       install_done_.wait(lock, [&] { return !IsInstalling(install_path); });
-      if (IsContentOpen(content_data)) {
+      install_path =
+          rex::platform::ResolveEntryCase(install_path.parent_path(), content_data.GetFileName());
+      if (IsContentOpen(content_data) || IsOpening(install_path)) {
         return Err<kernel::XCONTENT_AGGREGATE_DATA>(filesystem::BuildError(
             filesystem::FileSystemError::kExists, std::format("'{}' is open", package_name)));
       }

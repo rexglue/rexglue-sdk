@@ -135,6 +135,12 @@ class ContentManager final : public rex::xam::IContentManager {
   std::unique_ptr<rex::filesystem::IXDBFTitleData> GetTitleXDBF() const;
 
  private:
+  /** One open or create in progress. */
+  struct OpeningEntry {
+    std::string root_name;
+    std::filesystem::path package_path;
+  };
+
   /** One enable flag, for all profiles when xuid is empty. */
   struct EnableEntry {
     u32 title_id = 0;
@@ -174,6 +180,10 @@ class ContentManager final : public rex::xam::IContentManager {
   bool IsInstalling(const std::filesystem::path& install_path) const;
   void WaitForInstall(const std::filesystem::path& install_path) const;
   void WaitForInstalls() const;
+  bool IsOpening(const std::filesystem::path& package_path) const;
+  [[nodiscard]] Result<void> BeginOpen(std::string_view root_name,
+                                       const std::filesystem::path& package_path);
+  void EndOpen(std::string_view root_name);
 
   std::unique_ptr<ContentPackage> DetachPackage(const std::string_view root_name);
 
@@ -188,6 +198,7 @@ class ContentManager final : public rex::xam::IContentManager {
       open_packages_;
   mutable std::optional<std::vector<EnableEntry>> enable_entries_;
   std::vector<std::filesystem::path> installing_;
+  std::vector<OpeningEntry> opening_;
   mutable std::condition_variable_any install_done_;
   std::vector<std::pair<u64, std::shared_ptr<rex::MoveOnlyFunction<void()>>>> listeners_;
   u64 listener_serial_ = 0;
