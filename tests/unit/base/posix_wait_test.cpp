@@ -459,7 +459,7 @@ REX_TEST_CASE("A waiter that leaves for a callback passes an auto reset signal h
   }
 }
 
-REX_TEST_CASE("A wait any handed 2 auto reset signals takes the first and passes the other",
+REX_TEST_CASE("A wait any is handed the signal of only one of 2 auto reset events",
               "[base][posix_wait]") {
   auto first = Event::CreateAutoResetEvent(false);
   auto second = Event::CreateAutoResetEvent(false);

@@ -281,6 +281,30 @@ bool DeadlinePassed(Deadline deadline) {
 /** Blocks one thread until an object it waits on changes or a user callback arrives. */
 class Waiter {
  public:
+  Waiter() = default;
+
+  /** Creates a waiter for a thread, with the flag that is set while it has queued callbacks. */
+  explicit Waiter(const std::atomic<bool>* pending_callbacks)
+      : pending_callbacks_(pending_callbacks) {}
+
+  /** Starts a new unclaimed wait. Callers call it before they register the waiter. */
+  void Begin(bool alertable) {
+    alertable_ = alertable;
+    claimed_.store(false);
+  }
+
+  /**
+   * Claims the end of the wait, for a signal handed to it, a timeout or a callback.
+   *
+   * @return True for the first claim of the wait.
+   */
+  bool Claim() { return !claimed_.exchange(true); }
+
+  /** True when a queued user callback is due to end the wait. */
+  bool HasPendingCallback() const {
+    return alertable_ && pending_callbacks_ && *pending_callbacks_;
+  }
+
   void Wake() {
     std::lock_guard<std::mutex> lock(mutex_);
     ++sequence_;
@@ -312,6 +336,9 @@ class Waiter {
   std::mutex mutex_;
   std::condition_variable changed_;
   u64 sequence_ = 0; /**< Protected by mutex_. */
+  const std::atomic<bool>* pending_callbacks_ = nullptr;
+  bool alertable_ = false;
+  std::atomic<bool> claimed_{false};
 };
 
 Waiter& CurrentWaiter(bool alertable);
@@ -447,6 +474,7 @@ class PosixConditionBase {
       return TakeAbandoned() ? WaitResult::kAbandoned : WaitResult::kSuccess;
     }
     Waiter& waiter = CurrentWaiter(false);
+    waiter.Begin(false);
     grantable_.push_back(&waiter);
     auto predicate = [this, seen, &waiter] {
       return HasGrant(waiter) || CanAcquire() || set_count_ != seen;
@@ -487,10 +515,11 @@ class PosixConditionBase {
     std::vector<PosixConditionBase*> order(handles.begin(), handles.end());
     std::ranges::sort(order, std::less<>{});
     order.erase(std::ranges::unique(order).begin(), order.end());
+    waiter.Begin(alertable);
     WaitRegistration registration(waiter, order, !wait_all || order.size() == 1);
     while (true) {
       const u64 seen = waiter.GetSequence();
-      if (alertable && CurrentThreadHasUserCallback()) {
+      if (alertable && CurrentThreadHasUserCallback() && waiter.Claim()) {
         registration.Release();
         DispatchCurrentThreadUserCallback();
         return std::make_pair(WaitResult::kUserCallback, size_t{0});
@@ -499,7 +528,10 @@ class PosixConditionBase {
         return *result;
       }
       if (DeadlinePassed(deadline)) {
-        return std::make_pair(WaitResult::kTimeout, size_t{0});
+        if (waiter.Claim()) {
+          return std::make_pair(WaitResult::kTimeout, size_t{0});
+        }
+        continue;
       }
       waiter.WaitChange(seen, deadline);
     }
@@ -562,13 +594,13 @@ class PosixConditionBase {
   virtual void ReturnGrant() {}
 
   /**
-   * Hands the signal to the oldest grantable waiter that holds none. Callers hold mutex_.
+   * Hands the signal to the oldest grantable waiter whose wait it can claim. Callers hold mutex_.
    *
    * @return True when a waiter received the signal.
    */
   bool Grant() {
     for (Waiter* waiter : grantable_) {
-      if (!HasGrant(*waiter)) {
+      if (!waiter->HasPendingCallback() && waiter->Claim()) {
         grants_.push_back(waiter);
         return true;
       }
@@ -706,6 +738,7 @@ class PosixConditionBase {
       unlock();
       return std::nullopt;
     }
+    registration.GetWaiter().Claim();
     size_t first_abandoned = std::numeric_limits<size_t>::max();
     if (wait_all) {
       for (size_t i = 0; i < handles.size(); ++i) {
@@ -1641,7 +1674,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
   mutable std::condition_variable state_signal_;
   std::deque<rex::MoveOnlyFunction<void()>> user_callbacks_;
   std::atomic<bool> has_pending_user_callbacks_{false};
-  Waiter waiter_;
+  Waiter waiter_{&has_pending_user_callbacks_};
 #if defined(__APPLE__)
   void SignalWake() {
     const int fd = wake_write_.load();
