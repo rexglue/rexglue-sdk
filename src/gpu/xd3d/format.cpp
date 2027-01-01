@@ -263,6 +263,25 @@ nri::Format GetLinearFormat(u32 title_format, nri::Format format) {
   }
 }
 
+bool RequiresLinearCopy(u32 title_format) {
+  if (rex::xenos::GetBaseFormat(GetTitleFormat(title_format)) != xenos::TextureFormat::k_8 ||
+      ((title_format >> kNumFormatShift) & 1) != 0) {
+    return false;
+  }
+  bool has_gamma = false;
+  for (u32 component = 0; component < 4; ++component) {
+    const u32 source = GetSwizzleSource(title_format, component);
+    if (source >= 4) {
+      continue;
+    }
+    if (GetSign(title_format, source) != xenos::TextureSign::kGamma) {
+      return false;
+    }
+    has_gamma = true;
+  }
+  return has_gamma;
+}
+
 bool HasTitleValues(u32 title_format, nri::Format format) {
   if ((title_format & kSignAndNumFormatMask) == 0) {
     return true;
@@ -276,7 +295,8 @@ bool HasTitleValues(u32 title_format, nri::Format format) {
     return false;
   }
   if (GetSampledFormat(title_format, format) != format ||
-      GetLinearFormat(title_format, format) != format) {
+      GetLinearFormat(title_format, format) != format ||
+      (format == nri::Format::R8_UNORM && RequiresLinearCopy(title_format))) {
     return true;
   }
   for (u32 component = 0; component < 4; ++component) {

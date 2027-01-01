@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -66,14 +67,17 @@
 
 #include "codegen/tool_runtime.h"
 #include "elapsed.h"
+#include "gpu/cpu_code_emitter.h"
 #include "gpu/shader_container_builder.h"
 #include "gpu/vulkan_test_device.h"
+#include "gpu/xd3d/format.h"
 #include "kernel/test_access.h"
 #include "kernel/title_fixture.h"
 #include "kernel/title_image.h"
 #include "shadergen/shader_binding_layout.h"
 #include "shadergen/shadergen_build.h"
 #include "shadergen/shadergen_cache.h"
+#include "shadergen/texture_gamma_code.h"
 #include "temp_folder.h"
 #include "test_memory.h"
 
@@ -287,6 +291,10 @@ class DrawShaders {
     constexpr rex::u64 kIndexedVertexHash = 13;
     constexpr rex::u64 kConstantDepthVertexHash = 14;
     constexpr rex::u64 kProjectTexelHash = 15;
+    constexpr rex::u64 kFilteredTexelHash = 16;
+    constexpr rex::u64 kSecondSliceTexelHash = 17;
+    constexpr rex::u64 kLastFaceTexelHash = 18;
+    constexpr rex::u64 kPositiveTexelHash = 19;
     const rex::test::TempFolder work{"rex_xd3d_shaders_"};
     rexglue::cli::BuildInput input;
     input.layout = layout_;
@@ -367,6 +375,69 @@ float4 main() : SV_Target0
 float4 main() : SV_Target0
 {
     if (!(g_Texture2DDescriptorHeap[TEXTURE_INDEX].Load(int3(0, 0, 0)).z > 0.5))
+    {
+        discard;
+    }
+    return float4(1, 1, 1, 1);
+}
+)";
+    // The entries of slot 0 in the tables of the 2D indices, the 3D indices, the cube indices and
+    // the samplers, which follow each other.
+    const auto table_text =
+        [this](std::initializer_list<std::pair<std::string_view, rex::u32>> entries) {
+          std::string spirv =
+              "struct PushConstants { uint64_t vertex; uint64_t pixel; uint64_t shared_block; };\n"
+              "[[vk::push_constant]] ConstantBuffer<PushConstants> g_PushConstants;\n";
+          std::string d3d12 =
+              "cbuffer TextureIndexes : register(" + layout_.shared_cbuffer_register + ") {";
+          for (const auto& [name, table] : entries) {
+            const rex::u32 offset = table * layout_.descriptor_table_bytes;
+            spirv += "#define " + std::string(name) +
+                     " vk::RawBufferLoad<uint>(g_PushConstants.shared_block + " +
+                     std::to_string(offset) + ")\n";
+            d3d12 += " uint " + std::string(name) + " : packoffset(c" +
+                     std::to_string(offset / 16) + "." + std::string(1, "xyzw"[offset % 16 / 4]) +
+                     ");";
+          }
+          return "#ifdef __spirv__\n" + spirv + "#else\n" + d3d12 + " };\n#endif\n";
+        };
+    const std::string second_slice_texel_text =
+        "Texture3D<float4> g_Texture3DDescriptorHeap[] : register(t0, space1);\n" +
+        table_text({{"TEXTURE_INDEX", 1}}) + R"(
+float4 main() : SV_Target0
+{
+    if (!(g_Texture3DDescriptorHeap[TEXTURE_INDEX].Load(int4(0, 0, 1, 0)).z > 0.5))
+    {
+        discard;
+    }
+    return float4(1, 1, 1, 1);
+}
+)";
+    const std::string last_face_texel_text =
+        "TextureCube<float4> g_TextureCubeDescriptorHeap[] : register(t0, space2);\n"
+        "SamplerState g_SamplerDescriptorHeap[] : register(s0, space3);\n" +
+        table_text({{"TEXTURE_INDEX", 2}, {"SAMPLER_INDEX", 3}}) + R"(
+float4 main() : SV_Target0
+{
+    const float4 texel = g_TextureCubeDescriptorHeap[TEXTURE_INDEX].SampleLevel(
+        g_SamplerDescriptorHeap[SAMPLER_INDEX], float3(0, 0, -1), 0);
+    if (!(texel.z > 0.5))
+    {
+        discard;
+    }
+    return float4(1, 1, 1, 1);
+}
+)";
+    const std::string filtered_texel_text =
+        "Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);\n"
+        "SamplerState g_SamplerDescriptorHeap[] : register(s0, space3);\n" +
+        table_text({{"TEXTURE_INDEX", 0}, {"SAMPLER_INDEX", 3}}) +
+        R"(
+float4 main() : SV_Target0
+{
+    const float4 texel = g_Texture2DDescriptorHeap[TEXTURE_INDEX].SampleLevel(
+        g_SamplerDescriptorHeap[SAMPLER_INDEX], float2(0.5, 0.5), 0);
+    if (!(texel.z > 62.0 / 255.0 && texel.z < 67.0 / 255.0))
     {
         discard;
     }
@@ -487,10 +558,26 @@ float4 main(float4 position : SV_Position) : SV_Target0
          .name = "blue_texel",
          .type = ShaderContainerType::kPixel,
          .text = "#define ROW 0\n#define CONDITION texel.z > 0.5\n" + texel_text},
+        {.hash = kPositiveTexelHash,
+         .name = "positive_texel",
+         .type = ShaderContainerType::kPixel,
+         .text = "#define ROW 0\n#define CONDITION texel.z > 0.0\n" + texel_text},
         {.hash = kProjectTexelHash,
          .name = "project_texel",
          .type = ShaderContainerType::kPixel,
          .text = project_texel_text},
+        {.hash = kFilteredTexelHash,
+         .name = "filtered_texel",
+         .type = ShaderContainerType::kPixel,
+         .text = filtered_texel_text},
+        {.hash = kSecondSliceTexelHash,
+         .name = "second_slice_texel",
+         .type = ShaderContainerType::kPixel,
+         .text = second_slice_texel_text},
+        {.hash = kLastFaceTexelHash,
+         .name = "last_face_texel",
+         .type = ShaderContainerType::kPixel,
+         .text = last_face_texel_text},
         {.hash = kSecondRowTexelHash,
          .name = "second_row_texel",
          .type = ShaderContainerType::kPixel,
@@ -551,7 +638,11 @@ float4 main(float4 position : SV_Position) : SV_Target0
          : shader.hash == kFullscreenVertexHash    ? fullscreen_vertex_
          : shader.hash == kPixelHash               ? pixel_
          : shader.hash == kBlueTexelHash           ? blue_texel_
+         : shader.hash == kPositiveTexelHash       ? positive_texel_
          : shader.hash == kProjectTexelHash        ? project_texel_
+         : shader.hash == kFilteredTexelHash       ? filtered_texel_
+         : shader.hash == kSecondSliceTexelHash    ? second_slice_texel_
+         : shader.hash == kLastFaceTexelHash       ? last_face_texel_
          : shader.hash == kSecondRowTexelHash      ? second_row_texel_
          : shader.hash == kSecondLevelTexelHash    ? second_level_texel_
          : shader.hash == kCopyTexelHash           ? copy_texel_
@@ -636,9 +727,28 @@ float4 main(float4 position : SV_Position) : SV_Target0
   xd3d::ShaderBytecode GetBlueTexelShader() const {
     return {.d3d12 = blue_texel_.dxil, .vulkan = blue_texel_.spirv};
   }
+  /** Discards every pixel unless the first texel of texture 0 has a blue value above 0. */
+  xd3d::ShaderBytecode GetPositiveTexelShader() const {
+    return {.d3d12 = positive_texel_.dxil, .vulkan = positive_texel_.spirv};
+  }
   /** Reads as GetBlueTexelShader does, with the texture index in g_ProjectTextureIndex. */
   xd3d::ShaderBytecode GetProjectTexelShader() const {
     return {.d3d12 = project_texel_.dxil, .vulkan = project_texel_.spirv};
+  }
+  /**
+   * Discards every pixel unless the sampler of slot 0 reads 64.5 / 255 in blue between the two
+   * texels of texture 0.
+   */
+  xd3d::ShaderBytecode GetFilteredTexelShader() const {
+    return {.d3d12 = filtered_texel_.dxil, .vulkan = filtered_texel_.spirv};
+  }
+  /** Discards every pixel unless the second slice of volume 0 has a blue value above 0.5. */
+  xd3d::ShaderBytecode GetSecondSliceTexelShader() const {
+    return {.d3d12 = second_slice_texel_.dxil, .vulkan = second_slice_texel_.spirv};
+  }
+  /** Discards every pixel unless face 5 of cube 0 has a blue value above 0.5. */
+  xd3d::ShaderBytecode GetLastFaceTexelShader() const {
+    return {.d3d12 = last_face_texel_.dxil, .vulkan = last_face_texel_.spirv};
   }
   /** Copies the texels of the first texture of a full screen pass to a target of its size. */
   xd3d::ShaderBytecode GetCopyTexelShader() const {
@@ -679,7 +789,11 @@ float4 main(float4 position : SV_Position) : SV_Target0
   rexglue::cli::CompiledShader pixel_;
   rexglue::cli::CompiledShader negative_texel_;
   rexglue::cli::CompiledShader blue_texel_;
+  rexglue::cli::CompiledShader positive_texel_;
   rexglue::cli::CompiledShader project_texel_;
+  rexglue::cli::CompiledShader filtered_texel_;
+  rexglue::cli::CompiledShader second_slice_texel_;
+  rexglue::cli::CompiledShader last_face_texel_;
   rexglue::cli::CompiledShader fullscreen_vertex_;
   rexglue::cli::CompiledShader equal_texel_;
   rexglue::cli::CompiledShader second_row_texel_;
@@ -9033,6 +9147,616 @@ REX_TEST_CASE("a copy of the linear values of an XD3D gamma surface keeps them l
   }
 }
 
+constexpr rex::u32 kByteFormat = static_cast<rex::u32>(rex::xenos::TextureFormat::k_8);
+constexpr rex::u32 kGammaFormatSigns = 0x3Fu << 9;
+constexpr rex::u32 kGammaFetchSigns = 0x3Fu << 2;
+
+TitleTexture CreateByteTitleTexture(xd3d::RenderDevice& device, rex::u32 texels) {
+  constexpr rex::u32 kTextureType = 3;
+  const rex::u32 created = device.GetTextureManager().CreateTexture(kWidth, kHeight, 1, 1, 0,
+                                                                    kByteFormat, 0, kTextureType);
+  REQUIRE(created != 0);
+  const rex::u32 address = AllocateTitleHeader(device);
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  TitleTexture texture{.address = address,
+                       .header = view.TranslateVirtual<kernel_xd3d::TextureHeader*>(address),
+                       .texels = {view.TranslateVirtual<rex::u8*>(texels), kTitleTexelBytes}};
+  *texture.header = *view.TranslateVirtual<const kernel_xd3d::TextureHeader*>(created);
+  texture.header->fetch[1] = texture.header->fetch[1] | texels;
+  return texture;
+}
+
+TitleTexture CreateGammaByteTexture(xd3d::RenderDevice& device, rex::u8 value) {
+  const TitleTexture texture = CreateByteTitleTexture(device, AllocateTitleTexels(device, value));
+  texture.header->fetch[0] = texture.header->fetch[0] | kGammaFetchSigns;
+  return texture;
+}
+
+void FillLockedTexture(xd3d::RenderDevice& device, rex::u32 texture, rex::u8 value) {
+  kernel_xd3d::LockedRect rect{};
+  device.GetTextureManager().LockRect(
+      texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
+  REQUIRE(rect.bits != 0);
+  std::memset(device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits), value,
+              static_cast<size_t>(rex::i32{rect.pitch}) * kHeight);
+  device.UnlockDeviceResource(texture, 0, 0);
+}
+
+REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits with gamma components has the values of the "
+    "console",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const auto count_pixels = [&](rex::u32 format, rex::u8 value) {
+    device.GetStateManager().SetTexture(0, CreateFilledTexture(device, format, value), 0);
+    return CountTargetPixels(device);
+  };
+
+  // The curve of the console gives 129 / 255 for 192 and 127 / 255 for 191, and the sRGB curve
+  // gives more than a half for both.
+  CHECK(count_pixels(kByteFormat, 192) == kTargetPixels);
+  CHECK(count_pixels(kByteFormat | kGammaFormatSigns, 192) == kTargetPixels);
+  CHECK(count_pixels(kByteFormat, 191) == kTargetPixels);
+
+  const rex::u32 texture = CreateFilledTexture(device, kByteFormat | kGammaFormatSigns, 191);
+  CHECK(GetInfo(device, texture).format == xd3d::HostFormat::kR8);
+  device.GetStateManager().SetTexture(0, texture, 0);
+  CHECK(CountTargetPixels(device) == 0);
+  CHECK(GetInfo(device, texture).format == xd3d::HostFormat::kR8);
+
+  using rex::xenos::TextureFormat;
+  constexpr rex::u32 kGammaFirstSign = 3u << 9;
+  constexpr rex::u32 kAlphaOfOne = 5u << 27;
+  constexpr rex::u32 kAlphaOfFourth = 3u << 27;
+  CHECK(count_pixels(static_cast<rex::u32>(TextureFormat::k_8_A) | kGammaFormatSigns, 191) == 0);
+  CHECK(count_pixels(static_cast<rex::u32>(TextureFormat::k_8_B) | kGammaFormatSigns, 191) == 0);
+  CHECK(count_pixels(kByteFormat | kGammaFirstSign, 191) == 0);
+  CHECK(count_pixels(kByteFormat | kGammaFormatSigns | kAlphaOfOne, 191) == 0);
+  // The fourth component has no gamma sign mode.
+  CHECK(count_pixels(kByteFormat | kGammaFormatSigns | kAlphaOfFourth, 191) == kTargetPixels);
+}
+
+REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits has the linear value of the console for each code",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter counter(device);
+  // The linear values are whole 255ths.
+  for (const auto& [code, linear] :
+       {std::pair{0u, 0u}, std::pair{2u, 1u}, std::pair{63u, 16u}, std::pair{95u, 32u},
+        std::pair{136u, 72u}, std::pair{191u, 127u}, std::pair{192u, 129u},
+        std::pair{255u, 255u}}) {
+    CAPTURE(code);
+    const rex::u32 texture =
+        counter.CreateTexture(kWidth, kHeight, kByteFormat | kGammaFormatSigns);
+    FillLockedTexture(device, texture, static_cast<rex::u8>(code));
+    const auto count = [&](rex::f32 offset) {
+      const rex::f32 value = (static_cast<rex::f32>(linear) + offset) / 255.0f;
+      return counter.Count(texture, {value, value, value, value}, kWidth, kHeight);
+    };
+    // The shader accepts a difference of 1.5 / 255, and the two counts accept a fourth of it.
+    CHECK(count(1.25f) == kTargetPixels);
+    CHECK(count(-1.25f) == kTargetPixels);
+  }
+}
+
+REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits with gamma components reads 0 for the code 0",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetPositiveTexelShader());
+  const auto count_pixels = [&](rex::u32 format, rex::u8 value) {
+    device.GetStateManager().SetTexture(0, CreateFilledTexture(device, format, value), 0);
+    return CountTargetPixels(device);
+  };
+
+  CHECK(count_pixels(kByteFormat | kGammaFormatSigns, 0) == 0);
+  CHECK(count_pixels(kByteFormat | kGammaFormatSigns, 2) == kTargetPixels);
+  CHECK(count_pixels(kByteFormat, 1) == kTargetPixels);
+}
+
+REX_TEST_CASE("the gamma curve of the XD3D renderer is that of a fetch constant slot", "[gpu]") {
+  rex::test::CPUCodeEmitter emitter;
+  rex::gpu::fetch::TextureGammaCodeEmitter<rex::test::CPUCodeEmitter> gamma(emitter);
+  for (rex::u32 code = 0; code < 256; ++code) {
+    CAPTURE(code);
+    CHECK(xd3d::GetLinearByte(code) == gamma.Byte(code));
+  }
+  CHECK_FALSE(emitter.IsMisused());
+}
+
+REX_TEST_CASE("an XD3D volume of one component of 8 bits has the gamma curve in a 3D fetch only",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  constexpr rex::u32 kVolumeType = 0x11;
+  const auto count_pixels = [&](const xd3d::ShaderBytecode& shader, rex::u8 first, rex::u8 second) {
+    const rex::u32 texture = device.GetTextureManager().CreateTexture(
+        kWidth, kHeight, 2, 1, 0, kByteFormat | kGammaFormatSigns, 0, kVolumeType);
+    REQUIRE(texture != 0);
+    kernel_xd3d::LockedBox box{};
+    device.GetTextureManager().LockBox(
+        texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedBox>::FromHost(&box), {}, 0);
+    REQUIRE(box.bits != 0);
+    const auto slice_bytes = static_cast<size_t>(rex::i32{box.slice_pitch});
+    auto* texels = device.GetMemory().GetView().TranslateVirtual<rex::u8*>(box.bits);
+    std::memset(texels, first, slice_bytes);
+    std::memset(texels + slice_bytes, second, slice_bytes);
+    device.UnlockDeviceResource(texture, 0, 0);
+    SetHostPixelShader(device, shader);
+    device.GetStateManager().SetTexture(0, texture, 0);
+    return CountTargetPixels(device);
+  };
+
+  const xd3d::ShaderBytecode second_slice = GetDrawShaders().GetSecondSliceTexelShader();
+  CHECK(count_pixels(second_slice, 192, 191) == 0);
+  CHECK(count_pixels(second_slice, 191, 192) == kTargetPixels);
+  // The 2D fetch reads the first slice, which has no linear copy.
+  CHECK(count_pixels(GetDrawShaders().GetBlueTexelShader(), 191, 192) == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D cube of one component of 8 bits has the gamma curve in each face", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetLastFaceTexelShader());
+  constexpr rex::u32 kCubeType = 0x12;
+  const auto count_pixels = [&](rex::u8 first_faces, rex::u8 last_face) {
+    const rex::u32 texture = device.GetTextureManager().CreateTexture(
+        kHeight, kHeight, 1, 1, 0, kByteFormat | kGammaFormatSigns, 0, kCubeType);
+    REQUIRE(texture != 0);
+    kernel_xd3d::LockedRect rect{};
+    device.GetTextureManager().LockRect(
+        texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
+    REQUIRE(rect.bits != 0);
+    // The faces follow each other in the memory of the lock.
+    const size_t face_bytes = static_cast<size_t>(rex::i32{rect.pitch}) * kHeight;
+    auto* texels = device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits);
+    std::memset(texels, first_faces, 5 * face_bytes);
+    std::memset(texels + 5 * face_bytes, last_face, face_bytes);
+    device.UnlockDeviceResource(texture, 0, 0);
+    device.GetStateManager().SetTexture(0, texture, 0);
+    return CountTargetPixels(device);
+  };
+
+  CHECK(count_pixels(192, 191) == 0);
+  CHECK(count_pixels(191, 192) == kTargetPixels);
+}
+
+REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits that was created again has the gamma curve",
+    "[gpu]") {
+  ScalingRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 target = states.GetRenderTarget(0);
+  const TitleTexture texture = CreateGammaByteTexture(device, 191);
+  CHECK(CountTexturePixels(device, texture) == 0);
+
+  // The texture takes the scale of the surface, and the unlock creates it again without a scale.
+  const rex::u32 surface =
+      device.GetTextureManager().CreateSurface(kWidth, kHeight, kColorFormat, 0, 0);
+  REQUIRE(surface != 0);
+  ClearSurface(device, surface, 0xFFA0A0A0);
+  ResolveTarget(device, texture.address);
+  states.SetRenderTarget(0, target);
+  CHECK(CountTexturePixels(device, texture) == kTargetPixels);
+  CHECK(GetInfo(device, texture.address).scale_x == 2.0f);
+  device.UnlockDeviceResource(texture.address, 0, 0);
+  CHECK(CountTexturePixels(device, texture) == 0);
+  CHECK(GetInfo(device, texture.address).scale_x == 1.0f);
+}
+
+REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits takes the gamma sign mode that the title sets "
+    "later",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const auto check_signs = [&](rex::u32 texture) {
+    auto* header =
+        device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::TextureHeader*>(texture);
+    const auto count_pixels = [&] {
+      device.GetStateManager().SetTexture(0, texture, 0);
+      return CountTargetPixels(device);
+    };
+    CHECK(count_pixels() == kTargetPixels);
+    const rex::u32 signs = header->fetch[0];
+    header->fetch[0] = signs | kGammaFetchSigns;
+    CHECK(count_pixels() == 0);
+    header->fetch[0] = signs;
+    CHECK(count_pixels() == kTargetPixels);
+  };
+
+  SECTION("a header of the title") {
+    check_signs(CreateByteTitleTexture(device, AllocateTitleTexels(device, 191)).address);
+  }
+  SECTION("a texture that the renderer created") {
+    check_signs(CreateFilledTexture(device, kByteFormat, 191));
+  }
+}
+
+REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits with gamma components shows the texels of each "
+    "unlock",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+
+  SECTION("a header of the title") {
+    const TitleTexture texture = CreateGammaByteTexture(device, 191);
+    CHECK(CountTexturePixels(device, texture) == 0);
+    std::ranges::fill(texture.texels, rex::u8{192});
+    device.UnlockDeviceResource(texture.address, 0, 0);
+    CHECK(CountTexturePixels(device, texture) == kTargetPixels);
+    std::ranges::fill(texture.texels, rex::u8{191});
+    device.UnlockDeviceResource(texture.address, 0, 0);
+    CHECK(CountTexturePixels(device, texture) == 0);
+  }
+  SECTION("a texture that the renderer created") {
+    const rex::u32 texture = CreateFilledTexture(device, kByteFormat | kGammaFormatSigns, 191);
+    const auto count_pixels = [&] {
+      device.GetStateManager().SetTexture(0, texture, 0);
+      return CountTargetPixels(device);
+    };
+    CHECK(count_pixels() == 0);
+    FillLockedTexture(device, texture, 192);
+    CHECK(count_pixels() == kTargetPixels);
+    FillLockedTexture(device, texture, 191);
+    CHECK(count_pixels() == 0);
+  }
+}
+
+REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits with gamma components reads the texels of the "
+    "title once at its load",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+
+  // The renderer does not see a write of the title before the unlock.
+  SECTION("a header of the title") {
+    const TitleTexture texture = CreateGammaByteTexture(device, 191);
+    REQUIRE(textures.GetHostTexture(texture.address));
+    std::ranges::fill(texture.texels, rex::u8{192});
+    CHECK(CountTexturePixels(device, texture) == 0);
+    device.UnlockDeviceResource(texture.address, 0, 0);
+    CHECK(CountTexturePixels(device, texture) == kTargetPixels);
+  }
+  SECTION("a second header of the same texels") {
+    const rex::u32 texels = AllocateTitleTexels(device, 191);
+    const TitleTexture stored = CreateByteTitleTexture(device, texels);
+    CHECK(CountTexturePixels(device, stored) == kTargetPixels);
+    const TitleTexture gamma = CreateByteTitleTexture(device, texels);
+    gamma.header->fetch[0] = gamma.header->fetch[0] | kGammaFetchSigns;
+    REQUIRE(textures.GetHostTexture(gamma.address));
+    std::ranges::fill(gamma.texels, rex::u8{192});
+    CHECK(CountTexturePixels(device, gamma) == 0);
+    device.UnlockDeviceResource(gamma.address, 0, 0);
+    CHECK(CountTexturePixels(device, gamma) == kTargetPixels);
+  }
+  SECTION("a header that gets the sign mode later reads them again") {
+    const TitleTexture texture = CreateByteTitleTexture(device, AllocateTitleTexels(device, 192));
+    CHECK(CountTexturePixels(device, texture) == kTargetPixels);
+    std::ranges::fill(texture.texels, rex::u8{100});
+    const rex::u32 signs = texture.header->fetch[0];
+    texture.header->fetch[0] = signs | kGammaFetchSigns;
+    CHECK(CountTexturePixels(device, texture) == 0);
+    // Both textures have the texels of the second read.
+    texture.header->fetch[0] = signs;
+    CHECK(CountTexturePixels(device, texture) == 0);
+  }
+}
+
+REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits with gamma components that the renderer created "
+    "reads its texels once at its unlock",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  constexpr rex::u32 kTextureType = 3;
+  const rex::u32 texture = textures.CreateTexture(kWidth, kHeight, 1, 1, 0,
+                                                  kByteFormat | kGammaFormatSigns, 0, kTextureType);
+  REQUIRE(texture != 0);
+  kernel_xd3d::LockedRect rect{};
+  textures.LockRect(texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect),
+                    {}, 0);
+  REQUIRE(rect.bits != 0);
+  const std::span<rex::u8> texels{
+      device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits),
+      static_cast<size_t>(rex::i32{rect.pitch}) * kHeight};
+  const auto count_pixels = [&] {
+    device.GetStateManager().SetTexture(0, texture, 0);
+    return CountTargetPixels(device);
+  };
+  std::ranges::fill(texels, rex::u8{191});
+  device.UnlockDeviceResource(texture, 0, 0);
+
+  // The renderer does not see a write of the title after the unlock.
+  std::ranges::fill(texels, rex::u8{192});
+  CHECK(count_pixels() == 0);
+  textures.ReloadTexture(texture);
+  CHECK(count_pixels() == kTargetPixels);
+}
+
+REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits with gamma components has linear values in each "
+    "level",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetSecondLevelTexelShader());
+  constexpr rex::u32 kMipOffset = 0x4000;
+  const auto count_pixels = [&](rex::u32 signs, rex::u8 value) {
+    const rex::u32 texels = AllocateTitleTexels(device, value);
+    const TitleTexture texture = CreateByteTitleTexture(device, texels);
+    std::ranges::fill(texture.texels.first(kMipOffset), rex::u8{0});
+    texture.header->fetch[0] = texture.header->fetch[0] | signs;
+    ChangeHeader(texture, [texels](rex::xenos::TextureFetch& fetch) {
+      fetch.mip_filter = rex::xenos::TextureFilter::kPoint;
+      fetch.mip_max_level = 1;
+      fetch.mip_address = (texels + kMipOffset) >> 12;
+    });
+    return CountTexturePixels(device, texture);
+  };
+
+  CHECK(count_pixels(0, 191) == kTargetPixels);
+  CHECK(count_pixels(kGammaFetchSigns, 191) == 0);
+  CHECK(count_pixels(kGammaFetchSigns, 192) == kTargetPixels);
+}
+
+REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits with gamma components and a level without "
+    "readable memory has its stored values",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const auto count_pixels = [&](bool readable) {
+    const TitleTexture texture = CreateGammaByteTexture(device, 191);
+    const rex::u32 mips = AllocateTitleTexels(device, 191);
+    if (!readable) {
+      const rex::Result<void> freed = device.GetMemory().Free(mips);
+      REQUIRE(freed);
+    }
+    ChangeHeader(texture, [mips](rex::xenos::TextureFetch& fetch) {
+      fetch.mip_filter = rex::xenos::TextureFilter::kPoint;
+      fetch.mip_max_level = 1;
+      fetch.mip_address = mips >> 12;
+    });
+    return CountTexturePixels(device, texture);
+  };
+
+  CHECK(count_pixels(true) == 0);
+  CHECK(count_pixels(false) == kTargetPixels);
+}
+
+REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits that the renderer writes has its values until the "
+    "next unlock",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const auto clear = [&](rex::u32 texture) {
+    xd3d::HostTexture* cleared = textures.GetHostTexture(texture);
+    REQUIRE(cleared);
+    textures.ClearTexture(*cleared, {0.75f, 0.75f, 0.75f, 0.75f});
+  };
+
+  SECTION("a header of the title") {
+    const TitleTexture texture = CreateGammaByteTexture(device, 191);
+    CHECK(CountTexturePixels(device, texture) == 0);
+
+    ClearToGray(device);
+    ResolveTarget(device, texture.address);
+    CHECK(CountTexturePixels(device, texture) == kTargetPixels);
+    device.UnlockDeviceResource(texture.address, 0, 0);
+    CHECK(CountTexturePixels(device, texture) == 0);
+
+    clear(texture.address);
+    CHECK(CountTexturePixels(device, texture) == kTargetPixels);
+    device.UnlockDeviceResource(texture.address, 0, 0);
+    CHECK(CountTexturePixels(device, texture) == 0);
+  }
+  SECTION("a texture that the renderer created") {
+    const rex::u32 texture = CreateFilledTexture(device, kByteFormat | kGammaFormatSigns, 191);
+    const auto count_pixels = [&] {
+      device.GetStateManager().SetTexture(0, texture, 0);
+      return CountTargetPixels(device);
+    };
+    CHECK(count_pixels() == 0);
+    clear(texture);
+    CHECK(count_pixels() == kTargetPixels);
+    FillLockedTexture(device, texture, 191);
+    CHECK(count_pixels() == 0);
+  }
+  SECTION("a texture that the renderer created and wrote before the first fetch") {
+    const rex::u32 texture = CreateFilledTexture(device, kByteFormat | kGammaFormatSigns, 191);
+    const auto count_pixels = [&] {
+      device.GetStateManager().SetTexture(0, texture, 0);
+      return CountTargetPixels(device);
+    };
+    clear(texture);
+    CHECK(count_pixels() == kTargetPixels);
+    FillLockedTexture(device, texture, 191);
+    CHECK(count_pixels() == 0);
+    FillLockedTexture(device, texture, 192);
+    CHECK(count_pixels() == kTargetPixels);
+  }
+  SECTION("a texture that the renderer created and wrote before the first lock") {
+    constexpr rex::u32 kTextureType = 3;
+    const rex::u32 texture = textures.CreateTexture(
+        kWidth, kHeight, 1, 1, 0, kByteFormat | kGammaFormatSigns, 0, kTextureType);
+    REQUIRE(texture != 0);
+    clear(texture);
+    FillLockedTexture(device, texture, 191);
+    device.GetStateManager().SetTexture(0, texture, 0);
+    CHECK(CountTargetPixels(device) == 0);
+  }
+  SECTION("a lock without a write keeps the values that the renderer wrote") {
+    const rex::u32 texture = CreateFilledTexture(device, kByteFormat | kGammaFormatSigns, 191);
+    clear(texture);
+    constexpr rex::u32 kReadOnly = 0x10;
+    kernel_xd3d::LockedRect rect{};
+    textures.LockRect(texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect),
+                      {}, kReadOnly);
+    REQUIRE(rect.bits != 0);
+    device.UnlockDeviceResource(texture, 0, 0);
+    device.GetStateManager().SetTexture(0, texture, 0);
+    CHECK(CountTargetPixels(device) == kTargetPixels);
+  }
+}
+
+REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits that the title holds a lock of keeps its texels",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const rex::u32 texture = CreateFilledTexture(device, kByteFormat | kGammaFormatSigns, 191);
+  const auto count_pixels = [&] {
+    device.GetStateManager().SetTexture(0, texture, 0);
+    return CountTargetPixels(device);
+  };
+  kernel_xd3d::LockedRect rect{};
+  device.GetTextureManager().LockRect(
+      texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
+  REQUIRE(rect.bits != 0);
+  const std::span<rex::u8> texels{
+      device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits),
+      static_cast<size_t>(rex::i32{rect.pitch}) * kHeight};
+
+  // The first fetch is during the lock, and the texture has the texels of the last unlock.
+  std::ranges::fill(texels, rex::u8{192});
+  CHECK(count_pixels() == 0);
+  device.UnlockDeviceResource(texture, 0, 0);
+  CHECK(count_pixels() == kTargetPixels);
+  FillLockedTexture(device, texture, 191);
+  CHECK(count_pixels() == 0);
+}
+
+REX_TEST_CASE(
+    "a host write to an XD3D texture of one component of 8 bits with gamma components has the "
+    "gamma curve",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const TitleTexture texture = CreateGammaByteTexture(device, 192);
+  CHECK(CountTexturePixels(device, texture) == kTargetPixels);
+  xd3d::HostTexture* written = textures.GetHostTexture(texture.address);
+  REQUIRE(written);
+  const auto write = [&](rex::u8 value) {
+    const std::vector<rex::u8> texels(kTargetPixels, value);
+    textures.WriteHostTexture(*written, 0, 0, std::as_bytes(std::span(texels)), kWidth);
+  };
+
+  write(191);
+  CHECK(CountTexturePixels(device, texture) == 0);
+  write(192);
+  CHECK(CountTexturePixels(device, texture) == kTargetPixels);
+}
+
+REX_TEST_CASE("XD3D textures of other formats without an sRGB format keep their stored values",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  using rex::xenos::TextureFormat;
+  // The value 160 is 0.63 before the curve and 0.38 after it.
+  constexpr rex::u8 kValue = 160;
+
+  SECTION("two components of 8 bits") {
+    const rex::u32 texture = CreateFilledTexture(
+        device, static_cast<rex::u32>(TextureFormat::k_8_8) | kGammaFormatSigns, kValue);
+    device.GetStateManager().SetTexture(0, texture, 0);
+    CHECK(CountTargetPixels(device) == kTargetPixels);
+  }
+  SECTION("a block format of one component") {
+    constexpr rex::u32 kTextureType = 3;
+    constexpr size_t kBlockBytes = 8;
+    const rex::u32 texture = device.GetTextureManager().CreateTexture(
+        kWidth, kHeight, 1, 1, 0, static_cast<rex::u32>(TextureFormat::k_DXT5A) | kGammaFormatSigns,
+        0, kTextureType);
+    REQUIRE(texture != 0);
+    kernel_xd3d::LockedRect rect{};
+    device.GetTextureManager().LockRect(
+        texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
+    REQUIRE(rect.bits != 0);
+    const std::span<rex::u8> blocks{
+        device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits),
+        static_cast<size_t>(rex::i32{rect.pitch}) * (kHeight / 4)};
+    std::ranges::fill(blocks, rex::u8{0});
+    for (size_t block = 0; block < blocks.size(); block += kBlockBytes) {
+      blocks[block] = kValue;
+      blocks[block + 1] = kValue;
+    }
+    device.UnlockDeviceResource(texture, 0, 0);
+    device.GetStateManager().SetTexture(0, texture, 0);
+    CHECK(CountTargetPixels(device) == kTargetPixels);
+  }
+}
+
 REX_TEST_CASE("an XD3D texture of a packed color format has the components of its texels",
               "[gpu]") {
   xd3d::RenderDevice device;
@@ -10625,6 +11349,198 @@ REX_TEST_CASE("XD3D draws of one frame follow the linear values that a full scre
   copy(encoded);
   counts.DrawTwice();
   CHECK(counts.Wait() == std::vector<rex::u64>{0, 2 * kTargetPixels, 0});
+}
+
+REX_TEST_CASE(
+    "XD3D draws of one frame read texels of one component of 8 bits with and without the gamma "
+    "curve",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  const rex::u32 texels = AllocateTitleTexels(device, 191);
+  const TitleTexture stored = CreateByteTitleTexture(device, texels);
+  const TitleTexture gamma = CreateByteTitleTexture(device, texels);
+  gamma.header->fetch[0] = gamma.header->fetch[0] | kGammaFetchSigns;
+  FrameCounts counts(device);
+  const auto draw = [&](const TitleTexture& texture) {
+    device.GetStateManager().SetTexture(0, texture.address, 0);
+    counts.DrawOnce();
+  };
+
+  SECTION("the gamma header first") {
+    draw(gamma);
+    draw(stored);
+    draw(gamma);
+    CHECK(counts.Wait() == std::vector<rex::u64>{0, kTargetPixels, 0});
+  }
+  SECTION("the other header first") {
+    draw(stored);
+    draw(gamma);
+    draw(stored);
+    CHECK(counts.Wait() == std::vector<rex::u64>{kTargetPixels, 0, kTargetPixels});
+  }
+}
+
+REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits that stays in its slot has the gamma curve after "
+    "an unlock",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const TitleTexture texture = CreateGammaByteTexture(device, 191);
+  ClearToGray(device);
+  ResolveTarget(device, texture.address);
+  device.UnlockDeviceResource(texture.address, 0, 0);
+  CHECK(CountTexturePixels(device, texture) == 0);
+  xd3d::HostTexture* cleared = textures.GetHostTexture(texture.address);
+  REQUIRE(cleared);
+
+  FrameCounts counts(device);
+  counts.DrawOnce();
+  textures.ClearTexture(*cleared, {0.75f, 0.75f, 0.75f, 0.75f});
+  counts.DrawOnce();
+  device.UnlockDeviceResource(texture.address, 0, 0);
+  counts.DrawOnce();
+  CHECK(counts.Wait() == std::vector<rex::u64>{0, kTargetPixels, 0});
+}
+
+REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits that stays in its slot has the gamma curve after "
+    "the unlock of a read only lock",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const rex::u32 texture = CreateFilledTexture(device, kByteFormat, 191);
+  auto* header =
+      device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::TextureHeader*>(texture);
+  constexpr rex::u32 kReadOnly = 0x10;
+  const auto lock = [&](rex::u32 flags = kReadOnly) {
+    kernel_xd3d::LockedRect rect{};
+    textures.LockRect(texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect),
+                      {}, flags);
+    REQUIRE(rect.bits != 0);
+  };
+  FrameCounts counts(device);
+
+  SECTION("one lock") {
+    lock();
+    header->fetch[0] = header->fetch[0] | kGammaFetchSigns;
+    device.GetStateManager().SetTexture(0, texture, 0);
+    counts.DrawOnce();
+    device.UnlockDeviceResource(texture, 0, 0);
+    counts.DrawOnce();
+    CHECK(counts.Wait() == std::vector<rex::u64>{kTargetPixels, 0});
+  }
+  SECTION("two locks") {
+    lock();
+    lock();
+    header->fetch[0] = header->fetch[0] | kGammaFetchSigns;
+    device.GetStateManager().SetTexture(0, texture, 0);
+    counts.DrawOnce();
+    device.UnlockDeviceResource(texture, 0, 0);
+    counts.DrawOnce();
+    device.UnlockDeviceResource(texture, 0, 0);
+    counts.DrawOnce();
+    CHECK(counts.Wait() == std::vector<rex::u64>{kTargetPixels, kTargetPixels, 0});
+  }
+  SECTION("a read only lock and a lock for a write") {
+    lock();
+    lock(0);
+    header->fetch[0] = header->fetch[0] | kGammaFetchSigns;
+    device.GetStateManager().SetTexture(0, texture, 0);
+    counts.DrawOnce();
+    // Each unlock uploads the texels while one of the locks is for a write.
+    device.UnlockDeviceResource(texture, 0, 0);
+    counts.DrawOnce();
+    device.UnlockDeviceResource(texture, 0, 0);
+    counts.DrawOnce();
+    CHECK(counts.Wait() == std::vector<rex::u64>{kTargetPixels, 0, 0});
+  }
+}
+
+REX_TEST_CASE(
+    "an XD3D shader that reads the fetch constant gets the stored texels of one component of 8 "
+    "bits",
+    "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  DrawTitleImage library;
+  library.image.shader_cache = &GetVertexFetchConstantCache;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::StateManager& states = device.GetStateManager();
+  rex::be_u32 host_vertex = 0;
+  states.GetVertexShader(rex::memory::MappedPtr<rex::be_u32>::FromHost(&host_vertex));
+  const rex::u32 title_vertex = CreateTitleShader(device, GetTitleShaderContainer(true), true);
+  // The value 160 is 0.63 before the curve and 0.38 after it.
+  states.SetTexture(0, CreateFilledTexture(device, kByteFormat | kGammaFormatSigns, 160), 0);
+  rex::u32 index = 0;
+  device.draw_manager->fill_constants = [&index](std::span<std::byte> constants) {
+    index = ReadConstant<rex::u32>(constants, 0);
+  };
+
+  FrameCounts counts(device);
+  counts.DrawOnce();
+  const rex::u32 linear_index = index;
+  states.SetVertexShader(title_vertex);
+  counts.DrawOnce();
+  const rex::u32 stored_index = index;
+  states.SetVertexShader(host_vertex);
+  counts.DrawOnce();
+  CHECK(stored_index != linear_index);
+  CHECK(index == linear_index);
+  CHECK(counts.Wait() == std::vector<rex::u64>{0, kTargetPixels, 0});
+}
+
+REX_TEST_CASE(
+    "a linear filter of an XD3D texture of one component of 8 bits blends the linear values",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetFilteredTexelShader());
+  using rex::xenos::TextureFilter;
+  constexpr rex::u32 kTextureType = 3;
+  const auto count_pixels = [&](rex::u8 left, rex::u8 right) {
+    const rex::u32 texture = device.GetTextureManager().CreateTexture(
+        2, 1, 1, 1, 0, kByteFormat | kGammaFormatSigns, 0, kTextureType);
+    REQUIRE(texture != 0);
+    kernel_xd3d::LockedRect rect{};
+    device.GetTextureManager().LockRect(
+        texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
+    REQUIRE(rect.bits != 0);
+    auto* texels = device.GetMemory().GetView().TranslateVirtual<rex::u8*>(rect.bits);
+    texels[0] = left;
+    texels[1] = right;
+    device.UnlockDeviceResource(texture, 0, 0);
+    device.GetStateManager().SetTexture(0, texture, 0);
+    ChangeFetchConstant(device, 0, [](rex::xenos::TextureFetch& fetch) {
+      fetch.mag_filter = TextureFilter::kLinear;
+      fetch.min_filter = TextureFilter::kLinear;
+    });
+    return CountTargetPixels(device);
+  };
+
+  // The codes 0x00 and 0xC0 are 0 and 129 / 255 after the curve, and the shader passes 64.5.
+  CHECK(count_pixels(0x00, 0xC0) == kTargetPixels);
+  CHECK(count_pixels(0xC0, 0xC0) == 0);
 }
 
 REX_TEST_CASE("an XD3D draw samples a texture that was created again in the same frame", "[gpu]") {

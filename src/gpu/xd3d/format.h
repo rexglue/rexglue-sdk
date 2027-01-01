@@ -48,7 +48,26 @@ nri::Format GetSampledFormat(u32 title_format, nri::Format format);
  * selects has the gamma sign mode, or `format` without such a format.
  */
 nri::Format GetLinearFormat(u32 title_format, nri::Format format);
-/** Returns true when a view of `format` gives the values that the title format selects. */
+/**
+ * True for the format k_8 when every component that the title format selects has the gamma sign
+ * mode. The host has no sRGB format for it, and a copy of the texels holds the linear values.
+ */
+bool RequiresLinearCopy(u32 title_format);
+/**
+ * Returns the linear value in 255ths of an 8 bit code with the gamma sign mode, as a fetch constant
+ * slot reads it.
+ */
+constexpr u8 GetLinearByte(u32 code) {
+  const u32 linear = code < 64    ? (code + 2) >> 2
+                     : code < 96  ? (code - 31) >> 1
+                     : code < 192 ? code - 64
+                                  : 2 * code - 255;
+  return static_cast<u8>(linear);
+}
+/**
+ * Returns true when a view of `format`, or of the linear copy of the texture, gives the values that
+ * the title format selects.
+ */
 bool HasTitleValues(u32 title_format, nri::Format format);
 /** With `bgra`, the first component of the title is in the blue channel of the host format. */
 nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format, bool bgra);

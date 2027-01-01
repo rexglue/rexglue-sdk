@@ -165,6 +165,28 @@ The renderer does not support these features:
 
 The renderer reads the memory of a texture or a buffer again when the game unlocks it. If the game writes to a texture without a call to Direct3D, call `TextureManager::ReloadTexture`.
 
+The host has no sRGB format of one component. For an `8` texture (formats 2, 8 and 9) with the gamma sign mode on every component that the swizzle selects, the renderer keeps a second texture. It holds the linear value of each texel in 255ths, as a fetch constant slot returns it. A [fast slot](../reference/host-textures.md#views-of-fast-and-fetch-constant-slots) reads the second texture.
+
+Both textures hold the texels that the memory had when the renderer last read it. The renderer reads the memory again at these times:
+
+- When the game unlocks the texture. For a texture that the game created with a Direct3D function, the lock must not be read only.
+- At a call to `TextureManager::ReloadTexture`
+- At the first draw that reads the texture through a fast slot after it got the sign mode. If the game holds only read only locks of a texture that it created with a Direct3D function, this is the first draw after the last unlock.
+
+A write of `WriteHostTexture` to a texture with a second texture goes to both textures.
+
+The renderer does not see a lock of a texture whose header the game built itself. If such a texture gets the sign mode during a lock, both textures hold the texels that the memory had at the first draw through a fast slot, until the unlock.
+
+These textures have no second texture, and a fast slot reads their stored values:
+
+- A volume texture in a 2D fetch, which reads its first slice
+- A texture that the game created with a Direct3D function, before the first unlock of a lock of it that is not read only
+- A texture that the game created with a Direct3D function and holds a lock of, if it had no second texture before the lock. If one of the locks is not read only, the next unlock ends this.
+- A texture that a resolve, a draw, a clear or a full screen pass wrote, or that `WriteHostTexture` wrote while it had no second texture, until the game unlocks it. For a texture that the game created with a Direct3D function, the unlock of a read only lock does not end this.
+- A texture with a level whose memory the renderer could not read at the load, until a load that reads every level
+
+Every other format without an sRGB format needs [`[[fetch_constant_texture]]`](../reference/shader-layout.md#accuracy) for the gamma sign mode.
+
 ## Troubleshooting
 
 | Error message | Solution |
