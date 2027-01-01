@@ -1068,6 +1068,27 @@ REX_TEST_CASE("threads: an APC for an ended thread is rejected and takes no pool
   });
 }
 
+REX_TEST_CASE("threads: ExCreateThread with no handle pointer leaves the thread no handle",
+              "[kernel][threads]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 id_ptr = c.Alloc(4);
+    auto ran = std::make_shared<std::promise<void>>();
+    auto done = ran->get_future();
+    const u32 body = Caller::RegisterBody([ran](Caller&) { ran->set_value(); });
+    REQUIRE(c.Kernel("ExCreateThread", {0, 0x10000, id_ptr, 0, Caller::start_thunk, body, 1}) == 0);
+    auto thread = c.GetRuntime().GetThreadRegistry().Find(c.Load32(id_ptr));
+    REQUIRE(thread);
+    {
+      const auto object = c.GetRuntime().GetObjectTable().GetByAddress(thread->GetGuestObject());
+      REQUIRE(object);
+      CHECK(object.GetKernelObject().handles.empty());
+    }
+    CHECK(thread->Resume() == rex::kernel::X_STATUS_SUCCESS);
+    CHECK(done.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+  });
+}
+
 REX_TEST_CASE("threads: ObDereferenceObject frees a thread ExCreateThread returned as an object",
               "[kernel][threads]") {
   KernelFixture fixture;
