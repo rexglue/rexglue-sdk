@@ -111,7 +111,8 @@ REX_TEST_CASE("APU gives a client its queue depth in credits", "[kernel]") {
   REQUIRE(client);
   CHECK(apu.CountCredits(*client) == audio->GetSettings().max_queued_frames.Get());
   CHECK(audio->GetStats().open_streams == 1);
-  apu.UnregisterClient(*client);
+  CHECK(apu.UnregisterClient(*client));
+  CHECK_FALSE(apu.UnregisterClient(*client));
   CHECK(audio->GetStats().open_streams == 0);
   CHECK(apu.CountCredits(*client) == 0);
   apu.Shutdown();
@@ -269,12 +270,14 @@ namespace {
 std::atomic<rex::u32> g_callback_event{0};
 std::atomic<rex::u32> g_callback_block{0};
 std::atomic<bool> g_in_callback{false};
+std::atomic<bool> g_callback_returned{false};
 
 void WaitingClientCallback(PPCContext& ctx, rex::u8* base) {
   g_callback_block.store(ctx.r3.u32);
   g_in_callback.store(true);
   rex::test::Caller caller(ctx, base, *rex::kernel::ThreadState::Get()->GetRuntime());
   caller.Kernel("NtWaitForSingleObjectEx", {g_callback_event.load(), 1, 0, 0});
+  g_callback_returned.store(true);
 }
 
 }  // namespace
@@ -283,10 +286,12 @@ REX_TEST_CASE("APU keeps the argument block of an unregistered client while its 
               "[kernel]") {
   rex::test::KernelFixture fixture;
   g_in_callback.store(false);
+  g_callback_returned.store(false);
   fixture.RunOnGuestThread([](rex::test::Caller& c) {
     const rex::u32 handle_ptr = c.Alloc(4);
     REQUIRE(c.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 0}) == 0);
     g_callback_event.store(c.Load32(handle_ptr));
+    CHECK(c.Kernel("XAudioUnregisterRenderDriverClient", {0x41550007}) == 0x80070057);
   });
   const rex::u32 callback = StateOf(fixture.GetRuntime())
                                 .GetFunctionDispatcher()
@@ -315,18 +320,26 @@ REX_TEST_CASE("APU keeps the argument block of an unregistered client while its 
     return state != 0;
   };
   CHECK(has_block());
-  apu.UnregisterClient(*client);
-  CHECK(heap->GetUnreservedPageCount() == held);
+  bool returned_after_callback = false;
+  std::jthread unregister([&] {
+    apu.UnregisterClient(*client);
+    returned_after_callback = g_callback_returned.load();
+  });
+  CHECK(wait_until([&] { return fixture.GetAudio().GetStats().open_streams == 0; }));
 
   auto next = apu.RegisterClient(callback, 0);
-  REQUIRE(next);
-  CHECK(heap->GetUnreservedPageCount() < held);
-  apu.UnregisterClient(*next);
+  CHECK(next);
+  if (next) {
+    CHECK(heap->GetUnreservedPageCount() < held);
+    CHECK(apu.UnregisterClient(*next));
+  }
   CHECK(heap->GetUnreservedPageCount() == held);
 
   fixture.RunOnGuestThread(
       [](rex::test::Caller& c) { c.Kernel("NtSetEvent", {g_callback_event.load(), 0}); });
-  CHECK(wait_until([&] { return !has_block(); }));
+  unregister.join();
+  CHECK(returned_after_callback);
+  CHECK_FALSE(has_block());
 }
 
 REX_TEST_CASE("APU shutdown stops a worker blocked in its title callback", "[kernel][shutdown]") {

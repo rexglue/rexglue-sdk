@@ -105,6 +105,7 @@ void APU::WorkerMain() {
         client_callback = clients_[index].callback;
         client_callback_arg = clients_[index].wrapped_callback_arg;
         running_callback_arg_ = client_callback_arg;
+        callback_thread_ = std::this_thread::get_id();
       }
       if (client_callback) {
         REX_PROFILE_SCOPE_TEXT("apu", "rex::kernel::APU->client_callback");
@@ -136,6 +137,10 @@ void APU::FinishCallback() {
   }
   running_callback_arg_ = 0;
   free_running_callback_arg_ = false;
+  if (callback_returned_) {
+    callback_returned_->Set();
+    callback_returned_.reset();
+  }
 }
 
 void APU::StopWorker() {
@@ -165,12 +170,12 @@ void APU::StopWorker() {
     CloseOwned(runtime_.GetObjectTable(), worker_thread_);
     worker_thread_ = 0;
   }
+  // A stop can end the worker inside a callback.
+  FinishCallback();
 }
 
 void APU::Shutdown() {
   StopWorker();
-  // A stop can end the worker inside a callback.
-  FinishCallback();
   std::lock_guard lock(mutex_);
   for (Client& client : clients_) {
     if (!client.in_use) {
@@ -211,23 +216,36 @@ Result<u32> APU::RegisterClient(u32 callback, u32 callback_arg) {
   return index;
 }
 
-void APU::UnregisterClient(u32 index) {
+bool APU::UnregisterClient(u32 index) {
   REX_PROFILE_SCOPE("apu");
-  std::lock_guard lock(mutex_);
-  if (index >= kMaxClients || !clients_[index].in_use) {
-    return;
+  std::shared_ptr<platform::Event> callback_returned;
+  {
+    std::lock_guard lock(mutex_);
+    if (index >= kMaxClients || !clients_[index].in_use) {
+      return false;
+    }
+    audio_->CloseStream(clients_[index].stream);
+    const u32 block = clients_[index].wrapped_callback_arg;
+    if (block == running_callback_arg_) {
+      free_running_callback_arg_ = true;
+      if (std::this_thread::get_id() != callback_thread_) {
+        if (!callback_returned_) {
+          callback_returned_ = platform::Event::CreateManualResetEvent(false);
+        }
+        callback_returned = callback_returned_;
+      }
+    } else {
+      StateOf(runtime_).GetAddressSpace()->Free(block);
+    }
+    clients_[index] = {};
+    platform::Semaphore* semaphore = semaphores_[index].get();
+    while (platform::Wait(semaphore, false, std::chrono::milliseconds(0)) ==
+           platform::WaitResult::kSuccess) {}
   }
-  audio_->CloseStream(clients_[index].stream);
-  const u32 block = clients_[index].wrapped_callback_arg;
-  if (block == running_callback_arg_) {
-    free_running_callback_arg_ = true;
-  } else {
-    StateOf(runtime_).GetAddressSpace()->Free(block);
+  if (callback_returned) {
+    WaitHostObject(callback_returned.get(), std::chrono::milliseconds::max());
   }
-  clients_[index] = {};
-  platform::Semaphore* semaphore = semaphores_[index].get();
-  while (platform::Wait(semaphore, false, std::chrono::milliseconds(0)) ==
-         platform::WaitResult::kSuccess) {}
+  return true;
 }
 
 void APU::SubmitFrame(u32 index, u32 samples_ptr) {

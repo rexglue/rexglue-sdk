@@ -14,6 +14,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <thread>
 
 #include <rex/platform.h>
 #include <rex/apu/audio_system.h>
@@ -76,11 +77,13 @@ class APU : public NonCopyable {
   [[nodiscard]] Result<u32> RegisterClient(u32 callback, u32 callback_arg);
 
   /**
-   * Closes a client stream and drains its credits.
+   * Closes a client stream and drains its credits. While the callback of the client runs, a call
+   * from a thread that does not run it returns after that callback.
    *
    * @param index A slot index from RegisterClient.
+   * @return True when the index was a client.
    */
-  void UnregisterClient(u32 index);
+  bool UnregisterClient(u32 index);
 
   /**
    * Submits a title frame of a client.
@@ -132,7 +135,10 @@ class APU : public NonCopyable {
   };
 
   void WorkerMain();
-  /** Frees the argument block of the callback that ran when its client is gone. */
+  /**
+   * Frees the argument block of a callback that returned when its client is gone and wakes the
+   * threads that wait for the callback.
+   */
   void FinishCallback();
 
   TitleRuntime& runtime_;
@@ -147,6 +153,10 @@ class APU : public NonCopyable {
   u32 running_callback_arg_ = 0;
   /** True when UnregisterClient left the block of the running callback to the worker. */
   bool free_running_callback_arg_ = false;
+  /** The thread that runs the callback. */
+  std::thread::id callback_thread_;
+  /** Set when the running callback returns, null while no caller waits for it. */
+  std::shared_ptr<platform::Event> callback_returned_;
   std::array<std::unique_ptr<platform::Semaphore>, kMaxClients> semaphores_;
   std::unique_ptr<platform::Event> shutdown_event_;
   std::array<platform::WaitHandle*, kMaxClients + 1> wait_handles_{};
