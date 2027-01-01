@@ -107,9 +107,16 @@ REX_TEST_CASE("memory: a commit zeroes only the pages that it commits", "[kernel
     c.Store32(base_ptr, base);
     c.Store32(size_ptr, 3 * kSmallPageSize);
     REQUIRE(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemDecommit, 0}) == 0);
+    REQUIRE(allocate(middle - 1, 1, kMemCommit) == 0);
+    CHECK(c.Load32(base_ptr) == middle);
+    CHECK(c.Load32(size_ptr) == 0);
+    CHECK(c.Kernel("MmIsAddressValid", {base}) == 0);
+    CHECK(c.Kernel("MmIsAddressValid", {middle}) == 0);
+
     REQUIRE(allocate(middle - 1, 2, kMemCommit) == 0);
-    CHECK(c.Load32(base_ptr) == base);
-    CHECK(c.Load32(size_ptr) == 2 * kSmallPageSize);
+    CHECK(c.Load32(base_ptr) == middle);
+    CHECK(c.Load32(size_ptr) == kSmallPageSize);
+    CHECK(c.Kernel("MmIsAddressValid", {base}) == 0);
     c.Store32(middle, kKept);
     CHECK(c.Load32(middle) == kKept);
   });
