@@ -127,7 +127,8 @@ REX_KERNEL_API X_STATUS WaitPinnedObjects(TitleRuntime& runtime, std::span<const
  * @param wait_object A pin on the object to wait on, which is not empty.
  * @param alertable Nonzero when a user APC ends the wait.
  * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
- * @return The status as WaitPinnedObject returns it.
+ * @return The status as WaitPinnedObject returns it. A signal that fails returns its failure status
+ * without a wait, such as X_STATUS_MUTANT_NOT_OWNED or X_STATUS_SEMAPHORE_LIMIT_EXCEEDED.
  */
 REX_KERNEL_API X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
                                       const ObjectPin& wait_object, u32 wait_reason,

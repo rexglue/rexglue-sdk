@@ -450,6 +450,88 @@ REX_TEST_CASE("threads: an APC queued before a non-alertable wait runs at the ne
   });
 }
 
+REX_TEST_CASE("threads: a signal and wait signals when a user APC is pending",
+              "[kernel][threads][apc]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 routine = StateOf(c.GetRuntime())
+                            .GetFunctionDispatcher()
+                            ->AllocateThunk(+[](PPCContext& ctx, u8*) { ctx.r3.u64 = 0; }, 0);
+    const u32 events = c.Alloc(8);
+    REQUIRE(c.Kernel("NtCreateEvent", {events, 0, 0, 0}) == 0);
+    REQUIRE(c.Kernel("NtCreateEvent", {events + 4, 0, 0, 0}) == 0);
+    const u32 request = c.Load32(events);
+    const u32 idle = c.Load32(events + 4);
+
+    rex::kernel::KernelThread::GetCallingThread()->EnqueueAPC(routine, 0, 0, 0);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx",
+                   {request, idle, 1, 0, c.AllocQuad(-20000000)}) ==
+          rex::kernel::X_STATUS_USER_APC);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {request, 1, 0, c.AllocQuad(0)}) == 0);
+
+    c.Kernel("NtClose", {request});
+    c.Kernel("NtClose", {idle});
+  });
+}
+
+REX_TEST_CASE("threads: a signal and wait releases one hold of the mutant it signals",
+              "[kernel][threads]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handles = c.Alloc(8);
+    REQUIRE(c.Kernel("NtCreateMutant", {handles, 0, 1}) == 0);
+    REQUIRE(c.Kernel("NtCreateEvent", {handles + 4, 0, 0, 1}) == 0);
+    const u32 mutant = c.Load32(handles);
+    const u32 set = c.Load32(handles + 4);
+    const u32 poll = c.AllocQuad(0);
+    const u32 previous = c.Alloc(4);
+
+    REQUIRE(c.Kernel("NtWaitForSingleObjectEx", {mutant, 1, 0, poll}) == 0);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {mutant, set, 0, 0, poll}) == 0);
+    CHECK(c.Kernel("NtReleaseMutant", {mutant, previous}) == 0);
+    CHECK(c.Load32(previous) == 0);
+    CHECK(c.Kernel("NtReleaseMutant", {mutant, previous}) ==
+          rex::kernel::X_STATUS_MUTANT_NOT_OWNED);
+
+    REQUIRE(c.Kernel("NtWaitForSingleObjectEx", {mutant, 1, 0, poll}) == 0);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {mutant, set, 0, 0, poll}) == 0);
+    REQUIRE(c.Kernel("NtWaitForSingleObjectEx", {mutant, 1, 0, poll}) == 0);
+    CHECK(c.Kernel("NtReleaseMutant", {mutant, previous}) == 0);
+    CHECK(c.Load32(previous) == 0);
+
+    c.Kernel("NtClose", {mutant});
+    c.Kernel("NtClose", {set});
+  });
+}
+
+REX_TEST_CASE("threads: a signal and wait whose signal fails acquires nothing",
+              "[kernel][threads]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handles = c.Alloc(12);
+    REQUIRE(c.Kernel("NtCreateMutant", {handles, 0, 0}) == 0);
+    REQUIRE(c.Kernel("NtCreateMutant", {handles + 4, 0, 0}) == 0);
+    REQUIRE(c.Kernel("NtCreateSemaphore", {handles + 8, 0, 1, 1}) == 0);
+    const u32 unowned = c.Load32(handles);
+    const u32 waited = c.Load32(handles + 4);
+    const u32 full = c.Load32(handles + 8);
+    const u32 poll = c.AllocQuad(0);
+    const u32 previous = c.Alloc(4);
+
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {unowned, waited, 0, 0, poll}) ==
+          rex::kernel::X_STATUS_MUTANT_NOT_OWNED);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {full, waited, 0, 0, poll}) ==
+          rex::kernel::X_STATUS_SEMAPHORE_LIMIT_EXCEEDED);
+    REQUIRE(c.Kernel("NtWaitForSingleObjectEx", {waited, 1, 0, poll}) == 0);
+    CHECK(c.Kernel("NtReleaseMutant", {waited, previous}) == 0);
+    CHECK(c.Load32(previous) == 0);
+
+    c.Kernel("NtClose", {unowned});
+    c.Kernel("NtClose", {waited});
+    c.Kernel("NtClose", {full});
+  });
+}
+
 REX_TEST_CASE("threads: a suspend and resume leaves an alertable wait waiting",
               "[kernel][threads][apc]") {
   KernelFixture fixture;
