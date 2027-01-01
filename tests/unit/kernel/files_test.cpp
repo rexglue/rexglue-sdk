@@ -2995,6 +2995,8 @@ REX_TEST_CASE("files: FindFirstFileA, FindNextFileA and FindClose set the last e
     CHECK(CallingThread(c).GetLastError() == NtToDos(rex::kernel::X_STATUS_NO_SUCH_FILE));
     CHECK(first("scratch:\\s.bin\\*") == 0xFFFFFFFF);
     CHECK(CallingThread(c).GetLastError() == 267);
+    CHECK(first("scratch:\\") == 0xFFFFFFFF);
+    CHECK(CallingThread(c).GetLastError() == 87);
 
     const u32 search = first("scratch:\\*.bin");
     REQUIRE(search != 0xFFFFFFFF);

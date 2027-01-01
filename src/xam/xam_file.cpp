@@ -362,6 +362,10 @@ static void FillFindData(MappedVoid lpFindFileData, const filesystem::FileInfo& 
 
 REX_XAM_SHIM_FN(FindFirstFileA, u32, MappedString lpFileName, MappedVoid lpFindFileData) {
   const char* path = static_cast<const char*>(lpFileName);
+  if (std::string_view(path).ends_with('\\')) {
+    SetLastNTError(kernel::X_STATUS_INVALID_PARAMETER);
+    return kernel::kXInvalidHandleValue;
+  }
   auto dir = rex::string::utf8_find_base_guest_path(path);
   auto pattern = rex::string::utf8_find_name_from_guest_path(path);
 
