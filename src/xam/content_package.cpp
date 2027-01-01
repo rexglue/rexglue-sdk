@@ -242,6 +242,11 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::InstallContent(
                                   : rex::string::PathToUTF16(package_path.filename()));
 
   const std::filesystem::path install_path = ResolvePackagePath(0, content_data);
+  if (install_path.empty()) {
+    return Err<kernel::XCONTENT_AGGREGATE_DATA>(
+        ErrorCategory::kValidation,
+        std::format("'{}' cannot be the file name of a content package", package_name));
+  }
 
   std::vector<std::string> warnings;
   {
