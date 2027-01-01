@@ -31,6 +31,7 @@ namespace {
 constexpr u32 kSamplerFetchBits[6] = {0x003FFC00, 0x00000800, 0,
                                       0x7FF80000, 0xFFFFFC03, 0x000001FF};
 constexpr u32 kStreamZeroFetchConstant = 17;
+constexpr u32 kUnsetStreamStride = 4;
 
 // Keeps the bits of the sampler states. The words are in the byte order of the title.
 void WriteTextureFetch(kernel::xd3d::DeviceConstants& constants, u32 slot,
@@ -836,6 +837,12 @@ void StateManager::UnsetAll() {
   }
   for (u32 stream = 0; stream < kernel::xd3d::kStreamCount; ++stream) {
     SetStreamSource(stream, 0, 0, 0, 0);
+  }
+  {
+    std::lock_guard lock(device.mutex);
+    for (Impl::Stream& source : GetImpl().stream_sources) {
+      source.stride = kUnsetStreamStride;
+    }
   }
   SetIndices(0);
   SetVertexShader(0);
