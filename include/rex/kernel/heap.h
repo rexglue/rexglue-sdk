@@ -65,7 +65,10 @@ struct PointeeAlignment<T, false> {
 /** What a checked access to guest memory reads. */
 struct GuestMapping {
   u8* membase; /**< The guest virtual membase. */
-  /** The current protection of each 4 KiB page of the 4 GiB address space, 0 in no heap. */
+  /**
+   * The current protection of each 4 KiB page of the 4 GiB address space, 0 in no heap and on an
+   * uncommitted page.
+   */
   const std::atomic<u8>* page_access;
 };
 
@@ -433,7 +436,10 @@ class REX_EXPORT_TYPE_INFO BaseHeap {
     return true;
   }
 
-  /** Returns the strictest readability and writability for the range. */
+  /**
+   * Returns the strictest readability and writability for the range, no access on an uncommitted
+   * page.
+   */
   REX_KERNEL_API rex::memory::PageAccess QueryRangeAccess(u32 low_address, u32 high_address);
 
   /**
@@ -539,8 +545,8 @@ class REX_EXPORT_TYPE_INFO BaseHeap {
   REX_KERNEL_API void OnPageDecommitted(u32 page_number);
 
   /**
-   * Writes a page table entry, then the access byte of each 4 KiB page it covers. The caller holds
-   * the heap mutex.
+   * Writes a page table entry, then the access byte of each 4 KiB page it covers, 0 for an
+   * uncommitted page. The caller holds the heap mutex.
    */
   REX_KERNEL_API void StorePageEntry(u32 page_number, PageEntry entry);
 

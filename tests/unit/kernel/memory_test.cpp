@@ -270,6 +270,30 @@ REX_TEST_CASE("memory: a query rounds the address down and gives reserved pages 
   });
 }
 
+REX_TEST_CASE("memory: MmIsAddressValid accepts a committed page only", "[kernel][memory]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 base_ptr = c.Alloc(4);
+    const u32 size_ptr = c.Alloc(4);
+    c.Store32(base_ptr, 0);
+    c.Store32(size_ptr, kPageSize);
+    CHECKED_ELSE(c.Kernel("NtAllocateVirtualMemory",
+                          {base_ptr, size_ptr, kMemReserve, kPageReadWrite, 0}) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 base = c.Load32(base_ptr);
+    CHECK(c.Kernel("MmIsAddressValid", {base}) == 0);
+    REQUIRE(c.Kernel("NtAllocateVirtualMemory",
+                     {base_ptr, size_ptr, kMemCommit, kPageReadWrite, 0}) == 0);
+    CHECK(c.Kernel("MmIsAddressValid", {base}) == 1);
+    REQUIRE(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemDecommit, 0}) == 0);
+    CHECK(c.Kernel("MmIsAddressValid", {base}) == 0);
+    c.Store32(size_ptr, 0);
+    CHECK(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemRelease, 0}) == 0);
+  });
+}
+
 REX_TEST_CASE("memory: an address outside every heap fails instead of reaching a null heap",
               "[kernel][memory]") {
   KernelFixture fixture;
