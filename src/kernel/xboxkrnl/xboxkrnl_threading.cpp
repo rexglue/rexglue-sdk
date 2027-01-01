@@ -1308,9 +1308,20 @@ void KeInitializeApc_entry(GuestPtrT<XAPC> apc, MappedVoid thread_ptr, MappedVoi
 
 u32 KeInsertQueueApc_entry(GuestPtrT<XAPC> apc, MappedVoid arg1, MappedVoid arg2,
                            u32 priority_increment) {
-  return KeInsertQueueApc(*kernel::GetCurrentState().GetAddressSpace(), apc.GetHostPtr(),
-                          arg1.GetGuestAddress(), arg2.GetGuestAddress(), priority_increment,
-                          ThreadState::Get()->GetContext());
+  auto* memory = kernel::GetCurrentState().GetAddressSpace();
+  const u32 thread_ptr = apc->thread_ptr;
+  const u32 thread_id =
+      thread_ptr ? u32{memory->TranslateVirtual<X_KTHREAD*>(thread_ptr)->thread_id} : 0;
+  const bool is_user_apc = apc->apc_mode == 1;
+  const u32 inserted =
+      KeInsertQueueApc(*memory, apc.GetHostPtr(), arg1.GetGuestAddress(), arg2.GetGuestAddress(),
+                       priority_increment, ThreadState::Get()->GetContext());
+  if (inserted && is_user_apc) {
+    if (auto thread = kernel::GetCurrentRuntime().GetThreadRegistry().Find(thread_id)) {
+      thread->GetThread()->QueueUserCallback([]() {});
+    }
+  }
+  return inserted;
 }
 
 u32 KeRemoveQueueApc_entry(GuestPtrT<XAPC> apc) {
