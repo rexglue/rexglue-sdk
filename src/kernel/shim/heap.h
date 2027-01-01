@@ -53,9 +53,11 @@ class GuestHeap {
   /**
    * Resizes a block, moving it when it cannot grow in place.
    *
-   * @return The guest address of the resized block, or 0 when the heap is full.
+   * @param in_place_only True to fail when the block cannot be resized at its address.
+   * @return The guest address of the resized block, or 0 when the heap is full, the size is too
+   * large or the block would move.
    */
-  u32 Realloc(u32 guest_addr, u32 new_size, bool zero_new = false);
+  u32 Realloc(u32 guest_addr, u32 new_size, bool zero_new = false, bool in_place_only = false);
 
  private:
   mutable std::mutex mutex_;
