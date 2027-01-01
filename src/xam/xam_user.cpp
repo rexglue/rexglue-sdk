@@ -546,7 +546,7 @@ class AchievementItemList {
 };
 
 u32 XamUserCreateAchievementEnumerator_entry([[maybe_unused]] u32 title_id, u32 user_index,
-                                             [[maybe_unused]] u32 xuid, u32 flags, u32 offset,
+                                             [[maybe_unused]] u64 xuid, u32 flags, u32 offset,
                                              u32 count, MappedU32 buffer_size_ptr,
                                              MappedU32 handle_ptr) {
   if (!count || !buffer_size_ptr || !handle_ptr) {
