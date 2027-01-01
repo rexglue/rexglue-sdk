@@ -30,6 +30,7 @@
 #include <rex/platform/thread.h>
 #include <rex/kernel/types/status.h>
 #include <rex/kernel/object/object_table.h>
+#include <rex/kernel/object/timer_object.h>
 
 #include "kernel_fixture.h"
 #include "kernel/title_state.h"
@@ -1666,5 +1667,50 @@ REX_TEST_CASE("timers: sets from 2 threads leave no expiry after the timer close
 
     stop->store(true);
     rex::test::Join(c, other);
+  });
+}
+
+REX_TEST_CASE("timers: a KeCancelTimer beside a KeSetTimer leaves the KTIMER and the expiry alike",
+              "[kernel][timers]") {
+  constexpr u32 kRounds = 5000;
+  constexpr u32 kQuit = 0xFFFFFFFF;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 timer = KeTimer(c, 0);
+    auto object = c.GetRuntime().GetObjectTable().Resolve<rex::kernel::TimerObject>(timer);
+    REQUIRE(object);
+
+    std::atomic<u32> go{0};
+    std::atomic<u32> canceled{0};
+    const u32 canceler = c.Spawn([&](Caller& s) {
+      u32 seen = 0;
+      for (;;) {
+        u32 round = 0;
+        while ((round = go.load(std::memory_order_acquire)) == seen) {}
+        if (round == kQuit) {
+          return;
+        }
+        seen = round;
+        s.Kernel("KeCancelTimer", {timer});
+        canceled.store(round, std::memory_order_release);
+      }
+    });
+
+    u32 unlike = 0;
+    for (u32 round = 1; round <= kRounds; ++round) {
+      go.store(round, std::memory_order_release);
+      c.Kernel("KeSetTimer", {timer, static_cast<u64>(-1000000000), 0});
+      while (canceled.load(std::memory_order_acquire) != round) {
+        std::this_thread::yield();
+      }
+      const bool inserted = c.Load8(timer + 3) != 0;
+      if (inserted == object->expiry.expired()) {
+        ++unlike;
+      }
+      c.Kernel("KeCancelTimer", {timer});
+    }
+    go.store(kQuit, std::memory_order_release);
+    Join(c, canceler);
+    CHECK(unlike == 0);
   });
 }

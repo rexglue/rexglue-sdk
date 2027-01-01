@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include <rex/chrono.h>
@@ -875,12 +876,16 @@ u32 NtCancelTimer_entry(u32 timer_handle, GuestPtrT<u8> current_state_ptr) {
 
 namespace {
 
+/** Orders KeSetTimer, KeSetTimerEx and KeCancelTimer against each other. */
+std::mutex g_ke_timer_mutex;
+
 u32 ArmKeTimer(GuestPtrT<X_KTIMER> timer, i64 due_time, u32 period_ms, GuestPtrT<X_KDPC> dpc) {
   auto& runtime = kernel::GetCurrentRuntime();
   auto object = runtime.GetObjectTable().Resolve<TimerObject>(timer.GetGuestAddress());
   if (!object) {
     return 0;
   }
+  const std::lock_guard lock(g_ke_timer_mutex);
   (void)object->Cancel();
   const u32 was_set = timer->header.inserted;
   timer->header.inserted = 1;
@@ -909,6 +914,7 @@ u32 KeSetTimer_entry(GuestPtrT<X_KTIMER> timer, i64 due_time, GuestPtrT<X_KDPC> 
 u32 KeCancelTimer_entry(GuestPtrT<X_KTIMER> timer) {
   auto object =
       kernel::GetCurrentRuntime().GetObjectTable().Resolve<TimerObject>(timer.GetGuestAddress());
+  const std::lock_guard lock(g_ke_timer_mutex);
   if (object) {
     (void)object->Cancel();
   }
