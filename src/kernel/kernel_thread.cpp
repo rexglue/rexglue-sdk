@@ -732,7 +732,9 @@ int KernelThread::Execute() {
     ctx->r10.u64 = args[7];
 
   // Windows requires the thread to be a fiber before CreateFiber.
-  main_fiber_ = rex::platform::Fiber::ConvertCurrentThread();
+  if (!main_fiber_) {
+    main_fiber_ = rex::platform::Fiber::ConvertCurrentThread();
+  }
 
   REXSYS_DEV("KernelThread::Execute - Calling function at {:08X}", address);
   const u32 root_r1 = rex::ppc::OpenCallFrame(*ctx, base, 0);
