@@ -9,6 +9,8 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <optional>
+
 #include <rex/hash.h>
 #include <rex/filesystem/file_stat.h>
 #include <rex/filesystem/file_system.h>
@@ -209,16 +211,12 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
         break;
       }
 
-      filesystem::FileTimes times;
-      if (info->creation_time) {
-        times.create = info->creation_time;
-      }
-      if (info->last_access_time) {
-        times.access = info->last_access_time;
-      }
-      if (info->last_write_time) {
-        times.write = info->last_write_time;
-      }
+      const auto load = [](u64 time) {
+        return time != 0 && time != ~u64{0} ? std::optional<u64>(time) : std::nullopt;
+      };
+      const filesystem::FileTimes times{.create = load(info->creation_time),
+                                        .access = load(info->last_access_time),
+                                        .write = load(info->last_write_time)};
 
       if ((times.create || times.access || times.write) &&
           !file->file->SetTimes(times).has_value()) {

@@ -2452,8 +2452,11 @@ REX_TEST_CASE("files: setting basic information keeps the attributes", "[kernel]
     REQUIRE(c.Kernel("NtQueryInformationFile",
                      {handle, status_block, open_info, 56, kNetworkOpenInformation}) == 0);
     const u32 attributes = c.Load32(open_info + kAttributesOffset);
+    const u32 creation_time = c.Load32(open_info);
     // Read only, hidden and system: as on the console, the file keeps none of them.
     const u32 info = c.Alloc(40);
+    c.Store32(info, 0xFFFFFFFF);
+    c.Store32(info + 4, 0xFFFFFFFF);
     c.Store32(info + 0x20, 0x07);
     c.Store32(status_block + 4, 0xCDCDCDCD);
     CHECK(c.Kernel("NtSetInformationFile", {handle, status_block, info, 40, kBasicInformation}) ==
@@ -2464,6 +2467,7 @@ REX_TEST_CASE("files: setting basic information keeps the attributes", "[kernel]
                    {handle, status_block, open_info, 56, kNetworkOpenInformation}) == 0);
     CHECK(c.Load32(status_block + 4) == 56);
     CHECK(c.Load32(open_info + kAttributesOffset) == attributes);
+    CHECK(c.Load32(open_info) == creation_time);
     CHECK(c.Kernel("NtClose", {handle}) == 0);
   });
 }
