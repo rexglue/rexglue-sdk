@@ -53,7 +53,8 @@ X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32
                                   u64 byte_offset, u32* out_bytes_read, u32 apc_context,
                                   bool notify_completion) {
   auto* memory = StateOf(runtime).GetAddressSpace();
-  if (byte_offset == static_cast<u64>(-1)) {
+  const bool at_position = byte_offset == static_cast<u64>(-1);
+  if (at_position) {
     byte_offset = position_;
   }
 
@@ -99,10 +100,9 @@ X_STATUS FileObject::ReadInternal(TitleRuntime& runtime, u32 buffer_address, u32
               buffer_physical_heap->TriggerCallbacks(buffer_address, buffer_length, true, true);
             }
 
-            if (byte_offset) {
-              position_ = byte_offset;
+            if (is_synchronous || at_position) {
+              position_ = byte_offset + bytes_read;
             }
-            position_ += bytes_read;
           }
         }
       }
@@ -223,9 +223,7 @@ X_STATUS FileObject::ReadScatter(TitleRuntime& runtime, u32 segments_address, u3
     u32 bytes_read = 0;
     result = ReadInternal(
         runtime, read_buffer, read_length,
-        byte_offset ? ((byte_offset != ~u64{0} && byte_offset != ~u64{1}) ? byte_offset + read_total
-                                                                          : byte_offset)
-                    : -1,
+        byte_offset != ~u64{0} && byte_offset != ~u64{1} ? byte_offset + read_total : byte_offset,
         &bytes_read, apc_context, false);
 
     if (result != X_STATUS_SUCCESS) {
@@ -255,7 +253,8 @@ X_STATUS FileObject::ReadScatter(TitleRuntime& runtime, u32 segments_address, u3
 X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
                            u64 byte_offset, u32* out_bytes_written, u32 apc_context) {
   std::lock_guard<std::mutex> lock(file_lock);
-  if (byte_offset == static_cast<u64>(-1)) {
+  const bool at_position = byte_offset == static_cast<u64>(-1);
+  if (at_position) {
     byte_offset = position_;
   }
 
@@ -270,8 +269,8 @@ X_STATUS FileObject::Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer
   } else {
     result = ToXStatus(written.error());
   }
-  if (XSUCCEEDED(result)) {
-    position_ += bytes_written;
+  if (XSUCCEEDED(result) && (is_synchronous || at_position)) {
+    position_ = byte_offset + bytes_written;
   }
 
   IOCompletionPacket notify;
@@ -325,6 +324,9 @@ u64 FileObject::Seek(i64 distance, SeekOrigin origin) {
     case SeekOrigin::kEnd:
       base = file->GetInfo().size;
       break;
+  }
+  if (distance < 0 && 0 - static_cast<u64>(distance) > base) {
+    return ~u64{0};
   }
   position_ = base + static_cast<u64>(distance);
   return position_;
