@@ -127,7 +127,7 @@ u32 RenderDevice::Impl::AllocateGuestMemory(u32 size, u32 alignment) {
   const bool aligned = alignment > kernel::GuestAllocator::kBlockAlignment;
   void* block = heap->Allocate(aligned ? size + alignment : size);
   if (block == nullptr) {
-    REXGPU_ERROR("The guest heap of the renderer has no room for {} bytes", size);
+    full_heap_request = size;
     return 0;
   }
   const Result<u32> address = owner.GetMemory().HostToGuestAddress(block);
@@ -212,6 +212,17 @@ void RenderDevice::Impl::DrainDestroyQueue() {
     FreeGuestMemory(address);
     texture_generation.fetch_add(1, std::memory_order_relaxed);
   }
+}
+
+void RenderDevice::Impl::DestroyReleasedResources() {
+  // Twice, because a level surface queues its texture when it is destroyed.
+  DrainDestroyQueue();
+  DrainDestroyQueue();
+  owner.GetDrawManager().GetImpl().MarkAllDirty();
+}
+
+void RenderDevice::Impl::ReportFullHeap() const {
+  REXGPU_ERROR("The guest heap of the renderer has no room for {} bytes", full_heap_request);
 }
 
 CommandList* RenderDevice::Impl::BeginCommandList() {
