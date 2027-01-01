@@ -124,7 +124,6 @@ constexpr u32 kVertexFetchAddressMask = ~3u;
 constexpr u32 kVertexFetchSizeMask = 0x3FFFFFC;
 constexpr u32 kVertexFetchSizeFlags = 0x10000002;
 constexpr u32 kIndexFormatShift = 29;
-constexpr u64 kMaxIdleSubmits = 256;
 // Above this count, idle buffers are destroyed even when their header has not changed.
 constexpr size_t kMaxTitleBuffers = 16384;
 

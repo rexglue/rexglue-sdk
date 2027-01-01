@@ -52,8 +52,9 @@ class TextureManager;
 
 /**
  * A texture or render target of the host. The TextureManager holds it. A texture of the title is
- * valid until the title changes or releases it, so call GetHostTexture again for each use. A
- * texture of the project is valid until DestroyHostTexture or the end of the title.
+ * valid until the next swap, or until the title changes or releases it, so call GetHostTexture
+ * again for each use. A texture of the project is valid until DestroyHostTexture or the end of the
+ * title.
  */
 class HostTexture;
 

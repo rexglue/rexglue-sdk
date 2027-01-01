@@ -936,6 +936,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
       impl.AdvanceFrame();
       impl.DrainDestroyQueue();
       textures.DestroyIdleSurfaces();
+      textures.DestroyIdleTextures();
       device.GetBufferManager().GetImpl().DestroyIdleBuffers();
       GetRenderDevice().GetShaderManager().GetImpl().SavePipelines();
       GetImpl().UpdateFrameSize(true, aspect);
