@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <mutex>
 
 #include <rex/chrono.h>
 #include <rex/logging/log_category.h>
@@ -79,6 +80,7 @@ X_STATUS TimerObject::Set(TitleRuntime& runtime, i64 due_time, u32 period_ms, u3
   if (resume) {
     return X_STATUS_TIMER_RESUME_IGNORED;
   }
+  const std::lock_guard lock(set_mutex);
   callback_thread_id = KernelThread::GetCallingThread()->GetThreadID();
   callback_routine = routine;
   callback_routine_arg = routine_arg;
@@ -118,6 +120,7 @@ X_STATUS TimerObject::Set(TitleRuntime& runtime, i64 due_time, u32 period_ms, u3
 
 X_STATUS TimerObject::SetDPC(TitleRuntime& runtime, u32 ktimer, i64 due_time, u32 period_ms,
                              u32 dpc) {
+  const std::lock_guard lock(set_mutex);
   Disarm(*this);
   rex::platform::Timer* const host_timer = timer.get();
   if (!host_timer->Reset()) {
@@ -146,6 +149,7 @@ X_STATUS TimerObject::SetDPC(TitleRuntime& runtime, u32 ktimer, i64 due_time, u3
 }
 
 X_STATUS TimerObject::Cancel() {
+  const std::lock_guard lock(set_mutex);
   Disarm(*this);
   return timer->Cancel() ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;
 }
