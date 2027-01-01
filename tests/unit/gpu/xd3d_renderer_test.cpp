@@ -11414,6 +11414,65 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
+    "an XD3D texture of one component of 8 bits that stays in its slot has the gamma curve after "
+    "the unlock of a read only lock",
+    "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const rex::u32 texture = CreateFilledTexture(device, kByteFormat, 191);
+  auto* header =
+      device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::TextureHeader*>(texture);
+  constexpr rex::u32 kReadOnly = 0x10;
+  const auto lock = [&](rex::u32 flags = kReadOnly) {
+    kernel_xd3d::LockedRect rect{};
+    textures.LockRect(texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect),
+                      {}, flags);
+    REQUIRE(rect.bits != 0);
+  };
+  FrameCounts counts(device);
+
+  SECTION("one lock") {
+    lock();
+    header->fetch[0] = header->fetch[0] | kGammaFetchSigns;
+    device.GetStateManager().SetTexture(0, texture, 0);
+    counts.DrawOnce();
+    device.UnlockDeviceResource(texture, 0, 0);
+    counts.DrawOnce();
+    CHECK(counts.Wait() == std::vector<rex::u64>{kTargetPixels, 0});
+  }
+  SECTION("two locks") {
+    lock();
+    lock();
+    header->fetch[0] = header->fetch[0] | kGammaFetchSigns;
+    device.GetStateManager().SetTexture(0, texture, 0);
+    counts.DrawOnce();
+    device.UnlockDeviceResource(texture, 0, 0);
+    counts.DrawOnce();
+    device.UnlockDeviceResource(texture, 0, 0);
+    counts.DrawOnce();
+    CHECK(counts.Wait() == std::vector<rex::u64>{kTargetPixels, kTargetPixels, 0});
+  }
+  SECTION("a read only lock and a lock for a write") {
+    lock();
+    lock(0);
+    header->fetch[0] = header->fetch[0] | kGammaFetchSigns;
+    device.GetStateManager().SetTexture(0, texture, 0);
+    counts.DrawOnce();
+    // Each unlock uploads the texels while one of the locks is for a write.
+    device.UnlockDeviceResource(texture, 0, 0);
+    counts.DrawOnce();
+    device.UnlockDeviceResource(texture, 0, 0);
+    counts.DrawOnce();
+    CHECK(counts.Wait() == std::vector<rex::u64>{kTargetPixels, 0, 0});
+  }
+}
+
+REX_TEST_CASE(
     "an XD3D shader that reads the fetch constant gets the stored texels of one component of 8 "
     "bits",
     "[gpu]") {

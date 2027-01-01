@@ -1882,12 +1882,18 @@ void TextureManager::Impl::Unlock(HostTexture& texture, u32 base_address, u32 mi
   }
   if (!texture.from_title_header) {
     const bool write = texture.locked_for_write;
+    bool last_unlock = false;
     if (texture.lock_count > 0) {
       --texture.lock_count;
       texture.locked_for_write = write && texture.lock_count != 0;
+      last_unlock = texture.lock_count == 0;
     }
     if (write) {
       UploadLockedTexels(texture);
+    } else if (last_unlock && !texture.linear_copy_refused && !texture.content_undefined &&
+               LacksLinearCopy(texture)) {
+      // The next draw creates the linear copy that a lock prevented.
+      render.texture_generation.fetch_add(1, std::memory_order_relaxed);
     }
     return;
   }
