@@ -151,8 +151,11 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
 
   auto* content_manager = &CurrentXAM().GetContentManager();
 
-  if (overlapped_ptr) {
-    disposition_ptr = nullptr;
+  if (disposition_ptr) {
+    *disposition_ptr = 0;
+  }
+  if (license_mask_ptr) {
+    *license_mask_ptr = 0;
   }
 
   auto run = [content_manager, xuid, root_name = std::string(root_name.GetValue()), flags,
@@ -248,7 +251,7 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
       *license_mask_ptr = content_license;
     }
 
-    if (disposition_ptr) {
+    if (disposition_ptr && result == kernel::X_ERROR_SUCCESS) {
       *disposition_ptr = static_cast<u32>(disposition);
     }
 
