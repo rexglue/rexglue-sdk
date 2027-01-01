@@ -42,6 +42,7 @@ constexpr u32 kQueryTypeOffset = 4;
 constexpr u32 kEventType = 8;
 constexpr u32 kScreenExtentType = 10;
 constexpr u32 kExtentAlignment = 8;
+constexpr u32 kLockCountStep = 0x100;
 
 // The data of a screen extent query.
 struct ScreenExtent {
@@ -857,11 +858,13 @@ u32 QueryManager::LockBatch(u32 batch) {
   std::lock_guard lock(device.mutex);
   Impl& impl = GetImpl();
   const kernel::MemoryView view = render_device.GetMemory().GetView();
-  const auto* const header =
-      view.TryTranslateVirtual<const kernel::xd3d::OcclusionQueryBatchHeader*>(batch);
+  auto* const header = view.TryTranslateVirtual<kernel::xd3d::OcclusionQueryBatchHeader*>(batch);
   if (header == nullptr || batch == 0) {
     return 0;
   }
+  be_u32& common = header->resource.common;
+  u32 current = common.Load(std::memory_order_relaxed);
+  while (!common.CompareExchange(current, current + kLockCountStep, std::memory_order_acq_rel)) {}
   const u32 counts_address = header->uncached_counts;
   if (!device.IsAttached() || impl.queries == nullptr) {
     return counts_address;
