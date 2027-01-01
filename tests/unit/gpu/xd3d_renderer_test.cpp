@@ -10154,6 +10154,9 @@ REX_TEST_CASE("XD3D UnsetAll keeps only the bound automatic surfaces", "[gpu]") 
   states.UnsetAll();
 
   CHECK(states.GetIndices() == 0);
+  rex::be_u32 stride = 0u;
+  states.GetStreamSource(0, {}, rex::memory::MappedPtr<rex::be_u32>::FromHost(&stride));
+  CHECK(stride == 4u);
   CHECK(states.GetHostRenderTarget(0) == nullptr);
   CHECK(states.GetHostDepthTarget() ==
         device.GetTextureManager().GetHostTexture(g_title_device.depth));
