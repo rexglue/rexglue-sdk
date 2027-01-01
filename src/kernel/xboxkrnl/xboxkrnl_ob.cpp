@@ -40,6 +40,7 @@ using namespace rex::kernel;
 namespace {
 log::OncePerKey<16> bodyless_once;
 log::OncePerKey<1> unregistered_once;
+constexpr u32 kDuplicateCloseSource = 1;
 }  // namespace
 
 /**
@@ -237,26 +238,30 @@ u32 ObDeleteSymbolicLink_entry(GuestPtrT<X_ANSI_STRING> path_ptr) {
  * Duplicates a handle. The handle -2 is the current thread pseudo handle.
  *
  * @param handle The source handle.
- * @param new_handle_ptr Receives the new handle.
- * @param options 1 closes the source handle.
+ * @param new_handle_ptr Receives the new handle, null to make none.
+ * @param options Bit 0 closes the source handle.
  * @return The status.
  */
 u32 NtDuplicateObject_entry(u32 handle, MappedU32 new_handle_ptr, u32 options) {
   auto& table = kernel::GetCurrentRuntime().GetObjectTable();
-  auto duplicated = table.Duplicate(handle);
+  X_STATUS status = X_STATUS_SUCCESS;
 
   if (new_handle_ptr) {
+    auto duplicated = table.Duplicate(handle);
     *new_handle_ptr = duplicated.value_or(kXInvalidHandleValue);
+    status = ToXStatus(duplicated);
+  } else if (!table.Get(handle)) {
+    status = X_STATUS_INVALID_HANDLE;
   }
 
-  if (options == 1) {
+  if (options & kDuplicateCloseSource) {
     if (auto removed = table.Close(handle); !removed) {
       REXKRNL_WARN("NtDuplicateObject: source handle {:08X} not closed, {}", handle,
                    removed.error().message);
     }
   }
 
-  return ToXStatus(duplicated);
+  return status;
 }
 
 u32 NtClose_entry(u32 handle) {
