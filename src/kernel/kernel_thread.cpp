@@ -953,6 +953,7 @@ void KernelThread::RundownAPCs() {
       XAPC* apc = apc_queue.HeadObject(mem);
       u32 apc_ptr = mem->HostToGuestAddress(apc);
       bool requires_freeing = apc->kernel_routine == XAPC::kDummyKernelRoutine;
+      const bool has_rundown = apc->rundown_routine != 0;
 
       kernel::RemoveEntryList(&apc->list_entry, mem);
       apc->enqueued = 0;
@@ -975,6 +976,8 @@ void KernelThread::RundownAPCs() {
 
       if (requires_freeing) {
         FreeAPC(mem, apc_ptr);
+      } else if (mode == 1 && !has_rundown) {
+        mem->GetPool().Free(apc_ptr);
       }
 
       old_irql = kernel::xboxkrnl::KeKfAcquireSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock);
