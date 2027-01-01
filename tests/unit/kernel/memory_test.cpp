@@ -64,6 +64,18 @@ REX_TEST_CASE("memory: a reset leaves committed pages committed", "[kernel][memo
     const u32 info = c.Alloc(28);
     REQUIRE(c.Kernel("NtQueryVirtualMemory", {base, info, 0}) == 0);
     CHECK(c.Load32(info + kStateOffset) == kMemCommit);
+    c.Store32(size_ptr, 0);
+    REQUIRE(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemRelease, 0}) == 0);
+    c.Store32(base_ptr, base);
+    c.Store32(size_ptr, 1);
+    CHECK(c.Kernel("NtAllocateVirtualMemory", {base_ptr, size_ptr, kMemReset, kPageReadWrite, 0}) ==
+          kConflictingAddresses);
+    CHECK(c.Load32(size_ptr) == 1);
+    c.Store32(base_ptr, 0);
+    REQUIRE(c.Kernel("NtAllocateVirtualMemory",
+                     {base_ptr, size_ptr, kMemReset, kPageReadWrite, 0}) == 0);
+    REQUIRE(c.Kernel("NtQueryVirtualMemory", {c.Load32(base_ptr), info, 0}) == 0);
+    CHECK(c.Load32(info + kStateOffset) == kMemReserve);
   });
 }
 
