@@ -729,6 +729,10 @@ void BufferManager::Impl::ResetRecentRanges() const {
   ++buffers->generation;
 }
 
+void BufferManager::Impl::DestroyDynamicBuffer(u32 header) const {
+  RemoveDynamicBuffer(owner.GetRenderDevice().GetImpl().frames, *buffers, header);
+}
+
 void BufferManager::Impl::DestroyIdleBuffers() const {
   auto& render = owner.GetRenderDevice().GetImpl();
   const kernel::GuestMemory& memory = owner.GetDevice().GetMemory();

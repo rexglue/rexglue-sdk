@@ -755,6 +755,8 @@ struct BufferManager::Impl {
   bool UploadRendererBuffer(u32 buffer) const;
   // After the host buffer of a header was destroyed or replaced.
   void ResetRecentRanges() const;
+  // Destroys the spare host buffers of a header, with their slots.
+  void DestroyDynamicBuffer(u32 header) const;
   // Destroys the host buffers of title headers that are gone, a while after their last use.
   void DestroyIdleBuffers() const;
   // Loads the table entry that a draw with the buffer reads into the cache.
