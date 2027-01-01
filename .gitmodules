@@ -6,8 +6,8 @@
 	url = https://github.com/KhronosGroup/glslang.git
 [submodule "thirdparty/FFmpeg"]
 	path = thirdparty/FFmpeg
-	url = https://github.com/wmarti/FFmpeg.git
-	branch = xenia-ffmpeg-canary-full
+	url = https://github.com/rexglue/FFmpeg.git
+	branch = rexglue
 [submodule "thirdparty/tomlplusplus"]
 	path = thirdparty/tomlplusplus
 	url = https://github.com/marzer/tomlplusplus.git
