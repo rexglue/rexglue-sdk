@@ -2316,7 +2316,7 @@ REX_TEST_CASE("attaching a title without the XD3D offsets fails with their names
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
   CHECK(Contains(renderer.Attach(XD3DTitleImage(false, true)), "constants"));
-  CHECK(Contains(renderer.Attach(XD3DTitleImage(true, false)), "D3DDevice_Swap"));
+  CHECK(Contains(renderer.Attach(XD3DTitleImage(true, false)), "Direct3D_CreateDevice"));
 
   xd3d::RenderDevice without_driver;
   const XD3DTitleImage library;

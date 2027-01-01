@@ -444,6 +444,8 @@ i32 DeviceBase::CreateDevice(u32 adapter, u32 type, u32 window, u32 flags,
   }
   const i32 result =
       CallOriginal<i32>("Direct3D_CreateDevice", adapter, type, window, flags, parameters, device);
+  REXSYS_DEBUG("Direct3D_CreateDevice: type={} flags={:#x} result={:#x}", type, flags,
+               static_cast<u32>(result));
   if (result >= 0 && device && *device != 0) {
     SetDeviceAddress(*device);
   }
