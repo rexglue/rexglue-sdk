@@ -26,6 +26,7 @@
 #include <rex/kernel/thread_state.h>
 #include <rex/ppc/hook.h>
 #include <rex/ppc/recompiled_code.h>
+#include <rex/ppc/seh.h>
 #include <rex/ppc/stack.h>
 
 #include "kernel_fixture.h"
@@ -637,3 +638,61 @@ REX_TEST_CASE("fibers: a thread that ends as a fiber keeps the heap use equal",
     CHECK(heap->GetUnreservedPageCount() == unreserved);
   });
 }
+
+namespace {
+
+std::atomic<const rex::platform::Fiber*> g_apc_host_fiber{nullptr};
+
+void ConvertAndBackRoutine(PPCContext& ctx, u8* base) {
+  ctx.r3.u64 = 0;
+  rexshim_ConvertThreadToFiber(ctx, base);
+  g_apc_host_fiber = rex::kernel::KernelThread::GetCallingThread()->GetMainFiber();
+  rexshim_ConvertFiberToThread(ctx, base);
+  ctx.r3.u64 = 0;
+}
+
+}  // namespace
+
+REX_TEST_CASE("fibers: a start routine keeps the host fiber an earlier APC made",
+              "[kernel][fibers]") {
+  g_apc_host_fiber = nullptr;
+  std::atomic<const rex::platform::Fiber*> at_start{nullptr};
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([&at_start](Caller& c) {
+    const u32 routine =
+        StateOf(c.GetRuntime()).GetFunctionDispatcher()->AllocateThunk(&ConvertAndBackRoutine, 0);
+    const u32 thread = c.Spawn(
+        [&at_start](Caller&) {
+          at_start = rex::kernel::KernelThread::GetCallingThread()->GetMainFiber();
+        },
+        1);
+    REQUIRE(c.Kernel("NtQueueApcThread", {thread, routine, 0, 0, 0}) == 0);
+    REQUIRE(c.Kernel("NtResumeThread", {thread, 0}) == 0);
+    Join(c, thread);
+  });
+  CHECK(g_apc_host_fiber.load() != nullptr);
+  CHECK(at_start.load() == g_apc_host_fiber.load());
+}
+
+#if !REX_PLATFORM_WIN32
+REX_TEST_CASE("fibers: a switch away and back keeps the SEH host depth", "[kernel][fibers]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    PPCContext& ctx = c.GetContext();
+    ctx.r3.u64 = 0;
+    rexshim_ConvertThreadToFiber(ctx, c.GetBase());
+    g_main_fiber = ctx.r3.u32;
+    const u32 fiber = CreateFiberFor(c, &SwitchBackBody);
+    REQUIRE(fiber != 0);
+
+    const u32 depth = rex::platform::GetSEHThreadState().host_depth;
+    ctx.r3.u64 = fiber;
+    rexshim_SwitchToFiber(ctx, c.GetBase());
+    CHECK(rex::platform::GetSEHThreadState().host_depth == depth);
+
+    ctx.r3.u64 = fiber;
+    rexshim_DeleteFiber(ctx, c.GetBase());
+    rexshim_ConvertFiberToThread(ctx, c.GetBase());
+  });
+}
+#endif
