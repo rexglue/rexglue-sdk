@@ -655,7 +655,7 @@ Do not lower the optimization level with `-Os` or `-Oz` either. In a test on an 
 
 The `metal` target of [`shadergen build`](cli.md#shadergen-build) compiles each translated shader to a Metal library. Apple's Metal compiler reads the same `.hlsl` file as DXC, as Metal Shading Language. The compiler defines `__METAL_VERSION__`, and the reference header and the translated shader contain the Metal form of their code under this macro. Neither DXC nor SPIR-V is part of this target.
 
-A layout with `base = "xd3d"` does not support the `metal` target. The build stops with an error.
+With a layout with `base = "xd3d"`, the `metal` target compiles the shaders of the game and no geometry shader, because Metal has none.
 
 The `[metal]` table names the functions of a library and sets the buffer indexes of their inputs:
 

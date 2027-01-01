@@ -544,14 +544,17 @@ REX_TEST_CASE("A run that fails a check writes no cache files", "[rexglue][shade
   CHECK_FALSE(has_cache_files(unknown));
 }
 
-REX_TEST_CASE("A build run refuses the metal target with the XD3D layout", "[rexglue][shadergen]") {
+REX_TEST_CASE("A build run for the metal target with the XD3D layout compiles no geometry shader",
+              "[rexglue][shadergen][metal]") {
+  if (!rexglue::cli::FindMetal("macosx")) {
+    SKIP("the Metal compiler is not installed");
+  }
   RunFolder files;
   files.Add("a.bin", MakeAddProgram(), MakeShadowFixture());
-  const RunResult run =
-      files.Run(ShaderRunMode::kBuild, "base = \"xd3d\"\n", nullptr, {"dxil", "metal"});
-  REQUIRE_FALSE(run.result);
-  CHECK(run.result.error().category == rex::ErrorCategory::kConfig);
-  CHECK(Mentions(run.result.error().message, "does not support the metal target"));
+  const RunResult run = files.Run(ShaderRunMode::kBuild, "base = \"xd3d\"\n", nullptr, {"metal"});
+  REQUIRE(run.result);
+  CHECK(Mentions(run.text, "shaders written: 1"));
+  CHECK(fs::file_size(files.GetOutput() / rexglue::cli::kShaderCacheMetalFileName) > 0);
 }
 
 REX_TEST_CASE("A build run that succeeds writes the cache files and the shared constants header",

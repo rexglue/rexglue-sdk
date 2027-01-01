@@ -240,6 +240,9 @@ rex::Result<void> CompileShaders(const BuildInput& input, BuildOutput& output) {
   std::vector<Job> jobs;
   for (size_t i = 0; i < input.shaders.size(); ++i) {
     for (ShaderTarget target : input.targets) {
+      if (target == ShaderTarget::kMetal && input.shaders[i].is_geometry_shader) {
+        continue;
+      }
       jobs.push_back({i, target, false});
       if (input.shaders[i].alpha_test_variants) {
         jobs.push_back({i, target, true});

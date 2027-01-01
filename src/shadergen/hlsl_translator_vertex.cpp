@@ -244,7 +244,7 @@ std::string BuildVertexFixedDecode() {
              "                                         : (isSigned ? {:.1f} : {:.1f});\n",
              byte_signed.max, byte_unsigned.max, short_signed.max, short_unsigned.max) +
          R"(            const bool4 isLargest = abs(number) >= largest;
-            const float4 one = select(number < 0.0, -1.0, 1.0);
+            const float4 one = select(number < 0.0, (float4)(-1.0), (float4)(1.0));
             number = number * scale + asfloat(asuint(number) & restMask) * restScale;
             number = select(isLargest, one, number);
         }
@@ -693,7 +693,7 @@ std::string BuildVertexInputDecoder() {
          BuildVertexFormatMacro("REX_DECODE_FLOAT_VERTICES", kShortFloatFormats) +
          BuildVertexFormatMacro("REX_DECODE_SHORT_VERTICES", short_formats) +
          BuildVertexFormatMacro("REX_DECODE_SWITCH_VERTICES", switch_formats) +
-         "\n#ifdef REX_DECODE_SWITCH_VERTICES\nstatic const uint3 rexNormConstants[33] =\n{\n" +
+         "\n#ifdef REX_DECODE_SWITCH_VERTICES\nREX_TABLE uint3 rexNormConstants[33] =\n{\n" +
          constants + "};\n#endif\n\n" +
          std::format("float4 {}(uint type, uint4 words)\n", xenos::kVertexInputDecoderName) +
          R"({
@@ -702,20 +702,20 @@ std::string BuildVertexInputDecoder() {
         return float4(0.0, 0.0, 0.0, 1.0);
     }
     const uint format = type & 0x3Fu;
-    const uint4 order = (type >> uint4(10u, 13u, 16u, 19u)) & 7u;
+    const uint4 order = ((uint4)(type) >> uint4(10u, 13u, 16u, 19u)) & 7u;
     uint4 bits = uint4(0u, 0u, 0u, 0u);
     uint components = 4u;
 #if defined(REX_DECODE_SHORT_VERTICES) && defined(REX_DECODE_SWITCH_VERTICES)
 )" +
          std::format(
-             "    [branch] if ((((format < 32u ? 0x{:08X}u : 0x{:08X}u) >> (format & 31u)) & 1u) "
+             "    REX_BRANCH if ((((format < 32u ? 0x{:08X}u : 0x{:08X}u) >> (format & 31u)) & 1u) "
              "!= 0u)\n",
              short_bits[0], short_bits[1]) +
          R"(    {
 #endif
 #if defined(REX_DECODE_FIXED_VERTICES) && defined(REX_DECODE_FLOAT_VERTICES)
 )" +
-         std::format("    [branch] if (format >= {}u)\n",
+         std::format("    REX_BRANCH if (format >= {}u)\n",
                      static_cast<u32>(std::ranges::min(kShortFloatFormats))) +
          R"(#endif
 #ifdef REX_DECODE_FLOAT_VERTICES
@@ -760,7 +760,7 @@ std::string BuildVertexInputDecoder() {
                 const float4 scale = asfloat(select(isOther, otherNorm.xxxx, mainNorm.xxxx));
                 const float4 restScale = asfloat(select(isOther, otherNorm.yyyy, mainNorm.yyyy));
                 const uint4 restMask = select(isOther, otherNorm.zzzz, mainNorm.zzzz);
-                const uint4 largest = 0xFFFFFFFFu >> (32u + isSigned - width);
+                const uint4 largest = (uint4)(0xFFFFFFFFu) >> (32u + isSigned - width);
                 number = number * scale + asfloat(asuint(number) & restMask) * restScale;
                 number = select(magnitude >= largest, float4(1.0, 1.0, 1.0, 1.0), number);
             }
