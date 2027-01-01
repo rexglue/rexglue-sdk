@@ -451,7 +451,10 @@ class REX_EXPORT_TYPE_INFO StateManagerBase : public ManagerBase {
   REX_KERNEL_API virtual void SetIndices(u32 buffer);
   /** Returns the index buffer with one more reference. */
   REX_KERNEL_API virtual u32 GetIndices();
-  /** Unbinds the textures, buffers, shaders, vertex declaration and targets. */
+  /**
+   * Unbinds the textures, buffers, shaders, vertex declaration and targets. A bound back
+   * buffer or depth surface that was created with the device stays bound.
+   */
   REX_KERNEL_API virtual void UnsetAll();
 };
 

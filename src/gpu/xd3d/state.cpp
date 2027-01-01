@@ -823,8 +823,13 @@ void StateManager::UnsetAll() {
     if (!device.IsRunning()) {
       return;
     }
-    back_buffer = GetImpl().auto_back_buffer;
-    depth = GetImpl().auto_depth;
+    const Impl& impl = GetImpl();
+    if (impl.targets[0] == impl.auto_back_buffer) {
+      back_buffer = impl.auto_back_buffer;
+    }
+    if (impl.depth == impl.auto_depth) {
+      depth = impl.auto_depth;
+    }
   }
   for (u32 sampler = 0; sampler < kernel::xd3d::kTextureCount; ++sampler) {
     SetTexture(sampler, 0, 0);
