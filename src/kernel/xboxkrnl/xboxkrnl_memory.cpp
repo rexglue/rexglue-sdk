@@ -9,8 +9,11 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
+#include <utility>
+#include <vector>
 
 #include <rex/assert.h>
 #include <rex/kernel/types/status.h>
@@ -186,8 +189,7 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
   u32 protect = FromXdkProtectFlags(protect_bits);
   u32 address = 0;
   kernel::BaseHeap* heap;
-  kernel::HeapRegionInfo prev_alloc_info = {};
-  bool was_committed = false;
+  std::vector<std::pair<u32, u32>> uncommitted;
 
   if (adjusted_base != 0) {
     heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(adjusted_base);
@@ -195,8 +197,20 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
     if (heap->GetPageSize() != page_size) {
       return X_STATUS_ACCESS_DENIED;
     }
-    was_committed = heap->QueryRegionInfo(adjusted_base, &prev_alloc_info) &&
-                    (prev_alloc_info.state & kernel::kMemoryAllocationCommit) != 0;
+    const u64 end = u64{adjusted_base} + adjusted_size;
+    bool in_use = false;
+    kernel::HeapRegionInfo region = {};
+    for (u64 at = adjusted_base; at < end && heap->QueryRegionInfo(static_cast<u32>(at), &region);
+         at += region.region_size) {
+      in_use |= region.state != 0;
+      if (!(region.state & kernel::kMemoryAllocationCommit)) {
+        uncommitted.emplace_back(static_cast<u32>(at),
+                                 static_cast<u32>(std::min<u64>(end - at, region.region_size)));
+      }
+    }
+    if ((alloc_type & kXMemReserve) && in_use) {
+      return X_STATUS_NO_MEMORY;
+    }
 
     if (heap->AllocFixed(adjusted_base, adjusted_size, page_size, allocation_type, protect)) {
       address = adjusted_base;
@@ -206,6 +220,7 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
     heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeapByType(false, page_size);
     heap->Alloc(adjusted_size, kernel::kPageSize64KiB, allocation_type, protect, top_down,
                 &address);
+    uncommitted.emplace_back(address, adjusted_size);
   }
   if (!address) {
     return X_STATUS_NO_MEMORY;
@@ -217,8 +232,8 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
         heap->Protect(address, adjusted_size,
                       kernel::kMemoryProtectRead | kernel::kMemoryProtectWrite);
       }
-      if (!was_committed) {
-        kernel::GetCurrentState().GetAddressSpace()->Zero(address, adjusted_size);
+      for (const auto& [run_address, run_size] : uncommitted) {
+        kernel::GetCurrentState().GetAddressSpace()->Zero(run_address, run_size);
       }
       if (!(protect & kernel::kMemoryProtectWrite)) {
         heap->Protect(address, adjusted_size, protect);

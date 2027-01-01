@@ -64,6 +64,47 @@ REX_TEST_CASE("memory: a reset leaves committed pages committed", "[kernel][memo
   });
 }
 
+REX_TEST_CASE("memory: a commit zeroes only the pages that it commits", "[kernel][memory]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kSmallPageSize = 0x1000;
+    constexpr u32 kKept = 0x12345678;
+    const u32 base_ptr = c.Alloc(4);
+    const u32 size_ptr = c.Alloc(4);
+    const auto allocate = [&](u32 base, u32 size, u32 type) {
+      c.Store32(base_ptr, base);
+      c.Store32(size_ptr, size);
+      return c.Kernel("NtAllocateVirtualMemory", {base_ptr, size_ptr, type, kPageReadWrite, 0});
+    };
+    REQUIRE(allocate(0, 3 * kSmallPageSize, kMemReserve) == 0);
+    const u32 base = c.Load32(base_ptr);
+    const u32 middle = base + kSmallPageSize;
+    const u32 last = base + 2 * kSmallPageSize;
+    REQUIRE(allocate(middle, kSmallPageSize, kMemCommit) == 0);
+    c.Store32(middle, kKept);
+
+    REQUIRE(allocate(base, 3 * kSmallPageSize, kMemCommit) == 0);
+    CHECK(c.Load32(base) == 0);
+    CHECK(c.Load32(middle) == kKept);
+
+    c.Store32(base, kKept);
+    c.Store32(last, kKept);
+    c.Store32(base_ptr, last);
+    c.Store32(size_ptr, kSmallPageSize);
+    REQUIRE(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemDecommit, 0}) == 0);
+    REQUIRE(allocate(base, 3 * kSmallPageSize, kMemCommit) == 0);
+    CHECK(c.Load32(base) == kKept);
+    CHECK(c.Load32(middle) == kKept);
+    CHECK(c.Load32(last) == 0);
+
+    CHECK(allocate(base, 3 * kSmallPageSize, kMemReserve | kMemCommit) ==
+          rex::kernel::X_STATUS_NO_MEMORY);
+    CHECK(allocate(last, kSmallPageSize, kMemReserve | kMemCommit) ==
+          rex::kernel::X_STATUS_NO_MEMORY);
+    CHECK(c.Load32(middle) == kKept);
+  });
+}
+
 REX_TEST_CASE("memory: a query rounds the address down and gives reserved pages no protection",
               "[kernel][memory]") {
   KernelFixture fixture;
