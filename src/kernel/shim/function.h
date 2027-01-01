@@ -23,7 +23,8 @@ namespace rex::kernel::shim {
  * The functions whose address the XD3D renderer requires in [shim], or 0 when the title does not
  * contain the function.
  */
-inline constexpr std::array<std::string_view, 28> kXD3DRequiredFunctions = {
+inline constexpr std::array<std::string_view, 29> kXD3DRequiredFunctions = {
+    "Direct3D_CreateDevice",
     "D3DDevice_Swap",
     "D3DDevice_CreateTexture",
     "D3DDevice_CreateSurface",
