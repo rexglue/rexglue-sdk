@@ -1,6 +1,7 @@
 #include "kernel/guest_stack.h"
 
 #include <algorithm>
+#include <limits>
 
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
@@ -13,7 +14,9 @@ namespace rex::kernel {
 u32 ResolveGuestStackSize(u32 requested, u32 guest_default, u32 minimum) {
   const u32 fallback = guest_default ? guest_default : kDefaultGuestStackSize;
   const u32 size = requested ? requested : fallback;
-  return std::max(rex::RoundUpNonZero(size, 4096u), minimum);
+  const u64 rounded = rex::RoundUpNonZero(u64{size}, u64{4096});
+  const u64 limit = std::numeric_limits<u32>::max();
+  return std::max(static_cast<u32>(std::min(rounded, limit)), minimum);
 }
 
 u32 ResolveTLSSlotCount(u32 xex_slot_count) {
@@ -28,10 +31,17 @@ u32 ResolveTLSSlotCount(u32 xex_slot_count) {
 Result<GuestStack> AllocateGuestStack(GuestAddressSpace& memory, u32 size, u32 tls_size,
                                       bool title_memory) {
   BaseHeap* heap = memory.LookupHeap(KernelThread::kStackAddressRangeBegin);
-  size = rex::RoundUpNonZero(size, 4096u);
   tls_size = rex::RoundUp(tls_size, 16u);
-  const u32 committed_size = rex::RoundUpNonZero(size + tls_size, kGuestStackPageSize);
-  const u32 alloc_size = committed_size + kGuestStackPageSize;
+  const u64 rounded_size = rex::RoundUpNonZero(u64{size}, u64{4096});
+  const u64 rounded_committed =
+      rex::RoundUpNonZero(rounded_size + tls_size, u64{kGuestStackPageSize});
+  const u64 rounded_alloc = rounded_committed + kGuestStackPageSize;
+  if (rounded_alloc > heap->GetHeapSize()) {
+    return Err<GuestStack>(StatusError(X_STATUS_NO_MEMORY));
+  }
+  size = static_cast<u32>(rounded_size);
+  const u32 committed_size = static_cast<u32>(rounded_committed);
+  const u32 alloc_size = static_cast<u32>(rounded_alloc);
   u32 alloc_base = 0;
   if (!heap->AllocRange(KernelThread::kStackAddressRangeBegin, KernelThread::kStackAddressRangeEnd,
                         alloc_size, kGuestStackPageSize, kMemoryAllocationReserve,

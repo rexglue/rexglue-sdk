@@ -741,10 +741,11 @@ u32 NtAllocateEncryptedMemory_entry([[maybe_unused]] u32 unk, u32 region_size,
     return X_STATUS_INVALID_PARAMETER;
   }
 
-  const u32 region_size_adjusted = rex::RoundUpNonZero(region_size, kernel::kPageSize64KiB);
-  if (region_size_adjusted > 16 * 1024 * 1024) {
+  const u64 rounded_size = rex::RoundUpNonZero(u64{region_size}, u64{kernel::kPageSize64KiB});
+  if (rounded_size > u64{16} * 1024 * 1024) {
     return X_STATUS_INVALID_PARAMETER;
   }
+  const u32 region_size_adjusted = static_cast<u32>(rounded_size);
 
   u32 out_address = 0;
   auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(kEncryptedRangeFirst);
