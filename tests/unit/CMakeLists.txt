@@ -199,6 +199,10 @@ target_include_directories(
   cross_module_tests PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/tests
                              ${PROJECT_SOURCE_DIR}/thirdparty ${CMAKE_CURRENT_SOURCE_DIR}
 )
+# The XD3D test includes gpu/xd3d/format.h, which includes the NRI headers.
+target_include_directories(
+  cross_module_tests SYSTEM PRIVATE $<TARGET_PROPERTY:NRI,INTERFACE_INCLUDE_DIRECTORIES>
+)
 target_link_libraries(
   cross_module_tests
   PRIVATE rexshadergen

@@ -66,7 +66,7 @@ Sign modes and the exponent bias depend on the method:
 | Biased sign mode | The view returns the value from -1 to 1. | The view returns the unsigned value, and the shader converts the filtered value. |
 | Exponent bias | The view returns the value with the bias. | The view returns the value without the bias, and the shader applies it. |
 
-If the host has no format for such a value, convert the texture data or list the slot in `[[fetch_constant_texture]]`.
+If the host has no format for such a value, convert the texture data or list the slot in `[[fetch_constant_texture]]`. The XD3D renderer converts `8` textures with the gamma sign mode, as its [limits](../devices/xd3d.md#limits) describe.
 
 ### Samplers {#samplers-of-fast-and-fetch-constant-slots}
 

@@ -67,6 +67,8 @@ struct SampledView {
   u32 linear_slot = 0;
 };
 
+inline constexpr u64 kNoWriteSerial = ~u64{0};
+
 struct HostTextureBase : NonCopyable {
   HostTextureInfo info;
   u32 title_address = 0;  // 0 for a texture of the project or a scratch texture
@@ -92,6 +94,13 @@ struct HostTextureBase : NonCopyable {
   u32 slot = 0;
   u32 linear_slot = 0;
   std::vector<SampledView> other_views;  // for other title formats, and 0 for the stored channels
+  // The texels after the gamma curve, for a format without an sRGB view. Null for none.
+  NRIPtr<nri::Texture> linear_copy;
+  nri::AccessLayoutStage linear_copy_state = kStateUndefined;
+  // The write_serial at the last upload of every texel of the title, or kNoWriteSerial. The copy
+  // has the texels of that upload.
+  u64 linear_copy_serial = 0;
+  bool linear_copy_refused = false;  // until the next load of the title memory
   nri::AccessLayoutStage state = kStateUndefined;
   f32 scale_x = 1.0f;
   f32 scale_y = 1.0f;
@@ -654,7 +663,8 @@ struct TextureManager::Impl {
   // The caller removed the surface from the registry and from the pool.
   void DestroyReleasedSurface(HostTexture& surface);
   void Unlock(HostTexture& texture, u32 base_address, u32 mips);
-  // Uploads all levels from the memory that LockRect returned, when there is one.
+  // Uploads all levels from the memory that LockRect returned, when there is one. Creates the
+  // linear copy before that for a texture whose title format requires one.
   void UploadLockedTexels(HostTexture& texture);
   // After the title wrote texels through a header that does not have their texture yet. Reads the
   // memory again for each texture of these texels with a resolve, a draw or a host write.
@@ -696,7 +706,15 @@ struct TextureManager::Impl {
   bool CopyStartContent(HostTexture& target) const;
   // Before the first resolve, draw or host write after a load of the title memory.
   void HashTitleMemory(HostTexture& texture) const;
-  void SetLastWritten(HostTexture& target) const;
+  // With by_upload, the write went to the linear copy too.
+  void SetLastWritten(HostTexture& target, bool by_upload = false) const;
+  // Creates the linear copy of a texture and the views of it, without texels. False when the host
+  // cannot create it.
+  bool CreateLinearCopy(HostTexture& texture) const;
+  // Creates the linear copy of a texture whose title format requires one and that has none from a
+  // load or an unlock, and reads the texels of the title again for it. The first slice of a volume,
+  // which has the title address of the volume, gets none.
+  void EnsureLinearCopy(HostTexture& texture, u32 title_format, u32 title_address, bool is_slice);
   // Returns the title format in the header of a texture, whose sign modes, number format and
   // swizzle the texture takes. None for a format with other texels.
   std::optional<u32> ReadHeaderFormat(HostTexture& texture,
@@ -752,8 +770,9 @@ struct TextureManager::Impl {
   bool RemoveSharingHeader(HostTexture& header) const;
   // Reads all levels that the headers of the texture use.
   void LoadTitleMemory(HostTexture& texture);
-  // Reads the levels from `first` to the one before `end`. False without a command list.
-  bool LoadTitleLevels(HostTexture& texture, u32 first, u32 end) const;
+  // Reads the levels from `first` to the one before `end`. False without a command list. `complete`
+  // gets whether every one of these levels was uploaded.
+  bool LoadTitleLevels(HostTexture& texture, u32 first, u32 end, bool* complete = nullptr) const;
   // Gives a texture of a title header the component order and the usage for a copy of the source.
   // `covered` is true when the source covers level 0. True when the copy has to exchange red and
   // blue for the order in title_format.
