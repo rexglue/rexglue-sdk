@@ -597,6 +597,8 @@ void RenderDevice::DestroyResource(u32 resource) {
     if (texture != nullptr) {
       GetTextureManager().GetImpl().ReleaseSurface(*texture);
       texture->released |= mirror;
+      // SetTexture returns a texture again only while this serial is equal.
+      impl.title_header_serial += mirror ? 1 : 0;
     }
     impl.QueueDestroy(resource);
   }

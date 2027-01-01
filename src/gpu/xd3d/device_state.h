@@ -730,6 +730,9 @@ struct TextureManager::Impl {
                                   TitleLoad* load = nullptr);
   // The texture of the title headers with the same texels, null for none.
   HostTexture* FindSharedTexture(const std::array<u32, 6>& layout, u32 title_format) const;
+  // True for a texture with host content whose title memory a live header reads and has not
+  // changed. Such a texture is not loaded again.
+  bool KeepsHostContent(const HostTexture& texture) const;
   // Gives a new header the texture of a live header with the same texels. Null for none.
   HostTexture* ShareTitleTexture(u32 address, const xenos::TextureFetch& fetch,
                                  const std::array<u32, 6>& layout, u32 title_format);

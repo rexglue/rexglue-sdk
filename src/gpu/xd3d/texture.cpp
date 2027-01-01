@@ -2522,6 +2522,22 @@ HostTexture* TextureManager::Impl::FindSharedTexture(const std::array<u32, 6>& l
   return found != last ? found->second : nullptr;
 }
 
+bool TextureManager::Impl::KeepsHostContent(const HostTexture& texture) const {
+  const kernel::GuestMemory& memory = owner.GetRenderDevice().GetImpl().owner.GetMemory();
+  // The title can free a header and its texels without a call.
+  const auto is_live = [&](const HostTexture& header) {
+    const auto title_header = memory.Load<kernel::xd3d::TextureHeader>(header.title_address);
+    return !header.released && title_header &&
+           GetTexelLayout(ReadFetch(*title_header), texture.info.levels) == GetTexelLayout(texture);
+  };
+  // The title can write to the memory without a call, and the renderer never writes to it.
+  const auto is_unchanged = [&] {
+    const u64 hash = GetTitleMemoryHash(memory, texture);
+    return hash != 0 && texture.memory_hash == hash;
+  };
+  return HasHostContent(texture) && AnyTitleHeader(texture, is_live) && is_unchanged();
+}
+
 HostTexture* TextureManager::Impl::ShareTitleTexture(u32 address, const xenos::TextureFetch& fetch,
                                                      const std::array<u32, 6>& layout,
                                                      u32 title_format) {
@@ -2531,20 +2547,7 @@ HostTexture* TextureManager::Impl::ShareTitleTexture(u32 address, const xenos::T
   }
   auto& render = owner.GetRenderDevice().GetImpl();
   HostTexture& texture = *found;
-  // The title can free a header and its texels without a call.
-  const auto is_live = [&](const HostTexture& header) {
-    const auto title_header =
-        render.owner.GetMemory().Load<kernel::xd3d::TextureHeader>(header.title_address);
-    return !header.released && title_header &&
-           GetTexelLayout(ReadFetch(*title_header), texture.info.levels) == layout;
-  };
-  // The title can write to the memory without a call, and the renderer never writes to it.
-  const auto is_unchanged = [&] {
-    const u64 hash = GetTitleMemoryHash(render.owner.GetMemory(), texture);
-    return hash != 0 && texture.memory_hash == hash;
-  };
-  const bool keeps_content =
-      HasHostContent(texture) && AnyTitleHeader(texture, is_live) && is_unchanged();
+  const bool keeps_content = KeepsHostContent(texture);
   auto header = std::make_unique<HostTexture>();
   header->title_address = address;
   header->from_title_header = true;
@@ -2800,11 +2803,21 @@ HostTexture* TextureManager::GetHostTexture(u32 address) {
       render.CancelDestroy(address);
       return GetHostTexture(address);
     }
+    // The title destroyed the header and built it again before the destroy ran.
+    const bool revived = texture->from_title_header && texture->released;
+    if (revived) {
+      render.CancelDestroy(address);
+      texture->released = false;
+    }
     if (!texture->from_title_header ||
         impl.ChangeTitleHeader(
             *texture,
             ReadFetch(*view.TranslateVirtual<const kernel::xd3d::TextureHeader*>(address)))) {
-      return &GetSharedTexture(*texture);
+      HostTexture& shared = GetSharedTexture(*texture);
+      if (revived && !impl.KeepsHostContent(shared)) {
+        impl.LoadTitleMemory(shared);
+      }
+      return &shared;
     }
     StateManager::Impl& states = GetRenderDevice().GetStateManager().GetImpl();
     std::array<bool, kernel::xd3d::kTextureCount> bound{};
