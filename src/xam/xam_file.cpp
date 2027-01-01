@@ -16,6 +16,7 @@
 
 #include <rex/filesystem/file_stat.h>
 #include <rex/filesystem/file_open.h>
+#include <rex/filesystem/file_system_error.h>
 #include <rex/filesystem/file_system.h>
 #include <rex/logging/log_category.h>
 #include "xam/categories.h"
@@ -412,7 +413,17 @@ REX_XAM_SHIM_FN(CopyFileA, u32, MappedString lpExistingFileName, MappedString lp
   auto src_file = CurrentTitle().file_system.Open(src, source_options);
   if (!src_file) {
     REXXAM_DEBUG("rexshim_CopyFileA: failed to open source '{}'", src);
+    SetLastNTError(kernel::ToXStatus(src_file.error()));
     return 0;
+  }
+
+  if (!bFailIfExists) {
+    const auto existing = CurrentTitle().file_system.GetFileInfo(dst);
+    if (existing && existing->absolute_path == src_file->file->GetInfo().absolute_path) {
+      REXXAM_DEBUG("rexshim_CopyFileA: '{}' and '{}' are one file", src, dst);
+      SetLastNTError(kernel::X_STATUS_SHARING_VIOLATION);
+      return 0;
+    }
   }
 
   filesystem::OpenOptions destination_options;
@@ -423,6 +434,7 @@ REX_XAM_SHIM_FN(CopyFileA, u32, MappedString lpExistingFileName, MappedString lp
   auto dst_file = CurrentTitle().file_system.Open(dst, destination_options);
   if (!dst_file) {
     REXXAM_DEBUG("rexshim_CopyFileA: failed to open dest '{}'", dst);
+    SetLastNTError(kernel::ToXStatus(dst_file.error()));
     return 0;
   }
 
@@ -432,11 +444,19 @@ REX_XAM_SHIM_FN(CopyFileA, u32, MappedString lpExistingFileName, MappedString lp
   bool ok = true;
   for (;;) {
     auto bytes_read = src_file->file->Read(std::span<u8>(buf.get(), kBufSize), offset);
+    if (!bytes_read &&
+        filesystem::CodeOf(bytes_read.error()) != filesystem::FileSystemError::kEndOfFile) {
+      SetLastNTError(kernel::ToXStatus(bytes_read.error()));
+      ok = false;
+      break;
+    }
     if (!bytes_read || *bytes_read == 0)
       break;
 
     auto bytes_written = dst_file->file->Write(std::span<const u8>(buf.get(), *bytes_read), offset);
     if (!bytes_written || *bytes_written != *bytes_read) {
+      SetLastNTError(bytes_written ? kernel::X_STATUS_DISK_FULL
+                                   : kernel::ToXStatus(bytes_written.error()));
       ok = false;
       break;
     }
