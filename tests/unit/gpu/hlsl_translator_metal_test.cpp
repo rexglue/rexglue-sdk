@@ -68,8 +68,7 @@ REX_TEST_CASE("A vertex function of the XD3D layout writes the user clip distanc
   REQUIRE(emitted.ok);
   CHECK(CountText(emitted.text, "\tfloat rexClipDistances [[clip_distance]] [6];\n") == 2);
   CHECK(CountText(emitted.text,
-                  "output.rexClipDistances[i] = program.rexGetClipDistance(output.oPos, i);") ==
-        2);
+                  "output.rexClipDistances[i] = program.rexGetClipDistance(output.oPos, i);") == 2);
   const Emitted reference = Emit(One(VectorOp(ALUVectorOpcode::kAdd)));
   REQUIRE(reference.ok);
   CHECK(reference.text.find("clip_distance") == std::string::npos);
