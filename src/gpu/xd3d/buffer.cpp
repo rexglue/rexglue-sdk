@@ -284,6 +284,22 @@ std::map<u32, BufferManagerData::MemoryBlock>::iterator FindBlock(BufferManagerD
   return address - found->first < found->second.size ? found : manager_data.blocks.end();
 }
 
+// Gives the header and the data of a new buffer their memory. Both are 0 without room for both.
+template <typename Render>
+std::pair<u32, u32> AllocateBuffer(Render& render, u32 size, u32 type) {
+  u32 address = 0;
+  u32 data = 0;
+  render.AllocateOrReclaim([&] {
+    address = render.CreateResourceHeader(sizeof(kernel::xd3d::BufferHeader), type);
+    data = address != 0 ? render.AllocateGuestMemory(size, kDataAlignment) : 0;
+    if (data == 0) {
+      render.FreeGuestMemory(address);
+      address = 0;
+    }
+  });
+  return {address, data};
+}
+
 bool ReadHeader(const kernel::GuestMemory& memory, u32 header, BufferResource& result) {
   const auto words = memory.Load<kernel::xd3d::BufferHeader>(header);
   if (!words) {
@@ -874,14 +890,8 @@ u32 BufferManager::CreateVertexBuffer(u32 size, [[maybe_unused]] u32 usage,
   if (!render.IsAttached() || size == 0) {
     return 0;
   }
-  const u32 address =
-      render.CreateResourceHeader(sizeof(kernel::xd3d::BufferHeader), kTypeVertexBuffer);
+  const auto [address, data] = AllocateBuffer(render, size, kTypeVertexBuffer);
   if (address == 0) {
-    return 0;
-  }
-  const u32 data = render.AllocateGuestMemory(size, kDataAlignment);
-  if (data == 0) {
-    render.FreeGuestMemory(address);
     return 0;
   }
   const kernel::MemoryView view = GetDevice().GetMemory().GetView();
@@ -906,14 +916,8 @@ u32 BufferManager::CreateIndexBuffer(u32 size, [[maybe_unused]] u32 usage, u32 f
   if (!render.IsAttached() || size == 0) {
     return 0;
   }
-  const u32 address =
-      render.CreateResourceHeader(sizeof(kernel::xd3d::BufferHeader), kTypeIndexBuffer);
+  const auto [address, data] = AllocateBuffer(render, size, kTypeIndexBuffer);
   if (address == 0) {
-    return 0;
-  }
-  const u32 data = render.AllocateGuestMemory(size, kDataAlignment);
-  if (data == 0) {
-    render.FreeGuestMemory(address);
     return 0;
   }
   const kernel::MemoryView view = GetDevice().GetMemory().GetView();

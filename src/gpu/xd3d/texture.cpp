@@ -3137,19 +3137,23 @@ u32 TextureManager::CreateTexture(u32 width, u32 height, u32 depth, u32 levels, 
   const u32 full = FullLevelCount(width, height, IsVolume(info) ? info.depth : 1);
   info.levels = levels == 0 ? full : std::min(levels, full);
 
-  const u32 address =
-      render.CreateResourceHeader(sizeof(kernel::xd3d::TextureHeader), kTypeTexture);
+  const bool title_writes_header = GetDevice().HasOriginal("D3D__SetTextureHeader");
+  u32 address = 0;
+  u32 sizes = 0;
+  render.AllocateOrReclaim([&] {
+    address = render.CreateResourceHeader(sizeof(kernel::xd3d::TextureHeader), kTypeTexture);
+    sizes = address != 0 && title_writes_header ? render.AllocateGuestMemory(8, kLockAlignment) : 0;
+    if (title_writes_header && sizes == 0) {
+      render.FreeGuestMemory(address);
+      address = 0;
+    }
+  });
   if (address == 0) {
     return 0;
   }
   const kernel::MemoryView view = GetDevice().GetMemory().GetView();
   auto* header = view.TranslateVirtual<kernel::xd3d::TextureHeader*>(address);
-  if (GetDevice().HasOriginal("D3D__SetTextureHeader")) {
-    const u32 sizes = render.AllocateGuestMemory(8, kLockAlignment);
-    if (sizes == 0) {
-      render.FreeGuestMemory(address);
-      return 0;
-    }
+  if (title_writes_header) {
     lock.unlock();
     kernel::xd3d::TextureManagerBase::SetTextureHeader(type, width, height, depth, levels, usage,
                                                        format, kDefaultMipPacking, 0, 0, 0, address,
@@ -3375,8 +3379,11 @@ u32 TextureManager::CreateSurface(u32 width, u32 height, u32 format, u32 multisa
     bool bgra = false;
     exponent_bias = IsDepth(GetHostFormat(format, bgra)) ? 0 : static_cast<i32>(u32{values[2]});
   }
-  const HostTexture* const created =
-      GetImpl().CreateSurface(0, width, height, format, multisample, edram_base, exponent_bias);
+  const HostTexture* created = nullptr;
+  render.AllocateOrReclaim([&] {
+    created =
+        GetImpl().CreateSurface(0, width, height, format, multisample, edram_base, exponent_bias);
+  });
   if (created == nullptr) {
     return 0;
   }
@@ -3426,13 +3433,16 @@ void TextureManager::LockSurface(u32 surface, MappedPtr<kernel::xd3d::LockedRect
   const auto* header =
       GetDevice().GetMemory().GetView().TranslateVirtual<const kernel::xd3d::SurfaceHeader*>(
           surface);
-  HostTexture* texture = render.FindTexture(header->surface_info);
-  if (texture == nullptr) {
-    return;
-  }
+  HostTexture* texture = nullptr;
   LevelLayout layout;
-  u32 address = GetLockAddress(render, *texture, header->depth_info >> kLevelShift,
-                               (header->depth_info >> kLayerShift) & kLayerMask, flags, layout);
+  u32 address = 0;
+  render.AllocateOrReclaim([&] {
+    texture = render.FindTexture(header->surface_info);
+    address = texture != nullptr
+                  ? GetLockAddress(render, *texture, header->depth_info >> kLevelShift,
+                                   (header->depth_info >> kLayerShift) & kLayerMask, flags, layout)
+                  : 0;
+  });
   if (address == 0) {
     return;
   }
@@ -3462,7 +3472,11 @@ void TextureManager::LockRect(u32 texture, u32 level, MappedPtr<kernel::xd3d::Lo
   locked->pitch = 0;
   locked->bits = 0;
   LevelLayout layout;
-  u32 address = GetLockAddress(render, *entry, level, 0, flags, layout);
+  u32 address = 0;
+  render.AllocateOrReclaim([&] {
+    entry = render.FindTexture(texture);
+    address = entry != nullptr ? GetLockAddress(render, *entry, level, 0, flags, layout) : 0;
+  });
   if (address == 0) {
     return;
   }
@@ -3493,7 +3507,11 @@ void TextureManager::LockBox(u32 texture, u32 level, MappedPtr<kernel::xd3d::Loc
   locked->slice_pitch = 0;
   locked->bits = 0;
   LevelLayout layout;
-  u32 address = GetLockAddress(render, *entry, level, 0, flags, layout);
+  u32 address = 0;
+  render.AllocateOrReclaim([&] {
+    entry = render.FindTexture(texture);
+    address = entry != nullptr ? GetLockAddress(render, *entry, level, 0, flags, layout) : 0;
+  });
   if (address == 0) {
     return;
   }
@@ -3519,8 +3537,13 @@ u32 TextureManager::GetSurfaceLevel(u32 texture, u32 level) {
   if (level >= parent->info.levels) {
     return 0;
   }
-  const u32 address =
-      render.CreateResourceHeader(sizeof(kernel::xd3d::SurfaceHeader), kTypeSurface);
+  u32 address = 0;
+  render.AllocateOrReclaim([&] {
+    parent = render.FindTexture(texture);
+    address = parent != nullptr
+                  ? render.CreateResourceHeader(sizeof(kernel::xd3d::SurfaceHeader), kTypeSurface)
+                  : 0;
+  });
   if (address == 0) {
     return 0;
   }

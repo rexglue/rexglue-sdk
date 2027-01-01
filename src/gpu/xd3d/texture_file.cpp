@@ -420,8 +420,11 @@ i32 TextureManager::FillTexture(u32 texture, u32 callback, u32 data) {
   u32 arguments = 0;
   {
     std::lock_guard lock(render.mutex);
+    render.AllocateOrReclaim(
+        [&] { arguments = render.AllocateGuestMemory(sizeof(FillArguments), 16); });
     HostTexture* host = GetHostTexture(texture);
     if (host == nullptr) {
+      render.FreeGuestMemory(arguments);
       return kFailed;
     }
     if (callback != 0 && host->from_title_header) {
@@ -431,7 +434,6 @@ i32 TextureManager::FillTexture(u32 texture, u32 callback, u32 data) {
     info.width = host->title_width;
     info.height = host->title_height;
     title_format = host->title_format;
-    arguments = render.AllocateGuestMemory(sizeof(FillArguments), 16);
   }
   const auto release = [&render](u32 address) {
     std::lock_guard lock(render.mutex);

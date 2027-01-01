@@ -377,8 +377,12 @@ u32 ShaderManager::CreateHostShader(xenos::ShaderType type, const ShaderBytecode
   if (added) {
     impl.RebuildPipelines(hash);
   }
-  return AddShader(device,
-                   type == xenos::ShaderType::kVertex ? kTypeVertexShader : kTypePixelShader, hash);
+  u32 address = 0;
+  device.AllocateOrReclaim([&] {
+    address = AddShader(
+        device, type == xenos::ShaderType::kVertex ? kTypeVertexShader : kTypePixelShader, hash);
+  });
+  return address;
 }
 
 u32 ShaderManager::Impl::CreateShader(xenos::ShaderType type, u32 function) const {
@@ -397,8 +401,12 @@ u32 ShaderManager::Impl::CreateShader(xenos::ShaderType type, u32 function) cons
   if (!hash) {
     return 0;
   }
-  return AddShader(device, vertex ? kTypeVertexShader : kTypePixelShader, *hash,
-                   AddLiterals(shaders.get(), *hash, container));
+  u32 address = 0;
+  device.AllocateOrReclaim([&] {
+    address = AddShader(device, vertex ? kTypeVertexShader : kTypePixelShader, *hash,
+                        AddLiterals(shaders.get(), *hash, container));
+  });
+  return address;
 }
 
 u64 ShaderManager::GetShaderHash(u32 shader) const {
@@ -555,8 +563,11 @@ u32 ShaderManager::CreateVertexDeclaration(MappedPtr<const kernel::xd3d::VertexE
   // The array of the title ends at its end element.
   const u64 hash = impl.AddElementDeclaration({source, kMaxElements});
 
-  const u32 address =
-      device.CreateResourceHeader(sizeof(kernel::xd3d::ResourceHeader), kTypeVertexDeclaration);
+  u32 address = 0;
+  device.AllocateOrReclaim([&] {
+    address =
+        device.CreateResourceHeader(sizeof(kernel::xd3d::ResourceHeader), kTypeVertexDeclaration);
+  });
   if (address == 0) {
     return 0;
   }

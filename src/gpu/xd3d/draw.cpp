@@ -1691,7 +1691,9 @@ u32 DrawManager::BeginVertices(u32 primitive_type, u32 vertex_count, u32 stride)
     return 0;
   }
   if (draws.begin_vertices_size < size) {
-    const u32 address = device.AllocateGuestMemory(static_cast<u32>(size), 32);
+    u32 address = 0;
+    device.AllocateOrReclaim(
+        [&] { address = device.AllocateGuestMemory(static_cast<u32>(size), 32); });
     if (address == 0) {
       return 0;
     }
@@ -1754,7 +1756,10 @@ i32 DrawManager::BeginIndexedVertices(u32 primitive_type, i32 base_vertex, u32 v
     return kOutOfMemoryResult;
   }
   if (draws.begin_vertices_size < size) {
-    const u32 address = device.AllocateGuestMemory(static_cast<u32>(size), kStreamedDataAlignment);
+    u32 address = 0;
+    device.AllocateOrReclaim([&] {
+      address = device.AllocateGuestMemory(static_cast<u32>(size), kStreamedDataAlignment);
+    });
     if (address == 0) {
       return kOutOfMemoryResult;
     }

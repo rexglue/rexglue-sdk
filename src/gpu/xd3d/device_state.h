@@ -575,6 +575,26 @@ struct RenderDevice::Impl {
   ShaderResource* FindShader(u32 address) const;
   VertexDeclarationResource* FindDeclaration(u32 address) const;
   u32 AllocateGuestMemory(u32 size, u32 alignment);  // 0 when the heap is full
+  // The size of the last allocation that found no room, 0 for none.
+  u32 full_heap_request = 0;
+  // Runs `allocate`, and runs it again after it destroyed the released resources when the heap had
+  // no room. Only at the start of a public function, with the renderer mutex.
+  template <typename Function>
+  void AllocateOrReclaim(const Function& allocate) {
+    full_heap_request = 0;
+    allocate();
+    // A caller that holds the mutex can hold a released resource.
+    if (full_heap_request != 0 && mutex.GetDepth() == 1 && IsRunning()) {
+      DestroyReleasedResources();
+      full_heap_request = 0;
+      allocate();
+    }
+    if (full_heap_request != 0) {
+      ReportFullHeap();
+    }
+  }
+  void DestroyReleasedResources();
+  void ReportFullHeap() const;
   void FreeGuestMemory(u32 address);
   u32 CreateResourceHeader(u32 size, u32 type);
   void ResetResourceHeader(u32 address, u32 size, u32 type) const;
