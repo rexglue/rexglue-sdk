@@ -40,6 +40,7 @@ constexpr u32 kPageReadOnly = 0x02;
 constexpr u32 kPageReadWrite = 0x04;
 constexpr u32 kPageSize = 0x10000;
 constexpr u32 kStateOffset = 16;
+constexpr u32 kConflictingAddresses = 0xC0000018;
 }  // namespace
 
 REX_TEST_CASE("memory: a reset leaves committed pages committed", "[kernel][memory]") {
@@ -98,10 +99,8 @@ REX_TEST_CASE("memory: a commit zeroes only the pages that it commits", "[kernel
     CHECK(c.Load32(middle) == kKept);
     CHECK(c.Load32(last) == 0);
 
-    CHECK(allocate(base, 3 * kSmallPageSize, kMemReserve | kMemCommit) ==
-          rex::kernel::X_STATUS_NO_MEMORY);
-    CHECK(allocate(last, kSmallPageSize, kMemReserve | kMemCommit) ==
-          rex::kernel::X_STATUS_NO_MEMORY);
+    CHECK(allocate(base, 3 * kSmallPageSize, kMemReserve | kMemCommit) == kConflictingAddresses);
+    CHECK(allocate(last, kSmallPageSize, kMemReserve | kMemCommit) == kConflictingAddresses);
     CHECK(c.Load32(middle) == kKept);
 
     c.Store32(base_ptr, base);
@@ -112,6 +111,7 @@ REX_TEST_CASE("memory: a commit zeroes only the pages that it commits", "[kernel
     CHECK(c.Load32(size_ptr) == 0);
     CHECK(c.Kernel("MmIsAddressValid", {base}) == 0);
     CHECK(c.Kernel("MmIsAddressValid", {middle}) == 0);
+    CHECK(allocate(last + kSmallPageSize - 1, 1, kMemCommit) == kConflictingAddresses);
 
     REQUIRE(allocate(middle - 1, 2, kMemCommit) == 0);
     CHECK(c.Load32(base_ptr) == middle);
@@ -145,8 +145,7 @@ REX_TEST_CASE("memory: a reserve over a used page reserves nothing and a second 
     REQUIRE(allocate(second, kSmallPageSize, kMemCommit) == 0);
     c.Store32(second, kKept);
 
-    CHECK(allocate(base, 2 * kSmallPageSize, kMemReserve | kMemCommit) ==
-          rex::kernel::X_STATUS_NO_MEMORY);
+    CHECK(allocate(base, 2 * kSmallPageSize, kMemReserve | kMemCommit) == kConflictingAddresses);
     REQUIRE(c.Kernel("NtQueryVirtualMemory", {base, info, 0}) == 0);
     CHECK(c.Load32(info + kStateOffset) == kMemFree);
 
@@ -156,6 +155,11 @@ REX_TEST_CASE("memory: a reserve over a used page reserves nothing and a second 
     REQUIRE(allocate(second, kSmallPageSize, kMemCommit) == 0);
     CHECK(c.Load32(base) == kKept);
     CHECK(c.Load32(second) == kKept);
+
+    CHECK(allocate(base, 2 * kSmallPageSize, kMemCommit) == kConflictingAddresses);
+    CHECK(allocate(second + kSmallPageSize, kSmallPageSize, kMemCommit) == kConflictingAddresses);
+    REQUIRE(c.Kernel("NtQueryVirtualMemory", {second + kSmallPageSize, info, 0}) == 0);
+    CHECK(c.Load32(info + kStateOffset) == kMemFree);
   });
 }
 

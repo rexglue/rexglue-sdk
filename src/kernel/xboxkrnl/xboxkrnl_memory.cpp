@@ -49,6 +49,7 @@ constexpr u32 kBaseProtectionBits =
     kXPageNoAccess | kXPageReadOnly | kXPageReadWrite | kXPageExecuteRead | kXPageExecuteReadWrite;
 constexpr u32 kAllocationOperations = kXMemCommit | kXMemReserve | kXMemReset;
 constexpr u32 kMaxAllocationSize = 0x7FFFFFFF;
+constexpr X_STATUS kStatusConflictingAddresses = 0xC0000018;
 
 bool IsValidMemoryRegionType(u32 region_type) {
   return region_type <= kMaxMemoryRegionType;
@@ -184,7 +185,7 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
   const u32 adjusted_size =
       static_cast<u32>(rex::RoundUp(requested_end, u64{page_size}) - adjusted_base);
 
-  if ((alloc_type & kXMemReset) || !adjusted_size) {
+  if (alloc_type & kXMemReset) {
     *base_addr_ptr = adjusted_base;
     *region_size_ptr = adjusted_size;
     return X_STATUS_SUCCESS;
@@ -212,19 +213,30 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
     if (heap->GetPageSize() != page_size) {
       return X_STATUS_ACCESS_DENIED;
     }
+    kernel::HeapRegionInfo region = {};
+    if (!adjusted_size) {
+      if (!heap->QueryRegionInfo(adjusted_base, &region) || !region.state ||
+          region.allocation_base > requested_base) {
+        return kStatusConflictingAddresses;
+      }
+      *base_addr_ptr = adjusted_base;
+      *region_size_ptr = 0;
+      return X_STATUS_SUCCESS;
+    }
     const u64 end = u64{adjusted_base} + adjusted_size;
     bool in_use = false;
-    kernel::HeapRegionInfo region = {};
+    bool leaves_reservation = false;
     for (u64 at = adjusted_base; at < end && heap->QueryRegionInfo(static_cast<u32>(at), &region);
          at += region.region_size) {
       in_use |= region.state != 0;
+      leaves_reservation |= region.state == 0 || region.allocation_base > adjusted_base;
       if (!(region.state & kernel::kMemoryAllocationCommit)) {
         uncommitted.emplace_back(static_cast<u32>(at),
                                  static_cast<u32>(std::min<u64>(end - at, region.region_size)));
       }
     }
-    if ((alloc_type & kXMemReserve) && in_use) {
-      return X_STATUS_NO_MEMORY;
+    if ((alloc_type & kXMemReserve) ? in_use : leaves_reservation) {
+      return kStatusConflictingAddresses;
     }
 
     if ((alloc_type & kXMemReserve) &&
