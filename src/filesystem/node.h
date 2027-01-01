@@ -206,11 +206,14 @@ class Node final : public NonCopyable {
   [[nodiscard]] Node* ResolvePath(std::string_view path);
 
   /**
-   * Returns the next child at or after index that matches, or null when none is left.
+   * Returns the next matching child added after the one with a sequence number, or null when none
+   * is left.
    *
-   * @param index The child index to start at, advanced past the returned child.
+   * @param sequence The number to start after, 0 for the first child. Receives the number of the
+   *                 last child passed.
+   * @param position Receives the index after the last child passed.
    */
-  [[nodiscard]] Node* IterateChildren(const WildcardMatcher& matcher, size_t* index);
+  [[nodiscard]] Node* IterateChildren(const WildcardMatcher& matcher, u64* sequence, u64* position);
 
   /** Adds a child the provider built. No layer change is made. */
   Node* AddChild(std::unique_ptr<Node> child);
@@ -336,6 +339,9 @@ class Node final : public NonCopyable {
    */
   [[nodiscard]] Result<Backing> EnsureWriteBacking();
 
+  /** Puts a child behind the other children and gives it the next sequence number. */
+  Node* AppendChild(std::unique_ptr<Node> child);
+
   FileInfo info_;                               /**< Name, paths, attributes, sizes and times. */
   std::vector<std::unique_ptr<Node>> children_; /**< Children in insertion order. */
   std::vector<Backing> backings_;  /**< Top first. Never empty for a node in the tree. */
@@ -344,6 +350,8 @@ class Node final : public NonCopyable {
   Node* parent_;
   u32 open_count_ = 0;
   bool delete_on_close_ = false;
+  u64 sequence_ = 0;      /**< Number of the node among the additions to its parent. */
+  u64 last_sequence_ = 0; /**< Number of the child added last. */
 };
 
 }  // namespace rex::filesystem

@@ -1,6 +1,7 @@
 #include "filesystem/node_file.h"
 
 #include <format>
+#include <mutex>
 #include <shared_mutex>
 
 #include <rex/filesystem/file_system_error.h>
@@ -101,7 +102,8 @@ NodeDirectory::~NodeDirectory() {
 
 std::optional<FileInfo> NodeDirectory::Next() {
   const std::shared_lock operation(*provider_);
-  Node* child = node_->IterateChildren(matcher_, &index_);
+  const std::lock_guard tree(provider_->GetMutex());
+  Node* child = node_->IterateChildren(matcher_, &sequence_, &position_);
   if (!child) {
     return std::nullopt;
   }

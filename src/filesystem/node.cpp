@@ -213,21 +213,30 @@ Node* Node::ResolvePath(std::string_view path) {
   return node;
 }
 
-Node* Node::IterateChildren(const WildcardMatcher& matcher, size_t* index) {
+Node* Node::IterateChildren(const WildcardMatcher& matcher, u64* sequence, u64* position) {
   std::lock_guard lock(provider_->GetMutex());
-  while (*index < children_.size()) {
-    Node* child = children_[*index].get();
-    ++*index;
-    if (matcher.Match(child->info_.name)) {
-      return child;
+  auto it =
+      std::ranges::upper_bound(children_, *sequence, {},
+                               [](const std::unique_ptr<Node>& child) { return child->sequence_; });
+  for (; it != children_.end(); ++it) {
+    Node& child = **it;
+    *sequence = child.sequence_;
+    *position = static_cast<u64>(it - children_.begin()) + 1;
+    if (matcher.Match(child.info_.name)) {
+      return &child;
     }
   }
   return nullptr;
 }
 
+Node* Node::AppendChild(std::unique_ptr<Node> child) {
+  child->sequence_ = ++last_sequence_;
+  return children_.emplace_back(std::move(child)).get();
+}
+
 Node* Node::AddChild(std::unique_ptr<Node> child) {
   std::lock_guard lock(provider_->GetMutex());
-  return children_.emplace_back(std::move(child)).get();
+  return AppendChild(std::move(child));
 }
 
 void Node::RemoveChild(Node& child) {
@@ -325,7 +334,7 @@ Result<Node*> Node::CreateChild(std::string_view name, FileAttributes attributes
       *provider_, this, string::utf8_join_guest_paths(info_.path, entry.info.name), entry.info,
       std::vector<Backing>{
           {here.layer, string::utf8_join_guest_paths(here.path, entry.info.name)}});
-  return children_.emplace_back(std::move(child)).get();
+  return AppendChild(std::move(child));
 }
 
 Result<void> Node::DeleteChild(Node& child) {
@@ -427,19 +436,21 @@ Result<void> Node::MoveTo(Node& new_parent, std::string_view name, bool replace_
     new_parent.RemoveChild(*existing);
   }
 
-  auto& siblings = parent_->children_;
-  const auto it = std::ranges::find_if(
-      siblings, [&](const std::unique_ptr<Node>& entry) { return entry.get() == this; });
-  std::unique_ptr<Node> self = std::move(*it);
-  siblings.erase(it);
-  for (Node* node = parent_; node; node = node->parent_) {
-    node->open_count_ -= open_count_;
+  if (&new_parent != parent_) {
+    auto& siblings = parent_->children_;
+    const auto it = std::ranges::find_if(
+        siblings, [&](const std::unique_ptr<Node>& entry) { return entry.get() == this; });
+    std::unique_ptr<Node> self = std::move(*it);
+    siblings.erase(it);
+    for (Node* node = parent_; node; node = node->parent_) {
+      node->open_count_ -= open_count_;
+    }
+    parent_ = &new_parent;
+    for (Node* node = parent_; node; node = node->parent_) {
+      node->open_count_ += open_count_;
+    }
+    new_parent.AppendChild(std::move(self));
   }
-  parent_ = &new_parent;
-  for (Node* node = parent_; node; node = node->parent_) {
-    node->open_count_ += open_count_;
-  }
-  new_parent.children_.push_back(std::move(self));
   info_.name = std::string(name);
 
   std::vector<Node*> pending{this};

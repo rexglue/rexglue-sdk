@@ -78,14 +78,18 @@ class NodeDirectory final : public IDirectoryIterator {
   ~NodeDirectory() override;
 
   [[nodiscard]] std::optional<FileInfo> Next() override;
-  void Restart() override { index_ = 0; }
-  [[nodiscard]] u64 GetPosition() const override { return index_; }
+  void Restart() override {
+    sequence_ = 0;
+    position_ = 0;
+  }
+  [[nodiscard]] u64 GetPosition() const override { return position_; }
 
  private:
   std::shared_ptr<Provider> provider_;
   Node* node_;
   WildcardMatcher matcher_;
-  size_t index_ = 0;
+  u64 sequence_ = 0; /**< Sequence number of the last child passed. */
+  u64 position_ = 0;
 };
 
 }  // namespace rex::filesystem

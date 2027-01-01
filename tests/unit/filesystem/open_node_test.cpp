@@ -8,6 +8,7 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <string>
@@ -107,6 +108,35 @@ REX_TEST_CASE_METHOD(OpenRoot, "A folder marked for deletion takes no new entrie
   }
   CHECK_FALSE(std::filesystem::exists(GetTemp() / "marked"));
   CHECK(std::filesystem::exists(GetHostPath()));
+}
+
+REX_TEST_CASE_METHOD(OpenRoot,
+                     "A listing skips no entry when listed entries are removed or renamed",
+                     "[filesystem][open_node]") {
+  REQUIRE(GetFileSystem().CreateDirectories("\\OpenRoot\\listed"));
+  for (const char* name : {"a", "b", "c", "d"}) {
+    Open("\\OpenRoot\\listed\\" + std::string(name), {.disposition = Disposition::kCreate});
+  }
+  auto listing = GetFileSystem().List("\\OpenRoot\\listed", "*");
+  REQUIRE(listing);
+
+  std::string renamed;
+  while (auto entry = (*listing)->Next()) {
+    const std::string path = "\\OpenRoot\\listed\\" + entry->name;
+    REQUIRE(GetFileSystem().Rename(path, path + "x", false));
+    renamed += entry->name;
+  }
+  std::ranges::sort(renamed);
+  CHECK(renamed == "abcd");
+
+  (*listing)->Restart();
+  size_t removed = 0;
+  while (auto entry = (*listing)->Next()) {
+    REQUIRE(GetFileSystem().Remove("\\OpenRoot\\listed\\" + entry->name));
+    ++removed;
+  }
+  CHECK(removed == 4);
+  CHECK(std::filesystem::is_empty(GetTemp() / "listed"));
 }
 
 REX_TEST_CASE_METHOD(OpenRoot, "A file removed on the host stays readable through its open handle",
