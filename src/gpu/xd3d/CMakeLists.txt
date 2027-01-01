@@ -85,14 +85,19 @@ if (REXGLUE_GPU_METAL)
   add_custom_command(
     OUTPUT "${_metal_dir}/xd3d_metallib.h"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${_metal_dir}"
-    COMMAND xcrun -sdk macosx metal -std=metal4.0 -mmacosx-version-min=26.0 -c "${_metal_source}"
-            -o "${_metal_dir}/xd3d.air"
+    COMMAND xcrun -sdk macosx metal -std=metal4.0 -mmacosx-version-min=26.0 -c "${_metal_source}" -o
+            "${_metal_dir}/xd3d.air"
     COMMAND xcrun -sdk macosx metallib "${_metal_dir}/xd3d.air" -o "${_metal_dir}/xd3d.metallib"
     COMMAND xxd -i -n kLibrary "${_metal_dir}/xd3d.metallib" "${_metal_dir}/xd3d_metallib.h"
     DEPENDS "${_metal_source}"
+    COMMENT "Compiling the Metal shaders of the XD3D renderer"
     VERBATIM
   )
-  add_custom_target(rexgpu-xd3d-metal DEPENDS "${_metal_dir}/xd3d_metallib.h")
+  add_custom_target(
+    rexgpu-xd3d-metal
+    DEPENDS "${_metal_dir}/xd3d_metallib.h"
+    COMMENT "The Metal shaders of the XD3D renderer"
+  )
   add_dependencies(rexgpu-xd3d rexgpu-xd3d-metal)
   target_compile_definitions(rexgpu-xd3d PRIVATE REX_XD3D_METAL=1)
   target_include_directories(rexgpu-xd3d PRIVATE "${PROJECT_BINARY_DIR}/generated")

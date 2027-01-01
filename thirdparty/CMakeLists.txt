@@ -396,7 +396,16 @@ unset(CMAKE_POLICY_DEFAULT_CMP0170)
 unset(FETCHCONTENT_FULLY_DISCONNECTED)
 # NRI builds its own sources with -Werror. A warning from a newer compiler must not fail the SDK
 # build.
-foreach (_nri_target NRI NRI_Shared NRI_NONE NRI_VK NRI_D3D12 NRI_Metal NRI_Validation)
+foreach (
+  _nri_target
+  NRI
+  NRI_Shared
+  NRI_NONE
+  NRI_VK
+  NRI_D3D12
+  NRI_Metal
+  NRI_Validation
+)
   if (TARGET ${_nri_target})
     target_compile_options(${_nri_target} PRIVATE -Wno-error)
   endif ()
@@ -461,7 +470,10 @@ set(SDL_DUMMYVIDEO ON)
 
 # Linux video and audio backends. Both video drivers are always built so the
 # one in use stays a runtime choice.
-if (UNIX AND NOT APPLE AND NOT ANDROID)
+if (UNIX
+    AND NOT APPLE
+    AND NOT ANDROID
+)
   set(SDL_X11 ON)
   set(SDL_WAYLAND ON)
   set(SDL_ALSA ON)
@@ -506,7 +518,8 @@ set(ENABLE_RTTI ON)
 
 add_subdirectory(glslang)
 foreach (glslang_target glslang MachineIndependent GenericCodeGen OSDependent SPIRV
-                        glslang-default-resource-limits)
+                        glslang-default-resource-limits
+)
   if (TARGET ${glslang_target})
     target_compile_options(${glslang_target} PRIVATE -w)
     set_target_properties(${glslang_target} PROPERTIES SYSTEM ON)
