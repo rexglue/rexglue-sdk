@@ -196,12 +196,11 @@ REX_HOOK_RAW(__imp___vsnprintf) {
   u32 format_ptr = ctx.r5.u32;
   u32 arg_ptr = ctx.r6.u32;
 
-  if (buffer_ptr == 0 || buffer_count <= 0 || format_ptr == 0) {
+  if ((buffer_ptr != 0 && buffer_count < 0) || format_ptr == 0) {
     ctx.r3.u64 = static_cast<u64>(-1);
     return;
   }
 
-  auto buffer = GuestToHostPointer<u8*>(base, buffer_ptr);
   auto format = GuestToHostPointer<const u8*>(base, format_ptr);
 
   ArrayArgList args(base, arg_ptr);
@@ -209,6 +208,12 @@ REX_HOOK_RAW(__imp___vsnprintf) {
 
   DirectMemory memory(base);
   i32 count = FormatCore(memory, data, args, false);
+  if (buffer_ptr == 0) {
+    ctx.r3.u64 = count;
+    return;
+  }
+
+  auto buffer = GuestToHostPointer<u8*>(base, buffer_ptr);
   if (count < 0) {
     if (buffer_count > 0) {
       buffer[0] = '\0';
@@ -259,7 +264,7 @@ REX_HOOK_RAW(__imp___vsnwprintf) {
   u32 format_ptr = ctx.r5.u32;
   u32 arg_ptr = ctx.r6.u32;
 
-  if (buffer_ptr == 0 || buffer_count <= 0 || format_ptr == 0) {
+  if (buffer_ptr == 0 || buffer_count < 0 || format_ptr == 0) {
     ctx.r3.u64 = static_cast<u64>(-1);
     return;
   }
