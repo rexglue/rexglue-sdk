@@ -49,6 +49,10 @@ constexpr u32 kOpenExisting = 3;
 constexpr u32 kOpenAlways = 4;
 constexpr u32 kTruncateExisting = 5;
 
+constexpr u32 kFlagBackupSemantics = 0x02000000;
+constexpr u32 kFlagDeleteOnClose = 0x04000000;
+constexpr u32 kFlagOverlapped = 0x40000000;
+
 constexpr u32 kFileEnd = 2;
 
 constexpr u32 kErrorNegativeSeek = 131;
@@ -100,7 +104,7 @@ static filesystem::Disposition MapDisposition(u32 win32_disp) {
 
 REX_XAM_SHIM_FN(CreateFileA, u32, MappedString lpFileName, u32 dwDesiredAccess,
                 [[maybe_unused]] u32 dwShareMode, [[maybe_unused]] MappedVoid lpSecurityAttributes,
-                u32 dwCreationDisposition, [[maybe_unused]] u32 dwFlagsAndAttributes,
+                u32 dwCreationDisposition, u32 dwFlagsAndAttributes,
                 [[maybe_unused]] u32 hTemplateFile) {
   const char* path = static_cast<const char*>(lpFileName);
   auto disposition = MapDisposition(dwCreationDisposition);
@@ -108,7 +112,7 @@ REX_XAM_SHIM_FN(CreateFileA, u32, MappedString lpFileName, u32 dwDesiredAccess,
   filesystem::OpenOptions options;
   options.disposition = disposition;
   options.access = static_cast<filesystem::Access>(dwDesiredAccess);
-  options.require_file = true;
+  options.require_file = (dwFlagsAndAttributes & kFlagBackupSemantics) == 0;
   auto opened = CurrentTitle().file_system.Open(path, options);
   if (!opened) {
     REXXAM_DEV("rexshim_CreateFileA: FAILED path='{}' status={:#x}", path,
@@ -117,12 +121,28 @@ REX_XAM_SHIM_FN(CreateFileA, u32, MappedString lpFileName, u32 dwDesiredAccess,
     return kernel::kXInvalidHandleValue;
   }
 
-  auto added = CurrentTitle().objects.AddFile(std::move(opened->file), true, false);
+  const bool synchronous = (dwFlagsAndAttributes & kFlagOverlapped) == 0;
+  auto added = CurrentTitle().objects.AddFile(std::move(opened->file), synchronous, false);
   if (!added) {
     SetLastNTError(kernel::ToXStatus(added.error()));
     return kernel::kXInvalidHandleValue;
   }
   const kernel::X_HANDLE handle = *added;
+  if ((dwFlagsAndAttributes & kFlagDeleteOnClose) != 0) {
+    const auto file = CurrentTitle().objects.Get<rex::kernel::FileObject>(handle);
+    const auto marked = file->file->SetDeleteOnClose(true);
+    if (marked) {
+      CurrentXAM().TakeFailedCopyTarget(file->file->GetInfo().absolute_path);
+    }
+    // Below the root of a mount, only a read only mount denies access.
+    if (!marked &&
+        (filesystem::CodeOf(marked.error()) != filesystem::FileSystemError::kAccessDenied ||
+         file->file->GetInfo().path.empty())) {
+      SetLastNTError(kernel::ToXStatus(marked.error()));
+      kernel::CloseOwned(CurrentTitle().objects, handle);
+      return kernel::kXInvalidHandleValue;
+    }
+  }
   if (disposition != filesystem::Disposition::kOpen &&
       disposition != filesystem::Disposition::kOverwrite) {
     CurrentTitle().threads.GetCallingThread()->SetLastError(
@@ -172,6 +192,11 @@ static u32 ReadOrWriteFile(u32 hFile, MappedVoid lpBuffer, u32 length, MappedU32
     }
   }
 
+  if (status == kernel::X_STATUS_END_OF_FILE && (!overlapped || file->is_synchronous)) {
+    status = kernel::X_STATUS_SUCCESS;
+    packet.apc_context = 0;
+  }
+
   if (transferred_ptr) {
     *transferred_ptr = transferred;
   }
@@ -183,9 +208,6 @@ static u32 ReadOrWriteFile(u32 hFile, MappedVoid lpBuffer, u32 length, MappedU32
       packet.num_bytes = transferred;
       kernel::NotifyIOCompletionPorts(CurrentTitle().objects, *file, packet);
     }
-  }
-  if (status == kernel::X_STATUS_END_OF_FILE && !overlapped) {
-    return 1;
   }
   if (event && kernel::XSUCCEEDED(status)) {
     event->Set();
@@ -596,9 +618,15 @@ REX_XAM_SHIM_FN(CopyFileA, u32, MappedString lpExistingFileName, MappedString lp
     offset += *bytes_read;
   }
 
-  if (auto marked = dst_file->file->SetDeleteOnClose(!ok); !marked) {
-    REXXAM_WARN("rexshim_CopyFileA: cannot set delete on close of '{}' to {}, {}", dst, !ok,
-                marked.error().message);
+  XAMState& xam = CurrentXAM();
+  const std::string target = dst_file->file->GetInfo().absolute_path;
+  if (!ok || xam.TakeFailedCopyTarget(target)) {
+    if (auto marked = dst_file->file->SetDeleteOnClose(!ok); !marked) {
+      REXXAM_WARN("rexshim_CopyFileA: cannot set delete on close of '{}' to {}, {}", dst, !ok,
+                  marked.error().message);
+    } else if (!ok) {
+      xam.AddFailedCopyTarget(target);
+    }
   }
 
   REXXAM_TRACE("rexshim_CopyFileA: '{}' -> '{}' {}", src, dst, ok ? "OK" : "FAILED");
