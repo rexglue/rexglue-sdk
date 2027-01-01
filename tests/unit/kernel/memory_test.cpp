@@ -361,6 +361,10 @@ REX_TEST_CASE("memory: an address outside every heap fails instead of reaching a
     const u32 base_ptr = c.Alloc(4);
     const u32 size_ptr = c.Alloc(4);
     const u32 old_ptr = c.Alloc(4);
+    c.Store32(base_ptr, 0);
+    c.Store32(size_ptr, 0);
+    CHECK(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemRelease, 0}) ==
+          rex::kernel::X_STATUS_INVALID_PARAMETER);
     for (const u32 address : {kUnmapped, kUnmappedHigh}) {
       c.Store32(base_ptr, address);
       c.Store32(size_ptr, kPageSize);
@@ -369,7 +373,7 @@ REX_TEST_CASE("memory: an address outside every heap fails instead of reaching a
       c.Store32(base_ptr, address);
       c.Store32(size_ptr, 0);
       CHECK(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, kMemRelease, 0}) ==
-            rex::kernel::X_STATUS_MEMORY_NOT_ALLOCATED);
+            rex::kernel::X_STATUS_INVALID_PARAMETER);
       c.Kernel("MmFreePhysicalMemory", {0, address});
       CHECK(c.Kernel("MmQueryAddressProtect", {address}) == 0);
       CHECK(c.Kernel("MmQueryAllocationSize", {address}) == 0);

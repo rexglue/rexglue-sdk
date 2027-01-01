@@ -51,6 +51,7 @@ constexpr u32 kAllocationOperations = kXMemCommit | kXMemReserve | kXMemReset;
 constexpr u32 kMaxAllocationSize = 0x7FFFFFFF;
 constexpr X_STATUS kStatusConflictingAddresses = 0xC0000018;
 constexpr X_STATUS kStatusUnableToFreeVM = 0xC000001A;
+constexpr X_STATUS kStatusFreeVMNotAtBase = 0xC000009F;
 
 bool IsValidMemoryRegionType(u32 region_type) {
   return region_type <= kMaxMemoryRegionType;
@@ -346,45 +347,39 @@ u32 NtFreeVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size_ptr
       base_addr_value, region_size_value, static_cast<u32>(free_type),
       static_cast<u32>(region_type));
 
-  if (!base_addr_value) {
-    return X_STATUS_MEMORY_NOT_ALLOCATED;
-  }
-
   auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(base_addr_value);
-  if (!heap) {
-    return X_STATUS_MEMORY_NOT_ALLOCATED;
-  }
-  if (heap->GetHeapType() != kernel::HeapType::kGuestVirtual) {
+  if (base_addr_value < kernel::kPageSize64KiB || !heap ||
+      heap->GetHeapType() != kernel::HeapType::kGuestVirtual) {
     return X_STATUS_INVALID_PARAMETER;
   }
-  bool result = false;
+  if (region_size_value > heap->GetHeapBase() + heap->GetHeapSize() - base_addr_value) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  bool result = true;
   const std::lock_guard commit_lock(kernel::GetCurrentState().virtual_commit_mutex);
-  if (free_type == kXMemDecommit) {
-    const u32 page_size = heap->GetPageSize();
-    if (region_size_value == 0) {
-      return X_STATUS_SUCCESS;
+  const u64 page_size = heap->GetPageSize();
+  const u32 first_page = static_cast<u32>(rex::RoundUp(u64{base_addr_value}, page_size));
+  kernel::HeapRegionInfo region = {};
+  if (!heap->QueryRegionInfo(first_page, &region) || !region.state) {
+    return X_STATUS_MEMORY_NOT_ALLOCATED;
+  }
+  if (free_type == kXMemRelease && region_size_value == 0) {
+    if (base_addr_value - region.allocation_base >= kernel::kPageSize4KiB) {
+      return kStatusFreeVMNotAtBase;
     }
-    if (region_size_value > heap->GetHeapBase() + heap->GetHeapSize() - base_addr_value) {
-      return X_STATUS_INVALID_PARAMETER;
-    }
-    const u64 end = rex::RoundUp(u64{base_addr_value} + region_size_value, u64{page_size});
-    base_addr_value = static_cast<u32>(rex::RoundUp(u64{base_addr_value}, u64{page_size}));
-    region_size_value = static_cast<u32>(end - base_addr_value);
-    kernel::HeapRegionInfo region = {};
-    if (region_size_value && heap->QueryRegionInfo(base_addr_value, &region) && region.state &&
-        end > u64{region.allocation_base} + region.allocation_size) {
+    base_addr_value = region.allocation_base;
+    result = heap->Release(base_addr_value, &region_size_value);
+  } else {
+    const u64 end = rex::RoundUp(u64{base_addr_value} + region_size_value, page_size);
+    if (end > u64{region.allocation_base} + region.allocation_size) {
       return kStatusUnableToFreeVM;
     }
-    result = !region_size_value || heap->Decommit(base_addr_value, region_size_value);
-  } else {
+    base_addr_value = first_page;
+    region_size_value = static_cast<u32>(end - first_page);
     if (region_size_value != 0) {
-      u32 freed_base = 0;
-      u32 freed_size = 0;
-      result = heap->ReleaseRange(base_addr_value, region_size_value, &freed_base, &freed_size);
-      base_addr_value = freed_base;
-      region_size_value = freed_size;
-    } else {
-      result = heap->Release(base_addr_value, &region_size_value);
+      result = free_type == kXMemDecommit
+                   ? heap->Decommit(base_addr_value, region_size_value)
+                   : heap->ReleaseRange(base_addr_value, region_size_value, nullptr, nullptr);
     }
   }
   if (!result) {
