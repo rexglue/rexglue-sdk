@@ -1036,8 +1036,8 @@ u32 NtWaitForMultipleObjectsEx_entry(u32 count, MappedU32 handles, u32 wait_type
                                     timeout_ptr ? &timeout : nullptr);
 }
 
-u32 NtSignalAndWaitForSingleObjectEx_entry(u32 signal_handle, u32 wait_handle, u32 alertable,
-                                           [[maybe_unused]] u32 r6, MappedU64 timeout_ptr) {
+u32 NtSignalAndWaitForSingleObjectEx_entry(u32 signal_handle, u32 wait_handle, u32 processor_mode,
+                                           u32 alertable, MappedU64 timeout_ptr) {
   u64 timeout = timeout_ptr ? static_cast<u64>(*timeout_ptr) : 0u;
   auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   ObjectPin signal = table.Get(signal_handle);
@@ -1045,8 +1045,8 @@ u32 NtSignalAndWaitForSingleObjectEx_entry(u32 signal_handle, u32 wait_handle, u
   if (!signal || !wait) {
     return X_STATUS_INVALID_HANDLE;
   }
-  X_STATUS result = SignalAndWait(kernel::GetCurrentRuntime(), signal, wait, 3, 1, alertable,
-                                  timeout_ptr ? &timeout : nullptr);
+  X_STATUS result = SignalAndWait(kernel::GetCurrentRuntime(), signal, wait, 3, processor_mode,
+                                  alertable, timeout_ptr ? &timeout : nullptr);
 
   if (alertable && result == X_STATUS_USER_APC) {
     KernelThread::GetCallingThread()->DeliverAPCs();

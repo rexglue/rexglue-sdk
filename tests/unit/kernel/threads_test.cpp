@@ -477,7 +477,7 @@ REX_TEST_CASE("threads: an APC queued before a non-alertable wait runs at the ne
 
     queue_behind_plain_wait();
     CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx",
-                   {signaled, idle, 1, 0, c.AllocQuad(-20000000)}) ==
+                   {signaled, idle, 1, 1, c.AllocQuad(-20000000)}) ==
           rex::kernel::X_STATUS_USER_APC);
     CHECK(g_apc_calls == calls_before + 3);
 
@@ -506,7 +506,10 @@ REX_TEST_CASE("threads: a signal and wait signals when a user APC is pending",
 
     rex::kernel::KernelThread::GetCallingThread()->EnqueueAPC(routine, 0, 0, 0);
     CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx",
-                   {request, idle, 1, 0, c.AllocQuad(-20000000)}) ==
+                   {request, idle, 1, 0, c.AllocQuad(-200000)}) == rex::kernel::X_STATUS_TIMEOUT);
+    CHECK(c.Kernel("NtClearEvent", {request}) == 0);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx",
+                   {request, idle, 1, 1, c.AllocQuad(-20000000)}) ==
           rex::kernel::X_STATUS_USER_APC);
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {request, 1, 0, c.AllocQuad(0)}) == 0);
 
@@ -650,7 +653,7 @@ REX_TEST_CASE("threads: an APC taken before a wait leaves the next alertable wai
           rex::kernel::X_STATUS_TIMEOUT);
 
     take_without_waiting();
-    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {other, idle, 1, 0, due}) ==
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {other, idle, 1, 1, due}) ==
           rex::kernel::X_STATUS_TIMEOUT);
 
     take_without_waiting();
