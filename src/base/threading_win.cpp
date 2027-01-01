@@ -213,6 +213,8 @@ SleepResult AlertableSleep(std::chrono::microseconds duration) {
       case TimerWait::kElapsed:
         break;
     }
+  } else if (SleepEx(0, TRUE) == WAIT_IO_COMPLETION) {
+    return SleepResult::kAlerted;
   }
   while (std::chrono::steady_clock::now() < target) {
     YieldProcessor();
