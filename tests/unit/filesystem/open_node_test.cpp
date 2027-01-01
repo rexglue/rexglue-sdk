@@ -13,6 +13,8 @@
 #include <string>
 #include <string_view>
 
+#include <rex/kernel/types/status.h>
+
 #include "rex_test.h"
 
 #include "filesystem/fixture.h"
@@ -78,6 +80,33 @@ REX_TEST_CASE_METHOD(OpenRoot, "Delete on close removes the file at its last clo
   second.file.reset();
   CHECK_FALSE(std::filesystem::exists(GetHostPath()));
   CHECK_FALSE(GetFileSystem().GetFileInfo(kPath));
+}
+
+REX_TEST_CASE_METHOD(OpenRoot, "A folder marked for deletion takes no new entries",
+                     "[filesystem][open_node]") {
+  constexpr rex::u32 kStatusDeletePending = 0xC0000056;
+  REQUIRE(GetFileSystem().CreateDirectories("\\OpenRoot\\marked"));
+
+  {
+    auto marked = Open("\\OpenRoot\\marked");
+    REQUIRE(marked.file->SetDeleteOnClose(true));
+
+    const auto opened = GetFileSystem().Open("\\OpenRoot\\marked", {});
+    REQUIRE_FALSE(opened);
+    CHECK(rex::kernel::ToXStatus(opened.error()) == kStatusDeletePending);
+    const auto file =
+        GetFileSystem().Open("\\OpenRoot\\marked\\new.dat", {.disposition = Disposition::kCreate});
+    REQUIRE_FALSE(file);
+    CHECK(rex::kernel::ToXStatus(file.error()) == kStatusDeletePending);
+    const auto folder = GetFileSystem().CreateDirectories("\\OpenRoot\\marked\\sub");
+    REQUIRE_FALSE(folder);
+    CHECK(rex::kernel::ToXStatus(folder.error()) == kStatusDeletePending);
+    const auto moved = GetFileSystem().Rename(kPath, "\\OpenRoot\\marked\\held.dat", false);
+    REQUIRE_FALSE(moved);
+    CHECK(rex::kernel::ToXStatus(moved.error()) == kStatusDeletePending);
+  }
+  CHECK_FALSE(std::filesystem::exists(GetTemp() / "marked"));
+  CHECK(std::filesystem::exists(GetHostPath()));
 }
 
 REX_TEST_CASE_METHOD(OpenRoot, "A file removed on the host stays readable through its open handle",
@@ -166,10 +195,13 @@ REX_TEST_CASE_METHOD(OpenRoot, "Delete on close is refused for what cannot be re
 
     auto later = Open("\\OpenRoot\\later");
     REQUIRE(later.file->SetDeleteOnClose(true));
-    REQUIRE(GetFileSystem().CreateDirectories("\\OpenRoot\\later\\child"));
+    std::filesystem::create_directory(GetTemp() / "later" / "child");
   }
   CHECK(std::filesystem::is_directory(GetTemp() / "full" / "child"));
   CHECK(std::filesystem::is_directory(GetTemp() / "later" / "child"));
+  std::filesystem::remove(GetTemp() / "later" / "child");
+  { auto reopened = Open("\\OpenRoot\\later"); }
+  CHECK(std::filesystem::is_directory(GetTemp() / "later"));
 
   MountTemp("\\ReadRoot", MountFlags::kNone);
   auto read_only = Open("\\ReadRoot\\held.dat");
