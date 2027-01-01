@@ -235,7 +235,6 @@ class XMAContext {
   void Initialize(const XMA_CONTEXT_DATA& data);
   void Enable();
   bool WaitIdle(bool poll);
-  void Clear();
   void Disable();
   void Release();
 
@@ -271,7 +270,6 @@ class XMAContext {
   bool DecodeFrame(const XMA_CONTEXT_DATA& data, const PacketFrame& frame);
   void LoadOverlap(const XMA_CONTEXT_DATA& data);
   void SaveOverlap(const XMA_CONTEXT_DATA& data);
-  void ClearLocked(XMA_CONTEXT_DATA* data);
 
   int PrepareDecoder(int sample_rate, bool is_two_channel);
   void PreparePacket(u32 frame_size, u32 frame_padding);

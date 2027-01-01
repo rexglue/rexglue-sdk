@@ -195,28 +195,6 @@ bool XMAContext::WaitIdle(bool poll) {
   return true;
 }
 
-void XMAContext::Clear() {
-  std::lock_guard<std::mutex> lock(lock_);
-  REXAPU_DEV("XMAContext: reset context {}", GetID());
-
-  auto context_ptr = GetAddressSpace()->TranslateVirtual(GetGuestPtr());
-  XMA_CONTEXT_DATA data(context_ptr);
-  ClearLocked(&data);
-  data.Store(context_ptr);
-}
-
-void XMAContext::ClearLocked(XMA_CONTEXT_DATA* data) {
-  data->input_buffer_0_valid = 0;
-  data->input_buffer_1_valid = 0;
-  data->output_buffer_valid = 0;
-
-  data->input_buffer_read_offset = kBitsPerPacketHeader;
-  data->output_buffer_read_offset = 0;
-  data->output_buffer_write_offset = 0;
-
-  overlap_ = {};
-}
-
 void XMAContext::Disable() {
   std::lock_guard<std::mutex> lock(lock_);
   SetEnabled(false);
