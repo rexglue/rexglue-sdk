@@ -86,15 +86,6 @@ u32 XMsgStartIORequest_entry(u32 app, u32 message, GuestPtrT<kernel::XOVERLAPPED
                               buffer_length, nullptr);
 }
 
-u32 XMsgCancelIORequest_entry(GuestPtrT<kernel::XOVERLAPPED> overlapped_ptr, u32 wait) {
-  kernel::X_HANDLE event_handle = kernel::XOverlappedGetEvent(overlapped_ptr);
-  if (event_handle && wait) {
-    CurrentTitle().threads.GetObjectWaiter().WaitGuestObject(event_handle, 0, 0, false, nullptr);
-  }
-
-  return 0;
-}
-
 u32 XMsgCompleteIORequest_entry(GuestPtrT<kernel::XOVERLAPPED> overlapped_ptr, u32 result,
                                 u32 extended_error, u32 length) {
   CurrentTitle().overlapped_dispatcher.Complete(
@@ -132,6 +123,5 @@ REX_XAM_BODY(__imp__XMsgInProcessCall, rex::xam::XMsgInProcessCall_entry)
 REX_XAM_BODY(__imp__XMsgSystemProcessCall, rex::xam::XMsgSystemProcessCall_entry)
 REX_XAM_BODY(__imp__XMsgStartIORequestEx, rex::xam::XMsgStartIORequestEx_entry)
 REX_XAM_BODY(__imp__XMsgStartIORequest, rex::xam::XMsgStartIORequest_entry)
-REX_XAM_BODY(__imp__XMsgCancelIORequest, rex::xam::XMsgCancelIORequest_entry)
 REX_XAM_BODY(__imp__XMsgCompleteIORequest, rex::xam::XMsgCompleteIORequest_entry)
 REX_XAM_BODY(__imp__XamGetOverlappedResult, rex::xam::XamGetOverlappedResult_entry)

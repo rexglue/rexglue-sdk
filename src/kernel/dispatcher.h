@@ -23,6 +23,7 @@
 #include <rex/platform.h>
 #include <rex/types.h>
 #include <rex/platform/lock_order.h>
+#include <rex/platform/sync.h>
 #include <rex/platform/timer.h>
 #include <rex/kernel/thread_registry.h>
 #include <rex/utility.h>
@@ -74,6 +75,14 @@ class Dispatcher final : public IOverlappedDispatcher, public IDPCQueue {
   void Drain() override;
 
   bool HasQueuedDPCs();
+
+  /**
+   * Blocks the calling thread while an overlapped block is pending, until the block completes or
+   * the dispatcher stops. Returns immediately on the dispatch thread, which runs the completions.
+   *
+   * @param overlapped The guest address of the XOVERLAPPED.
+   */
+  void WaitForCompletion(u32 overlapped);
 
   /** Runs work on the dispatch thread. */
   void Post(rex::MoveOnlyFunction<void()> work);
@@ -130,6 +139,8 @@ class Dispatcher final : public IOverlappedDispatcher, public IDPCQueue {
   std::optional<QueuedDPC> PopDPC();
   void RunQueuedDPCs(ThreadState& state);
   void CompleteOverlappedEx(u32 overlapped, X_RESULT result, u32 extended_error, u32 length);
+  /** Sets the events of the blocked WaitForCompletion calls, under the overlapped lock. */
+  void WakeCompletionWaiters();
 
   TitleRuntime& runtime_;
   u32 dpc_list_head_ = 0;
@@ -147,6 +158,8 @@ class Dispatcher final : public IOverlappedDispatcher, public IDPCQueue {
   rex::platform::RankedMutex expiry_mutex_{rex::platform::LockRank::kLeaf};
   std::vector<std::weak_ptr<rex::platform::TimerQueueWaitItem>> timer_expiries_;
   bool expiries_stopped_ = true;
+  /** One event for each blocked WaitForCompletion call, guarded by the overlapped lock. */
+  std::vector<rex::platform::Event*> completion_waiters_;
 };
 
 }  // namespace rex::kernel
