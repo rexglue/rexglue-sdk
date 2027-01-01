@@ -233,10 +233,17 @@ REX_XAM_SHIM_FN(FlushFileBuffers, u32, u32 hFile) {
 
 REX_XAM_SHIM_FN(DeleteFileA, u32, MappedString lpFileName) {
   const char* path = static_cast<const char*>(lpFileName);
-  bool ok = CurrentTitle().file_system.Remove(path).has_value();
-  if (!ok)
+  if (auto info = CurrentTitle().file_system.GetFileInfo(path);
+      info && HasFlags(info->attributes, rex::filesystem::FileAttributes::kDirectory)) {
+    SetLastNTError(kernel::X_STATUS_ACCESS_DENIED);
+    return 0;
+  }
+  if (auto removed = CurrentTitle().file_system.Remove(path); !removed) {
     REXXAM_DEV("rexshim_DeleteFileA: FAILED '{}'", path);
-  return ok ? 1u : 0u;
+    SetLastNTError(kernel::ToXStatus(removed.error()));
+    return 0;
+  }
+  return 1;
 }
 
 REX_XAM_SHIM_FN(CloseHandle, u32, u32 hObject) {

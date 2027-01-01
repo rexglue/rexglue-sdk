@@ -413,6 +413,14 @@ REX_TEST_CASE_METHOD(Fixture, "GetFileInfo, List, CreateDirectories, Rename and 
   CHECK(std::filesystem::exists(GetTemp() / "x" / "moved.bin"));
   CHECK_FALSE(std::filesystem::exists(GetTemp() / "b.bin"));
 
+  auto full = GetFileSystem().Remove("\\Device\\Test\\x");
+  REQUIRE_FALSE(full);
+  CHECK(CodeOf(full.error()) == FileSystemError::kDirectoryNotEmpty);
+  CHECK(std::filesystem::exists(GetTemp() / "x" / "moved.bin"));
+  CHECK(std::filesystem::is_directory(GetTemp() / "x" / "y"));
+
+  REQUIRE(GetFileSystem().Remove("\\Device\\Test\\x\\moved.bin"));
+  REQUIRE(GetFileSystem().Remove("\\Device\\Test\\x\\y"));
   REQUIRE(GetFileSystem().Remove("\\Device\\Test\\x"));
   CHECK_FALSE(std::filesystem::exists(GetTemp() / "x"));
   auto root = GetFileSystem().Remove(kRoot);

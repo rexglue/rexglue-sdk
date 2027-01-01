@@ -14,6 +14,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <vector>
 
@@ -594,7 +595,6 @@ u32 NtQueryFullAttributesFile_entry(GuestPtrT<X_OBJECT_ATTRIBUTES> object_attrs,
 }
 
 u32 NtDeleteFile_entry(GuestPtrT<X_OBJECT_ATTRIBUTES> object_attrs) {
-  constexpr X_STATUS kDirectoryNotEmpty = 0xC0000101;
   if (!object_attrs) {
     return X_STATUS_INVALID_PARAMETER;
   }
@@ -626,15 +626,6 @@ u32 NtDeleteFile_entry(GuestPtrT<X_OBJECT_ATTRIBUTES> object_attrs) {
     return ToXStatus(opened.error());
   }
   const filesystem::FileInfo info = opened->file->GetInfo();
-  if (HasFlags(info.attributes, filesystem::FileAttributes::kDirectory)) {
-    auto listing = opened->file->List({});
-    if (!listing) {
-      return ToXStatus(listing.error());
-    }
-    if ((*listing)->Next()) {
-      return kDirectoryNotEmpty;
-    }
-  }
   opened->file.reset();
 
   auto removed = file_system->Remove(info.absolute_path);
@@ -1079,18 +1070,22 @@ u32 StfsCreateDevice_entry(MappedVoid parameters, u32 length, [[maybe_unused]] M
   }
 
   if (zero) {
-    std::vector<std::string> children;
-    {
-      auto listed = file_system->List(device_path, "");
+    std::vector<std::string> folders{device_path};
+    std::vector<std::string> entries;
+    for (size_t i = 0; i < folders.size(); ++i) {
+      auto listed = file_system->List(folders[i], "");
       if (!listed) {
         return ToXStatus(listed.error());
       }
       while (auto child = (*listed)->Next()) {
-        children.push_back(rex::string::utf8_join_guest_paths(device_path, child->name));
+        entries.push_back(rex::string::utf8_join_guest_paths(folders[i], child->name));
+        if (HasFlags(child->attributes, filesystem::FileAttributes::kDirectory)) {
+          folders.push_back(entries.back());
+        }
       }
     }
-    for (const std::string& child : children) {
-      if (auto removed = file_system->Remove(child); !removed) {
+    for (const std::string& entry : entries | std::views::reverse) {
+      if (auto removed = file_system->Remove(entry); !removed) {
         return ToXStatus(removed.error());
       }
     }

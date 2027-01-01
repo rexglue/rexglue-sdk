@@ -225,7 +225,10 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
     case XFileDispositionInformation: {
       auto info = info_ptr.As<X_FILE_DISPOSITION_INFORMATION*>();
       bool delete_on_close = info->delete_file ? true : false;
-      file->file->SetDeleteOnClose(delete_on_close);
+      if (auto flagged = file->file->SetDeleteOnClose(delete_on_close); !flagged) {
+        result = ToXStatus(flagged.error());
+        break;
+      }
       out_length = 0;
       REXKRNL_WARN("NtSetInformationFile set the delete on close flag of {} to {}",
                    file->file->GetInfo().name, delete_on_close);

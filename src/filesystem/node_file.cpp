@@ -70,9 +70,9 @@ Result<void> NodeFile::SetTimes(const FileTimes& times) {
   return node_->SetTimes(times);
 }
 
-void NodeFile::SetDeleteOnClose(bool delete_on_close) {
+Result<void> NodeFile::SetDeleteOnClose(bool delete_on_close) {
   const std::shared_lock operation(*provider_);
-  node_->SetDeleteOnClose(delete_on_close);
+  return node_->SetDeleteOnClose(delete_on_close);
 }
 
 Result<std::unique_ptr<IDirectoryIterator>> NodeFile::List(std::string_view pattern) {

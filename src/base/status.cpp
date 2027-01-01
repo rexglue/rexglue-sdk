@@ -46,6 +46,8 @@ X_STATUS ToXStatus(const rex::Error& error, X_STATUS unsupported) {
       return X_STATUS_END_OF_FILE;
     case FileSystemError::kDiskFull:
       return X_STATUS_DISK_FULL;
+    case FileSystemError::kDirectoryNotEmpty:
+      return X_STATUS_DIRECTORY_NOT_EMPTY;
     case FileSystemError::kUnsupported:
       return unsupported;
     case FileSystemError::kInvalidPath:

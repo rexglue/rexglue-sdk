@@ -71,7 +71,7 @@ REX_TEST_CASE_METHOD(OpenRoot, "Delete on close removes the file at its last clo
                      "[filesystem][open_node]") {
   auto first = Open(kPath, {.disposition = Disposition::kOpen, .access = Access::kReadAccess});
   auto second = Open(kPath, {.disposition = Disposition::kOpen, .access = Access::kReadAccess});
-  first.file->SetDeleteOnClose(true);
+  REQUIRE(first.file->SetDeleteOnClose(true));
 
   first.file.reset();
   CHECK(std::filesystem::exists(GetHostPath()));
@@ -144,4 +144,37 @@ REX_TEST_CASE_METHOD(OpenRoot, "A write keeps the node size current across reope
   CHECK(sized.file->GetInfo().size == 4);
   REQUIRE(sized.file->SetLength(20));
   CHECK(sized.file->GetInfo().size == 20);
+}
+
+REX_TEST_CASE_METHOD(OpenRoot, "Delete on close is refused for what cannot be removed",
+                     "[filesystem][open_node]") {
+  REQUIRE(GetFileSystem().CreateDirectories("\\OpenRoot\\full\\child"));
+  REQUIRE(GetFileSystem().CreateDirectories("\\OpenRoot\\later"));
+
+  {
+    auto full = Open("\\OpenRoot\\full");
+    auto refused = full.file->SetDeleteOnClose(true);
+    REQUIRE_FALSE(refused);
+    CHECK(CodeOf(refused.error()) == FileSystemError::kDirectoryNotEmpty);
+    CHECK(full.file->SetDeleteOnClose(false));
+
+    auto root = Open(kMountPath);
+    auto root_refused = root.file->SetDeleteOnClose(true);
+    REQUIRE_FALSE(root_refused);
+    CHECK(CodeOf(root_refused.error()) == FileSystemError::kAccessDenied);
+    CHECK(root.file->SetDeleteOnClose(false));
+
+    auto later = Open("\\OpenRoot\\later");
+    REQUIRE(later.file->SetDeleteOnClose(true));
+    REQUIRE(GetFileSystem().CreateDirectories("\\OpenRoot\\later\\child"));
+  }
+  CHECK(std::filesystem::is_directory(GetTemp() / "full" / "child"));
+  CHECK(std::filesystem::is_directory(GetTemp() / "later" / "child"));
+
+  MountTemp("\\ReadRoot", MountFlags::kNone);
+  auto read_only = Open("\\ReadRoot\\held.dat");
+  auto read_refused = read_only.file->SetDeleteOnClose(true);
+  REQUIRE_FALSE(read_refused);
+  CHECK(CodeOf(read_refused.error()) == FileSystemError::kAccessDenied);
+  CHECK(read_only.file->SetDeleteOnClose(false));
 }

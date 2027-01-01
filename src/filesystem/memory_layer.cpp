@@ -395,11 +395,12 @@ Result<void> MemoryLayer::Remove(std::string_view path) {
     return Err(BuildError(FileSystemError::kNotFound,
                           std::format("'{}' is not on the memory volume", path)));
   }
-  const bool folder = !it->second.file;
-  entries_.erase(it);
-  if (folder) {
-    std::erase_if(entries_, [&](const auto& item) { return IsBelow(item.first, key); });
+  if (!it->second.file &&
+      std::ranges::any_of(entries_, [&](const auto& item) { return IsBelow(item.first, key); })) {
+    return Err(
+        BuildError(FileSystemError::kDirectoryNotEmpty, std::format("'{}' is not empty", path)));
   }
+  entries_.erase(it);
   return Ok();
 }
 

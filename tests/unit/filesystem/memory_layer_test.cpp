@@ -427,3 +427,17 @@ REX_TEST_CASE_METHOD(Fixture, "A mount lock waits for a read in flight on anothe
   CHECK(lock_result);
   CHECK(unlock_result);
 }
+
+REX_TEST_CASE_METHOD(Fixture, "A memory directory with a child cannot be removed",
+                     "[filesystem][memory]") {
+  MountMemory(*this);
+  REQUIRE(GetFileSystem().CreateDirectories("\\Device\\Mem\\a\\b"));
+
+  auto removed = GetFileSystem().Remove("\\Device\\Mem\\a");
+  REQUIRE_FALSE(removed);
+  CHECK(CodeOf(removed.error()) == FileSystemError::kDirectoryNotEmpty);
+  CHECK(GetFileSystem().GetFileInfo("\\Device\\Mem\\a\\b"));
+
+  REQUIRE(GetFileSystem().Remove("\\Device\\Mem\\a\\b"));
+  CHECK(GetFileSystem().Remove("\\Device\\Mem\\a"));
+}

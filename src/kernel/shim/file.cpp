@@ -75,7 +75,14 @@ REX_SHIM_FN(SetFileAttributesA, u32, MappedString lpFileName, u32 dwFileAttribut
 
 REX_SHIM_FN(RemoveDirectoryA, u32, MappedString lpPathName) {
   const char* path = static_cast<const char*>(lpPathName);
-  if (auto removed = kernel::GetCurrentState().GetFileSystem()->Remove(path); !removed) {
+  auto* file_system = kernel::GetCurrentState().GetFileSystem();
+  if (auto info = file_system->GetFileInfo(path);
+      info && !HasFlags(info->attributes, rex::filesystem::FileAttributes::kDirectory)) {
+    constexpr u32 kErrorDirectory = 267;
+    KernelThread::GetCallingThread()->SetLastError(kErrorDirectory);
+    return 0;
+  }
+  if (auto removed = file_system->Remove(path); !removed) {
     REXKRNL_DEBUG("rexshim_RemoveDirectoryA: FAILED '{}'", path);
     SetLastErrorFrom(removed.error());
     return 0;
