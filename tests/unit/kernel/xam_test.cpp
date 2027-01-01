@@ -559,6 +559,8 @@ REX_TEST_CASE("XAM: a profile read refuses more than 16 XUIDs and reports the ne
     CHECK(read(17, 0x400) == rex::kernel::X_ERROR_INVALID_PARAMETER);
     CHECK(read(0x06666667, 0x400) == rex::kernel::X_ERROR_INVALID_PARAMETER);
     CHECK(read(2, 16) == rex::kernel::X_ERROR_INSUFFICIENT_BUFFER);
+    CHECK(c.Load32(size_ptr) == 16);
+    CHECK(read(2, 0) == rex::kernel::X_ERROR_INSUFFICIENT_BUFFER);
     CHECK(c.Load32(size_ptr) == kHeaderSize + 2 * kEntrySize);
     CHECK(read(16, 0x400) == rex::kernel::X_ERROR_SUCCESS);
   });
