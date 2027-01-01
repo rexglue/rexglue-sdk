@@ -126,7 +126,8 @@ struct HostTextureBase : NonCopyable {
   bool locked_for_write = false;  // by one of the open locks
   std::array<u32, 6> fetch{};     // the fetch constant in the header of the title
   u32 first_level = 0;            // the first level that was read from the memory of the title
-  u64 last_use = 0;  // the submit value when a title texture was last looked up or bound
+  u64 last_use = 0;         // the submit value when a texture or surface of the title was last used
+  u64 header_last_use = 0;  // the submit value when this header of the title was last looked up
   // The headers of the title for the same texels share one texture. One header holds it in the
   // registry, and each other header has an entry without host objects.
   HostTexture* shared = nullptr;

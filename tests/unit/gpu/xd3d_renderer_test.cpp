@@ -12963,6 +12963,130 @@ REX_TEST_CASE("an idle XD3D texture of a changed title header is destroyed", "[g
   CHECK(pixels == kTargetPixels);
 }
 
+// More submissions than two cleanups of the title headers are apart.
+constexpr int kIdleSwaps = 520;
+constexpr rex::u32 kTextureResource = 3;
+constexpr rex::u32 kSurfaceResource = 4;
+
+REX_TEST_CASE("an idle XD3D surface of a changed title header is destroyed", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  device.GetPresentManager().SetPresentationInterval(kImmediate);
+  BindTarget(device);
+  const rex::u32 changed = AllocateTitleHeader(device);
+  const rex::u32 kept = AllocateTitleHeader(device);
+  WriteTitleSurface(device, changed, 0, kWidth, kHeight);
+  WriteTitleSurface(device, kept, 0, kWidth, kHeight);
+  REQUIRE(device.GetTextureManager().GetHostTexture(changed));
+  REQUIRE(device.GetTextureManager().GetHostTexture(kept));
+  WriteTitleSurface(device, changed, 0, kWidth, 2 * kHeight);
+
+  for (int i = 0; i < kIdleSwaps; ++i) {
+    ClearAndSwap(device);
+  }
+
+  // The type is 0 for a header without a surface of the renderer.
+  CHECK(device.GetResourceType(changed) == 0);
+  CHECK(device.GetResourceType(kept) == kSurfaceResource);
+}
+
+REX_TEST_CASE("an idle XD3D surface of the title stays while a texture stage uses it", "[gpu]") {
+  OverrideTextureRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  device.GetPresentManager().SetPresentationInterval(kImmediate);
+  BindTarget(device);
+  const rex::u32 surface = AllocateTitleHeader(device);
+  WriteTitleSurface(device, surface, 0, kWidth, kHeight);
+  OverrideTextureManager& textures = *device.texture_manager;
+  textures.replacement = textures.GetHostTexture(surface);
+  REQUIRE(textures.replacement);
+  const TitleTexture title = CreateTitleTexture(device, AllocateTitleTexels(device, 160));
+  textures.replaced_address = title.address;
+  device.GetStateManager().SetTexture(0, title.address, 0);
+  REQUIRE(device.GetStateManager().GetHostTexture(0) == textures.replacement);
+  WriteTitleSurface(device, surface, 0, kWidth, 2 * kHeight);
+
+  for (int i = 0; i < kIdleSwaps; ++i) {
+    ClearAndSwap(device);
+  }
+
+  CHECK(device.GetResourceType(surface) == kSurfaceResource);
+  CHECK(device.GetStateManager().GetHostTexture(0) == textures.replacement);
+}
+
+REX_TEST_CASE("XD3D keeps a limited number of idle surfaces of the title", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  device.GetPresentManager().SetPresentationInterval(kImmediate);
+  BindTarget(device);
+  constexpr rex::u32 kLimit = 256;
+  constexpr rex::u32 kStride = 0x40;
+  const rex::Result<rex::u32> headers =
+      device.GetMemory().Allocate(0x5000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  REQUIRE(headers);
+  for (rex::u32 i = 0; i <= kLimit; ++i) {
+    WriteTitleSurface(device, *headers + i * kStride, i, 16, 16);
+    REQUIRE(device.GetTextureManager().GetHostTexture(*headers + i * kStride));
+  }
+
+  for (int i = 0; i < kIdleSwaps; ++i) {
+    ClearAndSwap(device);
+  }
+
+  rex::u32 count = 0;
+  for (rex::u32 i = 0; i <= kLimit; ++i) {
+    count += device.GetResourceType(*headers + i * kStride) == kSurfaceResource ? 1 : 0;
+  }
+  CHECK(count == kLimit);
+}
+
+REX_TEST_CASE("an idle XD3D header of a shared texture is removed", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  const TitleTexture first = CreateTitleTexture(device, AllocateTitleTexels(device, 160));
+  const rex::u32 second = AllocateTitleHeader(device);
+  *device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::TextureHeader*>(second) =
+      *first.header;
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  xd3d::HostTexture* const shared = textures.GetHostTexture(first.address);
+  REQUIRE(shared);
+  REQUIRE(textures.GetHostTexture(second) == shared);
+  const auto swap_often = [&](rex::u32 used) {
+    for (int i = 0; i < kIdleSwaps; ++i) {
+      if (used != 0) {
+        REQUIRE(textures.GetHostTexture(used) == shared);
+      }
+      ClearAndSwap(device);
+    }
+  };
+
+  SECTION("the first header stays in use") {
+    swap_often(first.address);
+    CHECK(device.GetResourceType(first.address) == kTextureResource);
+    CHECK(device.GetResourceType(second) == 0);
+  }
+  SECTION("the second header stays in use") {
+    swap_often(second);
+    CHECK(device.GetResourceType(first.address) == 0);
+    CHECK(device.GetResourceType(second) == kTextureResource);
+    CHECK(textures.GetHostTexture(second) == shared);
+  }
+  SECTION("no header stays in use, and one stays for the texture") {
+    swap_often(0);
+    CHECK((device.GetResourceType(first.address) == kTextureResource) !=
+          (device.GetResourceType(second) == kTextureResource));
+  }
+}
+
 REX_TEST_CASE("XD3D keeps its automatic surfaces over a second device setup and a Reset", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
