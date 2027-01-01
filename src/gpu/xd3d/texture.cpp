@@ -1092,6 +1092,7 @@ void RecreateHostResources(HostDevice& host, FrameRing& frames, HostTexture& tex
   texture.info.sample_count = sample_count;
   texture.info.format = format;
   texture.format = GetNRIFormat(format);
+  texture.copied_source_serial = 0;
   DestroyHostResources(frames, texture, texture_generation);
   if (!CreateHostResources(host, texture, "scaled texture", texture_generation)) {
     REXGPU_ERROR("Creating a texture of {} by {} failed", texture.info.width, texture.info.height);
@@ -1102,6 +1103,7 @@ void RecreateHostResources(HostDevice& host, FrameRing& frames, HostTexture& tex
 void ResetOptionsForCPUWrite(HostDevice& host, FrameRing& frames, HostTexture& texture,
                              std::atomic<u64>& texture_generation) {
   texture.cpu_written = true;
+  texture.copied_source_serial = 0;
   SetLinearContent(texture, false, texture_generation);
   const HostFormat format = GetDefaultHostFormat(texture);
   if (texture.scale_x == 1.0f && texture.scale_y == 1.0f && texture.info.format == format) {

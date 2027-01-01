@@ -7024,6 +7024,126 @@ REX_TEST_CASE("a draw reads an unchanged XD3D resolve without a copy", "[gpu]") 
   CHECK(copies == 1);
 }
 
+REX_TEST_CASE("an XD3D resolve of an unchanged surface is not copied again", "[gpu]") {
+  FrameRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  xd3d::StateManager& states = device.GetStateManager();
+  const int& copies = device.texture_manager->resolve_copies;
+  kernel_xd3d::DeviceRegisters* registers = nullptr;
+  // The draw binds the surface, which copies a pending resolve.
+  const auto draw = [&] {
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+  };
+
+  SECTION("a color surface") {
+    const TexelCounter texels(device);
+    registers = device.GetRegisters();
+    rex::xenos::reg::RB_BLENDCONTROL blend{};
+    blend.color_srcblend = rex::xenos::BlendFactor::kOne;
+    blend.alpha_srcblend = rex::xenos::BlendFactor::kOne;
+    registers->blend_control0 = blend.value;
+    const rex::u32 surface =
+        device.GetTextureManager().CreateSurface(kWidth, kHeight, kColorFormat, 0, 0);
+    REQUIRE(surface != 0);
+    const rex::u32 texture = texels.CreateTexture(kWidth, kHeight);
+    const auto resolve_and_draw = [&](rex::u32 color_mask) {
+      states.SetRenderTarget(0, surface);
+      states.SetHostTexture(0, nullptr);
+      states.SetTexture(0, 0, 0);
+      SetHostPixelShader(device, GetDrawShaders().GetPixelShader());
+      ResolveTarget(device, texture);
+      registers->color_mask = color_mask;
+      draw();
+      registers->color_mask = 0xF;
+    };
+    ClearSurface(device, surface, kGreenClear);
+    resolve_and_draw(0);
+    CHECK(copies == 1);
+    resolve_and_draw(0);
+    CHECK(copies == 1);
+    CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
+    CHECK(copies == 1);
+
+    SECTION("a draw to the surface") {
+      resolve_and_draw(0xF);
+      CHECK(copies == 1);
+      resolve_and_draw(0);
+      CHECK(copies == 2);
+      CHECK(texels.Count(texture, {1.0f, 1.0f, 1.0f, 1.0f}, kWidth, kHeight) == kTargetPixels);
+    }
+    SECTION("a clear of the texture") {
+      xd3d::HostTexture* const resolved = device.GetTextureManager().GetHostTexture(texture);
+      REQUIRE(resolved);
+      device.GetTextureManager().ClearTexture(*resolved, {1.0f, 0.0f, 0.0f, 1.0f});
+      resolve_and_draw(0);
+      CHECK(copies == 2);
+      CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
+    }
+    SECTION("texels of the title") {
+      kernel_xd3d::LockedRect rect{};
+      device.GetTextureManager().LockRect(
+          texture, 0, rex::memory::MappedPtr<kernel_xd3d::LockedRect>::FromHost(&rect), {}, 0);
+      REQUIRE(rect.bits != 0);
+      device.UnlockDeviceResource(texture, 0, 0);
+      CHECK(texels.Count(texture, kNoColor, kWidth, kHeight) == kTargetPixels);
+      resolve_and_draw(0);
+      CHECK(copies == 2);
+      CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
+    }
+    SECTION("another surface") {
+      const rex::u32 other =
+          device.GetTextureManager().CreateSurface(kWidth, kHeight, kColorFormat, 0, 0);
+      REQUIRE(other != 0);
+      ClearSurface(device, other, kRedClear);
+      ResolveTarget(device, texture);
+      CHECK(texels.Count(texture, kRed, kWidth, kHeight) == kTargetPixels);
+      resolve_and_draw(0);
+      CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
+    }
+  }
+  SECTION("a depth surface") {
+    PrepareDepthDraws(device);
+    registers = device.GetRegisters();
+    constexpr rex::u32 kDepthSource = 0x4;
+    constexpr rex::u32 kTextureType = 3;
+    const rex::u32 depth = states.GetDepthStencilSurface();
+    const rex::u32 texture = device.GetTextureManager().CreateTexture(
+        kWidth, kHeight, 1, 1, 0, kDepthFormat, 0, kTextureType);
+    REQUIRE(texture != 0);
+    const auto resolve_and_draw = [&](bool depth_write) {
+      device.GetTextureManager().Resolve(kDepthSource, {}, texture, {}, 0, 0, {}, 1.0, 0, 0);
+      rex::xenos::reg::RB_DEPTHCONTROL control{};
+      control.z_enable = 1;
+      control.z_write_enable = depth_write ? 1 : 0;
+      control.zfunc = rex::xenos::CompareFunction::kLess;
+      registers->depth_control = control.value;
+      draw();
+    };
+    const auto count_far_pixels = [&] {
+      states.SetDepthStencilSurface(0);
+      states.SetTexture(0, texture, 0);
+      SetHostPixelShader(device, GetDrawShaders().GetBlueTexelShader());
+      const rex::u64 pixels = CountTargetPixels(device);
+      states.SetDepthStencilSurface(depth);
+      SetHostPixelShader(device, GetDrawShaders().GetPixelShader());
+      return pixels;
+    };
+    device.GetDrawManager().Clear(0, {}, kClearDepth, 0, 1.0, 0, 0);
+    resolve_and_draw(false);
+    CHECK(copies == 1);
+    resolve_and_draw(false);
+    CHECK(copies == 1);
+    CHECK(count_far_pixels() == kTargetPixels);
+    resolve_and_draw(true);
+    CHECK(copies == 1);
+    resolve_and_draw(false);
+    CHECK(copies == 2);
+    CHECK(count_far_pixels() == 0);
+  }
+}
+
 REX_TEST_CASE("a project uses the textures of an XD3D draw while it fills the constants", "[gpu]") {
   OverrideDrawRenderDevice device;
   XD3DRendererFixture renderer(device);

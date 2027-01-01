@@ -260,6 +260,7 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
   if (source->texture == nullptr || destination.texture == nullptr || source->content_undefined) {
     return;
   }
+  const u64 source_serial = source->write_serial;
   const u32 level = std::min(destination.resolve_level, destination.info.levels - 1);
   const u32 layer = std::min(destination.resolve_layer, GetLayerCount(destination.info) - 1);
   const u32 width = std::min(source->title_width, GetLevelSize(destination.title_width, level));
@@ -278,6 +279,8 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
                .sample_mask = destination.resolve_sample_mask},
               destination.resolve_swaps_red_blue);
   SetLastWritten(destination);
+  destination.copied_source_serial = source_serial;
+  destination.copied_write_serial = destination.write_serial;
 }
 
 bool TextureManager::Impl::PrepareResolveDestination(HostTexture& texture,
@@ -337,16 +340,23 @@ void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32
   }
   HashTitleMemory(destination);
   const f32 exponent_scale = std::ldexp(1.0f, GetResolveExponent(flags, *source));
-  const bool changed = destination.resolve_source != source || destination.resolve_level != level ||
-                       destination.resolve_layer != layer ||
-                       destination.resolve_swaps_red_blue != swap_red_blue ||
-                       destination.resolve_exponent_scale != exponent_scale;
+  const u32 sample_mask = GetResolveSampleMask(flags, *source);
+  const bool same_copy = destination.resolve_level == level && destination.resolve_layer == layer &&
+                         destination.resolve_swaps_red_blue == swap_red_blue &&
+                         destination.resolve_sample_mask == sample_mask &&
+                         destination.resolve_exponent_scale == exponent_scale;
+  if (destination.resolve_source == nullptr && same_copy && source->write_serial != 0 &&
+      destination.copied_source_serial == source->write_serial &&
+      destination.copied_write_serial == destination.write_serial) {
+    return;
+  }
+  const bool changed = destination.resolve_source != source || !same_copy;
   destination.resolve_source = source;
   source->resolve_destinations.push_back(&destination);
   destination.resolve_level = level;
   destination.resolve_layer = layer;
   destination.resolve_swaps_red_blue = swap_red_blue;
-  destination.resolve_sample_mask = GetResolveSampleMask(flags, *source);
+  destination.resolve_sample_mask = sample_mask;
   destination.resolve_exponent_scale = exponent_scale;
   if (changed) {
     render.texture_generation.fetch_add(1, std::memory_order_relaxed);

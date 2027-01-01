@@ -126,6 +126,10 @@ struct HostTextureBase : NonCopyable {
   u32 resolve_layer = 0;
   u32 resolve_sample_mask = 0;
   bool resolve_swaps_red_blue = false;
+  // The write_serial of the source of the last copied resolve, 0 when the texture changed without
+  // a write_serial since, and that of the texture after the copy.
+  u64 copied_source_serial = 0;
+  u64 copied_write_serial = 0;
   // Both are set while CopyResolve copies a resolve to the texture.
   std::optional<bool> copy_swaps_red_blue;
   const HostTexture* copy_source = nullptr;

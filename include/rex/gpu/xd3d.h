@@ -492,7 +492,8 @@ class REX_EXPORT_TYPE_INFO TextureManager : public kernel::xd3d::TextureManagerB
    * GetSurfaceFormat replaced get the exact values.
    *
    * The copy can run later than the resolve. There is no call when all draws read the surface in
-   * place of the texture. Override Resolve for an effect that each resolve requires.
+   * place of the texture, and none for a surface without a draw or a clear since the last copy to
+   * the texture. Override Resolve for an effect that each resolve requires.
    */
   REX_GPU_XD3D_API virtual void CopyResolve(const ResolveCopy& copy);
 
