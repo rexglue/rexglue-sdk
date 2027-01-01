@@ -354,6 +354,14 @@ std::pair<WaitResult, size_t> WaitMultiple(WaitHandle* wait_handles[], size_t wa
 /** An ntdll event call that writes the state the event had before it. */
 using NtEventCallFn = LONG(NTAPI*)(HANDLE event, PLONG previous_state);
 
+struct EventBasicInformation {
+  LONG type;
+  LONG state;
+};
+
+using NtQueryEventFn = LONG(NTAPI*)(HANDLE event, int information_class, PVOID information,
+                                    ULONG length, PULONG return_length);
+
 /**
  * The ntdll calls behind SetEvent, ResetEvent and PulseEvent. Unlike those, they report the
  * previous state, read atomically in the same system call.
@@ -362,6 +370,7 @@ struct NtEventCalls {
   NtEventCallFn set;
   NtEventCallFn reset;
   NtEventCallFn pulse;
+  NtQueryEventFn query;
 };
 
 static const NtEventCalls& GetNtEventCalls() {
@@ -372,8 +381,9 @@ static const NtEventCalls& GetNtEventCalls() {
         .set = reinterpret_cast<NtEventCallFn>(GetProcAddress(ntdll, "NtSetEvent")),
         .reset = reinterpret_cast<NtEventCallFn>(GetProcAddress(ntdll, "NtResetEvent")),
         .pulse = reinterpret_cast<NtEventCallFn>(GetProcAddress(ntdll, "NtPulseEvent")),
+        .query = reinterpret_cast<NtQueryEventFn>(GetProcAddress(ntdll, "NtQueryEvent")),
     };
-    REX_ASSERT(resolved.set && resolved.reset && resolved.pulse);
+    REX_ASSERT(resolved.set && resolved.reset && resolved.pulse && resolved.query);
     return resolved;
   }();
   return kCalls;
@@ -386,6 +396,11 @@ class Win32Event : public Win32Handle<Event> {
   bool Set() override { return Call(GetNtEventCalls().set); }
   bool Reset() override { return Call(GetNtEventCalls().reset); }
   bool Pulse() override { return Call(GetNtEventCalls().pulse); }
+  bool IsSignaled() override {
+    EventBasicInformation information{};
+    GetNtEventCalls().query(handle_, 0, &information, sizeof(information), nullptr);
+    return information.state != 0;
+  }
 
  private:
   bool Call(NtEventCallFn call) const {

@@ -175,6 +175,9 @@ class REX_EXPORT_TYPE_INFO Event : public WaitHandle {
    * @return True when the event was signaled before the call.
    */
   virtual bool Pulse() = 0;
+
+  /** True when the event is signaled. The signal of an auto reset event stays. */
+  virtual bool IsSignaled() = 0;
 };
 
 /** Semaphore object modeled on the Win32 semaphore. */
