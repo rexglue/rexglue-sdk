@@ -12784,6 +12784,38 @@ REX_TEST_CASE("XD3D draws of one frame test the depth of the last clear and the 
         }) == 4 * kTargetPixels);
 }
 
+REX_TEST_CASE("an XD3D draw with a depth bias is in front of the same depth", "[gpu]") {
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  rex::xenos::reg::RB_DEPTHCONTROL control{};
+  control.z_enable = 1;
+  control.zfunc = rex::xenos::CompareFunction::kGreater;
+  device.GetRegisters()->depth_control = control.value;
+  rex::f32 bias = 0.0f;
+  device.draw_manager->override_state = [&bias](xd3d::DrawCallState& state) {
+    state.depth_bias = bias;
+  };
+  // The draws are at depth 0.5. A bias of a floating point depth scales with the depth.
+  kernel_xd3d::Viewport viewport{};
+  viewport.width = kWidth;
+  viewport.height = kHeight;
+  viewport.min_z = 0.5f;
+  viewport.max_z = 1.0f;
+  device.GetStateManager().SetViewport(
+      rex::memory::MappedPtr<const kernel_xd3d::Viewport>::FromHost(&viewport));
+  device.GetDrawManager().Clear(0, {}, kClearDepth, 0, 0.625, 0, 0);
+  for (const auto& [value, pixels] : {std::pair{0.0f, rex::u64{0}}, std::pair{0.0625f, rex::u64{0}},
+                                      std::pair{0.25f, kTargetPixels}}) {
+    CAPTURE(value);
+    bias = value;
+    Swap(device);
+    CHECK(CountTargetPixels(device) == pixels);
+  }
+}
+
 REX_TEST_CASE("an XD3D target that is set again is the texture that GetHostTexture returns then",
               "[gpu]") {
   OverrideTextureRenderDevice device;

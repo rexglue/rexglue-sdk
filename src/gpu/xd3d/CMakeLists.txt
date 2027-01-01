@@ -76,6 +76,7 @@ target_link_libraries(
   PRIVATE rexxenos NRI rex-vulkan-headers xxHash::xxhash rexgpu-xd3d-spirv
 )
 if (WIN32)
+  target_sources(rexgpu-xd3d PRIVATE d3d12_depth_bias.cpp)
   target_link_libraries(rexgpu-xd3d PRIVATE dxgi dxguid)
 endif ()
 if (REXGLUE_GPU_D3D12)

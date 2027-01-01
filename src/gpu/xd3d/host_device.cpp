@@ -34,6 +34,9 @@
 #endif
 
 #include "gpu/xd3d/command_list.h"
+#if REX_PLATFORM_WIN32
+#include "gpu/xd3d/d3d12_depth_bias.h"
+#endif
 #include "gpu/xd3d/format.h"
 #if REX_PLATFORM_MAC
 #include "gpu/vulkan_moltenvk.h"
@@ -487,6 +490,10 @@ Result<void> HostDevice::CreateDevice(i32 adapter, bool validation) {
     anisotropic_point_mip_ = SupportsAnisotropicPointMip(*device);
     shared_buffer_size_ =
         SupportsTightAlignment(*device) ? 0 : D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    auto* const native = static_cast<ID3D12Device*>(g_nri.GetDeviceNativeObject(device));
+    if (!info.features.dynamicDepthBias && native != nullptr && !InstallDepthBiasFilter(*native)) {
+      REXGPU_WARN("Draws with a depth bias are missing on this graphics driver");
+    }
   }
 #endif
   comparison_sampler_ =
@@ -734,6 +741,9 @@ void HostDevice::Destroy() {
   if (device_ == nullptr) {
     return;
   }
+#if REX_PLATFORM_WIN32
+  RemoveDepthBiasFilter();
+#endif
   if (IsLost()) {
     // A wait on a lost device can block for ever.
     for (auto& sampler : fixed_samplers_) {
