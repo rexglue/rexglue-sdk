@@ -536,6 +536,34 @@ u32 GetTextureFetchSlotCount(const ShaderBindingLayout& layout) {
   return constants ? constants->count * 4 / kWordsPerSlot : 0;
 }
 
+void AddTextureValueConstant(ShaderBindingLayout& layout) {
+  if (layout.value_texture_rules.empty() || layout.FindSharedConstant(kTextureValuesName)) {
+    return;
+  }
+  const u32 table_slots = layout.descriptor_table_bytes / 4;
+  u32 slots = 0;
+  for (const ValueTextureRule& rule : layout.value_texture_rules) {
+    if (rule.slots.empty()) {
+      slots = table_slots;
+      break;
+    }
+    slots = std::max(slots, std::ranges::max(rule.slots) + 1);
+  }
+  slots = std::min(slots, table_slots);
+  u64 end = u64{4} * layout.descriptor_table_bytes;
+  for (const SharedConstant& constant : layout.shared_constants) {
+    end = std::max(end, u64{constant.offset} + GetSharedConstantSize(constant));
+  }
+  layout.shared_constants.push_back({std::string(kTextureValuesName), SharedConstantType::kFloat4,
+                                     static_cast<u32>((end + 15) & ~u64{15}),
+                                     kTextureValueRows * slots});
+}
+
+u32 GetTextureValueSlotCount(const ShaderBindingLayout& layout) {
+  const SharedConstant* constants = layout.FindSharedConstant(kTextureValuesName);
+  return constants ? constants->count / kTextureValueRows : 0;
+}
+
 ShaderBindingLayout MakeReferenceLayout() {
   ShaderBindingLayout layout;
   layout.vertex_constants = {"VertexShaderConstants", "VertexShaderConstants", "b0, space4"};

@@ -48,6 +48,7 @@ using rex::xenos::ExactTextureRule;
 using rex::xenos::FetchConstantTextureRule;
 using rex::xenos::GetSharedConstantTypeName;
 using rex::xenos::InterpolatorSignature;
+using rex::xenos::kTextureValuesName;
 using rex::xenos::LiteralComponent;
 using rex::xenos::LiteralRule;
 using rex::xenos::MetalCompileArguments;
@@ -891,7 +892,8 @@ Result<void> ReadSharedConstants(const toml::table& root, ShaderBindingLayout& l
   if (!array) {
     return {};
   }
-  if (!StartsFromXD3D(root)) {
+  const bool is_xd3d = StartsFromXD3D(root);
+  if (!is_xd3d) {
     layout.shared_constants.clear();
   }
   const size_t filled_count = layout.shared_constants.size();
@@ -912,7 +914,9 @@ Result<void> ReadSharedConstants(const toml::table& root, ShaderBindingLayout& l
       return Fail(std::format("{}'name' is required", context));
     }
     const auto filled = std::span(layout.shared_constants).first(filled_count);
-    if (std::ranges::find(filled, constant.name, &SharedConstant::name) != filled.end()) {
+    const bool is_value_rows = is_xd3d && constant.name == kTextureValuesName;
+    if (is_value_rows ||
+        std::ranges::find(filled, constant.name, &SharedConstant::name) != filled.end()) {
       return Fail(
           std::format("{}the renderer of the SDK fills the shared constant '{}'. Remove the entry",
                       context, constant.name));
@@ -1217,6 +1221,30 @@ Result<void> ReadExactTextureRules(const toml::table& root, ShaderBindingLayout&
 Result<void> ReadFetchConstantTextureRules(const toml::table& root, ShaderBindingLayout& layout) {
   return ReadTextureRules(root, "fetch_constant_texture", layout,
                           layout.fetch_constant_texture_rules);
+}
+
+Result<void> ReadValueTextureRules(const toml::table& root, ShaderBindingLayout& layout) {
+  return ReadTextureRules(root, "value_texture", layout, layout.value_texture_rules);
+}
+
+/** Gives a layout with value texture rules the shared constant of the rows, or checks it. */
+Result<void> PrepareTextureValues(const toml::table& root, ShaderBindingLayout& layout) {
+  if (layout.value_texture_rules.empty()) {
+    return {};
+  }
+  if (StartsFromXD3D(root)) {
+    rex::xenos::AddTextureValueConstant(layout);
+    return {};
+  }
+  const SharedConstant* rows = layout.FindSharedConstant(kTextureValuesName);
+  if (!rows || rows->type != rex::xenos::SharedConstantType::kFloat4 || rows->count == 0 ||
+      rows->count % rex::xenos::kTextureValueRows != 0) {
+    return Fail(
+        std::format("[[value_texture]] needs the shared constant {} of type float4 with "
+                    "{} rows for each slot",
+                    kTextureValuesName, rex::xenos::kTextureValueRows));
+  }
+  return {};
 }
 
 Result<void> ReadTextureClasses(const toml::table& root, ShaderBindingLayout& layout) {
@@ -1787,6 +1815,25 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
     };
     list.push_back(std::move(fetch_constant_texture));
 
+    LayoutKey value_texture;
+    value_texture.name = "value_texture";
+    value_texture.comment =
+        "Selects slots whose fetches scale the host sample by the rows of the shared constant "
+        "g_TextureValues. A base other than xd3d declares the constant in [[shared_constant]] as "
+        "float4 with 3 rows for each slot.";
+    value_texture.is_table = true;
+    value_texture.read = ReadValueTextureRules;
+    value_texture.render = [comment = value_texture.comment](const ShaderBindingLayout&,
+                                                             std::string& out) {
+      AddComment(out, comment);
+      AddExample(out, GetTextureRuleKeys(), "[[value_texture]]",
+                 {{"shaders", "[\"0x00112233AABBCCDD\"]"},
+                  {"slots", "[0, 3]"},
+                  {"allow_unused", "false"}});
+      out += '\n';
+    };
+    list.push_back(std::move(value_texture));
+
     LayoutKey texture_class;
     texture_class.name = "texture_class";
     texture_class.comment =
@@ -1919,6 +1966,9 @@ Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text, bool
   if (layout.alpha_test_variants && !layout.alpha_test) {
     return Err<ShaderBindingLayout>(ErrorCategory::kConfig,
                                     "shader layout: alpha_test_variants requires alpha_test");
+  }
+  if (auto status = PrepareTextureValues(root, layout); !status) {
+    return Err<ShaderBindingLayout>(status.error());
   }
   if (auto status = rex::xenos::CheckSharedConstants(layout); !status) {
     return Err<ShaderBindingLayout>(status.error().category,

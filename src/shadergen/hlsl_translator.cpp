@@ -252,6 +252,7 @@ HLSLShaderTranslator::HLSLShaderTranslator(const xenos::ShaderContainer& contain
   report_.literal_rule.resize(layout.literal_rules.size());
   report_.exact_texture.assign(layout.exact_texture_rules.size(), 0);
   report_.fetch_constant_texture.assign(layout.fetch_constant_texture_rules.size(), 0);
+  report_.value_texture.assign(layout.value_texture_rules.size(), 0);
   literal_rule_active_.assign(layout.literal_rules.size(), false);
   compare_rule_active_.assign(layout.compare_fetch.size(), false);
   for (std::vector<u32>* const counts :
@@ -1122,6 +1123,14 @@ std::string HLSLShaderTranslator::BuildFile() {
   }
   add("#endif");
   add("");
+  if (uses_texture_values_) {
+    add("float4 rexGetTextureValue(float4 value, float4 scale, float4 offset, float4 limit)");
+    add("{");
+    add("\tfloat4 scaled = value * scale + offset;");
+    add("\treturn select(limit >= scaled, limit, scaled);");
+    add("}");
+    add("");
+  }
   out += vertex_buffer_functions_;
   out += vertex_functions_;
   if (!class_functions_.empty()) {

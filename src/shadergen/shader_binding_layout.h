@@ -71,6 +71,15 @@ inline constexpr std::string_view kSharedConstantsShaderName = "shared_constants
 inline constexpr std::string_view kTextureFetchConstantsName = "g_TextureFetchConstants";
 
 /**
+ * The name of the shared constant that holds the value rows of the texture slots. It is an array
+ * of `float4` rows with kTextureValueRows rows for each slot, which are the scale, the offset and
+ * the limit of the four components of a fetch result.
+ */
+inline constexpr std::string_view kTextureValuesName = "g_TextureValues";
+/** The number of rows of one slot in the shared constant `g_TextureValues`. */
+inline constexpr u32 kTextureValueRows = 3;
+
+/**
  * The name of the shared constant that holds the view indexes of the exact texture slots. It is an
  * array of `uint4` rows with three tables of one index for each slot, for the 2D, the 3D and the
  * cube textures in this order. A table has `descriptor_table_bytes / 4` slots.
@@ -448,6 +457,22 @@ struct FetchConstantTextureRule {
   bool operator==(const FetchConstantTextureRule&) const = default;
 };
 
+/**
+ * A rule that selects value slots of shaders. A sampling fetch of such a slot multiplies the host
+ * sample by the scale row of the slot, adds the offset row and returns no less than the limit row.
+ * An exact slot is not a value slot.
+ */
+struct ValueTextureRule {
+  /** The container hashes of the shaders the rule applies to, or empty for every shader. */
+  std::vector<u64> shaders;
+  /** The fetch constants the rule applies to, or empty for every fetch constant. */
+  std::vector<u32> slots;
+  /** Accepts a run in which no shader fetches from a slot of the rule. */
+  bool allow_unused = false;
+
+  bool operator==(const ValueTextureRule&) const = default;
+};
+
 /** Where one stage finds its float constants. */
 struct StageConstantBlock {
   /** The member of the push constant struct that holds the address of the block (Vulkan). */
@@ -643,6 +668,9 @@ struct ShaderBindingLayout {
   /** The fetch constant slots when `accuracy.textures` is kFast. */
   std::vector<FetchConstantTextureRule> fetch_constant_texture_rules;
 
+  /** The slots whose fetches apply the rows of `g_TextureValues`. */
+  std::vector<ValueTextureRule> value_texture_rules;
+
   /**
    * The texture classes with a function of their own, in the order the shader compares them. They
    * apply to exact slots.
@@ -723,6 +751,24 @@ struct ShaderBindingLayout {
  * @return The slot count, or 0 when the table has no such entry or the entry is not an array.
  */
 [[nodiscard]] u32 GetTextureFetchSlotCount(const ShaderBindingLayout& layout);
+
+/**
+ * Adds the shared constant `g_TextureValues` for the value texture rules of a layout, after every
+ * other shared constant. It holds the slots up to the highest one a rule lists, or every slot of a
+ * descriptor index table when a rule lists none. A layout without a rule or with the constant
+ * stays as it is.
+ *
+ * @param layout The layout.
+ */
+void AddTextureValueConstant(ShaderBindingLayout& layout);
+
+/**
+ * Returns the number of texture slots whose rows fit in the shared constant `g_TextureValues`.
+ *
+ * @param layout The layout.
+ * @return The slot count, or 0 when the table has no such entry.
+ */
+[[nodiscard]] u32 GetTextureValueSlotCount(const ShaderBindingLayout& layout);
 
 /**
  * Returns the layout that reproduces the shape of the XenosRecomp output.

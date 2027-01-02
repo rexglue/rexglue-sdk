@@ -127,6 +127,51 @@ A slot that is in both tables is exact. When a shader uses the `getWeights` inst
 
 Each method needs a different kind of view and sampler. [Host Textures](host-textures.md) compares the three methods and explains how to create the textures.
 
+The table [`[[value_texture]]`](#value-textures) is not one of these methods. It scales the result of a fetch from a fast or a fetch constant slot.
+
+### Value Textures {#value-textures}
+
+A fetch from a fast slot returns the sample of the host. Some textures need one more step to give the value of the console. Examples are a texture with the biased sign mode, a texture with the integer number format and a texture with an exponent bias. A `[[value_texture]]` entry marks texture slots as value slots. A fetch from a value slot multiplies the sample by a scale, adds an offset and returns no less than a limit. The renderer writes the three values for each slot and each component to the shared constant [`g_TextureValues`](#shared-constants).
+
+An entry without keys marks every slot of every shader:
+
+```toml
+[[value_texture]]
+```
+
+An entry can also list shaders and slots:
+
+```toml
+[[value_texture]]
+shaders = ["0x00112233AABBCCDD"]
+slots = [0, 3]
+```
+
+The keys `shaders`, `slots` and `allow_unused` are the same as in [`[[exact_texture]]`](#accuracy-of-single-textures). Without an entry, the shaders, the shared constants and the generated files do not change.
+
+The rule applies to the instructions that sample a texture:
+
+- A fetch from a fast slot.
+- A fetch from a fetch constant slot, which first applies the fetch constant.
+
+The rule does not apply to an exact slot or to the instructions `getWeights` and `getCompTexLOD`. A marked fetch has this form:
+
+```hlsl
+r1.xyzw = rexGetTextureValue(tfetch2D(s3_Texture2DDescriptorIndex, s3_SamplerDescriptorIndex, r0.xy), REX_TEXTURE_VALUE(3u, 0u), REX_TEXTURE_VALUE(3u, 1u), REX_TEXTURE_VALUE(3u, 2u));
+```
+
+`rexGetTextureValue` calculates `sample * scale + offset` for each component and returns the limit where the result is below the limit. The shader does not test a flag, and a marked fetch has no branch. `g_TextureValues` has three `float4` rows for each slot:
+
+| Row | Contents | Value for a texture that needs no change |
+|---|---|---|
+| 3n | The scale of the four components of slot n | 1 |
+| 3n + 1 | The offset | -0 |
+| 3n + 2 | The limit | Negative infinity |
+
+With these values, a marked fetch returns the bits of the sample. The [XD3D renderer](../devices/xd3d.md#value-textures) fills the rows. A renderer of your own fills them as [Host Textures](host-textures.md#value-slots) describes.
+
+`shadergen` refuses a shader that fetches from a value slot without rows in `g_TextureValues`.
+
 ## Float Constants {#constants-of-each-stage}
 
 Each shader stage has 256 float constants. Your renderer copies all 256 registers of a stage to one buffer. Two tables define where the shaders find the buffers:
@@ -188,6 +233,8 @@ The other values follow the tables. The reference layout has these values:
 Offsets are in bytes from the start of the block. A value with a row count is an array, and each row has 16 bytes.
 
 Copy the fetch constants from the registers of the draw. A renderer can leave them out for shaders that [do not read them](#fetch-constant-reads).
+
+A layout with a [`[[value_texture]]`](#value-textures) entry has one more value, `g_TextureValues`. It is an array of `float4` with three rows for each texture slot. With `base = "xd3d"`, `shadergen` adds it after every other value at the next multiple of 16 bytes, which is offset 2528 when you add no values. It holds the slots from 0 to the highest slot in the `slots` keys. If an entry has no `slots` key, it holds every slot of an index table, which is 32 slots and 1536 bytes. With `base = "xd3d"`, the name `g_TextureValues` is reserved. An entry with this name in your `[[shared_constant]]` table is an error, with or without a `[[value_texture]]` entry. With `base = "reference"`, declare the value yourself as `float4` with a row count that is a multiple of 3. A `[[value_texture]]` entry without it is an error.
 
 ### Changing the Shared Constants
 
@@ -255,7 +302,7 @@ The following mistakes in the table are errors, and the message names the entry:
 
 The last two exist when the table has `g_TextureFetchConstants`.
 
-`shared_constants.hlsli` gives the shaders access to the values. The reference header includes it. If you read an array in HLSL of your own, the syntax depends on the target. Row `i` is `name[i]` on Direct3D 12 and `name(i)` on Vulkan and Metal. Define a macro in a project header when an expression in the layout reads an array for every target. With `g_TextureFetchConstants` in the table, the file defines `REX_TEXTURE_FETCH_WORD(slot, word)`, which reads one word of a fetch constant on every target.
+`shared_constants.hlsli` gives the shaders access to the values. The reference header includes it. If you read an array in HLSL of your own, the syntax depends on the target. Row `i` is `name[i]` on Direct3D 12 and `name(i)` on Vulkan and Metal. Define a macro in a project header when an expression in the layout reads an array for every target. With `g_TextureFetchConstants` in the table, the file defines `REX_TEXTURE_FETCH_WORD(slot, word)`, which reads one word of a fetch constant on every target. With `g_TextureValues` in the table and a `[[value_texture]]` entry, it defines `REX_TEXTURE_VALUE(slot, row)`, which reads one of the three rows of a [value slot](#value-textures).
 
 ## Vertex Inputs
 
@@ -948,7 +995,7 @@ A run covers one shader or many. A run over a folder, or over a file that contai
 | A `[[vertex_input_override]]` has a hash that no shader of the run has | Runs over several shaders | No |
 | No shader fetches an entry of the `[[vertex_input]]` table in the file | Runs over several shaders | No |
 
-Set `allow_unused = true` on a rule that is meant to match nothing in some runs. The summary prints one line for each rule with the number of shaders and rewrites, and marks a rule that matched nothing as `unused`. For a texture class, a fetch without a function or past the limit counts as a use.
+Set `allow_unused = true` on a rule that is meant to match nothing in some runs. The summary prints one line for each rule with the number of shaders and rewrites, and marks a rule that matched nothing as `unused`. For a texture class, a fetch without a function or past the limit counts as a use. A `[[value_texture]]` rule counts only the fetches that it scales, so a shader that reads its slots only as exact slots or with `getWeights` scales no fetch. For a shader that the rule lists, this is an error.
 
 When `shadergen` refuses a listed shader, it prints the warning of the refusal and does not check what the rules change in that shader. The checks of `[[vertex_input_override]]` and of the whole run apply. For example, a rule that lists only refused shaders changes nothing in the whole run, which is an error in a run over several shaders.
 

@@ -188,6 +188,52 @@ These textures have no second texture, and a fast slot reads their stored values
 
 Every other format without an sRGB format needs [`[[fetch_constant_texture]]`](../reference/shader-layout.md#accuracy) for the gamma sign mode.
 
+### Value Textures
+
+A fast slot returns the sample of the host texture. Without more steps, the result is wrong for a texture with the biased sign mode, the integer number format or an exponent bias. The renderer then writes a warning that starts with `The texture` and names the sign modes, the number format and the exponent bias.
+
+Add a [`[[value_texture]]`](../reference/shader-layout.md#value-textures) entry to the shader layout to get the values of the console for these textures:
+
+```toml
+[[value_texture]]
+```
+
+Build the shaders again after this change. The fetches of the marked slots then scale the sample with the rows of `g_TextureValues`. At each draw, the renderer writes the rows of every slot from the bound texture and its fetch constant. A title without the entry has no such constant, and the renderer does no work for it.
+
+The renderer gives these values:
+
+- The exponent bias of every format
+- The biased sign mode and the integer number format of the formats with 8 bit components (`8`, `8_8`, `8_8_8_8`, DXT1, DXT2/3, DXT4/5, DXN and DXT5A) and with 16 bit components (`16`, `16_16` and `16_16_16_16`)
+
+A texture that needs none of them gets rows that return the sample unchanged, as does a slot with a project texture from `SetHostTexture`.
+
+The rows do not give these values, and the renderer writes a warning that ends with `which the value rows do not give`:
+
+- Signed integers
+- Signed components in a texture that has unsigned components too
+- The gamma sign mode of a texture without an sRGB format and without a second texture
+- The biased sign mode or the integer number format of any other format
+- Biased integers on a fetch constant slot
+
+The renderer checks a texture when the title binds it, and it checks it as a texture of a fast slot. It writes no warning for a biased integer on a fetch constant slot.
+
+List such a slot in [`[[exact_texture]]`](../reference/shader-layout.md#accuracy). If the `slots` keys of the entries end before the slot of a texture that needs rows, the warning ends with `the [[value_texture]] rules hold no rows for slot` and the slot number. The renderer writes no warning for a shader or a slot below that number that the entries leave out.
+
+With an entry, a resolve changes too. A resolve into a texture with the integer number format and 8 or 16 bit components stores the color divided by 255 or 65535, and the rows of a value slot multiply by the same number. Each of these resolves copies the pixels. Every shader that reads such a texture must multiply:
+
+- Fetches of marked slots multiply, on fast and on fetch constant slots.
+- A slot or a shader that the entries leave out, an exact slot, a shader from `ReplaceShader` or `CreateHostShader` and a full screen pass read the divided color. Mark every slot that reads such a texture, and multiply in your own shaders.
+
+The results differ from the console in these cases:
+
+- The biased sign mode and its lower limit apply to the filtered sample. The console applies them to each texel.
+- The console rounds a biased 8 bit value to a multiple of 2^-14. The result is within 0.000031 of it.
+- For the block formats, the host does not round the interpolated colors to 8 bits. A biased value can differ by up to 0.004.
+- The border color of a biased component goes through the rows too.
+- If a slot is fast in one shader of a draw and a fetch constant slot in the other, both shaders get the rows of the fetch constant slot.
+- A slot has one set of rows, which are those of the texture that is bound to it.
+- A draw into a texture stores the color as it is. If the texture has the integer number format, a value slot multiplies it by 255 or 65535.
+
 ## Troubleshooting
 
 | Error message | Solution |

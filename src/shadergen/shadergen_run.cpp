@@ -717,6 +717,8 @@ struct HLSLSummary {
   std::vector<RuleCount> exact_textures;
   /** One entry for each `fetch_constant_texture` of the layout. */
   std::vector<RuleCount> fetch_constant_textures;
+  /** One entry for each `value_texture` of the layout. */
+  std::vector<RuleCount> value_textures;
   /** One entry for each `texture_class` of the layout. */
   std::vector<RuleCount> texture_classes;
   /** The hashes of every shader the run parsed. */
@@ -730,7 +732,7 @@ struct HLSLSummary {
   [[nodiscard]] std::vector<std::string> GetUnusedRules() const {
     std::vector<std::string> lines;
     for (const auto* group : {&compare_fetch, &literal_rules, &exact_textures,
-                              &fetch_constant_textures, &texture_classes}) {
+                              &fetch_constant_textures, &value_textures, &texture_classes}) {
       for (const RuleCount& rule : *group) {
         if (rule.IsUnused() && !rule.allow_unused) {
           lines.push_back(std::format(
@@ -749,7 +751,7 @@ struct HLSLSummary {
       const rex::xenos::ShaderBindingLayout& layout) const {
     std::vector<std::string> lines;
     for (const auto* group : {&compare_fetch, &literal_rules, &exact_textures,
-                              &fetch_constant_textures, &texture_classes}) {
+                              &fetch_constant_textures, &value_textures, &texture_classes}) {
       for (const RuleCount& rule : *group) {
         if (rule.allow_unused) {
           continue;
@@ -882,6 +884,9 @@ void PrintHLSLSummary(const HLSLSummary& summary, const ShaderRunPrinter& print)
   for (const RuleCount& rule : summary.fetch_constant_textures) {
     PrintRuleCount(text, rule);
   }
+  for (const RuleCount& rule : summary.value_textures) {
+    PrintRuleCount(text, rule);
+  }
   for (const RuleCount& rule : summary.texture_classes) {
     PrintRuleCount(text, rule);
   }
@@ -967,6 +972,7 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     AddTextureRuleCounts(hlsl_summary.exact_textures, "exact_texture", layout.exact_texture_rules);
     AddTextureRuleCounts(hlsl_summary.fetch_constant_textures, "fetch_constant_texture",
                          layout.fetch_constant_texture_rules);
+    AddTextureRuleCounts(hlsl_summary.value_textures, "value_texture", layout.value_texture_rules);
     for (size_t i = 0; i < layout.texture_classes.size(); ++i) {
       const rex::xenos::TextureClassRule& texture_class = layout.texture_classes[i];
       RuleCount& rule = hlsl_summary.texture_classes.emplace_back();
@@ -1093,19 +1099,23 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
           }
         }
         const auto count_texture_rules = [&](std::vector<RuleCount>& rules,
-                                             const std::vector<u32>& counts) {
+                                             const std::vector<u32>& counts,
+                                             std::string_view missing) {
           for (size_t i = 0; i < rules.size(); ++i) {
             RuleCount& rule = rules[i];
             rule.Add(counts[i]);
             if (!counts[i] && !rule.allow_unused && ListsShader(rule, container)) {
               hlsl_summary.shader_errors.push_back(
-                  std::format("{}: the shader {} reads no texture from a slot of the rule",
-                              rule.position, label));
+                  std::format("{}: the shader {} {}", rule.position, label, missing));
             }
           }
         };
-        count_texture_rules(hlsl_summary.exact_textures, report.exact_texture);
-        count_texture_rules(hlsl_summary.fetch_constant_textures, report.fetch_constant_texture);
+        constexpr std::string_view kNoRead = "reads no texture from a slot of the rule";
+        count_texture_rules(hlsl_summary.exact_textures, report.exact_texture, kNoRead);
+        count_texture_rules(hlsl_summary.fetch_constant_textures, report.fetch_constant_texture,
+                            kNoRead);
+        count_texture_rules(hlsl_summary.value_textures, report.value_texture,
+                            "scales no fetch from a slot of the rule");
         for (size_t i = 0; i < hlsl_summary.texture_classes.size(); ++i) {
           RuleCount& rule = hlsl_summary.texture_classes[i];
           const u32 without_function = report.texture_class_without_function[i];

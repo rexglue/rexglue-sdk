@@ -507,6 +507,46 @@ REX_TEST_CASE("The summary of a run counts the instructions of each fetch consta
                                   FormatHash(add_hash) + " reads no texture from a slot"));
 }
 
+REX_TEST_CASE("The summary of a run counts the instructions of each value texture rule",
+              "[rexglue][shadergen]") {
+  RunFolder files;
+  const rex::u64 add_hash = files.Add("add.bin", MakeAddProgram(), MakeShadowFixture());
+  files.Add("tap.bin", MakeTapProgram(), MakeShadowFixture());
+  // The reference table with the rows of every slot after it.
+  std::string constants;
+  rex::u32 end = 0;
+  for (const rex::xenos::SharedConstant& constant :
+       rex::xenos::MakeReferenceLayout().shared_constants) {
+    constants +=
+        std::format("[[shared_constant]]\nname = \"{}\"\ntype = \"{}\"\noffset = {}\ncount = {}\n",
+                    constant.name, rex::xenos::GetSharedConstantTypeName(constant.type),
+                    constant.offset, constant.count);
+    end = std::max(end, constant.offset + rex::xenos::GetSharedConstantSize(constant));
+  }
+  constants += std::format(
+      "[[shared_constant]]\nname = \"g_TextureValues\"\ntype = \"float4\"\noffset = {}\n"
+      "count = 48\n",
+      (end + 15) / 16 * 16);
+  const RunResult run = files.Run(ShaderRunMode::kHLSL, "[[value_texture]]\n" + constants);
+  INFO(run.text);
+  CHECK(run.result);
+  CHECK(Mentions(run.text, "  rule [[value_texture]] number 1: 1 shaders, "));
+
+  const RunResult unused =
+      files.Run(ShaderRunMode::kHLSL, "[[value_texture]]\nslots = [31]\n" + constants);
+  REQUIRE_FALSE(unused.result);
+  CHECK(Mentions(unused.text,
+                 "error: [[value_texture]] number 1: the rule rewrote nothing in the run"));
+
+  const RunResult listed = files.Run(
+      ShaderRunMode::kHLSL,
+      std::format("[[value_texture]]\nshaders = [\"{}\"]\n", FormatHash(add_hash)) + constants);
+  REQUIRE_FALSE(listed.result);
+  CHECK(Mentions(listed.text, "error: [[value_texture]] number 1: the shader " +
+                                  FormatHash(add_hash) +
+                                  " scales no fetch from a slot of the rule"));
+}
+
 REX_TEST_CASE("A disasm run prints the microcode and writes it to a file", "[rexglue][shadergen]") {
   const RunFolder folder;
   const rex::u64 hash = folder.Add("tap.pso", MakeTapProgram(), MakeShadowFixture());
