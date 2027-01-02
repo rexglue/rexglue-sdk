@@ -493,7 +493,7 @@ class REX_EXPORT_TYPE_INFO TextureManager : public kernel::xd3d::TextureManagerB
    *
    * When a clear of the whole surface follows, the base can give the texture the image of the
    * surface. The source has no picture after the call of the base then, so an override reads it
-   * before that.
+   * before that. CopyTexture always copies and keeps the picture of the source.
    *
    * The copy can run later than the resolve. There is no call when all draws read the surface in
    * place of the texture, and none for a surface without a draw or a clear since the last copy to
