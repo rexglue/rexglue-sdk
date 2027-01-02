@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <rex/kernel/guest_memory.h>
@@ -227,7 +228,7 @@ void TextureManager::Impl::PrepareForRendering(HostTexture& target, bool replace
     }
   }
   if (!target.resolve_destinations.empty()) {
-    CopyPendingResolvesFrom(target);
+    CopyPendingResolvesFrom(target, replaces_content);
   }
   if (target.attachment == nullptr) {
     return;
@@ -260,6 +261,9 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
   if (source->texture == nullptr || destination.texture == nullptr || source->content_undefined) {
     return;
   }
+  const u64 source_serial = source->write_serial;
+  // A copy pass samples the source, which takes a later picture only after the copy.
+  const bool takes_content = std::exchange(source->takes_content, false);
   const u32 level = std::min(destination.resolve_level, destination.info.levels - 1);
   const u32 layer = std::min(destination.resolve_layer, GetLayerCount(destination.info) - 1);
   const u32 width = std::min(source->title_width, GetLevelSize(destination.title_width, level));
@@ -277,7 +281,10 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
                .color_scale = destination.resolve_exponent_scale,
                .sample_mask = destination.resolve_sample_mask},
               destination.resolve_swaps_red_blue);
+  source->takes_content = takes_content;
   SetLastWritten(destination);
+  destination.copied_source_serial = source_serial;
+  destination.copied_write_serial = destination.write_serial;
 }
 
 bool TextureManager::Impl::PrepareResolveDestination(HostTexture& texture,
@@ -337,16 +344,23 @@ void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32
   }
   HashTitleMemory(destination);
   const f32 exponent_scale = std::ldexp(1.0f, GetResolveExponent(flags, *source));
-  const bool changed = destination.resolve_source != source || destination.resolve_level != level ||
-                       destination.resolve_layer != layer ||
-                       destination.resolve_swaps_red_blue != swap_red_blue ||
-                       destination.resolve_exponent_scale != exponent_scale;
+  const u32 sample_mask = GetResolveSampleMask(flags, *source);
+  const bool same_copy = destination.resolve_level == level && destination.resolve_layer == layer &&
+                         destination.resolve_swaps_red_blue == swap_red_blue &&
+                         destination.resolve_sample_mask == sample_mask &&
+                         destination.resolve_exponent_scale == exponent_scale;
+  if (destination.resolve_source == nullptr && same_copy && source->write_serial != 0 &&
+      destination.copied_source_serial == source->write_serial &&
+      destination.copied_write_serial == destination.write_serial) {
+    return;
+  }
+  const bool changed = destination.resolve_source != source || !same_copy;
   destination.resolve_source = source;
   source->resolve_destinations.push_back(&destination);
   destination.resolve_level = level;
   destination.resolve_layer = layer;
   destination.resolve_swaps_red_blue = swap_red_blue;
-  destination.resolve_sample_mask = GetResolveSampleMask(flags, *source);
+  destination.resolve_sample_mask = sample_mask;
   destination.resolve_exponent_scale = exponent_scale;
   if (changed) {
     render.texture_generation.fetch_add(1, std::memory_order_relaxed);
@@ -411,9 +425,6 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
         whole && from->title_width >= to->title_width && from->title_height >= to->title_height);
     if (whole && !to->volume) {
       impl.QueueResolve(*to, flags, level, slice, swap_red_blue);
-      if (clear_target || clear_depth) {
-        impl.CopyPendingResolve(*to);
-      }
     } else if (right > left && bottom > top) {
       impl.GetAttachment(*to, from);
       impl.PrepareForRendering(*to);
@@ -588,7 +599,10 @@ void TextureManager::Impl::CopyPixels(const ResolveCopy& copy,
                       same_scale && fits && copy.color_scale == 1.0f && !conversion.clamp &&
                       !conversion.swap_red_blue && (!depth || whole);
 
-  if (direct) {
+  if (direct && whole && from.gives_image && to.copy_source == &from &&
+      to.resolve_destinations.empty() && CanExchangeImages(from, to)) {
+    ExchangeImages(from, to);
+  } else if (direct) {
     list->Transition(from, kStateCopySource);
     list->Transition(to, kStateCopyDestination);
     const nri::TextureRegionDesc from_region{.x = static_cast<nri::Dim_t>(copy.source_x),
@@ -725,7 +739,10 @@ void TextureManager::CopyTexture(HostTexture& destination, HostTexture& source) 
     source.scale_x = static_cast<f32>(source.info.width);
     source.scale_y = static_cast<f32>(source.info.height);
   }
+  // The caller can read the source again, as an override of CopyResolve does.
+  const bool gives_image = std::exchange(source.gives_image, false);
   impl.CopyPixels(copy, {.swap_red_blue = swap_red_blue});
+  source.gives_image = gives_image;
   destination.scale_x = destination_scale.x;
   destination.scale_y = destination_scale.y;
   source.scale_x = source_scale.x;

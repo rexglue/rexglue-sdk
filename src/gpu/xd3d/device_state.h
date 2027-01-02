@@ -126,9 +126,15 @@ struct HostTextureBase : NonCopyable {
   u32 resolve_layer = 0;
   u32 resolve_sample_mask = 0;
   bool resolve_swaps_red_blue = false;
+  // The write_serial of the source of the last copied resolve, 0 when the texture changed without
+  // a write_serial since, and that of the texture after the copy.
+  u64 copied_source_serial = 0;
+  u64 copied_write_serial = 0;
   // Both are set while CopyResolve copies a resolve to the texture.
   std::optional<bool> copy_swaps_red_blue;
   const HostTexture* copy_source = nullptr;
+  // Set during the last copy before a write of every pixel. The copy can take the host texture.
+  bool gives_image = false;
   HostTexture* dimension_textures[4] = {};
   u32 locked_address = 0;  // the guest memory that LockRect returned
   u32 lock_count = 0;
@@ -659,7 +665,12 @@ struct TextureManager::Impl {
   // for surfaces with a header of the title, which it makes to share the base.
   void ShareTitleContent(u32 address) const;
   void CancelSurfaceDestroy(u32 address) const;
-  void CopyPendingResolvesFrom(HostTexture& source);
+  // With replaces_content, the caller overwrites every pixel of the source.
+  void CopyPendingResolvesFrom(HostTexture& source, bool replaces_content = false);
+  // True for 2D targets with equal sizes, formats and samples whose views have the same values.
+  static bool CanExchangeImages(const HostTexture& first, const HostTexture& second);
+  // Gives each target the host texture of the other, with its content.
+  void ExchangeImages(HostTexture& first, HostTexture& second) const;
   // The caller removed the surface from the registry and from the pool.
   void DestroyReleasedSurface(HostTexture& surface);
   void Unlock(HostTexture& texture, u32 base_address, u32 mips);
@@ -703,7 +714,7 @@ struct TextureManager::Impl {
   // With replaces_content, the caller overwrites every pixel of the target.
   void PrepareForRendering(HostTexture& target, bool replaces_content = false);
   // Copies the picture that a surface starts with. False when nothing is copied.
-  bool CopyStartContent(HostTexture& target) const;
+  bool CopyStartContent(HostTexture& target);
   // Before the first resolve, draw or host write after a load of the title memory.
   void HashTitleMemory(HostTexture& texture) const;
   // With by_upload, the write went to the linear copy too.

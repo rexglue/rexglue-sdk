@@ -381,7 +381,7 @@ class REX_EXPORT_TYPE_INFO TextureManager : public kernel::xd3d::TextureManagerB
 
   /**
    * Cancels a pending resolve to a texture of the title. A partial resolve, a resolve to a volume
-   * and a resolve with a clear copy immediately and cannot be canceled.
+   * and a resolve with a clear of its surface copy immediately and cannot be canceled.
    */
   REX_GPU_XD3D_API void DiscardResolve(u32 address) const;
 
@@ -491,8 +491,13 @@ class REX_EXPORT_TYPE_INFO TextureManager : public kernel::xd3d::TextureManagerB
    * format and rounds alpha to two bits. A texture of the project and a texture whose format
    * GetSurfaceFormat replaced get the exact values.
    *
+   * When a clear of the whole surface follows, the base can give the texture the image of the
+   * surface. The source has no picture after the call of the base then, so an override reads it
+   * before that. CopyTexture always copies and keeps the picture of the source.
+   *
    * The copy can run later than the resolve. There is no call when all draws read the surface in
-   * place of the texture. Override Resolve for an effect that each resolve requires.
+   * place of the texture, and none for a surface without a draw or a clear since the last copy to
+   * the texture. Override Resolve for an effect that each resolve requires.
    */
   REX_GPU_XD3D_API virtual void CopyResolve(const ResolveCopy& copy);
 

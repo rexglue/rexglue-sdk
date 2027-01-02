@@ -1092,6 +1092,7 @@ void RecreateHostResources(HostDevice& host, FrameRing& frames, HostTexture& tex
   texture.info.sample_count = sample_count;
   texture.info.format = format;
   texture.format = GetNRIFormat(format);
+  texture.copied_source_serial = 0;
   DestroyHostResources(frames, texture, texture_generation);
   if (!CreateHostResources(host, texture, "scaled texture", texture_generation)) {
     REXGPU_ERROR("Creating a texture of {} by {} failed", texture.info.width, texture.info.height);
@@ -1102,6 +1103,7 @@ void RecreateHostResources(HostDevice& host, FrameRing& frames, HostTexture& tex
 void ResetOptionsForCPUWrite(HostDevice& host, FrameRing& frames, HostTexture& texture,
                              std::atomic<u64>& texture_generation) {
   texture.cpu_written = true;
+  texture.copied_source_serial = 0;
   SetLinearContent(texture, false, texture_generation);
   const HostFormat format = GetDefaultHostFormat(texture);
   if (texture.scale_x == 1.0f && texture.scale_y == 1.0f && texture.info.format == format) {
@@ -1715,7 +1717,7 @@ void TextureManager::Impl::Destroy(HostTexture& texture) {
   ReleaseSurface(texture);
   const bool pooled = texture.surface && texture.texture != nullptr && render.IsRunning();
   if (!pooled) {
-    CopyPendingResolvesFrom(texture);
+    CopyPendingResolvesFrom(texture, true);
   }
   CancelPendingResolve(texture, render.texture_generation);
 
@@ -1853,16 +1855,63 @@ void TextureManager::Impl::CancelSurfaceDestroy(u32 address) const {
   }
 }
 
-void TextureManager::Impl::CopyPendingResolvesFrom(HostTexture& source) {
+void TextureManager::Impl::CopyPendingResolvesFrom(HostTexture& source, bool replaces_content) {
   const std::vector<HostTexture*> destinations = source.resolve_destinations;
   for (HostTexture* destination : destinations) {
+    source.gives_image = replaces_content && destination == destinations.back();
     CopyPendingResolve(*destination);
   }
+  source.gives_image = false;
+}
+
+bool TextureManager::Impl::CanExchangeImages(const HostTexture& first, const HostTexture& second) {
+  // The views of a surface have no signed or sRGB format, and those of a texture can have one.
+  const auto has_same_view_format = [](const HostTexture& texture) {
+    return GetSampledFormat(texture.title_format, texture.format) == texture.format &&
+           GetLinearFormat(texture.title_format, texture.format) == texture.format;
+  };
+  const auto is_plain = [&has_same_view_format](const HostTexture& texture) {
+    return texture.texture != nullptr && texture.attachment != nullptr &&
+           texture.info.dimension == TextureDimension::k2D && texture.info.levels == 1 &&
+           texture.linear_copy == nullptr && (!texture.surface || has_same_view_format(texture));
+  };
+  return is_plain(first) && is_plain(second) && first.format == second.format &&
+         first.info.format == second.info.format && first.info.width == second.info.width &&
+         first.info.height == second.info.height &&
+         first.info.sample_count == second.info.sample_count && first.bgra == second.bgra;
+}
+
+void TextureManager::Impl::ExchangeImages(HostTexture& first, HostTexture& second) const {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  if (CommandList* list = render.GetCommandList()) {
+    list->UnbindTarget(first.texture.get());
+    list->UnbindTarget(second.texture.get());
+  }
+  // Each view stays with its host texture, for the next exchange.
+  for (HostTexture* texture : {&first, &second}) {
+    SampledView current;
+    ExchangeView(*texture, current);
+    texture->title_format = current.title_format;
+    texture->other_views.push_back(std::move(current));
+  }
+  std::swap(first.texture, second.texture);
+  std::swap(first.attachment, second.attachment);
+  std::swap(first.other_views, second.other_views);
+  std::swap(first.state, second.state);
+  std::swap(first.content_undefined, second.content_undefined);
+  for (HostTexture* texture : {&first, &second}) {
+    if (SampledView* view = GetCachedView(render.host, *texture, texture->title_format)) {
+      ExchangeView(*texture, *view);
+      texture->other_views.erase(texture->other_views.begin() +
+                                 (view - texture->other_views.data()));
+    }
+  }
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
 }
 
 void TextureManager::Impl::DestroyReleasedSurface(HostTexture& surface) {
   auto& render = owner.GetRenderDevice().GetImpl();
-  CopyPendingResolvesFrom(surface);
+  CopyPendingResolvesFrom(surface, true);
   textures->RemoveSurface(surface);
   DestroyHostResources(render.frames, surface, render.texture_generation);
 }
@@ -2006,8 +2055,8 @@ HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture,
   // With one host sample in the source, a resolve has no selection of samples.
   const bool same =
       source->texture != nullptr && source->slot != 0 && !source->content_undefined &&
-      texture.resolve_level == 0 && texture.resolve_layer == 0 && texture.info.levels == 1 &&
-      texture.info.dimension == TextureDimension::k2D &&
+      !source->takes_content && texture.resolve_level == 0 && texture.resolve_layer == 0 &&
+      texture.info.levels == 1 && texture.info.dimension == TextureDimension::k2D &&
       source->info.dimension == TextureDimension::k2D && source->info.levels == 1 &&
       source->info.width == texture.info.width && source->info.height == texture.info.height &&
       source->info.sample_count == 1 && source->title_width == texture.title_width &&
@@ -2551,16 +2600,12 @@ void TextureManager::Impl::ClearUndefinedVolume(HostTexture& volume) const {
   }
 }
 
-bool TextureManager::Impl::CopyStartContent(HostTexture& target) const {
+bool TextureManager::Impl::CopyStartContent(HostTexture& target) {
   if (!target.takes_content || target.texture == nullptr) {
     return false;
   }
   auto& render = owner.GetRenderDevice().GetImpl();
-  if (!render.IsRunning()) {
-    return false;
-  }
-  CommandList* list = render.GetCommandList();
-  if (list == nullptr) {
+  if (!render.IsRunning() || render.GetCommandList() == nullptr) {
     return false;
   }
   target.takes_content = false;
@@ -2574,13 +2619,20 @@ bool TextureManager::Impl::CopyStartContent(HostTexture& target) const {
   if (source == nullptr || source->texture == nullptr) {
     return false;
   }
+  const bool same_layout = source->format == target.format &&
+                           source->info.width == target.info.width &&
+                           source->info.height == target.info.height &&
+                           source->info.sample_count == target.info.sample_count;
+  CopyPendingResolvesFrom(target, same_layout);
+  CommandList* list = render.GetCommandList();
+  if (list == nullptr) {
+    return false;
+  }
   list->UnbindTargets();
   // The source can have a start content of its own that is not copied yet.
   const bool source_takes_content = std::exchange(source->takes_content, false);
   bool copied = true;
-  if (source->format == target.format && source->info.width == target.info.width &&
-      source->info.height == target.info.height &&
-      source->info.sample_count == target.info.sample_count) {
+  if (same_layout) {
     list->Transition(*source, kStateCopySource);
     list->Transition(target, kStateCopyDestination);
     list->CopyTexture(target.texture.get(), source->texture.get());
@@ -3820,7 +3872,7 @@ void TextureManager::Impl::ResetSurface(u32 address, u32 width, u32 height, u32 
       other->content_source = nullptr;
     }
   }
-  CopyPendingResolvesFrom(*surface);
+  CopyPendingResolvesFrom(*surface, true);
 
   const TitleSurfaceInfo info{.is_texture = false,
                               .address = address,
