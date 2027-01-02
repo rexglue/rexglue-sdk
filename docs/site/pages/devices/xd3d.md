@@ -164,7 +164,7 @@ The renderer does not support these features:
 - Command buffers. A draw that the game records with a device of the type `D3DDEVTYPE_COMMAND_BUFFER` is not visible.
 - The display settings of `gpu.xenos`. The settings of [`gpu.xd3d`](../app/settings.md#gpu-xd3d) set the render size and the aspect ratio.
 
-The renderer reads the memory of a texture or a buffer again when the game unlocks it. If the game writes to a texture without a call to Direct3D, call `TextureManager::ReloadTexture`.
+The renderer reads the memory of a texture or a buffer again when the game unlocks it. For a buffer, it reads only the range that `D3DVertexBuffer_Lock` or `D3DIndexBuffer_Lock` got. If the game writes to a texture without a call to Direct3D, call `TextureManager::ReloadTexture`.
 
 The host has no sRGB format of one component. For an `8` texture (formats 2, 8 and 9) with the gamma sign mode on every component that the swizzle selects, the renderer keeps a second texture. It holds the linear value of each texel in 255ths, as a fetch constant slot returns it. A [fast slot](../reference/host-textures.md#views-of-fast-and-fetch-constant-slots) reads the second texture.
 

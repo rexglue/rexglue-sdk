@@ -59,6 +59,7 @@ namespace rex::gpu::xd3d {
 inline constexpr u32 kVertexInputCount = 16;
 
 inline constexpr u32 kLockNoGPUCacheInvalidation = 0x2;
+inline constexpr u32 kLockReadOnly = 0x10;
 
 // The view of a texture for the signs, the number format and the swizzle of one title format.
 struct SampledView {
@@ -167,6 +168,23 @@ inline constexpr u32 kIndexMask = 0xFFFFFF;
 // Writes the data in host byte order, 32 bit indices with the 24 bits that a draw uses.
 void CopyBufferData(const BufferEncoding& encoding, void* output, std::span<const std::byte> data);
 
+// The bytes of a buffer from begin to the one before end.
+struct DataRange {
+  u32 begin = 0;
+  u32 end = 0;
+
+  bool IsEmpty() const { return begin >= end; }
+  // Covers the other range too, with the bytes between them.
+  void Add(const DataRange& other) {
+    if (IsEmpty()) {
+      *this = other;
+    } else if (!other.IsEmpty()) {
+      begin = std::min(begin, other.begin);
+      end = std::max(end, other.end);
+    }
+  }
+};
+
 struct BufferUse {
   u64 last_use = 0;  // the last submit that reads the data, 0 for none
   u32 version = 0;   // raised when the data moves to other host memory
@@ -189,6 +207,7 @@ struct BufferResource : NonCopyable {
   struct SpareSlice {
     BufferSlice slice;
     u64 last_use = 0;
+    DataRange outdated;  // the title changed these bytes after the last upload to the slice
   };
   u32 title_address = 0;
   u32 data_address = 0;
@@ -198,6 +217,7 @@ struct BufferResource : NonCopyable {
   bool preloaded = false;  // no draw used the data since the title set its address
   u64 preloaded_hash = 0;  // of the data at that time, 0 when it is not known
   BufferSlice slice;       // the data on the host, empty before the first upload
+  DataRange changed;       // the title changed these bytes after the last upload to the slice
   BufferUse use;
   StaticWait wait;
   bool in_block = false;  // BufferManagerData::UploadedRange::separate

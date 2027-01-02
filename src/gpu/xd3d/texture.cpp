@@ -194,7 +194,6 @@ constexpr u32 kViewFields =
 constexpr u32 kUploadRowAlignment = 256;
 constexpr u32 kUploadPlacementAlignment = 512;
 constexpr u32 kLockAlignment = 16;
-constexpr u32 kLockReadOnly = 0x10;
 constexpr u32 kMaxIdleSwaps = 900;
 // Above this count, idle title textures without host content are destroyed even when their header
 // has not changed.
