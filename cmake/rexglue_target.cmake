@@ -858,7 +858,6 @@ function (_rexglue_add_agility_sdk target_name no_copy)
   if (library_folder)
     set(agility_subdir "${library_folder}/D3D12")
   endif ()
-  string(REPLACE "/" "\\\\" agility_path "${agility_subdir}")
   if (NOT WIN32 OR NOT REXGLUE_AGILITY_DIR)
     return()
   endif ()
@@ -873,7 +872,13 @@ function (_rexglue_add_agility_sdk target_name no_copy)
   if (NOT uses_d3d12)
     return()
   endif ()
+  _rexglue_use_agility_sdk(${target_name} "${agility_subdir}" "${no_copy}")
+endfunction ()
 
+# Adds the exports of the Agility SDK to a Windows executable that loads it from agility_subdir, a
+# folder in the folder of the executable, and without no_copy the files in that folder.
+function (_rexglue_use_agility_sdk target_name agility_subdir no_copy)
+  string(REPLACE "/" "\\\\" agility_path "${agility_subdir}")
   set(agility_source "${CMAKE_CURRENT_BINARY_DIR}/${target_name}_agility.cpp")
   configure_file(
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/rexglue_agility.cpp.in" "${agility_source}" @ONLY

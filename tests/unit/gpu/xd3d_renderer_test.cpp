@@ -53,6 +53,7 @@
 #include <rex/path_settings.h>
 #include <rex/platform/file.h>
 #include <rex/platform/native_window.h>
+#include <rex/platform/process.h>
 #include <rex/platform/thread.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/image.h>
@@ -213,7 +214,10 @@ class RendererApp final : public rex::test::ObjectApp<rex::codegen::ToolApp> {
                                   kD3D12 ? "gpu.d3d12.debug" : "gpu.vulkan.validation",
                                   validation_ ? "true" : "false"));
     if (kD3D12) {
-      REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "gpu.d3d12.adapter", "-2"));
+      // -1 runs the tests on the graphics card.
+      REX_TRY_VOID(settings.SetText(
+          rex::SettingLayer::kTitle, "gpu.d3d12.adapter",
+          rex::platform::GetEnvironmentValue("REX_TEST_D3D12_ADAPTER").value_or("-2")));
     }
     return GetGraphics().GetSettings().driver.SetText(
         rex::SettingLayer::kTitle, presenter_ == Presenter::kTest ? "none" : "rexgpu-xd3d");
@@ -8034,12 +8038,12 @@ REX_TEST_CASE("an XD3D title header adds the levels before its first one", "[gpu
 
   SECTION("a resolve to the first level stays") {
     const TitleTexture texture = create_texture(0, 1);
-    rex::u64 pixels = CountTexturePixels(device, texture);
-    CHECK(pixels == 0);
+    // The shader reads level 0, whose texels are undefined before the resolve.
+    std::ignore = CountTexturePixels(device, texture);
     ClearToGray(device);
     ResolveTarget(device, texture.address);
     set_first_level(texture, 0);
-    pixels = CountTexturePixels(device, texture);
+    const rex::u64 pixels = CountTexturePixels(device, texture);
     CHECK(pixels == kTargetPixels);
   }
   SECTION("a level that the header removed is read again") {
