@@ -751,11 +751,7 @@ void KernelThread::EnterCriticalRegion() {
 }
 
 void KernelThread::LeaveCriticalRegion() {
-  auto kthread = GetGuestObject<X_KTHREAD>();
-  auto apc_disable_count = ++kthread->apc_disable_count;
-  if (apc_disable_count == 0) {
-    // APCs are not delivered here because they could fire in the wrong context.
-  }
+  GetGuestObject<X_KTHREAD>()->apc_disable_count++;
 }
 
 void KernelThread::EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, u32 arg2) {
@@ -851,8 +847,7 @@ bool KernelThread::HasPendingAPCs() {
   auto kthread = GetGuestObject<X_KTHREAD>();
   auto old_irql =
       kernel::xboxkrnl::KeKfAcquireSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock);
-  const bool pending =
-      !kthread->apc_lists[1].empty(GetAddressSpace()) && kthread->apc_disable_count == 0;
+  const bool pending = !kthread->apc_lists[1].empty(GetAddressSpace());
   kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock, old_irql);
   return pending;
 }
@@ -882,7 +877,7 @@ void KernelThread::DeliverAPCs() {
       kernel::xboxkrnl::KeKfAcquireSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock);
   auto& user_apc_queue = kthread->apc_lists[1];
 
-  while (!user_apc_queue.empty(mem) && kthread->apc_disable_count == 0) {
+  while (!user_apc_queue.empty(mem)) {
     REX_PERF_INC("apc_queue_depth");
     XAPC* apc = user_apc_queue.HeadObject(mem);
     u32 apc_ptr = mem->HostToGuestAddress(apc);

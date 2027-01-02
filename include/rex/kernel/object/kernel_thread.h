@@ -219,19 +219,15 @@ class REX_EXPORT_TYPE_INFO KernelThread : public ICallingThread, public rex::Non
 
   void SetMainFiber(rex::platform::Fiber* fiber) { main_fiber_ = fiber; }
 
-  /** Disables APC delivery by 1 level. */
+  /** Disables the delivery of normal kernel APCs by 1 level. */
   REX_KERNEL_API void EnterCriticalRegion();
 
-  /** Enables APC delivery by 1 level. */
+  /** Enables the delivery of normal kernel APCs by 1 level. */
   REX_KERNEL_API void LeaveCriticalRegion();
 
   REX_KERNEL_API void DeliverAPCs();
 
-  /**
-   * Reports whether a user APC is queued and APC delivery is enabled.
-   *
-   * @return True when the next alertable wait delivers an APC.
-   */
+  /** True when a user APC is queued. */
   REX_KERNEL_API bool HasPendingAPCs();
 
   REX_KERNEL_API void EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, u32 arg2);

@@ -683,7 +683,11 @@ REX_TEST_CASE("threads: an APC taken before a wait leaves the next alertable wai
     take_without_waiting();
     CHECK(c.Kernel("KeDelayExecutionThread", {1, 1, due}) == 0);
 
-    CHECK(g_apc_calls == 5);
+    c.Kernel("KeEnterCriticalRegion", {});
+    take_without_waiting();
+    c.Kernel("KeLeaveCriticalRegion", {});
+
+    CHECK(g_apc_calls == 6);
     c.Kernel("NtClose", {idle});
     c.Kernel("NtClose", {other});
   });
