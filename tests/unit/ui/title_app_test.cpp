@@ -49,13 +49,13 @@
 #include <rex/module.h>
 #include <rex/platform/process.h>
 #include <rex/string/path.h>
+#include <rex/ui/ui_system_impl.h>
 
 #include "app/lifecycle.h"
 #include "kernel/title_entries.h"
 #include "kernel/title_fakes.h"
 #include "kernel/title_fixture.h"
 #include "kernel/title_image.h"
-#include "ui/ui_control.h"
 #include "kernel/settings_access.h"
 #include "kernel/title_state.h"
 #include "temp_folder.h"
@@ -104,15 +104,11 @@ class FooApp : private rex::test::CodeHolder, public rex::test::ObjectApp<rex::a
   std::filesystem::path game_root;
 
  protected:
-  rex::AppSysRequirements GetRequirements() const override {
-    rex::AppSysRequirements needs;
-    needs.ui = display_;
-    return needs;
-  }
-
-  void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
-    ObjectApp::OnRegisterModules(providers);
-    providers.push_back(&provider_);
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    list.push_back({.name = provider_.GetName(), .is_required = true, .compiled_in = &provider_});
+    list.push_back({.name = rex::ModuleName("rexui-fake")});
+    return list;
   }
 
   [[nodiscard]] rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
@@ -120,7 +116,9 @@ class FooApp : private rex::test::CodeHolder, public rex::test::ObjectApp<rex::a
     REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, "title.game_root",
                                   rex::string::PathToUTF8(game_root)));
     REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle,
-                                                      display_ ? "fake" : "none"));
+                                                      display_ ? "rexui-fake" : "none"));
+    REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "none"));
+    REX_TRY_VOID(GetGraphics().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "none"));
     return rex::Ok();
   }
 
@@ -310,7 +308,8 @@ REX_TEST_CASE("Overlays toggle without destroying and die with the app", "[ui][t
   g_overlays_destroyed = 0;
   FooApp app;
   REQUIRE(Open(app));
-  REQUIRE(app.GetUI().AddOverlays(kTestOverlays));
+  auto added = app.GetUI().AddOverlays(kTestOverlays);
+  REQUIRE(added);
   app.GetUI().ToggleOverlay("test");
   CHECK(app.GetUI().IsAnyOverlayVisible());
   app.GetUI().ToggleOverlay("test");
@@ -319,6 +318,25 @@ REX_TEST_CASE("Overlays toggle without destroying and die with the app", "[ui][t
   REQUIRE(g_overlays_destroyed == 0);
   REQUIRE(app.Shutdown() == 0);
   REQUIRE(g_overlays_destroyed == 1);
+}
+
+REX_TEST_CASE("releasing the guard of AddOverlays removes the overlays", "[ui][title_app]") {
+  g_overlays_constructed = 0;
+  g_overlays_destroyed = 0;
+  FooApp app;
+  REQUIRE(Open(app));
+  {
+    auto added = app.GetUI().AddOverlays(kTestOverlays);
+    REQUIRE(added);
+    CHECK_FALSE(app.GetUI().AddOverlays(kTestOverlays));
+    app.GetUI().ToggleOverlay("test");
+    CHECK(app.GetUI().IsAnyOverlayVisible());
+  }
+  CHECK(g_overlays_destroyed == 1);
+  CHECK_FALSE(app.GetUI().IsAnyOverlayVisible());
+  CHECK_FALSE(app.GetUI().GetOverlay("test"));
+  CHECK(app.GetUI().AddOverlays(kTestOverlays));
+  REQUIRE(app.Shutdown() == 0);
 }
 
 REX_TEST_CASE("RequestShutdown before Run ends Run at once", "[ui][title_app]") {
@@ -386,7 +404,8 @@ class DrawingFooApp final : public FooApp {
 
   void Restart() { RestartTitle(); }
   bool ServeUI() {
-    return GetControlFactory().Get<rex::ui::IUIControl>()->ServePosts(std::chrono::milliseconds(2));
+    return GetPrivateInterfaceFactory().Get<rex::ui::IUISystemImpl>()->RunTasks(
+        std::chrono::milliseconds(2));
   }
   std::atomic<bool> stop{false};
   std::atomic<bool> finished{false};
@@ -566,9 +585,10 @@ class StepApp : public rex::test::ObjectApp<rex::app::TitleApp> {
   void Restart() { RestartTitle(); }
 
  protected:
-  void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
-    ObjectApp::OnRegisterModules(providers);
-    providers.push_back(&provider_);
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    rex::test::AddCountingModules(list, provider_);
+    return list;
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
@@ -583,10 +603,12 @@ class StepApp : public rex::test::ObjectApp<rex::app::TitleApp> {
     REX_TRY_VOID(REX_PATHS().config_file.SetText(rex::SettingLayer::kTitle,
                                                  (folder_.path / "title_steps.toml").string()));
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
-    REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
-    REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "count"));
-    REX_TRY_VOID(GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "count"));
-    return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "count");
+    REX_TRY_VOID(GetUI().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "rexui-count"));
+    REX_TRY_VOID(
+        GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, "rexhid-count"));
+    REX_TRY_VOID(
+        GetAudio().GetSettings().driver.SetText(rex::SettingLayer::kTitle, "rexapu-count"));
+    return settings.SetText(rex::SettingLayer::kTitle, "gpu.driver", "rexgpu-count");
   }
 
   rex::Result<void> OnInit() override {
@@ -754,7 +776,7 @@ REX_TEST_CASE_METHOD(StepFixture, "the system accessor macros return what REX_IN
   CHECK(REX_INPUT() == nullptr);
   CHECK(REX_GRAPHICS() == nullptr);
   CHECK(REX_AUDIO() == nullptr);
-  CHECK(REX_FILES() == nullptr);
+  CHECK(REX_FILESYSTEM_FACTORY() == nullptr);
   rex::kernel::RecompiledModule code("test_code",
                                      rex::test::MakeTitleImage(rex::test::kDelayingEntry));
   StepApp app(code);
@@ -767,14 +789,14 @@ REX_TEST_CASE_METHOD(StepFixture, "the system accessor macros return what REX_IN
   CHECK(REX_GRAPHICS() == REX_INTERFACE(rex::gpu::IGraphicsSystem));
   CHECK(REX_AUDIO() != nullptr);
   CHECK(REX_AUDIO() == REX_INTERFACE(rex::apu::IAudioSystem));
-  CHECK(REX_FILES() != nullptr);
-  CHECK(REX_FILES() == REX_INTERFACE(rex::filesystem::IFileSystemFactory));
+  CHECK(REX_FILESYSTEM_FACTORY() != nullptr);
+  CHECK(REX_FILESYSTEM_FACTORY() == REX_INTERFACE(rex::filesystem::IFileSystemFactory));
   CHECK(app.Shutdown() == 0);
   CHECK(REX_UI() == nullptr);
   CHECK(REX_INPUT() == nullptr);
   CHECK(REX_GRAPHICS() == nullptr);
   CHECK(REX_AUDIO() == nullptr);
-  CHECK(REX_FILES() == nullptr);
+  CHECK(REX_FILESYSTEM_FACTORY() == nullptr);
 }
 
 REX_TEST_CASE_METHOD(StepFixture, "title app main runs frames before launch", "[ui][title_app]") {
@@ -796,7 +818,7 @@ namespace {
 
 std::atomic<rex::i32> g_startup_boxes{0};
 
-void CountStartupBox(rex::MessageType, std::string_view) {
+void CountStartupBox(rex::MessageBoxType, std::string_view) {
   ++g_startup_boxes;
 }
 
@@ -824,13 +846,12 @@ class FailingStartApp : private rex::test::CodeHolder,
   }
 
  protected:
-  rex::AppSysRequirements GetRequirements() const override { return {}; }
-
-  void OnModules(std::vector<std::string>& modules) override {
-    ObjectApp::OnModules(modules);
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
     if (missing_module_) {
-      modules.push_back("rexmissing");
+      list.push_back({.name = rex::ModuleName("rexmissing"), .is_required = true});
     }
+    return list;
   }
 
   [[nodiscard]] rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {
@@ -1155,7 +1176,7 @@ namespace {
 /** Records the title events of a title app in the steps. */
 class StepEvents final : public rex::Module, public rex::kernel::ITitleEvents {
  public:
-  REX_MODULE_NAME("step_events")
+  REX_MODULE_NAME(rex::ModuleName("step_events"))
   REX_SERVES(rex::kernel::ITitleEvents)
 
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime&) override {
@@ -1180,9 +1201,10 @@ class EventStepApp final : public StepApp {
       : StepApp(code), events_(events) {}
 
  protected:
-  void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
-    StepApp::OnRegisterModules(providers);
-    providers.push_back(&events_);
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = StepApp::DeclareModules();
+    list.push_back({.name = events_.GetName(), .is_required = true, .compiled_in = &events_});
+    return list;
   }
 
  private:

@@ -15,6 +15,8 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -72,6 +74,15 @@ struct Device {
  */
 void MergeInto(rex::hid::PadState& dst, const rex::hid::PadState& src);
 
+/** Returns the opposite D-pad directions of those set in `buttons`, and no other bits. */
+u16 OppositeDirections(u16 buttons);
+
+/**
+ * Clears left and right when both are down, and up and down the same way. A console pad cannot
+ * send opposite D-pad directions simultaneously, whereas a keyboard or two merged pads can.
+ */
+u16 CancelOppositeDirections(u16 buttons);
+
 /**
  * Returns whether a state is at rest. A state is at rest when no button, trigger or stick passes
  * its threshold.
@@ -99,6 +110,12 @@ class ActiveDeviceTracker {
   void Observe(u32 user, const DeviceKey& key, const rex::hid::PadState& state);
   bool GetActive(u32 user, DeviceKey& out) const;
   void Forget(const DeviceKey& key);
+  /**
+   * Gives each key the new index of its source, and forgets a key whose source has none.
+   *
+   * @param sources The new index of each old source.
+   */
+  void MoveSources(std::span<const std::optional<u32>> sources);
 
  private:
   std::array<DeviceKey, kMaxUsers> active_{};
@@ -145,9 +162,6 @@ class KeystrokeSynth {
 /** The pad that answers when nothing else does. */
 class IdlePad final : public rex::hid::IInputDriver {
  public:
-  std::string_view GetName() const override { return "idle"; }
-  Result<void> Initialize(IDriverContext&) override { return {}; }
-  void Shutdown() override {}
   u64 GetDeviceRevision() const override { return 1; }
   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override;
   Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID id) override;
@@ -191,31 +205,31 @@ enum KeyBind : u8 {
 
 /** The keys of the keyboard and mouse pad, settings named hid.keybind_*. */
 inline constexpr std::array<hid::BindingConfig, kBindCount> kKeyBindDescs = {{
-    {"keybind_a", "Semicolon,Space", "Keys for the A button", 0, PadAxes::kNone},
-    {"keybind_b", "Quote,Backspace", "Keys for the B button", 0, PadAxes::kNone},
-    {"keybind_x", "L", "Keys for the X button", 0, PadAxes::kNone},
-    {"keybind_y", "P", "Keys for the Y button", 0, PadAxes::kNone},
-    {"keybind_left_shoulder", "1", "Keys for the left shoulder", 0, PadAxes::kNone},
-    {"keybind_right_shoulder", "3", "Keys for the right shoulder", 0, PadAxes::kNone},
-    {"keybind_left_trigger", "Q,I", "Keys for the left trigger", 0, PadAxes::kNone},
-    {"keybind_right_trigger", "E,O", "Keys for the right trigger", 0, PadAxes::kNone},
-    {"keybind_lstick_press", "F", "Keys for the left stick press", 0, PadAxes::kNone},
-    {"keybind_rstick_press", "K", "Keys for the right stick press", 0, PadAxes::kNone},
-    {"keybind_back", "Z,Tab", "Keys for the back button", 0, PadAxes::kNone},
-    {"keybind_start", "X,Return", "Keys for the start button", 0, PadAxes::kNone},
-    {"keybind_dpad_up", "Shift+Up", "Keys for D pad up", 0, PadAxes::kNone},
-    {"keybind_dpad_down", "Shift+Down", "Keys for D pad down", 0, PadAxes::kNone},
-    {"keybind_dpad_left", "Shift+Left", "Keys for D pad left", 0, PadAxes::kNone},
-    {"keybind_dpad_right", "Shift+Right", "Keys for D pad right", 0, PadAxes::kNone},
-    {"keybind_lstick_up", "W", "Keys for the left stick up", 0, PadAxes::kNone},
-    {"keybind_lstick_down", "S", "Keys for the left stick down", 0, PadAxes::kNone},
-    {"keybind_lstick_left", "A", "Keys for the left stick left", 0, PadAxes::kNone},
-    {"keybind_lstick_right", "D", "Keys for the left stick right", 0, PadAxes::kNone},
-    {"keybind_rstick_up", "Up", "Keys for the right stick up", 0, PadAxes::kNone},
-    {"keybind_rstick_down", "Down", "Keys for the right stick down", 0, PadAxes::kNone},
-    {"keybind_rstick_left", "Left", "Keys for the right stick left", 0, PadAxes::kNone},
-    {"keybind_rstick_right", "Right", "Keys for the right stick right", 0, PadAxes::kNone},
-    {"keybind_guide", "", "Keys for the guide button", 0, PadAxes::kNone},
+    {"keybind_a", "Semicolon,Space", "Keys for the A button", 0, PadStick::kNone},
+    {"keybind_b", "Quote,Backspace", "Keys for the B button", 0, PadStick::kNone},
+    {"keybind_x", "L", "Keys for the X button", 0, PadStick::kNone},
+    {"keybind_y", "P", "Keys for the Y button", 0, PadStick::kNone},
+    {"keybind_left_shoulder", "1", "Keys for the left shoulder", 0, PadStick::kNone},
+    {"keybind_right_shoulder", "3", "Keys for the right shoulder", 0, PadStick::kNone},
+    {"keybind_left_trigger", "Q,I", "Keys for the left trigger", 0, PadStick::kNone},
+    {"keybind_right_trigger", "E,O", "Keys for the right trigger", 0, PadStick::kNone},
+    {"keybind_lstick_press", "F", "Keys for the left stick press", 0, PadStick::kNone},
+    {"keybind_rstick_press", "K", "Keys for the right stick press", 0, PadStick::kNone},
+    {"keybind_back", "Z,Tab", "Keys for the back button", 0, PadStick::kNone},
+    {"keybind_start", "X,Return", "Keys for the start button", 0, PadStick::kNone},
+    {"keybind_dpad_up", "Shift+Up", "Keys for D pad up", 0, PadStick::kNone},
+    {"keybind_dpad_down", "Shift+Down", "Keys for D pad down", 0, PadStick::kNone},
+    {"keybind_dpad_left", "Shift+Left", "Keys for D pad left", 0, PadStick::kNone},
+    {"keybind_dpad_right", "Shift+Right", "Keys for D pad right", 0, PadStick::kNone},
+    {"keybind_lstick_up", "W", "Keys for the left stick up", 0, PadStick::kNone},
+    {"keybind_lstick_down", "S", "Keys for the left stick down", 0, PadStick::kNone},
+    {"keybind_lstick_left", "A", "Keys for the left stick left", 0, PadStick::kNone},
+    {"keybind_lstick_right", "D", "Keys for the left stick right", 0, PadStick::kNone},
+    {"keybind_rstick_up", "Up", "Keys for the right stick up", 0, PadStick::kNone},
+    {"keybind_rstick_down", "Down", "Keys for the right stick down", 0, PadStick::kNone},
+    {"keybind_rstick_left", "Left", "Keys for the right stick left", 0, PadStick::kNone},
+    {"keybind_rstick_right", "Right", "Keys for the right stick right", 0, PadStick::kNone},
+    {"keybind_guide", "", "Keys for the guide button", 0, PadStick::kNone},
 }};
 
 /** The keyboard and mouse as a pad, or as a keyboard that sends its keys as keystrokes. */
@@ -225,9 +239,6 @@ class KeyboardMousePad final : public rex::hid::IInputDriver {
                    const std::atomic<bool>& focused);
   ~KeyboardMousePad() override;
 
-  std::string_view GetName() const override { return "keyboard_mouse"; }
-  Result<void> Initialize(IDriverContext&) override { return {}; }
-  void Shutdown() override {}
   u64 GetDeviceRevision() const override;
   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override;
   Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID id) override;

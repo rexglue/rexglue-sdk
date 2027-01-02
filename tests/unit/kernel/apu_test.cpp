@@ -25,13 +25,10 @@
 
 #include <rex/apu/audio_driver.h>
 #include <rex/apu/audio_system.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/types/status.h>
 #include <rex/kernel/function_dispatcher.h>
+#include <rex/kernel/heap.h>
 #include <rex/kernel/thread_state.h>
 
 #include "../kernel/kernel_fixture.h"
@@ -58,12 +55,12 @@ struct CaptureData {
 
 CaptureData g_capture;
 
-class CaptureDriver final : public rex::apu::IAudioDriver {
+class CaptureDriver final : public rex::Module, public rex::apu::IAudioDriver {
  public:
-  std::string_view GetName() const override { return "capture"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
-  rex::Result<rex::u32> OpenDevice(rex::u32 channels, rex::apu::AudioFill fill) override {
+  REX_MODULE_NAME(rex::ModuleName("rexapu-capture"))
+  REX_SERVES(rex::apu::IAudioDriver)
+
+  rex::Result<rex::u32> OpenDevice(rex::u32 channels, rex::apu::AudioFillCallback fill) override {
     device_.Open(std::move(fill), channels, [](std::span<const rex::f32> samples) {
       std::lock_guard lock(g_capture.mutex);
       g_capture.blocks.emplace_back(samples.begin(), samples.end());
@@ -77,20 +74,16 @@ class CaptureDriver final : public rex::apu::IAudioDriver {
   rex::test::PullDevice device_;
 };
 
-std::unique_ptr<rex::IDriver> CreateCapture() {
-  return std::make_unique<CaptureDriver>();
-}
-
-class CaptureProvider final : public rex::Module, public rex::IDriverModule {
+class CaptureProvider final : public rex::Module {
  public:
-  REX_MODULE_NAME("capture")
-  REX_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME(rex::ModuleName("capture"))
 
-  std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
+  [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    return factory.Get<rex::IModuleManager>()->Register(driver_);
+  }
 
  private:
-  static constexpr std::array<rex::DriverRegistration, 1> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kAudio, "capture", {}, &CreateCapture}};
+  CaptureDriver driver_;
 };
 
 bool WaitFor(const std::function<bool()>& condition, int milliseconds = 3000) {
@@ -105,7 +98,7 @@ bool WaitFor(const std::function<bool()>& condition, int milliseconds = 3000) {
 }
 
 rex::u32 AllocateFrame(rex::kernel::TitleRuntime& runtime) {
-  return StateOf(runtime).GetAddressSpace()->SystemHeapAlloc(kFrameBytes);
+  return StateOf(runtime).GetAddressSpace()->Alloc(kFrameBytes);
 }
 
 }  // namespace
@@ -118,7 +111,8 @@ REX_TEST_CASE("APU gives a client its queue depth in credits", "[kernel]") {
   REQUIRE(client);
   CHECK(apu.CountCredits(*client) == audio->GetSettings().max_queued_frames.Get());
   CHECK(audio->GetStats().open_streams == 1);
-  apu.UnregisterClient(*client);
+  CHECK(apu.UnregisterClient(*client));
+  CHECK_FALSE(apu.UnregisterClient(*client));
   CHECK(audio->GetStats().open_streams == 0);
   CHECK(apu.CountCredits(*client) == 0);
   apu.Shutdown();
@@ -144,7 +138,7 @@ REX_TEST_CASE("APU gets 1 credit back per played frame", "[kernel]") {
 REX_TEST_CASE("guest frame reaches the mix in host order", "[kernel]") {
   CaptureProvider provider;
   g_capture.Take();
-  rex::test::KernelFixture fixture({}, {&provider}, "capture");
+  rex::test::KernelFixture fixture({}, {&provider}, "rexapu-capture");
   rex::apu::IAudioSystem* audio = &fixture.GetAudio();
   rex::kernel::APU apu(fixture.GetRuntime(), audio);
   auto client = apu.RegisterClient(0, 0);
@@ -169,7 +163,7 @@ REX_TEST_CASE("guest frame reaches the mix in host order", "[kernel]") {
 REX_TEST_CASE("a silenced client fades its next frame out and then plays silence", "[kernel]") {
   CaptureProvider provider;
   g_capture.Take();
-  rex::test::KernelFixture fixture({}, {&provider}, "capture");
+  rex::test::KernelFixture fixture({}, {&provider}, "rexapu-capture");
   rex::apu::IAudioSystem* audio = &fixture.GetAudio();
   const rex::u32 channels = audio->GetOutputChannels();
   rex::kernel::APU apu(fixture.GetRuntime(), audio);
@@ -274,15 +268,79 @@ REX_TEST_CASE("APU shutdown releases a paused worker", "[kernel]") {
 namespace {
 
 std::atomic<rex::u32> g_callback_event{0};
+std::atomic<rex::u32> g_callback_block{0};
 std::atomic<bool> g_in_callback{false};
+std::atomic<bool> g_callback_returned{false};
 
 void WaitingClientCallback(PPCContext& ctx, rex::u8* base) {
+  g_callback_block.store(ctx.r3.u32);
   g_in_callback.store(true);
   rex::test::Caller caller(ctx, base, *rex::kernel::ThreadState::Get()->GetRuntime());
   caller.Kernel("NtWaitForSingleObjectEx", {g_callback_event.load(), 1, 0, 0});
+  g_callback_returned.store(true);
 }
 
 }  // namespace
+
+REX_TEST_CASE("APU keeps the argument block of an unregistered client while its callback runs",
+              "[kernel]") {
+  rex::test::KernelFixture fixture;
+  g_in_callback.store(false);
+  g_callback_returned.store(false);
+  fixture.RunOnGuestThread([](rex::test::Caller& c) {
+    const rex::u32 handle_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 0}) == 0);
+    g_callback_event.store(c.Load32(handle_ptr));
+    CHECK(c.Kernel("XAudioUnregisterRenderDriverClient", {0x41550007}) == 0x80070057);
+  });
+  const rex::u32 callback = StateOf(fixture.GetRuntime())
+                                .GetFunctionDispatcher()
+                                ->AllocateThunk(&WaitingClientCallback, 0);
+  auto* heap = StateOf(fixture.GetRuntime()).GetAddressSpace()->LookupHeapByType(false, 4096);
+  const auto wait_until = [](const auto& is_reached) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!is_reached() && std::chrono::steady_clock::now() < until) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return is_reached();
+  };
+  rex::kernel::APU apu(fixture.GetRuntime(), &fixture.GetAudio());
+  REQUIRE(apu.Setup());
+  const rex::u32 before = heap->GetUnreservedPageCount();
+
+  auto client = apu.RegisterClient(callback, 0);
+  REQUIRE(client);
+  const rex::u32 held = heap->GetUnreservedPageCount();
+  CHECK(held < before);
+  REQUIRE(wait_until([] { return g_in_callback.load(); }));
+  const auto has_block = [heap] {
+    rex::u32 protect = 0;
+    rex::u32 state = 0;
+    REQUIRE(heap->QueryProtect(g_callback_block.load(), &protect, &state));
+    return state != 0;
+  };
+  CHECK(has_block());
+  bool returned_after_callback = false;
+  std::jthread unregister([&] {
+    apu.UnregisterClient(*client);
+    returned_after_callback = g_callback_returned.load();
+  });
+  CHECK(wait_until([&] { return fixture.GetAudio().GetStats().open_streams == 0; }));
+
+  auto next = apu.RegisterClient(callback, 0);
+  CHECK(next);
+  if (next) {
+    CHECK(heap->GetUnreservedPageCount() < held);
+    CHECK(apu.UnregisterClient(*next));
+  }
+  CHECK(heap->GetUnreservedPageCount() == held);
+
+  fixture.RunOnGuestThread(
+      [](rex::test::Caller& c) { c.Kernel("NtSetEvent", {g_callback_event.load(), 0}); });
+  unregister.join();
+  CHECK(returned_after_callback);
+  CHECK_FALSE(has_block());
+}
 
 REX_TEST_CASE("APU shutdown stops a worker blocked in its title callback", "[kernel][shutdown]") {
   rex::test::KernelFixture fixture;

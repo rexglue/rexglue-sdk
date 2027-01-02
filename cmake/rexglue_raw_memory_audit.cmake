@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.30)
 
 # Fails when raw guest memory access appears outside the memory implementation and what recompiled
 # code calls. Run with cmake -DREXGLUE_ROOT=<root> -P.
@@ -9,9 +9,8 @@ function (rexglue_audit_raw_memory)
       TranslateRelative
       GetVirtualMembase
       GetPhysicalMembase
-      HostToGuestVirtual
-      HostPtrToGuest
-      "GuestPtr[<(]"
+      HostToGuestAddress
+      "GuestToHostPointer[<(]"
   )
   list(JOIN raw_names "|" raw_pattern)
   set(allowed_files src/kernel/memory.cpp src/kernel/guest_memory.cpp include/rex/kernel/heap.h

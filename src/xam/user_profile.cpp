@@ -124,7 +124,7 @@ UserProfile::Setting* UserProfile::GetSetting(u32 setting_id) {
 
 void UserProfile::LoadSetting(UserProfile::Setting* setting) {
   if (setting->IsTitleSpecific()) {
-    auto content_dir = content_->ResolveGameUserContentPath();
+    auto content_dir = content_->GetUserContentPath();
     auto setting_id = std::format("{:08X}", setting->setting_id);
     auto file_path = content_dir / setting_id;
     if (auto serialized_data = rex::platform::ReadHostFile(file_path)) {
@@ -139,7 +139,7 @@ void UserProfile::LoadSetting(UserProfile::Setting* setting) {
 void UserProfile::SaveSetting(UserProfile::Setting* setting) {
   if (setting->IsTitleSpecific()) {
     auto serialized_setting = setting->Serialize();
-    auto content_dir = content_->ResolveGameUserContentPath();
+    auto content_dir = content_->GetUserContentPath();
     std::error_code ec;
     std::filesystem::create_directories(content_dir, ec);
     if (ec) {

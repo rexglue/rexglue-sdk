@@ -71,10 +71,10 @@ bool IsIdentifier(const std::string& text) {
 constexpr auto kDeclaredNames = std::to_array<std::string_view>({
     "main", "s", "v", "m", "p", "va", "vb", "vh", "vm", "vp", "vx", "vk", "sa", "sb", "sf", "sh",
     "sk", "sp", "sq", "sr", "st", "ps", "p0", "a0", "pc", "count", "breakLoop", "loopConstant",
-    "loopAddress", "loopCount", "pixelKilled", "fetchLOD", "fetchCoord", "fetchX", "fetchY",
-    "fetchZ", "fetchW", "fetchGradients", "iPos", "iFace", "iVertexIndex", "oPos", "oDepth",
-    "oPointSize", "size", kConstantFile, kVertexConstant0, "g_PushConstants", "g_VertexElements",
-    "g_VertexBufferDescriptorHeap", "abs", "any",
+    "loopAddress", "loopCount", "pixelKilled", "fetchLOD", "fetchSample", "fetchCoord", "fetchX",
+    "fetchY", "fetchZ", "fetchW", "fetchGradients", "iPos", "iFace", "iVertexIndex", "oPos",
+    "oDepth", "oPointSize", "size", kConstantFile, kVertexConstant0, "g_PushConstants",
+    "g_VertexElements", "g_VertexBufferDescriptorHeap", "abs", "any",
     "asfloat", "asuint", "cube", "exp2", "firstbithigh", "floor", "frac", "getGradients",
     "isfinite", "log2", "max", "min", "saturate", "select", "sqrt", "trunc"});
 // clang-format on
@@ -179,7 +179,7 @@ bool IsReservedName(std::string_view name) {
 }
 
 /** Reports whether a swizzle needs parentheses around the expression. */
-bool NeedsParentheses(const std::string& text) {
+bool RequiresParentheses(const std::string& text) {
   if (IsIdentifier(text)) {
     return false;
   }
@@ -202,7 +202,7 @@ bool NeedsParentheses(const std::string& text) {
 }
 
 std::string Parenthesize(const std::string& text) {
-  return NeedsParentheses(text) ? "(" + text + ")" : text;
+  return RequiresParentheses(text) ? "(" + text + ")" : text;
 }
 
 /** Wraps an expression so it is one operand, unless one pair of parentheses holds all of it. */
@@ -220,7 +220,7 @@ std::string Group(const std::string& text) {
       }
     }
   }
-  return NeedsParentheses(text) ? "(" + text + ")" : text;
+  return RequiresParentheses(text) ? "(" + text + ")" : text;
 }
 
 /** The statement, with precise on the float local that it declares. */
@@ -251,6 +251,7 @@ HLSLShaderTranslator::HLSLShaderTranslator(const xenos::ShaderContainer& contain
   compare_tap_counts_.assign(layout.compare_fetch.size(), 0);
   report_.literal_rule.resize(layout.literal_rules.size());
   report_.exact_texture.assign(layout.exact_texture_rules.size(), 0);
+  report_.fetch_constant_texture.assign(layout.fetch_constant_texture_rules.size(), 0);
   literal_rule_active_.assign(layout.literal_rules.size(), false);
   compare_rule_active_.assign(layout.compare_fetch.size(), false);
   for (std::vector<u32>* const counts :
@@ -301,7 +302,9 @@ Result<HLSLShaderTranslator::HLSLSource> HLSLShaderTranslator::Translate(
     }
     found_looped_fetches = std::move(translator.found_looped_fetches_);
     const std::vector<u8>& bytes = translation->GetTranslatedBinary();
-    return HLSLSource{std::string(bytes.begin(), bytes.end()), translator.vertex_buffer_inputs_};
+    return HLSLSource{std::string(bytes.begin(), bytes.end()), translator.vertex_buffer_inputs_,
+                      layout.alpha_test_variants && translator.HasAlphaTest(),
+                      translator.fetch_constant_textures_, translator.cube_textures_};
   };
 
   // The first translation finds what the shader reads, in which order it writes its color and
@@ -636,7 +639,7 @@ std::string HLSLShaderTranslator::FormatLiteralComponent(const InstructionOperan
     return std::format("asfloat(0x{:X}u)", std::bit_cast<u32>(value));
   }
   // The suffix makes it a 32 bit float. A bare number is a literal of unspecified precision, which
-  // the compiler folds at its own precision and which a template helper cannot deduce.
+  // the compiler folds at its own precision.
   return text + "f";
 }
 
@@ -880,6 +883,7 @@ void HLSLShaderTranslator::StartTranslation() {
     compare_rule_active_[i] = lists_shader(layout_.compare_fetch[i].shaders);
   }
 
+  SelectWeightsSlots();
   SelectTextureClasses();
 
   if (GetCurrentShader().HasRegisterDynamicAddressing()) {
@@ -966,7 +970,12 @@ std::string HLSLShaderTranslator::BuildFile() {
       header = xenos::kReferenceShaderTextureName;
     }
   }
+  // Apple's compiler has no macro for the stage, so the file names it for the header.
+  add("#ifdef __METAL_VERSION__");
+  add(is_pixel_ ? "#define REX_PIXEL_SHADER" : "#define REX_VERTEX_SHADER");
+  add("#endif");
   add(std::format("#include \"{}\"", header));
+  out += xenos::kShaderMacroDefaults;
   add("");
 
   // Stage float constants.
@@ -1127,11 +1136,18 @@ std::string HLSLShaderTranslator::BuildFile() {
   // Signature.
   const std::string_view precise = declares_precise_floats_ ? "precise " : "";
   std::vector<std::string> parameters;
+  // The same parameters for the Metal entry point, which passes them to main.
+  std::vector<MetalStageValue> metal_values;
   const auto interpolator_parameters = [&](bool is_output) {
     for (const xenos::InterpolatorSignature& signature : layout_.interpolators) {
       std::string_view semantic;
       std::string_view stem;
       xenos::GetUsageNames(signature.usage, semantic, stem);
+      metal_values.push_back(
+          {"float4", std::format("{}{}{}", is_output ? 'o' : 'i', stem, signature.usage_index),
+           std::format("user({}{}){}", semantic, signature.usage_index,
+                       (!is_output && signature.centroid) ? ", centroid_perspective" : ""),
+           is_output, true, false});
       parameters.push_back(std::format("\t{}{}{} float4 {}{}{} : {}{}", is_output ? "out" : "in",
                                        is_output && declares_precise_floats_ ? " precise" : "",
                                        (!is_output && signature.centroid) ? " centroid" : "",
@@ -1157,24 +1173,32 @@ std::string HLSLShaderTranslator::BuildFile() {
                                        use->binding->location,
                                        xenos::GetVertexInputType(*use->binding), use->name,
                                        semantic, use->binding->usage_index));
+      metal_values.push_back({xenos::GetVertexInputType(*use->binding), use->name,
+                              std::format("attribute({})", use->binding->location), false, true,
+                              xenos::IsVertexInputMetalWord(*use->binding)});
     }
     if (DeclaresVertexIndex()) {
       parameters.push_back("\tin uint iVertexIndex : SV_VertexID");
+      metal_values.push_back({"uint", "iVertexIndex", "vertex_id", false, false, false});
     }
     // Two passes with the same steps give the same position. In SPIR-V precise on the position does
     // not reach every operation that feeds it, and fast vertex math declares its floats precise
     // too.
     parameters.push_back("\tout precise float4 oPos : SV_Position");
+    metal_values.push_back({"float4", "oPos", "position, invariant", true, true, false});
     interpolator_parameters(true);
     // Direct3D 12 matches the pixel shader inputs register for register, so this output is last.
     parameters.push_back(std::format("\tout {}rexPointSizeOutput oPointSize", precise));
+    metal_values.push_back({"float", "oPointSize", "point_size", true, true, false});
   } else {
     // The inputs of a pixel shader take registers in declaration order and must match the outputs
     // of the vertex shader register for register. These are the position, then the interpolators
     // in layout order. The front face input comes after them, so it takes the next register and
     // moves none.
     parameters.push_back("\tin float4 iPos : SV_Position");
+    metal_values.push_back({"float4", "iPos", "position", false, true, false});
     interpolator_parameters(false);
+    metal_values.push_back({"bool", "iFace", "front_facing", false, false, false});
     parameters.push_back(
         "#ifdef __spirv__\n\tin bool iFace : SV_IsFrontFace\n#else\n\tin uint iFace : "
         "SV_IsFrontFace\n#endif");
@@ -1182,10 +1206,13 @@ std::string HLSLShaderTranslator::BuildFile() {
     for (u32 i = 0; i < 4; ++i) {
       if (colors & (1u << i)) {
         parameters.push_back(std::format("\tout float4 oC{} : SV_Target{}", i, i));
+        metal_values.push_back(
+            {"float4", std::format("oC{}", i), std::format("color({})", i), true, true, false});
       }
     }
     if ((container_.GetPixelOutputs() & xenos::kPixelOutputDepth) || writes_depth_) {
       parameters.push_back("\tout float oDepth : SV_Depth");
+      metal_values.push_back({"float", "oDepth", "depth(any)", true, true, false});
     }
   }
 
@@ -1193,11 +1220,28 @@ std::string HLSLShaderTranslator::BuildFile() {
     // DXC takes the PointSize builtin on a struct member and refuses it on an out parameter.
     add("struct rexPointSizeOutput");
     add("{");
+    add("#ifdef __METAL_VERSION__");
+    add("\tfloat size;");
+    add("#else");
     add("\t[[vk::builtin(\"PointSize\")]] float size : PSIZE;");
+    add("#endif");
     add("};");
     add("");
   }
 
+  add("#ifdef __METAL_VERSION__");
+  // The library then holds the stage function alone, with main inside it.
+  add("[[clang::always_inline]] void main(");
+  for (size_t i = 0; i < metal_values.size(); ++i) {
+    const MetalStageValue& value = metal_values[i];
+    const std::string_view type =
+        value.name == "oPointSize" ? std::string_view("rexPointSizeOutput") : value.type;
+    const std::string_view comma = i + 1 == metal_values.size() ? "" : ",";
+    add(value.is_output ? std::format("\tREX_OUT({}) {}{}", type, value.name, comma)
+                        : std::format("\t{} {}{}", type, value.name, comma));
+  }
+  add(")");
+  add("#else");
   add("#ifndef __spirv__");
   add(is_pixel_ ? "[shader(\"pixel\")]" : "[shader(\"vertex\")]");
   add("#endif");
@@ -1234,6 +1278,7 @@ std::string HLSLShaderTranslator::BuildFile() {
     add(text);
   }
   add(")");
+  add("#endif");
   add("{");
 
   // Literals.
@@ -1398,8 +1443,12 @@ std::string HLSLShaderTranslator::BuildFile() {
   }
   for (size_t rule = 0; rule < compare_tap_counts_.size(); ++rule) {
     if (compare_tap_counts_[rule]) {
+      add("#ifdef __METAL_VERSION__");
+      add(std::format("\tfloat2 compareUV{}[{}] = {{}};", rule, kMaxCompareTaps));
+      add("#else");
       add(std::format("\tfloat2 compareUV{}[{}] = (float2[{}])0;", rule, kMaxCompareTaps,
                       kMaxCompareTaps));
+      add("#endif");
     }
   }
   if (!class_tests_.empty()) {
@@ -1425,6 +1474,152 @@ std::string HLSLShaderTranslator::BuildFile() {
     add(line);
   }
   add("}");
+  out += RenderMetalEntry(metal_values);
+  return out;
+}
+
+std::string HLSLShaderTranslator::RenderMetalEntry(
+    const std::vector<MetalStageValue>& values) const {
+  const xenos::MetalBindings& metal = layout_.metal;
+  std::string out;
+  const auto add = [&out](const std::string& text) {
+    out += text;
+    out += '\n';
+  };
+  const std::string_view input_struct = is_pixel_ ? "rexPixelInput" : "rexVertexInput";
+  const std::string_view output_struct = is_pixel_ ? "rexPixelOutput" : "rexVertexOutput";
+  const std::string_view point_output_struct = "rexVertexPointOutput";
+  const std::string_view point_size_name = "oPointSize";
+  bool has_inputs = false;
+  bool has_outputs = false;
+  bool has_point_size = false;
+  for (const MetalStageValue& value : values) {
+    if (value.name == point_size_name) {
+      has_point_size = true;
+      continue;
+    }
+    has_inputs |= value.is_member && !value.is_output;
+    has_outputs |= value.is_member && value.is_output;
+  }
+  const bool has_point_entry = has_point_size && !metal.point_entry.empty();
+
+  add("");
+  add("#ifdef __METAL_VERSION__");
+  // The end of the struct rexProgram, which the header opens.
+  add("};");
+  const auto add_struct = [&](std::string_view name, bool is_output, bool with_point_size) {
+    add("");
+    add(std::format("struct {}", name));
+    add("{");
+    for (const MetalStageValue& value : values) {
+      if (value.is_member && value.is_output == is_output &&
+          (with_point_size || value.name != point_size_name)) {
+        add(std::format("\t{} {} [[{}]];", value.is_word ? std::string_view("uint") : value.type,
+                        value.name, value.attribute));
+      }
+    }
+    add("};");
+  };
+  if (has_inputs) {
+    add_struct(input_struct, false, false);
+  }
+  if (has_outputs) {
+    add_struct(output_struct, true, false);
+  }
+  if (has_point_entry) {
+    add_struct(point_output_struct, true, true);
+  }
+
+  std::vector<std::string> parameters;
+  std::vector<std::string> assignments;
+  if (has_inputs) {
+    parameters.push_back(std::format("{} input [[stage_in]]", input_struct));
+  }
+  for (const MetalStageValue& value : values) {
+    if (!value.is_member) {
+      parameters.push_back(std::format("{} {} [[{}]]", value.type, value.name, value.attribute));
+    }
+  }
+  parameters.push_back(
+      std::format("constant PushConstants& pushConstants [[buffer({})]]", metal.address_buffer));
+  assignments.push_back("program.g_PushConstants = pushConstants;");
+  const auto add_heap = [&](std::string_view type, std::string_view name, std::string_view member,
+                            u32 buffer) {
+    parameters.push_back(std::format("const device {}& {} [[buffer({})]]", type, name, buffer));
+    assignments.push_back(std::format("program.{}.buffer = &{};", member, name));
+  };
+  if (uses_texture_functions_) {
+    add_heap("rexTexture2DHeapBuffer", "texture2DHeap", "g_Texture2DDescriptorHeap",
+             metal.texture_2d_heap);
+    add_heap("rexTexture3DHeapBuffer", "texture3DHeap", "g_Texture3DDescriptorHeap",
+             metal.texture_3d_heap);
+    add_heap("rexTextureCubeHeapBuffer", "textureCubeHeap", "g_TextureCubeDescriptorHeap",
+             metal.texture_cube_heap);
+    add_heap("rexTexture2DArrayHeapBuffer", "texture2DArrayHeap", "g_Texture2DArrayDescriptorHeap",
+             metal.texture_2d_array_heap);
+    add_heap("rexSamplerHeapBuffer", "samplerHeap", "g_SamplerDescriptorHeap", metal.sampler_heap);
+  }
+  if (uses_exact_textures_) {
+    add_heap("rexExactTexture2DHeapBuffer", "exactTexture2DHeap", "g_ExactTexture2DDescriptorHeap",
+             metal.exact_texture_2d_heap);
+    add_heap("rexExactTexture3DHeapBuffer", "exactTexture3DHeap", "g_ExactTexture3DDescriptorHeap",
+             metal.exact_texture_3d_heap);
+    add_heap("rexExactTexture2DArrayHeapBuffer", "exactTextureCubeHeap",
+             "g_ExactTextureCubeDescriptorHeap", metal.exact_texture_cube_heap);
+    add_heap("rexExactTexture2DArrayHeapBuffer", "exactTexture2DArrayHeap",
+             "g_ExactTexture2DArrayDescriptorHeap", metal.exact_texture_2d_array_heap);
+  }
+
+  std::string arguments;
+  for (const MetalStageValue& value : values) {
+    arguments += arguments.empty() ? "" : ", ";
+    if (value.name == point_size_name) {
+      arguments += "pointSize";
+    } else if (value.is_word) {
+      arguments += std::format(
+          "uint4(input.{0} & 0x3FFu, (input.{0} >> 10u) & 0x3FFu, (input.{0} >> 20u) & 0x3FFu, "
+          "input.{0} >> 30u)",
+          value.name);
+    } else if (value.is_member) {
+      arguments += std::format("{}.{}", value.is_output ? "output" : "input", value.name);
+    } else {
+      arguments += value.name;
+    }
+  }
+  const auto add_function = [&](std::string_view name, std::string_view result,
+                                bool with_point_size) {
+    add("");
+    add(std::format("{} {} {}(", is_pixel_ ? "fragment" : "vertex",
+                    result.empty() ? std::string_view("void") : result, name));
+    for (size_t i = 0; i < parameters.size(); ++i) {
+      add(std::format("\t{}{}", parameters[i], i + 1 == parameters.size() ? "" : ","));
+    }
+    add(")");
+    add("{");
+    add("\trexProgram program;");
+    for (const std::string& assignment : assignments) {
+      add("\t" + assignment);
+    }
+    if (!result.empty()) {
+      add(std::format("\t{} output;", result));
+    }
+    if (has_point_size) {
+      add("\trexProgram::rexPointSizeOutput pointSize;");
+    }
+    add(std::format("\tprogram.main({});", arguments));
+    if (with_point_size) {
+      add(std::format("\toutput.{} = pointSize.size;", point_size_name));
+    }
+    if (!result.empty()) {
+      add("\treturn output;");
+    }
+    add("}");
+  };
+  add_function(metal.entry, has_outputs ? output_struct : std::string_view(), false);
+  if (has_point_entry) {
+    add_function(metal.point_entry, point_output_struct, true);
+  }
+  add("#endif");
   return out;
 }
 

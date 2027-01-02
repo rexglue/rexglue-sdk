@@ -5,8 +5,6 @@ add_library(
   embedded_metadata.cpp
   kernel_hook.cpp
   mmio.cpp
-  ppc_detour_frame.cpp
-  ppc_stack.cpp
   recompiled_code.cpp
   vec128.cpp
 )

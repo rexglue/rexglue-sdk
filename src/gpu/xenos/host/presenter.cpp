@@ -360,8 +360,8 @@ bool Presenter::InitializeCommonSurfaceIndependent() {
   }
 
 #if REX_PLATFORM_WIN32
-  dxgi_ui_tick_thread_ =
-      platform::Spawn("DXGI UI Tick", [this](const std::stop_token&) { DXGIUITickThread(); });
+  dxgi_ui_tick_thread_ = platform::StartHostThread(
+      "DXGI UI Tick", [this](const std::stop_token&) { DXGIUITickThread(); });
 #endif  // REX_PLATFORM_WIN32
 
   return true;
@@ -544,7 +544,7 @@ void Presenter::SetPaintModeFromUIThread(PaintMode new_mode) {
     std::lock_guard<std::mutex> lock(paint_mode_mutex_);
     paint_mode_ = new_mode;
   }
-  UpdateUITicksNeededFromUIThread();
+  UpdateUITicksRequiredFromUIThread();
 }
 
 Presenter::PaintMode Presenter::GetDesiredPaintModeFromUIThread(bool is_paintable) const {
@@ -572,14 +572,14 @@ void Presenter::DisconnectPaintingFromSurfaceFromUIThread(SurfacePaintConnection
   surface_height_in_paint_connection_ = 0;
 }
 
-void Presenter::UpdateSurfacePaintConnectionFromUIThread(bool* repaint_needed_out,
+void Presenter::UpdateSurfacePaintConnectionFromUIThread(bool* repaint_required_out,
                                                          bool update_paint_mode_to_desired) {
   REX_ASSERT(surface_ != nullptr);
 
   REX_ASSERT(paint_mode_ != PaintMode::kGuestOutputThreadImmediately);
 
-  if (repaint_needed_out) {
-    *repaint_needed_out = false;
+  if (repaint_required_out) {
+    *repaint_required_out = false;
   }
 
   if (surface_paint_connection_state_ !=
@@ -599,8 +599,8 @@ void Presenter::UpdateSurfacePaintConnectionFromUIThread(bool* repaint_needed_ou
           is_vsync_implicit);
       switch (connect_result) {
         case SurfacePaintConnectResult::kSuccess:
-          if (repaint_needed_out) {
-            *repaint_needed_out = true;
+          if (repaint_required_out) {
+            *repaint_required_out = true;
           }
           [[fallthrough]];
         case SurfacePaintConnectResult::kSuccessUnchanged:
@@ -610,7 +610,7 @@ void Presenter::UpdateSurfacePaintConnectionFromUIThread(bool* repaint_needed_ou
           surface_width_in_paint_connection_ = surface_width;
           surface_height_in_paint_connection_ = surface_height;
           if (!is_reconnect) {
-            *repaint_needed_out = true;
+            *repaint_required_out = true;
           }
           break;
         case SurfacePaintConnectResult::kFailure:
@@ -748,7 +748,7 @@ void Presenter::HandleUIDrawersChangeFromUIThread(bool drawers_were_empty) {
 
   if (overlay_layers_.empty() != drawers_were_empty) {
     SetPaintModeFromUIThread(GetDesiredPaintModeFromUIThread(true));
-    UpdateUITicksNeededFromUIThread();
+    UpdateUITicksRequiredFromUIThread();
   }
 
   // Disabling the UI needs a paint request, to draw a frame without the UI promptly.
@@ -756,16 +756,16 @@ void Presenter::HandleUIDrawersChangeFromUIThread(bool drawers_were_empty) {
   host_->RequestPaint();
 }
 
-void Presenter::UpdateUITicksNeededFromUIThread() {
+void Presenter::UpdateUITicksRequiredFromUIThread() {
 #if REX_PLATFORM_WIN32
-  bool new_needed = IsUITickNeededFromUIThread();
-  if (dxgi_ui_ticks_needed_ == new_needed) {
+  bool new_required = IsUITickRequiredFromUIThread();
+  if (dxgi_ui_ticks_required_ == new_required) {
     return;
   }
   bool signal_dxgi_ui_tick_control;
   {
     std::unique_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
-    dxgi_ui_ticks_needed_ = new_needed;
+    dxgi_ui_ticks_required_ = new_required;
     signal_dxgi_ui_tick_control = IsDXGIUITickWaitable(dxgi_ui_tick_lock);
   }
   if (signal_dxgi_ui_tick_control) {
@@ -776,7 +776,7 @@ void Presenter::UpdateUITicksNeededFromUIThread() {
 
 void Presenter::WaitForUITickFromUIThread() {
 #if REX_PLATFORM_WIN32
-  if (!IsUITickNeededFromUIThread()) {
+  if (!IsUITickRequiredFromUIThread()) {
     return;
   }
   std::unique_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);

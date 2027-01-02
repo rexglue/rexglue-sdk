@@ -12,7 +12,7 @@
 namespace rex::kernel {
 
 PPCFunc* ResolveModuleImport(ModuleImport& target) {
-  auto& registry = static_cast<ModuleRegistry&>(GetCurrent().GetModuleRegistry());
+  auto& registry = static_cast<ModuleRegistry&>(GetCurrentRuntime().GetModuleRegistry());
   const u64 generation = registry.GetGeneration();
   if (target.generation.load(std::memory_order_acquire) == generation) {
     if (PPCFunc* cached = target.function.load(std::memory_order_acquire)) {

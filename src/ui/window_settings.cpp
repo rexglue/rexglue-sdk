@@ -41,7 +41,7 @@ std::optional<std::pair<u32, u32>> UISystem::State::ResolveSize() const {
 
 void UISystem::State::ApplySize(std::pair<u32, u32> size) {
   applied_size = size;
-  driver->SetSize(size.first, size.second);
+  driver->SetWindowSize(size.first, size.second);
 }
 
 UISystem::State::AppliedLimits UISystem::State::ResolveLimits() const {
@@ -79,7 +79,7 @@ void UISystem::State::WatchWindowSettings() {
       return;
     }
     applied_limits = wanted;
-    driver->SetLimits(wanted.min_width, wanted.min_height, wanted.ratio);
+    driver->SetWindowSizeLimits(wanted.min_width, wanted.min_height, wanted.ratio);
   };
   UISettings& settings = owner.GetSettings();
   watches.push_back(rex::Bind(
@@ -95,17 +95,17 @@ void UISystem::State::WatchWindowSettings() {
       rex::Bind([on_ui_thread, apply_limits](const i32&, const i32&,
                                              const std::string&) { on_ui_thread(apply_limits); },
                 settings.min_width, settings.min_height, settings.aspect_ratio));
-  watches.push_back(settings.title.Bind([this, on_ui_thread](const std::string&) {
+  watches.push_back(settings.window_title.Bind([this, on_ui_thread](const std::string&) {
     on_ui_thread([this] {
-      const std::string text = owner.GetSettings().title.Get();
+      const std::string text = owner.GetSettings().window_title.Get();
       if (applied_title == text) {
         return;
       }
       applied_title = text;
-      driver->SetTitle(text.empty() ? std::string_view("ReXGlue") : std::string_view(text));
+      driver->SetWindowTitle(text.empty() ? default_title : text);
     });
   }));
-  watches.push_back(settings.cursor_timeout.OnChange([on_ui_thread, this](const f64&) {
+  watches.push_back(settings.cursor_hide_delay.OnChange([on_ui_thread, this](const f64&) {
     on_ui_thread([this] {
       last_pointer_motion = std::chrono::steady_clock::now();
       if (cursor_hidden_by_timeout) {

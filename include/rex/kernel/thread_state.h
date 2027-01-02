@@ -37,7 +37,7 @@ struct DPCSaveArea {
   PPCVSCRRegister vscr;
 };
 
-class REX_KERNEL_API ThreadState {
+class ThreadState {
  public:
   /**
    * Constructs the state of a guest thread.
@@ -47,10 +47,10 @@ class REX_KERNEL_API ThreadState {
    * @param pcr_address The guest PCR address, loaded into r13.
    * @param runtime The runtime the thread belongs to, null in tests that run without one.
    */
-  ThreadState(u32 thread_id, u32 stack_base, u32 pcr_address, GuestAddressSpace* memory,
-              TitleRuntime* runtime);
+  REX_KERNEL_API ThreadState(u32 thread_id, u32 stack_base, u32 pcr_address,
+                             GuestAddressSpace* memory, TitleRuntime* runtime);
   /** Unbinds the state from the calling host thread when it is the bound one. */
-  ~ThreadState();
+  REX_KERNEL_API ~ThreadState();
 
   GuestAddressSpace* GetAddressSpace() const { return memory_; }
 
@@ -62,6 +62,15 @@ class REX_KERNEL_API ThreadState {
   /** Clears the stop request once the thread runs its exit sequence. */
   void ClearStop() { stop_requested_.store(false, std::memory_order_release); }
   ::PPCContext* GetContext() const { return context_; }
+
+  /**
+   * Makes a register file the one the thread runs on. Loads r13, the thread state and the stop flag
+   * of this thread into it, stores its address in the PCR and binds it when this state is bound.
+   * Runs on the thread of this state.
+   *
+   * @param context The register file, which must outlive its use by this state.
+   */
+  REX_KERNEL_API void SetContext(::PPCContext& context);
 
   u32 GetThreadID() const { return thread_id_; }
 
@@ -78,19 +87,20 @@ class REX_KERNEL_API ThreadState {
    *
    * @param state The state, null to unbind.
    */
-  static void Bind(ThreadState* state);
+  REX_KERNEL_API static void Bind(ThreadState* state);
   /** Returns the thread state bound to the calling host thread, null when none is bound. */
-  static ThreadState* Get();
+  REX_KERNEL_API static ThreadState* Get();
   /**
    * @return The ID, 0xFFFFFFFF when none is bound.
    */
-  static u32 GetBoundThreadID();
+  REX_KERNEL_API static u32 GetBoundThreadID();
 
  private:
   GuestAddressSpace* memory_;
   TitleRuntime* runtime_;
 
   u32 thread_id_ = 0;
+  u32 pcr_address_ = 0;
 
   alignas(64)::PPCContext context_storage_{};
   ::PPCContext* context_ = &context_storage_;
@@ -101,13 +111,13 @@ class REX_KERNEL_API ThreadState {
 
 namespace detail {
 
-/** Logs that GetCurrent() ran on a thread with no runtime and aborts, in every build. */
+/** Logs that GetCurrentRuntime() ran on a thread with no runtime and aborts, in every build. */
 [[noreturn]] REX_KERNEL_API void AbortNoRuntime();
 
 }  // namespace detail
 
 /** Returns the runtime the calling thread belongs to. Aborts on a host thread. */
-inline TitleRuntime& GetCurrent() {
+inline TitleRuntime& GetCurrentRuntime() {
   ThreadState* state = ThreadState::Get();
   if (state == nullptr || state->GetRuntime() == nullptr) [[unlikely]] {
     detail::AbortNoRuntime();

@@ -21,42 +21,38 @@ Result<void> BadRange(u32 address, u64 length, const char* reason) {
 
 struct GuestMemory::State {
   kernel::GuestAddressSpace* memory = nullptr;
-
-  Result<u8*> Resolve(u32 address, u64 length, u32 required) const {
-    const u64 end = static_cast<u64>(address) + length;
-    if (end > kAddressSpace) {
-      return Err<u8*>(
-          ErrorCategory::kMemory,
-          std::format("guest range 0x{:08X} length {} wraps the address space", address, length));
-    }
-    kernel::BaseHeap* heap = memory->LookupHeap(address);
-    if (heap == nullptr) {
-      return Err<u8*>(ErrorCategory::kMemory,
-                      std::format("guest address 0x{:08X} is in no heap", address));
-    }
-    const u64 heap_end = static_cast<u64>(heap->GetHeapBase()) + heap->GetHeapSize();
-    if (end > heap_end) {
-      return Err<u8*>(ErrorCategory::kMemory,
-                      std::format("guest range 0x{:08X} length {} crosses the end of its heap",
-                                  address, length));
-    }
-    if (length != 0) {
-      const u64 page_size = heap->GetPageSize();
-      for (u64 page = address & ~(page_size - 1); page < end; page += page_size) {
-        u32 protect = 0;
-        if (!heap->QueryProtect(static_cast<u32>(page), &protect) ||
-            (protect & required) != required) {
-          return Err<u8*>(ErrorCategory::kMemory,
-                          std::format("guest page 0x{:08X} is not mapped with the needed access",
-                                      static_cast<u32>(page)));
-        }
-      }
-    }
-    return memory->TranslateVirtual<u8*>(address);
-  }
 };
 
-GuestMemory::GuestMemory(kernel::GuestAddressSpace& memory) : state_(new State{&memory}) {}
+Error GuestMemory::GetRangeError(u32 address, u64 length, u32 required) const {
+  const u64 end = static_cast<u64>(address) + length;
+  if (end > kAddressSpace) {
+    return Error(
+        ErrorCategory::kMemory,
+        std::format("guest range 0x{:08X} length {} wraps the address space", address, length));
+  }
+  const kernel::BaseHeap* heap = state_->memory->LookupHeap(address);
+  if (heap == nullptr) {
+    return Error(ErrorCategory::kMemory,
+                 std::format("guest address 0x{:08X} is in no heap", address));
+  }
+  if (end > detail::GetHeapEnd(address)) {
+    return Error(
+        ErrorCategory::kMemory,
+        std::format("guest range 0x{:08X} length {} crosses the end of its heap", address, length));
+  }
+  u64 page = address & ~u64{0xFFF};
+  while (page + 0x1000 < end &&
+         detail::IsPageAccessible(mapping_->page_access, static_cast<u32>(page), required)) {
+    page += 0x1000;
+  }
+  page &= ~(static_cast<u64>(heap->GetPageSize()) - 1);
+  return Error(ErrorCategory::kMemory,
+               std::format("guest page 0x{:08X} is not mapped with the needed access",
+                           static_cast<u32>(page)));
+}
+
+GuestMemory::GuestMemory(kernel::GuestAddressSpace& memory)
+    : state_(new State{&memory}), mapping_(&memory.GetMapping()) {}
 
 kernel::GuestAddressSpace& GuestMemory::GetAddressSpace() const {
   return *state_->memory;
@@ -67,25 +63,15 @@ GuestMemory::~GuestMemory() {
 }
 
 Result<void> GuestMemory::CopyFrom(u32 address, std::span<std::byte> out) const {
-  REX_TRY(u8 * source, state_->Resolve(address, out.size(), kernel::kMemoryProtectRead));
+  REX_TRY(u8 * source, Resolve(address, out.size(), kernel::kMemoryProtectRead));
   std::memcpy(out.data(), source, out.size());
   return {};
 }
 
 Result<void> GuestMemory::CopyTo(u32 address, std::span<const std::byte> data) {
-  REX_TRY(u8 * destination, state_->Resolve(address, data.size(), kernel::kMemoryProtectWrite));
+  REX_TRY(u8 * destination, Resolve(address, data.size(), kernel::kMemoryProtectWrite));
   std::memcpy(destination, data.data(), data.size());
   return {};
-}
-
-Result<std::span<const std::byte>> GuestMemory::GetReadOnlySpan(u32 address, u32 length) const {
-  REX_TRY(u8 * source, state_->Resolve(address, length, kernel::kMemoryProtectRead));
-  return std::span<const std::byte>(reinterpret_cast<const std::byte*>(source), length);
-}
-
-Result<std::span<std::byte>> GuestMemory::GetWritableSpan(u32 address, u32 length) {
-  REX_TRY(u8 * destination, state_->Resolve(address, length, kernel::kMemoryProtectWrite));
-  return std::span<std::byte>(reinterpret_cast<std::byte*>(destination), length);
 }
 
 Result<std::string> GuestMemory::ReadString(u32 address, u32 max_length) const {
@@ -119,7 +105,7 @@ Result<u32> GuestMemory::Allocate(u32 size, u32 alignment, GuestProtect protect,
                         ? kernel::kMemoryProtectRead
                         : kernel::kMemoryProtectRead | kernel::kMemoryProtectWrite;
   if (where == GuestHeap::kSystem) {
-    const u32 system_address = state_->memory->SystemHeapAlloc(size, alignment);
+    const u32 system_address = state_->memory->Alloc(size, alignment);
     if (system_address == 0) {
       return Err<u32>(ErrorCategory::kMemory,
                       std::format("cannot allocate {} bytes from the system heap", size));
@@ -127,7 +113,7 @@ Result<u32> GuestMemory::Allocate(u32 size, u32 alignment, GuestProtect protect,
     if (protect == GuestProtect::kReadOnly) {
       kernel::BaseHeap* system_heap = state_->memory->LookupHeap(system_address);
       if (system_heap == nullptr || !system_heap->Protect(system_address, size, flags)) {
-        state_->memory->SystemHeapFree(system_address);
+        state_->memory->Free(system_address);
         return Err<u32>(ErrorCategory::kMemory, "cannot protect the system allocation");
       }
     }
@@ -153,7 +139,7 @@ Result<void> GuestMemory::Free(u32 address) {
 }
 
 Result<void> GuestMemory::Protect(u32 address, u32 length, GuestProtect protect) {
-  REX_TRY(u8 * mapped, state_->Resolve(address, length, 0));
+  REX_TRY(u8 * mapped, Resolve(address, length, 0));
   (void)mapped;
   kernel::BaseHeap* heap = state_->memory->LookupHeap(address);
   const u32 flags = protect == GuestProtect::kReadOnly
@@ -165,18 +151,14 @@ Result<void> GuestMemory::Protect(u32 address, u32 length, GuestProtect protect)
   return {};
 }
 
-kernel::MemoryView GuestMemory::GetView() const {
-  return kernel::MemoryView(*state_->memory);
-}
-
-Result<u32> GuestMemory::HostToGuest(const void* host) const {
+Result<u32> GuestMemory::HostToGuestAddress(const void* host) const {
   const u8* membase = state_->memory->GetVirtualMembase();
   const auto base = reinterpret_cast<std::uintptr_t>(membase);
   const auto pointer = reinterpret_cast<std::uintptr_t>(host);
   if (host == nullptr || pointer < base || pointer - base >= kAddressSpace + 0x1000) {
     return Err<u32>(ErrorCategory::kMemory, "the pointer is outside guest memory");
   }
-  return rex::memory::HostPtrToGuest(membase, host);
+  return rex::memory::HostToGuestAddress(membase, host);
 }
 
 }  // namespace rex::kernel

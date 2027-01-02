@@ -44,6 +44,7 @@
 #include <rex/utility.h>
 #include "kernel/physical_heap_observer.h"
 #include "kernel/settings_access.h"
+#include "kernel/title_state.h"
 
 #if REX_PLATFORM_MAC
 #include <sys/mman.h>
@@ -57,11 +58,26 @@ u32 GetPageCount(u32 value, u32 page_size, u32 page_size_shift) {
 
 static std::atomic<kernel::GuestAddressSpace*> g_active_memory{nullptr};
 
+namespace detail {
+
+constinit RuntimeSlots g_runtime_slots{};
+
+const RuntimeSlots& GetRuntimeSlots() {
+  return g_runtime_slots;
+}
+
+}  // namespace detail
+
 namespace {
 
 constexpr std::string_view kFileMappingPrefix = "xenia_memory_";
 
 enum class GuestFaultType : u8 { kMMIO, kUnhandled, kPhysicalWrite };
+
+/** True when size rounded up to whole pages is above the size of the heap. */
+bool IsLargerThanHeap(u32 size, u32 page_size, u32 heap_size) {
+  return rex::RoundUpNonZero(u64{size}, u64{page_size}) > heap_size;
+}
 
 struct GuestFault {
   GuestFaultType type = GuestFaultType::kUnhandled;
@@ -153,7 +169,7 @@ void DeferLog(rex::log::Level level, std::format_string<Args...> fmt, Args&&... 
 std::atomic<u32> g_recovered_protect_count{0};
 std::atomic<u32> g_recovered_protect_address{0};
 
-u32 DescribeCrashAddress(u64 host_address, std::span<char> out) {
+u32 FormatCrashAddress(u64 host_address, std::span<char> out) {
   constexpr u64 kGuestAddressSpace = u64{1} << 32;
   char* cursor = out.data();
   char* const end = out.data() + out.size();
@@ -184,11 +200,11 @@ u32 DescribeCrashAddress(u64 host_address, std::span<char> out) {
     const u64 base = reinterpret_cast<u64>(memory->GetVirtualMembase());
     if (host_address >= base && host_address - base < kGuestAddressSpace) {
       append("{}guest address 0x{:08X}", cursor == out.data() ? "" : ", ",
-             memory->HostToGuestVirtual(std::bit_cast<const void*>(host_address)));
+             memory->HostToGuestAddress(std::bit_cast<const void*>(host_address)));
     }
   }
   if (const KernelThread* thread =
-          KernelThread::IsInThread() ? KernelThread::GetCallingThread() : nullptr) {
+          KernelThread::IsCallingThread() ? KernelThread::GetCallingThread() : nullptr) {
     append("{}guest thread {:08X} {}", cursor == out.data() ? "" : ", ", thread->GetThreadID(),
            thread->GetCrashName());
   }
@@ -212,7 +228,7 @@ bool OnAccessViolation(rex::platform::Exception* ex, void* data) {
       return true;
     case AccessViolationResult::kMMIOMiss:
       t_guest_fault = GuestFault{.type = GuestFaultType::kMMIO,
-                                 .address = memory->HostToGuestVirtual(host_address),
+                                 .address = memory->HostToGuestAddress(host_address),
                                  .is_write = is_write};
       return false;
     case AccessViolationResult::kUnhandled:
@@ -221,30 +237,23 @@ bool OnAccessViolation(rex::platform::Exception* ex, void* data) {
   return false;
 }
 
-PageEntry LoadPageEntry(PageEntry& slot) {
-  PageEntry entry;
-  entry.qword = std::atomic_ref<u64>(slot.qword).load(std::memory_order_acquire);
-  return entry;
-}
-
-void StorePageEntry(PageEntry& slot, PageEntry entry) {
-  std::atomic_ref<u64>(slot.qword).store(entry.qword, std::memory_order_release);
-}
-
 }  // namespace
 
 GuestAddressSpace::GuestAddressSpace() : pool_(std::make_unique<KernelPool>(*this)) {
   system_page_size_ = static_cast<u32>(rex::memory::GetPageSize());
   system_allocation_granularity_ = static_cast<u32>(rex::memory::GetAllocationGranularity());
+  page_access_ = std::make_unique<std::atomic<u8>[]>(size_t{1} << 20);
+  guest_mapping_.page_access = page_access_.get();
   REX_ASSERT(g_active_memory.load() == nullptr);
   g_active_memory.store(this, std::memory_order_release);
-  platform::SetCrashAddressDescriber(DescribeCrashAddress);
+  platform::SetCrashAddressFormatter(FormatCrashAddress);
 }
 
 GuestAddressSpace::~GuestAddressSpace() {
   REX_ASSERT(g_active_memory.load() == this);
-  platform::SetCrashAddressDescriber(nullptr);
+  platform::SetCrashAddressFormatter(nullptr);
   g_active_memory.store(nullptr, std::memory_order_release);
+  detail::g_runtime_slots.process_mapping.store(nullptr, std::memory_order_release);
   if (const u32 count = g_recovered_protect_count.exchange(0, std::memory_order_relaxed)) {
     REXSYS_WARN("Recovered stale physical page protection {} times, last at title {:08X}", count,
                 g_recovered_protect_address.load(std::memory_order_relaxed));
@@ -336,32 +345,37 @@ bool GuestAddressSpace::Initialize() {
 #endif
   virtual_membase_ = mapping_base_;
   physical_membase_ = mapping_base_ + 0x100000000ull;
+  guest_mapping_.membase = virtual_membase_;
+  detail::g_runtime_slots.process_mapping.store(&guest_mapping_, std::memory_order_release);
 
   REXSYS_INFO("Guest memory mapped at virtual base 0x{:016X}, physical base 0x{:016X}",
               reinterpret_cast<uintptr_t>(virtual_membase_),
               reinterpret_cast<uintptr_t>(physical_membase_));
 
   heaps_.v00000000.Initialize(this, virtual_membase_, kernel::HeapType::kGuestVirtual, 0x00000000,
-                              0x40000000, kPageSize4KiB);
+                              detail::GetHeapEnd(0x00000000), kPageSize4KiB);
   heaps_.v40000000.Initialize(this, virtual_membase_, kernel::HeapType::kGuestVirtual, 0x40000000,
-                              0x40000000 - 0x01000000, kPageSize64KiB);
+                              detail::GetHeapEnd(0x40000000) - 0x40000000, kPageSize64KiB);
   heaps_.v80000000.Initialize(this, virtual_membase_, kernel::HeapType::kGuestXEX, 0x80000000,
-                              0x10000000, kPageSize64KiB);
+                              detail::GetHeapEnd(0x80000000) - 0x80000000, kPageSize64KiB);
   heaps_.v90000000.Initialize(this, virtual_membase_, kernel::HeapType::kGuestXEX, 0x90000000,
-                              0x10000000, kPageSize4KiB);
+                              detail::GetHeapEnd(0x90000000) - 0x90000000, kPageSize4KiB);
 
   heaps_.physical.Initialize(this, physical_membase_, kernel::HeapType::kGuestPhysical, 0x00000000,
                              0x20000000, kPageSize4KiB);
   heaps_.va0000000.Initialize(this, virtual_membase_, kernel::HeapType::kGuestPhysical, 0xA0000000,
-                              0x20000000, kPageSize64KiB, &heaps_.physical);
+                              detail::GetHeapEnd(0xA0000000) - 0xA0000000, kPageSize64KiB,
+                              &heaps_.physical);
   heaps_.vc0000000.Initialize(this, virtual_membase_, kernel::HeapType::kGuestPhysical, 0xC0000000,
-                              0x20000000, kPageSize16MiB, &heaps_.physical);
+                              detail::GetHeapEnd(0xC0000000) - 0xC0000000, kPageSize16MiB,
+                              &heaps_.physical);
   heaps_.ve0000000.Initialize(this, virtual_membase_, kernel::HeapType::kGuestPhysical, 0xE0000000,
-                              0x1FD00000, kPageSize4KiB, &heaps_.physical);
+                              detail::GetHeapEnd(0xE0000000) - 0xE0000000, kPageSize4KiB,
+                              &heaps_.physical);
 
   heaps_.v00000000.AllocFixed(0x00000000, 0x10000, 0x10000,
                               kernel::kMemoryAllocationReserve | kernel::kMemoryAllocationCommit,
-                              !GetRuntimeSettings().protect_zero.Get()
+                              !GetRuntimeSettings().protect_null_page.Get()
                                   ? kernel::kMemoryProtectRead | kernel::kMemoryProtectWrite
                                   : kernel::kMemoryProtectNoAccess);
   heaps_.physical.AllocFixed(0x1FFF0000, 0x10000, 0x10000, kernel::kMemoryAllocationReserve,
@@ -532,31 +546,6 @@ void GuestAddressSpace::UnmapViews() {
   }
 }
 
-const BaseHeap* GuestAddressSpace::LookupHeap(u32 address) const {
-  if (address < 0x40000000) {
-    return &heaps_.v00000000;
-  }
-  if (address < 0x7F000000) {
-    return &heaps_.v40000000;
-  }
-  if (address < 0x80000000 || address >= 0xFFD00000) {
-    return nullptr;
-  }
-  if (address < 0x90000000) {
-    return &heaps_.v80000000;
-  }
-  if (address < 0xA0000000) {
-    return &heaps_.v90000000;
-  }
-  if (address < 0xC0000000) {
-    return &heaps_.va0000000;
-  }
-  if (address < 0xE0000000) {
-    return &heaps_.vc0000000;
-  }
-  return &heaps_.ve0000000;
-}
-
 BaseHeap* GuestAddressSpace::LookupHeapByType(bool physical, u32 page_size) {
   if (physical) {
     if (page_size <= 4096) {
@@ -579,8 +568,8 @@ VirtualHeap* GuestAddressSpace::GetPhysicalHeap() {
   return &heaps_.physical;
 }
 
-u32 GuestAddressSpace::HostToGuestVirtual(const void* host_address) const {
-  return rex::memory::HostPtrToGuest(virtual_membase_, host_address);
+u32 GuestAddressSpace::HostToGuestAddress(const void* host_address) const {
+  return rex::memory::HostToGuestAddress(virtual_membase_, host_address);
 }
 
 u32 GuestAddressSpace::GetPhysicalAddress(u32 address) const {
@@ -642,7 +631,7 @@ bool GuestAddressSpace::AccessViolationCallback(void* host_address, bool is_writ
     return false;
   }
   std::unique_lock lock(watch_mutex_);
-  u32 virtual_address = HostToGuestVirtual(host_address);
+  u32 virtual_address = HostToGuestAddress(host_address);
   BaseHeap* heap = LookupHeap(virtual_address);
   if (!heap) {
     t_guest_fault = GuestFault{
@@ -726,11 +715,11 @@ void GuestAddressSpace::EnablePhysicalMemoryAccessCallbacks(u32 physical_address
                                          enable_invalidation_notifications, enable_data_providers);
 }
 
-u32 GuestAddressSpace::SystemHeapAlloc(u32 size, u32 alignment, u32 system_heap_flags) {
+u32 GuestAddressSpace::Alloc(u32 size, u32 alignment, u32 system_heap_flags) {
   bool is_physical = !!(system_heap_flags & kernel::kSystemHeapPhysical);
   auto heap = LookupHeapByType(is_physical, 4096);
   u32 address;
-  if (!heap->AllocSystemHeap(
+  if (!heap->AllocSystemRange(
           size, alignment,
           kernel::kMemoryAllocationReserve | kernel::kMemoryAllocationCommit |
               ((system_heap_flags & kernel::kSystemHeapTitle) ? kernel::kMemoryAllocationTitle : 0),
@@ -743,7 +732,6 @@ u32 GuestAddressSpace::SystemHeapAlloc(u32 size, u32 alignment, u32 system_heap_
 
 u32 GuestAddressSpace::AllocPhysical(u32 size, u32 page_size, u32 protect, u32 min_address,
                                      u32 max_address, u32 alignment) {
-  const u32 adjusted_size = rex::RoundUpNonZero(size, page_size);
   const u32 adjusted_alignment = rex::RoundUpNonZero(alignment, page_size);
   const u32 allocation_type = kernel::kMemoryAllocationReserve | kernel::kMemoryAllocationCommit |
                               kernel::kMemoryAllocationTitle;
@@ -757,14 +745,14 @@ u32 GuestAddressSpace::AllocPhysical(u32 size, u32 page_size, u32 protect, u32 m
   const u32 heap_max =
       heap_base + std::min(rex::SatSub(max_address, physical_offset), heap_size - 1);
   u32 base_address;
-  if (!heap->AllocRange(heap_min, heap_max, adjusted_size, adjusted_alignment, allocation_type,
-                        protect, true, &base_address)) {
+  if (!heap->AllocRange(heap_min, heap_max, size, adjusted_alignment, allocation_type, protect,
+                        true, &base_address)) {
     return 0;
   }
   return base_address;
 }
 
-void GuestAddressSpace::SystemHeapFree(u32 address, u32* out_region_size) {
+void GuestAddressSpace::Free(u32 address, u32* out_region_size) {
   if (!address) {
     return;
   }
@@ -1099,9 +1087,10 @@ void BaseHeap::Initialize(kernel::GuestAddressSpace* memory, u8* membase, HeapTy
   heap_base_ = heap_base;
   heap_size_ = heap_size;
   page_size_ = page_size;
-  REX_ASSERT(rex::is_pow2(page_size_));
+  REX_ASSERT(rex::IsPowerOfTwoOrZero(page_size_));
   page_size_shift_ = rex::log2_floor(page_size_);
   host_address_offset_ = host_address_offset;
+  page_access_ = membase == memory->GetVirtualMembase() ? memory->page_access_.get() : nullptr;
   page_table_.resize(heap_size / page_size);
   unreserved_page_count_ = static_cast<u32>(page_table_.size());
   switch (heap_base) {
@@ -1124,6 +1113,22 @@ void BaseHeap::Initialize(kernel::GuestAddressSpace* memory, u8* membase, HeapTy
       break;
     default:
       break;
+  }
+}
+
+void BaseHeap::StorePageEntry(u32 page_number, PageEntry entry) {
+  std::atomic_ref<u64>(page_table_[page_number].qword)
+      .store(entry.qword, std::memory_order_release);
+  if (page_access_ == nullptr) {
+    return;
+  }
+  const u32 pages = page_size_ >> 12;
+  const u32 first = (heap_base_ >> 12) + page_number * pages;
+  const u8 access = (entry.state & kernel::kMemoryAllocationCommit)
+                        ? static_cast<u8>(entry.current_protect)
+                        : u8{0};
+  for (u32 page = first; page < first + pages; ++page) {
+    page_access_[page].store(access, std::memory_order_release);
   }
 }
 
@@ -1170,6 +1175,9 @@ u32 BaseHeap::GetSystemRangeBase() const {
 bool BaseHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect, bool top_down,
                      u32* out_address) {
   *out_address = 0;
+  if (IsLargerThanHeap(size, page_size_, heap_size_)) {
+    return false;
+  }
   size = rex::RoundUpNonZero(size, page_size_);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
@@ -1179,9 +1187,12 @@ bool BaseHeap::Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect, 
                     out_address);
 }
 
-bool BaseHeap::AllocSystemHeap(u32 size, u32 alignment, u32 allocation_type, u32 protect,
-                               bool top_down, u32* out_address) {
+bool BaseHeap::AllocSystemRange(u32 size, u32 alignment, u32 allocation_type, u32 protect,
+                                bool top_down, u32* out_address) {
   *out_address = 0;
+  if (IsLargerThanHeap(size, page_size_, heap_size_)) {
+    return false;
+  }
   size = rex::RoundUpNonZero(size, page_size_);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
@@ -1226,7 +1237,12 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
              alignment, page_size_, base_address);
     alignment = page_size_;
   }
-  size = rex::RoundUpPow2(size, alignment);
+  if (rex::AlignUp(u64{size}, u64{alignment}) > heap_size_) {
+    DeferLog(rex::log::Level::kError, "BaseHeap::AllocFixed size {:08X} is larger than the heap",
+             size);
+    return false;
+  }
+  size = rex::AlignUp(size, alignment);
   u32 page_count = GetPageCount(size, page_size_, page_size_shift_);
   u32 start_page_number = (base_address - heap_base_) >> page_size_shift_;
   u32 end_page_number = start_page_number + page_count - 1;
@@ -1341,7 +1357,7 @@ bool BaseHeap::AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 a
     page_entry.allocation_protect = protect;
     page_entry.current_protect = protect;
     page_entry.state = kernel::kMemoryAllocationReserve | allocation_type;
-    StorePageEntry(page_table_[page_number], page_entry);
+    StorePageEntry(page_number, page_entry);
   }
 
   if (!SyncHostPageAccess(start_page_number, end_page_number)) {
@@ -1372,8 +1388,8 @@ bool BaseHeap::AllocRangeLocked(u32 low_address, u32 high_address, u32 size, u32
 
   alignment = rex::RoundUpNonZero(alignment, page_size_);
   u32 page_count = GetPageCount(size, page_size_, page_size_shift_);
-  low_address = std::max(heap_base_, rex::RoundUpPow2(low_address, alignment));
-  high_address = std::min(heap_base_ + (heap_size_ - 1), rex::RoundUpPow2(high_address, alignment));
+  low_address = std::max(heap_base_, rex::AlignUp(low_address, alignment));
+  high_address = std::min(heap_base_ + (heap_size_ - 1), rex::AlignUp(high_address, alignment));
   if (high_address < low_address) {
     DeferLog(rex::log::Level::kError, "BaseHeap::Alloc invalid requested range");
     return false;
@@ -1497,7 +1513,7 @@ bool BaseHeap::AllocRangeLocked(u32 low_address, u32 high_address, u32 size, u32
     page_entry.current_protect = protect;
     page_entry.state = kernel::kMemoryAllocationReserve | allocation_type;
     page_entry.title = title_pages != 0;
-    StorePageEntry(page_table_[page_number], page_entry);
+    StorePageEntry(page_number, page_entry);
   }
 
   if (!SyncHostPageAccess(start_page_number, end_page_number)) {
@@ -1534,7 +1550,7 @@ bool BaseHeap::DecommitLocked(u32 address, u32 size) {
       OnPageDecommitted(page_number);
     }
     page_entry.state &= ~kernel::kMemoryAllocationCommit;
-    StorePageEntry(page_table_[page_number], page_entry);
+    StorePageEntry(page_number, page_entry);
   }
   memory_->ReleaseBudgetPages(released * (page_size_ >> 12));
 
@@ -1593,7 +1609,7 @@ bool BaseHeap::ReleaseLocked(u32 base_address, u32* out_region_size) {
     if (page_entry.state & kernel::kMemoryAllocationCommit) {
       OnPageDecommitted(page_number);
     }
-    StorePageEntry(page_table_[page_number], PageEntry{});
+    StorePageEntry(page_number, PageEntry{});
     unreserved_page_count_++;
   }
   memory_->ReleaseBudgetPages(released * (page_size_ >> 12));
@@ -1663,7 +1679,7 @@ bool BaseHeap::ReleaseRangeLocked(u32 address, u32 size, u32* out_address, u32* 
     if (page_entry.state & kernel::kMemoryAllocationCommit) {
       OnPageDecommitted(page_number);
     }
-    StorePageEntry(page_table_[page_number], PageEntry{});
+    StorePageEntry(page_number, PageEntry{});
     unreserved_page_count_++;
   }
   memory_->ReleaseBudgetPages(released * (page_size_ >> 12));
@@ -1672,7 +1688,7 @@ bool BaseHeap::ReleaseRangeLocked(u32 address, u32 size, u32* out_address, u32* 
     for (u32 page_number = region_first; page_number < first_page; ++page_number) {
       PageEntry page_entry = page_table_[page_number];
       page_entry.region_page_count = first_page - region_first;
-      StorePageEntry(page_table_[page_number], page_entry);
+      StorePageEntry(page_number, page_entry);
     }
   }
   if (last_page < region_last) {
@@ -1681,7 +1697,7 @@ bool BaseHeap::ReleaseRangeLocked(u32 address, u32 size, u32* out_address, u32* 
       PageEntry page_entry = page_table_[page_number];
       page_entry.base_address = new_first;
       page_entry.region_page_count = region_last - last_page;
-      StorePageEntry(page_table_[page_number], page_entry);
+      StorePageEntry(page_number, page_entry);
     }
   }
 
@@ -1815,7 +1831,7 @@ bool BaseHeap::ProtectLocked(u32 address, u32 size, u32 protect, u32* old_protec
   for (u32 page_number = start_page_number; page_number <= end_page_number; ++page_number) {
     PageEntry page_entry = page_table_[page_number];
     page_entry.current_protect = protect;
-    StorePageEntry(page_table_[page_number], page_entry);
+    StorePageEntry(page_number, page_entry);
   }
 
   if (!SyncHostPageAccess(start_page_number, end_page_number)) {
@@ -1825,7 +1841,7 @@ bool BaseHeap::ProtectLocked(u32 address, u32 size, u32 protect, u32* old_protec
   return true;
 }
 
-bool BaseHeap::QueryRegionInfo(u32 base_address, HeapAllocation* out_info) {
+bool BaseHeap::QueryRegionInfo(u32 base_address, HeapRegionInfo* out_info) {
   u32 start_page_number = (base_address - heap_base_) >> page_size_shift_;
   if (start_page_number >= page_table_.size()) {
     DeferLog(rex::log::Level::kError, "BaseHeap::QueryRegionInfo base page out of range");
@@ -1884,23 +1900,8 @@ bool BaseHeap::QuerySize(u32 address, u32* out_size) {
   return true;
 }
 
-bool BaseHeap::QueryProtect(u32 address, u32* out_protect) {
-  u32 state;
-  return QueryProtect(address, out_protect, &state);
-}
-
-bool BaseHeap::QueryProtect(u32 address, u32* out_protect, u32* out_state) {
-  u32 page_number = (address - heap_base_) >> page_size_shift_;
-  if (page_number >= page_table_.size()) {
-    DeferLog(rex::log::Level::kError, "BaseHeap::QueryProtect base page out of range");
-    *out_protect = 0;
-    *out_state = 0;
-    return false;
-  }
-  const PageEntry page_entry = LoadPageEntry(page_table_[page_number]);
-  *out_protect = page_entry.current_protect;
-  *out_state = page_entry.state;
-  return true;
+void BaseHeap::LogQueryProtectOutOfRange() const {
+  DeferLog(rex::log::Level::kError, "BaseHeap::QueryProtect base page out of range");
 }
 
 rex::memory::PageAccess BaseHeap::QueryRangeAccess(u32 low_address, u32 high_address) {
@@ -1915,7 +1916,9 @@ rex::memory::PageAccess BaseHeap::QueryRangeAccess(u32 low_address, u32 high_add
   {
     std::lock_guard<std::recursive_mutex> heap_lock(heap_mutex_);
     for (u32 i = low_page_number; i <= high_page_number; ++i) {
-      u32 page_protect = page_table_[i].current_protect;
+      const u32 page_protect = (page_table_[i].state & kernel::kMemoryAllocationCommit)
+                                   ? page_table_[i].current_protect
+                                   : 0;
       if (!(page_protect & kernel::kMemoryProtectRead)) {
         all_readable = false;
       }
@@ -1985,6 +1988,9 @@ bool PhysicalHeap::AllocPages(u32 size, u32 alignment, u32 allocation_type, u32 
   // Always top down. The parent heap is bottom up, so this avoids collisions.
   const bool top_down = true;
 
+  if (IsLargerThanHeap(size, page_size_, heap_size_)) {
+    return false;
+  }
   size = rex::RoundUpNonZero(size, page_size_);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
@@ -2038,6 +2044,9 @@ bool PhysicalHeap::AllocFixed(u32 base_address, u32 size, u32 alignment, u32 all
 bool PhysicalHeap::AllocFixedPages(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
                                    u32 protect, std::vector<std::pair<u32, u32>>* out_new_runs) {
   out_new_runs->clear();
+  if (IsLargerThanHeap(size, page_size_, heap_size_)) {
+    return false;
+  }
   size = rex::RoundUpNonZero(size, page_size_);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
@@ -2054,7 +2063,7 @@ bool PhysicalHeap::AllocFixedPages(u32 base_address, u32 size, u32 alignment, u3
   u32 parent_base_address = GetPhysicalAddress(base_address);
   std::lock_guard<std::recursive_mutex> parent_lock(parent_heap_->heap_mutex_);
   const u32 parent_size =
-      parent_base_address % alignment == 0 ? rex::RoundUpPow2(size, alignment) : size;
+      parent_base_address % alignment == 0 ? rex::AlignUp(size, alignment) : size;
   const u32 parent_first =
       (parent_base_address - parent_heap_->heap_base_) >> parent_heap_->page_size_shift_;
   const u32 parent_count = parent_size >> parent_heap_->page_size_shift_;
@@ -2144,6 +2153,9 @@ bool PhysicalHeap::AllocRangePages(u32 low_address, u32 high_address, u32 size, 
                                    u32* out_address) {
   *out_address = 0;
 
+  if (IsLargerThanHeap(size, page_size_, heap_size_)) {
+    return false;
+  }
   size = rex::RoundUpNonZero(size, page_size_);
   alignment = rex::RoundUpNonZero(alignment, page_size_);
 
@@ -2191,8 +2203,8 @@ void PhysicalHeap::InvalidateCommittedPages(u32 address, u32 size, u32 allocatio
                          true, true);
 }
 
-bool PhysicalHeap::AllocSystemHeap(u32 size, u32 alignment, u32 allocation_type, u32 protect,
-                                   bool top_down, u32* out_address) {
+bool PhysicalHeap::AllocSystemRange(u32 size, u32 alignment, u32 allocation_type, u32 protect,
+                                    bool top_down, u32* out_address) {
   return Alloc(size, alignment, allocation_type, protect, top_down, out_address);
 }
 
@@ -2221,7 +2233,7 @@ bool PhysicalHeap::Release(u32 base_address, u32* out_region_size) {
   // Invalidate here because Alloc cannot see callbacks enabled in other heaps mapping the memory.
   // The callbacks run outside the heap locks, before either heap changes.
   const u32 parent_base_address = GetPhysicalAddress(base_address);
-  HeapAllocation parent_info{};
+  HeapRegionInfo parent_info{};
   u32 region_size;
   if (parent_heap_->QueryRegionInfo(parent_base_address, &parent_info) && parent_info.state &&
       parent_info.allocation_base == (parent_base_address & ~(parent_heap_->GetPageSize() - 1)) &&

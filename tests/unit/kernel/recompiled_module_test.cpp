@@ -225,7 +225,7 @@ REX_TEST_CASE("modules: a second recompiled module at a held base is refused and
     REQUIRE(first);
     CHECK_FALSE(modules.LoadUserModule(kPathB));
 
-    rex::kernel::HeapAllocation info{};
+    rex::kernel::HeapRegionInfo info{};
     REQUIRE(StateOf(runtime)
                 .GetAddressSpace()
                 ->LookupHeap(kImageBase)
@@ -316,7 +316,7 @@ REX_TEST_CASE("modules: the PE header stays in host memory until the sections ar
       const u8* image = StateOf(runtime).GetAddressSpace()->TranslateVirtual(kImageBase);
       CHECK(std::all_of(image, image + kImageSize, [](u8 byte) { return byte == 0; }));
 
-      REQUIRE(xex->LoadContinue());
+      REQUIRE(xex->CompleteLoad());
       CHECK(xex->GetPendingImage().empty());
       CHECK(std::all_of(image, image + kHeaderSize, [](u8 byte) { return byte == 0; }));
       CHECK(std::all_of(image + kMarkerOffset, image + kMarkerOffset + kMarkerSize,

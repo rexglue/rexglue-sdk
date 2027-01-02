@@ -40,6 +40,7 @@ using namespace rex::kernel;
 namespace {
 log::OncePerKey<16> bodyless_once;
 log::OncePerKey<1> unregistered_once;
+constexpr u32 kDuplicateCloseSource = 1;
 }  // namespace
 
 /**
@@ -63,7 +64,7 @@ u32 ObOpenObjectByName_entry(MappedVoid obj_attributes_ptr,
   auto name = kernel::TranslateAnsiStringAddress(kernel::GetCurrentState().GetAddressSpace(),
                                                  obj_attributes->name_ptr);
 
-  auto opened = kernel::GetCurrent().GetObjectTable().OpenByName(name);
+  auto opened = kernel::GetCurrentRuntime().GetObjectTable().OpenByName(name);
   if (opened) {
     *handle_ptr = *opened;
   }
@@ -72,7 +73,7 @@ u32 ObOpenObjectByName_entry(MappedVoid obj_attributes_ptr,
 }
 
 u32 ObOpenObjectByPointer_entry(MappedVoid object_ptr, MappedU32 out_handle_ptr) {
-  auto& table = kernel::GetCurrent().GetObjectTable();
+  auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   auto object = table.ResolveObject(object_ptr.GetGuestAddress(), -1);
   if (!object) {
     return X_STATUS_UNSUCCESSFUL;
@@ -87,12 +88,12 @@ u32 ObOpenObjectByPointer_entry(MappedVoid object_ptr, MappedU32 out_handle_ptr)
 }
 
 u32 ObLookupThreadByThreadId_entry(u32 thread_id, MappedU32 out_object_ptr) {
-  auto thread = kernel::GetCurrent().GetThreadRegistry().Find(thread_id);
+  auto thread = kernel::GetCurrentRuntime().GetThreadRegistry().Find(thread_id);
   if (!thread) {
     return X_STATUS_NOT_FOUND;
   }
 
-  auto& table = kernel::GetCurrent().GetObjectTable();
+  auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   auto object = table.GetByAddress(thread->GetGuestObject());
   if (!object) {
     return X_STATUS_NOT_FOUND;
@@ -110,14 +111,14 @@ u32 ObReferenceObjectByHandle_entry(u32 handle, u32 object_type_ptr, MappedU32 o
       "handle={:#x} type={:#x}",
       static_cast<u32>(handle), static_cast<u32>(object_type_ptr));
 
-  auto object = kernel::GetCurrent().GetObjectTable().Get(handle);
+  auto object = kernel::GetCurrentRuntime().GetObjectTable().Get(handle);
   if (!object) {
     return X_STATUS_INVALID_HANDLE;
   }
 
   u32 native_ptr = object.GetGuestAddress();
   if (object.GetType() == ObjectType::kThread) {
-    auto thread = kernel::GetCurrent().GetThreadRegistry().Find(
+    auto thread = kernel::GetCurrentRuntime().GetThreadRegistry().Find(
         std::get<ThreadRef>(object.GetData()).thread_id);
     native_ptr = thread ? thread->GetGuestObject() : 0;
   }
@@ -130,7 +131,8 @@ u32 ObReferenceObjectByHandle_entry(u32 handle, u32 object_type_ptr, MappedU32 o
   }
 
   if (native_ptr) {
-    if (auto referenced = kernel::GetCurrent().GetObjectTable().Reference(object); !referenced) {
+    if (auto referenced = kernel::GetCurrentRuntime().GetObjectTable().Reference(object);
+        !referenced) {
       return ToXStatus(referenced);
     }
   } else {
@@ -151,7 +153,7 @@ u32 ObReferenceObjectByHandle_entry(u32 handle, u32 object_type_ptr, MappedU32 o
 u32 ObReferenceObjectByName_entry(MappedString name, [[maybe_unused]] u32 attributes,
                                   u32 object_type_ptr, [[maybe_unused]] MappedVoid parse_context,
                                   MappedU32 out_object_ptr) {
-  auto& table = kernel::GetCurrent().GetObjectTable();
+  auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   auto opened = table.OpenByName(name.GetValue());
   if (!opened) {
     return ToXStatus(opened);
@@ -168,7 +170,7 @@ u32 ObReferenceObjectByName_entry(MappedString name, [[maybe_unused]] u32 attrib
  *        changes nothing.
  */
 void ObReferenceObject_entry(u32 object_ptr) {
-  auto& table = kernel::GetCurrent().GetObjectTable();
+  auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   auto object = table.GetByAddress(object_ptr);
   if (!object) {
     REXKRNL_WARN_ONCE(unregistered_once, 0, "ObReferenceObject: {:#x} is not a registered object",
@@ -186,7 +188,7 @@ u32 ObDereferenceObject_entry(u32 native_ptr) {
       "ObDereferenceObject "
       "ptr={:#x}",
       static_cast<u32>(native_ptr));
-  auto& table = kernel::GetCurrent().GetObjectTable();
+  auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   auto object = table.GetByAddress(native_ptr);
   if (!object) {
     REXKRNL_WARN("ObDereferenceObject: {:#x} is not a registered object", native_ptr);
@@ -211,7 +213,7 @@ u32 ObCreateSymbolicLink_entry(GuestPtrT<X_ANSI_STRING> path_ptr,
     path = path.substr(4);
   }
 
-  if (auto linked = kernel::GetCurrentState().GetFileSystem()->Link(path, target);
+  if (auto linked = kernel::GetCurrentState().GetFileSystem()->AddSymbolicLink(path, target);
       !linked && filesystem::CodeOf(linked.error()) != filesystem::FileSystemError::kExists) {
     return X_STATUS_UNSUCCESSFUL;
   }
@@ -225,7 +227,7 @@ u32 ObDeleteSymbolicLink_entry(GuestPtrT<X_ANSI_STRING> path_ptr) {
   if (rex::string::utf8_starts_with(path, u8"\\??\\")) {
     path = path.substr(4);
   }
-  if (!kernel::GetCurrentState().GetFileSystem()->Unlink(path)) {
+  if (!kernel::GetCurrentState().GetFileSystem()->RemoveSymbolicLink(path)) {
     return X_STATUS_UNSUCCESSFUL;
   }
 
@@ -236,26 +238,30 @@ u32 ObDeleteSymbolicLink_entry(GuestPtrT<X_ANSI_STRING> path_ptr) {
  * Duplicates a handle. The handle -2 is the current thread pseudo handle.
  *
  * @param handle The source handle.
- * @param new_handle_ptr Receives the new handle.
- * @param options 1 closes the source handle.
+ * @param new_handle_ptr Receives the new handle, null to make none.
+ * @param options Bit 0 closes the source handle.
  * @return The status.
  */
 u32 NtDuplicateObject_entry(u32 handle, MappedU32 new_handle_ptr, u32 options) {
-  auto& table = kernel::GetCurrent().GetObjectTable();
-  auto duplicated = table.Duplicate(handle);
+  auto& table = kernel::GetCurrentRuntime().GetObjectTable();
+  X_STATUS status = X_STATUS_SUCCESS;
 
   if (new_handle_ptr) {
+    auto duplicated = table.Duplicate(handle);
     *new_handle_ptr = duplicated.value_or(kXInvalidHandleValue);
+    status = ToXStatus(duplicated);
+  } else if (!table.Get(handle)) {
+    status = X_STATUS_INVALID_HANDLE;
   }
 
-  if (options == 1) {
+  if (options & kDuplicateCloseSource) {
     if (auto removed = table.Close(handle); !removed) {
       REXKRNL_WARN("NtDuplicateObject: source handle {:08X} not closed, {}", handle,
                    removed.error().message);
     }
   }
 
-  return ToXStatus(duplicated);
+  return status;
 }
 
 u32 NtClose_entry(u32 handle) {
@@ -263,7 +269,7 @@ u32 NtClose_entry(u32 handle) {
       "NtClose "
       "handle={:#x}",
       static_cast<u32>(handle));
-  auto result = ToXStatus(kernel::GetCurrent().GetObjectTable().Close(handle));
+  auto result = ToXStatus(kernel::GetCurrentRuntime().GetObjectTable().Close(handle));
   REXKRNL_TRACE(
       "NtClose -> "
       "{:#x}",
@@ -274,7 +280,7 @@ u32 NtClose_entry(u32 handle) {
 u32 NtQueryEvent_entry(u32 handle, MappedU32 out_event_info_ptr) {
   X_STATUS result = X_STATUS_SUCCESS;
 
-  auto ev = kernel::GetCurrent().GetObjectTable().Get<EventObject>(handle);
+  auto ev = kernel::GetCurrentRuntime().GetObjectTable().Get<EventObject>(handle);
   if (ev) {
     u32 type_tmp, state_tmp;
     ev->Query(&type_tmp, &state_tmp);

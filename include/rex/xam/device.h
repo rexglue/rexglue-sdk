@@ -47,13 +47,13 @@ enum class DeviceType : u8 {
   kODD = 4,
 };
 
-enum class DummyDeviceID : u8 {
+enum class PlaceholderDeviceID : u8 {
   kHDD = 1,
   kODD = 2,
 };
 
 struct PlaceholderDevice {
-  DummyDeviceID device_id;
+  PlaceholderDeviceID device_id;
   DeviceType device_type;
   u64 total_bytes;
   u64 free_bytes;
@@ -63,7 +63,7 @@ struct PlaceholderDevice {
 /**
  * Looks up a placeholder device.
  *
- * @param device_id The DummyDeviceID value.
+ * @param device_id The PlaceholderDeviceID value.
  * @return The device, null when no placeholder has the ID.
  */
 REX_XAM_API const PlaceholderDevice* GetPlaceholderDevice(u32 device_id);

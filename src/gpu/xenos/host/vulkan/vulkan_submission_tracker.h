@@ -86,7 +86,7 @@ class VulkanSubmissionTracker : public rex::NonCopyable {
   }
 
   ~VulkanSubmissionTracker() {
-    log::NoThrow(log::gpu, [this] { Shutdown(); });
+    log::RunAndLogExceptions(log::gpu, [this] { Shutdown(); });
   }
 
   void Shutdown();

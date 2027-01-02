@@ -62,7 +62,7 @@ DXBCShaderTranslator::~DXBCShaderTranslator() = default;
 std::vector<u8> DXBCShaderTranslator::CreateDepthOnlyPixelShader() {
   is_depth_only_pixel_shader_ = true;
   Shader shader(xenos::ShaderType::kPixel, 0, nullptr, 0);
-  shader.AnalyzeUcode(instruction_disassembly_buffer_, settings_.dump_shaders.Get());
+  shader.AnalyzeUcode(instruction_disassembly_buffer_, settings_.shader_dump_path.Get());
   Shader::Translation& translation = *shader.GetOrCreateTranslation(0);
   TranslateAnalyzedShader(translation);
   is_depth_only_pixel_shader_ = false;
@@ -132,6 +132,7 @@ void DXBCShaderTranslator::Reset() {
 
   texture_bindings_.clear();
   forced_filtering_texture_mask_ = 0;
+  base_map_fetch_texture_mask_ = 0;
   texture_bindings_for_bindful_srv_indices_.clear();
 
   uav_count_ = 0;
@@ -1118,7 +1119,9 @@ void DXBCShaderTranslator::PostTranslation() {
     dxbc_shader->translated_texture_bindings_.clear();
     dxbc_shader->translated_texture_bindings_.reserve(texture_bindings_.size());
     dxbc_shader->used_texture_mask_ = 0;
+    dxbc_shader->stacked_fetch_texture_mask_ = 0;
     dxbc_shader->forced_filtering_texture_mask_ = forced_filtering_texture_mask_;
+    dxbc_shader->base_map_fetch_texture_mask_ = base_map_fetch_texture_mask_;
     for (const TextureBinding& translator_binding : texture_bindings_) {
       DXBCShader::TextureBinding& shader_binding =
           dxbc_shader->translated_texture_bindings_.emplace_back();
@@ -1128,6 +1131,9 @@ void DXBCShaderTranslator::PostTranslation() {
       shader_binding.dimension = translator_binding.dimension;
       shader_binding.is_signed = translator_binding.is_signed;
       dxbc_shader->used_texture_mask_ |= 1u << translator_binding.fetch_constant;
+      if (translator_binding.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+        dxbc_shader->stacked_fetch_texture_mask_ |= 1u << translator_binding.fetch_constant;
+      }
     }
     dxbc_shader->sampler_bindings_.clear();
     dxbc_shader->sampler_bindings_.reserve(sampler_bindings_.size());
@@ -1171,17 +1177,17 @@ void DXBCShaderTranslator::EmitInstructionDisassembly() {
 }
 
 dxbc::Src DXBCShaderTranslator::LoadOperand(const InstructionOperand& operand,
-                                            u32 needed_components, bool& temp_pushed_out) {
+                                            u32 required_components, bool& temp_pushed_out) {
   temp_pushed_out = false;
 
-  u32 first_needed_component;
-  if (!rex::bit_scan_forward(needed_components, &first_needed_component)) {
+  u32 first_required_component;
+  if (!rex::bit_scan_forward(required_components, &first_required_component)) {
     return dxbc::Src::LF(0.0f);
   }
 
   u32 used_swizzle_components = 0;
   for (u32 i = 0; i < static_cast<u32>(operand.component_count); ++i) {
-    if (!(needed_components & (1 << i))) {
+    if (!(required_components & (1 << i))) {
       continue;
     }
     SwizzleSource component = operand.GetComponent(i);
@@ -1258,7 +1264,7 @@ dxbc::Src DXBCShaderTranslator::LoadOperand(const InstructionOperand& operand,
   u32 swizzle = 0;
   for (u32 i = 0; i < 4; ++i) {
     SwizzleSource component =
-        operand.GetComponent((needed_components & (1 << i)) ? i : first_needed_component);
+        operand.GetComponent((required_components & (1 << i)) ? i : first_required_component);
     REX_ASSERT(component >= SwizzleSource::kX && component <= SwizzleSource::kW);
     swizzle |= (static_cast<u32>(component) - std::to_underlying(SwizzleSource::kX)) << (i * 2);
   }
@@ -1784,6 +1790,8 @@ const DXBCShaderTranslator::ShaderRDEFType DXBCShaderTranslator::kRDEFTypes[stat
      ShaderRDEFTypeIndex::kFloat4},
     {nullptr, dxbc::RDEFVariableClass::kVector, dxbc::RDEFVariableType::kFloat, 1, 4, 6,
      ShaderRDEFTypeIndex::kFloat4},
+    {nullptr, dxbc::RDEFVariableClass::kVector, dxbc::RDEFVariableType::kFloat, 1, 4, 32,
+     ShaderRDEFTypeIndex::kFloat4},
     {nullptr, dxbc::RDEFVariableClass::kVector, dxbc::RDEFVariableType::kFloat, 1, 4, 0,
      ShaderRDEFTypeIndex::kFloat4},
     {nullptr, dxbc::RDEFVariableClass::kVector, dxbc::RDEFVariableType::kUInt, 1, 4, 2,
@@ -1848,6 +1856,9 @@ const DXBCShaderTranslator::SystemConstantRDEF
         {"xe_edram_blend_constant", ShaderRDEFTypeIndex::kFloat4, sizeof(f32) * 4},
 
         {"xe_texture_conversion_bits", ShaderRDEFTypeIndex::kUint4Array8, sizeof(u32) * 32},
+
+        {"xe_texture_layer_border_colors", ShaderRDEFTypeIndex::kFloat4Array32,
+         sizeof(f32) * 4 * 32},
 };
 
 void DXBCShaderTranslator::WriteResourceDefinition() {
@@ -2026,7 +2037,7 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
         shader_object_.data() + constant_position_dwords_descriptor_indices);
     constant_descriptor_indices.name_ptr = constant_name_ptr_descriptor_indices;
     constant_descriptor_indices.size_bytes =
-        sizeof(u32) * rex::RoundUpPow2(GetBindlessResourceCount(), static_cast<u32>(4));
+        sizeof(u32) * rex::AlignUp(GetBindlessResourceCount(), static_cast<u32>(4));
     constant_descriptor_indices.flags = dxbc::kRdefVariableFlagUsed;
     constant_descriptor_indices.type_ptr =
         types_ptr + sizeof(dxbc::RDEFType) *
@@ -2072,7 +2083,7 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
         cbuffer.variables_ptr =
             (constant_position_dwords_system - blob_position_dwords) * sizeof(u32);
         cbuffer.size_vector_aligned_bytes =
-            static_cast<u32>(rex::RoundUpPow2(sizeof(SystemConstants), sizeof(u32) * 4));
+            static_cast<u32>(rex::AlignUp(sizeof(SystemConstants), sizeof(u32) * 4));
       } else if (i == cbuffer_index_float_constants_) {
         REX_ASSERT(constant_register_map.float_count != 0);
         cbuffer.name_ptr = cbuffer_name_ptr_float;
@@ -2099,7 +2110,7 @@ void DXBCShaderTranslator::WriteResourceDefinition() {
         cbuffer.variables_ptr =
             (constant_position_dwords_descriptor_indices - blob_position_dwords) * sizeof(u32);
         cbuffer.size_vector_aligned_bytes =
-            sizeof(u32) * rex::RoundUpPow2(GetBindlessResourceCount(), static_cast<u32>(4));
+            sizeof(u32) * rex::AlignUp(GetBindlessResourceCount(), static_cast<u32>(4));
       } else {
         REX_UNHANDLED_CASE(i);
       }

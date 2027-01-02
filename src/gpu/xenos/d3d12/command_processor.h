@@ -205,7 +205,7 @@ class D3D12CommandProcessor : public CommandProcessor {
   void ReleaseScratchGPUBuffer(ID3D12Resource* buffer, D3D12_RESOURCE_STATES new_state);
 
   /**
-   * Returns a pipeline by its handle, waiting for deferred creation, or null when creation failed.
+   * Returns a pipeline by its handle, or null while it is being created and when creation failed.
    */
   ID3D12PipelineState* GetD3D12PipelineByHandle(void* handle) const {
     return pipeline_cache_->GetD3D12PipelineByHandle(handle);
@@ -229,8 +229,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   bool SetupContext() override;
   void ShutdownContext() override;
 
-  void WriteRegister(u32 index, u32 value) override;
-  void WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) override;
   bool ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader, u32 packet,
                                           u32 count) override;
 
@@ -347,11 +345,6 @@ class D3D12CommandProcessor : public CommandProcessor {
    * @param is_swap True to close the frame whether or not the submission closes.
    */
   bool EndSubmission(bool is_swap);
-  /**
-   * Reports whether ending the submission now costs no more delay than it saves, as unfinished
-   * pipeline creation requests must complete before submitting.
-   */
-  bool CanEndSubmissionImmediately() const;
   bool AwaitAllQueueOperationsCompletion() {
     CheckSubmissionFence(submission_current_);
     return submission_completed_ + 1 >= submission_current_;
@@ -393,7 +386,7 @@ class D3D12CommandProcessor : public CommandProcessor {
   void UpdateSystemConstantValues(bool shared_memory_is_uav, bool primitive_polygonal,
                                   u32 line_loop_closing_index, xenos::Endian index_endian,
                                   const draw_state::HostViewport& host_viewport,
-                                  u32 used_texture_mask,
+                                  u32 used_texture_mask, u32 stacked_fetch_texture_mask,
                                   xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
                                   u32 normalized_color_mask);
   bool UpdateBindings(const D3D12Shader* vertex_shader, const D3D12Shader* pixel_shader,
@@ -451,7 +444,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   u64 queue_operations_since_submission_fence_last_ = 0;
   bool queue_operations_done_since_submission_signal_ = false;
 
-  bool frame_open_ = false;
   /** Title frame index, updated at the start of a frame. */
   u64 frame_current_ = 1;
   u64 frame_completed_ = 0;
@@ -524,7 +516,7 @@ class D3D12CommandProcessor : public CommandProcessor {
    */
   std::deque<std::pair<ID3D12DescriptorHeap*, u64>> sampler_bindless_heaps_overflowed_;
   /** Maps D3D12TextureCache::SamplerParameters::value to indices in the current bindless heap. */
-  std::unordered_map<u32, u32> texture_cache_bindless_sampler_map_;
+  std::unordered_map<u64, u32> texture_cache_bindless_sampler_map_;
 
   std::mutex root_signatures_bindful_mutex_;
   std::unordered_map<u32, ID3D12RootSignature*> root_signatures_bindful_;
@@ -659,11 +651,11 @@ class D3D12CommandProcessor : public CommandProcessor {
   /** Set through the command list only with the dynamic depth bias. */
   f32 ff_depth_bias_ = 0.0f;
   f32 ff_depth_bias_slope_scaled_ = 0.0f;
-  bool ff_viewport_update_needed_;
-  bool ff_scissor_update_needed_;
-  bool ff_blend_factor_update_needed_;
-  bool ff_stencil_ref_update_needed_;
-  bool ff_depth_bias_update_needed_ = true;
+  bool ff_viewport_update_required_;
+  bool ff_scissor_update_required_;
+  bool ff_blend_factor_update_required_;
+  bool ff_stencil_ref_update_required_;
+  bool ff_depth_bias_update_required_ = true;
 
   /**
    * The bound pipeline is either a pipeline cache graphics pipeline, possibly with deferred
@@ -679,10 +671,10 @@ class D3D12CommandProcessor : public CommandProcessor {
   u32 current_graphics_root_up_to_date_;
 
   DXBCShaderTranslator::SystemConstants system_constants_;
-
-  /** Float constant usage masks of the last draw call. */
-  u64 current_float_constant_map_vertex_[4];
-  u64 current_float_constant_map_pixel_[4];
+  // Whether the draw reads texture_layer_border_colors, and whether the uploaded system constants
+  // have it.
+  bool system_constants_layer_borders_used_ = false;
+  bool system_constants_layer_borders_uploaded_ = false;
 
   struct ConstantBufferBinding {
     D3D12_GPU_VIRTUAL_ADDRESS address;
@@ -740,10 +732,6 @@ class D3D12CommandProcessor : public CommandProcessor {
   D3D12_GPU_DESCRIPTOR_HANDLE gpu_handle_samplers_pixel_;
 
   D3D_PRIMITIVE_TOPOLOGY primitive_topology_;
-
-  std::vector<draw_state::MemExportRange> memexport_ranges_;
-  /** The vertex fetch and memexport ranges of a draw, requested in one call. */
-  std::vector<std::pair<u32, u32>> draw_request_ranges_;
 };
 
 }  // namespace rex::gpu::d3d12

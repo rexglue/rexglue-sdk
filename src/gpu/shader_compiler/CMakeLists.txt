@@ -1,6 +1,6 @@
 # The GLSL compiler of the SDK build. cmake/rexglue_shaders.cmake configures this project for the
 # build machine, so it is no part of the SDK project.
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.30)
 project(shader_compiler LANGUAGES C CXX)
 
 add_executable(shader_compiler main.cpp)

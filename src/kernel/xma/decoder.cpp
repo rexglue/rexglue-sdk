@@ -72,8 +72,8 @@ X_STATUS XMADecoder::Setup() {
   rex::ppc::AttachMMIO(rex::ppc::MMIOBlock::kAPU,
                        {this, MMIOReadRegisterThunk, MMIOWriteRegisterThunk});
 
-  context_data_first_ptr_ = GetAddressSpace()->SystemHeapAlloc(
-      sizeof(XMA_CONTEXT_DATA) * kContextCount, 256, kernel::kSystemHeapPhysical);
+  context_data_first_ptr_ = GetAddressSpace()->Alloc(sizeof(XMA_CONTEXT_DATA) * kContextCount, 256,
+                                                     kernel::kSystemHeapPhysical);
   context_data_last_ptr_ = context_data_first_ptr_ + (sizeof(XMA_CONTEXT_DATA) * kContextCount - 1);
   register_file_[XMARegister::kContextArrayAddress] =
       GetAddressSpace()->GetPhysicalAddress(context_data_first_ptr_);
@@ -91,7 +91,7 @@ X_STATUS XMADecoder::Setup() {
   work_event_ = rex::platform::Event::CreateAutoResetEvent(false);
   REX_ASSERT(work_event_ != nullptr);
   worker_exited_ = rex::platform::Event::CreateManualResetEvent(false);
-  worker_ = rex::platform::Spawn("XMA Decoder", [this](const std::stop_token& stop) {
+  worker_ = rex::platform::StartHostThread("XMA Decoder", [this](const std::stop_token& stop) {
     WorkerThreadMain(stop);
     worker_exited_->Set();
   });
@@ -143,7 +143,7 @@ void XMADecoder::Shutdown() {
   worker_.join();
 
   if (context_data_first_ptr_) {
-    GetAddressSpace()->SystemHeapFree(context_data_first_ptr_);
+    GetAddressSpace()->Free(context_data_first_ptr_);
   }
 
   context_data_first_ptr_ = 0;
@@ -185,6 +185,16 @@ void XMADecoder::ReleaseContext(u32 context_ptr) {
   context_bitmap_.ReleaseEntry(context_id);
 }
 
+bool XMADecoder::InitializeContext(u32 context_ptr, const XMA_CONTEXT_DATA& data) {
+  auto context_id = GetContextID(context_ptr);
+  if (context_id < 0) {
+    return false;
+  }
+
+  contexts_[context_id].Initialize(data);
+  return true;
+}
+
 bool XMADecoder::BlockOnContext(u32 context_ptr, bool poll) {
   auto context_id = GetContextID(context_ptr);
   if (context_id < 0) {
@@ -193,6 +203,17 @@ bool XMADecoder::BlockOnContext(u32 context_ptr, bool poll) {
 
   XMAContext& context = contexts_[context_id];
   return context.WaitIdle(poll);
+}
+
+bool XMADecoder::DisableContextWithoutWait(u32 context_ptr) {
+  auto context_id = GetContextID(context_ptr);
+  if (context_id < 0) {
+    return true;
+  }
+
+  XMAContext& context = contexts_[context_id];
+  context.SetEnabled(false);
+  return context.WaitIdle(true);
 }
 
 bool XMADecoder::SignalContext(u32 base_register, u32 context_physical_address) {
@@ -281,14 +302,7 @@ void XMADecoder::WriteRegister(u32 addr, u32 value) {
       }
     }
   } else if (r >= XMARegister::Context0Clear && r <= XMARegister::Context9Clear) {
-    u32 base_context_id = (r - XMARegister::Context0Clear) * 32;
-    for (int i = 0; value && i < 32; ++i, value >>= 1) {
-      if (value & 1) {
-        u32 context_id = base_context_id + i;
-        XMAContext& context = contexts_[context_id];
-        context.Clear();
-      }
-    }
+    // A title clears an error here, and the context keeps its stream.
   } else {
     // Register 0x0601 receives 0x02000000 and 0x03000000 around a lock operation.
     const auto register_info = register_file_.GetRegisterInfo(r);

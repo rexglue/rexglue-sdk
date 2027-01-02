@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 
+#include <atomic>
 #include <chrono>
 
 #include <rex/platform.h>
@@ -42,6 +43,23 @@ REX_TEST_CASE("Sleep never returns before a multi millisecond duration", "[base]
   for (int i = 0; i < 10; ++i) {
     CHECK(TimedSleep(std::chrono::microseconds(3500)) >= std::chrono::microseconds(3500));
   }
+}
+
+REX_TEST_CASE("SleepUntil never returns before its time", "[base][sleep]") {
+  for (int i = 0; i < 10; ++i) {
+    const auto time = std::chrono::steady_clock::now() + std::chrono::microseconds(3500);
+    rex::platform::SleepUntil(time);
+    CHECK(std::chrono::steady_clock::now() >= time);
+  }
+}
+
+REX_TEST_CASE("AlertableSleep takes a pending callback on a sub millisecond sleep",
+              "[base][sleep]") {
+  std::atomic<bool> ran{false};
+  rex::platform::Thread::GetCallingThread()->QueueUserCallback([&ran] { ran.store(true); });
+  CHECK(rex::platform::AlertableSleep(std::chrono::microseconds(100)) ==
+        rex::platform::SleepResult::kAlerted);
+  CHECK(ran.load());
 }
 
 #if REX_PLATFORM_WIN32

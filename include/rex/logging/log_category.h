@@ -56,7 +56,7 @@ inline constexpr size_t kMessageLevelCount = 7;
 [[nodiscard]] REX_API Result<Level> ParseLevel(std::string_view text);
 
 /** Returns the lowercase name of a level. ParseLevel accepts the name. */
-REX_API std::string_view LevelName(Level level);
+REX_API std::string_view GetLevelName(Level level);
 
 }  // namespace rex::log
 
@@ -70,16 +70,14 @@ inline constexpr size_t kMaxCategories = 256;
 
 namespace detail {
 
-/** Effective level of one category slot. */
-struct SlotLevel {
-  std::atomic<Level> level{Level::kInfo};
-};
-
-/** The effective level of every slot, written by the logger when a level changes. */
-REX_API extern SlotLevel g_slot_levels[kMaxCategories];
-
-/** Resolves the slot of a category that has not written yet and returns its effective level. */
-REX_API Level ResolveCategoryLevel(const LogCategory& category);
+/**
+ * Finds the level of a category that has not resolved it yet, and keeps it in the category.
+ *
+ * @param category The category. A name no module added is added as unregistered.
+ * @return The effective level, which the logger writes on each change and which lives as long as
+ *         the process.
+ */
+REX_API const std::atomic<Level>& ResolveCategoryLevel(const LogCategory& category);
 
 }  // namespace detail
 
@@ -87,11 +85,8 @@ REX_API Level ResolveCategoryLevel(const LogCategory& category);
  * Log category declared with REXLOG_CATEGORY and added with Logger::AddCategories. Copies with the
  * same name share one level.
  */
-class REX_API LogCategory : public NonCopyable {
+class LogCategory : public NonCopyable {
  public:
-  /** Slot value of a copy that has not written yet. */
-  static constexpr u16 kUnresolved = 0xFFFF;
-
   /**
    * Builds the descriptor.
    *
@@ -111,11 +106,11 @@ class REX_API LogCategory : public NonCopyable {
    * @return True when the level is at or above the category's effective level.
    */
   bool IsEnabled(Level level) const {
-    const u16 slot = slot_.load(std::memory_order_acquire);
-    const Level effective = slot == kUnresolved
-                                ? detail::ResolveCategoryLevel(*this)
-                                : detail::g_slot_levels[slot].level.load(std::memory_order_relaxed);
-    return level != Level::kOff && level >= effective;
+    const std::atomic<Level>* effective = level_.load(std::memory_order_acquire);
+    if (effective == nullptr) {
+      effective = &detail::ResolveCategoryLevel(*this);
+    }
+    return level != Level::kOff && level >= effective->load(std::memory_order_relaxed);
   }
 
  private:
@@ -123,7 +118,7 @@ class REX_API LogCategory : public NonCopyable {
 
   std::string_view name_;
   std::string_view description_;
-  mutable std::atomic<u16> slot_ = kUnresolved;
+  mutable std::atomic<const std::atomic<Level>*> level_{nullptr};
 };
 
 struct CategoryState {
@@ -154,13 +149,34 @@ void WriteFormatted(const LogCategory& category, Level level, std::format_string
 }
 
 /**
- * Writes a stub call. The first call of each stub is a warning, later calls are Dev.
+ * Sets the flag of a stub.
+ *
+ * @param seen Per stub flag.
+ * @return Warn for the first call with the flag, Dev for later calls.
+ */
+inline Level NextStubLevel(std::atomic_flag& seen) noexcept {
+  if (seen.test(std::memory_order_relaxed)) {
+    return Level::kDev;
+  }
+  return seen.test_and_set(std::memory_order_relaxed) ? Level::kDev : Level::kWarn;
+}
+
+/**
+ * Writes a stub call. The first call of each stub is a warning, later calls are Dev. The text is
+ * formatted only when the level is enabled.
  *
  * @param seen Per stub flag, set by the first call.
  * @param detail Text after the name, may be empty.
  */
-REX_API void WriteStub(const LogCategory& category, std::atomic_flag& seen, std::string_view name,
-                       std::string_view detail);
+inline void WriteStub(const LogCategory& category, std::atomic_flag& seen, std::string_view name,
+                      std::string_view detail) {
+  const Level level = NextStubLevel(seen);
+  if (!category.IsEnabled(level)) {
+    return;
+  }
+  Write(category, level,
+        detail.empty() ? std::format("{} stub", name) : std::format("{} stub, {}", name, detail));
+}
 
 /**
  * Writes a stub call that returns a value. The first call of each stub is a warning, later calls
@@ -169,8 +185,14 @@ REX_API void WriteStub(const LogCategory& category, std::atomic_flag& seen, std:
  * @param seen Per stub flag, set by the first call.
  * @param value The value the stub returns.
  */
-REX_API void WriteStubValue(const LogCategory& category, std::atomic_flag& seen,
-                            std::string_view name, u32 value);
+inline void WriteStubValue(const LogCategory& category, std::atomic_flag& seen,
+                           std::string_view name, u32 value) {
+  const Level level = NextStubLevel(seen);
+  if (!category.IsEnabled(level)) {
+    return;
+  }
+  Write(category, level, std::format("{} stub, returning {:#x}", name, value));
+}
 
 /** Collects categories for Logger::AddCategories. */
 template <typename... Categories>
@@ -249,7 +271,7 @@ REX_API void Flush();
  * @param category Category of the log line for a throw.
  */
 template <typename Fn>
-void NoThrow(const LogCategory& category, Fn&& fn) noexcept {
+void RunAndLogExceptions(const LogCategory& category, Fn&& fn) noexcept {
   try {
     std::forward<Fn>(fn)();
   } catch (const std::exception& error) {

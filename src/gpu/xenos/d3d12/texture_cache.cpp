@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cfloat>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -19,7 +18,7 @@
 
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
-#include "gpu/xenos/texture_lacking_components.h"
+#include "xenos/texture_lacking_components.h"
 #include "gpu/xenos/d3d12/command_processor.h"
 #include "gpu/xenos/d3d12/shared_memory.h"
 #include "gpu/xenos/d3d12/texture_cache.h"
@@ -350,33 +349,10 @@ void D3D12TextureCache::BeginSubmission(u64 new_submission_index) {
   }
 }
 
-void D3D12TextureCache::BeginFrame() {
-  TextureCache::BeginFrame();
-
-  std::memset(unsupported_format_features_used_, 0, sizeof(unsupported_format_features_used_));
-}
-
-void D3D12TextureCache::EndFrame() {
-  bool unsupported_header_written = false;
-  for (u32 i = 0; i < 64; ++i) {
-    u32 unsupported_features = unsupported_format_features_used_[i];
-    if (unsupported_features == 0) {
-      continue;
-    }
-    if (!unsupported_header_written) {
-      REXGPU_ERROR("Unsupported texture formats used in the frame");
-      unsupported_header_written = true;
-    }
-    REXGPU_ERROR("* {}{}{}{}", xenos::FormatInfo::Get(static_cast<xenos::TextureFormat>(i))->name,
-                 unsupported_features & kUnsupportedResourceBit ? " resource" : "",
-                 unsupported_features & kUnsupportedUnormBit ? " unsigned" : "",
-                 unsupported_features & kUnsupportedSnormBit ? " signed" : "");
-    unsupported_format_features_used_[i] = 0;
-  }
-}
-
-void D3D12TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask) {
-  TextureCache::RequestTextures(used_texture_mask, forced_filtering_texture_mask);
+void D3D12TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask,
+                                        u32 base_map_fetch_texture_mask) {
+  TextureCache::RequestTextures(used_texture_mask, forced_filtering_texture_mask,
+                                base_map_fetch_texture_mask);
 
   // Loading 3D as 2D textures may bind compute pipelines, so they are created here.
   if (command_processor_.GetXenosSettings().texture_3d_to_2d.Get()) {
@@ -567,68 +543,10 @@ u32 D3D12TextureCache::GetActiveTextureBindlessSRVIndex(
 
 D3D12TextureCache::SamplerParameters D3D12TextureCache::GetSamplerParameters(
     const D3D12Shader::SamplerBinding& binding) const {
-  const auto& regs = GetRegisterFile();
-  xenos::TextureFetch fetch = regs.GetTextureFetch(binding.fetch_constant);
-
-  SamplerParameters parameters;
-
-  xenos::ClampMode fetch_clamp_x, fetch_clamp_y, fetch_clamp_z;
-  xenos::GetClampModesForDimension(fetch, fetch_clamp_x, fetch_clamp_y, fetch_clamp_z);
-  parameters.clamp_x = NormalizeClampMode(fetch_clamp_x);
-  parameters.clamp_y = NormalizeClampMode(fetch_clamp_y);
-  parameters.clamp_z = NormalizeClampMode(fetch_clamp_z);
-  if (xenos::ClampModeUsesBorder(parameters.clamp_x) ||
-      xenos::ClampModeUsesBorder(parameters.clamp_y) ||
-      xenos::ClampModeUsesBorder(parameters.clamp_z)) {
-    parameters.border_color = fetch.border_color;
-    parameters.force_bc_w_to_max = fetch.force_bc_w_to_max;
-  } else {
-    parameters.border_color = xenos::BorderColor::k_ABGR_Black;
-  }
-
-  u32 mip_min_level, mip_max_level;
-  xenos::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr, nullptr, nullptr, nullptr,
-                                          &mip_min_level, &mip_max_level);
-  parameters.mip_min_level = mip_min_level;
-  bool has_mips = mip_max_level > mip_min_level;
-
-  xenos::TextureFilter mag_filter = binding.mag_filter == xenos::TextureFilter::kUseFetchConst
-                                        ? fetch.mag_filter
-                                        : binding.mag_filter;
-  xenos::TextureFilter min_filter = binding.min_filter == xenos::TextureFilter::kUseFetchConst
-                                        ? fetch.min_filter
-                                        : binding.min_filter;
-  xenos::TextureFilter mip_filter = binding.mip_filter == xenos::TextureFilter::kUseFetchConst
-                                        ? fetch.mip_filter
-                                        : binding.mip_filter;
-  bool min_mag_linear = (mag_filter == xenos::TextureFilter::kLinear) &&
-                        (min_filter == xenos::TextureFilter::kLinear);
-  bool mip_filter_bilinear_or_trilinear =
-      mip_filter == xenos::TextureFilter::kPoint || mip_filter == xenos::TextureFilter::kLinear;
-  bool mip_base_map = mip_filter == xenos::TextureFilter::kBaseMap;
-
-  xenos::AnisoFilter aniso_filter = binding.aniso_filter == xenos::AnisoFilter::kUseFetchConst
-                                        ? fetch.aniso_filter
-                                        : binding.aniso_filter;
-  i32 anisotropic_override = command_processor_.GetGraphicsDriver().GetAnisotropicOverride();
-  if (anisotropic_override > -1 && anisotropic_override < 6 && has_mips && !mip_base_map &&
-      min_mag_linear && mip_filter_bilinear_or_trilinear) {
-    aniso_filter = static_cast<xenos::AnisoFilter>(anisotropic_override);
-  }
-  aniso_filter = std::min(aniso_filter, xenos::AnisoFilter::kMax161);
-  parameters.aniso_filter = aniso_filter;
-  if (aniso_filter != xenos::AnisoFilter::kDisabled) {
-    parameters.mag_linear = 1;
-    parameters.min_linear = 1;
-    parameters.mip_linear = 1;
-  } else {
-    parameters.mag_linear = mag_filter == xenos::TextureFilter::kLinear;
-    parameters.min_linear = min_filter == xenos::TextureFilter::kLinear;
-    parameters.mip_linear = mip_filter == xenos::TextureFilter::kLinear;
-  }
-  parameters.mip_base_map = mip_base_map;
-
-  return parameters;
+  return MakeSamplerParameters(binding, IsTextureBindingForcedFiltering(binding.fetch_constant),
+                               command_processor_.GetGraphicsDriver().GetAnisotropy(),
+                               SamplerHostLimits{},
+                               [](const xenos::TextureFetch&) { return true; });
 }
 
 void D3D12TextureCache::WriteSampler(SamplerParameters parameters,
@@ -666,19 +584,14 @@ void D3D12TextureCache::WriteSampler(SamplerParameters parameters,
   // LOD biasing is performed in shaders.
   desc.MipLODBias = 0.0f;
   desc.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
-  const std::array<f32, 4> border_color =
-      GetTextureBorderColor(parameters.border_color, parameters.force_bc_w_to_max != 0);
+  const std::array<f32, 4> border_color = GetTextureBorderColor(
+      parameters.border_color, parameters.force_bc_w_to_max != 0, parameters.border_values);
   std::memcpy(desc.BorderColor, border_color.data(), sizeof(desc.BorderColor));
   desc.MinLOD = static_cast<f32>(parameters.mip_min_level);
-  if (parameters.mip_base_map) {
-    desc.MaxLOD = desc.MinLOD;
-    if (parameters.aniso_filter == xenos::AnisoFilter::kDisabled) {
-      REX_ASSERT(!parameters.mip_linear);
-      desc.MaxLOD += 0.25f;
-    }
-  } else {
-    desc.MaxLOD = FLT_MAX;
-  }
+  const bool anisotropic = parameters.aniso_filter != xenos::AnisoFilter::kDisabled;
+  REX_ASSERT(!parameters.mip_base_map || anisotropic || !parameters.mip_linear);
+  // The lowest level stays above 0 for a base map without a base address.
+  desc.MaxLOD = std::max(desc.MinLOD, GetSamplerMaxLOD(parameters.mip_base_map, anisotropic));
   ID3D12Device* device = command_processor_.GetD3D12Provider().GetDevice();
   device->CreateSampler(&desc, handle);
 }
@@ -1255,16 +1168,16 @@ bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, 
     level_host_layer_layout.Footprint.Height =
         rex::RoundUpNonZero(level_host_layer_layout.Footprint.Height * texture_resolution_scale_y,
                             static_cast<UINT>(host_block_height));
-    level_host_layer_layout.Footprint.RowPitch = rex::RoundUpPow2(
-        rex::RoundUpNonZero(level_host_layer_layout.Footprint.Width / host_block_width,
-                            host_x_blocks_per_thread) *
-            load_shader_info.bytes_per_host_block,
-        static_cast<u32>(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
+    level_host_layer_layout.Footprint.RowPitch =
+        rex::AlignUp(rex::RoundUpNonZero(level_host_layer_layout.Footprint.Width / host_block_width,
+                                         host_x_blocks_per_thread) *
+                         load_shader_info.bytes_per_host_block,
+                     static_cast<u32>(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
     UINT64 level_host_layer_size =
-        rex::RoundUpPow2(static_cast<UINT64>(level_host_layer_layout.Footprint.RowPitch) *
-                             (level_host_layer_layout.Footprint.Height / host_block_height) *
-                             level_host_layer_layout.Footprint.Depth,
-                         static_cast<UINT64>(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT));
+        rex::AlignUp(static_cast<UINT64>(level_host_layer_layout.Footprint.RowPitch) *
+                         (level_host_layer_layout.Footprint.Height / host_block_height) *
+                         level_host_layer_layout.Footprint.Depth,
+                     static_cast<UINT64>(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT));
     (is_base ? host_layer_size_base : host_layer_sizes_mips[level]) = level_host_layer_size;
     copy_buffer_size += level_host_layer_size * array_size;
   }
@@ -1484,13 +1397,13 @@ bool D3D12TextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, 
       source_box.top = level_offset_blocks_y * block_height * texture_resolution_scale_y;
       source_box.front = level_offset_z;
       source_box.right =
-          source_box.left + rex::RoundUpPow2(std::max((width * texture_resolution_scale_x) >> level,
-                                                      static_cast<u32>(1)),
-                                             host_block_width);
+          source_box.left +
+          rex::AlignUp(std::max((width * texture_resolution_scale_x) >> level, static_cast<u32>(1)),
+                       host_block_width);
       source_box.bottom =
-          source_box.top + rex::RoundUpPow2(std::max((height * texture_resolution_scale_y) >> level,
-                                                     static_cast<u32>(1)),
-                                            host_block_height);
+          source_box.top + rex::AlignUp(std::max((height * texture_resolution_scale_y) >> level,
+                                                 static_cast<u32>(1)),
+                                        host_block_height);
       source_box.back = source_box.front + std::max(depth >> level, static_cast<u32>(1));
       source_box_ptr = &source_box;
     } else {
@@ -1733,17 +1646,18 @@ u32 D3D12TextureCache::FindOrCreateTextureDescriptor(D3D12Texture& texture,
       descriptor_index = srv_descriptor_cache_free_[--srv_descriptor_cache_free_count_];
     } else {
       // Allocated + 1 including the new descriptor, rounded up to the page size.
-      u32 cache_pages_needed = (srv_descriptor_cache_allocated_ + kSRVDescriptorCachePageSize) /
-                               kSRVDescriptorCachePageSize;
-      if (srv_descriptor_cache_.size() < cache_pages_needed) {
+      u32 cache_pages_required = (srv_descriptor_cache_allocated_ + kSRVDescriptorCachePageSize) /
+                                 kSRVDescriptorCachePageSize;
+      if (srv_descriptor_cache_.size() < cache_pages_required) {
         D3D12_DESCRIPTOR_HEAP_DESC cache_heap_desc;
         cache_heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         cache_heap_desc.NumDescriptors = kSRVDescriptorCachePageSize;
         cache_heap_desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
         cache_heap_desc.NodeMask = 0;
-        srv_descriptor_cache_.reserve(cache_pages_needed);
-        srv_descriptor_cache_free_.resize(size_t{cache_pages_needed} * kSRVDescriptorCachePageSize);
-        while (srv_descriptor_cache_.size() < cache_pages_needed) {
+        srv_descriptor_cache_.reserve(cache_pages_required);
+        srv_descriptor_cache_free_.resize(size_t{cache_pages_required} *
+                                          kSRVDescriptorCachePageSize);
+        while (srv_descriptor_cache_.size() < cache_pages_required) {
           Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> cache_heap;
           if (FAILED(device->CreateDescriptorHeap(&cache_heap_desc, IID_PPV_ARGS(&cache_heap)))) {
             REXGPU_FAIL(UINT32_MAX,
@@ -1781,16 +1695,6 @@ D3D12_CPU_DESCRIPTOR_HANDLE D3D12TextureCache::GetTextureDescriptorCPUHandle(
       srv_descriptor_cache_[descriptor_index / kSRVDescriptorCachePageSize].GetHeapStart();
   u32 heap_offset = descriptor_index % kSRVDescriptorCachePageSize;
   return provider.OffsetViewDescriptor(heap_start, heap_offset);
-}
-
-xenos::ClampMode D3D12TextureCache::NormalizeClampMode(xenos::ClampMode clamp_mode) const {
-  if (clamp_mode == xenos::ClampMode::kClampToHalfway ||
-      clamp_mode == xenos::ClampMode::kMirrorClampToHalfway ||
-      clamp_mode == xenos::ClampMode::kMirrorClampToBorder) {
-    // Shaders clamp and mirror the coordinates.
-    return xenos::ClampMode::kClampToBorder;
-  }
-  return clamp_mode;
 }
 
 }  // namespace rex::gpu::d3d12

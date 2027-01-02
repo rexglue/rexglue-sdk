@@ -52,9 +52,9 @@ using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderContainerType;
 using rex::xenos::ShaderUsage;
 using rex::xenos::ucode::FetchOpcode;
-using shader_test::Alu;
-using shader_test::AluScalarOpcode;
-using shader_test::AluSwizzle;
+using shader_test::ALU;
+using shader_test::ALUScalarOpcode;
+using shader_test::ALUSwizzle;
 using shader_test::Exec;
 using shader_test::Fixture;
 using shader_test::kFetchKeep;
@@ -293,8 +293,13 @@ void CheckResults(std::span<const Bits4> general, std::span<const Bits4> classes
   CHECK(std::set<Bits4>(general.begin(), general.end()).size() > general.size() / 8);
 }
 
-/** Checks a pixel shader that reads the interpolator in r0. */
-void CheckPixelProgram(const Program& program) {
+/**
+ * Checks a pixel shader that reads the interpolator in r0.
+ *
+ * @param has_partial_quads True for a program that fetches in a block which the pixels with r0.z
+ *     above 0 skip. The quads on the diagonal of a tile hold pixels of both kinds.
+ */
+void CheckPixelProgram(const Program& program, bool has_partial_quads = false) {
   const ShaderBindingLayout layout = MakeLayout();
   HLSLDevice device(layout);
   HLSLCompiler compiler(layout);
@@ -320,21 +325,35 @@ void CheckPixelProgram(const Program& program) {
                               1.0f - static_cast<f32>(row) * kTile, kTile, 0.0f}};
     draw.shared_constants = MakeSharedConstants(layout, states[i].words);
   }
+  // Metal leaves a derivative undefined in a block that a part of a quad runs, and an Apple GPU
+  // gives the fetches of such a quad other bits from one draw to the next.
+  const bool skips_partial_quads =
+      has_partial_quads && rex::test::kHLSLRunTarget == rexglue::cli::ShaderTarget::kMetal;
+  std::vector<size_t> tiles;
   const auto draw_tiles = [&](std::span<const u8> pixel_shader) {
     run.pixel_shader = pixel_shader;
     const std::vector<Float4> target = device.RunPixels(run, kTargetSize, kTargetSize);
     std::vector<Bits4> results;
+    tiles.clear();
     for (size_t i = 0; i < states.size() * kTileSize * kTileSize; ++i) {
       const size_t tile = i / (size_t{kTileSize} * kTileSize);
-      const size_t x = tile % kTilesPerRow * kTileSize + i % kTileSize;
-      const size_t y = tile / kTilesPerRow * kTileSize + i / kTileSize % kTileSize;
+      const size_t tile_x = i % kTileSize;
+      const size_t tile_y = i / kTileSize % kTileSize;
+      if (skips_partial_quads && tile_x / 2 == tile_y / 2) {
+        continue;
+      }
+      const size_t x = tile % kTilesPerRow * kTileSize + tile_x;
+      const size_t y = tile / kTilesPerRow * kTileSize + tile_y;
       results.push_back(GetBits(target[y * kTargetSize + x]));
+      tiles.push_back(tile);
     }
     return results;
   };
-  CheckResults(
-      draw_tiles(shaders.general), draw_tiles(shaders.classes), draw_tiles(shaders.only_classes),
-      [&states](size_t i) -> const State& { return states[i / (size_t{kTileSize} * kTileSize)]; });
+  const std::vector<Bits4> general = draw_tiles(shaders.general);
+  const std::vector<Bits4> classes = draw_tiles(shaders.classes);
+  const std::vector<Bits4> only_classes = draw_tiles(shaders.only_classes);
+  CheckResults(general, classes, only_classes,
+               [&](size_t i) -> const State& { return states[tiles[i]]; });
 }
 
 /** A fetch of the texture at r0.xy. */
@@ -346,11 +365,11 @@ TexFetchFields MakeFetch(u32 destination) {
 }
 
 /** Sets the predicate for the pixels with r0.z above 0. */
-Alu MakeSetPredicate() {
-  Alu alu;
-  alu.scalar_opcode = AluScalarOpcode::kSetpGt;
+ALU MakeSetPredicate() {
+  ALU alu;
+  alu.scalar_opcode = ALUScalarOpcode::kSetpGt;
   alu.src3_register = 0;
-  alu.src3_swizzle = AluSwizzle(kZ, kY, kZ, kZ);
+  alu.src3_swizzle = ALUSwizzle(kZ, kY, kZ, kZ);
   return alu;
 }
 
@@ -400,14 +419,15 @@ std::string CheckEntryHandle(const TexFetchFields& fields, std::span<const Words
   HLSLCompiler compiler(layout);
   const ShaderContainerType type =
       is_vertex ? ShaderContainerType::kVertex : ShaderContainerType::kPixel;
-  CHECK(CountTextureHandles(compiler.Disassemble(text, type)) == std::array<size_t, 2>{1, 0});
+  const std::string assembly = compiler.Disassemble(text, type);
+  CHECK(CountTextureHandles(assembly) == std::array<size_t, 2>{1, 0});
   return text;
 }
 
 }  // namespace
 
 REX_TEST_CASE("A translated fetch gives the same bits with and without texture classes",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   Program program;
   program.Add(Exec(0, 2, Sequence({true, false}), true));
   program.AddBody(MakeFetch(1));
@@ -418,7 +438,7 @@ REX_TEST_CASE("A translated fetch gives the same bits with and without texture c
 REX_TEST_CASE(
     "A translated fetch that reads one component gives the same bits with and without texture "
     "classes",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   Program program;
   program.Add(Exec(0, 2, Sequence({true, false}), true));
   TexFetchFields fields = MakeFetch(1);
@@ -431,7 +451,7 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE("A predicated translated fetch gives the same bits with and without texture classes",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   Program program;
   program.Add(Exec(0, 4, Sequence({false, false, true, false}), true));
   program.AddBody(MakeSetPredicate());
@@ -446,7 +466,7 @@ REX_TEST_CASE("A predicated translated fetch gives the same bits with and withou
 
 REX_TEST_CASE(
     "A translated fetch in a predicated exec gives the same bits with and without texture classes",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   Program program;
   program.Add(Exec(0, 2, 0));
   program.Add(PredExec(false, 2, 1, Sequence({true})));
@@ -457,13 +477,13 @@ REX_TEST_CASE(
   fields.offset_y = -1;
   program.AddBody(fields);
   program.AddBody(MakeMove(0, true, 1, true));
-  CheckPixelProgram(program);
+  CheckPixelProgram(program, true);
 }
 
 REX_TEST_CASE(
     "A translated fetch with register gradients and a register LOD gives the same bits with and "
     "without texture classes",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   TexFetchFields gradients;
   gradients.opcode = static_cast<u32>(FetchOpcode::kGetTextureGradients);
   gradients.destination = 1;
@@ -494,7 +514,7 @@ REX_TEST_CASE(
 
 REX_TEST_CASE(
     "A translated fetch of a vertex shader gives the same bits with and without texture classes",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kCoordinates = 32;
   Program program;
   program.Add(Exec(0, 3, Sequence({false, true, false}), true));
@@ -554,8 +574,8 @@ REX_TEST_CASE("The function of the texture classes creates its texture handle in
   changed.replace(at, first_line.size(), "\tw = 0u;\n");
   const ShaderBindingLayout layout = MakeLayout();
   HLSLCompiler compiler(layout);
-  CHECK(CountTextureHandles(compiler.Disassemble(changed, ShaderContainerType::kPixel)) ==
-        std::array<size_t, 2>{0, 2});
+  const std::string assembly = compiler.Disassemble(changed, ShaderContainerType::kPixel);
+  CHECK(CountTextureHandles(assembly) == std::array<size_t, 2>{0, 2});
 }
 
 REX_TEST_CASE(

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
@@ -1238,9 +1239,9 @@ bool D3D12RenderTargetCache::Resolve(IPhysicalMemory& memory, D3D12SharedMemory&
             command_list.D3DDispatch(copy_group_count_x, copy_group_count_y, 1);
 
             if (draw_resolution_scaled) {
-              texture_cache.MarkCurrentScaledResolveRangeUAVWritesCommitNeeded();
+              texture_cache.MarkCurrentScaledResolveRangeUAVWritesCommitRequired();
             } else {
-              shared_memory.MarkUAVWritesCommitNeeded();
+              shared_memory.MarkUAVWritesCommitRequired();
             }
 
             texture_cache.MarkRangeAsResolved(resolve_info.copy_dest_extent_start,
@@ -3404,8 +3405,8 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
   u64 current_submission = command_processor_.GetCurrentSubmission();
   DeferredCommandList& command_list = command_processor_.GetDeferredCommandList();
 
-  bool resolve_clear_needed = render_target_resolve_clear_values && resolve_clear_rectangle;
-  if (!resolve_clear_needed &&
+  bool resolve_clear_required = render_target_resolve_clear_values && resolve_clear_rectangle;
+  if (!resolve_clear_required &&
       std::all_of(render_target_transfers, render_target_transfers + render_target_count,
                   [](const std::vector<Transfer>& transfers) { return transfers.empty(); })) {
     return;
@@ -3414,7 +3415,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
   REX_PROFILE_SCOPE("Render target transfers");
   REX_PROFILE_GPU_SCOPE(command_list.GetProfileZones(), "Render target transfers");
   D3D12_RECT clear_rect;
-  if (resolve_clear_needed) {
+  if (resolve_clear_required) {
     // The rectangle is clamped by the common render target cache setup.
     clear_rect.left = static_cast<LONG>(resolve_clear_rectangle->x_pixels) *
                       static_cast<LONG>(GetDrawResolutionScaleX());
@@ -3428,20 +3429,14 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
                         static_cast<LONG>(GetDrawResolutionScaleY());
   }
 
-  // Stores host depth for the single depth destination whose host depth source is itself.
+  const u32 host_depth_store_index = GetHostDepthStoreRenderTargetIndex(
+      {render_targets, render_target_count}, {render_target_transfers, render_target_count});
   bool host_depth_store_set_up = false;
-  for (u32 i = 0; i < render_target_count; ++i) {
-    RenderTarget* dest_rt = render_targets[i];
-    if (!dest_rt) {
-      continue;
-    }
+  if (host_depth_store_index != UINT32_MAX) {
+    RenderTarget* dest_rt = render_targets[host_depth_store_index];
     auto& dest_d3d12_rt = *static_cast<D3D12RenderTarget*>(dest_rt);
     RenderTargetKey dest_rt_key = dest_d3d12_rt.GetKey();
-    if (!dest_rt_key.is_depth) {
-      continue;
-    }
-    const std::vector<Transfer>& depth_transfers = render_target_transfers[i];
-    for (const Transfer& transfer : depth_transfers) {
+    for (const Transfer& transfer : render_target_transfers[host_depth_store_index]) {
       if (transfer.host_depth_source != dest_rt) {
         continue;
       }
@@ -3510,71 +3505,26 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         MarkEDRAMBufferModified();
       }
     }
-    break;
   }
 
-  for (u32 i = 0; i < render_target_count; ++i) {
-    RenderTarget* dest_rt = render_targets[i];
-    if (!dest_rt) {
-      continue;
-    }
-    auto& dest_d3d12_rt = *static_cast<D3D12RenderTarget*>(dest_rt);
-    const std::vector<Transfer>& dest_transfers = render_target_transfers[i];
-    if (!resolve_clear_needed && dest_transfers.empty()) {
-      continue;
-    }
-    // Sources transition only if not used as destinations earlier.
-    for (const Transfer& transfer : render_target_transfers[i]) {
-      bool source_previously_used_as_dest = false;
-      bool host_depth_source_previously_used_as_dest = false;
-      for (u32 j = 0; j < i; ++j) {
-        if (render_target_transfers[j].empty()) {
-          continue;
-        }
-        const RenderTarget* previous_rt = render_targets[j];
-        if (transfer.source == previous_rt) {
-          source_previously_used_as_dest = true;
-        }
-        if (transfer.host_depth_source == previous_rt) {
-          host_depth_source_previously_used_as_dest = true;
-        }
-      }
-      if (!source_previously_used_as_dest) {
-        auto& source_d3d12_rt = *static_cast<D3D12RenderTarget*>(transfer.source);
+  ForEachTransferBarrierTarget(
+      {render_targets, render_target_count}, {render_target_transfers, render_target_count},
+      resolve_clear_required,
+      [this](RenderTarget& source) {
+        auto& source_d3d12_rt = static_cast<D3D12RenderTarget&>(source);
         command_processor_.PushTransitionBarrier(
             source_d3d12_rt.GetResource(),
             source_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-      }
-      // host_depth_source == dest_rt reads the EDRAM buffer instead, so no transition.
-      if (transfer.host_depth_source && transfer.host_depth_source != dest_rt &&
-          !host_depth_source_previously_used_as_dest) {
-        auto& host_depth_source_d3d12_rt =
-            *static_cast<D3D12RenderTarget*>(transfer.host_depth_source);
+      },
+      [this](RenderTarget& dest) {
+        auto& dest_d3d12_rt = static_cast<D3D12RenderTarget&>(dest);
+        D3D12_RESOURCE_STATES dest_state = dest_d3d12_rt.GetKey().is_depth
+                                               ? D3D12_RESOURCE_STATE_DEPTH_WRITE
+                                               : D3D12_RESOURCE_STATE_RENDER_TARGET;
         command_processor_.PushTransitionBarrier(
-            host_depth_source_d3d12_rt.GetResource(),
-            host_depth_source_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),
-            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-      }
-    }
-    // The destination transitions only if not used as a source earlier.
-    bool dest_previously_used_as_source = false;
-    for (u32 j = 0; j < i; ++j) {
-      for (const Transfer& previous_transfer : render_target_transfers[j]) {
-        if (previous_transfer.source == dest_rt || previous_transfer.host_depth_source == dest_rt) {
-          dest_previously_used_as_source = true;
-          break;
-        }
-      }
-    }
-    if (!dest_previously_used_as_source) {
-      D3D12_RESOURCE_STATES dest_state = dest_d3d12_rt.GetKey().is_depth
-                                             ? D3D12_RESOURCE_STATE_DEPTH_WRITE
-                                             : D3D12_RESOURCE_STATE_RENDER_TARGET;
-      command_processor_.PushTransitionBarrier(
-          dest_d3d12_rt.GetResource(), dest_d3d12_rt.SetResourceState(dest_state), dest_state);
-    }
-  }
+            dest_d3d12_rt.GetResource(), dest_d3d12_rt.SetResourceState(dest_state), dest_state);
+      });
   if (host_depth_store_set_up) {
     TransitionEDRAMBuffer(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
   }
@@ -3675,7 +3625,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
     }
 
     const std::vector<Transfer>& current_transfers = render_target_transfers[i];
-    if (current_transfers.empty() && !resolve_clear_needed) {
+    if (current_transfers.empty() && !resolve_clear_required) {
       continue;
     }
 
@@ -3707,84 +3657,11 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
       u32 dest_pitch_tiles = dest_rt_key.GetPitchTiles();
       bool dest_is_64bpp = dest_rt_key.Is64bpp();
 
-      bool need_stencil_bit_draws = dest_rt_key.is_depth && !use_stencil_reference_output_;
-      current_transfer_invocations_.clear();
-      current_transfer_invocations_.reserve(current_transfers.size()
-                                            << static_cast<u32>(need_stencil_bit_draws));
-      u32 rt_sort_index = 0;
-      TransferShaderKey new_transfer_shader_key;
-      new_transfer_shader_key.dest_msaa_samples = dest_rt_key.msaa_samples;
-      new_transfer_shader_key.dest_resource_format = dest_rt_key.resource_format;
-      u32 stencil_clear_rectangle_count = 0;
-      for (u32 j = 0; j <= static_cast<u32>(need_stencil_bit_draws); ++j) {
-        // j == 1 writes stencil bits, with their own root signature and no host depth source.
-        for (const Transfer& transfer : current_transfers) {
-          if (!transfer.HasPart(j != 0)) {
-            continue;
-          }
-          auto* host_depth_source_d3d12_rt =
-              static_cast<D3D12RenderTarget*>(transfer.host_depth_source);
-          if (host_depth_source_d3d12_rt) {
-            host_depth_source_d3d12_rt->SetTemporarySortIndex(UINT32_MAX);
-          }
-          REX_ASSERT(transfer.source != nullptr);
-          auto& source_d3d12_rt = *static_cast<D3D12RenderTarget*>(transfer.source);
-          source_d3d12_rt.SetTemporarySortIndex(UINT32_MAX);
-        }
-        for (const Transfer& transfer : current_transfers) {
-          if (!transfer.HasPart(j != 0)) {
-            continue;
-          }
-          REX_ASSERT(transfer.source != nullptr);
-          auto& source_d3d12_rt = *static_cast<D3D12RenderTarget*>(transfer.source);
-          D3D12RenderTarget* host_depth_source_d3d12_rt =
-              j ? nullptr : static_cast<D3D12RenderTarget*>(transfer.host_depth_source);
-          if (host_depth_source_d3d12_rt &&
-              host_depth_source_d3d12_rt->GetTemporarySortIndex() == UINT32_MAX) {
-            host_depth_source_d3d12_rt->SetTemporarySortIndex(rt_sort_index++);
-          }
-          if (source_d3d12_rt.GetTemporarySortIndex() == UINT32_MAX) {
-            source_d3d12_rt.SetTemporarySortIndex(rt_sort_index++);
-          }
-          RenderTargetKey source_rt_key = source_d3d12_rt.GetKey();
-          new_transfer_shader_key.source_msaa_samples = source_rt_key.msaa_samples;
-          new_transfer_shader_key.source_resource_format = source_rt_key.resource_format;
-          bool host_depth_source_is_copy = host_depth_source_d3d12_rt == &dest_d3d12_rt;
-          new_transfer_shader_key.host_depth_source_is_copy = host_depth_source_is_copy;
-          // The host depth copy buffer has only raw samples.
-          new_transfer_shader_key.host_depth_source_msaa_samples =
-              (host_depth_source_d3d12_rt && !host_depth_source_is_copy)
-                  ? host_depth_source_d3d12_rt->GetKey().msaa_samples
-                  : xenos::MSAASamples::k1X;
-          if (j) {
-            new_transfer_shader_key.mode = source_rt_key.is_depth
-                                               ? TransferMode::kDepthToStencilBit
-                                               : TransferMode::kColorToStencilBit;
-            stencil_clear_rectangle_count +=
-                transfer.GetRectangles(dest_rt_key.base_tiles, dest_pitch_tiles,
-                                       dest_rt_key.msaa_samples, dest_is_64bpp, nullptr, true);
-          } else {
-            if (dest_rt_key.is_depth) {
-              if (host_depth_source_d3d12_rt) {
-                new_transfer_shader_key.mode = source_rt_key.is_depth
-                                                   ? TransferMode::kDepthAndHostDepthToDepth
-                                                   : TransferMode::kColorAndHostDepthToDepth;
-              } else {
-                new_transfer_shader_key.mode = source_rt_key.is_depth ? TransferMode::kDepthToDepth
-                                                                      : TransferMode::kColorToDepth;
-              }
-            } else {
-              new_transfer_shader_key.mode = source_rt_key.is_depth ? TransferMode::kDepthToColor
-                                                                    : TransferMode::kColorToColor;
-            }
-          }
-          current_transfer_invocations_.emplace_back(transfer, new_transfer_shader_key);
-          if (j) {
-            current_transfer_invocations_.back().transfer.host_depth_source = nullptr;
-          }
-        }
-      }
-      std::sort(current_transfer_invocations_.begin(), current_transfer_invocations_.end());
+      const bool stencil_bit_draws_required =
+          dest_rt_key.is_depth && !use_stencil_reference_output_;
+      const u32 stencil_clear_rectangle_count =
+          BuildTransferInvocations(dest_rt_key, &dest_d3d12_rt, current_transfers,
+                                   stencil_bit_draws_required, current_transfer_invocations_);
 
       // Clears the stencil to 0, as bits that need to be 1 are set by discarding samples.
       if (stencil_clear_rectangle_count) {
@@ -3844,25 +3721,16 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
 
       for (auto it = current_transfer_invocations_.cbegin();
            it != current_transfer_invocations_.cend(); ++it) {
-        const TransferInvocation& transfer_invocation_first = *it;
-        auto it_merged_first = it, it_merged_last = it;
-        const bool is_stencil_part =
-            transfer_invocation_first.shader_key.mode == TransferMode::kColorToStencilBit ||
-            transfer_invocation_first.shader_key.mode == TransferMode::kDepthToStencilBit;
-        u32 transfer_rectangle_count = transfer_invocation_first.transfer.GetRectangles(
-            dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-            nullptr, is_stencil_part);
-        for (auto it_merge = std::next(it_merged_first);
-             it_merge != current_transfer_invocations_.cend(); ++it_merge) {
-          if (!transfer_invocation_first.CanBeMergedIntoOneDraw(*it_merge)) {
-            break;
-          }
-          transfer_rectangle_count += it_merge->transfer.GetRectangles(
-              dest_rt_key.base_tiles, dest_pitch_tiles, dest_rt_key.msaa_samples, dest_is_64bpp,
-              nullptr, is_stencil_part);
-          it_merged_last = it_merge;
-        }
-        REX_ASSERT(transfer_rectangle_count != 0);
+        const auto it_merged_first = it;
+        u32 transfer_rectangle_count;
+        const size_t run_end =
+            GetTransferRunEnd(current_transfer_invocations_,
+                              static_cast<size_t>(it - current_transfer_invocations_.cbegin()),
+                              dest_rt_key, transfer_rectangle_count);
+        const auto it_merged_last =
+            current_transfer_invocations_.cbegin() + static_cast<ptrdiff_t>(run_end - 1);
+        const bool is_stencil_part = it->shader_key.mode == TransferMode::kColorToStencilBit ||
+                                     it->shader_key.mode == TransferMode::kDepthToStencilBit;
         it = it_merged_last;
 
         REX_ASSERT(it->transfer.source != nullptr);
@@ -3916,29 +3784,9 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
               transfer_invocation_rectangles, is_stencil_part);
           REX_ASSERT(transfer_invocation_rectangle_count != 0);
           for (u32 j = 0; j < transfer_invocation_rectangle_count; ++j) {
-            const Transfer::Rectangle& transfer_rectangle = transfer_invocation_rectangles[j];
-            f32 transfer_rectangle_x0 =
-                -1.0f + static_cast<f32>(transfer_rectangle.x_pixels) * pixels_to_ndc_x;
-            f32 transfer_rectangle_y0 =
-                1.0f - static_cast<f32>(transfer_rectangle.y_pixels) * pixels_to_ndc_y;
-            f32 transfer_rectangle_x1 =
-                transfer_rectangle_x0 +
-                static_cast<f32>(transfer_rectangle.width_pixels) * pixels_to_ndc_x;
-            f32 transfer_rectangle_y1 =
-                transfer_rectangle_y0 -
-                static_cast<f32>(transfer_rectangle.height_pixels) * pixels_to_ndc_y;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_x0;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_y0;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_x1;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_y0;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_x0;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_y1;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_x0;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_y1;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_x1;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_y0;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_x1;
-            *(transfer_rectangle_write_ptr++) = transfer_rectangle_y1;
+            transfer_rectangle_write_ptr = WriteTransferRectangleVertices(
+                transfer_invocation_rectangles[j], 1.0f, pixels_to_ndc_x, -pixels_to_ndc_y,
+                transfer_rectangle_write_ptr);
           }
         }
         command_processor_.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -4001,11 +3849,7 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         }
         if (transfer_root_parameters_used & kTransferUsedRootParameterAddressConstantBit) {
           RenderTargetKey source_rt_key = source_d3d12_rt.GetKey();
-          TransferAddressConstant address_constant;
-          address_constant.dest_pitch = dest_pitch_tiles;
-          address_constant.source_pitch = source_rt_key.GetPitchTiles();
-          address_constant.source_to_dest =
-              static_cast<i32>(dest_rt_key.base_tiles) - static_cast<i32>(source_rt_key.base_tiles);
+          const TransferAddressConstant address_constant(dest_rt_key, source_rt_key);
           if (last_address_constant != address_constant) {
             last_address_constant = address_constant;
             transfer_root_parameters_set &= ~kTransferUsedRootParameterAddressConstantBit;
@@ -4014,12 +3858,8 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         if (transfer_root_parameters_used & kTransferUsedRootParameterHostDepthAddressConstantBit) {
           REX_ASSERT(host_depth_source_d3d12_rt != nullptr);
           RenderTargetKey host_depth_source_rt_key = host_depth_source_d3d12_rt->GetKey();
-          TransferAddressConstant host_depth_address_constant;
-          host_depth_address_constant.dest_pitch = dest_pitch_tiles;
-          host_depth_address_constant.source_pitch = host_depth_source_rt_key.GetPitchTiles();
-          host_depth_address_constant.source_to_dest =
-              static_cast<i32>(dest_rt_key.base_tiles) -
-              static_cast<i32>(host_depth_source_rt_key.base_tiles);
+          const TransferAddressConstant host_depth_address_constant(dest_rt_key,
+                                                                    host_depth_source_rt_key);
           if (last_host_depth_address_constant != host_depth_address_constant) {
             last_host_depth_address_constant = host_depth_address_constant;
             transfer_root_parameters_set &= ~kTransferUsedRootParameterHostDepthAddressConstantBit;
@@ -4110,20 +3950,11 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
       }
     }
 
-    if (resolve_clear_needed) {
+    if (resolve_clear_required) {
       u64 clear_value = render_target_resolve_clear_values[i];
       if (dest_rt_key.is_depth) {
-        u32 depth_guest_clear_value = (static_cast<u32>(clear_value) >> 8) & 0xFFFFFF;
-        f32 depth_host_clear_value = 0.0f;
-        switch (dest_rt_key.GetDepthFormat()) {
-          case xenos::DepthRenderTargetFormat::kD24S8:
-            depth_host_clear_value = xenos::UNorm24To32(depth_guest_clear_value);
-            break;
-          case xenos::DepthRenderTargetFormat::kD24FS8:
-            // The multiplier remaps [0, 2) to [0, 1).
-            depth_host_clear_value = xenos::Float20e4To32(depth_guest_clear_value) * 0.5f;
-            break;
-        }
+        draw_state::ResolveDepthClearValue depth_clear =
+            draw_state::GetResolveDepthClearValue(dest_rt_key.GetDepthFormat(), clear_value);
         command_processor_.PushTransitionBarrier(
             dest_d3d12_rt.GetResource(),
             dest_d3d12_rt.SetResourceState(D3D12_RESOURCE_STATE_DEPTH_WRITE),
@@ -4131,76 +3962,25 @@ void D3D12RenderTargetCache::PerformTransfersAndResolveClears(
         command_processor_.SubmitBarriers();
         command_list.D3DClearDepthStencilView(
             dest_d3d12_rt.GetDescriptorDraw().GetHandle(),
-            D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, depth_host_clear_value,
-            static_cast<UINT>(clear_value) & 0xFF, 1, &clear_rect);
+            D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, depth_clear.depth,
+            static_cast<UINT8>(depth_clear.stencil), 1, &clear_rect);
       } else {
-        f32 color_clear_value[4] = {};
+        // Uint loads the 16 and 32 bit formats, ignoring the -32...32 vs. -1...1 setting like color
+        // clear via depth, and keeps denormals and NaNs.
+        draw_state::ResolveColorClearValue color_clear = draw_state::GetResolveColorClearValue(
+            dest_rt_key.GetColorFormat(), clear_value, draw_state::ClearComponentType::kUint);
+        f32 color_clear_value[4];
         bool clear_via_drawing = false;
-        switch (dest_rt_key.GetColorFormat()) {
-          case xenos::ColorRenderTargetFormat::k_8_8_8_8: {
-            for (u32 j = 0; j < 4; ++j) {
-              color_clear_value[j] =
-                  static_cast<f32>((clear_value >> (j * 8)) & 0xFF) * (1.0f / 0xFF);
-            }
-          } break;
-          case xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA: {
-            // 8_8_8_8_GAMMA is stored as linear in R16G16B16A16_UNORM.
-            for (u32 j = 0; j < 4; ++j) {
-              color_clear_value[j] =
-                  static_cast<f32>((clear_value >> (j * 8)) & 0xFF) * (1.0f / 0xFF);
-            }
-            for (u32 j = 0; j < 3; ++j) {
-              color_clear_value[j] =
-                  xenos::PWLGammaByteToRoundTripLinear(static_cast<u32>(clear_value >> (j * 8)));
-            }
-          } break;
-          case xenos::ColorRenderTargetFormat::k_2_10_10_10:
-          case xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10: {
-            for (u32 j = 0; j < 3; ++j) {
-              color_clear_value[j] =
-                  static_cast<f32>((clear_value >> (j * 10)) & 0x3FF) * (1.0f / 0x3FF);
-            }
-            color_clear_value[3] = static_cast<f32>((clear_value >> 30) & 0x3) * (1.0f / 0x3);
-          } break;
-          case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT:
-          case xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16: {
-            for (u32 j = 0; j < 3; ++j) {
-              color_clear_value[j] = xenos::Float7e3To32((clear_value >> (j * 10)) & 0x3FF);
-            }
-            color_clear_value[3] = static_cast<f32>((clear_value >> 30) & 0x3) * (1.0f / 0x3);
-          } break;
-          case xenos::ColorRenderTargetFormat::k_16_16:
-          case xenos::ColorRenderTargetFormat::k_16_16_FLOAT: {
-            // Uint loads both, ignoring the -32...32 vs. -1...1 setting like color clear via depth.
-            for (u32 j = 0; j < 2; ++j) {
-              color_clear_value[j] = static_cast<f32>((clear_value >> (j * 16)) & 0xFFFF);
-            }
-          } break;
-          case xenos::ColorRenderTargetFormat::k_16_16_16_16:
-          case xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT: {
-            // Uint loads both, ignoring the -32...32 vs. -1...1 setting like color clear via depth.
-            for (u32 j = 0; j < 4; ++j) {
-              color_clear_value[j] = static_cast<f32>((clear_value >> (j * 16)) & 0xFFFF);
-            }
-          } break;
-          case xenos::ColorRenderTargetFormat::k_32_FLOAT: {
-            // Uint preserves denormals and NaNs.
-            color_clear_value[0] = static_cast<f32>(static_cast<u32>(clear_value));
+        for (u32 j = 0; j < 4; ++j) {
+          if (color_clear.is_uint) {
+            color_clear_value[j] = static_cast<f32>(color_clear.bits[j]);
             // Numbers above 2^24 lack a step of 1 as floats, so clear by drawing a uint rectangle.
-            if (static_cast<u64>(color_clear_value[0]) != static_cast<u32>(clear_value)) {
+            if (static_cast<u64>(color_clear_value[j]) != color_clear.bits[j]) {
               clear_via_drawing = true;
             }
-          } break;
-          case xenos::ColorRenderTargetFormat::k_32_32_FLOAT: {
-            // Uint preserves denormals and NaNs.
-            color_clear_value[0] = static_cast<f32>(static_cast<u32>(clear_value));
-            color_clear_value[1] = static_cast<f32>(static_cast<u32>(clear_value >> 32));
-            // Numbers above 2^24 lack a step of 1 as floats, so clear by drawing a uint rectangle.
-            if (static_cast<u64>(color_clear_value[0]) != static_cast<u32>(clear_value) ||
-                static_cast<u64>(color_clear_value[1]) != static_cast<u32>(clear_value >> 32)) {
-              clear_via_drawing = true;
-            }
-          } break;
+          } else {
+            color_clear_value[j] = std::bit_cast<f32>(color_clear.bits[j]);
+          }
         }
         command_processor_.PushTransitionBarrier(
             dest_d3d12_rt.GetResource(),
@@ -4578,7 +4358,7 @@ bool D3D12RenderTargetCache::DirectResolveRenderTargets(
       command_list.D3DDispatch(group_count_x, group_count_y, 1);
     }
   }
-  shared_memory.MarkUAVWritesCommitNeeded();
+  shared_memory.MarkUAVWritesCommitRequired();
   return true;
 }
 

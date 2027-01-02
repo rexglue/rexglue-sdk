@@ -15,33 +15,17 @@
 #include <string_view>
 
 #include <rex/kernel/shim.h>
-#include <rex/module.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/hook.h>
 #include <rex/ppc/recompiled_code.h>
+#include <rex/xam/xam_exports.h>
 
 namespace rex::xam {
-
-/** One implemented XAM export. */
-struct XAMBody {
-  std::string_view name; /**< The export symbol, such as __imp__XamGetSystemVersion. */
-  PPCFunc* function;     /**< The body the kernel symbol forwards to. */
-};
-
-/** The bodies of the XAM exports. Only the private factory finds it. */
-REX_DECLARE_PRIVATE_INTERFACE(IXAMExports, 1)
-  virtual ~IXAMExports() = default;
-
-  /**
-   * Lists every implemented export.
-   */
-  [[nodiscard]] virtual std::span<const XAMBody> GetBodies() const = 0;
-};
 
 /** The bodies REX_XAM_BODY registered, served as IXAMExports. */
 class XAMExports final : public IXAMExports {
  public:
-  [[nodiscard]] std::span<const XAMBody> GetBodies() const override;
+  [[nodiscard]] std::span<const XAMExport> GetExports() const override;
 };
 
 /** Adds a body to the list XAMExports serves. REX_XAM_BODY creates one per body. */
@@ -52,7 +36,7 @@ class XAMBodyRegistrar {
  private:
   friend class XAMExports;
 
-  XAMBody body_;
+  XAMExport body_;
   XAMBodyRegistrar* next_ = nullptr;
 };
 

@@ -141,11 +141,11 @@ void ConsoleModel::Execute(std::string_view line) {
     return;
   }
   if (args.empty()) {
-    Add(log::Level::kInfo, std::format("{} = {}", name, (*var)->GetText()));
+    Add(log::Level::kInfo, std::format("{} = {}", (*var)->GetName(), (*var)->GetText()));
     return;
   }
   if (auto set = settings_.SetText(name, args); set) {
-    Add(log::Level::kInfo, std::format("{} = {}", name, (*var)->GetText()));
+    Add(log::Level::kInfo, std::format("{} = {}", (*var)->GetName(), (*var)->GetText()));
   } else {
     Add(log::Level::kWarn, set.error().message);
   }
@@ -224,7 +224,7 @@ std::string ConsoleModel::HelpLine(std::string_view input) const {
   }
   const SettingBase* var = *found;
   const SettingConstraints& constraints = var->GetConstraints();
-  std::string line = std::format("{} {} = {}, default {}", name, TypeName(var->GetType()),
+  std::string line = std::format("{} {} = {}, default {}", var->GetName(), TypeName(var->GetType()),
                                  var->GetText(), var->GetDefaultText());
   if (!constraints.allowed.empty()) {
     line += std::format(", allowed {}", JoinAllowed(constraints.allowed));

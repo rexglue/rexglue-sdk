@@ -14,6 +14,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <thread>
 
 #include <rex/platform.h>
 #include <rex/apu/audio_system.h>
@@ -70,16 +71,19 @@ class APU : public NonCopyable {
    * @param callback Guest function the worker calls once per credit.
    * @param callback_arg Title argument passed to the callback.
    * @return The slot index, or a Runtime error with code X_STATUS_NO_MEMORY when 8 clients are
-   *         registered or X_STATUS_UNSUCCESSFUL when the audio system refuses the stream.
+   *         registered or no guest memory is left, or X_STATUS_UNSUCCESSFUL when the audio system
+   *         refuses the stream.
    */
   [[nodiscard]] Result<u32> RegisterClient(u32 callback, u32 callback_arg);
 
   /**
-   * Closes a client stream and drains its credits.
+   * Closes a client stream and drains its credits. While the callback of the client runs, a call
+   * from a thread that does not run it returns after that callback.
    *
    * @param index A slot index from RegisterClient.
+   * @return True when the index was a client.
    */
-  void UnregisterClient(u32 index);
+  bool UnregisterClient(u32 index);
 
   /**
    * Submits a title frame of a client.
@@ -131,6 +135,11 @@ class APU : public NonCopyable {
   };
 
   void WorkerMain();
+  /**
+   * Frees the argument block of a callback that returned when its client is gone and wakes the
+   * threads that wait for the callback.
+   */
+  void FinishCallback();
 
   TitleRuntime& runtime_;
   rex::apu::IAudioSystem* audio_;
@@ -140,6 +149,14 @@ class APU : public NonCopyable {
   X_HANDLE worker_thread_ = 0;
   platform::RankedMutex mutex_{rex::platform::lock_rank::kObjectState};
   std::array<Client, kMaxClients> clients_{};
+  /** The argument block of the callback that runs, 0 while none does. */
+  u32 running_callback_arg_ = 0;
+  /** True when UnregisterClient left the block of the running callback to the worker. */
+  bool free_running_callback_arg_ = false;
+  /** The thread that runs the callback. */
+  std::thread::id callback_thread_;
+  /** Set when the running callback returns, null while no caller waits for it. */
+  std::shared_ptr<platform::Event> callback_returned_;
   std::array<std::unique_ptr<platform::Semaphore>, kMaxClients> semaphores_;
   std::unique_ptr<platform::Event> shutdown_event_;
   std::array<platform::WaitHandle*, kMaxClients + 1> wait_handles_{};

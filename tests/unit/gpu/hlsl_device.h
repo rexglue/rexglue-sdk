@@ -15,6 +15,8 @@
 
 #if REX_PLATFORM_WIN32
 #include "hlsl_warp_run.h"
+#elif REX_PLATFORM_MAC
+#include "hlsl_metal_run.h"
 #else
 #include "hlsl_vulkan_run.h"
 #endif
@@ -23,8 +25,13 @@ namespace rex::test {
 
 #if REX_PLATFORM_WIN32
 using HLSLDevice = HLSLWARPDevice;
+using HLSLCompiler = HLSLDxcCompiler;
+#elif REX_PLATFORM_MAC
+using HLSLDevice = HLSLMetalDevice;
+using HLSLCompiler = HLSLMetalCompiler;
 #else
 using HLSLDevice = HLSLVulkanDevice;
+using HLSLCompiler = HLSLDxcCompiler;
 #endif
 
 }  // namespace rex::test

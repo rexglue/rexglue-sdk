@@ -21,6 +21,7 @@
 #include <thread>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <rex/logging/log_category.h>
@@ -38,16 +39,18 @@
 #include <rex/platform/thread.h>
 #include <rex/utility.h>
 #include <rex/platform/sync.h>
+#include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/screen_extent.h"
 #include "gpu/xenos/host/presenter.h"
 #include "gpu/xenos/readback_policy.h"
-#include "gpu/xenos/xenos_export.h"
 
 namespace rex::gpu {
 
 class XenosGraphicsDriverBase;
 class XenosSettings;
 class Shader;
+class SharedMemory;
+class TextureCache;
 
 struct SwapState {
   // Lock must be held when changing data in this structure.
@@ -71,7 +74,7 @@ enum class GammaRampType : u8 {
   kPWL,
 };
 
-class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
+class CommandProcessor : public rex::NonCopyable {
  public:
   enum class SwapPostEffect : u8 {
     kNone,
@@ -159,12 +162,12 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   static u32 AlignReadbackBufferSize(u32 size) {
     if (size < 1 * 1024 * 1024) {
-      return rex::RoundUpPow2(size, 256u * 1024u);
+      return rex::AlignUp(size, 256u * 1024u);
     }
     if (size < 4 * 1024 * 1024) {
-      return rex::RoundUpPow2(size, 1u * 1024u * 1024u);
+      return rex::AlignUp(size, 1u * 1024u * 1024u);
     }
-    return rex::RoundUpPow2(size, kReadbackBufferSizeIncrement);
+    return rex::AlignUp(size, kReadbackBufferSizeIncrement);
   }
   static u64 BuildReadbackResolveKey(u32 address, u32 length) {
     return (static_cast<u64>(address) << 32) | static_cast<u64>(length);
@@ -238,6 +241,41 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   virtual bool SetupContext() = 0;
   virtual void ShutdownContext() = 0;
 
+  /** The constant buffers of the guest draws. */
+  enum class ConstantBuffer : u8 { kSystem, kFloatVertex, kFloatPixel, kBoolLoop, kFetch };
+
+  /** Marks the buffer as needing a new upload. */
+  void InvalidateConstantBuffer(ConstantBuffer buffer) {
+    current_constant_buffers_up_to_date_ &= ~(u32{1} << std::to_underlying(buffer));
+  }
+  bool IsConstantBufferUpToDate(ConstantBuffer buffer) const {
+    return (current_constant_buffers_up_to_date_ & (u32{1} << std::to_underlying(buffer))) != 0;
+  }
+  /**
+   * Takes the float constant usage of the draw's shaders, and invalidates a float constant buffer
+   * whose usage changed.
+   */
+  void UpdateFloatConstantMaps(const Shader& vertex_shader, const Shader* pixel_shader);
+
+  /**
+   * Gathers the memory export streams of a draw into memexport_ranges_, and requests them and the
+   * draw's vertex buffers in the shared memory.
+   *
+   * @param whole_memory_out Receives whether the exports may write anywhere.
+   * @return False when a request failed.
+   */
+  bool RequestDrawMemory(SharedMemory& shared_memory, const Shader& vertex_shader,
+                         const Shader* pixel_shader, bool& whole_memory_out);
+  /** Invalidates the memory the draw's exports wrote, all of it when whole_memory is true. */
+  void MarkMemExportWritten(SharedMemory& shared_memory, bool whole_memory);
+  /**
+   * Copies exported memory read back from the GPU to guest memory.
+   *
+   * @param listener Told of each range before the write. May be null.
+   * @param bytes The ranges of memexport_ranges_, packed in their order.
+   */
+  void WriteBackMemExport(IPhysicalWriteListener* listener, const u8* bytes);
+
   /**
    * Writes a register. Direct3D 9 sets DC_LUT_RW_INDEX rw_index to 0x80 after the last PWL entry,
    * although the documentation says bit 7 is ignored for PWL.
@@ -245,9 +283,10 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   virtual void WriteRegister(u32 index, u32 value);
   u32 ReadRegisterValue(u32 index) const;
   /**
-   * Writes a run of registers in order. The scratch, COHER_STATUS_HOST and DC_LUT registers and
-   * the shader constants go through WriteRegister; the rest are copied. A backend that hooks
-   * another register in WriteRegister must add it to the per-register set in the .cpp.
+   * Writes a run of registers in order. A run inside one range of the shader constants is copied
+   * whole. In other runs the scratch, COHER_STATUS_HOST and DC_LUT registers and the shader
+   * constants go through WriteRegister, and the rest are copied. A backend that hooks another
+   * register in WriteRegister must add it to the per-register set in the .cpp.
    *
    * @param base The values, big endian.
    */
@@ -411,6 +450,13 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
 
   SwapPostEffect GetActualSwapPostEffect() const { return swap_post_effect_actual_; }
 
+  /** Counts a draw skipped for a pipeline that is being created and marks the open frame. */
+  void MarkFrameIncomplete();
+  /**
+   * Returns true when the swap must not present the open frame, and counts and logs that frame.
+   */
+  bool ShouldSkipIncompleteFrame() const;
+
   ReadbackResolveMode GetReadbackResolveMode(bool legacy_readback_resolve_enabled) const;
   bool IsReadbackMemexportEnabled() const;
 
@@ -458,6 +504,22 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   SwapPostEffect swap_post_effect_actual_ = SwapPostEffect::kNone;
 
   const Setting<bool>* driver_readback_memexport_ = nullptr;
+
+  /** True after a draw of the open frame was skipped for a pending pipeline. */
+  bool frame_incomplete_ = false;
+
+  /** Float constant writes are tracked only while a frame is open. */
+  bool frame_open_ = false;
+  /** Float constant usage masks of the last draw call. */
+  u64 current_float_constant_map_vertex_[4] = {};
+  u64 current_float_constant_map_pixel_[4] = {};
+  /** One bit per ConstantBuffer. */
+  u32 current_constant_buffers_up_to_date_ = 0;
+  std::vector<draw_state::MemExportRange> memexport_ranges_;
+  /** The vertex fetch and memexport ranges of a draw, requested in one call. */
+  std::vector<std::pair<u32, u32>> draw_request_ranges_;
+  /** The backend's texture cache, null when it has none. */
+  TextureCache* common_texture_cache_ = nullptr;
 
  private:
   /** Stores the ring read pointer to the write-back address, when write-back is enabled. */

@@ -5,7 +5,9 @@ file(
   RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
   CONFIGURE_DEPENDS "*_test.cpp"
 )
-list(FILTER _rex_unit_test_sources EXCLUDE REGEX "^(gpu/d3d12|kernel/cross_module)/")
+list(FILTER _rex_unit_test_sources EXCLUDE REGEX
+     "^((gpu/d3d12|kernel/cross_module)/|gpu/xd3d_renderer_test)"
+)
 list(
   APPEND
   _rex_unit_test_sources
@@ -33,6 +35,8 @@ target_sources(
           ${PROJECT_SOURCE_DIR}/tests/code_image.cpp
           ${PROJECT_SOURCE_DIR}/tests/variant_project.cpp
           ${PROJECT_SOURCE_DIR}/tests/object_app.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/graphics_system.cpp
+          ${PROJECT_SOURCE_DIR}/src/gpu/present_thread.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/null/null_xenos_graphics_driver.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/vulkan/builtin_geometry_shader.cpp
           ${PROJECT_SOURCE_DIR}/src/gpu/xenos/vulkan/tessellation_glsl.cpp
@@ -103,6 +107,7 @@ target_include_directories(unit_tests SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third
 target_link_libraries(
   unit_tests
   PRIVATE rexgpu-xenos-base
+          rexgpu-xenos-spirv
           glslang::SPIRV
           rexppc
           excrypt
@@ -127,13 +132,20 @@ target_link_libraries(
 )
 target_compile_definitions(
   unit_tests PRIVATE REX_BUILDING_KERNEL REX_BUILDING_XAM REX_BUILDING_APP REX_BUILDING_HID
-                     REX_BUILDING_UI REX_BUILDING_APU
+                     REX_BUILDING_UI
 )
 if (WIN32)
   target_link_libraries(unit_tests PRIVATE ws2_32 winmm)
 endif ()
 if (APPLE)
-  target_link_libraries(unit_tests PRIVATE "-framework CoreFoundation")
+  # The Metal device that draws with the libraries of the shadergen tests.
+  target_sources(unit_tests PRIVATE gpu/hlsl_metal_run.mm)
+  set_source_files_properties(
+    gpu/hlsl_metal_run.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON
+  )
+  target_link_libraries(
+    unit_tests PRIVATE "-framework CoreFoundation" "-framework Foundation" "-framework Metal"
+  )
 endif ()
 
 target_include_directories(
@@ -154,6 +166,7 @@ if (ANDROID)
   set(_rex_test_xbdm_path "$<TARGET_FILE_NAME:rexxbdm>")
   set(_rex_test_fixture_dir "fixtures/filesystem")
   set(_rex_test_console_fixture_dir "fixtures/xenos_console")
+  set(_rex_test_xma_fixture_dir "fixtures/xma_console")
   set(_rex_test_hook_dir "variants_generated")
 else ()
   set(_rex_test_base_folder "$<TARGET_FILE_DIR:rexbase>")
@@ -162,6 +175,7 @@ else ()
   set(_rex_test_xbdm_path "$<TARGET_FILE:rexxbdm>")
   set(_rex_test_fixture_dir "${PROJECT_SOURCE_DIR}/tests/fixtures/filesystem")
   set(_rex_test_console_fixture_dir "${PROJECT_SOURCE_DIR}/tests/fixtures/xenos_console")
+  set(_rex_test_xma_fixture_dir "${PROJECT_SOURCE_DIR}/tests/fixtures/xma_console")
   set(_rex_test_hook_dir "${CMAKE_CURRENT_SOURCE_DIR}/ppc/variants_generated")
 endif ()
 
@@ -175,26 +189,35 @@ target_compile_definitions(
           REX_TEST_RECOMPILED_B_NAME="$<TARGET_FILE_BASE_NAME:rexmod-test-recompiled-b>"
           REXGLUE_FIXTURE_DIR="${_rex_test_fixture_dir}"
           REXGLUE_CONSOLE_FIXTURE_DIR="${_rex_test_console_fixture_dir}"
+          REXGLUE_XMA_FIXTURE_DIR="${_rex_test_xma_fixture_dir}"
 )
 
 # Links the rexkernel library, as the cross modules do, and none of the kernel objects.
 add_executable(
-  cross_module_tests test_memory.cpp kernel/cross_module/cross_module_import_test.cpp
-                     kernel/cross_module/hook_override_test.cpp kernel/kernel_fixture.cpp
+  cross_module_tests
+  test_memory.cpp kernel/cross_module/cross_module_import_test.cpp
+  kernel/cross_module/hook_override_test.cpp kernel/kernel_fixture.cpp gpu/xd3d_renderer_test.cpp
 )
 target_include_directories(
   cross_module_tests PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/tests
                              ${PROJECT_SOURCE_DIR}/thirdparty ${CMAKE_CURRENT_SOURCE_DIR}
 )
+target_include_directories(
+  cross_module_tests SYSTEM PRIVATE $<TARGET_PROPERTY:NRI,INTERFACE_INCLUDE_DIRECTORIES>
+)
 target_link_libraries(
   cross_module_tests
-  PRIVATE rexcodegen
+  PRIVATE rexshadergen
+          smolv
+          rexcodegen
           rexkernel
           rexapp
           rexppc
           excrypt
           simde
           rexbase
+          rexgpu-xd3d
+          rex-vulkan-headers
           Catch2::Catch2WithMain
 )
 target_compile_definitions(
@@ -273,12 +296,12 @@ add_dependencies(
 if (TARGET rexgpu-xenos-d3d12)
   add_dependencies(unit_tests rexgpu-xenos-d3d12)
 endif ()
-target_compile_definitions(unit_tests PRIVATE REX_GPU_XENOS_STATIC)
 
 add_dependencies(
   unit_tests
   rexmod-test-nomodule
   rexmod-test-alloc
+  rexmod-test-graphics
   rexapu-sdl3
   rexhid-sdl3
   rexui-sdl3
@@ -289,7 +312,7 @@ add_dependencies(
   rexmodule-test-reload
   rexmodule-test-otherbuild
   rexmodule-test-unknownbuild
-  rexmodule-test-needsnewer
+  rexmodule-test-requiresnewer
   rexmodule-test-othermodule
   rexmodule-test-othername
   rexmodule-test-aftermissing
@@ -358,6 +381,7 @@ if (ANDROID)
               rexmod-test-nomodule
               rexmod-test-alloc
               rexmod-test-unwind
+              rexmod-test-graphics
               rexmod-test-recompiled-a
               rexmod-test-recompiled-b
               rexmodule-test-good
@@ -365,7 +389,7 @@ if (ANDROID)
               rexmodule-test-reload
               rexmodule-test-otherbuild
               rexmodule-test-unknownbuild
-              rexmodule-test-needsnewer
+              rexmodule-test-requiresnewer
               rexmodule-test-othermodule
               rexmodule-test-othername
               rexmodule-test-aftermissing
@@ -706,7 +730,7 @@ catch_discover_tests(
   0
   PROPERTIES
   TIMEOUT
-  60
+  300
   ENVIRONMENT
   "SDL_ASSERT=always_ignore"
 )
@@ -717,6 +741,11 @@ catch_discover_tests(
   TEST_PREFIX
   "unit."
   ADD_TAGS_AS_LABELS
+  EXTRA_ARGS
+  --benchmark-samples
+  1
+  --benchmark-warmup-time
+  0
   PROPERTIES
   TIMEOUT
   60

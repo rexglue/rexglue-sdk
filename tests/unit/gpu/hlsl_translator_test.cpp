@@ -19,19 +19,19 @@ using namespace hlsl_translator_test;
 
 REX_TEST_CASE("The shader file names its type, its hash and the arithmetic mode",
               "[gpu][shader][hlsl]") {
-  const Emitted vertex = Emit(One(VectorOp(AluVectorOpcode::kAdd)));
+  const Emitted vertex = Emit(One(VectorOp(ALUVectorOpcode::kAdd)));
   REQUIRE(vertex.ok);
   CHECK_HAS(vertex.text, "// vertex shader hash=0x");
   CHECK_HAS(vertex.text, "arithmetic=exact");
   // A shader without a texture instruction takes no texture function.
   CHECK_HAS(vertex.text, "#include \"rexglue_shader_arithmetic.hlsli\"");
-  const Emitted pixel = EmitExact(One(VectorOp(AluVectorOpcode::kAdd)), Pixel());
+  const Emitted pixel = EmitExact(One(VectorOp(ALUVectorOpcode::kAdd)), Pixel());
   REQUIRE(pixel.ok);
   CHECK_HAS(pixel.text, "// pixel shader hash=0x");
   CHECK_HAS(pixel.text, "arithmetic=exact");
   ShaderBindingLayout layout = MakeTestLayout();
   layout.accuracy.vertex_math = rex::xenos::Accuracy::kFast;
-  const Emitted fast = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+  const Emitted fast = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Fixture{}, layout);
   REQUIRE(fast.ok);
   CHECK_HAS(fast.text, "arithmetic=fast");
 }
@@ -39,9 +39,20 @@ REX_TEST_CASE("The shader file names its type, its hash and the arithmetic mode"
 REX_TEST_CASE("The layout names the header the file includes", "[gpu][shader][hlsl]") {
   ShaderBindingLayout layout = MakeTestLayout();
   layout.header = "title_shader.hlsli";
-  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+  const Emitted emitted = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Fixture{}, layout);
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text, "#include \"title_shader.hlsli\"");
+}
+
+REX_TEST_CASE("A file defines the macros that its header lacks", "[gpu][shader][hlsl]") {
+  const Emitted emitted = Emit(One(VectorOp(ALUVectorOpcode::kAdd)));
+  REQUIRE(emitted.ok);
+  for (const char* macro :
+       {"REX_OUT", "REX_INOUT", "REX_BRANCH", "REX_LOOP", "REX_NOINLINE", "REX_TABLE"}) {
+    CAPTURE(macro);
+    CHECK_HAS(emitted.text, std::format("#ifndef {}\n#define {}", macro, macro));
+  }
+  CHECK(emitted.text.find("#ifndef REX_OUT") > emitted.text.find("#include \""));
 }
 
 REX_TEST_CASE("The reference header defines every name the translator documents",
@@ -70,6 +81,21 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
                            "float4 tfetch2D(",
                            "float4 tfetch3D(",
                            "float4 tfetchCube(",
+                           "float4 tfetch2DBias(",
+                           "float4 tfetch2DLevel(",
+                           "float4 tfetch2DGrad(",
+                           "float4 tfetch2DPoint(",
+                           "float4 tfetch2DPointBias(",
+                           "float4 tfetch2DPointLevel(",
+                           "float4 tfetch2DPointGrad(",
+                           "float4 tfetch2DLinear(",
+                           "float4 tfetch2DLinearBias(",
+                           "float4 tfetch2DLinearLevel(",
+                           "float4 tfetch2DLinearGrad(",
+                           "float4 tfetch1DFetchConstant(",
+                           "float4 tfetch2DFetchConstant(",
+                           "float4 tfetch3DFetchConstant(",
+                           "float4 tfetchCubeFetchConstant(",
                            "float4 getCompTexLOD1D(",
                            "float4 getCompTexLOD2D(",
                            "float4 getCompTexLOD3D(",
@@ -89,8 +115,6 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
                            "float4 getCompTexLOD2DExact(",
                            "float4 getGradients(",
                            "cube(",
-                           "rexMul",
-                           "rexMulK",
                            "rexMax",
                            "rexMin",
                            "uint rexFlushBits(",
@@ -101,13 +125,15 @@ REX_TEST_CASE("The reference header defines every name the translator documents"
                            "uint4 rexFrcBits(",
                            "float rexSaturate(",
                            "float4 rexSaturate(",
-                           "float rexReduceFloatPrecision(",
-                           "float rexLogc(",
+                           "float rexRcp(",
                            "float rexRcpc(",
                            "float rexRcpf(",
                            "float rexRsq(",
                            "float rexRsqc(",
                            "float rexRsqf(",
+                           "float rexLog(",
+                           "float rexLogc(",
+                           "float rexExp(",
                            "uint rexRcpBits(",
                            "uint rexRsqBits(",
                            "uint rexSqrtBits(",
@@ -164,7 +190,7 @@ REX_TEST_CASE("A float constant takes the name and the register of the constant 
               "[gpu][shader][hlsl]") {
   Fixture fixture;
   fixture.constants = {{"g_Color", ConstantRegisterSet::kFloat, 4, 1}};
-  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd);
   alu.src1_register = 4;
   alu.src1_temp = false;
   const Emitted emitted = Emit(One(alu), fixture);
@@ -180,7 +206,7 @@ REX_TEST_CASE("A float constant takes the name and the register of the constant 
 REX_TEST_CASE("The pixel stage reads its own constant block", "[gpu][shader][hlsl]") {
   Fixture fixture = Pixel();
   fixture.constants = {{"g_Tint", ConstantRegisterSet::kFloat, 2, 1}};
-  Alu alu = VectorOp(AluVectorOpcode::kMul);
+  ALU alu = VectorOp(ALUVectorOpcode::kMul);
   alu.src1_register = 2;
   alu.src1_temp = false;
   const Emitted emitted = Emit(One(alu), fixture);
@@ -193,7 +219,7 @@ REX_TEST_CASE("An element of a constant array reads by its offset from the first
               "[gpu][shader][hlsl]") {
   Fixture fixture;
   fixture.constants = {{"g_Matrix", ConstantRegisterSet::kFloat, 10, 4}};
-  Alu alu = VectorOp(AluVectorOpcode::kMul);
+  ALU alu = VectorOp(ALUVectorOpcode::kMul);
   alu.src1_register = 12;
   alu.src1_temp = false;
   const Emitted emitted = Emit(One(alu), fixture);
@@ -214,7 +240,7 @@ REX_TEST_CASE("A relative constant read indexes the whole constant file of the s
     INFO(pixel);
     Fixture fixture = pixel ? Pixel() : Fixture{};
     fixture.constants = {{"g_Pair", ConstantRegisterSet::kFloat, 20, 2}};
-    Alu alu = VectorOp(AluVectorOpcode::kMul);
+    ALU alu = VectorOp(ALUVectorOpcode::kMul);
     alu.src1_register = 20;
     alu.src1_temp = false;
     alu.const_0_relative = true;
@@ -223,7 +249,7 @@ REX_TEST_CASE("A relative constant read indexes the whole constant file of the s
     REQUIRE(emitted.ok);
     const std::string_view member = pixel ? "PixelShaderConstants" : "VertexShaderConstants";
     CHECK_STATEMENT(emitted.text,
-                    pixel ? "v = rexMul(rexReadConstantFile(a0 + 20), r1);"
+                    pixel ? "v = rexReadConstantFile(a0 + 20) * r1;"
                           : "v = asfloat(rexMulBits(asuint(rexReadConstantFile(a0 + 20)), "
                             "asuint(r1)));");
     CHECK_LACKS(emitted.text, "g_Pair");
@@ -273,7 +299,7 @@ REX_TEST_CASE(
     "A pixel shader with a relative constant read is refused when the vertex and pixel blocks "
     "have the same register or the same name",
     "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kMul);
+  ALU alu = VectorOp(ALUVectorOpcode::kMul);
   alu.src1_register = 20;
   alu.src1_temp = false;
   alu.const_0_relative = true;
@@ -313,17 +339,17 @@ REX_TEST_CASE("The named constants of a shader with a relative read are entries 
   Fixture fixture;
   fixture.constants = {{"g_Color", ConstantRegisterSet::kFloat, 4, 1},
                        {"g_Matrix", ConstantRegisterSet::kFloat, 10, 4}};
-  Alu relative = VectorOp(AluVectorOpcode::kAdd, 2);
+  ALU relative = VectorOp(ALUVectorOpcode::kAdd, 2);
   relative.src1_register = 10;
   relative.src1_temp = false;
   relative.const_0_relative = true;
   relative.const_address_register_relative = true;
-  Alu named = VectorOp(AluVectorOpcode::kMul, 3);
+  ALU named = VectorOp(ALUVectorOpcode::kMul, 3);
   named.src1_register = 4;
   named.src1_temp = false;
   named.src2_register = 12;
   named.src2_temp = false;
-  Alu raw = VectorOp(AluVectorOpcode::kAdd, 4);
+  ALU raw = VectorOp(ALUVectorOpcode::kAdd, 4);
   raw.src1_register = 30;
   raw.src1_temp = false;
   Program program;
@@ -353,12 +379,12 @@ REX_TEST_CASE("A pixel constant array in the last registers of the file is read"
               "[gpu][shader][hlsl]") {
   Fixture fixture = Pixel();
   fixture.constants = {{"g_Far", ConstantRegisterSet::kFloat, 230, 2}};
-  Alu alu = VectorOp(AluVectorOpcode::kMul);
+  ALU alu = VectorOp(ALUVectorOpcode::kMul);
   alu.src1_register = 231;
   alu.src1_temp = false;
   const Emitted emitted = Emit(One(alu), fixture);
   REQUIRE(emitted.ok);
-  CHECK_STATEMENT(emitted.text, "v = rexMul(g_Far(1), r1);");
+  CHECK_STATEMENT(emitted.text, "v = g_Far(1) * r1;");
   CHECK_STATEMENT(emitted.text,
                   "#define g_Far(INDEX) vk::RawBufferLoad<float4>(g_PushConstants."
                   "PixelShaderConstants + (230 + (INDEX)) * 16, 0x10)");
@@ -370,7 +396,7 @@ REX_TEST_CASE("A pixel constant array in the last registers of the file is read"
 REX_TEST_CASE("Every relative operand indexes with the address register", "[gpu][shader][hlsl]") {
   Fixture fixture;
   fixture.constants = {{"g_Matrix", ConstantRegisterSet::kFloat, 10, 8}};
-  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd);
   alu.src1_register = 10;
   alu.src1_temp = false;
   alu.src2_register = 13;
@@ -388,7 +414,7 @@ REX_TEST_CASE("Every relative operand indexes with the address register", "[gpu]
 REX_TEST_CASE("A loop relative constant indexes with the loop counter", "[gpu][shader][hlsl]") {
   Fixture fixture;
   fixture.constants = {{"g_Matrix", ConstantRegisterSet::kFloat, 10, 8}};
-  Alu alu = VectorOp(AluVectorOpcode::kMul);
+  ALU alu = VectorOp(ALUVectorOpcode::kMul);
   alu.src1_register = 11;
   alu.src1_temp = false;
   alu.const_0_relative = true;
@@ -403,7 +429,7 @@ REX_TEST_CASE("A loop relative constant indexes with the loop counter", "[gpu][s
 REX_TEST_CASE("A literal from the container is a local constant", "[gpu][shader][hlsl]") {
   Fixture fixture;
   fixture.floats = {{20, {0x3F800000, 0x40000000, 0x40400000, 0x40800000}}};
-  Alu alu = VectorOp(AluVectorOpcode::kMul);
+  ALU alu = VectorOp(ALUVectorOpcode::kMul);
   alu.src1_register = 20;
   alu.src1_temp = false;
   const Emitted emitted = Emit(One(alu), fixture);
@@ -416,7 +442,7 @@ REX_TEST_CASE("A literal from the container is a local constant", "[gpu][shader]
 REX_TEST_CASE("A pixel literal uses the register the microcode reads", "[gpu][shader][hlsl]") {
   Fixture fixture = Pixel();
   fixture.floats = {{256 + 7, {0x3F800000, 0, 0, 0}}};
-  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd);
   alu.src1_register = 7;
   alu.src1_temp = false;
   const Emitted emitted = Emit(One(alu), fixture);
@@ -427,7 +453,7 @@ REX_TEST_CASE("A pixel literal uses the register the microcode reads", "[gpu][sh
 
 REX_TEST_CASE("A register with no table entry and no literal reads the stage block by index",
               "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd);
   alu.src1_register = 30;
   alu.src1_temp = false;
   const Emitted emitted = Emit(One(alu));
@@ -441,7 +467,7 @@ REX_TEST_CASE("A register with no table entry and no literal reads the stage blo
 REX_TEST_CASE("A relative read needs no entry in the constant table", "[gpu][shader][hlsl]") {
   Fixture fixture;
   fixture.floats = {{30, {0x3F800000, 0x40000000, 0x40400000, 0x40800000}}};
-  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd);
   alu.src1_register = 30;
   alu.src1_temp = false;
   alu.const_0_relative = true;
@@ -457,7 +483,7 @@ REX_TEST_CASE("A relative read needs no entry in the constant table", "[gpu][sha
 }
 
 REX_TEST_CASE("A relative read at register 0 adds no offset", "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd);
   alu.src1_register = 0;
   alu.src1_temp = false;
   alu.const_0_relative = true;
@@ -469,13 +495,13 @@ REX_TEST_CASE("A relative read at register 0 adds no offset", "[gpu][shader][hls
 }
 
 REX_TEST_CASE("Dynamic register indexing is refused", "[gpu][shader][hlsl]") {
-  Alu destination = VectorOp(AluVectorOpcode::kAdd);
+  ALU destination = VectorOp(ALUVectorOpcode::kAdd);
   destination.vector_dest_relative = true;
   const Emitted written = Emit(One(destination));
   CHECK_FALSE(written.ok);
   CHECK(written.error == "dynamic register indexing");
 
-  Alu source = VectorOp(AluVectorOpcode::kAdd);
+  ALU source = VectorOp(ALUVectorOpcode::kAdd);
   source.src1_register = 0x40 | 1;
   const Emitted read = Emit(One(source));
   CHECK_FALSE(read.ok);
@@ -485,8 +511,8 @@ REX_TEST_CASE("Dynamic register indexing is refused", "[gpu][shader][hlsl]") {
 namespace {
 
 /** An instruction that exports the position from a register, which makes the register live. */
-Alu ReadToPosition(u32 reg, u32 swizzle = kIdentitySwizzle) {
-  Alu alu = VectorOp(AluVectorOpcode::kAdd, kExportPosition);
+ALU ReadToPosition(u32 reg, u32 swizzle = kIdentitySwizzle) {
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd, kExportPosition);
   alu.export_data = true;
   alu.src1_register = reg;
   alu.src1_swizzle = swizzle;
@@ -494,7 +520,7 @@ Alu ReadToPosition(u32 reg, u32 swizzle = kIdentitySwizzle) {
   return alu;
 }
 
-Program Two(const Alu& first, const Alu& second) {
+Program Two(const ALU& first, const ALU& second) {
   Program program;
   program.Add(Exec(0, 2, Sequence({false, false}), true));
   program.AddBody(first);
@@ -505,7 +531,7 @@ Program Two(const Alu& first, const Alu& second) {
 }  // namespace
 
 REX_TEST_CASE("Only the registers the shader uses are declared", "[gpu][shader][hlsl][trim]") {
-  Alu write = VectorOp(AluVectorOpcode::kAdd, 2);
+  ALU write = VectorOp(ALUVectorOpcode::kAdd, 2);
   const Emitted emitted = EmitTrimmed(Two(write, ReadToPosition(2)));
   REQUIRE(emitted.ok);
   CHECK_STATEMENT(emitted.text, "float4 r0 = 0.0;");
@@ -529,12 +555,12 @@ REX_TEST_CASE("An interpolator register nothing uses is not declared",
               "[gpu][shader][hlsl][trim]") {
   Fixture fixture = Pixel();
   fixture.interpolators = {{ShaderUsage::kTexCoord, 2, 0}, {ShaderUsage::kColor, 0, 1}};
-  Alu alu = VectorOp(AluVectorOpcode::kAdd, 3);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd, 3);
   alu.src1_register = 1;
   Program program;
   program.Add(Exec(0, 2, Sequence({false, false}), true));
   program.AddBody(alu);
-  Alu out = VectorOp(AluVectorOpcode::kAdd, 0);
+  ALU out = VectorOp(ALUVectorOpcode::kAdd, 0);
   out.export_data = true;
   out.src1_register = 3;
   program.AddBody(out);
@@ -551,7 +577,7 @@ REX_TEST_CASE("Only the literals the shader uses are declared", "[gpu][shader][h
   fixture.floats = {{20, {0x3F800000, 0x40000000, 0x40400000, 0x7FC00000}}};
   fixture.ints = {{8992 + 7 * 4, {0x00000004}}};
   // The NaN is read whole, so the literal is declared.
-  Alu nan = VectorOp(AluVectorOpcode::kAdd, 2);
+  ALU nan = VectorOp(ALUVectorOpcode::kAdd, 2);
   nan.src1_register = 20;
   nan.src1_temp = false;
   const Emitted used = EmitTrimmed(Two(nan, ReadToPosition(2)), fixture);
@@ -560,7 +586,7 @@ REX_TEST_CASE("Only the literals the shader uses are declared", "[gpu][shader][h
   // Nothing reads the loop constant, so it is not declared.
   CHECK_LACKS(used.text, "int4 i7");
   const Emitted unused =
-      EmitTrimmed(Two(VectorOp(AluVectorOpcode::kAdd, 2), ReadToPosition(2)), fixture);
+      EmitTrimmed(Two(VectorOp(ALUVectorOpcode::kAdd, 2), ReadToPosition(2)), fixture);
   REQUIRE(unused.ok);
   CHECK_LACKS(unused.text, "c20");
 }
@@ -569,19 +595,19 @@ REX_TEST_CASE("A constant is loaded once at the top on Vulkan", "[gpu][shader][h
   Fixture fixture;
   fixture.constants = {{"g_Color", ConstantRegisterSet::kFloat, 4, 1},
                        {"g_Matrix", ConstantRegisterSet::kFloat, 10, 4}};
-  Alu alu = VectorOp(AluVectorOpcode::kMul, 2);
+  ALU alu = VectorOp(ALUVectorOpcode::kMul, 2);
   alu.src1_register = 4;
   alu.src1_temp = false;
   alu.src2_register = 11;
   alu.src2_temp = false;
-  Alu raw = VectorOp(AluVectorOpcode::kAdd, 3);
+  ALU raw = VectorOp(ALUVectorOpcode::kAdd, 3);
   raw.src1_register = 30;
   raw.src1_temp = false;
   Program program;
   program.Add(Exec(0, 3, Sequence({false, false, false}), true));
   program.AddBody(alu);
   program.AddBody(raw);
-  Alu both = ReadToPosition(2);
+  ALU both = ReadToPosition(2);
   both.src2_register = 3;
   program.AddBody(both);
   const Emitted emitted = EmitTrimmed(program, fixture);
@@ -604,8 +630,8 @@ REX_TEST_CASE("A constant is loaded once at the top on Vulkan", "[gpu][shader][h
 REX_TEST_CASE("A result nothing reads is not computed", "[gpu][shader][hlsl][trim]") {
   Program program;
   program.Add(Exec(0, 3, Sequence({false, false, false}), true));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
-  program.AddBody(VectorOp(AluVectorOpcode::kMul, 4));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(ALUVectorOpcode::kMul, 4));
   program.AddBody(ReadToPosition(4));
   const Emitted emitted = EmitTrimmed(program);
   REQUIRE(emitted.ok);
@@ -615,8 +641,8 @@ REX_TEST_CASE("A result nothing reads is not computed", "[gpu][shader][hlsl][tri
 }
 
 REX_TEST_CASE("Only the components something reads are written", "[gpu][shader][hlsl][trim]") {
-  Alu write = VectorOp(AluVectorOpcode::kAdd, 2);
-  const Emitted emitted = EmitTrimmed(Two(write, ReadToPosition(2, AluSwizzle(kY, kZ, kZ, kY))));
+  ALU write = VectorOp(ALUVectorOpcode::kAdd, 2);
+  const Emitted emitted = EmitTrimmed(Two(write, ReadToPosition(2, ALUSwizzle(kY, kZ, kZ, kY))));
   REQUIRE(emitted.ok);
   CHECK_STATEMENT(emitted.text, "r2.yz = asfloat(rexAddBits(asuint(r0), asuint(r1))).yz;");
   CHECK_LACKS(emitted.text, "r2.xyzw");
@@ -640,7 +666,7 @@ REX_TEST_CASE("A fetch nothing reads is not emitted and its sampler is not decla
   Program live;
   live.Add(Exec(0, 2, Sequence({true, false}), true));
   live.AddBody(fetch);
-  Alu out = VectorOp(AluVectorOpcode::kAdd, 0);
+  ALU out = VectorOp(ALUVectorOpcode::kAdd, 0);
   out.export_data = true;
   out.src1_register = 1;
   live.AddBody(out);
@@ -650,26 +676,26 @@ REX_TEST_CASE("A fetch nothing reads is not emitted and its sampler is not decla
 }
 
 REX_TEST_CASE("One half that writes one value assigns it", "[gpu][shader][hlsl][trim]") {
-  const Emitted vector = EmitTrimmed(Two(VectorOp(AluVectorOpcode::kAdd, 2), ReadToPosition(2)));
+  const Emitted vector = EmitTrimmed(Two(VectorOp(ALUVectorOpcode::kAdd, 2), ReadToPosition(2)));
   REQUIRE(vector.ok);
   CHECK_STATEMENT(vector.text, "r2.xyzw = asfloat(rexAddBits(asuint(r0), asuint(r1)));");
   CHECK_LACKS(vector.text, "float4 v;");
 
   // A scalar result into a component other than x, with nothing reading the previous scalar.
-  Alu scalar = ScalarOp(AluScalarOpcode::kAdds, 2, 0b0100);
-  const Emitted one = EmitTrimmed(Two(scalar, ReadToPosition(2, AluSwizzle(kZ, kZ, kZ, kZ))));
+  ALU scalar = ScalarOp(ALUScalarOpcode::kAdds, 2, 0b0100);
+  const Emitted one = EmitTrimmed(Two(scalar, ReadToPosition(2, ALUSwizzle(kZ, kZ, kZ, kZ))));
   REQUIRE(one.ok);
   CHECK_STATEMENT(one.text, "r2.z = asfloat(rexAddBits(asuint(r1.x), asuint(r1.y)));");
   CHECK_LACKS(one.text, "float s;");
   CHECK_LACKS(one.text, "ps");
 
   // The previous scalar is kept when a later instruction reads it.
-  Alu reader = ScalarOp(AluScalarOpcode::kAddsPrev, 3, 0b0001);
+  ALU reader = ScalarOp(ALUScalarOpcode::kAddsPrev, 3, 0b0001);
   Program program;
   program.Add(Exec(0, 3, Sequence({false, false, false}), true));
   program.AddBody(scalar);
   program.AddBody(reader);
-  Alu both = ReadToPosition(2, AluSwizzle(kZ, kZ, kZ, kZ));
+  ALU both = ReadToPosition(2, ALUSwizzle(kZ, kZ, kZ, kZ));
   both.src2_register = 3;
   program.AddBody(both);
   const Emitted kept = EmitTrimmed(program);
@@ -682,13 +708,13 @@ REX_TEST_CASE("One half that writes one value assigns it", "[gpu][shader][hlsl][
 }
 
 REX_TEST_CASE("Two halves of one instruction keep their temporaries", "[gpu][shader][hlsl][trim]") {
-  Alu pair = VectorOp(AluVectorOpcode::kMul, 1, 0b1111);
-  pair.scalar_opcode = AluScalarOpcode::kAdds;
+  ALU pair = VectorOp(ALUVectorOpcode::kMul, 1, 0b1111);
+  pair.scalar_opcode = ALUScalarOpcode::kAdds;
   pair.scalar_dest = 3;
   pair.scalar_mask = 0b0001;
   pair.src3_register = 1;
   pair.src3_swizzle = ScalarSwizzle(kX, kY);
-  Alu read_both = ReadToPosition(1);
+  ALU read_both = ReadToPosition(1);
   read_both.src2_register = 3;
   const Emitted emitted = EmitTrimmed(Two(pair, read_both));
   REQUIRE(emitted.ok);
@@ -697,15 +723,26 @@ REX_TEST_CASE("Two halves of one instruction keep their temporaries", "[gpu][sha
                                "r1.xyzw = v;", "r3.x = s;", "}"}));
 }
 
-REX_TEST_CASE("Host arithmetic keeps its precise temporary", "[gpu][shader][hlsl][trim]") {
-  Alu out = VectorOp(AluVectorOpcode::kMax, 0);
+REX_TEST_CASE("Host arithmetic of a fast vertex shader keeps its precise temporary",
+              "[gpu][shader][hlsl][trim]") {
+  auto layout = MakeTestLayout();
+  layout.accuracy.vertex_math = rex::xenos::Accuracy::kFast;
+  const Emitted vertex =
+      EmitWith(Two(VectorOp(ALUVectorOpcode::kMul, 2), ReadToPosition(2)), Fixture{}, layout);
+  REQUIRE(vertex.ok);
+  CHECK(InOrder(vertex.text, {"{", "precise float4 v;", "v = r0 * r1;", "r2.xyzw = v;", "}"}));
+}
+
+REX_TEST_CASE("A fast pixel shader stores a product from its expression",
+              "[gpu][shader][hlsl][trim]") {
+  ALU out = VectorOp(ALUVectorOpcode::kMax, 0);
   out.export_data = true;
   out.src1_register = 2;
   out.src2_register = 2;
-  const Emitted emitted = EmitTrimmed(Two(VectorOp(AluVectorOpcode::kMul, 2), out), Pixel());
+  const Emitted emitted = EmitTrimmed(Two(VectorOp(ALUVectorOpcode::kMul, 2), out), Pixel());
   REQUIRE(emitted.ok);
-  CHECK(InOrder(emitted.text,
-                {"{", "precise float4 v;", "v = rexMul(r0, r1);", "r2.xyzw = v;", "}"}));
+  CHECK_STATEMENT(emitted.text, "r2.xyzw = r0 * r1;");
+  CHECK_LACKS(emitted.text, "precise ");
 }
 
 REX_TEST_CASE("An operand that is a literal is written as the number",
@@ -713,7 +750,7 @@ REX_TEST_CASE("An operand that is a literal is written as the number",
   Fixture fixture;
   // 0.5, 0.25, 2.0 and -3.0.
   fixture.floats = {{20, {0x3F000000, 0x3E800000, 0x40000000, 0xC0400000}}};
-  Alu whole = VectorOp(AluVectorOpcode::kMax, 2);
+  ALU whole = VectorOp(ALUVectorOpcode::kMax, 2);
   whole.src1_register = 20;
   whole.src1_temp = false;
   const Emitted all = EmitTrimmed(Two(whole, ReadToPosition(2)), fixture);
@@ -722,7 +759,7 @@ REX_TEST_CASE("An operand that is a literal is written as the number",
   CHECK_LACKS(all.text, "c20");
 
   // A swizzle, a negate and an absolute value are applied to the number.
-  Alu one = ScalarOp(AluScalarOpcode::kMaxs, 2, 0b0001);
+  ALU one = ScalarOp(ALUScalarOpcode::kMaxs, 2, 0b0001);
   one.src3_register = 20;
   one.src3_temp = false;
   one.src3_swizzle = ScalarSwizzle(kW, kY);
@@ -739,7 +776,7 @@ REX_TEST_CASE("A relative read declares the constant file and the address regist
   Fixture fixture;
   fixture.constants = {{"g_Color", ConstantRegisterSet::kFloat, 4, 1},
                        {"g_Matrix", ConstantRegisterSet::kFloat, 10, 8}};
-  Alu alu = VectorOp(AluVectorOpcode::kAdd, 2);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd, 2);
   alu.src1_register = 10;
   alu.src1_temp = false;
   alu.const_0_relative = true;
@@ -765,7 +802,7 @@ REX_TEST_CASE("The predicate is declared only when something tests or sets it",
   Program program;
   program.Add(PredExec(true, 0, 1, Sequence({false})));
   program.Add(Exec(1, 1, Sequence({false}), true));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
   program.AddBody(ReadToPosition(2));
   const Emitted tested = EmitTrimmed(program);
   REQUIRE(tested.ok);
@@ -773,7 +810,7 @@ REX_TEST_CASE("The predicate is declared only when something tests or sets it",
   CHECK_STATEMENT(tested.text, "if (p0)");
   CHECK_LACKS(tested.text, "int a0");
 
-  Alu set = ScalarOp(AluScalarOpcode::kSetpEq, 2, 0b0001);
+  ALU set = ScalarOp(ALUScalarOpcode::kSetpEq, 2, 0b0001);
   const Emitted written = EmitTrimmed(Two(set, ReadToPosition(2)));
   REQUIRE(written.ok);
   CHECK_STATEMENT(written.text, "bool p0 = false;");
@@ -786,18 +823,18 @@ REX_TEST_CASE("A folded literal is a 32 bit float in every helper", "[gpu][shade
   fixture.floats = {{20, {0x3F000000, 0x3E800000, 0x40000000, 0xC0400000}},
                     {21, {0x3A800000, 0x3A800000, 0x3A800000, 0x3A800000}}};
   struct Case {
-    AluVectorOpcode opcode;
+    ALUVectorOpcode opcode;
     const char* expected;
   };
   const Case cases[] = {
-      {AluVectorOpcode::kMul,
+      {ALUVectorOpcode::kMul,
        "r2.xyzw = asfloat(rexMulBits(asuint(float4(0.5f, 0.25f, 2.0f, -3.0f)), asuint(r1)));"},
-      {AluVectorOpcode::kMax, "float4 va = float4(0.5f, 0.25f, 2.0f, -3.0f);"},
-      {AluVectorOpcode::kMin, "float4 va = float4(0.5f, 0.25f, 2.0f, -3.0f);"},
+      {ALUVectorOpcode::kMax, "float4 va = float4(0.5f, 0.25f, 2.0f, -3.0f);"},
+      {ALUVectorOpcode::kMin, "float4 va = float4(0.5f, 0.25f, 2.0f, -3.0f);"},
   };
   for (const Case& test : cases) {
     INFO(test.expected);
-    Alu alu = VectorOp(test.opcode, 2);
+    ALU alu = VectorOp(test.opcode, 2);
     alu.src1_register = 20;
     alu.src1_temp = false;
     const Emitted emitted = EmitTrimmed(Two(alu, ReadToPosition(2)), fixture, true);
@@ -807,7 +844,7 @@ REX_TEST_CASE("A folded literal is a 32 bit float in every helper", "[gpu][shade
   }
 
   // A scalar helper with the literal on the left and a register on the right.
-  Alu scalar = ScalarOp(AluScalarOpcode::kMulsc0);
+  ALU scalar = ScalarOp(ALUScalarOpcode::kMulsc0);
   scalar.src3_register = 21;
   scalar.src3_temp = false;
   scalar.src3_swizzle = 4u | kY | (((kX - 3) & 3u) << 6);
@@ -820,7 +857,7 @@ REX_TEST_CASE("An expression of two folded literals is computed in 32 bit floats
               "[gpu][shader][hlsl][trim]") {
   Fixture fixture;
   fixture.floats = {{20, {0x3F000000, 0x3E800000, 0x40000000, 0xC0400000}}};
-  Alu both = ScalarOp(AluScalarOpcode::kMuls, 2, 0b0001);
+  ALU both = ScalarOp(ALUScalarOpcode::kMuls, 2, 0b0001);
   both.src3_register = 20;
   both.src3_temp = false;
   both.src3_swizzle = ScalarSwizzle(kW, kY);
@@ -837,7 +874,7 @@ REX_TEST_CASE("Awkward numbers keep their value and their suffix", "[gpu][shader
   Fixture fixture;
   // The smallest denormal, the largest float, the smallest normal float and 0.1.
   fixture.floats = {{20, {0x00000001, 0x7F7FFFFF, 0x00800000, 0x3DCCCCCD}}};
-  Alu alu = VectorOp(AluVectorOpcode::kMul, 2);
+  ALU alu = VectorOp(ALUVectorOpcode::kMul, 2);
   alu.src1_register = 20;
   alu.src1_temp = false;
   const Emitted emitted = EmitTrimmed(Two(alu, ReadToPosition(2)), fixture);
@@ -850,11 +887,11 @@ REX_TEST_CASE("An instruction read only by a removed instruction is removed too"
               "[gpu][shader][hlsl][trim]") {
   Program program;
   program.Add(Exec(0, 4, 0, true));
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
-  Alu second = VectorOp(AluVectorOpcode::kAdd, 3);
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
+  ALU second = VectorOp(ALUVectorOpcode::kAdd, 3);
   second.src1_register = 2;
   program.AddBody(second);
-  Alu third = VectorOp(AluVectorOpcode::kAdd, 4);
+  ALU third = VectorOp(ALUVectorOpcode::kAdd, 4);
   third.src1_register = 3;
   program.AddBody(third);
   program.AddBody(ReadToPosition(0));
@@ -882,9 +919,9 @@ REX_TEST_CASE("A chain of dead instructions longer than the round cap translates
     const u32 count = kTotal - first < kPerExec ? kTotal - first : kPerExec;
     program.Add(Exec(first, count, 0, first + count == kTotal));
   }
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 2));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 2));
   for (u32 i = 1; i < kChain; ++i) {
-    Alu link = VectorOp(AluVectorOpcode::kAdd, 2 + i);
+    ALU link = VectorOp(ALUVectorOpcode::kAdd, 2 + i);
     link.src1_register = 1 + i;
     program.AddBody(link);
   }
@@ -910,8 +947,8 @@ Fixture MakeLiteralFixture() {
   return fixture;
 }
 
-Alu ReadLiteral() {
-  Alu alu = VectorOp(AluVectorOpcode::kAdd, 0);
+ALU ReadLiteral() {
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd, 0);
   alu.export_data = true;
   alu.src1_register = 7;
   alu.src1_temp = false;
@@ -949,7 +986,7 @@ REX_TEST_CASE("A literal rule rewrites each literal it lists and leaves the othe
               "[gpu][shader][hlsl]") {
   Fixture fixture = MakeLiteralFixture();
   fixture.floats.push_back({256 + 8, {kKernelStride, kNearHalf, kHalf, kTwo}});
-  Alu other = ReadLiteral();
+  ALU other = ReadLiteral();
   other.src1_register = 8;
   Program program;
   program.Add(Exec(0, 2, Sequence({false, false}), true));
@@ -985,7 +1022,7 @@ REX_TEST_CASE("A trimmed shader rewrites the literal where it is folded into the
 }
 
 REX_TEST_CASE("A rewritten literal keeps the negation of the operand", "[gpu][shader][hlsl]") {
-  Alu alu = ReadLiteral();
+  ALU alu = ReadLiteral();
   alu.src1_negate = true;
   const Program program = One(alu);
   HLSLShaderTranslator::RuleReport report;
@@ -997,7 +1034,7 @@ REX_TEST_CASE("A rewritten literal keeps the negation of the operand", "[gpu][sh
 }
 
 REX_TEST_CASE("A literal read twice counts once for each component", "[gpu][shader][hlsl]") {
-  Alu again = ReadLiteral();
+  ALU again = ReadLiteral();
   again.vector_dest = 1;
   again.export_data = false;
   Program program;

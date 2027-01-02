@@ -38,23 +38,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
      * Added to PipelineDescription::kVersion for the pipeline storage version. Only ever increase
      * it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 17;
+    static constexpr u32 kVersion = 20;
 
-    // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
-    enum class DepthStencilMode : u32 {
-      kNoModifiers,
-      /**
-       * Early fragment tests, enabled when alpha test and alpha to coverage are disabled.
-       * Ignored when the shader blocks early Z writes.
-       */
-      kEarlyHint,
-      /**
-       * Remaps the guest [0, 1] depth range to the host [0, 0.5] range, as in DXBC float24
-       * conversion.
-       */
-      kFloat24Truncating,
-      kFloat24Rounding,
-    };
+    using DepthStencilMode = draw_state::PixelShaderDepthStencilMode;
 
     struct {
       u32 interpolator_mask : xenos::kMaxInterpolators;
@@ -416,7 +402,19 @@ class SPIRVShaderTranslator : public ShaderTranslator {
 
     /** GetTextureConversionBits of every texture fetch constant, as uint4[8] (std140). */
     alignas(16) u32 texture_conversion_bits[32];
+
+    /**
+     * GetTextureLayerBorderColor of every texture fetch constant, in the order of the host
+     * channels without image view format swizzle. Set only for the constants that a 3D or stacked
+     * fetch of the draw samples with a layer border, and uploaded only for a draw with one. Stays
+     * last.
+     */
+    f32 texture_layer_border_colors[32][4];
   };
+
+  /** The bytes of SystemConstants that a draw without a texture layer border needs. */
+  static constexpr size_t kSystemConstantsSizeBeforeLayerBorders =
+      offsetof(SystemConstants, texture_layer_border_colors);
 
   enum ConstantBuffer : u8 {
     kConstantBufferSystem,
@@ -529,10 +527,12 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   void SetScaledTextureOffsets(bool enabled) { scaled_texture_offsets_ = enabled; }
   bool IsScaledTextureOffsets() const { return scaled_texture_offsets_; }
   /**
-   * With kExact, vertex shaders compute sums, products and compare operands as the console does,
-   * else as pixel shaders do. kFast by default.
+   * With kExact, vertex shaders compute sums, products, compares and estimates as the console
+   * does, else with the host's float math. kFast by default.
    */
   void SetVertexMath(MathAccuracy accuracy) { vertex_math_ = accuracy; }
+  /** SetVertexMath for pixel shaders. */
+  void SetPixelMath(MathAccuracy accuracy) { pixel_math_ = accuracy; }
   /**
    * With kExact, tfetch cuts its coordinates and rounds fraction results as the console does, else
    * it leaves both to the host sampler. A tfetch on a fetch constant that a getWeights of the
@@ -607,8 +607,19 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       const draw_state::InterlockPixelShaderSpecialization& specialization);
 
   /**
+   * Converts linear to piecewise linear gamma.
+   *
+   * @param linear Float scalar or vector of up to 3 components.
+   * @param linear_pre_saturated True when the linear value is already saturated.
+   * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
+   * @param no_contraction True to decorate the arithmetic with NoContraction.
+   * @return ID of the gamma value, of the type of linear.
+   */
+  static spv::Id LinearToPWLGamma(SPIRVBuilder& builder, spv::Id linear, bool linear_pre_saturated,
+                                  spv::Id ext_inst_glsl_std_450, bool no_contraction);
+  /**
    * Converts a color value clamped to [0, 31.875] to 7e3 float with zeros in bits 10:31,
-   * rounding to nearest even.
+   * rounding to nearest with ties up.
    *
    * @param f32_scalar Clamped 32 bit float scalar.
    * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
@@ -617,7 +628,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   static spv::Id PreClampedFloat32To7e3(SPIRVBuilder& builder, spv::Id f32_scalar,
                                         spv::Id ext_inst_glsl_std_450);
   /**
-   * As PreClampedFloat32To7e3, but clamps the input to [0, 31.875].
+   * As PreClampedFloat32To7e3, but clamps the input to [0, 31.875] and takes a positive NaN as
+   * 31.875.
    *
    * @param f32_scalar 32 bit float scalar.
    * @param ext_inst_glsl_std_450 ID of the imported GLSL.std.450 instruction set.
@@ -728,6 +740,15 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                              u8 memexport_em_potentially_written_before) override;
 
  private:
+  /**
+   * Returns the mip level that the sampler reads for a base map fetch, when the instruction or the
+   * fetch constant makes it one, and the given level otherwise. That is level 0 with a base
+   * address, and the lowest level of the fetch constant, at least 1, without one.
+   *
+   * @param level An unsigned integer.
+   */
+  spv::Id SelectBaseMapLevel(const ParsedTextureFetchInstruction& instr, spv::Id level);
+
   struct TextureBinding {
     u32 fetch_constant;
     xenos::FetchOpDimension dimension;
@@ -746,7 +767,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     spv::Id variable;
   };
 
-  spv::Id SPIRVSmearScalarResultOrConstant(spv::Id scalar, spv::Id vector_type);
+  static spv::Id SPIRVSmearScalarResultOrConstant(SPIRVBuilder& builder, spv::Id scalar,
+                                                  spv::Id vector_type);
 
   Modification GetSPIRVShaderModification() const {
     return Modification(GetCurrentTranslation().GetModification());
@@ -970,21 +992,21 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   /** Emits the shared ALU code steps, see alu_precision_code.h. */
   class ALUCodeEmitter;
   /**
-   * Guest ALU sums and products of floats or float vectors. Where UsesExactVertexMath is true,
+   * Guest ALU sums and products of floats or float vectors. Where UsesExactMath is true,
    * they are cut toward zero as the console does, with the steps of alu_precision_code.h, else they
    * are the host's.
    */
   spv::Id ALUAdd(spv::Id a, spv::Id b);
   spv::Id ALUSubtract(spv::Id a, spv::Id b);
   spv::Id ALUMultiply(spv::Id a, spv::Id b);
-  /** Only where UsesExactVertexMath is true. */
+  /** Only where UsesExactMath is true. */
   spv::Id ALUMultiplyAdd(spv::Id a, spv::Id b, spv::Id c);
-  /** True in vertex shaders with SetVertexMath at kExact. */
-  bool UsesExactVertexMath() const {
-    return vertex_math_ == MathAccuracy::kExact && IsVertexShader();
+  /** True when the math accuracy of the stage is kExact. */
+  bool UsesExactMath() const {
+    return (IsVertexShader() ? vertex_math_ : pixel_math_) == MathAccuracy::kExact;
   }
   /**
-   * Returns the value a compare reads for a float or a float vector. Where UsesExactVertexMath is
+   * Returns the value a compare reads for a float or a float vector. Where UsesExactMath is
    * true, a denormal reads as a zero of its sign, as on the console, with the steps of
    * alu_flush_code.h. A constant is returned unchanged.
    */
@@ -1021,12 +1043,13 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                     u8 memexport_em_potentially_written_before,
                                     bool& predicate_written);
   /**
-   * Rounds a finite result of a host approximation to fewer mantissa bits. The exact precision
-   * and midpoint rounding of Xenos are not known.
+   * Where UsesExactMath is true, rounds a finite result of a host approximation to fewer
+   * mantissa bits. The exact precision and midpoint rounding of Xenos are not known.
    *
    * @param value The float result.
    * @param mantissa_bits The mantissa bits to keep, 1 to 22.
-   * @return The rounded result. Infinity, NaN and signed zero are unchanged.
+   * @return The rounded result, with infinity, NaN and signed zero unchanged, or value where
+   *     UsesExactMath is false.
    */
   spv::Id ReduceFloatPrecision(spv::Id value, u32 mantissa_bits);
   /**
@@ -1092,7 +1115,6 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @param gamma_pre_saturated True when the gamma value is already saturated.
    */
   spv::Id PWLGammaToLinear(spv::Id gamma, bool gamma_pre_saturated);
-  spv::Id LinearToPWLGamma(spv::Id linear, bool linear_pre_saturated);
 
   /**
    * Binds 1D and 2D textures, including stacked ones, as 2D arrays.
@@ -1148,6 +1170,17 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     spv::Id t;
     spv::Id direction;
   };
+  /**
+   * Returns the coordinate of one axis of a cube fetch with HasFaceOffset, 0 to 1 on the face.
+   *
+   * @param face_coordinate The coordinate from 1 to 2 without the offset.
+   * @param offset The offset over the size.
+   * @param offset_coordinate The coordinate from 0 to 1 with the offset.
+   * @param counts_texels Whether the axis counts texels, or spv::NoResult for a normalized fetch.
+   */
+  spv::Id GetOffsetFaceCoordinate(spv::Id face_coordinate, spv::Id offset,
+                                  spv::Id offset_coordinate, spv::Id counts_texels,
+                                  bool coordinate_snap);
   /** Returns the face from its coordinates from 0 to 1 and its index as floats. */
   CubeFace GetCubeFace(const spv::Id (&coordinates)[3]);
   /**
@@ -1497,6 +1530,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
     kSystemConstantEDRAMRTClamp,
     kSystemConstantEDRAMBlendConstant,
     kSystemConstantTextureConversionBits,
+    kSystemConstantTextureLayerBorderColors,
   };
   spv::Id uniform_system_constants_;
   spv::Id uniform_float_constants_;
@@ -1513,6 +1547,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   std::vector<TextureBinding> texture_bindings_;
   /** The fetch constants that a texture fetch of the shader filters, see IsFilteringForced. */
   u32 forced_filtering_texture_mask_;
+  /** The fetch constants that a texture fetch of the shader reads with the base map mip filter. */
+  u32 base_map_fetch_texture_mask_;
   std::vector<SamplerBinding> sampler_bindings_;
 
   /** int for VS as VS, uint3 for VS as compute (kMemExportCompute). */
@@ -1596,6 +1632,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool scaled_texture_offsets_ = true;
   /** Set by SetVertexMath. */
   MathAccuracy vertex_math_ = MathAccuracy::kFast;
+  /** Set by SetPixelMath. */
+  MathAccuracy pixel_math_ = MathAccuracy::kFast;
   /** Set by SetTextureFetch. */
   MathAccuracy texture_fetch_ = MathAccuracy::kFast;
   spv::Id var_main_memexport_address_;

@@ -18,8 +18,10 @@
 
 #include <memory>
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <functional>
+#include <span>
 
 #include <rex/platform.h>
 #include <rex/assert.h>
@@ -40,11 +42,13 @@ namespace rex::xenos {
  * @param mip_page_out Receives the mip page, 0 when no mips are present.
  * @param mip_min_level_out Receives the first present level.
  * @param mip_max_level_out Receives the last present level.
+ * @param base_map_fetched True when a fetch of a used shader has the base map mip filter. The base
+ *     level is then present below the first level, as with that filter in the constant.
  */
 void GetSubresourcesFromFetchConstant(const xenos::TextureFetch& fetch, u32* width_minus_1_out,
                                       u32* height_minus_1_out, u32* depth_or_array_size_minus_1_out,
                                       u32* base_page_out, u32* mip_page_out, u32* mip_min_level_out,
-                                      u32* mip_max_level_out);
+                                      u32* mip_max_level_out, bool base_map_fetched = false);
 
 /** Returns the first mip level stored in the packed mip tail. */
 inline u32 GetPackedMipLevel(u32 width, u32 height) {
@@ -109,13 +113,15 @@ struct GuestTextureLayout {
  *
  * @param base_pitch_texels_div_32 Base level row pitch in texels divided by 32.
  * @param depth_or_array_size Depth for 3D textures, array size otherwise.
+ * @param is_stacked True for a stacked texture, which can have one layer.
  * @param is_tiled True for tiled data, false for linear.
  * @param has_packed_levels True when small levels share a packed mip tail.
  * @param has_base True when the base level is present.
  */
 GuestTextureLayout GetGuestTextureLayout(xenos::DataDimension dimension,
                                          u32 base_pitch_texels_div_32, u32 width_texels,
-                                         u32 height_texels, u32 depth_or_array_size, bool is_tiled,
+                                         u32 height_texels, u32 depth_or_array_size,
+                                         bool is_stacked, bool is_tiled,
                                          xenos::TextureFormat format, bool has_packed_levels,
                                          bool has_base, u32 max_level);
 
@@ -136,6 +142,50 @@ i32 GetTiledOffset2D(i32 x, i32 y, u32 pitch, u32 bytes_per_block_log2);
  * @param bytes_per_block_log2 log2_floor of the bytes per block.
  */
 i32 GetTiledOffset3D(i32 x, i32 y, i32 z, u32 pitch, u32 height, u32 bytes_per_block_log2);
+
+/**
+ * Copies blocks of one row of a tiled texture to consecutive blocks.
+ *
+ * @tparam GetOffset A callable that returns the offset of a block of the row from its X, by
+ *     GetTiledOffset2D or GetTiledOffset3D.
+ * @param memory The texture memory. A block outside of it leaves its output unchanged.
+ * @param x The first block of the row.
+ * @param bytes_per_block_log2 At most 4.
+ * @param output Receives `count` blocks.
+ */
+template <typename GetOffset>
+void CopyTiledRow(std::span<const std::byte> memory, u32 x, u32 count, u32 bytes_per_block_log2,
+                  u8* output, const GetOffset& get_offset) {
+  // The blocks of a run are consecutive in memory.
+  const u32 run_blocks = bytes_per_block_log2 == 0 ? 8 : 16u >> bytes_per_block_log2;
+  const u32 block_bytes = 1u << bytes_per_block_log2;
+  const u32 end = x + count;
+  i64 tile_offset = 0;
+  bool new_tile = true;
+  while (x < end) {
+    if (new_tile) {
+      tile_offset = get_offset(x & ~(xenos::kTextureTileWidthHeight - 1));
+    }
+    const u32 blocks = std::min(run_blocks - x % run_blocks, end - x);
+    const u32 column = (x & 7) << bytes_per_block_log2;
+    const u32 split = ((column & ~15u) << 1) | (column & 15);
+    const i64 offset =
+        (tile_offset ^ (i64{(x >> 3) & 3} << 6)) + (((split & 0x1C0) << 2) | (split & 0x3F));
+    const u32 bytes = blocks << bytes_per_block_log2;
+    if (offset >= 0 && static_cast<u64>(offset) + bytes <= memory.size()) {
+      std::memcpy(output, memory.data() + offset, bytes);
+    } else {
+      for (u32 byte = 0; byte < bytes; byte += block_bytes) {
+        if (offset >= 0 && static_cast<u64>(offset) + byte + block_bytes <= memory.size()) {
+          std::memcpy(output + byte, memory.data() + offset + byte, block_bytes);
+        }
+      }
+    }
+    output += bytes;
+    x += blocks;
+    new_tile = x % xenos::kTextureTileWidthHeight == 0;
+  }
+}
 
 /**
  * Returns the lowest address a 2D region can touch, the origin of its first 32x32 tile. The offset
@@ -212,12 +262,12 @@ xenos::TextureSign GetComponentSign(const xenos::TextureFetch& fetch, u32 compon
  *
  * @return Four TextureSign values, 2 bits each.
  */
-u8 SwizzleSigns(const xenos::TextureFetch& fetch);
+u8 GetSwizzledSigns(const xenos::TextureFetch& fetch);
 
 /**
  * Reports whether any component is not kSigned.
  *
- * @param packed_signs Packed signs from SwizzleSigns.
+ * @param packed_signs Packed signs from GetSwizzledSigns.
  */
 constexpr bool HasNonSignedComponent(u8 packed_signs) {
   return packed_signs != std::to_underlying(xenos::TextureSign::kSigned) * 0b01010101;
@@ -226,7 +276,7 @@ constexpr bool HasNonSignedComponent(u8 packed_signs) {
 /**
  * Reports whether any component is kSigned.
  *
- * @param packed_signs Packed signs from SwizzleSigns.
+ * @param packed_signs Packed signs from GetSwizzledSigns.
  */
 constexpr bool HasSignedComponent(u8 packed_signs) {
   u32 xor_signed = packed_signs ^ (std::to_underlying(xenos::TextureSign::kSigned) * 0b01010101);
@@ -398,10 +448,10 @@ struct TextureExtent {
   u32 depth;
 
   /** Returns the block count including padding in every dimension. */
-  u32 GetAllBlocks() const { return block_pitch_h * block_pitch_v * depth; }
+  u32 GetPaddedBlockCount() const { return block_pitch_h * block_pitch_v * depth; }
 
   /** Returns the block count including row padding but only the visible block rows. */
-  u32 GetVisibleBlocks() const { return block_pitch_h * block_height * depth; }
+  u32 GetRowPaddedBlockCount() const { return block_pitch_h * block_height * depth; }
 
   /**
    * Returns the extent of a texture level from its block layout and size.
@@ -554,7 +604,7 @@ void CopySwapBlock(xenos::Endian endian, void* output, const void* input, size_t
  * @param input Source CTX1 block.
  * @param output_pitch Destination row pitch in bytes.
  */
-void ConvertTexelCTX1ToR8G8(xenos::Endian endian, void* output, const void* input,
+void ConvertBlockCTX1ToR8G8(xenos::Endian endian, void* output, const void* input,
                             size_t output_pitch);
 
 /**
@@ -565,7 +615,7 @@ void ConvertTexelCTX1ToR8G8(xenos::Endian endian, void* output, const void* inpu
  * @param input Source 8 byte DXT3A block.
  * @param length Unused.
  */
-void ConvertTexelDXT3AToDXT3(xenos::Endian endian, void* output, const void* input, size_t length);
+void ConvertBlockDXT3AToDXT3(xenos::Endian endian, void* output, const void* input, size_t length);
 
 using UntileCopyBlockCallback = std::function<void(void*, const void*, size_t)>;
 

@@ -70,6 +70,30 @@ REX_TEST_CASE("GuestMemory refuses a range that runs past the allocation",
   CHECK(memory.Free(*address).has_value());
 }
 
+REX_TEST_CASE("GuestMemory spans stop at the heap ends and allow an empty range",
+              "[kernel][guest_memory]") {
+  KernelFixture fixture;
+  rex::kernel::GuestMemory& memory = fixture.GetRuntime().GetGuestMemory();
+  const auto error = [&](u32 address, u32 length) -> std::string {
+    const auto span = memory.GetReadOnlySpan(address, length);
+    if (span.has_value()) {
+      return {};
+    }
+    CHECK(span.error().category == rex::ErrorCategory::kMemory);
+    return span.error().message;
+  };
+  CHECK(error(0xFFFFFFFC, 8) == "guest range 0xFFFFFFFC length 8 wraps the address space");
+  CHECK(error(0x7F000000, 4) == "guest address 0x7F000000 is in no heap");
+  CHECK(error(0xFFD00000, 0) == "guest address 0xFFD00000 is in no heap");
+  CHECK(error(0x8FFFFFFC, 8) == "guest range 0x8FFFFFFC length 8 crosses the end of its heap");
+  CHECK(error(0xFFCFFFFC, 8) == "guest range 0xFFCFFFFC length 8 crosses the end of its heap");
+  CHECK(error(0xD0001000, 4) == "guest page 0xD0000000 is not mapped with the needed access");
+
+  CHECK_FALSE(memory.GetReadOnlySpan(0x10, 1).has_value());
+  CHECK(memory.GetReadOnlySpan(0x10, 0).has_value());
+  CHECK(memory.GetWritableSpan(0x10, 0).has_value());
+}
+
 REX_TEST_CASE("GuestMemory refuses a write span over read only memory", "[kernel][guest_memory]") {
   KernelFixture fixture;
   rex::kernel::GuestMemory& memory = fixture.GetRuntime().GetGuestMemory();
@@ -158,7 +182,7 @@ REX_TEST_CASE("GuestMemory Protect changes the access of a page", "[kernel][gues
   CHECK_FALSE(memory.Protect(*address, 0x1000, rex::kernel::GuestProtect::kReadOnly).has_value());
 }
 
-REX_TEST_CASE("GuestMemory HostToGuest inverts the spans and refuses outside pointers",
+REX_TEST_CASE("GuestMemory HostToGuestAddress inverts the spans and refuses outside pointers",
               "[kernel][guest_memory]") {
   KernelFixture fixture;
   rex::kernel::GuestMemory& memory = fixture.GetRuntime().GetGuestMemory();
@@ -166,13 +190,13 @@ REX_TEST_CASE("GuestMemory HostToGuest inverts the spans and refuses outside poi
   REQUIRE(address.has_value());
   auto span = memory.GetWritableSpan(*address + 8, 16);
   REQUIRE(span.has_value());
-  auto round_trip = memory.HostToGuest(span->data());
+  auto round_trip = memory.HostToGuestAddress(span->data());
   REQUIRE(round_trip.has_value());
   CHECK(*round_trip == *address + 8);
 
   int local = 0;
-  CHECK_FALSE(memory.HostToGuest(&local).has_value());
-  CHECK_FALSE(memory.HostToGuest(nullptr).has_value());
+  CHECK_FALSE(memory.HostToGuestAddress(&local).has_value());
+  CHECK_FALSE(memory.HostToGuestAddress(nullptr).has_value());
   CHECK(memory.Free(*address).has_value());
 }
 

@@ -2,7 +2,7 @@
     "version": 6,
     "cmakeMinimumRequired": {
         "major": 3,
-        "minor": 25,
+        "minor": 30,
         "patch": 0
     },
     "configurePresets": [
@@ -253,6 +253,11 @@
             "name": "android-arm64-release",
             "configurePreset": "android-arm64",
             "configuration": "Release"
+        },
+        {
+            "name": "android-arm64-relwithdebinfo",
+            "configurePreset": "android-arm64",
+            "configuration": "RelWithDebInfo"
         },
         {
             "name": "mac-amd64-debug",

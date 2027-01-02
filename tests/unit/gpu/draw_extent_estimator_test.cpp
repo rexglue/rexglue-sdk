@@ -373,8 +373,8 @@ std::vector<u32> RectangleUcode(u32 extra_export_mask = 0) {
       detail::VertexFetchPosition(1, 0),
       detail::Export(std::to_underlying(xenos::ucode::ExportRegister::kVSPosition), 1)};
   if (extra_export_mask) {
-    instructions.push_back(detail::Alu(
-        xenos::ucode::AluVectorOpcode::kMax,
+    instructions.push_back(detail::ALU(
+        xenos::ucode::ALUVectorOpcode::kMax,
         std::to_underlying(xenos::ucode::ExportRegister::kVSPointSizeEdgeFlagKillVertex), true,
         extra_export_mask, {1, true}, {1, true}, {0, true}));
   }

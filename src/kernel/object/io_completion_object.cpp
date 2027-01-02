@@ -22,26 +22,19 @@
 namespace rex::kernel {
 
 IOCompletionObject::IOCompletionObject() {
-  notification_semaphore = rex::platform::Semaphore::Create(0, kMaxNotifications);
-  REX_ASSERT(notification_semaphore != nullptr);
+  packet_semaphore = rex::platform::Semaphore::Create(0, kMaxPackets);
+  REX_ASSERT(packet_semaphore != nullptr);
 }
 
-void IOCompletionObject::Queue(const IONotification& notification) {
-  std::unique_lock<std::mutex> lock(notification_lock);
-
-  notifications.push(notification);
-  notification_semaphore->Release(1, nullptr);
-}
-
-bool IOCompletionObject::Wait(u64 wait_ticks, IONotification* notify) {
+bool IOCompletionObject::Wait(u64 wait_ticks, IOCompletionPacket* out_packet) {
   auto ms = TimeoutFromTicks(static_cast<i64>(wait_ticks));
-  auto res = WaitHostObject(notification_semaphore.get(), ms);
+  auto res = WaitHostObject(packet_semaphore.get(), ms);
   if (res == rex::platform::WaitResult::kSuccess) {
-    std::unique_lock<std::mutex> lock(notification_lock);
-    REX_ASSERT(!notifications.empty());
+    std::unique_lock<std::mutex> lock(packet_lock);
+    REX_ASSERT(!packets.empty());
 
-    *notify = notifications.front();
-    notifications.pop();
+    *out_packet = packets.front();
+    packets.pop();
 
     return true;
   }

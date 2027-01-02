@@ -90,7 +90,8 @@ class IContentManager : public NonCopyable {
   /**
    * Creates a package and mounts it under a root name.
    *
-   * @return Ok, or X_ERROR_ALREADY_EXISTS or X_ERROR_ACCESS_DENIED.
+   * @return Ok, or X_ERROR_ALREADY_EXISTS, X_ERROR_ACCESS_DENIED, or X_ERROR_INVALID_PARAMETER for
+   *         a file name that cannot name a folder.
    */
   [[nodiscard]] virtual Result<void> CreateContent(std::string_view root_name, u64 xuid,
                                                    const kernel::XCONTENT_AGGREGATE_DATA& data) = 0;
@@ -98,7 +99,8 @@ class IContentManager : public NonCopyable {
   /**
    * Opens an existing package and mounts it under a root name.
    *
-   * @return The license mask, or X_ERROR_ALREADY_EXISTS or X_ERROR_FILE_NOT_FOUND.
+   * @return The license mask, or X_ERROR_ALREADY_EXISTS, X_ERROR_FILE_NOT_FOUND, or
+   *         X_ERROR_INVALID_PARAMETER for a file name that cannot name a folder.
    */
   [[nodiscard]] virtual Result<u32> OpenContent(std::string_view root_name, u64 xuid,
                                                 const kernel::XCONTENT_AGGREGATE_DATA& data) = 0;
@@ -113,7 +115,8 @@ class IContentManager : public NonCopyable {
   /**
    * Reads the thumbnail of a package.
    *
-   * @return The thumbnail bytes, or X_ERROR_FILE_NOT_FOUND.
+   * @return The thumbnail bytes, or X_ERROR_FILE_NOT_FOUND, or X_ERROR_INVALID_PARAMETER for a file
+   *         name that cannot name a folder.
    */
   [[nodiscard]] virtual Result<std::vector<u8>> GetContentThumbnail(
       u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) = 0;
@@ -122,15 +125,17 @@ class IContentManager : public NonCopyable {
    * Writes the thumbnail of a package.
    *
    * @param buffer The thumbnail bytes.
-   * @return Ok, or X_ERROR_FILE_NOT_FOUND.
+   * @return Ok, or X_ERROR_FILE_NOT_FOUND, or X_ERROR_INVALID_PARAMETER for a file name that cannot
+   *         name a folder.
    */
   [[nodiscard]] virtual Result<void> SetContentThumbnail(
       u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data, std::vector<u8> buffer) = 0;
 
   /**
-   * Deletes a package that is not open.
+   * Deletes a package that is not open and that no other call is opening or creating.
    *
-   * @return Ok, or X_ERROR_ACCESS_DENIED or X_ERROR_FILE_NOT_FOUND.
+   * @return Ok, or X_ERROR_ACCESS_DENIED, X_ERROR_FILE_NOT_FOUND, or X_ERROR_INVALID_PARAMETER for
+   *         a file name that cannot name a folder.
    */
   [[nodiscard]] virtual Result<void> DeleteContent(u64 xuid,
                                                    const kernel::XCONTENT_AGGREGATE_DATA& data) = 0;
@@ -139,21 +144,23 @@ class IContentManager : public NonCopyable {
    * Writes the header file of a package.
    *
    * @param data The content data, title 0xFFFFFFFF for the running title.
-   * @return Ok, or X_ERROR_ACCESS_DENIED or X_ERROR_FILE_NOT_FOUND.
+   * @return Ok, or X_ERROR_ACCESS_DENIED, X_ERROR_FILE_NOT_FOUND, or X_ERROR_INVALID_PARAMETER for
+   *         a file name that cannot name a folder.
    */
   [[nodiscard]] virtual Result<void> WriteContentHeaderFile(u64 xuid,
                                                             kernel::XCONTENT_AGGREGATE_DATA data,
                                                             u32 license_mask = 0) = 0;
 
   /**
-   * @return The content data, or X_ERROR_FILE_NOT_FOUND.
+   * @return The content data, or X_ERROR_FILE_NOT_FOUND, or X_ERROR_INVALID_PARAMETER for a file
+   *         name that cannot name a folder.
    */
   [[nodiscard]] virtual Result<kernel::XCONTENT_AGGREGATE_DATA> ReadContentHeaderFile(
       std::string_view file_name, u64 xuid, u32 title_id,
       rex::kernel::XContentType content_type) const = 0;
 
   /** Returns the folder of the running title's user content for the signed in profile. */
-  [[nodiscard]] virtual std::filesystem::path ResolveGameUserContentPath() = 0;
+  [[nodiscard]] virtual std::filesystem::path GetUserContentPath() = 0;
 
   [[nodiscard]] virtual bool IsContentOpen(const kernel::XCONTENT_AGGREGATE_DATA& data) const = 0;
 
@@ -179,9 +186,10 @@ class IContentManager : public NonCopyable {
    *
    * @param package_path The package file.
    * @param options Where the package may come from and whether it is extracted.
-   * @return The content data written to the header file, kExists when the package is open, kCorrupt
-   *         for a bad image, kUnsupported for an in place SVOD package, a validation error for a
-   *         package of another title, or the Container::Open or Extract error.
+   * @return The content data written to the header file, kExists when the package is open or
+   *         another call is opening or creating it, kCorrupt for a bad image, kUnsupported for an
+   *         in place SVOD package, a validation error for a package of another title or a file name
+   *         that cannot name a folder, or the Container::Open or Extract error.
    */
   [[nodiscard]] virtual Result<kernel::XCONTENT_AGGREGATE_DATA> InstallContent(
       const std::filesystem::path& package_path, const InstallOptions& options = {}) = 0;

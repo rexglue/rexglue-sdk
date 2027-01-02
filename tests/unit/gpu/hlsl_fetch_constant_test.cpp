@@ -134,7 +134,7 @@ std::vector<Bits4> GetExpectedOutputs(const TextureFetch& fetch) {
 
 REX_TEST_CASE(
     "The fetch constant accessors of the reference header read the fields of TextureFetch",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
   layout.interpolators.clear();
   for (u32 i = 0; i < kOutputCount; ++i) {

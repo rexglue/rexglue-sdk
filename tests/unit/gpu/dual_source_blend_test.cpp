@@ -83,10 +83,10 @@ std::unique_ptr<RegisterFile> MakeRegs(const Rt0Draw& draw) {
   return regs;
 }
 
-bool Needed(const Rt0Draw& draw, u32 writes = 0b1, bool rg16_remapped = true,
-            bool rgba16_remapped = true) {
-  return rex::gpu::draw_state::IsRT0DualSourceBlendNeeded(*MakeRegs(draw), writes, rg16_remapped,
-                                                          rgba16_remapped);
+bool IsRequired(const Rt0Draw& draw, u32 writes = 0b1, bool rg16_remapped = true,
+                bool rgba16_remapped = true) {
+  return rex::gpu::draw_state::IsRT0DualSourceBlendRequired(*MakeRegs(draw), writes, rg16_remapped,
+                                                            rgba16_remapped);
 }
 
 /** The 2 bit alpha after a blend of GetAlphaSquare2Bit over a 2 bit alpha. */
@@ -173,15 +173,15 @@ REX_TEST_CASE("A blend factor reading the source divided by 32 is off by that fa
 
 REX_TEST_CASE("RT0 dual-source blending is needed for source factors of a divided 16-bit RT0",
               "[gpu]") {
-  CHECK(Needed({}));
+  CHECK(IsRequired({}));
   Rt0Draw rg16;
   rg16.format = ColorRenderTargetFormat::k_16_16;
-  CHECK(Needed(rg16));
+  CHECK(IsRequired(rg16));
   // Each format follows its own divide.
-  CHECK_FALSE(Needed(rg16, 0b1, false, true));
-  CHECK(Needed(rg16, 0b1, true, false));
-  CHECK_FALSE(Needed({}, 0b1, true, false));
-  CHECK(Needed({}, 0b1, false, true));
+  CHECK_FALSE(IsRequired(rg16, 0b1, false, true));
+  CHECK(IsRequired(rg16, 0b1, true, false));
+  CHECK_FALSE(IsRequired({}, 0b1, true, false));
+  CHECK(IsRequired({}, 0b1, false, true));
   for (const ColorRenderTargetFormat format :
        {ColorRenderTargetFormat::k_8_8_8_8, ColorRenderTargetFormat::k_8_8_8_8_GAMMA,
         ColorRenderTargetFormat::k_2_10_10_10, ColorRenderTargetFormat::k_16_16_FLOAT,
@@ -190,7 +190,7 @@ REX_TEST_CASE("RT0 dual-source blending is needed for source factors of a divide
     CAPTURE(format);
     Rt0Draw draw;
     draw.format = format;
-    CHECK_FALSE(Needed(draw));
+    CHECK_FALSE(IsRequired(draw));
   }
 }
 
@@ -539,53 +539,53 @@ REX_TEST_CASE("Host blends of the outputs store the alpha of the console (O-BLEN
 }
 
 REX_TEST_CASE("RT0 dual-source blending needs RT0 written alone", "[gpu]") {
-  CHECK_FALSE(Needed({}, 0b0));
-  CHECK_FALSE(Needed({}, 0b11));
-  CHECK_FALSE(Needed({}, 0b1001));
-  CHECK_FALSE(Needed({}, 0b10));
+  CHECK_FALSE(IsRequired({}, 0b0));
+  CHECK_FALSE(IsRequired({}, 0b11));
+  CHECK_FALSE(IsRequired({}, 0b1001));
+  CHECK_FALSE(IsRequired({}, 0b10));
   Rt0Draw masked;
   masked.color_mask = 0;
-  CHECK_FALSE(Needed(masked));
+  CHECK_FALSE(IsRequired(masked));
   // Masked components of other targets don't matter.
   masked.color_mask = 0xF0 | 0b1000;
-  CHECK(Needed(masked));
+  CHECK(IsRequired(masked));
   auto regs = MakeRegs({});
   reg::RB_MODECONTROL mode{};
   mode.edram_mode = rex::xenos::EDRAMMode::kDepthOnly;
   (*regs)[reg::RB_MODECONTROL::kRegisterIndex] = mode.value;
-  CHECK_FALSE(rex::gpu::draw_state::IsRT0DualSourceBlendNeeded(*regs, 0b1, true, true));
+  CHECK_FALSE(rex::gpu::draw_state::IsRT0DualSourceBlendRequired(*regs, 0b1, true, true));
 }
 
 REX_TEST_CASE("RT0 dual-source blending follows the factors the host blend reads", "[gpu]") {
   Rt0Draw draw;
   draw.color_src = BlendFactor::kOne;
   draw.color_dest = BlendFactor::kZero;
-  CHECK_FALSE(Needed(draw));
+  CHECK_FALSE(IsRequired(draw));
   for (const BlendFactor factor : {BlendFactor::kSrcColor, BlendFactor::kOneMinusSrcColor,
                                    BlendFactor::kSrcAlpha, BlendFactor::kOneMinusSrcAlpha}) {
     CAPTURE(factor);
     Rt0Draw color_src = draw;
     color_src.color_src = factor;
-    CHECK(Needed(color_src));
+    CHECK(IsRequired(color_src));
     Rt0Draw color_dest = draw;
     color_dest.color_dest = factor;
-    CHECK(Needed(color_dest));
+    CHECK(IsRequired(color_dest));
     Rt0Draw alpha_src = draw;
     alpha_src.alpha_src = factor;
-    CHECK(Needed(alpha_src));
+    CHECK(IsRequired(alpha_src));
     Rt0Draw alpha_dest = draw;
     alpha_dest.alpha_dest = factor;
-    CHECK(Needed(alpha_dest));
+    CHECK(IsRequired(alpha_dest));
     // The host ignores the factors of MIN and MAX.
     for (const BlendOp op : {BlendOp::kMin, BlendOp::kMax}) {
       color_src.color_op = op;
-      CHECK_FALSE(Needed(color_src));
+      CHECK_FALSE(IsRequired(color_src));
       alpha_dest.alpha_op = op;
-      CHECK_FALSE(Needed(alpha_dest));
+      CHECK_FALSE(IsRequired(alpha_dest));
     }
     for (const BlendOp op : {BlendOp::kSubtract, BlendOp::kRevSubtract}) {
       color_dest.color_op = op;
-      CHECK(Needed(color_dest));
+      CHECK(IsRequired(color_dest));
     }
   }
   // Destination, constant and saturate factors have no second source variant.
@@ -600,7 +600,7 @@ REX_TEST_CASE("RT0 dual-source blending follows the factors the host blend reads
     other.color_dest = factor;
     other.alpha_src = factor;
     other.alpha_dest = factor;
-    CHECK_FALSE(Needed(other));
+    CHECK_FALSE(IsRequired(other));
   }
 }
 

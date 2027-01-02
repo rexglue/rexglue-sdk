@@ -67,15 +67,15 @@ ContentPackage::ContentPackage(filesystem::IFileSystem& file_system, u32 device_
     REXSYS_WARN("content package '{}' is not mounted, {}", rex::string::PathToUTF8(package_path),
                 mounted.error().message);
   }
-  if (auto linked = fs->Link(root_name_ + ":", device_path_); !linked) {
+  if (auto linked = fs->AddSymbolicLink(root_name_ + ":", device_path_); !linked) {
     REXSYS_WARN("content root '{}:' is not linked, {}", root_name_, linked.error().message);
   }
 }
 
 ContentPackage::~ContentPackage() {
-  log::NoThrow(log::system, [this] {
+  log::RunAndLogExceptions(log::system, [this] {
     auto* fs = &file_system_;
-    if (auto unlinked = fs->Unlink(root_name_ + ":"); !unlinked) {
+    if (auto unlinked = fs->RemoveSymbolicLink(root_name_ + ":"); !unlinked) {
       REXSYS_DEBUG("{}", unlinked.error().message);
     }
     if (auto unmounted = fs->Unmount(device_path_); !unmounted) {
@@ -113,6 +113,19 @@ namespace {
 
 constexpr std::string_view kGameUserContentDirName = "profile";
 
+bool IsContentFileName(std::string_view name) {
+  constexpr std::string_view kRefused = ":<>\"|?*\\/";
+  return !name.empty() && name.back() != '.' && name.back() != ' ' &&
+         std::ranges::none_of(name, [&](char c) {
+           return static_cast<u8>(c) < 0x20 || c == 0x7F || kRefused.contains(c);
+         });
+}
+
+bool IsSamePackagePath(const std::filesystem::path& left, const std::filesystem::path& right) {
+  return rex::string::utf8_equal_ignore_case(rex::string::PathToUTF8(left),
+                                             rex::string::PathToUTF8(right));
+}
+
 }  // namespace
 
 ContentManager::ContentManager(const XAMTitle& title, rex::xam::UserProfile& user_profile)
@@ -136,6 +149,10 @@ std::filesystem::path ContentManager::ResolvePackageRoot(u64 xuid,
 
 std::filesystem::path ContentManager::ResolvePackagePath(
     u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) const {
+  if (!IsContentFileName(data.GetFileName())) {
+    return {};
+  }
+
   u64 used_xuid =
       (data.xuid != static_cast<u64>(-1) && data.xuid != 0) ? static_cast<u64>(data.xuid) : xuid;
 
@@ -150,6 +167,10 @@ std::filesystem::path ContentManager::ResolvePackagePath(
 std::filesystem::path ContentManager::ResolvePackageHeaderPath(
     const std::string_view file_name, u64 xuid, u32 title_id,
     rex::kernel::XContentType content_type) const {
+  if (!IsContentFileName(file_name)) {
+    return {};
+  }
+
   if (title_id == kernel::kRunningTitleID) {
     title_id = this->GetTitleID();
   }
@@ -249,13 +270,16 @@ std::unique_ptr<ContentPackage> ContentManager::ResolvePackage(
 }
 
 bool ContentManager::HasContent(u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
-  WaitForInstall(ResolvePackagePath(xuid, data));
+  const std::filesystem::path path = ResolvePackagePath(xuid, data);
+  if (path.empty()) {
+    return false;
+  }
+  WaitForInstall(path);
   const u32 title_id =
       data.title_id == kernel::kRunningTitleID ? GetTitleID() : static_cast<u32>(data.title_id);
   if (!IsContentEnabled(title_id, data.content_type, data.GetFileName())) {
     return false;
   }
-  auto path = ResolvePackagePath(xuid, data);
   std::error_code ec;
   const bool found = std::filesystem::exists(path, ec);
   if (ec) {
@@ -275,6 +299,9 @@ Result<void> ContentManager::WriteContentHeaderFile(u64 xuid, kernel::XCONTENT_A
     data.xuid = xuid;
   }
   auto header_path = ResolveHeaderPathFor(xuid, data);
+  if (header_path.empty()) {
+    return Err(kernel::XResultError(kernel::X_ERROR_INVALID_PARAMETER));
+  }
   auto parent_path = header_path.parent_path();
 
   std::error_code ec;
@@ -303,6 +330,10 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ReadContentHeaderFile(
     rex::kernel::XContentType content_type) const {
   WaitForInstalls();
   auto header_file_path = ResolvePackageHeaderPath(file_name, xuid, title_id, content_type);
+  if (header_file_path.empty()) {
+    return Err<kernel::XCONTENT_AGGREGATE_DATA>(
+        kernel::XResultError(kernel::X_ERROR_INVALID_PARAMETER));
+  }
   constexpr u32 kHeaderSize = sizeof(kernel::XCONTENT_AGGREGATE_DATA);
 
   std::error_code ec;
@@ -330,15 +361,14 @@ Result<kernel::XCONTENT_AGGREGATE_DATA> ContentManager::ReadContentHeaderFile(
 
 Result<void> ContentManager::CreateContent(const std::string_view root_name, u64 xuid,
                                            const kernel::XCONTENT_AGGREGATE_DATA& data) {
-  WaitForInstall(ResolvePackagePath(xuid, data));
-  {
-    std::lock_guard lock(mutex_);
-    if (open_packages_.count(string::StringKeyIgnoreCase(root_name))) {
-      return Err(kernel::XResultError(kernel::X_ERROR_ALREADY_EXISTS));
-    }
+  std::filesystem::path package_path = ResolvePackagePath(xuid, data);
+  if (package_path.empty()) {
+    return Err(kernel::XResultError(kernel::X_ERROR_INVALID_PARAMETER));
   }
+  REX_TRY_VOID(BeginOpen(root_name, package_path));
+  const rex::ScopeGuard end_open([this, root_name] { EndOpen(root_name); });
+  package_path = ResolvePackagePath(xuid, data);
 
-  auto package_path = ResolvePackagePath(xuid, data);
   std::error_code ec;
   const bool exists = std::filesystem::exists(package_path, ec);
   if (ec) {
@@ -355,9 +385,6 @@ Result<void> ContentManager::CreateContent(const std::string_view root_name, u64
 
   {
     std::lock_guard lock(mutex_);
-    if (open_packages_.count(string::StringKeyIgnoreCase(root_name))) {
-      return Err(kernel::XResultError(kernel::X_ERROR_ALREADY_EXISTS));
-    }
     open_packages_.emplace(string::StringKeyIgnoreCase::Create(root_name), std::move(package));
   }
   return Ok();
@@ -365,17 +392,16 @@ Result<void> ContentManager::CreateContent(const std::string_view root_name, u64
 
 Result<u32> ContentManager::OpenContent(const std::string_view root_name, u64 xuid,
                                         const kernel::XCONTENT_AGGREGATE_DATA& data) {
-  WaitForInstall(ResolvePackagePath(xuid, data));
-  {
-    std::lock_guard lock(mutex_);
-    if (open_packages_.count(string::StringKeyIgnoreCase(root_name))) {
-      return Err<u32>(kernel::XResultError(kernel::X_ERROR_ALREADY_EXISTS));
-    }
+  std::filesystem::path package_path = ResolvePackagePath(xuid, data);
+  if (package_path.empty()) {
+    return Err<u32>(kernel::XResultError(kernel::X_ERROR_INVALID_PARAMETER));
   }
+  REX_TRY_VOID(BeginOpen(root_name, package_path));
+  const rex::ScopeGuard end_open([this, root_name] { EndOpen(root_name); });
+  package_path = ResolvePackagePath(xuid, data);
 
   const u32 title_id =
       data.title_id == kernel::kRunningTitleID ? GetTitleID() : static_cast<u32>(data.title_id);
-  auto package_path = ResolvePackagePath(xuid, data);
   std::error_code ec;
   if (!std::filesystem::exists(package_path, ec) ||
       !IsContentEnabled(title_id, data.content_type, data.GetFileName())) {
@@ -390,9 +416,6 @@ Result<u32> ContentManager::OpenContent(const std::string_view root_name, u64 xu
 
   {
     std::lock_guard lock(mutex_);
-    if (open_packages_.count(string::StringKeyIgnoreCase(root_name))) {
-      return Err<u32>(kernel::XResultError(kernel::X_ERROR_ALREADY_EXISTS));
-    }
     open_packages_.emplace(string::StringKeyIgnoreCase::Create(root_name), std::move(package));
   }
   return license;
@@ -416,6 +439,9 @@ Result<void> ContentManager::CloseContent(const std::string_view root_name) {
 Result<std::vector<u8>> ContentManager::GetContentThumbnail(
     u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
   auto package_path = ResolvePackagePath(xuid, data);
+  if (package_path.empty()) {
+    return Err<std::vector<u8>>(kernel::XResultError(kernel::X_ERROR_INVALID_PARAMETER));
+  }
   auto thumb_path = package_path / detail::kThumbnailFileName;
   std::unique_lock lock(mutex_);
   install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
@@ -431,26 +457,26 @@ Result<void> ContentManager::SetContentThumbnail(u64 xuid,
                                                  const kernel::XCONTENT_AGGREGATE_DATA& data,
                                                  std::vector<u8> buffer) {
   auto package_path = ResolvePackagePath(xuid, data);
+  if (package_path.empty()) {
+    return Err(kernel::XResultError(kernel::X_ERROR_INVALID_PARAMETER));
+  }
   std::unique_lock lock(mutex_);
   install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
   std::error_code ec;
-  std::filesystem::create_directories(package_path, ec);
-  if (ec) {
-    return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
-  }
-  if (std::filesystem::exists(package_path, ec)) {
-    auto thumb_path = package_path / detail::kThumbnailFileName;
-    if (!platform::WriteHostFile(thumb_path, buffer)) {
-      return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
-    }
-    return Ok();
-  } else {
+  if (!std::filesystem::is_directory(package_path, ec)) {
     return Err(kernel::XResultError(kernel::X_ERROR_FILE_NOT_FOUND));
   }
+  if (!platform::WriteHostFile(package_path / detail::kThumbnailFileName, buffer)) {
+    return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
+  }
+  return Ok();
 }
 
 Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGREGATE_DATA& data) {
   auto package_path = ResolvePackagePath(xuid, data);
+  if (package_path.empty()) {
+    return Err(kernel::XResultError(kernel::X_ERROR_INVALID_PARAMETER));
+  }
   u64 used_xuid =
       (data.xuid != static_cast<u64>(-1) && data.xuid != 0) ? static_cast<u64>(data.xuid) : xuid;
   auto header_path =
@@ -465,7 +491,7 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
     std::unique_lock lock(mutex_);
     install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
 
-    if (IsContentOpen(data)) {
+    if (IsContentOpen(data) || IsOpening(package_path)) {
       return Err(kernel::XResultError(kernel::X_ERROR_ACCESS_DENIED));
     }
 
@@ -497,7 +523,7 @@ Result<void> ContentManager::DeleteContent(u64 xuid, const kernel::XCONTENT_AGGR
   return Ok();
 }
 
-std::filesystem::path ContentManager::ResolveGameUserContentPath() {
+std::filesystem::path ContentManager::GetUserContentPath() {
   auto title_id = std::format("{:08X}", this->GetTitleID());
   auto user_name = rex::string::to_path(user_profile_.GetName());
 
@@ -526,7 +552,36 @@ void ContentManager::WaitForInstalls() const {
 }
 
 bool ContentManager::IsInstalling(const std::filesystem::path& install_path) const {
-  return std::ranges::find(installing_, install_path) != installing_.end();
+  return std::ranges::any_of(installing_, [&install_path](const std::filesystem::path& installing) {
+    return IsSamePackagePath(installing, install_path);
+  });
+}
+
+bool ContentManager::IsOpening(const std::filesystem::path& package_path) const {
+  return std::ranges::any_of(opening_, [&package_path](const OpeningEntry& opening) {
+    return IsSamePackagePath(opening.package_path, package_path);
+  });
+}
+
+Result<void> ContentManager::BeginOpen(const std::string_view root_name,
+                                       const std::filesystem::path& package_path) {
+  std::unique_lock lock(mutex_);
+  install_done_.wait(lock, [&] { return !IsInstalling(package_path); });
+  if (open_packages_.count(string::StringKeyIgnoreCase(root_name)) ||
+      std::ranges::any_of(opening_, [root_name](const OpeningEntry& opening) {
+        return rex::string::utf8_equal_ignore_case(opening.root_name, root_name);
+      })) {
+    return Err(kernel::XResultError(kernel::X_ERROR_ALREADY_EXISTS));
+  }
+  opening_.push_back({std::string(root_name), package_path});
+  return Ok();
+}
+
+void ContentManager::EndOpen(const std::string_view root_name) {
+  std::lock_guard lock(mutex_);
+  std::erase_if(opening_, [root_name](const OpeningEntry& opening) {
+    return rex::string::utf8_equal_ignore_case(opening.root_name, root_name);
+  });
 }
 
 bool ContentManager::IsContentOpen(const kernel::XCONTENT_AGGREGATE_DATA& data) const {
@@ -537,7 +592,7 @@ bool ContentManager::IsContentOpen(const kernel::XCONTENT_AGGREGATE_DATA& data) 
 
 void ContentManager::CloseOpenedFilesFromContent(const std::string_view root_name) {
   const std::optional<std::string> resolved_path =
-      title_.file_system.FindLink(std::string(root_name) + ':');
+      title_.file_system.FindSymbolicLink(std::string(root_name) + ':');
   if (!resolved_path || resolved_path->empty()) {
     return;
   }
@@ -545,10 +600,10 @@ void ContentManager::CloseOpenedFilesFromContent(const std::string_view root_nam
   const auto is_separator = [](char c) { return c == '\\' || c == '/'; };
   const std::string_view root = *resolved_path;
   const std::vector<kernel::Pinned<kernel::IOpenedFile>> all_files_handles =
-      title_.objects.All<kernel::IOpenedFile>();
+      title_.objects.GetAll<kernel::IOpenedFile>();
   for (const kernel::Pinned<kernel::IOpenedFile>& file : all_files_handles) {
     const std::string file_path = file->GetAbsolutePath();
-    if (!rex::string::utf8_starts_with_case(file_path, root)) {
+    if (!rex::string::utf8_starts_with_ignore_case(file_path, root)) {
       continue;
     }
     const std::string_view rest = std::string_view(file_path).substr(root.size());
@@ -575,7 +630,7 @@ u32 ContentManager::GetTitleID() const {
   REX_ASSERT(module);
 
   kernel::XEXOptExecutionInfo* exec_info = 0;
-  module->OptHeader(kernel::kXEXHeaderExecutionInfo, &exec_info);
+  module->GetOptHeader(kernel::kXEXHeaderExecutionInfo, &exec_info);
 
   if (exec_info) {
     return exec_info->title_id;

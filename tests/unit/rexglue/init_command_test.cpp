@@ -46,14 +46,17 @@ void Parse(CLI::App& app, std::vector<std::string> args) {
 }
 
 rex::Result<void> RunInit(const std::filesystem::path& root, bool force,
-                          const std::string& name = "demo") {
+                          const std::string& name = "demo",
+                          const std::vector<std::string>& options = {}) {
   CLI::App app;
   app.require_subcommand(1);
   rexglue::cli::CLIContext ctx;
   ctx.overwrite_existing = force;
   rexglue::cli::DeferredAction pending;
   rexglue::cli::RegisterInit(app, ctx, pending);
-  Parse(app, {"init", "--project-name", name, "--project-root", root.string()});
+  std::vector<std::string> args = {"init", "--project-name", name, "--project-root", root.string()};
+  args.insert(args.end(), options.begin(), options.end());
+  Parse(app, args);
   rexglue::ui::Init({.tty = false, .color = false});
   rex::Result<void> result = pending();
   rexglue::ui::Shutdown();
@@ -381,6 +384,47 @@ REX_TEST_CASE("init splits the host code into an object library", "[rexglue][ini
   CHECK(text.find("add_executable(demo src/main.cpp)") != std::string::npos);
   CHECK(text.find("rexglue_setup_host_library(demo_common)") != std::string::npos);
   CHECK(text.find("target_link_libraries(demo PRIVATE demo_common)") != std::string::npos);
+}
+
+REX_TEST_CASE("init sets up the library folder it is given", "[rexglue][init]") {
+  rex::test::TempFolder root("rexglue_init_library_folder_");
+  REQUIRE(RunInit(root.path, false));
+  CHECK(ReadText(root.path / "CMakeLists.txt")
+            .find("rexglue_setup_target(\n  demo\n  REQUIRED_MODULES\n") != std::string::npos);
+  REQUIRE(RunInit(root.path, true, "demo", {"--library-folder", "lib"}));
+  CHECK(ReadText(root.path / "CMakeLists.txt")
+            .find("rexglue_setup_target(\n  demo\n  LIBRARY_FOLDER lib\n  REQUIRED_MODULES\n") !=
+        std::string::npos);
+}
+
+REX_TEST_CASE("init rejects a library folder the build would refuse", "[rexglue][init]") {
+  for (const char* folder : {"../lib", "bin/lib", "_lib", "my lib", "lib.x", "Demo"}) {
+    rex::test::TempFolder root("rexglue_init_bad_library_folder_");
+    const auto result = RunInit(root.path, false, "demo", {"--library-folder", folder});
+    REQUIRE_FALSE(result);
+    CHECK(result.error().message.find("--library-folder") != std::string::npos);
+    CHECK_FALSE(std::filesystem::exists(root.path / "CMakeLists.txt"));
+  }
+}
+
+REX_TEST_CASE("init lists the modules of the program", "[rexglue][init]") {
+  rex::test::TempFolder root("rexglue_init_modules_");
+  REQUIRE(RunInit(root.path, false));
+  CHECK(ReadText(root.path / "CMakeLists.txt")
+            .find("  REQUIRED_MODULES\n"
+                  "    rex::filesystem\n"
+                  "    rex::xam\n"
+                  "    rex::xbdm\n"
+                  "    rex::kernel\n"
+                  "    rex::hid\n"
+                  "    rex::apu\n"
+                  "    rex::ui\n"
+                  "    rex::gpu\n"
+                  "  SUPPORTED_DRIVERS rex::gpu-xenos-d3d12 rex::gpu-xenos-vulkan rex::apu-sdl3 "
+                  "rex::hid-sdl3\n"
+                  "                    rex::ui-sdl3\n"
+                  "  ON_DEMAND_MODULES rex::gpu-xenos-null\n"
+                  ")\n") != std::string::npos);
 }
 
 REX_TEST_CASE("init writes a main that uses the title app", "[rexglue][init]") {

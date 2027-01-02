@@ -32,7 +32,7 @@ enum X_MEM : u32 {
   kXMemRelease = 0x00008000,  /**< Releases the whole reservation. */
   kXMemFree = 0x00010000,     /**< State reported for pages neither reserved nor committed. */
   kXMemPrivate = 0x00020000,  /**< Type NtQueryVirtualMemory reports for every region. */
-  kXMemReset = 0x00080000,    /**< Valid only alone. NtAllocateVirtualMemory logs it as a stub. */
+  kXMemReset = 0x00080000,    /**< Valid only alone. Keeps the contents of the pages. */
   kXMemTopDown = 0x00100000,
   kXMemNoZero = 0x00800000,
   kXMemLargePages = 0x20000000, /**< Backs the allocation with 64 KB pages instead of 4 KB pages. */
@@ -85,7 +85,7 @@ struct be_ptr {
   explicit operator bool() const { return value != 0; }
 
   /**
-   * Resolves the pointer through the guest memory of the calling thread.
+   * Resolves the pointer through the guest address space, from any thread.
    *
    * @return The host pointer, null when the guest address is 0.
    */
@@ -93,28 +93,24 @@ struct be_ptr {
     if (value == 0) {
       return nullptr;
     }
-    auto* thread_state = rex::kernel::ThreadState::Get();
-    REX_ASSERT(thread_state != nullptr);
-    return rex::memory::GuestPtr<T*>(thread_state->GetAddressSpace()->GetVirtualMembase(), value);
+    const detail::GuestMapping* mapping = detail::GetGuestMapping();
+    REX_ASSERT(mapping != nullptr);
+    return rex::memory::GuestToHostPointer<T*>(mapping->membase, value);
   }
 
   /**
-   * Resolves the pointer through the guest memory of the calling thread only when the title could
-   * read it.
+   * Resolves the pointer through the guest address space only when the title could read it.
    *
    * @return The host pointer, null when the address is 0, is misaligned for T, is in no heap,
-   * has an unreadable page, or the calling thread has no runtime.
+   * has an unreadable page, or no guest address space exists.
    */
   T* TryGetHost() const {
-    auto* thread_state = rex::kernel::ThreadState::Get();
-    if (thread_state == nullptr || thread_state->GetAddressSpace() == nullptr) {
-      return nullptr;
-    }
-    return thread_state->GetAddressSpace()->TryTranslateVirtual<T*>(value);
+    const detail::GuestMapping* mapping = detail::GetGuestMapping();
+    return mapping ? detail::TryTranslateGuest<T*>(*mapping, value, kMemoryProtectRead) : nullptr;
   }
 
   /**
-   * Resolves the pointer through a memory view, for a host thread with no bound runtime.
+   * Resolves the pointer through a memory view.
    *
    * @return The host pointer, null when the guest address is 0.
    */
@@ -123,8 +119,7 @@ struct be_ptr {
   }
 
   /**
-   * Resolves the pointer through a memory view only when the title could read it, for a host
-   * thread with no bound runtime.
+   * Resolves the pointer through a memory view only when the title could read it.
    *
    * @return The host pointer, null when the address is 0, is misaligned for T, is in no heap, or
    * has an unreadable page.
@@ -141,7 +136,7 @@ struct be_ptr {
   }
 
   /**
-   * Sets the pointer to a host pointer into the guest memory of the calling thread.
+   * Sets the pointer to a host pointer into guest memory.
    *
    * @tparam P The host pointer type, convertible to const T*, or std::nullptr_t.
    * @param host_pointer The host pointer, null for a null pointer.
@@ -156,10 +151,10 @@ struct be_ptr {
         value = 0;
         return *this;
       }
-      auto* thread_state = rex::kernel::ThreadState::Get();
-      REX_ASSERT(thread_state != nullptr);
-      value = rex::memory::HostPtrToGuest(thread_state->GetAddressSpace()->GetVirtualMembase(),
-                                          reinterpret_cast<const void*>(host_pointer));
+      const detail::GuestMapping* mapping = detail::GetGuestMapping();
+      REX_ASSERT(mapping != nullptr);
+      value = rex::memory::HostToGuestAddress(mapping->membase,
+                                              reinterpret_cast<const void*>(host_pointer));
     }
     return *this;
   }
@@ -219,36 +214,35 @@ struct GuestStdVector : detail::GuestStdVectorFields<T, L> {
   bool empty() const { return size() == 0; }
 
   /**
-   * Resolves the first element through the guest memory of the calling thread.
+   * Resolves the first element through the guest address space.
    *
    * @return The host pointer to the first element, null when the vector has no storage.
    */
   const T* begin() const { return first.GetHost(); }
 
   /**
-   * Resolves one past the last element through the guest memory of the calling thread.
+   * Resolves one past the last element through the guest address space.
    *
    * @return The host pointer past the last element, null when the vector has no storage.
    */
   const T* end() const { return last.GetHost(); }
 
   /**
-   * Resolves the first element through a memory view, for a host thread with no bound runtime.
+   * Resolves the first element through a memory view.
    *
    * @return The host pointer to the first element, null when the vector has no storage.
    */
   const T* begin(const rex::kernel::MemoryView& view) const { return first.GetHost(view); }
 
   /**
-   * Resolves one past the last element through a memory view, for a host thread with no bound
-   * runtime.
+   * Resolves one past the last element through a memory view.
    *
    * @return The host pointer past the last element, null when the vector has no storage.
    */
   const T* end(const rex::kernel::MemoryView& view) const { return last.GetHost(view); }
 
   /**
-   * Returns an element through the guest memory of the calling thread without checking the index.
+   * Returns an element through the guest address space without checking the index.
    *
    * @param index The element index, below size().
    */
@@ -260,8 +254,7 @@ struct GuestStdVector : detail::GuestStdVectorFields<T, L> {
   }
 
   /**
-   * Resolves an element through a memory view only when the title could read all of it, for a host
-   * thread with no bound runtime.
+   * Resolves an element through a memory view only when the title could read all of it.
    *
    * @return The host pointer to the element, null when the index is not below size(), the element
    * is misaligned, wraps the address space, is in no heap, or has an unreadable page.
@@ -299,19 +292,15 @@ struct GuestStdVector : detail::GuestStdVectorFields<T, L> {
   }
 
   /**
-   * Resolves an element through the guest memory of the calling thread only when the title could
-   * read all of it.
+   * Resolves an element through the guest address space only when the title could read all of it.
    *
    * @return The host pointer to the element, null when the index is not below size(), the element
-   * is misaligned, wraps the address space, is in no heap, has an unreadable page, or the calling
-   * thread has no runtime.
+   * is misaligned, wraps the address space, is in no heap, has an unreadable page, or no guest
+   * address space exists.
    */
   const T* TryAt(size_t index) const {
-    auto* thread_state = rex::kernel::ThreadState::Get();
-    if (thread_state == nullptr || thread_state->GetAddressSpace() == nullptr) {
-      return nullptr;
-    }
-    return TryAt(index, rex::kernel::MemoryView(*thread_state->GetAddressSpace()));
+    const detail::GuestMapping* mapping = detail::GetGuestMapping();
+    return mapping ? TryAt(index, rex::kernel::MemoryView(*mapping)) : nullptr;
   }
 };
 REX_STATIC_ASSERT_SIZE(GuestStdVector<u8>, 12);

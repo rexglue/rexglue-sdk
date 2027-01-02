@@ -1,7 +1,10 @@
 # rexglue_project.cmake
 #   rexglue_project(<name> [OUTPUT_DIR <dir>]) - connects a project's build to codegen
 #   rexglue_setup_host_library(<library>) - SDK settings, includes and codegen dependency
-#   rexglue_setup_target(<target> [NO_COPY] [EXCLUDE <name>...]) - the project's host executable
+#   rexglue_setup_target(<target> [NO_COPY] [NO_AGILITY_SDK] [LIBRARY_FOLDER <name>]
+#                        [EXCLUDE <name>...] REQUIRED_MODULES <module>...
+#                        [SUPPORTED_DRIVERS <module>...] [ON_DEMAND_MODULES <module>...])
+#     - the project's host executable
 #   rexglue_apply_recomp_settings(<target> <pch>) - recompiler options for a generated library
 include_guard(GLOBAL)
 
@@ -158,10 +161,38 @@ macro (rexglue_setup_host_library library_name)
   unset(_rexglue_project_name)
 endmacro ()
 
-# Configure a rexglue target with SDK libraries and platform settings.
+# Adds the modules in the module lists of rexglue_setup_target to the REXGLUE_PROGRAM_MODULES
+# property of the codegen target. A module that replaces one counts as the module it replaces. The
+# arguments are those of rexglue_configure_target, which has checked them.
+function (_rexglue_add_program_modules codegen_target)
+  cmake_parse_arguments(
+    PARSE_ARGV 1 ARG "NO_COPY;NO_AGILITY_SDK" "LIBRARY_FOLDER"
+    "EXCLUDE;REQUIRED_MODULES;SUPPORTED_DRIVERS;ON_DEMAND_MODULES"
+  )
+  get_target_property(names ${codegen_target} REXGLUE_PROGRAM_MODULES)
+  if (NOT names)
+    set(names "")
+  endif ()
+  foreach (module IN LISTS ARG_REQUIRED_MODULES ARG_SUPPORTED_DRIVERS ARG_ON_DEMAND_MODULES)
+    get_target_property(name ${module} REXGLUE_MODULE_REPLACES)
+    if (NOT name)
+      get_target_property(name ${module} REXGLUE_MODULE_NAME)
+    endif ()
+    list(APPEND names "${name}")
+  endforeach ()
+  list(REMOVE_DUPLICATES names)
+  set_property(TARGET ${codegen_target} PROPERTY REXGLUE_PROGRAM_MODULES "${names}")
+endfunction ()
+
+# Configure a rexglue target with SDK libraries and platform settings. The keywords are those of
+# rexglue_configure_target. A title requires rex::kernel and rex::ui, or their replacements, in
+# REQUIRED_MODULES.
 macro (rexglue_setup_target target_name)
   _rexglue_require_project(rexglue_setup_target)
+  # The module list is checked first, before the target changes.
+  _rexglue_configure_target(rexglue_setup_target ${target_name} ${ARGN})
   get_property(_rexglue_project_name GLOBAL PROPERTY REXGLUE_PROJECT_NAME)
+  _rexglue_add_program_modules(${_rexglue_project_name}_codegen ${ARGN})
   if (REXGLUE_ENTRYPOINT_GENERATED_SOURCES AND NOT TARGET ${_rexglue_project_name}_recompiled)
     add_library(${_rexglue_project_name}_recompiled OBJECT ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES})
     target_include_directories(
@@ -198,6 +229,5 @@ macro (rexglue_setup_target target_name)
       ${target_name} DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/metadata/icons" PREFIX "icons"
     )
   endif ()
-  rexglue_configure_target(${target_name} ${ARGN})
   unset(_rexglue_project_name)
 endmacro ()

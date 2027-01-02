@@ -6,7 +6,6 @@ set(REXGPU_XENOS_BASE_SOURCES
     command_processor.cpp
     draw_extent_estimator.cpp
     draw_state.cpp
-    index_conversion.cpp
     primitive_processor.cpp
     pipeline/render_target/cache.cpp
     shared_memory.cpp
@@ -80,7 +79,7 @@ set(REXGPU_XENOS_HOST_SOURCES host/graphics_upload_buffer_pool.cpp host/fixed_po
 
 set(REXGPU_XENOS_HOST_VULKAN_SOURCES
     host/vulkan/linked_type_descriptor_set_allocator.cpp
-    host/vulkan/vulkan_moltenvk.cpp
+    ../vulkan_moltenvk.cpp
     host/vulkan/single_layout_descriptor_set_pool.cpp
     host/vulkan/ui_sampler.cpp
     host/vulkan/vulkan_device.cpp
@@ -276,8 +275,12 @@ set_target_properties(
              VISIBILITY_INLINES_HIDDEN ON
              POSITION_INDEPENDENT_CODE ON
 )
-target_compile_definitions(rexgpu-xenos-base PRIVATE REX_BUILDING_GPU_XENOS)
 target_include_directories(rexgpu-xenos-base PRIVATE ${REXGPU_XENOS_INCLUDE_DIRS})
+target_include_directories(
+  rexgpu-xenos-base SYSTEM
+  PRIVATE $<TARGET_PROPERTY:SPIRV,INTERFACE_INCLUDE_DIRECTORIES>
+          $<TARGET_PROPERTY:rex-vulkan-headers,INTERFACE_INCLUDE_DIRECTORIES>
+)
 rex_target_pch(rexgpu-xenos-base ${REXGPU_XENOS_PCH_HEADERS})
 target_link_libraries(rexgpu-xenos-base PUBLIC rexbase rexxenos rexgpu renderdoc xxHash::xxhash)
 if (WIN32)
@@ -288,8 +291,8 @@ rexgpu_xenos_library(
   rexgpu-xenos-null gpu-xenos-null "ReXGlue null Xenos GPU" null/null_xenos_provider.cpp
   null/null_xenos_graphics_driver.cpp null/null_command_processor.cpp
 )
-target_compile_definitions(rexgpu-xenos-null PRIVATE REX_GPU_XENOS_STATIC)
 target_link_libraries(rexgpu-xenos-null PRIVATE rexgpu-xenos-base)
+_rexglue_set_module_properties(rexgpu-xenos-null REQUIRES_MODULES rexgpu rexui)
 
 rexglue_add_shaders(
   rexgpu-xenos-spirv
@@ -301,7 +304,6 @@ rexgpu_xenos_library(
   rexgpu-xenos-vulkan gpu-xenos-vulkan "ReXGlue Xenos GPU emulation on Vulkan"
   ${REXGPU_XENOS_VULKAN_ALL}
 )
-target_compile_definitions(rexgpu-xenos-vulkan PRIVATE REX_GPU_XENOS_STATIC)
 target_link_libraries(
   rexgpu-xenos-vulkan
   PRIVATE rexgpu-xenos-base
@@ -314,6 +316,7 @@ target_link_libraries(
           rex-vma
           rex-vulkan-headers
 )
+_rexglue_set_module_properties(rexgpu-xenos-vulkan REQUIRES_MODULES rexgpu rexui)
 
 if (REXGLUE_GPU_D3D12)
   rexglue_add_shaders(
@@ -326,7 +329,6 @@ if (REXGLUE_GPU_D3D12)
     rexgpu-xenos-d3d12 gpu-xenos-d3d12 "ReXGlue Xenos GPU emulation on Direct3D 12"
     ${REXGPU_XENOS_D3D12_ALL}
   )
-  target_compile_definitions(rexgpu-xenos-d3d12 PRIVATE REX_GPU_XENOS_STATIC)
   target_link_libraries(
     rexgpu-xenos-d3d12
     PRIVATE rexgpu-xenos-base
@@ -339,10 +341,18 @@ if (REXGLUE_GPU_D3D12)
             dxguid
             dxc-headers
   )
+  _rexglue_set_module_properties(
+    rexgpu-xenos-d3d12 REQUIRES_MODULES rexgpu rexui SUPPORTED_PLATFORMS Windows
+  )
   if (REXGPU_XENOS_DXBC_THIRDPARTY_SOURCES)
     set_source_files_properties(
       ${REXGPU_XENOS_DXBC_THIRDPARTY_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS
                                                                                     -w
     )
   endif ()
+endif ()
+if (NOT WIN32)
+  _rexglue_add_unsupported_module(
+    rex::gpu-xenos-d3d12 REQUIRES_MODULES rexgpu rexui SUPPORTED_PLATFORMS Windows
+  )
 endif ()

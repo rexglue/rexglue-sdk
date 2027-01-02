@@ -38,7 +38,7 @@ class XenosSettings : public SettingOwner {
               "adds GPU and CPU sync cost");
   REX_SETTING(i32, query_occlusion_fake_sample_count, 1000,
               "Fake sample count for occlusion queries", Range{1, 100000});
-  REX_SETTING(std::string, dump_shaders, "", "Path to dump shaders to");
+  REX_SETTING(std::string, shader_dump_path, "", "Path to dump shaders to");
   REX_SETTING(std::string, swap_post_effect, "none", "Swap post effect",
               Allowed("none", "fxaa", "fxaa_extreme"), kRequiresRestart);
   REX_SETTING(bool, store_shaders, true,
@@ -48,14 +48,14 @@ class XenosSettings : public SettingOwner {
   REX_SETTING(bool, execute_unclipped_draw_vs_on_cpu_for_psi_render_backend, true,
               "Execute the unclipped draw vertex shader on the CPU for the pixel shader interlock "
               "render backend");
-  REX_SETTING(i32, texture_cache_memory_limit_render_to_texture, 24,
+  REX_SETTING(i32, texture_cache_render_to_texture_limit_mb, 24,
               "Texture cache memory limit for render to texture (MB)", Range{1, 256},
               kRequiresRestart);
-  REX_SETTING(i32, texture_cache_memory_limit_soft, 384, "Soft texture cache memory limit (MB)",
+  REX_SETTING(i32, texture_cache_soft_limit_mb, 384, "Soft texture cache memory limit (MB)",
               Range{64, 4096}, kRequiresRestart);
-  REX_SETTING(i32, texture_cache_memory_limit_hard, 768, "Hard texture cache memory limit (MB)",
+  REX_SETTING(i32, texture_cache_hard_limit_mb, 768, "Hard texture cache memory limit (MB)",
               Range{128, 8192}, kRequiresRestart);
-  REX_SETTING(i32, texture_cache_memory_limit_soft_lifetime, 30,
+  REX_SETTING(i32, texture_cache_soft_limit_lifetime_seconds, 30,
               "Soft texture cache memory limit lifetime (seconds)", Range{1, 3600});
   REX_SETTING(bool, pre_mask_resolve_l2_block, true,
               "Mask scaled resolve L2 blocks to the write range before iterating");
@@ -93,12 +93,23 @@ class XenosSettings : public SettingOwner {
               "to full synchronous readback");
   REX_SETTING(
       bool, async_shader_compilation, true,
-      "Compile shaders and create pipelines asynchronously in background threads. This reduces "
-      "stutter but may cause brief visual artifacts while pipelines are being prepared");
+      "Compile shaders and create pipelines on background threads, which reduces stutter. The "
+      "draws of a pipeline are skipped until it is ready");
+  REX_SETTING(bool, async_skip_incomplete_frames, true,
+              "Keep the previous frame on screen while a new frame has skipped draws. When false, "
+              "such a frame is shown and objects can be missing from it");
   REX_SETTING(bool, native_2x_msaa, true, "Enable native 2x MSAA");
   REX_SETTING(std::string, vertex_math, "fast",
-              "How vertex shaders compute sums, products and compares. \"fast\" uses the host's "
-              "float math. \"exact\" gives the console's results, with more instructions",
+              "How vertex shaders calculate sums, products, compares, reciprocals, square roots, "
+              "logarithms and powers of two. With \"fast\", the float math of the host sets the "
+              "rounding. With \"exact\", sums, products and compares match the console, with "
+              "more instructions",
+              Allowed("fast", "exact"), kRequiresRestart);
+  REX_SETTING(std::string, pixel_math, "fast",
+              "How pixel shaders calculate sums, products, compares, reciprocals, square roots, "
+              "logarithms and powers of two. With \"fast\", the float math of the host sets the "
+              "rounding. With \"exact\", sums, products and compares match the console, with "
+              "more instructions",
               Allowed("fast", "exact"), kRequiresRestart);
   REX_SETTING(std::string, texture_fetch, "fast",
               "How texture fetches place their coordinates and round their results, and how DXT1, "

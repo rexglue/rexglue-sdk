@@ -16,15 +16,15 @@
 
 namespace rex::kernel {
 
-class REX_KERNEL_API RuntimeSettings final : public SettingOwner {
+class REX_EXPORT_TYPE_INFO RuntimeSettings final : public SettingOwner {
  public:
-  REX_SETTING(u32, heap_size_mb, 256, "First shim heap segment in MiB", Range{4, 2048},
+  REX_SETTING(u32, shim_heap_segment_mb, 256, "First shim heap segment in MiB", Range{4, 2048},
               kLockedInGame);
   REX_SETTING(u32, title_memory_mb, 480, "Title memory cap in MiB. When 0, there is no cap",
               Range{0, 512}, kLockedInGame);
   REX_SETTING(bool, writable_code_segments, false, "Load code and read only data writable",
               kLockedInGame);
-  REX_SETTING(bool, protect_zero, true, "The first 64 KiB fault on any access", kLockedInGame);
+  REX_SETTING(bool, protect_null_page, true, "The first 64 KiB fault on any access", kLockedInGame);
   REX_SETTING(bool, protect_on_release, false, "Released memory faults on access", kLockedInGame);
   REX_SETTING(bool, scribble_heap, false, "Fill new heap memory with a pattern", kLockedInGame);
   REX_SETTING(bool, ignore_thread_priorities, true, "Ignore guest thread priorities");
@@ -33,7 +33,7 @@ class REX_KERNEL_API RuntimeSettings final : public SettingOwner {
   REX_SETTING(u32, terminate_timeout_ms, 2000, "Time Unload waits for guest threads to exit",
               Range{0, 60000});
 
-  RuntimeSettings();
+  REX_KERNEL_API RuntimeSettings();
 };
 
 }  // namespace rex::kernel

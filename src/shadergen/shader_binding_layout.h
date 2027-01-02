@@ -40,6 +40,23 @@ inline constexpr std::string_view kReferenceShaderTextureName = "rexglue_shader_
 inline constexpr std::string_view kReferenceShaderExactTextureName =
     "rexglue_shader_exact_texture.hlsli";
 
+/** The file name of the header of the XD3D layout. */
+inline constexpr std::string_view kReferenceShaderXD3DName = "rexglue_shader_xd3d.hlsli";
+/** The function that converts the words of a vertex element in the XD3D header. */
+inline constexpr std::string_view kVertexInputDecoderName = "rexDecodeVertexInput";
+
+/**
+ * The HLSL forms of the macros that the texture files and the translated shaders use, each for a
+ * project header that does not define it.
+ */
+inline constexpr std::string_view kShaderMacroDefaults =
+    "#ifndef REX_OUT\n#define REX_OUT(type) out type\n#endif\n"
+    "#ifndef REX_INOUT\n#define REX_INOUT(type) inout type\n#endif\n"
+    "#ifndef REX_BRANCH\n#define REX_BRANCH [branch]\n#endif\n"
+    "#ifndef REX_LOOP\n#define REX_LOOP [loop]\n#endif\n"
+    "#ifndef REX_NOINLINE\n#define REX_NOINLINE [noinline]\n#endif\n"
+    "#ifndef REX_TABLE\n#define REX_TABLE static const\n#endif\n";
+
 /**
  * The file name of the HLSL include that `rexglue shadergen` writes from the shared constant
  * table. The arithmetic file of the reference header includes it.
@@ -153,8 +170,8 @@ struct VertexInputBinding {
   u32 location = 0;
   /**
    * Text that wraps every read of the input, or empty for a plain read. The text "{value}" is
-   * replaced by the converted element as a float4 and "{index}" by the usage index. The wrapper
-   * returns a float4.
+   * replaced by the converted element as a float4, "{input}" by the element in the type of the host
+   * input and "{index}" by the usage index. The wrapper returns a float4.
    */
   std::string wrapper;
 
@@ -216,6 +233,14 @@ enum class VertexInputClass : u8 {
 [[nodiscard]] bool IsVertexInputPacked(const VertexInputBinding& input);
 
 /**
+ * @param input A vertex input with a format the layout knows.
+ * @return True when the host binds the whole element as one 32 bit unsigned integer on Metal only,
+ *     and the Metal entry point takes it apart into the type GetVertexInputType returns. This is
+ *     the unsigned 2_10_10_10, which no Metal vertex format reads as integers.
+ */
+[[nodiscard]] bool IsVertexInputMetalWord(const VertexInputBinding& input);
+
+/**
  * Returns the HLSL type of the host attribute. A 32 bit float format is `float`. A 16 bit float
  * format is `uint` with the bits of each component, an unsigned format `uint` and a signed format
  * `int`, each with one component for each component of the format. A packed element is one `uint`.
@@ -243,6 +268,16 @@ enum class VertexInputClass : u8 {
  * @return The VkFormat value, or 0 for a format that is not a vertex format.
  */
 [[nodiscard]] u32 GetVertexInputVulkanFormat(const VertexInputBinding& input);
+
+/**
+ * Returns the format of the host attribute a vertex input reads on Metal. It is the format with
+ * the components GetVertexInputVulkanFormat returns, or one 32 bit unsigned integer for an input
+ * of IsVertexInputMetalWord.
+ *
+ * @param input A vertex input that passed CheckVertexInput.
+ * @return The MTLVertexFormat value, or 0 for a format that is not a vertex format.
+ */
+[[nodiscard]] u32 GetVertexInputMetalFormat(const VertexInputBinding& input);
 
 /**
  * The host view that the reference header reads for a texture format. The view holds the stored
@@ -397,6 +432,22 @@ struct ExactTextureRule {
   bool operator==(const ExactTextureRule&) const = default;
 };
 
+/**
+ * A rule that selects fetch constant slots of shaders. A fetch of such a slot reads with a host
+ * sampler and applies the fetch constant and the coordinate rules of the console in shader code. A
+ * slot of an exact texture rule is exact.
+ */
+struct FetchConstantTextureRule {
+  /** The container hashes of the shaders the rule applies to, or empty for every shader. */
+  std::vector<u64> shaders;
+  /** The fetch constants the rule applies to, or empty for every fetch constant. */
+  std::vector<u32> slots;
+  /** Accepts a run in which no shader reads a texture of a slot of the rule. */
+  bool allow_unused = false;
+
+  bool operator==(const FetchConstantTextureRule&) const = default;
+};
+
 /** Where one stage finds its float constants. */
 struct StageConstantBlock {
   /** The member of the push constant struct that holds the address of the block (Vulkan). */
@@ -421,6 +472,58 @@ struct CompileArguments {
   bool operator==(const CompileArguments&) const = default;
 };
 
+/**
+ * The arguments Apple's Metal compiler gets for a shader, the TOML table `[compile.metal]`. The
+ * three lists follow the arguments the tool fixes.
+ */
+struct MetalCompileArguments {
+  /** Arguments for every shader. */
+  std::vector<std::string> arguments;
+  /** Arguments for vertex shaders only, after `arguments`. */
+  std::vector<std::string> vertex_arguments;
+  /** Arguments for pixel shaders only, after `arguments`. */
+  std::vector<std::string> pixel_arguments;
+  /** The language standard, the value of -std. */
+  std::string standard = "metal3.0";
+  /** The lowest OS version the libraries run on, the value of the version-min argument. */
+  std::string minimum_os = "13.0";
+  /** The SDK xcrun selects: macosx, iphoneos or iphonesimulator. */
+  std::string sdk = "macosx";
+
+  bool operator==(const MetalCompileArguments&) const = default;
+};
+
+/**
+ * Where the Metal entry point of an emitted shader finds its inputs, the TOML table `[metal]`. The
+ * address buffer holds the three 64 bit addresses of the constant blocks, in the order of the push
+ * constant struct. Each heap is an argument buffer that holds one array of textures or samplers.
+ */
+struct MetalBindings {
+  /** The name of the vertex or fragment function. The vertex function writes no point size. */
+  std::string entry = "shaderMain";
+  /** The buffer index of the addresses of the constant blocks. */
+  u32 address_buffer = 0;
+  /** The buffer indexes of the heaps of float views. */
+  u32 texture_2d_heap = 1;
+  u32 texture_3d_heap = 2;
+  u32 texture_cube_heap = 3;
+  u32 texture_2d_array_heap = 4;
+  /** The buffer index of the sampler heap. */
+  u32 sampler_heap = 5;
+  /** The buffer indexes of the heaps of integer views, which exact slots read. */
+  u32 exact_texture_2d_heap = 6;
+  u32 exact_texture_3d_heap = 7;
+  u32 exact_texture_cube_heap = 8;
+  u32 exact_texture_2d_array_heap = 9;
+  /**
+   * The name of the second function of a vertex shader, which also writes the point size. Empty
+   * leaves the function out.
+   */
+  std::string point_entry = "shaderMainPoints";
+
+  bool operator==(const MetalBindings&) const = default;
+};
+
 /** The accuracy of one group of operations of the emitted shaders. */
 enum class Accuracy : u8 {
   kFast,  /**< Host operations and host samplers, results can differ from the console. */
@@ -433,8 +536,9 @@ struct AccuracyConfig {
   Accuracy vertex_math = Accuracy::kFast;
   Accuracy pixel_math = Accuracy::kFast;
   /**
-   * Fast reads with a host sampler, except for the slots of `exact_texture_rules`. Exact reads
-   * integer views of the stored bits with no host sampler.
+   * Fast reads with one host sample instruction, except for the slots of `exact_texture_rules`, the
+   * slots of `fetch_constant_texture_rules` and the slots that the shader reads with getWeights.
+   * Exact reads integer views of the stored bits with no host sampler.
    */
   Accuracy textures = Accuracy::kFast;
 
@@ -457,7 +561,7 @@ struct ShaderBindingLayout {
   /** The accuracy of the emitted shaders, the TOML table `[accuracy]`. */
   AccuracyConfig accuracy;
   /**
-   * Leaves out what the shader does not need, which is registers and components nothing reads,
+   * Leaves out what the shader does not require, which is registers and components nothing reads,
    * constants nothing uses, and the temporaries of an instruction that writes one value. The
    * results are the same. False emits every instruction the way the hardware executes it, for
    * comparing.
@@ -500,6 +604,12 @@ struct ShaderBindingLayout {
   bool alpha_test = true;
 
   /**
+   * Builds each pixel shader with the alpha test a second time without it. The shader cache then
+   * holds both objects. It requires alpha_test.
+   */
+  bool alpha_test_variants = false;
+
+  /**
    * Adds the half pixel offset at the end of a vertex shader. The offset reads the shared constant
    * `g_HalfPixelOffset`.
    */
@@ -530,6 +640,9 @@ struct ShaderBindingLayout {
   /** The slots with exact texture reads when `accuracy.textures` is kFast. */
   std::vector<ExactTextureRule> exact_texture_rules;
 
+  /** The fetch constant slots when `accuracy.textures` is kFast. */
+  std::vector<FetchConstantTextureRule> fetch_constant_texture_rules;
+
   /**
    * The texture classes with a function of their own, in the order the shader compares them. They
    * apply to exact slots.
@@ -545,11 +658,16 @@ struct ShaderBindingLayout {
    * that a shader fetches each entry of a declared table.
    */
   bool declares_vertex_inputs = false;
+  /** The formats that rexDecodeVertexInput converts. Empty converts every vertex format. */
+  std::vector<VertexFormat> vertex_formats;
   /** Per shader replacements of entries of `vertex_inputs`. */
   std::vector<VertexInputOverride> vertex_input_overrides;
 
   /** The interpolators every vertex shader writes and every pixel shader can read. */
   std::vector<InterpolatorSignature> interpolators;
+
+  /** Builds each GeometryShaderType into the shader cache. */
+  bool geometry_shaders = false;
 
   /** The DXC profile of a vertex shader. */
   std::string vertex_profile = "vs_6_0";
@@ -559,6 +677,11 @@ struct ShaderBindingLayout {
   CompileArguments dxil;
   /** The arguments of the SPIR-V compile, which the tool starts with -spirv. */
   CompileArguments spirv;
+  /** The arguments of the Metal compile. */
+  MetalCompileArguments metal_compile;
+
+  /** The inputs of the Metal entry point. */
+  MetalBindings metal;
 
   /**
    * Finds the host attribute for a vertex shader input.
@@ -610,9 +733,9 @@ struct ShaderBindingLayout {
  * the rows of locations 0 to 15. A vertex shader computes the vertex
  * index of the console as `SV_VertexID` plus `g_VertexIndexOffset`, cut to 24 bits and limited to
  * the range from `g_VertexIndexMin` to `g_VertexIndexMax`. The host sets the three entries from the
- * index offset and the index limits of the draw, and draws with a base vertex of 0 and a first
- * vertex of 0 on Direct3D 12 and on Vulkan. `SV_VertexID` is then the value from the index buffer,
- * or the number of the vertex in a draw without an index buffer, on both.
+ * index offset and the index limits of the draw. On Vulkan `SV_VertexID` includes the base vertex
+ * and the first vertex of the host draw, and the host subtracts them from `g_VertexIndexOffset`. On
+ * Direct3D 12 `SV_VertexID` includes neither.
  *
  * The entries `g_PointSize`, `g_PointSizeMin` and `g_PointSizeMax` are point sizes in 1/8 pixel,
  * which the host copies from the point size registers of the draw. `g_PointSize` is the width field
@@ -620,6 +743,36 @@ struct ShaderBindingLayout {
  * fields of PA_SU_POINT_MINMAX, the limits of a size the shader writes.
  */
 [[nodiscard]] ShaderBindingLayout MakeReferenceLayout();
+
+/**
+ * Returns the layout of the shaders that an XD3D renderer draws with. Every vertex input
+ * arrives as four words, which rexDecodeVertexInput converts by the type word of the vertex
+ * declaration, and the header is rexglue_shader_xd3d.hlsli.
+ */
+[[nodiscard]] ShaderBindingLayout MakeXD3DLayout();
+
+/**
+ * Returns a vertex input of the XD3D layout.
+ *
+ * @param usage The usage of the vertex element.
+ * @param index The usage index of the vertex element.
+ * @param location The location, from 0 to 15.
+ */
+[[nodiscard]] VertexInputBinding MakeXD3DVertexInput(ShaderUsage usage, u8 index, u32 location);
+
+/** The geometry shaders of the XD3D layout. The header selects the shader by the value. */
+enum class GeometryShaderType : u8 {
+  kPoint = 1,         /**< Expands a point of the vertex shader output into a square. */
+  kRectangle = 2,     /**< Expands a rectangle list triangle into its rectangle. */
+  kClipPlane = 3,     /**< Clips a triangle by the user clip planes. */
+  kClipPlaneLine = 4, /**< Clips a line by the user clip planes. */
+  /** Expands a point whose center is inside every user clip plane into a square. */
+  kClipPlanePoint = 5,
+};
+
+/** Returns the source of a geometry shader for a layout. */
+[[nodiscard]] std::string RenderGeometryShader(const ShaderBindingLayout& layout,
+                                               GeometryShaderType type);
 
 /** One file of the reference shader header. */
 struct ReferenceShaderFile {
@@ -630,8 +783,10 @@ struct ReferenceShaderFile {
 
 /**
  * Returns the files of the reference shader header. The file named kReferenceShaderHeaderName
- * includes the other three. The arithmetic file needs no other file than the shared constants, the
- * texture file includes the arithmetic file and the exact texture file includes the texture file.
+ * includes three of the others. The arithmetic file requires no other file than the shared
+ * constants, the texture file includes the arithmetic file and the exact texture file includes the
+ * texture file. The XD3D file includes the file named kReferenceShaderHeaderName, except in a
+ * geometry shader and in a full screen shader.
  */
 [[nodiscard]] std::span<const ReferenceShaderFile> GetReferenceShaderFiles();
 

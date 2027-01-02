@@ -23,7 +23,7 @@ using namespace rex::kernel;
 namespace apps {
 using namespace rex::kernel;
 
-XLiveBaseApp::XLiveBaseApp(const XAMKernelInterfaces& title) : rex::xam::XAMApplet(title, 0xFC) {}
+XLiveBaseApp::XLiveBaseApp(const XAMKernelInterfaces& title) : rex::xam::XAMAppBase(title, 0xFC) {}
 
 kernel::X_HRESULT XLiveBaseApp::DispatchMessageSync(u32 message, u32 buffer_ptr,
                                                     u32 buffer_length) {

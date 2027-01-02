@@ -18,6 +18,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 
 #include <rex/assert.h>
 #include <rex/kernel/object/object.h>
@@ -52,8 +53,10 @@ struct TimerObject {
   /** Disarms the timer. */
   REX_KERNEL_API ~TimerObject();
 
-  /** Host timer that signals the object when it expires. */
-  PublishedPtr<rex::platform::Timer> timer;
+  /** Held by Set, SetDPC and Cancel for the whole call. */
+  std::mutex set_mutex;
+  /** Host event that is signaled when the timer expires. */
+  PublishedPtr<rex::platform::Event> event;
   /** Pending expiry entry the dispatcher tracks, expired when the timer is canceled. */
   std::weak_ptr<rex::platform::TimerQueueWaitItem> expiry;
   /** ID of the thread that armed the timer, the thread its completion routine runs on. */
@@ -75,21 +78,38 @@ struct TimerObject {
                                  u32 dpc);
 
   /**
-   * Arms a timer. A completion routine runs as an APC on the calling thread.
+   * Arms a timer. A completion routine runs as an APC on the calling thread. A timer with a due
+   * time in the past expires before the call returns.
    *
    * @param due_time A negative relative time in 100 nanosecond ticks, or an absolute file time.
    * @param period_ms The repeat period in milliseconds, 0 for a single shot.
    * @param routine The title completion routine, 0 for none.
-   * @param resume True to request a resume from suspend, which is ignored.
+   * @param resume True to request a resume from suspend. The timer is armed without it.
    * @return X_STATUS_SUCCESS, X_STATUS_TIMER_RESUME_IGNORED or X_STATUS_UNSUCCESSFUL.
    */
   REX_KERNEL_API X_STATUS Set(TitleRuntime& runtime, i64 due_time, u32 period_ms, u32 routine,
                               u32 routine_arg, bool resume);
 
   /**
-   * @return X_STATUS_SUCCESS, or X_STATUS_UNSUCCESSFUL.
+   * Disarms the timer and keeps its signal state.
+   *
+   * @return The signal state, 1 when the timer is signaled and 0 otherwise.
    */
-  REX_KERNEL_API X_STATUS Cancel();
+  REX_KERNEL_API i32 Cancel();
+
+ private:
+  /** Count of the canceled completion routines, shared with their posted work. */
+  struct CancelCount;
+
+  /**
+   * Cancels the completion routine of the last Set, both its posted work and its waiting APCs.
+   * The caller holds set_mutex.
+   */
+  void CancelRoutine();
+
+  std::shared_ptr<CancelCount> cancel_count_;
+  /** Runtime of the armed completion routine, null when there is none to cancel. */
+  TitleRuntime* routine_runtime_ = nullptr;
 };
 
 }  // namespace rex::kernel

@@ -88,6 +88,21 @@ REX_TEST_CASE("The HLSL include follows the push member and a table with no entr
   CHECK(Mentions(*empty, "#define REX_SHARED_CONSTANT_MEMBERS\n"));
 }
 
+REX_TEST_CASE("The HLSL include selects the vertex formats of the layout", "[rexglue][shadergen]") {
+  rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeXD3DLayout();
+  auto every = rexglue::cli::RenderSharedConstantsShader(layout);
+  REQUIRE(every);
+  CHECK_FALSE(Mentions(*every, "REX_VERTEX_FORMAT"));
+
+  layout.vertex_formats = {rex::xenos::VertexFormat::k_8_8_8_8,
+                           rex::xenos::VertexFormat::k_32_32_32_FLOAT};
+  auto text = rexglue::cli::RenderSharedConstantsShader(layout);
+  REQUIRE(text);
+  CHECK(Mentions(*text,
+                 "#define REX_VERTEX_FORMATS\n#define REX_VERTEX_FORMAT_6\n"
+                 "#define REX_VERTEX_FORMAT_57\n"));
+}
+
 REX_TEST_CASE("The C++ header of the reference layout places each value at its offset",
               "[rexglue][shadergen]") {
   auto text = rexglue::cli::RenderSharedConstantsHeader(rex::xenos::MakeReferenceLayout());
@@ -188,30 +203,32 @@ REX_TEST_CASE("The C++ header gives the host format of each vertex input", "[rex
     bool is_integer;
     rex::u32 dxgi;
     rex::u32 vk;
+    /** The MTLVertexFormat value. */
+    rex::u32 metal;
   };
   const Case cases[] = {
-      {VertexFormat::k_8_8_8_8, false, false, 30, 41},
-      {VertexFormat::k_8_8_8_8, true, true, 32, 42},
-      {VertexFormat::k_2_10_10_10, false, false, 25, 68},
-      {VertexFormat::k_2_10_10_10, true, false, 42, 98},
-      {VertexFormat::k_10_11_11, true, false, 42, 98},
-      {VertexFormat::k_11_11_10, false, false, 42, 98},
-      {VertexFormat::k_16_16, false, true, 36, 81},
-      {VertexFormat::k_16_16, true, false, 38, 82},
-      {VertexFormat::k_16_16_16_16, false, false, 12, 95},
-      {VertexFormat::k_16_16_16_16, true, true, 14, 96},
-      {VertexFormat::k_16_16_FLOAT, false, false, 36, 81},
-      {VertexFormat::k_16_16_16_16_FLOAT, false, false, 12, 95},
-      {VertexFormat::k_32, false, false, 42, 98},
-      {VertexFormat::k_32, true, true, 43, 99},
-      {VertexFormat::k_32_32, false, true, 17, 101},
-      {VertexFormat::k_32_32, true, false, 18, 102},
-      {VertexFormat::k_32_32_32_32, false, true, 3, 107},
-      {VertexFormat::k_32_32_32_32, true, true, 4, 108},
-      {VertexFormat::k_32_FLOAT, false, false, 41, 100},
-      {VertexFormat::k_32_32_FLOAT, false, false, 16, 103},
-      {VertexFormat::k_32_32_32_FLOAT, false, false, 6, 106},
-      {VertexFormat::k_32_32_32_32_FLOAT, false, false, 2, 109},
+      {VertexFormat::k_8_8_8_8, false, false, 30, 41, 3},
+      {VertexFormat::k_8_8_8_8, true, true, 32, 42, 6},
+      {VertexFormat::k_2_10_10_10, false, false, 25, 68, 36},
+      {VertexFormat::k_2_10_10_10, true, false, 42, 98, 36},
+      {VertexFormat::k_10_11_11, true, false, 42, 98, 36},
+      {VertexFormat::k_11_11_10, false, false, 42, 98, 36},
+      {VertexFormat::k_16_16, false, true, 36, 81, 13},
+      {VertexFormat::k_16_16, true, false, 38, 82, 16},
+      {VertexFormat::k_16_16_16_16, false, false, 12, 95, 15},
+      {VertexFormat::k_16_16_16_16, true, true, 14, 96, 18},
+      {VertexFormat::k_16_16_FLOAT, false, false, 36, 81, 13},
+      {VertexFormat::k_16_16_16_16_FLOAT, false, false, 12, 95, 15},
+      {VertexFormat::k_32, false, false, 42, 98, 36},
+      {VertexFormat::k_32, true, true, 43, 99, 32},
+      {VertexFormat::k_32_32, false, true, 17, 101, 37},
+      {VertexFormat::k_32_32, true, false, 18, 102, 33},
+      {VertexFormat::k_32_32_32_32, false, true, 3, 107, 39},
+      {VertexFormat::k_32_32_32_32, true, true, 4, 108, 35},
+      {VertexFormat::k_32_FLOAT, false, false, 41, 100, 28},
+      {VertexFormat::k_32_32_FLOAT, false, false, 16, 103, 29},
+      {VertexFormat::k_32_32_32_FLOAT, false, false, 6, 106, 30},
+      {VertexFormat::k_32_32_32_32_FLOAT, false, false, 2, 109, 31},
   };
   for (const Case& test : cases) {
     rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
@@ -225,18 +242,21 @@ REX_TEST_CASE("The C++ header gives the host format of each vertex input", "[rex
     REQUIRE(rex::xenos::CheckVertexInput(input).has_value());
     CHECK(rex::xenos::GetVertexInputDXGIFormat(input) == test.dxgi);
     CHECK(rex::xenos::GetVertexInputVulkanFormat(input) == test.vk);
+    CHECK(rex::xenos::GetVertexInputMetalFormat(input) == test.metal);
     auto text = rexglue::cli::RenderSharedConstantsHeader(layout);
     REQUIRE(text);
     CHECK(Mentions(*text, std::format("inline constexpr u32 kPosition0Location = 0;\n"
                                       "inline constexpr u32 kPosition0DXGIFormat = {};\n"
-                                      "inline constexpr u32 kPosition0VulkanFormat = {};\n",
-                                      test.dxgi, test.vk)));
+                                      "inline constexpr u32 kPosition0VulkanFormat = {};\n"
+                                      "inline constexpr u32 kPosition0MetalFormat = {};\n",
+                                      test.dxgi, test.vk, test.metal)));
   }
 
   auto reference = rexglue::cli::RenderSharedConstantsHeader(rex::xenos::MakeReferenceLayout());
   REQUIRE(reference);
   CHECK(Mentions(*reference, "inline constexpr u32 kColor1DXGIFormat = 2;\n"));
   CHECK(Mentions(*reference, "inline constexpr u32 kColor1VulkanFormat = 109;\n"));
+  CHECK(Mentions(*reference, "inline constexpr u32 kColor1MetalFormat = 31;\n"));
 }
 
 REX_TEST_CASE("The C++ header pads gaps and the end of the block to a row",

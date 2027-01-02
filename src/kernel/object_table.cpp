@@ -39,6 +39,8 @@ namespace rex::kernel {
 
 namespace {
 
+constexpr X_HANDLE kCurrentThreadPseudoHandle = 0xFFFFFFFE;
+
 bool TypeMatchesHeader(ObjectType type, u32 header_type) {
   switch (type) {
     case ObjectType::kEvent:
@@ -63,7 +65,7 @@ std::unique_ptr<KernelObject> MakeGuestObject(u32 address, i32 as_type, X_DISPAT
     case kDispatcherMutant: {
       const auto* mutant = reinterpret_cast<const X_KMUTANT*>(native_ptr);
       const bool owned_here = static_cast<i32>(static_cast<u32>(header->signal_state)) <= 0 &&
-                              KernelThread::IsInThread() &&
+                              KernelThread::IsCallingThread() &&
                               KernelThread::GetCallingThread()->GetGuestObject() ==
                                   static_cast<u32>(mutant->owner_thread);
       return MakeObject<MutantObject>(owned_here, address);
@@ -93,10 +95,10 @@ void PublishHostState(ObjectData& live, ObjectData& fresh) {
     semaphore->semaphore.Replace(other.semaphore.Take());
   } else if (auto* mutant = std::get_if<MutantObject>(&live)) {
     auto& other = std::get<MutantObject>(fresh);
-    mutant->Adopt(other);
+    mutant->ReplaceState(other);
   } else if (auto* timer = std::get_if<TimerObject>(&live)) {
     auto& other = std::get<TimerObject>(fresh);
-    timer->timer.Replace(other.timer.Take());
+    timer->event.Replace(other.event.Take());
   }
 }
 
@@ -123,7 +125,7 @@ KernelObject::~KernelObject() {
 ObjectTable::ObjectTable(GuestAddressSpace* memory) : memory_(memory) {}
 
 ObjectTable::~ObjectTable() {
-  log::NoThrow(log::system, [this] { Reset(); });
+  log::RunAndLogExceptions(log::system, [this] { Reset(); });
 }
 
 void ObjectTable::Reset() {
@@ -151,16 +153,6 @@ void ObjectTable::Retire(KernelObject* object) {
   }
 }
 
-X_HANDLE ObjectTable::Translate(X_HANDLE handle) const {
-  if (handle == 0xFFFFFFFF) {
-    return 0;
-  }
-  if (handle == 0xFFFFFFFE) {
-    return KernelThread::IsInThread() ? KernelThread::GetCurrentThreadHandle() : 0;
-  }
-  return handle;
-}
-
 ObjectTable::Slot* ObjectTable::FindSlot(X_HANDLE handle) {
   if (handle < kHandleBase) {
     return nullptr;
@@ -171,6 +163,18 @@ ObjectTable::Slot* ObjectTable::FindSlot(X_HANDLE handle) {
   }
   Slot* slot = &slots_[index];
   return slot->object != nullptr ? slot : nullptr;
+}
+
+KernelObject* ObjectTable::FindObject(X_HANDLE handle) {
+  if (handle == kCurrentThreadPseudoHandle) {
+    if (!KernelThread::IsCallingThread()) {
+      return nullptr;
+    }
+    auto block = block_objects_.find(KernelThread::GetCallingThread()->GetGuestObject());
+    return block != block_objects_.end() ? block->second : nullptr;
+  }
+  Slot* slot = FindSlot(handle);
+  return slot ? slot->object : nullptr;
 }
 
 u32 ObjectTable::AllocSlot() {
@@ -277,13 +281,12 @@ Result<X_HANDLE> ObjectTable::AddWithBlock(std::unique_ptr<KernelObject> object,
 }
 
 Result<X_HANDLE> ObjectTable::Duplicate(X_HANDLE handle) {
-  handle = Translate(handle);
   std::unique_lock lock(mutex_);
-  Slot* source = FindSlot(handle);
+  KernelObject* source = FindObject(handle);
   if (!source) {
     return Err<X_HANDLE>(StatusError(X_STATUS_INVALID_HANDLE));
   }
-  return AddSlot(source->object);
+  return AddSlot(source);
 }
 
 Result<X_HANDLE> ObjectTable::Open(const ObjectPin& object) {
@@ -327,13 +330,15 @@ KernelObject* ObjectTable::Detach(KernelObject* object, X_HANDLE handle) {
 }
 
 Result<void> ObjectTable::Close(X_HANDLE handle) {
-  handle = Translate(handle);
-  if (!handle) {
-    return Err(StatusError(X_STATUS_INVALID_HANDLE));
-  }
   KernelObject* retired = nullptr;
   {
     std::unique_lock lock(mutex_);
+    if (handle == kCurrentThreadPseudoHandle) {
+      if (!FindObject(handle)) {
+        return Err(StatusError(X_STATUS_INVALID_HANDLE));
+      }
+      return Ok();
+    }
     Slot* slot = FindSlot(handle);
     if (!slot) {
       return Err(StatusError(X_STATUS_INVALID_HANDLE));
@@ -387,17 +392,13 @@ ObjectPin ObjectTable::GetByAddress(u32 address) {
 }
 
 ObjectPin ObjectTable::Get(X_HANDLE handle) {
-  handle = Translate(handle);
-  if (!handle) {
-    return {};
-  }
   std::shared_lock lock(mutex_);
-  Slot* slot = FindSlot(handle);
-  if (!slot) {
+  KernelObject* object = FindObject(handle);
+  if (!object) {
     return {};
   }
-  slot->object->pins.Pin();
-  return ObjectPin(slot->object, handle);
+  object->pins.Pin();
+  return ObjectPin(object, handle == kCurrentThreadPseudoHandle ? 0 : handle);
 }
 
 std::vector<ObjectPin> ObjectTable::GetAll() {
@@ -437,7 +438,7 @@ Result<X_HANDLE> ObjectTable::OpenByName(std::string_view name) {
   return AddSlot(slot->object);
 }
 
-void ObjectTable::ForgetAddress(u32 address) {
+void ObjectTable::ReleaseResolvedObject(u32 address) {
   ObjectPin object = GetByAddress(address);
   if (!object) {
     return;
@@ -519,7 +520,7 @@ ObjectPin ObjectTable::ResolveObject(u32 address, i32 as_type) {
     return ObjectPin(hit, 0);
   }
   if (stale) {
-    ForgetAddress(address);
+    ReleaseResolvedObject(address);
   }
   std::unique_ptr<KernelObject> object = MakeGuestObject(address, as_type, header, native_ptr);
   if (!object) {

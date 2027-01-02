@@ -23,9 +23,10 @@
 
 #include <rex/app/app.h>
 #include <rex/app/title_app.h>
-#include <rex/app_info.h>
+#include <rex/apu/audio_driver.h>
 #include <rex/cli.h>
-#include <rex/driver_module.h>
+#include <rex/gpu/graphics_driver.h>
+#include <rex/hid/input_driver.h>
 #include <rex/filesystem/file_system_factory.h>
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
@@ -35,6 +36,7 @@
 #include <rex/ppc/image.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
+#include <rex/ui/ui_driver.h>
 #include <rex/ui/ui_system.h>
 
 #include "app/lifecycle.h"
@@ -71,13 +73,15 @@ rex::CLIArgList Args(std::vector<std::string> args = {}) {
   return rex::CLIArgList::Parse(args);
 }
 
-std::string ToolName(const rex::CLIActionHit* hit) {
-  return hit ? std::string(hit->action.name) : std::string();
+std::string ToolName(const rex::CLIActionMatch* match) {
+  return match ? std::string(match->action.name) : std::string();
 }
 
-bool HasNoRequirements(const rex::AppSysRequirements& needs) {
-  return needs.graphics_family == rex::GraphicsFamily::kNone && !needs.audio && !needs.input &&
-         !needs.ui;
+bool HasDriver() {
+  return REX_INTERFACE(rex::apu::IAudioDriver) != nullptr ||
+         REX_INTERFACE(rex::gpu::IGraphicsDriver) != nullptr ||
+         REX_INTERFACE(rex::hid::IInputDriver) != nullptr ||
+         REX_INTERFACE(rex::ui::IUIDriver) != nullptr;
 }
 
 std::vector<std::filesystem::path> LogFiles(const std::filesystem::path& root) {
@@ -94,7 +98,7 @@ std::vector<std::filesystem::path> LogFiles(const std::filesystem::path& root) {
 
 rex::i32 g_boxes = 0;
 
-void CountBox(rex::MessageType, std::string_view) {
+void CountBox(rex::MessageBoxType, std::string_view) {
   ++g_boxes;
 }
 
@@ -136,14 +140,13 @@ class ToolApp : public rex::test::ObjectApp<rex::app::App> {
   bool modules_started = false;
   bool files_found = false;
   bool driver_found = true;
-  bool no_requirements = false;
 
  protected:
   std::span<const rex::CLIAction> GetActions() const override { return kActions; }
 
   [[nodiscard]] rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder.path.string()));
-    REX_TRY_VOID(single_instance.SetText(rex::SettingLayer::kTitle, lock_name));
+    REX_TRY_VOID(instance_lock.SetText(rex::SettingLayer::kTitle, lock_name));
     tool_in_configure = ToolName(FindToolAction());
     title_console_refused =
         !REX_LOGGER().console.SetText(rex::SettingLayer::kTitle, "true").has_value();
@@ -154,8 +157,8 @@ class ToolApp : public rex::test::ObjectApp<rex::app::App> {
     return rex::Ok();
   }
 
-  [[nodiscard]] rex::Result<void> OnAction(const rex::CLIActionHit& hit) override {
-    actions_seen.emplace_back(hit.action.name);
+  [[nodiscard]] rex::Result<void> OnAction(const rex::CLIActionMatch& match) override {
+    actions_seen.emplace_back(match.action.name);
     return rex::Ok();
   }
 
@@ -164,15 +167,12 @@ class ToolApp : public rex::test::ObjectApp<rex::app::App> {
     return rex::Ok();
   }
 
-  [[nodiscard]] rex::Result<rex::i32> OnToolAction(const rex::CLIActionHit& hit) override {
+  [[nodiscard]] rex::Result<rex::i32> OnToolAction(const rex::CLIActionMatch& match) override {
     ++tool_runs;
     tool_in_handler = ToolName(FindToolAction());
     modules_started = GetPhase() == rex::app::AppPhase::kRunning;
     files_found = REX_INTERFACE(rex::filesystem::IFileSystemFactory) != nullptr;
-    driver_found = REX_INTERFACE(rex::IDriverModule) != nullptr;
-    if (const rex::IAppInfo* info = REX_INTERFACE(rex::IAppInfo)) {
-      no_requirements = HasNoRequirements(info->GetRequirements());
-    }
+    driver_found = HasDriver();
     if (!warn_text.empty()) {
       REXLOG_WARN("{}", warn_text);
     }
@@ -184,7 +184,7 @@ class ToolApp : public rex::test::ObjectApp<rex::app::App> {
     }
     if (fail_tool) {
       return rex::Err<rex::i32>(rex::ErrorCategory::kIO,
-                                std::format("{} could not be written", hit.action.name));
+                                std::format("{} could not be written", match.action.name));
     }
     return code;
   }
@@ -213,7 +213,6 @@ class TitleToolApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
   rex::test::TempFolder folder{"rex_title_tool_app_"};
   rex::i32 tool_runs = 0;
   bool driver_found = true;
-  bool no_requirements = false;
   bool has_window = true;
 
  protected:
@@ -224,12 +223,9 @@ class TitleToolApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
     return root.SetText(rex::SettingLayer::kTitle, folder.path.string());
   }
 
-  [[nodiscard]] rex::Result<rex::i32> OnToolAction(const rex::CLIActionHit&) override {
+  [[nodiscard]] rex::Result<rex::i32> OnToolAction(const rex::CLIActionMatch&) override {
     ++tool_runs;
-    driver_found = REX_INTERFACE(rex::IDriverModule) != nullptr;
-    if (const rex::IAppInfo* info = REX_INTERFACE(rex::IAppInfo)) {
-      no_requirements = HasNoRequirements(info->GetRequirements());
-    }
+    driver_found = HasDriver();
     has_window = GetUI().HasWindow();
     return 4;
   }
@@ -255,8 +251,9 @@ class RejectingApp final : public rex::test::ObjectApp<rex::app::TitleApp> {
     return root.SetText(rex::SettingLayer::kTitle, folder.path.string());
   }
 
-  [[nodiscard]] rex::Result<void> OnAction(const rex::CLIActionHit& hit) override {
-    return rex::Err(rex::ErrorCategory::kConfig, std::format("{} needs a value", hit.action.name));
+  [[nodiscard]] rex::Result<void> OnAction(const rex::CLIActionMatch& match) override {
+    return rex::Err(rex::ErrorCategory::kConfig,
+                    std::format("{} needs a value", match.action.name));
   }
 };
 
@@ -390,7 +387,6 @@ REX_TEST_CASE("A title app runs a tool action with no driver and no window", "[a
   REQUIRE(app.Init(Args({"--write-docs"})));
   CHECK(app.tool_runs == 1);
   CHECK_FALSE(app.driver_found);
-  CHECK(app.no_requirements);
   CHECK_FALSE(app.has_window);
   CHECK(app.LaunchTitle());
   app.Run();
@@ -401,7 +397,6 @@ REX_TEST_CASE("A tool run sees no driver and no requirements", "[app]") {
   ToolApp app;
   REQUIRE(app.Init(Args({"--write-docs"})));
   CHECK_FALSE(app.driver_found);
-  CHECK(app.no_requirements);
   CHECK(app.Shutdown() == 0);
 }
 

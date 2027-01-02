@@ -6,7 +6,6 @@ add_library(rexbase SHARED)
 target_sources(
   rexbase
   PRIVATE bit_map.cpp
-          bit_stream.cpp
           byte_stream.cpp
           byte_swap.cpp
           cli_arg_list.cpp
@@ -28,12 +27,9 @@ target_sources(
           path.cpp
           path_settings.cpp
           process_control.cpp
-          driver_context.cpp
-          driver_select.cpp
           platform/file.cpp
           platform/locale_parse.cpp
           process_lifecycle.cpp
-          ring_buffer.cpp
           settings/aliases.cpp
           settings/parse.cpp
           settings/setting.cpp
@@ -44,6 +40,7 @@ target_sources(
           host_thread_registry.cpp
           threading.cpp
           timer_queue.cpp
+          ui_thread.cpp
           utf8.cpp
           utility.cpp
           virtual_key.cpp
@@ -79,7 +76,7 @@ rex_target_pch(rexbase)
 rexglue_add_version_resource(rexbase DESCRIPTION "ReXGlue base")
 
 if (APPLE)
-  # Apple's libc++ hides std::jthread behind this flag, and rex::platform::Spawn returns it.
+  # rex::platform::StartHostThread returns std::jthread, which Apple's libc++ hides behind this flag
   target_compile_options(rexbase PUBLIC -fexperimental-library)
 endif ()
 

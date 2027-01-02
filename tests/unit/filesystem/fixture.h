@@ -69,7 +69,7 @@ class Fixture : public NonCopyable {
   }
 
   /** Opens a guest path and requires success. */
-  Opened Open(std::string_view path, const OpenOptions& options = {}) {
+  OpenResult Open(std::string_view path, const OpenOptions& options = {}) {
     auto opened = GetFileSystem().Open(path, options);
     REQUIRE(opened);
     return std::move(*opened);

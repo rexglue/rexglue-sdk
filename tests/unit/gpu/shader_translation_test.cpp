@@ -102,7 +102,7 @@ std::vector<rex::u32> ControlFlowProgram() {
   detail::WriteExec(ucode, 5, true, kAddress, 1, 0);
   detail::WriteExec(ucode, 6, false, kAddress, 1, 0);
   detail::WriteControlFlow(ucode, 7, 0, opcode(Opcode::kReturn));
-  const auto add = detail::Alu(rex::xenos::ucode::AluVectorOpcode::kAdd, 1, false, 0b1111,
+  const auto add = detail::ALU(rex::xenos::ucode::ALUVectorOpcode::kAdd, 1, false, 0b1111,
                                {0, true}, {2, false}, {0, true});
   std::copy(add.words.begin(), add.words.end(),
             ucode.begin() + static_cast<std::ptrdiff_t>(kAddress) * 3);

@@ -33,9 +33,8 @@
 #include <rex/settings_registry.h>
 
 #include "apu/audio_system.h"
-#include "base/driver_context.h"
 #include "base/module_group.h"
-#include "base/module_registration.h"
+#include "base/ui_thread.h"
 
 namespace {
 
@@ -45,22 +44,18 @@ using Frame = std::array<rex::f32, rex::apu::kAudioFrameSamples>;
 
 struct Fixture {
   Fixture() {
+    group.Serve(static_cast<rex::IUIThread&>(ui_thread), rex::IUIThread::kInterface);
     REQUIRE(group.Load("rexapu-sdl3").has_value());
     REQUIRE(group.Connect().has_value());
   }
 
-  std::unique_ptr<rex::apu::IAudioDriver> Create() {
-    for (const rex::DriverRegistration* registration :
-         rex::test::GetRegistrations(group, rex::DriverType::kAudio)) {
-      if (registration->name == "sdl3") {
-        std::unique_ptr<rex::IDriver> driver = registration->create();
-        return std::unique_ptr<rex::apu::IAudioDriver>(
-            static_cast<rex::apu::IAudioDriver*>(driver.release()));
-      }
-    }
-    return nullptr;
+  /** Inits the module and returns the driver it serves. */
+  rex::Result<rex::apu::IAudioDriver*> Start() {
+    REX_TRY_VOID(group.Init());
+    return group.FindAll<rex::apu::IAudioDriver>().front();
   }
 
+  rex::HostUIThread ui_thread;
   rex::ModuleGroup group;
 };
 
@@ -75,13 +70,7 @@ class CountingDriver final : public rex::apu::IAudioDriver {
  public:
   explicit CountingDriver(rex::apu::IAudioDriver& driver) : driver_(driver) {}
 
-  std::string_view GetName() const override { return driver_.GetName(); }
-  rex::Result<void> Initialize(rex::IDriverContext& context) override {
-    return driver_.Initialize(context);
-  }
-  void Shutdown() override { driver_.Shutdown(); }
-
-  rex::Result<rex::u32> OpenDevice(rex::u32 channels, rex::apu::AudioFill fill) override {
+  rex::Result<rex::u32> OpenDevice(rex::u32 channels, rex::apu::AudioFillCallback fill) override {
     rex::Result<rex::u32> opened = driver_.OpenDevice(
         channels,
         [this, fill = std::move(fill)](std::span<rex::f32> samples, rex::u32 count) mutable {
@@ -126,12 +115,12 @@ class Tone {
 class ToneFeeder {
  public:
   ToneFeeder(rex::apu::IAudioSystem& audio, rex::apu::AudioStreamID stream) : frame_(tone_.Next()) {
-    while (audio.Submit(stream, frame_)) {
+    while (audio.SubmitFrame(stream, frame_)) {
       frame_ = tone_.Next();
     }
     thread_ = std::thread([this, &audio, stream] {
       while (!stop_) {
-        if (audio.Submit(stream, frame_)) {
+        if (audio.SubmitFrame(stream, frame_)) {
           frame_ = tone_.Next();
         } else {
           std::this_thread::sleep_for(1ms);
@@ -164,10 +153,9 @@ void NoDevice(const std::string& why) {
 }  // namespace
 
 REX_TEST_CASE_METHOD(DummyFixture, "sdl3 opens 2 or 6 channels", "[apu][sdl3]") {
-  auto driver = Create();
-  REQUIRE(driver);
-  rex::AppDriverContext context(REX_SETTINGS(), REX_LOGGER());
-  REQUIRE(driver->Initialize(context).has_value());
+  auto started = Start();
+  REQUIRE(started);
+  rex::apu::IAudioDriver* driver = *started;
   std::atomic<int> pulls{0};
   std::atomic<bool> aligned{true};
   auto channels = driver->OpenDevice(6, [&](std::span<rex::f32> samples, rex::u32 count) {
@@ -186,23 +174,21 @@ REX_TEST_CASE_METHOD(DummyFixture, "sdl3 opens 2 or 6 channels", "[apu][sdl3]") 
   CHECK(pulls >= 5);
   CHECK(aligned);
   driver->CloseDevice();
-  driver->Shutdown();
+  group.Shutdown();
 }
 
 REX_TEST_CASE_METHOD(Fixture, "sdl3 plays a tone on the default output device", "[apu][sdl3]") {
   SDL_ResetHint(SDL_HINT_AUDIO_DRIVER);
-  auto sdl = Create();
-  REQUIRE(sdl);
-  rex::AppDriverContext context(REX_SETTINGS(), REX_LOGGER());
-  if (const rex::Result<void> initialized = sdl->Initialize(context); !initialized) {
-    NoDevice("SDL audio did not start, " + initialized.error().message);
+  const rex::Result<rex::apu::IAudioDriver*> sdl = Start();
+  if (!sdl) {
+    NoDevice("SDL audio did not start, " + sdl.error().message);
   }
-  CountingDriver driver(*sdl);
+  CountingDriver driver(**sdl);
   rex::apu::AudioSystem audio;
   REQUIRE(audio.Start(&driver).has_value());
   if (driver.opens == 0) {
     audio.Stop();
-    sdl->Shutdown();
+    group.Shutdown();
     NoDevice("the default output device did not open");
   }
 
@@ -250,7 +236,7 @@ REX_TEST_CASE_METHOD(Fixture, "sdl3 plays a tone on the default output device", 
   }
   audio.CloseStream(*stream);
   audio.Stop();
-  sdl->Shutdown();
+  group.Shutdown();
 
   const rex::f64 seconds = std::chrono::duration<rex::f64>(elapsed).count();
   const rex::f64 expected = seconds * rex::apu::kAudioSampleRate;

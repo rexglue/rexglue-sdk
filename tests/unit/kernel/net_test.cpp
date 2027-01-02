@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 #include <rex/kernel/object/object_table.h>
+#include <rex/kernel/heap.h>
 
 #include <chrono>
 #include <future>
@@ -41,6 +42,7 @@ constexpr u32 kSocketError = 0xFFFFFFFF;
 constexpr u32 kLoopback = 0x7F000001;
 constexpr u32 kWSAEINTR = 0x2714;
 constexpr u32 kWSAENOTSOCK = 0x2736;
+constexpr u32 kWSAENOBUFS = 0x2747;
 
 bool NativeOpen(rex::platform::SocketHandle native) {
   int type = 0;
@@ -66,6 +68,18 @@ u32 PortOf(Caller& c, u32 socket) {
   c.Store32(length, 16);
   REQUIRE(c.XAM("NetDll_getsockname", {0, socket, name, length}) == 0);
   return c.Load32(name) & 0xFFFF;
+}
+
+std::vector<u32> ReserveSystemRange(rex::kernel::BaseHeap& heap) {
+  std::vector<u32> regions;
+  for (u32 size = 0x10000000; size >= 0x1000; size >>= 1) {
+    u32 address = 0;
+    while (heap.AllocSystemRange(size, 0x1000, rex::kernel::kMemoryAllocationReserve,
+                                 rex::kernel::kMemoryProtectRead, false, &address)) {
+      regions.push_back(address);
+    }
+  }
+  return regions;
 }
 
 u32 BindAny(Caller& c, u32 socket) {
@@ -1326,6 +1340,16 @@ u32 GetOption(Caller& c, u32 socket, u32 level, u32 name, u32* value, u32 length
   return result;
 }
 
+u32 ReadFlagOption(Caller& c, u32 socket, u32 name) {
+  const u32 option = c.Alloc(4);
+  const u32 option_length = c.Alloc(4);
+  c.Store32(option, 0xFFFFFFFF);
+  c.Store32(option_length, 8);
+  REQUIRE(c.XAM("NetDll_getsockopt", {0, socket, kSolSocket, name, option, option_length}) == 0);
+  CHECK(c.Load32(option_length) == 4);
+  return c.Load32(option);
+}
+
 }  // namespace
 
 REX_TEST_CASE("net: getsockname reports the bound port of a datagram socket with INADDR_ANY",
@@ -1563,6 +1587,40 @@ REX_TEST_CASE("net: unsupported options and short buffers fail with the Winsock 
   });
 }
 
+REX_TEST_CASE("net: options 0x5801 and 0x5802 read 1 after a set of a nonzero value",
+              "[kernel][net][sockopt]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const u32 stream = c.XAM("NetDll_socket", {0, 2, 1, 6});
+    REQUIRE(stream != kSocketError);
+
+    constexpr u32 kWSAEFAULT = 0x271E;
+    for (const u32 name : {u32{0x5801}, u32{0x5802}}) {
+      INFO(name);
+      const u32 other = name ^ 0x0003;
+      CHECK(ReadFlagOption(c, stream, name) == 0);
+      for (const u32 set : {u32{1234}, u32{2}}) {
+        REQUIRE(SetOption(c, stream, kSolSocket, name, set) == 0);
+        CHECK(ReadFlagOption(c, stream, name) == 1);
+      }
+      CHECK(ReadFlagOption(c, stream, other) == 0);
+      CHECK(SetOption(c, stream, kSolSocket, name, 0, 2) == 0);
+      CHECK(ReadFlagOption(c, stream, name) == 1);
+
+      u32 value = 0;
+      CHECK(GetOption(c, stream, kSolSocket, name, &value, 2) == kSocketError);
+      CHECK(c.XAM("NetDll_WSAGetLastError") == kWSAEFAULT);
+
+      REQUIRE(SetOption(c, stream, kSolSocket, name, 0) == 0);
+      CHECK(ReadFlagOption(c, stream, name) == 0);
+    }
+
+    CHECK(c.XAM("NetDll_closesocket", {0, stream}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+
 REX_TEST_CASE("net: an accepted stream socket disables Nagle on the host",
               "[kernel][net][sockopt]") {
   KernelFixture fixture;
@@ -1618,5 +1676,57 @@ REX_TEST_CASE("net: XNetXnAddrToInAddr writes the online address, else the LAN a
 
     c.Store32(xn_addr, 0);
     CHECK(c.XAM("NetDll_XNetXnAddrToInAddr", {0, xn_addr, 0, in_addr}) != 0);
+  });
+}
+
+REX_TEST_CASE("net: a connected datagram socket sends with no destination", "[kernel][net]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    REQUIRE(c.XAM("NetDll_WSAStartup", {0, 0x0202, c.Alloc(0x200)}) == 0);
+    const u32 receiver = c.XAM("NetDll_socket", {0, 2, 2, 17});
+    REQUIRE(receiver != kSocketError);
+    const u32 port = BindAny(c, receiver);
+    const u32 datagram = c.XAM("NetDll_socket", {0, 2, 2, 17});
+    REQUIRE(datagram != kSocketError);
+    REQUIRE(c.XAM("NetDll_connect", {0, datagram, LoopbackAddress(c, port), 16}) == 0);
+    CHECK(c.XAM("NetDll_sendto", {0, datagram, c.Alloc(8), 8, 0, 0, 0}) == 8);
+    const u32 sent = c.Alloc(4);
+    CHECK(c.XAM("NetDll_WSASendTo", {0, datagram, SingleBuffer(c, 8), 1, sent, 0, 0, 0, 0, 0}) ==
+          0);
+    CHECK(c.Load32(sent) == 8);
+
+    const u32 buffers = c.Alloc(16);
+    c.Store32(buffers, 0x80000000);
+    c.Store32(buffers + 4, c.Alloc(16));
+    c.Store32(buffers + 8, 0x80000010);
+    c.Store32(buffers + 12, c.Alloc(16));
+    CHECK(LastErrorOf(c, "NetDll_WSASendTo",
+                      {0, datagram, buffers, 2, c.Alloc(4), 0, 0, 0, 0, 0}) == 0x271E);
+    CHECK(c.XAM("NetDll_closesocket", {0, datagram}) == 0);
+    CHECK(c.XAM("NetDll_closesocket", {0, receiver}) == 0);
+    CHECK(c.XAM("NetDll_WSACleanup", {0}) == 0);
+  });
+}
+
+REX_TEST_CASE("net: a lookup with no system memory fails and returns no results", "[kernel][net]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kSentinel = 0x5A5A5A5A;
+    const u32 host = c.AllocString("localhost");
+    const u32 dns_ptr = c.Alloc(4);
+    const u32 qos_ptr = c.Alloc(4);
+    c.Store32(dns_ptr, kSentinel);
+    c.Store32(qos_ptr, kSentinel);
+    auto* heap = StateOf(c.GetRuntime()).GetAddressSpace()->LookupHeapByType(false, 4096);
+    const std::vector<u32> regions = ReserveSystemRange(*heap);
+    const u32 dns_result = c.XAM("NetDll_XNetDnsLookup", {0, host, 0, dns_ptr});
+    const u32 qos_result = c.XAM("NetDll_XNetQosServiceLookup", {0, 0, 0, qos_ptr});
+    for (const u32 region : regions) {
+      CHECK(heap->Release(region));
+    }
+    CHECK(dns_result == kWSAENOBUFS);
+    CHECK(c.Load32(dns_ptr) == 0);
+    CHECK(qos_result == kWSAENOBUFS);
+    CHECK(c.Load32(qos_ptr) == 0);
   });
 }

@@ -51,8 +51,6 @@
 #include <wrl/client.h>
 #endif  // REX_PLATFORM_WIN32
 
-#include "gpu/xenos/xenos_export.h"
-
 namespace rex {
 namespace gpu {
 
@@ -68,7 +66,7 @@ class XenosGraphicsDriverBase;
  * Only the UI thread manages the painting connection to the Surface. The refreshing thread may
  * mark the connection outdated and request painting, but must never reconnect itself.
  */
-class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
+class Presenter : public gpu::IPresenter {
  public:
   /**
    * Called on host GPU loss.
@@ -439,7 +437,7 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
    * kUnconnectedRetryAtStateChange when connecting, otherwise the call is ignored. Never switch
    * from one surface to another without disconnecting first.
    */
-  void UpdateSurfacePaintConnectionFromUIThread(bool* repaint_needed_out,
+  void UpdateSurfacePaintConnectionFromUIThread(bool* repaint_required_out,
                                                 bool update_paint_mode_to_desired);
 
   /**
@@ -490,11 +488,11 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
    * Requires UI drawing and possible painting. Implicit vertical sync rules it out, as limiting
    * the frame rate too would cause inconsistent pacing and skipped vertical sync intervals.
    */
-  bool IsUITickNeededFromUIThread() const {
+  bool IsUITickRequiredFromUIThread() const {
     return !overlay_layers_.empty() && paint_mode_ != PaintMode::kNone &&
            !surface_paint_connection_has_implicit_vsync_;
   }
-  void UpdateUITicksNeededFromUIThread();
+  void UpdateUITicksRequiredFromUIThread();
   void WaitForUITickFromUIThread();
   /** May be called from any thread. */
   void ForceUIThreadPaintTick();
@@ -619,7 +617,7 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
                                                                      HMONITOR monitor);
   bool IsDXGIUITickWaitable(
       [[maybe_unused]] const std::unique_lock<std::mutex>& dxgi_ui_tick_lock) {
-    return dxgi_ui_ticks_needed_ && !dxgi_ui_tick_thread_shutdown_ && dxgi_ui_tick_output_;
+    return dxgi_ui_ticks_required_ && !dxgi_ui_tick_thread_shutdown_ && dxgi_ui_tick_output_;
   }
   void DXGIUITickThread();
 
@@ -648,7 +646,7 @@ class REX_GPU_XENOS_API Presenter : public gpu::IPresenter {
    * The thread waits for vertical blanking only while UI ticks are needed, otherwise it sleeps on
    * the control condition variable. Modifiable only from the UI thread.
    */
-  bool dxgi_ui_ticks_needed_ = false;
+  bool dxgi_ui_ticks_required_ = false;
   /** Modifiable only from the UI thread. */
   bool dxgi_ui_tick_thread_shutdown_ = false;
   bool dxgi_ui_tick_force_requested_ = false;

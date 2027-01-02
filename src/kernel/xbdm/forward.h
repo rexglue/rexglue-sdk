@@ -45,7 +45,7 @@ class XBDMForward {
   }
 
  private:
-  friend Result<void> BindXBDMForwards(std::span<const ::rex::xbdm::XBDMBody> bodies);
+  friend Result<void> BindXBDMForwards(std::span<const ::rex::xbdm::XBDMExport> bodies);
   friend void UnbindXBDMForwards();
 
   std::string_view name_;
@@ -60,7 +60,7 @@ class XBDMForward {
  * @param bodies The bodies the XBDM module serves.
  * @return Ok, or the name of an export that has a forward and no body or a body and no forward.
  */
-[[nodiscard]] Result<void> BindXBDMForwards(std::span<const ::rex::xbdm::XBDMBody> bodies);
+[[nodiscard]] Result<void> BindXBDMForwards(std::span<const ::rex::xbdm::XBDMExport> bodies);
 
 void UnbindXBDMForwards();
 

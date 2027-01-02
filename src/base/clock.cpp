@@ -38,8 +38,8 @@ ClockSettings& GetClockSettings() {
   return settings;
 }
 
-bool Clock::IsNoScaling() {
-  return GetClockSettings().no_scaling.Get();
+bool Clock::IsTimeScalingEnabled() {
+  return GetClockSettings().time_scaling.Get();
 }
 
 namespace {
@@ -220,7 +220,7 @@ void RebaseTickStateLocked() {
 u64 GuestSystemTimeBase() {
   u64 base = g_guest_system_time_base.load(std::memory_order_relaxed);
   if (base == 0) {
-    const u64 host_system_time = Clock::QueryHostSystemTime();
+    const u64 host_system_time = Clock::GetHostSystemTime();
     if (g_guest_system_time_base.compare_exchange_strong(base, host_system_time,
                                                          std::memory_order_relaxed)) {
       base = host_system_time;
@@ -233,9 +233,9 @@ u64 GuestSystemTimeOffset(const TickState& state, u64 guest_tick_count) {
   return mul_div(guest_tick_count, state.time_num, state.time_den);
 }
 
-u64 QueryGuestSystemTimeOffset() {
-  if (GetClockSettings().no_scaling.Get()) {
-    return Clock::QueryHostSystemTime() - GuestSystemTimeBase();
+u64 GetGuestSystemTimeOffset() {
+  if (!GetClockSettings().time_scaling.Get()) {
+    return Clock::GetHostSystemTime() - GuestSystemTimeBase();
   }
 
   TickState state;
@@ -249,7 +249,7 @@ f64 Clock::GetGuestTimeScalar() {
 }
 
 void Clock::SetGuestTimeScalar(f64 scalar) {
-  if (GetClockSettings().no_scaling.Get()) {
+  if (!GetClockSettings().time_scaling.Get()) {
     return;
   }
 
@@ -283,8 +283,8 @@ void Clock::SetGuestSystemTimeBase(u64 time_base) {
   g_guest_system_time_base.store(time_base, std::memory_order_relaxed);
 }
 
-u64 Clock::QueryGuestTickCount() {
-  if (GetClockSettings().no_scaling.Get()) {
+u64 Clock::GetGuestTickCount() {
+  if (!GetClockSettings().time_scaling.Get()) {
     const u64 host_tick_count = GetHostTickCount();
     const TickState state = ReadTickState();
     return mul_div(host_tick_count, state.ratio_num, state.ratio_den);
@@ -294,9 +294,9 @@ u64 Clock::QueryGuestTickCount() {
   return LoadGuestTick(state);
 }
 
-u64 Clock::QueryGuestSystemTime() {
-  if (GetClockSettings().no_scaling.Get()) {
-    return Clock::QueryHostSystemTime();
+u64 Clock::GetGuestSystemTime() {
+  if (!GetClockSettings().time_scaling.Get()) {
+    return Clock::GetHostSystemTime();
   }
 
   TickState state;
@@ -306,11 +306,11 @@ u64 Clock::QueryGuestSystemTime() {
 
 u32 Clock::GetGuestUptimeMillis() {
   return static_cast<u32>(
-      std::min<u64>(QueryGuestSystemTimeOffset() / 10000, std::numeric_limits<u32>::max()));
+      std::min<u64>(GetGuestSystemTimeOffset() / 10000, std::numeric_limits<u32>::max()));
 }
 
 void Clock::SetGuestSystemTime(u64 system_time) {
-  if (GetClockSettings().no_scaling.Get()) {
+  if (!GetClockSettings().time_scaling.Get()) {
     return;
   }
 
@@ -321,7 +321,7 @@ void Clock::SetGuestSystemTime(u64 system_time) {
 }
 
 u32 Clock::ScaleGuestDurationMillis(u32 guest_ms) {
-  if (GetClockSettings().no_scaling.Get()) {
+  if (!GetClockSettings().time_scaling.Get()) {
     return guest_ms;
   }
 
@@ -337,7 +337,7 @@ u32 Clock::ScaleGuestDurationMillis(u32 guest_ms) {
 }
 
 i64 Clock::ScaleGuestDurationFileTime(i64 guest_file_time) {
-  if (GetClockSettings().no_scaling.Get()) {
+  if (!GetClockSettings().time_scaling.Get()) {
     return guest_file_time;
   }
 
@@ -358,7 +358,7 @@ i64 Clock::ScaleGuestDurationFileTime(i64 guest_file_time) {
 }
 
 void Clock::ScaleGuestDurationTimeval(i32* tv_sec, i32* tv_usec) {
-  if (GetClockSettings().no_scaling.Get()) {
+  if (!GetClockSettings().time_scaling.Get()) {
     return;
   }
 

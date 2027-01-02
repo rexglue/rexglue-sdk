@@ -99,6 +99,22 @@ struct ShaderIntLiteral {
   std::vector<u32> values;
 };
 
+/** A literal bool definition, which changes bits of the words that hold the bool constants. */
+struct ShaderBoolLiteral {
+  /** A new value for one word, which is (old value & mask) | value. */
+  struct Word {
+    u32 mask = 0;
+    u32 value = 0;
+  };
+  /**
+   * The register index as stored, as a register file offset in bytes, 8960 for the first word of a
+   * vertex shader and 8976 for the first word of a pixel shader.
+   */
+  u16 register_index = 0;
+  /** One entry for each word of 32 bool constants. */
+  std::vector<Word> words;
+};
+
 /** An element of the vertex shader input. */
 struct ShaderVertexElement {
   ShaderUsage usage = ShaderUsage::kPosition;
@@ -213,17 +229,9 @@ class ShaderContainer {
   /** Returns the literal int definitions. */
   [[nodiscard]] std::span<const ShaderIntLiteral> GetIntLiterals() const { return int_literals_; }
 
-  /**
-   * Returns the words of the definition table that follow the int literals, which the parser does
-   * not decode because their layout is not verified. The words are big endian, as stored. The list
-   * is bound by the size in the definition table header and is empty in every container seen so
-   * far.
-   */
-  [[nodiscard]] std::span<const u8> GetBoolLiteralWords() const { return bool_literal_words_; }
-
-  /** Returns the number of 32 bit words in GetBoolLiteralWords. */
-  [[nodiscard]] u32 GetBoolLiteralWordCount() const {
-    return static_cast<u32>(bool_literal_words_.size() / 4);
+  /** Returns the literal bool definitions. */
+  [[nodiscard]] std::span<const ShaderBoolLiteral> GetBoolLiterals() const {
+    return bool_literals_;
   }
 
   /** Returns the vertex elements, empty for a pixel shader. */
@@ -253,7 +261,7 @@ class ShaderContainer {
   std::vector<ShaderConstant> constants_;
   std::vector<ShaderFloatLiteral> float_literals_;
   std::vector<ShaderIntLiteral> int_literals_;
-  std::span<const u8> bool_literal_words_;
+  std::vector<ShaderBoolLiteral> bool_literals_;
   std::vector<ShaderVertexElement> vertex_elements_;
   std::vector<ShaderInterpolator> interpolators_;
   u32 pixel_outputs_ = 0;

@@ -1,49 +1,53 @@
-*[APC]: Asynchronous procedure call, a function queued to run on a guest thread.
-*[APU]: The Xbox 360 audio hardware and its register block at 0x7FEA0000.
-*[CPU]: The central processor, here the PowerPC CPU of the Xbox 360.
-*[DLL]: Dynamic link library. A DLL that a game loads is recompiled as a DLL module.
-*[DPC]: Deferred procedure call, work that the kernel queues to run on the Kernel Dispatch thread.
-*[EDRAM]: The embedded memory of the Xenos GPU that render targets are drawn into.
-*[GDFX]: Game Disc File System, the filesystem of an Xbox 360 disc image.
-*[GPU]: The graphics processor, here the Xenos GPU of the Xbox 360.
-*[IRQL]: Interrupt request level, the kernel priority level that a guest thread runs at, kept in its PCR. Deferred procedure calls run only while the level is below the dispatch level.
-*[LFE]: Low frequency effects, the subwoofer channel of a surround stream.
-*[MMIO]: Memory mapped I/O, device registers that a game reads and writes at memory addresses. The GPU block is at 0x7FC80000 and the APU block at 0x7FEA0000.
-*[MSVC]: Microsoft Visual C++, the compiler that built the game code that ReXGlue recompiles.
-*[PCR]: Processor control region, the kernel data structure of a guest thread, one for each guest thread. Guest code reaches it through register r13.
-*[PM4]: The packet format of the GPU command stream.
+*[APC]: Asynchronous procedure call. A function that is queued to run on a guest thread.
+*[APU]: The audio hardware of the Xbox 360.
+*[CPU]: Central processing unit. The Xbox 360 has a PowerPC CPU.
+*[D3D12]: Direct3D 12, the graphics API of Windows.
+*[DLL]: Dynamic link library. A DLL of the game is called a DLL module.
+*[DPC]: Deferred procedure call. A function that the kernel queues to run later, outside the thread that queued it.
+*[DXC]: DirectX Shader Compiler, the tool that compiles HLSL for Direct3D 12 and Vulkan.
+*[EDRAM]: Embedded DRAM. The memory on the GPU of the Xbox 360 that render targets are drawn to.
+*[FFmpeg]: The media library that the SDK uses to decode XMA audio.
+*[GDFX]: Game Disc File System, the file system of Xbox 360 game discs.
+*[GPU]: Graphics processing unit. The GPU of the Xbox 360 is named Xenos.
+*[HID]: Human interface device, such as a gamepad, keyboard or mouse.
+*[ImGui]: Dear ImGui, the library that draws the overlays and dialogs of the SDK.
+*[IRQL]: Interrupt request level, the priority at which kernel code runs on the Xbox 360. A thread at a high level delays DPCs.
+*[LFE]: Low frequency effects, the subwoofer channel of surround sound.
+*[MMIO]: Memory mapped input and output. Hardware registers that a game reads and writes at memory addresses.
+*[MnK]: Mouse and keyboard.
+*[MSVC]: Microsoft Visual C++. Xbox 360 games are compiled with a version of this compiler.
+*[PCR]: Processor control region, a kernel data structure that guest code reaches through register r13. Each guest thread has its own.
+*[PM4]: The format of the commands that a game sends to the Xbox 360 GPU.
 *[PPC]: PowerPC, the CPU architecture of the Xbox 360.
-*[SDL3]: Simple DirectMedia Layer 3, the window, input and audio library behind the -sdl3 driver modules.
-*[SEH]: Structured exception handling, which is __try, __except and __finally in the source of the game.
-*[STFS]: Secure Transacted File System, the package format of downloaded content and saves.
-*[SVOD]: Secure Virtual Optical Drive, the package format of a disc installed to storage.
-*[TLS]: Thread local storage.
+*[SDL3]: Simple DirectMedia Layer 3, a library for windows, input and audio. The modules whose names end in -sdl3 use it.
+*[SEH]: Structured exception handling, the __try, __except and __finally statements of MSVC.
+*[spdlog]: The library that the SDK log uses.
+*[STFS]: Secure Transacted File System, the package format of downloaded content and saved games.
+*[SVOD]: Secure Virtual Optical Drive, the package format of a game disc that is installed to storage.
+*[TLS]: Thread local storage, variables of which each thread has its own copy.
 *[TOML]: The text format of the manifest and the config file.
-*[XAM]: Xbox Application Manager, the part of the Xbox 360 system software with the services that games use, such as input, UI, content, profiles and achievements. rexxam implements its exports.
-*[XBDM]: The Xbox 360 debug monitor module, xbdm.xex.
-*[XDBF]: The data section of a title executable with achievements, strings and icons.
-*[XEX]: The Xbox 360 executable format.
-*[XMA]: The Xbox 360 compressed audio format, a variant of Windows Media Audio Professional that the console decodes in hardware.
+*[VMX128]: The vector instruction set of the Xbox 360 CPU, with 128 registers.
+*[XAM]: Xbox Application Manager, the system library of the Xbox 360 for profiles, achievements, content and dialogs. The module rexxam implements it.
+*[XBDM]: Xbox Debug Monitor, the debug functions of Xbox 360 development kits. The module rexxbdm implements them.
+*[XDBF]: The data format in a XEX that contains the achievements, texts and icons of the game.
+*[Xenos]: The GPU of the Xbox 360. The Xenos graphics modules run its commands on Direct3D 12 or Vulkan.
+*[XEX]: The executable format of the Xbox 360.
+*[XInput]: The gamepad API of Windows. The module rexhid-xinput uses it.
+*[XMA]: The compressed audio format of the Xbox 360.
 *[XUID]: The 64 bit ID of a user profile.
-*[FFmpeg]: The media library that decodes XMA audio.
-*[ImGui]: Dear ImGui, the immediate mode GUI library that draws the UI overlays.
-*[spdlog]: The logging library behind the SDK log.
-*[XInput]: The Windows gamepad API behind rexhid-xinput.
-*[Xenos]: The GPU of the Xbox 360. A Xenos graphics driver emulates it on Direct3D 12 or Vulkan, and the gpu.xenos.* settings apply to both.
-*[XThread]: The kernel thread object of a guest thread.
-*[driver module]: A shared library that provides drivers, such as rexapu-sdl3, rexhid-xinput or rexgpu-xenos-vulkan. A program loads it by name and never links it.
-*[DLL module]: A XEX of the game other than the entrypoint, such as a DLL that the game loads while it runs. Codegen recompiles it as its own binary, named by its DLL file name without the extension. Not an SDK module.
-*[function table]: The table in guest memory that maps a guest address to its recompiled host function.
-*[game root]: The folder that holds the entrypoint and the DLLs of a game, or a package or disc image file that holds them. [project].game_root sets it for codegen, and title.game_root sets it for the running program.
-*[graphics family]: The type of graphics driver a program requires, kXenos or kNone.
-*[idle pad]: A virtual gamepad on user 0 that never presses anything, so a game that waits for a controller starts without one.
-*[jump table]: The branch targets of a bctr instruction, which codegen recompiles as a switch.
-*[kernel export]: A host function that takes the place of a function that a game imports from xboxkrnl, XAM or XBDM.
-*[kernel services]: The objects, threads, files and memory that the runtime provides to a game through the kernel exports.
+*[XThread]: The kernel object of a guest thread.
+*[core module]: An SDK module that loads once and runs until the program ends, such as the kernel and filesystem modules.
+*[DLL module]: A DLL of the game, which is a XEX that the game loads while it runs. Codegen recompiles it as a separate binary. It is not related to an SDK module.
+*[function table]: A table in guest memory that maps the address of each game function to its recompiled function.
+*[game root]: The folder, package or disc image that contains the files of a game. The manifest sets it for codegen, and the setting title.game_root sets it for the running program.
+*[host module]: An SDK module that connects the graphics, audio, input or UI system to a host API such as Vulkan or SDL3. A setting selects it.
+*[idle pad]: A virtual gamepad that never presses a button. It lets a game that waits for a controller start without one.
+*[jump table]: A table of code addresses that the compiler creates for a switch statement.
+*[kernel export]: A function of the Xbox 360 system software that games import, such as NtCreateFile. The SDK implements these functions for the host.
 *[present thread]: The thread that shows finished frames in the window.
-*[register sharing]: A property of a recompiled function that uses the register values of its caller and has none of its own. Codegen sets it for code that continues the work of its caller, such as a handler block of an SEH scope that the compiler emitted as a separate function. The manifest key is share_registers.
-*[shared layer]: The manifest keys outside [project], [entrypoint] and [[modules]], which apply to every binary.
-*[driver context]: What a driver receives from the SDK, which is an IDriverContext when it starts and the game interfaces when a game attaches.
-*[title workspace]: The memory that XAM allocates from on behalf of the game, through ITitleWorkspace.
-*[tool mode]: A runtime with no image selector, which tools such as rexglue use to read a XEX. It loads the kernel and mounts the game files, but installs no recompiled code.
-*[write watch]: A one shot watch on a physical page that calls its listeners on the next write, including host writes through GuestMemory.
+*[register sharing]: A property of a recompiled function that uses the registers of its caller instead of its own. The handler blocks of SEH need it. The manifest key is share_registers.
+*[title workspace]: The part of guest memory that XAM uses for the game.
+*[tool mode]: The state of a runtime that loads a game without recompiled code, for tools that only read its files.
+*[video mode]: The resolution and refresh rate that the game reads from the system.
+*[VFS overlay]: A read only source of files that replace the files of the game with the same path. The game files do not change.
+*[write watch]: A notification that a page of physical guest memory changed.

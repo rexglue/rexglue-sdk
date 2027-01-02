@@ -48,6 +48,7 @@ namespace {
 
 std::array<std::atomic<i64>, kMaxCounters> g_counters{};
 std::array<std::atomic<i64>, kMaxCounters> g_snapshot{};
+std::atomic<i64> g_spare_counter{0};
 
 constexpr size_t kNameCapacity = 48;
 using CounterName = std::array<char, kNameCapacity>;
@@ -158,7 +159,7 @@ void WriteRunInfo(CSVLog& csv) {
   csv.info_written = true;
 }
 
-void CloseCSVLocked(CSVLog& csv) {
+void CloseCSVLogLocked(CSVLog& csv) {
   g_csv_open.store(false, std::memory_order_release);
   if (csv.file.is_open()) {
     csv.file.flush();
@@ -229,7 +230,7 @@ i64 GetCounter(CounterID id) {
   return idx < kMaxCounters ? g_counters[idx].load(std::memory_order_relaxed) : 0;
 }
 
-void ResetFrameCounters() {
+void SnapshotFrameCounters() {
   const size_t count = CounterCount();
   for (size_t i = 0; i < count; ++i) {
     if (IsGauge(i)) {
@@ -241,22 +242,27 @@ void ResetFrameCounters() {
   }
 }
 
-i64 GetSnapshotCounter(CounterID id) {
+i64 GetCounterSnapshot(CounterID id) {
   const size_t idx = static_cast<size_t>(id);
   return idx < kMaxCounters ? g_snapshot[idx].load(std::memory_order_relaxed) : 0;
 }
 
-void InitCounters() {
+std::atomic<i64>& detail::FindCounterValue(std::string_view name) {
+  const std::optional<CounterID> id = FindCounter(name);
+  return id ? g_counters[static_cast<size_t>(*id)] : g_spare_counter;
+}
+
+void ResetCounters() {
   for (auto& c : g_counters)
     c.store(0, std::memory_order_relaxed);
   for (auto& s : g_snapshot)
     s.store(0, std::memory_order_relaxed);
 }
 
-void SetCSVLogPath(const std::filesystem::path& path) {
+void OpenCSVLog(const std::filesystem::path& path) {
   std::lock_guard lock(g_csv_mutex);
   CSVLog& csv = CSV();
-  CloseCSVLocked(csv);
+  CloseCSVLogLocked(csv);
   csv.frames = 0;
   csv.columns = 0;
   csv.header_written = false;
@@ -292,7 +298,7 @@ void SetCSVLogPath(const std::filesystem::path& path) {
   g_csv_open.store(true, std::memory_order_release);
 }
 
-void WriteCSVFrame() {
+void WriteCSVLogRow() {
   if (!g_csv_open.load(std::memory_order_acquire))
     return;
   std::lock_guard lock(g_csv_mutex);
@@ -338,9 +344,9 @@ void WriteCSVFrame() {
   }
 }
 
-void CloseCSV() {
+void CloseCSVLog() {
   std::lock_guard lock(g_csv_mutex);
-  CloseCSVLocked(CSV());
+  CloseCSVLogLocked(CSV());
 }
 
 void SetRunInfo(std::string_view key, std::string_view value) {
@@ -376,7 +382,7 @@ void CountRunFrame(u64 now_ns) {
   REXLOG_INFO("perf: run limit reached after {} frames and {:.1f} s", g_run_limit.GetFrames(),
               g_run_limit.GetElapsedSeconds());
   // The limit frame is the last CSV row. Shutdown frames are not measured.
-  CloseCSV();
+  CloseCSVLog();
   if (const RunLimitHandler handler = g_run_limit_handler.load(std::memory_order_acquire)) {
     handler();
   }

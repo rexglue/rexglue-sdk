@@ -13,6 +13,7 @@
 
 #include <array>
 #include <bit>
+#include <string_view>
 
 #include <rex/assert.h>
 #include <rex/types.h>
@@ -21,6 +22,44 @@
 #include "xenos/shader/alu_precision_code.h"
 
 namespace rex::gpu::fetch {
+
+/** A vertex format that the shader layout takes. */
+struct VertexFormatInfo {
+  xenos::VertexFormat format;
+  std::string_view name;
+  u32 component_count;
+  /** The bits of one component, or 0 for a format whose components differ in bits. */
+  u32 component_bits;
+  bool is_float;
+};
+
+inline constexpr std::array<VertexFormatInfo, 15> kVertexFormats = {{
+    {xenos::VertexFormat::k_8_8_8_8, "8_8_8_8", 4, 8, false},
+    {xenos::VertexFormat::k_2_10_10_10, "2_10_10_10", 4, 0, false},
+    {xenos::VertexFormat::k_10_11_11, "10_11_11", 3, 0, false},
+    {xenos::VertexFormat::k_11_11_10, "11_11_10", 3, 0, false},
+    {xenos::VertexFormat::k_16_16, "16_16", 2, 16, false},
+    {xenos::VertexFormat::k_16_16_16_16, "16_16_16_16", 4, 16, false},
+    {xenos::VertexFormat::k_16_16_FLOAT, "16_16_FLOAT", 2, 16, true},
+    {xenos::VertexFormat::k_16_16_16_16_FLOAT, "16_16_16_16_FLOAT", 4, 16, true},
+    {xenos::VertexFormat::k_32, "32", 1, 32, false},
+    {xenos::VertexFormat::k_32_32, "32_32", 2, 32, false},
+    {xenos::VertexFormat::k_32_32_32_32, "32_32_32_32", 4, 32, false},
+    {xenos::VertexFormat::k_32_FLOAT, "32_FLOAT", 1, 32, true},
+    {xenos::VertexFormat::k_32_32_FLOAT, "32_32_FLOAT", 2, 32, true},
+    {xenos::VertexFormat::k_32_32_32_32_FLOAT, "32_32_32_32_FLOAT", 4, 32, true},
+    {xenos::VertexFormat::k_32_32_32_FLOAT, "32_32_32_FLOAT", 3, 32, true},
+}};
+
+/** @return The format, or null for a format the shader layout does not take. */
+constexpr const VertexFormatInfo* FindVertexFormatInfo(xenos::VertexFormat format) {
+  for (const VertexFormatInfo& info : kVertexFormats) {
+    if (info.format == format) {
+      return &info;
+    }
+  }
+  return nullptr;
+}
 
 /**
  * Constants of value / max for max = 2^bits - 1, rounded toward zero. The quotient repeats the

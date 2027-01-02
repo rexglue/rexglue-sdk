@@ -363,9 +363,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       current_layout_ = layout;
     }
 
-    u32 GetTemporarySortIndex() const { return temporary_sort_index_; }
-    void SetTemporarySortIndex(u32 index) { temporary_sort_index_ = index; }
-
    private:
     VulkanRenderTargetCache& render_target_cache_;
 
@@ -385,8 +382,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     VkPipelineStageFlags current_stage_mask_ = 0;
     VkAccessFlags current_access_mask_ = 0;
     VkImageLayout current_layout_ = VK_IMAGE_LAYOUT_UNDEFINED;
-
-    u32 temporary_sort_index_ = 0;
   };
 
   struct FramebufferKey {
@@ -475,80 +470,12 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       kTransferPipelineLayoutInfos[static_cast<size_t>(TransferPipelineLayoutIndex::kCount)];
 
   // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
-  enum class TransferMode : u32 {
-    kColorToDepth,
-    kColorToColor,
-
-    kDepthToDepth,
-    kDepthToColor,
-
-    kColorToStencilBit,
-    kDepthToStencilBit,
-
-    /**
-     * Two source mode. Uses the host depth when, converted to the guest format, it matches the
-     * owner source, which keeps the host precision. Otherwise it uses the guest data, which was
-     * significantly modified or possibly cleared. Stencil for FragStencilRef always comes from the
-     * guest source.
-     */
-    kColorAndHostDepthToDepth,
-    /** Two source mode for different source and destination depth formats. */
-    kDepthAndHostDepthToDepth,
-
-    /**
-     * Fetches the host depth from a copy in the EDRAM buffer when it is the same image as the
-     * destination. The copy is a scratch buffer with tiles laid out linearly at the pitch of the
-     * original render target, and 40 sample columns are not swapped, which only the color source
-     * does.
-     */
-    kColorAndHostDepthCopyToDepth,
-    kDepthAndHostDepthCopyToDepth,
-
-    kCount,
-  };
-
-  enum class TransferOutput : u8 {
-    kColor,
-    kDepth,
-    kStencilBit,
-  };
-
   struct TransferModeInfo {
     TransferOutput output;
     TransferPipelineLayoutIndex pipeline_layout;
   };
 
   static const TransferModeInfo kTransferModes[static_cast<size_t>(TransferMode::kCount)];
-
-  union TransferShaderKey {
-    u32 key;
-    struct {
-      xenos::MSAASamples dest_msaa_samples : xenos::kMSAASamplesBits;
-      u32 dest_color_rt_index : xenos::kColorRenderTargetIndexBits;
-      u32 dest_resource_format : xenos::kRenderTargetFormatBits;
-      xenos::MSAASamples source_msaa_samples : xenos::kMSAASamplesBits;
-      /**
-       * Always 1x when the host depth is a copy from a buffer rather than an image, so the same
-       * pipeline is not created for different sample counts.
-       */
-      xenos::MSAASamples host_depth_source_msaa_samples : xenos::kMSAASamplesBits;
-      u32 source_resource_format : xenos::kRenderTargetFormatBits;
-
-      static_assert(static_cast<size_t>(TransferMode::kCount) <= (static_cast<size_t>(1) << 4));
-      /**
-       * Last bits because this affects the pipeline layout, so after sorting it changes as few
-       * times as possible. Depth buffers have an additional stencil texture.
-       */
-      TransferMode mode : 4;
-    };
-
-    TransferShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
-
-    using Hasher = rex::KeyHasher<TransferShaderKey>;
-    bool operator==(const TransferShaderKey& other_key) const { return key == other_key.key; }
-    bool operator!=(const TransferShaderKey& other_key) const { return !(*this == other_key); }
-    bool operator<(const TransferShaderKey& other_key) const { return key < other_key.key; }
-  };
 
   struct TransferPipelineKey {
     RenderPassKey render_pass_key;
@@ -578,56 +505,6 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
     }
   };
 
-  union TransferAddressConstant {
-    u32 constant;
-    struct {
-      /** Pitches and bases are in tiles. */
-      u32 dest_pitch : xenos::kEDRAMPitchTilesBits;
-      u32 source_pitch : xenos::kEDRAMPitchTilesBits;
-      /**
-       * Destination base minus source base, not vice versa, because this transforms the
-       * coordinate system rather than addresses. Has one extra bit as a signed difference
-       * between two EDRAM bases. 0 for host_depth_source_is_copy, where it is ignored as
-       * destination equals source.
-       */
-      i32 source_to_dest : xenos::kEDRAMBaseTilesBits + 1;
-    };
-    TransferAddressConstant() : constant(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(constant)); }
-    bool operator==(const TransferAddressConstant& other_constant) const {
-      return constant == other_constant.constant;
-    }
-    bool operator!=(const TransferAddressConstant& other_constant) const {
-      return !(*this == other_constant);
-    }
-  };
-
-  struct TransferInvocation {
-    Transfer transfer;
-    TransferShaderKey shader_key;
-    TransferInvocation(const Transfer& transfer, const TransferShaderKey& shader_key)
-        : transfer(transfer), shader_key(shader_key) {}
-    bool operator<(const TransferInvocation& other_invocation) const {
-      if (shader_key != other_invocation.shader_key) {
-        return shader_key < other_invocation.shader_key;
-      }
-      REX_ASSERT(transfer.source != nullptr);
-      REX_ASSERT(other_invocation.transfer.source != nullptr);
-      u32 source_index =
-          static_cast<const VulkanRenderTarget*>(transfer.source)->GetTemporarySortIndex();
-      u32 other_source_index =
-          static_cast<const VulkanRenderTarget*>(other_invocation.transfer.source)
-              ->GetTemporarySortIndex();
-      if (source_index != other_source_index) {
-        return source_index < other_source_index;
-      }
-      return transfer.start_tiles < other_invocation.transfer.start_tiles;
-    }
-    bool CanBeMergedIntoOneDraw(const TransferInvocation& other_invocation) const {
-      return shader_key == other_invocation.shader_key &&
-             transfer.AreSourcesSame(other_invocation.transfer);
-    }
-  };
-
   enum DumpDescriptorSet : u8 {
     /**
      * Never changes. Same in both color and depth pipeline layouts and kept first for pipeline
@@ -651,12 +528,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
         return pipeline_key < other_invocation.pipeline_key;
       }
       REX_ASSERT(rectangle.render_target != nullptr);
-      u32 render_target_index =
-          static_cast<const VulkanRenderTarget*>(rectangle.render_target)->GetTemporarySortIndex();
+      u32 render_target_index = rectangle.render_target->GetTemporarySortIndex();
       const ResolveCopyDumpRectangle& other_rectangle = other_invocation.rectangle;
-      u32 other_render_target_index =
-          static_cast<const VulkanRenderTarget*>(other_rectangle.render_target)
-              ->GetTemporarySortIndex();
+      u32 other_render_target_index = other_rectangle.render_target->GetTemporarySortIndex();
       if (render_target_index != other_render_target_index) {
         return render_target_index < other_render_target_index;
       }
@@ -682,6 +556,8 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    * @param key Selects the transfer mode and the sample counts and formats of both sides.
    */
   VkShaderModule GetTransferShader(TransferShaderKey key);
+  /** The pipeline layout of the mode, with the host depth buffer when the key takes a copy. */
+  static TransferPipelineLayoutIndex GetTransferPipelineLayoutIndex(TransferShaderKey key);
   /**
    * With sample rate shading there is one pipeline, without it as many pipelines as there are
    * samples.

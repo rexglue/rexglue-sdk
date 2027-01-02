@@ -38,7 +38,7 @@ namespace {
 std::atomic<rex::kernel::TitleRuntime*> g_seen_runtime{nullptr};
 
 void CaptureCurrent(PPCContext& ctx, u8*) {
-  g_seen_runtime = &rex::kernel::GetCurrent();
+  g_seen_runtime = &rex::kernel::GetCurrentRuntime();
   ctx.r3.u64 = 0;
 }
 
@@ -47,7 +47,7 @@ void CaptureCurrent(PPCContext& ctx, u8*) {
 REX_TEST_CASE("Current returns the runtime on a guest thread", "[kernel][current]") {
   rex::test::KernelFixture fixture;
   rex::kernel::TitleRuntime* seen = nullptr;
-  fixture.RunOnGuestThread([&](rex::test::Caller&) { seen = &rex::kernel::GetCurrent(); });
+  fixture.RunOnGuestThread([&](rex::test::Caller&) { seen = &rex::kernel::GetCurrentRuntime(); });
   CHECK(seen == &fixture.GetRuntime());
 }
 
@@ -83,7 +83,8 @@ REX_TEST_CASE("A host thread with no thread state launches a worker thread", "[k
           ran = true;
           return 0;
         });
-    launched = fixture.GetRuntime().GetThreadRegistry().Launch(std::move(thread)).has_value();
+    launched =
+        fixture.GetRuntime().GetThreadRegistry().StartKernelThread(std::move(thread)).has_value();
   });
   host.join();
   REQUIRE(launched);
@@ -187,9 +188,9 @@ REX_TEST_CASE("Shutdown keeps the process runtime and guest memory until the gue
     rex::test::KernelFixture fixture;
     fixture.RunOnGuestThread([seen](rex::test::Caller& c) {
       c.Spawn([seen](rex::test::Caller& t) {
-        struct OnStop {
+        struct OnShutdownBegin {
           std::shared_ptr<Seen> seen;
-          ~OnStop() {
+          ~OnShutdownBegin() {
             seen->memory_during_stop = REX_GUEST_MEMORY() != nullptr;
             seen->runtime_during_stop = REX_RUNTIME() != nullptr;
             seen->finished = true;

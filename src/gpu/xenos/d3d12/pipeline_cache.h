@@ -66,7 +66,6 @@ class PipelineCache {
   void ShutdownShaderStorage();
 
   void EndSubmission();
-  bool IsCreatingPipelines();
 
   D3D12Shader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count);
   /** Analyzes shader microcode on the translator thread. */
@@ -107,12 +106,19 @@ class PipelineCache {
                          bool transfer_skipped);
 
   /**
-   * Returns a pipeline by its handle, waiting for deferred creation, or null when creation failed.
+   * Returns a pipeline by its handle, or null while it is being created and when creation failed.
    *
    * @param handle Handle from ConfigurePipeline.
+   * @param is_pending_out If not null, true while the pipeline is being created.
    */
-  ID3D12PipelineState* GetD3D12PipelineByHandle(void* handle) const {
-    return reinterpret_cast<const Pipeline*>(handle)->state.load(std::memory_order_acquire);
+  ID3D12PipelineState* GetD3D12PipelineByHandle(void* handle,
+                                                bool* is_pending_out = nullptr) const {
+    const Pipeline* pipeline = reinterpret_cast<const Pipeline*>(handle);
+    // Pending first. The state is stored before the creation is marked done.
+    if (is_pending_out) {
+      *is_pending_out = pipeline->creation.IsPending();
+    }
+    return pipeline->state.load(std::memory_order_acquire);
   }
   /**
    * The root signature of the pipeline. Async creation replaces it before publishing the state, so
@@ -124,15 +130,6 @@ class PipelineCache {
   }
 
  private:
-  REX_PACKED_STRUCT(ShaderStoredHeader, {
-    u64 ucode_data_hash;
-
-    u32 ucode_dword_count : 31;
-    xenos::ShaderType type : 1;
-
-    static constexpr u32 kVersion = 0x20201219;
-  });
-
   // Changing any Pipeline* enum requires bumping PipelineDescription::kVersion.
   // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
   enum class PipelineStripCutIndex : u32 {

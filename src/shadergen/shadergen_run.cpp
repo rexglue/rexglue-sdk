@@ -313,8 +313,14 @@ void AppendContainerTables(const ShaderContainer& container, std::string& text) 
     }
     text += '\n';
   }
-  text += std::format("  bool literals: {} entries, layout not verified\n",
-                      container.GetBoolLiteralWordCount());
+  text += std::format("  bool literals: {}\n", container.GetBoolLiterals().size());
+  for (const auto& literal : container.GetBoolLiterals()) {
+    text += std::format("    offset {}:", literal.register_index);
+    for (const auto& word : literal.words) {
+      text += std::format(" and 0x{:08X} or 0x{:08X}", word.mask, word.value);
+    }
+    text += '\n';
+  }
   text += std::format("  vertex elements: {}\n", container.GetVertexElements().size());
   for (const auto& element : container.GetVertexElements()) {
     text += std::format("    {} {} address {}\n", GetUsageName(element.usage), element.usage_index,
@@ -552,7 +558,7 @@ struct ShaderData {
   if (!HasXEXMagic(data.bytes)) {
     return data;
   }
-  rex::filesystem::IFileSystemFactory* factory = REX_FILES();
+  rex::filesystem::IFileSystemFactory* factory = REX_FILESYSTEM_FACTORY();
   if (!factory) {
     return rex::Err<ShaderData>(rex::ErrorCategory::kModule,
                                 "the file system module is not running");
@@ -709,6 +715,8 @@ struct HLSLSummary {
   std::vector<RuleCount> literal_rules;
   /** One entry for each `exact_texture` of the layout. */
   std::vector<RuleCount> exact_textures;
+  /** One entry for each `fetch_constant_texture` of the layout. */
+  std::vector<RuleCount> fetch_constant_textures;
   /** One entry for each `texture_class` of the layout. */
   std::vector<RuleCount> texture_classes;
   /** The hashes of every shader the run parsed. */
@@ -721,7 +729,8 @@ struct HLSLSummary {
   /** Lines of an error for each rule without `allow_unused` that rewrote nothing in the run. */
   [[nodiscard]] std::vector<std::string> GetUnusedRules() const {
     std::vector<std::string> lines;
-    for (const auto* group : {&compare_fetch, &literal_rules, &exact_textures, &texture_classes}) {
+    for (const auto* group : {&compare_fetch, &literal_rules, &exact_textures,
+                              &fetch_constant_textures, &texture_classes}) {
       for (const RuleCount& rule : *group) {
         if (rule.IsUnused() && !rule.allow_unused) {
           lines.push_back(std::format(
@@ -739,7 +748,8 @@ struct HLSLSummary {
   [[nodiscard]] std::vector<std::string> GetUnknownShaders(
       const rex::xenos::ShaderBindingLayout& layout) const {
     std::vector<std::string> lines;
-    for (const auto* group : {&compare_fetch, &literal_rules, &exact_textures, &texture_classes}) {
+    for (const auto* group : {&compare_fetch, &literal_rules, &exact_textures,
+                              &fetch_constant_textures, &texture_classes}) {
       for (const RuleCount& rule : *group) {
         if (rule.allow_unused) {
           continue;
@@ -755,6 +765,19 @@ struct HLSLSummary {
     return lines;
   }
 };
+
+/** Adds the count of each rule of an array of rules that select texture reads. */
+template <typename Rule>
+void AddTextureRuleCounts(std::vector<RuleCount>& counts, std::string_view key,
+                          const std::vector<Rule>& rules) {
+  for (size_t i = 0; i < rules.size(); ++i) {
+    RuleCount& count = counts.emplace_back();
+    count.position = std::format("[[{}]] number {}", key, i + 1);
+    count.name = count.position;
+    count.listed = rules[i].shaders;
+    count.allow_unused = rules[i].allow_unused;
+  }
+}
 
 /** True when the rule lists the shader of the container. */
 bool ListsShader(const RuleCount& rule, const ShaderContainer& container) {
@@ -856,6 +879,9 @@ void PrintHLSLSummary(const HLSLSummary& summary, const ShaderRunPrinter& print)
   for (const RuleCount& rule : summary.exact_textures) {
     PrintRuleCount(text, rule);
   }
+  for (const RuleCount& rule : summary.fetch_constant_textures) {
+    PrintRuleCount(text, rule);
+  }
   for (const RuleCount& rule : summary.texture_classes) {
     PrintRuleCount(text, rule);
   }
@@ -898,6 +924,9 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
       return rex::Err<void>(targets.error());
     }
     build_input.targets = std::move(*targets);
+    if (options.skip_metal) {
+      std::erase(build_input.targets, ShaderTarget::kMetal);
+    }
     for (const std::string& directory : options.include_directories) {
       build_input.include_directories.push_back(rex::string::to_path(directory));
     }
@@ -905,11 +934,18 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     build_input.work_directory = output;
   }
   if (translates && !options.layout.empty()) {
-    auto loaded = LoadShaderBindingLayout(rex::string::to_path(options.layout));
+    auto loaded =
+        LoadShaderBindingLayout(rex::string::to_path(options.layout), options.has_xd3d_driver);
     if (!loaded) {
       return rex::Err<void>(loaded.error());
     }
     layout = std::move(*loaded);
+  } else if (options.has_xd3d_driver) {
+    layout = rex::xenos::MakeXD3DLayout();
+  }
+  if (layout.geometry_shaders && std::ranges::contains(build_input.targets, ShaderTarget::kMetal)) {
+    return rex::Err<void>(rex::ErrorCategory::kConfig,
+                          "a layout with base = \"xd3d\" does not support the metal target");
   }
   if (translates) {
     for (size_t i = 0; i < layout.compare_fetch.size(); ++i) {
@@ -928,13 +964,9 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
       rule.listed = literal.shaders;
       rule.allow_unused = literal.allow_unused;
     }
-    for (size_t i = 0; i < layout.exact_texture_rules.size(); ++i) {
-      RuleCount& rule = hlsl_summary.exact_textures.emplace_back();
-      rule.position = std::format("[[exact_texture]] number {}", i + 1);
-      rule.name = rule.position;
-      rule.listed = layout.exact_texture_rules[i].shaders;
-      rule.allow_unused = layout.exact_texture_rules[i].allow_unused;
-    }
+    AddTextureRuleCounts(hlsl_summary.exact_textures, "exact_texture", layout.exact_texture_rules);
+    AddTextureRuleCounts(hlsl_summary.fetch_constant_textures, "fetch_constant_texture",
+                         layout.fetch_constant_texture_rules);
     for (size_t i = 0; i < layout.texture_classes.size(); ++i) {
       const rex::xenos::TextureClassRule& texture_class = layout.texture_classes[i];
       RuleCount& rule = hlsl_summary.texture_classes.emplace_back();
@@ -1018,8 +1050,14 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
         ++summary.failed;
       } else {
         if (mode == ShaderRunMode::kBuild) {
-          build_input.shaders.push_back({container.GetHash(), hash, container.GetType(),
-                                         std::move(text->text), text->vertex_buffer_inputs});
+          build_input.shaders.push_back({.hash = container.GetHash(),
+                                         .name = hash,
+                                         .type = container.GetType(),
+                                         .text = std::move(text->text),
+                                         .vertex_buffer_inputs = text->vertex_buffer_inputs,
+                                         .alpha_test_variants = text->alpha_test_variants,
+                                         .fetch_constant_textures = text->fetch_constant_textures,
+                                         .cube_textures = text->cube_textures});
         }
         ++hlsl_summary.written;
         for (size_t i = 0; i < hlsl_summary.compare_fetch.size(); ++i) {
@@ -1054,15 +1092,20 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
                             FormatLiterals(unused), label));
           }
         }
-        for (size_t i = 0; i < hlsl_summary.exact_textures.size(); ++i) {
-          RuleCount& rule = hlsl_summary.exact_textures[i];
-          rule.Add(report.exact_texture[i]);
-          if (!report.exact_texture[i] && !rule.allow_unused && ListsShader(rule, container)) {
-            hlsl_summary.shader_errors.push_back(
-                std::format("{}: the shader {} reads no texture from a slot of the rule",
-                            rule.position, label));
+        const auto count_texture_rules = [&](std::vector<RuleCount>& rules,
+                                             const std::vector<u32>& counts) {
+          for (size_t i = 0; i < rules.size(); ++i) {
+            RuleCount& rule = rules[i];
+            rule.Add(counts[i]);
+            if (!counts[i] && !rule.allow_unused && ListsShader(rule, container)) {
+              hlsl_summary.shader_errors.push_back(
+                  std::format("{}: the shader {} reads no texture from a slot of the rule",
+                              rule.position, label));
+            }
           }
-        }
+        };
+        count_texture_rules(hlsl_summary.exact_textures, report.exact_texture);
+        count_texture_rules(hlsl_summary.fetch_constant_textures, report.fetch_constant_texture);
         for (size_t i = 0; i < hlsl_summary.texture_classes.size(); ++i) {
           RuleCount& rule = hlsl_summary.texture_classes[i];
           const u32 without_function = report.texture_class_without_function[i];
@@ -1186,14 +1229,47 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
     return {};
   }
 
+  if (build_input.layout.geometry_shaders) {
+    using rex::xenos::GeometryShaderType;
+    struct GeometryShader {
+      GeometryShaderType type;
+      u64 hash;
+      const char* name;
+    };
+    constexpr GeometryShader kGeometryShaders[] = {
+        {GeometryShaderType::kPoint, rex::xenos::kPointGeometryShaderHash, "point_geometry"},
+        {GeometryShaderType::kRectangle, rex::xenos::kRectangleGeometryShaderHash,
+         "rectangle_geometry"},
+        {GeometryShaderType::kClipPlane, rex::xenos::kClipPlaneGeometryShaderHash,
+         "clip_plane_geometry"},
+        {GeometryShaderType::kClipPlaneLine, rex::xenos::kClipPlaneLineGeometryShaderHash,
+         "clip_plane_line_geometry"},
+        {GeometryShaderType::kClipPlanePoint, rex::xenos::kClipPlanePointGeometryShaderHash,
+         "clip_plane_point_geometry"},
+    };
+    for (const GeometryShader& geometry : kGeometryShaders) {
+      BuildShader& shader = build_input.shaders.emplace_back();
+      shader.hash = geometry.hash;
+      shader.name = geometry.name;
+      shader.text = rex::xenos::RenderGeometryShader(build_input.layout, geometry.type);
+      shader.is_geometry_shader = true;
+    }
+  }
+
   BuildOutput build_output;
   auto built = CompileShaders(build_input, build_output);
   if (!built) {
     return rex::Err<void>(built.error());
   }
   std::string text = "compile:\n";
-  text += std::format("  dxc: {}\n  dxc path: {}\n", build_output.dxc_version,
-                      PathToGenericUTF8(build_output.dxc_path));
+  if (!build_output.dxc_path.empty()) {
+    text += std::format("  dxc: {}\n  dxc path: {}\n", build_output.dxc_version,
+                        PathToGenericUTF8(build_output.dxc_path));
+  }
+  if (!build_output.metal_path.empty()) {
+    text += std::format("  metal: {}\n  metal path: {}\n", build_output.metal_version,
+                        PathToGenericUTF8(build_output.metal_path));
+  }
   std::string target_names;
   for (ShaderTarget target : build_input.targets) {
     target_names += (target_names.empty() ? "" : ", ");
@@ -1202,6 +1278,15 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
   text += std::format("  targets: {}\n", target_names);
   text += std::format("  shaders compiled: {} of {}\n", build_output.shaders.size(),
                       build_input.shaders.size());
+  const auto variants = static_cast<size_t>(
+      std::ranges::count_if(build_output.shaders, [](const CompiledShader& shader) {
+        return !shader.dxil_no_alpha_test.empty() || !shader.spirv_no_alpha_test.empty() ||
+               !shader.metal_no_alpha_test.empty();
+      }));
+  text += std::format("  objects per target: {}\n", build_output.shaders.size() + variants);
+  if (build_input.layout.alpha_test_variants) {
+    text += std::format("  shaders with and without the alpha test: {}\n", variants);
+  }
   std::vector<const BuildShader*> by_hash;
   by_hash.reserve(build_input.shaders.size());
   for (const BuildShader& shader : build_input.shaders) {
@@ -1210,8 +1295,9 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
   std::sort(by_hash.begin(), by_hash.end(),
             [](const BuildShader* a, const BuildShader* b) { return a->hash < b->hash; });
   for (const BuildShader* shader : by_hash) {
+    const char* stage = shader->type == ShaderContainerType::kVertex ? "vertex" : "pixel";
     text += std::format("  shader {} {}\n", shader->name,
-                        shader->type == ShaderContainerType::kVertex ? "vertex" : "pixel");
+                        shader->is_geometry_shader ? "geometry" : stage);
   }
   for (const std::string& failure : build_output.failures) {
     text += std::format("error: {}\n", failure);
@@ -1219,16 +1305,16 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
   print(text);
   if (build_report) {
     build_report->dxc_version = build_output.dxc_version;
+    build_report->metal_version = build_output.metal_version;
     build_report->includes = build_output.includes;
   }
   if (!build_output.failures.empty()) {
-    return rex::Err<void>(
-        rex::ErrorCategory::kFormat,
-        std::format("{} shaders failed to compile for a target", build_output.failures.size()));
+    return rex::Err<void>(rex::ErrorCategory::kFormat, std::format("{} objects failed to compile",
+                                                                   build_output.failures.size()));
   }
 
   const rex::Result<ShaderCacheFiles> cache =
-      RenderShaderCache(build_output.shaders, build_input.targets);
+      RenderShaderCache(build_output.shaders, build_input.targets, &layout);
   if (!cache) {
     return rex::Err<void>(cache.error());
   }
@@ -1244,6 +1330,8 @@ rex::Result<void> RunShadergen(ShaderRunMode mode, const ShaderRunOptions& optio
        {reinterpret_cast<const char*>(cache->dxil.data()), cache->dxil.size()}},
       {output / kShaderCacheSPIRVFileName,
        {reinterpret_cast<const char*>(cache->spirv.data()), cache->spirv.size()}},
+      {output / kShaderCacheMetalFileName,
+       {reinterpret_cast<const char*>(cache->metal.data()), cache->metal.size()}},
       {output / kShaderCacheFileName, cache->source},
       {output / kSharedConstantsHeaderFileName, *shared_header},
   };

@@ -7,9 +7,6 @@
 #include <rex/logging/logger.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
-#include <rex/ui/ui_driver.h>
-#include <rex/version.h>
-#include <rex/driver_module.h>
 #include <rex/ui_thread.h>
 
 namespace rex::ui {
@@ -24,11 +21,10 @@ UISystem& UIModule::GetOrCreateSystem() {
 
 Result<void> UIModule::Connect(IInterfaceFactory& factory) {
   GetOrCreateSystem();
-  context_ = factory.Get<IDriverContext>();
   info_ = factory.Get<IAppInfo>();
   settings_ = factory.Get<ISettingsRegistry>();
   logger_ = factory.Get<ILogger>();
-  needs_ = &info_->GetRequirements();
+  modules_ = factory.Get<IModuleManager>();
   factory_ = &factory;
   REX_TRY_VOID(logger_->AddCategories(log::kUILog));
   if (auto registered = settings_->Register(system_->GetSettings()); !registered) {
@@ -42,55 +38,48 @@ void UIModule::Disconnect() {
   settings_->Unregister(system_->GetSettings());
   logger_->RemoveCategories(log::kUILog);
   retired_ = true;
-  ::rex::detail::ForgetAppInterfaces();
+  ::rex::detail::ResetAppInterfaces();
   info_ = nullptr;
   settings_ = nullptr;
   logger_ = nullptr;
-  needs_ = nullptr;
-  context_ = nullptr;
+  modules_ = nullptr;
+  driver_ = nullptr;
   factory_ = nullptr;
 }
 
+Result<void> UIModule::PreInit(IModuleManager& modules) {
+  auto loaded = LoadFirstModule<IUIDriver>(modules, system_->GetSettings().driver);
+  if (!loaded) {
+    return std::unexpected(std::move(loaded.error()));
+  }
+  driver_ = *loaded;
+  system_->SetHeadless(!driver_ || !driver_->HasDisplay());
+  return Ok();
+}
+
 Result<void> UIModule::Init() {
-  rex::ui::IUIDriver* driver = nullptr;
-  if (needs_->ui) {
-    auto selected =
-        SelectDrivers(*factory_, DriverType::kUI, system_->GetSettings().driver.Get(), *context_);
-    if (selected && !selected->empty()) {
-      driver_ = std::move(selected->front());
-      driver = static_cast<rex::ui::IUIDriver*>(driver_.get());
-    } else if (!selected) {
-      REXUI_WARN("ui driver: {}", selected.error().message);
-    }
-  }
-  if (!driver && needs_->ui) {
-    return Err(ErrorCategory::kConfig, "no UI driver is available");
-  }
   rex::hid::IInputSystem* input = factory_->Get<rex::hid::IInputSystem>();
   rex::apu::IAudioSystem* audio = factory_->Get<rex::apu::IAudioSystem>();
   rex::gpu::IGraphicsSystem* graphics = factory_->Get<rex::gpu::IGraphicsSystem>();
   if (!audio || !graphics) {
-    Shutdown();
     return Err(ErrorCategory::kModule, "the UI module finds no audio or graphics system");
   }
-  if (system_->GetSettings().title.Get().empty() && driver && driver->HasDisplay()) {
-    if (auto set = system_->GetSettings().title.SetText(
-            SettingLayer::kTitle,
-            std::string(info_->GetAppName()) + " " + std::string(REXGLUE_BUILD_LABEL));
-        !set) {
-      REXUI_WARN("window title: {}", set.error().message);
-    }
+  const auto fail = [this](Error error) -> Result<void> {
+    system_->Stop();
+    system_->SetHeadless(!driver_ || !driver_->HasDisplay());
+    return std::unexpected(std::move(error));
+  };
+  if (driver_ && driver_->HasDisplay()) {
+    system_->SetDefaultWindowTitle(info_->GetWindowTitle());
   }
-  if (auto started = system_->Start(driver, input, *audio, *graphics, *settings_, *logger_);
+  if (auto started = system_->Start(driver_, input, *audio, *graphics, *settings_, *logger_);
       !started) {
-    Shutdown();
-    return started;
+    return fail(started.error());
   }
-  if (needs_->ui && system_->IsHeadless()) {
-    Shutdown();
-    return Err(ErrorCategory::kConfig,
-               "the app needs a window, but the UI driver has no display or the window did not "
-               "open");
+  if (driver_ && system_->IsHeadless()) {
+    return fail(Error(ErrorCategory::kConfig,
+                      "ui.driver selects a driver, but it has no display or the window did not "
+                      "open"));
   }
   return Ok();
 }
@@ -98,11 +87,28 @@ Result<void> UIModule::Init() {
 void UIModule::Shutdown() {
   if (system_) {
     system_->Stop();
+    system_->SetHeadless(true);
   }
-  if (driver_) {
-    driver_->Shutdown();
-    driver_.reset();
+  driver_ = nullptr;
+}
+
+std::span<const InterfaceType> UIModule::GetServedInterfaces() const {
+  return ::rex::detail::kInterfaceTypes<IUISystem, IUISystemImpl, ::rex::IUIThread, IModuleEvents>;
+}
+
+IInterface* UIModule::QueryInterface(std::string_view name, u32 version) {
+  if (IInterface* found = FindModuleInterface<IModuleEvents>(*this, name, version)) {
+    return found;
   }
+  return FindModuleInterface<IUISystem, IUISystemImpl, ::rex::IUIThread>(GetOrCreateSystem(), name,
+                                                                         version);
+}
+
+Result<void> UIModule::CheckModuleUnload(const ModuleName& name) {
+  if (driver_ && modules_->GetInterface<IUIDriver>(name) == driver_) {
+    return Err(ErrorCategory::kRuntime, "it is the UI driver, change ui.driver and reload");
+  }
+  return Ok();
 }
 
 }  // namespace rex::ui

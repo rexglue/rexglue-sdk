@@ -47,7 +47,7 @@ enum class PrintfError : u8 {
  * REX_EXTERN(__imp__ExamplePrint);
  *
  * REX_HOOK_RAW(ExamplePrint) {
- *   auto& out = rex::kernel::GetCurrent().GetDebugOutput();
+ *   auto& out = rex::kernel::GetCurrentRuntime().GetDebugOutput();
  *   if (out.IsEnabled()) {
  *     if (auto text = rex::kernel::PrintfCall::FromVarArgs(ctx, 1).Format()) {
  *       out.Write(*text, out.GetEncoding());
@@ -58,7 +58,7 @@ enum class PrintfError : u8 {
  * }
  * @endcode
  */
-class REX_KERNEL_API PrintfCall {
+class PrintfCall {
  public:
   /** The most bytes Format reads for the format string, its terminator included. */
   static constexpr size_t kMaxFormatLength = 4096;
@@ -74,7 +74,7 @@ class REX_KERNEL_API PrintfCall {
    * @param format_index The argument index of the format pointer, 0 for r3.
    * @return The call.
    */
-  static PrintfCall FromVarArgs(const PPCContext& ctx, u32 format_index);
+  REX_KERNEL_API static PrintfCall FromVarArgs(const PPCContext& ctx, u32 format_index);
 
   /**
    * Describes a call that passes a va_list.
@@ -84,7 +84,8 @@ class REX_KERNEL_API PrintfCall {
    * @param list_index The argument index of the guest va_list pointer.
    * @return The call.
    */
-  static PrintfCall FromVaList(const PPCContext& ctx, u32 format_index, u32 list_index);
+  REX_KERNEL_API static PrintfCall FromVaList(const PPCContext& ctx, u32 format_index,
+                                              u32 list_index);
 
   /**
    * Formats the call. Reads guest memory only where the title could read it and writes none. A %n
@@ -94,7 +95,7 @@ class REX_KERNEL_API PrintfCall {
    * @return The text in the encoding of the title, or an error of category kValidation whose code
    * is a PrintfError.
    */
-  [[nodiscard]] Result<std::string> Format(size_t max_length = kMaxLength) const;
+  [[nodiscard]] REX_KERNEL_API Result<std::string> Format(size_t max_length = kMaxLength) const;
 
  private:
   PrintfCall(const PPCContext& ctx, u32 format_index, u32 list_index, bool has_list)

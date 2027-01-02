@@ -629,3 +629,37 @@ REX_TEST_CASE("CloseOwned logs a handle that does not close", "[kernel][close_ow
     return message.text.starts_with("Handle F8FFFFF0 did not close, ");
   }));
 }
+
+REX_TEST_CASE("handles: NtDuplicateObject with a null target makes no handle",
+              "[kernel][handles]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    const u32 copy_ptr = c.Alloc(4);
+    const u32 object_ptr = c.Alloc(4);
+    const auto create = [&] {
+      CHECK(c.Kernel("NtCreateEvent", {handle_ptr, 0, 0, 0}) == 0);
+      const u32 handle = c.Load32(handle_ptr);
+      CHECK(c.Kernel("ObReferenceObjectByHandle", {handle, 0, object_ptr}) == 0);
+      c.Kernel("ObDereferenceObject", {c.Load32(object_ptr)});
+      return handle;
+    };
+
+    const u32 kept = create();
+    CHECK(c.Kernel("NtDuplicateObject", {kept, 0, 0}) == 0);
+    CHECK(c.Kernel("NtClose", {kept}) == 0);
+    CHECK_FALSE(ObjectAlive(c, c.Load32(object_ptr)));
+
+    const u32 closed = create();
+    CHECK(c.Kernel("NtDuplicateObject", {closed, 0, 1}) == 0);
+    CHECK_FALSE(ObjectAlive(c, c.Load32(object_ptr)));
+    CHECK(c.Kernel("NtDuplicateObject", {closed, 0, 1}) == kInvalidHandle);
+
+    const u32 moved = create();
+    CHECK(c.Kernel("NtDuplicateObject", {moved, copy_ptr, 3}) == 0);
+    CHECK(c.Kernel("NtSetEvent", {moved, 0}) == kInvalidHandle);
+    CHECK(c.Kernel("NtSetEvent", {c.Load32(copy_ptr), 0}) == 0);
+    CHECK(c.Kernel("NtClose", {c.Load32(copy_ptr)}) == 0);
+    CHECK_FALSE(ObjectAlive(c, c.Load32(object_ptr)));
+  });
+}

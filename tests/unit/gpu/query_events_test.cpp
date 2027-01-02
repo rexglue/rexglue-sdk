@@ -17,12 +17,12 @@
 #include <utility>
 #include <vector>
 
+#include <rex/settings_registry.h>
 #include <rex/platform/perf.h>
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/packet.h>
 #include <rex/xenos/register.h>
 
-#include "fake_driver_context.h"
 #include "fake_title_context.h"
 #include "gpu/xenos/null/null_xenos_graphics_driver.h"
 #include "test_memory.h"
@@ -62,12 +62,11 @@ REX_TEST_CASE_METHOD(Fixture, "Query and extent packets write the guest and coun
                      "[gpu]") {
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
-  rex::test::FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
-  const u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const u32 block = memory.Alloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
   REQUIRE(block != 0);
   const u32 ring = memory.GetPhysicalAddress(block);
   const u32 writeback = ring + 0x1000;

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <format>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -15,16 +16,14 @@
 #include <rex/platform/process.h>
 #include <rex/platform/timer.h>
 #include <rex/settings_registry.h>
-#include <rex/driver_context.h>
 #include <rex/ui_thread.h>
 
 #include "base/app_state.h"
 #include "base/core_unload.h"
-#include "base/driver_context.h"
 #include "base/core_settings.h"
 #include "base/module_group.h"
-#include "base/module_loader.h"
 #include "base/process_control.h"
+#include "base/ui_thread.h"
 
 namespace rex {
 
@@ -32,10 +31,10 @@ namespace {
 
 struct InitState {
   std::unique_ptr<ModuleGroup> group;
-  std::unique_ptr<AppDriverContext> context;
+  std::unique_ptr<HostUIThread> ui_thread;
   ScopeGuard alloc_stack_depth_watch;
-  std::vector<std::string> core_modules;
-  std::vector<IModule*> core_code_modules;
+  /** The modules with keep_on_reload of the first run. */
+  std::vector<DeclaredModule> kept_modules;
   bool live = false;
   bool timer_resolution = false;
   bool stopped = false;
@@ -45,21 +44,6 @@ struct InitState {
 };
 
 InitState g_state;
-
-class GroupLoader final : public IModuleLoader {
- public:
-  Result<void> Add(IModule& module) override {
-    if (!g_state.live || g_state.stopped || !g_state.group) {
-      return Err(ErrorCategory::kRuntime, "the module group is not running");
-    }
-    if (g_state.unloaded) {
-      return Err(ErrorCategory::kRuntime, "the modules above core are unloaded");
-    }
-    return g_state.group->Add(module);
-  }
-};
-
-GroupLoader g_loader;
 
 void CallModulesStop(bool reload) {
   for (ICoreUnload* unload : g_state.group->GetPrivateFactory().FindAll<ICoreUnload>()) {
@@ -73,7 +57,7 @@ void StopModules() {
     g_state.group->Disconnect();
     g_state.group.reset();
   }
-  g_state.context.reset();
+  g_state.ui_thread.reset();
 }
 
 Result<void> Unwind(Error error) {
@@ -83,7 +67,7 @@ Result<void> Unwind(Error error) {
 }
 
 void UnloadAboveCore() {
-  g_state.group->UnloadToCore([] {
+  g_state.group->UnloadNonCoreModules([] {
     detail::SetAPIFactory(nullptr);
     platform::detail::ShutdownTimerQueue();
   });
@@ -95,26 +79,50 @@ Result<void> UnloadRun(Error error) {
   return std::unexpected(std::move(error));
 }
 
-std::string ListText(const std::vector<std::string>& names, const std::vector<IModule*>& modules) {
+/** Returns the modules with keep_on_reload, in list order. */
+std::vector<DeclaredModule> ListKept(const std::vector<DeclaredModule>& modules) {
+  std::vector<DeclaredModule> kept;
+  std::ranges::copy_if(modules, std::back_inserter(kept), &DeclaredModule::keep_on_reload);
+  return kept;
+}
+
+std::string ListText(const std::vector<DeclaredModule>& modules) {
   std::string text;
-  for (const IModule* module : modules) {
-    text += std::format("{}{}", text.empty() ? "" : ", ", module->GetName());
-  }
-  for (const std::string& name : names) {
-    text += std::format("{}{}", text.empty() ? "" : ", ", name);
+  for (const DeclaredModule& module : modules) {
+    text += std::format("{}{}", text.empty() ? "" : ", ", module.name.GetText());
   }
   return text.empty() ? std::string("none") : text;
 }
 
 Result<void> CheckCore(const Config& config) {
-  if (config.core_modules == g_state.core_modules &&
-      config.core_code_modules == g_state.core_code_modules) {
+  const std::vector<DeclaredModule> kept = ListKept(config.modules);
+  if (std::ranges::equal(kept, g_state.kept_modules,
+                         [](const DeclaredModule& left, const DeclaredModule& right) {
+                           return left.name == right.name && left.compiled_in == right.compiled_in;
+                         })) {
     return Ok();
   }
   return Err(ErrorCategory::kRuntime,
              std::format("rex::Init lists the core modules [{}] and the loaded core is [{}]",
-                         ListText(config.core_modules, config.core_code_modules),
-                         ListText(g_state.core_modules, g_state.core_code_modules)));
+                         ListText(kept), ListText(g_state.kept_modules)));
+}
+
+/** Checks that each module compiled into the program has the name the module list gives it. */
+Result<void> CheckNames(const std::vector<DeclaredModule>& modules) {
+  for (const DeclaredModule& module : modules) {
+    if (module.compiled_in && module.compiled_in->GetName() != module.name) {
+      return Err(ErrorCategory::kModule,
+                 std::format("the module list has '{}', and the module compiled in has the name "
+                             "'{}'",
+                             module.name.GetText(), module.compiled_in->GetName().GetText()));
+    }
+  }
+  return Ok();
+}
+
+/** Adds the module compiled into the program, or else loads the library. */
+Result<void> AddRequired(ModuleGroup& group, const DeclaredModule& module) {
+  return module.compiled_in ? group.Add(*module.compiled_in) : group.Load(module.name.GetText());
 }
 
 /** Starts the process: crash reporter, settings, logger, group and the core modules. */
@@ -131,37 +139,24 @@ Result<void> StartCore(const Config& config) {
       perf.alloc_stack_depth.Bind([](const i32& depth) { memory::SetAllocStackDepth(depth); });
 
   g_state.group = std::make_unique<ModuleGroup>();
-  g_state.context = std::make_unique<AppDriverContext>(REX_SETTINGS(), REX_LOGGER());
+  g_state.ui_thread = std::make_unique<HostUIThread>();
   ModuleGroup& group = *g_state.group;
-  group.Serve(static_cast<IDriverContext&>(*g_state.context), IDriverContext::kInterface);
-  group.Serve(g_loader, IModuleLoader::kInterface);
-  group.Observe([context = g_state.context.get()](IModule& module, bool inited) {
+  group.Serve(static_cast<IUIThread&>(*g_state.ui_thread), IUIThread::kInterface);
+  group.Observe([host = g_state.ui_thread.get()](IModule& module, bool inited) {
     auto* ui = static_cast<IUIThread*>(
         module.QueryInterface(IUIThread::kInterface.name, IUIThread::kInterface.version));
     if (ui) {
-      context->SetUI(inited ? ui : nullptr);
+      host->SetUI(inited ? ui : nullptr);
     }
   });
 
-  g_state.core_modules = config.core_modules;
-  g_state.core_code_modules = config.core_code_modules;
-  std::vector<IModule*> unnamed;
-  for (IModule* module : config.core_code_modules) {
-    if (std::ranges::find(config.core_modules, std::string(module->GetName())) ==
-        config.core_modules.end()) {
-      unnamed.push_back(module);
-    }
-  }
-  if (auto added = group.Add(unnamed); !added) {
-    return Unwind(added.error());
-  }
-  for (const std::string& name : config.core_modules) {
-    const auto replacement = std::ranges::find_if(
-        config.core_code_modules, [&](const IModule* module) { return module->GetName() == name; });
-    const Result<void> started =
-        replacement != config.core_code_modules.end() ? group.Add(**replacement) : group.Load(name);
-    if (!started) {
-      return Unwind(started.error());
+  g_state.kept_modules = ListKept(config.modules);
+  group.SetDeclaredModules(config.modules);
+  for (const DeclaredModule& module : config.modules) {
+    if (module.is_required && module.keep_on_reload) {
+      if (auto added = AddRequired(group, module); !added) {
+        return Unwind(added.error());
+      }
     }
   }
   if (auto connected = group.ConnectCore(); !connected) {
@@ -177,46 +172,43 @@ Result<void> StartCore(const Config& config) {
 Result<void> StartRun(const Config& config, bool first_run) {
   ModuleGroup& group = *g_state.group;
   group.RemoveUnloaded();
+  group.SetDeclaredModules(config.modules);
   g_state.unloaded = false;
   const auto fail = [&](Error error) {
     return first_run ? Unwind(std::move(error)) : UnloadRun(std::move(error));
   };
-  if (auto added = group.Add(config.code_modules); !added) {
-    return fail(added.error());
-  }
-  for (const std::string& name : config.modules) {
-    if (auto loaded = group.Load(name); !loaded) {
-      return fail(loaded.error());
+  for (const DeclaredModule& module : config.modules) {
+    if (module.is_required && !module.keep_on_reload) {
+      if (auto added = AddRequired(group, module); !added) {
+        return fail(added.error());
+      }
     }
   }
   if (auto connected = group.Connect(); !connected) {
     return fail(connected.error());
   }
-
-  std::vector<std::string> plugins;
-  if (config.select_plugins) {
-    auto selected = config.select_plugins(group, group.GetPrivateFactory());
-    if (!selected) {
-      return fail(selected.error());
-    }
-    plugins = std::move(*selected);
-  }
-  std::string load_errors;
-  for (const std::string& plugin : plugins) {
-    if (auto loaded = group.Load(plugin); !loaded) {
-      REXLOG_WARN("driver module '{}': {}", plugin, loaded.error().message);
-      load_errors += std::format("; driver module '{}': {}", plugin, loaded.error().message);
+  for (const DeclaredModule& module : config.modules) {
+    if (!module.is_required && module.compiled_in) {
+      if (auto registered = group.Register(*module.compiled_in); !registered) {
+        return fail(registered.error());
+      }
     }
   }
 
   detail::SetAPIFactory(&group);
+  if (config.on_connected) {
+    if (auto done = config.on_connected(group, group.GetPrivateFactory()); !done) {
+      return fail(done.error());
+    }
+  }
+
   if (GetPerfSettings().profiler.Get()) {
-    platform::Profiler::Startup();
+    platform::Profiler::Init();
   }
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   platform::detail::ResetRunLimit();
   if (const auto csv = GetPerfSettings().counters_csv.Get(); csv != g_state.counters_csv) {
-    platform::SetCSVLogPath(csv);
+    platform::OpenCSVLog(csv);
     g_state.counters_csv = csv;
   }
 #else
@@ -232,10 +224,8 @@ Result<void> StartRun(const Config& config, bool first_run) {
   }
 #endif
 
-  if (auto started = group.Init(); !started) {
-    Error error = started.error();
-    error.message += load_errors;
-    return fail(std::move(error));
+  if (auto started = group.Init(config.pre_init); !started) {
+    return fail(started.error());
   }
   return Ok();
 }
@@ -243,6 +233,7 @@ Result<void> StartRun(const Config& config, bool first_run) {
 }  // namespace
 
 Result<void> Init(const Config& config) {
+  REX_TRY_VOID(CheckNames(config.modules));
   if (g_state.live && g_state.stopped) {
     Shutdown();
   }
@@ -258,7 +249,7 @@ Result<void> Init(const Config& config) {
   return StartRun(config, first_run);
 }
 
-void UnloadToCore() {
+void UnloadNonCoreModules() {
   if (!g_state.live || !g_state.group || g_state.stopped || g_state.unloaded) {
     return;
   }
@@ -267,7 +258,7 @@ void UnloadToCore() {
   GetProcessSettingsControl().Thaw(SettingMode::kInitOnly);
 }
 
-void Stop() {
+void ShutdownModules() {
   if (!g_state.live || !g_state.group || g_state.stopped) {
     return;
   }
@@ -282,7 +273,7 @@ void Shutdown() {
   if (!g_state.live) {
     return;
   }
-  Stop();
+  ShutdownModules();
   platform::Profiler::Shutdown();
   if (g_state.timer_resolution) {
     detail::EndTimerResolution();
@@ -291,7 +282,7 @@ void Shutdown() {
   platform::detail::ShutdownTimerQueue();
   StopModules();
   g_state.alloc_stack_depth_watch.Reset();
-  platform::CloseCSV();
+  platform::CloseCSVLog();
   platform::UninstallCrashReporter();
   for (const std::string& notice : GetProcessSettingsControl().TakeNotices()) {
     REXLOG_WARN("{}", notice);
@@ -299,8 +290,7 @@ void Shutdown() {
   REX_LOGGER().Flush();
   GetProcessSettingsControl().EndSession();
   GetProcessLoggerControl().EndSession();
-  g_state.core_modules.clear();
-  g_state.core_code_modules.clear();
+  g_state.kept_modules.clear();
   g_state.counters_csv.clear();
   g_state.perf_warned = false;
   g_state.live = false;

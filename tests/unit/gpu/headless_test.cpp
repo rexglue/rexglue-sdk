@@ -68,10 +68,11 @@ class HeadlessApp final : public rex::test::ObjectApp<rex::app::App> {
   }
 
  protected:
-  rex::AppSysRequirements GetRequirements() const override {
-    rex::AppSysRequirements needs;
-    needs.graphics_family = rex::GraphicsFamily::kXenos;
-    return needs;
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    list.push_back({.name = rex::modules::kGraphicsXenosNull});
+    list.push_back({.name = rex::ModuleName("rexgpu-nosuch"), .is_on_demand = true});
+    return list;
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
@@ -110,7 +111,7 @@ struct Fixture {
 }  // namespace
 
 REX_TEST_CASE_METHOD(Fixture, "headless xenos title runs to first swap", "[gpu][headless]") {
-  HeadlessApp app("null");
+  HeadlessApp app("rexgpu-xenos-null");
   app.body = [](HeadlessApp& self) {
     rex::gpu::IGraphicsSystem& graphics = self.GetGraphics();
     rex::kernel::RecompiledModule runtime_code(
@@ -121,7 +122,7 @@ REX_TEST_CASE_METHOD(Fixture, "headless xenos title runs to first swap", "[gpu][
     REQUIRE(runtime.Launch());
 
     auto& memory = *StateOf(runtime).GetAddressSpace();
-    const rex::u32 block = memory.SystemHeapAlloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
+    const rex::u32 block = memory.Alloc(0x2000, 0x1000, rex::kernel::kSystemHeapPhysical);
     REQUIRE(block != 0);
     const rex::u32 ring = memory.GetPhysicalAddress(block);
     const rex::u32 writeback = ring + 0x1000;
@@ -159,21 +160,20 @@ REX_TEST_CASE_METHOD(Fixture, "headless xenos title runs to first swap", "[gpu][
   CHECK(app.Finish() == 0);
 }
 
-REX_TEST_CASE_METHOD(Fixture, "an app that needs xenos refuses gpu.driver none",
+REX_TEST_CASE_METHOD(Fixture, "gpu.driver none starts an app without a graphics driver",
                      "[gpu][headless]") {
   HeadlessApp app("none");
-  const auto started = app.Start();
-  REQUIRE_FALSE(started);
-  CHECK(started.error().message.find("xenos family") != std::string::npos);
-  app.Finish();
+  REQUIRE(app.Start());
+  CHECK_FALSE(app.GetGraphics().HasDriver());
+  CHECK(app.Finish() == 0);
 }
 
-REX_TEST_CASE_METHOD(Fixture, "required graphics missing stops the app with its name",
+REX_TEST_CASE_METHOD(Fixture, "a gpu.driver that does not load stops the app with its name",
                      "[gpu][headless]") {
-  HeadlessApp app("nosuch");
+  HeadlessApp app("rexgpu-nosuch");
   const auto started = app.Start();
   REQUIRE_FALSE(started);
-  CHECK(started.error().message.find("rexgpu-xenos-nosuch") != std::string::npos);
+  CHECK(started.error().message.find("rexgpu-nosuch") != std::string::npos);
   app.Finish();
 }
 
@@ -261,7 +261,7 @@ REX_TEST_CASE_METHOD(Fixture, "no graphics driver writes the write pointer back"
   NoDriverApp app;
   app.body = [](NoDriverApp&, rex::kernel::TitleRuntime& runtime) {
     auto* memory = StateOf(runtime).GetAddressSpace();
-    const rex::u32 ring = memory->SystemHeapAlloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
+    const rex::u32 ring = memory->Alloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
     REQUIRE(ring != 0);
     const rex::u32 physical = memory->GetPhysicalAddress(ring);
     const rex::u32 writeback = physical + 0x800;

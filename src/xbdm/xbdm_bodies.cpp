@@ -11,9 +11,9 @@ XBDMBodyRegistrar* g_last = nullptr;
 
 }  // namespace
 
-std::span<const XBDMBody> XBDMExports::GetBodies() const {
-  static const std::vector<XBDMBody> kBodies = [] {
-    std::vector<XBDMBody> collected;
+std::span<const XBDMExport> XBDMExports::GetExports() const {
+  static const std::vector<XBDMExport> kBodies = [] {
+    std::vector<XBDMExport> collected;
     for (const XBDMBodyRegistrar* registrar = g_first; registrar; registrar = registrar->next_) {
       collected.push_back(registrar->body_);
     }

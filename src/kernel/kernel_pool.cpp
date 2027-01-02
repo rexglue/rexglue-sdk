@@ -145,7 +145,7 @@ u32 KernelPool::Allocate(u32 size, u32 tag, u32 pool_type) {
 
 u32 KernelPool::AllocateLarge(Descriptor& descriptor, u32 index, u32 size) {
   const u32 flags = kSystemHeapDefault | (descriptor.title ? kSystemHeapTitle : 0);
-  const u32 address = memory_.SystemHeapAlloc(size, kPageSize, flags);
+  const u32 address = memory_.Alloc(size, kPageSize, flags);
   if (address == 0) {
     return 0;
   }
@@ -175,7 +175,7 @@ u32 KernelPool::AllocateSmall(Descriptor& descriptor, u32 index, u32 units, u32 
       break;
     }
     const u32 flags = kSystemHeapDefault | (descriptor.title ? kSystemHeapTitle : 0);
-    const u32 page = memory_.SystemHeapAlloc(kPageSize, kPageSize, flags);
+    const u32 page = memory_.Alloc(kPageSize, kPageSize, flags);
     if (page == 0) {
       return 0;
     }
@@ -240,7 +240,7 @@ bool KernelPool::Free(u32 address) {
     if (large == large_blocks_.end()) {
       return false;
     }
-    memory_.SystemHeapFree(address);
+    memory_.Free(address);
     large_blocks_.erase(large);
     return true;
   }
@@ -285,7 +285,7 @@ void KernelPool::FreeSmall(Descriptor& descriptor, u32 block, u32 page) {
     }
   }
   if (start == page && units == kPageUnits) {
-    memory_.SystemHeapFree(page);
+    memory_.Free(page);
     small_pages_[page / kPageSize] = 0;
     return;
   }

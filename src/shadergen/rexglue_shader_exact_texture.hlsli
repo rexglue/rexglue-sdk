@@ -30,7 +30,7 @@ float4 tfetch2DExact(uint textureIndex, uint samplerIndex, rexTextureFetch fetch
 // quad, and every pixel of the quad runs the steps.
 #define REX_TEXTURE_CLASSES
 
-void rexFetchAnyClass(uint textureIndex, uint word0, uint word1, uint word2, uint word3, uint word4, uint word5, uint texCoordX, uint texCoordY, uint unnormalized, uint offsetX, uint offsetY, uint magFilter, uint minFilter, uint mipFilter, uint anisoFilter, uint computedLOD, uint usesQuadGradients, float pixelX, float pixelY, uint gradientHX, uint gradientHY, uint gradientVX, uint gradientVY, uint usesRegisterLOD, uint registerLOD, uint instructionBias, out uint x, out uint y, out uint z, out uint w)
+void rexFetchAnyClass(uint textureIndex, uint word0, uint word1, uint word2, uint word3, uint word4, uint word5, uint texCoordX, uint texCoordY, uint unnormalized, uint offsetX, uint offsetY, uint magFilter, uint minFilter, uint mipFilter, uint anisoFilter, uint computedLOD, uint usesQuadGradients, float pixelX, float pixelY, uint gradientHX, uint gradientHY, uint gradientVX, uint gradientVY, uint usesRegisterLOD, uint registerLOD, uint instructionBias, REX_OUT(uint) x, REX_OUT(uint) y, REX_OUT(uint) z, REX_OUT(uint) w)
 {
     rexGradients gradients = rexMakeGradients(uint3(gradientHX, gradientHY, 0u), uint3(gradientVX, gradientVY, 0u));
 #if __SHADER_TARGET_STAGE == __SHADER_STAGE_PIXEL

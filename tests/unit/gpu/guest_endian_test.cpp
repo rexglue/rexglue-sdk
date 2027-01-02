@@ -19,10 +19,10 @@
 #include <utility>
 #include <vector>
 
+#include <rex/settings_registry.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/packet.h>
 
-#include "fake_driver_context.h"
 #include "fake_title_context.h"
 #include "gpu/xenos/guest_endian.h"
 #include "gpu/xenos/null/null_xenos_graphics_driver.h"
@@ -53,7 +53,7 @@ constexpr std::array<std::array<u32, 4>, 4> kBytePermutations = {{
     {2, 3, 0, 1},
 }};
 
-/** The memory bytes for little endian GPU bytes under a swap, built without GPUSwap. */
+/** The memory bytes for little endian GPU bytes under a swap, built without SwapEndian. */
 std::vector<u8> Swapped(const std::vector<u8>& little_endian, Endian endian) {
   const auto& permutation = kBytePermutations[std::to_underlying(endian)];
   std::vector<u8> result(little_endian.size());
@@ -111,7 +111,7 @@ class RecordingPhysicalMemory final : public rex::IPhysicalMemory {
 };
 
 u32 AllocatePhysical(rex::kernel::GuestAddressSpace& memory) {
-  const u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const u32 block = memory.Alloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
   REQUIRE(block != 0);
   return memory.GetPhysicalAddress(block);
 }
@@ -188,9 +188,8 @@ REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_EXT writes the screen extent in its e
                      "[gpu]") {
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
-  rex::test::FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   const u32 ring = AllocatePhysical(memory);

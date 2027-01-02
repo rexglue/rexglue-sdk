@@ -15,6 +15,8 @@
 #include <system_error>
 #include <tuple>
 
+#include <rex/apu/audio_system.h>
+#include <rex/gpu/graphics_system.h>
 #include <rex/platform.h>
 #include <rex/platform/file.h>
 #include <rex/platform/process.h>
@@ -24,10 +26,9 @@
 #include <rex/kernel/title_paths.h>
 #include <rex/kernel/title_exit.h>
 #include <rex/ui/ui_system.h>
+#include <rex/ui/ui_system_impl.h>
 
 #include "app/lifecycle.h"
-#include "base/module_loader.h"
-#include "ui/ui_control.h"
 
 #if REX_PLATFORM_WIN32
 #include <objbase.h>
@@ -108,81 +109,84 @@ struct TitleApp::State {
 
 TitleApp::TitleApp(std::string_view app_name, kernel::RecompiledModule& code)
     : App(app_name), state_(std::make_unique<State>(code)) {
-  InstallImageSelector();
+  InstallRecompiledImageSelector();
 }
 
 TitleApp::TitleApp(std::string_view app_name, std::span<kernel::RecompiledModule* const> variants)
     : App(app_name), state_(std::make_unique<State>(variants)) {
   REX_ASSERT(!variants.empty(), "TitleApp needs at least one recompiled module");
-  InstallImageSelector();
+  InstallRecompiledImageSelector();
 }
 
-void TitleApp::InstallImageSelector() {
-  std::ignore = state_->runtime.SetImageSelector([this](const kernel::ImageQuery& query)
-                                                     -> Result<kernel::IRecompiledImage*> {
-    const auto name_of = [](const kernel::RecompiledModule& module) {
-      const char* variant = module.GetImage().variant;
-      return variant != nullptr ? std::string(variant) : std::string(module.GetName());
-    };
-    if (state_->variants.empty()) {
-      return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime,
-                                            "TitleApp has no recompiled module");
-    }
-    kernel::RecompiledModule* selected = state_->variants.front();
-    if (state_->variants.size() > 1) {
-      const auto fail = [](std::string message) {
-        return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime, std::move(message));
-      };
-      const auto is_zero =
-          std::ranges::all_of(query.section_digest, [](u8 byte) { return byte == 0; });
-      if (!query.digest_error.empty()) {
-        return fail(std::format("the variant cannot be selected, {}", query.digest_error));
-      }
-      if (is_zero) {
-        return fail(
-            "the variant cannot be selected, the game executable is missing or has no "
-            "section digest");
-      }
-      selected = nullptr;
-      for (kernel::RecompiledModule* module : state_->variants) {
-        if (module->GetImage().section_digest == query.section_digest) {
-          selected = module;
-          break;
+void TitleApp::InstallRecompiledImageSelector() {
+  std::ignore = state_->runtime.SetRecompiledImageSelector(
+      [this](const kernel::RecompiledImageQuery& query) -> Result<kernel::IRecompiledImage*> {
+        const auto name_of = [](const kernel::RecompiledModule& module) {
+          const char* variant = module.GetImage().variant;
+          return variant != nullptr ? std::string(variant)
+                                    : std::string(module.GetName().GetText());
+        };
+        if (state_->variants.empty()) {
+          return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime,
+                                                "TitleApp has no recompiled module");
         }
-      }
-      if (selected == nullptr) {
-        std::string listed;
-        for (kernel::RecompiledModule* module : state_->variants) {
-          listed += std::format("{}{} ({})", listed.empty() ? "" : ", ", name_of(*module),
-                                rex::ppc::FormatSectionDigest(module->GetImage().section_digest));
+        kernel::RecompiledModule* selected = state_->variants.front();
+        if (state_->variants.size() > 1) {
+          const auto fail = [](std::string message) {
+            return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime, std::move(message));
+          };
+          const auto is_zero =
+              std::ranges::all_of(query.section_digest, [](u8 byte) { return byte == 0; });
+          if (!query.digest_error.empty()) {
+            return fail(std::format("the variant cannot be selected, {}", query.digest_error));
+          }
+          if (is_zero) {
+            return fail(
+                "the variant cannot be selected, the game executable is missing or has no "
+                "section digest");
+          }
+          selected = nullptr;
+          for (kernel::RecompiledModule* module : state_->variants) {
+            if (module->GetImage().section_digest == query.section_digest) {
+              selected = module;
+              break;
+            }
+          }
+          if (selected == nullptr) {
+            std::string listed;
+            for (kernel::RecompiledModule* module : state_->variants) {
+              listed +=
+                  std::format("{}{} ({})", listed.empty() ? "" : ", ", name_of(*module),
+                              rex::ppc::FormatSectionDigest(module->GetImage().section_digest));
+            }
+            return fail(std::format("no variant has the section digest {}, the variants are {}",
+                                    rex::ppc::FormatSectionDigest(query.section_digest), listed));
+          }
+          if (state_->added != nullptr && state_->added != selected) {
+            return fail(std::format(
+                "variant {} cannot load, variant {} was selected earlier in this run, request a "
+                "reload to switch",
+                name_of(*selected), name_of(*state_->added)));
+          }
         }
-        return fail(std::format("no variant has the section digest {}, the variants are {}",
-                                rex::ppc::FormatSectionDigest(query.section_digest), listed));
-      }
-      if (state_->added != nullptr && state_->added != selected) {
-        return fail(std::format(
-            "variant {} cannot load, variant {} was selected earlier in this run, request a "
-            "reload to switch",
-            name_of(*selected), name_of(*state_->added)));
-      }
-    }
-    if (state_->added == nullptr) {
-      IInterfaceFactory* controls = FindControlFactory();
-      if (!controls) {
-        return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime, "the app is not running");
-      }
-      IModuleLoader* loader = controls->Get<IModuleLoader>();
-      if (!loader) {
-        return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime,
-                                              "the app serves no module loader");
-      }
-      if (auto added = loader->Add(*selected); !added) {
-        return std::unexpected(added.error());
-      }
-      state_->added = selected;
-    }
-    return static_cast<kernel::IRecompiledImage*>(selected);
-  });
+        IInterfaceFactory* controls = FindPrivateInterfaceFactory();
+        if (!controls) {
+          return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime, "the app is not running");
+        }
+        IModuleManager* modules = controls->Get<IModuleManager>();
+        if (!modules) {
+          return Err<kernel::IRecompiledImage*>(ErrorCategory::kRuntime,
+                                                "the app serves no module manager");
+        }
+        if (auto registered = modules->Register(*selected); !registered) {
+          return std::unexpected(registered.error());
+        }
+        if (auto loaded = modules->Load(selected->GetName()); !loaded) {
+          return std::unexpected(loaded.error());
+        }
+        state_->added = selected;
+        return static_cast<kernel::IRecompiledImage*>(selected);
+      });
   state_->com_initialized = ::rex::app::detail::InitializeCOM();
 }
 
@@ -197,15 +201,6 @@ rex::kernel::TitleRuntime& TitleApp::GetTitleRuntime() {
   return state_->runtime;
 }
 
-AppSysRequirements TitleApp::GetRequirements() const {
-  AppSysRequirements needs;
-  needs.graphics_family = GraphicsFamily::kXenos;
-  needs.audio = true;
-  needs.input = true;
-  needs.ui = true;
-  return needs;
-}
-
 void TitleApp::OnRun() {
   if (IsShutdownRequested()) {
     return;
@@ -218,10 +213,15 @@ Result<void> TitleApp::LaunchTitle() {
     return Ok();
   }
   const auto failure = [this](std::string_view message) {
-    return Fail("title", Error(ErrorCategory::kRuntime, std::string(message)));
+    return ReportStepFailure("title", Error(ErrorCategory::kRuntime, std::string(message)));
   };
+  if (!FindUI() || !GetPrivateInterfaceFactory().Get<apu::IAudioSystem>() ||
+      !GetPrivateInterfaceFactory().Get<gpu::IGraphicsSystem>()) {
+    return failure(
+        "the module list has no audio, graphics or UI system, which a title app requires");
+  }
   rex::kernel::TitleRuntime& title = state_->runtime;
-  auto source = CreateGameSource();
+  auto source = CreateTitleFileSystemProvider();
   if (!source) {
     return failure(source.error().message);
   }
@@ -262,7 +262,7 @@ Result<void> TitleApp::LaunchTitle() {
     state_->stopped_guard = title.OnTitleStopped([this, &title] { OnTitleUnload(title); });
     if (auto hooked = OnTitleLaunch(title); !hooked) {
       title.Unload(rex::kernel::TitleUnloadReason::kLaunchFailed);
-      return Fail("OnTitleLaunch", hooked.error());
+      return ReportStepFailure("OnTitleLaunch", hooked.error());
     }
     if (auto started = title.Launch(); !started) {
       title.Unload(rex::kernel::TitleUnloadReason::kLaunchFailed);
@@ -315,7 +315,8 @@ void TitleApp::RestartTitle() {
   }
 }
 
-Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>> TitleApp::CreateGameSource() {
+Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>>
+TitleApp::CreateTitleFileSystemProvider() {
   return std::shared_ptr<rex::filesystem::IFileSystemProvider>();
 }
 
@@ -350,11 +351,11 @@ void TitleApp::OnTitleUnload(rex::kernel::TitleRuntime&) {}
 void TitleApp::ReportError(std::string_view message) {
   App::ReportError(message);
   if (rex::ui::IUISystem* ui = FindUI(); ui && ui->HasWindow()) {
-    ui->ShowMessage(MessageType::kError, GetName(), message);
+    ui->ShowMessage(MessageBoxType::kError, GetName(), message);
     return;
   }
   if (!IsHeadlessRequested()) {
-    ShowMessageBox(MessageType::kError, std::format("{}\n\n{}", GetName(), message));
+    ShowMessageBox(MessageBoxType::kError, std::format("{}\n\n{}", GetName(), message));
   }
 }
 
@@ -363,11 +364,11 @@ platform::CrashReporterOptions TitleApp::GetCrashOptions() {
   return {.show_dialog = (ui && ui->HasWindow()) || !IsHeadlessRequested()};
 }
 
-void TitleApp::OnStop() {
+void TitleApp::OnShutdownBegin() {
   state_->stopped = true;
   detail::ClearTitleRestart(this);
   if (rex::ui::IUISystem* ui = FindUI()) {
-    GetControlFactory().Get<ui::IUIControl>()->EndFrameLoop();
+    GetPrivateInterfaceFactory().Get<ui::IUISystemImpl>()->EndFrameLoop();
     ui->CancelPrompts();
   }
   state_->unloading = true;
@@ -376,7 +377,7 @@ void TitleApp::OnStop() {
   state_->unloading = false;
 }
 
-void TitleApp::OnRelease() {
+void TitleApp::OnShutdownEnd() {
   if (state_->com_initialized) {
     ::rex::app::detail::ShutdownCOM();
     state_->com_initialized = false;

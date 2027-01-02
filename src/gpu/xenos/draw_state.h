@@ -24,7 +24,7 @@
 #include <rex/platform.h>
 #include <rex/types.h>
 #include <rex/assert.h>
-#include "gpu/xenos/xenos_export.h"
+#include "xenos/raster_state.h"
 #include "xenos/shader/shader.h"
 #include "gpu/xenos/xenos_settings.h"
 #include <rex/xenos/register.h>
@@ -34,7 +34,14 @@
 #include <rex/memory.h>
 #include <rex/guest.h>
 
+namespace rex::gpu {
+class TextureCache;
+}  // namespace rex::gpu
+
 namespace rex::gpu::draw_state {
+
+using xenos::GetAlphaSlotFactor;
+using xenos::IsBlendMinMax;
 
 /**
  * Reports whether the primitive type is a line.
@@ -62,28 +69,6 @@ inline bool IsPrimitiveLine(const xenos::RegisterFile& regs) {
   return IsPrimitiveLine(regs.Get<xenos::reg::VGT_OUTPUT_PATH_CNTL>().path_select ==
                              xenos::VGTOutputPath::kTessellationEnable,
                          regs.Get<xenos::reg::VGT_DRAW_INITIATOR>().prim_type);
-}
-
-/** Reports whether the primitive type is polygonal. */
-constexpr bool IsPrimitivePolygonal(bool vgt_output_path_is_tessellation_enable,
-                                    xenos::PrimitiveType type) {
-  if (vgt_output_path_is_tessellation_enable &&
-      (type == xenos::PrimitiveType::kTrianglePatch || type == xenos::PrimitiveType::kQuadPatch)) {
-    return true;
-  }
-  switch (type) {
-    case xenos::PrimitiveType::kTriangleList:
-    case xenos::PrimitiveType::kTriangleFan:
-    case xenos::PrimitiveType::kTriangleStrip:
-    case xenos::PrimitiveType::kTriangleWithWFlags:
-    case xenos::PrimitiveType::kQuadList:
-    case xenos::PrimitiveType::kQuadStrip:
-    case xenos::PrimitiveType::kPolygon:
-      return true;
-    default:
-      break;
-  }
-  return false;
 }
 
 inline bool IsPrimitivePolygonal(const xenos::RegisterFile& regs) {
@@ -181,11 +166,10 @@ inline bool IsPerspectiveCorrectionDisabled(const xenos::RegisterFile& regs,
 }
 
 /** Reports whether any samples to rasterize can be generated with the current state. */
-REX_GPU_XENOS_API bool IsRasterizationPotentiallyDone(const xenos::RegisterFile& regs,
-                                                      bool primitive_polygonal);
+bool IsRasterizationPotentiallyDone(const xenos::RegisterFile& regs, bool primitive_polygonal);
 
 /** Reports whether the depth test fails every sample and nothing else can write. */
-REX_GPU_XENOS_API bool IsDepthTestNeverPassing(const xenos::RegisterFile& regs);
+bool IsDepthTestNeverPassing(const xenos::RegisterFile& regs);
 
 /**
  * Reports whether the draw rasterizes into the EDRAM render targets.
@@ -193,68 +177,68 @@ REX_GPU_XENOS_API bool IsDepthTestNeverPassing(const xenos::RegisterFile& regs);
  * A memexporting pixel shader still runs when the depth test never passes, as early depth testing
  * is off for it.
  */
-REX_GPU_XENOS_API bool IsRasterizationDone(const xenos::RegisterFile& regs,
-                                           bool primitive_polygonal, bool pixel_shader_memexports);
+bool IsRasterizationDone(const xenos::RegisterFile& regs, bool primitive_polygonal,
+                         bool pixel_shader_memexports);
 
 /** Direct3D 10.1 standard 2x sample positions in 1/16th of a pixel, also used by Vulkan. */
-REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions2x[2][2];
+extern const i8 kD3D10StandardSamplePositions2x[2][2];
 /** Direct3D 10.1 standard 4x sample positions in 1/16th of a pixel, also used by Vulkan. */
-REX_GPU_XENOS_API extern const i8 kD3D10StandardSamplePositions4x[4][2];
-
-REX_GPU_XENOS_API xenos::reg::RB_DEPTHCONTROL GetNormalizedDepthControl(
-    const xenos::RegisterFile& regs);
+extern const i8 kD3D10StandardSamplePositions4x[4][2];
 
 /**
- * Factor converting the guest absolute polygon offset to the host relative constant factor for
- * unorm24, including unorm24 emulated as host float32.
+ * Returns the rasterizer state of a draw.
+ *
+ * @param regs Registers of the draw.
+ * @param primitive_polygonal IsPrimitivePolygonal of the draw.
+ * @return The state.
  */
-constexpr f32 kD3D10PolygonOffsetFactorUnorm24 = static_cast<f32>((UINT32_C(1) << 24) - 1);
+RasterizerState GetRasterizerState(const xenos::RegisterFile& regs, bool primitive_polygonal);
+
+xenos::reg::RB_DEPTHCONTROL GetNormalizedDepthControl(const xenos::RegisterFile& regs);
+
+/** Stencil test function and operations of one face. */
+struct StencilOpState {
+  xenos::CompareFunction func;
+  xenos::StencilOp fail_op;
+  xenos::StencilOp depth_fail_op;
+  xenos::StencilOp pass_op;
+};
+
+/** Depth and stencil tests and writes of a draw. */
+struct DepthStencilState {
+  /** kAlways with the depth test off. */
+  xenos::CompareFunction depth_func;
+  bool depth_write;
+  bool stencil_enable;
+  /** Zero with the stencil test off. back equals front without a separate back face. */
+  StencilOpState front;
+  StencilOpState back;
+};
 
 /**
- * Factor converting the guest absolute polygon offset to the host relative constant factor for
- * a host floating point depth buffer.
+ * Returns the depth and stencil state of a draw with a depth target.
+ *
+ * @param normalized_depth_control From GetNormalizedDepthControl.
+ * @param primitive_polygonal IsPrimitivePolygonal of the draw.
+ * @return The state.
  */
-constexpr f32 kD3D10PolygonOffsetFactorFloat24 = static_cast<f32>(UINT32_C(1) << (21 + 3));
+DepthStencilState GetDepthStencilState(xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                       bool primitive_polygonal);
 
 /**
- * Returns the factor converting the guest absolute polygon offset to the host constant factor.
+ * Returns the stencil reference and masks of each face. A polygonal draw with a back face takes
+ * RB_STENCILREFMASK_BF for it. With one face culled, the values of the drawn face go to both.
  *
- * The float24 factor assumes the float32 bias unit of [0.5, 1), which shrinks at lower depths, and
- * there the [0, 0.5] host range for guest [0, 1] lowers the exponent by itself. With a constant
- * 2^-24 unit (VK_EXT_depth_bias_control force UNORM, exact), that halving must be applied here.
- *
- * @param constant_unit True when the host bias unit is 2^-24 at every depth.
- * @param full_float24_in_0_to_1 True when host depth stores guest float24 [0, 1] as [0, 0.5].
+ * @param regs Registers of the draw.
+ * @param primitive_polygonal IsPrimitivePolygonal of the draw.
+ * @param normalized_depth_control From GetNormalizedDepthControl.
+ * @param separate_back_face True when the host takes different values for the two faces.
+ * @return The values.
  */
-constexpr f32 GetD3D10PolygonOffsetFactor(xenos::DepthRenderTargetFormat depth_format,
-                                          bool constant_unit, bool full_float24_in_0_to_1) {
-  if (depth_format != xenos::DepthRenderTargetFormat::kD24FS8) {
-    return kD3D10PolygonOffsetFactorUnorm24;
-  }
-  return constant_unit && full_float24_in_0_to_1 ? kD3D10PolygonOffsetFactorFloat24 * 0.5f
-                                                 : kD3D10PolygonOffsetFactorFloat24;
-}
-
-/**
- * Converts the guest absolute polygon offset to the host integer polygon offset.
- *
- * The result rounds up, since any used offset must separate primitives in the depth buffer. For
- * float24 the result is a multiple of 8, as the conversion may truncate in translated pixel
- * shaders, and the rounding happens before converting float24 ULPs to float32 ULPs.
- *
- * @param polygon_offset Guest absolute polygon offset.
- */
-inline i32 GetD3D10IntegerPolygonOffset(xenos::DepthRenderTargetFormat depth_format,
-                                        f32 polygon_offset) {
-  bool is_float24 = depth_format == xenos::DepthRenderTargetFormat::kD24FS8;
-  i32 polygon_offset_int = static_cast<i32>(std::ceil(
-      std::abs(polygon_offset) * (is_float24 ? kD3D10PolygonOffsetFactorFloat24 * (1.0f / 8.0f)
-                                             : kD3D10PolygonOffsetFactorUnorm24)));
-  if (is_float24) {
-    polygon_offset_int <<= 3;
-  }
-  return polygon_offset < 0 ? -polygon_offset_int : polygon_offset_int;
-}
+StencilReferenceMasks GetStencilReferenceMasks(const xenos::RegisterFile& regs,
+                                               bool primitive_polygonal,
+                                               xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                               bool separate_back_face);
 
 /**
  * Returns the polygon offset for hosts without separate front and back polygon offsets.
@@ -265,9 +249,8 @@ inline i32 GetD3D10IntegerPolygonOffset(xenos::DepthRenderTargetFormat depth_for
  * @param scale_out Receives the polygon offset scale.
  * @param offset_out Receives the polygon offset.
  */
-REX_GPU_XENOS_API void GetPreferredFacePolygonOffset(const xenos::RegisterFile& regs,
-                                                     bool primitive_polygonal, f32& scale_out,
-                                                     f32& offset_out);
+void GetPreferredFacePolygonOffset(const xenos::RegisterFile& regs, bool primitive_polygonal,
+                                   f32& scale_out, f32& offset_out);
 
 /** Depth bias of a draw on a host with the Direct3D 10 depth bias. */
 struct D3D10DepthBias {
@@ -287,22 +270,60 @@ struct D3D10DepthBias {
  * @param normalized_depth_control Normalized RB_DEPTHCONTROL.
  * @param pixel_shader_writes_depth True when the pixel shader writes depth, which has no offset.
  */
-REX_GPU_XENOS_API f32 GetFloat24ViewportPolygonOffset(
-    const xenos::RegisterFile& regs, bool primitive_polygonal,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool pixel_shader_writes_depth);
+f32 GetFloat24ViewportPolygonOffset(const xenos::RegisterFile& regs, bool primitive_polygonal,
+                                    xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                    bool pixel_shader_writes_depth);
 
 /**
  * Returns the depth bias of a draw from its preferred face polygon offset, without the constant
  * part when GetFloat24ViewportPolygonOffset returns it.
  */
-REX_GPU_XENOS_API D3D10DepthBias GetD3D10DepthBias(
-    const xenos::RegisterFile& regs, bool primitive_polygonal,
-    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool pixel_shader_writes_depth);
+D3D10DepthBias GetD3D10DepthBias(const xenos::RegisterFile& regs, bool primitive_polygonal,
+                                 xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                 bool pixel_shader_writes_depth);
 
 inline bool IsCoverageAlphaDependent(xenos::reg::RB_COLORCONTROL rb_colorcontrol) {
   return (rb_colorcontrol.alpha_test_enable &&
           rb_colorcontrol.alpha_func != xenos::CompareFunction::kAlways) ||
          rb_colorcontrol.alpha_to_mask_enable;
+}
+
+/** Depth and stencil declarations of a pixel shader translated for host render targets. */
+// NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
+enum class PixelShaderDepthStencilMode : u32 {
+  kNoModifiers,
+  /**
+   * Forces early depth and stencil tests when alpha test and alpha to coverage are disabled.
+   * Ignored when the shader blocks early Z writes.
+   */
+  kEarlyHint,
+  /**
+   * Converts depth to 20e4, rounding toward zero, for invariance when the guest reuploads a
+   * resolved depth buffer to EDRAM. MSAA needs per sample depth, so the shader runs at sample
+   * frequency. Viewport depth bounds must be snapped to float24.
+   */
+  kFloat24Truncating,
+  /** As kFloat24Truncating, but rounds to nearest with ties up and always writes the depth. */
+  kFloat24Rounding,
+};
+
+/** Returns the depth and stencil declarations a pixel shader needs for host render targets. */
+inline PixelShaderDepthStencilMode GetPixelShaderDepthStencilMode(
+    const xenos::RegisterFile& regs, const Shader& shader,
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, bool float24_converted_in_pixel_shader,
+    bool float24_rounded) {
+  if (float24_converted_in_pixel_shader && normalized_depth_control.z_enable &&
+      regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format ==
+          xenos::DepthRenderTargetFormat::kD24FS8) {
+    return float24_rounded ? PixelShaderDepthStencilMode::kFloat24Rounding
+                           : PixelShaderDepthStencilMode::kFloat24Truncating;
+  }
+  if (shader.IsImplicitEarlyZWriteAllowed() &&
+      (!shader.IsColorTargetWritten(0) ||
+       !IsCoverageAlphaDependent(regs.Get<xenos::reg::RB_COLORCONTROL>()))) {
+    return PixelShaderDepthStencilMode::kEarlyHint;
+  }
+  return PixelShaderDepthStencilMode::kNoModifiers;
 }
 
 /**
@@ -311,11 +332,10 @@ inline bool IsCoverageAlphaDependent(xenos::reg::RB_COLORCONTROL rb_colorcontrol
  * @param shader Pixel shader with analyzed ucode.
  * @param include_memory_export False to ignore memexport as a side effect.
  */
-REX_GPU_XENOS_API bool IsPixelShaderNeededWithRasterization(const Shader& shader,
-                                                            const xenos::RegisterFile& regs,
-                                                            bool include_memory_export = true);
+bool IsPixelShaderRequiredWithRasterization(const Shader& shader, const xenos::RegisterFile& regs,
+                                            bool include_memory_export = true);
 
-struct REX_GPU_XENOS_API HostViewport {
+struct HostViewport {
   /**
    * Offset of the viewport from the render target origin in pixels, which can be negative, down to
    * the negative of the maximum viewport size.
@@ -343,14 +363,12 @@ struct REX_GPU_XENOS_API HostViewport {
  * @param pixel_shader_writes_depth True when the pixel shader writes depth.
  * @param viewport_info_out Receives the host viewport.
  */
-REX_GPU_XENOS_API void GetHostViewport(const XenosSettings& settings,
-                                       const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
-                                       u32 draw_resolution_scale_y, bool origin_bottom_left,
-                                       u32 x_max, u32 y_max, bool allow_reverse_z,
-                                       xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-                                       bool convert_z_to_float24, bool full_float24_in_0_to_1,
-                                       bool pixel_shader_writes_depth,
-                                       HostViewport& viewport_info_out);
+void GetHostViewport(const XenosSettings& settings, const xenos::RegisterFile& regs,
+                     u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
+                     bool origin_bottom_left, u32 x_max, u32 y_max, bool allow_reverse_z,
+                     xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                     bool convert_z_to_float24, bool full_float24_in_0_to_1,
+                     bool pixel_shader_writes_depth, HostViewport& viewport_info_out);
 
 /**
  * Adds a guest float24 polygon offset to the depth range of a host viewport that stores guest
@@ -362,11 +380,11 @@ REX_GPU_XENOS_API void GetHostViewport(const XenosSettings& settings,
  * @param polygon_offset GetFloat24ViewportPolygonOffset of the draw.
  * @param convert_z_to_float24 True to round the depth bounds to float24.
  */
-REX_GPU_XENOS_API void OffsetFloat24ViewportDepth(f32 polygon_offset, bool convert_z_to_float24,
-                                                  HostViewport& viewport);
+void OffsetFloat24ViewportDepth(f32 polygon_offset, bool convert_z_to_float24,
+                                HostViewport& viewport);
 
 /** Every input GetHostViewport reads. A missing field makes a cached host viewport stale. */
-struct REX_GPU_XENOS_API HostViewportKey {
+struct HostViewportKey {
   static constexpr u32 kHalfPixelOffset = 1u << 0;
   static constexpr u32 kOriginBottomLeft = 1u << 1;
   static constexpr u32 kAllowReverseZ = 1u << 2;
@@ -398,14 +416,16 @@ struct REX_GPU_XENOS_API HostViewportKey {
  *
  * @param half_pixel_offset The value of the half_pixel_offset setting.
  */
-REX_GPU_XENOS_API HostViewportKey MakeHostViewportKey(
-    bool half_pixel_offset, const xenos::RegisterFile& regs, u32 draw_resolution_scale_x,
-    u32 draw_resolution_scale_y, bool origin_bottom_left, u32 x_max, u32 y_max,
-    bool allow_reverse_z, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    bool convert_z_to_float24, bool full_float24_in_0_to_1, bool pixel_shader_writes_depth);
+HostViewportKey MakeHostViewportKey(bool half_pixel_offset, const xenos::RegisterFile& regs,
+                                    u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
+                                    bool origin_bottom_left, u32 x_max, u32 y_max,
+                                    bool allow_reverse_z,
+                                    xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
+                                    bool convert_z_to_float24, bool full_float24_in_0_to_1,
+                                    bool pixel_shader_writes_depth);
 
 /** Reuses the host viewport of the previous Get while its key is unchanged. */
-class REX_GPU_XENOS_API HostViewportCache {
+class HostViewportCache {
  public:
   /**
    * Gets the host viewport that GetHostViewport would return for the same arguments.
@@ -427,7 +447,7 @@ class REX_GPU_XENOS_API HostViewportCache {
   bool valid_ = false;
 };
 
-struct REX_GPU_XENOS_API Scissor {
+struct Scissor {
   /** Offset from the render target origin in pixels. */
   u32 offset[2];
   /** Extent can be 0. */
@@ -441,8 +461,8 @@ struct REX_GPU_XENOS_API Scissor {
  * @param scissor_out Receives the scissor.
  * @param clamp_to_surface_pitch True to clamp the horizontal scissor to the surface pitch.
  */
-REX_GPU_XENOS_API void GetScissor(const xenos::RegisterFile& regs, Scissor& scissor_out,
-                                  bool clamp_to_surface_pitch = true);
+void GetScissor(const xenos::RegisterFile& regs, Scissor& scissor_out,
+                bool clamp_to_surface_pitch = true);
 
 /**
  * Returns the color component write mask for the draw command.
@@ -452,8 +472,7 @@ REX_GPU_XENOS_API void GetScissor(const xenos::RegisterFile& regs, Scissor& scis
  *
  * @param pixel_shader_writes_color_targets Bit mask of color targets written by the pixel shader.
  */
-REX_GPU_XENOS_API u32 GetNormalizedColorMask(const xenos::RegisterFile& regs,
-                                             u32 pixel_shader_writes_color_targets);
+u32 GetNormalizedColorMask(const xenos::RegisterFile& regs, u32 pixel_shader_writes_color_targets);
 
 /** A render target's color and alpha that a host render target pixel shader multiplies by alpha. */
 struct MinMaxSourceAlphaPremultiply {
@@ -467,8 +486,8 @@ struct MinMaxSourceAlphaPremultiply {
  * factor on hosts whose MIN and MAX ignore the factors. In the alpha slot, SRC_COLOR counts as
  * SRC_ALPHA.
  */
-REX_GPU_XENOS_API MinMaxSourceAlphaPremultiply
-GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs, u32 rt_index);
+MinMaxSourceAlphaPremultiply GetMinMaxSourceAlphaPremultiply(const xenos::RegisterFile& regs,
+                                                             u32 rt_index);
 
 /** GetMinMaxSourceAlphaPremultiply of every render target as a bit per render target. */
 struct MinMaxSourceAlphaPremultiplyMasks {
@@ -489,20 +508,15 @@ struct MinMaxSourceAlphaPremultiplyMasks {
  * @param rg16_remapped Whether k_16_16 host render targets take the divide by 32.
  * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the divide by 32.
  */
-REX_GPU_XENOS_API MinMaxSourceAlphaPremultiplyMasks
-GetMinMaxSourceAlphaPremultiplyMasks(const xenos::RegisterFile& regs, u32 normalized_color_mask,
-                                     bool rg16_remapped = false, bool rgba16_remapped = false);
+MinMaxSourceAlphaPremultiplyMasks GetMinMaxSourceAlphaPremultiplyMasks(
+    const xenos::RegisterFile& regs, u32 normalized_color_mask, bool rg16_remapped = false,
+    bool rgba16_remapped = false);
 
 /** Whether a blend factor reads the source color or alpha, which has a dual-source variant. */
 constexpr bool IsSourceBlendFactor(xenos::BlendFactor factor) {
   return factor == xenos::BlendFactor::kSrcColor ||
          factor == xenos::BlendFactor::kOneMinusSrcColor ||
          factor == xenos::BlendFactor::kSrcAlpha || factor == xenos::BlendFactor::kOneMinusSrcAlpha;
-}
-
-/** Whether a blend operation ignores its factors on the host. */
-constexpr bool IsBlendMinMax(xenos::BlendOp op) {
-  return op == xenos::BlendOp::kMin || op == xenos::BlendOp::kMax;
 }
 
 /**
@@ -514,16 +528,16 @@ constexpr bool IsBlendMinMax(xenos::BlendOp op) {
  * @param rg16_remapped Whether k_16_16 host render targets take the divide by 32.
  * @param rgba16_remapped Whether k_16_16_16_16 host render targets take the divide by 32.
  */
-REX_GPU_XENOS_API bool IsRT0DualSourceBlendNeeded(const xenos::RegisterFile& regs,
-                                                  u32 pixel_shader_writes_color_targets,
-                                                  bool rg16_remapped, bool rgba16_remapped);
+bool IsRT0DualSourceBlendRequired(const xenos::RegisterFile& regs,
+                                  u32 pixel_shader_writes_color_targets, bool rg16_remapped,
+                                  bool rgba16_remapped);
 
 /** What the pixel shader outputs for RT0 with dual-source blending. */
 // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
 enum class RT0DualSource : u32 {
   /** No second output. */
   kNone,
-  /** The source times 32 at the second output, from IsRT0DualSourceBlendNeeded. */
+  /** The source times 32 at the second output, from IsRT0DualSourceBlendRequired. */
   kTimes32,
   /**
    * From GetAlpha2BitOutputs. The alpha is GetAlphaSquare2Bit, a source with its SRC_ALPHA factor,
@@ -577,9 +591,9 @@ struct Alpha2BitOutputs {
  * @param pixel_shader_writes_color_targets Bit mask of color targets written by the pixel shader.
  * @param dual_source_supported Whether the host has dual-source blending.
  */
-REX_GPU_XENOS_API Alpha2BitOutputs GetAlpha2BitOutputs(const xenos::RegisterFile& regs,
-                                                       u32 pixel_shader_writes_color_targets,
-                                                       bool dual_source_supported);
+Alpha2BitOutputs GetAlpha2BitOutputs(const xenos::RegisterFile& regs,
+                                     u32 pixel_shader_writes_color_targets,
+                                     bool dual_source_supported);
 
 /** The source alpha with the 2 bits the console has for it. */
 constexpr f32 GetAlpha2Bit(bool is_cut, f32 source_alpha) {
@@ -662,9 +676,8 @@ constexpr bool IsRT0DualSourceBlendBindable(u32 bound_color_rts) {
  * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
  * @param bound_depth_and_color_render_target_bits Bound render targets, depth in bit 0.
  */
-REX_GPU_XENOS_API bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile& regs,
-                                                      u32 normalized_color_mask,
-                                                      u32 bound_depth_and_color_render_target_bits);
+bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile& regs, u32 normalized_color_mask,
+                                    u32 bound_depth_and_color_render_target_bits);
 
 /**
  * Writes the host constant blend color: RB_BLEND_RED..ALPHA, or the alpha in all four channels
@@ -673,10 +686,53 @@ REX_GPU_XENOS_API bool IsBlendConstantAlphaReplicated(const xenos::RegisterFile&
  *
  * @param constant_alpha_color_factors Whether the host has constant alpha color factors.
  */
-REX_GPU_XENOS_API void GetHostBlendConstant(const xenos::RegisterFile& regs,
-                                            u32 normalized_color_mask,
-                                            u32 bound_depth_and_color_render_target_bits,
-                                            bool constant_alpha_color_factors, f32 constant_out[4]);
+void GetHostBlendConstant(const xenos::RegisterFile& regs, u32 normalized_color_mask,
+                          u32 bound_depth_and_color_render_target_bits,
+                          bool constant_alpha_color_factors, f32 constant_out[4]);
+
+/**
+ * Returns the control points of a host patch, read from the guest indices: the vertices of a
+ * primitive, the index of a patch, or the edge factors of an adaptive patch.
+ *
+ * @return 0 when the domain is not drawn with the mode.
+ */
+constexpr u32 GetTessellationInputControlPointCount(
+    Shader::HostVertexShaderType host_vertex_shader_type,
+    xenos::TessellationMode tessellation_mode) {
+  switch (tessellation_mode) {
+    case xenos::TessellationMode::kDiscrete:
+    case xenos::TessellationMode::kContinuous:
+      switch (host_vertex_shader_type) {
+        case Shader::HostVertexShaderType::kLineDomainCPIndexed:
+          return 2;
+        case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+          return 1;
+        case Shader::HostVertexShaderType::kTriangleDomainCPIndexed:
+          return 3;
+        case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
+          return 1;
+        case Shader::HostVertexShaderType::kQuadDomainCPIndexed:
+          return 4;
+        case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
+          return 1;
+        default:
+          return 0;
+      }
+    case xenos::TessellationMode::kAdaptive:
+      switch (host_vertex_shader_type) {
+        case Shader::HostVertexShaderType::kLineDomainPatchIndexed:
+          return 1;
+        case Shader::HostVertexShaderType::kTriangleDomainPatchIndexed:
+          return 3;
+        case Shader::HostVertexShaderType::kQuadDomainPatchIndexed:
+          return 4;
+        default:
+          return 0;
+      }
+    default:
+      return 0;
+  }
+}
 
 /** Host tessellation factor range (segments per edge) for the guest levels. */
 struct HostTessellationFactorRange {
@@ -685,8 +741,7 @@ struct HostTessellationFactorRange {
 };
 
 /** Returns the host factor range from VGT_HOS_MIN/MAX_TESS_LEVEL, offset by 1.0. */
-REX_GPU_XENOS_API HostTessellationFactorRange
-GetHostTessellationFactorRange(const xenos::RegisterFile& regs);
+HostTessellationFactorRange GetHostTessellationFactorRange(const xenos::RegisterFile& regs);
 
 /** The RB_BLENDCONTROL bits of the blend factors and operations. */
 constexpr u32 kBlendControlFactorsOpsMask = 0x1FFF1FFF;
@@ -758,7 +813,7 @@ struct InterlockPixelShaderSpecialization {
  * @param normalized_depth_control The draw's depth control from GetNormalizedDepthControl.
  * @param normalized_color_mask The draw's color mask from GetNormalizedColorMask.
  */
-REX_GPU_XENOS_API InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
+InterlockPixelShaderSpecialization GetInterlockPixelShaderSpecialization(
     const xenos::RegisterFile& regs, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
     u32 normalized_color_mask);
 
@@ -777,7 +832,7 @@ inline u32 GetD3D10SampleIndexForGuest2xMSAA(u32 guest_sample_index,
   return guest_sample_index ? 3 : 0;
 }
 
-struct REX_GPU_XENOS_API MemExportRange {
+struct MemExportRange {
   u32 base_address_dwords;
   u32 size_bytes;
 
@@ -798,7 +853,7 @@ constexpr u32 GetHostFloatConstantBase(xenos::ShaderType type) {
  * bits of X, Z and W (Y holds the run time index), and write nothing for a zero index count or a
  * format that is not resolvable.
  */
-REX_GPU_XENOS_API bool IsMemExportStreamWritten(const xenos::MemExportStream& stream);
+bool IsMemExportStreamWritten(const xenos::MemExportStream& stream);
 
 /**
  * Gathers the memory ranges involved in memexports of the shader using the float constants from
@@ -811,8 +866,8 @@ REX_GPU_XENOS_API bool IsMemExportStreamWritten(const xenos::MemExportStream& st
  * @param ranges_out Receives the ranges, extended in place when the base address repeats, with the
  *                   bases masked to physical memory.
  */
-REX_GPU_XENOS_API void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
-                                          std::vector<MemExportRange>& ranges_out);
+void AddMemExportRanges(const xenos::RegisterFile& regs, const Shader& shader,
+                        std::vector<MemExportRange>& ranges_out);
 
 /**
  * Whether AddMemExportRanges sees every stream the host shader may write through. The host checks
@@ -822,8 +877,7 @@ REX_GPU_XENOS_API void AddMemExportRanges(const xenos::RegisterFile& regs, const
  *
  * @param shader Shader with analyzed ucode.
  */
-REX_GPU_XENOS_API bool AreMemExportRangesComplete(const xenos::RegisterFile& regs,
-                                                  const Shader& shader);
+bool AreMemExportRangesComplete(const xenos::RegisterFile& regs, const Shader& shader);
 
 /** Where the memory exports of a draw may write. */
 enum class MemExportDestinations : u8 {
@@ -911,10 +965,10 @@ constexpr bool DoWrappedByteRangesOverlap(u32 a_base, u32 a_size, u32 b_base, u3
  * @param ranges The ranges from AddMemExportRanges of the memexporting shaders.
  * @param buffer_size Shared memory size, which the export and index addresses wrap at.
  */
-inline bool IsMemExportIndexSnapshotNeeded(u32 index_base_bytes, u32 index_size_bytes,
-                                           bool whole_memory,
-                                           std::span<const MemExportRange> ranges,
-                                           u32 buffer_size) {
+inline bool IsMemExportIndexSnapshotRequired(u32 index_base_bytes, u32 index_size_bytes,
+                                             bool whole_memory,
+                                             std::span<const MemExportRange> ranges,
+                                             u32 buffer_size) {
   if (!index_size_bytes) {
     return false;
   }
@@ -937,8 +991,8 @@ inline bool IsMemExportIndexSnapshotNeeded(u32 index_base_bytes, u32 index_size_
  * @param is_depth True when the source is a depth surface.
  * @return Sample selection valid for the shader.
  */
-REX_GPU_XENOS_API xenos::CopySampleSelect SanitizeCopySampleSelect(
-    xenos::CopySampleSelect copy_sample_select, xenos::MSAASamples msaa_samples, bool is_depth);
+xenos::CopySampleSelect SanitizeCopySampleSelect(xenos::CopySampleSelect copy_sample_select,
+                                                 xenos::MSAASamples msaa_samples, bool is_depth);
 
 /** Packed, small enough to be passed to the shaders in root and push constants. */
 union ResolveEDRAMLayout {
@@ -992,10 +1046,9 @@ union ResolveCoordinates {
  * @param row_length_used_out Receives the width of the area in tiles.
  * @param rows_out Receives the height of the area in tiles.
  */
-REX_GPU_XENOS_API void GetResolveEDRAMTileSpan(ResolveEDRAMLayout edram_info,
-                                               ResolveCoordinates coordinate_info, u32 height_div_8,
-                                               u32& base_out, u32& row_length_used_out,
-                                               u32& rows_out);
+void GetResolveEDRAMTileSpan(ResolveEDRAMLayout edram_info, ResolveCoordinates coordinate_info,
+                             u32 height_div_8, u32& base_out, u32& row_length_used_out,
+                             u32& rows_out);
 
 union ResolveCopyDestCoordinates {
   u32 packed;
@@ -1034,7 +1087,7 @@ enum class ResolveCopyShaderIndex : u8 {
   kUnknown = kCount,
 };
 
-struct REX_GPU_XENOS_API ResolveCopyShaderTraits {
+struct ResolveCopyShaderTraits {
   const char* debug_name;
   /**
    * True when the EDRAM source is bound as a raw buffer (ByteAddressBuffer in Direct3D). Hosts
@@ -1053,10 +1106,10 @@ struct REX_GPU_XENOS_API ResolveCopyShaderTraits {
   u32 group_size_x_log2, group_size_y_log2;
 };
 
-REX_GPU_XENOS_API extern const ResolveCopyShaderTraits
+extern const ResolveCopyShaderTraits
     kResolveCopyShaderInfo[static_cast<size_t>(ResolveCopyShaderIndex::kCount)];
 
-struct REX_GPU_XENOS_API ResolveCopyShaderConstants {
+struct ResolveCopyShaderConstants {
   /** Passed alone when the destination base is not needed, to use fewer constants. */
   struct DestRelative {
     ResolveEDRAMLayout edram_info;
@@ -1068,7 +1121,7 @@ struct REX_GPU_XENOS_API ResolveCopyShaderConstants {
   u32 dest_base;
 };
 
-struct REX_GPU_XENOS_API ResolveClearShaderConstants {
+struct ResolveClearShaderConstants {
   /** Differs between color and depth, the rest can stay in the root bindings. */
   struct RenderTargetSpecific {
     u32 clear_value[2];
@@ -1078,7 +1131,7 @@ struct REX_GPU_XENOS_API ResolveClearShaderConstants {
   ResolveCoordinates coordinate_info;
 };
 
-struct REX_GPU_XENOS_API ResolveRequest {
+struct ResolveRequest {
   xenos::reg::RB_COPY_CONTROL rb_copy_control;
 
   /** Set up when copying or clearing depth, along with depth_original_base. */
@@ -1214,6 +1267,42 @@ struct REX_GPU_XENOS_API ResolveRequest {
   }
 };
 
+/** How a host color target takes the 16 and 32 bit components of a guest clear value. */
+enum class ClearComponentType : u8 { kUint, kFloat, kSnorm };
+
+struct ResolveColorClearValue {
+  /** float32 bits, or the integers when is_uint. */
+  std::array<u32, 4> bits;
+  bool is_uint;
+};
+
+/**
+ * Returns the clear value of a color resolve in the components of a host color target.
+ *
+ * @param format Format of the guest render target.
+ * @param clear_value Packed value from ResolveRequest::GetColorClearValue.
+ * @param type Ignored for 8, 10 and 7e3 formats. A 32 bit format with another type than kUint
+ *     keeps the guest bits.
+ * @return The components, zero for the ones the format lacks.
+ */
+ResolveColorClearValue GetResolveColorClearValue(xenos::ColorRenderTargetFormat format,
+                                                 u64 clear_value, ClearComponentType type);
+
+struct ResolveDepthClearValue {
+  /** Host depth, with 20e4 remapped from [0, 2) to [0, 1). */
+  f32 depth;
+  u32 stencil;
+};
+
+/**
+ * Returns the clear value of a depth resolve.
+ *
+ * @param format Format of the guest depth buffer.
+ * @param clear_value Guest depth clear value, with the stencil in its low 8 bits.
+ */
+ResolveDepthClearValue GetResolveDepthClearValue(xenos::DepthRenderTargetFormat format,
+                                                 u64 clear_value);
+
 /**
  * Returns the resolve info from the registers. An invalid resolve leaves info_out empty. It returns
  * false when an error made the info invalid.
@@ -1222,12 +1311,10 @@ struct REX_GPU_XENOS_API ResolveRequest {
  * @param fixed_rgba16_truncated_to_minus_1_to_1 True when 16_16_16_16 is emulated as snorm.
  * @param info_out Receives the resolve info.
  */
-REX_GPU_XENOS_API bool GetResolveInfo(const XenosSettings& settings,
-                                      const xenos::RegisterFile& regs, IPhysicalMemory& memory,
-                                      u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
-                                      bool fixed_rg16_truncated_to_minus_1_to_1,
-                                      bool fixed_rgba16_truncated_to_minus_1_to_1,
-                                      ResolveRequest& info_out);
+bool GetResolveInfo(const XenosSettings& settings, const xenos::RegisterFile& regs,
+                    IPhysicalMemory& memory, u32 draw_resolution_scale_x,
+                    u32 draw_resolution_scale_y, bool fixed_rg16_truncated_to_minus_1_to_1,
+                    bool fixed_rgba16_truncated_to_minus_1_to_1, ResolveRequest& info_out);
 
 /**
  * Copies the float constants of a shader in the bitmap to its constant buffer, tightly packed, with
@@ -1235,8 +1322,48 @@ REX_GPU_XENOS_API bool GetResolveInfo(const XenosSettings& settings,
  *
  * @param destination Space for Shader::ConstantRegisterMap::float_count constants.
  */
-REX_GPU_XENOS_API void CopyFloatConstants(const xenos::RegisterFile& regs,
-                                          xenos::ShaderType shader_type,
-                                          const u64 (&float_bitmap)[4], void* destination);
+void CopyFloatConstants(const xenos::RegisterFile& regs, xenos::ShaderType shader_type,
+                        const u64 (&float_bitmap)[4], void* destination);
+
+/** What UpdateSystemConstants reads besides the registers and the textures of a draw. */
+struct SystemConstantInputs {
+  const HostViewport& viewport;
+  xenos::reg::RB_DEPTHCONTROL normalized_depth_control;
+  u32 normalized_color_mask;
+  u32 used_texture_mask;
+  u32 stacked_fetch_texture_mask;
+  u32 line_loop_closing_index;
+  bool primitive_polygonal;
+  bool pixel_shader_interlock;
+  bool gamma_render_target_as_unorm16;
+  bool fixed_rg16_truncated;
+  bool fixed_rgba16_truncated;
+  /** True when the shader swizzles the sampled value, so layer borders use host channels. */
+  bool swizzle_layer_borders_to_host;
+  /** True when the constants in use by the host include the layer border colors. */
+  bool layer_borders_uploaded;
+};
+
+struct SystemConstantResult {
+  /** The flags both translators have, in the bits of the translator of the constants. */
+  u32 flags;
+  /** True when a written constant changed or the layer border colors have to be uploaded. */
+  bool dirty;
+  /** False when depth and stencil are off or alias a written color render target. */
+  bool depth_stencil_enabled;
+  bool layer_borders_used;
+};
+
+/**
+ * Writes the system constants both translators have. The flags, and the constants only one
+ * translator has or derives its own way, are left to the caller.
+ *
+ * Instantiated for the SystemConstants of DXBCShaderTranslator and SPIRVShaderTranslator.
+ */
+template <typename SystemConstants>
+SystemConstantResult UpdateSystemConstants(const xenos::RegisterFile& regs,
+                                           const SystemConstantInputs& inputs,
+                                           const TextureCache& textures,
+                                           SystemConstants& constants);
 
 }  // namespace rex::gpu::draw_state

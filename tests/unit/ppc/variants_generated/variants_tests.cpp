@@ -75,10 +75,10 @@ void RunOnVariant(std::string_view variant, Body&& body) {
   rex::kernel::TitleRuntime runtime;
   RecompiledModule& module = ModuleOf(variant);
   REQUIRE(runtime.GetTitlePaths().entry.Set(""));
-  REQUIRE(runtime.SetImageSelector(
-      [&module](const rex::kernel::ImageQuery&) -> rex::Result<rex::kernel::IRecompiledImage*> {
-        return static_cast<rex::kernel::IRecompiledImage*>(&module);
-      }));
+  REQUIRE(runtime.SetRecompiledImageSelector([&module](const rex::kernel::RecompiledImageQuery&)
+                                                 -> rex::Result<rex::kernel::IRecompiledImage*> {
+    return static_cast<rex::kernel::IRecompiledImage*>(&module);
+  }));
   REQUIRE(runtime.Load());
   {
     rex::kernel::ThreadState host_state(0, 0, 0, &rex::kernel::GetAddressSpace(runtime), &runtime);
@@ -97,8 +97,8 @@ void RunOnVariant(std::string_view variant, Body&& body) {
 REX_TEST_CASE("A hook in a project with two variants replaces the function in each tree", "[ppc]") {
   const auto modules = GetRecompiledModules();
   REQUIRE(modules.size() == 2);
-  CHECK(modules[0]->GetName() == "demo-global");
-  CHECK(modules[1]->GetName() == "demo-asia");
+  CHECK(modules[0]->GetName() == rex::ModuleName("demo-global"));
+  CHECK(modules[1]->GetName() == rex::ModuleName("demo-asia"));
 
   PPCContext ctx{};
   ctx.r3.u64 = 0;
@@ -196,17 +196,18 @@ void RunTitle(std::string_view variant, Body&& body) {
   REQUIRE(runtime.GetTitlePaths().game_root.Set(game));
   REQUIRE(runtime.GetTitlePaths().entry.Set("default.xex"));
   RecompiledModule* selected = nullptr;
-  REQUIRE(runtime.SetImageSelector([&selected](const rex::kernel::ImageQuery& query)
-                                       -> rex::Result<rex::kernel::IRecompiledImage*> {
-    for (RecompiledModule* module : GetRecompiledModules()) {
-      if (module->GetImage().section_digest == query.section_digest) {
-        selected = module;
-        return static_cast<rex::kernel::IRecompiledImage*>(module);
-      }
-    }
-    return rex::Err<rex::kernel::IRecompiledImage*>(rex::ErrorCategory::kRuntime,
-                                                    "no variant has the digest");
-  }));
+  REQUIRE(
+      runtime.SetRecompiledImageSelector([&selected](const rex::kernel::RecompiledImageQuery& query)
+                                             -> rex::Result<rex::kernel::IRecompiledImage*> {
+        for (RecompiledModule* module : GetRecompiledModules()) {
+          if (module->GetImage().section_digest == query.section_digest) {
+            selected = module;
+            return static_cast<rex::kernel::IRecompiledImage*>(module);
+          }
+        }
+        return rex::Err<rex::kernel::IRecompiledImage*>(rex::ErrorCategory::kRuntime,
+                                                        "no variant has the digest");
+      }));
   const auto loaded = runtime.Load();
   INFO((loaded ? std::string() : loaded.error().message));
   REQUIRE(loaded);

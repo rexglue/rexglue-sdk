@@ -22,7 +22,7 @@ int SocketIOCTL(SocketHandle handle, u32 cmd, u8* arg) {
                      reinterpret_cast<u_long*>(arg));
 }
 
-int SocketPrepare(SocketHandle handle, WaitHandle* event) {
+int SetSocketWaitEvent(SocketHandle handle, WaitHandle* event) {
   return WSAEventSelect(static_cast<SOCKET>(handle),
                         static_cast<WSAEVENT>(event->GetNativeHandle()),
                         FD_READ | FD_WRITE | FD_OOB | FD_ACCEPT | FD_CONNECT | FD_CLOSE);

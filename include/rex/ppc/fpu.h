@@ -1,6 +1,6 @@
 /**
  * @file        ppc/fpu.h
- * @brief       Vector estimates, dot product and fused multiply add
+ * @brief       Estimates, single precision conversion, dot product and fused multiply add
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -345,6 +345,49 @@ inline constexpr u64 kQNaN64 = 0x7FF8000000000000ull;
   return std::bit_cast<f64>(static_cast<u64>(exponent) << 52 | (base & kMantissa64));
 }
 
+/**
+ * Converts the bits of a single to the bits of the double that lfs loads.
+ *
+ * A NaN keeps its payload and stays signaling or quiet. A denormal is normalized.
+ */
+[[nodiscard]] inline u64 SingleToDouble(u32 value) noexcept {
+  const u64 sign = static_cast<u64>(value & kSign32) << 32;
+  const u32 exponent = (value >> 23) & 0xFFu;
+  u32 fraction = value & 0x007FFFFFu;
+  if (exponent == 0xFF) {
+    return sign | kInfinity64 | static_cast<u64>(fraction) << 29;
+  }
+  if (exponent != 0) {
+    return sign | static_cast<u64>(exponent + 896) << 52 | static_cast<u64>(fraction) << 29;
+  }
+  if (fraction == 0) {
+    return sign;
+  }
+  const i32 shift = std::countl_zero(fraction) - 8;
+  fraction = (fraction << shift) & 0x007FFFFFu;
+  return sign | static_cast<u64>(897 - shift) << 52 | static_cast<u64>(fraction) << 29;
+}
+
+/**
+ * Converts the bits of a double to the bits of the single that stfs stores.
+ *
+ * Nothing is rounded and a NaN stays signaling or quiet. A biased exponent above 896 or a zero
+ * keeps bits 63, 62 and 58 to 29, an exponent from 874 to 896 gives a cut denormal, and a lower one
+ * gives a signed zero.
+ */
+[[nodiscard]] inline u32 DoubleToSingle(u64 value) noexcept {
+  const u32 high = static_cast<u32>(value >> 32);
+  const u32 exponent = (high >> 20) & 0x7FFu;
+  if (exponent > 896 || (value & ~kSign64) == 0) {
+    return (high & 0xC0000000u) | (static_cast<u32>(value >> 29) & 0x3FFFFFFFu);
+  }
+  if (exponent < 874) {
+    return high & kSign32;
+  }
+  const u64 significand = (value & kMantissa64) | (u64{1} << 52);
+  return (high & kSign32) | static_cast<u32>(significand >> (29 + 897 - exponent));
+}
+
 namespace simd {
 
 namespace detail {
@@ -675,14 +718,14 @@ inline u32 ScaleDenormal(u32 bits) {
  * @param fast The result of the fast estimate.
  * @return The results with the special lanes replaced.
  */
-template <u32 (*Rule)(u32), bool (*Needs)(u32)>
+template <u32 (*Rule)(u32), bool (*Requires)(u32)>
 inline simde__m128 ReplaceLanes(simde__m128 v, simde__m128 fast) {
   alignas(16) std::array<u32, 4> in;
   alignas(16) std::array<u32, 4> out;
   simde_mm_store_si128(reinterpret_cast<simde__m128i*>(in.data()), simde_mm_castps_si128(v));
   simde_mm_store_si128(reinterpret_cast<simde__m128i*>(out.data()), simde_mm_castps_si128(fast));
   for (u32 lane = 0; lane < 4; ++lane) {
-    if (Needs(in[lane])) {
+    if (Requires(in[lane])) {
       out[lane] = Rule(in[lane]);
     }
   }
@@ -690,7 +733,7 @@ inline simde__m128 ReplaceLanes(simde__m128 v, simde__m128 fast) {
       simde_mm_load_si128(reinterpret_cast<const simde__m128i*>(out.data())));
 }
 
-inline bool ReciprocalNeedsRule(u32 bits) {
+inline bool ReciprocalRequiresRule(u32 bits) {
   const u32 biased = (bits >> 23) & 0xFFu;
   return IsDenormal(bits) || biased == 253 || biased == 254;
 }
@@ -744,7 +787,7 @@ template <bool NonJava>
   if constexpr (NonJava) {
     return fast;
   } else {
-    return detail::ReplaceLanes<detail::ReciprocalRule, detail::ReciprocalNeedsRule>(v, fast);
+    return detail::ReplaceLanes<detail::ReciprocalRule, detail::ReciprocalRequiresRule>(v, fast);
   }
 }
 

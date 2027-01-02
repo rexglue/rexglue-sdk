@@ -31,6 +31,7 @@
 #include "ui/imgui_host.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 namespace rex {
 namespace ui {
@@ -175,7 +176,7 @@ ImGuiHost::~ImGuiHost() {
     dialog_counter_->store(0, std::memory_order_relaxed);
   }
   DestroyDialogs();
-  log::NoThrow(log::ui, [this] { SetTextInputActive(false); });
+  log::RunAndLogExceptions(log::ui, [this] { SetTextInputActive(false); });
   if (context_) {
     ImGui::DestroyContext(context_);
     if (caller_context == context_) {
@@ -234,7 +235,7 @@ void ImGuiHost::DestroyDialogs() {
   std::vector<std::unique_ptr<IDialog>> doomed = std::move(owned_);
   owned_.clear();
   dialogs_.clear();
-  log::NoThrow(log::ui, [this] { DetachIfLastDialogRemoved(); });
+  log::RunAndLogExceptions(log::ui, [this] { DetachIfLastDialogRemoved(); });
   PublishDialogCount();
   retired_.clear();
   doomed.clear();
@@ -249,6 +250,16 @@ void ImGuiHost::DestroyOwnedDialogs() {
   }
   retired_.clear();
   doomed.clear();
+}
+
+void ImGuiHost::RetireDialog(std::unique_ptr<IDialog> dialog) {
+  if (!dialog) {
+    return;
+  }
+  RemoveDialog(*dialog);
+  if (IsDrawingDialogs()) {
+    retired_.push_back(std::move(dialog));
+  }
 }
 
 void ImGuiHost::SetDialogCounter(std::atomic<u32>* counter) {
@@ -290,7 +301,7 @@ void ImGuiHost::RemoveDialog(IDialog& dialog, u64 id) {
 
 bool ImGuiHost::HasExclusiveDialog() const {
   return std::ranges::any_of(
-      dialogs_, [](const DialogEntry& entry) { return entry.dialog->WantsExclusiveInput(); });
+      dialogs_, [](const DialogEntry& entry) { return entry.dialog->BlocksTitleInput(); });
 }
 
 void ImGuiHost::NotifyDialogsChanged() {
@@ -364,9 +375,25 @@ void ImGuiHost::SetDisplay(u32 physical_width, u32 physical_height, f32 content_
   content_scale_ = content_scale > 0.0f ? content_scale : 1.0f;
 }
 
-bool ImGuiHost::NeedsContinuousPaint() const {
+void ImGuiHost::ResetTextures() {
+  const auto reset = [](ImTextureData& texture) {
+    texture.SetTexID(ImTextureID_Invalid);
+    texture.BackendUserData = nullptr;
+    texture.SetStatus(ImTextureStatus_Destroyed);
+  };
+  for (ImFontAtlas* atlas : context_->FontAtlases) {
+    for (ImTextureData* texture : atlas->TexList) {
+      reset(*texture);
+    }
+  }
+  for (ImTextureData* texture : context_->UserTextures) {
+    reset(*texture);
+  }
+}
+
+bool ImGuiHost::RequiresContinuousPaint() const {
   return changed_ || std::ranges::any_of(dialogs_, [](const DialogEntry& entry) {
-           return entry.dialog->NeedsContinuousPaint();
+           return entry.dialog->RequiresContinuousPaint();
          });
 }
 

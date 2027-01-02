@@ -20,15 +20,19 @@ REX_DECLARE_INTERFACE(IUIThread, 1)
 /** Returns whether the caller is on the UI thread. Any thread. */
   virtual bool IsUIThread() const = 0;
 
-  /** Queues a function to run on the UI thread between frames. Any thread. */
+  /**
+   * Queues a function to run on the UI thread between frames. While no UI system runs, a call on
+   * the UI thread runs the function before it returns, and a call on another thread discards it.
+   * Any thread.
+   */
   virtual void PostTask(MoveOnlyFunction<void()> fn) = 0;
 
   /**
-   * Runs a function on the UI thread and waits for it. Runs it at once when called on the UI
+   * Runs a function on the UI thread and waits for it. Runs it immediately when called on the UI
    * thread. Any thread.
    *
-   * @return False when the function did not run, because the UI system stopped or the calling
-   * thread runs a setting change function.
+   * @return False when the function did not run, because the calling thread runs a setting change
+   * function, or because no UI system runs and the caller is on another thread.
    */
   [[nodiscard]] virtual bool RunSynchronous(MoveOnlyFunction<void()> fn) = 0;
 };

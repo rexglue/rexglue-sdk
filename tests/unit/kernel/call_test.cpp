@@ -106,7 +106,7 @@ void HookNext(u32 depth) {
 }
 
 u32 AllocPCR(rex::kernel::GuestAddressSpace& memory, u32 stack) {
-  const u32 pcr = memory.SystemHeapAlloc(0x100);
+  const u32 pcr = memory.Alloc(0x100);
   *memory.TranslateVirtual<be_u32*>(pcr + 0x70) = stack + kStackSize;
   *memory.TranslateVirtual<be_u32*>(pcr + 0x74) = stack;
   g_pcr = pcr;
@@ -116,7 +116,7 @@ u32 AllocPCR(rex::kernel::GuestAddressSpace& memory, u32 stack) {
 struct GuestThread {
   rex::kernel::ScopedPPCHookRegistration hooks;
   rex::kernel::GuestAddressSpace& memory = rex::test::GetTestMemory();
-  u32 stack = memory.SystemHeapAlloc(kStackSize);
+  u32 stack = memory.Alloc(kStackSize);
   u32 pcr = AllocPCR(memory, stack);
   ThreadState state{1, stack + kStackSize, pcr, &memory, nullptr};
   ThreadState* previous = ThreadState::Get();
@@ -129,8 +129,8 @@ struct GuestThread {
   }
   ~GuestThread() {
     ThreadState::Bind(previous);
-    memory.SystemHeapFree(pcr);
-    memory.SystemHeapFree(stack);
+    memory.Free(pcr);
+    memory.Free(stack);
   }
 };
 
@@ -752,7 +752,7 @@ void GuestDPC(PPCContext& ctx, u8* base) {
   const u32 frame = ctx.r1.u32;
   rex::memory::store<be_u32>(base + frame, kSentinel);
   ctx.r31.u64 = 0x3131;
-  rex::test::Caller caller(ctx, base, rex::kernel::GetCurrent());
+  rex::test::Caller caller(ctx, base, rex::kernel::GetCurrentRuntime());
   caller.Kernel("KeInsertQueueDpc", {dpc, 0, 0});
   if (rex::memory::load<be_u32>(base + frame) != kSentinel || ctx.r1.u32 != frame ||
       ctx.r31.u64 != 0x3131) {

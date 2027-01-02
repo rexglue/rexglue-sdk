@@ -60,12 +60,26 @@ class XMADecoder {
   void ReleaseContext(u32 context_ptr);
 
   /**
+   * Stores a new context once the decoder is done with it.
+   *
+   * @return True when stored, false when the pointer is not a context.
+   */
+  bool InitializeContext(u32 context_ptr, const XMA_CONTEXT_DATA& data);
+
+  /**
    * Waits for a context to finish its current packet, or checks without waiting when poll is set.
    *
    * @param poll True to check without waiting.
    * @return True when the context is idle or the pointer is not a context.
    */
   bool BlockOnContext(u32 context_ptr, bool poll);
+
+  /**
+   * Disables a context without waiting for its current packet.
+   *
+   * @return True when the context is idle or the pointer is not a context.
+   */
+  bool DisableContextWithoutWait(u32 context_ptr);
 
   /**
    * Sets the bit of a context in an indexed register such as the Kick or Lock registers.

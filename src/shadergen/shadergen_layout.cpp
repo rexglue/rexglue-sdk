@@ -19,6 +19,7 @@
 #include <functional>
 #include <iterator>
 #include <optional>
+#include <span>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -44,10 +45,12 @@ using rex::xenos::Accuracy;
 using rex::xenos::CompareFetchRule;
 using rex::xenos::CompileArguments;
 using rex::xenos::ExactTextureRule;
+using rex::xenos::FetchConstantTextureRule;
 using rex::xenos::GetSharedConstantTypeName;
 using rex::xenos::InterpolatorSignature;
 using rex::xenos::LiteralComponent;
 using rex::xenos::LiteralRule;
+using rex::xenos::MetalCompileArguments;
 using rex::xenos::ShaderBindingLayout;
 using rex::xenos::ShaderUsage;
 using rex::xenos::SharedConstant;
@@ -83,8 +86,9 @@ const SubKeys& GetAccuracyKeys() {
        "The math of pixel shaders. \"fast\" computes with host float operations, \"exact\" "
        "computes as the console does."},
       {"textures",
-       "The texture reads. \"fast\" reads with a host sampler, except for the slots of the "
-       "exact_texture table. \"exact\" reads integer views of the stored bits."},
+       "The texture reads. \"fast\" reads with one host sample instruction, except for the "
+       "slots of the exact_texture and fetch_constant_texture tables and the slots that getWeights "
+       "reads. \"exact\" reads integer views of the stored bits."},
   };
   return kKeys;
 }
@@ -98,6 +102,48 @@ const SubKeys& GetConstantBlockKeys() {
   };
   return kKeys;
 }
+
+const SubKeys& GetMetalKeys() {
+  static const SubKeys kKeys = {
+      {"entry",
+       "The name of the vertex or fragment function of a shader. The vertex function writes no "
+       "point size, so a pipeline of any primitive topology class takes it."},
+      {"address_buffer",
+       "The buffer index of the three 64 bit addresses of the constant blocks, in the order "
+       "vertex, pixel, shared."},
+      {"texture_2d_heap",
+       "The buffer index of the heap of 2D float views. A heap is an argument buffer that holds "
+       "one array."},
+      {"texture_3d_heap", "The buffer index of the heap of 3D float views."},
+      {"texture_cube_heap", "The buffer index of the heap of cube float views."},
+      {"texture_2d_array_heap", "The buffer index of the heap of 2D array float views."},
+      {"sampler_heap", "The buffer index of the sampler heap."},
+      {"exact_texture_2d_heap",
+       "The buffer index of the heap of 2D integer views, which exact slots read."},
+      {"exact_texture_3d_heap", "The buffer index of the heap of 3D integer views."},
+      {"exact_texture_cube_heap",
+       "The buffer index of the heap of cube integer views, each a 2D array of six faces."},
+      {"exact_texture_2d_array_heap", "The buffer index of the heap of 2D array integer views."},
+      {"point_entry",
+       "The name of the second function of a vertex shader, which also writes the point size. A "
+       "pipeline that draws points takes it. Empty leaves the function out."},
+  };
+  return kKeys;
+}
+
+/** The buffer index members of the table `[metal]`, in the order of GetMetalKeys after entry. */
+constexpr std::array<u32 rex::xenos::MetalBindings::*, 10> kMetalBufferMembers = {
+    &rex::xenos::MetalBindings::address_buffer,
+    &rex::xenos::MetalBindings::texture_2d_heap,
+    &rex::xenos::MetalBindings::texture_3d_heap,
+    &rex::xenos::MetalBindings::texture_cube_heap,
+    &rex::xenos::MetalBindings::texture_2d_array_heap,
+    &rex::xenos::MetalBindings::sampler_heap,
+    &rex::xenos::MetalBindings::exact_texture_2d_heap,
+    &rex::xenos::MetalBindings::exact_texture_3d_heap,
+    &rex::xenos::MetalBindings::exact_texture_cube_heap,
+    &rex::xenos::MetalBindings::exact_texture_2d_array_heap,
+};
 
 const SubKeys& GetVertexInputKeys() {
   static const SubKeys kKeys = {
@@ -121,7 +167,7 @@ const SubKeys& GetVertexInputKeys() {
       {"wrapper",
        "An expression that turns the converted element, a float4, into the value the shader reads, "
        "or empty for a plain read.",
-       {"value", "index"}},
+       {"value", "input", "index"}},
   };
   return kKeys;
 }
@@ -187,7 +233,7 @@ const SubKeys& GetLiteralRuleKeys() {
   return kKeys;
 }
 
-const SubKeys& GetExactTextureKeys() {
+const SubKeys& GetTextureRuleKeys() {
   static const SubKeys kKeys = {
       {"shaders",
        "The shaders the rule applies to, as the hashes that shadergen info prints or names from "
@@ -217,6 +263,23 @@ const SubKeys& GetCompileKeys() {
   static const SubKeys kKeys = {
       {"dxil", "The arguments of the DXIL compile, as a [compile.dxil] table."},
       {"spirv", "The arguments of the SPIR-V compile, as a [compile.spirv] table."},
+      {"metal", "The arguments of the Metal compile, as a [compile.metal] table."},
+  };
+  return kKeys;
+}
+
+const SubKeys& GetMetalCompileKeys() {
+  static const SubKeys kKeys = {
+      {"arguments",
+       "Arguments of every shader, one string for each word, for example [\"-D\", \"NAME\"]. The "
+       "tool adds the standard, the minimum OS, -fmetal-math-mode=safe, -ffp-contract=off, "
+       "-fpreserve-invariance and the include directories first."},
+      {"vertex_arguments", "Arguments of vertex shaders only, after the arguments."},
+      {"pixel_arguments", "Arguments of pixel shaders only, after the arguments."},
+      {"standard", "The language standard, the value of -std. The emitted code requires metal3.0."},
+      {"minimum_os",
+       "The lowest OS version the libraries run on. Metal 3.0 requires macOS 13.0 or iOS 16.0."},
+      {"sdk", "The SDK xcrun selects: macosx, iphoneos or iphonesimulator."},
   };
   return kKeys;
 }
@@ -491,6 +554,45 @@ Result<void> ReadCompileArguments(const toml::table& compile, std::string_view k
   return {};
 }
 
+bool IsVersionNumber(std::string_view text) {
+  if (text.empty() || text.front() == '.' || text.back() == '.') {
+    return false;
+  }
+  return std::ranges::all_of(text, [](char c) { return (c >= '0' && c <= '9') || c == '.'; }) &&
+         text.find("..") == std::string_view::npos;
+}
+
+Result<void> ReadMetalCompileArguments(const toml::table& compile, MetalCompileArguments& out) {
+  const toml::node* node = compile.get("metal");
+  if (!node) {
+    return {};
+  }
+  const std::string context = "[compile.metal] ";
+  const toml::table* table = node->as_table();
+  if (!table) {
+    return Fail("'compile.metal' must be a table");
+  }
+  REX_TRY_VOID(CheckKeys(*table, context, GetMetalCompileKeys()));
+  REX_TRY_VOID(ReadStringArray(*table, "arguments", context, out.arguments));
+  REX_TRY_VOID(ReadStringArray(*table, "vertex_arguments", context, out.vertex_arguments));
+  REX_TRY_VOID(ReadStringArray(*table, "pixel_arguments", context, out.pixel_arguments));
+  REX_TRY_VOID(ReadString(*table, "standard", context, out.standard));
+  REX_TRY_VOID(ReadString(*table, "minimum_os", context, out.minimum_os));
+  REX_TRY_VOID(ReadString(*table, "sdk", context, out.sdk));
+  if (out.standard.empty() || out.standard.find_first_of(" \t=") != std::string::npos) {
+    return Fail(
+        std::format("{}'standard' must be a language standard such as \"metal3.0\"", context));
+  }
+  if (!IsVersionNumber(out.minimum_os)) {
+    return Fail(std::format("{}'minimum_os' must be a version number such as \"13.0\"", context));
+  }
+  if (out.sdk != "macosx" && out.sdk != "iphoneos" && out.sdk != "iphonesimulator") {
+    return Fail(
+        std::format("{}'sdk' must be \"macosx\", \"iphoneos\" or \"iphonesimulator\"", context));
+  }
+  return {};
+}
+
 Result<void> ReadCompile(const toml::table& root, ShaderBindingLayout& layout) {
   const toml::node* node = root.get("compile");
   if (!node) {
@@ -503,6 +605,75 @@ Result<void> ReadCompile(const toml::table& root, ShaderBindingLayout& layout) {
   REX_TRY_VOID(CheckKeys(*table, "[compile] ", GetCompileKeys()));
   REX_TRY_VOID(ReadCompileArguments(*table, "dxil", layout.dxil));
   REX_TRY_VOID(ReadCompileArguments(*table, "spirv", layout.spirv));
+  REX_TRY_VOID(ReadMetalCompileArguments(*table, layout.metal_compile));
+  return {};
+}
+
+/** The highest buffer index of a Metal function argument. */
+constexpr u32 kMetalBufferIndexLimit = 30;
+
+Result<void> ReadMetal(const toml::table& root, ShaderBindingLayout& layout) {
+  const toml::node* node = root.get("metal");
+  if (!node) {
+    return {};
+  }
+  const toml::table* table = node->as_table();
+  if (!table) {
+    return Fail("'metal' must be a table");
+  }
+  const std::string context = "[metal] ";
+  const SubKeys& keys = GetMetalKeys();
+  REX_TRY_VOID(CheckKeys(*table, context, keys));
+  rex::xenos::MetalBindings& metal = layout.metal;
+  REX_TRY_VOID(ReadString(*table, "entry", context, metal.entry));
+  REX_TRY_VOID(ReadString(*table, "point_entry", context, metal.point_entry));
+  const auto is_function_name = [](const std::string& name) {
+    return !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0])) && name != "main" &&
+           std::all_of(name.begin(), name.end(), [](char c) {
+             return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+           });
+  };
+  if (!is_function_name(metal.entry)) {
+    return Fail(std::format("{}'entry' must be an identifier other than main, not '{}'", context,
+                            metal.entry));
+  }
+  if (!metal.point_entry.empty() && !is_function_name(metal.point_entry)) {
+    return Fail(
+        std::format("{}'point_entry' must be empty or an identifier other than main, not "
+                    "'{}'",
+                    context, metal.point_entry));
+  }
+  if (metal.point_entry == metal.entry) {
+    return Fail(std::format("{}'entry' and 'point_entry' are both '{}'", context, metal.entry));
+  }
+  for (size_t i = 0; i < kMetalBufferMembers.size(); ++i) {
+    const std::string_view key = keys[i + 1].name;
+    REX_TRY_VOID(ReadU32(*table, key, context, metal.*kMetalBufferMembers[i]));
+    if (metal.*kMetalBufferMembers[i] > kMetalBufferIndexLimit) {
+      return Fail(std::format("{}'{}' must be at most {}, not {}", context, key,
+                              kMetalBufferIndexLimit, metal.*kMetalBufferMembers[i]));
+    }
+    for (size_t j = 0; j < i; ++j) {
+      if (metal.*kMetalBufferMembers[j] == metal.*kMetalBufferMembers[i]) {
+        return Fail(std::format("{}'{}' and '{}' are both buffer {}", context, keys[j + 1].name,
+                                key, metal.*kMetalBufferMembers[i]));
+      }
+    }
+  }
+  return {};
+}
+
+Result<void> ReadVertexFormats(const toml::table& root, ShaderBindingLayout& layout) {
+  std::vector<std::string> names;
+  REX_TRY_VOID(ReadStringArray(root, "vertex_formats", std::string(), names));
+  for (const std::string& name : names) {
+    rex::xenos::VertexFormat format{};
+    if (!rex::xenos::FindVertexFormat(name, format)) {
+      return Fail(std::format("'vertex_formats' takes the formats {}, not '{}'",
+                              rex::xenos::GetVertexFormatNames(), name));
+    }
+    layout.vertex_formats.push_back(format);
+  }
   return {};
 }
 
@@ -636,24 +807,80 @@ Result<void> CheckNewInput(const std::vector<VertexInputBinding>& earlier,
   return {};
 }
 
+/** True when the tables of the file add to the tables of the XD3D layout. */
+bool StartsFromXD3D(const toml::table& root) {
+  return root["base"].value<std::string>() == "xd3d";
+}
+
+/** Reads a vertex input that replaces the one of the XD3D layout at its location. */
+Result<void> ReplaceVertexInput(const toml::table& table, const std::string& context,
+                                std::vector<VertexInputBinding>& earlier,
+                                std::vector<VertexInputBinding>& inputs) {
+  for (const std::string_view key :
+       {"format", "signed", "integer", "swizzle", "endian", "wrapper"}) {
+    if (table.contains(key)) {
+      return Fail(
+          std::format("{}'{}' cannot be set with the base xd3d, whose decoder reads every "
+                      "format of the vertex declaration",
+                      context, key));
+    }
+  }
+  if (!table.contains("location")) {
+    return Fail(std::format("{}'location' is required with the base xd3d", context));
+  }
+  VertexInputBinding input;
+  REX_TRY_VOID(ReadVertexInput(table, context, input));
+  if (input.location >= inputs.size()) {
+    return Fail(std::format("{}the location {} is not one of 0 to {}", context, input.location,
+                            inputs.size() - 1));
+  }
+  REX_TRY_VOID(CheckNewInput(earlier, input, context, true));
+  inputs[input.location] =
+      rex::xenos::MakeXD3DVertexInput(input.usage, input.usage_index, input.location);
+  earlier.push_back(std::move(input));
+  return {};
+}
+
 Result<void> ReadVertexInputs(const toml::table& root, ShaderBindingLayout& layout) {
   const toml::array* array = nullptr;
   REX_TRY_VOID(GetTableArray(root, "vertex_input", array));
   if (!array) {
     return {};
   }
-  layout.vertex_inputs.clear();
-  layout.declares_vertex_inputs = true;
+  const bool is_xd3d = StartsFromXD3D(root);
+  std::vector<VertexInputBinding> replacements;
+  if (!is_xd3d) {
+    layout.vertex_inputs.clear();
+    layout.declares_vertex_inputs = true;
+  }
   for (size_t i = 0; i < array->size(); ++i) {
     const toml::table* table = array->get(i)->as_table();
     const std::string context = std::format("[[vertex_input]] number {}: ", i + 1);
     if (!table) {
       return Fail(std::format("{}it must be a table", context));
     }
+    if (is_xd3d) {
+      REX_TRY_VOID(ReplaceVertexInput(*table, context, replacements, layout.vertex_inputs));
+      continue;
+    }
     VertexInputBinding input;
     REX_TRY_VOID(ReadVertexInput(*table, context, input));
     REX_TRY_VOID(CheckNewInput(layout.vertex_inputs, input, context, true));
     layout.vertex_inputs.push_back(std::move(input));
+  }
+  for (const VertexInputBinding& input : replacements) {
+    for (const VertexInputBinding& other : layout.vertex_inputs) {
+      if (other.usage == input.usage && other.usage_index == input.usage_index &&
+          other.location != input.location) {
+        std::string_view semantic;
+        std::string_view stem;
+        rex::xenos::GetUsageNames(input.usage, semantic, stem);
+        return Fail(std::format(
+            "[[vertex_input]]: {}{} is at location {} and also at location {} of the base xd3d. "
+            "Give location {} another usage",
+            semantic, input.usage_index, input.location, other.location, other.location));
+      }
+    }
   }
   return {};
 }
@@ -664,7 +891,10 @@ Result<void> ReadSharedConstants(const toml::table& root, ShaderBindingLayout& l
   if (!array) {
     return {};
   }
-  layout.shared_constants.clear();
+  if (!StartsFromXD3D(root)) {
+    layout.shared_constants.clear();
+  }
+  const size_t filled_count = layout.shared_constants.size();
   for (size_t i = 0; i < array->size(); ++i) {
     const toml::table* table = array->get(i)->as_table();
     const std::string context = std::format("[[shared_constant]] number {}: ", i + 1);
@@ -680,6 +910,12 @@ Result<void> ReadSharedConstants(const toml::table& root, ShaderBindingLayout& l
     REX_TRY_VOID(ReadU32(*table, "count", context, constant.count));
     if (constant.name.empty()) {
       return Fail(std::format("{}'name' is required", context));
+    }
+    const auto filled = std::span(layout.shared_constants).first(filled_count);
+    if (std::ranges::find(filled, constant.name, &SharedConstant::name) != filled.end()) {
+      return Fail(
+          std::format("{}the renderer of the SDK fills the shared constant '{}'. Remove the entry",
+                      context, constant.name));
     }
     if (type_text.empty()) {
       return Fail(std::format("{}'type' is required", context));
@@ -947,28 +1183,40 @@ bool Overlaps(const std::vector<T>& a, const std::vector<T>& b) {
   return a.empty() || b.empty() || std::ranges::find_first_of(a, b) != a.end();
 }
 
-Result<void> ReadExactTextureRules(const toml::table& root, ShaderBindingLayout& layout) {
+/** Reads the tables of one array of rules that select texture reads for slots of shaders. */
+template <typename Rule>
+Result<void> ReadTextureRules(const toml::table& root, std::string_view key,
+                              ShaderBindingLayout& layout, std::vector<Rule>& rules) {
   const toml::array* array = nullptr;
-  REX_TRY_VOID(GetTableArray(root, "exact_texture", array));
+  REX_TRY_VOID(GetTableArray(root, key, array));
   if (!array) {
     return {};
   }
   for (size_t i = 0; i < array->size(); ++i) {
     const toml::table* table = array->get(i)->as_table();
-    const std::string context = std::format("[[exact_texture]] number {}: ", i + 1);
+    const std::string context = std::format("[[{}]] number {}: ", key, i + 1);
     if (!table) {
       return Fail(std::format("{}it must be a table", context));
     }
-    REX_TRY_VOID(CheckKeys(*table, context, GetExactTextureKeys()));
-    ExactTextureRule rule;
+    REX_TRY_VOID(CheckKeys(*table, context, GetTextureRuleKeys()));
+    Rule rule;
     if (table->contains("shaders")) {
       REX_TRY_VOID(ReadShaderHashes(*table, context, layout, rule.shaders));
     }
     REX_TRY_VOID(ReadSlots(*table, context, rule.slots));
     REX_TRY_VOID(ReadBool(*table, "allow_unused", context, rule.allow_unused));
-    layout.exact_texture_rules.push_back(std::move(rule));
+    rules.push_back(std::move(rule));
   }
   return {};
+}
+
+Result<void> ReadExactTextureRules(const toml::table& root, ShaderBindingLayout& layout) {
+  return ReadTextureRules(root, "exact_texture", layout, layout.exact_texture_rules);
+}
+
+Result<void> ReadFetchConstantTextureRules(const toml::table& root, ShaderBindingLayout& layout) {
+  return ReadTextureRules(root, "fetch_constant_texture", layout,
+                          layout.fetch_constant_texture_rules);
 }
 
 Result<void> ReadTextureClasses(const toml::table& root, ShaderBindingLayout& layout) {
@@ -1220,12 +1468,40 @@ void RenderCompileArguments(std::string& out, std::string_view name,
   out += '\n';
 }
 
+/** The layout a file starts from. The key is read before all others. */
+LayoutKey BaseKey() {
+  LayoutKey key;
+  key.name = "base";
+  key.comment =
+      "The layout this file starts from, reference or xd3d. The keys of the file replace the "
+      "values of that layout. With xd3d, the layout of an XD3D renderer, [[shared_constant]] "
+      "entries are added to its table, and a [[vertex_input]] entry replaces the one at its "
+      "location.";
+  key.read = [](const toml::table& root, ShaderBindingLayout& layout) -> Result<void> {
+    std::string base = "reference";
+    REX_TRY_VOID(ReadString(root, "base", std::string(), base));
+    if (base == "xd3d") {
+      layout = rex::xenos::MakeXD3DLayout();
+    } else if (base != "reference") {
+      return Err<void>(ErrorCategory::kConfig,
+                       std::format("shader layout: base '{}' is not reference or xd3d", base));
+    }
+    return {};
+  };
+  key.render = [comment = key.comment](const ShaderBindingLayout&, std::string& out) {
+    AddComment(out, comment);
+    out += "base = \"reference\"\n\n";
+  };
+  return key;
+}
+
 const std::vector<LayoutKey>& GetLayoutKeys() {
   static const std::vector<LayoutKey> kKeys = [] {
     std::vector<LayoutKey> list;
+    list.push_back(BaseKey());
     list.push_back(StringKey("header",
                              "The header of the emitted shaders. The default is the reference "
-                             "header, which the command serves as three files. A project header "
+                             "header, which the command serves as several files. A project header "
                              "includes the reference header or defines the names the emitted "
                              "files use.",
                              &ShaderBindingLayout::header));
@@ -1246,6 +1522,10 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
         "Adds the alpha test at the end of a pixel shader, as a call of rexAlphaTest with the "
         "alpha of the first color output.",
         &ShaderBindingLayout::alpha_test));
+    list.push_back(BoolKey("alpha_test_variants",
+                           "Builds each pixel shader with the alpha test a second time without "
+                           "it. The shader cache then holds both objects.",
+                           &ShaderBindingLayout::alpha_test_variants));
     list.push_back(BoolKey(
         "half_pixel_offset",
         "Adds the half pixel offset at the end of a vertex shader. The offset reads the shared "
@@ -1275,6 +1555,20 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
                           "The highest number of texture classes that one fetch constant of one "
                           "shader gets functions for, in the order of the file.",
                           &ShaderBindingLayout::texture_class_limit));
+
+    LayoutKey vertex_formats;
+    vertex_formats.name = "vertex_formats";
+    vertex_formats.comment =
+        "The vertex formats that rexDecodeVertexInput converts, with the names that the format of "
+        "a [[vertex_input]] entry takes. A shorter list makes the vertex shaders smaller. An "
+        "empty list converts every format.";
+    vertex_formats.read = ReadVertexFormats;
+    vertex_formats.render = [comment = vertex_formats.comment](const ShaderBindingLayout&,
+                                                               std::string& out) {
+      AddComment(out, comment);
+      out += "vertex_formats = []\n\n";
+    };
+    list.push_back(std::move(vertex_formats));
 
     list.push_back(StringKey("vertex_profile", "The DXC profile of a vertex shader.",
                              &ShaderBindingLayout::vertex_profile));
@@ -1321,9 +1615,11 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
     LayoutKey vertex_input;
     vertex_input.name = "vertex_input";
     vertex_input.comment =
-        "The vertex declaration all shaders share, from usage and usage index to host attribute. A "
-        "table here replaces the whole reference table, and a run over a folder fails when no "
-        "shader fetches one of its entries. The lines below are the reference table.";
+        "The vertex declaration all shaders share, from usage and usage index to host attribute. "
+        "With the base reference a table here replaces the whole reference table, and a run over a "
+        "folder fails when no shader fetches one of its entries. With the base xd3d an entry has "
+        "a usage, an index and a location, and replaces the entry at that location. The lines "
+        "below are the reference table.";
     vertex_input.is_table = true;
     vertex_input.read = ReadVertexInputs;
     vertex_input.render = [comment = vertex_input.comment](const ShaderBindingLayout& reference,
@@ -1371,8 +1667,9 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
     shared_constant.name = "shared_constant";
     shared_constant.comment =
         "The values of the shared block that follow the descriptor index tables. shadergen writes "
-        "an HLSL include and a C++ header from this table. A table here replaces the whole "
-        "reference table.";
+        "an HLSL include and a C++ header from this table. With the base reference a table here "
+        "replaces the whole reference table. With the base xd3d its entries are added to the table "
+        "of that layout.";
     shared_constant.is_table = true;
     shared_constant.read = ReadSharedConstants;
     shared_constant.render = [comment = shared_constant.comment](
@@ -1464,13 +1761,31 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
     exact_texture.render = [comment = exact_texture.comment](const ShaderBindingLayout&,
                                                              std::string& out) {
       AddComment(out, comment);
-      AddExample(out, GetExactTextureKeys(), "[[exact_texture]]",
+      AddExample(out, GetTextureRuleKeys(), "[[exact_texture]]",
                  {{"shaders", "[\"0x00112233AABBCCDD\"]"},
                   {"slots", "[0, 3]"},
                   {"allow_unused", "false"}});
       out += '\n';
     };
     list.push_back(std::move(exact_texture));
+
+    LayoutKey fetch_constant_texture;
+    fetch_constant_texture.name = "fetch_constant_texture";
+    fetch_constant_texture.comment =
+        "Selects slots whose fetch constant the shader applies after a host sample when textures "
+        "is \"fast\".";
+    fetch_constant_texture.is_table = true;
+    fetch_constant_texture.read = ReadFetchConstantTextureRules;
+    fetch_constant_texture.render = [comment = fetch_constant_texture.comment](
+                                        const ShaderBindingLayout&, std::string& out) {
+      AddComment(out, comment);
+      AddExample(out, GetTextureRuleKeys(), "[[fetch_constant_texture]]",
+                 {{"shaders", "[\"0x00112233AABBCCDD\"]"},
+                  {"slots", "[0, 3]"},
+                  {"allow_unused", "false"}});
+      out += '\n';
+    };
+    list.push_back(std::move(fetch_constant_texture));
 
     LayoutKey texture_class;
     texture_class.name = "texture_class";
@@ -1491,12 +1806,34 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
     };
     list.push_back(std::move(texture_class));
 
+    LayoutKey metal;
+    metal.name = "metal";
+    metal.comment =
+        "Where the Metal entry point of a shader finds its inputs. Apple's compiler reads the "
+        "emitted file as Metal Shading Language. The vertex inputs are the attributes at the "
+        "locations of the vertex_input table.";
+    metal.is_table = true;
+    metal.read = ReadMetal;
+    metal.render = [comment = metal.comment](const ShaderBindingLayout& reference,
+                                             std::string& out) {
+      AddComment(out, comment);
+      std::vector<std::string> values = {Quote(reference.metal.entry)};
+      for (const auto member : kMetalBufferMembers) {
+        values.push_back(std::to_string(reference.metal.*member));
+      }
+      values.push_back(Quote(reference.metal.point_entry));
+      AddEntry(out, "[metal]", GetMetalKeys(), values, true);
+      out += '\n';
+    };
+    list.push_back(std::move(metal));
+
     LayoutKey compile;
     compile.name = "compile";
     compile.comment =
-        "The arguments rexglue shadergen build gives DXC for each target. The tool fixes the entry "
-        "point main, the profile, an include directory argument for each include directory and, "
-        "for SPIR-V, -spirv.";
+        "The arguments rexglue shadergen build gives the compiler for each target. For DXC the "
+        "tool fixes the entry point main, the profile, an include directory argument for each "
+        "include directory and, for SPIR-V, -spirv. The Metal target runs Apple's Metal compiler, "
+        "which xcrun finds.";
     compile.is_table = true;
     compile.read = ReadCompile;
     compile.render = [comment = compile.comment](const ShaderBindingLayout& reference,
@@ -1505,6 +1842,13 @@ const std::vector<LayoutKey>& GetLayoutKeys() {
       out += "[compile]\n\n";
       RenderCompileArguments(out, "dxil", reference.dxil);
       RenderCompileArguments(out, "spirv", reference.spirv);
+      const MetalCompileArguments& metal = reference.metal_compile;
+      AddEntry(out, "[compile.metal]", GetMetalCompileKeys(),
+               {QuoteList(metal.arguments), QuoteList(metal.vertex_arguments),
+                QuoteList(metal.pixel_arguments), Quote(metal.standard), Quote(metal.minimum_os),
+                Quote(metal.sdk)},
+               true);
+      out += '\n';
     };
     list.push_back(std::move(compile));
     return list;
@@ -1527,7 +1871,7 @@ std::string MakeShaderBindingLayoutTemplate() {
   std::string out =
       "# Shader binding layout for rexglue shadergen hlsl --layout.\n"
       "# Every key is at its reference value, so this file gives the reference layout. Edit the\n"
-      "# values you need and delete the keys you do not change. A key that is not here is an "
+      "# values you require and delete the keys you do not change. A key that is not here is an "
       "error.\n"
       "# Lines that start with # and then a table name are examples for tables that are empty by\n"
       "# default. Remove the leading # of a whole example to turn it on.\n\n";
@@ -1541,13 +1885,22 @@ std::string MakeShaderBindingLayoutTemplate() {
   return out;
 }
 
-Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text) {
+Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text, bool has_xd3d_driver) {
   toml::table root;
   try {
     root = toml::parse(text);
   } catch (const toml::parse_error& error) {
     return Err<ShaderBindingLayout>(ErrorCategory::kConfig,
                                     std::format("shader layout: {}", error.what()));
+  }
+
+  if (has_xd3d_driver) {
+    if (root["base"].value<std::string>() == "reference") {
+      return Err<ShaderBindingLayout>(
+          ErrorCategory::kConfig,
+          "shader layout: base 'reference' does not fit the driver rexgpu-xd3d");
+    }
+    root.insert("base", "xd3d");
   }
 
   ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
@@ -1563,6 +1916,10 @@ Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text) {
       return Err<ShaderBindingLayout>(status.error());
     }
   }
+  if (layout.alpha_test_variants && !layout.alpha_test) {
+    return Err<ShaderBindingLayout>(ErrorCategory::kConfig,
+                                    "shader layout: alpha_test_variants requires alpha_test");
+  }
   if (auto status = rex::xenos::CheckSharedConstants(layout); !status) {
     return Err<ShaderBindingLayout>(status.error().category,
                                     std::format("shader layout: {}", status.error().message));
@@ -1570,7 +1927,8 @@ Result<ShaderBindingLayout> ParseShaderBindingLayout(std::string_view text) {
   return layout;
 }
 
-Result<ShaderBindingLayout> LoadShaderBindingLayout(const std::filesystem::path& path) {
+Result<ShaderBindingLayout> LoadShaderBindingLayout(const std::filesystem::path& path,
+                                                    bool has_xd3d_driver) {
   std::ifstream in(path, std::ios::binary);
   if (!in) {
     return Err<ShaderBindingLayout>(
@@ -1578,7 +1936,7 @@ Result<ShaderBindingLayout> LoadShaderBindingLayout(const std::filesystem::path&
         std::format("shader layout {} cannot be read", PathToGenericUTF8(path)));
   }
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  auto layout = ParseShaderBindingLayout(text);
+  auto layout = ParseShaderBindingLayout(text, has_xd3d_driver);
   if (!layout) {
     return Err<ShaderBindingLayout>(
         layout.error().category,

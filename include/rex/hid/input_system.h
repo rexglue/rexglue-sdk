@@ -28,23 +28,31 @@
 
 namespace rex::hid {
 
-class REX_HID_API InputSettings final : public SettingOwner {
+class InputSettings final : public SettingOwner {
  public:
-  InputSettings();
+  InputSettings() : SettingOwner("hid") {}
 
-  REX_SETTING(std::string, drivers, "sdl3", "Input drivers in priority order, comma separated",
-              kInitOnly);
-  REX_SETTING(bool, shared_pads, false, "Every pad feeds user 0", kInitOnly);
+  REX_SETTING(std::string, drivers, "",
+              "Input modules of the program to use, as whole module names separated by commas, "
+              "such as rexhid-sdl3. The program uses every listed module that starts. When two "
+              "modules find the same gamepad, the program uses the module listed first. When the "
+              "value is empty, it uses the input drivers of its module list. With none, the "
+              "program loads no input module",
+              kRequiresRestart);
+  REX_SETTING(bool, all_pads_as_user_0, false, "Every pad feeds user 0", kInitOnly);
   REX_SETTING(bool, vibration, true, "Allow vibration");
   REX_SETTING(bool, guide_button, false, "Pass the guide button to the title");
+  REX_SETTING(bool, keep_short_presses, true,
+              "Keep a button press that ends before the title reads the pad, and report it in the "
+              "next read");
   REX_SETTING(bool, background_input, false,
-              "Pads deliver input while the window does not have focus");
+              "Pads deliver input and vibrate while the window does not have focus");
   REX_SETTING(f64, left_stick_deadzone, 0.0, "Left stick deadzone", Range{0.0, 0.99});
   REX_SETTING(f64, right_stick_deadzone, 0.0, "Right stick deadzone", Range{0.0, 0.99});
-  REX_SETTING(bool, mnk_mode, false, "Keyboard and mouse act as a pad");
-  REX_SETTING(bool, mnk_mouse, false, "The mouse moves the right stick");
-  REX_SETTING(f64, mnk_sensitivity, 1.0, "Mouse to stick sensitivity", Range{0.01, 100.0});
-  REX_SETTING(bool, mnk_passthrough, false, "Keys reach the title as keystrokes");
+  REX_SETTING(bool, keyboard_as_pad, false, "Keyboard and mouse act as a pad");
+  REX_SETTING(bool, mouse_as_right_stick, false, "The mouse moves the right stick");
+  REX_SETTING(f64, mouse_sensitivity, 1.0, "Mouse to stick sensitivity", Range{0.01, 100.0});
+  REX_SETTING(bool, keystroke_passthrough, false, "Keys reach the title as keystrokes");
 };
 
 /**
@@ -52,19 +60,21 @@ class REX_HID_API InputSettings final : public SettingOwner {
  * counts once, from the driver listed first in hid.drivers. User 0 always has a pad, a neutral
  * one when nothing else is present. Without focus or input capture the keyboard and mouse source
  * reads neutral. Without focus the pads read neutral unless background_input is on.
- * AcquireUIBlock makes every user neutral. Any thread.
+ * BlockTitleInput makes every user neutral. Any thread.
  */
-REX_DECLARE_INTERFACE(IInputSystem, 9)
+REX_DECLARE_INTERFACE(IInputSystem, 10)
   static constexpr u32 kMaxUsers = 4;
 
   /** The user value for GetKeystroke that takes a keystroke from any user. */
   static constexpr u32 kAnyUser = 0xFF;
 
   struct PadReading {
-    u32 packet = 0; /**< Increases whenever the state changes. */
+    /** Increases whenever the state changes, and on a reading that reports a kept press. */
+    u32 packet = 0;
     /**
      * After deadzone and guide masking. Neutral during a UI block, for a pad without focus unless
      * background_input is on, and for the keyboard and mouse source without focus or capture.
+     * Opposite D-pad directions cancel each other.
      */
     PadState state;
   };
@@ -72,17 +82,32 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
   virtual InputSettings& GetSettings() = 0;
 
   /**
-   * Reads a user's pad.
+   * Reads a user's pad. With keep_short_presses on, a button pressed and released since the last
+   * ReadPadState call of the same thread reads pressed once, unless more than 100 ms passed between
+   * the two calls, a UI block was active, or the window focus, the pads of the user or
+   * keep_short_presses changed. A held D-pad direction wins over a kept press of its opposite.
+   * Presses are kept for the four threads that called ReadPadState most recently. With
+   * keep_short_presses off, the reading is that of PeekPadState.
    *
    * @param user Slot 0 to 3.
    * @return The reading, or kNotFound when no pad is assigned to the user.
    */
-  [[nodiscard]] virtual Result<PadReading> GetState(u32 user) = 0;
+  [[nodiscard]] virtual Result<PadReading> ReadPadState(u32 user) = 0;
+
+  /**
+   * Reads a user's pad as it is at the call. A button pressed and released since the last
+   * ReadPadState call does not read pressed, and the call leaves it for the next ReadPadState call.
+   *
+   * @param user Slot 0 to 3.
+   * @return The reading, or kNotFound when no pad is assigned to the user.
+   */
+  [[nodiscard]] virtual Result<PadReading> PeekPadState(u32 user) = 0;
 
   /**
    * Returns the pad buttons that went down since the last call, and clears them. A press and
-   * release between two reads is kept. Guide masking and shared_pads follow GetState. While a UI
-   * block is held the result is 0 and the presses made then are dropped. One consumer takes them.
+   * release between two reads is kept. Guide masking and all_pads_as_user_0 follow ReadPadState.
+   * While a UI block is held the result is 0 and the presses made then are dropped. One consumer
+   * takes them.
    *
    * @param user Slot 0 to 3.
    * @return The button bits of PadButton, or kNotFound when no pad is assigned to the user.
@@ -98,7 +123,8 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
   [[nodiscard]] virtual Result<PadCapabilities> GetCapabilities(u32 user) = 0;
 
   /**
-   * Sets a user's motors. Sends zero speeds while vibration is off.
+   * Sets a user's motors. Sends zero speeds while vibration is off. Without focus the motors stop
+   * until the window has focus again, unless background_input is on.
    *
    * @param user Slot 0 to 3.
    * @return Ok, or an error when no pad is assigned to the user.
@@ -129,15 +155,15 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
    * @param fn Receives the user and whether a pad is now connected.
    * @return The guard, destroyed to stop the calls and wait for one in progress.
    */
-  [[nodiscard]] virtual ScopeGuard OnConnectionChange(
+  [[nodiscard]] virtual ScopeGuard AddPadConnectionListener(
       MoveOnlyFunction<void(u32 user, bool connected)> fn) = 0;
 
   /**
    * Hides pads from the title while a dialog or debug window is open. Calls nest.
    */
-  virtual void AcquireUIBlock() = 0;
+  virtual void BlockTitleInput() = 0;
 
-  virtual void ReleaseUIBlock() = 0;
+  virtual void UnblockTitleInput() = 0;
 
   virtual bool IsKeyDown(VirtualKey key) const = 0;
 
@@ -148,11 +174,11 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
   /**
    * @return The pointer position and the window size.
    */
-  virtual PointerState GetPointer() const = 0;
+  virtual PointerState GetPointerState() const = 0;
 
-  virtual bool IsButtonDown(MouseButton button) const = 0;
+  virtual bool IsMouseButtonDown(MouseButton button) const = 0;
 
-  virtual bool IsAnyButtonDown() const = 0;
+  virtual bool IsAnyMouseButtonDown() const = 0;
 
   /** Reports whether the pointer moved since the last call, and clears it. */
   virtual bool TakePointerMoved() = 0;
@@ -172,7 +198,7 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
    */
   virtual i32 TakeWheel() = 0;
 
-  virtual i32 GetWheel() const = 0;
+  virtual i32 GetLastTakenWheel() const = 0;
 
   /**
    * Sets the pointer mode. The UI system applies it on the UI thread.
@@ -186,12 +212,12 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
    */
   virtual void OnInputEvent(InputEvent& event) = 0;
 
-  virtual void SetInputCaptured(bool captured) = 0;
+  virtual void SetKeyboardMouseEnabled(bool enabled) = 0;
 
   /**
    * Returns the pointer mode the UI applies.
    */
-  virtual PointerMode GetPointerModeToApply() const = 0;
+  virtual PointerMode GetEffectivePointerMode() const = 0;
 
   /**
    * Sets the function called when the pointer mode to apply may have changed, replacing the earlier
@@ -223,8 +249,8 @@ REX_DECLARE_INTERFACE(IInputSystem, 9)
    * @param config How the capture is canceled.
    * @return The capture, which must not outlive the input system.
    */
-  [[nodiscard]] virtual std::unique_ptr<hid::IKeyCapture> CreateKeyCapture(
-      hid::KeyCaptureConfig config) = 0;
+  [[nodiscard]] virtual std::unique_ptr<hid::IBindingCapture> CreateBindingCapture(
+      hid::BindingCaptureConfig config) = 0;
 
   /**
    * Parses the text of a key chord such as "Ctrl+F3".

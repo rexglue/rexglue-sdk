@@ -56,9 +56,13 @@ void GraphicsSystem::State::PresentLoop(const std::stop_token& stop) {
       new_width = width;
       new_height = height;
       resize_pending = false;
-      new_window.swap(window_pending);
+      if (window_changed) {
+        new_window = window;
+        window_changed = false;
+      }
     }
     if (new_window) {
+      window_given = true;
       if (auto replaced = driver->SetSurface(*new_window); !replaced) {
         REXGPU_WARN("the graphics driver did not take the new window, {}",
                     replaced.error().message);
@@ -82,9 +86,9 @@ void GraphicsSystem::State::PresentLoop(const std::stop_token& stop) {
 
     const f64 limit = owner.GetSettings().frame_limit.Get();
     const auto now = std::chrono::steady_clock::now();
-    if (limit > 0.0) {
+    if (limit > 0.0 && !status.frame_limit_applied) {
       const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-          std::chrono::duration<f64>(1.0 / limit));
+          std::chrono::duration<f64>(1.0 / std::max(limit, 1.0)));
       next_present += period;
       if (next_present + period < now) {
         next_present = now;

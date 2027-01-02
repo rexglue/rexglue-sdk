@@ -80,7 +80,7 @@ class ObjectTable final : public IObjectTable {
   [[nodiscard]] Result<void> AddName(std::string_view name, X_HANDLE handle) override;
   [[nodiscard]] Result<X_HANDLE> OpenByName(std::string_view name) override;
   ObjectPin ResolveObject(u32 address, i32 as_type) override;
-  void ForgetAddress(u32 address) override;
+  void ReleaseResolvedObject(u32 address) override;
 
  private:
   struct Slot {
@@ -88,8 +88,9 @@ class ObjectTable final : public IObjectTable {
   };
 
   u32 GetTypeAddress(ObjectType type) const;
-  X_HANDLE Translate(X_HANDLE handle) const;
   Slot* FindSlot(X_HANDLE handle);
+  /** Returns the object a handle names, the calling thread for -2. The caller holds mutex_. */
+  KernelObject* FindObject(X_HANDLE handle);
   u32 AllocSlot();
   X_HANDLE AddSlot(KernelObject* object);
   KernelObject* Register(std::unique_ptr<KernelObject> object, const AddOptions& options);

@@ -1,6 +1,6 @@
 /**
  * @file        apu/sdl3/sdl3_audio_driver.h
- * @brief       The SDL3 audio driver and the rexapu-sdl3 provider (private to the module)
+ * @brief       The SDL3 audio driver module rexapu-sdl3 (private to the module)
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -15,22 +15,26 @@
 #include <vector>
 
 #include <rex/apu/audio_driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
+#include <rex/module.h>
+#include <rex/ui_thread.h>
 
 struct SDL_AudioStream;
 
 namespace rex::apu::sdl3 {
 
 /** Plays through one SDL3 audio stream bound to the default playback device. */
-class SDL3AudioDriver final : public IAudioDriver {
+class SDL3AudioDriver final : public Module, public IAudioDriver {
  public:
-  std::string_view GetName() const override;
-  [[nodiscard]] Result<void> Initialize(IDriverContext& context) override;
+  REX_MODULE_NAME(rex::modules::kAudioSDL3)
+  REX_SERVES(::rex::apu::IAudioDriver)
+  REX_REQUIRES(::rex::IUIThread)
+
+  [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
+  void Disconnect() override;
+  [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
 
-  [[nodiscard]] Result<u32> OpenDevice(u32 channels, AudioFill fill) override;
+  [[nodiscard]] Result<u32> OpenDevice(u32 channels, AudioFillCallback fill) override;
   void CloseDevice() override;
   bool IsDeviceLost() const override;
 
@@ -38,21 +42,12 @@ class SDL3AudioDriver final : public IAudioDriver {
   void Pull(SDL_AudioStream* stream, int additional_amount);
 
  private:
-  IDriverContext* context_ = nullptr;
+  IUIThread* ui_thread_ = nullptr;
+  bool started_ = false;
   SDL_AudioStream* stream_ = nullptr;
   u32 channels_ = 0;
-  AudioFill fill_;
+  AudioFillCallback fill_;
   std::vector<f32> scratch_;
-};
-
-/** The module that registers the SDL3 audio driver under the name "sdl3". */
-class SDL3AudioProvider final : public Module, public IDriverModule {
- public:
-  REX_MODULE_NAME("rexapu-sdl3")
-  REX_SERVES(::rex::IDriverModule)
-
-  [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
-  std::span<const DriverRegistration> GetDrivers() const override;
 };
 
 }  // namespace rex::apu::sdl3

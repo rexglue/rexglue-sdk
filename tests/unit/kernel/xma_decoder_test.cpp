@@ -11,20 +11,31 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <future>
+#include <iterator>
 #include <memory>
+#include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
+#include "fixture_dir.h"
 #include "kernel/xma/context.h"
 #include "kernel/xma/decoder.h"
 #include <rex/logging/logger.h>
+#include <rex/memory/virtual_memory.h>
+#include <rex/platform/exception_handler.h>
 #include <rex/ppc/mmio.h>
+#include <rex/kernel/heap.h>
 #include <rex/kernel/title_runtime.h>
 
 #include "../kernel/kernel_fixture.h"
@@ -51,9 +62,9 @@ REX_TEST_CASE("An XMA decoder serves the APU block until it is destroyed", "[ker
   auto decoder = std::make_unique<rex::kernel::XMADecoder>(
       StateOf(fixture.GetRuntime()).GetFunctionDispatcher());
   REQUIRE(decoder->Setup() == rex::kernel::X_STATUS_SUCCESS);
-  CHECK(rex::ppc::detail::mmio_slots[1].context == decoder.get());
+  CHECK(rex::ppc::detail::kMMIOSlots[1].context == decoder.get());
   decoder.reset();
-  CHECK(rex::ppc::detail::mmio_slots[1].context == nullptr);
+  CHECK(rex::ppc::detail::kMMIOSlots[1].context == nullptr);
 }
 
 namespace {
@@ -387,7 +398,7 @@ REX_TEST_CASE("XMAContext::Work advances past an XMA1 frame whose 15-bit header 
   // 0x7FFF end marker and swapping input buffers) rather than wrapping back into packet 0.
   CHECK(after.input_buffer_0_valid == 0);
   CHECK(after.current_buffer == 1);
-  CHECK(after.error_status == 0);
+  CHECK(after.error_status == rex::kernel::XMAContext::kErrorInputInvalid);
 }
 
 REX_TEST_CASE("XMAContext::Work visits a trailing XMA1 split-header frame after the prior frame",
@@ -403,7 +414,6 @@ REX_TEST_CASE("XMAContext::Work visits a trailing XMA1 split-header frame after 
   REQUIRE(out_phys != UINT32_MAX);
 
   auto* pkt0 = memory->TranslateVirtual<rex::u8*>(in_addr);
-  auto* pkt1 = pkt0 + rex::kernel::XMAContext::kBytesPerPacket;
 
   pkt0[0] = 0x08;  // XMA1 seq=0, offset=0
   pkt0[1] = 0x00;
@@ -418,14 +428,9 @@ REX_TEST_CASE("XMAContext::Work visits a trailing XMA1 split-header frame after 
   WriteBits(pkt0, 8204, 8172, 15);
   WriteBits(pkt0, 8204 + 8172 - 1, 1, 1);
 
-  // Frame 2 (split header at bit 16376): 0x7FFF split across pkt0 (8 bits) and pkt1 (7 bits),
-  // which causes Decode() to set error_status = 4 when reached.
+  // Frame 2 (split header at bit 16376): 8 bits of its size are in pkt0, and the packet with the
+  // other 7 is not there.
   WriteBits(pkt0, 16376, 0xFF, 8);
-  pkt1[0] = 0x18;
-  pkt1[1] = 0x00;
-  pkt1[2] = 0x00;
-  pkt1[3] = 0xFF;  // skip packet 1 if Frame 1 wrongly jumped straight past Frame 2
-  WriteBits(pkt1, 32, 0x7F, 7);
 
   auto ctx = std::make_unique<rex::kernel::XMAContext>();
   REQUIRE(ctx->Setup(0, memory, ctx_addr) == 0);
@@ -434,7 +439,7 @@ REX_TEST_CASE("XMAContext::Work visits a trailing XMA1 split-header frame after 
   auto run_from_frame1 = [&]() {
     rex::kernel::XMA_CONTEXT_DATA init(memory->TranslateVirtual(ctx_addr));
     init.input_buffer_0_ptr = in_phys;
-    init.input_buffer_0_packet_count = 2;
+    init.input_buffer_0_packet_count = 1;
     init.input_buffer_0_valid = 1;
     init.input_buffer_read_offset = 8204;  // Frame 1 (immediately preceding the split-header frame)
     init.output_buffer_ptr = out_phys;
@@ -454,17 +459,17 @@ REX_TEST_CASE("XMAContext::Work visits a trailing XMA1 split-header frame after 
     return rex::kernel::XMA_CONTEXT_DATA(memory->TranslateVirtual(ctx_addr));
   };
 
-  // With Frame 1's more-frames bit = 1, Decode() must advance to Frame 2 at bit 16376.
+  // With Frame 1's more-frames bit = 1, the decoder must advance to Frame 2 at bit 16376.
   const rex::kernel::XMA_CONTEXT_DATA visited = run_from_frame1();
   CHECK(visited.input_buffer_read_offset == 16376);
-  CHECK(visited.error_status == 4);
+  CHECK(visited.error_status == rex::kernel::XMAContext::kErrorFrameSplit);
 
   // With Frame 1's more-frames bit = 0, trailing bits are padding, not a split-header frame.
   WriteBits(pkt0, 8204 + 8172 - 1, 0, 1);
   const rex::kernel::XMA_CONTEXT_DATA skipped_padding = run_from_frame1();
   CHECK(skipped_padding.input_buffer_0_valid == 0);
   CHECK(skipped_padding.current_buffer == 1);
-  CHECK(skipped_padding.error_status == 0);
+  CHECK(skipped_padding.error_status == rex::kernel::XMAContext::kErrorInputInvalid);
 }
 
 REX_TEST_CASE("XMAInitializeContext preserves non-zero input_buffer_read_offset", "[kernel]") {
@@ -507,7 +512,7 @@ REX_TEST_CASE("XMAInitializeContext preserves non-zero input_buffer_read_offset"
   });
 }
 
-REX_TEST_CASE("XMAContext::Work drains remaining subframes after input buffers become invalid",
+REX_TEST_CASE("XMAContext::Work goes on inside a frame only while its input buffer is valid",
               "[kernel]") {
   rex::test::KernelFixture fixture;
   auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
@@ -532,7 +537,6 @@ REX_TEST_CASE("XMAContext::Work drains remaining subframes after input buffers b
   init.input_buffer_read_offset = rex::kernel::XMAContext::kBitsPerPacketHeader;
   init.output_buffer_ptr = out_phys;
   init.output_buffer_block_count = 3;
-  init.output_buffer_padding = 1;
   init.output_buffer_valid = 1;
   init.subframe_decode_count = 1;
   init.sample_rate = 3;
@@ -543,21 +547,34 @@ REX_TEST_CASE("XMAContext::Work drains remaining subframes after input buffers b
   REQUIRE(ctx->Work());
 
   rex::kernel::XMA_CONTEXT_DATA pending(memory->TranslateVirtual(ctx_addr));
-  REQUIRE(pending.output_buffer_write_offset == 2);
-  REQUIRE(pending.output_buffer_valid == 1);
+  REQUIRE(pending.output_buffer_write_offset == 0);
+  REQUIRE(pending.output_buffer_valid == 0);
+  REQUIRE(pending.current_subframe == 3);
   REQUIRE(pending.input_buffer_0_valid == 1);
 
-  pending.input_buffer_0_valid = 0;
-  pending.input_buffer_1_valid = 0;
-  pending.output_buffer_read_offset = 2;
+  pending.output_buffer_valid = 1;
   pending.Store(memory->TranslateVirtual(ctx_addr));
 
   ctx->Enable();
   REQUIRE(ctx->Work());
 
+  rex::kernel::XMA_CONTEXT_DATA resumed(memory->TranslateVirtual(ctx_addr));
+  REQUIRE(resumed.input_buffer_read_offset ==
+          rex::kernel::XMAContext::kBitsPerPacketHeader + kSilentFrameBits);
+  REQUIRE(resumed.current_subframe == 2);
+
+  resumed.input_buffer_0_valid = 0;
+  resumed.output_buffer_valid = 1;
+  resumed.Store(memory->TranslateVirtual(ctx_addr));
+
+  ctx->Enable();
+  REQUIRE(ctx->Work());
+
   const rex::kernel::XMA_CONTEXT_DATA after(memory->TranslateVirtual(ctx_addr));
-  CHECK(after.output_buffer_write_offset == 1);
+  CHECK(after.output_buffer_write_offset == 0);
   CHECK(after.output_buffer_valid == 1);
+  CHECK(after.current_subframe == 2);
+  CHECK(after.error_status == rex::kernel::XMAContext::kErrorInputInvalid);
 }
 
 REX_TEST_CASE("XMAContext::Work keeps output_buffer_valid set when zero blocks are written",
@@ -637,7 +654,7 @@ REX_TEST_CASE("XMAContext::Work clears output_buffer_valid when writes fill and 
 
   const rex::kernel::XMA_CONTEXT_DATA after(memory->TranslateVirtual(ctx_addr));
   CHECK(after.input_buffer_read_offset ==
-        rex::kernel::XMAContext::kBitsPerPacketHeader + 2 * kSilentFrameBits);
+        rex::kernel::XMAContext::kBitsPerPacketHeader + kSilentFrameBits);
   CHECK(after.output_buffer_write_offset == 0);
   CHECK(after.output_buffer_valid == 0);
 }
@@ -673,7 +690,6 @@ rex::u32 WorkWithReadOffsetAtBufferEnd(rex::kernel::GuestAddressSpace* memory,
   init.input_buffer_read_offset = rex::kernel::XMAContext::kBitsPerPacket;
   init.output_buffer_ptr = out_phys;
   init.output_buffer_block_count = 3;
-  init.output_buffer_padding = 1;
   init.output_buffer_valid = 1;
   init.subframe_decode_count = 1;
   init.sample_rate = 3;
@@ -721,5 +737,440 @@ REX_TEST_CASE("XMAContext::Work continues in the second input buffer after the f
   CHECK(after.input_buffer_0_valid == 0);
   CHECK(after.input_buffer_1_valid == 1);
   CHECK(after.current_buffer == 1);
-  CHECK(after.output_buffer_write_offset == 2);
+  CHECK(after.output_buffer_write_offset == 0);
+  CHECK(after.output_buffer_valid == 0);
+  CHECK(after.current_subframe == 3);
+}
+
+REX_TEST_CASE("XMABlockWhileInUse returns for a context that is disabled, reset or released",
+              "[kernel][xma]") {
+  rex::test::KernelFixture fixture;
+  auto& state = StateOf(fixture.GetRuntime());
+  REQUIRE(state.AttachSystems(nullptr, nullptr, nullptr, nullptr, nullptr, rex::VideoMode{}));
+  auto* memory = state.GetAddressSpace();
+
+  fixture.RunOnGuestThread([&](rex::test::Caller& c) {
+    const rex::u32 ctx_out = c.Alloc(4);
+    REQUIRE(c.Kernel("XMACreateContext", {ctx_out}) == rex::kernel::X_STATUS_SUCCESS);
+    const rex::u32 context = c.Load32(ctx_out);
+    const rex::u32 init = c.Alloc(56);
+    c.Store32(init + 0, AllocPhysicalZero(memory, 2048 * 4));
+    c.Store32(init + 4, 4);
+    c.Store32(init + 20, AllocPhysicalZero(memory, 2048));
+    c.Store32(init + 24, 8);
+    c.Store32(init + 32, 1);
+    c.Store32(init + 36, 1);
+    c.Store32(init + 40, 3);
+    REQUIRE(c.Kernel("XMAInitializeContext", {context, init}) == 0);
+
+    c.Kernel("XMADisableContext", {context, 1});
+    c.Kernel("XMASetInputBuffer0Valid", {context});
+    c.Store32(context + offsetof(rex::kernel::XMA_CONTEXT_DATA, work_buffer_ptr), 1);
+    c.Kernel("XMABlockWhileInUse", {context});
+    c.Kernel("XMAEnableContext", {context});
+    c.Kernel("XMABlockWhileInUse", {context});
+    REQUIRE(c.Kernel("XMAInitializeContext", {context, init}) == 0);
+    c.Kernel("XMABlockWhileInUse", {context});
+    c.Kernel("XMAReleaseContext", {context});
+    c.Kernel("XMABlockWhileInUse", {context});
+    SUCCEED();
+  });
+}
+
+namespace {
+
+struct DecodeHold {
+  rex::u8* page = nullptr;
+  std::shared_future<void> released;
+  std::promise<void> reached;
+};
+
+bool HoldDecode(rex::platform::Exception* ex, void* data) {
+  auto* hold = static_cast<DecodeHold*>(data);
+  const auto fault = static_cast<uintptr_t>(ex->GetFaultAddress());
+  const auto page = reinterpret_cast<uintptr_t>(hold->page);
+  if (fault < page || fault >= page + rex::kernel::kPageSize64KiB) {
+    return false;
+  }
+  hold->reached.set_value();
+  hold->released.wait_for(std::chrono::seconds(10));
+  return rex::memory::Protect(hold->page, rex::kernel::kPageSize64KiB,
+                              rex::memory::PageAccess::kReadWrite, nullptr);
+}
+
+}  // namespace
+
+REX_TEST_CASE("XMADisableContext without wait returns E_FALSE while the context decodes",
+              "[kernel][xma]") {
+  rex::test::KernelFixture fixture;
+  auto& state = StateOf(fixture.GetRuntime());
+  REQUIRE(state.AttachSystems(nullptr, nullptr, nullptr, nullptr, nullptr, rex::VideoMode{}));
+  auto* memory = state.GetAddressSpace();
+  rex::u32 input = 0;
+  REQUIRE(memory->LookupHeapByType(true, rex::kernel::kPageSize64KiB)
+              ->Alloc(rex::kernel::kPageSize64KiB, rex::kernel::kPageSize64KiB,
+                      rex::kernel::kMemoryAllocationReserve | rex::kernel::kMemoryAllocationCommit,
+                      rex::kernel::kMemoryProtectRead | rex::kernel::kMemoryProtectWrite, false,
+                      &input));
+  WriteSilentFrames(memory->TranslateVirtual<rex::u8*>(input), 3);
+  std::promise<void> release;
+  DecodeHold hold{memory->TranslatePhysical(memory->GetPhysicalAddress(input)),
+                  release.get_future().share(),
+                  {}};
+  std::future<void> reached = hold.reached.get_future();
+
+  fixture.RunOnGuestThread([&](rex::test::Caller& c) {
+    const rex::u32 ctx_out = c.Alloc(4);
+    REQUIRE(c.Kernel("XMACreateContext", {ctx_out}) == rex::kernel::X_STATUS_SUCCESS);
+    const rex::u32 context = c.Load32(ctx_out);
+    const rex::u32 init = c.Alloc(56);
+    for (rex::u32 offset = 0; offset < 56; offset += 4) {
+      c.Store32(init + offset, 0);
+    }
+    c.Store32(init + 0, input);
+    c.Store32(init + 4, 1);
+    c.Store32(init + 16, rex::kernel::XMAContext::kBitsPerPacketHeader);
+    c.Store32(init + 20, AllocPhysicalZero(memory, 2048));
+    c.Store32(init + 24, 8);
+    c.Store32(init + 32, 1);
+    c.Store32(init + 36, 1);
+    c.Store32(init + 40, 3);
+    REQUIRE(c.Kernel("XMAInitializeContext", {context, init}) == 0);
+    c.Kernel("XMASetInputBuffer0Valid", {context});
+    c.Kernel("XMASetOutputBufferValid", {context});
+
+    REQUIRE(rex::memory::Protect(hold.page, rex::kernel::kPageSize64KiB,
+                                 rex::memory::PageAccess::kNoAccess, nullptr));
+    rex::platform::ExceptionHandler::Install(HoldDecode, &hold);
+    const rex::u32 decoding =
+        c.Spawn([context](rex::test::Caller& d) { d.Kernel("XMAEnableContext", {context}); });
+    CHECK(reached.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    CHECK(c.Kernel("XMADisableContext", {context, 0}) ==
+          static_cast<rex::u32>(rex::kernel::X_E_FALSE));
+    release.set_value();
+    rex::test::Join(c, decoding);
+    rex::platform::ExceptionHandler::Uninstall(HoldDecode, &hold);
+    CHECK(c.Kernel("XMADisableContext", {context, 0}) == 0);
+    c.Kernel("XMAReleaseContext", {context});
+  });
+}
+
+namespace {
+
+constexpr rex::u32 kEnableContextRegister = 0x1940;
+constexpr rex::u32 kDisableContextRegister = 0x1A40;
+constexpr rex::u32 kClearContextRegister = 0x1A80;
+
+constexpr std::size_t kWorkBufferBytes = 512;
+constexpr rex::u32 kNoInputBuffer = 0xFFFFFFFF;
+constexpr std::array<rex::u8, 4> kOutputFill = {0xDE, 0xAD, 0xBE, 0xEF};
+constexpr int kMaxSampleDifference = 1;
+
+// A capture runs up to 2 contexts. Each has its own part of the output and of the work buffer.
+constexpr std::size_t kContextCount = 2;
+constexpr std::size_t kContextOutputBytes = 8192;
+
+// Half a step of a 16 bit sample.
+constexpr rex::i64 kMaxOverlapDifference = 16;
+constexpr std::size_t kOverlapBytesPerChannel = 256;
+
+// A kick with this flag goes without the write to the clear register.
+constexpr rex::u32 kKickWithoutClear = 1;
+
+enum class XMAEventType : rex::u8 { kInitialize = 1, kKick = 2, kClear = 3, kRelease = 4 };
+
+struct XMAEvent {
+  XMAEventType type;
+  rex::u32 context;
+  rex::u32 flags;
+  std::span<const rex::u8> before;
+  std::span<const rex::u8> after;
+  std::span<const rex::u8> work_before;
+  std::span<const rex::u8> work_after;
+  std::span<const rex::u8> blocks;
+};
+
+struct XMACapture {
+  std::span<const rex::u8> input;
+  std::vector<XMAEvent> events;
+};
+
+struct XMABufferAddresses {
+  rex::u32 input;
+  rex::u32 output;
+  rex::u32 work;
+};
+
+std::vector<rex::u8> ReadXMAFixture(std::string_view name) {
+  std::ifstream file(rex::test::GetXMAFixtureFolder() / name, std::ios::binary);
+  REQUIRE(file.is_open());
+  return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+XMACapture ReadXMACapture(std::span<const rex::u8> file) {
+  std::span<const rex::u8> rest = file;
+  const auto take = [&rest](std::size_t size) {
+    REQUIRE(size <= rest.size());
+    const std::span<const rex::u8> taken = rest.first(size);
+    rest = rest.subspan(size);
+    return taken;
+  };
+  const auto take_word = [&take] { return rex::memory::load_and_swap<rex::u32>(take(4).data()); };
+
+  REQUIRE(take_word() == 0x584D4154);
+  REQUIRE(take_word() == 1);
+  const rex::u32 input_size = take_word();
+  const rex::u32 event_count = take_word();
+  take(16);
+
+  XMACapture capture{take(input_size), {}};
+  for (rex::u32 i = 0; i < event_count; ++i) {
+    const auto type = static_cast<XMAEventType>(take_word());
+    const rex::u32 context = take_word();
+    REQUIRE(context < kContextCount);
+    const rex::u32 flags = take_word();
+    const rex::u32 block_count = take_word();
+    take(16);
+    capture.events.push_back({
+        .type = type,
+        .context = context,
+        .flags = flags,
+        .before = take(sizeof(rex::kernel::XMA_CONTEXT_DATA)),
+        .after = take(sizeof(rex::kernel::XMA_CONTEXT_DATA)),
+        .work_before = take(kWorkBufferBytes),
+        .work_after = take(kWorkBufferBytes),
+        .blocks = take(std::size_t{block_count} * rex::kernel::XMAContext::kOutputBytesPerBlock),
+    });
+  }
+  REQUIRE(rest.empty());
+  return capture;
+}
+
+GuestBytes ContextWithAddresses(std::span<const rex::u8> file_context,
+                                const XMABufferAddresses& addresses) {
+  rex::kernel::XMA_CONTEXT_DATA data(file_context.data());
+  const auto input_address = [&addresses](rex::u32 offset) {
+    return offset == kNoInputBuffer ? 0 : addresses.input + offset;
+  };
+  data.input_buffer_0_ptr = input_address(data.input_buffer_0_ptr);
+  data.input_buffer_1_ptr = input_address(data.input_buffer_1_ptr);
+  data.output_buffer_ptr += addresses.output;
+  data.work_buffer_ptr += addresses.work;
+  GuestBytes bytes{};
+  data.Store(bytes.data());
+  return bytes;
+}
+
+void ApplyTitleChanges(rex::u8* guest, std::span<const rex::u8> last_after,
+                       std::span<const rex::u8> before) {
+  for (std::size_t i = 0; i < before.size(); ++i) {
+    const rex::u8 changed = last_after[i] ^ before[i];
+    guest[i] = static_cast<rex::u8>((guest[i] & ~changed) | (before[i] & changed));
+  }
+}
+
+// The title writes whole dwords to the work buffer.
+void ApplyTitleWork(rex::u8* guest, std::span<const rex::u8> last_after,
+                    std::span<const rex::u8> before) {
+  for (std::size_t i = 0; i < before.size(); i += 4) {
+    if (std::memcmp(last_after.data() + i, before.data() + i, 4) != 0) {
+      std::memcpy(guest + i, before.data() + i, 4);
+    }
+  }
+}
+
+void CheckWork(const rex::u8* guest_work, std::span<const rex::u8> console_work,
+               rex::u32 channels) {
+  for (std::size_t i = 0; i < channels * kOverlapBytesPerChannel; i += 4) {
+    const rex::i64 sdk = rex::memory::load<rex::LE<rex::i32>>(guest_work + i).Get();
+    const rex::i64 console = rex::memory::load<rex::LE<rex::i32>>(console_work.data() + i).Get();
+    if (std::abs(sdk - console) > kMaxOverlapDifference) {
+      CAPTURE(i, sdk, console);
+      FAIL_CHECK("The first work buffer dword that differs from the console");
+      break;
+    }
+  }
+}
+
+void FillOutput(std::span<rex::u8> output) {
+  for (std::size_t i = 0; i < output.size(); ++i) {
+    output[i] = kOutputFill[i % kOutputFill.size()];
+  }
+}
+
+bool HoldsFill(std::span<const rex::u8> output, std::size_t offset) {
+  return output[offset] == kOutputFill[offset % kOutputFill.size()];
+}
+
+void CheckContext(const rex::u8* guest_context, std::span<const rex::u8> console_context) {
+  const rex::kernel::XMA_CONTEXT_DATA sdk(guest_context);
+  const rex::kernel::XMA_CONTEXT_DATA console(console_context.data());
+  CHECK(rex::u32{sdk.input_buffer_0_valid} == rex::u32{console.input_buffer_0_valid});
+  CHECK(rex::u32{sdk.input_buffer_1_valid} == rex::u32{console.input_buffer_1_valid});
+  CHECK(rex::u32{sdk.current_buffer} == rex::u32{console.current_buffer});
+  CHECK(rex::u32{sdk.input_buffer_read_offset} == rex::u32{console.input_buffer_read_offset});
+  CHECK(rex::u32{sdk.output_buffer_valid} == rex::u32{console.output_buffer_valid});
+  CHECK(rex::u32{sdk.output_buffer_write_offset} == rex::u32{console.output_buffer_write_offset});
+  CHECK(rex::u32{sdk.current_subframe} == rex::u32{console.current_subframe});
+  CHECK(rex::u32{sdk.loop_count} == rex::u32{console.loop_count});
+  CHECK(rex::u32{sdk.error_status} == rex::u32{console.error_status});
+  CHECK(rex::u32{sdk.error_set} == rex::u32{console.error_set});
+}
+
+// The console blocks are in decode order, from the write offset around the ring.
+void CheckOutput(std::span<const rex::u8> output, rex::u32 ring_blocks, rex::u32 first_block,
+                 std::span<const rex::u8> console_blocks) {
+  constexpr std::size_t kBlockBytes = rex::kernel::XMAContext::kOutputBytesPerBlock;
+  constexpr std::size_t kSampleBytes = rex::kernel::XMAContext::kBytesPerSample;
+  REQUIRE(ring_blocks > 0);
+  REQUIRE(ring_blocks * kBlockBytes <= output.size());
+  const std::size_t console_block_count = console_blocks.size() / kBlockBytes;
+  REQUIRE(console_block_count <= ring_blocks);
+
+  std::size_t sdk_block_count = 0;
+  for (std::size_t block = 0; block < ring_blocks; ++block) {
+    for (std::size_t i = block * kBlockBytes; i < (block + 1) * kBlockBytes; ++i) {
+      if (!HoldsFill(output, i)) {
+        ++sdk_block_count;
+        break;
+      }
+    }
+  }
+  CHECK(sdk_block_count == console_block_count);
+
+  std::vector<bool> console_wrote(output.size() / kBlockBytes);
+  for (std::size_t block = 0; block < console_block_count; ++block) {
+    console_wrote[(first_block + block) % ring_blocks] = true;
+  }
+
+  for (std::size_t sample = 0; sample < console_blocks.size() / kSampleBytes; ++sample) {
+    const std::size_t at = sample * kSampleBytes;
+    const std::size_t ring_block = (first_block + at / kBlockBytes) % ring_blocks;
+    const std::size_t offset = ring_block * kBlockBytes + at % kBlockBytes;
+    const int sdk = rex::memory::load_and_swap<rex::i16>(output.data() + offset);
+    const int console = rex::memory::load_and_swap<rex::i16>(console_blocks.data() + at);
+    if (std::abs(sdk - console) > kMaxSampleDifference) {
+      CAPTURE(sample, ring_block, sdk, console);
+      FAIL_CHECK("The first sample that differs from the console");
+      break;
+    }
+  }
+
+  for (std::size_t i = 0; i < output.size(); ++i) {
+    if (!console_wrote[i / kBlockBytes] && !HoldsFill(output, i)) {
+      CAPTURE(i);
+      FAIL_CHECK("The first output byte written where the console wrote none");
+      break;
+    }
+  }
+}
+
+std::vector<std::string> XMAFixtureNames() {
+  std::vector<std::string> names;
+  for (const auto& entry : std::filesystem::directory_iterator(rex::test::GetXMAFixtureFolder())) {
+    if (entry.path().extension() == ".bin") {
+      names.push_back(entry.path().filename().string());
+    }
+  }
+  std::ranges::sort(names);
+  return names;
+}
+
+struct XMAReplayContext {
+  rex::u32 context = 0;
+  GuestBytes last_context{};
+  std::span<const rex::u8> last_work;
+};
+
+void ReplayXMACapture(const XMACapture& capture) {
+  rex::test::KernelFixture fixture;
+  auto decoder = MakeDecoder(fixture);
+  auto* memory = StateOf(fixture.GetRuntime()).GetAddressSpace();
+
+  const rex::u32 input = AllocPhysicalZero(memory, static_cast<rex::u32>(capture.input.size()));
+  const rex::u32 output = AllocPhysicalZero(memory, kContextCount * kContextOutputBytes);
+  const rex::u32 work = AllocPhysicalZero(memory, kContextCount * kWorkBufferBytes);
+  std::memcpy(memory->TranslateVirtual(input), capture.input.data(), capture.input.size());
+
+  const XMABufferAddresses addresses{memory->GetPhysicalAddress(input),
+                                     memory->GetPhysicalAddress(output),
+                                     memory->GetPhysicalAddress(work)};
+  const std::span<rex::u8> guest_output(memory->TranslateVirtual<rex::u8*>(output),
+                                        kContextCount * kContextOutputBytes);
+
+  std::array<XMAReplayContext, kContextCount> replays{};
+  for (std::size_t event_index = 0; event_index < capture.events.size(); ++event_index) {
+    const XMAEvent& event = capture.events[event_index];
+    CAPTURE(event_index, event.context);
+    XMAReplayContext& replay = replays[event.context];
+    // The work buffer address of a capture holds the part of its context.
+    auto* guest_work = memory->TranslateVirtual<rex::u8*>(work) + event.context * kWorkBufferBytes;
+
+    if (event.type == XMAEventType::kRelease) {
+      decoder->ReleaseContext(replay.context);
+      replay = {};
+      continue;
+    }
+    if (event.type == XMAEventType::kInitialize) {
+      if (!replay.context) {
+        replay.context = decoder->AllocateContext();
+        REQUIRE(replay.context != 0);
+      }
+      replay.last_context = ContextWithAddresses(event.after, addresses);
+      replay.last_work = event.work_after;
+      std::memcpy(memory->TranslateVirtual<rex::u8*>(replay.context), replay.last_context.data(),
+                  replay.last_context.size());
+      std::memcpy(guest_work, replay.last_work.data(), replay.last_work.size());
+      continue;
+    }
+
+    REQUIRE((event.type == XMAEventType::kKick || event.type == XMAEventType::kClear));
+    REQUIRE(replay.context != 0);
+    auto* guest_context = memory->TranslateVirtual<rex::u8*>(replay.context);
+    const rex::u32 context_physical = memory->GetPhysicalAddress(replay.context);
+    ApplyTitleChanges(guest_context, replay.last_context,
+                      ContextWithAddresses(event.before, addresses));
+    ApplyTitleWork(guest_work, replay.last_work, event.work_before);
+    FillOutput(guest_output);
+
+    if (event.type == XMAEventType::kClear || (event.flags & kKickWithoutClear) == 0) {
+      REQUIRE(decoder->SignalContext(kClearContextRegister, context_physical));
+    }
+    if (event.type == XMAEventType::kKick) {
+      REQUIRE(decoder->SignalContext(kEnableContextRegister, context_physical));
+      REQUIRE(decoder->SignalContext(kDisableContextRegister, context_physical));
+    }
+
+    CheckContext(guest_context, event.after);
+    const rex::kernel::XMA_CONTEXT_DATA console_before(event.before.data());
+    const std::size_t output_offset = event.context * kContextOutputBytes;
+    CheckOutput(guest_output.subspan(output_offset, kContextOutputBytes),
+                console_before.output_buffer_block_count, console_before.output_buffer_write_offset,
+                event.blocks);
+    for (std::size_t i = 0; i < guest_output.size(); ++i) {
+      if (i / kContextOutputBytes != event.context && !HoldsFill(guest_output, i)) {
+        CAPTURE(i);
+        FAIL_CHECK("The first output byte written in the buffer of the other context");
+        break;
+      }
+    }
+    const rex::kernel::XMA_CONTEXT_DATA console_after(event.after.data());
+    CheckWork(guest_work, event.work_after, 1u << console_after.is_stereo);
+
+    replay.last_context = ContextWithAddresses(event.after, addresses);
+    replay.last_work = event.work_after;
+  }
+}
+
+}  // namespace
+
+REX_TEST_CASE("The XMA decoder gives the context and samples of the console", "[kernel][xma]") {
+  const std::vector<std::string> names = XMAFixtureNames();
+  REQUIRE_FALSE(names.empty());
+  for (const std::string& name : names) {
+    DYNAMIC_SECTION(name) {
+      const std::vector<rex::u8> file = ReadXMAFixture(name);
+      ReplayXMACapture(ReadXMACapture(file));
+    }
+  }
 }

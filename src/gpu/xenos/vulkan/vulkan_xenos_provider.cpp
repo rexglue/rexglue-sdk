@@ -1,6 +1,6 @@
 /**
  * @file        gpu/xenos/vulkan/vulkan_xenos_provider.cpp
- * @brief       Module providing the Vulkan Xenos driver
+ * @brief       The module of the Vulkan Xenos driver
  *
  * @copyright   Copyright (c) 2026 Tom Clay <tomc@tctechstuff.com>
  *              All rights reserved.
@@ -9,48 +9,54 @@
  *              See LICENSE file in the project root for full license text.
  */
 
-#include <array>
 #include <memory>
 
-#include <rex/driver.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
+#include <rex/app_info.h>
 #include <rex/gpu/graphics_driver.h>
 #include <rex/gpu/graphics_system.h>
+#include <rex/settings_registry.h>
+#include <rex/ui/ui_system.h>
 
 #include "gpu/xenos/xenos_counters.h"
-#include "gpu/xenos/xenos_graphics_driver_base.h"
 #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
 
 namespace rex::gpu::vulkan {
 
-namespace {
-
-std::unique_ptr<IDriver> CreateDriver() {
-  return std::make_unique<VulkanXenosGraphicsDriver>();
-}
-
-constexpr std::array<DriverRegistration, 1> kDrivers = {
-    DriverRegistration{DriverType::kGraphics, "vulkan", GraphicsFamily::kXenos, &CreateDriver}};
-
-}  // namespace
-
-class VulkanXenosProvider final : public Module, public IDriverModule {
+class VulkanXenosProvider final : public Module {
  public:
-  REX_MODULE_NAME("rexgpu-xenos-vulkan")
-  REX_SERVES(::rex::IDriverModule)
-  REX_NEEDS(IGraphicsSystem)
+  REX_MODULE_NAME(rex::modules::kGraphicsXenosVulkan)
+  REX_SERVES_FROM(*driver_, ::rex::gpu::IGraphicsDriver)
+  REX_REQUIRES(IGraphicsSystem, ISettingsRegistry)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override {
-    rex::memory::SetTagName(rex::gpu::kGPU, "GPU");
+    rex::memory::SetTagName(rex::gpu::kGPUMemoryTag, "GPU");
     rex::gpu::RegisterXenosCounters();
-    if (auto* graphics = factory.Get<IGraphicsSystem>()) {
-      XenosGraphicsDriverBase::SetGraphicsSettings(&graphics->GetSettings());
-    }
-    return {};
+    factory_ = &factory;
+    auto driver = std::make_unique<VulkanXenosGraphicsDriver>();
+    REX_TRY_VOID(driver->Connect(*factory.Get<ISettingsRegistry>(),
+                                 &factory.Get<IGraphicsSystem>()->GetSettings()));
+    driver_ = std::move(driver);
+    return Ok();
   }
-  void Disconnect() override { XenosGraphicsDriverBase::SetGraphicsSettings(nullptr); }
-  std::span<const DriverRegistration> GetDrivers() const override { return kDrivers; }
+
+  void Disconnect() override {
+    if (driver_) {
+      driver_->Disconnect();
+      driver_.reset();
+    }
+    factory_ = nullptr;
+  }
+
+  [[nodiscard]] Result<void> Init() override {
+    const rex::ui::IUISystem* ui = factory_->Get<rex::ui::IUISystem>();
+    return driver_->Init(ui != nullptr && !ui->IsHeadless());
+  }
+
+  void Shutdown() override { driver_->Shutdown(); }
+
+ private:
+  IInterfaceFactory* factory_ = nullptr;
+  std::unique_ptr<VulkanXenosGraphicsDriver> driver_;
 };
 
 }  // namespace rex::gpu::vulkan

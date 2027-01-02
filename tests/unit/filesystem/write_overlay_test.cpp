@@ -428,3 +428,33 @@ REX_TEST_CASE_METHOD(Fixture, "A game folder ignores the write overlay",
   CHECK(ReadHost(GetTemp() / "game" / "a.txt") == "Xame alpha");
   CHECK_FALSE(std::filesystem::exists(folder));
 }
+
+REX_TEST_CASE_METHOD(Fixture, "A folder is removed only after its children in the overlay are",
+                     "[filesystem][write_overlay]") {
+  const auto folder = GetTemp() / "writes";
+  std::filesystem::create_directories(folder / "folder");
+  REQUIRE(GetFileSystem().ConfigureStandardMounts({.game_root = Image(),
+                                                   .provider = {},
+                                                   .vfs_overlays = {},
+                                                   .vfs_write_overlay = folder,
+                                                   .scratch_root = {},
+                                                   .update_root = {},
+                                                   .game_flags = MountFlags::kNone}));
+  auto full = GetFileSystem().Remove("game:\\folder");
+  REQUIRE_FALSE(full);
+  CHECK(CodeOf(full.error()) == FileSystemError::kDirectoryNotEmpty);
+  CHECK(ReadText(*Open("game:\\folder\\c.txt").file) == "charlie in folder\n");
+
+  REQUIRE(GetFileSystem().Remove("game:\\folder\\c.txt"));
+  WriteHost(folder / "folder" / "kept.dat", "kept");
+  auto hidden = GetFileSystem().Remove("game:\\folder");
+  REQUIRE_FALSE(hidden);
+  CHECK(CodeOf(hidden.error()) == FileSystemError::kDirectoryNotEmpty);
+  CHECK(ReadHost(folder / "folder" / "kept.dat") == "kept");
+
+  std::filesystem::remove(folder / "folder" / "kept.dat");
+  WriteHost(folder / "folder" / "c.txt.rexpart", "partial");
+  REQUIRE(GetFileSystem().Remove("game:\\folder"));
+  CHECK(IsMissing(*this, "game:\\folder"));
+  CHECK_FALSE(std::filesystem::exists(folder / "folder"));
+}

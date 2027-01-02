@@ -43,6 +43,11 @@ struct FixtureInt {
   std::vector<u32> values;
 };
 
+struct FixtureBool {
+  u16 register_index;
+  std::vector<ShaderBoolLiteral::Word> words;
+};
+
 /** Field values of a container, assembled into bytes by Build. */
 struct Fixture {
   bool vertex = true;
@@ -51,7 +56,7 @@ struct Fixture {
   std::vector<FixtureConstant> constants;
   std::vector<FixtureFloat> floats;
   std::vector<FixtureInt> ints;
-  std::vector<u32> bools;
+  std::vector<FixtureBool> bools;
   std::vector<ShaderVertexElement> elements;
   std::vector<ShaderInterpolator> interpolators;
   u32 pixel_outputs = 0;
@@ -158,11 +163,14 @@ inline Built Build(const Fixture& f) {
       for (u32 word : lit.values) {
         PutU32(v, word);
       }
-      PutU32(v, 0);
     }
     PutU32(v, 0);
-    for (u32 word : f.bools) {
-      PutU32(v, word);
+    for (const FixtureBool& lit : f.bools) {
+      PutU32(v, (u32{lit.register_index} << 16) | static_cast<u32>(2 * lit.words.size()));
+      for (const ShaderBoolLiteral::Word& word : lit.words) {
+        PutU32(v, word.mask);
+        PutU32(v, word.value);
+      }
     }
     if (f.bool_terminator) {
       PutU32(v, 0);

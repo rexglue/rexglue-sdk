@@ -49,30 +49,6 @@ class D3D12TextureCache final : public TextureCache {
 
   using TextureSRVKey = ActiveTextureBindingKey;
 
-  union SamplerParameters {
-    u32 value;
-    struct {
-      xenos::ClampMode clamp_x : 3;
-      xenos::ClampMode clamp_y : 3;
-      xenos::ClampMode clamp_z : 3;
-      xenos::BorderColor border_color : 2;
-      /** All three are true for anisotropic filtering. */
-      u32 mag_linear : 1;
-      u32 min_linear : 1;
-      u32 mip_linear : 1;
-      xenos::AnisoFilter aniso_filter : 3;
-      /** mip_base_map limits fetching to mip_min_level, the maximum level is in the texture. */
-      u32 mip_min_level : 4;
-      u32 mip_base_map : 1;
-      /** Border W is 1, only set with a border clamp mode. */
-      u32 force_bc_w_to_max : 1;
-    };
-
-    SamplerParameters() : value(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(value)); }
-    bool operator==(const SamplerParameters& parameters) const { return value == parameters.value; }
-    bool operator!=(const SamplerParameters& parameters) const { return value != parameters.value; }
-  };
-
   static std::unique_ptr<D3D12TextureCache> Create(
       const xenos::RegisterFile& register_file, const XenosSettings& settings,
       D3D12SharedMemory& shared_memory, u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
@@ -91,8 +67,6 @@ class D3D12TextureCache final : public TextureCache {
   void ClearCache() override;
 
   void BeginSubmission(u64 new_submission_index) override;
-  void BeginFrame() override;
-  void EndFrame();
 
   /**
    * Creates and untiles the textures shaders need. May bind compute pipelines, so it must run
@@ -101,8 +75,11 @@ class D3D12TextureCache final : public TextureCache {
    * @param used_texture_mask Mask of the used texture fetch constants.
    * @param forced_filtering_texture_mask Mask of the fetch constants that a texture fetch of a
    *     used shader filters even where the constant has point filters.
+   * @param base_map_fetch_texture_mask Mask of the fetch constants that a texture fetch of a used
+   *     shader reads with the base map mip filter.
    */
-  void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0) override;
+  void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0,
+                       u32 base_map_fetch_texture_mask = 0) override;
 
   /**
    * Reports whether stored texture SRV keys match the current bindings and host shader binding
@@ -197,7 +174,7 @@ class D3D12TextureCache final : public TextureCache {
   size_t GetCurrentScaledResolveBufferIndex() const {
     return scaled_resolve_1gb_buffer_indices_[scaled_resolve_current_range_start_scaled_ >> 30];
   }
-  void MarkCurrentScaledResolveRangeUAVWritesCommitNeeded() {
+  void MarkCurrentScaledResolveRangeUAVWritesCommitRequired() {
     REX_ASSERT(IsDrawResolutionScaled());
     GetCurrentScaledResolveBuffer().SetUAVBarrierPending();
   }
@@ -375,23 +352,6 @@ class D3D12TextureCache final : public TextureCache {
 
   LoadShaderIndex GetLoadShaderIndex(TextureKey key) const;
 
-  static constexpr bool AreDimensionsCompatible(xenos::FetchOpDimension binding_dimension,
-                                                xenos::DataDimension resource_dimension) {
-    switch (binding_dimension) {
-      case xenos::FetchOpDimension::k1D:
-      case xenos::FetchOpDimension::k2D:
-        return resource_dimension == xenos::DataDimension::k1D ||
-               resource_dimension == xenos::DataDimension::k2DOrStacked ||
-               resource_dimension == xenos::DataDimension::k3D;
-      case xenos::FetchOpDimension::k3DOrStacked:
-        return resource_dimension == xenos::DataDimension::k3D;
-      case xenos::FetchOpDimension::kCube:
-        return resource_dimension == xenos::DataDimension::kCube;
-      default:
-        return false;
-    }
-  }
-
   /**
    * Returns the index of an existing or new descriptor, cached for bindful or global for bindless,
    * or UINT32_MAX if creation failed.
@@ -434,8 +394,6 @@ class D3D12TextureCache final : public TextureCache {
     return *scaled_resolve_buffer;
   }
 
-  xenos::ClampMode NormalizeClampMode(xenos::ClampMode clamp_mode) const;
-
   static constexpr const HostFormat (&kHostFormats)[64] = texture_host_formats::kHostFormats;
 
   D3D12CommandProcessor& command_processor_;
@@ -461,13 +419,6 @@ class D3D12TextureCache final : public TextureCache {
   D3D12_CPU_DESCRIPTOR_HANDLE null_srv_descriptor_heap_start_;
 
   std::array<D3D12TextureBinding, xenos::kTextureFetchConstantCount> d3d12_texture_bindings_;
-
-  enum : u8 {
-    kUnsupportedResourceBit = 1,
-    kUnsupportedUnormBit = kUnsupportedResourceBit << 1,
-    kUnsupportedSnormBit = kUnsupportedUnormBit << 1,
-  };
-  u8 unsupported_format_features_used_[64];
 
   /**
    * Tiled buffers for resolved data with resolution scaling. The array is sized for

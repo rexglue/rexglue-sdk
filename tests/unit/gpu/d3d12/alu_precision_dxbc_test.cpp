@@ -28,8 +28,8 @@ namespace {
 using rex::u32;
 namespace corpus = rex::test::ucode_corpus_detail;
 namespace dxbc = rex::gpu::dxbc;
-using Vector = rex::xenos::ucode::AluVectorOpcode;
-using Scalar = rex::xenos::ucode::AluScalarOpcode;
+using Vector = rex::xenos::ucode::ALUVectorOpcode;
+using Scalar = rex::xenos::ucode::ALUScalarOpcode;
 
 struct XenosOwner : rex::gpu::XenosSettings {
   XenosOwner() { REQUIRE(REX_SETTINGS().Register(*this)); }
@@ -45,41 +45,65 @@ constexpr u32 kColor0 = std::to_underlying(rex::xenos::ucode::ExportRegister::kP
 std::vector<u32> Ucode(Vector opcode, rex::xenos::ShaderType type) {
   if (type == rex::xenos::ShaderType::kPixel) {
     return corpus::AssembleExecs({
-        corpus::Alu(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
+        corpus::ALU(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
         corpus::Export(kColor0, 2),
     });
   }
   return corpus::AssembleExecs({
-      corpus::Alu(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
+      corpus::ALU(opcode, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
       corpus::Export(kPosition, 1),
       corpus::Export(kInterpolator0, 2),
   });
 }
 
-u32 CountProductSteps(Vector opcode, rex::xenos::ShaderType type) {
+constexpr rex::gpu::MathAccuracy kFast = rex::gpu::MathAccuracy::kFast;
+constexpr rex::gpu::MathAccuracy kExact = rex::gpu::MathAccuracy::kExact;
+
+rex::test::DXBCShaderStats Translate(const std::vector<u32>& ucode, rex::xenos::ShaderType type,
+                                     rex::gpu::MathAccuracy vertex_math,
+                                     rex::gpu::MathAccuracy pixel_math) {
   XenosOwner settings;
-  const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(
-      rex::test::TranslateDXBC(Ucode(opcode, type), type, false, settings));
+  rex::test::PreparedDXBC prepared(ucode, type, false, settings);
+  rex::gpu::DXBCOptions options;
+  options.vertex_math = vertex_math;
+  options.pixel_math = pixel_math;
+  prepared.Translator().SetOptions(options);
+  REQUIRE(prepared.Translate());
+  REQUIRE(prepared.IsValid());
+  rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(prepared.Bytes());
   REQUIRE(stats.found);
   REQUIRE(stats.walked_dwords == stats.length_dwords);
-  return rex::test::CountOpcode(stats, dxbc::Opcode::kUMul);
+  return stats;
 }
 
-REX_TEST_CASE("DXBC vertex shader products are cut toward zero, pixel shader ones are not",
-              "[gpu]") {
+u32 CountProductSteps(Vector opcode, rex::xenos::ShaderType type,
+                      rex::gpu::MathAccuracy vertex_math, rex::gpu::MathAccuracy pixel_math) {
+  return rex::test::CountOpcode(Translate(Ucode(opcode, type), type, vertex_math, pixel_math),
+                                dxbc::Opcode::kUMul);
+}
+
+REX_TEST_CASE("DXBC cuts products toward zero only in a stage with exact math", "[gpu]") {
   constexpr auto kVertex = rex::xenos::ShaderType::kVertex;
   constexpr auto kPixel = rex::xenos::ShaderType::kPixel;
-  const u32 vertex_max = CountProductSteps(Vector::kMax, kVertex);
-  CHECK(CountProductSteps(Vector::kMul, kVertex) > vertex_max);
-  CHECK(CountProductSteps(Vector::kDp4, kVertex) > vertex_max);
-  CHECK(CountProductSteps(Vector::kMul, kPixel) == CountProductSteps(Vector::kMax, kPixel));
+  for (const auto type : {kVertex, kPixel}) {
+    const bool is_vertex = type == kVertex;
+    CAPTURE(is_vertex);
+    const auto steps = [&](Vector opcode, rex::gpu::MathAccuracy stage_math,
+                           rex::gpu::MathAccuracy other_math) {
+      return CountProductSteps(opcode, type, is_vertex ? stage_math : other_math,
+                               is_vertex ? other_math : stage_math);
+    };
+    CHECK(steps(Vector::kMul, kExact, kFast) > steps(Vector::kMax, kExact, kFast));
+    CHECK(steps(Vector::kDp4, kExact, kFast) > steps(Vector::kMax, kExact, kFast));
+    CHECK(steps(Vector::kMul, kFast, kExact) == steps(Vector::kMax, kFast, kExact));
+  }
 }
 
 /** sge r2, r0, r1, then max r3, r0, r1 with setp_eq of r0, written to the position or the color. */
 std::vector<u32> CompareUcode(rex::xenos::ShaderType type) {
   return corpus::AssembleExecs({
-      corpus::Alu(Vector::kSge, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
-      corpus::Alu(Vector::kMax, 3, false, 0b1111, {0, true}, {1, true}, {0, true}, Scalar::kSetpEq,
+      corpus::ALU(Vector::kSge, 2, false, 0b1111, {0, true}, {1, true}, {0, true}),
+      corpus::ALU(Vector::kMax, 3, false, 0b1111, {0, true}, {1, true}, {0, true}, Scalar::kSetpEq,
                   4, 0b0001),
       corpus::Export(type == rex::xenos::ShaderType::kPixel ? kColor0 : kPosition, 3),
   });
@@ -105,35 +129,29 @@ u32 CountCompareFlushes(const rex::test::DXBCShaderStats& stats) {
   return count;
 }
 
-u32 CountCompareFlushes(rex::xenos::ShaderType type) {
-  XenosOwner settings;
-  const rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(
-      rex::test::TranslateDXBC(CompareUcode(type), type, false, settings));
-  REQUIRE(stats.found);
-  REQUIRE(stats.walked_dwords == stats.length_dwords);
-  return CountCompareFlushes(stats);
+u32 CountCompareFlushes(rex::xenos::ShaderType type, rex::gpu::MathAccuracy vertex_math,
+                        rex::gpu::MathAccuracy pixel_math) {
+  return CountCompareFlushes(Translate(CompareUcode(type), type, vertex_math, pixel_math));
 }
 
-REX_TEST_CASE("DXBC vertex shader compares read flushed operands, pixel shader ones do not",
-              "[gpu]") {
+REX_TEST_CASE("DXBC compares read flushed operands only in a stage with exact math", "[gpu]") {
   // Both operands of sge and of max, and the operand of setp_eq.
-  CHECK(CountCompareFlushes(rex::xenos::ShaderType::kVertex) == 5);
-  CHECK(CountCompareFlushes(rex::xenos::ShaderType::kPixel) == 0);
+  CHECK(CountCompareFlushes(rex::xenos::ShaderType::kVertex, kExact, kFast) == 5);
+  CHECK(CountCompareFlushes(rex::xenos::ShaderType::kPixel, kExact, kFast) == 0);
+  CHECK(CountCompareFlushes(rex::xenos::ShaderType::kPixel, kFast, kExact) == 5);
+  CHECK(CountCompareFlushes(rex::xenos::ShaderType::kVertex, kFast, kExact) == 0);
 }
-
-constexpr rex::gpu::MathAccuracy kFast = rex::gpu::MathAccuracy::kFast;
-constexpr rex::gpu::MathAccuracy kExact = rex::gpu::MathAccuracy::kExact;
 
 /** 4 dp4 of r0 with c0 to c3 into r2, or max of r0 alone without the dp4, then to the position. */
 std::vector<u32> TransformUcode(bool dp4) {
   return corpus::AssembleExecs({
-      corpus::Alu(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b0001, {0, true}, {0, !dp4},
+      corpus::ALU(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b0001, {0, true}, {0, !dp4},
                   {0, true}),
-      corpus::Alu(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b0010, {0, true},
+      corpus::ALU(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b0010, {0, true},
                   {dp4 ? 1u : 0u, !dp4}, {0, true}),
-      corpus::Alu(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b0100, {0, true},
+      corpus::ALU(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b0100, {0, true},
                   {dp4 ? 2u : 0u, !dp4}, {0, true}),
-      corpus::Alu(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b1000, {0, true},
+      corpus::ALU(dp4 ? Vector::kDp4 : Vector::kMax, 2, false, 0b1000, {0, true},
                   {dp4 ? 3u : 0u, !dp4}, {0, true}),
       corpus::Export(kPosition, 2),
   });
@@ -141,23 +159,15 @@ std::vector<u32> TransformUcode(bool dp4) {
 
 rex::test::DXBCShaderStats TranslateVertex(const std::vector<u32>& ucode,
                                            rex::gpu::MathAccuracy vertex_math) {
-  XenosOwner settings;
-  rex::test::PreparedDXBC prepared(ucode, rex::xenos::ShaderType::kVertex, false, settings);
-  rex::gpu::DXBCOptions options;
-  options.vertex_math = vertex_math;
-  prepared.Translator().SetOptions(options);
-  REQUIRE(prepared.Translate());
-  REQUIRE(prepared.IsValid());
-  rex::test::DXBCShaderStats stats = rex::test::WalkDXBCShader(prepared.Bytes());
-  REQUIRE(stats.found);
-  REQUIRE(stats.walked_dwords == stats.length_dwords);
-  return stats;
+  return Translate(ucode, rex::xenos::ShaderType::kVertex, vertex_math, kFast);
 }
 
-REX_TEST_CASE("The vertex_math setting is fast by default", "[gpu]") {
+REX_TEST_CASE("The math settings are fast by default", "[gpu]") {
   XenosOwner settings;
   CHECK(settings.vertex_math.Get() == "fast");
+  CHECK(settings.pixel_math.Get() == "fast");
   CHECK(rex::gpu::DXBCOptions{}.vertex_math == kFast);
+  CHECK(rex::gpu::DXBCOptions{}.pixel_math == kFast);
 }
 
 REX_TEST_CASE("DXBC 4 dp4 transform with fast vertex math is host float math", "[gpu]") {

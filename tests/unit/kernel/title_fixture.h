@@ -38,7 +38,7 @@ namespace rex::test {
 struct KernelHostApp final : rex::test::ObjectApp<codegen::ToolApp> {
   using ObjectApp::ObjectApp;
 
-  IInterfaceFactory& GetPrivateFactory() { return GetControlFactory(); }
+  IInterfaceFactory& GetPrivateFactory() { return GetPrivateInterfaceFactory(); }
 };
 
 struct KernelHost {

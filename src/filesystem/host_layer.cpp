@@ -4,6 +4,7 @@
 #include <format>
 #include <fstream>
 #include <system_error>
+#include <vector>
 
 #include <rex/types.h>
 #include <rex/filesystem/file_system_error.h>
@@ -71,9 +72,9 @@ class HostStream final : public NodeStream {
     return Ok();
   }
 
-  [[nodiscard]] Result<void> Flush() override { return file_->Flush(); }
+  [[nodiscard]] Result<void> Flush() override { return CanWrite(access_) ? file_->Flush() : Ok(); }
 
-  [[nodiscard]] Result<std::span<const u8>> View() override {
+  [[nodiscard]] Result<std::span<const u8>> GetBytes() override {
     if (!map_) {
       map_ = memory::MappedMemory::Open(file_->GetPath(), memory::MappedMemory::Mode::kRead);
       if (!map_) {
@@ -91,12 +92,32 @@ class HostStream final : public NodeStream {
   std::unique_ptr<memory::MappedMemory> map_;
 };
 
+/** Empties a folder that holds nothing but the leftovers of copies into the write layer. */
+void RemovePartialCopies(const std::filesystem::path& folder) {
+  std::error_code ec;
+  if (std::filesystem::symlink_status(folder, ec).type() != std::filesystem::file_type::directory) {
+    return;
+  }
+  std::vector<std::filesystem::path> partial;
+  for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end;
+       it.increment(ec)) {
+    const std::string name = string::utf8_lower_ascii(string::PathToUTF8(it->path().filename()));
+    if (!it->is_regular_file(ec) || !name.ends_with(kPartialSuffix)) {
+      return;
+    }
+    partial.push_back(it->path());
+  }
+  for (const std::filesystem::path& file : partial) {
+    std::filesystem::remove(file, ec);
+  }
+}
+
 }  // namespace
 
 HostLayer::HostLayer(std::filesystem::path root, bool writable, bool hides_bookkeeping)
     : root_(std::move(root)), writable_(writable), hides_bookkeeping_(hides_bookkeeping) {}
 
-VolumeStat HostLayer::GetVolume() const {
+VolumeInfo HostLayer::GetVolume() const {
   return {"STFS", 0, 255, kAllocationUnits, kAllocationUnits, 1, kBytesPerSector};
 }
 
@@ -140,7 +161,7 @@ LayerEntry HostLayer::MakeEntry(const HostFileStat& info) const {
   return entry;
 }
 
-Result<LayerEntry> HostLayer::Stat(std::string_view path) {
+Result<LayerEntry> HostLayer::GetEntry(std::string_view path) {
   const std::vector<std::string_view> parts = string::utf8_split_path(path);
   std::optional<HostFileStat> info;
   if (parts.empty()) {
@@ -230,12 +251,14 @@ Result<void> HostLayer::Remove(std::string_view path) {
     return Err(BuildError(FileSystemError::kNotFound,
                           std::format("'{}' is not in '{}'", path, string::PathToUTF8(root_))));
   }
-  if (std::filesystem::is_directory(full_path, ec)) {
-    const std::uintmax_t removed = std::filesystem::remove_all(full_path, ec);
-    if (removed < 1 || removed == static_cast<std::uintmax_t>(-1)) {
-      return refuse();
+  if (hides_bookkeeping_) {
+    RemovePartialCopies(full_path);
+  }
+  if (!std::filesystem::remove(full_path, ec)) {
+    if (ec == std::errc::directory_not_empty) {
+      return Err(BuildError(FileSystemError::kDirectoryNotEmpty,
+                            std::format("'{}' is not empty", string::PathToUTF8(full_path))));
     }
-  } else if (!std::filesystem::remove(full_path, ec)) {
     return refuse();
   }
   if (std::filesystem::status(full_path, ec).type() != std::filesystem::file_type::not_found) {

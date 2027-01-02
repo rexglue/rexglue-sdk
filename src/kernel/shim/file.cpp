@@ -44,10 +44,14 @@ void SetLastErrorFrom(const rex::Error& error) {
 }  // namespace
 
 REX_SHIM_FN(FindClose, u32, u32 hFindFile) {
-  if (hFindFile == kXInvalidHandleValue || hFindFile == 0)
+  if (hFindFile == kXInvalidHandleValue || hFindFile == 0) {
+    KernelThread::GetCallingThread()->SetLastError(
+        xboxkrnl::RtlNtStatusToDosError(X_STATUS_INVALID_HANDLE));
     return 0;
-  if (!kernel::GetCurrent().GetObjectTable().Close(hFindFile)) {
+  }
+  if (auto closed = kernel::GetCurrentRuntime().GetObjectTable().Close(hFindFile); !closed) {
     REXKRNL_WARN("rexshim_FindClose: unknown handle {:#x}", hFindFile);
+    SetLastErrorFrom(closed.error());
     return 0;
   }
   return 1;
@@ -75,7 +79,14 @@ REX_SHIM_FN(SetFileAttributesA, u32, MappedString lpFileName, u32 dwFileAttribut
 
 REX_SHIM_FN(RemoveDirectoryA, u32, MappedString lpPathName) {
   const char* path = static_cast<const char*>(lpPathName);
-  if (auto removed = kernel::GetCurrentState().GetFileSystem()->Remove(path); !removed) {
+  auto* file_system = kernel::GetCurrentState().GetFileSystem();
+  if (auto info = file_system->GetFileInfo(path);
+      info && !HasFlags(info->attributes, rex::filesystem::FileAttributes::kDirectory)) {
+    constexpr u32 kErrorDirectory = 267;
+    KernelThread::GetCallingThread()->SetLastError(kErrorDirectory);
+    return 0;
+  }
+  if (auto removed = file_system->Remove(path); !removed) {
     REXKRNL_DEBUG("rexshim_RemoveDirectoryA: FAILED '{}'", path);
     SetLastErrorFrom(removed.error());
     return 0;
@@ -84,7 +95,7 @@ REX_SHIM_FN(RemoveDirectoryA, u32, MappedString lpPathName) {
 }
 
 REX_SHIM_FN(GetFileType, u32, u32 hFile) {
-  auto file = kernel::GetCurrent().GetObjectTable().Get<rex::kernel::FileObject>(hFile);
+  auto file = kernel::GetCurrentRuntime().GetObjectTable().Get<rex::kernel::FileObject>(hFile);
   if (!file)
     // FILE_TYPE_UNKNOWN
     return 0;

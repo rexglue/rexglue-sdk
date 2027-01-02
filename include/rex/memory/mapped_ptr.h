@@ -390,17 +390,18 @@ namespace rex::memory {
 
 /** Translates a guest address to a host pointer with the arithmetic recompiled code uses. */
 template <typename T = u8*>
-inline T GuestPtr(u8* base, u32 guest_address) noexcept {
+inline T GuestToHostPointer(u8* base, u32 guest_address) noexcept {
   return reinterpret_cast<T>(base + guest_address + detail::PhysicalHostOffset(guest_address));
 }
 
 /**
- * Translates a host pointer into guest memory back to its guest address. Inverts GuestPtr.
+ * Translates a host pointer into guest memory back to its guest address. Inverts
+ * GuestToHostPointer.
  *
  * @param host_address The host pointer, null for no address.
  * @return The guest address, 0 for a null pointer.
  */
-inline u32 HostPtrToGuest(const u8* base, const void* host_address) noexcept {
+inline u32 HostToGuestAddress(const u8* base, const void* host_address) noexcept {
   if (host_address == nullptr) {
     return 0;
   }
@@ -423,7 +424,7 @@ class GuestMembase {
   /** Translates a guest virtual address to a host pointer. */
   template <typename T = u8*>
   [[nodiscard]] T TranslateVirtual(u32 guest_address) const noexcept {
-    return GuestPtr<T>(base_, guest_address);
+    return GuestToHostPointer<T>(base_, guest_address);
   }
 
   /**
@@ -432,8 +433,8 @@ class GuestMembase {
    * @param host_address The host pointer, null for no address.
    * @return The guest virtual address, 0 for a null pointer.
    */
-  [[nodiscard]] u32 HostToGuestVirtual(const void* host_address) const noexcept {
-    return HostPtrToGuest(base_, host_address);
+  [[nodiscard]] u32 HostToGuestAddress(const void* host_address) const noexcept {
+    return rex::memory::HostToGuestAddress(base_, host_address);
   }
 
  private:

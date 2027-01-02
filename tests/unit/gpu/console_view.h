@@ -27,7 +27,7 @@
 
 #include "cpu_code_emitter.h"
 #include "gpu/xenos/pipeline/texture/cache.h"
-#include "gpu/xenos/texture_lacking_components.h"
+#include "xenos/texture_lacking_components.h"
 #include "hlsl_device_run.h"
 #include "shadergen/shader_binding_layout.h"
 #include "shadergen/texture_block_code.h"
@@ -48,8 +48,8 @@ struct ConsoleTexture {
 
   rex::xenos::GuestTextureLayout GetLayout() const {
     return rex::xenos::GetGuestTextureLayout(rex::xenos::DataDimension::k2DOrStacked, pitch / 32,
-                                             width, height, 1, is_tiled, format, has_packed_levels,
-                                             true, highest_level);
+                                             width, height, 1, false, is_tiled, format,
+                                             has_packed_levels, true, highest_level);
   }
 };
 
@@ -258,7 +258,7 @@ inline HLSLTexture MakeConsoleHostView(u32 descriptor, const ConsoleTexture& tex
                                        const rex::xenos::TextureFetch& fetch) {
   using rex::xenos::TextureFormat;
   REQUIRE(fetch.format == texture.format);
-  const u8 signs = rex::xenos::SwizzleSigns(fetch);
+  const u8 signs = rex::xenos::GetSwizzledSigns(fetch);
   const bool is_signed = rex::xenos::HasSignedComponent(signs);
   REQUIRE((!is_signed || !rex::xenos::HasNonSignedComponent(signs)));
   REQUIRE((!is_signed || texture.format == TextureFormat::k_8_8_8_8));
@@ -359,8 +359,12 @@ inline HLSLSampler MakeConsoleSampler(u32 descriptor, const rex::xenos::TextureF
   sampler.min_linear = is_aniso || fetch.min_filter == TextureFilter::kLinear;
   sampler.mip_linear = is_aniso || fetch.mip_filter == TextureFilter::kLinear;
   sampler.is_base_map = fetch.mip_filter == TextureFilter::kBaseMap;
-  rex::xenos::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr, nullptr, nullptr, nullptr,
-                                               &sampler.mip_min_level, nullptr);
+  u32 base_page = 0;
+  rex::xenos::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr, nullptr, &base_page,
+                                               nullptr, &sampler.mip_min_level, nullptr);
+  if (sampler.is_base_map && base_page) {
+    sampler.mip_min_level = 0;
+  }
   return sampler;
 }
 

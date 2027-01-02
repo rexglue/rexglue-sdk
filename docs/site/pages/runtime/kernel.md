@@ -1,252 +1,234 @@
 # Kernel Services
 
-On the Xbox 360, the kernel manages the threads, synchronization objects, files and memory of the game, and the game reaches it by calling functions that the kernel exports. In ReXGlue each of these functions is a kernel export, a host function in `rexkernel`, `rexxam` or `rexxbdm`. The kernel services are the host objects behind the exports. They hold the state that the exports share, such as the table of open handles and the list of guest threads.
+A game calls functions of the Xbox 360 kernel to work with threads, events, files and memory. The SDK implements these functions as kernel exports. The kernel services are the objects behind the exports, such as the list of threads and the table of open handles.
 
-`TitleRuntime::Load` creates the kernel services, and they stay valid until `TitleRuntime::Unload`. See [Runtime Lifecycle](lifecycle.md) for both calls, and `TitleRuntime` in the API reference for the call that returns each service.
+You can use the kernel services in your own code, for example to signal an event that the game waits for, to install downloadable content or to log the debug text of the game. The services exist while a game is loaded. See [Runtime](index.md).
 
 ## Reaching the Runtime
 
-Export bodies and hooks find the runtime in one of two ways:
+You get the kernel services from the `TitleRuntime` of the loaded game. There are two ways to reach it:
 
-- `kernel::GetCurrent` returns the runtime that the calling thread belongs to. It works on guest threads and on the host worker threads of the runtime, and aborts on any other thread.
-- `REX_RUNTIME()`, the same as `kernel::GetProcessRuntime`, works on any thread. It returns null before `TitleRuntime::Load` has created the services and in `Unload` once the `OnTitleStopped` function has run (see [Settings and Services](lifecycle.md#settings-and-services)).
+| Call | Use it in | If no game is loaded |
+|---|---|---|
+| `REX_RUNTIME()` | Code on any thread | Returns null. |
+| `rex::kernel::GetCurrentRuntime()` | Hooks and other code that runs on a thread of the game | Stops the program. |
+
+`GetCurrentRuntime` stops the program on a host thread, such as the UI thread, even while a game runs. It returns a reference, so hooks need no check.
 
 ## Kernel Objects and Handles
 
-A kernel object is a host object that stands for a console kernel object, such as an event, a thread or an open file. The game refers to an object by a handle, a `u32` that the object table assigns. `IObjectTable`, from `TitleRuntime::GetObjectTable`, holds every object and its handles.
+A kernel object represents an object of the console kernel, such as an event, a thread or an open file. The game identifies an object by its handle, which is a 32 bit number.
 
-### Handles
-
-- A handle is `0xF8000000` (`kHandleBase`) plus four times the slot of the object in the table.
-- The pseudo handle `0xFFFFFFFF` stands for the current process and translates to 0. `0xFFFFFFFE` translates to the handle of the calling thread.
-- `Add` creates the first handle of an object. `Duplicate`, `Open` and `OpenByName` each create another handle with its own value, and `Close` frees one handle.
-- `OpenByName` opens an object by a name that `AddName` registered, ignoring case.
-- `Reference` and `Dereference` count pointer references, which keep an object alive after its last handle is closed.
-- The table destroys an object when it has no handle, no pointer reference and no pin.
+`rex::kernel::IObjectTable` contains all kernel objects of the game. Get it with `TitleRuntime::GetObjectTable`. The following code creates an event that the game can wait for:
 
 ```cpp
-auto added = kernel::GetCurrent().GetObjectTable().Emplace<kernel::EventObject>(
-    kernel::AddOptions{}, true, false);
-if (added) {
-  X_HANDLE handle = *added;
+#include <rex/kernel/object/object_table.h>
+#include <rex/kernel/title_runtime.h>
+
+auto& objects = rex::kernel::GetCurrentRuntime().GetObjectTable();
+auto event = objects.AddEvent(/*manual_reset=*/true, /*initial_state=*/false);
+if (event) {
+  rex::kernel::X_HANDLE handle = *event;
+  // Pass the handle to the game.
 }
 ```
 
-The example creates a manual reset event that starts not signaled, and returns its first handle.
+Call `Close` when you no longer need the handle. The object exists until its last handle is closed and nothing else refers to it.
 
-Host code that uses an object for the length of a call pins it. `IObjectTable::Get` returns a pin, an `ObjectPin` or a typed `Pinned<T>`, that keeps the object alive until the pin is destroyed, even if the game closes the last handle in the meantime. An invalid handle, or an object of a type other than `T`, gives an empty pin.
+To use the object behind a handle, call `Get` with the type of the object:
 
-### Resolving a Guest Address
+```cpp
+if (auto event = objects.Get<rex::kernel::EventObject>(handle)) {
+  event->Set();
+}
+```
 
-Every console synchronization object starts with an `X_DISPATCH_HEADER`, a small block in guest memory that holds its type and signal state. A game can embed such an object in its own structures and pass its guest address to the `Ke` functions, such as `KeSetEvent` and `KeWaitForSingleObject`, with no handle involved.
+`Get` returns a pin. The object cannot be destroyed while the pin exists, even if the game closes the handle. Use a pin only for a short time and do not store it. The pin is empty if the handle is invalid or the object has a different type.
 
-`IObjectTable::ResolveObject` takes such an address and returns a pin on the kernel object for it. For an event, a mutant (the kernel name for a mutex), a semaphore or a timer, the first call creates the kernel object. An object created this way has no handle.
+Other common operations:
 
-When the game calls a `KeInitialize` function on the body of an object that an `NtCreate` function made, the same kernel object is reset. Threads that wait on it stay blocked.
-
-### Object Types
-
-| `ObjectType` | Contents |
+| Function | Purpose |
 |---|---|
-| `kEvent`, `kSemaphore`, `kMutant`, `kTimer` | The host primitive of the same name from `rex::platform`. |
-| `kFile` | A `filesystem::IFile`. |
-| `kNotifyListener` | A host event. |
-| `kIOCompletion` | A host semaphore. |
-| `kSymbolicLink`, `kModule` | No host primitive. |
-| `kThread` | A `ThreadRef`, which refers to a `KernelThread` in the thread registry. |
-| `kXAM` | An `IXAMObject` from `object/xam_object.h`, such as an enumerator. |
+| `Duplicate` | Creates another handle for the same object. |
+| `AddName`, `OpenByName` | Give an object a name and open it by this name. Upper and lower case are the same. |
+| `Resolve<T>` | Returns a pin for an event, mutant, semaphore or timer that is part of a structure of the game. |
+
+Use `Resolve` when you know the guest address of an object but the game has no handle for it. Games pass such addresses to functions like `KeSetEvent`. A mutant is the kernel name for a mutex.
 
 ## Threads
 
-Each guest thread is a host thread. A `KernelThread`, from `rex/kernel/object/kernel_thread.h`, holds the host thread, the guest register state, the guest `X_KTHREAD` block, the guest stack and a PCR, the processor control region that guest code reads through register r13. A `KernelThread` built with a host function instead of a guest start address is a host worker of the runtime, such as `Kernel Dispatch`.
-
-`IThreadRegistry`, from `TitleRuntime::GetThreadRegistry`, holds every `KernelThread`:
-
-- `Launch` takes ownership of a `KernelThread`, starts it and returns its handle.
-- `Find`, `FindByHandle` and `All` return `ThreadPin` values that keep a thread alive while you hold them.
-- `RegisterFiber` and `FindFiber` track the host fibers that run the guest fiber routines.
-- `RegisterThreadNotify` registers the address of an `XTHREAD_NOTIFICATION` block of the game, whose routine runs when a thread starts or ends.
-
-See [Thread List](../appendix/thread-list.md) for every thread of the process.
-
-### Stopping a Thread
-
-A guest thread cannot be ended from outside, because it can hold locks or be inside host code. The runtime requests a stop and waits.
-
-1. `RequestStop` marks the thread. The thread stops at its next call to `CheckStop` or its next alertable wait, a wait that the kernel can interrupt to deliver an asynchronous procedure call. Both throw `ThreadStop` to unwind the thread.
-2. If the thread has not stopped after `runtime.terminate_timeout_ms`, the runtime logs a warning and calls `ForceStop` every 5 ms. `ForceStop` makes a thread that is inside recompiled code throw `ThreadStop` immediately. The warning repeats each time the timeout passes again.
-
-Teardown resets the object table, the thread registry and guest memory only after every host thread of a `KernelThread` has left its entry function.
-
-A guest thread moves between these states:
-
-```mermaid
-stateDiagram-v2
-    [*] --> Suspended : Launch suspended
-    [*] --> Running : Launch
-    Suspended --> Running : Resume
-    Running --> Suspended : Suspend
-    Running --> StopRequested : RequestStop
-    StopRequested --> Finishing : ThreadStop
-    Running --> Finishing : Return or Exit
-    Finishing --> Exited : Cleanup
-    Exited --> [*]
-```
-
-When a guest thread finishes, `KernelThread::Finish` runs the thread notification routines, unless the whole game is ending.
-
-`ITitleExit`, from `TitleRuntime::GetTitleExit`, ends the whole game.
-
-- `TerminateTitle` runs the terminate notifications of the game, then stops and waits for every guest thread.
-- `ExitTitle` first reports a `TitleExitReason`, then terminates the game. See [Title Exit](../app/app-lifecycle.md#title-exit).
-
-## Process Model
-
-The console kernel has three processes, and the SDK keeps an `X_KPROCESS` block in guest memory for each. `KernelGuestGlobals` from `rex/kernel/types/thread.h` holds the three blocks and other kernel data. The table shows what a game finds when it reads a process field.
-
-| Process | Type | Differs from the other processes |
-|---|---|---|
-| Idle | `kXProcTypeIdle` (0) | A `quantum` of `0x7F`, the length of the turn of a thread on a processor. |
-| Game | `kXProcTypeUser` (1) | The TLS layout and the default stack size, which come from the executable headers. |
-| System | `kXProcTypeSystem` (2) | 32 TLS slots. |
-
-In the `tls_slot_bitmap` of each process, a set bit marks a free TLS slot.
-
-## Kernel Pool
-
-The kernel pool serves `ExAllocatePoolTypeWithTag`, `ExAllocatePoolWithTag`, `ExAllocatePool` and the guest blocks of kernel objects. As on the console it has two descriptors, one for the title and one for the system. Only memory of the title descriptor counts against the [title budget](memory.md#title-budget).
-
-| Pool type | Descriptor |
-|---|---|
-| 0 | Title when the calling thread belongs to the title process, system otherwise |
-| 1 | Title |
-| 2 | System |
-| Any other | None. The call returns 0. |
-
-- A block of up to `0xFD8` bytes comes from a 4 KiB pool page divided into 32 byte units. The title descriptor counts a page against the budget when it takes one and returns it when every block of the page is free.
-- A larger block takes whole pages.
-
-### Guest Blocks of Objects
-
-As on the console, each kernel object has a block in guest memory, an `X_OBJECT_HEADER` followed by the object body.
-
-- The block comes from the kernel pool by the rule for pool type 0. A thread object and its kernel stack follow the creation flag instead. They take the system descriptor with flag 2 and the title descriptor without it.
-- XAM enumerator objects take their blocks from the [title workspace](#title-workspace).
-- The block of an unnamed object is its body plus 16 bytes. A named object adds the last component of its name and 16 more bytes, and a thread object adds the TLS size of the title process.
-- The system heap, which the budget does not count, holds the block of an object type that the console does not have, the PCR and scratch block of each thread, and the internal APCs.
-- `NtCreateEvent`, `NtCreateSemaphore`, `NtCreateMutant` and `NtCreateTimer` allocate the block when they create the object. `ObReferenceObjectByHandle` returns the address of the body for their handles.
-- The body of a synchronization object starts with an `X_DISPATCH_HEADER` whose wait list is empty, as the console writes it.
-
-## Overlapped Completion and DPCs {#dispatcher}
-
-Two services handle work that the console finishes after the call that starts it.
-
-An overlapped operation is a file or XAM call that returns before its work is done. The game passes an `XOVERLAPPED` block in guest memory, and the kernel later writes the result, the extended error and the length into the block and signals the event in it. `IOverlappedDispatcher` completes these operations:
-
-- `Complete` writes the completion on the calling thread.
-- `CompleteDeferred` marks the operation pending and returns. The `Kernel Dispatch` thread then runs the `pre` callback, waits 100 ms, runs the work, writes the completion and runs the `post` callback.
-- `Publish` and `Observe` make the completion of a block atomic for host code. `Publish` writes the result and then sets the event. Code that reads a block through `Observe` sees either none of the completion or all of it.
-- `CompletionOptions` holds the `result`, an `X_RESULT`, and the optional `extended_error` and `length`. The extended error defaults to the result. The length defaults to 0 on success and `0xFFFFFFFF` on failure.
-
-The file exports complete asynchronous reads and writes in the same way. See [IO Completion](../filesystem/filesystem.md#io-completion) for when a read or write returns `X_STATUS_PENDING`.
-
-A DPC, a deferred procedure call, is a routine that the kernel queues to run later at dispatch IRQL, the interrupt priority level at which the console does not switch threads. Timers and interrupt handlers queue DPCs. `IDPCQueue` manages the queue:
-
-- `Queue` adds a DPC of the game unless it is queued, and returns whether it added it.
-- `Remove` removes a queued DPC and returns whether it was queued.
-- `Drain` runs the queued DPCs one at a time at dispatch IRQL. It does nothing inside an interrupt or a DPC, on a thread without guest thread state, or while another thread drains.
-
-## Guest Audio
-
-The audio part of `rexkernel` serves the XAudio and XMA kernel exports and passes the frames of the game to the audio system of the app. It does not play sound. See [Guest Audio](../devices/audio.md#guest-audio).
-
-## Downloadable Content
-
-Host code, such as a menu in your program, installs and manages downloadable content packages through `IContentManager` from `rex/xam/content_manager.h`, which `TitleRuntime::GetContentManager` returns.
-
-| Call | Effect |
-|---|---|
-| `InspectPackage(path)` | Reads the header of a package file. It extracts and writes nothing. Use it to show the user what a file is before the install. |
-| `InstallContent(path, options)` | Installs a package into the content tree. It fails for a package of another title. With `InstallOptions::extract` false, the file stays where it is and is mounted each time the game opens the package. |
-| `ListInstalledPackages()` | Lists the packages that `InstallContent` installed for the running game, disabled ones included. |
-| `SetContentEnabled(data, enabled, xuid)` | Enables or disables one installed package, for the profile `xuid` or for all profiles when `xuid` is empty. |
-| `OnContentChanged(fn)` | Calls `fn` after an install, a delete or an enable change, on the thread that made the change. It returns a `ScopeGuard` that removes the function. |
-
-- A flag for a profile overrides the flag for all profiles. A package with neither flag is enabled.
-- A disabled package is absent from `ListContent`, `HasContent` and `OpenContent`. The change applies the next time the game lists or opens content.
-- The flags are saved in `content_state.toml` under `app.user_root`.
-- An SVOD package cannot be installed with `extract` false. The call fails with `kUnsupported`.
-
-## Title Workspace
-
-The title workspace is a range of title memory that XAM uses on behalf of the game, for example for enumerator buffers. `XamAlloc` allocates from it when the game requests workspace memory, and `XamFree` returns memory to it. Host code allocates from it through `ITitleWorkspace`, which `TitleRuntime::GetGuestWorkspace` returns.
-
-- The size comes from the `kXEXHeaderTitleWorkspaceSize` header of the executable. Without the header the workspace is 384 KiB. A size from the header is raised to at least 256 KiB and rounded up to a multiple of 16 KiB.
-- `ITitleWorkspace::Allocate` zeroes the block when the caller requests it, and returns an error when the workspace is full.
-- A block is sized to the request, rounded up to 16 bytes. The workspace takes the smallest free range that fits, so a freed block can be taken again by a request of the same size.
-- `ITitleWorkspace::Free` ignores an address outside the workspace, or one that is not a live block, with a log message.
-
-`XamAlloc` returns one of these results:
-
-| Result | Cause |
-|---|---|
-| `X_E_SUCCESS` (0) | The block was allocated. |
-| `X_E_INVALIDARG` (`0x80070057`) | The out pointer is null. |
-| `kXEUnexpected` (`0x8000FFFF`) | The flags select no heap. |
-| `kXEOutOfMemory` (`0x8007000E`) | The heap is full. |
-
-`XamAllocEx` takes the same path, or allocates physical memory when bit `0x40000000` of the flags is set.
-
-## Debug Text of the Title
-
-The SDK logs the text that the title prints for a debugger at info level, one message per line with no prefix. The lines go to the `kernel` category unless the title sets another. The text comes from these sources:
-
-- the `DbgPrint` and `XamDbgPrint` exports
-- the `OutputDebugStringA`, `OutputDebugStringW`, `RtlOutputDebugString` and `RtlDebugTrace` exports
-- the `RtlDebugPrint` export at levels 0 to 2, with the level name and the component before the text, such as `WRN[net]: retry`
-- the debug print service traps 20 and 26
-- hooks in your program that write to `ITitleDebugOutput`, see [Logging a printf Style Function](../codegen/hooks.md#logging-a-printf-style-function)
-
-`TitleRuntime::GetDebugOutput` returns the `ITitleDebugOutput` of the title. `SetCategory` sends every line to a category of your program, which the logger must have added. Call it before guest threads start, such as in `TitleApp::OnTitleLaunch`:
+Each thread of the game runs on its own host thread. `rex::kernel::IThreadRegistry` contains these threads. Get it with `TitleRuntime::GetThreadRegistry`. In this example and the following ones, `title` is the `TitleRuntime` of the loaded game:
 
 ```cpp
-REXLOG_CATEGORY(example, "Debug text of the example title")
+#include <rex/kernel/thread_registry.h>
+#include <rex/logging/log_category.h>
 
-rex::Result<void> ExampleApp::OnTitleLaunch(rex::kernel::TitleRuntime& title) {
-    title.GetDebugOutput().SetCategory(rex::log::example);
-    return rex::Ok();
+for (const auto& thread : title.GetThreadRegistry().GetAll()) {
+  REXLOG_INFO("{:08X} {}", thread->GetThreadID(), thread->GetName());
 }
 ```
 
-- Each thread collects its own line, so the text of two threads never mixes in one message. A line ends at a line feed.
-- A trailing carriage return is removed, and an empty line is not logged.
-- A line longer than 1024 bytes is logged in parts of at most 1024 bytes. Each part ends on a whole UTF-8 character.
-- When a guest thread ends, the SDK logs its unfinished line.
-- `kernel.debug_text_encoding` sets the encoding of narrow text, `utf8` or `shift_jis`. For a game whose text is in code page 932, set `shift_jis` at the [title layer](../app/settings.md#layers) in `OnConfigure`. Bytes that are not valid in the encoding are logged as U+FFFD.
-- `OutputDebugStringW` converts its text from UTF-16.
-- `DbgPrint` and `XamDbgPrint` read the format and its arguments only where the title could read them, and a `%n` conversion stores no count.
-- A level above info for the category, such as `log.categories.kernel=warn`, turns the text off. The sources then read no guest memory and format nothing.
+`All`, `Find` and `FindByHandle` return pins, which keep a thread object valid in the same way as pins from the object table.
+
+Recompiled code needs the registers and the stack of a game thread. You cannot call a function of the game from an ordinary host thread. See [Calling a Function of the Game](../codegen/hooks.md#calling-a-guest-function) for calls from hooks. A graphics module starts a suitable thread with [`IGuestInterrupts::StartHostThread`](index.md#interfaces-for-the-systems).
+
+[Threads](../appendix/thread-list.md) lists all threads of a program.
+
+### Stopping a Thread
+
+When the game unloads, the SDK signals every thread of the game to stop and waits for it. A thread stops when it next waits or calls the kernel. If a thread does not stop within the time in `runtime.terminate_timeout_ms`, the SDK logs a warning and interrupts the recompiled code of the thread.
+
+The SDK cannot interrupt your host code. A hook that waits or loops for a long time therefore delays the unload. In such a hook, wait with `rex::kernel::KernelThread::SleepFor`, which ends early when the thread must stop:
+
+```cpp
+#include <chrono>
+
+#include <rex/kernel/object/kernel_thread.h>
+
+while (!IsDownloadComplete()) {
+  rex::kernel::KernelThread::SleepFor(std::chrono::milliseconds(10));
+}
+```
+
+In a loop that does not wait, call `KernelThread::ThrowIfStopRequested` regularly. Both functions throw `rex::ThreadStop` when the thread must stop. Do not catch this exception, and release the resources of the hook in destructors.
+
+### Ending the Game
+
+`TitleRuntime::GetTitleExit` returns an interface that ends the game as if the game had ended itself. `ExitTitle` reports a [reason](../app/app-lifecycle.md#title-exit) to the app and stops all threads of the game. To close the program or restart the game from your own code, use the functions of the [app class](../app/app-lifecycle.md#shutdown) instead.
+
+## Overlapped Operations {#dispatcher}
+
+Some functions of the console return before their work is complete. The game passes an `XOVERLAPPED` structure to such a function. When the work is complete, the kernel writes the result to the structure and signals its event.
+
+If you replace such a function with a hook, complete the operation with `rex::kernel::IOverlappedDispatcher`:
+
+```cpp
+#include <rex/kernel/thread_registry.h>
+
+if (auto* dispatcher = REX_INTERFACE(rex::kernel::IOverlappedDispatcher)) {
+  dispatcher->Complete(overlapped_address, {.result = rex::kernel::X_ERROR_SUCCESS});
+}
+```
+
+| Function | Purpose |
+|---|---|
+| `Complete` | Completes the operation immediately. |
+| `CompleteDeferred` | Marks the operation as pending, runs your function on the `Kernel Dispatch` thread after 100 ms and then completes the operation. |
+| `CompletePrompt` | Works like `CompleteDeferred`, but runs your function on the `Kernel Prompts` thread. Use it for system UI that waits for the user. These operations run one at a time and do not delay those of `CompleteDeferred`. |
+
+The options contain the result, an extended error and a length. Without an extended error, the SDK uses the result. Without a length, it uses 0 for success and `0xFFFFFFFF` for a failure.
+
+File operations complete in a similar way. See [Asynchronous Reads and Writes](../filesystem/filesystem.md#io-completion).
+
+## Downloadable Content
+
+Your program can install downloadable content (DLC) for the game and let the user turn it on and off, for example in a menu. Use `rex::xam::IContentManager`, which `TitleRuntime::GetContentManager` returns:
+
+```cpp
+#include <rex/logging/log_category.h>
+#include <rex/xam/content_manager.h>
+
+rex::xam::IContentManager& content = title.GetContentManager();
+
+if (auto installed = content.InstallContent("downloads/map_pack"); !installed) {
+  REXLOG_WARN("{}", installed.error().message);
+}
+
+for (const auto& package : content.ListInstalledPackages()) {
+  if (auto changed = content.SetContentEnabled(package.data, true); !changed) {
+    REXLOG_WARN("{}", changed.error().message);
+  }
+}
+```
+
+| Function | Purpose |
+|---|---|
+| `InspectPackage` | Reads the name, publisher, picture and title ID of a package file without installing it. |
+| `InstallContent` | Installs a package file. It fails if the package belongs to a different game. |
+| `ListInstalledPackages` | Lists the packages that were installed with `InstallContent`, including the disabled ones. |
+| `SetContentEnabled` | Enables or disables a package for all profiles or for one profile. |
+| `OnContentChanged` | Calls your function after a package is installed, deleted, enabled or disabled. The function runs on the thread that made the change. Keep the returned `rex::ScopeGuard`, because destroying it removes the function. Destroy it before the game unloads. |
+
+By default, `InstallContent` extracts the package to the content folder. Set `InstallOptions::extract` to `false` to leave the package file in its place. The user must then keep the file. Packages in the SVOD format must be extracted.
+
+The game does not see a disabled package. The change applies the next time the game lists or opens its content. A choice for one profile has priority over the choice for all profiles.
+
+The SDK saves these choices in `content_state.toml` in the folder of `app.user_root`. See [Saves and Content](../filesystem/filesystem.md#saves-and-content) for the location of the packages.
+
+## Title Workspace
+
+The title workspace is a part of the game memory that the Xbox 360 system library (XAM) uses for the game, for example for lists of saves. The game executable sets its size, which is 384 KiB if the executable contains no value.
+
+You can allocate small blocks of guest memory from it:
+
+```cpp
+#include <rex/kernel/guest_allocator.h>
+
+rex::kernel::ITitleWorkspace& workspace = title.GetTitleWorkspace();
+REX_TRY(rex::u32 address, workspace.Allocate(256, /*zero=*/true));
+// ...
+workspace.Free(address);
+```
+
+`Allocate` returns an error when the workspace is full. The game uses the same memory, so [allocate guest memory](memory.md#allocating-memory) for anything larger.
+
+## Debug Text of the Title
+
+Many games print text for a debugger. The SDK writes this text to the log at the info level, in the category `kernel`. It supports these sources:
+
+- The kernel functions `DbgPrint`, `XamDbgPrint`, `OutputDebugStringA`, `OutputDebugStringW`, `RtlOutputDebugString`, `RtlDebugTrace` and `RtlDebugPrint`
+- The debug print instructions of the console, which are the traps 20 and 26
+- Hooks in your program that [log a printf style function](../codegen/hooks.md#logging-a-printf-style-function) of the game
+
+`RtlDebugPrint` writes only messages with a level from 0 to 2.
+
+To give the text its own log category, call `SetCategory` before the game starts:
+
+```cpp
+#include <rex/kernel/title_runtime.h>
+#include <rex/logging/log_category.h>
+
+REXLOG_CATEGORY(example, "Debug text of the example title")
+
+rex::Result<void> ExampleApp::OnTitleLaunch(rex::kernel::TitleRuntime& title) {
+  title.GetDebugOutput().SetCategory(rex::log::example);
+  return rex::Ok();
+}
+```
+
+Add the category to the logger first. See [Logging](../app/logging.md).
+
+The SDK formats the text as follows:
+
+- Each line of text is one log message. The SDK leaves out empty lines and splits lines that are longer than 1024 bytes.
+- The replacement character U+FFFD appears for each byte that is not valid in the selected encoding.
+
+If the log shows wrong characters, set `kernel.debug_text_encoding` to the encoding of the game. Use `shift_jis` for text in code page 932.
+
+To turn the text off, raise the level of the category, such as `log.categories.kernel=warn`. The SDK then does not format the text.
 
 ## Kernel Exports
 
-A kernel export is a host function that takes the place of a function that the game imports from the console's kernel, XAM or XBDM. The game reaches it through its import table. See [Export Macros](../codegen/hooks.md#export-macros) for the macros that define exports. A shim is a different thing, an SDK function that replaces a library routine of the game (see [Shims](shims.md)).
+The console provides its functions in three libraries, and each one has its own SDK module:
 
-### Export Tables
+| Library | SDK module | Contents |
+|---|---|---|
+| `xboxkrnl.exe` | `rexkernel` | Kernel functions |
+| `xam.xex` | `rexxam` | System functions, such as profiles, saves and achievements |
+| `xbdm.xex` | `rexxbdm` | Debug functions of development kits |
 
-`rex/kernel/export.h` declares the export tables of `xboxkrnl`, `xam` and `xbdm` and the calls that search them.
+You can replace an export with your own function. See [Replacing a Kernel Function](../codegen/hooks.md#export-macros). To replace a function that is part of the game, such as `memcpy`, use a [shim](shims.md) or a function hook.
 
-- `ExportEntry` holds the ordinal, the type (`kFunction` or `kVariable`), the name and the host function.
-- Each table must be sorted by ordinal, with no ordinal twice. A table that breaks this rule fails to compile.
-- `ModuleFromName` accepts the short name (`xam`) or the long name (`xam.xex`).
-- `FindByOrdinal` returns the entry of an ordinal.
-- `IsNoReturnExport` returns true for the exports that end the calling thread or restart the console.
+The functions of `rexxbdm` only log the call. Some of them return a fixed value to the game.
 
-### XAM and XBDM Exports
+To find an export by its number, include `rex/kernel/export.h` and call `FindExportByOrdinal`:
 
-The generated code calls every export through its `__imp__` symbol in `rexkernel`. For an XAM or XBDM export that symbol is a forwarder to the body in `rexxam` or `rexxbdm`.
+```cpp
+#include <rex/kernel/export.h>
 
-- A hook on an XAM `__imp__` symbol in your program replaces the forwarder.
-- A `rexshim_` function that has its body in `rexxam`, such as the `file` shims, forwards in the same way.
-- `rexkernel` binds the forwarders in its `Init`, for each of the two libraries that is loaded. `Init` fails and reports the export when a forwarder has no body, a body has no forwarder or two bodies have the same name.
-- Without `rexxam`, a call to an XAM export logs an error and leaves `r3` unchanged.
-- The XBDM bodies log that the export was called and return a fixed value where the export has one. Without `rexxbdm`, a call to an XBDM export does the same.
+const auto* entry =
+    rex::kernel::FindExportByOrdinal(rex::kernel::ExportModule::kXAM, 0x01EA);
+// entry->name is "XamAlloc".
+```
+
+This helps when a log message or a disassembler shows only the number of an import.

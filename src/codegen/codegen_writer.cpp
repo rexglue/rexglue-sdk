@@ -25,13 +25,53 @@
 #include "output_partition.h"
 #include "template_registry.h"
 #include <rex/logging/log_category.h>
+#include <rex/module.h>
 #include "codegen_categories.h"
+#include <rex/kernel/shim.h>
 
 #include "file_io.h"
 #include "mmio_analysis.h"
 #include "template_render.h"
 
 namespace {
+
+/** Warns for each shim whose function reads an argument register the shim does not take. */
+void CheckShimArguments(const rex::codegen::RecompilerConfig& cfg,
+                        const std::unordered_map<u32, rex::codegen::CallUsage>& usages) {
+  for (const auto& entry : rex::kernel::shim::kRegistry) {
+    if (entry.gpr_mask == 0) {
+      continue;
+    }
+    const auto shim = cfg.shim_functions.find(std::string(entry.name));
+    if (shim == cfg.shim_functions.end() || shim->second == 0) {
+      continue;
+    }
+    const auto used = usages.find(shim->second);
+    if (used == usages.end()) {
+      continue;
+    }
+    const u32 gpr = u32{used->second.gpr_mask} & ~u32{entry.gpr_mask};
+    const u32 fpr = u32{used->second.fpr_mask} & ~u32{entry.fpr_mask};
+    std::string registers;
+    const auto append = [&registers](char file, u32 number) {
+      registers += std::format("{}{}{}", registers.empty() ? "" : ", ", file, number);
+    };
+    for (u32 bit = 0; bit < 8; ++bit) {
+      if (gpr & (1u << bit)) {
+        append('r', 3 + bit);
+      }
+    }
+    for (u32 bit = 0; bit < 13; ++bit) {
+      if (fpr & (1u << bit)) {
+        append('f', 1 + bit);
+      }
+    }
+    if (!registers.empty()) {
+      REXCG_WARN("[shim] {} at 0x{:08X} reads {}, which the shim does not take. Check the address",
+                 entry.name, shim->second, registers);
+    }
+  }
+}
 
 nlohmann::json BuildTemplateData(const rex::codegen::CodegenContext& ctx,
                                  const std::vector<const rex::codegen::FunctionNode*>& functions,
@@ -99,6 +139,7 @@ nlohmann::json BuildTemplateData(const rex::codegen::CodegenContext& ctx,
     }
   }
   const auto usages = rex::codegen::ComputeCallUsages(analysed, millicode_entries);
+  CheckShimArguments(cfg, usages);
   std::vector<std::pair<u32, rex::codegen::CallUsage>> usage_entries(usages.begin(), usages.end());
   std::ranges::sort(usage_entries, {}, &decltype(usage_entries)::value_type::first);
   nlohmann::json call_usage_json = nlohmann::json::array();
@@ -285,7 +326,193 @@ std::vector<std::string> ListNamedFunctions(
   return names;
 }
 
+/** A function that a shim replaces and whose recompiled body the shim can call. */
+struct OriginalFunction {
+  std::string_view name; /**< The name in the shim registry. */
+  const FunctionNode* node;
+};
+
+const rex::kernel::shim::GroupTraits& GetGroupTraits(rex::kernel::shim::Group group) {
+  return *std::ranges::find(rex::kernel::shim::kGroups, group, &rex::kernel::shim::GroupTraits::id);
+}
+
+/**
+ * Names the function at each [shim] address. A function of a group that keeps its body calls the
+ * shim from its own definition and goes to original_functions. Any other function takes the name of
+ * the shim, and its address goes to shim_by_addr.
+ */
+bool ApplyShims(CodegenContext& ctx, std::unordered_map<u32, std::string>& shim_by_addr,
+                std::vector<OriginalFunction>& original_functions) {
+  const RecompilerConfig& config = ctx.GetConfig();
+  std::unordered_map<u32, const rex::kernel::shim::Entry*> entries_by_address;
+  for (const auto& entry : rex::kernel::shim::kRegistry) {
+    const auto configured = config.shim_functions.find(std::string(entry.name));
+    if (configured == config.shim_functions.end() || configured->second == 0) {
+      continue;
+    }
+    const u32 address = configured->second;
+    const auto& traits = GetGroupTraits(entry.group);
+    const auto [other, added] = entries_by_address.try_emplace(address, &entry);
+    if (!added && (traits.keeps_original || GetGroupTraits(other->second->group).keeps_original)) {
+      REXCG_FAIL(false, "[shim] '{}' and '{}' have the same address 0x{:08X}, set one of them to 0",
+                 other->second->name, entry.name, address);
+    }
+
+    auto* node = ctx.graph.GetFunction(address);
+    const std::string shim_name = std::format("rexshim_{}", entry.name);
+    if (!traits.keeps_original) {
+      shim_by_addr[address] = shim_name;
+      if (node) {
+        node->SetName(shim_name);
+        node->SetExternalName();
+      } else {
+        REXCG_WARN("[shim] {} at 0x{:08X} has no function, skipped", entry.name, address);
+      }
+      continue;
+    }
+    if (ctx.IsDLLModule()) {
+      REXCG_FAIL(false,
+                 "[shim] '{}' at 0x{:08X} is in '{}', functions of the group {} are only "
+                 "supported in the executable",
+                 entry.name, address, std::filesystem::path(config.file_path).filename().string(),
+                 traits.name);
+    }
+    if (!node) {
+      REXCG_FAIL(false, "[shim] {} at 0x{:08X} has no function", entry.name, address);
+    }
+    if (node->GetName().empty() || node->GetName() == std::format("sub_{:08X}", address)) {
+      node->SetName(std::string(entry.name));
+    }
+    node->SetShimName(shim_name);
+    original_functions.push_back({entry.name, node});
+  }
+  return true;
+}
+
+/** The offsets an XD3D renderer reads, from the first library build that has them. */
+struct XD3DDeviceOffsets {
+  u32 first_build;
+  u32 constants_offset;
+  std::optional<u32> registers_offset;
+  u32 dirty_masks_offset;
+  u32 ring_buffer_offset;
+};
+
+constexpr std::array<XD3DDeviceOffsets, 5> kXD3DDeviceOffsets = {{
+    {2099, 0x480, std::nullopt, 0x10, 0x0},
+    {2571, 0x480, 0x2820, 0x0, 0x50},
+    {2732, 0x400, 0x2800, 0x0, 0x28},
+    {4025, 0x400, 0x2800, 0x0, 0x30},
+    {5632, 0x480, 0x2880, 0x0, 0x30},
+}};
+
+const XD3DDeviceOffsets* FindXD3DDeviceOffsets(u32 build) {
+  const XD3DDeviceOffsets* layout = nullptr;
+  for (const XD3DDeviceOffsets& row : kXD3DDeviceOffsets) {
+    if (build >= row.first_build) {
+      layout = &row;
+    }
+  }
+  return layout;
+}
+
+/** Adds the values of the group xd3d, from [xd3d] and the layout of the library build. */
+void AppendXD3DValues(const CodegenContext& ctx, nlohmann::json& values) {
+  const XD3DConfig& configured = ctx.GetConfig().xd3d;
+  const u32 build = ctx.GetXD3DLibraryBuild();
+  const XD3DDeviceOffsets* layout = FindXD3DDeviceOffsets(build);
+  if (!layout && !(configured.constants_offset && configured.registers_offset &&
+                   configured.dirty_masks_offset && configured.ring_buffer_offset)) {
+    if (build == 0) {
+      REXCG_WARN(
+          "[xd3d] the version of the Direct3D library of the game is unknown. Set all offsets in "
+          "[xd3d] to use the XD3D renderer");
+    } else {
+      REXCG_WARN(
+          "[xd3d] the offsets for version {} of the Direct3D library are unknown. Set all offsets "
+          "in "
+          "[xd3d] to use the XD3D renderer",
+          build);
+    }
+  }
+
+  if (build != 0) {
+    values.push_back({{"name", "xd3d.library_build"}, {"value", std::to_string(build)}});
+  }
+  const auto append = [&values](const char* name, std::optional<u32> value_set,
+                                std::optional<u32> known) {
+    if (const std::optional<u32> value = value_set ? value_set : known) {
+      values.push_back({{"name", name}, {"value", std::format("0x{:X}", *value)}});
+    }
+  };
+  const auto known = [layout](auto member) -> std::optional<u32> {
+    return layout ? std::optional<u32>(layout->*member) : std::nullopt;
+  };
+  append("xd3d.constants_offset", configured.constants_offset,
+         known(&XD3DDeviceOffsets::constants_offset));
+  append("xd3d.registers_offset", configured.registers_offset,
+         layout ? layout->registers_offset : std::nullopt);
+  append("xd3d.dirty_masks_offset", configured.dirty_masks_offset,
+         known(&XD3DDeviceOffsets::dirty_masks_offset));
+  append("xd3d.ring_buffer_offset", configured.ring_buffer_offset,
+         known(&XD3DDeviceOffsets::ring_buffer_offset));
+}
+
+/** Adds the tables of the shimmed functions and of their values to the template data. */
+void AddShimTables(const CodegenContext& ctx,
+                   const std::vector<OriginalFunction>& original_functions, nlohmann::json& data) {
+  const RecompilerConfig& config = ctx.GetConfig();
+  nlohmann::json originals = nlohmann::json::array();
+  nlohmann::json values = nlohmann::json::array();
+  bool uses_xd3d = false;
+  bool has_swap = false;
+  for (const OriginalFunction& original : original_functions) {
+    originals.push_back({{"name", original.name},
+                         {"function", "__imp__" + original.node->GetSymbol(config.variant)}});
+    const auto* entry = rex::kernel::shim::Find(original.name);
+    uses_xd3d = uses_xd3d || entry->group == rex::kernel::shim::Group::kXD3D;
+    has_swap = has_swap || original.name == "D3DDevice_Swap";
+  }
+  if (uses_xd3d) {
+    if (!has_swap) {
+      REXCG_WARN(
+          "[shim] D3DDevice_Swap has no address, so an XD3D renderer shows no frames. Add its "
+          "address to [shim]");
+    }
+    AppendXD3DValues(ctx, values);
+  }
+  if (!original_functions.empty()) {
+    for (const auto& entry : rex::kernel::shim::kRegistry) {
+      const auto& traits = GetGroupTraits(entry.group);
+      const auto configured = config.shim_functions.find(std::string(entry.name));
+      if (traits.keeps_original && configured != config.shim_functions.end() &&
+          configured->second == 0) {
+        values.push_back(
+            {{"name", std::format("{}.absent.{}", traits.name, entry.name)}, {"value", "1"}});
+      }
+    }
+  }
+  data["has_shim_tables"] = !original_functions.empty();
+  data["shim_originals"] = std::move(originals);
+  data["shim_values"] = std::move(values);
+}
+
 }  // namespace
+
+std::vector<std::string_view> FindMissingXD3DOffsets(const XD3DConfig& configured, u32 build) {
+  const XD3DDeviceOffsets* layout = FindXD3DDeviceOffsets(build);
+  std::vector<std::string_view> missing;
+  if (!configured.constants_offset && !layout) {
+    missing.emplace_back("constants_offset");
+  }
+  if (!configured.registers_offset && !(layout && layout->registers_offset)) {
+    missing.emplace_back("registers_offset");
+  }
+  if (!configured.dirty_masks_offset && !layout) {
+    missing.emplace_back("dirty_masks_offset");
+  }
+  return missing;
+}
 
 CodegenWriter::CodegenWriter(CodegenContext& ctx) : ctx_(ctx) {}
 
@@ -321,6 +548,16 @@ bool CodegenWriter::Write(bool force, u32 threads) {
                ctx_.errors.Count());
   }
 
+  const std::string& project_name = GetConfig().project_name;
+  const std::string& variant = GetConfig().variant;
+  const std::string module_name = variant.empty() ? project_name : project_name + "-" + variant;
+  if (!ModuleName::IsValid(module_name)) {
+    REXCG_FAIL(false,
+               "'{}' cannot be a module name. It joins project name '{}' and variant '{}', and a "
+               "module name has 1 to 63 letters, digits, '-', '_' and '.'",
+               module_name, project_name, variant);
+  }
+
   std::filesystem::path output_path = ctx_.GetConfigDir() / GetConfig().out_directory_path;
   REXCG_TRACE("Output path: {}", output_path.string());
   std::filesystem::create_directories(output_path);
@@ -337,24 +574,15 @@ bool CodegenWriter::Write(bool force, u32 threads) {
             [](const auto* a, const auto* b) { return a->GetBase() < b->GetBase(); });
 
   std::unordered_map<u32, std::string> shim_by_addr;
-  for (const auto& [name, addr] : GetConfig().shim_functions) {
-    auto shim_name = std::format("rexshim_{}", name);
-    shim_by_addr[addr] = shim_name;
-    if (auto* node = GetGraph().GetFunction(addr)) {
-      node->SetName(std::move(shim_name));
-      node->SetExternalName();
-    } else {
-      REXCG_WARN("[shim] {} at 0x{:08X} has no function, skipped", name, addr);
-    }
+  std::vector<OriginalFunction> original_functions;
+  if (!ApplyShims(ctx_, shim_by_addr, original_functions)) {
+    return false;
   }
-
-  const std::string& project_name = GetConfig().project_name;
 
   TemplateRegistry registry;
   if (!GetConfig().template_dir.empty())
     registry.LoadOverrides(ctx_.GetConfigDir() / GetConfig().template_dir);
 
-  const std::string& variant = GetConfig().variant;
   auto tmpl_data = BuildTemplateData(ctx_, functions, shim_by_addr);
   const std::string prefix = variant.empty() ? std::string() : variant + "_";
   tmpl_data["variant"] = variant;
@@ -362,8 +590,12 @@ bool CodegenWriter::Write(bool force, u32 threads) {
   tmpl_data["image_name"] = prefix + "kPPCImageConfig";
   tmpl_data["func_mappings_name"] = prefix + "kPPCFuncMappings";
   tmpl_data["call_usage_name"] = prefix + "kPPCCallUsage";
+  tmpl_data["shim_originals_name"] = prefix + "kPPCShimOriginals";
+  tmpl_data["shim_values_name"] = prefix + "kPPCShimValues";
+  tmpl_data["has_shader_cache"] = ctx_.HasShaderCache();
+  AddShimTables(ctx_, original_functions, tmpl_data);
   tmpl_data["module_accessor"] = prefix + "GetRecompiledModule";
-  tmpl_data["module_name"] = variant.empty() ? project_name : project_name + "-" + variant;
+  tmpl_data["module_name"] = module_name;
   tmpl_data["register_function"] =
       variant.empty() ? std::format("{}_RegisterFunctions", project_name)
                       : std::format("{}_{}_RegisterFunctions", project_name, variant);
@@ -507,12 +739,12 @@ bool CodegenWriter::Write(bool force, u32 threads) {
 
   for (size_t index = 0; index < buckets.size(); ++index) {
     // Buckets are address ordered, so a call can precede its definition.
-    std::unordered_set<std::string> needed;
+    std::unordered_set<std::string> required;
     for (size_t entry : buckets[index]) {
-      needed.insert(references[entry].begin(), references[entry].end());
+      required.insert(references[entry].begin(), references[entry].end());
     }
 
-    std::vector<std::string> ordered(needed.begin(), needed.end());
+    std::vector<std::string> ordered(required.begin(), required.end());
     std::sort(ordered.begin(), ordered.end());
     Println("#pragma once\n");
     Println("#include \"{}_pch.h\"", project_name);

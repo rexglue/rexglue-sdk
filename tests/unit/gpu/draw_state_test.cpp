@@ -10,6 +10,7 @@
 
 #include "rex_test.h"
 
+#include <catch2/benchmark/catch_benchmark.hpp>
 #include <catch2/catch_approx.hpp>
 
 #include <algorithm>
@@ -32,9 +33,13 @@
 #include <rex/xenos/state.h>
 
 #include "gpu/xenos/draw_state.h"
+#include "gpu/xenos/pipeline/shader/dxbc_translator.h"
+#include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include "gpu/xenos/xenos_settings.h"
 #include "fake_title_context.h"
+#include "gpu_test_double.h"
 #include "test_memory.h"
+#include "ucode_corpus.h"
 
 namespace {
 
@@ -1570,4 +1575,434 @@ REX_TEST_CASE("Float constants are packed, and a whole file is followed by the f
       CHECK(constants[257 * 4 + i] == UINT32_MAX);
     }
   }
+}
+
+namespace {
+
+using rex::gpu::draw_state::ClearComponentType;
+using rex::xenos::ColorRenderTargetFormat;
+
+/** The float bits of the four components of a color clear value. */
+std::array<rex::u32, 4> FloatBits(rex::f32 r, rex::f32 g, rex::f32 b, rex::f32 a) {
+  return {std::bit_cast<rex::u32>(r), std::bit_cast<rex::u32>(g), std::bit_cast<rex::u32>(b),
+          std::bit_cast<rex::u32>(a)};
+}
+
+}  // namespace
+
+REX_TEST_CASE("A color resolve clear decodes the 8 and 10 bit formats", "[gpu][draw_state]") {
+  using rex::gpu::draw_state::GetResolveColorClearValue;
+  // Every clear component type gives the same value.
+  for (ClearComponentType type :
+       {ClearComponentType::kUint, ClearComponentType::kFloat, ClearComponentType::kSnorm}) {
+    const auto unorm8 =
+        GetResolveColorClearValue(ColorRenderTargetFormat::k_8_8_8_8, 0xFF804000, type);
+    CHECK_FALSE(unorm8.is_uint);
+    CHECK(unorm8.bits == FloatBits(0.0f, 0x40 * (1.0f / 0xFF), 0x80 * (1.0f / 0xFF), 1.0f));
+    const auto gamma =
+        GetResolveColorClearValue(ColorRenderTargetFormat::k_8_8_8_8_GAMMA, 0x80604020, type);
+    CHECK_FALSE(gamma.is_uint);
+    CHECK(gamma.bits == FloatBits(rex::xenos::PWLGammaByteToRoundTripLinear(0x20),
+                                  rex::xenos::PWLGammaByteToRoundTripLinear(0x40),
+                                  rex::xenos::PWLGammaByteToRoundTripLinear(0x60),
+                                  0x80 * (1.0f / 0xFF)));
+    const rex::u32 packed = 0x1 | (0x200 << 10) | (0x3FF << 20) | (rex::u32{0x2} << 30);
+    CHECK(GetResolveColorClearValue(ColorRenderTargetFormat::k_2_10_10_10, packed, type).bits ==
+          FloatBits(1.0f / 0x3FF, 0x200 * (1.0f / 0x3FF), 1.0f, 2 * (1.0f / 0x3)));
+    CHECK(
+        GetResolveColorClearValue(ColorRenderTargetFormat::k_2_10_10_10_FLOAT, packed, type).bits ==
+        FloatBits(rex::xenos::Float7e3To32(0x1), rex::xenos::Float7e3To32(0x200),
+                  rex::xenos::Float7e3To32(0x3FF), 2 * (1.0f / 0x3)));
+  }
+}
+
+REX_TEST_CASE("A color resolve clear gives 16 bit components in the type of the host target",
+              "[gpu][draw_state]") {
+  using rex::gpu::draw_state::GetResolveColorClearValue;
+  constexpr rex::u64 kClear = 0x7FFF'3C00'0000'8000;
+  const auto uint_value = GetResolveColorClearValue(ColorRenderTargetFormat::k_16_16_16_16, kClear,
+                                                    ClearComponentType::kUint);
+  CHECK(uint_value.is_uint);
+  CHECK(uint_value.bits == std::array<rex::u32, 4>{0x8000, 0, 0x3C00, 0x7FFF});
+  const auto float_value = GetResolveColorClearValue(ColorRenderTargetFormat::k_16_16_16_16_FLOAT,
+                                                     kClear, ClearComponentType::kFloat);
+  CHECK_FALSE(float_value.is_uint);
+  CHECK(float_value.bits ==
+        FloatBits(rex::xenos::HalfToFloat(0x8000), 0.0f, 1.0f, rex::xenos::HalfToFloat(0x7FFF)));
+  const auto snorm_value = GetResolveColorClearValue(ColorRenderTargetFormat::k_16_16_16_16, kClear,
+                                                     ClearComponentType::kSnorm);
+  CHECK(snorm_value.bits == FloatBits(-1.0f, 0.0f, 0x3C00 * (1.0f / 32767.0f), 1.0f));
+  CHECK(
+      GetResolveColorClearValue(ColorRenderTargetFormat::k_16_16, kClear, ClearComponentType::kUint)
+          .bits == std::array<rex::u32, 4>{0x8000, 0, 0, 0});
+}
+
+REX_TEST_CASE("A color resolve clear keeps the bits of 32 bit components", "[gpu][draw_state]") {
+  using rex::gpu::draw_state::GetResolveColorClearValue;
+  // A NaN with a payload and a denormal.
+  constexpr rex::u64 kClear = 0x0000'0001'7FC0'1234;
+  for (ClearComponentType type : {ClearComponentType::kUint, ClearComponentType::kSnorm}) {
+    const auto one = GetResolveColorClearValue(ColorRenderTargetFormat::k_32_FLOAT, kClear, type);
+    CHECK(one.is_uint == (type == ClearComponentType::kUint));
+    CHECK(one.bits == std::array<rex::u32, 4>{0x7FC01234, 0, 0, 0});
+    const auto two =
+        GetResolveColorClearValue(ColorRenderTargetFormat::k_32_32_FLOAT, kClear, type);
+    CHECK(two.is_uint == (type == ClearComponentType::kUint));
+    CHECK(two.bits == std::array<rex::u32, 4>{0x7FC01234, 1, 0, 0});
+  }
+}
+
+REX_TEST_CASE("A depth resolve clear splits the depth and the stencil", "[gpu][draw_state]") {
+  using rex::gpu::draw_state::GetResolveDepthClearValue;
+  using rex::xenos::DepthRenderTargetFormat;
+  const auto unorm = GetResolveDepthClearValue(DepthRenderTargetFormat::kD24S8, 0x800000A5);
+  CHECK(unorm.depth == rex::xenos::UNorm24To32(0x800000));
+  CHECK(unorm.stencil == 0xA5);
+  const auto float24 = GetResolveDepthClearValue(DepthRenderTargetFormat::kD24FS8, 0xE000005A);
+  CHECK(float24.depth == rex::xenos::Float20e4To32(0xE00000) * 0.5f);
+  CHECK(float24.stencil == 0x5A);
+}
+
+namespace {
+
+using rex::gpu::draw_state::GetRasterizerState;
+using rex::gpu::draw_state::RasterizerState;
+using rex::xenos::PolygonModeEnable;
+using rex::xenos::PolygonType;
+
+std::unique_ptr<RegisterFile> MakeModeControl(const reg::PA_SU_SC_MODE_CNTL& mode_control) {
+  auto regs = std::make_unique<RegisterFile>();
+  Write(*regs, mode_control);
+  return regs;
+}
+
+}  // namespace
+
+REX_TEST_CASE("The rasterizer state of a polygonal draw takes the culling and front face",
+              "[gpu][draw_state]") {
+  for (rex::u32 flags = 0; flags < 8; ++flags) {
+    CAPTURE(flags);
+    reg::PA_SU_SC_MODE_CNTL mode_control{};
+    mode_control.cull_front = flags & 1;
+    mode_control.cull_back = (flags >> 1) & 1;
+    mode_control.face = (flags >> 2) & 1;
+    const RasterizerState state = GetRasterizerState(*MakeModeControl(mode_control), true);
+    CHECK(state.cull_front == ((flags & 1) != 0));
+    CHECK(state.cull_back == ((flags & 2) != 0));
+    CHECK(state.front_face_clockwise == ((flags & 4) != 0));
+    CHECK(state.front_polygon_type == PolygonType::kTriangles);
+    CHECK(state.back_polygon_type == PolygonType::kTriangles);
+  }
+}
+
+REX_TEST_CASE("A draw that is not polygonal has no culling, front face or polygon mode",
+              "[gpu][draw_state]") {
+  reg::PA_SU_SC_MODE_CNTL mode_control{};
+  mode_control.cull_front = 1;
+  mode_control.cull_back = 1;
+  mode_control.face = 1;
+  mode_control.poly_mode = PolygonModeEnable::kDualMode;
+  mode_control.polymode_front_ptype = PolygonType::kLines;
+  mode_control.polymode_back_ptype = PolygonType::kPoints;
+  const RasterizerState state = GetRasterizerState(*MakeModeControl(mode_control), false);
+  CHECK_FALSE(state.cull_front);
+  CHECK_FALSE(state.cull_back);
+  CHECK_FALSE(state.front_face_clockwise);
+  CHECK(state.front_polygon_type == PolygonType::kTriangles);
+  CHECK(state.back_polygon_type == PolygonType::kTriangles);
+}
+
+REX_TEST_CASE("The polygon types apply to the drawn faces in dual mode alone",
+              "[gpu][draw_state]") {
+  reg::PA_SU_SC_MODE_CNTL mode_control{};
+  mode_control.polymode_front_ptype = PolygonType::kLines;
+  mode_control.polymode_back_ptype = PolygonType::kPoints;
+  const RasterizerState disabled = GetRasterizerState(*MakeModeControl(mode_control), true);
+  CHECK(disabled.front_polygon_type == PolygonType::kTriangles);
+  CHECK(disabled.back_polygon_type == PolygonType::kTriangles);
+
+  mode_control.poly_mode = PolygonModeEnable::kDualMode;
+  const RasterizerState dual = GetRasterizerState(*MakeModeControl(mode_control), true);
+  CHECK(dual.front_polygon_type == PolygonType::kLines);
+  CHECK(dual.back_polygon_type == PolygonType::kPoints);
+
+  mode_control.cull_front = 1;
+  const RasterizerState culled = GetRasterizerState(*MakeModeControl(mode_control), true);
+  CHECK(culled.front_polygon_type == PolygonType::kTriangles);
+  CHECK(culled.back_polygon_type == PolygonType::kPoints);
+
+  // A reserved type is returned unchanged.
+  mode_control.cull_front = 0;
+  mode_control.polymode_front_ptype = static_cast<PolygonType>(5);
+  CHECK(GetRasterizerState(*MakeModeControl(mode_control), true).front_polygon_type ==
+        static_cast<PolygonType>(5));
+}
+
+namespace {
+
+using rex::gpu::draw_state::DepthStencilState;
+using rex::gpu::draw_state::GetDepthStencilState;
+using rex::xenos::StencilOp;
+
+/** Every stencil field with a different value for each face. */
+reg::RB_DEPTHCONTROL MakeStencilControl() {
+  reg::RB_DEPTHCONTROL control{};
+  control.stencilfunc = CompareFunction::kLess;
+  control.stencilfail = StencilOp::kZero;
+  control.stencilzfail = StencilOp::kReplace;
+  control.stencilzpass = StencilOp::kIncrementClamp;
+  control.stencilfunc_bf = CompareFunction::kGreater;
+  control.stencilfail_bf = StencilOp::kDecrementClamp;
+  control.stencilzfail_bf = StencilOp::kInvert;
+  control.stencilzpass_bf = StencilOp::kIncrementWrap;
+  return control;
+}
+
+}  // namespace
+
+REX_TEST_CASE("The depth state without the depth test always passes and writes nothing",
+              "[gpu][draw_state]") {
+  reg::RB_DEPTHCONTROL control{};
+  control.z_write_enable = 1;
+  control.zfunc = CompareFunction::kLess;
+  const DepthStencilState off = GetDepthStencilState(control, true);
+  CHECK(off.depth_func == CompareFunction::kAlways);
+  CHECK_FALSE(off.depth_write);
+
+  control.z_enable = 1;
+  const DepthStencilState on = GetDepthStencilState(control, true);
+  CHECK(on.depth_func == CompareFunction::kLess);
+  CHECK(on.depth_write);
+}
+
+REX_TEST_CASE("The stencil state takes the back face only for a polygonal draw that has one",
+              "[gpu][draw_state]") {
+  reg::RB_DEPTHCONTROL control = MakeStencilControl();
+  const DepthStencilState off = GetDepthStencilState(control, true);
+  CHECK_FALSE(off.stencil_enable);
+  CHECK(off.front.func == CompareFunction::kNever);
+  CHECK(off.back.pass_op == StencilOp::kKeep);
+
+  control.stencil_enable = 1;
+  const DepthStencilState one_face = GetDepthStencilState(control, true);
+  CHECK(one_face.stencil_enable);
+  CHECK(one_face.front.func == CompareFunction::kLess);
+  CHECK(one_face.front.fail_op == StencilOp::kZero);
+  CHECK(one_face.front.depth_fail_op == StencilOp::kReplace);
+  CHECK(one_face.front.pass_op == StencilOp::kIncrementClamp);
+  CHECK(one_face.back.func == CompareFunction::kLess);
+  CHECK(one_face.back.pass_op == StencilOp::kIncrementClamp);
+
+  control.backface_enable = 1;
+  const DepthStencilState two_faces = GetDepthStencilState(control, true);
+  CHECK(two_faces.front.func == CompareFunction::kLess);
+  CHECK(two_faces.back.func == CompareFunction::kGreater);
+  CHECK(two_faces.back.fail_op == StencilOp::kDecrementClamp);
+  CHECK(two_faces.back.depth_fail_op == StencilOp::kInvert);
+  CHECK(two_faces.back.pass_op == StencilOp::kIncrementWrap);
+
+  const DepthStencilState line = GetDepthStencilState(control, false);
+  CHECK(line.back.func == CompareFunction::kLess);
+  CHECK(line.back.fail_op == StencilOp::kZero);
+}
+
+REX_TEST_CASE("The stencil reference and masks of each face follow the culling",
+              "[gpu][draw_state]") {
+  using rex::gpu::draw_state::GetStencilReferenceMasks;
+  using rex::gpu::draw_state::StencilReferenceMasks;
+  constexpr rex::u32 kFront = 0x00112233;
+  constexpr rex::u32 kBack = 0x00445566;
+  reg::RB_DEPTHCONTROL one_face{};
+  reg::RB_DEPTHCONTROL two_faces{};
+  two_faces.backface_enable = 1;
+  for (rex::u32 flags = 0; flags < 16; ++flags) {
+    CAPTURE(flags);
+    const bool cull_front = (flags & 1) != 0;
+    const bool cull_back = (flags & 2) != 0;
+    const bool separate = (flags & 4) != 0;
+    const bool polygonal = (flags & 8) != 0;
+    reg::PA_SU_SC_MODE_CNTL mode_control{};
+    mode_control.cull_front = cull_front;
+    mode_control.cull_back = cull_back;
+    auto regs = MakeModeControl(mode_control);
+    (*regs)[rex::xenos::Register::RB_STENCILREFMASK] = kFront;
+    (*regs)[rex::xenos::Register::RB_STENCILREFMASK_BF] = kBack;
+
+    const StencilReferenceMasks without =
+        GetStencilReferenceMasks(*regs, polygonal, one_face, separate);
+    CHECK(without.front.value == kFront);
+    CHECK(without.back.value == kFront);
+
+    const StencilReferenceMasks with =
+        GetStencilReferenceMasks(*regs, polygonal, two_faces, separate);
+    const rex::u32 front = polygonal && cull_front ? kBack : kFront;
+    const rex::u32 back = polygonal && (cull_front || (!cull_back && separate)) ? kBack : kFront;
+    CHECK(with.front.value == front);
+    CHECK(with.back.value == back);
+  }
+}
+
+REX_TEST_CASE("The alpha slot reads color factors as alpha factors", "[gpu][draw_state]") {
+  using rex::gpu::draw_state::GetAlphaSlotFactor;
+  using rex::xenos::BlendFactor;
+  for (rex::u32 i = 0; i < 32; ++i) {
+    CAPTURE(i);
+    const auto factor = static_cast<BlendFactor>(i);
+    BlendFactor expected = factor;
+    if (factor == BlendFactor::kSrcColor) {
+      expected = BlendFactor::kSrcAlpha;
+    } else if (factor == BlendFactor::kOneMinusSrcColor) {
+      expected = BlendFactor::kOneMinusSrcAlpha;
+    } else if (factor == BlendFactor::kDstColor) {
+      expected = BlendFactor::kDstAlpha;
+    } else if (factor == BlendFactor::kOneMinusDstColor) {
+      expected = BlendFactor::kOneMinusDstAlpha;
+    } else if (factor == BlendFactor::kConstantAlpha) {
+      expected = BlendFactor::kConstantColor;
+    } else if (factor == BlendFactor::kOneMinusConstantAlpha) {
+      expected = BlendFactor::kOneMinusConstantColor;
+    }
+    CHECK(GetAlphaSlotFactor(factor) == expected);
+  }
+}
+
+REX_TEST_CASE("The depth and stencil mode of a pixel shader follows the depth format and coverage",
+              "[gpu][draw_state]") {
+  using Mode = rex::gpu::draw_state::PixelShaderDepthStencilMode;
+  using rex::gpu::draw_state::GetPixelShaderDepthStencilMode;
+  XenosOwner settings;
+  const std::vector<rex::u32> ucode = rex::test::BuildTrivialPixelUcode();
+  rex::gpu::Shader shader(rex::xenos::ShaderType::kPixel, 1, ucode.data(), ucode.size(),
+                          std::endian::native);
+  rex::string::StringBuffer disassembly;
+  shader.AnalyzeUcode(disassembly, {});
+  REQUIRE(shader.IsColorTargetWritten(0));
+
+  auto regs = MakeDraw(CompareFunction::kLess, true, false);
+  const auto depth_control = regs->Get<reg::RB_DEPTHCONTROL>();
+  CHECK(GetPixelShaderDepthStencilMode(*regs, shader, depth_control, true, false) ==
+        Mode::kEarlyHint);
+
+  reg::RB_DEPTH_INFO depth_info{};
+  depth_info.depth_format = rex::xenos::DepthRenderTargetFormat::kD24FS8;
+  Write(*regs, depth_info);
+  CHECK(GetPixelShaderDepthStencilMode(*regs, shader, depth_control, true, false) ==
+        Mode::kFloat24Truncating);
+  CHECK(GetPixelShaderDepthStencilMode(*regs, shader, depth_control, true, true) ==
+        Mode::kFloat24Rounding);
+  CHECK(GetPixelShaderDepthStencilMode(*regs, shader, reg::RB_DEPTHCONTROL{}, true, false) ==
+        Mode::kEarlyHint);
+  CHECK(GetPixelShaderDepthStencilMode(*regs, shader, depth_control, false, false) ==
+        Mode::kEarlyHint);
+
+  reg::RB_COLORCONTROL color_control{};
+  color_control.alpha_to_mask_enable = 1;
+  Write(*regs, color_control);
+  CHECK(GetPixelShaderDepthStencilMode(*regs, shader, depth_control, false, false) ==
+        Mode::kNoModifiers);
+}
+
+namespace {
+
+struct TestMemoryScope {
+  TestMemoryScope() { rex::test::ReleaseTestMemory(); }
+  ~TestMemoryScope() { rex::test::ReleaseTestMemory(); }
+};
+
+/** A draw with a color target aliasing the depth buffer and a textured, bordered pixel shader. */
+struct SystemConstantDraw : TestMemoryScope {
+  SystemConstantDraw() {
+    reg::RB_COLOR_INFO color_info{};
+    color_info.color_format = rex::xenos::ColorRenderTargetFormat::k_16_16;
+    (*regs)[reg::RB_COLOR_INFO::kRTRegisterIndices[0]] = color_info.value;
+    rex::xenos::TextureFetch fetch = rex::test::MakeTextureFetch2D(0x01000000, 64, 64);
+    fetch.clamp_z = rex::xenos::ClampMode::kClampToBorder;
+    rex::test::SetTextureFetch(*regs, 0, fetch);
+  }
+
+  rex::gpu::draw_state::SystemConstantInputs Inputs() const {
+    return {.viewport = viewport,
+            .normalized_depth_control = regs->Get<reg::RB_DEPTHCONTROL>(),
+            .normalized_color_mask = 0xF,
+            .used_texture_mask = 1,
+            .stacked_fetch_texture_mask = 1,
+            .line_loop_closing_index = 0,
+            .primitive_polygonal = false,
+            .pixel_shader_interlock = false,
+            .gamma_render_target_as_unorm16 = true,
+            .fixed_rg16_truncated = false,
+            .fixed_rgba16_truncated = false,
+            .swizzle_layer_borders_to_host = false,
+            .layer_borders_uploaded = false};
+  }
+
+  XenosOwner settings;
+  std::unique_ptr<RegisterFile> regs = MakeDraw(CompareFunction::kLessEqual, true, false);
+  rex::test::FakeTitleContext title{rex::test::GetTestMemory()};
+  rex::test::TestSharedMemory shared{title};
+  rex::test::TestTextureCache textures{*regs, settings, shared};
+  rex::gpu::draw_state::HostViewport viewport{};
+};
+
+template <typename SystemConstants>
+void CheckSystemConstants() {
+  using rex::gpu::draw_state::UpdateSystemConstants;
+  SystemConstantDraw draw;
+  auto constants = std::make_unique<SystemConstants>();
+
+  auto inputs = draw.Inputs();
+  auto result = UpdateSystemConstants(*draw.regs, inputs, draw.textures, *constants);
+  CHECK(result.dirty);
+  CHECK(result.depth_stencil_enabled);
+  CHECK(result.layer_borders_used);
+  CHECK(constants->color_exp_bias[0] == 1.0f / 32.0f);
+  CHECK(constants->color_exp_bias[1] == 1.0f);
+  CHECK(constants->flags == 0);
+
+  inputs.layer_borders_uploaded = true;
+  CHECK_FALSE(UpdateSystemConstants(*draw.regs, inputs, draw.textures, *constants).dirty);
+
+  inputs.fixed_rg16_truncated = true;
+  CHECK(UpdateSystemConstants(*draw.regs, inputs, draw.textures, *constants).dirty);
+  CHECK(constants->color_exp_bias[0] == 1.0f);
+
+  inputs.pixel_shader_interlock = true;
+  result = UpdateSystemConstants(*draw.regs, inputs, draw.textures, *constants);
+  CHECK_FALSE(result.depth_stencil_enabled);
+  CHECK(constants->edram_rt_keep_mask[0][0] != UINT32_MAX);
+  inputs.normalized_color_mask = 0;
+  result = UpdateSystemConstants(*draw.regs, inputs, draw.textures, *constants);
+  CHECK(result.depth_stencil_enabled);
+  CHECK(constants->edram_rt_keep_mask[0][0] == UINT32_MAX);
+
+  reg::PA_SU_SC_MODE_CNTL mode{};
+  mode.poly_offset_front_enable = 1;
+  Write(*draw.regs, mode);
+  (*draw.regs)[std::to_underlying(rex::xenos::Register::PA_SU_POLY_OFFSET_FRONT_SCALE)] =
+      std::bit_cast<rex::u32>(16.0f);
+  inputs.primitive_polygonal = true;
+  CHECK(UpdateSystemConstants(*draw.regs, inputs, draw.textures, *constants).dirty);
+  CHECK(constants->edram_poly_offset_front_scale == 1.0f);
+  CHECK(constants->edram_poly_offset_back_scale == 0.0f);
+}
+
+}  // namespace
+
+REX_TEST_CASE("The shared system constants of a DXBC draw", "[gpu][draw_state]") {
+  CheckSystemConstants<rex::gpu::DXBCShaderTranslator::SystemConstants>();
+}
+
+REX_TEST_CASE("The shared system constants of a SPIR-V draw", "[gpu][draw_state]") {
+  CheckSystemConstants<rex::gpu::SPIRVShaderTranslator::SystemConstants>();
+}
+
+REX_TEST_CASE("The cost of the shared system constants", "[gpu][draw_state][benchmark]") {
+  SystemConstantDraw draw;
+  auto constants = std::make_unique<rex::gpu::SPIRVShaderTranslator::SystemConstants>();
+  const auto inputs = draw.Inputs();
+  BENCHMARK("the system constants of an unchanged draw") {
+    return rex::gpu::draw_state::UpdateSystemConstants(*draw.regs, inputs, draw.textures,
+                                                       *constants)
+        .dirty;
+  };
 }

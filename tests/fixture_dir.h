@@ -73,4 +73,10 @@ inline const std::filesystem::path& GetConsoleFixtureFolder() {
   return kFolder;
 }
 
+/** Returns the folder of the XMA decoder captures of the console. */
+inline const std::filesystem::path& GetXMAFixtureFolder() {
+  static const std::filesystem::path kFolder = ResolveTestDataPath(REXGLUE_XMA_FIXTURE_DIR);
+  return kFolder;
+}
+
 }  // namespace rex::test

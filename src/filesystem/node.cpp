@@ -22,7 +22,9 @@ namespace rex::filesystem {
 
 namespace {
 
-void CopySizeAndTimes(const FileStat& from, FileStat& to) {
+constexpr u32 kStatusDeletePending = 0xC0000056;
+
+void CopySizeAndTimes(const FileInfo& from, FileInfo& to) {
   to.size = from.size;
   to.allocation_size = from.allocation_size;
   to.create_time = from.create_time;
@@ -39,6 +41,30 @@ bool HoldsOutside(const Node& node, u32 layer) {
     return HoldsOutside(*child, layer);
   });
 }
+
+/** Returns the share bits of what an access reads, writes and deletes. */
+ShareAccess GetUsedAccess(Access access) {
+  constexpr Access kExecuteData{0x00000020};
+  constexpr Access kReads = Access::kReadData | Access::kReadAccess | Access::kExecuteAccess |
+                            kExecuteData | Access::kAllAccess;
+  constexpr Access kWrites =
+      Access::kWriteData | Access::kAppendData | Access::kWriteAccess | Access::kAllAccess;
+  constexpr Access kDeletes = kDeleteAccess | Access::kAllAccess;
+  ShareAccess used = ShareAccess::kNone;
+  if ((access & kReads) != Access::kNone) {
+    used |= ShareAccess::kRead;
+  }
+  if ((access & kWrites) != Access::kNone) {
+    used |= ShareAccess::kWrite;
+  }
+  if ((access & kDeletes) != Access::kNone) {
+    used |= ShareAccess::kDelete;
+  }
+  return used;
+}
+
+constexpr std::array<ShareAccess, 3> kShareBits{ShareAccess::kRead, ShareAccess::kWrite,
+                                                ShareAccess::kDelete};
 
 /** Follows a node from the layer it was opened on to the write layer after a copy. */
 class LayeredStream final : public NodeStream {
@@ -74,9 +100,9 @@ class LayeredStream final : public NodeStream {
     return inner->Flush();
   }
 
-  [[nodiscard]] Result<std::span<const u8>> View() override {
+  [[nodiscard]] Result<std::span<const u8>> GetBytes() override {
     REX_TRY(NodeStream * inner, Follow());
-    return inner->View();
+    return inner->GetBytes();
   }
 
  private:
@@ -120,6 +146,11 @@ bool IsSafeName(std::string_view name) {
          name.find_first_of("\\/:") == std::string_view::npos;
 }
 
+rex::Error BuildDeletePendingError(std::string_view path) {
+  return {ErrorCategory::kRuntime, std::format("'{}' is marked for deletion", path),
+          static_cast<int>(kStatusDeletePending)};
+}
+
 Result<size_t> NodeStream::Write(std::span<const u8> buffer, u64 offset) {
   (void)buffer;
   (void)offset;
@@ -135,12 +166,12 @@ Result<void> NodeStream::Flush() {
   return Ok();
 }
 
-Result<std::span<const u8>> NodeStream::View() {
+Result<std::span<const u8>> NodeStream::GetBytes() {
   return Err<std::span<const u8>>(
       BuildError(FileSystemError::kUnsupported, "the layer has no view"));
 }
 
-Node::Node(Provider& provider, Node* parent, std::string path, const FileStat& info,
+Node::Node(Provider& provider, Node* parent, std::string path, const FileInfo& info,
            std::vector<Backing> backings)
     : info_(info), backings_(std::move(backings)), provider_(&provider), parent_(parent) {
   info_.path = std::move(path);
@@ -153,12 +184,78 @@ bool Node::IsReadOnly() const {
   return provider_->IsReadOnly();
 }
 
-void Node::SetDeleteOnClose(bool delete_on_close) {
+Result<void> Node::SetDeleteOnClose(bool delete_on_close) {
   std::lock_guard lock(provider_->GetMutex());
+  if (delete_on_close) {
+    if (!parent_ || IsReadOnly()) {
+      return Err(BuildError(FileSystemError::kAccessDenied,
+                            std::format("'{}' cannot be deleted", info_.absolute_path)));
+    }
+    if (HasChildren()) {
+      return Err(BuildError(FileSystemError::kDirectoryNotEmpty,
+                            std::format("'{}' is not empty", info_.absolute_path)));
+    }
+  }
   delete_on_close_ = delete_on_close;
+  return Ok();
 }
 
-FileStat Node::GetInfo() const {
+bool Node::IsDeletePending() const {
+  std::lock_guard lock(provider_->GetMutex());
+  return delete_on_close_;
+}
+
+Result<void> Node::CheckShare(Access access, ShareAccess share) const {
+  std::lock_guard lock(provider_->GetMutex());
+  const ShareAccess used = GetUsedAccess(access);
+  if (used == ShareAccess::kNone || !provider_->ChecksShare() || IsReadOnly() ||
+      (!parent_ && provider_->HasRawRoot())) {
+    return Ok();
+  }
+  for (size_t i = 0; i < kShareBits.size(); ++i) {
+    if ((HasFlags(used, kShareBits[i]) && share_counts_.shared[i] < share_counts_.open) ||
+        (share_counts_.used[i] != 0 && !HasFlags(share, kShareBits[i]))) {
+      return Err(BuildError(
+          FileSystemError::kSharingViolation,
+          std::format("a share access on '{}' refuses the request", info_.absolute_path)));
+    }
+  }
+  return Ok();
+}
+
+void Node::AddShare(Access access, ShareAccess share) {
+  CountShare(access, share, 1);
+}
+
+void Node::RemoveShare(Access access, ShareAccess share) {
+  CountShare(access, share, ~u32{0});
+}
+
+void Node::CountShare(Access access, ShareAccess share, u32 step) {
+  std::lock_guard lock(provider_->GetMutex());
+  const ShareAccess used = GetUsedAccess(access);
+  if (used == ShareAccess::kNone) {
+    return;
+  }
+  share_counts_.open += step;
+  for (size_t i = 0; i < kShareBits.size(); ++i) {
+    if (HasFlags(used, kShareBits[i])) {
+      share_counts_.used[i] += step;
+    }
+    if (HasFlags(share, kShareBits[i])) {
+      share_counts_.shared[i] += step;
+    }
+  }
+}
+
+bool Node::HasChildren() {
+  std::erase_if(children_, [&](const std::unique_ptr<Node>& child) {
+    return child->open_count_ == 0 && HasChildVanished(*child);
+  });
+  return !children_.empty();
+}
+
+FileInfo Node::GetInfo() const {
   std::lock_guard lock(provider_->GetMutex());
   return info_;
 }
@@ -167,7 +264,7 @@ Node* Node::GetChild(std::string_view name) {
   std::lock_guard lock(provider_->GetMutex());
   const auto it = std::ranges::find_if(children_, [&](const std::unique_ptr<Node>& child) {
     return child->info_.name.size() == name.size() &&
-           string::utf8_equal_case(child->info_.name, name);
+           string::utf8_equal_ignore_case(child->info_.name, name);
   });
   return it == children_.end() ? nullptr : it->get();
 }
@@ -183,21 +280,30 @@ Node* Node::ResolvePath(std::string_view path) {
   return node;
 }
 
-Node* Node::IterateChildren(const WildcardMatcher& matcher, size_t* index) {
+Node* Node::IterateChildren(const WildcardMatcher& matcher, u64* sequence, u64* position) {
   std::lock_guard lock(provider_->GetMutex());
-  while (*index < children_.size()) {
-    Node* child = children_[*index].get();
-    ++*index;
-    if (matcher.Match(child->info_.name)) {
-      return child;
+  auto it =
+      std::ranges::upper_bound(children_, *sequence, {},
+                               [](const std::unique_ptr<Node>& child) { return child->sequence_; });
+  for (; it != children_.end(); ++it) {
+    Node& child = **it;
+    *sequence = child.sequence_;
+    *position = static_cast<u64>(it - children_.begin()) + 1;
+    if (matcher.Match(child.info_.name)) {
+      return &child;
     }
   }
   return nullptr;
 }
 
+Node* Node::AppendChild(std::unique_ptr<Node> child) {
+  child->sequence_ = ++last_sequence_;
+  return children_.emplace_back(std::move(child)).get();
+}
+
 Node* Node::AddChild(std::unique_ptr<Node> child) {
   std::lock_guard lock(provider_->GetMutex());
-  return children_.emplace_back(std::move(child)).get();
+  return AppendChild(std::move(child));
 }
 
 void Node::RemoveChild(Node& child) {
@@ -233,6 +339,7 @@ void Node::ReleaseOpen() {
     --node->open_count_;
   }
   if (open_count_ == 0 && delete_on_close_ && parent_) {
+    delete_on_close_ = false;
     if (auto deleted = parent_->DeleteChild(*this); !deleted) {
       REXFS_WARN("delete on close of '{}' failed, {}", info_.absolute_path,
                  deleted.error().message);
@@ -279,6 +386,9 @@ Result<Node*> Node::CreateChild(std::string_view name, FileAttributes attributes
     return Err<Node*>(BuildError(FileSystemError::kAccessDenied,
                                  std::format("'{}' is on a read only mount", info_.absolute_path)));
   }
+  if (delete_on_close_) {
+    return Err<Node*>(BuildDeletePendingError(info_.absolute_path));
+  }
   if (GetChild(name)) {
     return Err<Node*>(BuildError(FileSystemError::kExists,
                                  std::format("'{}\\{}' exists", info_.absolute_path, name)));
@@ -291,7 +401,7 @@ Result<Node*> Node::CreateChild(std::string_view name, FileAttributes attributes
       *provider_, this, string::utf8_join_guest_paths(info_.path, entry.info.name), entry.info,
       std::vector<Backing>{
           {here.layer, string::utf8_join_guest_paths(here.path, entry.info.name)}});
-  return children_.emplace_back(std::move(child)).get();
+  return AppendChild(std::move(child));
 }
 
 Result<void> Node::DeleteChild(Node& child) {
@@ -308,6 +418,10 @@ Result<void> Node::DeleteChild(Node& child) {
   if (child.open_count_ != 0) {
     return Err(BuildError(FileSystemError::kAccessDenied,
                           std::format("'{}' is open", child.info_.absolute_path)));
+  }
+  if (child.HasChildren()) {
+    return Err(BuildError(FileSystemError::kDirectoryNotEmpty,
+                          std::format("'{}' is not empty", child.info_.absolute_path)));
   }
   const u32 write = provider_->GetWriteLayer();
   if (const Backing* backing = child.FindBacking(write)) {
@@ -343,6 +457,9 @@ Result<void> Node::MoveTo(Node& new_parent, std::string_view name, bool replace_
       return Err(BuildError(FileSystemError::kInvalidPath,
                             std::format("'{}' cannot move below itself", info_.absolute_path)));
     }
+  }
+  if (new_parent.delete_on_close_) {
+    return Err(BuildDeletePendingError(new_parent.info_.absolute_path));
   }
   if (std::ranges::any_of(
           children_, [](const std::unique_ptr<Node>& child) { return child->open_count_ != 0; })) {
@@ -386,19 +503,21 @@ Result<void> Node::MoveTo(Node& new_parent, std::string_view name, bool replace_
     new_parent.RemoveChild(*existing);
   }
 
-  auto& siblings = parent_->children_;
-  const auto it = std::ranges::find_if(
-      siblings, [&](const std::unique_ptr<Node>& entry) { return entry.get() == this; });
-  std::unique_ptr<Node> self = std::move(*it);
-  siblings.erase(it);
-  for (Node* node = parent_; node; node = node->parent_) {
-    node->open_count_ -= open_count_;
+  if (&new_parent != parent_) {
+    auto& siblings = parent_->children_;
+    const auto it = std::ranges::find_if(
+        siblings, [&](const std::unique_ptr<Node>& entry) { return entry.get() == this; });
+    std::unique_ptr<Node> self = std::move(*it);
+    siblings.erase(it);
+    for (Node* node = parent_; node; node = node->parent_) {
+      node->open_count_ -= open_count_;
+    }
+    parent_ = &new_parent;
+    for (Node* node = parent_; node; node = node->parent_) {
+      node->open_count_ += open_count_;
+    }
+    new_parent.AppendChild(std::move(self));
   }
-  parent_ = &new_parent;
-  for (Node* node = parent_; node; node = node->parent_) {
-    node->open_count_ += open_count_;
-  }
-  new_parent.children_.push_back(std::move(self));
   info_.name = std::string(name);
 
   std::vector<Node*> pending{this};
@@ -455,7 +574,7 @@ void Node::Refresh() {
   if (!layer.CanChange()) {
     return;
   }
-  const auto entry = layer.Stat(top.path);
+  const auto entry = layer.GetEntry(top.path);
   if (!entry || HasFlags(entry->info.attributes, FileAttributes::kDirectory)) {
     return;
   }
@@ -470,7 +589,7 @@ bool Node::HasChildVanished(Node& child) {
     const Backing& backing = child.backings_[index];
     Layer& layer = provider_->GetLayer(backing.layer);
     if (layer.CanChange()) {
-      const auto entry = layer.Stat(backing.path);
+      const auto entry = layer.GetEntry(backing.path);
       if (!entry && CodeOf(entry.error()) == FileSystemError::kNotFound) {
         top_changed = top_changed || index == 0;
         child.backings_.erase(child.backings_.begin() + static_cast<std::ptrdiff_t>(index));
@@ -485,7 +604,7 @@ bool Node::HasChildVanished(Node& child) {
   if (top_changed) {
     ++child.generation_;
     const Backing& top = child.backings_.front();
-    if (const auto entry = provider_->GetLayer(top.layer).Stat(top.path)) {
+    if (const auto entry = provider_->GetLayer(top.layer).GetEntry(top.path)) {
       child.info_.attributes = entry->info.attributes;
       CopySizeAndTimes(entry->info, child.info_);
     }

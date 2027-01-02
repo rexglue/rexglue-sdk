@@ -13,6 +13,7 @@
 #include <bit>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -65,6 +66,7 @@ constexpr u32 kWSAEINVAL = 0x2726;
 constexpr u32 kWSAENOTSOCK = 0x2736;
 constexpr u32 kWSAENOPROTOOPT = 0x277A;
 constexpr u32 kWSAEWOULDBLOCK = 0x2733;
+constexpr u32 kWSAENOBUFS = 0x2747;
 constexpr u32 kWSAECANCELLED = 0x2777;
 constexpr u32 kWSAIOIncomplete = 996;
 constexpr u32 kWSAIOPending = 997;
@@ -326,12 +328,14 @@ void CompleteReceive(GuestPtrT<XWSAOVERLAPPED> overlapped, GuestPtrT<XSOCKADDR_I
     overlapped->internal_high = static_cast<u32>(result.received);
     StoreFrom(from_ptr, from_len, result);
   }
-  CurrentTitle().overlapped_dispatcher.Publish([&] {
+  kernel::Pinned<kernel::IGuestEvent> event;
+  if (event_handle) {
+    event = CurrentTitle().objects.Get<kernel::IGuestEvent>(event_handle);
+  }
+  CurrentTitle().overlapped_dispatcher.WriteCompletion([&] {
     overlapped->internal.Store(status, std::memory_order_release);
-    if (event_handle) {
-      if (auto event = CurrentTitle().objects.Get<kernel::IGuestEvent>(event_handle)) {
-        event->Set();
-      }
+    if (event) {
+      event->Set();
     }
   });
 }
@@ -457,22 +461,29 @@ u32 NetDll_WSASendTo_entry([[maybe_unused]] u32 caller, u32 socket_handle,
   }
 
   // The socket layer takes one buffer, so combine the guest buffers.
-  std::vector<u8> combined_buffer_mem;
-  u32 combined_buffer_size = 0;
+  u64 combined_size = 0;
+  for (u32 i = 0; i < num_buffers; i++) {
+    combined_size += static_cast<u32>(buffers[i].len);
+    if (combined_size > kMaxSocketLength) {
+      CurrentThread().SetLastError(kWSAEFAULT);
+      return -1;
+    }
+  }
+  const u32 combined_buffer_size = static_cast<u32>(combined_size);
+  std::vector<u8> combined_buffer_mem(combined_buffer_size);
   u32 combined_buffer_offset = 0;
   for (u32 i = 0; i < num_buffers; i++) {
-    combined_buffer_size += buffers[i].len;
-    combined_buffer_mem.resize(combined_buffer_size);
-    u8* combined_buffer = combined_buffer_mem.data();
-
-    std::memcpy(combined_buffer + combined_buffer_offset,
+    std::memcpy(combined_buffer_mem.data() + combined_buffer_offset,
                 CurrentTitle().membase.TranslateVirtual(buffers[i].buf_ptr), buffers[i].len);
     combined_buffer_offset += buffers[i].len;
   }
 
-  N_XSOCKADDR_IN native_to(to_ptr);
-  const int sent =
-      socket->SendTo(combined_buffer_mem.data(), combined_buffer_size, flags, &native_to, to_len);
+  std::optional<N_XSOCKADDR_IN> native_to;
+  if (to_ptr) {
+    native_to.emplace(to_ptr);
+  }
+  const int sent = socket->SendTo(combined_buffer_mem.data(), combined_buffer_size, flags,
+                                  native_to ? &*native_to : nullptr, to_len);
   const u32 error = sent == -1 ? CallError(*socket) : 0;
   const u32 bytes = sent == -1 ? 0 : static_cast<u32>(sent);
   if (num_bytes_sent) {
@@ -480,10 +491,15 @@ u32 NetDll_WSASendTo_entry([[maybe_unused]] u32 caller, u32 socket_handle,
   }
   if (overlapped) {
     overlapped->internal_high = bytes;
-    CurrentTitle().overlapped_dispatcher.Publish([&] {
+    const u32 event_handle = overlapped->event_handle;
+    kernel::Pinned<kernel::IGuestEvent> event;
+    if (event_handle) {
+      event = CurrentTitle().objects.Get<kernel::IGuestEvent>(event_handle);
+    }
+    CurrentTitle().overlapped_dispatcher.WriteCompletion([&] {
       overlapped->internal.Store(error, std::memory_order_release);
-      if (overlapped->event_handle) {
-        SetGuestEvent(overlapped->event_handle);
+      if (event) {
+        event->Set();
       }
     });
   }
@@ -510,7 +526,7 @@ u32 NetDll_WSAGetOverlappedResult_entry([[maybe_unused]] u32 caller,
                                         MappedU32 bytes_transferred, u32 wait,
                                         MappedU32 flags_ptr) {
   auto load_status = [&overlapped] {
-    return CurrentTitle().overlapped_dispatcher.Observe(
+    return CurrentTitle().overlapped_dispatcher.ReadCompletion(
         [&] { return overlapped->internal.Load(std::memory_order_acquire); });
   };
   u32 status = load_status();
@@ -691,7 +707,11 @@ u32 NetDll_XNetGetEthernetLinkStatus_entry([[maybe_unused]] u32 caller) {
 u32 NetDll_XNetDnsLookup_entry([[maybe_unused]] u32 caller, [[maybe_unused]] MappedString host,
                                u32 event_handle, MappedU32 pdns) {
   if (pdns) {
-    auto dns_guest = CurrentTitle().heap.SystemHeapAlloc(sizeof(XNDNS));
+    auto dns_guest = CurrentTitle().heap.Alloc(sizeof(XNDNS));
+    if (!dns_guest) {
+      *pdns = 0;
+      return kWSAENOBUFS;
+    }
     auto dns = CurrentTitle().membase.TranslateVirtual<XNDNS*>(dns_guest);
     // A non zero status is an error.
     dns->status = 1;
@@ -709,7 +729,7 @@ u32 NetDll_XNetDnsLookup_entry([[maybe_unused]] u32 caller, [[maybe_unused]] Map
 
 u32 NetDll_XNetDnsRelease_entry([[maybe_unused]] u32 caller, GuestPtrT<XNDNS> dns) {
   REX_XAM_REQUIRE_NONNULL(dns);
-  CurrentTitle().heap.SystemHeapFree(dns.GetGuestAddress());
+  CurrentTitle().heap.Free(dns.GetGuestAddress());
   return 0;
 }
 
@@ -717,7 +737,11 @@ u32 NetDll_XNetQosServiceLookup_entry([[maybe_unused]] u32 caller, [[maybe_unuse
                                       u32 event_handle, MappedU32 pqos) {
   // Titles read pqos even after a failure, so always set it.
   if (pqos) {
-    auto qos_guest = CurrentTitle().heap.SystemHeapAlloc(sizeof(XNQOS));
+    auto qos_guest = CurrentTitle().heap.Alloc(sizeof(XNQOS));
+    if (!qos_guest) {
+      *pqos = 0;
+      return kWSAENOBUFS;
+    }
     auto qos = CurrentTitle().membase.TranslateVirtual<XNQOS*>(qos_guest);
     qos->count = qos->count_pending = 0;
     *pqos = qos_guest;
@@ -734,7 +758,7 @@ u32 NetDll_XNetQosServiceLookup_entry([[maybe_unused]] u32 caller, [[maybe_unuse
 
 u32 NetDll_XNetQosRelease_entry([[maybe_unused]] u32 caller, GuestPtrT<XNQOS> qos) {
   REX_XAM_REQUIRE_NONNULL(qos);
-  CurrentTitle().heap.SystemHeapFree(qos.GetGuestAddress());
+  CurrentTitle().heap.Free(qos.GetGuestAddress());
   return 0;
 }
 
@@ -1209,8 +1233,12 @@ u32 NetDll_sendto_entry([[maybe_unused]] u32 caller, u32 socket_handle, MappedVo
     return -1;
   }
 
-  N_XSOCKADDR_IN native_to(to_ptr);
-  const int ret = socket->SendTo(buf_ptr, buf_len, flags, &native_to, to_len);
+  std::optional<N_XSOCKADDR_IN> native_to;
+  if (to_ptr) {
+    native_to.emplace(to_ptr);
+  }
+  const int ret =
+      socket->SendTo(buf_ptr, buf_len, flags, native_to ? &*native_to : nullptr, to_len);
   if (ret == -1) {
     SetCallError(*socket);
   }

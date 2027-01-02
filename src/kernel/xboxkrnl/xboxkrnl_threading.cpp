@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include <rex/chrono.h>
@@ -53,7 +54,7 @@ using namespace rex::kernel;
 namespace {
 
 ThreadPin FindThread(u32 thread_address) {
-  auto& runtime = kernel::GetCurrent();
+  auto& runtime = kernel::GetCurrentRuntime();
   auto thread = runtime.GetObjectTable().Resolve<ThreadRef>(thread_address);
   return thread ? runtime.GetThreadRegistry().Find(thread->thread_id) : ThreadPin{};
 }
@@ -85,7 +86,7 @@ u32 ExCreateThread_entry(MappedU32 handle_ptr, u32 stack_size, MappedU32 thread_
       static_cast<u32>(stack_size), static_cast<u32>(xapi_thread_startup),
       start_address.GetGuestAddress(), start_context.GetGuestAddress(),
       static_cast<u32>(creation_flags));
-  auto& runtime = kernel::GetCurrent();
+  auto& runtime = kernel::GetCurrentRuntime();
   u32 title_process = StateOf(runtime).GetTitleProcess();
   if (creation_flags & 2) {
     REXKRNL_WARN("ExCreateThread Title is creating a system thread!");
@@ -98,23 +99,39 @@ u32 ExCreateThread_entry(MappedU32 handle_ptr, u32 stack_size, MappedU32 thread_
   KernelThread* raw = thread.get();
 
   X_HANDLE handle = 0;
-  auto launched = runtime.GetThreadRegistry().Launch(std::move(thread));
+  auto launched = runtime.GetThreadRegistry().StartKernelThread(std::move(thread));
   if (launched) {
     handle = *launched;
   }
   X_STATUS result = ToXStatus(launched);
+  const bool returns_object = creation_flags & 0x80;
   if (XFAILED(result)) {
+    if (handle_ptr && returns_object) {
+      *handle_ptr = 0;
+    }
     REXKRNL_FAIL(result, "Thread creation failed: {:08X}", result);
   }
 
   const u32 thread_id = raw->GetThreadID();
-  if (handle_ptr) {
-    if (creation_flags & 0x80) {
-      auto created_thread = runtime.GetThreadRegistry().FindByHandle(handle);
-      *handle_ptr = created_thread ? created_thread->GetGuestObject() : 0;
-    } else {
-      *handle_ptr = handle;
+  if (returns_object) {
+    IObjectTable& table = runtime.GetObjectTable();
+    if (handle_ptr) {
+      u32 address = 0;
+      if (const ObjectPin object = table.Get(handle)) {
+        if (auto referenced = table.Reference(object)) {
+          address = object.GetGuestAddress();
+        } else {
+          REXKRNL_WARN("ExCreateThread: no reference to the thread, {}",
+                       referenced.error().message);
+        }
+      }
+      *handle_ptr = address;
     }
+    CloseOwned(table, handle);
+  } else if (handle_ptr) {
+    *handle_ptr = handle;
+  } else {
+    CloseOwned(runtime.GetObjectTable(), handle);
   }
   if (thread_id_ptr) {
     *thread_id_ptr = thread_id;
@@ -137,7 +154,7 @@ u32 NtResumeThread_entry(u32 handle, MappedU32 suspend_count_ptr) {
   X_RESULT result = X_STATUS_INVALID_HANDLE;
   u32 suspend_count = 0;
 
-  auto thread = kernel::GetCurrent().GetThreadRegistry().FindByHandle(handle);
+  auto thread = kernel::GetCurrentRuntime().GetThreadRegistry().FindByHandle(handle);
   if (thread) {
     REXKRNL_TRACE("NtResumeThread handle={:08X} thread={}", static_cast<u32>(handle),
                   thread->GetName());
@@ -173,7 +190,7 @@ u32 NtSuspendThread_entry(u32 handle, MappedU32 suspend_count_ptr) {
   X_RESULT result = X_STATUS_SUCCESS;
   u32 suspend_count = 0;
 
-  auto thread = kernel::GetCurrent().GetThreadRegistry().FindByHandle(handle);
+  auto thread = kernel::GetCurrentRuntime().GetThreadRegistry().FindByHandle(handle);
   if (thread) {
     auto guest_thread = thread->GetGuestObject<X_KTHREAD>();
     if (guest_thread->terminated) {
@@ -346,7 +363,7 @@ u32 KeQueryPerformanceFrequency_entry() {
 u32 KeDelayExecutionThread_entry(u32 processor_mode, u32 alertable, MappedU64 interval_ptr) {
   KernelThread* thread = KernelThread::GetCallingThread();
 
-  if (alertable && thread->HasPendingAPCs()) {
+  if (processor_mode && alertable && thread->HasPendingAPCs()) {
     thread->DeliverAPCs();
     return X_STATUS_USER_APC;
   }
@@ -361,21 +378,21 @@ u32 KeDelayExecutionThread_entry(u32 processor_mode, u32 alertable, MappedU64 in
 }
 
 u32 NtYieldExecution_entry() {
-  KernelThread::CheckStop();
+  KernelThread::ThrowIfStopRequested();
   KernelThread::WriteKernelTime();
-  rex::platform::MaybeYield();
+  rex::platform::YieldWithBarrier();
   return X_STATUS_SUCCESS;
 }
 
 void KeQuerySystemTime_entry(MappedU64 time_ptr) {
-  u64 time = Clock::QueryGuestSystemTime();
+  u64 time = Clock::GetGuestSystemTime();
   if (time_ptr) {
     *time_ptr = time;
   }
 }
 
 u32 KeTlsAlloc_entry() {
-  u32 slot = kernel::GetCurrent()
+  u32 slot = kernel::GetCurrentRuntime()
                  .GetThreadRegistry()
                  .AllocateTLS(ThreadState::Get()->GetContext())
                  .value_or(kXTLSOutOfIndexes);
@@ -401,7 +418,8 @@ u32 KeTlsFree_entry(u32 tls_index) {
     return 0;
   }
 
-  kernel::GetCurrent().GetThreadRegistry().FreeTLS(ThreadState::Get()->GetContext(), tls_index);
+  kernel::GetCurrentRuntime().GetThreadRegistry().FreeTLS(ThreadState::Get()->GetContext(),
+                                                          tls_index);
   REXKRNL_TRACE(
       "KeTlsFree -> "
       "1");
@@ -444,7 +462,7 @@ u32 KeTlsSetValue_entry(u32 tls_index, u32 tls_value) {
 }
 
 void KeInitializeEvent_entry(GuestPtrT<X_KEVENT> event_ptr, u32 event_type, u32 initial_state) {
-  auto& table = kernel::GetCurrent().GetObjectTable();
+  auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   if (Pinned<EventObject> existing(table.GetByAddress(event_ptr.GetGuestAddress()));
       existing && existing->manual_reset == (event_type == 0)) {
     event_ptr->header.type = static_cast<u8>(event_type);
@@ -452,7 +470,7 @@ void KeInitializeEvent_entry(GuestPtrT<X_KEVENT> event_ptr, u32 event_type, u32 
     initial_state ? existing->Set() : existing->Reset();
     return;
   }
-  kernel::GetCurrent().GetObjectTable().ForgetAddress(event_ptr.GetGuestAddress());
+  kernel::GetCurrentRuntime().GetObjectTable().ReleaseResolvedObject(event_ptr.GetGuestAddress());
   event_ptr.Zero();
   event_ptr->header.type = static_cast<u8>(event_type);
   event_ptr->header.signal_state = initial_state;
@@ -464,7 +482,7 @@ void KeInitializeEvent_entry(GuestPtrT<X_KEVENT> event_ptr, u32 event_type, u32 
 }
 
 u32 KeSetEvent(u32 event_address, [[maybe_unused]] u32 increment, [[maybe_unused]] u32 wait) {
-  auto ev = kernel::GetCurrent().GetObjectTable().Resolve<EventObject>(event_address);
+  auto ev = kernel::GetCurrentRuntime().GetObjectTable().Resolve<EventObject>(event_address);
   if (!ev) {
     REXKRNL_WARN("KeSetEvent({:08X}) found no event", event_address);
     return 0;
@@ -479,7 +497,8 @@ u32 KeSetEvent_entry(GuestPtrT<X_KEVENT> event_ptr, u32 increment, u32 wait) {
 
 u32 KePulseEvent_entry(GuestPtrT<X_KEVENT> event_ptr, [[maybe_unused]] u32 increment,
                        [[maybe_unused]] u32 wait) {
-  auto ev = kernel::GetCurrent().GetObjectTable().Resolve<EventObject>(event_ptr.GetGuestAddress());
+  auto ev = kernel::GetCurrentRuntime().GetObjectTable().Resolve<EventObject>(
+      event_ptr.GetGuestAddress());
   if (!ev) {
     REXKRNL_WARN("KePulseEvent({:08X}) found no event", event_ptr.GetGuestAddress());
     return 0;
@@ -489,7 +508,8 @@ u32 KePulseEvent_entry(GuestPtrT<X_KEVENT> event_ptr, [[maybe_unused]] u32 incre
 }
 
 u32 KeResetEvent_entry(GuestPtrT<X_KEVENT> event_ptr) {
-  auto ev = kernel::GetCurrent().GetObjectTable().Resolve<EventObject>(event_ptr.GetGuestAddress());
+  auto ev = kernel::GetCurrentRuntime().GetObjectTable().Resolve<EventObject>(
+      event_ptr.GetGuestAddress());
   if (!ev) {
     REXKRNL_WARN("KeResetEvent({:08X}) found no event", event_ptr.GetGuestAddress());
     return 0;
@@ -503,7 +523,7 @@ u32 NtCreateEvent_entry(MappedU32 handle_ptr, GuestPtrT<X_OBJECT_ATTRIBUTES> obj
   REX_KERNEL_NAMED_CREATE(kEvent, handle_ptr, obj_attributes_ptr);
 
   X_HANDLE handle = 0;
-  auto added = kernel::GetCurrent().GetObjectTable().CreateObject<EventObject>(
+  auto added = kernel::GetCurrentRuntime().GetObjectTable().CreateObject<EventObject>(
       obj_attributes_ptr.GetGuestAddress(), sizeof(X_KEVENT), !event_type, !!initial_state);
   if (added) {
     handle = *added;
@@ -512,7 +532,7 @@ u32 NtCreateEvent_entry(MappedU32 handle_ptr, GuestPtrT<X_OBJECT_ATTRIBUTES> obj
   if (XFAILED(status)) {
     return status;
   }
-  if (auto object = kernel::GetCurrent().GetObjectTable().Get(handle)) {
+  if (auto object = kernel::GetCurrentRuntime().GetObjectTable().Get(handle)) {
     auto* body = kernel::GetCurrentState().GetAddressSpace()->TranslateVirtual<X_KEVENT*>(
         object.GetGuestAddress());
     body->header.type = static_cast<u8>(event_type);
@@ -528,7 +548,7 @@ u32 NtCreateEvent_entry(MappedU32 handle_ptr, GuestPtrT<X_OBJECT_ATTRIBUTES> obj
 u32 NtSetEvent(u32 handle, be_u32* previous_state_ptr) {
   X_STATUS result = X_STATUS_SUCCESS;
 
-  auto ev = kernel::GetCurrent().GetObjectTable().Get<EventObject>(handle);
+  auto ev = kernel::GetCurrentRuntime().GetObjectTable().Get<EventObject>(handle);
   if (ev) {
     i32 was_signaled = ev->Set();
     if (previous_state_ptr) {
@@ -548,7 +568,7 @@ u32 NtSetEvent_entry(u32 handle, MappedU32 previous_state_ptr) {
 u32 NtPulseEvent_entry(u32 handle, MappedU32 previous_state_ptr) {
   X_STATUS result = X_STATUS_SUCCESS;
 
-  auto ev = kernel::GetCurrent().GetObjectTable().Get<EventObject>(handle);
+  auto ev = kernel::GetCurrentRuntime().GetObjectTable().Get<EventObject>(handle);
   if (ev) {
     i32 was_signaled = ev->Pulse();
     if (previous_state_ptr) {
@@ -564,7 +584,7 @@ u32 NtPulseEvent_entry(u32 handle, MappedU32 previous_state_ptr) {
 u32 NtClearEvent(u32 handle) {
   X_STATUS result = X_STATUS_SUCCESS;
 
-  auto ev = kernel::GetCurrent().GetObjectTable().Get<EventObject>(handle);
+  auto ev = kernel::GetCurrentRuntime().GetObjectTable().Get<EventObject>(handle);
   if (ev) {
     ev->Reset();
   } else {
@@ -579,14 +599,15 @@ u32 NtClearEvent_entry(u32 handle) {
 }
 
 void KeInitializeSemaphore_entry(GuestPtrT<X_KSEMAPHORE> semaphore_ptr, u32 count, u32 limit) {
-  kernel::GetCurrent().GetObjectTable().ForgetAddress(semaphore_ptr.GetGuestAddress());
+  kernel::GetCurrentRuntime().GetObjectTable().ReleaseResolvedObject(
+      semaphore_ptr.GetGuestAddress());
   // The header type 5 marks a semaphore.
   semaphore_ptr->header.type = 5;
   InitializeWaitList(semaphore_ptr->header, semaphore_ptr.GetGuestAddress());
   semaphore_ptr->header.signal_state = count;
   semaphore_ptr->limit = limit;
 
-  auto sem = kernel::GetCurrent().GetObjectTable().Resolve<SemaphoreObject>(
+  auto sem = kernel::GetCurrentRuntime().GetObjectTable().Resolve<SemaphoreObject>(
       semaphore_ptr.GetGuestAddress(), 5);
   if (!sem) {
     REXKRNL_WARN("KeInitializeSemaphore({:08X}) could not create the semaphore",
@@ -596,7 +617,8 @@ void KeInitializeSemaphore_entry(GuestPtrT<X_KSEMAPHORE> semaphore_ptr, u32 coun
 
 u32 KeReleaseSemaphore(u32 semaphore_address, [[maybe_unused]] u32 increment, u32 adjustment,
                        [[maybe_unused]] u32 wait) {
-  auto sem = kernel::GetCurrent().GetObjectTable().Resolve<SemaphoreObject>(semaphore_address);
+  auto sem =
+      kernel::GetCurrentRuntime().GetObjectTable().Resolve<SemaphoreObject>(semaphore_address);
   if (!sem) {
     REXKRNL_WARN("KeReleaseSemaphore({:08X}) found no semaphore", semaphore_address);
     return 0;
@@ -617,7 +639,7 @@ u32 NtCreateSemaphore_entry(MappedU32 handle_ptr, MappedVoid obj_attributes_ptr,
   REX_KERNEL_NAMED_CREATE(kSemaphore, handle_ptr, obj_attributes_ptr);
 
   X_HANDLE handle = 0;
-  auto added = kernel::GetCurrent().GetObjectTable().CreateObject<SemaphoreObject>(
+  auto added = kernel::GetCurrentRuntime().GetObjectTable().CreateObject<SemaphoreObject>(
       obj_attributes_ptr.GetGuestAddress(), sizeof(X_KSEMAPHORE), static_cast<i32>(count),
       static_cast<i32>(limit));
   if (added) {
@@ -628,17 +650,17 @@ u32 NtCreateSemaphore_entry(MappedU32 handle_ptr, MappedVoid obj_attributes_ptr,
     return status;
   }
   bool valid = false;
-  if (auto sem = kernel::GetCurrent().GetObjectTable().Get<SemaphoreObject>(handle)) {
+  if (auto sem = kernel::GetCurrentRuntime().GetObjectTable().Get<SemaphoreObject>(handle)) {
     valid = sem->semaphore != nullptr;
   }
   if (!valid) {
-    kernel::CloseOwned(kernel::GetCurrent().GetObjectTable(), handle);
+    kernel::CloseOwned(kernel::GetCurrentRuntime().GetObjectTable(), handle);
     if (handle_ptr) {
       *handle_ptr = 0;
     }
     return X_STATUS_INVALID_PARAMETER;
   }
-  if (auto object = kernel::GetCurrent().GetObjectTable().Get(handle)) {
+  if (auto object = kernel::GetCurrentRuntime().GetObjectTable().Get(handle)) {
     auto* body = kernel::GetCurrentState().GetAddressSpace()->TranslateVirtual<X_KSEMAPHORE*>(
         object.GetGuestAddress());
     body->header.type = kDispatcherSemaphore;
@@ -655,10 +677,14 @@ u32 NtCreateSemaphore_entry(MappedU32 handle_ptr, MappedVoid obj_attributes_ptr,
 }
 
 u32 NtReleaseSemaphore_entry(u32 sem_handle, u32 release_count, MappedU32 previous_count_ptr) {
+  if (static_cast<i32>(release_count) <= 0) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+
   X_STATUS result = X_STATUS_SUCCESS;
   i32 previous_count = 0;
 
-  auto sem = kernel::GetCurrent().GetObjectTable().Get<SemaphoreObject>(sem_handle);
+  auto sem = kernel::GetCurrentRuntime().GetObjectTable().Get<SemaphoreObject>(sem_handle);
   if (sem) {
     bool success = sem->Release(static_cast<i32>(release_count), &previous_count);
     if (!success) {
@@ -680,7 +706,7 @@ u32 NtCreateMutant_entry(MappedU32 handle_out, GuestPtrT<X_OBJECT_ATTRIBUTES> ob
   REX_KERNEL_NAMED_CREATE(kMutant, handle_out, obj_attributes);
 
   X_HANDLE handle = 0;
-  auto added = kernel::GetCurrent().GetObjectTable().CreateObject<MutantObject>(
+  auto added = kernel::GetCurrentRuntime().GetObjectTable().CreateObject<MutantObject>(
       obj_attributes.GetGuestAddress(), sizeof(X_KMUTANT), initial_owner ? true : false);
   if (added) {
     handle = *added;
@@ -689,7 +715,7 @@ u32 NtCreateMutant_entry(MappedU32 handle_out, GuestPtrT<X_OBJECT_ATTRIBUTES> ob
   if (XFAILED(status)) {
     return status;
   }
-  if (auto object = kernel::GetCurrent().GetObjectTable().Get(handle)) {
+  if (auto object = kernel::GetCurrentRuntime().GetObjectTable().Get(handle)) {
     auto* body = kernel::GetCurrentState().GetAddressSpace()->TranslateVirtual<X_KMUTANT*>(
         object.GetGuestAddress());
     KernelThread* thread = KernelThread::GetCallingThread();
@@ -707,7 +733,7 @@ u32 NtCreateMutant_entry(MappedU32 handle_out, GuestPtrT<X_OBJECT_ATTRIBUTES> ob
 }
 
 u32 NtReleaseMutant_entry(u32 mutant_handle, MappedU32 previous_count_ptr) {
-  auto mutant = kernel::GetCurrent().GetObjectTable().Get<MutantObject>(mutant_handle);
+  auto mutant = kernel::GetCurrentRuntime().GetObjectTable().Get<MutantObject>(mutant_handle);
   if (!mutant) {
     return X_STATUS_INVALID_HANDLE;
   }
@@ -721,7 +747,7 @@ u32 NtReleaseMutant_entry(u32 mutant_handle, MappedU32 previous_count_ptr) {
 }
 
 void KeInitializeMutant_entry(GuestPtrT<X_KMUTANT> mutant, u32 initial_owner) {
-  kernel::GetCurrent().GetObjectTable().ForgetAddress(mutant.GetGuestAddress());
+  kernel::GetCurrentRuntime().GetObjectTable().ReleaseResolvedObject(mutant.GetGuestAddress());
   KernelThread* thread = KernelThread::GetCallingThread();
   mutant->header.type = kDispatcherMutant;
   InitializeWaitList(mutant->header, mutant.GetGuestAddress());
@@ -732,14 +758,14 @@ void KeInitializeMutant_entry(GuestPtrT<X_KMUTANT> mutant, u32 initial_owner) {
   mutant->header.signal_state = owned ? 0 : 1;
   mutant->owner_thread = owned ? thread->GetGuestObject() : 0;
   mutant->abandoned = 0;
-  (void)kernel::GetCurrent().GetObjectTable().Resolve<MutantObject>(mutant.GetGuestAddress(),
-                                                                    kDispatcherMutant);
+  (void)kernel::GetCurrentRuntime().GetObjectTable().Resolve<MutantObject>(mutant.GetGuestAddress(),
+                                                                           kDispatcherMutant);
 }
 
 u32 KeReleaseMutant_entry(GuestPtrT<X_KMUTANT> mutant, [[maybe_unused]] u32 increment,
                           u32 abandoned, [[maybe_unused]] u32 wait) {
   auto object =
-      kernel::GetCurrent().GetObjectTable().Resolve<MutantObject>(mutant.GetGuestAddress());
+      kernel::GetCurrentRuntime().GetObjectTable().Resolve<MutantObject>(mutant.GetGuestAddress());
   if (!object) {
     return X_STATUS_INVALID_HANDLE;
   }
@@ -778,7 +804,7 @@ u32 NtCreateTimer_entry(MappedU32 handle_ptr, MappedVoid obj_attributes_ptr, u32
   }
 
   X_HANDLE handle = 0;
-  auto added = kernel::GetCurrent().GetObjectTable().CreateObject<TimerObject>(
+  auto added = kernel::GetCurrentRuntime().GetObjectTable().CreateObject<TimerObject>(
       obj_attributes_ptr.GetGuestAddress(), kNtTimerBodySize, timer_type);
   if (added) {
     handle = *added;
@@ -787,7 +813,7 @@ u32 NtCreateTimer_entry(MappedU32 handle_ptr, MappedVoid obj_attributes_ptr, u32
   if (XFAILED(status)) {
     return status;
   }
-  if (auto object = kernel::GetCurrent().GetObjectTable().Get(handle)) {
+  if (auto object = kernel::GetCurrentRuntime().GetObjectTable().Get(handle)) {
     auto* body = kernel::GetCurrentState().GetAddressSpace()->TranslateVirtual<X_KTIMER*>(
         object.GetGuestAddress());
     body->header.type = static_cast<u8>(timer_type + kDispatcherManualResetTimer);
@@ -802,7 +828,7 @@ u32 NtCreateTimer_entry(MappedU32 handle_ptr, MappedVoid obj_attributes_ptr, u32
 }
 
 void KeInitializeTimerEx_entry(GuestPtrT<X_KTIMER> timer_ptr, u32 timer_type, u32 proc_type) {
-  kernel::GetCurrent().GetObjectTable().ForgetAddress(timer_ptr.GetGuestAddress());
+  kernel::GetCurrentRuntime().GetObjectTable().ReleaseResolvedObject(timer_ptr.GetGuestAddress());
   InitializeWaitList(timer_ptr->header, timer_ptr.GetGuestAddress());
   timer_ptr->header.type = static_cast<u8>(timer_type + kDispatcherManualResetTimer);
   timer_ptr->header.process_type = static_cast<u8>(proc_type);
@@ -812,7 +838,8 @@ void KeInitializeTimerEx_entry(GuestPtrT<X_KTIMER> timer_ptr, u32 timer_type, u3
   timer_ptr->period = 0;
   timer_ptr->table_bucket_entry.flink_ptr = 0;
   timer_ptr->table_bucket_entry.blink_ptr = 0;
-  if (!kernel::GetCurrent().GetObjectTable().Resolve<TimerObject>(timer_ptr.GetGuestAddress())) {
+  if (!kernel::GetCurrentRuntime().GetObjectTable().Resolve<TimerObject>(
+          timer_ptr.GetGuestAddress())) {
     REXKRNL_WARN("KeInitializeTimerEx({:08X}) could not create the timer",
                  timer_ptr.GetGuestAddress());
   }
@@ -820,19 +847,22 @@ void KeInitializeTimerEx_entry(GuestPtrT<X_KTIMER> timer_ptr, u32 timer_type, u3
 
 u32 NtSetTimerEx_entry(u32 timer_handle, MappedU64 due_time_ptr, MappedVoid routine_ptr,
                        u32 unk_one, MappedVoid routine_arg, u32 resume, u32 period_ms,
-                       u32 unk_zero) {
+                       GuestPtrT<u8> previous_state_ptr) {
   REX_ASSERT(unk_one == 1);
-  REX_ASSERT(unk_zero == 0);
 
   u64 due_time = *due_time_ptr;
 
   X_STATUS result = X_STATUS_SUCCESS;
 
-  auto timer = kernel::GetCurrent().GetObjectTable().Get<TimerObject>(timer_handle);
+  auto timer = kernel::GetCurrentRuntime().GetObjectTable().Get<TimerObject>(timer_handle);
   if (timer) {
-    result = timer->Set(kernel::GetCurrent(), static_cast<i64>(due_time), period_ms,
+    const i32 previous_state = timer->Cancel();
+    result = timer->Set(kernel::GetCurrentRuntime(), static_cast<i64>(due_time), period_ms,
                         routine_ptr.GetGuestAddress(), routine_arg.GetGuestAddress(),
                         resume ? true : false);
+    if (previous_state_ptr.GetGuestAddress() != 0) {
+      *previous_state_ptr = static_cast<u8>(previous_state);
+    }
   } else {
     result = X_STATUS_INVALID_HANDLE;
   }
@@ -841,24 +871,29 @@ u32 NtSetTimerEx_entry(u32 timer_handle, MappedU64 due_time_ptr, MappedVoid rout
 }
 
 u32 NtCancelTimer_entry(u32 timer_handle, GuestPtrT<u8> current_state_ptr) {
-  auto timer = kernel::GetCurrent().GetObjectTable().Get<TimerObject>(timer_handle);
+  auto timer = kernel::GetCurrentRuntime().GetObjectTable().Get<TimerObject>(timer_handle);
   if (!timer) {
     return X_STATUS_INVALID_HANDLE;
   }
+  const i32 state = timer->Cancel();
   if (current_state_ptr.GetGuestAddress() != 0) {
-    *current_state_ptr = 0;
+    *current_state_ptr = static_cast<u8>(state);
   }
-  return timer->Cancel();
+  return X_STATUS_SUCCESS;
 }
 
 namespace {
 
+/** Orders KeSetTimer, KeSetTimerEx and KeCancelTimer against each other. */
+std::mutex g_ke_timer_mutex;
+
 u32 ArmKeTimer(GuestPtrT<X_KTIMER> timer, i64 due_time, u32 period_ms, GuestPtrT<X_KDPC> dpc) {
-  auto& runtime = kernel::GetCurrent();
+  auto& runtime = kernel::GetCurrentRuntime();
   auto object = runtime.GetObjectTable().Resolve<TimerObject>(timer.GetGuestAddress());
   if (!object) {
     return 0;
   }
+  const std::lock_guard lock(g_ke_timer_mutex);
   (void)object->Cancel();
   const u32 was_set = timer->header.inserted;
   timer->header.inserted = 1;
@@ -885,7 +920,9 @@ u32 KeSetTimer_entry(GuestPtrT<X_KTIMER> timer, i64 due_time, GuestPtrT<X_KDPC> 
 }
 
 u32 KeCancelTimer_entry(GuestPtrT<X_KTIMER> timer) {
-  auto object = kernel::GetCurrent().GetObjectTable().Resolve<TimerObject>(timer.GetGuestAddress());
+  auto object =
+      kernel::GetCurrentRuntime().GetObjectTable().Resolve<TimerObject>(timer.GetGuestAddress());
+  const std::lock_guard lock(g_ke_timer_mutex);
   if (object) {
     (void)object->Cancel();
   }
@@ -896,15 +933,15 @@ u32 KeCancelTimer_entry(GuestPtrT<X_KTIMER> timer) {
 
 u32 KeWaitForSingleObject(u32 object_address, u32 wait_reason, u32 processor_mode, u32 alertable,
                           u64* timeout_ptr) {
-  ObjectPin object = kernel::GetCurrent().GetObjectTable().ResolveObject(object_address, -1);
+  ObjectPin object = kernel::GetCurrentRuntime().GetObjectTable().ResolveObject(object_address, -1);
 
   if (!object) {
     REXKRNL_WARN("KeWaitForSingleObject({:08X}) found no object", object_address);
     return X_STATUS_ABANDONED_WAIT_0;
   }
 
-  X_STATUS result =
-      Wait(kernel::GetCurrent(), object, wait_reason, processor_mode, alertable, timeout_ptr);
+  X_STATUS result = WaitPinnedObject(kernel::GetCurrentRuntime(), object, wait_reason,
+                                     processor_mode, alertable, timeout_ptr);
 
   if (alertable && result == X_STATUS_USER_APC) {
     KernelThread::GetCallingThread()->DeliverAPCs();
@@ -924,12 +961,12 @@ u32 KeWaitForSingleObject_entry(MappedVoid object_ptr, u32 wait_reason, u32 proc
 u32 NtWaitForSingleObjectEx_entry(u32 object_handle, u32 wait_mode, u32 alertable,
                                   MappedU64 timeout_ptr) {
   u64 timeout = timeout_ptr ? static_cast<u64>(*timeout_ptr) : 0u;
-  ObjectPin object = kernel::GetCurrent().GetObjectTable().Get(object_handle);
+  ObjectPin object = kernel::GetCurrentRuntime().GetObjectTable().Get(object_handle);
   if (!object) {
     return X_STATUS_INVALID_HANDLE;
   }
-  X_STATUS result =
-      Wait(kernel::GetCurrent(), object, 3, wait_mode, alertable, timeout_ptr ? &timeout : nullptr);
+  X_STATUS result = WaitPinnedObject(kernel::GetCurrentRuntime(), object, 3, wait_mode, alertable,
+                                     timeout_ptr ? &timeout : nullptr);
   if (alertable && result == X_STATUS_USER_APC) {
     KernelThread::GetCallingThread()->DeliverAPCs();
   }
@@ -942,11 +979,15 @@ u32 KeWaitForMultipleObjects_entry(u32 count, MappedU32 objects_ptr, u32 wait_ty
                                    [[maybe_unused]] MappedVoid wait_block_array_ptr) {
   REX_ASSERT(wait_type <= 1);
 
+  if (count > 64) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+
   std::vector<ObjectPin> objects;
   objects.reserve(count);
   for (u32 n = 0; n < count; n++) {
-    ObjectPin object =
-        kernel::GetCurrent().GetObjectTable().ResolveObject(static_cast<u32>(objects_ptr[n]), -1);
+    ObjectPin object = kernel::GetCurrentRuntime().GetObjectTable().ResolveObject(
+        static_cast<u32>(objects_ptr[n]), -1);
     if (!object) {
       return X_STATUS_INVALID_PARAMETER;
     }
@@ -955,8 +996,8 @@ u32 KeWaitForMultipleObjects_entry(u32 count, MappedU32 objects_ptr, u32 wait_ty
   }
 
   u64 timeout = timeout_ptr ? static_cast<u64>(*timeout_ptr) : 0u;
-  X_STATUS result = WaitMultiple(kernel::GetCurrent(), objects, wait_type, wait_reason,
-                                 processor_mode, alertable, timeout_ptr ? &timeout : nullptr);
+  X_STATUS result = WaitPinnedObjects(kernel::GetCurrentRuntime(), objects, wait_type, wait_reason,
+                                      processor_mode, alertable, timeout_ptr ? &timeout : nullptr);
   if (alertable && result == X_STATUS_USER_APC) {
     KernelThread::GetCallingThread()->DeliverAPCs();
   }
@@ -972,7 +1013,7 @@ u32 NtWaitForMultipleObjectsEx(u32 count, be_u32* handles, u32 wait_type, u32 wa
   }
 
   std::vector<X_HANDLE> object_handles(handles, handles + count);
-  auto objects = kernel::GetCurrent().GetObjectTable().GetEach(object_handles);
+  auto objects = kernel::GetCurrentRuntime().GetObjectTable().GetEach(object_handles);
   if (!objects) {
     return X_STATUS_INVALID_PARAMETER;
   }
@@ -988,8 +1029,8 @@ u32 NtWaitForMultipleObjectsEx(u32 count, be_u32* handles, u32 wait_type, u32 wa
     }
   }
 
-  auto result =
-      WaitMultiple(kernel::GetCurrent(), *objects, wait_type, 6, wait_mode, alertable, timeout_ptr);
+  auto result = WaitPinnedObjects(kernel::GetCurrentRuntime(), *objects, wait_type, 6, wait_mode,
+                                  alertable, timeout_ptr);
   if (alertable && result == X_STATUS_USER_APC) {
     KernelThread::GetCallingThread()->DeliverAPCs();
   }
@@ -1003,17 +1044,17 @@ u32 NtWaitForMultipleObjectsEx_entry(u32 count, MappedU32 handles, u32 wait_type
                                     timeout_ptr ? &timeout : nullptr);
 }
 
-u32 NtSignalAndWaitForSingleObjectEx_entry(u32 signal_handle, u32 wait_handle, u32 alertable,
-                                           [[maybe_unused]] u32 r6, MappedU64 timeout_ptr) {
+u32 NtSignalAndWaitForSingleObjectEx_entry(u32 signal_handle, u32 wait_handle, u32 processor_mode,
+                                           u32 alertable, MappedU64 timeout_ptr) {
   u64 timeout = timeout_ptr ? static_cast<u64>(*timeout_ptr) : 0u;
-  auto& table = kernel::GetCurrent().GetObjectTable();
+  auto& table = kernel::GetCurrentRuntime().GetObjectTable();
   ObjectPin signal = table.Get(signal_handle);
   ObjectPin wait = table.Get(wait_handle);
   if (!signal || !wait) {
     return X_STATUS_INVALID_HANDLE;
   }
-  X_STATUS result = SignalAndWait(kernel::GetCurrent(), signal, wait, 3, 1, alertable,
-                                  timeout_ptr ? &timeout : nullptr);
+  X_STATUS result = SignalAndWait(kernel::GetCurrentRuntime(), signal, wait, 3, processor_mode,
+                                  alertable, timeout_ptr ? &timeout : nullptr);
 
   if (alertable && result == X_STATUS_USER_APC) {
     KernelThread::GetCallingThread()->DeliverAPCs();
@@ -1064,7 +1105,7 @@ static u32 AcquireSpinLock(kernel::GuestAddressSpace& memory, PPCContext* ctx, X
     if (stoppable && KernelThread::IsStopPending()) {
       throw rex::ThreadStop{};
     }
-    rex::platform::MaybeYield();
+    rex::platform::YieldWithBarrier();
   }
   return old_irql;
 }
@@ -1154,7 +1195,7 @@ void KfReleaseSpinLock_entry(MappedU32 lock_ptr, u32 old_irql) {
   auto lock = reinterpret_cast<X_KSPINLOCK*>(lock_ptr.GetHostPtr());
   KeKfReleaseSpinLock(*kernel::GetCurrentState().GetAddressSpace(),
                       ThreadState::Get()->GetContext(), lock, old_irql);
-  DrainDPCsBelowDispatch(kernel::GetCurrent());
+  DrainDPCsBelowDispatch(kernel::GetCurrentRuntime());
 }
 
 void KeAcquireSpinLockAtRaisedIrql_entry(MappedU32 lock_ptr) {
@@ -1229,7 +1270,7 @@ u32 KeRaiseIrqlToDpcLevel_entry() {
 }
 
 void KfLowerIrql_entry(u32 old_value) {
-  auto& runtime = kernel::GetCurrent();
+  auto& runtime = kernel::GetCurrentRuntime();
   KfLowerIrql(*StateOf(runtime).GetAddressSpace(), ThreadState::Get()->GetContext(),
               static_cast<u8>(old_value));
   DrainDPCsBelowDispatch(runtime);
@@ -1240,24 +1281,24 @@ u32 KfRaiseIrql_entry(u32 new_irql) {
                      static_cast<u8>(new_irql));
 }
 
-void NtQueueApcThread_entry(u32 thread_handle, MappedVoid apc_routine,
-                            MappedVoid apc_routine_context, MappedVoid arg1, MappedVoid arg2) {
+u32 NtQueueApcThread_entry(u32 thread_handle, MappedVoid apc_routine,
+                           MappedVoid apc_routine_context, MappedVoid arg1, MappedVoid arg2) {
   auto mem = kernel::GetCurrentState().GetAddressSpace();
-  auto thread = kernel::GetCurrent().GetThreadRegistry().FindByHandle(thread_handle);
+  auto thread = kernel::GetCurrentRuntime().GetThreadRegistry().FindByHandle(thread_handle);
 
   if (!thread) {
     REXKRNL_ERROR("NtQueueApcThread: Incorrect thread handle! Might cause crash");
-    return;
+    return X_STATUS_INVALID_HANDLE;
   }
 
   if (!apc_routine) {
     REXKRNL_ERROR("NtQueueApcThread: Incorrect apc routine! Might cause crash");
-    return;
+    return X_STATUS_INVALID_PARAMETER;
   }
 
   u32 apc_ptr = mem->GetPool().Allocate(XAPC::kSize, 0x70617845, 0);
   if (!apc_ptr) {
-    return;
+    return X_STATUS_NO_MEMORY;
   }
   XAPC* apc = mem->TranslateVirtual<XAPC*>(apc_ptr);
   // apc_mode 1 is user mode.
@@ -1267,10 +1308,14 @@ void NtQueueApcThread_entry(u32 thread_handle, MappedVoid apc_routine,
   if (!KeInsertQueueApc(*mem, apc, arg1.GetGuestAddress(), arg2.GetGuestAddress(), 0,
                         ThreadState::Get()->GetContext())) {
     mem->GetPool().Free(apc_ptr);
-    return;
+    if (thread->GetGuestObject<X_KTHREAD>()->terminated) {
+      REXKRNL_DEBUG("NtQueueApcThread: the thread {:08X} has ended", thread_handle);
+    }
+    return X_STATUS_UNSUCCESSFUL;
   }
   // The callback is a wakeup hint and alertable wait handling delivers the APCs.
   thread->GetThread()->QueueUserCallback([]() {});
+  return X_STATUS_SUCCESS;
 }
 
 void KeInitializeApc_entry(GuestPtrT<XAPC> apc, MappedVoid thread_ptr, MappedVoid kernel_routine,
@@ -1283,9 +1328,20 @@ void KeInitializeApc_entry(GuestPtrT<XAPC> apc, MappedVoid thread_ptr, MappedVoi
 
 u32 KeInsertQueueApc_entry(GuestPtrT<XAPC> apc, MappedVoid arg1, MappedVoid arg2,
                            u32 priority_increment) {
-  return KeInsertQueueApc(*kernel::GetCurrentState().GetAddressSpace(), apc.GetHostPtr(),
-                          arg1.GetGuestAddress(), arg2.GetGuestAddress(), priority_increment,
-                          ThreadState::Get()->GetContext());
+  auto* memory = kernel::GetCurrentState().GetAddressSpace();
+  const u32 thread_ptr = apc->thread_ptr;
+  const u32 thread_id =
+      thread_ptr ? u32{memory->TranslateVirtual<X_KTHREAD*>(thread_ptr)->thread_id} : 0;
+  const bool is_user_apc = apc->apc_mode == 1;
+  const u32 inserted =
+      KeInsertQueueApc(*memory, apc.GetHostPtr(), arg1.GetGuestAddress(), arg2.GetGuestAddress(),
+                       priority_increment, ThreadState::Get()->GetContext());
+  if (inserted && is_user_apc) {
+    if (auto thread = kernel::GetCurrentRuntime().GetThreadRegistry().Find(thread_id)) {
+      thread->GetThread()->QueueUserCallback([]() {});
+    }
+  }
+  return inserted;
 }
 
 u32 KeRemoveQueueApc_entry(GuestPtrT<XAPC> apc) {
@@ -1318,7 +1374,7 @@ void KeInitializeDpc_entry(GuestPtrT<X_KDPC> dpc, MappedVoid routine, MappedVoid
 }
 
 u32 KeInsertQueueDpc_entry(GuestPtrT<X_KDPC> dpc, u32 arg1, u32 arg2) {
-  auto& runtime = kernel::GetCurrent();
+  auto& runtime = kernel::GetCurrentRuntime();
   if (!StateOf(runtime).GetDPCQueue().Queue(dpc.GetGuestAddress(), arg1, arg2)) {
     return 0;
   }
@@ -1372,7 +1428,7 @@ u32 KeDisconnectInterrupt_entry(GuestPtrT<X_KINTERRUPT> interrupt) {
 }
 
 u64 KeQueryInterruptTime_entry() {
-  const u64 ticks = Clock::QueryGuestTickCount();
+  const u64 ticks = Clock::GetGuestTickCount();
   const u64 frequency = Clock::GetGuestTickFrequency();
   return ticks / frequency * 10000000 + ticks % frequency * 10000000 / frequency;
 }

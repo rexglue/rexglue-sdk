@@ -500,25 +500,4 @@ WeightedLevel<typename Emitter::Value> EmitWeightedLevel(
   return {mip, weight};
 }
 
-/**
- * Emits the border mark that TexelDecodeCodeEmitter::Result takes. A fetch of one texel returns the
- * border color as it is, and a blend its bits in the format.
- *
- * @param is_linear SelectedLevel::is_linear of the fetch.
- * @param has_blend A bool, true for a fetch of several mip levels, layers or taps.
- * @param is_border A bool, true when the first tap reads the border color.
- */
-template <typename Emitter>
-Emitter::Value EmitPointBorder(Emitter& e, typename Emitter::Value is_linear,
-                               typename Emitter::Value has_blend,
-                               typename Emitter::Value is_border) {
-  using Value = Emitter::Value;
-  const Value zero = e.Constant(0);
-  const Value one = e.Constant(1);
-  const Value one_level_border = e.Select(has_blend, zero, one);
-  const Value point_border = e.Select(is_linear, zero, one_level_border);
-  const Value is_point = e.Compare(alu::IntCompare::kNotEqual, point_border, zero);
-  return e.Logical(alu::BoolOp::kAnd, is_point, is_border);
-}
-
 }  // namespace rex::gpu::fetch

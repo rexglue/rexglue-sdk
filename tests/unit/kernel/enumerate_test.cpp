@@ -84,7 +84,7 @@ REX_TEST_CASE("enumerate: the aggregate message takes an item with a buffer size
     const u32 length_ptr = c.Alloc(4);
     const u32 message = c.Alloc(0x20);
     c.Store32(message + 0x08,
-              StateOf(c.GetRuntime()).GetAddressSpace()->HostToGuestVirtual(extra_buffer));
+              StateOf(c.GetRuntime()).GetAddressSpace()->HostToGuestAddress(extra_buffer));
     c.Store32(message + 0x0C, buffer);
     c.Store32(message + 0x10, kShortBufferSize);
     c.Store32(message + 0x18, length_ptr);
@@ -159,7 +159,7 @@ REX_TEST_CASE("enumerate: the aggregate message writes a count of 0 when no item
     c.Store32(length_ptr, kSentinel);
     const u32 message = c.Alloc(0x20);
     c.Store32(message + 0x08,
-              StateOf(c.GetRuntime()).GetAddressSpace()->HostToGuestVirtual(extra_buffer));
+              StateOf(c.GetRuntime()).GetAddressSpace()->HostToGuestAddress(extra_buffer));
     c.Store32(message + 0x0C, buffer);
     c.Store32(message + 0x10, kItemSize);
     c.Store32(message + 0x18, length_ptr);
@@ -214,6 +214,29 @@ REX_TEST_CASE("enumerate: an overlapped enumeration of an empty enumerator fails
     CHECK(c.Load32(overlapped + offsetof(XOVERLAPPED, extended_error)) ==
           rex::kernel::X_E_NO_MORE_FILES);
     CHECK(c.Kernel("NtClose", {handle}) == 0);
+  });
+}
+
+REX_TEST_CASE("enumerate: a content enumerator refuses a buffer size above 32 bits",
+              "[kernel][enumerate]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kSentinel = 0x5A5A5A5A;
+    constexpr u32 kSavedGame = 1;
+    const u32 size_ptr = c.Alloc(4);
+    const u32 handle_ptr = c.Alloc(4);
+    c.Store32(size_ptr, kSentinel);
+    c.Store32(handle_ptr, kSentinel);
+    CHECK(c.XAM("XamContentCreateEnumerator", {0, 0, kSavedGame, 0, 0x01000000, size_ptr,
+                                               handle_ptr}) == rex::kernel::X_E_INVALIDARG);
+    CHECK(c.Load32(size_ptr) == 0);
+    CHECK(c.Load32(handle_ptr) == kSentinel);
+
+    c.Store32(size_ptr, kSentinel);
+    CHECK(c.XAM("XamContentCreateDeviceEnumerator", {0, 0, 0x04000000, size_ptr, handle_ptr}) ==
+          rex::kernel::X_ERROR_INVALID_PARAMETER);
+    CHECK(c.Load32(size_ptr) == kSentinel);
+    CHECK(c.Load32(handle_ptr) == kSentinel);
   });
 }
 

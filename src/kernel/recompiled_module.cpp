@@ -7,7 +7,7 @@ RecompiledModule::RecompiledModule(std::string_view name, const ppc::PPCImage& i
 
 RecompiledModule::~RecompiledModule() = default;
 
-std::string_view RecompiledModule::GetName() const {
+const ModuleName& RecompiledModule::GetName() const {
   return name_;
 }
 

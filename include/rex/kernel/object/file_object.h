@@ -34,10 +34,10 @@
 
 namespace rex {
 namespace filesystem {
-class IDirectory;
+class IDirectoryIterator;
 class IFile;
 class IFileSystem;
-struct FileStat;
+struct FileInfo;
 }  // namespace filesystem
 namespace kernel {
 class TitleRuntime;
@@ -108,20 +108,23 @@ class IOpenedFile {
   /**
    * Reads into guest memory and notifies the IO completion ports of the file.
    *
-   * @param byte_offset The file offset, or the maximum value to read at the current position.
+   * @param byte_offset The file offset or -2 for the current position, and any other negative value
+   *                    is an invalid parameter.
    * @param out_bytes_read Receives the bytes read, may be null.
-   * @param apc_context The context reported to the completion ports.
-   * @param notify_completion False to skip the completion ports and the async event.
+   * @param apc_context The context reported to the completion ports, or 0 to queue no packet.
+   * @param notify_completion False to skip the completion ports.
    */
   virtual X_STATUS Read(u32 buffer_address, u32 buffer_length, u64 byte_offset, u32* out_bytes_read,
                         u32 apc_context, bool notify_completion = true) = 0;
 
   /**
-   * Writes from guest memory and notifies the IO completion ports of the file.
+   * Writes from guest memory and notifies the IO completion ports of the file. A file opened with
+   * append access and without write access takes every write at its end.
    *
-   * @param byte_offset The file offset, or the maximum value to write at the current position.
+   * @param byte_offset The file offset, -2 for the current position or -1 for the end of the file,
+   *                    and any other negative value is an invalid parameter.
    * @param out_bytes_written Receives the bytes written, may be null.
-   * @param apc_context The context reported to the completion ports.
+   * @param apc_context The context reported to the completion ports, or 0 to queue no packet.
    */
   virtual X_STATUS Write(u32 buffer_address, u32 buffer_length, u64 byte_offset,
                          u32* out_bytes_written, u32 apc_context) = 0;
@@ -131,6 +134,7 @@ class IOpenedFile {
    *
    * @param distance The signed byte distance.
    * @param origin The origin the distance is measured from.
+   * @return The new position, or ~0 with the position unchanged for a target before the start.
    */
   virtual u64 Seek(i64 distance, SeekOrigin origin) = 0;
 
@@ -151,7 +155,7 @@ class IOpenedFile {
   /**
    * @return The entry, empty when the listing is exhausted or absent.
    */
-  virtual std::optional<filesystem::FileStat> FindNext() = 0;
+  virtual std::optional<filesystem::FileInfo> FindNext() = 0;
 
   virtual u64 GetSize() = 0;
 
@@ -170,7 +174,10 @@ struct FileObject : IOpenedFile {
   REX_KERNEL_API ~FileObject();
 
   std::unique_ptr<filesystem::IFile> file;
-  /** Auto reset event set when an asynchronous read or write completes, waited on by the handle. */
+  /**
+   * Auto reset event that a wait on the handle uses. The caller of a read or write sets it after it
+   * writes the status block.
+   */
   std::unique_ptr<rex::platform::Event> async_event;
   mutable std::mutex file_lock;    /**< Guards position_, find and the reads and writes of file. */
   std::mutex completion_port_lock; /**< Guards completion_ports and port_table. */
@@ -179,7 +186,7 @@ struct FileObject : IOpenedFile {
   /** Table that owns the handles in completion_ports, set when the first port registers. */
   IObjectTable* port_table = nullptr;
   /** Directory listing a find call is walking, null before the first find. */
-  PropagateConst<std::unique_ptr<filesystem::IDirectory>> find;
+  PropagateConst<std::unique_ptr<filesystem::IDirectoryIterator>> find;
   bool is_synchronous = false;
   /** True when the file was opened with no intermediate buffering. */
   bool is_unbuffered = false;
@@ -192,9 +199,10 @@ struct FileObject : IOpenedFile {
    * Reads into the page sized segments of a guest segment array.
    *
    * @param segments_address The guest address of the segment array.
-   * @param byte_offset The file offset, or the maximum value to read at the current position.
+   * @param byte_offset The file offset or -2 for the current position, and any other negative value
+   *                    is an invalid parameter.
    * @param out_bytes_read Receives the bytes read, may be null.
-   * @param apc_context The context reported to the completion ports.
+   * @param apc_context The context reported to the completion ports, or 0 to queue no packet.
    * @return The status of the first failed read, otherwise X_STATUS_SUCCESS.
    */
   REX_KERNEL_API X_STATUS ReadScatter(TitleRuntime& runtime, u32 segments_address, u32 length,
@@ -203,10 +211,11 @@ struct FileObject : IOpenedFile {
   /**
    * Reads into guest memory and notifies the IO completion ports of the file.
    *
-   * @param byte_offset The file offset, or the maximum value to read at the current position.
+   * @param byte_offset The file offset or -2 for the current position, and any other negative value
+   *                    is an invalid parameter.
    * @param out_bytes_read Receives the bytes read, may be null.
-   * @param apc_context The context reported to the completion ports.
-   * @param notify_completion False to skip the completion ports and the async event.
+   * @param apc_context The context reported to the completion ports, or 0 to queue no packet.
+   * @param notify_completion False to skip the completion ports.
    */
   REX_KERNEL_API X_STATUS Read(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
                                u64 byte_offset, u32* out_bytes_read, u32 apc_context,
@@ -219,11 +228,13 @@ struct FileObject : IOpenedFile {
   }
 
   /**
-   * Writes from guest memory and notifies the IO completion ports of the file.
+   * Writes from guest memory and notifies the IO completion ports of the file. A file opened with
+   * append access and without write access takes every write at its end.
    *
-   * @param byte_offset The file offset, or the maximum value to write at the current position.
+   * @param byte_offset The file offset, -2 for the current position or -1 for the end of the file,
+   *                    and any other negative value is an invalid parameter.
    * @param out_bytes_written Receives the bytes written, may be null.
-   * @param apc_context The context reported to the completion ports.
+   * @param apc_context The context reported to the completion ports, or 0 to queue no packet.
    */
   REX_KERNEL_API X_STATUS Write(TitleRuntime& runtime, u32 buffer_address, u32 buffer_length,
                                 u64 byte_offset, u32* out_bytes_written, u32 apc_context);
@@ -238,10 +249,10 @@ struct FileObject : IOpenedFile {
    * Writes the next directory entry that matches a pattern.
    *
    * @param out_info Receives the entry.
-   * @param file_name The pattern, empty to continue the current listing.
+   * @param file_name The pattern, empty for every entry. Calls after the first one ignore it.
    * @return X_STATUS_SUCCESS; X_STATUS_NO_SUCH_FILE when this call started the listing and nothing
    *         matches; X_STATUS_NO_MORE_FILES when a started listing has no entry left;
-   *         X_STATUS_BUFFER_OVERFLOW when the name does not fit.
+   *         X_STATUS_BUFFER_OVERFLOW when the name is cut to fit.
    */
   REX_KERNEL_API X_STATUS QueryDirectory(TitleRuntime& runtime,
                                          X_FILE_DIRECTORY_INFORMATION* out_info, size_t length,
@@ -280,7 +291,7 @@ struct FileObject : IOpenedFile {
 
   REX_KERNEL_API void SetFindPattern(std::string_view pattern) override;
 
-  REX_KERNEL_API std::optional<filesystem::FileStat> FindNext() override;
+  REX_KERNEL_API std::optional<filesystem::FileInfo> FindNext() override;
 
   REX_KERNEL_API u64 GetSize() override;
 

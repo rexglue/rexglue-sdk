@@ -32,7 +32,7 @@ void Idle(PPCContext&, rex::u8*) {}
 
 REX_TEST_CASE("the XBDM bodies and the kernel forwards pair up by export name", "[kernel][xbdm]") {
   const rex::xbdm::XBDMExports exports;
-  const auto bodies = exports.GetBodies();
+  const auto bodies = exports.GetExports();
   REQUIRE_FALSE(bodies.empty());
   REQUIRE(rex::kernel::BindXBDMForwards(bodies));
   rex::kernel::UnbindXBDMForwards();
@@ -46,8 +46,9 @@ REX_TEST_CASE("binding without a body names an XBDM export that has none", "[ker
 
 REX_TEST_CASE("binding an XBDM body no kernel symbol forwards to is refused", "[kernel][xbdm]") {
   const rex::xbdm::XBDMExports exports;
-  std::vector<rex::xbdm::XBDMBody> bodies(exports.GetBodies().begin(), exports.GetBodies().end());
-  bodies.push_back(rex::xbdm::XBDMBody{"__imp__NoSuchXBDMExport", &Idle});
+  std::vector<rex::xbdm::XBDMExport> bodies(exports.GetExports().begin(),
+                                            exports.GetExports().end());
+  bodies.push_back(rex::xbdm::XBDMExport{"__imp__NoSuchXBDMExport", &Idle});
   const auto bound = rex::kernel::BindXBDMForwards(bodies);
   REQUIRE_FALSE(bound);
   CHECK(bound.error().message.find("__imp__NoSuchXBDMExport") != std::string::npos);

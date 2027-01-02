@@ -31,7 +31,7 @@
 
 namespace rex::filesystem {
 
-inline constexpr memory::Tag kFilesystem{7};
+inline constexpr memory::Tag kFilesystemMemoryTag{7};
 
 /** The mount table guest paths resolve through. The mount with the longest matching path owns a
  * path. */
@@ -61,20 +61,22 @@ class IFileSystem : public NonCopyable {
    *
    * @return kExists when the name is taken.
    */
-  [[nodiscard]] virtual Result<void> Link(std::string_view link, std::string_view target) = 0;
+  [[nodiscard]] virtual Result<void> AddSymbolicLink(std::string_view link,
+                                                     std::string_view target) = 0;
 
   /**
    * Removes a link, case insensitive.
    *
    * @return kNotFound when no link has the name.
    */
-  [[nodiscard]] virtual Result<void> Unlink(std::string_view link) = 0;
+  [[nodiscard]] virtual Result<void> RemoveSymbolicLink(std::string_view link) = 0;
 
   /**
    * Returns the target of the link with the longest name that is a prefix of path, case
    * insensitive, empty when no link matches.
    */
-  [[nodiscard]] virtual std::optional<std::string> FindLink(std::string_view path) const = 0;
+  [[nodiscard]] virtual std::optional<std::string> FindSymbolicLink(
+      std::string_view path) const = 0;
 
   /**
    * Replaces the table with the standard game, update, Harddisk0 and cache partition mounts.
@@ -149,24 +151,27 @@ class IFileSystem : public NonCopyable {
   /**
    * Opens or creates a file or directory.
    *
-   * @param options Disposition, access and type.
+   * @param options Disposition, access, type and share access.
    * @return The file and the action, kPathNotFound when a folder of the path is missing or is a
-   *         file, kNotFound when a disposition that needs the file finds none. A write request on a
-   *         mount with no writable source gets read access.
+   *         file, kNotFound when a disposition that needs the file finds none, kSharingViolation
+   *         when the share access of an open handle or of this request refuses the other. The share
+   *         access is not checked on the game mount or a mount with no writable source. A write
+   *         request on a mount with no writable source gets read access.
    */
-  [[nodiscard]] virtual Result<Opened> Open(std::string_view path, const OpenOptions& options) = 0;
+  [[nodiscard]] virtual Result<OpenResult> Open(std::string_view path,
+                                                const OpenOptions& options) = 0;
 
   /**
    * Opens or creates a file or directory relative to an open directory.
    *
-   * @param options Disposition, access and type.
+   * @param options Disposition, access, type and share access.
    * @return The file and the action, or the error.
    */
-  [[nodiscard]] virtual Result<Opened> OpenRelative(IFile& root, std::string_view path,
-                                                    const OpenOptions& options) = 0;
+  [[nodiscard]] virtual Result<OpenResult> OpenRelative(IFile& root, std::string_view path,
+                                                        const OpenOptions& options) = 0;
 
   /** Returns the information of a path without opening it, kNoMount, kPathNotFound or kNotFound. */
-  [[nodiscard]] virtual Result<FileStat> Stat(std::string_view path) = 0;
+  [[nodiscard]] virtual Result<FileInfo> GetFileInfo(std::string_view path) = 0;
 
   /**
    * Starts a walk of the children of a directory.
@@ -174,8 +179,8 @@ class IFileSystem : public NonCopyable {
    * @param pattern The wildcard pattern, empty for every child.
    * @return The walk, kPathNotFound, kNotFound or kNotDirectory.
    */
-  [[nodiscard]] virtual Result<std::unique_ptr<IDirectory>> List(std::string_view path,
-                                                                 std::string_view pattern) = 0;
+  [[nodiscard]] virtual Result<std::unique_ptr<IDirectoryIterator>> List(
+      std::string_view path, std::string_view pattern) = 0;
 
   /**
    * Creates a directory and every missing parent.
@@ -185,9 +190,11 @@ class IFileSystem : public NonCopyable {
   [[nodiscard]] virtual Result<void> CreateDirectories(std::string_view path) = 0;
 
   /**
-   * Deletes a file, or a directory with its contents.
+   * Removes a file or an empty directory.
    *
-   * @return kPathNotFound, kNotFound, or kAccessDenied for a mount root or a read only mount.
+   * @return kPathNotFound, kNotFound, kDirectoryNotEmpty, kSharingViolation when an open handle
+   *         does not share delete access, or kAccessDenied for an open file, a mount root or a
+   *         read only mount.
    */
   [[nodiscard]] virtual Result<void> Remove(std::string_view path) = 0;
 
@@ -196,8 +203,9 @@ class IFileSystem : public NonCopyable {
    *
    * @param to The new guest path, resolved through links and mounts.
    * @param replace_existing True to replace a closed file at the new path.
-   * @return kPathNotFound, kNotFound, kExists, kNotSameDevice, kInvalidPath, kAccessDenied, or the
-   *         provider error.
+   * @return kPathNotFound, kNotFound, kExists, kNotSameDevice, kInvalidPath, kAccessDenied,
+   *         kSharingViolation when an open handle does not share delete access, or the provider
+   *         error.
    */
   [[nodiscard]] virtual Result<void> Rename(std::string_view from, std::string_view to,
                                             bool replace_existing) = 0;
@@ -215,7 +223,7 @@ class IFileSystem : public NonCopyable {
                                             IFile* root = nullptr) = 0;
 
   /** Returns the volume of the mount that owns a path, or kNoMount. */
-  [[nodiscard]] virtual Result<VolumeStat> GetVolume(std::string_view path) = 0;
+  [[nodiscard]] virtual Result<VolumeInfo> GetVolume(std::string_view path) = 0;
 };
 
 }  // namespace rex::filesystem

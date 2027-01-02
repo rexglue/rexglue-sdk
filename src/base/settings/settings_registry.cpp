@@ -38,6 +38,21 @@ std::string ToUpperEnv(std::string_view name) {
   return out;
 }
 
+Result<std::string> ConvertAliasValue(std::string_view name, std::string_view resolved,
+                                      std::string_view text) {
+  for (const RenamedSetting& renamed : GetRenamedSettings()) {
+    if (renamed.old_name != name || renamed.new_name != resolved || !renamed.convert) {
+      continue;
+    }
+    if (auto converted = renamed.convert(text)) {
+      return *converted;
+    }
+    return Err<std::string>(ErrorCategory::kConfig,
+                            std::format("{} does not accept '{}'", name, text));
+  }
+  return std::string(text);
+}
+
 }  // namespace
 
 SettingsRegistry::SettingsRegistry() : state_(std::make_unique<State>()) {
@@ -159,6 +174,17 @@ void SettingsRegistry::ApplyEnvironment() {
     std::lock_guard lock(state_->mutex);
     state_->env_active = true;
   }
+  // Before the new names, which win over the old ones.
+  for (const RenamedSetting& renamed : GetRenamedSettings()) {
+    if (!renamed.old_name.contains('.')) {
+      continue;
+    }
+    if (auto env = platform::GetEnvironmentValue(ToUpperEnv(renamed.old_name))) {
+      if (auto r = SetText(SettingLayer::kEnvironment, renamed.old_name, *env); !r) {
+        state_->AddNotice(r.error().GetDescription());
+      }
+    }
+  }
   for (SettingBase* setting : Enumerate()) {
     if (auto env = platform::GetEnvironmentValue(ToUpperEnv(setting->GetName()))) {
       if (setting->GetLayer() > SettingLayer::kEnvironment)
@@ -266,6 +292,7 @@ Result<void> SettingsRegistry::SetText(SettingLayer layer, std::string_view name
     return converted;
   }
   SettingBase* setting = nullptr;
+  std::string value;
   {
     std::lock_guard lock(state_->mutex);
     std::string resolved(name);
@@ -278,9 +305,14 @@ Result<void> SettingsRegistry::SetText(SettingLayer layer, std::string_view name
       resolved = alias->second;
       state_->notices.push_back(std::format("{} is now {}", name, resolved));
     }
+    auto converted = ConvertAliasValue(name, resolved, text);
+    if (!converted) {
+      return std::unexpected(converted.error());
+    }
+    value = std::move(*converted);
     auto it = state_->settings.find(resolved);
     if (it == state_->settings.end()) {
-      state_->waiting[resolved][static_cast<size_t>(layer)] = std::string(text);
+      state_->waiting[resolved][static_cast<size_t>(layer)] = value;
       state_->awaiting.insert(resolved);
       return Ok();
     }
@@ -289,7 +321,7 @@ Result<void> SettingsRegistry::SetText(SettingLayer layer, std::string_view name
   if (layer < setting->GetLayer()) {
     return Ok();
   }
-  return setting->SetText(layer, text);
+  return setting->SetText(layer, value);
 }
 
 Result<void> SettingsRegistry::SetText(std::string_view name, std::string_view text) {
@@ -310,11 +342,15 @@ Result<void> SettingsRegistry::SetText(std::string_view name, std::string_view t
       state_->notices.push_back(std::format("{} is now {}", name, resolved));
     }
   }
+  auto converted = ConvertAliasValue(name, resolved, text);
+  if (!converted) {
+    return std::unexpected(converted.error());
+  }
   auto found = Find(resolved);
   if (!found) {
     return std::unexpected(found.error());
   }
-  return (*found)->SetText(SettingLayer::kRuntime, text);
+  return (*found)->SetText(SettingLayer::kRuntime, *converted);
 }
 
 void SettingsRegistry::AddAlias(std::string_view old_name, std::string_view new_name) {
@@ -392,7 +428,7 @@ Result<void> SettingsRegistry::Reset(std::string_view name) {
   return (*found)->Reset();
 }
 
-Result<void> SettingsRegistry::Run(std::string_view name, std::string_view args) {
+Result<void> SettingsRegistry::RunCommand(std::string_view name, std::string_view args) {
   ConsoleCommand* command = nullptr;
   {
     std::lock_guard lock(state_->mutex);
@@ -405,7 +441,7 @@ Result<void> SettingsRegistry::Run(std::string_view name, std::string_view args)
   return command->Run(args);
 }
 
-std::vector<std::string> SettingsRegistry::GetRestartPending() const {
+std::vector<std::string> SettingsRegistry::GetSettingsPendingRestart() const {
   std::lock_guard lock(state_->mutex);
   std::vector<std::string> out;
   for (auto& [name, setting] : state_->settings) {

@@ -1,99 +1,131 @@
 # Audio
 
-An Xbox 360 game produces sound in two parts. It mixes its sound into frames of samples and passes each frame to the console through a render client, a callback that the console calls when it can take more audio. Compressed music and effects are in XMA, a format that the console decodes in the APU, its audio hardware.
+The audio system plays the sound of a game on the audio device of your computer. It works without setup. You can change the volume and the speaker levels, play your own sounds with those of the game, and send the output to a module that you write.
 
-The SDK splits this work the same way. The audio system mixes the streams of samples and plays them on the host through an audio driver. The kernel side, which runs inside the runtime, serves the render clients and decodes XMA.
+## Choosing an Audio Module
 
-## Audio System
+An audio module plays sound with one host API. The SDK contains the module `rexapu-sdl3`, which uses the default output device of the operating system. The [module list](../reference/cmake.md#module-list) of your program contains the audio modules that it supports.
 
-`App::GetAudio()` returns the audio system as `IAudioSystem`, and the `rexapu` system library provides it. See [System Libraries](../app/modules.md#system-libraries) for what `rexapu` requires.
-
-The audio system plays through the driver that `apu.driver` selects. The result depends on the `audio` field of the `AppSysRequirements` that `App::GetRequirements` returns. A `TitleApp` requires audio.
-
-| Program | `apu.driver` names a driver | `apu.driver` is `none`, or no audio driver is available |
-|---|---|---|
-| Requires audio | Plays through the driver. | Startup fails. |
-| Does not require audio | Loads no driver. The mixer runs on its own clock, no device opens and no sound plays. | The same. |
-
-See [Driver Modules](../appendix/binaries-and-modules.md#driver-modules) for the audio driver module.
-
-When the SDL3 driver opens a device, it logs one line at info level in the `apu` category. The line gives the SDL audio driver, the device name, the sample rate, the channel count and the buffer size in sample frames.
+Set the `apu.driver` setting to `none` to run without sound. The game continues to run at its normal speed:
 
 ```
-SDL <driver> device '<name>' plays <rate> Hz, <channels> channels, <frames> sample frames per buffer
+mygame --apu.driver=none
 ```
 
-### Streams and Frames
+See [Host Modules](../modules/index.md#host-modules) to select one of several audio modules.
 
-A client of the audio system opens a stream and submits frames to it. A frame is 256 samples on each of six channels at 48000 Hz, in this order:
+## Volume and Speakers
+
+The following settings change the output. See [Settings](../app/settings.md#apu) for their values and defaults.
+
+| Goal | Setting |
+|---|---|
+| Change the volume | `apu.gain` |
+| Mute the sound | `apu.mute` |
+| Mute the sound while another window has the focus | `apu.mute_unfocused` |
+| Change the level of the center, surround or low frequency speakers | `apu.center_gain`, `apu.surround_gain` and `apu.lfe_gain` |
+| Use stereo output on a surround device | `apu.force_stereo` |
+| Silence streams that are too loud | `apu.peak_mute_threshold` |
+| Change how much sound the game can prepare in advance | `apu.max_queued_frames` |
+
+The SDK plays 5.1 surround sound when the device supports it. On a stereo device, it combines the channels into two and leaves out the low frequency channel. The speaker level settings have no effect on stereo output.
+
+A fault in a game or a hook can produce loud noise. `apu.peak_mute_threshold` fades out a stream that stays above the limit and fades it in again when the level returns to normal. The SDK silences sound data that contains invalid numbers, even when no limit is set.
+
+## Playing Your Own Sound
+
+To play sound, open a stream and submit frames of samples to it. The audio system mixes your stream with the sound of the game:
+
+```cpp
+#include <array>
+
+#include <rex/apu/audio_system.h>
+#include <rex/logging/log_category.h>
+
+// free_frames_ is a std::atomic<int> member.
+rex::apu::IAudioSystem* audio = REX_AUDIO();
+if (!audio) {
+  return;
+}
+
+auto stream = audio->OpenStream([this] { ++free_frames_; });
+if (!stream) {
+  REXLOG_WARN("no audio stream is available, {}", stream.error().message);
+  return;
+}
+
+std::array<rex::f32, rex::apu::kAudioFrameSamples> samples{};
+// Fill the samples here.
+if (auto queued = audio->SubmitFrame(*stream, samples); !queued) {
+  REXLOG_WARN("the frame was not queued, {}", queued.error().message);
+}
+```
+
+The audio system calls the function that you pass to `OpenStream` each time it takes a frame from the stream. Use it to track when you can submit the next frame. The function must not wait or call the audio system.
+
+`SubmitFrame` copies the frame and returns immediately. It returns an error when the queue of the stream is full. A new stream has an empty queue, and the `apu.max_queued_frames` setting determines how many frames it can hold. If the queue is empty, the stream is silent. Call `CloseStream` when you no longer need the stream.
+
+At most eight streams can be open at the same time, including those of the game.
+
+### Frame Format
+
+A frame contains 256 samples for each of six channels, as `f32` values at 48000 Hz. All samples of one channel come before those of the next, in this order:
 
 1. Front left
 2. Front right
 3. Center
-4. LFE, the low frequency effects channel for a subwoofer
+4. Low frequency effects
 5. Surround left
 6. Surround right
 
-At most eight streams can be open at the same time.
+### Audio Statistics
 
-### Mix
+`GetStats` returns the number of open streams and queued frames, the average latency, and the number of underruns. An underrun occurs when a stream has no frame ready in time. `GetOutputChannels` returns the number of channels that the device plays, which is six or two.
 
-The host audio device requests samples at its own pace. For each request the audio system mixes one period, which has the length of one frame.
+## Game Audio {#guest-audio}
 
-- It takes the next frame from each open stream and adds them together. A stream with nothing queued adds silence and counts as an underrun.
-- It applies `apu.gain`, and mutes the output when `apu.mute` is on, or when `apu.mute_unfocused` is on and the window has no focus.
-- It mixes down to the channels of the device, six for a surround device and two for stereo. With `apu.force_stereo` on, the device opens with two channels and the mix always folds to stereo.
-- On a surround device it scales the center, surround and LFE channels by `apu.center`, `apu.surround` and `apu.lfe`. The fold to stereo does not read the three settings.
+A game mixes its sound into frames and passes them to the Xbox 360 kernel. The SDK opens a stream for each source that the game registers, and calls the audio function of the game when the stream can take another frame. A game can register up to eight sources.
 
-`IAudioSystem::GetOutputChannels` returns the channel count of the open device, and 2 while no device is open.
+Most music and effects are stored in XMA, a compressed format that the console decodes in hardware. The SDK decodes it in software while the game runs.
 
-Two guards protect the user from loud noise out of a broken stream.
+To pause the sound of the game from your program, call `SetAudioPaused` on the runtime:
 
-- With `apu.peak_limit` above 0, a stream whose peak stays above the limit for two periods in a row fades to silence. It fades back in once a frame is under the limit.
-- A frame with a sample that is not a finite number is silenced immediately.
+```cpp
+#include <rex/kernel/title_runtime.h>
 
-`IAudioSystem::GetStats` returns the open streams, the queued frames, the underruns and the average latency from submit to the device.
-
-## Guest Audio
-
-The game reaches audio through kernel exports, which guest audio serves. Guest audio is the audio part of the runtime, and it stands in for the APU. `TitleRuntime::Launch` starts guest audio, with its XMA decoder and the `Audio Worker` thread, when it attaches the game to the systems. If guest audio fails to start, the runtime logs a warning and the game runs without audio. With no audio system in the app, every render client registration fails.
-
-A game registers a render client with `XAudioRegisterRenderDriverClient`. Guest audio then opens a stream on the audio system for the client, and the `Audio Worker` thread calls the client's callback each time the stream can take another frame:
-
-```mermaid
-sequenceDiagram
-    participant G as Game
-    participant A as Guest audio
-    participant W as Audio Worker
-    participant S as IAudioSystem
-    G->>A: Register render client
-    A->>S: OpenStream
-    A->>W: Wake once per free frame
-    W->>G: Render callback
-    G->>A: Submit frame
-    A->>S: Submit
-    S->>A: Frame taken by the mix
-    A->>W: Wake
+if (auto* runtime = REX_RUNTIME()) {
+  runtime->SetAudioPaused(true);
+}
 ```
 
-1. At registration, the stream can queue `apu.max_queued_frames` frames, so the worker calls the callback that many times.
-2. In the callback, the game mixes a frame and submits it with `XAudioSubmitRenderDriverFrame`, and guest audio submits it to the stream.
-3. Each time the mix takes a frame from the stream, one more frame is free, and the worker calls the callback again.
+The game receives no request for new sound until you call the function again with `false`. Streams that you open yourself continue to play.
 
-The worker is a kernel thread, so the callback runs as guest code like any other game thread. At most eight render clients can be registered.
+See [Threads](../appendix/thread-list.md) for the threads that process audio.
 
-## XMA Decoder
+## Writing an Audio Module
 
-The XMA decoder of guest audio has 320 contexts. A context is a block in guest memory that holds the state of one XMA stream, which is its input buffers, its output buffer and its decode state. The decoder decodes the contexts with FFmpeg on the `XMA Decoder` thread.
+An audio module implements `rex::apu::IAudioDriver` from `rex/apu/audio_driver.h`, and its name starts with `rexapu-`. [Replace an SDK Module](../modules/creating-modules.md#replace-an-sdk-module) shows how to declare and select one.
 
-A game reaches the decoder through the XMA kernel exports, or by writing the contexts and the APU registers, as it would on the console. `TitleRuntime::SetAudioPaused(true)` pauses the decoder and the `Audio Worker`, and `false` resumes them. While audio is paused the game gets no render callback. A program calls it when it pauses the game from outside.
+The module implements three functions:
 
-## MMIO Block
+| Function | Purpose |
+|---|---|
+| `OpenDevice` | Opens the output device and starts it. The arguments are the number of channels, which is six or two, and a function that provides samples. Return the number of channels that the device plays. |
+| `CloseDevice` | Stops the device. The function that provides samples must not be running when `CloseDevice` returns. |
+| `IsDeviceLost` | Returns true when the device is no longer available. |
 
-Recompiled code reaches the APU registers through the MMIO block at `0x7FEA0000`. The XMA decoder attaches the block, as `MMIOBlock::kAPU`, when guest audio starts during `TitleRuntime::Launch`. See [MMIO Blocks](../runtime/memory.md#mmio-blocks).
+The SDK calls `OpenDevice` on the UI thread when the audio system starts. It makes all later calls, including those to `CloseDevice` and `IsDeviceLost`, on a thread of the audio system.
 
-## Threads
+When the device needs samples, call the function that `OpenDevice` received and pass it a buffer and the number of channels. You can call it on a thread of your module or of the host API. It fills the whole buffer with `f32` samples at 48000 Hz. The channels are interleaved, in the order of the [frame format](#frame-format).
 
-Guest audio runs on the `Audio Worker` and `XMA Decoder` threads, and the audio system has a mix thread. See [Thread List](../appendix/thread-list.md) for what each one does.
+If the device does not open or is lost, the SDK continues without sound and tries to open it again about once per second.
 
-When the device is lost, the mix thread closes it, mixes on its timer, and tries to open the device again after about one second. See [Startup Order](../app/app-lifecycle.md#startup-order) for when the audio system starts and [Launch](../runtime/lifecycle.md#launch) for when guest audio starts.
+## Troubleshooting
+
+| Problem | Solution |
+|---|---|
+| There is no sound. | Check `apu.driver`, `apu.mute` and `apu.gain`. Find the line `SDL ... device '...' plays` in the log, which contains the device that the SDK uses. |
+| The log contains `the audio device did not open`. | Connect or enable an output device. The SDK finds it without a restart. |
+| The log contains `the APU failed to start, audio is disabled`. | The game runs without sound. The message contains the reason. |
+| The sound stutters. | Increase `apu.max_queued_frames`. A longer queue adds latency. |
+| `OpenStream` returns `all audio streams are open`. | Close a stream that you no longer need. |

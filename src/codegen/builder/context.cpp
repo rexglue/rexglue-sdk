@@ -329,7 +329,7 @@ void BuilderContext::EmitFunctionCall(u32 address) {
     Println("\t{}", kSyncToCtx);
     Println("\t{} = ctx;", Env());
     Println("\t{}.s64 = ppc_setjmp({}.u32);", Temp(), R(3));
-    Println("\tif ({}.s64 != 0) ctx = {};", Temp(), Env());
+    Println("\tif ({}.s64 != 0) rex::ppc::detail::RestoreContext(ctx, {});", Temp(), Env());
     Println("\t{}", kSyncFromCtx);
     Println("\t{} = {};", R(3), Temp());
     return;
@@ -351,8 +351,9 @@ void BuilderContext::EmitFunctionCall(u32 address) {
         auto ordinal_str = import_target.name.substr(at_pos + 1);
         u16 ordinal = static_cast<u16>(std::stoul(ordinal_str));
 
-        const auto export_module = kernel::ModuleFromName(lib_name);
-        const auto* exp = export_module ? kernel::FindByOrdinal(*export_module, ordinal) : nullptr;
+        const auto export_module = kernel::ExportModuleFromName(lib_name);
+        const auto* exp =
+            export_module ? kernel::FindExportByOrdinal(*export_module, ordinal) : nullptr;
         if (exp) {
           func_name = "__imp__" + std::string(exp->name);
         }

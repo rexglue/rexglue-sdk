@@ -114,18 +114,20 @@ REX_DECLARE_INTERFACE(ISettingsRegistry, 3)
    *
    * @return What the command returned, or kNotFound.
    */
-  [[nodiscard]] virtual Result<void> Run(std::string_view name, std::string_view args) = 0;
+  [[nodiscard]] virtual Result<void> RunCommand(std::string_view name, std::string_view args) = 0;
 
   /** Lists the kRequiresRestart settings whose change waits for the next start. */
-  virtual std::vector<std::string> GetRestartPending() const = 0;
+  virtual std::vector<std::string> GetSettingsPendingRestart() const = 0;
 
   /**
    * Merges the settings the player or the console set into a TOML file. A setting at the file or
    * runtime layer writes its entry, including a value equal to its default. A setting at the
    * default or title layer, and a setting marked kNoSave, removes its entry. A setting at the
    * environment, command line or lock layer leaves the entry as the file holds it, and so does a
-   * key with no registered setting. A file that does not parse is left untouched. A save waits
-   * briefly for another save to the same file, and writes the file without its comments.
+   * key with no registered setting. An old name whose value has another scale is removed, and
+   * its value moves to the new key when the file does not hold that key. A file that does not parse
+   * is left untouched. A save waits briefly for another save to the same file, and writes the file
+   * without its comments.
    *
    * @param file The config file. A missing file starts empty.
    * @return Ok, or an error when the file does not parse, a setting cannot be written or the file
@@ -147,37 +149,39 @@ REX_DECLARE_INTERFACE(ISettingsRegistry, 3)
 
 /** The process settings registry, reached through GetSettingsRegistry() and, for modules,
  * ISettingsRegistry. */
-class REX_API SettingsRegistry final : public ISettingsRegistry {
+class REX_EXPORT_TYPE_INFO SettingsRegistry final : public ISettingsRegistry {
  public:
-  [[nodiscard]] Result<void> Register(SettingOwner& owner) override;
+  [[nodiscard]] REX_API Result<void> Register(SettingOwner& owner) override;
 
-  void Unregister(SettingOwner& owner) override;
+  REX_API void Unregister(SettingOwner& owner) override;
 
-  [[nodiscard]] Result<SettingBase*> Find(std::string_view name) const override;
+  [[nodiscard]] REX_API Result<SettingBase*> Find(std::string_view name) const override;
 
-  std::vector<SettingBase*> Enumerate(std::string_view scope = {}) const override;
+  REX_API std::vector<SettingBase*> Enumerate(std::string_view scope = {}) const override;
 
-  std::vector<ConsoleCommand*> EnumerateCommands(std::string_view scope = {}) const override;
+  REX_API std::vector<ConsoleCommand*> EnumerateCommands(
+      std::string_view scope = {}) const override;
 
-  [[nodiscard]] Result<void> SetText(std::string_view name, std::string_view text) override;
+  [[nodiscard]] REX_API Result<void> SetText(std::string_view name, std::string_view text) override;
 
-  [[nodiscard]] Result<void> SetText(SettingLayer layer, std::string_view name,
-                                     std::string_view text) override;
+  [[nodiscard]] REX_API Result<void> SetText(SettingLayer layer, std::string_view name,
+                                             std::string_view text) override;
 
-  void AddAlias(std::string_view old_name, std::string_view new_name) override;
+  REX_API void AddAlias(std::string_view old_name, std::string_view new_name) override;
 
-  [[nodiscard]] bool IsAlias(std::string_view name) const override;
+  [[nodiscard]] REX_API bool IsAlias(std::string_view name) const override;
 
-  [[nodiscard]] Result<void> Reset(std::string_view name) override;
+  [[nodiscard]] REX_API Result<void> Reset(std::string_view name) override;
 
-  [[nodiscard]] Result<void> Run(std::string_view name, std::string_view args) override;
+  [[nodiscard]] REX_API Result<void> RunCommand(std::string_view name,
+                                                std::string_view args) override;
 
-  std::vector<std::string> GetRestartPending() const override;
+  REX_API std::vector<std::string> GetSettingsPendingRestart() const override;
 
-  [[nodiscard]] Result<void> Save(const std::filesystem::path& file) const override;
+  [[nodiscard]] REX_API Result<void> Save(const std::filesystem::path& file) const override;
 
-  [[nodiscard]] Result<void> Load(const std::filesystem::path& file,
-                                  SettingLayer layer = SettingLayer::kRuntime) override;
+  [[nodiscard]] REX_API Result<void> Load(const std::filesystem::path& file,
+                                          SettingLayer layer = SettingLayer::kRuntime) override;
 
  private:
   friend REX_API SettingsRegistry& GetSettingsRegistry();
@@ -189,7 +193,10 @@ class REX_API SettingsRegistry final : public ISettingsRegistry {
    */
   void EndSession();
 
-  /** Applies the REX_<SCOPE>_<NAME> environment variables at the environment layer. */
+  /**
+   * Applies the REX_<SCOPE>_<NAME> environment variables at the environment layer, those of old
+   * names whose value has another scale included.
+   */
   void ApplyEnvironment();
 
   /** Returns once every commit in progress on another thread has stored. */

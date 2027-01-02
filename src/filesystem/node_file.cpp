@@ -1,6 +1,7 @@
 #include "filesystem/node_file.h"
 
 #include <format>
+#include <mutex>
 #include <shared_mutex>
 
 #include <rex/filesystem/file_system_error.h>
@@ -12,20 +13,23 @@
 
 namespace rex::filesystem {
 
-NodeFile::NodeFile(Node& node, Access access, std::unique_ptr<NodeStream> stream)
+NodeFile::NodeFile(Node& node, Access access, ShareAccess share, std::unique_ptr<NodeStream> stream)
     : provider_(node.GetProvider().shared_from_this()),
       node_(&node),
       access_(access),
+      share_(share),
       stream_(std::move(stream)) {
   node_->AddOpen();
+  node_->AddShare(access_, share_);
 }
 
 NodeFile::~NodeFile() {
   stream_.reset();
+  node_->RemoveShare(access_, share_);
   node_->ReleaseOpen();
 }
 
-FileStat NodeFile::GetInfo() const {
+FileInfo NodeFile::GetInfo() const {
   const std::shared_lock operation(*provider_);
   return node_->GetInfo();
 }
@@ -35,7 +39,7 @@ void NodeFile::Refresh() {
   node_->Refresh();
 }
 
-VolumeStat NodeFile::GetVolume() const {
+VolumeInfo NodeFile::GetVolume() const {
   const std::shared_lock operation(*provider_);
   return node_->GetProvider().GetVolume();
 }
@@ -70,24 +74,24 @@ Result<void> NodeFile::SetTimes(const FileTimes& times) {
   return node_->SetTimes(times);
 }
 
-void NodeFile::SetDeleteOnClose(bool delete_on_close) {
+Result<void> NodeFile::SetDeleteOnClose(bool delete_on_close) {
   const std::shared_lock operation(*provider_);
-  node_->SetDeleteOnClose(delete_on_close);
+  return node_->SetDeleteOnClose(delete_on_close);
 }
 
-Result<std::unique_ptr<IDirectory>> NodeFile::List(std::string_view pattern) {
+Result<std::unique_ptr<IDirectoryIterator>> NodeFile::List(std::string_view pattern) {
   const std::shared_lock operation(*provider_);
   if (!node_->IsDirectory()) {
-    return Err<std::unique_ptr<IDirectory>>(
+    return Err<std::unique_ptr<IDirectoryIterator>>(
         BuildError(FileSystemError::kNotDirectory,
                    std::format("'{}' is not a directory", node_->GetAbsolutePath())));
   }
-  return std::unique_ptr<IDirectory>(std::make_unique<NodeDirectory>(*node_, pattern));
+  return std::unique_ptr<IDirectoryIterator>(std::make_unique<NodeDirectory>(*node_, pattern));
 }
 
-Result<std::span<const u8>> NodeFile::View() {
+Result<std::span<const u8>> NodeFile::GetBytes() {
   const std::shared_lock operation(*provider_);
-  return stream_->View();
+  return stream_->GetBytes();
 }
 
 NodeDirectory::NodeDirectory(Node& node, std::string_view pattern)
@@ -99,9 +103,10 @@ NodeDirectory::~NodeDirectory() {
   node_->ReleaseOpen();
 }
 
-std::optional<FileStat> NodeDirectory::Next() {
+std::optional<FileInfo> NodeDirectory::Next() {
   const std::shared_lock operation(*provider_);
-  Node* child = node_->IterateChildren(matcher_, &index_);
+  const std::lock_guard tree(provider_->GetMutex());
+  Node* child = node_->IterateChildren(matcher_, &sequence_, &position_);
   if (!child) {
     return std::nullopt;
   }

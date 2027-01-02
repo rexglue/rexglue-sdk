@@ -22,6 +22,7 @@
 
 #include <rex/memory/mapped_ptr.h>
 #include <rex/platform.h>
+#include <rex/platform/thread.h>
 #include <rex/logging/log_category.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/recompiled_code.h>
@@ -472,12 +473,6 @@ struct DetourFrame {
 };
 
 /**
- * Returns the innermost running detour of the calling thread, shared by every module, null when no
- * detour is running.
- */
-REX_PPC_API DetourFrame*& GetInnermostDetourFrame();
-
-/**
  * Reports the first register a detour body changed that the image keeps in a local. Warns once per
  * flag.
  *
@@ -617,12 +612,12 @@ class DetourScope : public rex::NonCopyable {
    *        frame on the thread chain.
    */
   DetourScope(PPCContext& ctx, u8* base, bool chained)
-      : frame_{&ctx,   base,  ctx.r1.u32,
-               ctx.lr, false, chained ? GetInnermostDetourFrame() : nullptr},
-        context_previous_(ctx.detour_frame),
-        chained_(chained) {
+      : chained_(chained),
+        frame_{&ctx,   base,  ctx.r1.u32,
+               ctx.lr, false, chained ? GetCallingThread().detour_frame : nullptr},
+        context_previous_(ctx.detour_frame) {
     if (chained_) {
-      GetInnermostDetourFrame() = &frame_;
+      GetCallingThread().detour_frame = &frame_;
     }
     ctx.detour_frame = &frame_;
   }
@@ -633,16 +628,16 @@ class DetourScope : public rex::NonCopyable {
     frame_.ctx->lr = frame_.entry_lr;
     frame_.ctx->detour_frame = context_previous_;
     if (chained_) {
-      GetInnermostDetourFrame() = frame_.previous;
+      ReloadCallingThread().detour_frame = frame_.previous;
     }
   }
 
   const DetourFrame& GetFrame() const { return frame_; }
 
  private:
+  bool chained_; /**< False for a body that takes the context. */
   DetourFrame frame_;
   DetourFrame* context_previous_;
-  bool chained_;
 };
 
 }  // namespace detail
@@ -663,7 +658,7 @@ struct DetourOriginal<R(Args...)> {
    * registers.
    */
   R operator()(Args... args) const {
-    detail::DetourFrame* frame = detail::GetInnermostDetourFrame();
+    detail::DetourFrame* frame = detail::ReloadCallingThread().detour_frame;
     REX_ASSERT(frame != nullptr, "A detour original was called outside a detour body");
     return detail::CallOriginal<R>(*frame, fn, args...);
   }
@@ -712,6 +707,7 @@ __attribute__((noinline)) void RunDetour(PPCContext& ctx, u8* base, const char* 
   static constinit std::atomic_flag warned;
   static constinit std::atomic_flag arguments_checked;
   const PPCContext at_entry = ctx;
+  const u32 entry_thread = rex::platform::GetCallerSystemThreadID();
   if (!arguments_checked.test_and_set()) {
     constexpr detail::DeclaredArguments kDeclared =
         detail::GetDeclaredArguments<typename Traits::Guest>();
@@ -743,10 +739,13 @@ __attribute__((noinline)) void RunDetour(PPCContext& ctx, u8* base, const char* 
       REXCPU_ERROR("REX_DETOUR {} changed r2", name);
     }
     REX_ASSERT(ctx.r2.u64 == at_entry.r2.u64, "REX_DETOUR changed r2");
-    if (ctx.r13.u64 != at_entry.r13.u64) {
+    const bool moved = ctx.thread_state != at_entry.thread_state ||
+                       rex::platform::GetCallerSystemThreadID() != entry_thread;
+    const bool r13_kept = moved || ctx.r13.u64 == at_entry.r13.u64;
+    if (!r13_kept) {
       REXCPU_ERROR("REX_DETOUR {} changed r13", name);
     }
-    REX_ASSERT(ctx.r13.u64 == at_entry.r13.u64, "REX_DETOUR changed r13");
+    REX_ASSERT(r13_kept, "REX_DETOUR changed r13");
     detail::CheckBoundDetourLocalWrites(name, at_entry, ctx, warned);
 #else
     (void)name;
@@ -786,8 +785,7 @@ __attribute__((noinline)) void RunDetour(PPCContext& ctx, u8* base, const char* 
 
 /**
  * Defines a typed hook whose body reads the arguments as parameters and calls original(args...) on
- * every path, or original(ctx, args...) when the first parameter is PPCContext& ctx. No detour
- * stays running across a guest SwitchToFiber, since the detour chain is thread local.
+ * every path, or original(ctx, args...) when the first parameter is PPCContext& ctx.
  *
  * @param name The recompiled function symbol.
  * @param Ret The return type, written to r3 or f1 for the caller.

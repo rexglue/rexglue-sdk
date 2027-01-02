@@ -168,6 +168,7 @@ DXBCOptions PipelineCache::GetDXBCOptions() const {
   options.scaled_texture_offsets =
       command_processor_.GetXenosSettings().draw_resolution_scaled_texture_offsets.Get();
   options.vertex_math = ParseMathAccuracy(command_processor_.GetXenosSettings().vertex_math.Get());
+  options.pixel_math = ParseMathAccuracy(command_processor_.GetXenosSettings().pixel_math.Get());
   options.texture_fetch =
       ParseMathAccuracy(command_processor_.GetXenosSettings().texture_fetch.Get());
   return options;
@@ -203,11 +204,11 @@ void PipelineCache::AnalyzeShaderUCode(Shader& shader) {
     return;
   }
   shader.AnalyzeUcode(ucode_disasm_buffer_,
-                      command_processor_.GetXenosSettings().dump_shaders.Get());
+                      command_processor_.GetXenosSettings().shader_dump_path.Get());
 }
 
 PipelineCache::~PipelineCache() {
-  log::NoThrow(log::gpu, [this] { Shutdown(); });
+  log::RunAndLogExceptions(log::gpu, [this] { Shutdown(); });
 }
 
 bool PipelineCache::Initialize() {
@@ -332,7 +333,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
       render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
 
   std::vector<PipelineStoredDescription> pipeline_stored_descriptions;
-  std::set<std::pair<u64, u64>> shader_translations_needed;
+  std::set<std::pair<u64, u64>> shader_translations_required;
   auto pipeline_storage_file_path =
       shader_storage_shareable_root /
       std::format("{:08X}.{}.d3d12.xpso", title_id, edram_rov_used ? "rov" : "rtv");
@@ -344,7 +345,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
         rex::string::PathToUTF8(pipeline_storage_file_path));
     return;
   }
-  storage_.pipeline_file_flush_needed = false;
+  storage_.pipeline_file_flush_required = false;
   // 'XEPS'.
   const u32 pipeline_storage_magic = 0x53504558;
   // 'DXRO' or 'DXRT'.
@@ -352,6 +353,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
   const u32 pipeline_storage_version = pipeline_storage::CombineVersions(
       PipelineDescription::kVersion, DXBCShaderTranslator::Modification::kVersion,
       ParseMathAccuracy(command_processor_.GetXenosSettings().vertex_math.Get()),
+      ParseMathAccuracy(command_processor_.GetXenosSettings().pixel_math.Get()),
       ParseMathAccuracy(command_processor_.GetXenosSettings().texture_fetch.Get()));
   struct {
     u32 magic;
@@ -387,11 +389,11 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
           pipeline_stored_descriptions.resize(i);
           break;
         }
-        shader_translations_needed.emplace(
+        shader_translations_required.emplace(
             pipeline_stored_description.description.vertex_shader_hash,
             pipeline_stored_description.description.vertex_shader_modification);
         if (pipeline_stored_description.description.pixel_shader_hash) {
-          shader_translations_needed.emplace(
+          shader_translations_required.emplace(
               pipeline_stored_description.description.pixel_shader_hash,
               pipeline_stored_description.description.pixel_shader_modification);
         }
@@ -417,7 +419,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
     return;
   }
   ++storage_.shader_index;
-  storage_.shader_file_flush_needed = false;
+  storage_.shader_file_flush_required = false;
   struct {
     u32 magic;
     be_u32 version;
@@ -428,9 +430,9 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
                                 sizeof(shader_storage_file_header)) ==
           sizeof(shader_storage_file_header) &&
       shader_storage_file_header.magic == shader_storage_magic &&
-      shader_storage_file_header.version == ShaderStoredHeader::kVersion) {
+      shader_storage_file_header.version == pipeline_storage::ShaderStoredHeader::kVersion) {
     u64 shader_storage_valid_bytes = sizeof(shader_storage_file_header);
-    ShaderStoredHeader shader_header;
+    pipeline_storage::ShaderStoredHeader shader_header;
     std::vector<u32> ucode_dwords;
     ucode_dwords.reserve(0xFFFF);
     size_t shaders_translated = 0;
@@ -477,12 +479,12 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
           ++shader_translation_threads_busy;
           break;
         }
-        shader_to_translate->AnalyzeUcode(ucode_disasm_buffer,
-                                          command_processor_.GetXenosSettings().dump_shaders.Get());
+        shader_to_translate->AnalyzeUcode(
+            ucode_disasm_buffer, command_processor_.GetXenosSettings().shader_dump_path.Get());
         u64 ucode_data_hash = shader_to_translate->GetUcodeDataHash();
-        for (auto modification_it = shader_translations_needed.lower_bound(
+        for (auto modification_it = shader_translations_required.lower_bound(
                  std::make_pair(ucode_data_hash, static_cast<u64>(0)));
-             modification_it != shader_translations_needed.end() &&
+             modification_it != shader_translations_required.end() &&
              modification_it->first == ucode_data_hash;
              ++modification_it) {
           D3D12Shader::D3D12Translation* translation = static_cast<D3D12Shader::D3D12Translation*>(
@@ -536,14 +538,14 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
         continue;
       }
       shader->SetUcodeStorageIndex(storage_.shader_index);
-      size_t shader_translation_threads_needed;
+      size_t shader_translation_threads_required;
       {
         std::lock_guard<std::mutex> lock(shaders_translation_thread_mutex);
-        shader_translation_threads_needed = std::min(
+        shader_translation_threads_required = std::min(
             shader_translation_threads_busy + shaders_to_translate.size() + static_cast<size_t>(1),
             logical_processor_count - static_cast<size_t>(1));
       }
-      while (shader_translation_threads.size() < shader_translation_threads_needed) {
+      while (shader_translation_threads.size() < shader_translation_threads_required) {
         auto thread = rex::platform::Thread::Create({}, shader_translation_thread_function);
         REX_ASSERT(thread != nullptr);
         thread->SetName("Shader Translation");
@@ -582,7 +584,7 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
   } else {
     platform::ResetStorageFile(storage_.shader_file, storage_.shader_file_path, 0);
     shader_storage_file_header.magic = shader_storage_magic;
-    shader_storage_file_header.version = ShaderStoredHeader::kVersion;
+    shader_storage_file_header.version = pipeline_storage::ShaderStoredHeader::kVersion;
     platform::AppendStorageFile(storage_.shader_file, &shader_storage_file_header,
                                 sizeof(shader_storage_file_header));
   }
@@ -591,11 +593,11 @@ void PipelineCache::InitializeShaderStorage(const std::filesystem::path& cache_r
     u64 pipeline_creation_start = rex::Clock::GetHostTickCount();
 
     size_t creation_thread_original_count = creation_threads_.size();
-    size_t creation_thread_needed_count =
+    size_t creation_thread_required_count =
         std::max(std::min(pipeline_stored_descriptions.size(), logical_processor_count) -
                      static_cast<size_t>(1),
                  creation_thread_original_count);
-    while (creation_threads_.size() < creation_thread_needed_count) {
+    while (creation_threads_.size() < creation_thread_required_count) {
       size_t creation_thread_index = creation_threads_.size();
       std::unique_ptr<rex::platform::Thread> creation_thread = rex::platform::Thread::Create(
           {}, [this, creation_thread_index]() { CreationThread(creation_thread_index); });
@@ -793,47 +795,20 @@ void PipelineCache::ShutdownShaderStorage() {
 }
 
 void PipelineCache::EndSubmission() {
-  if (storage_.shader_file_flush_needed || storage_.pipeline_file_flush_needed) {
+  if (storage_.shader_file_flush_required || storage_.pipeline_file_flush_required) {
     {
       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
-      if (storage_.shader_file_flush_needed) {
+      if (storage_.shader_file_flush_required) {
         storage_.write_flush_shaders = true;
       }
-      if (storage_.pipeline_file_flush_needed) {
+      if (storage_.pipeline_file_flush_required) {
         storage_.write_flush_pipelines = true;
       }
     }
     storage_.write_request_cond.notify_one();
-    storage_.shader_file_flush_needed = false;
-    storage_.pipeline_file_flush_needed = false;
+    storage_.shader_file_flush_required = false;
+    storage_.pipeline_file_flush_required = false;
   }
-  if (!creation_threads_.empty() &&
-      !command_processor_.GetXenosSettings().async_shader_compilation.Get()) {
-    [[maybe_unused]] size_t created_count = CreateQueuedPipelinesOnProcessorThread();
-    REX_PERF_ADD("pipelines_created_on_gpu_thread", static_cast<i64>(created_count));
-    bool await_creation_completion_event;
-    {
-      std::lock_guard<std::mutex> lock(creation_request_lock_);
-      // The queue is empty as the processor thread created the leftovers.
-      await_creation_completion_event = creation_threads_busy_ != 0;
-      if (await_creation_completion_event) {
-        creation_completion_event_->Reset();
-        creation_completion_set_event_ = true;
-      }
-    }
-    if (await_creation_completion_event) {
-      creation_request_cond_.notify_one();
-      rex::platform::Wait(creation_completion_event_.get(), false);
-    }
-  }
-}
-
-bool PipelineCache::IsCreatingPipelines() {
-  if (creation_threads_.empty()) {
-    return false;
-  }
-  std::lock_guard<std::mutex> lock(creation_request_lock_);
-  return !creation_queue_.empty() || creation_threads_busy_ != 0;
 }
 
 D3D12Shader* PipelineCache::LoadShader(xenos::ShaderType shader_type, const u32* host_address,
@@ -871,13 +846,15 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentVertexShaderModifica
   modification.vertex.interpolator_mask = interpolator_mask;
 
   auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
-  const u32 user_clip_planes = draw_state::GetUserClipPlanes(regs);
-  modification.vertex.user_clip_plane_count = rex::BitCount(user_clip_planes);
-  modification.vertex.user_clip_plane_cull =
-      static_cast<u32>(user_clip_planes && pa_cl_clip_cntl.ucp_cull_only_ena);
+  // Direct3D 12 has both clip and cull distances.
+  const VertexDistanceModes distance_modes = GetVertexDistanceModes(
+      draw_state::GetUserClipPlanes(regs), pa_cl_clip_cntl.ucp_cull_only_ena != 0,
+      (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b100) != 0,
+      pa_cl_clip_cntl.vtx_kill_or != 0, true, true);
+  modification.vertex.user_clip_plane_count = rex::BitCount(distance_modes.user_clip_planes);
+  modification.vertex.user_clip_plane_cull = static_cast<u32>(distance_modes.user_clip_plane_cull);
   modification.vertex.point_ps_ucp_mode = pa_cl_clip_cntl.ps_ucp_mode;
-  modification.vertex.vertex_kill_and = static_cast<u32>(
-      (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b100) && !pa_cl_clip_cntl.vtx_kill_or);
+  modification.vertex.vertex_kill_and = static_cast<u32>(distance_modes.vertex_kill_and);
 
   modification.vertex.output_point_size = static_cast<u32>(
       (shader.GetWritesPointSizeEdgeFlagKillVertex() & 0b001) &&
@@ -925,23 +902,10 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
       draw_state::GetFlatInterpolators(regs, modification.pixel.interpolator_mask));
 
   if (render_target_cache_.GetPath() == RenderTargetCache::Path::kHostRenderTargets) {
-    using DepthStencilMode = DXBCShaderTranslator::Modification::DepthStencilMode;
-    if (render_target_cache_.IsDepthFloat24ConvertedInPixelShader() &&
-        normalized_depth_control.z_enable &&
-        regs.Get<xenos::reg::RB_DEPTH_INFO>().depth_format ==
-            xenos::DepthRenderTargetFormat::kD24FS8) {
-      modification.pixel.depth_stencil_mode = render_target_cache_.IsDepthFloat24Rounded()
-                                                  ? DepthStencilMode::kFloat24Rounding
-                                                  : DepthStencilMode::kFloat24Truncating;
-    } else {
-      if (shader.IsImplicitEarlyZWriteAllowed() &&
-          (!shader.IsColorTargetWritten(0) ||
-           !draw_state::IsCoverageAlphaDependent(regs.Get<xenos::reg::RB_COLORCONTROL>()))) {
-        modification.pixel.depth_stencil_mode = DepthStencilMode::kEarlyHint;
-      } else {
-        modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
-      }
-    }
+    modification.pixel.depth_stencil_mode = draw_state::GetPixelShaderDepthStencilMode(
+        regs, shader, normalized_depth_control,
+        render_target_cache_.IsDepthFloat24ConvertedInPixelShader(),
+        render_target_cache_.IsDepthFloat24Rounded());
     // The command processor divides 16-bit fixed colors by 32 under the same condition.
     const bool fixed16_remapped = !render_target_cache_.IsFixed16TruncatedToMinus1To1();
     const draw_state::MinMaxSourceAlphaPremultiplyMasks premultiply =
@@ -957,8 +921,8 @@ DXBCShaderTranslator::Modification PipelineCache::GetCurrentPixelShaderModificat
     const bool times_32 =
         !draw_state::IsBlendMinMax(rt0_blend_control.color_comb_fcn) &&
         !draw_state::IsBlendMinMax(rt0_blend_control.alpha_comb_fcn) &&
-        draw_state::IsRT0DualSourceBlendNeeded(regs, shader.GetWritesColorTargets(),
-                                               fixed16_remapped, fixed16_remapped);
+        draw_state::IsRT0DualSourceBlendRequired(regs, shader.GetWritesColorTargets(),
+                                                 fixed16_remapped, fixed16_remapped);
     modification.pixel_rtv.rt0_dual_source =
         times_32 ? draw_state::RT0DualSource::kTimes32 : draw_state::RT0DualSource::kNone;
     modification.SetAlpha2BitOutputs(
@@ -1013,7 +977,7 @@ bool PipelineCache::ConfigurePipeline(
   // Ucode analysis runs on the main thread, translation may be deferred to background threads.
   if (!vertex_shader->GetShader().IsUcodeAnalyzed()) {
     vertex_shader->GetShader().AnalyzeUcode(
-        ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+        ucode_disasm_buffer_, command_processor_.GetXenosSettings().shader_dump_path.Get());
   }
   if (!vertex_shader->IsTranslated() && !use_async) {
     std::lock_guard<std::mutex> lock(translation_request_lock_);
@@ -1026,7 +990,7 @@ bool PipelineCache::ConfigurePipeline(
           vertex_shader->GetShader().GetUcodeStorageIndex() != storage_.shader_index) {
         vertex_shader->GetShader().SetUcodeStorageIndex(storage_.shader_index);
         REX_ASSERT(storage_.write_thread != nullptr);
-        storage_.shader_file_flush_needed = true;
+        storage_.shader_file_flush_required = true;
         {
           std::lock_guard<std::mutex> storage_lock(storage_.write_request_lock);
           storage_.write_shader_queue.push_back(&vertex_shader->GetShader());
@@ -1043,7 +1007,7 @@ bool PipelineCache::ConfigurePipeline(
       std::lock_guard<std::mutex> lock(translation_request_lock_);
       if (!pixel_shader->IsTranslated()) {
         pixel_shader->GetShader().AnalyzeUcode(
-            ucode_disasm_buffer_, command_processor_.GetXenosSettings().dump_shaders.Get());
+            ucode_disasm_buffer_, command_processor_.GetXenosSettings().shader_dump_path.Get());
         if (!TranslateAnalyzedShader(*shader_translator_, *pixel_shader, dxbc_converter_,
                                      dxc_utils_, dxc_compiler_)) {
           REXGPU_FAIL(false, "Failed to translate the pixel shader!");
@@ -1052,7 +1016,7 @@ bool PipelineCache::ConfigurePipeline(
             pixel_shader->GetShader().GetUcodeStorageIndex() != storage_.shader_index) {
           pixel_shader->GetShader().SetUcodeStorageIndex(storage_.shader_index);
           REX_ASSERT(storage_.write_thread != nullptr);
-          storage_.shader_file_flush_needed = true;
+          storage_.shader_file_flush_required = true;
           {
             std::lock_guard<std::mutex> storage_lock(storage_.write_request_lock);
             storage_.write_shader_queue.push_back(&pixel_shader->GetShader());
@@ -1078,9 +1042,11 @@ bool PipelineCache::ConfigurePipeline(
   // A failed pipeline keeps its null state and its draws are skipped, except that a stored one is
   // created once more from the current state.
   Pipeline* rebuild_pipeline = nullptr;
-  // A pipeline queued before must not skip a draw that needs it now.
+  // A pipeline queued before must not skip a draw that needs it now, nor any draw once
+  // asynchronous creation is turned off.
+  const bool await_queued = !async_allowed || !xenos_settings.async_shader_compilation.Get();
   auto await_if_queued = [&](Pipeline& queued) {
-    if (!async_allowed) {
+    if (await_queued) {
       AwaitPendingPipeline(&queued);
     }
   };
@@ -1158,7 +1124,7 @@ bool PipelineCache::ConfigurePipeline(
   // A rebuilt pipeline is in the storage already.
   if (storage_.pipeline_file.is_open() && !rebuild_pipeline) {
     REX_ASSERT(storage_.write_thread != nullptr);
-    storage_.pipeline_file_flush_needed = true;
+    storage_.pipeline_file_flush_required = true;
     {
       std::lock_guard<std::mutex> lock(storage_.write_request_lock);
       storage_.write_pipeline_queue.emplace_back();
@@ -1337,7 +1303,7 @@ bool PipelineCache::TranslateAnalyzedShader(DXBCShaderTranslator& translator,
                                        command_processor_.GetD3D12Settings().dxbc_disasm.Get());
   }
 
-  if (const std::string dump_path = command_processor_.GetXenosSettings().dump_shaders.Get();
+  if (const std::string dump_path = command_processor_.GetXenosSettings().shader_dump_path.Get();
       !dump_path.empty()) {
     bool edram_rov_used =
         render_target_cache_.GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
@@ -1365,7 +1331,6 @@ bool PipelineCache::GetCurrentStateDescription(
   PipelineDescription& description_out = runtime_description_out.description;
 
   const auto& regs = register_file_;
-  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
 
   // Unused fields must be zero for comparison and hashing.
   std::memset(&runtime_description_out, 0, sizeof(runtime_description_out));
@@ -1433,20 +1398,8 @@ bool PipelineCache::GetCurrentStateDescription(
             std::to_underlying(PipelinePrimitiveTopologyType::kTriangle);
         break;
     }
-    switch (primitive_processing_result.host_primitive_type) {
-      case xenos::PrimitiveType::kPointList:
-        description_out.geometry_shader = PipelineGeometryShader::kPointList;
-        break;
-      case xenos::PrimitiveType::kRectangleList:
-        description_out.geometry_shader = PipelineGeometryShader::kRectangleList;
-        break;
-      case xenos::PrimitiveType::kQuadList:
-        description_out.geometry_shader = PipelineGeometryShader::kQuadList;
-        break;
-      default:
-        description_out.geometry_shader = PipelineGeometryShader::kNone;
-        break;
-    }
+    description_out.geometry_shader =
+        GetGeometryShaderType(primitive_processing_result.host_primitive_type);
   }
   description_out.provoking_vertex_last = static_cast<u32>(draw_state::IsHostProvokingVertexLast(
       regs,
@@ -1475,37 +1428,21 @@ bool PipelineCache::GetCurrentStateDescription(
     description_out.pixel_shader_modification = pixel_shader->GetModification();
   }
 
-  bool cull_front, cull_back;
-  if (primitive_polygonal) {
-    description_out.front_counter_clockwise = pa_su_sc_mode_cntl.face == 0;
-    cull_front = pa_su_sc_mode_cntl.cull_front != 0;
-    cull_back = pa_su_sc_mode_cntl.cull_back != 0;
-    if (cull_front) {
-      // Culling both faces is handled by disabling rasterization.
-      REX_ASSERT(!cull_back);
-      description_out.cull_mode = PipelineCullMode::kFront;
-    } else if (cull_back) {
-      description_out.cull_mode = PipelineCullMode::kBack;
-    } else {
-      description_out.cull_mode = PipelineCullMode::kNone;
-    }
-    if (!cull_front) {
-      if (pa_su_sc_mode_cntl.polymode_front_ptype != xenos::PolygonType::kTriangles) {
-        description_out.fill_mode_wireframe = 1;
-      }
-    }
-    if (!cull_back) {
-      if (pa_su_sc_mode_cntl.polymode_back_ptype != xenos::PolygonType::kTriangles) {
-        description_out.fill_mode_wireframe = 1;
-      }
-    }
-    if (pa_su_sc_mode_cntl.poly_mode != xenos::PolygonModeEnable::kDualMode) {
-      description_out.fill_mode_wireframe = 0;
-    }
+  const draw_state::RasterizerState rasterizer =
+      draw_state::GetRasterizerState(regs, primitive_polygonal);
+  description_out.front_counter_clockwise = primitive_polygonal && !rasterizer.front_face_clockwise;
+  if (rasterizer.cull_front) {
+    // Culling both faces is handled by disabling rasterization.
+    REX_ASSERT(!rasterizer.cull_back);
+    description_out.cull_mode = PipelineCullMode::kFront;
+  } else if (rasterizer.cull_back) {
+    description_out.cull_mode = PipelineCullMode::kBack;
   } else {
-    cull_front = false;
-    cull_back = false;
+    description_out.cull_mode = PipelineCullMode::kNone;
   }
+  description_out.fill_mode_wireframe =
+      rasterizer.front_polygon_type != xenos::PolygonType::kTriangles ||
+      rasterizer.back_polygon_type != xenos::PolygonType::kTriangles;
   // With ROV the depth bias is applied in the pixel shader, as MSAA needs per sample depth. With
   // the dynamic depth bias, the command processor sets it and the key keeps zero.
   if (!edram_rov_used && !command_processor_.GetD3D12Provider().IsDynamicDepthBiasSupported()) {
@@ -1523,50 +1460,28 @@ bool PipelineCache::GetCurrentStateDescription(
   if (!edram_rov_used) {
     // No stencil, an always passing depth test and no depth writes mean depth is disabled.
     if (bound_depth_and_color_render_target_bits & 1) {
-      if (normalized_depth_control.z_enable) {
-        description_out.depth_func = normalized_depth_control.zfunc;
-        description_out.depth_write = normalized_depth_control.z_write_enable;
-      } else {
-        description_out.depth_func = xenos::CompareFunction::kAlways;
-      }
-      if (normalized_depth_control.stencil_enable) {
+      const draw_state::DepthStencilState depth_stencil =
+          draw_state::GetDepthStencilState(normalized_depth_control, primitive_polygonal);
+      description_out.depth_func = depth_stencil.depth_func;
+      description_out.depth_write = depth_stencil.depth_write;
+      description_out.stencil_front_fail_op = depth_stencil.front.fail_op;
+      description_out.stencil_front_depth_fail_op = depth_stencil.front.depth_fail_op;
+      description_out.stencil_front_pass_op = depth_stencil.front.pass_op;
+      description_out.stencil_front_func = depth_stencil.front.func;
+      description_out.stencil_back_fail_op = depth_stencil.back.fail_op;
+      description_out.stencil_back_depth_fail_op = depth_stencil.back.depth_fail_op;
+      description_out.stencil_back_pass_op = depth_stencil.back.pass_op;
+      description_out.stencil_back_func = depth_stencil.back.func;
+      if (depth_stencil.stencil_enable) {
         description_out.stencil_enable = 1;
-        bool stencil_backface_enable =
-            primitive_polygonal && normalized_depth_control.backface_enable;
-        auto stencil_ref_mask =
-            regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK);
-        auto stencil_ref_mask_back = stencil_ref_mask;
-        if (stencil_backface_enable) {
-          const auto back_face =
-              regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF);
-          // With only one face drawn, its masks go to both.
-          if (cull_front) {
-            stencil_ref_mask = back_face;
-            stencil_ref_mask_back = back_face;
-          } else if (!cull_back && command_processor_.GetD3D12Provider()
-                                       .IsIndependentFrontAndBackStencilRefMaskSupported()) {
-            stencil_ref_mask_back = back_face;
-          }
-        }
-        description_out.stencil_read_mask = stencil_ref_mask.stencilmask;
-        description_out.stencil_write_mask = stencil_ref_mask.stencilwritemask;
-        description_out.stencil_back_read_mask = stencil_ref_mask_back.stencilmask;
-        description_out.stencil_back_write_mask = stencil_ref_mask_back.stencilwritemask;
-        description_out.stencil_front_fail_op = normalized_depth_control.stencilfail;
-        description_out.stencil_front_depth_fail_op = normalized_depth_control.stencilzfail;
-        description_out.stencil_front_pass_op = normalized_depth_control.stencilzpass;
-        description_out.stencil_front_func = normalized_depth_control.stencilfunc;
-        if (stencil_backface_enable) {
-          description_out.stencil_back_fail_op = normalized_depth_control.stencilfail_bf;
-          description_out.stencil_back_depth_fail_op = normalized_depth_control.stencilzfail_bf;
-          description_out.stencil_back_pass_op = normalized_depth_control.stencilzpass_bf;
-          description_out.stencil_back_func = normalized_depth_control.stencilfunc_bf;
-        } else {
-          description_out.stencil_back_fail_op = description_out.stencil_front_fail_op;
-          description_out.stencil_back_depth_fail_op = description_out.stencil_front_depth_fail_op;
-          description_out.stencil_back_pass_op = description_out.stencil_front_pass_op;
-          description_out.stencil_back_func = description_out.stencil_front_func;
-        }
+        const draw_state::StencilReferenceMasks masks = draw_state::GetStencilReferenceMasks(
+            regs, primitive_polygonal, normalized_depth_control,
+            command_processor_.GetD3D12Provider()
+                .IsIndependentFrontAndBackStencilRefMaskSupported());
+        description_out.stencil_read_mask = masks.front.stencilmask;
+        description_out.stencil_write_mask = masks.front.stencilwritemask;
+        description_out.stencil_back_read_mask = masks.back.stencilmask;
+        description_out.stencil_back_write_mask = masks.back.stencilwritemask;
       }
       // The format is set only when depth or stencil is used.
       if (description_out.depth_func != xenos::CompareFunction::kAlways ||
@@ -1599,26 +1514,6 @@ bool PipelineCache::GetCurrentStateDescription(
         /* 15 */ PipelineBlendFactor::kInvAlphaFactor,
         /* 16 */ PipelineBlendFactor::kSrcAlphaSat,
     };
-    // Like kBlendFactorMap, with color modes changed to alpha modes.
-    static const PipelineBlendFactor kBlendFactorAlphaMap[32] = {
-        /*  0 */ PipelineBlendFactor::kZero,
-        /*  1 */ PipelineBlendFactor::kOne,
-        /*  2 */ PipelineBlendFactor::kZero,
-        /*  3 */ PipelineBlendFactor::kZero,
-        /*  4 */ PipelineBlendFactor::kSrcAlpha,
-        /*  5 */ PipelineBlendFactor::kInvSrcAlpha,
-        /*  6 */ PipelineBlendFactor::kSrcAlpha,
-        /*  7 */ PipelineBlendFactor::kInvSrcAlpha,
-        /*  8 */ PipelineBlendFactor::kDestAlpha,
-        /*  9 */ PipelineBlendFactor::kInvDestAlpha,
-        /* 10 */ PipelineBlendFactor::kDestAlpha,
-        /* 11 */ PipelineBlendFactor::kInvDestAlpha,
-        /* 12 */ PipelineBlendFactor::kBlendFactor,
-        /* 13 */ PipelineBlendFactor::kInvBlendFactor,
-        /* 14 */ PipelineBlendFactor::kBlendFactor,
-        /* 15 */ PipelineBlendFactor::kInvBlendFactor,
-        /* 16 */ PipelineBlendFactor::kSrcAlphaSat,
-    };
     for (u32 i = 0; i < 4; ++i) {
       if (!(bound_depth_and_color_render_target_bits & (static_cast<u32>(1) << (1 + i)))) {
         continue;
@@ -1634,8 +1529,10 @@ bool PipelineCache::GetCurrentStateDescription(
         rt.src_blend = kBlendFactorMap[static_cast<u32>(blendcontrol.color_srcblend)];
         rt.dest_blend = kBlendFactorMap[static_cast<u32>(blendcontrol.color_destblend)];
         rt.blend_op = blendcontrol.color_comb_fcn;
-        rt.src_blend_alpha = kBlendFactorAlphaMap[static_cast<u32>(blendcontrol.alpha_srcblend)];
-        rt.dest_blend_alpha = kBlendFactorAlphaMap[static_cast<u32>(blendcontrol.alpha_destblend)];
+        rt.src_blend_alpha = kBlendFactorMap[static_cast<u32>(
+            draw_state::GetAlphaSlotFactor(blendcontrol.alpha_srcblend))];
+        rt.dest_blend_alpha = kBlendFactorMap[static_cast<u32>(
+            draw_state::GetAlphaSlotFactor(blendcontrol.alpha_destblend))];
         rt.blend_op_alpha = blendcontrol.alpha_comb_fcn;
       } else {
         rt.src_blend = PipelineBlendFactor::kOne;
@@ -1674,16 +1571,10 @@ bool PipelineCache::GetGeometryShaderKey(
   }
   REX_ASSERT(vertex_shader_modification.vertex.interpolator_mask ==
              pixel_shader_modification.pixel.interpolator_mask);
-  GeometryShaderKey key;
-  key.type = geometry_shader_type;
-  key.provoking_vertex_last = static_cast<u32>(provoking_vertex_last);
-  key.interpolator_count = rex::BitCount(vertex_shader_modification.vertex.interpolator_mask);
-  key.user_clip_plane_count = vertex_shader_modification.vertex.user_clip_plane_count;
-  key.user_clip_plane_cull = vertex_shader_modification.vertex.user_clip_plane_cull;
-  key.has_vertex_kill_and = vertex_shader_modification.vertex.vertex_kill_and;
-  key.has_point_size = vertex_shader_modification.vertex.output_point_size;
-  key.has_point_coordinates = pixel_shader_modification.pixel.param_gen_point;
-  key.point_ps_ucp_mode = vertex_shader_modification.vertex.point_ps_ucp_mode;
+  GeometryShaderKey key =
+      GetCommonGeometryShaderKey(geometry_shader_type, provoking_vertex_last,
+                                 vertex_shader_modification.vertex.output_point_size != 0,
+                                 vertex_shader_modification, pixel_shader_modification);
   // The inputs of the pixel shader are packed.
   const u32 interpolators_flat = pixel_shader_modification.GetFlatInterpolators();
   u32 interpolators_remaining = pixel_shader_modification.pixel.interpolator_mask;
@@ -2033,7 +1924,7 @@ ID3D12PipelineState* PipelineCache::CreateD3D12Pipeline(
 }
 
 void PipelineCache::StorageWriteThread() {
-  ShaderStoredHeader shader_header;
+  pipeline_storage::ShaderStoredHeader shader_header;
   // Zero the unused bits so nothing leaks into the file.
   std::memset(&shader_header, 0, sizeof(shader_header));
 
@@ -2125,7 +2016,7 @@ bool PipelineCache::PrepareRuntimeDescriptionForQueuedCreation(
       if (!translation->IsTranslated()) {
         string::StringBuffer ucode_disasm_buffer;
         translation->GetShader().AnalyzeUcode(
-            ucode_disasm_buffer, command_processor_.GetXenosSettings().dump_shaders.Get());
+            ucode_disasm_buffer, command_processor_.GetXenosSettings().shader_dump_path.Get());
         if (!TranslateAnalyzedShader(*shader_translator_, *translation, dxbc_converter_, dxc_utils_,
                                      dxc_compiler_)) {
           REXGPU_FAIL(false, "Failed to translate queued {} shader", shader_type);
@@ -2134,7 +2025,7 @@ bool PipelineCache::PrepareRuntimeDescriptionForQueuedCreation(
             translation->GetShader().GetUcodeStorageIndex() != storage_.shader_index) {
           translation->GetShader().SetUcodeStorageIndex(storage_.shader_index);
           REX_ASSERT(storage_.write_thread != nullptr);
-          storage_.shader_file_flush_needed = true;
+          storage_.shader_file_flush_required = true;
           {
             std::lock_guard<std::mutex> storage_lock(storage_.write_request_lock);
             storage_.write_shader_queue.push_back(&translation->GetShader());

@@ -7,13 +7,15 @@
 #include <rex/chrono.h>
 #include <rex/filesystem/mount.h>
 #include <rex/filesystem/file_system.h>
-#include "gpu/graphics_control.h"
+#include <rex/gpu/graphics_system_impl.h>
+#include <rex/kernel/xd3d.h>
 #include <rex/kernel/types/thread.h>
 #include <rex/ppc/mmio.h>
 #include <rex/logging/log_category.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/seh.h>
 #include <rex/kernel/function_dispatcher.h>
+#include <rex/ui/ui_system_impl.h>
 #include <rex/xam/achievement_manager.h>
 #include <rex/xam/content_manager.h>
 #include <rex/xam/language.h>
@@ -41,7 +43,6 @@
 #include <rex/apu/audio_system.h>
 #include <rex/kernel/thread_registry.h>
 #include "base/settings/settings_control.h"
-#include "ui/ui_control.h"
 #include "kernel/thread_wait.h"
 #include "kernel/kernel_init.h"
 #include "kernel/shim/heap.h"
@@ -85,11 +86,9 @@ rex::kernel::XLanguage ResolveUserLanguage(u32 value, rex::ui::IUISystem* ui) {
   return language;
 }
 
-std::atomic<TitleRuntime*> g_active{nullptr};
-
 /** The title the kernel module serves, from before XAM attaches to after its subsystems end. */
 std::atomic<TitleState*> g_serving{nullptr};
-std::atomic<ui::IUIControl*> g_ui_control{nullptr};
+std::atomic<ui::IUISystemImpl*> g_ui_control{nullptr};
 
 }  // namespace
 
@@ -116,8 +115,8 @@ filesystem::IFileSystem* TitleState::GetFileSystem() const {
 }
 
 bool ServeUI(std::chrono::milliseconds timeout) {
-  ui::IUIControl* control = g_ui_control.load(std::memory_order_acquire);
-  return control && control->ServePosts(timeout);
+  ui::IUISystemImpl* control = g_ui_control.load(std::memory_order_acquire);
+  return control && control->RunTasks(timeout);
 }
 
 IInterface* TitleState::FindServedInterface(std::string_view name, u32 version) {
@@ -148,17 +147,17 @@ IInterface* TitleState::FindServedInterface(std::string_view name, u32 version) 
 
 void TitleState::BeginServing() {
   g_serving.store(this, std::memory_order_release);
-  ::rex::detail::ForgetAppInterfaces();
+  ::rex::detail::ResetAppInterfaces();
 }
 
 void TitleState::EndServing() {
   TitleState* self = this;
   g_serving.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);
-  ::rex::detail::ForgetAppInterfaces();
+  ::rex::detail::ResetAppInterfaces();
 }
 
 TitleRuntime* TitleState::GetActive() {
-  return g_active.load(std::memory_order_acquire);
+  return detail::g_runtime_slots.runtime.load(std::memory_order_acquire);
 }
 
 std::optional<std::filesystem::path> TitleState::FindMetadataPath(
@@ -211,7 +210,7 @@ Result<void> TitleState::LoadKernel() {
   rex::InitializeSEH();
 
   Clock::SetGuestTickFrequency(50000000);
-  Clock::SetGuestSystemTimeBase(Clock::QueryHostSystemTime());
+  Clock::SetGuestSystemTimeBase(Clock::GetHostSystemTime());
   Clock::SetGuestTimeScalar(1.0);
 
   platform::WidenProcessAffinity();
@@ -225,7 +224,7 @@ Result<void> TitleState::LoadKernel() {
     return fail(X_STATUS_UNSUCCESSFUL, "memory init failed");
   }
   memory_->SetBudget(rex::kernel::GetRuntimeSettings().title_memory_mb.Get());
-  guest_memory_ = new GuestMemory(*memory_);
+  owner_.guest_memory_ = new GuestMemory(*memory_);
 
   function_dispatcher_ = std::make_unique<kernel::FunctionDispatcher>(memory_.get());
 
@@ -234,6 +233,8 @@ Result<void> TitleState::LoadKernel() {
   if (auto created = CreateSubsystems(); !created) {
     return fail(X_STATUS_UNSUCCESSFUL, created.error().message);
   }
+
+  io_devices_.clear();
 
   if (auto initialized = kernel::InitializeKernel(owner_); !initialized) {
     return fail(X_STATUS_UNSUCCESSFUL, initialized.error().message);
@@ -265,16 +266,19 @@ Result<void> TitleState::LoadKernel() {
   }
 
   setup_complete_ = true;
-  g_active.store(&owner_, std::memory_order_release);
+  detail::g_runtime_slots.title_mapping.store(&memory_->GetMapping(), std::memory_order_release);
+  detail::g_runtime_slots.runtime.store(&owner_, std::memory_order_release);
   if (tool_mode_) {
     REXSYS_DEBUG("Runtime initialized in tool mode (no GPU)");
   }
   return Ok();
 }
 
-Result<void> TitleState::AttachSystems(gpu::IGraphicsControl* graphics, rex::ui::IUISystem* ui,
-                                       ui::IUIControl* ui_control, rex::hid::IInputSystem* input,
-                                       rex::apu::IAudioSystem* audio, const VideoMode& video_mode) {
+Result<void> TitleState::AttachSystems(gpu::IGraphicsSystemImpl* graphics, rex::ui::IUISystem* ui,
+                                       ui::IUISystemImpl* ui_system_impl,
+                                       rex::hid::IInputSystem* input, rex::apu::IAudioSystem* audio,
+                                       const VideoMode& video_mode,
+                                       std::span<xd3d::DeviceBase* const> devices) {
   if (!setup_complete_ || attached_) {
     return Err(SetupError(X_STATUS_UNSUCCESSFUL, "the runtime is not loaded or is attached"));
   }
@@ -285,7 +289,7 @@ Result<void> TitleState::AttachSystems(gpu::IGraphicsControl* graphics, rex::ui:
 
   video_mode_ = video_mode;
   ui_ = ui;
-  ui_control_ = ui_control;
+  ui_control_ = ui_system_impl;
   if (ui_control_) {
     g_ui_control.store(ui_control_, std::memory_order_release);
   }
@@ -305,6 +309,11 @@ Result<void> TitleState::AttachSystems(gpu::IGraphicsControl* graphics, rex::ui:
 
   title_context_ = std::make_unique<TitleContext>(owner_);
   graphics_ = graphics;
+  if (auto attached = AttachDevice(devices); !attached) {
+    graphics_ = nullptr;
+    return fail(X_STATUS_UNSUCCESSFUL,
+                std::format("XD3D device attach failed, {}", attached.error().message));
+  }
   if (graphics_) {
     if (auto status = graphics_->AttachTitle(GetTitleInfo(), *title_context_, *title_context_,
                                              *title_context_);
@@ -320,6 +329,33 @@ Result<void> TitleState::AttachSystems(gpu::IGraphicsControl* graphics, rex::ui:
 
   attached_ = true;
   REXSYS_DEBUG("Runtime initialized successfully");
+  return Ok();
+}
+
+Result<void> TitleState::AttachDevice(std::span<xd3d::DeviceBase* const> devices) {
+  xd3d::DeviceBase* selected = graphics_ ? graphics_->GetXD3DDevice() : nullptr;
+  if (selected) {
+    if (!devices.empty()) {
+      REXSYS_INFO("The XD3D device of a module is not used, the graphics driver has its own");
+    }
+  } else if (devices.size() > 1) {
+    return Err(ErrorCategory::kRuntime,
+               std::format("{} modules provide an XD3D device, list only one", devices.size()));
+  } else if (!devices.empty()) {
+    selected = devices.front();
+  } else {
+    if (!device_) {
+      device_ = std::make_unique<xd3d::DeviceBase>();
+    }
+    selected = device_.get();
+  }
+  if (auto attached = selected->AttachTitle(
+          {*owner_.guest_memory_, image_ ? &image_->GetImage() : nullptr, graphics_, video_mode_});
+      !attached) {
+    return attached;
+  }
+  running_device_ = selected;
+  SetRunningDevice(selected);
   return Ok();
 }
 
@@ -450,9 +486,14 @@ void TitleState::DetachSystems() {
     graphics_->DetachTitle();
     graphics_attached_ = false;
   }
+  if (running_device_) {
+    SetRunningDevice(nullptr);
+    running_device_->DetachTitle();
+    running_device_ = nullptr;
+  }
   graphics_ = nullptr;
   if (ui_control_) {
-    ui::IUIControl* control = ui_control_;
+    ui::IUISystemImpl* control = ui_control_;
     g_ui_control.compare_exchange_strong(control, nullptr, std::memory_order_acq_rel);
     ui_control_ = nullptr;
   }
@@ -475,12 +516,16 @@ void TitleState::Shutdown() {
   }
   rex::ScopeGuard clear_active(rex::MoveOnlyFunction<void()>([this] {
     TitleRuntime* self = &owner_;
-    g_active.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);
+    if (detail::g_runtime_slots.runtime.compare_exchange_strong(self, nullptr,
+                                                                std::memory_order_acq_rel)) {
+      detail::g_runtime_slots.title_mapping.store(nullptr, std::memory_order_release);
+    }
   }));
   if (!setup_complete_ && !memory_) {
     return;
   }
   StopThreads();
+  title_events_open_ = false;
   const std::vector<ITitleEvents*> title_events = std::move(title_events_);
   title_events_.clear();
   const TitleUnloadReason reason = unload_reason_;
@@ -513,9 +558,10 @@ void TitleState::Shutdown() {
     file_system_->Clear();
     file_system_.reset();
   }
-  delete guest_memory_;
-  guest_memory_ = nullptr;
+  delete owner_.guest_memory_;
+  owner_.guest_memory_ = nullptr;
   heap.Shutdown();
+  private_heaps.Shutdown();
   fiber_count = 0;
   audio_submit_logs = 0;
   memory_.reset();
@@ -551,6 +597,9 @@ void TitleState::Shutdown() {
   addresses_ = nullptr;
   address_count_ = 0;
   codegen_flags_ = {};
+  if (const KernelServices* services = GetKernelServices(); services && services->title_ended) {
+    services->title_ended();
+  }
 }
 
 void TitleState::SetAudioPaused(bool paused) {
@@ -580,7 +629,7 @@ Result<void> TitleState::LoadXEXImage(const std::string_view module_path) {
 
   SetExecutableModule(handle);
   XEXOptExecutionInfo* execution_info = nullptr;
-  module->OptHeader(kXEXHeaderExecutionInfo, &execution_info);
+  module->GetOptHeader(kXEXHeaderExecutionInfo, &execution_info);
   const u32 media_id = execution_info ? static_cast<u32>(execution_info->media_id) : 0;
   const u32 disc_number = execution_info ? execution_info->disc_number : 0;
   const u32 disc_count = execution_info ? execution_info->disc_count : 0;
@@ -598,7 +647,7 @@ X_HANDLE TitleState::PrepareModuleLaunch() {
     REXSYS_FAIL(0, "TitleRuntime::PrepareModuleLaunch: No executable module loaded");
   }
   auto module = object_table_->Get<kernel::ModuleObject>(*executable);
-  if (!module || !module->processor_module->IsExecutable()) {
+  if (!module || !module->guest_module->IsExecutable()) {
     REXSYS_FAIL(0, "TitleRuntime::PrepareModuleLaunch: Failed to prepare module");
   }
   SetExecutableModule(*executable);
@@ -607,7 +656,7 @@ X_HANDLE TitleState::PrepareModuleLaunch() {
                                                        module->user.entry_point, 0,
                                                        kernel::kXCreateSuspended, true, true);
   thread->SetName("Main XThread");
-  Result<X_HANDLE> launched = thread_registry_->Launch(std::move(thread));
+  Result<X_HANDLE> launched = thread_registry_->StartKernelThread(std::move(thread));
   if (!launched) {
     REXSYS_FAIL(0, "Could not create launch thread, {:08X}", kernel::ToXStatus(launched));
   }
@@ -745,14 +794,14 @@ Result<void> TitleState::Load() {
     return fail(std::format("runtime load failed, {}", loaded.error().message));
   }
   if (!tool_mode_) {
-    ImageQuery query;
+    RecompiledImageQuery query;
     std::string digest_path;
     std::string digest_error;
     if (const std::string entry = GetTitlePaths().entry.Get(); !entry.empty()) {
       const std::string path = std::format("game:\\{}", entry);
-      if (GetFileSystem()->Stat(path)) {
+      if (GetFileSystem()->GetFileInfo(path)) {
         digest_path = path;
-        auto found = GetKernelServices()->file_system->ReadImageDigest(*file_system_, path);
+        auto found = GetKernelServices()->file_system->ReadSectionDigest(*file_system_, path);
         if (found) {
           query.section_digest = *found;
         } else {
@@ -807,7 +856,7 @@ Result<void> TitleState::Load() {
   }
   if (const std::string entry = paths.entry.Get(); !entry.empty()) {
     const std::string image = std::format("game:\\{}", entry);
-    if (!GetFileSystem()->Stat(image)) {
+    if (!GetFileSystem()->GetFileInfo(image)) {
       return fail(std::format("Entrypoint XEX {} was not found", image));
     }
     if (auto loaded = LoadXEXImage(image); !loaded) {
@@ -815,11 +864,12 @@ Result<void> TitleState::Load() {
     }
   }
   if (image_ && image_->GetImage().shim_heap &&
-      !kernel::shim::InitHeap(rex::kernel::GetRuntimeSettings().heap_size_mb.Get(),
+      !kernel::shim::InitHeap(rex::kernel::GetRuntimeSettings().shim_heap_segment_mb.Get(),
                               GetAddressSpace())) {
     return fail("shim heap initialization failed");
   }
   if (image_) {
+    private_heaps.ReadTitleImage(image_->GetImage());
     if (auto attached = image_->AttachTitle(owner_); !attached) {
       return fail(std::format("AttachTitle failed, {}", attached.error().message));
     }
@@ -843,8 +893,8 @@ Result<void> TitleState::Launch() {
   }
   IInterfaceFactory& controls = *services->controls;
   rex::ui::IUISystem* ui = controls.Get<rex::ui::IUISystem>();
-  ui::IUIControl* ui_control = controls.Get<ui::IUIControl>();
-  if (!ui || !ui_control) {
+  ui::IUISystemImpl* ui_system_impl = controls.Get<ui::IUISystemImpl>();
+  if (!ui || !ui_system_impl) {
     return Err(ErrorCategory::kRuntime, "the app serves no UI system");
   }
   if (!controls.Get<ISettingsRegistryControl>()) {
@@ -852,19 +902,21 @@ Result<void> TitleState::Launch() {
   }
   rex::hid::IInputSystem* input = controls.Get<rex::hid::IInputSystem>();
   rex::apu::IAudioSystem* audio = controls.Get<rex::apu::IAudioSystem>();
-  if (auto attached = AttachSystems(controls.Get<gpu::IGraphicsControl>(), ui, ui_control, input,
-                                    audio, ui->GetVideoMode());
+  if (auto attached =
+          AttachSystems(controls.Get<gpu::IGraphicsSystemImpl>(), ui, ui_system_impl, input, audio,
+                        ui->GetVideoMode(), controls.FindAll<xd3d::DeviceBase>());
       !attached) {
     Unload(TitleUnloadReason::kLaunchFailed);
     return Err(ErrorCategory::kRuntime,
                std::format("runtime attach failed, {}", attached.error().message));
   }
   attached_ui_ = ui;
-  if (auto attached = ui_control->AttachTitle(GetTitleInfo(), *title_context_); !attached) {
+  if (auto attached = ui_system_impl->AttachTitle(GetTitleInfo(), *title_context_); !attached) {
     attached_ui_ = nullptr;
     Unload(TitleUnloadReason::kLaunchFailed);
     return attached;
   }
+  title_events_open_ = true;
   for (ITitleEvents* receiver : controls.FindAll<ITitleEvents>()) {
     const Result<void> launched = receiver->OnTitleLaunch(owner_);
     if (!IsLoaded()) {
@@ -886,12 +938,30 @@ Result<void> TitleState::Launch() {
   ReportTitleLaunched();
   running_ = true;
   GetThreadRegistry().FindByHandle(main_thread)->Resume();
-  monitor_ = platform::Spawn("Title Monitor", [this, main_thread](const std::stop_token&) {
-    GetThreadRegistry().GetObjectWaiter().WaitGuestObject(main_thread, 0, 0, 0, nullptr);
-    kernel::CloseOwned(GetObjectTable(), main_thread);
-    ReportTitleExit(TitleExitReason::kNormalExit);
-  });
+  monitor_ =
+      platform::StartHostThread("Title Monitor", [this, main_thread](const std::stop_token&) {
+        GetThreadRegistry().GetObjectWaiter().WaitGuestObject(main_thread, 0, 0, 0, nullptr);
+        kernel::CloseOwned(GetObjectTable(), main_thread);
+        ReportTitleExit(TitleExitReason::kNormalExit);
+      });
   return Ok();
+}
+
+Result<void> TitleState::AddTitleEvents(ITitleEvents& events) {
+  if (!title_events_open_) {
+    return Ok();
+  }
+  const Result<void> launched = events.OnTitleLaunch(owner_);
+  if (launched && title_events_open_) {
+    title_events_.push_back(&events);
+  }
+  return launched;
+}
+
+void TitleState::RemoveTitleEvents(ITitleEvents& events) {
+  if (std::erase(title_events_, &events) != 0) {
+    events.OnTitleUnload(owner_, TitleUnloadReason::kModuleUnload);
+  }
 }
 
 void TitleState::Unload(TitleUnloadReason reason) {
@@ -908,13 +978,13 @@ void TitleState::Unload(TitleUnloadReason reason) {
     std::lock_guard lock(title_exit_mutex_);
     title_exit_callback_ = nullptr;
   }
-  ui::IUIControl* const ui_control = ui_control_;
-  if (ui_control) {
-    ui_control->SetTitleStopping(true);
+  ui::IUISystemImpl* const ui_system_impl = ui_control_;
+  if (ui_system_impl) {
+    ui_system_impl->SetTitleUnloading(true);
   }
-  const ScopeGuard title_stopped([ui_control] {
-    if (ui_control) {
-      ui_control->SetTitleStopping(false);
+  const ScopeGuard title_stopped([ui_system_impl] {
+    if (ui_system_impl) {
+      ui_system_impl->SetTitleUnloading(false);
     }
   });
   if (attached_ui_) {
@@ -937,7 +1007,7 @@ Result<void> TitleState::SetGameSource(std::shared_ptr<filesystem::IFileSystemPr
   return Ok();
 }
 
-Result<void> TitleState::SetImageSelector(ImageSelector selector) {
+Result<void> TitleState::SetRecompiledImageSelector(RecompiledImageSelector selector) {
   if (IsLoaded()) {
     return Err(ErrorCategory::kRuntime, "the image selector cannot change while a title is loaded");
   }
@@ -971,7 +1041,7 @@ TitleInfo TitleState::GetTitleInfo() {
 }
 
 u32 TitleState::GetTitleID() const {
-  return setup_complete_ ? xam_managers_->GetTitleID() : 0;
+  return setup_complete_ && module_registry_->GetExecutable() ? xam_managers_->GetTitleID() : 0;
 }
 
 std::unique_ptr<rex::filesystem::IXDBFTitleData> TitleState::GetTitleXDBF() const {
@@ -983,7 +1053,7 @@ void TitleState::LoadAchievements() {
 
   const std::unique_ptr<rex::filesystem::IXDBFTitleData> db = xam_managers_->GetTitleXDBF();
   if (db->IsValid()) {
-    const rex::kernel::XLanguage language = db->GetSupportedLanguage(user_language_);
+    const rex::kernel::XLanguage language = db->ResolveLanguage(user_language_);
     for (const auto& entry : db->GetAchievements()) {
       Achievement info;
       info.id = entry.id;

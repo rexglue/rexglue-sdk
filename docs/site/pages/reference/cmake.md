@@ -1,345 +1,345 @@
 # CMake
 
-A project builds with CMake. This page lists the CMake functions, cache variables, presets and options of the SDK. The examples use the project `foobar` from [Getting Started](../getting-started.md).
+The SDK includes a CMake package that connects a project to code generation, compiles the recompiled code and copies the files that the program needs at runtime.
 
-All functions come from the SDK package. They are available after `find_package(rexglue CONFIG REQUIRED)`, or after `add_subdirectory` of the SDK source. The project's `CMakeLists.txt` does one of the two (see [SDK Discovery](#sdk-discovery)).
+[`rexglue init`](cli.md#init) writes a `CMakeLists.txt` that uses the package, and most projects only add their own source files to it. This page lists the functions, variables, presets and build options for projects that need more control.
 
-A host executable is the native program that a project builds. It links the SDK and the recompiled code, and loads the [SDK modules](glossary.md#sdk-module) at runtime.
+## Project File
 
-The `CMakeLists.txt` that `rexglue init` writes for `foobar`, whose entrypoint is `default.xex`, calls the three project functions in this order:
+This is the `CMakeLists.txt` of a project named `foobar`:
 
 ```cmake
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.30)
 project(foobar LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Find the SDK.
 if (REXSDK_DIR)
   add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
 else ()
-  find_package(rexglue 0.16.0 REQUIRED CONFIG)
+  find_package(rexglue 0.17.0 REQUIRED CONFIG)
 endif ()
+
+# Connect the project to code generation.
 rexglue_project(foobar OUTPUT_DIR generated/default)
 
+# Build your own code. Add your source files here.
 set(FOOBAR_HOST_SOURCES src/foobar_hooks.cpp)
-
 add_library(foobar_common OBJECT ${FOOBAR_HOST_SOURCES})
 rexglue_setup_host_library(foobar_common)
 
+# Build the program.
 if (WIN32)
   add_executable(foobar WIN32 src/main.cpp)
 else ()
   add_executable(foobar src/main.cpp)
 endif ()
-
-rexglue_setup_target(foobar)
+rexglue_setup_target(
+  foobar
+  REQUIRED_MODULES
+    rex::filesystem
+    rex::xam
+    rex::xbdm
+    rex::kernel
+    rex::hid
+    rex::apu
+    rex::ui
+    rex::gpu
+  SUPPORTED_DRIVERS rex::gpu-xenos-d3d12 rex::gpu-xenos-vulkan rex::apu-sdl3 rex::hid-sdl3
+                    rex::ui-sdl3
+  ON_DEMAND_MODULES rex::gpu-xenos-null
+)
 target_link_libraries(foobar PRIVATE foobar_common)
 ```
 
-## Finding the SDK
+The first build runs `rexglue codegen`, which generates the C++ code and the list of generated files. CMake then configures the project again and compiles the code. Later builds run codegen only when one of its inputs or the SDK version changes.
 
-### SDK Discovery
+A project links one SDK target, `rex::sdk`, which includes all SDK libraries. The project functions link it for you.
 
-The project's `CMakeLists.txt` finds the SDK in one of two ways:
+## Module List
 
-- When the cache variable `REXSDK_DIR` points to an SDK source folder, such as a submodule, it adds that folder with `add_subdirectory` and builds the SDK with the project.
-- Otherwise it finds an installed SDK with `find_package(rexglue)`. CMake searches `CMAKE_PREFIX_PATH` first and then the user package registry, which every install fills.
+The call to [`rexglue_setup_target`](#rexglue_setup_target) contains the list of [modules](../modules/index.md) that the program uses. The build copies these modules, and a setting can select only a module in the list. The list has three parts:
 
-`rexglue init` writes no paths from your machine into the presets and never writes to the registry. For an SDK source tree inside the project, it sets `REXSDK_DIR` to `${sourceDir}/<folder>`. Otherwise it prints how to point CMake at the SDK.
-
-The number in `find_package(rexglue <version> REQUIRED CONFIG)` is the SDK version that wrote the project. CMake accepts that version or a newer one with the same major version.
-
-- To require another version, edit the number.
-- To select one install when several are present, set `rexglue_DIR` to its `lib/cmake/rexglue` folder, or `CMAKE_PREFIX_PATH` to its prefix.
-- When CMake finds no package, it reports `Could not find a package configuration file provided by "rexglue"`. Set `CMAKE_PREFIX_PATH` to the SDK install folder.
-
-### Compiler Check
-
-An installed SDK stores what it was built with. `rexglueConfig.cmake` sets these variables:
-
-| Variable | Meaning |
+| Argument | Modules |
 |---|---|
-| `REXGLUE_CXX_COMPILER_ID` | `CMAKE_CXX_COMPILER_ID` of the SDK build, such as `Clang`. |
-| `REXGLUE_CXX_COMPILER_VERSION` | `CMAKE_CXX_COMPILER_VERSION` of the SDK build. |
-| `REXGLUE_STDLIB` | Linux only. `libstdc++`, `libc++` or `unknown`. |
-| `REXGLUE_LIBSTDCXX_RELEASE` | Linux only. The major release of libstdc++ (`_GLIBCXX_RELEASE`). It is empty for another library. |
+| `REQUIRED_MODULES` | Modules that start with the program. The program does not start if one of them fails to start. |
+| `SUPPORTED_DRIVERS` | [Host modules](../modules/index.md#host-modules) and other modules that a setting selects. A system tries its modules in the order of the list. |
+| `ON_DEMAND_MODULES` | Modules that start only when a setting or a call to `Load` names them. |
 
-On Linux, a project that uses an installed SDK must use the same C++ standard library as the SDK, at the same major release. `find_package(rexglue)` and `rexglue_configure_target` check this, and no setting turns the check off.
+Write an SDK module as a target, which is its name with `rex::` in place of `rex`. For example, the target of `rexgpu-xenos-vulkan` is `rex::gpu-xenos-vulkan`. Write your own module with the name from [`rexglue_add_module`](#rexglue_add_module), and call that function first.
 
-1. The check compares `REXGLUE_STDLIB` and `REXGLUE_LIBSTDCXX_RELEASE` with the standard library of the project's C++ compiler.
-2. On a libstdc++ mismatch with Clang, `find_package(rexglue)` looks for the GCC install of the SDK's release in `/usr/lib/gcc/<processor>-linux-gnu/<release>`. When the folder exists, it adds `--gcc-install-dir=<that folder>` to `CMAKE_C_FLAGS` and `CMAKE_CXX_FLAGS` and checks again. The project then needs no flag.
-3. When the folder is missing or the second check differs too, the configure stops with an error that gives both libraries and the fix.
+These rules apply:
 
-Call `find_package(rexglue)` at the top level of the project's `CMakeLists.txt`. Inside a function or a subdirectory, the added flags do not reach the rest of the project.
+- A module appears in the list once.
+- When a module requires another module, the list contains both. For example, `rex::ui` requires `rex::apu` and `rex::gpu`. A [replacement](../modules/creating-modules.md#replace-an-sdk-module) counts as the module that it replaces.
+- A list for `rexglue_setup_target` contains `rex::kernel` and `rex::ui`.
+- `SUPPORTED_DRIVERS` and `ON_DEMAND_MODULES` can contain modules of another platform, such as `rex::gpu-xenos-d3d12` on Linux. They are ignored there.
 
-To fix a mismatch, install the `g++` and `libstdc++` development packages of the release that the error gives, such as `g++-13` and `libstdc++-13-dev`. Or set `REXSDK_DIR` to build the SDK from source with the compiler of the project.
+The configure step stops with an error if the list breaks a rule or contains an unknown module.
+
+## Finding the SDK {#sdk-discovery}
+
+A project uses either an installed SDK or an SDK source tree.
+
+For an installed SDK, `find_package(rexglue)` finds the install folder without any setup, because the SDK registers it with CMake during the install. If several SDKs are installed, or CMake reports `Could not find a package configuration file provided by "rexglue"`, pass the install folder:
+
+```
+cmake --preset linux-amd64 -DCMAKE_PREFIX_PATH=/path/to/rexglue-sdk/out/install/linux-amd64
+```
+
+As an alternative, set `rexglue_DIR` to the `lib/cmake/rexglue` folder of the install.
+
+Install the SDK in the configuration that your project uses. A Release or MinSizeRel project uses a RelWithDebInfo SDK when the install has no Release libraries, and a RelWithDebInfo project uses a Release SDK in the same way.
+
+The version in `find_package` is the oldest SDK that the project accepts. CMake accepts a newer version only if it has the same major version.
+
+To build the SDK from source as part of your project, set `REXSDK_DIR` to the source folder, such as a Git submodule:
+
+```
+cmake --preset linux-amd64 -DREXSDK_DIR=/path/to/rexglue-sdk
+```
+
+### C++ Standard Library on Linux
+
+On Linux, a project must use the same C++ standard library as the installed SDK, at the same major release. `find_package(rexglue)` checks this. If the project uses Clang with another release of libstdc++, the package looks for the correct release in `/usr/lib/gcc` and adds the `--gcc-install-dir` flag for you.
+
+Call `find_package(rexglue)` in the top level `CMakeLists.txt` and outside any function. Otherwise the flag does not apply to the whole project.
+
+If the correct release is not installed, the configure step stops with an error that names both libraries. Use one of these solutions:
+
+- Install the `g++` and `libstdc++` development packages of the release in the error, such as `g++-13` and `libstdc++-13-dev`.
+- Set `REXSDK_DIR` to build the SDK from source with the compiler of your project.
+
+The package sets these variables, which contain the compiler and library that built the SDK:
+
+| Variable | Value |
+|---|---|
+| `REXGLUE_CXX_COMPILER_ID` | The compiler, such as `Clang` |
+| `REXGLUE_CXX_COMPILER_VERSION` | The version of the compiler |
+| `REXGLUE_STDLIB` | `libstdc++`, `libc++` or `unknown`. Linux only. |
+| `REXGLUE_LIBSTDCXX_RELEASE` | The major release of libstdc++, or empty for another library. Linux only. |
+
+## Runtime Files
+
+A program needs the libraries and modules of the SDK next to its executable or in a [library folder](#library-folder). [`rexglue_setup_target`](#rexglue_setup_target) copies them after each build.
+
+| Group | Files |
+|---|---|
+| SDK libraries | `rexbase`, `rexppc`, `rexkernel`, `rexapp`, `rexxam`, `rexxbdm`, and `TracyClient` if the SDK was built with Tracy |
+| Modules | Every module in the [module list](#module-list), except modules with `COMPILED_IN` |
+| SDL | `SDL3`, with the versioned file name on Linux and macOS, such as `libSDL3.so.0` |
+| Vulkan on macOS | The Vulkan loader, MoltenVK (the library that runs Vulkan on macOS) and the JSON file that gives the loader the path of MoltenVK, in a `vulkan` folder |
+| Windows only | The DLLs of other shared libraries that the program links, and the PDB files |
+
+To leave out a module, remove it from the module list. To leave out an SDK library or SDL, for example because your installer provides it, pass its name to `EXCLUDE`. It accepts `rexbase`, `rexppc`, `rexkernel`, `rexapp`, `TracyClient` and `SDL3`:
+
+```cmake
+rexglue_setup_target(
+  foobar
+  EXCLUDE SDL3
+  # The module list follows.
+)
+```
+
+To install the files with your program, get their paths from [`rexglue_get_runtime_files`](#rexglue_get_runtime_files).
+
+### Direct3D 12 Runtime
+
+On Windows, a program whose [module list](#module-list) contains `rex::gpu-xenos-d3d12` or `rex::gpu-xd3d` gets the file `D3D12Core.dll` in a folder named `D3D12` next to the other runtime files. This is the Direct3D 12 Agility SDK, which gives the program the same Direct3D 12 version on every PC. Release the folder with your program.
+
+To leave out the folder, pass `NO_AGILITY_SDK`. With `NO_COPY`, the program expects the folder, and you copy the file yourself.
+
+### Library Folder
+
+By default, the runtime files are next to the executable. To put them in a folder of their own, pass the name of the folder to `LIBRARY_FOLDER`:
+
+```cmake
+rexglue_setup_target(
+  foobar
+  LIBRARY_FOLDER bin
+  # The module list follows.
+)
+```
+
+The program folder then has this layout:
+
+```
+foobar.exe
+bin/
+  rexbase.dll
+  rexkernel.dll
+  SDL3.dll
+  ...
+```
+
+The folder also contains your modules and the DLL modules of the game. The name can contain letters, digits, `_` and `-`. It must start with a letter or a digit, and it cannot be the name of the executable.
+
+- On Windows, the build writes a manifest into the folder, such as `bin/bin.manifest`. The program does not start without it. Release it with the program and do not rename the folder.
+- The manifest lists the DLLs that are in the folder when the executable is linked. Windows does not find a DLL that you add later, unless your code loads it by its full path.
+- After you add `LIBRARY_FOLDER` to an existing project, delete the build folder. Otherwise the old copies stay next to the executable.
+- Android ignores the option.
+
+To install such a program, keep the same layout:
+
+```cmake
+rexglue_get_runtime_files(foobar foobar_runtime_files)
+install(TARGETS foobar RUNTIME DESTINATION .)
+install(FILES ${foobar_runtime_files} DESTINATION bin)
+```
+
+## Cache Variables
+
+These variables control how the recompiled code is compiled. They do not affect your own code.
+
+| Variable | Description |
+|---|---|
+| `REXGLUE_RECOMP_OPTIMIZATION` | Optimization level: `O0`, `O1`, `O2` or `O3`. |
+| `REXGLUE_RECOMP_DEBUG_INFO` | Debug information: `line-tables-only`, `full` or `none`. |
+| `REXGLUE_RECOMP_MAX_FILE_SIZE` | Maximum size of a generated source file in bytes. See [Limits](cli.md#limits) for the default. |
+
+The first two variables are empty by default. For each one that is empty, the build configuration determines the value:
+
+| Configuration | Optimization | Debug information |
+|---|---|---|
+| Debug | `O1` | `line-tables-only` |
+| Release | Flags of the CMake configuration | `none` |
+| RelWithDebInfo | Flags of the CMake configuration | `line-tables-only` |
+
+For example, to step through recompiled code in a debugger, compile it without optimization and with full debug information:
+
+```
+cmake --preset win-amd64 -DREXGLUE_RECOMP_OPTIMIZATION=O0 -DREXGLUE_RECOMP_DEBUG_INFO=full
+```
 
 ## Project Functions
 
-The `CMakeLists.txt` that `rexglue init` writes calls these functions. They are defined in `rexglue_project.cmake` of the SDK package. Call `rexglue_project` first. `rexglue_setup_target`, `rexglue_setup_host_library` and `rexglue_apply_recomp_settings` stop with an error that gives the missing call when it has not run.
+A project calls these functions in its `CMakeLists.txt`. Call `rexglue_project` before `rexglue_setup_host_library` and `rexglue_setup_target`.
+
+`rexglue_add_module` and `rexglue_get_runtime_files` do not need `rexglue_project`. You can use them in a program without a manifest, which you set up with [`rexglue_configure_target`](#rexglue_configure_target).
 
 ### `rexglue_project`
+
+Connects the project to its manifest and to code generation.
 
 ```
 rexglue_project(<name> [OUTPUT_DIR <folder>])
 ```
 
-Connects a project to codegen. The project's `CMakeLists.txt` calls it after it finds the SDK and before the other project functions.
-
-| Argument | Meaning |
+| Argument | Description |
 |---|---|
 | `<name>` | The project name. The manifest must be `<name>_manifest.toml` in the project folder. |
-| `OUTPUT_DIR` | The output folder of the entrypoint, relative to the project folder. It must be the `out_directory_path` of `[entrypoint]` in the manifest. In a project made by `rexglue init` that is `generated/<name of the XEX>`. In a manifest with [variants](manifest.md#variants), it is the top level `out_directory_path`. The default is `generated`. |
+| `OUTPUT_DIR` | The folder of the generated code. It must match `out_directory_path` of the entrypoint in the [manifest](manifest.md), or the top level `out_directory_path` in a manifest with [variants](manifest.md#variants). The default is `generated`. |
 
-On a fresh clone the generated files do not exist. The first build runs codegen, which writes `sources.cmake`. That file is a configure dependency, and CMake generates the build files again before the generated sources compile.
+The function creates the target `<name>_codegen`, which runs codegen, and the targets of all DLL modules in the manifest.
 
-If the executable target is not named after the CMake project, set `REXGLUE_HOST_TARGET` to its name before the call. DLL modules build into the folder of that target.
+If your executable target does not have the name of the CMake project, set `REXGLUE_HOST_TARGET` to the name of the target before the call. DLL modules are built into the folder of its [runtime files](#runtime-files).
 
-The call does these steps:
+After the call, your `CMakeLists.txt` can read these variables:
 
-- Sets `REXGLUE_HOST_TARGET` to `PROJECT_NAME` unless the project set it before the call.
-- Declares the `REXGLUE_RECOMP_MAX_FILE_SIZE` cache variable and stops when it is not a byte count.
-- Calls `rexglue_recomp_options`, which sets `REXGLUE_RECOMP_OPTIONS` and `REXGLUE_RECOMP_OPTIMIZED`.
-- Includes `sources.cmake` from the output folder, and writes an empty one first when codegen has not run. It then sets `REXGLUE_ENTRYPOINT_GENERATED_SOURCES`, `REXGLUE_ENTRYPOINT_PREFIX` and `REXGLUE_ENTRYPOINT_INCLUDE_DIR`, and puts the compiler options for the recompiled code on the generated sources.
-- Includes `shaders.cmake` from the output folder, and creates it empty when codegen has not written it. It sets `REXGLUE_SHADER_CACHE_SOURCE` to the generated `shader_cache.cpp` of the [`[shaders]`](manifest.md#shaders) manifest section, or to nothing. The source is an output of the codegen step, and `rexglue_setup_target` compiles it into the host target. The two binary files and `shared_constants.h` beside it are byproducts of the step, so the build reruns codegen when one of them is missing.
-- Calls `rexglue_add_codegen` for `foobar_codegen`.
-- Includes `dll_targets.cmake` when codegen has written it.
-
-`rexglue_project`, `rexglue_setup_host_library` and `rexglue_setup_target` are macros. The variables above, and the ones that `sources.cmake` and `dll_targets.cmake` set, stay visible to the project's `CMakeLists.txt`. `rexglue_apply_recomp_settings` is a function.
+| Variable | Value |
+|---|---|
+| `REXGLUE_ENTRYPOINT_GENERATED_SOURCES` | Generated source files of the entrypoint |
+| `REXGLUE_ENTRYPOINT_INCLUDE_DIR` | Folder of the generated headers |
+| `REXGLUE_ENTRYPOINT_PREFIX` | File prefix of the generated code |
+| `REXGLUE_SHADER_CACHE_SOURCE` | The generated `shader_cache.cpp`, or empty if the manifest has no [`[shaders]`](manifest.md#shaders) section |
 
 ### `rexglue_setup_host_library`
 
-```
-rexglue_setup_host_library(<library>)
-```
+Prepares a library that contains your own code, or a module that `rexglue_add_module` added. The library or module can then include SDK headers and generated headers, and it builds after codegen.
 
-Applies the SDK settings, the include paths and the codegen dependency to a library that compiles against the SDK, and links it to `rex::sdk`. The project's `CMakeLists.txt` calls it on `foobar_common`, the library that the generated `CMakeLists.txt` builds from your sources in `src`.
-
-`rex::sdk` is the one target a project links. It collects `rex::base`, `rex::ppc`, `rex::xenos`, `rex::kernel`, `rex::xam`, `rex::xbdm` and `rex::app`.
+```
+rexglue_setup_host_library(<target>)
+```
 
 ### `rexglue_setup_target`
 
-```
-rexglue_setup_target(<target> [NO_COPY] [EXCLUDE <name>...])
-```
-
-Makes an executable the host executable of the project. It adds the generated sources of the entrypoint to the target, links `rex::sdk`, and calls [`rexglue_configure_target`](#rexglue_configure_target) with the `NO_COPY` and `EXCLUDE` arguments. Call [`rexglue_project`](#rexglue_project) first.
-
-```mermaid
-flowchart TD
-    A["rexglue_setup_target"] --> B{"Generated sources?"}
-    B -->|yes| C["Build object library"]
-    B -->|no| D["Depend on codegen"]
-    C --> D
-    D --> E["Add includes, link rex::sdk"]
-    E --> F{"metadata/icons?"}
-    F -->|yes| G["Embed metadata"]
-    F -->|no| H["Configure target"]
-    G --> H
-```
-
-- The generated sources build into the object library `foobar_recompiled`, which the target links.
-- The include paths are the project root, `src` and the entrypoint output folder.
-- If a `metadata/icons` folder exists, it is embedded with the prefix `icons`.
-
-## Host Executable
-
-### `rexglue_configure_target`
+Turns an executable into the program of the project. It adds the recompiled code, the shader cache and the SDK, and copies the [runtime files](#runtime-files).
 
 ```
-rexglue_configure_target(<target> [NO_COPY] [EXCLUDE <name>...])
+rexglue_setup_target(<target>
+  [NO_COPY]
+  [NO_AGILITY_SDK]
+  [LIBRARY_FOLDER <name>]
+  [EXCLUDE <name>...]
+  REQUIRED_MODULES <module>...
+  [SUPPORTED_DRIVERS <module>...]
+  [ON_DEMAND_MODULES <module>...])
 ```
 
-Makes an executable a host executable. It applies the compile settings, links the host allocator, and after each build copies the runtime files next to the executable. The runtime files are the SDK libraries, SDK modules and third party libraries that the program loads, listed under [Runtime Files](#runtime-files).
-
-| Argument | Meaning |
+| Argument | Description |
 |---|---|
-| `<target>` | The host executable target. |
-| `NO_COPY` | Copies no runtime files. Cannot be combined with `EXCLUDE`. |
-| `EXCLUDE` | Leaves the listed [runtime files](#runtime-files) out of the copy. A name is an SDK module or driver module target such as `rexhid-xinput`, a linked SDK library such as `rexbase`, or `SDL3`. |
+| `<target>` | The executable target, or a shared library in an [Android](android.md) build. |
+| `EXCLUDE` | The names of SDK libraries that are not copied, or `SDL3`. |
+| `LIBRARY_FOLDER` | The name of a folder beside the executable that receives the runtime files. See [Library Folder](#library-folder). |
+| `NO_COPY` | Copies no runtime files. You cannot combine it with `EXCLUDE` or `LIBRARY_FOLDER`. |
+| `NO_AGILITY_SDK` | Uses the Direct3D 12 version of Windows instead of the copy in the SDK. See [Direct3D 12 Runtime](#direct3d-12-runtime). |
+| `REQUIRED_MODULES` | Required. The modules that start with the program. See [Module List](#module-list). |
+| `SUPPORTED_DRIVERS` | The modules that a setting selects. |
+| `ON_DEMAND_MODULES` | The modules that start only by name. |
 
-For example, a project that uses neither XInput nor the null graphics driver leaves both out of its output folder:
+If the project has a `metadata/icons` folder, such as the one from [`rexglue init achievements`](cli.md#init-achievements), its files are embedded in the program.
+
+The recompiled code is compiled in a separate target, `<name>_recompiled`, where `<name>` is the name from `rexglue_project`.
+
+### `rexglue_add_module`
+
+Builds a [module](../modules/creating-modules.md) as a shared library, or as a part of the program with `COMPILED_IN`. Add its name to the [module list](#module-list) of the program to use it.
+
+```
+rexglue_add_module(<name>
+  [COMPILED_IN]
+  [KEEP_ON_RELOAD]
+  [REPLACES_MODULE <module>]
+  <source>...
+  [REQUIRES_MODULES <module>...]
+  [SUPPORTED_PLATFORMS <system>...])
+```
+
+| Argument | Description |
+|---|---|
+| `<name>` | The module name, as in `REX_MODULE_NAME`. The target has the same name. A name has 1 to 63 characters, which are letters, digits, `-`, `_` and `.`. |
+| `<source>` | One or more source files. |
+| `COMPILED_IN` | Compiles the sources into each program that lists the module. |
+| `KEEP_ON_RELOAD` | The module continues to run during a [reload](../modules/module-lifecycle.md#reload). Such a module can only be in `REQUIRED_MODULES`. |
+| `REPLACES_MODULE` | The module that this one replaces, such as `rex::apu`. |
+| `REQUIRES_MODULES` | Modules that a list with this module must contain too. |
+| `SUPPORTED_PLATFORMS` | The systems that the module supports, as values of `CMAKE_SYSTEM_NAME`, such as `Windows`. The module is not built on other systems. |
 
 ```cmake
-rexglue_setup_target(foobar EXCLUDE rexhid-xinput rexgpu-xenos-null)
+rexglue_add_module(foo-storage-file file_storage.cpp)
 ```
 
-Exclude a driver module only when no setting of the program selects it.
-
-- Defines `REXGLUE_BUILD_CONFIG` as the build configuration.
-- On Linux and macOS, the run path is the executable folder and the install library folder.
-- On Windows, exports the symbols that select the discrete GPU on hybrid graphics systems.
-- Any other argument is a configure error.
-
-#### Runtime Files
-
-| Group | Files |
-|---|---|
-| Linked SDK libraries | `rexbase` (with ImGui), `rexppc`, `rexkernel`, `rexapp`, and `TracyClient` when that target exists |
-| SDK modules | `rexfilesystem`, `rexhid`, `rexapu`, `rexui`, `rexgpu`, `rexxam`, `rexxbdm` |
-| Driver modules | `rexgpu-xenos-null`, `rexgpu-xenos-vulkan`, `rexapu-sdl3`, `rexhid-sdl3`, `rexui-sdl3`, and on Windows `rexgpu-xenos-d3d12` and `rexhid-xinput` |
-| Third party libraries | SDL3, under its soname on Linux and macOS, such as `libSDL3.so.0`. On macOS, the Vulkan loader and MoltenVK with its ICD file, in a `vulkan` folder. |
-| Windows only | The DLLs of the linked shared libraries and their PDB files |
-
-See [Binaries and Modules](../appendix/binaries-and-modules.md) for what each library and module does.
+The function links the SDK. Call it before `rexglue_setup_target`. A build of the program builds the modules in its list. If the program uses `NO_COPY`, the module is built but not copied.
 
 ### `rexglue_get_runtime_files`
 
+Gets the paths of the copied runtime files, for use in install rules.
+
 ```
-rexglue_get_runtime_files(<host_target> <out_var>)
+rexglue_get_runtime_files(<target> <out_var>)
 ```
 
-Sets `out_var` to the libraries, SDK modules and SDL3 that `rexglue_configure_target` copies, as absolute paths in the folder of the host executable. Call it after `rexglue_configure_target`.
-
-- Leaves out the Windows runtime DLLs and PDBs, the macOS `vulkan` folder and libraries the host links on its own.
-- Entries can be generator expressions. Use the list only where CMake accepts them, such as `install(FILES)` and `file(GENERATE)`.
+| Argument | Description |
+|---|---|
+| `<target>` | The executable target. |
+| `<out_var>` | The variable that receives the list. |
 
 ```cmake
-rexglue_configure_target(mygame)
-rexglue_get_runtime_files(mygame mygame_runtime_files)
-install(FILES ${mygame_runtime_files} TYPE BIN)
+rexglue_get_runtime_files(foobar foobar_runtime_files)
+install(FILES ${foobar_runtime_files} TYPE BIN)
 ```
 
-## Cache Variables
+Call it after `rexglue_setup_target` or `rexglue_configure_target`. The list can contain generator expressions, so use it only in commands that accept them, such as `install(FILES)`.
 
-These cache variables apply to the recompiled sources only, not to your own code.
+The list contains the SDK libraries, the modules, SDL, and the manifest of a [library folder](#library-folder) on Windows. It does not contain the `vulkan` folder on macOS, or the `D3D12` folder, the PDB files and other DLLs on Windows. Install the `D3D12` folder with a separate `install(DIRECTORY)` rule.
 
-| Variable | Meaning |
-|---|---|
-| `REXGLUE_RECOMP_OPTIMIZATION` | Sets the optimization level to empty, `O0`, `O1`, `O2` or `O3`. When empty, the level is the default of the configuration (see [Defaults](#defaults)). |
-| `REXGLUE_RECOMP_DEBUG_INFO` | Sets the debug info level to empty, `line-tables-only`, `full` or `none`. When empty, the level is the default of the configuration (see [Defaults](#defaults)). |
-| `REXGLUE_RECOMP_MAX_FILE_SIZE` | Sets the largest generated source file in bytes. When empty, the default of the tool applies. See [Limits](cli.md#limits). |
-
-### Defaults
-
-| Configuration | Optimization | Debug info |
-|---|---|---|
-| Debug | `O1` | `line-tables-only` |
-| Release | Uses the CMake build type flags | `none` |
-| RelWithDebInfo | Uses the CMake build type flags | `line-tables-only` |
-
-## Functions for Additional Targets
-
-The project functions and the generated files call these functions for the targets of the project. Call them yourself only for additional targets of your own.
-
-### `rexglue_configure_module_target`
-
-```
-rexglue_configure_module_target(<target> [HOST <host_target>])
-```
-
-Applies the compile settings and the host allocator to the shared library of a DLL module, and on Linux sets the run path. The `dll_targets.cmake` that codegen writes calls it for each DLL module.
-
-| Argument | Meaning |
-|---|---|
-| `<target>` | The module library target. |
-| `HOST` | The host target. The module builds into the folder of the host executable, and the host depends on the module. The host can be declared after the module. |
-
-- Without `HOST`, the output goes to `CMAKE_RUNTIME_OUTPUT_DIRECTORY` when set.
-- The module target copies no runtime files. The target of the host executable copies them.
-
-### `rexglue_add_codegen`
-
-```
-rexglue_add_codegen(<target> MANIFEST <file> OUTPUT_DIR <folder> WORKING_DIRECTORY <folder>
-                    TOOL <command...> [MAX_FILE_SIZE <bytes>] [SOURCES <file>...]
-                    [BYPRODUCTS <file>...] [LISTS_RECORD <file>])
-```
-
-Defines a custom target that runs `rexglue codegen`. `rexglue_project` calls it to create `foobar_codegen`.
-
-- The target reruns when an input in its dependency file, `<target>.d` in the build folder, or `MAX_FILE_SIZE` changes.
-- The target writes `sources.cmake` and `shaders.cmake`. Both are configure dependencies. A change to either file regenerates the build files.
-- With `LISTS_RECORD`, a step after codegen compares the generated lists with the ones the last configure read, and regenerates the build files when they differ. This covers a list that a build in another build folder writes during the configure.
-
-| Argument | Meaning |
-|---|---|
-| `<target>` | The custom target. |
-| `MANIFEST` | Points to the [project manifest](manifest.md). |
-| `OUTPUT_DIR` | Points to the output folder that [`rexglue_project`](#rexglue_project) documents. It contains `codegen.build.stamp`, `sources.cmake` and `shaders.cmake`. |
-| `WORKING_DIRECTORY` | Sets the folder the tool runs in. |
-| `TOOL` | Gives the command that runs the tool, such as `$<TARGET_FILE:rex::rexglue>`. |
-| `MAX_FILE_SIZE` | Passed as `--max_file_size_bytes`. |
-| `SOURCES` | Lists the generated files as outputs of the step. |
-| `BYPRODUCTS` | Lists the files the step writes that no target compiles. The step reruns when one of them is missing. |
-| `LISTS_RECORD` | Points to the record of the generated lists, which `rexglue_project` writes to `<target>.lists.cmake` in the build folder. |
-
-### `rexglue_embed_metadata`
-
-```
-rexglue_embed_metadata(<target> DIRECTORY <folder> [PREFIX <prefix>])
-```
-
-Embeds the files under a folder into the executable. With `DIRECTORY metadata/icons` and `PREFIX icons`, the program can read the embedded file as `icons/foo.png` through `FindEmbeddedMetadataAsset` from `rex/ppc/image.h`.
-
-| Argument | Meaning |
-|---|---|
-| `<target>` | The target that receives the files. |
-| `DIRECTORY` | Required. Points to the folder to embed. |
-| `PREFIX` | Adds a prefix to the asset paths. |
-
-### `rexglue_apply_target_settings`
-
-```
-rexglue_apply_target_settings(<target>)
-```
-
-Applies the CPU flags that the SDK and the generated code need:
-
-- `-msse4.1` on x86_64
-- `-mcmodel=medium` and the `--no-relax` link option on Linux x86_64
-- `-march=armv8-a` on Linux aarch64
-
-`rexglue_cpu_flags(<out_var>)` returns the compile flags as a list.
-
-### `rexglue_link_host_allocator`
-
-```
-rexglue_link_host_allocator(<target>)
-```
-
-Makes the `operator new` and `operator delete` of the target call the shared host allocator of the SDK. One binary can then free memory that another binary allocated.
-
-- Static libraries are skipped.
-- `rexglue_configure_target` and `rexglue_configure_module_target` call it.
-- Call it on each shared library of your own that passes allocated objects, such as a `std::string` or a `std::unique_ptr`, to or from the SDK.
-
-### `rexglue_set_rpath`
-
-```
-rexglue_set_rpath(<target> <origin>)
-```
-
-Sets the run path to the target's folder and the install library folder. `<origin>` is `$ORIGIN` on Linux and `@executable_path` on macOS.
-
-### `rexglue_recomp_options`
-
-```
-rexglue_recomp_options(<options_var> <optimized_var>)
-```
-
-Computes the compiler options for the recompiled code for every configuration, each wrapped in `$<CONFIG:...>`.
-
-| Argument | Meaning |
-|---|---|
-| `<options_var>` | Receives the options. |
-| `<optimized_var>` | Receives `ON` when any configuration sets an optimization level. |
-
-- It declares the [cache variables](#cache-variables).
-- The options always include `-fasync-exceptions` on Windows and `-fasynchronous-unwind-tables` elsewhere.
-
-### `rexglue_apply_recomp_settings`
-
-```
-rexglue_apply_recomp_settings(<target> <pch_header>)
-```
-
-Applies the precompiled header and the compiler options for the recompiled code to a target. Call [`rexglue_project`](#rexglue_project) first.
-
-## Android App
+## Android
 
 ### `rexglue_add_android_apk`
+
+Adds a target that builds a signed Android app from the program. The function is available only in an SDK package that was built for Android. See [Android](android.md) for the complete steps.
 
 ```
 rexglue_add_android_apk(<name>
@@ -349,90 +349,206 @@ rexglue_add_android_apk(<name>
   [LIBRARIES <target or file>...])
 ```
 
-Adds the target `<name>`, which builds the signed Android app `<name>.apk` in `<name>/<config>` under the build folder of the calling `CMakeLists.txt`. Only an SDK package built for Android has this function, and `find_package(rexglue)` defines it. See [Android](../android.md) for the whole build.
-
-| Argument | Meaning |
+| Argument | Description |
 |---|---|
-| `TARGET` | The shared library with the program, which the app loads first. Create it with `add_library(<library> SHARED ...)`. |
-| `PACKAGE` | The Android package name of the app, such as `com.example.foobar`. |
-| `LABEL` | The name that the device shows for the app. |
-| `LIBRARIES` | More shared libraries for the APK, as targets or file paths. |
+| `<name>` | The name of the target and of the APK. |
+| `TARGET` | Required. The shared library that contains the program. |
+| `PACKAGE` | Required. The Android package name, such as `com.example.foobar`. |
+| `LABEL` | Required. The app name that the device shows. |
+| `LIBRARIES` | More shared libraries to include, as targets or file paths. |
 
-The APK holds these libraries for the ABI of the build:
+The APK contains the program, its [runtime files](#runtime-files), `libc++_shared.so` and the libraries from `LIBRARIES`. The build writes it to `<name>/<config>/<name>.apk` in the build folder.
 
-- the `TARGET` library
-- SDL3
-- `libc++_shared.so` of the NDK
-- every file that [`rexglue_get_runtime_files`](#rexglue_get_runtime_files) lists for `TARGET`
-- every `LIBRARIES` entry
+The configure step stops if an argument or a required tool is missing. See [Troubleshooting](android.md#troubleshooting).
 
-The function fails the configure when the build does not target Android, when an argument is missing, or when a tool it needs is missing. See [Troubleshooting](../android.md#troubleshooting) for the messages.
+## Functions for Additional Targets
+
+The project functions call the functions in this section for you. Use them for targets that you set up yourself, such as a second executable or a shared library.
+
+### `rexglue_configure_target`
+
+Applies the SDK compile settings to an executable and copies the [runtime files](#runtime-files). It does not add recompiled code. Use it for a program that uses the SDK without a manifest.
+
+```
+rexglue_configure_target(<target>
+  [NO_COPY]
+  [NO_AGILITY_SDK]
+  [LIBRARY_FOLDER <name>]
+  [EXCLUDE <name>...]
+  REQUIRED_MODULES <module>...
+  [SUPPORTED_DRIVERS <module>...]
+  [ON_DEMAND_MODULES <module>...])
+```
+
+The arguments are the same as for [`rexglue_setup_target`](#rexglue_setup_target). Link `rex::sdk` yourself. The [module list](#module-list) does not have to contain `rex::kernel` or `rex::ui`. On Windows, the function selects the discrete GPU for the program on systems with two GPUs.
+
+### `rexglue_configure_module_target`
+
+Applies the SDK compile settings to the shared library of a DLL module. The files that codegen generates call it for each `[[modules]]` entry of the manifest.
+
+```
+rexglue_configure_module_target(<target> [HOST <host_target>])
+```
+
+| Argument | Description |
+|---|---|
+| `<target>` | The library target. |
+| `HOST` | The executable target. The library is built into the folder of the [runtime files](#runtime-files), and building the executable builds the library. |
+
+### `rexglue_apply_target_settings`
+
+Applies the CPU and linker flags that the SDK and the recompiled code need.
+
+```
+rexglue_apply_target_settings(<target>)
+```
+
+| Platform | Flags |
+|---|---|
+| All x86_64 platforms | `-msse4.1` |
+| Linux x86_64 | `-mcmodel=medium`, and the LLD linker with `--no-relax` |
+| Linux aarch64 | `-march=armv8-a` |
+
+On Linux x86_64, the configure step stops if LLD is not installed.
+
+To set the flags yourself, get them as lists. `rexglue_cpu_flags(<out_var>)` returns the compiler flags, and `rexglue_link_flags(<out_var>)` returns the flag that selects LLD. On Linux x86_64, add the linker flag `-Wl,--no-relax` too, because the list does not contain it.
+
+### `rexglue_apply_recomp_settings`
+
+Applies the compiler options for recompiled code and a precompiled header to a target. Call [`rexglue_project`](#rexglue_project) first.
+
+```
+rexglue_apply_recomp_settings(<target> <pch_header>)
+```
+
+### `rexglue_recomp_options`
+
+Gets the compiler options for recompiled code, based on the [cache variables](#cache-variables).
+
+```
+rexglue_recomp_options(<options_var> <optimized_var>)
+```
+
+| Argument | Description |
+|---|---|
+| `<options_var>` | Receives the options for all configurations, as generator expressions. |
+| `<optimized_var>` | Receives `ON` if a configuration sets an optimization level. |
+
+### `rexglue_link_host_allocator`
+
+Makes a library use the memory allocator of the SDK.
+
+```
+rexglue_link_host_allocator(<target>)
+```
+
+Call it for each shared library of your own that exchanges objects such as `std::string` or `std::unique_ptr` with the SDK. Without it, one library can free memory that belongs to the allocator of another. The function has no effect on a static library. Targets from `rexglue_setup_target`, `rexglue_configure_target` and `rexglue_add_module` need no call.
+
+### `rexglue_set_rpath`
+
+Sets the folders in which a target searches for shared libraries, on Linux and macOS. These are the folder of the target and the library folder of an install.
+
+```
+rexglue_set_rpath(<target> <origin> [<folder>])
+```
+
+`<origin>` is `$ORIGIN` on Linux and `@executable_path` on macOS. `<folder>` is a folder inside the folder of the target. The target searches it first.
+
+### `rexglue_embed_metadata`
+
+Embeds all files of a folder in the program. Read them with `rex::ppc::FindEmbeddedMetadataAsset` from `rex/ppc/image.h`.
+
+```
+rexglue_embed_metadata(<target> DIRECTORY <folder> [PREFIX <prefix>])
+```
+
+| Argument | Description |
+|---|---|
+| `<target>` | The target that receives the files. |
+| `DIRECTORY` | Required. The folder to embed. |
+| `PREFIX` | Text to add in front of each file path. With the prefix `icons`, the path of `foo.png` is `icons/foo.png`. |
+
+### `rexglue_add_codegen`
+
+Adds a target that runs `rexglue codegen` when an input changes. [`rexglue_project`](#rexglue_project) calls it for the manifest of the project.
+
+```
+rexglue_add_codegen(<target> MANIFEST <file> OUTPUT_DIR <folder> WORKING_DIRECTORY <folder>
+                    TOOL <command...> [MAX_FILE_SIZE <bytes>] [SOURCES <file>...]
+                    [BYPRODUCTS <file>...] [LISTS_RECORD <file>])
+```
+
+| Argument | Description |
+|---|---|
+| `<target>` | The name of the target. |
+| `MANIFEST` | The [project manifest](manifest.md). |
+| `OUTPUT_DIR` | The folder of the generated code, as in [`rexglue_project`](#rexglue_project). |
+| `WORKING_DIRECTORY` | The folder to run the tool in. |
+| `TOOL` | The command that runs the tool, such as `$<TARGET_FILE:rex::rexglue>`. |
+| `MAX_FILE_SIZE` | The maximum size of a generated source file in bytes. |
+| `SOURCES` | Generated files that other targets compile. |
+| `BYPRODUCTS` | Other generated files. Codegen runs again if one of them is missing. |
+| `LISTS_RECORD` | A file with the generated file lists of the last configure step. If codegen changes the lists, CMake configures the project again. |
 
 ## Presets
 
-`CMakePresets.json` in the SDK root defines these configure presets. Each one builds into `out/build` and installs into `out/install`, in a folder named after the preset, such as `out/install/linux-amd64`. A Windows, Linux or macOS preset is available only on its host system. The project presets that `rexglue init` writes have the same names, except `linux-amd64-tsan` and `android-arm64`.
+`CMakePresets.json` in the SDK source folder defines presets that build the SDK. Each configure preset builds into `out/build/<preset>` and installs into `out/install/<preset>`.
 
-| Configure preset | Host | Build presets |
+| Configure preset | Build host | Configurations |
 |---|---|---|
-| `win-amd64` | Windows | `win-amd64-debug`, `win-amd64-release`, `win-amd64-relwithdebinfo` |
-| `win-arm64` | Windows | `win-arm64-debug`, `win-arm64-release`, `win-arm64-relwithdebinfo` |
-| `linux-amd64` | Linux | `linux-amd64-debug`, `linux-amd64-release`, `linux-amd64-relwithdebinfo` |
-| `linux-amd64-tsan` | Linux | `linux-amd64-tsan` (Debug only) |
-| `linux-arm64` | Linux | `linux-arm64-debug`, `linux-arm64-release`, `linux-arm64-relwithdebinfo` |
-| `android-arm64` | Linux or macOS, with the Android NDK | `android-arm64-debug`, `android-arm64-release` |
-| `mac-amd64` | macOS | `mac-amd64-debug`, `mac-amd64-release`, `mac-amd64-relwithdebinfo` |
-| `mac-arm64` | macOS | `mac-arm64-debug`, `mac-arm64-release`, `mac-arm64-relwithdebinfo` |
+| `win-amd64`, `win-arm64` | Windows | debug, release, relwithdebinfo |
+| `linux-amd64`, `linux-arm64` | Linux | debug, release, relwithdebinfo |
+| `mac-amd64`, `mac-arm64` | macOS | debug, release, relwithdebinfo |
+| `linux-amd64-tsan` | Linux | debug, with ThreadSanitizer |
+| `android-arm64` | Linux or macOS with the Android NDK | debug, release, relwithdebinfo |
 
-- `linux-amd64-tsan` is `linux-amd64` with `REXGLUE_ENABLE_TSAN` on.
-- `android-arm64` builds the SDK for Android devices. See [Android](../android.md) for what it needs.
-- Each build preset has a test preset with the same name, except the `android-arm64` build presets.
+The name of a build preset is the name of the configure preset and the configuration, such as `win-amd64-release`. The build preset of `linux-amd64-tsan` has no suffix. Every build preset has a test preset with the same name, except the Android presets.
+
+```
+cmake --preset win-amd64
+cmake --build --preset win-amd64-release
+```
+
+A project from `rexglue init` has the same configure and build presets for Windows, Linux and macOS, except `linux-amd64-tsan`. It has no test presets. On Linux, its presets call the compilers `clang-20` and `clang++-20`, and the presets of the SDK call `clang` and `clang++`.
 
 ## SDK Build Options
 
 These options apply when you build the SDK itself.
 
-| Option | Default | Meaning |
+| Option | Default | Description |
 |---|---|---|
-| `REXGLUE_BUILD_TESTS` | `ON` when the SDK is the top level project | Adds the unit tests. The default target and `install` do not build them. Build the `rextest_check_all` target to build and run them, or `rextest_benchmark_all` to run the benchmarks. |
-| `REXGLUE_BUILD_PPC_TESTS` | `OFF` | Builds the PPC instruction tests, which require the PPC toolchain. |
+| `REXGLUE_BUILD_TESTS` | `ON` if the SDK is the top level project | Adds the unit tests. Build the target `rextest_check_all` to run them, or `rextest_benchmark_all` to run the benchmarks. |
+| `REXGLUE_BUILD_PPC_TESTS` | `OFF` | Adds the tests of PowerPC instructions, which need a PowerPC toolchain. |
+| `REXGLUE_ENABLE_TRACY` | `ON` | Adds support for the Tracy profiler, except in the release configuration. |
+| `REXGLUE_ENABLE_PERF_COUNTERS` | `ON` | Adds the performance counters and their overlay, except in the release configuration. |
 | `REXGLUE_ENABLE_SANITIZERS` | `OFF` | Builds with UndefinedBehaviorSanitizer. |
-| `REXGLUE_ENABLE_TSAN` | `OFF` | Builds with ThreadSanitizer and adds a `-tsan` suffix to the output folder. |
-| `REXGLUE_ENABLE_TRACY` | `ON` | Links Tracy and defines `REXGLUE_ENABLE_PROFILING` in every configuration except Release. |
-| `REX_PHYSICAL_OFFSET_IN_CODE` | `ON` on Linux aarch64 when the page size of the build host is above 4 KiB, else `OFF` | Linux aarch64 only. Selects how guest addresses at or above `0xE0000000` are translated. See [Address Translation](../runtime/memory.md#address-translation). |
-| `REXGLUE_ENABLE_PERF_COUNTERS` | `ON` | Builds the perf counter registry and its UI overlay in every configuration except Release. |
-| `REXGLUE_GCC_INSTALL_DIR` | empty | Linux only. Adds `--gcc-install-dir=<dir>` to `CMAKE_C_FLAGS` and `CMAKE_CXX_FLAGS` before `project()`. Clang then compiles and links against that GCC install and its libstdc++, such as `/usr/lib/gcc/x86_64-linux-gnu/13`. The release CI sets it to GCC 13. Subprojects and the link line get the flag too. |
-| `REXGLUE_VERIFY_HEADERS` | `OFF` | Creates the targets that compile each public header alone. clang-tidy checks the public headers only through these targets. |
+| `REXGLUE_ENABLE_TSAN` | `OFF` | Builds with ThreadSanitizer. |
+| `REXGLUE_VERIFY_HEADERS` | `OFF` | Adds targets that compile each public header alone. |
+| `REXGLUE_GCC_INSTALL_DIR` | empty | The GCC installation whose libstdc++ Clang uses, such as `/usr/lib/gcc/x86_64-linux-gnu/13`. Linux only. |
+| `REX_PHYSICAL_OFFSET_IN_CODE` | `ON` for a native build on a system with memory pages larger than 4 KB, otherwise `OFF` | Selects how the code translates guest addresses at or above `0xE0000000`. Linux and Android on aarch64 only. See [Address Translation](../runtime/memory.md#address-translation). |
 
-## Install File Times
-
-An install over an existing install changes the time of a file only when its content changed. A project built against the install then rebuilds only what depends on a changed header, library or package file.
+When you install the SDK over an existing install, unchanged files keep their time stamps. Your projects then rebuild only the code that depends on a changed file.
 
 ## Updating a Project
 
-A project made with an earlier SDK includes `generated/rexglue.cmake`. The SDK no longer writes or updates the file. Make these edits once:
+A project from an older SDK can include the file `generated/rexglue.cmake`, which the SDK no longer uses. The configure step then stops with an error that lists the changes for your project. Make them once:
 
-1. Delete two files:
-    - `generated/rexglue.cmake`
-    - `generated/<name of the XEX>/codegen.d`, which an earlier SDK wrote with absolute paths. The dependency file is now in the build folder.
-2. In `CMakeLists.txt`, replace the line `include(generated/rexglue.cmake)` with the lines below, for a project named `foobar` whose entrypoint is `default.xex`:
+1. Delete `generated/rexglue.cmake`, and `codegen.d` in the folder of the generated code.
+2. In `CMakeLists.txt`, replace `include(generated/rexglue.cmake)` with these lines:
 
     ```cmake
     if (REXSDK_DIR)
       add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
     else ()
-      find_package(rexglue 0.16.0 REQUIRED CONFIG)
+      find_package(rexglue 0.17.0 REQUIRED CONFIG)
     endif ()
     rexglue_project(foobar OUTPUT_DIR generated/default)
     ```
 
-The `REXSDK_DIR` branch builds the SDK from a source folder. Leave it out when the project only uses an installed SDK. `OUTPUT_DIR` is the output folder that [`rexglue_project`](#rexglue_project) documents. Nothing under the output folder needs a place in version control.
+    Use the name of your project, and the `out_directory_path` of the entrypoint in your manifest.
 
-A project that includes `generated/rexglue.cmake` stops at configure with an error that gives both edits, with the project's name and output folder filled in. A leftover `generated/rexglue.cmake` that `CMakeLists.txt` no longer includes does nothing.
+3. If the compiler reports an error at `kPPCImageConfig` or `PPCImageConfig` in `src/main.cpp`, pass the recompiled module to the `TitleApp` constructor instead:
 
-### Recompiled Module
-
-`TitleApp` takes the recompiled module of the project. A `src/main.cpp` that passes `kPPCImageConfig` to the `TitleApp` constructor, or `PPCImageConfig` with an earlier SDK, fails to compile at that line. Pass the module that the generated init header declares:
-
-```cpp
-FoobarApp() : TitleApp("foobar", GetRecompiledModule()) {}
-```
+    ```cpp
+    FoobarApp() : TitleApp("foobar", GetRecompiledModule()) {}
+    ```

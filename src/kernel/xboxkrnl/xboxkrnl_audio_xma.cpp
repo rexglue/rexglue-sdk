@@ -9,11 +9,10 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <array>
 #include <bit>
-#include <cstring>
 
 #include <rex/memory/mapped_ptr.h>
-#include <rex/kernel/object/kernel_thread.h>
 #include <rex/assert.h>
 #include <rex/logging/log_category.h>
 #include "kernel/categories.h"
@@ -43,7 +42,7 @@ kernel::XMADecoder* GetXMADecoder(TitleRuntime& runtime) {
 
 u32 XMACreateContext_entry(MappedU32 context_out_ptr) {
   REXKRNL_DEV("XMACreateContext called!");
-  auto* xma_decoder = GetXMADecoder(kernel::GetCurrent());
+  auto* xma_decoder = GetXMADecoder(kernel::GetCurrentRuntime());
   if (!xma_decoder) {
     return X_STATUS_NO_MEMORY;
   }
@@ -56,7 +55,7 @@ u32 XMACreateContext_entry(MappedU32 context_out_ptr) {
 }
 
 u32 XMAReleaseContext_entry(MappedVoid context_ptr) {
-  auto* xma_decoder = GetXMADecoder(kernel::GetCurrent());
+  auto* xma_decoder = GetXMADecoder(kernel::GetCurrentRuntime());
   if (!xma_decoder) {
     return 0;
   }
@@ -123,12 +122,20 @@ u32 XMAInitializeContext_entry(MappedVoid context_ptr, GuestPtrT<XMA_CONTEXT_INI
                  output_buffer_guest_ptr);
   }
 
-  // The clear runs first to keep the input read offset the title passes.
-  StoreXMAContextIndexedRegister(kernel::GetCurrent(), 0x1A80, context_ptr.GetGuestAddress());
+  u32 work_buffer_guest_ptr = context_init->work_buffer_ptr;
+  u32 work_buffer_physical_address = 0;
+  if (work_buffer_guest_ptr) {
+    work_buffer_physical_address =
+        kernel::GetCurrentState().GetAddressSpace()->GetPhysicalAddress(work_buffer_guest_ptr);
+    REX_ASSERT(work_buffer_physical_address != UINT32_MAX);
+    if (work_buffer_physical_address == UINT32_MAX) {
+      REXKRNL_FAIL(X_E_FALSE, "XMAInitializeContext: Invalid work buffer virtual address {:08X}",
+                   work_buffer_guest_ptr);
+    }
+  }
 
-  std::memset(context_ptr, 0, sizeof(XMA_CONTEXT_DATA));
-
-  XMA_CONTEXT_DATA context(context_ptr);
+  const std::array<u8, sizeof(XMA_CONTEXT_DATA)> zeroed{};
+  XMA_CONTEXT_DATA context(zeroed.data());
 
   context.input_buffer_0_ptr = input_buffer_0_physical_address;
   context.input_buffer_0_packet_count = context_init->input_buffer_0_packet_count;
@@ -137,6 +144,7 @@ u32 XMAInitializeContext_entry(MappedVoid context_ptr, GuestPtrT<XMA_CONTEXT_INI
   context.input_buffer_read_offset = context_init->input_buffer_read_offset;
   context.output_buffer_ptr = output_buffer_physical_address;
   context.output_buffer_block_count = context_init->output_buffer_block_count;
+  context.work_buffer_ptr = work_buffer_physical_address;
 
   context.subframe_decode_count = context_init->subframe_decode_count;
   context.is_stereo = context_init->channel_count >= 1;
@@ -144,15 +152,21 @@ u32 XMAInitializeContext_entry(MappedVoid context_ptr, GuestPtrT<XMA_CONTEXT_INI
 
   context.SetLoopData(context_init->loop_data);
 
-  context.Store(context_ptr);
+  // A running decode would write its fields over the new context.
+  auto* xma_decoder = GetXMADecoder(kernel::GetCurrentRuntime());
+  if (!xma_decoder || !xma_decoder->InitializeContext(context_ptr.GetGuestAddress(), context)) {
+    context.Store(context_ptr);
+  }
 
   return 0;
 }
 
 u32 XMASetLoopData_entry(MappedVoid context_ptr, GuestPtrT<XMA_LOOP_DATA> loop_data) {
-  XMA_CONTEXT_DATA context(context_ptr);
-  context.SetLoopData(*loop_data);
-  context.Store(context_ptr);
+  // The count goes last, after the loop points it enables.
+  for (size_t index : {size_t{3}, size_t{4}, size_t{1}, size_t{0}}) {
+    ChangeXMAContextDword(context_ptr, index,
+                          [&](XMA_CONTEXT_DATA& context) { context.SetLoopData(*loop_data); });
+  }
 
   return 0;
 }
@@ -163,9 +177,8 @@ u32 XMAGetInputBufferReadOffset_entry(MappedVoid context_ptr) {
 }
 
 u32 XMASetInputBufferReadOffset_entry(MappedVoid context_ptr, u32 value) {
-  XMA_CONTEXT_DATA context(context_ptr);
-  context.input_buffer_read_offset = value;
-  context.Store(context_ptr);
+  ChangeXMAContextDword(
+      context_ptr, 2, [&](XMA_CONTEXT_DATA& context) { context.input_buffer_read_offset = value; });
 
   return 0;
 }
@@ -179,12 +192,12 @@ u32 XMASetInputBuffer0_entry(MappedVoid context_ptr, MappedVoid buffer, u32 pack
                  buffer.GetGuestAddress());
   }
 
-  XMA_CONTEXT_DATA context(context_ptr);
-
-  context.input_buffer_0_ptr = buffer_physical_address;
-  context.input_buffer_0_packet_count = packet_count;
-
-  context.Store(context_ptr);
+  ChangeXMAContextDword(context_ptr, 5, [&](XMA_CONTEXT_DATA& context) {
+    context.input_buffer_0_ptr = buffer_physical_address;
+  });
+  ChangeXMAContextDword(context_ptr, 0, [&](XMA_CONTEXT_DATA& context) {
+    context.input_buffer_0_packet_count = packet_count;
+  });
 
   return 0;
 }
@@ -195,9 +208,8 @@ u32 XMAIsInputBuffer0Valid_entry(MappedVoid context_ptr) {
 }
 
 u32 XMASetInputBuffer0Valid_entry(MappedVoid context_ptr) {
-  XMA_CONTEXT_DATA context(context_ptr);
-  context.input_buffer_0_valid = 1;
-  context.Store(context_ptr);
+  ChangeXMAContextDword(context_ptr, 0,
+                        [&](XMA_CONTEXT_DATA& context) { context.input_buffer_0_valid = 1; });
 
   return 0;
 }
@@ -211,12 +223,12 @@ u32 XMASetInputBuffer1_entry(MappedVoid context_ptr, MappedVoid buffer, u32 pack
                  buffer.GetGuestAddress());
   }
 
-  XMA_CONTEXT_DATA context(context_ptr);
-
-  context.input_buffer_1_ptr = buffer_physical_address;
-  context.input_buffer_1_packet_count = packet_count;
-
-  context.Store(context_ptr);
+  ChangeXMAContextDword(context_ptr, 6, [&](XMA_CONTEXT_DATA& context) {
+    context.input_buffer_1_ptr = buffer_physical_address;
+  });
+  ChangeXMAContextDword(context_ptr, 1, [&](XMA_CONTEXT_DATA& context) {
+    context.input_buffer_1_packet_count = packet_count;
+  });
 
   return 0;
 }
@@ -227,9 +239,8 @@ u32 XMAIsInputBuffer1Valid_entry(MappedVoid context_ptr) {
 }
 
 u32 XMASetInputBuffer1Valid_entry(MappedVoid context_ptr) {
-  XMA_CONTEXT_DATA context(context_ptr);
-  context.input_buffer_1_valid = 1;
-  context.Store(context_ptr);
+  ChangeXMAContextDword(context_ptr, 0,
+                        [&](XMA_CONTEXT_DATA& context) { context.input_buffer_1_valid = 1; });
 
   return 0;
 }
@@ -240,9 +251,8 @@ u32 XMAIsOutputBufferValid_entry(MappedVoid context_ptr) {
 }
 
 u32 XMASetOutputBufferValid_entry(MappedVoid context_ptr) {
-  XMA_CONTEXT_DATA context(context_ptr);
-  context.output_buffer_valid = 1;
-  context.Store(context_ptr);
+  ChangeXMAContextDword(context_ptr, 1,
+                        [&](XMA_CONTEXT_DATA& context) { context.output_buffer_valid = 1; });
 
   return 0;
 }
@@ -253,9 +263,9 @@ u32 XMAGetOutputBufferReadOffset_entry(MappedVoid context_ptr) {
 }
 
 u32 XMASetOutputBufferReadOffset_entry(MappedVoid context_ptr, u32 value) {
-  XMA_CONTEXT_DATA context(context_ptr);
-  context.output_buffer_read_offset = value;
-  context.Store(context_ptr);
+  ChangeXMAContextDword(context_ptr, 9, [&](XMA_CONTEXT_DATA& context) {
+    context.output_buffer_read_offset = value;
+  });
 
   return 0;
 }
@@ -271,31 +281,29 @@ u32 XMAGetPacketMetadata_entry(MappedVoid context_ptr) {
 }
 
 u32 XMAEnableContext_entry(MappedVoid context_ptr) {
-  StoreXMAContextIndexedRegister(kernel::GetCurrent(), 0x1940, context_ptr.GetGuestAddress());
+  StoreXMAContextIndexedRegister(kernel::GetCurrentRuntime(), 0x1940,
+                                 context_ptr.GetGuestAddress());
   return 0;
 }
 
 u32 XMADisableContext_entry(MappedVoid context_ptr, u32 wait) {
   X_HRESULT result = X_E_SUCCESS;
-  StoreXMAContextIndexedRegister(kernel::GetCurrent(), 0x1A40, context_ptr.GetGuestAddress());
-  auto* xma_decoder = GetXMADecoder(kernel::GetCurrent());
-  if (xma_decoder && !xma_decoder->BlockOnContext(context_ptr.GetGuestAddress(), !wait)) {
+  if (wait) {
+    StoreXMAContextIndexedRegister(kernel::GetCurrentRuntime(), 0x1A40,
+                                   context_ptr.GetGuestAddress());
+  } else if (auto* xma_decoder = GetXMADecoder(kernel::GetCurrentRuntime());
+             xma_decoder &&
+             !xma_decoder->DisableContextWithoutWait(context_ptr.GetGuestAddress())) {
     result = X_E_FALSE;
   }
   return result;
 }
 
 u32 XMABlockWhileInUse_entry(MappedVoid context_ptr) {
-  do {
-    XMA_CONTEXT_DATA context(context_ptr);
-    if (!context.input_buffer_0_valid && !context.input_buffer_1_valid) {
-      break;
-    }
-    if (!context.work_buffer_ptr) {
-      break;
-    }
-    rex::kernel::KernelThread::SleepFor(std::chrono::milliseconds(1));
-  } while (true);
+  auto* xma_decoder = GetXMADecoder(kernel::GetCurrentRuntime());
+  if (xma_decoder) {
+    xma_decoder->BlockOnContext(context_ptr.GetGuestAddress(), false);
+  }
   return 0;
 }
 

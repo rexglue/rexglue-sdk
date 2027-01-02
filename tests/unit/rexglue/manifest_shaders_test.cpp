@@ -36,6 +36,11 @@ struct Project {
   rex::test::TempFolder folder;
   rex::codegen::ShadersConfig config;
   std::string dxc_version = "1.9";
+  std::string metal_version = "32023.921";
+  int dxc_queries = 0;
+  int metal_queries = 0;
+  bool has_metal = true;
+  bool has_xd3d_driver = false;
   std::string tool_version = "0.11.0-dev";
   rex::u32 cache_format = 2;
   rex::u32 translator_revision = 1;
@@ -60,8 +65,14 @@ struct Project {
 
   ShaderBuildHooks Hooks() {
     ShaderBuildHooks hooks;
+    hooks.has_metal = has_metal;
     hooks.get_dxc_version = [this](const fs::path&) -> rex::Result<std::string> {
+      ++dxc_queries;
       return dxc_version;
+    };
+    hooks.get_metal_version = [this](const ShaderBuildJob&) -> rex::Result<std::string> {
+      ++metal_queries;
+      return metal_version;
     };
     hooks.build = [this](const ShaderBuildJob& job,
                          ShaderBuildReport& report) -> rex::Result<void> {
@@ -76,6 +87,7 @@ struct Project {
       rex::test::WriteText(job.output / rexglue::cli::kShaderCacheFileName, "cache");
       rex::test::WriteText(job.output / rexglue::cli::kShaderCacheDXILFileName, "");
       rex::test::WriteText(job.output / rexglue::cli::kShaderCacheSPIRVFileName, "spirv");
+      rex::test::WriteText(job.output / rexglue::cli::kShaderCacheMetalFileName, "metal");
       rex::test::WriteText(job.output / rexglue::cli::kSharedConstantsHeaderFileName, "header");
       report.dxc_version = dxc_version;
       report.includes.insert(includes_to_report.begin(), includes_to_report.end());
@@ -86,7 +98,7 @@ struct Project {
 
   rex::Result<rexglue::cli::ManifestShadersResult> Run(bool force = false) {
     return rexglue::cli::BuildManifestShaders(config, folder.path, tool_version, cache_format,
-                                              translator_revision, Hooks(), force);
+                                              translator_revision, Hooks(), force, has_xd3d_driver);
   }
 };
 
@@ -204,6 +216,20 @@ REX_TEST_CASE("A new shader file, a new target or a new include folder builds ag
   CHECK(project.builds == 4);
 }
 
+REX_TEST_CASE("A change of the XD3D driver builds again and reaches the job",
+              "[rexglue][shadergen][manifest]") {
+  Project project;
+  REQUIRE(project.Run());
+  CHECK_FALSE(project.last_job.has_xd3d_driver);
+
+  project.has_xd3d_driver = true;
+  REQUIRE(project.Run());
+  CHECK(project.builds == 2);
+  CHECK(project.last_job.has_xd3d_driver);
+  REQUIRE(project.Run());
+  CHECK(project.builds == 2);
+}
+
 REX_TEST_CASE("A new tool version or DXC version builds again", "[rexglue][shadergen][manifest]") {
   Project project;
   REQUIRE(project.Run());
@@ -217,6 +243,126 @@ REX_TEST_CASE("A new tool version or DXC version builds again", "[rexglue][shade
   CHECK(project.builds == 3);
   REQUIRE(project.Run());
   CHECK(project.builds == 3);
+}
+
+REX_TEST_CASE("The Metal target builds once, skips an unchanged run and builds a changed layout",
+              "[rexglue][shadergen][manifest]") {
+  Project project;
+  project.config.targets = {"metal"};
+  auto first = project.Run();
+  REQUIRE(first);
+  CHECK(first->built);
+  CHECK(project.last_job.targets == std::vector<std::string>{"metal"});
+  auto second = project.Run();
+  REQUIRE(second);
+  CHECK_FALSE(second->built);
+  CHECK(project.builds == 1);
+  CHECK(second->inputs == first->inputs);
+
+  rex::test::WriteText(project.folder.path / "layout.toml",
+                       "[compile.metal]\nminimum_os = \"14.0\"\n");
+  auto third = project.Run();
+  REQUIRE(third);
+  CHECK(third->built);
+  CHECK(project.builds == 2);
+  REQUIRE(project.Run());
+  CHECK(project.builds == 2);
+
+  // A build for Metal alone does not ask for dxc.
+  CHECK(project.dxc_queries == 0);
+  CHECK(project.metal_queries == 4);
+}
+
+REX_TEST_CASE("The version of a compiler builds again only for the targets that run it",
+              "[rexglue][shadergen][manifest]") {
+  Project project;
+  project.config.targets = {"metal"};
+  REQUIRE(project.Run());
+  project.dxc_version = "1.10";
+  REQUIRE(project.Run());
+  CHECK(project.builds == 1);
+  project.metal_version = "32024.1";
+  REQUIRE(project.Run());
+  CHECK(project.builds == 2);
+
+  project.config.targets = {"dxil"};
+  REQUIRE(project.Run());
+  CHECK(project.builds == 3);
+  CHECK(project.metal_queries == 3);
+  project.metal_version = "32025.1";
+  REQUIRE(project.Run());
+  CHECK(project.builds == 3);
+  CHECK(project.metal_queries == 3);
+
+  project.config.targets = {"dxil", "metal"};
+  REQUIRE(project.Run());
+  CHECK(project.builds == 4);
+  project.dxc_version = "1.11";
+  REQUIRE(project.Run());
+  CHECK(project.builds == 5);
+  project.metal_version = "32026.1";
+  REQUIRE(project.Run());
+  CHECK(project.builds == 6);
+  REQUIRE(project.Run());
+  CHECK(project.builds == 6);
+}
+
+REX_TEST_CASE("A system without the Metal compiler builds the other targets of a manifest",
+              "[rexglue][shadergen][manifest]") {
+  Project project;
+  project.has_metal = false;
+  project.config.targets = {"dxil", "metal"};
+  auto first = project.Run();
+  REQUIRE(first);
+  CHECK(first->built);
+  CHECK(project.last_job.skip_metal);
+  CHECK(project.last_job.targets == std::vector<std::string>{"dxil", "metal"});
+  CHECK(project.metal_queries == 0);
+  project.metal_version = "32024.1";
+  auto second = project.Run();
+  REQUIRE(second);
+  CHECK_FALSE(second->built);
+
+  // The stamp is the one of the manifest without the target.
+  project.config.targets = {"dxil"};
+  auto third = project.Run();
+  REQUIRE(third);
+  CHECK_FALSE(third->built);
+  CHECK(project.builds == 1);
+
+  project.config.targets = {"metal"};
+  auto fourth = project.Run();
+  REQUIRE(fourth);
+  CHECK(fourth->built);
+  CHECK(project.last_job.skip_metal);
+  CHECK(project.dxc_queries == 3);
+  CHECK(project.metal_queries == 0);
+}
+
+REX_TEST_CASE("A failed query for the Metal compiler is the error of the step",
+              "[rexglue][shadergen][manifest]") {
+  Project project;
+  project.config.targets = {"metal"};
+  ShaderBuildHooks hooks = project.Hooks();
+  hooks.get_metal_version = [](const ShaderBuildJob&) -> rex::Result<std::string> {
+    return rex::Err<std::string>(rex::ErrorCategory::kNotFound, "no Metal compiler");
+  };
+  auto result = rexglue::cli::BuildManifestShaders(project.config, project.folder.path,
+                                                   project.tool_version, project.cache_format,
+                                                   project.translator_revision, hooks, false);
+  REQUIRE_FALSE(result);
+  CHECK(result.error().message == "no Metal compiler");
+  CHECK(project.builds == 0);
+}
+
+REX_TEST_CASE("A target the tool does not know is an error before the build",
+              "[rexglue][shadergen][manifest]") {
+  Project project;
+  project.config.targets = {"msl"};
+  auto result = project.Run();
+  REQUIRE_FALSE(result);
+  CHECK(result.error().message.find("dxil, spirv, metal") != std::string::npos);
+  CHECK(project.builds == 0);
 }
 
 REX_TEST_CASE("A new cache format builds again", "[rexglue][shadergen][manifest]") {
@@ -263,13 +409,18 @@ REX_TEST_CASE("A missing cache file builds again", "[rexglue][shadergen][manifes
 }
 
 REX_TEST_CASE("A missing object file builds again", "[rexglue][shadergen][manifest]") {
-  Project project;
-  REQUIRE(project.Run());
-  fs::remove(project.folder.path / "out" / rexglue::cli::kShaderCacheSPIRVFileName);
-  auto again = project.Run();
-  REQUIRE(again);
-  CHECK(again->built);
-  CHECK(project.builds == 2);
+  for (const char* name :
+       {rexglue::cli::kShaderCacheDXILFileName, rexglue::cli::kShaderCacheSPIRVFileName,
+        rexglue::cli::kShaderCacheMetalFileName}) {
+    CAPTURE(name);
+    Project project;
+    REQUIRE(project.Run());
+    fs::remove(project.folder.path / "out" / name);
+    auto again = project.Run();
+    REQUIRE(again);
+    CHECK(again->built);
+    CHECK(project.builds == 2);
+  }
 }
 
 REX_TEST_CASE("A missing shared constants header builds again", "[rexglue][shadergen][manifest]") {
@@ -360,6 +511,7 @@ REX_TEST_CASE("The CMake file names the cache source, the files beside it or not
   CHECK(with.find("set(_rexglue_shader_cache_files\n"
                   "    \"${CMAKE_CURRENT_LIST_DIR}/shaders/shader_cache_dxil.bin\"\n"
                   "    \"${CMAKE_CURRENT_LIST_DIR}/shaders/shader_cache_spirv.bin\"\n"
+                  "    \"${CMAKE_CURRENT_LIST_DIR}/shaders/shader_cache_metal.bin\"\n"
                   "    \"${CMAKE_CURRENT_LIST_DIR}/shaders/shared_constants.h\"\n)") !=
         std::string::npos);
   const std::string without = rexglue::cli::RenderShadersCMake(std::nullopt);

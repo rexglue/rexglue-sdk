@@ -21,6 +21,8 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
 
 #include <rex/assert.h>
 #include <rex/kernel/types/status.h>
@@ -38,6 +40,9 @@ namespace rex {
 namespace kernel {
 class TitleRuntime;
 }  // namespace kernel
+namespace platform {
+struct TimerQueueWaitItem;
+}  // namespace platform
 }  // namespace rex
 
 namespace rex::kernel {
@@ -70,7 +75,7 @@ class ICallingThread {
 };
 
 /** A guest thread or a host worker, owned by the thread registry. */
-class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyable {
+class REX_EXPORT_TYPE_INFO KernelThread : public ICallingThread, public rex::NonCopyable {
  public:
   /** Lowest guest address AllocateGuestStack places a stack at. */
   static constexpr u32 kStackAddressRangeBegin = 0x70000000;
@@ -97,54 +102,54 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
    * @param main_thread True for the entry point thread.
    * @param title_process The title process block address, 0 for the title process.
    */
-  KernelThread(TitleRuntime& runtime, u32 stack_size, u32 xapi_thread_startup, u32 start_address,
-               u32 start_context, u32 creation_flags, bool guest_thread, bool main_thread = false,
-               u32 title_process = 0);
+  REX_KERNEL_API KernelThread(TitleRuntime& runtime, u32 stack_size, u32 xapi_thread_startup,
+                              u32 start_address, u32 start_context, u32 creation_flags,
+                              bool guest_thread, bool main_thread = false, u32 title_process = 0);
 
   /**
    * Builds a host worker `KernelThread`.
    *
    * @param host_fn The function the worker runs. Its result is the exit code.
    */
-  KernelThread(TitleRuntime& runtime, u32 stack_size, u32 creation_flags,
-               rex::MoveOnlyFunction<int()> host_fn);
+  REX_KERNEL_API KernelThread(TitleRuntime& runtime, u32 stack_size, u32 creation_flags,
+                              rex::MoveOnlyFunction<int()> host_fn);
   /** Frees the host thread, the scratch block, the stack, the PCR and the kernel thread block. */
-  ~KernelThread();
+  REX_KERNEL_API ~KernelThread();
 
-  static bool IsInThread(const KernelThread* other);
+  REX_KERNEL_API static bool IsCallingThread(const KernelThread* other);
 
-  static bool IsInThread();
+  REX_KERNEL_API static bool IsCallingThread();
 
-  static KernelThread* GetCallingThread();
+  REX_KERNEL_API static KernelThread* GetCallingThread();
 
-  static u32 GetCurrentThreadHandle();
+  REX_KERNEL_API static u32 GetCurrentThreadHandle();
 
   /**
    * Throws rex::ThreadStop when the calling thread has a stop request or the title is terminating.
    */
-  static void CheckStop();
+  REX_KERNEL_API static void ThrowIfStopRequested();
 
   /**
-   * True when CheckStop would throw for the calling thread: it has a stop request, or it is a
-   * guest thread and the title is terminating. Takes no deferred suspend.
+   * True when ThrowIfStopRequested would throw for the calling thread: it has a stop request, or it
+   * is a guest thread and the title is terminating. Takes no deferred suspend.
    *
    * @return True when the calling thread must stop.
    */
-  static bool IsStopPending();
+  REX_KERNEL_API static bool IsStopPending();
 
   /** Sleeps the calling thread, waking early to stop when it has a stop request. */
-  static void SleepFor(std::chrono::microseconds duration);
+  REX_KERNEL_API static void SleepFor(std::chrono::microseconds duration);
 
   /**
    * Writes the CPU time of the calling thread to its KTHREAD, if it has a `KernelThread`. The
    * console updates the time from the clock interrupt, so the write happens at most once per
    * millisecond of wall time for a thread, and exit writes the exact time.
    */
-  static void WriteKernelTime();
+  REX_KERNEL_API static void WriteKernelTime();
 
   TitleRuntime& GetRuntime() const { return *runtime_; }
 
-  kernel::GuestAddressSpace* GetAddressSpace() const;
+  REX_KERNEL_API kernel::GuestAddressSpace* GetAddressSpace() const;
 
   /**
    * @return The handle, 0 before launch.
@@ -159,7 +164,10 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
     return GetAddressSpace()->TranslateVirtual<T*>(guest_object_ptr_);
   }
 
-  const std::string& GetName() const { return thread_name_; }
+  std::string GetName() const {
+    std::lock_guard lock(thread_lock_);
+    return thread_name_;
+  }
 
   /**
    * Returns the thread name without allocating or locking, for a crash report, cut to 63
@@ -171,9 +179,9 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
 
   const CreationParams* GetCreationParams() const { return &creation_params_; }
 
-  u32 GetTLSPtr() const { return tls_static_address_; }
+  u32 GetTLSAddress() const { return tls_static_address_; }
 
-  u32 GetPCRPtr() const { return pcr_address_; }
+  u32 GetPCRAddress() const { return pcr_address_; }
 
   bool IsGuestThread() const { return guest_thread_; }
 
@@ -183,56 +191,52 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
 
   u32 GetThreadID() const { return thread_id_; }
 
-  u32 GetLastError() override;
+  REX_KERNEL_API u32 GetLastError() override;
 
-  void SetLastError(u32 error_code) override;
+  REX_KERNEL_API void SetLastError(u32 error_code) override;
 
   /**
    * @param name The name. The handle is appended to it.
    */
-  void SetName(const std::string_view name);
+  REX_KERNEL_API void SetName(const std::string_view name);
 
   /**
    * Exits the calling thread by unwinding to its entry.
    */
-  [[noreturn]] void Exit(int exit_code);
+  [[noreturn]] REX_KERNEL_API void Exit(int exit_code);
 
   /** Asks the thread to stop at its next wait or kernel call and wakes it. */
-  void RequestStop(i32 exit_code = 0);
+  REX_KERNEL_API void RequestStop(i32 exit_code = 0);
 
   /**
    * Unwinds the thread to its entry when it runs recompiled code.
    *
    * @return True when the thread now unwinds to its entry.
    */
-  bool ForceStop();
+  REX_KERNEL_API bool ForceStop();
 
   rex::platform::Fiber* GetMainFiber() const { return main_fiber_; }
 
   void SetMainFiber(rex::platform::Fiber* fiber) { main_fiber_ = fiber; }
 
-  /** Disables APC delivery by 1 level. */
-  void EnterCriticalRegion();
+  /** Disables the delivery of normal kernel APCs by 1 level. */
+  REX_KERNEL_API void EnterCriticalRegion();
 
-  /** Enables APC delivery by 1 level. */
-  void LeaveCriticalRegion();
+  /** Enables the delivery of normal kernel APCs by 1 level. */
+  REX_KERNEL_API void LeaveCriticalRegion();
 
-  void DeliverAPCs();
+  REX_KERNEL_API void DeliverAPCs();
 
-  /**
-   * Reports whether a user APC is queued and APC delivery is enabled.
-   *
-   * @return True when the next alertable wait delivers an APC.
-   */
-  bool HasPendingAPCs();
+  /** True when a user APC is queued. */
+  REX_KERNEL_API bool HasPendingAPCs();
 
-  void EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, u32 arg2);
+  REX_KERNEL_API void EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, u32 arg2);
 
   i32 GetPriority() const { return priority_; }
 
-  i32 GetHostPriority();
+  REX_KERNEL_API i32 GetHostPriority();
 
-  void SetPriority(i32 increment);
+  REX_KERNEL_API void SetPriority(i32 increment);
 
   /**
    * Sets the affinity. Logical processors are 0 core 0 thread 0, 1 core 0 thread 1, 2 core 1
@@ -241,46 +245,47 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
    * @param affinity Processor mask. The highest set bit selects the processor.
    * @return False and no change when the mask is 0 or names a processor past the sixth.
    */
-  bool SetAffinity(u32 affinity);
+  REX_KERNEL_API bool SetAffinity(u32 affinity);
 
-  u8 GetActiveCPU() const;
+  REX_KERNEL_API u8 GetActiveCPU() const;
 
-  void SetActiveCPU(u8 cpu_index);
+  REX_KERNEL_API void SetActiveCPU(u8 cpu_index);
 
   /**
    * @param value_out Receives the value.
    * @return True when the slot is in range.
    */
-  bool GetTLSValue(u32 slot, u32* value_out) const;
+  REX_KERNEL_API bool GetTLSValue(u32 slot, u32* value_out) const;
 
   /**
    * @return True when the slot is in range.
    */
-  bool SetTLSValue(u32 slot, u32 value);
+  REX_KERNEL_API bool SetTLSValue(u32 slot, u32 value);
 
-  u32 GetSuspendCount();
+  REX_KERNEL_API u32 GetSuspendCount();
 
   /**
    * @param out_suspend_count Receives the previous count, may be null.
    * @return X_STATUS_SUCCESS, or X_STATUS_UNSUCCESSFUL.
    */
-  X_STATUS Resume(u32* out_suspend_count = nullptr);
+  REX_KERNEL_API X_STATUS Resume(u32* out_suspend_count = nullptr);
 
   /**
    * @param out_suspend_count Receives the previous count when the suspend succeeds, may be null.
    * @return X_STATUS_SUCCESS, X_STATUS_SUSPEND_COUNT_EXCEEDED when the count is already 127, or
    * X_STATUS_UNSUCCESSFUL.
    */
-  X_STATUS Suspend(u32* out_suspend_count = nullptr);
+  REX_KERNEL_API X_STATUS Suspend(u32* out_suspend_count = nullptr);
 
   /**
    * Sleeps the calling thread.
    *
+   * @param processor_mode 0 for kernel mode, where no user APC ends the sleep, and 1 for user mode.
    * @param alertable True when the sleep ends on a user APC.
    * @param interval The interval in 100 nanosecond ticks, negative for relative.
    * @return X_STATUS_SUCCESS, or X_STATUS_USER_APC.
    */
-  X_STATUS Delay(u32 processor_mode, u32 alertable, u64 interval) const;
+  REX_KERNEL_API X_STATUS Delay(u32 processor_mode, u32 alertable, u64 interval) const;
 
   rex::platform::Thread* GetThread() { return thread_.get(); }
 
@@ -289,11 +294,11 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
   PinCount pins; /**< Transient pins that keep the object alive while a caller uses it. */
 
  protected:
-  void FreeStack();
-  void InitializeGuestObject();
+  REX_KERNEL_API void FreeStack();
+  REX_KERNEL_API void InitializeGuestObject();
 
-  void RundownAPCs();
-  void CallThreadNotifyRoutines(bool create);
+  REX_KERNEL_API void RundownAPCs();
+  REX_KERNEL_API void CallThreadNotifyRoutines(bool create);
 
   CreationParams creation_params_ = {0, 0, 0, 0, 0, 0};
 
@@ -313,7 +318,8 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
   bool guest_thread_ = false;
   bool main_thread_ = false;
   std::atomic<bool> running_{false};
-  /** True once the thread began exiting, which makes CheckStop return without throwing. */
+  /** True once the thread began exiting, which makes ThrowIfStopRequested return without throwing.
+   */
   std::atomic<bool> exiting_{false};
   /** Exit code carried by the ThreadStop exception that ends the thread. */
   std::atomic<i32> stop_exit_code_{0};
@@ -336,16 +342,18 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
    * condition variable Resume signals to release a thread waiting in a deferred suspend.
    */
   std::unique_ptr<SuspendWait> suspend_wait_;
-  /** True when Suspend could not stop the thread, which suspends itself at its next CheckStop. */
+  /** True when Suspend could not stop the thread, which suspends itself at its next
+   * ThrowIfStopRequested. */
   std::atomic<bool> suspend_deferred_{false};
 
-  std::mutex thread_lock_; /**< Guards thread_name_, crash_name_ and the host thread name. */
+  mutable std::mutex thread_lock_; /**< Guards thread_name_, crash_name_ and the host name. */
 
   std::unique_ptr<rex::platform::Thread> thread_ = nullptr;
   rex::platform::Fiber* main_fiber_ = nullptr;
 
  private:
   friend class ThreadRegistry;
+  friend struct TimerObject;
 
   /**
    * Writes the guest object and creates the host thread without running it.
@@ -395,6 +403,12 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
   /** Writes the CPU time of the calling thread to the KTHREAD of this thread. */
   void StoreKernelTime();
 
+  /** Queues a user APC, linked to timer when it is not null for RemoveTimerAPCs. */
+  void EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, u32 arg2,
+                  std::shared_ptr<const void> timer);
+  /** Removes and frees the APCs of a timer that wait in the list of this thread. */
+  void RemoveTimerAPCs(const void* timer);
+
   TitleRuntime* runtime_;
   ThreadRegistry* registry_ = nullptr;
   /** Counts this thread while its host thread runs, set by Create. */
@@ -404,6 +418,10 @@ class REX_KERNEL_API KernelThread : public ICallingThread, public rex::NonCopyab
   /** Milliseconds on the steady clock when WriteKernelTime last wrote, 0 before the first. */
   u64 kernel_time_written_ms_ = 0;
   rex::MoveOnlyFunction<int()> host_fn_;
+  /** Expiries of the waitable timers this thread set, canceled when it ends. Only it reads them. */
+  std::vector<std::weak_ptr<rex::platform::TimerQueueWaitItem>> set_timers_;
+  /** The timer of each waiting completion routine APC, by APC address. Guarded by apc_lock. */
+  std::unordered_map<u32, std::shared_ptr<const void>> timer_apcs_;
   std::atomic<bool> released_{false};
   std::atomic<bool> abandoned_{false};
   bool exited_ = false;

@@ -29,7 +29,8 @@ namespace rex::kernel {
 
 namespace {
 
-[[maybe_unused]] const bool kTagNamed = (memory::SetTagName(kernel::kRuntime, "Runtime"), true);
+[[maybe_unused]] const bool kTagNamed =
+    (memory::SetTagName(kernel::kRuntimeMemoryTag, "Runtime"), true);
 
 }  // namespace
 
@@ -64,8 +65,8 @@ Result<void> TitleRuntime::SetVFSOverlays(std::vector<filesystem::MountSource> o
   return state_->SetVFSOverlays(std::move(overlays));
 }
 
-Result<void> TitleRuntime::SetImageSelector(ImageSelector selector) {
-  return state_->SetImageSelector(std::move(selector));
+Result<void> TitleRuntime::SetRecompiledImageSelector(RecompiledImageSelector selector) {
+  return state_->SetRecompiledImageSelector(std::move(selector));
 }
 
 Result<void> TitleRuntime::Load() {
@@ -120,10 +121,6 @@ rex::ScopeGuard TitleRuntime::OnTitleStopped(rex::MoveOnlyFunction<void()> callb
   return state_->OnTitleStopped(std::move(callback));
 }
 
-GuestMemory& TitleRuntime::GetGuestMemory() const {
-  return state_->GetGuestMemory();
-}
-
 kernel::IModuleRegistry& TitleRuntime::GetModuleRegistry() {
   return state_->GetModuleRegistry();
 }
@@ -144,11 +141,11 @@ kernel::IThreadRegistry& TitleRuntime::GetThreadRegistry() {
   return state_->GetThreadRegistry();
 }
 
-kernel::ITitleWorkspace& TitleRuntime::GetGuestWorkspace() {
+kernel::ITitleWorkspace& TitleRuntime::GetTitleWorkspace() {
   return state_->GetWorkspace();
 }
 
-kernel::ISystemHeap& TitleRuntime::GetGuestHeap() {
+kernel::ISystemHeap& TitleRuntime::GetSystemHeap() {
   return *state_->GetAddressSpace();
 }
 
@@ -203,10 +200,6 @@ RuntimeSettings& TitleRuntime::GetRuntimeSettings() {
 
 KernelSettings& TitleRuntime::GetKernelSettings() const {
   return StateOf(*this).GetKernelSettings();
-}
-
-TitleRuntime* GetProcessRuntime() {
-  return kernel::TitleState::GetActive();
 }
 
 }  // namespace rex::kernel

@@ -16,11 +16,11 @@
 #include <thread>
 #include <vector>
 
+#include <rex/settings_registry.h>
 #include <rex/chrono.h>
 #include <rex/utility.h>
 #include <rex/xenos/packet.h>
 
-#include "fake_driver_context.h"
 #include "fake_title_context.h"
 #include "gpu/xenos/null/null_xenos_graphics_driver.h"
 #include "test_memory.h"
@@ -73,12 +73,11 @@ REX_TEST_CASE_METHOD(Fixture, "WAIT_IB_PFD_COMPLETE is skipped without dropping 
                      "[gpu]") {
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
-  rex::test::FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
-  const rex::u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 block = memory.Alloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
   REQUIRE(block != 0);
   const rex::u32 ring = memory.GetPhysicalAddress(block);
   const rex::u32 done = ring + 0x2000;
@@ -100,12 +99,11 @@ REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_CFL is skipped without writing memory
 
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
-  rex::test::FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
-  const rex::u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 block = memory.Alloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
   REQUIRE(block != 0);
   const rex::u32 ring = memory.GetPhysicalAddress(block);
   const rex::u32 area = ring + 0x2000;
@@ -127,12 +125,11 @@ REX_TEST_CASE_METHOD(Fixture, "A stop during WAIT_REG_MEM runs no later packet",
 
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
-  rex::test::FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
-  const rex::u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 block = memory.Alloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
   REQUIRE(block != 0);
   const rex::u32 ring = memory.GetPhysicalAddress(block);
   const rex::u32 indirect = ring + 0x1000;
@@ -204,23 +201,22 @@ REX_TEST_CASE_METHOD(Fixture, "EVENT_WRITE_SHD stores the GPU clock for the coun
     rex::Clock::SetGuestTimeScalar(speed);
     auto& memory = rex::test::GetTestMemory();
     rex::test::FakeTitleContext title(memory);
-    rex::test::FakeDriverContext context;
     rex::gpu::null::NullXenosGraphicsDriver driver;
-    REQUIRE(driver.Initialize(context));
+    REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
     REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
-    const rex::u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
+    const rex::u32 block = memory.Alloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
     REQUIRE(block != 0);
     const rex::u32 ring = memory.GetPhysicalAddress(block);
     const rex::u32 area = ring + 0x2000;
     const rex::u32 done = ring + 0x3000;
 
-    const rex::u64 before = rex::Clock::QueryGuestTickCount();
+    const rex::u64 before = rex::Clock::GetGuestTickCount();
     REQUIRE(RunRing(driver, memory, ring,
                     {rex::xenos::BuildPacketType3(rex::xenos::PM4_EVENT_WRITE_SHD, 3), kInitiator,
                      area, 0x12345678},
                     done));
-    const rex::u64 after = rex::Clock::QueryGuestTickCount();
+    const rex::u64 after = rex::Clock::GetGuestTickCount();
     // 10 GPU clocks a tick, with 32 bits stored.
     const rex::u32 elapsed = GetNative(memory, area) - static_cast<rex::u32>(before * 10);
     CHECK(elapsed <= (after - before) * 10);

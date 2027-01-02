@@ -1,43 +1,43 @@
 #include "apu/sdl3/sdl3_audio_driver.h"
 
 #include <algorithm>
-#include <array>
 #include <format>
+#include <string_view>
 
 #include <SDL3/SDL.h>
 
 #include <rex/apu/audio_driver.h>
 #include <rex/logging/log_category.h>
 #include <rex/platform/perf.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
 
 namespace rex::apu::sdl3 {
 
 namespace {
 
-std::unique_ptr<IDriver> CreateDriver() {
-  return std::make_unique<SDL3AudioDriver>();
-}
-
 void SDLCALL OnPull(void* userdata, SDL_AudioStream* stream, int additional_amount, int) {
   static_cast<SDL3AudioDriver*>(userdata)->Pull(stream, additional_amount);
 }
 
-constexpr std::array<DriverRegistration, 1> kDrivers = {
-    DriverRegistration{DriverType::kAudio, "sdl3", {}, &CreateDriver}};
-
 }  // namespace
 
-std::string_view SDL3AudioDriver::GetName() const {
-  return "sdl3";
+Result<void> SDL3AudioDriver::Connect(IInterfaceFactory& factory) {
+  ui_thread_ = factory.Get<IUIThread>();
+  rex::memory::SetTagName(rex::apu::kAPUMemoryTag, "APU");
+  for (const char* name : {"audio_frame_latency_us", "buffer_queue_depth"}) {
+    if (auto counter = rex::platform::RegisterCounter(name); !counter) {
+      REXAPU_WARN("{}", counter.error().message);
+    }
+  }
+  return Ok();
 }
 
-Result<void> SDL3AudioDriver::Initialize(IDriverContext& context) {
-  context_ = &context;
+void SDL3AudioDriver::Disconnect() {
+  ui_thread_ = nullptr;
+}
+
+Result<void> SDL3AudioDriver::Init() {
   Result<void> result = Ok();
-  const Result<void> ran = context.RunOnUIThread([&result] {
+  const bool ran = ui_thread_->RunSynchronous([&result] {
     SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
       result = Err(ErrorCategory::kPlatform,
@@ -45,25 +45,34 @@ Result<void> SDL3AudioDriver::Initialize(IDriverContext& context) {
     }
   });
   if (!ran) {
-    return ran;
+    return Err(ErrorCategory::kRuntime, "the UI system stopped");
   }
+  started_ = result.has_value();
   return result;
 }
 
 void SDL3AudioDriver::Shutdown() {
   CloseDevice();
-  if (context_) {
-    if (const auto quit = context_->RunOnUIThread([] { SDL_QuitSubSystem(SDL_INIT_AUDIO); });
-        !quit) {
-      REXAPU_WARN("SDL audio was not stopped, {}", quit.error().message);
+  if (started_) {
+    if (!ui_thread_->RunSynchronous([] { SDL_QuitSubSystem(SDL_INIT_AUDIO); })) {
+      REXAPU_WARN("SDL audio was not stopped, the UI system stopped");
     }
-    context_ = nullptr;
+    started_ = false;
   }
 }
 
-Result<u32> SDL3AudioDriver::OpenDevice(u32 channels, AudioFill fill) {
+Result<u32> SDL3AudioDriver::OpenDevice(u32 channels, AudioFillCallback fill) {
   CloseDevice();
   fill_ = std::move(fill);
+  if (channels > 2) {
+    const char* current = SDL_GetCurrentAudioDriver();
+    SDL_AudioSpec playback = {};
+    if (current && std::string_view(current) == "coreaudio" &&
+        SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &playback, nullptr) &&
+        playback.channels <= 2) {
+      channels = 2;
+    }
+  }
   SDL_AudioSpec spec = {};
   spec.freq = static_cast<int>(kAudioSampleRate);
   spec.format = SDL_AUDIO_F32;
@@ -131,20 +140,6 @@ void SDL3AudioDriver::Pull(SDL_AudioStream* stream, int additional_amount) {
   SDL_PutAudioStreamData(stream, scratch_.data(), static_cast<int>(count * sizeof(f32)));
 }
 
-Result<void> SDL3AudioProvider::Connect(IInterfaceFactory&) {
-  rex::memory::SetTagName(rex::apu::kAPU, "APU");
-  for (const char* name : {"audio_frame_latency_us", "buffer_queue_depth"}) {
-    if (auto counter = rex::platform::RegisterCounter(name); !counter) {
-      REXAPU_WARN("{}", counter.error().message);
-    }
-  }
-  return Ok();
-}
-
-std::span<const DriverRegistration> SDL3AudioProvider::GetDrivers() const {
-  return kDrivers;
-}
-
 }  // namespace rex::apu::sdl3
 
-REX_DECLARE_MODULE(rex::apu::sdl3::SDL3AudioProvider)
+REX_DECLARE_MODULE(rex::apu::sdl3::SDL3AudioDriver)

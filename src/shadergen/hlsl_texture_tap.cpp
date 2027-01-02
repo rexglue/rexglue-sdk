@@ -55,6 +55,10 @@ struct DecodeFunction {
   bool is_block = false;
 };
 
+/** Keeps a function of a Metal library out of line and small. */
+constexpr std::string_view kMetalOutline =
+    "#ifdef __METAL_VERSION__\n[[clang::noinline, clang::minsize]]\n#endif\n";
+
 constexpr std::array<DecodeFunction, 18> kDecodeFunctions = {{
     {fetch::TextureDecodeClass::kFixed, "Fixed"},
     {fetch::TextureDecodeClass::kFixedQuotient, "FixedQuotient"},
@@ -108,7 +112,7 @@ u32 GetRowSources(const fetch::TextureFormatRow& row) {
 }
 
 std::string RenderFormatRows() {
-  std::string out = std::format("\nstatic const uint rexTextureFormatRows[{}][{}] =\n{{\n",
+  std::string out = std::format("\nREX_TABLE uint rexTextureFormatRows[{}][{}] =\n{{\n",
                                 fetch::kTextureFormatRows.size(), static_cast<u32>(kRowValueCount));
   std::string_view separator;
   for (const fetch::TextureFormatRow& row : fetch::kTextureFormatRows) {
@@ -334,13 +338,14 @@ std::string RenderLevelChannels(const DecodeFunction& function) {
   const std::array<Value, 4> channels =
       LevelBlender(e).GetChannels(function.decode_class, taps, kOffsets, field);
   return std::format(
-      "\nuint4 {}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint4 positionOffset, "
+      "\n{}uint4 {}(uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint4 positionOffset, "
       "uint width)\n"
       "{{\n"
       "{}"
       "\treturn {};\n"
       "}}\n",
-      GetClassFunctionName("rexGetLevelChannels", function), lines, GetVector4("uint4", channels));
+      kMetalOutline, GetClassFunctionName("rexGetLevelChannels", function), lines,
+      GetVector4("uint4", channels));
 }
 
 /**
@@ -373,17 +378,17 @@ std::string RenderLevelComponent(const DecodeFunction& function) {
       function.decode_class, taps, channels, kOffsets, field, Value("gammaCurve"),
       Value("component"), source, lanes, Value("numberMode"));
   return std::format(
-      "\nuint4 {}(out bool isSigned, out uint2 laneBits, {}bool4 isBorder, uint word, uint offset, "
-      "uint width, uint grid, uint gammaCurve, uint component, uint source, uint sign, bool "
-      "isSingle, uint scaleSign, uint gammaLanes, uint signedBits, uint borderColor, uint "
-      "fullBorder, uint packedBorder, uint numberMode)\n"
+      "\n{}uint4 {}(REX_OUT(bool) isSigned, REX_OUT(uint2) laneBits, {}bool4 isBorder, uint word, "
+      "uint offset, uint width, uint grid, uint gammaCurve, uint component, uint source, uint "
+      "sign, bool isSingle, uint scaleSign, uint gammaLanes, uint signedBits, uint borderColor, "
+      "uint fullBorder, uint packedBorder, uint numberMode)\n"
       "{{\n"
       "{}"
       "\tisSigned = {};\n"
       "\tlaneBits = uint2({}, {});\n"
       "\treturn {};\n"
       "}}\n",
-      GetClassFunctionName("rexGetLevelComponent", function),
+      kMetalOutline, GetClassFunctionName("rexGetLevelComponent", function),
       function.is_block
           ? "uint4 channel, "
           : "uint4 texel0, uint4 texel1, uint4 texel2, uint4 texel3, uint4 positionOffset, ",
@@ -406,14 +411,14 @@ std::string RenderLevelSum() {
       kSums, bytes, bits, {Value("levelWeight"), Value("tapWeightBits"), Value("isLevelBlended")},
       {Value("layerWeight"), Value("isLayerBlended")});
   return std::format(
-      "\nuint4 rexAddLevel(uint4 sum, uint4 operand, uint4 weight, bool isSigned, uint2 laneBits, "
-      "uint levelWeight, uint tapWeightBits, bool isLevelBlended, uint layerWeight, bool "
-      "isLayerBlended)\n"
+      "\n{}uint4 rexAddLevel(uint4 sum, uint4 operand, uint4 weight, bool isSigned, uint2 "
+      "laneBits, uint levelWeight, uint tapWeightBits, bool isLevelBlended, uint layerWeight, "
+      "bool isLayerBlended)\n"
       "{{\n"
       "{}"
       "\treturn {};\n"
       "}}\n",
-      lines, GetVector4("uint4", sums));
+      kMetalOutline, lines, GetVector4("uint4", sums));
 }
 
 /** The function that converts the byte blends of the decode classes of one rule. */
@@ -431,14 +436,14 @@ std::string RenderLevelResult(const LevelRule& level_rule) {
                                                    field, Value("gammaCurve"), source, lanes,
                                                    Value("isBlended"), Value("numberMode"));
   return std::format(
-      "\nuint rexConvertLevel{}(uint4 sum, bool isBlended, uint decodeClass, uint "
+      "\n{}uint rexConvertLevel{}(uint4 sum, bool isBlended, uint decodeClass, uint "
       "word, uint offset, uint width, uint grid, uint gammaCurve, uint sign, uint scaleSign, uint "
       "gammaLanes, uint numberMode)\n"
       "{{\n"
       "{}"
       "\treturn {};\n"
       "}}\n",
-      level_rule.name, lines, result);
+      kMetalOutline, level_rule.name, lines, result);
 }
 
 /** The function of the line of the anisotropic taps along one axis. */
@@ -449,8 +454,8 @@ std::string RenderTapLine() {
   const Taps::NormalizedCoordinate coordinate = {Value("normalized.x"), Value("normalized.y")};
   const auto line = Taps(e).Line(coordinate, Value("gradient"), Value("ratio"), Value("tapCount"));
   return std::format(
-      "\nvoid rexGetTapLine(uint2 normalized, uint gradient, uint ratio, uint tapCount, out uint2 "
-      "first, out uint2 halfStep)\n"
+      "\nvoid rexGetTapLine(uint2 normalized, uint gradient, uint ratio, uint tapCount, "
+      "REX_OUT(uint2) first, REX_OUT(uint2) halfStep)\n"
       "{{\n"
       "{}"
       "\tfirst = uint2({}, {});\n"
@@ -497,9 +502,9 @@ std::string RenderLevelTaps() {
   const auto any_point = indices.Index(tap, Value("size"), Value("clampMode"), false);
   const auto point = indices.InBorder(any_point, Value("size"), Value("borderSize"));
   return std::format(
-      "\nvoid rexGetLevelTaps(uint anyCoordinate, bool isBelowAxis, uint size, uint clampMode, "
-      "uint borderSize, bool isLinear, bool isFace, out uint2 texel, out bool2 isBorder, out uint2 "
-      "weight)\n"
+      "\n{}void rexGetLevelTaps(uint anyCoordinate, bool isBelowAxis, uint size, uint clampMode, "
+      "uint borderSize, bool isLinear, bool isFace, REX_OUT(uint2) texel, REX_OUT(bool2) isBorder, "
+      "REX_OUT(uint2) weight)\n"
       "{{\n"
       "\tuint coordinate = anyCoordinate;\n"
       "\tbool isNegative = isBelowAxis;\n"
@@ -524,9 +529,9 @@ std::string RenderLevelTaps() {
       "\tweight = uint2(64u, 0u);\n"
       "\t}}\n"
       "}}\n",
-      face_lines, face_coordinate, linear_lines, taps.texels[0], taps.texels[1], taps.is_border[0],
-      taps.is_border[1], taps.weights[0], taps.weights[1], lines, point.index, point.index,
-      point.is_border, point.is_border);
+      kMetalOutline, face_lines, face_coordinate, linear_lines, taps.texels[0], taps.texels[1],
+      taps.is_border[0], taps.is_border[1], taps.weights[0], taps.weights[1], lines, point.index,
+      point.index, point.is_border, point.is_border);
 }
 
 /** The function of the layers that a fetch of a stacked or a 3D texture reads. */
@@ -571,10 +576,9 @@ std::string RenderLayerTaps() {
   const TapIndex::TapTexel point = indices.InBorder(any_point, Value("size"), Value("borderSize"));
   return std::format(
       "\n// The two layers count as one when both taps read the same layer or the border.\n"
-      "void rexGetLayerTaps(uint coordinate, bool isNegative, uint size, uint clampMode, uint "
-      "borderSize, bool isLinear, bool isVolume, out uint2 layer, out bool2 isBorder, out uint2 "
-      "weight, out bool "
-      "isBlended)\n"
+      "{11}void rexGetLayerTaps(uint coordinate, bool isNegative, uint size, uint clampMode, uint "
+      "borderSize, bool isLinear, bool isVolume, REX_OUT(uint2) layer, REX_OUT(bool2) isBorder, "
+      "REX_OUT(uint2) weight, REX_OUT(bool) isBlended)\n"
       "{{\n"
       "\tisBlended = false;\n"
       "\tweight = uint2(64u, 0u);\n"
@@ -606,7 +610,7 @@ std::string RenderLayerTaps() {
       "\t}}\n"
       "}}\n",
       volume_lines, stack_lines, index_lines, first.index, second.index, first.is_border,
-      second.is_border, is_blended, lines, point.index, point.is_border);
+      second.is_border, is_blended, lines, point.index, point.is_border, kMetalOutline);
 }
 
 /** A table of views and the form of its texel address. */
@@ -640,7 +644,8 @@ std::string RenderViewReads() {
         "\tcase {}u:\n"
         "\t\ttexel = {}[textureIndex].Load({});\n"
         "\t\tbreak;\n",
-        view, table.heap, table.has_layers ? "int4(unit, mip)" : "int3(unit.xy, mip)");
+        view, table.heap,
+        table.has_layers ? "int4(int3(unit), int(mip))" : "int3(int2(unit.xy), int(mip))");
   }
   return std::format(
       "\n// view selects the table. 0 is a 1D or a 2D texture, 1 a stacked texture, 2 a 3D texture "
@@ -679,7 +684,7 @@ constexpr fetch::AxisTaps<Value> kRowTaps = {
 
 /** A loop over the four components, to its opening brace. */
 constexpr std::string_view kComponentLoop =
-    "\t[loop] for (uint component = 0u; component < 4u; ++component)\n"
+    "\tREX_LOOP for (uint component = 0u; component < 4u; ++component)\n"
     "\t{\n";
 
 /** The variables of a component of kComponentLoop. */
@@ -740,8 +745,6 @@ std::string RenderComponentArrays(Emitter& e, std::string& lines,
 std::string RenderFetch() {
   static constexpr std::array<std::string_view, 3> kNames = {"column", "row", "layer"};
   static constexpr std::array<std::string_view, 3> kAxes = {"X", "Y", "Z"};
-  // A fetch of a cube map limits the coordinate to the face under every clamp mode.
-  constexpr u32 kFaceClampMode = 4;
   std::string lines;
   Emitter e(lines);
   fetch::TextureLODCodeEmitter<Emitter> lod(e);
@@ -802,11 +805,6 @@ std::string RenderFetch() {
   const Value is_volume = is_view(xenos::DataDimension::k3D);
   const Value is_stack = is_view(xenos::DataDimension::k2DOrStacked);
   const Value has_layers = e.Logical(alu::BoolOp::kOr, is_volume, is_stack);
-  const Value face_clamp_mode = e.Constant(kFaceClampMode);
-  std::array<Value, 3> coordinate_modes = fields.clamp_modes;
-  for (size_t axis = 0; axis < 2; ++axis) {
-    coordinate_modes[axis] = e.Select(is_cube, face_clamp_mode, fields.clamp_modes[axis]);
-  }
   const auto is_class = [&e, &decode_class](fetch::TextureDecodeClass expected) {
     const Value class_value = e.Constant(static_cast<u32>(expected));
     return e.Compare(alu::IntCompare::kEqual, decode_class, class_value);
@@ -841,6 +839,7 @@ std::string RenderFetch() {
 
   fetch::TexelCoordinateCodeEmitter<Emitter> coordinates(e);
   std::string face_lines;
+  std::array<Value, 2> is_counted_face = {zero, zero};
   for (size_t axis = 0; axis < 3; ++axis) {
     setup += std::format(
         "\tuint2 {0}First;\n"
@@ -851,8 +850,17 @@ std::string RenderFetch() {
       setup += std::format("\tuint2 {0}HalfStep = uint2(0u, 0u);\n", kNames[axis]);
       const std::string whole = std::format("{}First.x", kNames[axis]);
       const std::string fraction = std::format("{}First.y", kNames[axis]);
+      const Value counts_texels = coordinates.CountsTexels(fields.clamp_modes[axis]);
+      const Value is_texels = e.Logical(alu::BoolOp::kAnd, is_unnormalized, counts_texels);
+      is_counted_face[axis] = e.Logical(alu::BoolOp::kAnd, is_cube, is_texels);
+      setup += lines;
+      lines.clear();
       const auto from_start = coordinates.FromFaceStart({Value(whole), Value(fraction)});
-      face_lines += std::format("{}\t{} = {};\n", lines, whole, from_start.whole);
+      const auto limited = coordinates.LimitCenterToFace(from_start);
+      const Value face_whole = e.Select(is_texels, from_start.whole, limited.whole);
+      const Value face_fraction = e.Select(is_texels, from_start.fraction, limited.fraction);
+      face_lines += std::format("{}\t{} = {};\n\t{} = {};\n", lines, whole, face_whole, fraction,
+                                face_fraction);
       lines.clear();
     }
   }
@@ -904,10 +912,10 @@ std::string RenderFetch() {
         "\tuint2 {1};\n"
         "\tbool2 is{0}Border;\n"
         "\tuint2 {1}Weight;\n"
-        "\trexGetLevelTaps({1}Coordinate, is{0}Negative, {3}, {5}, {7}, level.isLinear, {6}, {1}, "
+        "\trexGetLevelTaps({1}Coordinate, is{0}Negative, {3}, {4}, {6}, level.isLinear, {5}, {1}, "
         "is{0}Border, {1}Weight);\n",
-        axis ? "Row" : "Column", kNames[axis], kAxes[axis], size, coordinate_modes[axis],
-        fields.clamp_modes[axis], is_cube, border_sizes[axis]);
+        axis ? "Row" : "Column", kNames[axis], kAxes[axis], size, fields.clamp_modes[axis],
+        is_counted_face[axis], border_sizes[axis]);
   }
   const Value depth_border = e.Select(is_volume, fields.border_size, zero);
   const Value level_depth = lod.LevelSize(fields.sizes[2], weighted_level.mip);
@@ -926,7 +934,7 @@ std::string RenderFetch() {
       "{4}, "
       "layer, isLayerBorder, layerWeight, isLayerBlended);\n"
       "\t}}\n",
-      has_layers, lines, depth, coordinate_modes[2], is_volume, depth_border);
+      has_layers, lines, depth, fields.clamp_modes[2], is_volume, depth_border);
   lines.clear();
   const Value layer_count = e.Select(Value("isLayerBlended"), two, one);
   const auto texels = fetch::EmitBilinearTexels(e, kColumnTaps, kRowTaps, row_value(kRowUnitShiftX),
@@ -1058,11 +1066,8 @@ std::string RenderFetch() {
         lanes.gamma, fields.number_mode);
   }
 
-  const Value is_border = fetch::EmitPointBorder(e, level.is_linear, has_blend, Value("isBorder"));
   const std::array<Value, 4> decoded = {"value[0]", "value[1]", "value[2]", "value[3]"};
-  const std::array<Value, 4> result =
-      decoder.Result(decoded, is_border, fields.border_color, fields.force_alpha,
-                     fields.exponent_bias, fields.swizzle);
+  const std::array<Value, 4> result = decoder.Finish(decoded, fields.exponent_bias, fields.swizzle);
   const std::string result_lines = lines;
   lines.clear();
   constexpr std::string_view kParameters =
@@ -1078,28 +1083,26 @@ std::string RenderFetch() {
       "{0}"
       "{1}"
       "\tuint4 sums[4] = {2};\n"
-      "\tbool isBorder = false;\n"
       "\tbool isLayerBlended = false;\n"
-      "\t[loop] for (uint tap = 0u; tap < level.tapCount; ++tap)\n"
+      "\tREX_LOOP for (uint tap = 0u; tap < level.tapCount; ++tap)\n"
       "\t{{\n"
       "{3}"
       "\tuint2 columnTap = rexGetTapCoordinate(columnFirst, columnHalfStep, tap, level.tapCount);\n"
       "\tuint2 rowTap = rexGetTapCoordinate(rowFirst, rowHalfStep, tap, level.tapCount);\n"
-      "\t[loop] for (uint i = 0u; i < {4}; ++i)\n"
+      "\tREX_LOOP for (uint i = 0u; i < {4}; ++i)\n"
       "\t{{\n"
       "{5}"
-      "\t[loop] for (uint j = 0u; j < {6}; ++j)\n"
+      "\tREX_LOOP for (uint j = 0u; j < {6}; ++j)\n"
       "\t{{\n"
       "{7}"
-      "\tisBorder = {8};\n"
-      "\tswitch ({9})\n"
+      "\tswitch ({8})\n"
       "\t{{\n"
-      "{10}"
+      "{9}"
       "\t}}\n"
       "\t}}\n"
       "\t}}\n",
       setup, line_lines, kZeroVectors, tap_lines, blend.level_count, level_lines, layer_count,
-      layer_lines, is_tap_border[0], decode_class, level_cases);
+      layer_lines, decode_class, level_cases);
   out += std::format(
       "\t}}\n"
       "{}"
@@ -1116,8 +1119,8 @@ std::string RenderFetch() {
       "\n// DXC compiles this function once for all its calls. Its parameters are scalars because "
       "a\n"
       "// call in DXIL takes no vector and no struct.\n"
-      "[noinline]\n"
-      "void rexFetchBits({}, out uint x, out uint y, out uint z, out uint w)\n"
+      "REX_NOINLINE\n"
+      "void rexFetchBits({}, REX_OUT(uint) x, REX_OUT(uint) y, REX_OUT(uint) z, REX_OUT(uint) w)\n"
       "{{\n"
       "\tuint4 result = rexGetFetchBits(view, textureIndex, word0, word1, word2, word3, word4, "
       "word5, texCoordX, texCoordY, texCoordZ, unnormalized, offsetX, offsetY, offsetZ, "

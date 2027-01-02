@@ -46,18 +46,18 @@ class ProviderStream final : public NodeStream {
   std::unique_ptr<IFileReader> reader_;
 };
 
-LayerEntry MakeEntry(const FileStat& stat) {
+LayerEntry MakeEntry(const FileInfo& info) {
   LayerEntry entry;
-  entry.info.name = stat.name;
-  entry.info.create_time = stat.create_time;
-  entry.info.access_time = stat.access_time;
-  entry.info.write_time = stat.write_time;
-  if (HasFlags(stat.attributes, FileAttributes::kDirectory)) {
+  entry.info.name = info.name;
+  entry.info.create_time = info.create_time;
+  entry.info.access_time = info.access_time;
+  entry.info.write_time = info.write_time;
+  if (HasFlags(info.attributes, FileAttributes::kDirectory)) {
     entry.info.attributes = FileAttributes::kDirectory;
   } else {
     entry.info.attributes = FileAttributes::kNormal | FileAttributes::kReadOnly;
-    entry.info.size = stat.size;
-    entry.info.allocation_size = RoundUpNonZero(stat.size, u64{kBytesPerSector});
+    entry.info.size = info.size;
+    entry.info.allocation_size = RoundUpNonZero(info.size, u64{kBytesPerSector});
   }
   return entry;
 }
@@ -66,7 +66,7 @@ LayerEntry MakeEntry(const FileStat& stat) {
 
 rex::Error ToFileSystemError(const rex::Error& error) {
   const auto code = static_cast<FileSystemError>(error.code);
-  if (code >= FileSystemError::kNotFound && code <= FileSystemError::kDiskFull &&
+  if (code >= FileSystemError::kNotFound && code <= FileSystemError::kDirectoryNotEmpty &&
       error.category == BuildError(code, std::string()).category) {
     return error;
   }
@@ -78,16 +78,16 @@ rex::Error ToFileSystemError(const rex::Error& error) {
 ProviderLayer::ProviderLayer(std::shared_ptr<IFileSystemProvider> provider)
     : provider_(std::move(provider)) {}
 
-VolumeStat ProviderLayer::GetVolume() const {
+VolumeInfo ProviderLayer::GetVolume() const {
   return {"STFS", 0, 255, 0, 0, 1, kBytesPerSector};
 }
 
-Result<LayerEntry> ProviderLayer::Stat(std::string_view path) {
-  auto stat = provider_->Stat(path);
-  if (!stat) {
-    return Err<LayerEntry>(ToFileSystemError(stat.error()));
+Result<LayerEntry> ProviderLayer::GetEntry(std::string_view path) {
+  auto info = provider_->GetFileInfo(path);
+  if (!info) {
+    return Err<LayerEntry>(ToFileSystemError(info.error()));
   }
-  LayerEntry entry = MakeEntry(*stat);
+  LayerEntry entry = MakeEntry(*info);
   if (entry.info.name.empty() && !path.empty()) {
     entry.info.name = std::string(string::utf8_find_name_from_guest_path(path));
   }
@@ -101,8 +101,8 @@ Result<std::vector<LayerEntry>> ProviderLayer::List(std::string_view path) {
   }
   std::vector<LayerEntry> result;
   result.reserve(listed->size());
-  for (const FileStat& stat : *listed) {
-    result.push_back(MakeEntry(stat));
+  for (const FileInfo& info : *listed) {
+    result.push_back(MakeEntry(info));
   }
   return result;
 }
@@ -112,7 +112,7 @@ Result<std::unique_ptr<NodeStream>> ProviderLayer::Open(std::string_view path, A
   if (path.empty()) {
     return std::unique_ptr<NodeStream>(std::make_unique<ProviderStream>(nullptr));
   }
-  REX_TRY(LayerEntry entry, Stat(path));
+  REX_TRY(LayerEntry entry, GetEntry(path));
   if (HasFlags(entry.info.attributes, FileAttributes::kDirectory)) {
     return std::unique_ptr<NodeStream>(std::make_unique<ProviderStream>(nullptr));
   }

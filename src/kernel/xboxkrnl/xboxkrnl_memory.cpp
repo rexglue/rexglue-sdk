@@ -9,8 +9,12 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
+#include <mutex>
+#include <utility>
+#include <vector>
 
 #include <rex/assert.h>
 #include <rex/kernel/types/status.h>
@@ -44,6 +48,10 @@ constexpr u32 kUserProtectionBits = kXPageGuard | 0x1000 | 0x2000;
 constexpr u32 kBaseProtectionBits =
     kXPageNoAccess | kXPageReadOnly | kXPageReadWrite | kXPageExecuteRead | kXPageExecuteReadWrite;
 constexpr u32 kAllocationOperations = kXMemCommit | kXMemReserve | kXMemReset;
+constexpr u32 kMaxAllocationSize = 0x7FFFFFFF;
+constexpr X_STATUS kStatusConflictingAddresses = 0xC0000018;
+constexpr X_STATUS kStatusUnableToFreeVM = 0xC000001A;
+constexpr X_STATUS kStatusFreeVMNotAtBase = 0xC000009F;
 
 bool IsValidMemoryRegionType(u32 region_type) {
   return region_type <= kMaxMemoryRegionType;
@@ -112,7 +120,9 @@ u32 FromXdkProtectFlags(u32 protect) {
 /**
  * Reserves, commits or resets virtual memory. Region types 0 to 2 all use the guest heap.
  *
- * @param base_addr_ptr The base address, or 0 to choose one. Receives the allocated base.
+ * @param base_addr_ptr The base address, or 0 to choose one. Any other base below 64 KB is invalid.
+ * A reserve rounds the base down to 64 KB. Receives the allocated base. A reset of a given base
+ * writes neither pointer, and a reset without a base reserves memory.
  * @param region_size_ptr The size in bytes. Receives the rounded size.
  * @param alloc_type The X_MEM_ allocation flags.
  * @param protect_bits The X_PAGE_ protection flags.
@@ -136,7 +146,8 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
   REX_ASSERT(base_addr_ptr != nullptr);
   REX_ASSERT(region_size_ptr != nullptr);
 
-  if (!base_addr_ptr || !region_size_ptr || !*region_size_ptr) {
+  if (!base_addr_ptr || !region_size_ptr || !*region_size_ptr ||
+      *region_size_ptr > kMaxAllocationSize) {
     return X_STATUS_INVALID_PARAMETER;
   }
   if (!IsValidAllocationType(alloc_type)) {
@@ -146,11 +157,21 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
     return X_STATUS_INVALID_PAGE_PROTECTION;
   }
 
+  const u32 requested_base = *base_addr_ptr;
+  if ((alloc_type & kXMemReset) && requested_base == 0) {
+    alloc_type = kXMemReserve;
+  }
+  const u32 rounded_base =
+      (alloc_type & kXMemReserve) ? requested_base & ~(kernel::kPageSize64KiB - 1) : requested_base;
   u32 page_size;
-  if (*base_addr_ptr != 0) {
+  if (requested_base != 0) {
     // The specified page size is ignored when a base address is given.
-    auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(*base_addr_ptr);
-    if (!heap || heap->GetHeapType() != kernel::HeapType::kGuestVirtual) {
+    auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(requested_base);
+    if (requested_base < kernel::kPageSize64KiB || !heap ||
+        heap->GetHeapType() != kernel::HeapType::kGuestVirtual) {
+      return X_STATUS_INVALID_PARAMETER;
+    }
+    if (*region_size_ptr > heap->GetHeapBase() + heap->GetHeapSize() - requested_base) {
       return X_STATUS_INVALID_PARAMETER;
     }
     page_size = heap->GetPageSize();
@@ -161,18 +182,26 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
     }
   }
 
-  u32 adjusted_base = *base_addr_ptr - (*base_addr_ptr % page_size);
-  // Titles can pass negative sizes.
-  u32 adjusted_size = static_cast<i32>(*region_size_ptr) < 0
-                          ? -static_cast<i32>(region_size_ptr.GetValue())
-                          : region_size_ptr.GetValue();
+  u32 adjusted_base = rounded_base - (rounded_base % page_size);
+  if (!(alloc_type & (kXMemReserve | kXMemReset))) {
+    adjusted_base = static_cast<u32>(rex::RoundUp(u64{requested_base}, u64{page_size}));
+  }
   // The size is in pages, while a region placed without a base starts on a 64 KB boundary whatever
   // its page size.
-  adjusted_size = rex::RoundUpNonZero(adjusted_size, page_size);
+  const u64 requested_end = u64{requested_base} + region_size_ptr->Get();
+  const u32 adjusted_size =
+      static_cast<u32>(rex::RoundUp(requested_end, u64{page_size}) - adjusted_base);
 
   if (alloc_type & kXMemReset) {
-    *base_addr_ptr = adjusted_base;
-    *region_size_ptr = adjusted_size;
+    const u64 first_page = rex::RoundUp(u64{requested_base}, u64{page_size});
+    const u64 end = rex::RoundUp(requested_end, u64{page_size});
+    auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(requested_base);
+    kernel::HeapRegionInfo region = {};
+    if (!heap->QueryRegionInfo(static_cast<u32>(first_page), &region) || !region.state ||
+        end <= region.allocation_base ||
+        end > u64{region.allocation_base} + region.allocation_size) {
+      return kStatusConflictingAddresses;
+    }
     return X_STATUS_SUCCESS;
   }
 
@@ -186,8 +215,11 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
   u32 protect = FromXdkProtectFlags(protect_bits);
   u32 address = 0;
   kernel::BaseHeap* heap;
-  kernel::HeapAllocation prev_alloc_info = {};
-  bool was_committed = false;
+  std::vector<std::pair<u32, u32>> uncommitted;
+  std::unique_lock<rex::platform::RankedMutex> commit_lock;
+  if (alloc_type & kXMemCommit) {
+    commit_lock = std::unique_lock(kernel::GetCurrentState().virtual_commit_mutex);
+  }
 
   if (adjusted_base != 0) {
     heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(adjusted_base);
@@ -195,17 +227,52 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
     if (heap->GetPageSize() != page_size) {
       return X_STATUS_ACCESS_DENIED;
     }
-    was_committed = heap->QueryRegionInfo(adjusted_base, &prev_alloc_info) &&
-                    (prev_alloc_info.state & kernel::kMemoryAllocationCommit) != 0;
-
-    if (heap->AllocFixed(adjusted_base, adjusted_size, page_size, allocation_type, protect)) {
-      address = adjusted_base;
+    kernel::HeapRegionInfo region = {};
+    if (!adjusted_size) {
+      if (!heap->QueryRegionInfo(adjusted_base, &region) || !region.state ||
+          region.allocation_base > requested_base) {
+        return kStatusConflictingAddresses;
+      }
+      *base_addr_ptr = adjusted_base;
+      *region_size_ptr = 0;
+      return X_STATUS_SUCCESS;
     }
+    const u64 end = u64{adjusted_base} + adjusted_size;
+    bool in_use = false;
+    bool leaves_reservation = false;
+    for (u64 at = adjusted_base; at < end && heap->QueryRegionInfo(static_cast<u32>(at), &region);
+         at += region.region_size) {
+      in_use |= region.state != 0;
+      leaves_reservation |= region.state == 0 || region.allocation_base > adjusted_base;
+      if (!(region.state & kernel::kMemoryAllocationCommit)) {
+        uncommitted.emplace_back(static_cast<u32>(at),
+                                 static_cast<u32>(std::min<u64>(end - at, region.region_size)));
+      }
+    }
+    if ((alloc_type & kXMemReserve) ? in_use : leaves_reservation) {
+      return kStatusConflictingAddresses;
+    }
+
+    if ((alloc_type & kXMemReserve) &&
+        !heap->AllocFixed(adjusted_base, adjusted_size, page_size, kernel::kMemoryAllocationReserve,
+                          protect)) {
+      return X_STATUS_NO_MEMORY;
+    }
+    if ((alloc_type & kXMemCommit) &&
+        !heap->AllocFixed(adjusted_base, adjusted_size, page_size,
+                          allocation_type & ~u32{kernel::kMemoryAllocationReserve}, protect)) {
+      if (alloc_type & kXMemReserve) {
+        heap->Release(adjusted_base);
+      }
+      return X_STATUS_NO_MEMORY;
+    }
+    address = adjusted_base;
   } else {
     bool top_down = !!(alloc_type & kXMemTopDown);
     heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeapByType(false, page_size);
     heap->Alloc(adjusted_size, kernel::kPageSize64KiB, allocation_type, protect, top_down,
                 &address);
+    uncommitted.emplace_back(address, adjusted_size);
   }
   if (!address) {
     return X_STATUS_NO_MEMORY;
@@ -217,8 +284,8 @@ u32 NtAllocateVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size
         heap->Protect(address, adjusted_size,
                       kernel::kMemoryProtectRead | kernel::kMemoryProtectWrite);
       }
-      if (!was_committed) {
-        kernel::GetCurrentState().GetAddressSpace()->Zero(address, adjusted_size);
+      for (const auto& [run_address, run_size] : uncommitted) {
+        kernel::GetCurrentState().GetAddressSpace()->Zero(run_address, run_size);
       }
       if (!(protect & kernel::kMemoryProtectWrite)) {
         heap->Protect(address, adjusted_size, protect);
@@ -252,12 +319,19 @@ u32 NtProtectVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size_
   if (!heap || heap->GetHeapType() != kernel::HeapType::kGuestVirtual) {
     return X_STATUS_INVALID_PARAMETER;
   }
-  u32 adjusted_base = *base_addr_ptr - (*base_addr_ptr % heap->GetPageSize());
-  u32 adjusted_size = rex::RoundUpNonZero(*region_size_ptr, heap->GetPageSize());
+  const u32 page_size = heap->GetPageSize();
+  const u32 base = *base_addr_ptr;
+  const u32 size = static_cast<i32>(*region_size_ptr) < 0
+                       ? -static_cast<i32>(region_size_ptr.GetValue())
+                       : region_size_ptr.GetValue();
+  u32 adjusted_base = base - (base % page_size);
+  u32 adjusted_size =
+      static_cast<u32>(rex::RoundUpNonZero(u64{base} + size, u64{page_size}) - adjusted_base);
   u32 protect = FromXdkProtectFlags(protect_bits);
 
   u32 tmp_old_protect = 0;
 
+  const std::lock_guard commit_lock(kernel::GetCurrentState().virtual_commit_mutex);
   if (!heap->Protect(adjusted_base, adjusted_size, protect, &tmp_old_protect)) {
     return X_STATUS_ACCESS_DENIED;
   }
@@ -285,36 +359,39 @@ u32 NtFreeVirtualMemory_entry(MappedU32 base_addr_ptr, MappedU32 region_size_ptr
       base_addr_value, region_size_value, static_cast<u32>(free_type),
       static_cast<u32>(region_type));
 
-  if (!base_addr_value) {
-    return X_STATUS_MEMORY_NOT_ALLOCATED;
-  }
-
   auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(base_addr_value);
-  if (!heap) {
-    return X_STATUS_MEMORY_NOT_ALLOCATED;
-  }
-  if (heap->GetHeapType() != kernel::HeapType::kGuestVirtual) {
+  if (base_addr_value < kernel::kPageSize64KiB || !heap ||
+      heap->GetHeapType() != kernel::HeapType::kGuestVirtual) {
     return X_STATUS_INVALID_PARAMETER;
   }
-  bool result = false;
-  if (free_type == kXMemDecommit) {
-    const u32 page_size = heap->GetPageSize();
-    if (region_size_value == 0) {
-      return X_STATUS_SUCCESS;
+  if (region_size_value > heap->GetHeapBase() + heap->GetHeapSize() - base_addr_value) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  bool result = true;
+  const std::lock_guard commit_lock(kernel::GetCurrentState().virtual_commit_mutex);
+  const u64 page_size = heap->GetPageSize();
+  const u32 first_page = static_cast<u32>(rex::RoundUp(u64{base_addr_value}, page_size));
+  kernel::HeapRegionInfo region = {};
+  if (!heap->QueryRegionInfo(first_page, &region) || !region.state) {
+    return X_STATUS_MEMORY_NOT_ALLOCATED;
+  }
+  if (free_type == kXMemRelease && region_size_value == 0) {
+    if (base_addr_value - region.allocation_base >= kernel::kPageSize4KiB) {
+      return kStatusFreeVMNotAtBase;
     }
-    const u64 end = rex::RoundUpNonZero(u64{base_addr_value} + region_size_value, page_size);
-    base_addr_value -= base_addr_value % page_size;
-    region_size_value = static_cast<u32>(end - base_addr_value);
-    result = heap->Decommit(base_addr_value, region_size_value);
+    base_addr_value = region.allocation_base;
+    result = heap->Release(base_addr_value, &region_size_value);
   } else {
+    const u64 end = rex::RoundUp(u64{base_addr_value} + region_size_value, page_size);
+    if (end > u64{region.allocation_base} + region.allocation_size) {
+      return kStatusUnableToFreeVM;
+    }
+    base_addr_value = first_page;
+    region_size_value = static_cast<u32>(end - first_page);
     if (region_size_value != 0) {
-      u32 freed_base = 0;
-      u32 freed_size = 0;
-      result = heap->ReleaseRange(base_addr_value, region_size_value, &freed_base, &freed_size);
-      base_addr_value = freed_base;
-      region_size_value = freed_size;
-    } else {
-      result = heap->Release(base_addr_value, &region_size_value);
+      result = free_type == kXMemDecommit
+                   ? heap->Decommit(base_addr_value, region_size_value)
+                   : heap->ReleaseRange(base_addr_value, region_size_value, nullptr, nullptr);
     }
   }
   if (!result) {
@@ -352,7 +429,7 @@ u32 NtQueryVirtualMemory_entry(u32 base_address,
   }
 
   auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(base_address);
-  kernel::HeapAllocation alloc_info;
+  kernel::HeapRegionInfo alloc_info;
   if (heap == nullptr || !heap->QueryRegionInfo(base_address, &alloc_info)) {
     return X_STATUS_INVALID_PARAMETER;
   }
@@ -476,6 +553,10 @@ void MmSetAddressProtect_entry(MappedVoid base_address, u32 region_size, u32 pro
     return;
   }
 
+  std::unique_lock<rex::platform::RankedMutex> commit_lock;
+  if (heap->GetHeapType() == kernel::HeapType::kGuestVirtual) {
+    commit_lock = std::unique_lock(kernel::GetCurrentState().virtual_commit_mutex);
+  }
   heap->Protect(base_address.GetGuestAddress(), region_size, protect);
 }
 
@@ -651,7 +732,7 @@ void KeUnlockL2_entry() {}
 
 u32 MmCreateKernelStack_entry(u32 stack_size, u32 r4) {
   REX_ASSERT(r4 == 0);
-  auto& runtime = kernel::GetCurrent();
+  auto& runtime = kernel::GetCurrentRuntime();
   const auto* process = StateOf(runtime).GetAddressSpace()->TranslateVirtual<const X_KPROCESS*>(
       StateOf(runtime).GetTitleProcess());
   const u32 size =
@@ -667,7 +748,7 @@ u32 MmDeleteKernelStack_entry(MappedVoid stack_base, MappedVoid stack_end) {
       stack_end.GetGuestAddress() >= base) {
     return X_STATUS_INVALID_PARAMETER;
   }
-  kernel::HeapAllocation info{};
+  kernel::HeapRegionInfo info{};
   if (!memory->LookupHeap(base - 1)->QueryRegionInfo(base - 1, &info) || !info.state ||
       info.allocation_base + info.allocation_size != base ||
       stack_end.GetGuestAddress() < info.allocation_base + kGuestStackPageSize) {
@@ -689,26 +770,30 @@ u32 MmIsAddressValid_entry(u32 address) {
   return heap->QueryRangeAccess(address, address) != rex::memory::PageAccess::kNoAccess;
 }
 
+constexpr u32 kEncryptedRangeFirst = 0x8C000000;
+constexpr u32 kEncryptedRangeLast = 0x8FFFFFFF;
+
 u32 NtAllocateEncryptedMemory_entry([[maybe_unused]] u32 unk, u32 region_size,
                                     MappedU32 base_addr_ptr) {
   if (!region_size) {
     return X_STATUS_INVALID_PARAMETER;
   }
 
-  const u32 region_size_adjusted = rex::RoundUpNonZero(region_size, kernel::kPageSize64KiB);
-  if (region_size_adjusted > 16 * 1024 * 1024) {
+  const u64 rounded_size = rex::RoundUpNonZero(u64{region_size}, u64{kernel::kPageSize64KiB});
+  if (rounded_size > u64{16} * 1024 * 1024) {
     return X_STATUS_INVALID_PARAMETER;
   }
+  const u32 region_size_adjusted = static_cast<u32>(rounded_size);
 
   u32 out_address = 0;
-  auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(0x8C000000);
+  auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(kEncryptedRangeFirst);
   if (!heap) {
     return X_STATUS_UNSUCCESSFUL;
   }
-  if (!heap->AllocRange(0x8C000000, 0x8FFFFFFF, region_size_adjusted, kernel::kPageSize64KiB,
-                        kernel::kMemoryAllocationCommit | kernel::kMemoryAllocationTitle,
-                        kernel::kMemoryProtectRead | kernel::kMemoryProtectWrite, false,
-                        &out_address)) {
+  if (!heap->AllocRange(
+          kEncryptedRangeFirst, kEncryptedRangeLast, region_size_adjusted, kernel::kPageSize64KiB,
+          kernel::kMemoryAllocationCommit | kernel::kMemoryAllocationTitle,
+          kernel::kMemoryProtectRead | kernel::kMemoryProtectWrite, false, &out_address)) {
     return X_STATUS_UNSUCCESSFUL;
   }
 
@@ -720,20 +805,23 @@ u32 NtAllocateEncryptedMemory_entry([[maybe_unused]] u32 unk, u32 region_size,
   return X_STATUS_SUCCESS;
 }
 
-u32 NtFreeEncryptedMemory_entry([[maybe_unused]] u32 region_type, MappedU32 base_address_ptr) {
-  REX_KERNEL_REQUIRE_NONNULL(base_address_ptr);
-
-  auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(0x80000000);
-  REX_KERNEL_REQUIRE_NONNULL(heap);
-  const u32 encrypt_address = heap->GetHeapBase() + heap->GetPageSize() * (*base_address_ptr);
-
-  auto encrypt_heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(encrypt_address);
-  if (!encrypt_heap || encrypt_heap->GetHeapType() != kernel::HeapType::kGuestXEX) {
+u32 NtFreeEncryptedMemory_entry([[maybe_unused]] u32 region_type, u32 address) {
+  if (address < kEncryptedRangeFirst || address > kEncryptedRangeLast) {
     return X_STATUS_INVALID_PARAMETER;
   }
 
-  kernel::GetCurrentState().GetAddressSpace()->SystemHeapFree(encrypt_address);
-  return X_STATUS_SUCCESS;
+  auto heap = kernel::GetCurrentState().GetAddressSpace()->LookupHeap(address);
+  REX_KERNEL_REQUIRE_NONNULL(heap);
+  kernel::HeapRegionInfo region = {};
+  if (!heap->QueryRegionInfo(rex::RoundUp(address, kernel::kPageSize64KiB), &region) ||
+      !region.state) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  if (address - region.allocation_base >= kernel::kPageSize4KiB) {
+    return kStatusFreeVMNotAtBase;
+  }
+  return heap->Release(region.allocation_base, nullptr) ? X_STATUS_SUCCESS
+                                                        : X_STATUS_INVALID_PARAMETER;
 }
 
 }  // namespace rex::kernel::xboxkrnl

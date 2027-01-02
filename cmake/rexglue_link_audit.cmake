@@ -16,6 +16,7 @@ set(REXGLUE_ABOVE_CORE_TARGETS
     rexgpu-xenos-null
     rexgpu-xenos-vulkan
     rexgpu-xenos-d3d12
+    rexgpu-xd3d
     rexcodegen
     rexshadergen
     rexapu-sdl3
@@ -149,6 +150,7 @@ function (rexglue_audit_ui_links)
   set(driver_libs
       rexgpu-xenos-vulkan
       rexgpu-xenos-d3d12
+      rexgpu-xd3d
       d3d12
       dxgi
       dxguid

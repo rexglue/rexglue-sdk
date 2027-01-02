@@ -446,6 +446,7 @@ REX_TEST_CASE("A waiter that leaves for a callback passes an auto reset signal h
     REQUIRE(first->Suspend());
     first->QueueUserCallback([] {});
     event->Set();
+    CHECK(event->IsSignaled() == !second_waiter);
     REQUIRE(first->Resume());
     REQUIRE(rex::platform::Wait(first.get(), false, 5s) == WaitResult::kSuccess);
     CHECK(first_result == static_cast<int>(WaitResult::kUserCallback));
@@ -459,7 +460,7 @@ REX_TEST_CASE("A waiter that leaves for a callback passes an auto reset signal h
   }
 }
 
-REX_TEST_CASE("A wait any handed 2 auto reset signals takes the first and passes the other",
+REX_TEST_CASE("A wait any is handed the signal of only one of 2 auto reset events",
               "[base][posix_wait]") {
   auto first = Event::CreateAutoResetEvent(false);
   auto second = Event::CreateAutoResetEvent(false);
@@ -475,6 +476,7 @@ REX_TEST_CASE("A wait any handed 2 auto reset signals takes the first and passes
   REQUIRE(waiter->Suspend());
   first->Set();
   second->Set();
+  CHECK(second->IsSignaled());
   REQUIRE(waiter->Resume());
   REQUIRE(rex::platform::Wait(waiter.get(), false, 5s) == WaitResult::kSuccess);
   CHECK(result.first == WaitResult::kSuccess);

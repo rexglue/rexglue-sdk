@@ -79,11 +79,11 @@ static void ApplyThreadName(HANDLE thread, const std::string_view name) {
     auto func =
         reinterpret_cast<SetThreadDescriptionFn>(GetProcAddress(kernel, "SetThreadDescription"));
     if (func) {
-      int size_needed =
+      int size_required =
           MultiByteToWideChar(CP_UTF8, 0, name.data(), static_cast<int>(name.size()), nullptr, 0);
-      std::wstring u16name(size_needed, 0);
+      std::wstring u16name(size_required, 0);
       MultiByteToWideChar(CP_UTF8, 0, name.data(), static_cast<int>(name.size()), u16name.data(),
-                          size_needed);
+                          size_required);
       func(thread, u16name.c_str());
     }
   }
@@ -98,12 +98,12 @@ void SetCurrentThreadPriority(i32 priority) {
   SetThreadPriority(GetCurrentThread(), priority);
 }
 
-void MaybeYield() {
+void YieldWithBarrier() {
   SwitchToThread();
   MemoryBarrier();
 }
 
-void SyncMemory() {
+void FullMemoryBarrier() {
   MemoryBarrier();
 }
 
@@ -165,7 +165,7 @@ u64 detail::SleepTimerFallbackCount() {
 
 void SleepFor(std::chrono::microseconds duration) {
   if (duration <= std::chrono::microseconds::zero()) {
-    MaybeYield();
+    YieldWithBarrier();
     return;
   }
   constexpr std::chrono::microseconds kSpinTail{250};
@@ -213,6 +213,8 @@ SleepResult AlertableSleep(std::chrono::microseconds duration) {
       case TimerWait::kElapsed:
         break;
     }
+  } else if (SleepEx(0, TRUE) == WAIT_IO_COMPLETION) {
+    return SleepResult::kAlerted;
   }
   while (std::chrono::steady_clock::now() < target) {
     YieldProcessor();
@@ -352,6 +354,14 @@ std::pair<WaitResult, size_t> WaitMultiple(WaitHandle* wait_handles[], size_t wa
 /** An ntdll event call that writes the state the event had before it. */
 using NtEventCallFn = LONG(NTAPI*)(HANDLE event, PLONG previous_state);
 
+struct EventBasicInformation {
+  LONG type;
+  LONG state;
+};
+
+using NtQueryEventFn = LONG(NTAPI*)(HANDLE event, int information_class, PVOID information,
+                                    ULONG length, PULONG return_length);
+
 /**
  * The ntdll calls behind SetEvent, ResetEvent and PulseEvent. Unlike those, they report the
  * previous state, read atomically in the same system call.
@@ -360,6 +370,7 @@ struct NtEventCalls {
   NtEventCallFn set;
   NtEventCallFn reset;
   NtEventCallFn pulse;
+  NtQueryEventFn query;
 };
 
 static const NtEventCalls& GetNtEventCalls() {
@@ -370,8 +381,9 @@ static const NtEventCalls& GetNtEventCalls() {
         .set = reinterpret_cast<NtEventCallFn>(GetProcAddress(ntdll, "NtSetEvent")),
         .reset = reinterpret_cast<NtEventCallFn>(GetProcAddress(ntdll, "NtResetEvent")),
         .pulse = reinterpret_cast<NtEventCallFn>(GetProcAddress(ntdll, "NtPulseEvent")),
+        .query = reinterpret_cast<NtQueryEventFn>(GetProcAddress(ntdll, "NtQueryEvent")),
     };
-    REX_ASSERT(resolved.set && resolved.reset && resolved.pulse);
+    REX_ASSERT(resolved.set && resolved.reset && resolved.pulse && resolved.query);
     return resolved;
   }();
   return kCalls;
@@ -384,6 +396,11 @@ class Win32Event : public Win32Handle<Event> {
   bool Set() override { return Call(GetNtEventCalls().set); }
   bool Reset() override { return Call(GetNtEventCalls().reset); }
   bool Pulse() override { return Call(GetNtEventCalls().pulse); }
+  bool IsSignaled() override {
+    EventBasicInformation information{};
+    GetNtEventCalls().query(handle_, 0, &information, sizeof(information), nullptr);
+    return information.state != 0;
+  }
 
  private:
   bool Call(NtEventCallFn call) const {
@@ -452,7 +469,6 @@ std::unique_ptr<Mutant> Mutant::Create(bool initial_owner) {
 }
 
 class Win32Timer : public Win32Handle<Timer> {
-  using WClock = Timer::WindowsClock;
   using GClock = Timer::SteadyClock;
 
  public:
@@ -460,16 +476,17 @@ class Win32Timer : public Win32Handle<Timer> {
   ~Win32Timer() = default;
 
   bool SetOnceAfter(rex::HundredNanoseconds rel_time, std::function<void()> opt_callback) override {
-    return SetOnceAt(WClock::now() + rel_time, std::move(opt_callback));
+    return SetOnceAt(HostSystemClock::now() + rel_time, std::move(opt_callback));
   }
   bool SetOnceAt(GClock::time_point due_time, std::function<void()> opt_callback) override {
-    return SetOnceAt(std::chrono::clock_cast<WClock>(due_time), std::move(opt_callback));
+    return SetOnceAt(std::chrono::clock_cast<HostSystemClock>(due_time), std::move(opt_callback));
   }
-  bool SetOnceAt(WClock::time_point due_time, std::function<void()> opt_callback) override {
+  bool SetOnceAt(HostSystemClock::time_point due_time,
+                 std::function<void()> opt_callback) override {
     std::lock_guard<std::mutex> lock(mutex_);
     callback_ = std::move(opt_callback);
     LARGE_INTEGER due_time_li;
-    due_time_li.QuadPart = static_cast<LONGLONG>(WClock::ToFileTime(due_time));
+    due_time_li.QuadPart = static_cast<LONGLONG>(HostSystemClock::ToFileTime(due_time));
     auto completion_routine =
         callback_ ? reinterpret_cast<PTIMERAPCROUTINE>(CompletionRoutine) : nullptr;
     return SetWaitableTimer(handle_, &due_time_li, 0, completion_routine, this, FALSE) ? true
@@ -478,19 +495,19 @@ class Win32Timer : public Win32Handle<Timer> {
 
   bool SetRepeatingAfter(rex::HundredNanoseconds rel_time, std::chrono::milliseconds period,
                          std::function<void()> opt_callback = nullptr) override {
-    return SetRepeatingAt(WClock::now() + rel_time, period, std::move(opt_callback));
+    return SetRepeatingAt(HostSystemClock::now() + rel_time, period, std::move(opt_callback));
   }
   bool SetRepeatingAt(GClock::time_point due_time, std::chrono::milliseconds period,
                       std::function<void()> opt_callback = nullptr) override {
-    return SetRepeatingAt(std::chrono::clock_cast<WClock>(due_time), period,
+    return SetRepeatingAt(std::chrono::clock_cast<HostSystemClock>(due_time), period,
                           std::move(opt_callback));
   }
-  bool SetRepeatingAt(WClock::time_point due_time, std::chrono::milliseconds period,
+  bool SetRepeatingAt(HostSystemClock::time_point due_time, std::chrono::milliseconds period,
                       std::function<void()> opt_callback) override {
     std::lock_guard<std::mutex> lock(mutex_);
     callback_ = std::move(opt_callback);
     LARGE_INTEGER due_time_li;
-    due_time_li.QuadPart = static_cast<LONGLONG>(WClock::ToFileTime(due_time));
+    due_time_li.QuadPart = static_cast<LONGLONG>(HostSystemClock::ToFileTime(due_time));
     auto completion_routine =
         callback_ ? reinterpret_cast<PTIMERAPCROUTINE>(CompletionRoutine) : nullptr;
     return SetWaitableTimer(handle_, &due_time_li, static_cast<i32>(period.count()),

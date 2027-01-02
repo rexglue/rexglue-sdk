@@ -285,7 +285,7 @@ REX_TEST_CASE("settings: restart stages the value", "[base][settings]") {
     REQUIRE(modes.restart.Get() == 5);
     REQUIRE(modes.restart.GetText() == "3");
     REQUIRE(modes.restart.IsRestartPending());
-    const auto pending = REX_SETTINGS().GetRestartPending();
+    const auto pending = REX_SETTINGS().GetSettingsPendingRestart();
     REQUIRE(pending.size() == 1);
     REQUIRE(pending[0] == "mode.restart");
   });
@@ -604,9 +604,9 @@ REX_TEST_CASE("settings: a command runs through the registry", "[base][settings]
   RunInInit([] {
     WithCommand owner;
     REQUIRE(REX_SETTINGS().Register(owner));
-    REQUIRE(REX_SETTINGS().Run("cmdowner.echo", "hello"));
+    REQUIRE(REX_SETTINGS().RunCommand("cmdowner.echo", "hello"));
     REQUIRE(owner.text == "hello");
-    REQUIRE_FALSE(REX_SETTINGS().Run("cmdowner.nothing", ""));
+    REQUIRE_FALSE(REX_SETTINGS().RunCommand("cmdowner.nothing", ""));
   });
 }
 
@@ -1859,6 +1859,62 @@ REX_TEST_CASE("settings: save keeps unknown and unregistered keys", "[base][sett
   CHECK(Contains(text, "count = 12"));
 }
 
+REX_TEST_CASE("settings: a value under the new name wins over one under an old name",
+              "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_load_old_name_");
+  const auto file = temp.path / "config.toml";
+  WriteText(file, "[audio]\ncount = 12\n[zold]\ncount = 5\n");
+  RunInInit([&] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    REX_SETTINGS().AddAlias("zold.count", "audio.count");
+    REQUIRE(REX_SETTINGS().Load(file, SettingLayer::kFile));
+    CHECK(audio.count.Get() == 12);
+  });
+}
+
+REX_TEST_CASE("settings: save moves a value from an old name to the new name", "[base][settings]") {
+  rex::test::TempFolder temp("rex_settings_save_old_name_");
+  const auto file = temp.path / "config.toml";
+  RunInInit([&] {
+    AudioOwner audio;
+    REQUIRE(REX_SETTINGS().Register(audio));
+    REX_SETTINGS().AddAlias("zold.count", "audio.count");
+    REX_SETTINGS().AddAlias("zold.later", "later.count");
+
+    SECTION("the loaded value") {
+      WriteText(file, "[zold]\ncount = 5\nlater = 7\n");
+      REQUIRE(REX_SETTINGS().Load(file, SettingLayer::kFile));
+      REQUIRE(REX_SETTINGS().Save(file));
+      CHECK(Contains(ReadText(file), "[audio]\ncount = 5"));
+    }
+    SECTION("a changed value") {
+      WriteText(file, "[zold]\ncount = 5\nlater = 7\n");
+      REQUIRE(REX_SETTINGS().Load(file, SettingLayer::kFile));
+      REQUIRE(audio.count.Set(SettingLayer::kRuntime, 12));
+      REQUIRE(REX_SETTINGS().Save(file));
+      CHECK(Contains(ReadText(file), "[audio]\ncount = 12"));
+    }
+    SECTION("a value that the command line replaces for one run") {
+      WriteText(file, "[zold]\ncount = 5\nlater = 7\n");
+      REQUIRE(REX_SETTINGS().Load(file, SettingLayer::kFile));
+      REQUIRE(audio.count.SetText(SettingLayer::kCommandLine, "9"));
+      REQUIRE(REX_SETTINGS().Save(file));
+      CHECK(Contains(ReadText(file), "[audio]\ncount = 5"));
+    }
+    SECTION("no value after a reset") {
+      WriteText(file, "[zold]\ncount = 5\nlater = 7\n");
+      REQUIRE(REX_SETTINGS().Load(file, SettingLayer::kFile));
+      REQUIRE(audio.count.Reset());
+      REQUIRE(REX_SETTINGS().Save(file));
+      CHECK_FALSE(Contains(ReadText(file), "count"));
+    }
+    const std::string text = ReadText(file);
+    CHECK_FALSE(Contains(text, "zold]\ncount"));
+    CHECK(Contains(text, "later = 7"));
+  });
+}
+
 REX_TEST_CASE("settings: a u64 above the i64 maximum saves and loads back", "[base][settings]") {
   rex::test::TempFolder temp("rex_settings_save_u64_");
   const auto file = temp.path / "config.toml";
@@ -2021,7 +2077,7 @@ REX_TEST_CASE("settings: a restart value written back to the active value is not
     REQUIRE(modes.restart.IsRestartPending());
     REQUIRE(modes.restart.Set(5));
     CHECK_FALSE(modes.restart.IsRestartPending());
-    CHECK(REX_SETTINGS().GetRestartPending().empty());
+    CHECK(REX_SETTINGS().GetSettingsPendingRestart().empty());
   });
 }
 
@@ -2052,11 +2108,11 @@ REX_TEST_CASE("settings: a number setting accepts only finite decimal text", "[b
     for (const char* text : {"nan", "NaN", "-nan", "inf", "-inf", "infinity", "0x1p1", "0x2",
                              " 1.0", "1.0 ", "+1.0", "1e999", ""}) {
       INFO("text '" << text << "'");
-      CHECK_FALSE(audio.gain.Check(text));
+      CHECK_FALSE(audio.gain.ValidateText(text));
     }
     for (const char* text : {"0", "1.5", "1e0", "2.5e-1", "4"}) {
       INFO("text '" << text << "'");
-      CHECK(audio.gain.Check(text));
+      CHECK(audio.gain.ValidateText(text));
     }
   });
 }
@@ -2065,13 +2121,13 @@ REX_TEST_CASE("settings: an integer range compares in the integer type", "[base]
   RunInInit([] {
     WideOwner wide;
     REQUIRE(REX_SETTINGS().Register(wide));
-    CHECK(wide.signed_value.Check("9007199254740992"));
-    CHECK_FALSE(wide.signed_value.Check("9007199254740993"));
-    CHECK(wide.signed_value.Check("-9007199254740992"));
-    CHECK_FALSE(wide.signed_value.Check("-9007199254740993"));
-    CHECK(wide.unsigned_value.Check("9007199254740992"));
-    CHECK_FALSE(wide.unsigned_value.Check("9007199254740993"));
-    CHECK_FALSE(wide.unsigned_value.Check("18446744073709551615"));
+    CHECK(wide.signed_value.ValidateText("9007199254740992"));
+    CHECK_FALSE(wide.signed_value.ValidateText("9007199254740993"));
+    CHECK(wide.signed_value.ValidateText("-9007199254740992"));
+    CHECK_FALSE(wide.signed_value.ValidateText("-9007199254740993"));
+    CHECK(wide.unsigned_value.ValidateText("9007199254740992"));
+    CHECK_FALSE(wide.unsigned_value.ValidateText("9007199254740993"));
+    CHECK_FALSE(wide.unsigned_value.ValidateText("18446744073709551615"));
   });
 }
 
@@ -2125,7 +2181,7 @@ REX_TEST_CASE("settings: a boolean setting accepts true and false in any case",
       REQUIRE(REX_SETTINGS().SetText(SettingLayer::kFile, "audio.flag", text));
       CHECK_FALSE(audio.flag.Get());
     }
-    CHECK_FALSE(audio.flag.Check("yes"));
+    CHECK_FALSE(audio.flag.ValidateText("yes"));
   });
 }
 
@@ -2210,27 +2266,27 @@ REX_TEST_CASE("settings: a date or time value in a config file gives a notice",
   app.Finish();
 }
 
-REX_TEST_CASE("settings: GetPending returns the staged value", "[base][settings]") {
+REX_TEST_CASE("settings: GetPendingValue returns the staged value", "[base][settings]") {
   RunInInit([] {
     ModeOwner modes;
     REQUIRE(REX_SETTINGS().Register(modes));
-    CHECK(modes.restart.GetPending() == 5);
+    CHECK(modes.restart.GetPendingValue() == 5);
     REQUIRE(modes.restart.Set(3));
     CHECK(modes.restart.Get() == 5);
-    CHECK(modes.restart.GetPending() == 3);
+    CHECK(modes.restart.GetPendingValue() == 3);
     REQUIRE(modes.live.Set(4));
     CHECK(modes.live.Get() == 4);
-    CHECK(modes.live.GetPending() == 4);
+    CHECK(modes.live.GetPendingValue() == 4);
   });
 }
 
-REX_TEST_CASE("settings: GetPending resolves a path as Get does", "[base][settings]") {
+REX_TEST_CASE("settings: GetPendingValue resolves a path as Get does", "[base][settings]") {
   RunInInit([] {
     PendingPathOwner paths;
     REQUIRE(REX_SETTINGS().Register(paths));
-    CHECK(paths.folder.GetPending() == paths.folder.Get());
+    CHECK(paths.folder.GetPendingValue() == paths.folder.Get());
     REQUIRE(paths.folder.Set("{pend.root}/other"));
     CHECK(paths.folder.Get() == std::filesystem::path("/a/data"));
-    CHECK(paths.folder.GetPending() == std::filesystem::path("/a/other"));
+    CHECK(paths.folder.GetPendingValue() == std::filesystem::path("/a/other"));
   });
 }

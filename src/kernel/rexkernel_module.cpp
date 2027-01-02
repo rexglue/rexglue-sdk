@@ -7,6 +7,7 @@
 #include <rex/filesystem/file_system_factory.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/title_paths.h>
+#include <rex/kernel/recompiled_module.h>
 #include <rex/kernel/runtime_settings.h>
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
@@ -37,8 +38,8 @@ const KernelServices* GetKernelServices() {
 }
 
 std::span<const InterfaceType> KernelModule::GetServedInterfaces() const {
-  return ::rex::detail::kInterfaceTypes<IKernelControl, ICoreUnload, IObjectTable, IThreadRegistry,
-                                        IModuleRegistry, INotificationBroadcaster,
+  return ::rex::detail::kInterfaceTypes<IKernelControl, ICoreUnload, IModuleEvents, IObjectTable,
+                                        IThreadRegistry, IModuleRegistry, INotificationBroadcaster,
                                         IOverlappedDispatcher>;
 }
 
@@ -65,6 +66,7 @@ void KernelModule::RegisterCounters() {
 
 Result<void> KernelModule::Connect(IInterfaceFactory& factory) {
   factory_ = &factory;
+  modules_ = factory.Get<IModuleManager>();
   settings_ = factory.Get<ISettingsRegistry>();
   logger_ = factory.Get<ILogger>();
   REX_TRY_VOID(logger_->AddCategories(log::kRuntimeLog));
@@ -75,7 +77,7 @@ Result<void> KernelModule::Connect(IInterfaceFactory& factory) {
   RegisterCounters();
   g_services = {};
   g_services.file_system = factory.Get<filesystem::IFileSystemFactory>();
-  g_services.language = factory.Get<xam::IXAMLanguage>();
+  g_services.language = factory.Get<xam::IXAMLanguageDetector>();
   g_services.xam = factory.Get<xam::IXAMTitleLifecycle>();
   g_services.managers = factory.Get<xam::IXAMTitleServices>();
   g_services.kernel_settings = &kernel_settings_;
@@ -91,6 +93,7 @@ void KernelModule::Disconnect() {
   settings_->Unregister(GetRuntimeSettings());
   logger_->RemoveCategories(log::kRuntimeLog);
   factory_ = nullptr;
+  modules_ = nullptr;
   settings_ = nullptr;
   logger_ = nullptr;
 }
@@ -100,11 +103,11 @@ Result<void> KernelModule::Init() {
     return Err(ErrorCategory::kModule, "the kernel was given no controls");
   }
   if (auto* exports = g_services.controls->Get<xam::IXAMExports>()) {
-    REX_TRY_VOID(BindXAMForwards(exports->GetBodies()));
+    REX_TRY_VOID(BindXAMForwards(exports->GetExports()));
     forwards_ = true;
   }
   if (auto* exports = g_services.controls->Get<::rex::xbdm::IXBDMExports>()) {
-    if (auto bound = BindXBDMForwards(exports->GetBodies()); !bound) {
+    if (auto bound = BindXBDMForwards(exports->GetExports()); !bound) {
       if (forwards_) {
         UnbindXAMForwards();
         forwards_ = false;
@@ -134,7 +137,8 @@ void KernelModule::Shutdown() {
 }
 
 IInterface* KernelModule::QueryInterface(std::string_view name, u32 version) {
-  if (IInterface* found = FindModuleInterface<IKernelControl, ICoreUnload>(*this, name, version)) {
+  if (IInterface* found =
+          FindModuleInterface<IKernelControl, ICoreUnload, IModuleEvents>(*this, name, version)) {
     return found;
   }
   return TitleState::FindServedInterface(name, version);
@@ -147,6 +151,44 @@ void KernelModule::SetControls(IInterfaceFactory& controls) {
 void KernelModule::OnModulesStop(bool reload) {
   if (TitleRuntime* runtime = TitleState::GetActive()) {
     runtime->Unload(reload ? TitleUnloadReason::kReload : TitleUnloadReason::kAppStop);
+  }
+}
+
+bool KernelModule::IsTitleLoaded() const {
+  return TitleState::GetActive() != nullptr;
+}
+
+void KernelModule::SetTitleEndHandler(std::function<void()> handler) {
+  g_services.title_ended = std::move(handler);
+}
+
+bool KernelModule::IsTitleChanging() const {
+  TitleRuntime* runtime = TitleState::GetActive();
+  return runtime && StateOf(*runtime).IsChanging();
+}
+
+Result<void> KernelModule::CheckModuleUnload(const ModuleName& name) {
+  TitleRuntime* runtime = TitleState::GetActive();
+  if (runtime) {
+    IRecompiledImage* image = modules_->GetInterface<IRecompiledImage>(name);
+    if (image && image == StateOf(*runtime).GetImage()) {
+      return Err(ErrorCategory::kRuntime, "it is the code of the loaded title");
+    }
+  }
+  return Ok();
+}
+
+Result<void> KernelModule::OnModuleLoad(const ModuleName& name) {
+  TitleRuntime* runtime = TitleState::GetActive();
+  ITitleEvents* events = modules_->GetInterface<ITitleEvents>(name);
+  return runtime && events ? StateOf(*runtime).AddTitleEvents(*events) : Ok();
+}
+
+void KernelModule::OnModuleUnload(const ModuleName& name) {
+  TitleRuntime* runtime = TitleState::GetActive();
+  ITitleEvents* events = modules_->GetInterface<ITitleEvents>(name);
+  if (runtime && events) {
+    StateOf(*runtime).RemoveTitleEvents(*events);
   }
 }
 

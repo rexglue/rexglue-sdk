@@ -33,11 +33,13 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include <rex/math.h>
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
 
@@ -61,6 +63,8 @@ struct WARPDraw {
   rex::u32 texture_conversion_bits = 0;
   /** The signs of the texture of every fetch, 2 bits per component. */
   rex::u8 texture_swizzled_signs = 0;
+  /** SystemConstants::texture_layer_border_colors of every fetch constant. */
+  Float4 layer_border_color = {};
   /** SystemConstants::alpha_to_mask. */
   rex::u32 alpha_to_mask = 0;
   rex::xenos::CompareFunction alpha_function = rex::xenos::CompareFunction::kAlways;
@@ -78,13 +82,19 @@ struct WARPTexture {
   rex::u32 mip_count = 1;
   /** Whether the filters are linear, between mips too. */
   bool linear = false;
+  /** Whether the filter between mips is linear, when it differs from linear. */
+  std::optional<bool> linear_mips;
+  /** The minification filter, when it differs from linear. */
+  std::optional<bool> linear_min;
   rex::f32 min_lod = 0.0f;
   rex::f32 max_lod = D3D12_FLOAT32_MAX;
   /** Whether the translated shader takes the texture as a scaled resolve. */
   bool resolution_scaled = false;
   /** Whether it takes the fetch constant as point sampled. */
   bool point_sampled = false;
-  /** The border is transparent black. */
+  Float4 border_color = {};
+  /** The Shader4ComponentMapping of the view. */
+  rex::u32 component_mapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
   D3D12_TEXTURE_ADDRESS_MODE address_u = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
   D3D12_TEXTURE_ADDRESS_MODE address_v = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
   D3D12_TEXTURE_ADDRESS_MODE address_w = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -399,6 +409,9 @@ class WARPDevice {
                                                  : 0));
       std::ranges::fill(system.texture_swizzled_signs,
                         u32{draws[i].texture_swizzled_signs} * 0x01010101);
+      for (auto& color : system.texture_layer_border_colors) {
+        std::ranges::copy(draws[i].layer_border_color, color);
+      }
       system.alpha_to_mask = draws[i].alpha_to_mask;
       system.flags &= ~(std::to_underlying(rex::xenos::CompareFunction::kAlways)
                         << rex::gpu::DXBCShaderTranslator::kSysFlagAlphaPassIfLessShift);
@@ -479,8 +492,8 @@ class WARPDevice {
     device_->CreateRenderTargetView(multisample ? multisample_target.Get() : target.Get(), nullptr,
                                     target_view);
     const u32 slice_size = std::max(u32{D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT},
-                                    AlignUp(u32{D3D12_TEXTURE_DATA_PITCH_ALIGNMENT} * height,
-                                            D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT));
+                                    rex::AlignUp(u32{D3D12_TEXTURE_DATA_PITCH_ALIGNMENT} * height,
+                                                 u32{D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT}));
     ComPtr<ID3D12Resource> readback =
         CreateBuffer(rex::u64{slice_size} * draws.size(), D3D12_HEAP_TYPE_READBACK,
                      D3D12_RESOURCE_STATE_COPY_DEST);
@@ -967,10 +980,6 @@ class WARPDevice {
   static constexpr rex::u32 kEDRAMDescriptor = 2;
   static constexpr rex::u32 kTextureDescriptor = 3;
 
-  static rex::u32 AlignUp(rex::u32 value, rex::u32 alignment) {
-    return (value + alignment - 1) / alignment * alignment;
-  }
-
   static rex::gpu::DXBCShaderTranslator::SystemConstants GetDefaultSystemConstants() {
     using Translator = rex::gpu::DXBCShaderTranslator;
     Translator::SystemConstants system;
@@ -1329,7 +1338,7 @@ class WARPDevice {
 
     D3D12_SHADER_RESOURCE_VIEW_DESC view = {};
     view.Format = desc.Format;
-    view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    view.Shader4ComponentMapping = texture.component_mapping;
     if (texture.is_3d) {
       view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
       view.Texture3D.MipLevels = texture.mip_count;
@@ -1342,15 +1351,22 @@ class WARPDevice {
                                                            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     device_->CreateShaderResourceView(resource.Get(), &view,
                                       {views->GetCPUDescriptorHandleForHeapStart().ptr + offset});
+    const auto filter_type = [](bool linear) {
+      return linear ? D3D12_FILTER_TYPE_LINEAR : D3D12_FILTER_TYPE_POINT;
+    };
     const D3D12_SAMPLER_DESC sampler = {
-        .Filter = texture.linear ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_MIN_MAG_MIP_POINT,
+        .Filter = D3D12_ENCODE_BASIC_FILTER(
+            filter_type(texture.linear_min.value_or(texture.linear)), filter_type(texture.linear),
+            filter_type(texture.linear_mips.value_or(texture.linear)),
+            D3D12_FILTER_REDUCTION_TYPE_STANDARD),
         .AddressU = texture.address_u,
         .AddressV = texture.address_v,
         .AddressW = texture.address_w,
         .MipLODBias = 0.0f,
         .MaxAnisotropy = 1,
         .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
-        .BorderColor = {},
+        .BorderColor = {texture.border_color[0], texture.border_color[1], texture.border_color[2],
+                        texture.border_color[3]},
         .MinLOD = texture.min_lod,
         .MaxLOD = texture.max_lod};
     device_->CreateSampler(&sampler, samplers->GetCPUDescriptorHandleForHeapStart());

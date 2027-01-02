@@ -12,9 +12,6 @@
 #include <SDL3/SDL.h>
 
 #include <rex/logging/log_category.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
 #include <rex/platform/native_window.h>
 #include <rex/ui/ui_driver.h>
 #include <rex/ui/dialog.h>
@@ -45,13 +42,6 @@
 namespace rex::ui::sdl3 {
 
 namespace {
-
-std::unique_ptr<IDriver> CreateDriver() {
-  return std::make_unique<SDL3UIDriver>();
-}
-
-constexpr std::array<DriverRegistration, 1> kDrivers = {
-    DriverRegistration{DriverType::kUI, "sdl3", {}, &CreateDriver}};
 
 /** Wheel units per detent that the pointer reports, matching the Windows WHEEL_DELTA. */
 constexpr i32 kScrollPerDetent = 120;
@@ -151,7 +141,7 @@ void PublishSurfaceSize(SDL_Window* window) {
 }  // namespace
 
 struct SDL3UIDriver::State {
-  IDriverContext* context = nullptr;
+  ISettingsRegistry* settings = nullptr;
   bool video_started = false;
   SDL_Window* window = nullptr;
   SDL_WindowID window_id = 0;
@@ -352,7 +342,7 @@ struct SDL3UIDriver::State {
         ApplyKeptSize();
         break;
       case SDL_EVENT_WINDOW_CLOSE_REQUESTED: {
-        UIEvent e(UIEvent::Type::kClose);
+        UIEvent e(UIEvent::Type::kCloseRequested);
         Deliver(e);
         break;
       }
@@ -454,7 +444,7 @@ struct SDL3UIDriver::State {
     switch (event.type) {
       case SDL_EVENT_QUIT: {
         quit_requested = true;
-        UIEvent e(UIEvent::Type::kClose);
+        UIEvent e(UIEvent::Type::kCloseRequested);
         Deliver(e);
         break;
       }
@@ -504,15 +494,22 @@ SDL3UIDriver::~SDL3UIDriver() {
   Shutdown();
 }
 
-std::string_view SDL3UIDriver::GetName() const {
-  return "sdl3";
+Result<void> SDL3UIDriver::Connect(IInterfaceFactory& factory) {
+  rex::memory::SetTagName(rex::ui::kUIMemoryTag, "UI");
+  auto* settings = factory.Get<ISettingsRegistry>();
+  REX_TRY_VOID(settings->Register(*this));
+  state_->settings = settings;
+  return Ok();
 }
 
-Result<void> SDL3UIDriver::Initialize(IDriverContext& context) {
+void SDL3UIDriver::Disconnect() {
+  state_->settings->Unregister(*this);
+  state_->settings = nullptr;
+}
+
+Result<void> SDL3UIDriver::Init() {
   State& s = *state_;
-  s.context = &context;
   s.main_thread = std::this_thread::get_id();
-  REX_TRY_VOID(context.GetSettingsRegistry().Register(*this));
   SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
   std::string driver = video_driver.Get();
 #if REX_PLATFORM_MAC
@@ -553,12 +550,10 @@ void SDL3UIDriver::Shutdown() {
   }
   if (s.video_started) {
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
-    s.video_started = false;
   }
-  if (s.context) {
-    s.context->GetSettingsRegistry().Unregister(*this);
-    s.context = nullptr;
-  }
+  ISettingsRegistry* const settings = s.settings;
+  s = State{};
+  s.settings = settings;
 }
 
 bool SDL3UIDriver::HasDisplay() const {
@@ -607,7 +602,7 @@ Result<void> SDL3UIDriver::OpenWindow(const WindowConfig& config) {
   s.mode_width = static_cast<i32>(config.mode_width);
   s.mode_height = static_cast<i32>(config.mode_height);
   s.monitor = config.monitor;
-  SetLimits(config.min_width, config.min_height, config.aspect_ratio);
+  SetWindowSizeLimits(config.min_width, config.min_height, config.aspect_ratio);
   s.CenterOnMonitor();
   if (s.fullscreen) {
     s.ApplyFullscreenMode();
@@ -645,21 +640,21 @@ void SDL3UIDriver::CloseUIWindow() {
   s.pointer_mode = PointerMode::kFree;
 }
 
-void SDL3UIDriver::SetTitle(std::string_view title) {
+void SDL3UIDriver::SetWindowTitle(std::string_view title) {
   State& s = *state_;
   if (s.window) {
     SDL_SetWindowTitle(s.window, std::string(title).c_str());
   }
 }
 
-void SDL3UIDriver::SetSize(u32 width, u32 height) {
+void SDL3UIDriver::SetWindowSize(u32 width, u32 height) {
   State& s = *state_;
   if (s.window) {
     s.ApplySize(static_cast<int>(width), static_cast<int>(height));
   }
 }
 
-void SDL3UIDriver::SetLimits(u32 min_width, u32 min_height, AspectRatio ratio) {
+void SDL3UIDriver::SetWindowSizeLimits(u32 min_width, u32 min_height, AspectRatio ratio) {
   State& s = *state_;
   if (!s.window) {
     return;
@@ -879,7 +874,7 @@ void SDL3UIDriver::WakeUp() {
   SDL_PushEvent(&event);
 }
 
-Result<u32> SDL3UIDriver::ShowMessageBox(MessageType type, std::string_view title,
+Result<u32> SDL3UIDriver::ShowMessageBox(MessageBoxType type, std::string_view title,
                                          std::string_view body,
                                          std::span<const std::string> buttons) {
   State& s = *state_;
@@ -900,8 +895,8 @@ Result<std::vector<std::filesystem::path>> SDL3UIDriver::ShowFileDialog(
   return ShowSDLFileDialog(config, on_main ? s.window : nullptr);
 }
 
-std::vector<Monitor> SDL3UIDriver::GetDisplays() {
-  return GetSDLDisplays();
+std::vector<Monitor> SDL3UIDriver::GetMonitors() {
+  return GetSDLMonitors();
 }
 
 std::vector<platform::HostLocale> SDL3UIDriver::GetPreferredLocales() {
@@ -919,15 +914,6 @@ void SDL3UIDriver::SetClipboardText(std::string_view text) {
   SDL_SetClipboardText(std::string(text).c_str());
 }
 
-Result<void> SDL3UIProvider::Connect(IInterfaceFactory&) {
-  rex::memory::SetTagName(rex::ui::kUI, "UI");
-  return Ok();
-}
-
-std::span<const DriverRegistration> SDL3UIProvider::GetDrivers() const {
-  return kDrivers;
-}
-
 }  // namespace rex::ui::sdl3
 
-REX_DECLARE_MODULE(rex::ui::sdl3::SDL3UIProvider)
+REX_DECLARE_MODULE(rex::ui::sdl3::SDL3UIDriver)

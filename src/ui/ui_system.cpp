@@ -42,15 +42,15 @@ constexpr rex::ui::OverlayConfig kStandardOverlayEntries[] = {
     {"achievements", {VirtualKey::kF7}, nullptr},
 };
 
-void LogMessage(MessageType type, std::string_view title, std::string_view body) {
+void LogMessage(MessageBoxType type, std::string_view title, std::string_view body) {
   switch (type) {
-    case MessageType::kError:
+    case MessageBoxType::kError:
       REXUI_ERROR("{}: {}", title, body);
       break;
-    case MessageType::kWarning:
+    case MessageBoxType::kWarning:
       REXUI_WARN("{}: {}", title, body);
       break;
-    case MessageType::kInfo:
+    case MessageBoxType::kInfo:
       REXUI_INFO("{}: {}", title, body);
       break;
   }
@@ -62,8 +62,6 @@ UISystem::State::State(UISystem& owner_system) : owner(owner_system) {}
 
 UISystem::State::~State() = default;
 
-rex::ui::UISettings::UISettings() : SettingOwner("ui") {}
-
 UISystem::UISystem() : state_(std::make_unique<State>(*this)) {}
 
 UISystem::~UISystem() {
@@ -72,6 +70,14 @@ UISystem::~UISystem() {
 
 bool UISystem::IsHeadless() const {
   return state_->headless.load();
+}
+
+void UISystem::SetHeadless(bool headless) {
+  state_->headless = headless;
+}
+
+void UISystem::SetDefaultWindowTitle(std::string title) {
+  state_->default_title = std::move(title);
 }
 
 bool UISystem::HasWindow() const {
@@ -114,9 +120,21 @@ void UISystem::ApplyWindowSize() {
 
 void UISystem::State::WakeLoop() {
   post_wake.notify_all();
-  if (driver && window_open.load()) {
-    driver->WakeUp();
+  rex::ui::IUIDriver* woken = nullptr;
+  {
+    std::lock_guard lock(post_mutex);
+    if (!window_open.load() || !driver) {
+      return;
+    }
+    woken = driver;
+    ++wake_calls;
   }
+  const ScopeGuard finished([this] {
+    std::lock_guard lock(post_mutex);
+    --wake_calls;
+    sync_idle.notify_all();
+  });
+  woken->WakeUp();
 }
 
 void UISystem::State::ExecutePosts() {
@@ -224,12 +242,12 @@ bool UISystem::RunSynchronousUnless(MoveOnlyFunction<void()> fn, const std::atom
     std::lock_guard lock(s.post_mutex);
     --s.sync_calls;
     std::erase(s.refusable, shared);
+    s.sync_idle.notify_all();
   }
-  s.sync_idle.notify_all();
   return ran;
 }
 
-bool UISystem::ServePosts(std::chrono::milliseconds timeout) {
+bool UISystem::RunTasks(std::chrono::milliseconds timeout) {
   State& s = *state_;
   if (!s.IsUIThread() || !s.started.load()) {
     return false;
@@ -294,8 +312,8 @@ void UISystem::State::CreateImGui() {
 
 void UISystem::State::OpenWindow() {
   rex::ui::WindowConfig config;
-  const std::string window_title = owner.GetSettings().title.Get();
-  config.title = window_title.empty() ? std::string("ReXGlue") : window_title;
+  const std::string window_title = owner.GetSettings().window_title.Get();
+  config.title = window_title.empty() ? default_title : window_title;
   i32 width = 1280;
   i32 height = 720;
   const bool sized = ui::detail::ResolveWindowSize(owner.GetSettings(), width, height);
@@ -309,7 +327,9 @@ void UISystem::State::OpenWindow() {
   config.fullscreen = fullscreen.fullscreen;
   config.fullscreen_exclusive = fullscreen.exclusive;
   config.monitor = fullscreen.monitor;
-  config.vulkan_surface = graphics && graphics->GetDriverName() == "vulkan";
+  if (graphics) {
+    config.vulkan_surface = graphics->RequiresVulkanSurface();
+  }
   config.mode_width = fullscreen.mode_width;
   config.mode_height = fullscreen.mode_height;
   if (auto opened = driver->OpenWindow(config); !opened) {
@@ -331,6 +351,7 @@ void UISystem::State::OpenWindow() {
   const ui::WindowSize size = driver->GetWindowSize();
   window_width = size.width_px;
   window_height = size.height_px;
+  minimized = false;
   content_scale = driver->GetContentScale();
   if (resize_handler) {
     resize_handler(window_width, window_height);
@@ -359,7 +380,9 @@ void UISystem::State::OpenWindow() {
       *console, *console_host, *log_capture, achievements, frame_stats});
   overlays = std::make_unique<ui::OverlayRegistry>(*imgui, binds, *overlay_context);
   overlays->SetChangeCallback([this] { SyncOverlayBlock(); });
-  if (auto added = overlays->Add(kStandardOverlayEntries); !added) {
+  if (auto added = overlays->Add(kStandardOverlayEntries)) {
+    standard_overlays = std::move(*added);
+  } else {
     REXUI_WARN("{}", added.error().message);
   }
   WatchWindowSettings();
@@ -388,9 +411,9 @@ void UISystem::State::CloseWindow() {
     if (applied_pointer_mode != PointerMode::kFree) {
       ApplyPointerMode(PointerMode::kFree);
     }
-    input->SetInputCaptured(true);
+    input->SetKeyboardMouseEnabled(true);
     if (block_acquired) {
-      input->ReleaseUIBlock();
+      input->UnblockTitleInput();
       block_acquired = false;
       block_held.store(false);
     }
@@ -446,7 +469,7 @@ Result<void> UISystem::Start(rex::ui::IUIDriver* ui_driver, rex::hid::IInputSyst
   return Ok();
 }
 
-void UISystem::BeginStop() {
+void UISystem::BeginShutdown() {
   State& s = *state_;
   if (!s.started.load()) {
     return;
@@ -460,7 +483,7 @@ void UISystem::Stop() {
   if (!s.started.load()) {
     return;
   }
-  BeginStop();
+  BeginShutdown();
   {
     std::lock_guard lock(s.post_mutex);
     s.stopped = true;
@@ -470,9 +493,9 @@ void UISystem::Stop() {
   s.ExecutePosts();
   {
     std::unique_lock lock(s.post_mutex);
-    s.sync_idle.wait(lock, [&] { return s.sync_calls == 0; });
+    s.sync_idle.wait(lock, [&] { return s.sync_calls == 0 && s.wake_calls == 0; });
+    s.driver = nullptr;
   }
-  s.driver = nullptr;
   s.input = nullptr;
   s.audio = nullptr;
   s.graphics = nullptr;
@@ -480,14 +503,14 @@ void UISystem::Stop() {
   s.started = false;
 }
 
-Result<void> UISystem::AddOverlays(std::span<const rex::ui::OverlayConfig> overlays) {
+Result<ScopeGuard> UISystem::AddOverlays(std::span<const rex::ui::OverlayConfig> overlays) {
   if (!state_->overlays) {
-    return Err(ErrorCategory::kRuntime, "no window is open");
+    return Err<ScopeGuard>(ErrorCategory::kRuntime, "no window is open");
   }
   return state_->overlays->Add(overlays);
 }
 
-void UISystem::ShowOverlay(std::string_view name, bool visible) {
+void UISystem::SetOverlayVisible(std::string_view name, bool visible) {
   if (state_->overlays) {
     state_->overlays->Show(name, visible);
   }
@@ -507,7 +530,7 @@ Result<ui::IDialog*> UISystem::GetOverlay(std::string_view name) {
   return overlay;
 }
 
-bool UISystem::IsExclusiveInputActive() const {
+bool UISystem::IsTitleInputBlocked() const {
   return state_->block_held.load();
 }
 
@@ -540,7 +563,7 @@ bool UISystem::HasDialogs() const {
 
 void UISystem::DrawOverlays(IOverlayRenderer& renderer) {
   State& s = *state_;
-  if (s.stopping.load() || s.title_stopping.load() ||
+  if (s.stopping.load() || s.title_unloading.load() ||
       s.dialog_count.load(std::memory_order_relaxed) == 0) {
     return;
   }
@@ -557,16 +580,23 @@ void UISystem::DrawOverlays(IOverlayRenderer& renderer) {
           s.applied_style = s.style;
         }
         s.imgui->SetDisplay(s.window_width, s.window_height, s.content_scale);
+        if (s.reset_textures.exchange(false)) {
+          s.imgui->ResetTextures();
+        }
         data = s.imgui->BuildFrame();
         s.SyncOverlayBlock();
       },
-      &s.title_stopping);
+      &s.title_unloading);
   if (data) {
     renderer.RenderOverlays(*data);
   }
 }
 
-void UISystem::ShowMessage(MessageType type, std::string_view heading, std::string_view body) {
+void UISystem::ResetOverlayTextures() {
+  state_->reset_textures = true;
+}
+
+void UISystem::ShowMessage(MessageBoxType type, std::string_view heading, std::string_view body) {
   LogMessage(type, heading, body);
   State& s = *state_;
   if (s.headless.load() || !s.driver) {
@@ -647,12 +677,12 @@ void UISystem::State::DestroyPrompts() const {
   }
 }
 
-std::vector<ui::Monitor> UISystem::GetDisplays() {
+std::vector<ui::Monitor> UISystem::GetMonitors() {
   State& s = *state_;
   if (s.headless.load() || !s.driver) {
     return {};
   }
-  return s.driver->GetDisplays();
+  return s.driver->GetMonitors();
 }
 
 std::vector<platform::HostLocale> UISystem::GetPreferredLocales() {
@@ -672,11 +702,11 @@ void UISystem::State::SyncOverlayBlock() {
     return;
   }
   if (want && !block_acquired) {
-    input->AcquireUIBlock();
+    input->BlockTitleInput();
     block_acquired = true;
     block_held.store(true);
   } else if (!want && block_acquired) {
-    input->ReleaseUIBlock();
+    input->UnblockTitleInput();
     block_acquired = false;
     block_held.store(false);
   }

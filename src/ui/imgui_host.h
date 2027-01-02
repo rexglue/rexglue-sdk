@@ -50,6 +50,8 @@ class ImGuiHost final {
   u64 AddDialog(IDialog& dialog);
   void AddDialog(std::unique_ptr<IDialog> dialog);
   void RemoveDialog(IDialog& dialog, u64 id = 0);
+  /** Removes the dialog and destroys it, after the draw when called during one. */
+  void RetireDialog(std::unique_ptr<IDialog> dialog);
   bool Contains(const IDialog& dialog) const;
   void DestroyDialogs();
   void DestroyOwnedDialogs();
@@ -61,7 +63,8 @@ class ImGuiHost final {
   bool HandleEvent(UIEvent& event);
   void HandleEvent(InputEvent& event);
   ImDrawData* BuildFrame();
-  bool NeedsContinuousPaint() const;
+  void ResetTextures();
+  bool RequiresContinuousPaint() const;
 
  private:
   void Initialize();

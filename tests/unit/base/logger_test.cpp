@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <chrono>
 #include <random>
 #include <regex>
@@ -126,6 +127,36 @@ REX_TEST_CASE("dropping the guard removes the sink", "[base][logger]") {
   const auto texts = Texts(sink);
   CHECK(std::ranges::contains(texts, std::string("while subscribed")));
   CHECK_FALSE(std::ranges::contains(texts, std::string("after the guard")));
+}
+
+REX_TEST_CASE("lines of many threads reach a sink in the order of their sequence",
+              "[base][logger]") {
+  constexpr int kThreads = 8;
+  constexpr int kLines = 200;
+  ResetLogger();
+  HarnessApp app;
+  REQUIRE(app.Start());
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  const rex::u64 start = sink.GetLatestSequence();
+  {
+    std::vector<std::jthread> threads;
+    threads.reserve(kThreads);
+    for (int i = 0; i < kThreads; ++i) {
+      threads.emplace_back([] {
+        for (int line = 0; line < kLines; ++line) {
+          REXLOG_INFO("line {}", line);
+        }
+      });
+    }
+  }
+  std::vector<rex::log::CapturedMessage> messages;
+  sink.CopySince(start, messages);
+  sink_guard.Reset();
+  app.Finish();
+  CHECK(messages.size() >= size_t{kThreads} * kLines);
+  CHECK(std::ranges::adjacent_find(messages, std::greater_equal{},
+                                   &rex::log::CapturedMessage::sequence) == messages.end());
 }
 
 REX_TEST_CASE("a failed test case prints its log lines and a passed one prints none",
@@ -287,7 +318,7 @@ REX_TEST_CASE("an absolute file_name picks the log file", "[base][logger]") {
   REQUIRE(ReadFile(named).find("line for the explicit file") != std::string::npos);
 }
 
-REX_TEST_CASE("folder_budget prunes older runs", "[base][logger]") {
+REX_TEST_CASE("max_old_log_bytes prunes older runs", "[base][logger]") {
   ResetLogger();
   rex::test::TempFolder folder("rex_logger_");
   {
@@ -301,7 +332,7 @@ REX_TEST_CASE("folder_budget prunes older runs", "[base][logger]") {
   REQUIRE(first_file.filename() == "harness_001.log");
   {
     HarnessApp second(folder.path);
-    REQUIRE(second.Start({"--log.folder_budget=1"}));
+    REQUIRE(second.Start({"--log.max_old_log_bytes=1"}));
     second.Finish();
   }
   const auto files = LogFiles(folder.path);

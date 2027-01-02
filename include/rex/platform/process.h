@@ -46,11 +46,11 @@ REX_API std::wstring BuildCommandLine(std::wstring_view exe, std::span<const std
 }  // namespace detail
 
 /** A named lock across processes, held for the life of the object. */
-class REX_API InstanceLock : public MoveOnly {
+class InstanceLock : public MoveOnly {
  public:
-  InstanceLock(InstanceLock&& other) noexcept;
-  InstanceLock& operator=(InstanceLock&& other) noexcept;
-  ~InstanceLock();
+  REX_API InstanceLock(InstanceLock&& other) noexcept;
+  REX_API InstanceLock& operator=(InstanceLock&& other) noexcept;
+  REX_API ~InstanceLock();
 
   /**
    * Takes the lock.
@@ -60,7 +60,7 @@ class REX_API InstanceLock : public MoveOnly {
    *         process holds carries the platform code, EWOULDBLOCK on POSIX and ERROR_ALREADY_EXISTS
    *         on Windows.
    */
-  [[nodiscard]] static Result<InstanceLock> Acquire(std::string_view name);
+  [[nodiscard]] REX_API static Result<InstanceLock> Acquire(std::string_view name);
 
  private:
   explicit InstanceLock(std::unique_ptr<detail::LockHandle> handle);
@@ -107,7 +107,7 @@ struct OpenFileLimit {
  *
  * @return The description of descriptors, memory maps or handles the host reports.
  */
-[[nodiscard]] REX_API std::string DescribeResourceUse();
+[[nodiscard]] REX_API std::string GetResourceUsageText();
 
 }  // namespace rex::platform
 
@@ -139,7 +139,7 @@ namespace rex::platform {
 REX_API bool IsDebuggerAttached();
 
 /** Breaks into the attached debugger. Without one, POSIX raises SIGTRAP. */
-REX_API void Break();
+REX_API void BreakIntoDebugger();
 
 }  // namespace rex::platform
 
@@ -181,7 +181,7 @@ REX_API std::vector<std::pair<std::string, std::string>> EnumerateEnvironment();
 namespace rex {
 
 /** Severity of a message box, which picks its icon. */
-enum class MessageType : u8 {
+enum class MessageBoxType : u8 {
   kInfo,
   kWarning,
   kError,
@@ -193,12 +193,12 @@ enum class MessageType : u8 {
  * @param type The icon and severity.
  * @param message The UTF-8 text.
  */
-REX_API void ShowMessageBox(MessageType type, std::string_view message);
+REX_API void ShowMessageBox(MessageBoxType type, std::string_view message);
 
 namespace detail {
 
 /** The type of the function that replaces the message box for tests. */
-using MessageBoxFunction = void (*)(MessageType type, std::string_view message);
+using MessageBoxFunction = void (*)(MessageBoxType type, std::string_view message);
 
 /**
  * Replaces the message box that ShowMessageBox shows, for tests. The test runner installs a
@@ -233,7 +233,7 @@ struct CrashReporterOptions {
  * @param out Buffer for the text.
  * @return The text length, 0 for none.
  */
-using CrashAddressDescriber = u32 (*)(u64 host_address, std::span<char> out);
+using CrashAddressFormatter = u32 (*)(u64 host_address, std::span<char> out);
 
 /**
  * Installs the crash reporter, or replaces its options when installed. Prepares the calling thread.
@@ -248,9 +248,9 @@ REX_API void UninstallCrashReporter();
 /**
  * Sets the function the report calls to write the fault address as title terms.
  *
- * @param describer The describer, or null for none.
+ * @param formatter The formatter, or null for none.
  */
-REX_API void SetCrashAddressDescriber(CrashAddressDescriber describer);
+REX_API void SetCrashAddressFormatter(CrashAddressFormatter formatter);
 
 /** Reserves the stack a report needs on the calling thread, so stack overflow reports work. */
 REX_API void PrepareThreadForCrash();

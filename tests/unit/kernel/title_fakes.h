@@ -27,10 +27,6 @@
 
 #include <imgui.h>
 #include <rex/apu/audio_driver.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
 #include <rex/gpu/graphics_driver.h>
 #include <rex/gpu/xenos_graphics_driver.h>
 #include <rex/hid/input_driver.h>
@@ -64,11 +60,11 @@ inline rex::hid::PadDevice MakePad(rex::u64 id, rex::i32 xinput_slot) {
   return device;
 }
 
-class CountingInput final : public rex::hid::IInputDriver {
+class CountingInput final : public rex::Module, public rex::hid::IInputDriver {
  public:
-  std::string_view GetName() const override { return "count"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  REX_MODULE_NAME(rex::ModuleName("rexhid-count"))
+  REX_SERVES(rex::hid::IInputDriver)
+
   rex::u64 GetDeviceRevision() const override { return g_pad_revision; }
   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override { out = g_pads; }
   rex::Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID) override {
@@ -85,12 +81,12 @@ class CountingInput final : public rex::hid::IInputDriver {
   }
 };
 
-class CountingAudio final : public rex::apu::IAudioDriver {
+class CountingAudio final : public rex::Module, public rex::apu::IAudioDriver {
  public:
-  std::string_view GetName() const override { return "count"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
-  rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFill) override {
+  REX_MODULE_NAME(rex::ModuleName("rexapu-count"))
+  REX_SERVES(rex::apu::IAudioDriver)
+
+  rex::Result<rex::u32> OpenDevice(rex::u32 wanted, rex::apu::AudioFillCallback) override {
     const rex::u32 channels = g_counts.audio_channels.load();
     return channels ? channels : wanted;
   }
@@ -98,11 +94,11 @@ class CountingAudio final : public rex::apu::IAudioDriver {
   bool IsDeviceLost() const override { return false; }
 };
 
-class CountingGraphics final : public rex::gpu::IXenosGraphicsDriver {
+class CountingGraphics final : public rex::Module, public rex::gpu::IXenosGraphicsDriver {
  public:
-  std::string_view GetName() const override { return "count"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  REX_MODULE_NAME(rex::ModuleName("rexgpu-count"))
+  REX_SERVES(rex::gpu::IGraphicsDriver)
+
   rex::Result<void> AttachTitle(const rex::TitleInfo&, rex::IPhysicalMemory&,
                                 rex::IPhysicalWriteWatch&, rex::IGuestInterrupts&) override {
     ++g_counts.graphics_attach;
@@ -123,34 +119,32 @@ class CountingGraphics final : public rex::gpu::IXenosGraphicsDriver {
   void WriteRegister(rex::u32, rex::u32) override {}
 };
 
-inline std::unique_ptr<rex::IDriver> CreateUI() {
-  return std::make_unique<rex::test_ui::FakeUIDriver>();
-}
-inline std::unique_ptr<rex::IDriver> CreateInput() {
-  return std::make_unique<CountingInput>();
-}
-inline std::unique_ptr<rex::IDriver> CreateAudio() {
-  return std::make_unique<CountingAudio>();
-}
-inline std::unique_ptr<rex::IDriver> CreateGraphics() {
-  return std::make_unique<CountingGraphics>();
-}
-
-class CountingProvider final : public rex::Module, public rex::IDriverModule {
+class CountingProvider final : public rex::Module {
  public:
-  REX_MODULE_NAME("count")
-  REX_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME(rex::ModuleName("count"))
 
-  std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
+  [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    auto* modules = factory.Get<rex::IModuleManager>();
+    REX_TRY_VOID(modules->Register(ui_));
+    REX_TRY_VOID(modules->Register(input_));
+    REX_TRY_VOID(modules->Register(audio_));
+    return modules->Register(graphics_);
+  }
 
  private:
-  static constexpr std::array<rex::DriverRegistration, 4> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kUI, "count", {}, &CreateUI},
-      rex::DriverRegistration{rex::DriverType::kInput, "count", {}, &CreateInput},
-      rex::DriverRegistration{rex::DriverType::kAudio, "count", {}, &CreateAudio},
-      rex::DriverRegistration{rex::DriverType::kGraphics, "count", rex::GraphicsFamily::kXenos,
-                              &CreateGraphics}};
+  CountingAudio audio_;
+  CountingInput input_;
+  rex::test_ui::FakeUIDriver ui_{rex::ModuleName("rexui-count")};
+  CountingGraphics graphics_;
 };
+
+/** Adds the counting provider and the drivers it registers. */
+inline void AddCountingModules(std::vector<rex::DeclaredModule>& list, CountingProvider& provider) {
+  list.push_back({.name = provider.GetName(), .is_required = true, .compiled_in = &provider});
+  for (const char* name : {"rexui-count", "rexhid-count", "rexapu-count", "rexgpu-count"}) {
+    list.push_back({.name = rex::ModuleName(name)});
+  }
+}
 
 inline bool WaitFor(const std::function<bool()>& done) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);

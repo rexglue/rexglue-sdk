@@ -11,12 +11,14 @@
 
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include <rex/module.h>
 #include <rex/platform.h>
 #include <rex/platform/process.h>
 #include <rex/result.h>
@@ -36,9 +38,9 @@ void ResetAppState();
 std::optional<i32> GetRequestedExitCode();
 
 /**
- * Accepts or refuses the reload of this run. App::Shutdown calls it before OnStop. A reload
- * request that arrives later does nothing for this run. A pending restart or a requested exit code
- * other than 0 refuses the reload.
+ * Accepts or refuses the reload of this run. App::Shutdown calls it before OnShutdownBegin. A
+ * reload request that arrives later does nothing for this run. A pending restart or a requested
+ * exit code other than 0 refuses the reload.
  *
  * @param allowed False when the run failed, was a tool run or ended early.
  * @return True when the reload is accepted. The run then unloads to core and RunEntry runs the
@@ -118,6 +120,16 @@ void SetTitleRestart(const void* owner, rex::MoveOnlyFunction<bool()> restart);
  * @param owner The title app, as an identity only.
  */
 void ClearTitleRestart(const void* owner);
+
+/**
+ * Sets the function App::Init calls for the module list of the program.
+ *
+ * @param list The function, or an empty one for none.
+ */
+REX_APP_API void SetDeclaredModules(std::function<std::vector<DeclaredModule>()> list);
+
+/** Returns what the function SetDeclaredModules set returns, or an empty list without one. */
+[[nodiscard]] std::vector<DeclaredModule> ListDeclaredModules();
 
 /** Reports whether an app has run rex::Init and is not destroyed. */
 [[nodiscard]] bool HasInitOwner();

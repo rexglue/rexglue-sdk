@@ -11,8 +11,11 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
+#include <cfloat>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -33,7 +36,6 @@
 #include <rex/logging/log_category.h>
 #include <rex/platform/lock_order.h>
 #include <rex/types.h>
-#include "gpu/xenos/xenos_export.h"
 #include "xenos/shader/translator.h"
 
 namespace rex::gpu {
@@ -44,10 +46,11 @@ namespace rex::gpu {
  *
  * A texture with a base address and no mip address has only the largest level. With different
  * nonzero base and mip addresses the host texture has mip_max_level+1 levels and mip_min_level is
- * sampler state only. With a mip address and a base address of 0 or equal to the mip address it is
- * mipmapped with min/max LOD clamped to at least 1.
+ * sampler state only. With a lowest level above 0 the base level is not loaded, unless the fetch
+ * constant or a fetch of a used shader has the base map mip filter. With a mip address and a base
+ * address of 0 or equal to the mip address it is mipmapped with min/max LOD clamped to at least 1.
  */
-class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
+class TextureCache : public rex::NonCopyable {
  public:
   /**
    * The half pixel offset fill in the resolve shaders covers up to three pixels. The bit counts
@@ -55,6 +58,44 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    * minimum of 128 * 2^20 texels per buffer binding.
    */
   static constexpr u32 kMaxDrawResolutionScaleAlongAxis = 7;
+
+  union SamplerParameters {
+    u64 value;
+    struct {
+      xenos::ClampMode clamp_x : 3;
+      xenos::ClampMode clamp_y : 3;
+      xenos::ClampMode clamp_z : 3;
+      xenos::BorderColor border_color : 2;
+      /** All three are true for anisotropic filtering. */
+      u32 mag_linear : 1;
+      u32 min_linear : 1;
+      u32 mip_linear : 1;
+      xenos::AnisoFilter aniso_filter : 3;
+      /** The lowest level, 0 for a base map with a base address. */
+      u32 mip_min_level : 4;
+      /** True when fetching is limited to mip_min_level. */
+      u32 mip_base_map : 1;
+      /** Border W is 1, only set with a border clamp mode. */
+      u32 force_bc_w_to_max : 1;
+      /** GetTextureBorderValues, only set with a border clamp mode. */
+      u32 border_values;
+    };
+
+    SamplerParameters() : value(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(value)); }
+    struct Hasher {
+      size_t operator()(const SamplerParameters& parameters) const {
+        return std::hash<u64>{}(parameters.value);
+      }
+    };
+    bool operator==(const SamplerParameters& parameters) const { return value == parameters.value; }
+    bool operator!=(const SamplerParameters& parameters) const { return value != parameters.value; }
+  };
+
+  /** The sampler abilities of a host device. */
+  struct SamplerHostLimits {
+    xenos::AnisoFilter max_anisotropy = xenos::AnisoFilter::kMax161;
+    bool mirror_clamp_to_edge = true;
+  };
 
   virtual ~TextureCache();
 
@@ -79,6 +120,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   virtual void CompletedSubmissionUpdated(u64 completed_submission_index);
   virtual void BeginSubmission(u64 new_submission_index);
   virtual void BeginFrame();
+  /** Logs the formats the frame used without host support. */
+  void EndFrame();
 
   void MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled);
   /** Allocates the memory backing the range in the scaled resolve address space. */
@@ -88,6 +131,107 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   }
 
   static u32 GuestToHostSwizzle(u32 guest_swizzle, u32 host_format_swizzle);
+
+  /**
+   * Returns the highest mip level that a host sampler reads, FLT_MAX with no limit.
+   *
+   * @param mip_base_map True when fetching is limited to level 0.
+   * @param anisotropic True when the sampler filters anisotropically.
+   */
+  static constexpr f32 GetSamplerMaxLOD(bool mip_base_map, bool anisotropic) {
+    if (!mip_base_map) {
+      return FLT_MAX;
+    }
+    return anisotropic ? 0.0f : 0.25f;
+  }
+
+  /**
+   * Returns the host sampler parameters of a sampler binding of a shader.
+   *
+   * @param binding Sampler binding with fetch_constant and the filters of the instruction.
+   * @param forced_filtering True when a texture fetch of a used shader filters the constant.
+   * @param anisotropy Anisotropic filtering level of mipmapped bilinear and trilinear samplers,
+   *     which is 2, 4, 8 or 16, 1 for off, or 0 for the requested filter.
+   * @param limits Sampler abilities of the host device.
+   * @param is_linear_filterable Called with the fetch constant for a sampler with a linear or
+   *     anisotropic filter. True when the host filters its format.
+   * @return The parameters.
+   */
+  template <typename Binding, typename IsLinearFilterable>
+  SamplerParameters MakeSamplerParameters(const Binding& binding, bool forced_filtering,
+                                          i32 anisotropy, const SamplerHostLimits& limits,
+                                          IsLinearFilterable&& is_linear_filterable) const {
+    const xenos::TextureFetch fetch = GetRegisterFile().GetTextureFetch(binding.fetch_constant);
+
+    SamplerParameters parameters;
+
+    xenos::ClampMode fetch_clamp_x, fetch_clamp_y, fetch_clamp_z;
+    xenos::GetClampModesForDimension(fetch, fetch_clamp_x, fetch_clamp_y, fetch_clamp_z);
+    parameters.clamp_x = NormalizeClampMode(fetch_clamp_x, limits.mirror_clamp_to_edge);
+    parameters.clamp_y = NormalizeClampMode(fetch_clamp_y, limits.mirror_clamp_to_edge);
+    parameters.clamp_z = NormalizeClampMode(fetch_clamp_z, limits.mirror_clamp_to_edge);
+    if (xenos::ClampModeUsesBorder(parameters.clamp_x) ||
+        xenos::ClampModeUsesBorder(parameters.clamp_y) ||
+        xenos::ClampModeUsesBorder(parameters.clamp_z)) {
+      parameters.border_color = fetch.border_color;
+      parameters.force_bc_w_to_max = fetch.force_bc_w_to_max;
+      parameters.border_values = GetSamplerBorderValues(fetch, forced_filtering);
+    } else {
+      parameters.border_color = xenos::BorderColor::k_ABGR_Black;
+    }
+
+    const xenos::TextureFilter mip_filter =
+        binding.mip_filter == xenos::TextureFilter::kUseFetchConst ? fetch.mip_filter
+                                                                   : binding.mip_filter;
+    const bool mip_base_map = mip_filter == xenos::TextureFilter::kBaseMap;
+    u32 base_page, mip_min_level, mip_max_level;
+    xenos::GetSubresourcesFromFetchConstant(fetch, nullptr, nullptr, nullptr, &base_page, nullptr,
+                                            &mip_min_level, &mip_max_level, mip_base_map);
+    parameters.mip_min_level = mip_base_map && base_page ? 0 : mip_min_level;
+    parameters.mip_base_map = mip_base_map;
+    const bool has_mips = mip_max_level > mip_min_level;
+
+    const xenos::TextureFilter mag_filter =
+        binding.mag_filter == xenos::TextureFilter::kUseFetchConst ? fetch.mag_filter
+                                                                   : binding.mag_filter;
+    const xenos::TextureFilter min_filter =
+        binding.min_filter == xenos::TextureFilter::kUseFetchConst ? fetch.min_filter
+                                                                   : binding.min_filter;
+    parameters.mag_linear = mag_filter == xenos::TextureFilter::kLinear;
+    parameters.min_linear = min_filter == xenos::TextureFilter::kLinear;
+    parameters.mip_linear = mip_filter == xenos::TextureFilter::kLinear;
+    xenos::AnisoFilter aniso_filter = binding.aniso_filter == xenos::AnisoFilter::kUseFetchConst
+                                          ? fetch.aniso_filter
+                                          : binding.aniso_filter;
+    if ((parameters.mag_linear || parameters.min_linear || parameters.mip_linear ||
+         aniso_filter != xenos::AnisoFilter::kDisabled) &&
+        !is_linear_filterable(fetch)) {
+      parameters.mag_linear = 0;
+      parameters.min_linear = 0;
+      parameters.mip_linear = 0;
+      aniso_filter = xenos::AnisoFilter::kDisabled;
+    }
+
+    const bool mip_filter_bilinear_or_trilinear =
+        mip_filter == xenos::TextureFilter::kPoint || mip_filter == xenos::TextureFilter::kLinear;
+    if (anisotropy > 0 && has_mips && !mip_base_map && parameters.mag_linear &&
+        parameters.min_linear && mip_filter_bilinear_or_trilinear) {
+      // kMax21 to kMax161 are the bit widths of 2 to 16.
+      aniso_filter =
+          anisotropy > 1
+              ? static_cast<xenos::AnisoFilter>(std::bit_width(static_cast<u32>(anisotropy)))
+              : xenos::AnisoFilter::kDisabled;
+    }
+    aniso_filter = std::min(aniso_filter, limits.max_anisotropy);
+    if (aniso_filter != xenos::AnisoFilter::kDisabled) {
+      parameters.mag_linear = 1;
+      parameters.min_linear = 1;
+      parameters.mip_linear = 1;
+    }
+    parameters.aniso_filter = aniso_filter;
+
+    return parameters;
+  }
 
   void TextureFetchConstantWritten(u32 index) { TextureFetchConstantsWritten(index, index); }
   void TextureFetchConstantsWritten(u32 first_index, u32 last_index) {
@@ -115,8 +259,11 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    *     shader filters even where the constant has point filters. Integer fetches of signed
    *     components read the two's complement code through the unsigned texture only where they do
    *     not filter.
+   * @param base_map_fetch_texture_mask Mask of the fetch constants that a texture fetch of a used
+   *     shader reads with the base map mip filter.
    */
-  virtual void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0);
+  virtual void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0,
+                               u32 base_map_fetch_texture_mask = 0);
 
   /**
    * Logs textures that a shader of the draw fetches with instructions of another dimension than the
@@ -153,6 +300,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
     return binding ? binding->conversion_bits : 0;
   }
+  /** Returns GetTextureLayerBorderColor of a fetch constant, after RequestTextures. */
+  std::array<f32, 4> GetActiveTextureLayerBorderColor(u32 fetch_constant_index) const;
   bool IsActiveTextureResolutionScaled(u32 fetch_constant_index) const {
     const TextureBinding* binding = GetValidTextureBinding(fetch_constant_index);
     if (!binding) {
@@ -187,7 +336,9 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
     u32 is_valid : 1;
     /** Components converted from gamma to linear when loading. */
     u32 linear_components : 4;
-    u32 padding : 26;
+    /** A stacked texture, which can have one layer. */
+    u32 stacked : 1;
+    u32 padding : 25;
 
     TextureKey() { Invalidate(); }
     void Invalidate() {
@@ -205,8 +356,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
     xenos::GuestTextureLayout GetGuestLayout() const {
       return xenos::GetGuestTextureLayout(dimension, pitch, GetWidth(), GetHeight(),
-                                          GetDepthOrArraySize(), tiled, format, packed_mips,
-                                          base_page != 0, mip_max_level);
+                                          GetDepthOrArraySize(), stacked, tiled, format,
+                                          packed_mips, base_page != 0, mip_max_level);
     }
 
     static const char* GetLogDimensionName(xenos::DataDimension dimension);
@@ -216,7 +367,7 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   static_assert(std::is_trivially_copyable_v<TextureKey> &&
                 std::has_unique_object_representations_v<TextureKey>);
 
-  class REX_GPU_XENOS_API Texture : public rex::NonCopyable {
+  class Texture : public rex::NonCopyable {
    public:
     virtual ~Texture();
 
@@ -501,6 +652,33 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   const xenos::RegisterFile& GetRegisterFile() const { return register_file_; }
   SharedMemory& GetSharedMemory() const { return shared_memory_; }
 
+  /** Reports whether a fetch of the dimension can sample a texture of the resource dimension. */
+  static constexpr bool AreDimensionsCompatible(xenos::FetchOpDimension fetch_dimension,
+                                                xenos::DataDimension resource_dimension) {
+    switch (fetch_dimension) {
+      case xenos::FetchOpDimension::k1D:
+      case xenos::FetchOpDimension::k2D:
+        return resource_dimension == xenos::DataDimension::k1D ||
+               resource_dimension == xenos::DataDimension::k2DOrStacked ||
+               resource_dimension == xenos::DataDimension::k3D;
+      case xenos::FetchOpDimension::k3DOrStacked:
+        return resource_dimension == xenos::DataDimension::k3D;
+      case xenos::FetchOpDimension::kCube:
+        return resource_dimension == xenos::DataDimension::kCube;
+      default:
+        return false;
+    }
+  }
+
+  /** Bits of unsupported_format_features_used_. */
+  enum : u8 {
+    kUnsupportedResourceBit = 1,
+    kUnsupportedUnormBit = kUnsupportedResourceBit << 1,
+    kUnsupportedSnormBit = kUnsupportedUnormBit << 1,
+  };
+  /** Indexed by guest format. */
+  u8 unsupported_format_features_used_[64] = {};
+
   /**
    * @param from_destructor True when called from a destructor.
    */
@@ -675,9 +853,23 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
    *
    * @param key_out Receives the key.
    * @param swizzled_signs_out Receives the signedness, may be null.
+   * @param base_map_fetched True when a texture fetch of a used shader reads the constant with the
+   *     base map mip filter.
    */
   void GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fetch, TextureKey& key_out,
-                                      u8* swizzled_signs_out) const;
+                                      u8* swizzled_signs_out, bool base_map_fetched = false) const;
+
+  /**
+   * Returns GetTextureBorderValues for the sign modes that the shader applies to a fetch constant.
+   *
+   * @param forced_filtering True when a texture fetch of a used shader filters the constant.
+   */
+  u32 GetSamplerBorderValues(const xenos::TextureFetch& fetch, bool forced_filtering) const;
+
+  /** True when the bindings were requested with forced filtering of the fetch constant. */
+  bool IsTextureBindingForcedFiltering(u32 fetch_constant_index) const {
+    return (texture_bindings_forced_filtering_ >> fetch_constant_index) & 1;
+  }
 
   /**
    * Makes all texture bindings invalid, so textures requested afterwards are created or untiled
@@ -695,6 +887,21 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   virtual void UpdateHostTextureBindings(u32 /*fetch_constant_mask*/) {}
 
  private:
+  /** Returns the clamp mode of the host sampler. */
+  static constexpr xenos::ClampMode NormalizeClampMode(xenos::ClampMode clamp_mode,
+                                                       bool mirror_clamp_to_edge) {
+    if (clamp_mode == xenos::ClampMode::kClampToHalfway ||
+        clamp_mode == xenos::ClampMode::kMirrorClampToHalfway ||
+        clamp_mode == xenos::ClampMode::kMirrorClampToBorder) {
+      // Shaders clamp and mirror the coordinates.
+      return xenos::ClampMode::kClampToBorder;
+    }
+    if (clamp_mode == xenos::ClampMode::kMirrorClampToEdge && !mirror_clamp_to_edge) {
+      return xenos::ClampMode::kMirroredRepeat;
+    }
+    return clamp_mode;
+  }
+
   /** Writes the lines of LogDimensionMismatches for the fetch constants of the mask. */
   void WriteDimensionMismatches(u32 mismatched_texture_mask,
                                 const std::array<u32, 4>& masks_by_dimension);
@@ -782,6 +989,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
   u32 texture_bindings_outdated_check_ = 0;
   /** The forced_filtering_texture_mask of RequestTextures that each binding was built with. */
   u32 texture_bindings_forced_filtering_ = 0;
+  /** The base_map_fetch_texture_mask of RequestTextures that each binding was built with. */
+  u32 texture_bindings_base_map_fetch_ = 0;
   /** Bindings that read signed components through the unsigned texture without forced filtering. */
   u32 texture_bindings_twos_complement_ = 0;
   /**

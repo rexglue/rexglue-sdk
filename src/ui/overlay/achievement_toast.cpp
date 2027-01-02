@@ -17,7 +17,7 @@ void AchievementToastDialog::Push(const Achievement& achievement) {
   queue_.push_back({achievement, std::chrono::steady_clock::now()});
 }
 
-bool AchievementToastDialog::NeedsContinuousPaint() const {
+bool AchievementToastDialog::RequiresContinuousPaint() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return !queue_.empty();
 }

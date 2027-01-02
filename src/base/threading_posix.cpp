@@ -220,7 +220,7 @@ u32 GetCallerSystemThreadID() {
 #endif
 }
 
-void MaybeYield() {
+void YieldWithBarrier() {
 #if REX_PLATFORM_MAC
   thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0);
 #else
@@ -229,7 +229,7 @@ void MaybeYield() {
   __sync_synchronize();
 }
 
-void SyncMemory() {
+void FullMemoryBarrier() {
   __sync_synchronize();
 }
 
@@ -281,6 +281,30 @@ bool DeadlinePassed(Deadline deadline) {
 /** Blocks one thread until an object it waits on changes or a user callback arrives. */
 class Waiter {
  public:
+  Waiter() = default;
+
+  /** Creates a waiter for a thread, with the flag that is set while it has queued callbacks. */
+  explicit Waiter(const std::atomic<bool>* pending_callbacks)
+      : pending_callbacks_(pending_callbacks) {}
+
+  /** Starts a new unclaimed wait. Callers call it before they register the waiter. */
+  void Begin(bool alertable) {
+    alertable_ = alertable;
+    claimed_.store(false);
+  }
+
+  /**
+   * Claims the end of the wait, for a signal handed to it, a timeout or a callback.
+   *
+   * @return True for the first claim of the wait.
+   */
+  bool Claim() { return !claimed_.exchange(true); }
+
+  /** True when a queued user callback is due to end the wait. */
+  bool HasPendingCallback() const {
+    return alertable_ && pending_callbacks_ && *pending_callbacks_;
+  }
+
   void Wake() {
     std::lock_guard<std::mutex> lock(mutex_);
     ++sequence_;
@@ -312,6 +336,9 @@ class Waiter {
   std::mutex mutex_;
   std::condition_variable changed_;
   u64 sequence_ = 0; /**< Protected by mutex_. */
+  const std::atomic<bool>* pending_callbacks_ = nullptr;
+  bool alertable_ = false;
+  std::atomic<bool> claimed_{false};
 };
 
 Waiter& CurrentWaiter(bool alertable);
@@ -447,6 +474,7 @@ class PosixConditionBase {
       return TakeAbandoned() ? WaitResult::kAbandoned : WaitResult::kSuccess;
     }
     Waiter& waiter = CurrentWaiter(false);
+    waiter.Begin(false);
     grantable_.push_back(&waiter);
     auto predicate = [this, seen, &waiter] {
       return HasGrant(waiter) || CanAcquire() || set_count_ != seen;
@@ -487,10 +515,11 @@ class PosixConditionBase {
     std::vector<PosixConditionBase*> order(handles.begin(), handles.end());
     std::ranges::sort(order, std::less<>{});
     order.erase(std::ranges::unique(order).begin(), order.end());
+    waiter.Begin(alertable);
     WaitRegistration registration(waiter, order, !wait_all || order.size() == 1);
     while (true) {
       const u64 seen = waiter.GetSequence();
-      if (alertable && CurrentThreadHasUserCallback()) {
+      if (alertable && CurrentThreadHasUserCallback() && waiter.Claim()) {
         registration.Release();
         DispatchCurrentThreadUserCallback();
         return std::make_pair(WaitResult::kUserCallback, size_t{0});
@@ -499,7 +528,10 @@ class PosixConditionBase {
         return *result;
       }
       if (DeadlinePassed(deadline)) {
-        return std::make_pair(WaitResult::kTimeout, size_t{0});
+        if (waiter.Claim()) {
+          return std::make_pair(WaitResult::kTimeout, size_t{0});
+        }
+        continue;
       }
       waiter.WaitChange(seen, deadline);
     }
@@ -562,13 +594,13 @@ class PosixConditionBase {
   virtual void ReturnGrant() {}
 
   /**
-   * Hands the signal to the oldest grantable waiter that holds none. Callers hold mutex_.
+   * Hands the signal to the oldest grantable waiter whose wait it can claim. Callers hold mutex_.
    *
    * @return True when a waiter received the signal.
    */
   bool Grant() {
     for (Waiter* waiter : grantable_) {
-      if (!HasGrant(*waiter)) {
+      if (!waiter->HasPendingCallback() && waiter->Claim()) {
         grants_.push_back(waiter);
         return true;
       }
@@ -706,6 +738,7 @@ class PosixConditionBase {
       unlock();
       return std::nullopt;
     }
+    registration.GetWaiter().Claim();
     size_t first_abandoned = std::numeric_limits<size_t>::max();
     if (wait_all) {
       for (size_t i = 0; i < handles.size(); ++i) {
@@ -771,6 +804,11 @@ class PosixCondition<Event> : public PosixConditionBase {
     const bool was_signaled = signal_;
     Lower();
     return was_signaled;
+  }
+
+  bool IsSignaled() {
+    auto lock = std::unique_lock<std::mutex>(mutex_);
+    return signal_;
   }
 
   /**
@@ -1014,7 +1052,7 @@ class PosixCondition<Timer> : public PosixConditionBase {
 
     callback_ = std::move(opt_callback);
     signal_ = false;
-    wait_item_ = QueueTimerRecurring(&CompletionRoutine, this, due_time, period);
+    wait_item_ = QueueTimerRepeating(&CompletionRoutine, this, due_time, period);
   }
 
   void Cancel() {
@@ -1641,7 +1679,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
   mutable std::condition_variable state_signal_;
   std::deque<rex::MoveOnlyFunction<void()>> user_callbacks_;
   std::atomic<bool> has_pending_user_callbacks_{false};
-  Waiter waiter_;
+  Waiter waiter_{&has_pending_user_callbacks_};
 #if defined(__APPLE__)
   void SignalWake() {
     const int fd = wake_write_.load();
@@ -1796,7 +1834,7 @@ int EventPollFD(WaitHandle* event) {
 
 }  // namespace
 
-int SocketPrepare(SocketHandle handle, WaitHandle* event) {
+int SetSocketWaitEvent(SocketHandle handle, WaitHandle* event) {
   const int flags = fcntl(static_cast<int>(handle), F_GETFL);
   if (flags == -1) {
     return -1;
@@ -1956,10 +1994,11 @@ class PosixEvent : public PosixConditionHandle<Event> {
   ~PosixEvent() override = default;
   bool Set() override { return handle_.Set(); }
   bool Reset() override { return handle_.Reset(); }
+  bool IsSignaled() override { return handle_.IsSignaled(); }
   bool Pulse() override {
     using namespace std::chrono_literals;
     const bool was_signaled = handle_.Set();
-    MaybeYield();
+    YieldWithBarrier();
     SleepFor(10us);
     handle_.Reset();
     return was_signaled;
@@ -2006,7 +2045,6 @@ std::unique_ptr<Mutant> Mutant::Create(bool initial_owner) {
 }
 
 class PosixTimer : public PosixConditionHandle<Timer> {
-  using WClock = Timer::WindowsClock;
   using GClock = Timer::SteadyClock;
 
  public:
@@ -2017,7 +2055,7 @@ class PosixTimer : public PosixConditionHandle<Timer> {
                     std::function<void()> opt_callback = nullptr) override {
     return SetOnceAt(GClock::now() + rel_time, std::move(opt_callback));
   }
-  bool SetOnceAt(WClock::time_point due_time,
+  bool SetOnceAt(HostSystemClock::time_point due_time,
                  std::function<void()> opt_callback = nullptr) override {
     return SetOnceAt(std::chrono::clock_cast<GClock>(due_time), std::move(opt_callback));
   };
@@ -2031,7 +2069,7 @@ class PosixTimer : public PosixConditionHandle<Timer> {
                          std::function<void()> opt_callback = nullptr) override {
     return SetRepeatingAt(GClock::now() + rel_time, period, std::move(opt_callback));
   }
-  bool SetRepeatingAt(WClock::time_point due_time, std::chrono::milliseconds period,
+  bool SetRepeatingAt(HostSystemClock::time_point due_time, std::chrono::milliseconds period,
                       std::function<void()> opt_callback = nullptr) override {
     return SetRepeatingAt(std::chrono::clock_cast<GClock>(due_time), period,
                           std::move(opt_callback));

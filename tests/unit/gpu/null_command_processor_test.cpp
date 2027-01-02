@@ -8,13 +8,14 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <rex/settings_registry.h>
 #include "rex_test.h"
 
 #include <chrono>
 #include <thread>
 
-#include "fake_driver_context.h"
 #include "fake_title_context.h"
+#include "gpu/graphics_system.h"
 #include "gpu/xenos/null/null_xenos_graphics_driver.h"
 #include "test_memory.h"
 
@@ -31,12 +32,15 @@ REX_TEST_CASE_METHOD(Fixture, "Shutdown stops vblanks before the command process
                      "[gpu]") {
   for (rex::u32 cycle = 0; cycle < 10; ++cycle) {
     rex::test::FakeTitleContext title(rex::test::GetTestMemory());
-    rex::test::FakeDriverContext context;
     rex::gpu::null::NullXenosGraphicsDriver driver;
-    REQUIRE(driver.Initialize(context));
-    REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
+    REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
+    rex::gpu::GraphicsSystem graphics;
+    REQUIRE(graphics.GetSettings().vblank_rate.Set(1000.0));
+    REQUIRE(graphics.AttachDriver(driver));
+    REQUIRE(graphics.AttachTitle(rex::TitleInfo{}, title, title, title));
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    driver.DetachTitle();
+    graphics.DetachTitle();
+    graphics.DetachDriver();
     driver.Shutdown();
   }
 }
@@ -47,9 +51,8 @@ REX_TEST_CASE_METHOD(Fixture, "The command processor shuts down promptly while i
   constexpr auto kShutdownBound = std::chrono::seconds(2);
 
   rex::test::FakeTitleContext title(rex::test::GetTestMemory());
-  rex::test::FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   std::this_thread::sleep_for(kIdleTime);
@@ -65,9 +68,8 @@ REX_TEST_CASE_METHOD(Fixture, "Enabling the read pointer write back stores the r
   constexpr auto kStoreBound = std::chrono::seconds(2);
 
   rex::test::FakeTitleContext title(rex::test::GetTestMemory());
-  rex::test::FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
   driver.EnableReadPointerWriteBack(kWriteBackAddress, 6);

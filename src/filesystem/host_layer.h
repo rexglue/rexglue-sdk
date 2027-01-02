@@ -31,14 +31,14 @@ class HostLayer final : public Layer {
    * @param root The host folder.
    * @param writable True to create, write, move and remove files.
    * @param hides_bookkeeping True to hide the whiteout file and the copies in progress of a write
-   *        folder from List and Stat.
+   *        folder from List and GetEntry.
    */
   HostLayer(std::filesystem::path root, bool writable, bool hides_bookkeeping);
 
   [[nodiscard]] bool IsWritable() const override { return writable_; }
   [[nodiscard]] bool CanChange() const override { return true; }
-  [[nodiscard]] VolumeStat GetVolume() const override;
-  [[nodiscard]] Result<LayerEntry> Stat(std::string_view path) override;
+  [[nodiscard]] VolumeInfo GetVolume() const override;
+  [[nodiscard]] Result<LayerEntry> GetEntry(std::string_view path) override;
   [[nodiscard]] Result<std::vector<LayerEntry>> List(std::string_view path) override;
   [[nodiscard]] Result<std::unique_ptr<NodeStream>> Open(std::string_view path,
                                                          Access access) override;

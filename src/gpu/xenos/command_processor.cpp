@@ -27,6 +27,9 @@
 #include <rex/logging/log_category.h>
 #include <rex/chrono.h>
 #include "gpu/xenos/command_processor.h"
+#include "gpu/xenos/pipeline/texture/cache.h"
+#include "gpu/xenos/shared_memory.h"
+#include "xenos/shader/shader.h"
 #include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/xenos_graphics_driver_base.h"
 #include "gpu/xenos/guest_endian.h"
@@ -118,6 +121,32 @@ bool IsKnownRegister(u32 index) {
   return ((GetRegisterRunMasks().unknown[index >> 6] >> (index & 63)) & 1) == 0;
 }
 
+/** True when the usage map has a constant in [first_constant, last_constant]. */
+bool HasConstantInRange(const u64* usage_map, u32 first_constant, u32 last_constant) {
+  if (first_constant > last_constant) {
+    return false;
+  }
+  u32 first_word = first_constant >> 6;
+  u32 last_word = last_constant >> 6;
+  u32 first_bit = first_constant & 63;
+  u32 last_bit = last_constant & 63;
+  if (first_word == last_word) {
+    u32 bit_count = last_bit - first_bit + 1;
+    u64 mask = bit_count == 64 ? UINT64_MAX : ((UINT64_C(1) << bit_count) - 1) << first_bit;
+    return (usage_map[first_word] & mask) != 0;
+  }
+  if (usage_map[first_word] & (UINT64_MAX << first_bit)) {
+    return true;
+  }
+  for (u32 word = first_word + 1; word < last_word; ++word) {
+    if (usage_map[word]) {
+      return true;
+    }
+  }
+  u64 last_mask = last_bit == 63 ? UINT64_MAX : ((UINT64_C(1) << (last_bit + 1)) - 1);
+  return (usage_map[last_word] & last_mask) != 0;
+}
+
 /** The first index in [index, end) whose bit is set, or end. */
 u32 FindNextRegister(const RegisterBits& bits, u32 index, u32 end) {
   while (index < end) {
@@ -150,7 +179,7 @@ void PlotFrameCounters() {
   });
   for (const FramePlot& plot : kPlots) {
     if (plot.counter) {
-      REX_PROFILE_PLOT(plot.name, rex::platform::GetSnapshotCounter(*plot.counter));
+      REX_PROFILE_PLOT(plot.name, rex::platform::GetCounterSnapshot(*plot.counter));
     }
   }
 #endif
@@ -315,6 +344,26 @@ void CommandProcessor::ClearCaches() {}
 
 void CommandProcessor::InvalidateGPUMemory() {}
 
+void CommandProcessor::MarkFrameIncomplete() {
+  REX_PERF_INC("async_placeholder_draws_skipped");
+  frame_incomplete_ = true;
+}
+
+bool CommandProcessor::ShouldSkipIncompleteFrame() const {
+  if (!GetXenosSettings().async_skip_incomplete_frames.Get() || !frame_incomplete_) {
+    return false;
+  }
+  static bool skipped_incomplete_frame_logged = false;
+  if (!skipped_incomplete_frame_logged) {
+    skipped_incomplete_frame_logged = true;
+    REXGPU_WARN(
+        "Skipping frame presentation because the frame skipped draws whose pipelines were still "
+        "being created");
+  }
+  REX_PERF_INC("frames_skipped_incomplete");
+  return true;
+}
+
 ReadbackResolveMode CommandProcessor::GetReadbackResolveMode(
     bool legacy_readback_resolve_enabled) const {
   const XenosSettings& xenos_settings = GetXenosSettings();
@@ -463,6 +512,41 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
       u32 mem_addr = scratch_addr + (scratch_reg * 4);
       StoreReleaseHost(physical_memory_, mem_addr, value);
     }
+  } else if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) &&
+             index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_511_W)) {
+    if (frame_open_) {
+      u32 float_constant_index =
+          (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
+      if (float_constant_index >= 256) {
+        float_constant_index -= 256;
+        if (current_float_constant_map_pixel_[float_constant_index >> 6] &
+            (1ull << (float_constant_index & 63))) {
+          InvalidateConstantBuffer(ConstantBuffer::kFloatPixel);
+        }
+      } else {
+        // What reads out of the range of the pixel shader's constants give.
+        if (!float_constant_index && Shader::ConstantRegisterMap::HasOutOfRangeFloatConstant(
+                                         current_float_constant_map_pixel_)) {
+          InvalidateConstantBuffer(ConstantBuffer::kFloatPixel);
+        }
+        if (current_float_constant_map_vertex_[float_constant_index >> 6] &
+            (1ull << (float_constant_index & 63))) {
+          InvalidateConstantBuffer(ConstantBuffer::kFloatVertex);
+        }
+      }
+    }
+  } else if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_BOOL_000_031) &&
+             index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_LOOP_31)) {
+    InvalidateConstantBuffer(ConstantBuffer::kBoolLoop);
+  } else if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0) &&
+             index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_31_5)) {
+    InvalidateConstantBuffer(ConstantBuffer::kFetch);
+    if (common_texture_cache_) {
+      common_texture_cache_->TextureFetchConstantWritten(
+          (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)) / 6);
+    }
+    InvalidateVertexBufferResidency(
+        (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)) / 2);
   } else {
     switch (index) {
       // A COHER write sets the dirty flag so the next WAIT_REG_MEM blocks until memory syncs.
@@ -578,6 +662,64 @@ void CommandProcessor::WriteRegister(u32 index, u32 value) {
 }
 
 void CommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) {
+  if (!num_registers) {
+    return;
+  }
+  const u32 end_index = start_index + num_registers - 1;
+  if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) &&
+      end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_511_W)) {
+    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
+    if (frame_open_) {
+      u32 first_float_constant =
+          (start_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
+      u32 last_float_constant =
+          (end_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
+      if (!first_float_constant && Shader::ConstantRegisterMap::HasOutOfRangeFloatConstant(
+                                       current_float_constant_map_pixel_)) {
+        InvalidateConstantBuffer(ConstantBuffer::kFloatPixel);
+      }
+      if (first_float_constant < 256) {
+        u32 last_vertex_constant = std::min(last_float_constant, 255u);
+        if (HasConstantInRange(current_float_constant_map_vertex_, first_float_constant,
+                               last_vertex_constant)) {
+          InvalidateConstantBuffer(ConstantBuffer::kFloatVertex);
+        }
+      }
+      if (last_float_constant >= 256) {
+        u32 first_pixel_constant = first_float_constant >= 256 ? first_float_constant - 256 : 0;
+        u32 last_pixel_constant = last_float_constant - 256;
+        if (HasConstantInRange(current_float_constant_map_pixel_, first_pixel_constant,
+                               last_pixel_constant)) {
+          InvalidateConstantBuffer(ConstantBuffer::kFloatPixel);
+        }
+      }
+    }
+    return;
+  }
+
+  if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_BOOL_000_031) &&
+      end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_LOOP_31)) {
+    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
+    InvalidateConstantBuffer(ConstantBuffer::kBoolLoop);
+    return;
+  }
+
+  if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0) &&
+      end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_31_5)) {
+    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
+    InvalidateConstantBuffer(ConstantBuffer::kFetch);
+    u32 first_fetch_dword =
+        start_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0);
+    u32 last_fetch_dword =
+        end_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0);
+    if (common_texture_cache_) {
+      common_texture_cache_->TextureFetchConstantsWritten(first_fetch_dword / 6,
+                                                          last_fetch_dword / 6);
+    }
+    InvalidateVertexBufferResidencyRange(first_fetch_dword / 2, last_fetch_dword / 2);
+    return;
+  }
+
   const RegisterRunMasks& masks = GetRegisterRunMasks();
   const u32 end = start_index + num_registers;
   const u32 file_end = std::min(end, kRegisterCount);
@@ -604,6 +746,116 @@ void CommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u32 num
   }
   for (; index < end; ++index) {
     WriteRegister(index, memory::load<be_u32>(base + (index - start_index)));
+  }
+}
+
+void CommandProcessor::UpdateFloatConstantMaps(const Shader& vertex_shader,
+                                               const Shader* pixel_shader) {
+  const Shader::ConstantRegisterMap& map_vertex = vertex_shader.GetConstantRegisterMap();
+  for (u32 i = 0; i < 4; ++i) {
+    if (current_float_constant_map_vertex_[i] != map_vertex.float_bitmap[i]) {
+      current_float_constant_map_vertex_[i] = map_vertex.float_bitmap[i];
+      // With no float constants any buffer is reusable, so nothing invalidates.
+      if (map_vertex.float_count) {
+        InvalidateConstantBuffer(ConstantBuffer::kFloatVertex);
+      }
+    }
+  }
+  if (!pixel_shader) {
+    std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
+    return;
+  }
+  const Shader::ConstantRegisterMap& map_pixel = pixel_shader->GetConstantRegisterMap();
+  for (u32 i = 0; i < 4; ++i) {
+    if (current_float_constant_map_pixel_[i] != map_pixel.float_bitmap[i]) {
+      current_float_constant_map_pixel_[i] = map_pixel.float_bitmap[i];
+      if (map_pixel.float_count) {
+        InvalidateConstantBuffer(ConstantBuffer::kFloatPixel);
+      }
+    }
+  }
+}
+
+bool CommandProcessor::RequestDrawMemory(SharedMemory& shared_memory, const Shader& vertex_shader,
+                                         const Shader* pixel_shader, bool& whole_memory_out) {
+  const xenos::RegisterFile& regs = *register_file_;
+  const bool vertex_exports = vertex_shader.GetMemExportEMWritten() != 0;
+  const bool pixel_exports = pixel_shader && pixel_shader->GetMemExportEMWritten() != 0;
+  const bool any_exports = vertex_exports || pixel_exports;
+  memexport_ranges_.clear();
+  if (vertex_exports) {
+    draw_state::AddMemExportRanges(regs, vertex_shader, memexport_ranges_);
+  }
+  if (pixel_exports) {
+    draw_state::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
+  }
+
+  RevalidateVertexBufferResidency(shared_memory.GetInvalidationGeneration());
+  draw_request_ranges_.clear();
+  u64 vfetch_gathered[2] = {};
+  // Pixel shaders fetch vertices too, at indices they compute.
+  constexpr u32 kNoPixelFetches[3] = {};
+  GatherVertexFetchRanges(
+      vertex_shader.GetConstantRegisterMap().vertex_fetch_bitmap,
+      pixel_shader ? pixel_shader->GetConstantRegisterMap().vertex_fetch_bitmap : kNoPixelFetches,
+      vertex_buffers_in_sync_, [&regs](u32 index) { return regs.GetVertexFetch(index); },
+      draw_request_ranges_, vfetch_gathered);
+  REX_PERF_ADD("vertex_fetch_range_requests", static_cast<i64>(draw_request_ranges_.size()));
+
+  if (any_exports) {
+    shared_memory.ApplyCommandProcessorWrites();
+  }
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    draw_request_ranges_.emplace_back(memexport_range.base_address_dwords << 2,
+                                      memexport_range.size_bytes);
+  }
+  if (!shared_memory.RequestRanges(draw_request_ranges_.data(), draw_request_ranges_.size())) {
+    REXGPU_FAIL(false,
+                "Failed to request the vertex buffers and memexport streams of a draw in the "
+                "shared memory");
+  }
+  vertex_buffers_in_sync_[0] |= vfetch_gathered[0];
+  vertex_buffers_in_sync_[1] |= vfetch_gathered[1];
+
+  whole_memory_out =
+      any_exports &&
+      draw_state::IsMemExportWholeMemory(draw_state::ClassifyMemExportDestinations(
+          (vertex_exports && vertex_shader.HasUnknownMemExportStream()) ||
+              (pixel_exports && pixel_shader->HasUnknownMemExportStream()),
+          memexport_ranges_.size(),
+          (!vertex_exports || draw_state::AreMemExportRangesComplete(regs, vertex_shader)) &&
+              (!pixel_exports || draw_state::AreMemExportRangesComplete(regs, *pixel_shader))));
+  if (whole_memory_out) {
+    REX_PERF_INC("memexport_whole_memory_draws");
+    if (!shared_memory.RequestRange(0, SharedMemory::kBufferSize)) {
+      REXGPU_FAIL(false,
+                  "Failed to request full shared memory residency for unresolved "
+                  "memexport destinations");
+    }
+  }
+  return true;
+}
+
+void CommandProcessor::MarkMemExportWritten(SharedMemory& shared_memory, bool whole_memory) {
+  if (whole_memory) {
+    // An export may write outside the known streams, so invalidation covers all of memory.
+    shared_memory.RangeWrittenByGPU(0, SharedMemory::kBufferSize);
+    return;
+  }
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    shared_memory.RangeWrittenByGPU(memexport_range.base_address_dwords << 2,
+                                    memexport_range.size_bytes);
+  }
+}
+
+void CommandProcessor::WriteBackMemExport(IPhysicalWriteListener* listener, const u8* bytes) {
+  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+    if (u8* memexport_destination = GetPhysicalForWriteback(
+            physical_memory_, listener, memexport_range.base_address_dwords << 2,
+            memexport_range.size_bytes)) {
+      std::memcpy(memexport_destination, bytes, memexport_range.size_bytes);
+    }
+    bytes += memexport_range.size_bytes;
   }
 }
 
@@ -739,7 +991,7 @@ u32 CommandProcessor::ExecutePrimaryBuffer(u32 read_index, u32 write_index) {
         PublishReadPointer(index);
       }
     }
-  } while (reader.GetReadCount() && worker_running_);
+  } while (reader.GetReadableSize() && worker_running_);
   primary_reader_ = nullptr;
 
   OnPrimaryBufferEnd();
@@ -761,7 +1013,7 @@ void CommandProcessor::ExecuteIndirectBuffer(u32 ptr, u32 count) {
       REX_ASSERT_ALWAYS();
       break;
     }
-  } while (reader.GetReadCount() && worker_running_);
+  } while (reader.GetReadableSize() && worker_running_);
 }
 
 void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
@@ -778,7 +1030,7 @@ void CommandProcessor::ExecutePacket(u32 ptr, u32 count) {
       REX_ASSERT_ALWAYS();
       break;
     }
-  } while (reader.GetReadCount() && worker_running_);
+  } while (reader.GetReadableSize() && worker_running_);
 }
 
 bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
@@ -809,9 +1061,9 @@ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
 
 bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, u32 packet) {
   u32 count = ((packet >> 16) & 0x3FFF) + 1;
-  if (reader->GetReadCount() < count * sizeof(u32)) {
+  if (reader->GetReadableSize() < count * sizeof(u32)) {
     REXGPU_FAIL(false, "ExecutePacketType0 overflow (read count {:08X}, packet count {:08X})",
-                reader->GetReadCount(), count * sizeof(u32));
+                reader->GetReadableSize(), count * sizeof(u32));
   }
 
   u32 base_index = (packet & 0x7FFF);
@@ -849,9 +1101,9 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, u32 packet
   u32 count = ((packet >> 16) & 0x3FFF) + 1;
   auto data_start_offset = reader->GetReadOffset();
 
-  if (reader->GetReadCount() < count * sizeof(u32)) {
+  if (reader->GetReadableSize() < count * sizeof(u32)) {
     REXGPU_FAIL(false, "ExecutePacketType3 overflow (read count {:08X}, packet count {:08X})",
-                reader->GetReadCount(), count * sizeof(u32));
+                reader->GetReadableSize(), count * sizeof(u32));
   }
 
   if (packet & 1) {
@@ -1063,7 +1315,7 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   rex::platform::Profiler::EndFrame();
   PlotFrameCounters();
 
-  u32 magic = reader->ReadAndSwap<memory::FourCCT>();
+  u32 magic = reader->ReadAndSwap<memory::FourCC>();
   REX_ASSERT(magic == kSwapSignature);
 
   u32 frontbuffer_ptr = reader->ReadAndSwap<u32>();
@@ -1071,7 +1323,9 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
   u32 frontbuffer_height = reader->ReadAndSwap<u32>();
   reader->AdvanceRead((count - 4) * sizeof(u32));
 
-  IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
+  if (!graphics_system_ || !graphics_system_->IsDeviceLost()) {
+    IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
+  }
   if (graphics_system_) {
     graphics_system_->NotifySwap();
   }
@@ -1081,11 +1335,11 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader,
 bool CommandProcessor::ExecutePacketType3_INDIRECT_BUFFER(memory::RingBuffer* reader,
                                                           [[maybe_unused]] u32 packet,
                                                           [[maybe_unused]] u32 count) {
-  u32 list_ptr = CPUToGPU(reader->ReadAndSwap<u32>());
+  u32 list_ptr = CPUToGPUAddress(reader->ReadAndSwap<u32>());
   u32 list_length = reader->ReadAndSwap<u32>();
   REX_ASSERT((list_length & ~0xFFFFF) == 0);
   list_length &= 0xFFFFF;
-  ExecuteIndirectBuffer(GPUToCPU(list_ptr), list_length);
+  ExecuteIndirectBuffer(GPUToCPUAddress(list_ptr), list_length);
   return true;
 }
 
@@ -1110,7 +1364,7 @@ void CommandProcessor::WaitForRegisterOrMemory(memory::RingBuffer* reader, bool 
     constexpr u32 kYields = 16;
     constexpr u32 kLongestSleepMicroseconds = 1000;
     if (attempts < kYields) {
-      rex::platform::MaybeYield();
+      rex::platform::YieldWithBarrier();
     } else {
       const u32 doublings = std::min<u32>(attempts - kYields, 5);
       rex::platform::SleepFor(
@@ -1177,7 +1431,7 @@ void CommandProcessor::WaitForRegisterOrMemory(memory::RingBuffer* reader, bool 
     PrepareForWait(is_memory, poll_reg_addr, attempts);
     back_off();
     if (wait >= 0x100) {
-      rex::platform::SyncMemory();
+      rex::platform::FullMemoryBarrier();
     }
     ReturnFromWait(is_memory, poll_reg_addr, attempts);
     if (!worker_running_) {
@@ -1311,7 +1565,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
   WriteRegister(std::to_underlying(xenos::Register::VGT_EVENT_INITIATOR), initiator & 0x3F);
   u32 data_value;
   if ((initiator >> 31) & 0x1) {
-    data_value = static_cast<u32>(Clock::QueryGuestTickCount() * kGPUClocksPerGuestTick);
+    data_value = static_cast<u32>(Clock::GetGuestTickCount() * kGPUClocksPerGuestTick);
   } else {
     data_value = value;
   }
@@ -1442,7 +1696,7 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader,
 
   reader->AdvanceRead(count_remaining * sizeof(u32));
 
-  if (draw_succeeded) {
+  if (draw_succeeded && (!graphics_system_ || !graphics_system_->IsDeviceLost())) {
     auto viz_query = register_file_->Get<xenos::reg::PA_SC_VIZ_QUERY>();
     if (!(viz_query.viz_query_ena && viz_query.kill_pix_post_hi_z)) {
       bool major_mode_explicit =
@@ -1614,7 +1868,7 @@ bool CommandProcessor::ExecutePacketType3_IM_LOAD_IMMEDIATE(memory::RingBuffer* 
   u32 start = start_size >> 16;
   u32 size_dwords = start_size & 0xFFFF;
   REX_ASSERT(start == 0);
-  REX_ASSERT(reader->GetReadCount() >= size_dwords * 4);
+  REX_ASSERT(reader->GetReadableSize() >= size_dwords * 4);
   REX_ASSERT(count - 2 >= size_dwords);
   auto shader = LoadShader(shader_type, static_cast<u32>(reader->GetReadPtr()),
                            reinterpret_cast<u32*>(reader->GetBuffer() + reader->GetReadOffset()),

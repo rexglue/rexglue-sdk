@@ -14,20 +14,18 @@
 #include <string>
 #include <vector>
 
+#include <SDL3/SDL_events.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_video.h>
 
-#include <rex/driver.h>
-#include <rex/driver_registration.h>
 #include <rex/logging/logger.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
 #include <rex/ui/ui_driver.h>
+#include <rex/ui/ui_event.h>
 #include <rex/ui/window.h>
 
-#include "base/driver_context.h"
 #include "base/module_group.h"
-#include "base/module_registration.h"
 #include "ui/sdl3/video_scope.h"
 
 namespace {
@@ -38,19 +36,20 @@ struct Fixture {
     REQUIRE(group.Connect().has_value());
   }
 
-  std::unique_ptr<rex::ui::IUIDriver> Create() {
-    for (const rex::DriverRegistration* registration :
-         rex::test::GetRegistrations(group, rex::DriverType::kUI)) {
-      if (registration->name == "sdl3") {
-        std::unique_ptr<rex::IDriver> driver = registration->create();
-        return std::unique_ptr<rex::ui::IUIDriver>(
-            static_cast<rex::ui::IUIDriver*>(driver.release()));
-      }
-    }
-    return nullptr;
-  }
+  rex::ui::IUIDriver* Get() { return group.FindAll<rex::ui::IUIDriver>().front(); }
+
+  /** Inits the module. */
+  void Start() { REQUIRE(group.Init().has_value()); }
+
+  void Stop() { group.Shutdown(); }
 
   rex::ModuleGroup group;
+};
+
+class IgnoredEvents final : public rex::ui::IUIEventListener {
+ public:
+  void OnUIEvent(const rex::ui::UIEvent&) override {}
+  void OnInputEvent(rex::InputEvent&) override {}
 };
 
 rex::ui::WindowConfig NormalWindow() {
@@ -65,16 +64,13 @@ rex::ui::WindowConfig NormalWindow() {
 
 REX_TEST_CASE_METHOD(Fixture, "the video driver setting is ui.sdl.video_driver with an alias",
                      "[ui][sdl3]") {
-  auto driver = Create();
-  REQUIRE(driver);
-  rex::AppDriverContext context(REX_SETTINGS(), REX_LOGGER());
-  REQUIRE(driver->Initialize(context).has_value());
+  Start();
   auto found = REX_SETTINGS().Find("ui.sdl.video_driver");
   REQUIRE(found.has_value());
   REQUIRE(
       REX_SETTINGS().SetText(rex::SettingLayer::kTitle, "ui.video_driver", "dummy").has_value());
   CHECK((*found)->GetText() == "dummy");
-  driver->Shutdown();
+  Stop();
 }
 
 REX_TEST_CASE("a video scope pins the running video driver", "[ui][sdl3]") {
@@ -89,16 +85,36 @@ REX_TEST_CASE("a video scope pins the running video driver", "[ui][sdl3]") {
   SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
 }
 
-REX_TEST_CASE_METHOD(Fixture, "a window is resizable and scaled", "[ui][sdl3]") {
-  auto driver = Create();
-  REQUIRE(driver);
+REX_TEST_CASE_METHOD(Fixture, "a quit request ends with the run of the driver", "[ui][sdl3]") {
+  auto* driver = Get();
   REQUIRE(REX_SETTINGS()
               .SetText(rex::SettingLayer::kTitle, "ui.sdl.video_driver", "offscreen")
               .has_value());
-  rex::AppDriverContext context(REX_SETTINGS(), REX_LOGGER());
-  REQUIRE(driver->Initialize(context).has_value());
+  Start();
   if (!driver->HasDisplay()) {
-    driver->Shutdown();
+    Stop();
+    SKIP("no display is available");
+  }
+  IgnoredEvents events;
+  SDL_Event quit{};
+  quit.type = SDL_EVENT_QUIT;
+  REQUIRE(SDL_PushEvent(&quit));
+  CHECK_FALSE(driver->WaitEvents(events, 0));
+  Stop();
+
+  Start();
+  CHECK(driver->WaitEvents(events, 0));
+  Stop();
+}
+
+REX_TEST_CASE_METHOD(Fixture, "a window is resizable and scaled", "[ui][sdl3]") {
+  auto* driver = Get();
+  REQUIRE(REX_SETTINGS()
+              .SetText(rex::SettingLayer::kTitle, "ui.sdl.video_driver", "offscreen")
+              .has_value());
+  Start();
+  if (!driver->HasDisplay()) {
+    Stop();
     SKIP("no display is available");
   }
   REQUIRE(driver->OpenWindow(rex::ui::WindowConfig{}).has_value());
@@ -111,39 +127,35 @@ REX_TEST_CASE_METHOD(Fixture, "a window is resizable and scaled", "[ui][sdl3]") 
   CHECK((flags & SDL_WINDOW_RESIZABLE) != 0);
   CHECK((flags & SDL_WINDOW_HIGH_PIXEL_DENSITY) != 0);
   CHECK((flags & SDL_WINDOW_VULKAN) == 0);
-  driver->Shutdown();
+  Stop();
 }
 
 REX_TEST_CASE_METHOD(Fixture, "a size set on a normal window resizes it", "[ui][sdl3]") {
-  auto driver = Create();
-  REQUIRE(driver);
+  auto* driver = Get();
   REQUIRE(REX_SETTINGS()
               .SetText(rex::SettingLayer::kTitle, "ui.sdl.video_driver", "offscreen")
               .has_value());
-  rex::AppDriverContext context(REX_SETTINGS(), REX_LOGGER());
-  REQUIRE(driver->Initialize(context).has_value());
+  Start();
   if (!driver->HasDisplay()) {
-    driver->Shutdown();
+    Stop();
     SKIP("no display is available");
   }
   REQUIRE(driver->OpenWindow(NormalWindow()).has_value());
-  driver->SetSize(800, 600);
+  driver->SetWindowSize(800, 600);
   CHECK(driver->GetWindowSize().width_px == 800);
   CHECK(driver->GetWindowSize().height_px == 600);
-  driver->Shutdown();
+  Stop();
 }
 
 REX_TEST_CASE_METHOD(Fixture, "a size set in fullscreen applies when fullscreen ends",
                      "[ui][sdl3]") {
-  auto driver = Create();
-  REQUIRE(driver);
+  auto* driver = Get();
   REQUIRE(REX_SETTINGS()
               .SetText(rex::SettingLayer::kTitle, "ui.sdl.video_driver", "offscreen")
               .has_value());
-  rex::AppDriverContext context(REX_SETTINGS(), REX_LOGGER());
-  REQUIRE(driver->Initialize(context).has_value());
+  Start();
   if (!driver->HasDisplay()) {
-    driver->Shutdown();
+    Stop();
     SKIP("no display is available");
   }
   REQUIRE(driver->OpenWindow(NormalWindow()).has_value());
@@ -155,42 +167,40 @@ REX_TEST_CASE_METHOD(Fixture, "a size set in fullscreen applies when fullscreen 
   SDL_Window* window = windows[0];
   SDL_free(static_cast<void*>(windows));
   REQUIRE((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0);
-  driver->SetSize(800, 600);
+  driver->SetWindowSize(800, 600);
   driver->SetFullscreen(false, false, 0, 0, 0);
   CHECK((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) == 0);
   CHECK(driver->GetWindowSize().width_px == 800);
   CHECK(driver->GetWindowSize().height_px == 600);
-  driver->Shutdown();
+  Stop();
 }
 
 namespace {
 
-std::vector<rex::ui::Monitor> OffscreenDisplays(Fixture& fixture) {
-  auto driver = fixture.Create();
-  REQUIRE(driver);
+std::vector<rex::ui::Monitor> OffscreenMonitors(Fixture& fixture) {
+  auto* driver = fixture.Get();
   REQUIRE(REX_SETTINGS()
               .SetText(rex::SettingLayer::kTitle, "ui.sdl.video_driver", "offscreen")
               .has_value());
-  rex::AppDriverContext context(REX_SETTINGS(), REX_LOGGER());
-  REQUIRE(driver->Initialize(context).has_value());
-  std::vector<rex::ui::Monitor> displays;
+  fixture.Start();
+  std::vector<rex::ui::Monitor> monitors;
   if (driver->HasDisplay()) {
-    displays = driver->GetDisplays();
+    monitors = driver->GetMonitors();
   }
-  driver->Shutdown();
-  return displays;
+  fixture.Stop();
+  return monitors;
 }
 
 }  // namespace
 
 REX_TEST_CASE_METHOD(Fixture, "a display reports a usable area inside its bounds", "[ui][sdl3]") {
   SDL_SetHint(SDL_HINT_DISPLAY_USABLE_BOUNDS, "0,40,1024,688");
-  const std::vector<rex::ui::Monitor> displays = OffscreenDisplays(*this);
+  const std::vector<rex::ui::Monitor> monitors = OffscreenMonitors(*this);
   SDL_ResetHint(SDL_HINT_DISPLAY_USABLE_BOUNDS);
-  if (displays.empty()) {
+  if (monitors.empty()) {
     SKIP("no display is available");
   }
-  const rex::ui::Monitor& display = displays[0];
+  const rex::ui::Monitor& display = monitors[0];
   CHECK(display.usable_x == 0);
   CHECK(display.usable_y == 40);
   CHECK(display.usable_width == 1024);
@@ -204,11 +214,11 @@ REX_TEST_CASE_METHOD(Fixture, "a display reports a usable area inside its bounds
 REX_TEST_CASE_METHOD(Fixture, "a display with no usable area reports its bounds as the usable area",
                      "[ui][sdl3]") {
   SDL_ResetHint(SDL_HINT_DISPLAY_USABLE_BOUNDS);
-  const std::vector<rex::ui::Monitor> displays = OffscreenDisplays(*this);
-  if (displays.empty()) {
+  const std::vector<rex::ui::Monitor> monitors = OffscreenMonitors(*this);
+  if (monitors.empty()) {
     SKIP("no display is available");
   }
-  for (const rex::ui::Monitor& display : displays) {
+  for (const rex::ui::Monitor& display : monitors) {
     CHECK(display.usable_x == display.x);
     CHECK(display.usable_y == display.y);
     CHECK(display.usable_width == display.width);

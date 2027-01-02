@@ -15,6 +15,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <array>
 #include <memory>
 #include <string>
@@ -32,6 +33,19 @@ namespace rex {
 inline constexpr size_t kSettingLayerCount = 7;
 
 void RegisterAliases(SettingsRegistry& settings);
+
+/** An old name whose environment variable applies too, or whose value is converted. */
+struct RenamedSetting {
+  std::string_view old_name;
+  std::string_view new_name;
+  /**
+   * Returns the value for the new name, empty for a value that the old name refuses. Null when both
+   * names take the same values.
+   */
+  std::optional<std::string> (*convert)(std::string_view text) = nullptr;
+};
+
+std::span<const RenamedSetting> GetRenamedSettings();
 
 /**
  * Refuses a write from inside a log sink. A debug build reports it as a lock order violation.

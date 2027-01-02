@@ -52,14 +52,15 @@ enum class TitleUnloadReason : u8 {
   kReload,       /**< The modules above core unload for a reload. */
   kAppStop,      /**< The app stops, or a loaded runtime is destroyed. */
   kLaunchFailed, /**< The launch of the title failed. */
+  kModuleUnload, /**< The module unloads and the title keeps running. */
 };
 
 /**
  * Returns the lowercase name of a title unload reason, for logs.
  *
  * @param reason The reason.
- * @return title_exit, restart, reload, app_stop or launch_failed, or unknown for a value outside
- * the enum.
+ * @return title_exit, restart, reload, app_stop, launch_failed or module_unload, or unknown for a
+ * value outside the enum.
  */
 [[nodiscard]] constexpr std::string_view GetTitleUnloadReasonName(TitleUnloadReason reason) {
   switch (reason) {
@@ -73,6 +74,8 @@ enum class TitleUnloadReason : u8 {
       return "app_stop";
     case TitleUnloadReason::kLaunchFailed:
       return "launch_failed";
+    case TitleUnloadReason::kModuleUnload:
+      return "module_unload";
   }
   return "unknown";
 }

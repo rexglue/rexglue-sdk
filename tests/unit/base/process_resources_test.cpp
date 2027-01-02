@@ -71,7 +71,7 @@ REX_TEST_CASE("Raising the open file limit again changes nothing", "[base][proce
 }
 
 REX_TEST_CASE("Resource use names the open descriptors", "[base][process]") {
-  const std::string use = rex::platform::DescribeResourceUse();
+  const std::string use = rex::platform::GetResourceUsageText();
   CHECK(use.starts_with("fds "));
   CHECK(use.find("maps ") != std::string::npos);
 }
@@ -85,6 +85,6 @@ REX_TEST_CASE("Windows has no open file limit to raise", "[base][process]") {
 }
 
 REX_TEST_CASE("Resource use names the handle count", "[base][process]") {
-  CHECK(rex::platform::DescribeResourceUse().starts_with("handles "));
+  CHECK(rex::platform::GetResourceUsageText().starts_with("handles "));
 }
 #endif

@@ -303,6 +303,15 @@ void EmitPrintln(std::string& out, std::format_string<Args...> fmt, Args&&... ar
   out += '\n';
 }
 
+/** Opens the definition of a function, with the shim it calls when one replaces it. */
+void EmitDefinition(std::string& out, std::string_view name, std::string_view shim) {
+  if (shim.empty()) {
+    EmitPrintln(out, "DEFINE_REX_FUNC({}) {{", name);
+  } else {
+    EmitPrintln(out, "DEFINE_REX_SHIMMED_FUNC({}, {}) {{", name, shim);
+  }
+}
+
 template <class... Args>
 void EmitPrint(std::string& out, std::format_string<Args...> fmt, Args&&... args) {
   std::vformat_to(std::back_inserter(out), fmt.get(), std::make_format_args(args...));
@@ -429,7 +438,7 @@ std::string FunctionNode::EmitCpp(const EmitContext& ctx) const {
     const std::string name = GetDefinedSymbol(ctx);
 
     EmitPrintln(out, "// STUB: Function at 0x{:08X} has no discovered code blocks", GetBase());
-    EmitPrintln(out, "DEFINE_REX_FUNC({}) {{", name);
+    EmitDefinition(out, name, GetShimName());
     EmitPrintln(out, "\tREX_FUNC_PROLOGUE();");
     EmitPrintln(out, "}}\n");
     return out;
@@ -561,7 +570,7 @@ std::string FunctionNode::EmitCpp(const EmitContext& ctx) const {
 
   const std::string name = GetDefinedSymbol(ctx);
 
-  EmitPrintln(out, "DEFINE_REX_FUNC({}) {{", name);
+  EmitDefinition(out, name, GetShimName());
   EmitPrintln(out, "\tREX_FUNC_PROLOGUE();");
 
   const bool generate_seh =

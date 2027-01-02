@@ -9,6 +9,7 @@ rexglue_audit_provider_init(rexapu)
 rexglue_audit_provider_init(rexhid)
 rexglue_audit_provider_init(rexui)
 rexglue_audit_provider_init(rexgpu)
+rexglue_audit_provider_init(rexgpu-xd3d)
 rexglue_audit_provider_init(rexxam)
 rexglue_audit_provider_init(rexxbdm)
 rexglue_audit_provider_init(rexapu-sdl3)
@@ -24,11 +25,17 @@ add_test(NAME gpu_no_runtime_include
                  ${PROJECT_SOURCE_DIR}/cmake/check_gpu_includes.cmake
 )
 
-# Arguments rexglue_configure_target refuses fail configure and name the cause
+# Arguments rexglue_configure_target and rexglue_setup_target refuse fail configure and name the
+# cause. SETUP after the expected text selects rexglue_setup_target.
 function (add_configure_target_args_test name arguments expected)
-  add_test(NAME ${name}
-           COMMAND ${CMAKE_COMMAND} -DREXGLUE_ROOT=${PROJECT_SOURCE_DIR} "-DARGS=${arguments}" -P
-                   ${CMAKE_CURRENT_SOURCE_DIR}/configure_target_args.cmake
+  cmake_parse_arguments(PARSE_ARGV 3 ARG "SETUP" "" "")
+  add_test(
+    NAME ${name}
+    COMMAND
+      ${CMAKE_COMMAND} -DREXGLUE_ROOT=${PROJECT_SOURCE_DIR}
+      -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/configure_target_args/${name}
+      -DGENERATOR=${CMAKE_GENERATOR} -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} "-DARGS=${arguments}"
+      -DSETUP=${ARG_SETUP} -P ${CMAKE_CURRENT_SOURCE_DIR}/configure_target_args.cmake
   )
   set_tests_properties(${name} PROPERTIES PASS_REGULAR_EXPRESSION "${expected}")
 endfunction ()
@@ -43,11 +50,123 @@ add_configure_target_args_test(
 )
 add_configure_target_args_test(
   configure_target_rejects_unknown_exclude_name "EXCLUDE$<SEMICOLON>rexnothing"
-  "'rexnothing'[ \n]+is[ \n]+not[ \n]+copied.*Valid[ \n]+names:[ \n]+rexfilesystem"
+  "'rexnothing'[ \n]+is[ \n]+not[ \n]+copied.*Valid[ \n]+names:[ \n]+rexbase"
+)
+add_configure_target_args_test(
+  configure_target_rejects_exclude_of_a_module "EXCLUDE$<SEMICOLON>rexapu"
+  "'rexapu'[ \n]+is[ \n]+a[ \n]+module.[ \n]+Remove[ \n]+it"
 )
 add_configure_target_args_test(
   configure_target_rejects_empty_exclude "EXCLUDE"
   "EXCLUDE[ \n]+needs[ \n]+at[ \n]+least[ \n]+one[ \n]+name"
+)
+add_configure_target_args_test(
+  configure_target_rejects_empty_library_folder "LIBRARY_FOLDER"
+  "LIBRARY_FOLDER[ \n]+needs[ \n]+a[ \n]+name"
+)
+add_configure_target_args_test(
+  configure_target_rejects_library_folder_path "LIBRARY_FOLDER$<SEMICOLON>../lib"
+  "'../lib'[ \n]+is[ \n]+not[ \n]+a[ \n]+folder[ \n]+name"
+)
+add_configure_target_args_test(
+  configure_target_rejects_no_copy_with_library_folder
+  "NO_COPY$<SEMICOLON>LIBRARY_FOLDER$<SEMICOLON>lib"
+  "cannot[ \n]+be[ \n]+combined[ \n]+with[ \n]+LIBRARY_FOLDER"
+)
+add_configure_target_args_test(
+  configure_target_rejects_library_folder_of_executable_name "LIBRARY_FOLDER$<SEMICOLON>Unused"
+  "'Unused'[ \n]+is[ \n]+the[ \n]+name[ \n]+of[ \n]+the[ \n]+executable"
+)
+
+add_configure_target_args_test(
+  configure_target_rejects_missing_required_modules ""
+  "'unused':[ \n]+REQUIRED_MODULES[ \n]+is[ \n]+missing[ \n]+or[ \n]+empty"
+)
+add_configure_target_args_test(
+  configure_target_rejects_empty_required_modules "REQUIRED_MODULES"
+  "'unused':[ \n]+REQUIRED_MODULES[ \n]+is[ \n]+missing[ \n]+or[ \n]+empty"
+)
+add_configure_target_args_test(
+  configure_target_rejects_unknown_module "REQUIRED_MODULES$<SEMICOLON>rex::nothing"
+  "'rex::nothing'[ \n]+is[ \n]+not[ \n]+a[ \n]+module"
+)
+add_configure_target_args_test(
+  configure_target_rejects_target_without_module "REQUIRED_MODULES$<SEMICOLON>rex::plain"
+  "'rex::plain'[ \n]+is[ \n]+not[ \n]+a[ \n]+module"
+)
+add_configure_target_args_test(
+  configure_target_rejects_module_listed_twice
+  "REQUIRED_MODULES$<SEMICOLON>rex::apu$<SEMICOLON>ON_DEMAND_MODULES$<SEMICOLON>rex::apu"
+  "'rexapu'[ \n]+is[ \n]+listed[ \n]+twice"
+)
+add_configure_target_args_test(
+  configure_target_rejects_module_listed_twice_through_alias
+  "REQUIRED_MODULES$<SEMICOLON>rex::filesystem$<SEMICOLON>rex::filesystem-alias"
+  "'rexfilesystem'[ \n]+is[ \n]+listed[ \n]+twice"
+)
+add_configure_target_args_test(
+  configure_target_rejects_required_module_of_other_platform
+  "REQUIRED_MODULES$<SEMICOLON>rex::elsewhere"
+  "'rexelsewhere'[ \n]+is[ \n]+in[ \n]+REQUIRED_MODULES[ \n]+and[ \n]+does[ \n]+not[ \n]+support"
+)
+add_configure_target_args_test(
+  configure_target_rejects_missing_requirement "REQUIRED_MODULES$<SEMICOLON>rex::kernel"
+  "'rexkernel'[ \n]+requires[ \n]+'rexfilesystem',[ \n]+which[ \n]+is[ \n]+neither"
+)
+add_configure_target_args_test(
+  configure_target_rejects_compiled_in_names_that_differ_in_punctuation
+  "REQUIRED_MODULES$<SEMICOLON>rex::same-name$<SEMICOLON>rex::same_name"
+  "'rexsame-name'[ \n]+and[ \n]+'rexsame_name'[ \n]+have[ \n]+names[ \n]+that[ \n]+differ"
+)
+add_configure_target_args_test(
+  configure_target_rejects_two_replacements
+  "REQUIRED_MODULES$<SEMICOLON>rex::other-apu$<SEMICOLON>rex::second-apu"
+  "'rexother-apu'[ \n]+and[ \n]+'rexsecond-apu'[ \n]+both[ \n]+replace[ \n]+'rexapu'"
+)
+add_configure_target_args_test(
+  configure_target_rejects_replacement_with_replaced
+  "REQUIRED_MODULES$<SEMICOLON>rex::apu$<SEMICOLON>rex::other-apu"
+  "'rexother-apu'[ \n]+replaces[ \n]+'rexapu',[ \n]+and[ \n]+both[ \n]+are[ \n]+listed"
+)
+add_configure_target_args_test(
+  configure_target_rejects_keep_on_reload_driver
+  "REQUIRED_MODULES$<SEMICOLON>rex::apu$<SEMICOLON>SUPPORTED_DRIVERS$<SEMICOLON>rex::filesystem"
+  "'rexfilesystem'[ \n]+stays[ \n]+loaded[ \n]+across[ \n]+a[ \n]+reload"
+)
+add_configure_target_args_test(
+  configure_target_rejects_title_without_kernel
+  "REQUIRED_MODULES$<SEMICOLON>rex::apu$<SEMICOLON>rex::ui"
+  "with[ \n]+a[ \n]+title[ \n]+requires[ \n]+rex::kernel[ \n]+or[ \n]+its" SETUP
+)
+add_configure_target_args_test(
+  configure_target_rejects_title_without_ui
+  "REQUIRED_MODULES$<SEMICOLON>rex::filesystem$<SEMICOLON>rex::kernel"
+  "with[ \n]+a[ \n]+title[ \n]+requires[ \n]+rex::ui[ \n]+or[ \n]+its" SETUP
+)
+
+# Codegen gets every module of the programs once, a replaced module under the name it had
+string(
+  JOIN
+  "$<SEMICOLON>"
+  _program_modules
+  REQUIRED_MODULES
+  rex::kernel
+  rex::other-apu
+  SUPPORTED_DRIVERS
+  rex::elsewhere
+)
+add_test(
+  NAME setup_target_writes_program_modules
+  COMMAND
+    ${CMAKE_COMMAND} -DREXGLUE_ROOT=${PROJECT_SOURCE_DIR}
+    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/configure_target_args/program_modules
+    -DGENERATOR=${CMAKE_GENERATOR} -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
+    "-DARGS=${_program_modules}" -DSETUP=MODULES -P
+    ${CMAKE_CURRENT_SOURCE_DIR}/configure_target_args.cmake
+)
+set_tests_properties(
+  setup_target_writes_program_modules PROPERTIES PASS_REGULAR_EXPRESSION
+                                                 "rexkernel\nrexapu\nrexelsewhere\nrexui\n"
 )
 
 # The rexglue tool ends with 0, 1 or 64

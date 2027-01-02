@@ -32,7 +32,7 @@ namespace {
 
 using rex::u32;
 using rex::u8;
-using rex::xenos::ShaderBlock;
+using rex::xenos::CompressedShaderObjects;
 using rex::xenos::ShaderCache;
 using rex::xenos::ShaderCacheEntry;
 using rex::xenos::ShaderContainerType;
@@ -120,8 +120,18 @@ ShaderCacheFiles Render(const std::vector<CompiledShader>& shaders,
 }
 
 ShaderCache MakeCache(const ShaderCacheFiles& files) {
-  return ShaderCache(files.entries, ShaderBlock{files.dxil, files.dxil_size},
-                     ShaderBlock{files.spirv, files.spirv_size});
+  return ShaderCache(files.entries, CompressedShaderObjects{files.dxil, files.dxil_size},
+                     CompressedShaderObjects{files.spirv, files.spirv_size},
+                     CompressedShaderObjects{files.metal, files.metal_size});
+}
+
+/** Bytes that start with the magic of a Metal library and differ by the seed. */
+std::vector<u8> MakeLibrary(u8 seed, size_t size) {
+  std::vector<u8> library = {'M', 'T', 'L', 'B'};
+  for (size_t i = library.size(); i < size; ++i) {
+    library.push_back(static_cast<u8>(seed + i));
+  }
+  return library;
 }
 
 bool Equal(std::span<const u8> view, const std::vector<u8>& bytes) {
@@ -202,13 +212,13 @@ REX_TEST_CASE("The cache sorts the entries by hash and aligns the decoded object
 
   // The DXIL objects are 4, 1 and 6 bytes in hash order, each starting at a multiple of 4.
   CHECK(Mentions(text, std::format("{{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0, "
-                                   "4, 0, {}, 32769}},",
+                                   "4, 0, {}, 32769, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0}},",
                                    module_10)));
   CHECK(Mentions(text, std::format("{{0x0000000000000020, rex::xenos::ShaderType::kPixel, 4, "
-                                   "1, {}, {}, 0}},",
+                                   "1, {}, {}, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0}},",
                                    module_10, module_20)));
   CHECK(Mentions(text, std::format("{{0x0000000000000030, rex::xenos::ShaderType::kPixel, 8, "
-                                   "6, {}, {}, 0}},",
+                                   "6, {}, {}, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0, 0}},",
                                    module_10 + module_20, module_30)));
   CHECK(text.find("0000000000000010") < text.find("0000000000000020"));
   CHECK(text.find("0000000000000020") < text.find("0000000000000030"));
@@ -228,9 +238,9 @@ REX_TEST_CASE("The cache source embeds the frame file of each target",
   CHECK(Mentions(text,
                  std::format("constexpr u8 kSPIRV[{}] = {{\n#embed \"shader_cache_spirv.bin\"\n}};",
                              files.spirv.size())));
-  CHECK(Mentions(
-      text, std::format("ShaderBlock{{std::span<const u8>(kDXIL, {}), 14}}", files.dxil.size())));
-  CHECK(Mentions(text, std::format("ShaderBlock{{std::span<const u8>(kSPIRV, {}), {}}}",
+  CHECK(Mentions(text, std::format("CompressedShaderObjects{{std::span<const u8>(kDXIL, {}), 14}}",
+                                   files.dxil.size())));
+  CHECK(Mentions(text, std::format("CompressedShaderObjects{{std::span<const u8>(kSPIRV, {}), {}}}",
                                    files.spirv.size(), files.spirv_size)));
   CHECK(Mentions(text,
                  std::format("// Shaders: 3, DXIL bytes: 14, SPIR-V bytes: {}", files.spirv_size)));
@@ -326,7 +336,8 @@ REX_TEST_CASE("A target that was not built has an empty file and loads empty",
               "[rexglue][shadergen][cache]") {
   const ShaderCacheFiles files = Render(MakeShaders(), {ShaderTarget::kDXIL});
   CHECK(Mentions(files.source,
-                 "{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0, 4, 0, 0, 32769},"));
+                 "{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0, 4, 0, 0, 32769, 0, 0, "
+                 "0, 0, false, 0, 0, 0, 0, 0, 0},"));
   CHECK(Mentions(files.source, "constexpr u8 kSPIRV[1] = {0};"));
   CHECK_FALSE(Mentions(files.source, "shader_cache_spirv.bin"));
   CHECK(files.spirv.empty());
@@ -358,12 +369,14 @@ REX_TEST_CASE("A damaged frame or a wrong size is refused with the name of the t
     const std::vector<u8>& frame = spirv ? files.spirv : files.dxil;
     const u32 size = spirv ? files.spirv_size : files.dxil_size;
     const auto with = [&](const std::vector<u8>& changed, u32 changed_size) {
-      const ShaderBlock block{changed, changed_size};
+      const CompressedShaderObjects block{changed, changed_size};
       if (spirv) {
-        return ShaderCache(files.entries, ShaderBlock{files.dxil, files.dxil_size}, block)
+        return ShaderCache(files.entries, CompressedShaderObjects{files.dxil, files.dxil_size},
+                           block)
             .LoadSPIRV();
       }
-      return ShaderCache(files.entries, block, ShaderBlock{files.spirv, files.spirv_size})
+      return ShaderCache(files.entries, block,
+                         CompressedShaderObjects{files.spirv, files.spirv_size})
           .LoadDXIL();
     };
     REQUIRE(with(frame, size));
@@ -389,7 +402,9 @@ REX_TEST_CASE("A damaged SPIR-V stream is refused with the name of the target",
       {0x10, rex::xenos::ShaderType::kVertex, 0, 0, 0, size}};
   const auto load = [&entries](const std::vector<u8>& stream, u32 spirv_size) {
     const std::vector<u8> frame = MakeFrame(stream);
-    return ShaderCache(entries, ShaderBlock{}, ShaderBlock{frame, spirv_size}).LoadSPIRV();
+    return ShaderCache(entries, CompressedShaderObjects{},
+                       CompressedShaderObjects{frame, spirv_size})
+        .LoadSPIRV();
   };
   const auto padded = [](std::vector<u8> stream) {
     while (stream.size() % 4 != 0) {
@@ -401,7 +416,9 @@ REX_TEST_CASE("A damaged SPIR-V stream is refused with the name of the target",
   std::vector<u8> good;
   AppendWord(good, static_cast<u32>(encoded.size()));
   good.insert(good.end(), encoded.begin(), encoded.end());
-  REQUIRE(load(padded(good), size));
+  good = padded(good);
+  AppendWord(good, 0);
+  REQUIRE(load(good, size));
 
   std::vector<u8> past_end;
   AppendWord(past_end, static_cast<u32>(encoded.size()) + 64);
@@ -413,17 +430,17 @@ REX_TEST_CASE("A damaged SPIR-V stream is refused with the name of the target",
 
   std::vector<u8> bad_header = good;
   bad_header[4] ^= 0xFF;
-  CheckRefused(load(padded(bad_header), size), "SPIR-V");
+  CheckRefused(load(bad_header, size), "SPIR-V");
 
   std::vector<u8> no_module;
   AppendWord(no_module, 0);
   CheckRefused(load(no_module, size), "SPIR-V");
 
-  std::vector<u8> trailing = padded(good);
+  std::vector<u8> trailing = good;
   AppendWord(trailing, 0);
   CheckRefused(load(trailing, size), "SPIR-V");
 
-  CheckRefused(load(padded(good), size + 4), "SPIR-V");
+  CheckRefused(load(good, size + 4), "SPIR-V");
 }
 
 REX_TEST_CASE("A SPIR-V stream that does not match its entries is refused with the reason",
@@ -437,10 +454,13 @@ REX_TEST_CASE("A SPIR-V stream that does not match its entries is refused with t
   while (one.size() % 4 != 0) {
     one.push_back(0);
   }
+  AppendWord(one, 0);
   const auto load = [](const std::vector<ShaderCacheEntry>& entries, const std::vector<u8>& stream,
                        u32 spirv_size) {
     const std::vector<u8> frame = MakeFrame(stream);
-    return ShaderCache(entries, ShaderBlock{}, ShaderBlock{frame, spirv_size}).LoadSPIRV();
+    return ShaderCache(entries, CompressedShaderObjects{},
+                       CompressedShaderObjects{frame, spirv_size})
+        .LoadSPIRV();
   };
   const std::vector<ShaderCacheEntry> single = {
       {0x10, rex::xenos::ShaderType::kVertex, 0, 0, 0, size}};
@@ -468,14 +488,291 @@ REX_TEST_CASE("A SPIR-V stream that does not match its entries is refused with t
                std::format("its entries end at {}", size + 4).c_str());
 }
 
+namespace {
+
+/** A vertex shader with one object and two pixel shaders with two, of sizes not multiples of 4. */
+std::vector<CompiledShader> MakeVariantShaders() {
+  std::vector<CompiledShader> shaders = MakeShaders();
+  shaders[0].dxil_no_alpha_test = {7, 8, 9};
+  shaders[0].spirv_no_alpha_test = MakeNamedModule(1, 3);
+  shaders[2].dxil_no_alpha_test = {0x21, 0x22, 0x23, 0x24, 0x25};
+  shaders[2].spirv_no_alpha_test = MakeModule(4, {kCapabilityShader});
+  return shaders;
+}
+
+}  // namespace
+
+REX_TEST_CASE("Shaders with one and two objects read back through both forms of Get",
+              "[rexglue][shadergen][cache]") {
+  const std::vector<CompiledShader> shaders = MakeVariantShaders();
+  const ShaderCacheFiles files = Render(shaders, Both());
+  const ShaderCache cache = MakeCache(files);
+  auto dxil = cache.LoadDXIL();
+  INFO((dxil ? std::string() : dxil.error().message));
+  REQUIRE(dxil);
+  auto spirv = cache.LoadSPIRV();
+  INFO((spirv ? std::string() : spirv.error().message));
+  REQUIRE(spirv);
+  for (const CompiledShader& shader : shaders) {
+    INFO(shader.hash);
+    const ShaderCacheEntry* entry = cache.FindEntry(shader.hash);
+    REQUIRE(entry != nullptr);
+    const bool has_two = !shader.dxil_no_alpha_test.empty();
+    CHECK(Equal(dxil->Get(*entry), shader.dxil));
+    CHECK(Equal(dxil->Get(*entry, true), shader.dxil));
+    CHECK(Equal(dxil->Get(*entry, false), has_two ? shader.dxil_no_alpha_test : shader.dxil));
+    CHECK(Equal(spirv->Get(*entry), shader.spirv));
+    CHECK(Equal(spirv->Get(*entry, true), shader.spirv));
+    CHECK(Equal(spirv->Get(*entry, false), has_two ? shader.spirv_no_alpha_test : shader.spirv));
+    CHECK(entry->dxil_no_alpha_test_offset % 4 == 0);
+    CHECK(entry->spirv_no_alpha_test_offset % 4 == 0);
+    CHECK((entry->dxil_no_alpha_test_size != 0) == has_two);
+    CHECK((entry->spirv_no_alpha_test_size != 0) == has_two);
+  }
+  // In hash order the DXIL objects are 4, then 1 and 5, then 6 and 3 bytes.
+  CHECK(files.entries[1].dxil_no_alpha_test_offset == 8);
+  CHECK(files.entries[2].dxil_offset == 16);
+  CHECK(files.entries[2].dxil_no_alpha_test_offset == 24);
+  CHECK(files.dxil_size == 27);
+}
+
+REX_TEST_CASE("The Metal libraries read back through both forms of Get",
+              "[rexglue][shadergen][cache][metal]") {
+  std::vector<CompiledShader> shaders = MakeVariantShaders();
+  u8 seed = 1;
+  for (CompiledShader& shader : shaders) {
+    shader.metal = MakeLibrary(seed, 5 + seed);
+    if (!shader.dxil_no_alpha_test.empty()) {
+      shader.metal_no_alpha_test = MakeLibrary(static_cast<u8>(seed + 100), 9 + seed);
+    }
+    seed += 2;
+  }
+  const std::vector<ShaderTarget> all = {ShaderTarget::kDXIL, ShaderTarget::kSPIRV,
+                                         ShaderTarget::kMetal};
+  const ShaderCacheFiles files = Render(shaders, all);
+  CHECK_FALSE(files.metal.empty());
+  CHECK(Mentions(files.source,
+                 std::format("constexpr u8 kMetal[{}] = {{\n#embed \"shader_cache_metal.bin\"\n}};",
+                             files.metal.size())));
+  CHECK(Mentions(files.source,
+                 std::format("CompressedShaderObjects{{std::span<const u8>(kMetal, {}), {}}});",
+                             files.metal.size(), files.metal_size)));
+  CHECK(Mentions(files.source, std::format("Metal bytes: {}\n", files.metal_size)));
+  const ShaderCache cache = MakeCache(files);
+  auto metal = cache.LoadMetal();
+  INFO((metal ? std::string() : metal.error().message));
+  REQUIRE(metal);
+  auto dxil = cache.LoadDXIL();
+  REQUIRE(dxil);
+  auto spirv = cache.LoadSPIRV();
+  REQUIRE(spirv);
+  u32 end = 0;
+  for (const ShaderCacheEntry& entry : cache.GetEntries()) {
+    INFO(entry.hash);
+    const auto shader = std::find_if(shaders.begin(), shaders.end(),
+                                     [&](const CompiledShader& s) { return s.hash == entry.hash; });
+    REQUIRE(shader != shaders.end());
+    const bool has_two = !shader->metal_no_alpha_test.empty();
+    CHECK(Equal(metal->Get(entry), shader->metal));
+    CHECK(Equal(metal->Get(entry, true), shader->metal));
+    CHECK(Equal(metal->Get(entry, false), has_two ? shader->metal_no_alpha_test : shader->metal));
+    CHECK((entry.metal_no_alpha_test_size != 0) == has_two);
+    // The libraries follow each other in hash order, each at a multiple of 4.
+    CHECK(entry.metal_offset == ((end + 3) & ~3u));
+    end = entry.metal_offset + entry.metal_size;
+    if (has_two) {
+      CHECK(entry.metal_no_alpha_test_offset == ((end + 3) & ~3u));
+      end = entry.metal_no_alpha_test_offset + entry.metal_no_alpha_test_size;
+    }
+    // The other targets are the same as without Metal.
+    CHECK(Equal(dxil->Get(entry), shader->dxil));
+    CHECK(Equal(spirv->Get(entry), shader->spirv));
+  }
+  CHECK(files.metal_size == end);
+
+  const ShaderCacheFiles without = Render(shaders, Both());
+  CHECK(without.dxil == files.dxil);
+  CHECK(without.spirv == files.spirv);
+  CHECK(without.metal.empty());
+  CHECK(Render(shaders, all).metal == files.metal);
+}
+
+REX_TEST_CASE("A Metal only build has empty files for the other targets",
+              "[rexglue][shadergen][cache][metal]") {
+  std::vector<CompiledShader> shaders = MakeVariantShaders();
+  for (CompiledShader& shader : shaders) {
+    shader.metal = MakeLibrary(static_cast<u8>(shader.hash), 12);
+  }
+  const ShaderCacheFiles files = Render(shaders, {ShaderTarget::kMetal});
+  CHECK(files.dxil.empty());
+  CHECK(files.spirv.empty());
+  CHECK(files.dxil_size == 0);
+  CHECK(files.spirv_size == 0);
+  CHECK(files.metal_size == 36);
+  CHECK(Mentions(files.source, "constexpr u8 kDXIL[1] = {0};"));
+  CHECK(Mentions(files.source, "constexpr u8 kSPIRV[1] = {0};"));
+  CHECK(
+      Mentions(files.source, "{0x0000000000000010, rex::xenos::ShaderType::kVertex, 0, 0, 0, 0, "));
+  const ShaderCache cache = MakeCache(files);
+  auto metal = cache.LoadMetal();
+  REQUIRE(metal);
+  auto dxil = cache.LoadDXIL();
+  REQUIRE(dxil);
+  auto spirv = cache.LoadSPIRV();
+  REQUIRE(spirv);
+  for (const ShaderCacheEntry& entry : cache.GetEntries()) {
+    CHECK(metal->Get(entry).size() == 12);
+    CHECK(metal->Get(entry, false).size() == 12);
+    CHECK(dxil->Get(entry).empty());
+    CHECK(spirv->Get(entry).empty());
+  }
+
+  // A cache built without Metal loads no libraries.
+  const ShaderCacheFiles other = Render(shaders, Both());
+  CHECK(other.metal.empty());
+  CHECK(Mentions(other.source, "constexpr u8 kMetal[1] = {0};"));
+  CHECK_FALSE(Mentions(other.source, "shader_cache_metal.bin"));
+  const ShaderCache other_cache = MakeCache(other);
+  auto none = other_cache.LoadMetal();
+  REQUIRE(none);
+  CHECK(none->Get(*other_cache.FindEntry(0x10)).empty());
+}
+
+REX_TEST_CASE("A damaged Metal frame or a wrong size is refused with the name of the target",
+              "[rexglue][shadergen][cache][metal]") {
+  std::vector<CompiledShader> shaders = MakeVariantShaders();
+  for (CompiledShader& shader : shaders) {
+    shader.metal = MakeLibrary(static_cast<u8>(shader.hash), 40);
+  }
+  const ShaderCacheFiles files = Render(shaders, {ShaderTarget::kMetal});
+  const auto with = [&](const std::vector<u8>& changed, u32 changed_size) {
+    return ShaderCache(files.entries, {}, {}, CompressedShaderObjects{changed, changed_size})
+        .LoadMetal();
+  };
+  REQUIRE(with(files.metal, files.metal_size));
+  for (const size_t at : {size_t{5}, files.metal.size() / 2, files.metal.size() - 1}) {
+    INFO(at);
+    std::vector<u8> flipped = files.metal;
+    flipped[at] ^= 0x5A;
+    CheckRefused(with(flipped, files.metal_size), "Metal");
+  }
+  CheckRefused(with(std::vector<u8>(files.metal.begin(), files.metal.end() - 5), files.metal_size),
+               "Metal");
+  CheckRefused(with(files.metal, files.metal_size + 1), "Metal", "its entries end at");
+  CheckRefused(with({}, files.metal_size), "Metal");
+
+  // An entry that ends past the size of the target is refused.
+  std::vector<ShaderCacheEntry> entries = files.entries;
+  entries.back().metal_size += 4;
+  CheckRefused(ShaderCache(entries, {}, {}, CompressedShaderObjects{files.metal, files.metal_size})
+                   .LoadMetal(),
+               "Metal", "its entries end at");
+}
+
+REX_TEST_CASE("A DXIL only build holds the objects without the alpha test",
+              "[rexglue][shadergen][cache]") {
+  const std::vector<CompiledShader> shaders = MakeVariantShaders();
+  const ShaderCacheFiles files = Render(shaders, {ShaderTarget::kDXIL});
+  CHECK(files.spirv.empty());
+  CHECK(files.spirv_size == 0);
+  const ShaderCache cache = MakeCache(files);
+  auto dxil = cache.LoadDXIL();
+  REQUIRE(dxil);
+  auto spirv = cache.LoadSPIRV();
+  REQUIRE(spirv);
+  const ShaderCacheEntry& entry = *cache.FindEntry(0x30);
+  CHECK(entry.spirv_no_alpha_test_size == 0);
+  CHECK(Equal(dxil->Get(entry, false), shaders[0].dxil_no_alpha_test));
+  CHECK(spirv->Get(entry, false).empty());
+}
+
+REX_TEST_CASE("An object without the alpha test outside the objects is refused or reads empty",
+              "[rexglue][shadergen][cache]") {
+  const ShaderCacheFiles files = Render(MakeVariantShaders(), Both());
+  const ShaderCache cache = MakeCache(files);
+  auto dxil = cache.LoadDXIL();
+  REQUIRE(dxil);
+  auto spirv = cache.LoadSPIRV();
+  REQUIRE(spirv);
+  ShaderCacheEntry outside = files.entries.back();
+  outside.dxil_no_alpha_test_offset = files.dxil_size - 2;
+  outside.spirv_no_alpha_test_offset = files.spirv_size;
+  CHECK(dxil->Get(outside, false).empty());
+  CHECK(spirv->Get(outside, false).empty());
+  outside.dxil_no_alpha_test_offset = 0xFFFFFFFF;
+  CHECK(dxil->Get(outside, false).empty());
+
+  std::vector<ShaderCacheEntry> entries = files.entries;
+  entries.back().dxil_no_alpha_test_size += 1;
+  CheckRefused(ShaderCache(entries, CompressedShaderObjects{files.dxil, files.dxil_size},
+                           CompressedShaderObjects{})
+                   .LoadDXIL(),
+               "DXIL", std::format("its entries end at {}", files.dxil_size + 1).c_str());
+}
+
+REX_TEST_CASE("A damaged module without the alpha test is refused with the reason",
+              "[rexglue][shadergen][cache]") {
+  const std::vector<u8> module = MakeModule(1, {kCapabilityShader});
+  const std::vector<u8> encoded = Encode(module);
+  const u32 size = static_cast<u32>(module.size());
+  std::vector<u8> first;
+  AppendWord(first, static_cast<u32>(encoded.size()));
+  first.insert(first.end(), encoded.begin(), encoded.end());
+  while (first.size() % 4 != 0) {
+    first.push_back(0);
+  }
+  const u32 second_offset = (size + 3) & ~u32{3};
+  const std::vector<ShaderCacheEntry> entries = {
+      {0x10, rex::xenos::ShaderType::kPixel, 0, 0, 0, size, 0, 0, 0, second_offset, size}};
+  const auto load = [&](const std::vector<u8>& stream) {
+    const std::vector<u8> frame = MakeFrame(stream);
+    return ShaderCache(entries, CompressedShaderObjects{},
+                       CompressedShaderObjects{frame, second_offset + size})
+        .LoadSPIRV();
+  };
+  const std::string shader = "shader 0000000000000010 without the alpha test";
+
+  std::vector<u8> good = first;
+  good.insert(good.end(), first.begin(), first.end());
+  REQUIRE(load(good));
+
+  CheckRefused(load(first), "SPIR-V", ("ends before the module of " + shader).c_str());
+
+  std::vector<u8> no_module = first;
+  AppendWord(no_module, 0);
+  CheckRefused(load(no_module), "SPIR-V", ("has no module for " + shader).c_str());
+
+  std::vector<u8> past_end = first;
+  AppendWord(past_end, static_cast<u32>(encoded.size()) + 64);
+  past_end.insert(past_end.end(), encoded.begin(), encoded.end());
+  CheckRefused(
+      load(past_end), "SPIR-V",
+      std::format("has an encoded size of {} for {}, past the end", encoded.size() + 64, shader)
+          .c_str());
+
+  std::vector<u8> bad_header = good;
+  bad_header[first.size() + 4] ^= 0xFF;
+  CheckRefused(load(bad_header), "SPIR-V", shader.c_str());
+
+  const std::vector<u8> larger = Encode(MakeModule(1, {kCapabilityShader, kCapabilityGeometry}));
+  std::vector<u8> mismatched = first;
+  AppendWord(mismatched, static_cast<u32>(larger.size()));
+  mismatched.insert(mismatched.end(), larger.begin(), larger.end());
+  while (mismatched.size() % 4 != 0) {
+    mismatched.push_back(0);
+  }
+  CheckRefused(load(mismatched), "SPIR-V", ("bytes for " + shader).c_str());
+}
+
 REX_TEST_CASE("A DXIL entry that ends past the size of the target is refused",
               "[rexglue][shadergen][cache]") {
   const ShaderCacheFiles files = Render(MakeShaders(), Both());
   std::vector<ShaderCacheEntry> entries = files.entries;
   entries.back().dxil_size += 1;
-  CheckRefused(
-      ShaderCache(entries, ShaderBlock{files.dxil, files.dxil_size}, ShaderBlock{}).LoadDXIL(),
-      "DXIL", std::format("its entries end at {}", files.dxil_size + 1).c_str());
+  CheckRefused(ShaderCache(entries, CompressedShaderObjects{files.dxil, files.dxil_size},
+                           CompressedShaderObjects{})
+                   .LoadDXIL(),
+               "DXIL", std::format("its entries end at {}", files.dxil_size + 1).c_str());
 }
 
 REX_TEST_CASE("A SPIR-V module that smol-v cannot encode is refused with the hash of its shader",
@@ -572,7 +869,8 @@ REX_TEST_CASE("The cache view finds a shader by hash", "[rexglue][shadergen][cac
       {0x20, rex::xenos::ShaderType::kPixel, 4, 1, 4, 4},
       {0x40, rex::xenos::ShaderType::kPixel, 0, 0, 0, 0},
   };
-  static constexpr ShaderCache kCache(kEntries, ShaderBlock{}, ShaderBlock{});
+  static constexpr ShaderCache kCache(kEntries, CompressedShaderObjects{},
+                                      CompressedShaderObjects{});
 
   CHECK(kCache.GetEntries().size() == 3);
   const ShaderCacheEntry* found = kCache.FindEntry(0x20);
@@ -583,4 +881,31 @@ REX_TEST_CASE("The cache view finds a shader by hash", "[rexglue][shadergen][cac
   CHECK(kCache.FindEntry(0x05) == nullptr);
   CHECK(kCache.FindEntry(0x30) == nullptr);
   CHECK(kCache.FindEntry(0x50) == nullptr);
+}
+
+REX_TEST_CASE("The generated source holds the shader layout and marks geometry shaders",
+              "[rexglue][shadergen][cache]") {
+  std::vector<CompiledShader> shaders = MakeShaders();
+  shaders.front().is_geometry_shader = true;
+  const rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeXD3DLayout();
+  auto files = rexglue::cli::RenderShaderCache(shaders, Both(), &layout);
+  REQUIRE(files);
+  CHECK_FALSE(files->entries.front().is_geometry_shader);
+  CHECK(files->entries.back().is_geometry_shader);
+  CHECK(Mentions(files->source, "{\"g_AlphaToCoverage\", 2408, 4},"));
+  CHECK(Mentions(files->source, "constexpr rex::xenos::ShaderVertexInput kInputs[16] = {"));
+  CHECK(Mentions(files->source,
+                 "constexpr rex::xenos::ShaderLayout kLayout = {kConstants, kInputs, 2528, 32, 10, "
+                 "true, 0x0};"));
+  CHECK(Mentions(files->source, ", kLayout);"));
+}
+
+REX_TEST_CASE("A shader cache returns the layout it was made with", "[rexglue][shadergen][cache]") {
+  static constexpr rex::xenos::ShaderLayoutConstant kConstants[] = {{"g_PointSize", 16, 4}};
+  const rex::xenos::ShaderLayout layout{kConstants, {}, 32, 32, 10};
+  const ShaderCache cache({}, CompressedShaderObjects{}, CompressedShaderObjects{},
+                          CompressedShaderObjects{}, layout);
+  CHECK(cache.GetLayout().constants.size() == 1);
+  CHECK(cache.GetLayout().shared_constants_size == 32);
+  CHECK(cache.GetLayout().constant_register_space == 10);
 }

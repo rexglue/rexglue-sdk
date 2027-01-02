@@ -12,14 +12,9 @@
 #pragma once
 
 #include <memory>
-#include <span>
-#include <string>
-#include <string_view>
-#include <vector>
 
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/app_info.h>
+#include <rex/gpu/graphics_driver.h>
+#include <rex/gpu/graphics_system_impl.h>
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
 #include <rex/module.h>
@@ -27,37 +22,41 @@
 #include <rex/ui/ui_system.h>
 
 #include "gpu/graphics_system.h"
-#include "gpu/graphics_control.h"
 
 namespace rex::gpu {
 
 /**
- * Serves the system and its control interface, selects the drivers at Init and stops them at
- * Shutdown.
+ * Serves the system and its private interface, loads the driver module of gpu.driver at PreInit,
+ * attaches it at Init and detaches it at Shutdown.
  */
-class GraphicsModule final : public Module {
+class GraphicsModule final : public Module, public IModuleEvents {
  public:
-  REX_MODULE_NAME("rexgpu")
-  REX_SERVES_FROM(GetOrCreateSystem(), ::rex::gpu::IGraphicsSystem, ::rex::gpu::IGraphicsControl)
-  REX_NEEDS(IDriverContext, IAppInfo, ISettingsRegistry, ILogger)
-  REX_INIT_AFTER(::rex::ui::IUISystem)
+  REX_MODULE_NAME(rex::modules::kGraphics)
+  REX_REQUIRES(ISettingsRegistry, ILogger)
+  REX_START_AFTER_INTERFACE(::rex::ui::IUISystem)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
+  [[nodiscard]] Result<void> PreInit(IModuleManager& modules) override;
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
+
+  std::span<const InterfaceType> GetServedInterfaces() const override;
+  IInterface* QueryInterface(std::string_view name, u32 version) override;
+
+  /** Refuses the unload of the loaded driver. */
+  Result<void> CheckModuleUnload(const ModuleName& name) override;
 
  private:
   GraphicsSystem& GetOrCreateSystem();
 
-  const rex::AppSysRequirements* needs_ = nullptr;
   std::unique_ptr<GraphicsSystem> system_;
   bool retired_ = false;
   IInterfaceFactory* factory_ = nullptr;
   ISettingsRegistry* settings_ = nullptr;
   ILogger* logger_ = nullptr;
-  IDriverContext* context_ = nullptr;
-  std::unique_ptr<IDriver> driver_;
+  IModuleManager* modules_ = nullptr;
+  IGraphicsDriver* driver_ = nullptr;
 };
 
 }  // namespace rex::gpu

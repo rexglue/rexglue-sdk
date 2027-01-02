@@ -31,6 +31,127 @@
 
 namespace rex::gpu {
 
+u32 RenderTargetCache::BuildTransferInvocations(
+    RenderTargetKey dest_key, const RenderTarget* dest, std::span<const Transfer> transfers,
+    bool stencil_bit_draws, std::vector<TransferInvocation>& invocations_out) const {
+  invocations_out.clear();
+  invocations_out.reserve(transfers.size() << static_cast<u32>(stencil_bit_draws));
+  u32 rt_sort_index = 0;
+  TransferShaderKey new_transfer_shader_key;
+  new_transfer_shader_key.dest_msaa_samples = dest_key.msaa_samples;
+  new_transfer_shader_key.dest_resource_format = dest_key.resource_format;
+  u32 stencil_clear_rectangle_count = 0;
+  for (u32 j = 0; j <= static_cast<u32>(stencil_bit_draws); ++j) {
+    // j == 1 writes stencil bits, with their own binding layout and no host depth source.
+    for (const Transfer& transfer : transfers) {
+      if (!transfer.HasPart(j != 0)) {
+        continue;
+      }
+      if (transfer.host_depth_source) {
+        transfer.host_depth_source->SetTemporarySortIndex(UINT32_MAX);
+      }
+      REX_ASSERT(transfer.source != nullptr);
+      transfer.source->SetTemporarySortIndex(UINT32_MAX);
+    }
+    for (const Transfer& transfer : transfers) {
+      if (!transfer.HasPart(j != 0)) {
+        continue;
+      }
+      REX_ASSERT(transfer.source != nullptr);
+      RenderTarget& source = *transfer.source;
+      RenderTarget* host_depth_source = j ? nullptr : transfer.host_depth_source;
+      if (host_depth_source && host_depth_source->GetTemporarySortIndex() == UINT32_MAX) {
+        host_depth_source->SetTemporarySortIndex(rt_sort_index++);
+      }
+      if (source.GetTemporarySortIndex() == UINT32_MAX) {
+        source.SetTemporarySortIndex(rt_sort_index++);
+      }
+      RenderTargetKey source_key = source.GetKey();
+      new_transfer_shader_key.source_msaa_samples = source_key.msaa_samples;
+      new_transfer_shader_key.source_resource_format = source_key.resource_format;
+      bool host_depth_source_is_copy = host_depth_source == dest;
+      new_transfer_shader_key.host_depth_source_is_copy = host_depth_source_is_copy;
+      // The host depth copy buffer has only raw samples.
+      new_transfer_shader_key.host_depth_source_msaa_samples =
+          (host_depth_source && !host_depth_source_is_copy)
+              ? host_depth_source->GetKey().msaa_samples
+              : xenos::MSAASamples::k1X;
+      if (j) {
+        new_transfer_shader_key.mode = source_key.is_depth ? TransferMode::kDepthToStencilBit
+                                                           : TransferMode::kColorToStencilBit;
+        stencil_clear_rectangle_count +=
+            transfer.GetRectangles(dest_key.base_tiles, dest_key.GetPitchTiles(),
+                                   dest_key.msaa_samples, dest_key.Is64bpp(), nullptr, true);
+      } else if (!dest_key.is_depth) {
+        new_transfer_shader_key.mode =
+            source_key.is_depth ? TransferMode::kDepthToColor : TransferMode::kColorToColor;
+      } else if (host_depth_source) {
+        new_transfer_shader_key.mode = source_key.is_depth
+                                           ? TransferMode::kDepthAndHostDepthToDepth
+                                           : TransferMode::kColorAndHostDepthToDepth;
+      } else {
+        new_transfer_shader_key.mode =
+            source_key.is_depth ? TransferMode::kDepthToDepth : TransferMode::kColorToDepth;
+      }
+      invocations_out.emplace_back(transfer, new_transfer_shader_key);
+      if (j) {
+        invocations_out.back().transfer.host_depth_source = nullptr;
+      }
+    }
+  }
+  std::sort(invocations_out.begin(), invocations_out.end());
+  return stencil_clear_rectangle_count;
+}
+
+u32 RenderTargetCache::GetHostDepthStoreRenderTargetIndex(
+    std::span<RenderTarget* const> render_targets,
+    std::span<const std::vector<Transfer>> transfers) {
+  for (size_t i = 0; i < render_targets.size(); ++i) {
+    RenderTarget* dest = render_targets[i];
+    if (!dest || !dest->GetKey().is_depth) {
+      continue;
+    }
+    // Only one depth render target is bound.
+    const bool reads_own_host_depth = std::ranges::any_of(
+        transfers[i],
+        [dest](const Transfer& transfer) { return transfer.host_depth_source == dest; });
+    return reads_own_host_depth ? static_cast<u32>(i) : UINT32_MAX;
+  }
+  return UINT32_MAX;
+}
+
+size_t RenderTargetCache::GetTransferRunEnd(std::span<const TransferInvocation> invocations,
+                                            size_t first, RenderTargetKey dest_key,
+                                            u32& rectangle_count_out) {
+  const TransferInvocation& first_invocation = invocations[first];
+  const bool is_stencil_part =
+      first_invocation.shader_key.mode == TransferMode::kColorToStencilBit ||
+      first_invocation.shader_key.mode == TransferMode::kDepthToStencilBit;
+  rectangle_count_out = 0;
+  size_t end = first;
+  do {
+    rectangle_count_out += invocations[end].transfer.GetRectangles(
+        dest_key.base_tiles, dest_key.GetPitchTiles(), dest_key.msaa_samples, dest_key.Is64bpp(),
+        nullptr, is_stencil_part);
+    ++end;
+  } while (end < invocations.size() && first_invocation.CanBeMergedIntoOneDraw(invocations[end]));
+  REX_ASSERT(rectangle_count_out != 0);
+  return end;
+}
+
+f32* RenderTargetCache::WriteTransferRectangleVertices(const Transfer::Rectangle& rectangle,
+                                                       f32 ndc_y_at_top, f32 ndc_per_pixel_x,
+                                                       f32 ndc_per_pixel_y, f32* vertices_out) {
+  const f32 x0 = -1.0f + static_cast<f32>(rectangle.x_pixels) * ndc_per_pixel_x;
+  const f32 y0 = ndc_y_at_top + static_cast<f32>(rectangle.y_pixels) * ndc_per_pixel_y;
+  const f32 x1 = x0 + static_cast<f32>(rectangle.width_pixels) * ndc_per_pixel_x;
+  const f32 y1 = y0 + static_cast<f32>(rectangle.height_pixels) * ndc_per_pixel_y;
+  for (const f32 value : {x0, y0, x1, y0, x0, y1, x0, y1, x1, y0, x1, y1}) {
+    *vertices_out++ = value;
+  }
+  return vertices_out;
+}
+
 void RenderTargetCache::GetPSIColorClampsAndKeepMasks(xenos::ColorRenderTargetFormat format,
                                                       u32 write_mask, f32& clamp_rgb_low,
                                                       f32& clamp_alpha_low, f32& clamp_rgb_high,
@@ -599,16 +720,16 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
 
   if (interlock_barrier_only) {
     // The full barrier may clear the ownership map, so check for an overlap needing it first.
-    bool interlock_barrier_needed = false;
+    bool interlock_barrier_required = false;
     for (u32 i = 0; i < edram_bases_sorted_count; ++i) {
       const std::pair<u32, u32>& rt_base_index = edram_bases_sorted[i];
       if (WouldOwnershipChangeRequireTransfers(rt_keys[rt_base_index.second], 0,
                                                rt_lengths_tiles[i], false)) {
-        interlock_barrier_needed = true;
+        interlock_barrier_required = true;
         break;
       }
     }
-    if (interlock_barrier_needed) {
+    if (interlock_barrier_required) {
       RequestPixelShaderInterlockBarrier();
     }
   }
@@ -644,8 +765,8 @@ bool RenderTargetCache::Update(bool is_rasterization_done,
                 vertex_shader, IsDrawResolutionScaled(), shared_memory_)) {
           // The host depth store works on whole 8x8 pixel blocks, so the area shrinks to them.
           constexpr u32 kAlignment = xenos::kResolveAlignmentPixels;
-          const u32 left = rex::RoundUpPow2(covered->x, kAlignment);
-          const u32 top = rex::RoundUpPow2(covered->y, kAlignment);
+          const u32 left = rex::AlignUp(covered->x, kAlignment);
+          const u32 top = rex::AlignUp(covered->y, kAlignment);
           const u32 right = (covered->x + covered->width) & ~(kAlignment - 1);
           const u32 bottom = (covered->y + covered->height) & ~(kAlignment - 1);
           if (left < right && top < bottom) {

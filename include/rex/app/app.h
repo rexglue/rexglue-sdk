@@ -58,45 +58,45 @@ namespace rex::app {
  */
 enum class AppPhase : u8 {
   kStart,       /**< Init. Modules load and connect, and the settings layers apply. */
-  kProviders,   /**< Driver modules load, every module inits and the drivers start. */
+  kModuleStart, /**< Host modules load, and every module starts. */
   kRunning,     /**< Window, input, audio, UI and overlays work, with no title. */
-  kTitleLaunch, /**< rex::kernel::TitleRuntime loads and launches and drivers attach. */
+  kTitleLaunch, /**< rex::kernel::TitleRuntime loads and launches. */
   kTitleRunning,
-  kTitleStop, /**< rex::kernel::TitleRuntime stops, drivers detach, then kRunning again. */
-  kShutdown,  /**< Drivers shut down, modules unload in reverse and logging goes last. */
+  kTitleStop, /**< rex::kernel::TitleRuntime stops, then kRunning again. */
+  kShutdown,  /**< Modules shut down and unload in reverse and logging goes last. */
 };
 
 /**
  * A program derives from it, overrides the hooks it needs and hands the class to REX_TITLE_APP or
  * REX_CONSOLE_APP. It owns the app.* path settings.
  */
-class REX_APP_API App : public SettingOwner {
+class REX_EXPORT_TYPE_INFO App : public SettingOwner {
  public:
   REX_SETTING(std::string, name, "", "App name, set by the constructor", kInitOnly, kNoSave);
   REX_SETTING(std::filesystem::path, root, "",
               "Folder the app keeps its files in, the folder of the executable when empty",
               kInitOnly);
   REX_SETTING(std::filesystem::path, log_root, "{app.root}/logs", "Log folder", kInitOnly);
-  REX_SETTING(std::string, single_instance, "",
+  REX_SETTING(std::string, instance_lock, "",
               "Lock name only one running copy may hold, empty for none", kInitOnly);
 
   /**
    * @param name The app name, which names the config file and the log file.
    */
-  explicit App(std::string_view name);
-  ~App() override;
+  REX_APP_API explicit App(std::string_view name);
+  REX_APP_API ~App() override;
 
   App(const App&) = delete;
   App& operator=(const App&) = delete;
 
-  std::string_view GetName() const;
+  REX_APP_API std::string_view GetName() const;
 
-  AppPhase GetPhase() const;
+  REX_APP_API AppPhase GetPhase() const;
 
   /**
    * Returns the positional command line arguments the framework did not consume.
    */
-  std::span<const std::string> GetArgs() const;
+  REX_APP_API std::span<const std::string> GetPositionalArgs() const;
 
   /**
    * Returns the command line that Init received, with every option and positional argument.
@@ -104,7 +104,7 @@ class REX_APP_API App : public SettingOwner {
    * @return The list, valid from the start of Init, including OnConfigure, until the app is
    *         destroyed. Before Init it fails a check.
    */
-  [[nodiscard]] const CLIArgList& GetCommandLine() const;
+  [[nodiscard]] REX_APP_API const CLIArgList& GetCommandLine() const;
 
   /**
    * Returns the tool action given on the command line, or null in a game run.
@@ -112,27 +112,33 @@ class REX_APP_API App : public SettingOwner {
    * @return The action and the text given with it, valid from the start of OnConfigure until the
    *         app is destroyed, including OnShutdown.
    */
-  const CLIActionHit* FindToolAction() const;
+  REX_APP_API const CLIActionMatch* FindToolAction() const;
 
-  /** Returns the input system. Its settings register in Init and it starts with the modules. */
-  rex::hid::IInputSystem& GetInput();
+  /**
+   * Returns the input system of a program that lists one. Its settings register in Init and it
+   * starts with the modules.
+   */
+  REX_APP_API rex::hid::IInputSystem& GetInput();
 
-  rex::gpu::IGraphicsSystem& GetGraphics();
+  /** Returns the graphics system of a program that lists one. */
+  REX_APP_API rex::gpu::IGraphicsSystem& GetGraphics();
 
-  rex::apu::IAudioSystem& GetAudio();
+  /** Returns the audio system of a program that lists one. */
+  REX_APP_API rex::apu::IAudioSystem& GetAudio();
 
-  rex::ui::IUISystem& GetUI();
+  /** Returns the UI system of a program that lists one. */
+  REX_APP_API rex::ui::IUISystem& GetUI();
 
   /**
    * Asks the app to shut down, stopping a running title first. Any thread.
    */
-  void RequestShutdown();
+  REX_APP_API void RequestShutdown();
 
   /**
    * Asks the app to shut down and start the process again with the same arguments, so
    * kRequiresRestart settings take effect. Any thread.
    */
-  void RequestRestart();
+  REX_APP_API void RequestRestart();
 
   /**
    * The start and modules phases. Ends with OnInit.
@@ -142,31 +148,32 @@ class REX_APP_API App : public SettingOwner {
    * read, a setting the user gave reports the default layer.
    *
    * A shutdown or restart requested in OnConfigure or in OnAction ends startup once the
-   * log file is open, before the crash reporter and before any driver module loads. OnInit does not
+   * log file is open, before the crash reporter and before any host module loads. OnInit does not
    * run, Init returns Ok and logs no error, and the caller goes on to Shutdown. A caller that runs
    * Init itself checks rex::app::IsShutdownRequested to know which of the two happened.
    *
    * A command line with a tool action starts a tool run. Lines at warn and above go to stderr, no
-   * driver loads and no dialog shows. log.console is locked off, and log.file too unless the action
-   * declares kLogFile. A title layer write to either in OnConfigure returns an error. The
+   * host module loads and no dialog shows. log.console is locked off, and log.file too unless the
+   * action declares kLogFile. A title layer write to either in OnConfigure returns an error. The
    * instance lock is taken only when the action declares kInstanceLock. OnToolAction runs in place
    * of OnInit. Its exit code is requested as the shutdown, and Run returns immediately.
    *
    * @return Ok after OnInit or OnToolAction, or Ok with startup ended early because a shutdown or
    *         restart was requested, or an error, which the app logged and showed.
    */
-  [[nodiscard]] Result<void> Init(const CLIArgList& args);
+  [[nodiscard]] REX_APP_API Result<void> Init(const CLIArgList& args);
 
   /**
    * Runs one frame of the running phase, delivering window events and the work posted to the UI
    * thread.
    *
-   * @return False once a shutdown was requested or the UI loop ended.
+   * @return False once a shutdown was requested or the UI loop ended, and before the modules
+   *         connect. In a program that lists no UI system, true until a shutdown is requested.
    */
-  bool RunFrame();
+  REX_APP_API bool RunFrame();
 
   /** The running phase. Calls OnRun. */
-  void Run();
+  REX_APP_API void Run();
 
   /**
    * The shutdown phase. Safe after a failed Init.
@@ -176,40 +183,34 @@ class REX_APP_API App : public SettingOwner {
    *         instance lock held by another instance, rex::ExitCode::kFailure for any other failed
    *         step, or 0. A requested code outside 0 to 255 gives 1.
    */
-  int Shutdown();
+  REX_APP_API int Shutdown();
 
  protected:
   /**
-   * Returns the systems this program needs. The app uses it to choose driver plugins and to fail
-   * startup when a required system has no driver. The default requires nothing.
-   */
-  virtual AppSysRequirements GetRequirements() const;
-
-  /**
    * Init, after the modules connect and before the config file, environment and command line
    * apply. Set title layer values and register the program's own setting owners here. A shutdown or
-   * restart requested here ends startup before any driver module loads.
+   * restart requested here ends startup before any host module loads.
    *
    * @return Ok, or an error that fails Init.
    */
-  [[nodiscard]] virtual Result<void> OnConfigure(SettingsRegistry& settings);
+  [[nodiscard]] REX_APP_API virtual Result<void> OnConfigure(SettingsRegistry& settings);
 
   /**
    * Returns the command line actions this program accepts, such as --version. The default has none.
    */
-  virtual std::span<const CLIAction> GetActions() const;
+  REX_APP_API virtual std::span<const CLIAction> GetActions() const;
 
   /**
    * Init, after the command line is read, once for each action given. A shutdown or restart
-   * requested here ends startup once the log file is open, before any driver module loads.
+   * requested here ends startup once the log file is open, before any host module loads.
    *
-   * @param hit The action and the text given with it.
+   * @param match The action and the text given with it.
    * @return Ok, or an error that fails Init.
    */
-  [[nodiscard]] virtual Result<void> OnAction(const CLIActionHit& hit);
+  [[nodiscard]] REX_APP_API virtual Result<void> OnAction(const CLIActionMatch& match);
 
   /**
-   * Init, in place of OnInit in a tool run, once the modules start. No driver is loaded and no
+   * Init, in place of OnInit in a tool run, once the modules start. No host module is loaded and no
    * window is open. Interfaces such as the file system factory answer through REX_INTERFACE. The
    * default returns an error that states the app declares a tool action and does not handle it.
    *
@@ -218,72 +219,57 @@ class REX_APP_API App : public SettingOwner {
    * owner registered here can get the early warning for its names. A tool registers its owners in
    * OnConfigure.
    *
-   * @param hit The tool action and the text given with it.
+   * @param match The tool action and the text given with it.
    * @return The exit code, which Shutdown returns, or an error, which fails Init and makes
    *         Shutdown return rex::ExitCode::kFailure.
    */
-  [[nodiscard]] virtual Result<i32> OnToolAction(const CLIActionHit& hit);
-
-  /**
-   * Init, before any module loads. Edits the module libraries rex::Init loads above core. The
-   * needs of the modules (IModule::GetNeeds) set their start order, and modules with no need
-   * between them start in list order. The default is rexhid, rexapu, rexui and rexgpu. The core
-   * libraries rexfilesystem, rexxam, rexxbdm and rexkernel load once for the process and are not
-   * in the list.
-   *
-   * @param modules The library names. The driver plugins load after them.
-   */
-  virtual void OnModules(std::vector<std::string>& modules);
-
-  /**
-   * Init, before any module loads. Register modules compiled into the program that replace a core
-   * library of the same name and stay loaded across a reload. The modules must outlive every run
-   * and must be the same each run. The needs of the modules (IModule::GetNeeds) set their start
-   * order, and modules with no need between them start in list order.
-   *
-   * @param modules Where to add them. The app does not destroy them.
-   */
-  virtual void OnRegisterCoreModules(std::vector<IModule*>& modules);
-
-  /**
-   * Init, before modules connect. Register modules compiled into the program here. The needs of
-   * the modules (IModule::GetNeeds) set their start order, and modules with no need between them
-   * start in list order.
-   *
-   * @param modules Where to add them. The app does not destroy them.
-   */
-  virtual void OnRegisterModules(std::vector<IModule*>& modules);
+  [[nodiscard]] REX_APP_API virtual Result<i32> OnToolAction(const CLIActionMatch& match);
 
   /**
    * Init, last. The systems run and the window is open. Add fonts, styles and overlays here.
    *
    * @return Ok, or an error that fails Init.
    */
-  [[nodiscard]] virtual Result<void> OnInit();
+  [[nodiscard]] REX_APP_API virtual Result<void> OnInit();
 
   /** The default calls RunFrame until a shutdown is requested. */
-  virtual void OnRun();
+  REX_APP_API virtual void OnRun();
 
-  /** Shutdown, before drivers shut down. Logging and settings work. */
-  virtual void OnShutdown();
+  /**
+   * RunFrame, on its thread, once for each loss of the graphics device. The default reports the
+   * loss with ReportError and requests shutdown with rex::ExitCode::kFailure.
+   */
+  REX_APP_API virtual void OnGraphicsDeviceLost();
+
+  /** Shutdown, before the modules shut down. Logging and settings work. */
+  REX_APP_API virtual void OnShutdown();
 
   /** Reports an error from a lifecycle step. The base class logs it. */
-  virtual void ReportError(std::string_view message);
+  REX_APP_API virtual void ReportError(std::string_view message);
 
   /** The base class names the app after the executable and shows no dialog. */
-  virtual platform::CrashReporterOptions GetCrashOptions();
+  REX_APP_API virtual platform::CrashReporterOptions GetCrashOptions();
+
+  /**
+   * Returns the title of the window. Init calls it once, before the window opens. The graphics
+   * driver is loaded, so GetGraphics().RequiresVulkanSurface() is valid. The setting
+   * ui.window_title replaces the title when it has a value.
+   *
+   * @return The title. The default is the app name and the build label.
+   */
+  REX_APP_API virtual std::string GetWindowTitle();
 
   /**
    * Returns the UI system, or null while the systems are not connected, after a failed start
    * released them and after Shutdown.
    */
-  rex::ui::IUISystem* FindUI();
+  REX_APP_API rex::ui::IUISystem* FindUI();
 
   /**
-   * Reports whether the program asked for no UI driver, in any layer or on the command line. The
+   * Reports whether the program set ui.driver to none, in any layer or on the command line. The
    * answer holds after the UI system is gone.
    */
-  bool IsHeadlessRequested() const;
+  REX_APP_API bool IsHeadlessRequested() const;
 
   /**
    * Marks a failed lifecycle step so Shutdown returns rex::ExitCode::kFailure, and reports it.
@@ -291,27 +277,27 @@ class REX_APP_API App : public SettingOwner {
    * @param step Name of the step, used in the report.
    * @return The error, for the step to return.
    */
-  [[nodiscard]] Result<void> Fail(std::string_view step, Error error);
+  [[nodiscard]] REX_APP_API Result<void> ReportStepFailure(std::string_view step, Error error);
 
   /** Stops what a derived app type runs. Shutdown calls it first, before OnShutdown. */
-  virtual void OnStop();
+  REX_APP_API virtual void OnShutdownBegin();
 
   /**
    * Releases what a derived app type created after Init. Runs after OnShutdown.
    */
-  virtual void OnRelease();
+  REX_APP_API virtual void OnShutdownEnd();
 
   /** Returns the internal interfaces of the systems, for TitleRuntime::Launch. */
-  IInterfaceFactory& GetControlFactory();
+  REX_APP_API IInterfaceFactory& GetPrivateInterfaceFactory();
 
   /**
    * Returns the internal interfaces of the systems, or null before the modules connect and after a
    * failed Init.
    */
-  IInterfaceFactory* FindControlFactory();
+  REX_APP_API IInterfaceFactory* FindPrivateInterfaceFactory();
 
   /** Moves the app to a phase between kRunning and kTitleStop, for an app that runs a title. */
-  void SetPhase(AppPhase phase);
+  REX_APP_API void SetPhase(AppPhase phase);
 
  private:
   void ReportUnknownSettings();
@@ -340,13 +326,14 @@ REX_APP_API void RequestRestart(std::vector<std::string> args = {});
 
 /**
  * Requests shutdown of the running app with exit code 0 and, when the entry point comes from
- * REX_CONSOLE_APP, REX_CONSOLE_APP_MAIN or REX_TITLE_APP, a new run of the program in the same
- * process. Shutdown unloads everything above the core modules and the entry point builds a new app.
- * Settings values and the log file stay. Any thread. A pending RequestRestart wins and no new run
- * starts. A tool run and a run that failed to start end the process. Shutdown accepts or refuses
- * the reload before OnStop runs. A request that arrives later starts no new run. A failed step or a
- * requested exit code other than 0 during OnStop, OnShutdown or OnRelease cancels an accepted
- * reload, and the process ends with that code.
+ * REX_CONSOLE_APP, REX_CONSOLE_APP_MAIN, REX_TITLE_APP or REX_TITLE_APP_MAIN, a new run of the
+ * program in the same process. Shutdown unloads everything above the core modules and the entry
+ * point builds a new app. Settings values and the log file stay. Any thread. A pending
+ * RequestRestart wins and no new run starts. A tool run and a run that failed to start end the
+ * process. Shutdown accepts or refuses the reload before OnShutdownBegin runs. A request that
+ * arrives later starts no new run. A failed step or a requested exit code other than 0 during
+ * OnShutdownBegin, OnShutdown or OnShutdownEnd cancels an accepted reload, and the process ends
+ * with that code.
  */
 REX_APP_API void RequestReload();
 
@@ -435,13 +422,21 @@ namespace detail {
 REX_APP_API int ReportEntryFailure(const char* what) noexcept;
 
 /**
+ * Returns the module list of the program, which the build defines from the module lists of
+ * rexglue_configure_target.
+ */
+std::span<const DeclaredModule> GetDeclaredModules();
+
+/**
  * Runs an entry function, runs it again while a reload is pending, then stops the runtime.
  *
  * @param entry The function that builds an app, runs it and returns its exit code.
  * @param args The command line passed to every run.
+ * @param modules The module list of the program, which must outlive the call.
  * @return The exit code of the last run.
  */
-REX_APP_API int RunEntry(int (*entry)(const CLIArgList&), const CLIArgList& args);
+REX_APP_API int RunEntry(int (*entry)(const CLIArgList&), const CLIArgList& args,
+                         std::span<const DeclaredModule> modules);
 
 /**
  * Runs the body of an entry point and turns an escaping exception into a message on stderr.
@@ -482,15 +477,18 @@ REX_APP_API CLIArgList GetWindowsCommandLine();
  * REX_DETAIL_ENTRY_POINTS(FooEntry)
  * @endcode
  */
-#define REX_DETAIL_ENTRY_POINTS(fn)                                                              \
-  int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {                                        \
-    return ::rex::app::detail::RunGuarded([] {                                                   \
-      return ::rex::app::detail::RunEntry(fn, ::rex::app::detail::GetWindowsCommandLine());      \
-    });                                                                                          \
-  }                                                                                              \
-  int main(int argc, char** argv) {                                                              \
-    return ::rex::app::detail::RunGuarded(                                                       \
-        [&] { return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv)); }); \
+#define REX_DETAIL_ENTRY_POINTS(fn)                                                        \
+  int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {                                  \
+    return ::rex::app::detail::RunGuarded([] {                                             \
+      return ::rex::app::detail::RunEntry(fn, ::rex::app::detail::GetWindowsCommandLine(), \
+                                          ::rex::app::detail::GetDeclaredModules());       \
+    });                                                                                    \
+  }                                                                                        \
+  int main(int argc, char** argv) {                                                        \
+    return ::rex::app::detail::RunGuarded([&] {                                            \
+      return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv),        \
+                                          ::rex::app::detail::GetDeclaredModules());       \
+    });                                                                                    \
   }
 #elif REX_PLATFORM_ANDROID
 /**
@@ -504,18 +502,22 @@ REX_APP_API CLIArgList GetWindowsCommandLine();
  * REX_DETAIL_ENTRY_POINTS(FooEntry)
  * @endcode
  */
-#define REX_DETAIL_ENTRY_POINTS(fn)                                                              \
-  extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** argv) {        \
-    return ::rex::app::detail::RunGuarded(                                                       \
-        [&] { return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv)); }); \
-  }                                                                                              \
-  int main(int argc, char** argv) {                                                              \
-    return SDL_main(argc, argv);                                                                 \
+#define REX_DETAIL_ENTRY_POINTS(fn)                                                       \
+  extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char** argv) { \
+    return ::rex::app::detail::RunGuarded([&] {                                           \
+      return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv),       \
+                                          ::rex::app::detail::GetDeclaredModules());      \
+    });                                                                                   \
+  }                                                                                       \
+  int main(int argc, char** argv) {                                                       \
+    return SDL_main(argc, argv);                                                          \
   }
 #else
-#define REX_DETAIL_ENTRY_POINTS(fn)                                                              \
-  int main(int argc, char** argv) {                                                              \
-    return ::rex::app::detail::RunGuarded(                                                       \
-        [&] { return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv)); }); \
+#define REX_DETAIL_ENTRY_POINTS(fn)                                                  \
+  int main(int argc, char** argv) {                                                  \
+    return ::rex::app::detail::RunGuarded([&] {                                      \
+      return ::rex::app::detail::RunEntry(fn, ::rex::CLIArgList::Parse(argc, argv),  \
+                                          ::rex::app::detail::GetDeclaredModules()); \
+    });                                                                              \
   }
 #endif

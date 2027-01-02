@@ -129,7 +129,7 @@ class IXDBFReader {
 class IXDBFTitleData : public IXDBFReader {
  public:
   /** Returns the language when the database has it, else the default language. */
-  virtual kernel::XLanguage GetSupportedLanguage(kernel::XLanguage language_to_check) const = 0;
+  virtual kernel::XLanguage ResolveLanguage(kernel::XLanguage language_to_check) const = 0;
 
   virtual XDBFBlock GetIcon() const = 0;
 

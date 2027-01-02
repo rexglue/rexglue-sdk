@@ -103,13 +103,13 @@ std::vector<u32> ReadHostIndices(const RecordingPrimitiveProcessor& processor,
     case PrimitiveProcessor::kGuestDMA:
       for (u32 i = 0; i < result.host_draw_vertex_count; ++i) {
         if (result.host_index_format == IndexFormat::kInt16) {
-          indices.push_back(
-              rex::xenos::GPUSwap(memory.TranslatePhysical<const u16*>(result.guest_index_base)[i],
-                                  result.host_shader_index_endian));
+          indices.push_back(rex::xenos::SwapEndian(
+              memory.TranslatePhysical<const u16*>(result.guest_index_base)[i],
+              result.host_shader_index_endian));
         } else {
-          indices.push_back(
-              rex::xenos::GPUSwap(memory.TranslatePhysical<const u32*>(result.guest_index_base)[i],
-                                  result.host_shader_index_endian));
+          indices.push_back(rex::xenos::SwapEndian(
+              memory.TranslatePhysical<const u32*>(result.guest_index_base)[i],
+              result.host_shader_index_endian));
         }
       }
       break;
@@ -119,7 +119,7 @@ std::vector<u32> ReadHostIndices(const RecordingPrimitiveProcessor& processor,
                              result.tessellation_mode == TessellationMode::kAdaptive &&
                              !result.host_tessellation_factors_24bit;
         for (const u32 index : processor.ReadConvertedIndices32(result)) {
-          indices.push_back(rex::xenos::GPUSwap(index, result.host_shader_index_endian) &
+          indices.push_back(rex::xenos::SwapEndian(index, result.host_shader_index_endian) &
                             (factors ? UINT32_MAX : 0xFFFFFF));
         }
         break;
@@ -169,12 +169,12 @@ std::vector<Outcome> ProcessDraws(const std::vector<Draw>& draws, size_t* conver
     } else if (draw.format == IndexFormat::kInt16) {
       auto* guest = memory.TranslatePhysical<u16*>(kIndexBase);
       for (size_t i = 0; i < draw.indices.size(); ++i) {
-        guest[i] = rex::xenos::GPUSwap(static_cast<u16>(draw.indices[i]), draw.endian);
+        guest[i] = rex::xenos::SwapEndian(static_cast<u16>(draw.indices[i]), draw.endian);
       }
     } else {
       auto* guest = memory.TranslatePhysical<u32*>(kIndexBase);
       for (size_t i = 0; i < draw.indices.size(); ++i) {
-        guest[i] = rex::xenos::GPUSwap(draw.indices[i], draw.endian);
+        guest[i] = rex::xenos::SwapEndian(draw.indices[i], draw.endian);
       }
     }
     const u32 count = draw.source == SourceSelect::kAutoIndex

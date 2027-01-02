@@ -33,25 +33,8 @@ namespace rex {
 
 /** Reports whether a value is a power of 2 or 0. */
 template <typename T>
-constexpr bool is_pow2(T value) {
+constexpr bool IsPowerOfTwoOrZero(T value) {
   return (value & (value - 1)) == 0;
-}
-
-/**
- * Returns the smallest power of 2 greater than or equal to a value.
- *
- * @tparam T Unsigned integer type up to 32 bits.
- */
-template <typename T>
-T next_pow2(T value) {
-  value--;
-  value |= value >> 1;
-  value |= value >> 2;
-  value |= value >> 4;
-  value |= value >> 8;
-  value |= value >> 16;
-  value++;
-  return value;
 }
 
 /**
@@ -278,16 +261,16 @@ inline T RotateLeft(T v, u8 sh) {
 }
 
 /** Bitmap of free and used entries where a set bit marks a free entry. */
-class REX_API BitMap {
+class BitMap {
  public:
-  BitMap();
+  REX_API BitMap();
 
   /**
    * Creates a bitmap with every entry free.
    *
    * @param size_bits Number of entries, a multiple of 64.
    */
-  BitMap(size_t size_bits);
+  REX_API BitMap(size_t size_bits);
 
   /**
    * Creates a bitmap initialized from existing words.
@@ -295,26 +278,26 @@ class REX_API BitMap {
    * @param data Source words, 8 byte alignment preferred but not required.
    * @param size_bits Number of entries, a multiple of 64.
    */
-  BitMap(u64* data, size_t size_bits);
+  REX_API BitMap(u64* data, size_t size_bits);
 
   /**
    * Atomically marks the first free entry as used. Thread safe.
    *
    * @return The index of the acquired entry, or size_t(-1) when no entry is free.
    */
-  size_t AcquireEntry();
+  REX_API size_t AcquireEntry();
 
   /** Atomically marks an entry as free. Thread safe. */
-  void ReleaseEntry(size_t index);
+  REX_API void ReleaseEntry(size_t index);
 
   /**
    * Resizes the bitmap. New entries start free.
    *
    * @param new_size_bits Number of entries, a multiple of 64.
    */
-  void Resize(size_t new_size_bits);
+  REX_API void Resize(size_t new_size_bits);
 
-  void Reset();
+  REX_API void Reset();
 
   /** Returns a copy of the backing words. */
   const std::vector<u64> GetWords() const { return data_; }
@@ -337,7 +320,7 @@ class REX_API BitMap {
  * @return The start and length in bits of the first clear run, or a length of 0 when none exists.
  */
 template <typename Block>
-std::pair<size_t, size_t> GetNextRangeUnset(const Block* bits, size_t first, size_t length) {
+std::pair<size_t, size_t> FindNextClearRange(const Block* bits, size_t first, size_t length) {
   if (!length) {
     return std::make_pair(first, static_cast<size_t>(0));
   }

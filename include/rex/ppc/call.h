@@ -228,12 +228,12 @@ struct ArgTranslator {
       if (slot < kIntegerRegisters) {
         return GetIntegerRegister(const_cast<PPCContext&>(ctx), slot).u64;
       }
-      return *rex::memory::GuestPtr<be_u64*>(base, GetStackSlotAddress(ctx, slot));
+      return *rex::memory::GuestToHostPointer<be_u64*>(base, GetStackSlotAddress(ctx, slot));
     } else {
       if (slot < kIntegerRegisters) {
         return GetIntegerRegister(const_cast<PPCContext&>(ctx), slot).u32;
       }
-      return *rex::memory::GuestPtr<be_u32*>(base, GetStackSlotAddress(ctx, slot) + 4);
+      return *rex::memory::GuestToHostPointer<be_u32*>(base, GetStackSlotAddress(ctx, slot) + 4);
     }
   }
 
@@ -251,9 +251,10 @@ struct ArgTranslator {
     const u32 address = GetStackSlotAddress(ctx, arg.slot);
     if (single) {
       return std::bit_cast<f32>(
-          static_cast<u32>(*rex::memory::GuestPtr<be_u32*>(base, address + 4)));
+          static_cast<u32>(*rex::memory::GuestToHostPointer<be_u32*>(base, address + 4)));
     }
-    return std::bit_cast<f64>(static_cast<u64>(*rex::memory::GuestPtr<be_u64*>(base, address)));
+    return std::bit_cast<f64>(
+        static_cast<u64>(*rex::memory::GuestToHostPointer<be_u64*>(base, address)));
   }
 
   /**
@@ -270,9 +271,9 @@ struct ArgTranslator {
       return;
     }
     if constexpr (Bytes == sizeof(u64)) {
-      *rex::memory::GuestPtr<be_u64*>(base, GetStackSlotAddress(ctx, slot)) = value;
+      *rex::memory::GuestToHostPointer<be_u64*>(base, GetStackSlotAddress(ctx, slot)) = value;
     } else {
-      *rex::memory::GuestPtr<be_u32*>(base, GetStackSlotAddress(ctx, slot) + 4) =
+      *rex::memory::GuestToHostPointer<be_u32*>(base, GetStackSlotAddress(ctx, slot) + 4) =
           static_cast<u32>(value);
     }
   }
@@ -292,10 +293,10 @@ struct ArgTranslator {
     }
     const u32 address = GetStackSlotAddress(ctx, arg.slot);
     if (single) {
-      *rex::memory::GuestPtr<be_u32*>(base, address + 4) =
+      *rex::memory::GuestToHostPointer<be_u32*>(base, address + 4) =
           std::bit_cast<u32>(static_cast<f32>(value));
     } else {
-      *rex::memory::GuestPtr<be_u64*>(base, address) = std::bit_cast<u64>(value);
+      *rex::memory::GuestToHostPointer<be_u64*>(base, address) = std::bit_cast<u64>(value);
     }
   }
 
@@ -310,7 +311,8 @@ struct ArgTranslator {
       return GetVectorRegister(const_cast<PPCContext&>(ctx), static_cast<size_t>(arg.vr));
     }
     PPCVRegister result{};
-    const u8* image = rex::memory::GuestPtr<const u8*>(base, GetStackSlotAddress(ctx, arg.slot));
+    const u8* image =
+        rex::memory::GuestToHostPointer<const u8*>(base, GetStackSlotAddress(ctx, arg.slot));
     for (size_t i = 0; i < sizeof(PPCVRegister); ++i) {
       result.u8[i] = image[sizeof(PPCVRegister) - 1 - i];
     }
@@ -328,7 +330,7 @@ struct ArgTranslator {
       GetVectorRegister(ctx, static_cast<size_t>(arg.vr)) = value;
       return;
     }
-    u8* image = rex::memory::GuestPtr<u8*>(base, GetStackSlotAddress(ctx, arg.slot));
+    u8* image = rex::memory::GuestToHostPointer<u8*>(base, GetStackSlotAddress(ctx, arg.slot));
     for (size_t i = 0; i < sizeof(PPCVRegister); ++i) {
       image[sizeof(PPCVRegister) - 1 - i] = value.u8[i];
     }
@@ -341,9 +343,10 @@ struct ArgTranslator {
     u8 image[ByValueSlots(kSize) * sizeof(u64)]{};
     for (u32 k = 0; k < arg.slots; ++k) {
       const size_t slot = arg.slot + k;
-      const u64 word = slot < kIntegerRegisters ? GetIntegerRegister(ctx, slot).u64
-                                                : static_cast<u64>(*rex::memory::GuestPtr<be_u64*>(
-                                                      base, GetStackSlotAddress(ctx, slot)));
+      const u64 word = slot < kIntegerRegisters
+                           ? GetIntegerRegister(ctx, slot).u64
+                           : static_cast<u64>(*rex::memory::GuestToHostPointer<be_u64*>(
+                                 base, GetStackSlotAddress(ctx, slot)));
       for (size_t b = 0; b < sizeof(u64); ++b) {
         image[k * sizeof(u64) + b] = static_cast<u8>(word >> (56 - 8 * b));
       }
@@ -369,7 +372,7 @@ struct ArgTranslator {
       if (slot < kIntegerRegisters) {
         GetIntegerRegister(ctx, slot).u64 = word;
       } else {
-        *rex::memory::GuestPtr<be_u64*>(base, GetStackSlotAddress(ctx, slot)) = word;
+        *rex::memory::GuestToHostPointer<be_u64*>(base, GetStackSlotAddress(ctx, slot)) = word;
       }
     }
   }
@@ -406,7 +409,7 @@ struct ArgTranslator {
     if (guest_addr == 0) {
       return T(nullptr);
     }
-    return T(rex::memory::GuestPtr<InnerT*>(base, guest_addr), guest_addr);
+    return T(rex::memory::GuestToHostPointer<InnerT*>(base, guest_addr), guest_addr);
   }
 
   template <VectorType T>
@@ -448,7 +451,7 @@ struct ArgTranslator {
     if (guest_addr == 0) {
       return nullptr;
     }
-    return rex::memory::GuestPtr<T>(base, guest_addr);
+    return rex::memory::GuestToHostPointer<T>(base, guest_addr);
   }
 
   /** Writes an argument of any supported type. */
@@ -467,7 +470,7 @@ struct ArgTranslator {
     } else if constexpr (std::is_pointer_v<T>) {
       SetIntegerArgumentValue(
           ctx, base, arg.slot,
-          rex::memory::HostPtrToGuest(base, reinterpret_cast<const void*>(value)));
+          rex::memory::HostToGuestAddress(base, reinterpret_cast<const void*>(value)));
     } else {
       SetIntegerArgumentValue<(sizeof(T) > sizeof(u32)) ? sizeof(u64) : sizeof(u32)>(
           ctx, base, arg.slot, value);
@@ -607,7 +610,7 @@ void TranslateArgsToGuest(PPCContext& ctx, u8* base, std::tuple<TArgs...>& tpl) 
 /** Writes a structure to guest memory in guest layout, a vector byte reversed. */
 template <ByValueType T>
 void StoreByValue(u8* base, u32 address, const T& value) {
-  u8* destination = rex::memory::GuestPtr<u8*>(base, address);
+  u8* destination = rex::memory::GuestToHostPointer<u8*>(base, address);
   if constexpr (std::is_same_v<std::remove_cvref_t<decltype(value.value)>, PPCVRegister>) {
     for (size_t i = 0; i < sizeof(PPCVRegister); ++i) {
       destination[sizeof(PPCVRegister) - 1 - i] = value.value.u8[i];
@@ -651,7 +654,7 @@ T ByValueFromWord(u64 word) {
 /** Reads a structure from guest memory in guest layout, a vector byte reversed. */
 template <ByValueType T>
 T LoadByValue(u8* base, u32 address) {
-  const u8* source = rex::memory::GuestPtr<const u8*>(base, address);
+  const u8* source = rex::memory::GuestToHostPointer<const u8*>(base, address);
   T result{};
   if constexpr (std::is_same_v<std::remove_cvref_t<decltype(result.value)>, PPCVRegister>) {
     for (size_t i = 0; i < sizeof(PPCVRegister); ++i) {
@@ -671,7 +674,7 @@ T LoadByValue(u8* base, u32 address) {
 template <typename RetT>
 void StoreHostResult(PPCContext& ctx, u8* base, u32 hidden_pointer, const RetT& value) {
   if constexpr (std::is_pointer<RetT>()) {
-    ctx.r3.u64 = rex::memory::HostPtrToGuest(base, reinterpret_cast<const void*>(value));
+    ctx.r3.u64 = rex::memory::HostToGuestAddress(base, reinterpret_cast<const void*>(value));
   } else if constexpr (is_float_v<RetT>) {
     ctx.f1.f64 = value;
   } else if constexpr (VectorType<RetT>) {
@@ -735,7 +738,7 @@ inline u32 GetStackLimit(PPCContext& ctx, u8* base) {
   if (ctx.r13.u32 == 0)
     return 0;
   u32 raw;
-  std::memcpy(&raw, rex::memory::GuestPtr(base, ctx.r13.u32 + 0x74), sizeof(raw));
+  std::memcpy(&raw, rex::memory::GuestToHostPointer(base, ctx.r13.u32 + 0x74), sizeof(raw));
   return std::byteswap(raw);
 }
 
@@ -750,7 +753,7 @@ inline void stack_bounds_check(PPCContext& ctx, u8* base, u32 new_r1) {
   if (limit == 0) {
     return;
   }
-  const u32 stack_base = *rex::memory::GuestPtr<be_u32*>(base, ctx.r13.u32 + 0x70);
+  const u32 stack_base = *rex::memory::GuestToHostPointer<be_u32*>(base, ctx.r13.u32 + 0x70);
   if (ctx.r1.u32 > limit && ctx.r1.u32 <= stack_base) {
     REXCPU_CHECK(new_r1 > limit, "PPC stack overflow, r1 ({:#x}) below stack_end_ptr ({:#x})",
                  new_r1, limit);
@@ -763,7 +766,7 @@ inline void stack_bounds_check(PPCContext& ctx, u8* base, u32 new_r1) {
  * @param base The guest memory base, null when no thread state is bound.
  * @param size The bytes the frame needs.
  */
-inline u32 FrameBelow(PPCContext& ctx, u8* base, u32 size) {
+inline u32 ReserveStackFrame(PPCContext& ctx, u8* base, u32 size) {
   const u32 r1 = ctx.r1.u32;
   REXCPU_CHECK(size <= r1, "PPC stack underflow, r1 ({:#x}) below a {:#x} byte frame", r1, size);
   const u32 new_r1 = (r1 - size) & ~0xFu;
@@ -781,8 +784,8 @@ inline u32 FrameBelow(PPCContext& ctx, u8* base, u32 size) {
  */
 inline u32 OpenCallFrame(PPCContext& ctx, u8* base, u32 stack_bytes) {
   const u32 caller_r1 = ctx.r1.u32;
-  ctx.r1.u64 = FrameBelow(ctx, base, kLinkageSize + stack_bytes);
-  *rex::memory::GuestPtr<be_u32*>(base, ctx.r1.u32) = caller_r1;
+  ctx.r1.u64 = ReserveStackFrame(ctx, base, kLinkageSize + stack_bytes);
+  *rex::memory::GuestToHostPointer<be_u32*>(base, ctx.r1.u32) = caller_r1;
   ctx.lr = kHostReturnAddress;
   return caller_r1;
 }
@@ -825,7 +828,7 @@ R LoadGuestResult([[maybe_unused]] u8* base, [[maybe_unused]] const PPCRegister&
   if constexpr (std::is_void_v<R>) {
     return;
   } else if constexpr (std::is_pointer_v<R>) {
-    return r3.u32 ? rex::memory::GuestPtr<R>(base, r3.u32) : nullptr;
+    return r3.u32 ? rex::memory::GuestToHostPointer<R>(base, r3.u32) : nullptr;
   } else if constexpr (is_float_v<R>) {
     return static_cast<R>(f1.f64);
   } else if constexpr (VectorType<R>) {
@@ -872,7 +875,7 @@ R Call(PPCContext& ctx, u8* base, PPCFunc& fn, Args... args) {
   const PPCRegister f1 = ctx.f1;
   const PPCVRegister v1 = ctx.v1;
   const PPCFPSCRRegister fpscr = ctx.fpscr;
-  ctx = saved;
+  detail::RestoreContext(ctx, saved);
   ctx.fpscr = fpscr;
   return LoadGuestResult<R>(base, r3, f1, v1, result_storage);
 }
@@ -884,7 +887,7 @@ R Call(PPCContext& ctx, u8* base, PPCFunc& fn, Args... args) {
  */
 template <typename T, typename... TArgs>
 T HostToGuestCall(PPCFunc* func, TArgs&&... argv) {
-  const BoundThread bound = GetBoundThread();
+  const BoundContext bound = GetBoundContext();
   REX_ASSERT(bound.ctx && func, "HostToGuestCall needs a bound thread state and a function");
   return Call<T>(*bound.ctx, bound.base, *func, std::forward<TArgs>(argv)...);
 }
@@ -912,7 +915,7 @@ struct ImportFunction<R(Args...)> {
 
   /** Calls the function on the current thread's context. */
   R operator()(Args... args) const {
-    const BoundThread bound = GetBoundThread();
+    const BoundContext bound = GetBoundContext();
     return Call<R>(*bound.ctx, bound.base, fn, args...);
   }
 };

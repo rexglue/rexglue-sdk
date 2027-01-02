@@ -31,7 +31,7 @@ class IContainerImage;
 struct XContentPackageHeader;
 
 /** Creates file systems and parsers. Its objects must be destroyed before the module unloads. */
-REX_DECLARE_INTERFACE(IFileSystemFactory, 4)
+REX_DECLARE_INTERFACE(IFileSystemFactory, 6)
 /**
  * Creates an empty mount table.
  *
@@ -107,8 +107,8 @@ REX_DECLARE_INTERFACE(IFileSystemFactory, 4)
    * @param entry The path of the executable in the source, such as default.xex.
    * @return The digest, or the error of the read or of the header.
    */
-  [[nodiscard]] virtual Result<std::array<u8, 0x14>> ReadImageDigest(IFileSystemProvider& source,
-                                                                     std::string_view entry) = 0;
+  [[nodiscard]] virtual Result<std::array<u8, 0x14>> ReadSectionDigest(IFileSystemProvider& source,
+                                                                       std::string_view entry) = 0;
 
   /**
    * Reads the section digest of an executable through a mount table, as the other overload does.
@@ -117,8 +117,8 @@ REX_DECLARE_INTERFACE(IFileSystemFactory, 4)
    * @param path The guest path of the executable, such as game:\default.xex.
    * @return The digest, or the error of the read or of the header.
    */
-  [[nodiscard]] virtual Result<std::array<u8, 0x14>> ReadImageDigest(IFileSystem& files,
-                                                                     std::string_view path) = 0;
+  [[nodiscard]] virtual Result<std::array<u8, 0x14>> ReadSectionDigest(IFileSystem& files,
+                                                                       std::string_view path) = 0;
 };
 
 }  // namespace rex::filesystem
@@ -130,9 +130,9 @@ REX_DECLARE_INTERFACE(IFileSystemFactory, 4)
  * @return The system, or null when the app has none.
  *
  * @code
- * if (rex::filesystem::IFileSystemFactory* files = REX_FILES()) {
+ * if (rex::filesystem::IFileSystemFactory* files = REX_FILESYSTEM_FACTORY()) {
  *   std::unique_ptr<rex::filesystem::IFileSystem> mounts = files->Create();
  * }
  * @endcode
  */
-#define REX_FILES() REX_INTERFACE(::rex::filesystem::IFileSystemFactory)
+#define REX_FILESYSTEM_FACTORY() REX_INTERFACE(::rex::filesystem::IFileSystemFactory)

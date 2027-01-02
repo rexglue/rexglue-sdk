@@ -11,6 +11,7 @@
 
 #include "xam/xam_state.h"
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -66,8 +67,10 @@ u32 XamContentCreateEnumerator_entry([[maybe_unused]] u32 user_index, u32 device
                                      MappedU32 handle_out) {
   REX_ASSERT(handle_out != nullptr);
 
+  const u64 buffer_size = u64{sizeof(kernel::XCONTENT_DATA)} * items_per_enumerate;
   auto device_info = device_id == 0 ? nullptr : rex::xam::GetPlaceholderDevice(device_id);
-  if ((device_id && device_info == nullptr) || !handle_out) {
+  if ((device_id && device_info == nullptr) || !handle_out ||
+      buffer_size > std::numeric_limits<u32>::max()) {
     if (buffer_size_ptr) {
       *buffer_size_ptr = 0;
     }
@@ -75,16 +78,16 @@ u32 XamContentCreateEnumerator_entry([[maybe_unused]] u32 user_index, u32 device
   }
 
   if (buffer_size_ptr) {
-    *buffer_size_ptr = sizeof(kernel::XCONTENT_DATA) * items_per_enumerate;
+    *buffer_size_ptr = static_cast<u32>(buffer_size);
   }
 
   u64 xuid = CurrentXAM().GetUserProfile().GetXUID();
 
   StaticItemList items(items_per_enumerate, sizeof(kernel::XCONTENT_DATA));
 
-  if (!device_info || device_info->device_id == rex::xam::DummyDeviceID::kHDD) {
+  if (!device_info || device_info->device_id == rex::xam::PlaceholderDeviceID::kHDD) {
     auto contents = CurrentXAM().GetContentManager().ListContent(
-        std::to_underlying(rex::xam::DummyDeviceID::kHDD), xuid,
+        std::to_underlying(rex::xam::PlaceholderDeviceID::kHDD), xuid,
         static_cast<rex::kernel::XContentType>(content_type));
     for (const auto& content_data : contents) {
       auto item = items.Append<kernel::XCONTENT_DATA>();
@@ -93,7 +96,7 @@ u32 XamContentCreateEnumerator_entry([[maybe_unused]] u32 user_index, u32 device
 
     if (xuid != 0) {
       auto common_datas = CurrentXAM().GetContentManager().ListContent(
-          std::to_underlying(rex::xam::DummyDeviceID::kHDD), 0,
+          std::to_underlying(rex::xam::PlaceholderDeviceID::kHDD), 0,
           static_cast<rex::kernel::XContentType>(content_type));
       for (const auto& content_data : common_datas) {
         auto item = items.Append<kernel::XCONTENT_DATA>();
@@ -102,7 +105,7 @@ u32 XamContentCreateEnumerator_entry([[maybe_unused]] u32 user_index, u32 device
     }
   }
 
-  if (!device_info || device_info->device_id == rex::xam::DummyDeviceID::kODD) {}
+  if (!device_info || device_info->device_id == rex::xam::PlaceholderDeviceID::kODD) {}
 
   REXXAM_DEBUG("XamContentCreateEnumerator: added {} items to enumerator", items.GetItemCount());
 
@@ -148,8 +151,11 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
 
   auto* content_manager = &CurrentXAM().GetContentManager();
 
-  if (overlapped_ptr && disposition_ptr) {
+  if (disposition_ptr) {
     *disposition_ptr = 0;
+  }
+  if (license_mask_ptr) {
+    *license_mask_ptr = 0;
   }
 
   auto run = [content_manager, xuid, root_name = std::string(root_name.GetValue()), flags,
@@ -245,7 +251,7 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
       *license_mask_ptr = content_license;
     }
 
-    if (disposition_ptr) {
+    if (disposition_ptr && result == kernel::X_ERROR_SUCCESS) {
       *disposition_ptr = static_cast<u32>(disposition);
     }
 
@@ -263,7 +269,7 @@ u32 CreateAndMountContent(MappedString root_name, MappedVoid content_data_ptr,
           u32 extended_error = 0;
           u32 length = 0;
           const kernel::X_RESULT result = run(extended_error, length);
-          return kernel::CompletionOptions{
+          return kernel::OverlappedResult{
               .result = result, .extended_error = extended_error, .length = length};
         });
     return kernel::X_ERROR_IO_PENDING;
@@ -400,6 +406,11 @@ u32 XamContentGetThumbnail_entry([[maybe_unused]] u32 user_index, MappedVoid con
 u32 XamContentSetThumbnail_entry([[maybe_unused]] u32 user_index, MappedVoid content_data_ptr,
                                  MappedVoid buffer_ptr, u32 buffer_size,
                                  MappedVoid overlapped_ptr) {
+  constexpr u32 kMaxThumbnailSize = 15616;
+  if (buffer_size > kMaxThumbnailSize) {
+    return kernel::X_ERROR_INVALID_PARAMETER;
+  }
+
   u64 xuid = CurrentXAM().GetUserProfile().GetXUID();
   kernel::XCONTENT_AGGREGATE_DATA content_data = *content_data_ptr.As<kernel::XCONTENT_DATA*>();
 

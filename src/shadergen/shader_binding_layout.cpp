@@ -14,6 +14,7 @@
 #include <array>
 #include <cctype>
 #include <format>
+#include <utility>
 
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/texture.h>
@@ -23,7 +24,9 @@
 #include "shadergen/hlsl_texture_host.h"
 #include "shadergen/hlsl_texture_lod.h"
 #include "shadergen/hlsl_texture_tap.h"
+#include "shadergen/hlsl_translator.h"
 #include "xenos/shader/texture_format_row.h"
+#include "xenos/shader/vertex_fetch_code.h"
 
 namespace rex::xenos {
 
@@ -34,41 +37,9 @@ constexpr std::array<std::string_view, 12> kSharedConstantTypes = {
     "uint3", "uint4",  "int",    "int2",   "int3", "int4",
 };
 
-struct VertexFormatInfo {
-  VertexFormat format;
-  std::string_view name;
-  u32 component_count;
-  /** The bits of one component, or 0 for a format whose components differ in bits. */
-  u32 component_bits;
-  bool is_float;
-};
-
-constexpr std::array<VertexFormatInfo, 15> kVertexFormats = {{
-    {VertexFormat::k_8_8_8_8, "8_8_8_8", 4, 8, false},
-    {VertexFormat::k_2_10_10_10, "2_10_10_10", 4, 0, false},
-    {VertexFormat::k_10_11_11, "10_11_11", 3, 0, false},
-    {VertexFormat::k_11_11_10, "11_11_10", 3, 0, false},
-    {VertexFormat::k_16_16, "16_16", 2, 16, false},
-    {VertexFormat::k_16_16_16_16, "16_16_16_16", 4, 16, false},
-    {VertexFormat::k_16_16_FLOAT, "16_16_FLOAT", 2, 16, true},
-    {VertexFormat::k_16_16_16_16_FLOAT, "16_16_16_16_FLOAT", 4, 16, true},
-    {VertexFormat::k_32, "32", 1, 32, false},
-    {VertexFormat::k_32_32, "32_32", 2, 32, false},
-    {VertexFormat::k_32_32_32_32, "32_32_32_32", 4, 32, false},
-    {VertexFormat::k_32_FLOAT, "32_FLOAT", 1, 32, true},
-    {VertexFormat::k_32_32_FLOAT, "32_32_FLOAT", 2, 32, true},
-    {VertexFormat::k_32_32_32_32_FLOAT, "32_32_32_32_FLOAT", 4, 32, true},
-    {VertexFormat::k_32_32_32_FLOAT, "32_32_32_FLOAT", 3, 32, true},
-}};
-
-const VertexFormatInfo* FindVertexFormatInfo(VertexFormat format) {
-  for (const VertexFormatInfo& info : kVertexFormats) {
-    if (info.format == format) {
-      return &info;
-    }
-  }
-  return nullptr;
-}
+using gpu::fetch::FindVertexFormatInfo;
+using gpu::fetch::kVertexFormats;
+using gpu::fetch::VertexFormatInfo;
 
 struct UsageNames {
   std::string_view semantic;
@@ -104,6 +75,7 @@ constexpr std::string_view kExactTextureHeaps = R"(
 #ifndef REXGLUE_SHADER_EXACT_TEXTURE_HEAPS
 #define REXGLUE_SHADER_EXACT_TEXTURE_HEAPS
 
+#ifndef __METAL_VERSION__
 #ifdef __spirv__
 [[vk::binding(1, 0)]]
 #endif
@@ -120,6 +92,7 @@ Texture2DArray<uint4> g_ExactTextureCubeDescriptorHeap[] : register(t0, space7);
 [[vk::binding(3, 1)]]
 #endif
 Texture2DArray<uint4> g_ExactTexture2DArrayDescriptorHeap[] : register(t0, space8);
+#endif
 
 #endif
 )";
@@ -130,6 +103,10 @@ constexpr std::string_view kReferenceShaderTexture =
 
 constexpr std::string_view kReferenceShaderExactTexture =
 #include "reference_shader_exact_texture.inc"
+    ;
+
+constexpr std::string_view kReferenceShaderXD3D =
+#include "reference_shader_xd3d.inc"
     ;
 
 /** The DXGI_FORMAT and the VkFormat value of one host format. */
@@ -325,6 +302,10 @@ bool IsVertexInputPacked(const VertexInputBinding& input) {
          (input.format == VertexFormat::k_2_10_10_10 && input.is_signed);
 }
 
+bool IsVertexInputMetalWord(const VertexInputBinding& input) {
+  return input.format == VertexFormat::k_2_10_10_10 && !input.is_signed;
+}
+
 std::string GetVertexInputType(const VertexInputBinding& input) {
   if (IsVertexInputPacked(input)) {
     return "uint";
@@ -397,6 +378,52 @@ u32 GetVertexInputDXGIFormat(const VertexInputBinding& input) {
 
 u32 GetVertexInputVulkanFormat(const VertexInputBinding& input) {
   return GetHostVertexFormat(input).vk;
+}
+
+u32 GetVertexInputMetalFormat(const VertexInputBinding& input) {
+  // The MTLVertexFormat values.
+  constexpr u32 kUChar4 = 3;
+  constexpr u32 kChar4 = 6;
+  constexpr u32 kUShort2 = 13;
+  constexpr u32 kUShort4 = 15;
+  constexpr u32 kShort2 = 16;
+  constexpr u32 kShort4 = 18;
+  constexpr u32 kFloat = 28;
+  constexpr u32 kInt = 32;
+  constexpr u32 kUInt = 36;
+  if (IsVertexInputMetalWord(input)) {
+    return kUInt;
+  }
+  struct Row {
+    HostFormat host;
+    u32 metal;
+  };
+  // A format of two, three or four components follows the one of one component.
+  constexpr Row kRows[] = {
+      {kR8G8B8A8Uint, kUChar4},
+      {kR8G8B8A8Sint, kChar4},
+      {kR16G16Uint, kUShort2},
+      {kR16G16Sint, kShort2},
+      {kR16G16B16A16Uint, kUShort4},
+      {kR16G16B16A16Sint, kShort4},
+      {kR32Uint, kUInt},
+      {kR32G32Uint, kUInt + 1},
+      {kR32G32B32A32Uint, kUInt + 3},
+      {kR32Sint, kInt},
+      {kR32G32Sint, kInt + 1},
+      {kR32G32B32A32Sint, kInt + 3},
+      {kR32Float, kFloat},
+      {kR32G32Float, kFloat + 1},
+      {kR32G32B32Float, kFloat + 2},
+      {kR32G32B32A32Float, kFloat + 3},
+  };
+  const HostFormat host = GetHostVertexFormat(input);
+  for (const Row& row : kRows) {
+    if (row.host.vk == host.vk) {
+      return row.metal;
+    }
+  }
+  return 0;
 }
 
 TextureViewFormat GetTextureViewFormat(TextureFormat format) {
@@ -551,6 +578,139 @@ ShaderBindingLayout MakeReferenceLayout() {
   return layout;
 }
 
+VertexInputBinding MakeXD3DVertexInput(ShaderUsage usage, u8 index, u32 location) {
+  VertexInputBinding input;
+  input.usage = usage;
+  input.usage_index = index;
+  input.location = location;
+  input.format = VertexFormat::k_32_32_32_32;
+  input.is_integer = true;
+  input.wrapper =
+      std::format("{}(rexVertexInputType({}), {{input}})", kVertexInputDecoderName, location);
+  return input;
+}
+
+ShaderBindingLayout MakeXD3DLayout() {
+  ShaderBindingLayout layout;
+  layout.header = std::string(kReferenceShaderXD3DName);
+  layout.geometry_shaders = true;
+  layout.vertex_constants = {"VertexShaderConstants", "VertexShaderConstants", "b0, space10"};
+  layout.pixel_constants = {"PixelShaderConstants", "PixelShaderConstants", "b1, space10"};
+  layout.shared_cbuffer_register = "b2, space10";
+  layout.descriptor_table_bytes = 128;
+  layout.pixel_position_expression =
+      "float4((iPos.xy * g_PixelScaleInv - 0.5) * float2(iFace ? 1.0 : -1.0, 1.0), "
+      "iTexCoord15.xy)";
+  layout.loop_constant_expression = "rexLoopConstant({index})";
+  layout.dxil.arguments = {
+      "-HV",          "2021", "-all-resources-bound", "-Wno-ignored-attributes", "-Qstrip_reflect",
+      "-Qstrip_debug"};
+  layout.spirv.arguments = {"-HV", "2021", "-all-resources-bound", "-fvk-use-dx-layout",
+                            "-Qstrip_debug"};
+  layout.spirv.vertex_arguments = {"-fvk-invert-y"};
+  layout.shared_constants = {
+      {"g_BooleansArray", SharedConstantType::kUint4, 512, 2},
+      {"g_HalfPixelOffset", SharedConstantType::kFloat2, 544, 0},
+      {"g_AlphaTestReference", SharedConstantType::kFloat, 552, 0},
+      {"g_AlphaTestFunction", SharedConstantType::kUint, 556, 0},
+      {"g_VertexIndexOffset", SharedConstantType::kInt, 564, 0},
+      {"g_VertexIndexMin", SharedConstantType::kUint, 568, 0},
+      {"g_VertexIndexMax", SharedConstantType::kUint, 572, 0},
+      {std::string(kTextureFetchConstantsName), SharedConstantType::kUint4, 576, 48},
+      {"g_PointSize", SharedConstantType::kUint, 1344, 0},
+      {"g_PointSizeMin", SharedConstantType::kUint, 1348, 0},
+      {"g_PointSizeMax", SharedConstantType::kUint, 1352, 0},
+      {std::string(kExactTextureIndexesName), SharedConstantType::kUint4, 1360, 12},
+      {"g_LoopConstants", SharedConstantType::kInt4, 1552, 32},
+      {"g_PositionScale", SharedConstantType::kFloat2, 2064, 0},
+      {"g_PositionOffset", SharedConstantType::kFloat2, 2072, 0},
+      {std::string(kVertexElementsName), SharedConstantType::kUint4, 2080, 16},
+      {"g_VertexInputTypes", SharedConstantType::kUint4, 2336, 4},
+      {"g_PixelScaleInv", SharedConstantType::kFloat2, 2400, 0},
+      {"g_AlphaToCoverage", SharedConstantType::kUint, 2408, 0},
+      {"g_ClipPlaneCullOnly", SharedConstantType::kUint, 2412, 0},
+      {"g_ClipPlanes", SharedConstantType::kFloat4, 2416, 6},
+      {"g_HalfPixelSize", SharedConstantType::kFloat2, 2512, 0},
+  };
+
+  const auto add = [&layout](ShaderUsage usage, u8 index) {
+    layout.vertex_inputs.push_back(
+        MakeXD3DVertexInput(usage, index, static_cast<u32>(layout.vertex_inputs.size())));
+  };
+  add(ShaderUsage::kPosition, 0);
+  add(ShaderUsage::kBlendWeight, 0);
+  add(ShaderUsage::kBlendIndices, 0);
+  add(ShaderUsage::kNormal, 0);
+  add(ShaderUsage::kTangent, 0);
+  for (u8 i = 0; i < 8; ++i) {
+    add(ShaderUsage::kTexCoord, i);
+  }
+  add(ShaderUsage::kColor, 0);
+  add(ShaderUsage::kColor, 1);
+  add(ShaderUsage::kBinormal, 0);
+
+  for (u8 i = 0; i < 16; ++i) {
+    layout.interpolators.push_back({ShaderUsage::kTexCoord, i, false});
+  }
+  layout.interpolators.push_back({ShaderUsage::kColor, 0, true});
+  layout.interpolators.push_back({ShaderUsage::kColor, 1, true});
+  layout.interpolators.push_back({ShaderUsage::kFog, 0, false});
+  return layout;
+}
+
+std::string RenderGeometryShader(const ShaderBindingLayout& layout, GeometryShaderType type) {
+  std::string out = std::format("#define REX_GEOMETRY_SHADER {}\n\n", std::to_underlying(type));
+  out += std::format(
+      "#ifdef __spirv__\n"
+      "struct PushConstants\n{{\n"
+      "\tuint64_t {};\n\tuint64_t {};\n\tuint64_t {};\n"
+      "}};\n"
+      "[[vk::push_constant]] ConstantBuffer<PushConstants> g_PushConstants;\n"
+      "#endif\n\n"
+      "#include \"{}\"\n\n"
+      "#ifndef __spirv__\n"
+      "cbuffer {} : register({})\n{{\n\tREX_SHARED_CONSTANT_MEMBERS\n}};\n"
+      "#endif\n\n",
+      layout.vertex_constants.push_member, layout.pixel_constants.push_member,
+      layout.shared_push_member, kSharedConstantsShaderName, layout.shared_block_name,
+      layout.shared_cbuffer_register);
+
+  std::string members;
+  std::string extrapolation;
+  std::string point_coord;
+  for (const InterpolatorSignature& signature : layout.interpolators) {
+    std::string_view semantic;
+    std::string_view stem;
+    GetUsageNames(signature.usage, semantic, stem);
+    const std::string name = std::format("{}{}", stem, signature.usage_index);
+    members += std::format("\t{}float4 {} : {}{};\n", signature.centroid ? "centroid " : "", name,
+                           semantic, signature.usage_index);
+    extrapolation += std::format("\tr.{0} = b.{0} + c.{0} - a.{0};\n", name);
+    if (signature.usage == ShaderUsage::kTexCoord && signature.usage_index == 15) {
+      point_coord = std::format("#define REX_POINT_COORD {}\n\n", name);
+    }
+  }
+  out += std::format("struct rexInterpolators\n{{\n{}}};\n\n", members);
+  out +=
+      "struct rexGeometryInput\n{\n"
+      "\tfloat4 position : SV_Position;\n"
+      "\trexInterpolators interpolators;\n"
+      "\t[[vk::builtin(\"PointSize\")]] float pointSize : PSIZE;\n"
+      "};\n\n"
+      "struct rexGeometryOutput\n{\n"
+      "\tfloat4 position : SV_Position;\n"
+      "\trexInterpolators interpolators;\n"
+      "};\n\n";
+  out += std::format(
+      "rexInterpolators rexExtrapolate(rexInterpolators a, rexInterpolators b, rexInterpolators "
+      "c)\n"
+      "{{\n\trexInterpolators r;\n{}\treturn r;\n}}\n\n",
+      extrapolation);
+  out += point_coord;
+  out += std::format("#include \"{}\"\n", kReferenceShaderXD3DName);
+  return out;
+}
+
 std::span<const ReferenceShaderFile> GetReferenceShaderFiles() {
   static const std::string kHeader = std::format(
       "#include \"{}\"\n#include \"{}\"\n#include \"{}\"\n", kReferenceShaderArithmeticName,
@@ -560,17 +720,22 @@ std::span<const ReferenceShaderFile> GetReferenceShaderFiles() {
                                          gpu::RenderTextureFetchFunctions();
   static const std::string kTexture =
       std::format("#include \"{}\"\n", kReferenceShaderArithmeticName) +
-      gpu::RenderTextureLODFunctions() + gpu::RenderTextureHostFunctions() +
-      std::string(kReferenceShaderTexture);
+      std::string(kShaderMacroDefaults) + gpu::RenderTextureLODFunctions() +
+      gpu::RenderTextureHostFunctions() + std::string(kReferenceShaderTexture);
   static const std::string kExactTexture =
       std::format("#include \"{}\"\n", kReferenceShaderTextureName) +
-      std::string(kExactTextureHeaps) + gpu::RenderTextureTapFunctions() +
-      std::string(kReferenceShaderExactTexture);
-  static const std::array<ReferenceShaderFile, 4> kFiles = {{
+      std::string(kShaderMacroDefaults) + std::string(kExactTextureHeaps) +
+      gpu::RenderTextureTapFunctions() + std::string(kReferenceShaderExactTexture);
+  static const std::string kXD3D =
+      std::string(kReferenceShaderXD3D) +
+      "#if !defined(REX_GEOMETRY_SHADER) && !defined(REX_FULLSCREEN_CONSTANTS)\n" +
+      gpu::BuildVertexInputDecoder() + "#endif\n";
+  static const std::array<ReferenceShaderFile, 5> kFiles = {{
       {kReferenceShaderHeaderName, kHeader},
       {kReferenceShaderArithmeticName, kArithmetic},
       {kReferenceShaderTextureName, kTexture},
       {kReferenceShaderExactTextureName, kExactTexture},
+      {kReferenceShaderXD3DName, kXD3D},
   }};
   return kFiles;
 }

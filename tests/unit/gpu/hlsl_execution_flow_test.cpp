@@ -44,10 +44,10 @@ using rex::test::MakeAddressedRead;
 using rex::test::MakeConstantScalar;
 using rex::test::MakeMove;
 using rex::test::ToRegister;
-using shader_test::Alu;
-using shader_test::AluScalarOpcode;
-using shader_test::AluSwizzle;
-using shader_test::AluVectorOpcode;
+using shader_test::ALU;
+using shader_test::ALUScalarOpcode;
+using shader_test::ALUSwizzle;
+using shader_test::ALUVectorOpcode;
 using shader_test::Exec;
 using shader_test::Jump;
 using shader_test::kW;
@@ -78,65 +78,65 @@ std::vector<Float4> MakeFlowConstants(f32 input) {
 }
 
 /** Adds a constant to the sum register. */
-Alu AddMark(u32 constant) {
-  Alu alu = MakeMove(kSumRegister, false, kSumRegister, true);
-  alu.vector_opcode = AluVectorOpcode::kAdd;
+ALU AddMark(u32 constant) {
+  ALU alu = MakeMove(kSumRegister, false, kSumRegister, true);
+  alu.vector_opcode = ALUVectorOpcode::kAdd;
   alu.src2_register = constant;
   alu.src2_temp = false;
   return alu;
 }
 
 /** Adds c[aL + 4] to the sum register. */
-Alu AddLoopAddressedMark() {
-  Alu alu = AddMark(kAddressedConstant);
+ALU AddLoopAddressedMark() {
+  ALU alu = AddMark(kAddressedConstant);
   alu.const_0_relative = true;
   return alu;
 }
 
-Alu ExportSum() {
+ALU ExportSum() {
   return MakeMove(0, true, kSumRegister, true);
 }
 
 /** Sets the predicate when c0.x is above 0. */
-Alu SetPredicateFromInput() {
-  return ToRegister(MakeConstantScalar(AluScalarOpcode::kSetpGt, 0, kX, kX), 1);
+ALU SetPredicateFromInput() {
+  return ToRegister(MakeConstantScalar(ALUScalarOpcode::kSetpGt, 0, kX, kX), 1);
 }
 
 /**
  * Four instructions that add 1 to the counter in r3.x and set the predicate from the counter and
  * c0.x. The predicate is `c0.x > counter` when `is_below` is true, else `counter > c0.x`.
  */
-std::array<Alu, 4> CountAndCompare(bool is_below) {
-  Alu count = MakeMove(3, false, 3, true);
-  count.vector_opcode = AluVectorOpcode::kAdd;
+std::array<ALU, 4> CountAndCompare(bool is_below) {
+  ALU count = MakeMove(3, false, 3, true);
+  count.vector_opcode = ALUVectorOpcode::kAdd;
   count.src2_register = 1;
   count.src2_temp = false;
   // r4.x takes the left side of the subtraction and r4.y the right side.
-  Alu input = MakeMove(4, false, 0, false, is_below ? 0b0001 : 0b0010);
-  input.src1_swizzle = AluSwizzle(kX, kX, kX, kX);
-  input.src2_swizzle = AluSwizzle(kX, kX, kX, kX);
-  Alu counter = MakeMove(4, false, 3, true, is_below ? 0b0010 : 0b0001);
-  counter.src1_swizzle = AluSwizzle(kX, kX, kX, kX);
-  counter.src2_swizzle = AluSwizzle(kX, kX, kX, kX);
+  ALU input = MakeMove(4, false, 0, false, is_below ? 0b0001 : 0b0010);
+  input.src1_swizzle = ALUSwizzle(kX, kX, kX, kX);
+  input.src2_swizzle = ALUSwizzle(kX, kX, kX, kX);
+  ALU counter = MakeMove(4, false, 3, true, is_below ? 0b0010 : 0b0001);
+  counter.src1_swizzle = ALUSwizzle(kX, kX, kX, kX);
+  counter.src2_swizzle = ALUSwizzle(kX, kX, kX, kX);
   // The difference goes to the previous scalar, and the set predicate operation beside nothing
   // reads it from r5.x.
-  Alu difference;
-  difference.scalar_opcode = AluScalarOpcode::kSubs;
+  ALU difference;
+  difference.scalar_opcode = ALUScalarOpcode::kSubs;
   difference.scalar_dest = 5;
   difference.scalar_mask = 0b0001;
   difference.src3_register = 4;
-  difference.src3_swizzle = AluSwizzle(kY, kY, kZ, kX);
+  difference.src3_swizzle = ALUSwizzle(kY, kY, kZ, kX);
   return {count, input, counter, difference};
 }
 
 /** Sets the predicate when r5.x is above 0. */
-Alu SetPredicateFromDifference() {
-  Alu alu;
-  alu.scalar_opcode = AluScalarOpcode::kSetpGt;
+ALU SetPredicateFromDifference() {
+  ALU alu;
+  alu.scalar_opcode = ALUScalarOpcode::kSetpGt;
   alu.scalar_dest = 6;
   alu.scalar_mask = 0b0001;
   alu.src3_register = 5;
-  alu.src3_swizzle = AluSwizzle(kX, kY, kZ, kX);
+  alu.src3_swizzle = ALUSwizzle(kX, kY, kZ, kX);
   return alu;
 }
 
@@ -242,34 +242,34 @@ constexpr rex::u16 kYieldFetchAddress = 8;
  * @param is_fetch True for a third clause with a vertex fetch.
  * @param exports The instructions of the last clause.
  */
-Program MakeYieldProgram(u32 place, bool is_fetch, std::span<const Alu> exports) {
-  const auto scalar = [](AluScalarOpcode opcode, u32 a, u32 b) {
-    Alu alu = MakeConstantScalar(opcode, 1, a, b);
+Program MakeYieldProgram(u32 place, bool is_fetch, std::span<const ALU> exports) {
+  const auto scalar = [](ALUScalarOpcode opcode, u32 a, u32 b) {
+    ALU alu = MakeConstantScalar(opcode, 1, a, b);
     alu.src3_temp = true;
     return alu;
   };
-  Alu address = MakeMove(5, false, 1, true);
-  address.vector_opcode = AluVectorOpcode::kMaxA;
-  address.src1_swizzle = AluSwizzle(kY, kY, kY, kY);
+  ALU address = MakeMove(5, false, 1, true);
+  address.vector_opcode = ALUVectorOpcode::kMaxA;
+  address.src1_swizzle = ALUSwizzle(kY, kY, kY, kY);
   address.src2_swizzle = address.src1_swizzle;
-  Alu product = scalar(AluScalarOpcode::kMuls, kY, kW);
+  ALU product = scalar(ALUScalarOpcode::kMuls, kY, kW);
   product.scalar_dest = 8;
   product.scalar_mask = 0b0100;
-  Alu sum = scalar(AluScalarOpcode::kAddsPrev, kZ, kZ);
+  ALU sum = scalar(ALUScalarOpcode::kAddsPrev, kZ, kZ);
   sum.scalar_dest = 4;
   sum.scalar_mask = 0b0010;
-  Alu set = MakeMove(4, false, 3, false, 0b0100);
-  set.src1_swizzle = AluSwizzle(kY, kY, kY, kY);
+  ALU set = MakeMove(4, false, 3, false, 0b0100);
+  set.src1_swizzle = ALUSwizzle(kY, kY, kY, kY);
   set.src2_swizzle = set.src1_swizzle;
   set.predicated = true;
   set.predicate_condition = true;
-  Alu clear = set;
-  clear.src1_swizzle = AluSwizzle(kZ, kZ, kZ, kZ);
+  ALU clear = set;
+  clear.src1_swizzle = ALUSwizzle(kZ, kZ, kZ, kZ);
   clear.src2_swizzle = clear.src1_swizzle;
   clear.predicate_condition = false;
 
   Program program;
-  const auto add_clause = [&](std::span<const Alu> instructions, u32 clause) {
+  const auto add_clause = [&](std::span<const ALU> instructions, u32 clause) {
     u32 first = 0;
     for (size_t i = 0; i < instructions.size(); ++i) {
       const u32 index = program.AddBody(instructions[i]);
@@ -278,24 +278,24 @@ Program MakeYieldProgram(u32 place, bool is_fetch, std::span<const Alu> exports)
     const bool is_yield = clause != 0 && (place == clause || place == 4);
     program.Add(Exec(first, static_cast<u32>(instructions.size()), 0, false, is_yield));
   };
-  const Alu load[] = {MakeMove(4, false, 4, false), MakeMove(1, false, 0, false)};
+  const ALU load[] = {MakeMove(4, false, 4, false), MakeMove(1, false, 0, false)};
   add_clause(load, 0);
-  const Alu state[] = {ToRegister(scalar(AluScalarOpcode::kSetpGt, kX, kX), 8), address, product};
+  const ALU state[] = {ToRegister(scalar(ALUScalarOpcode::kSetpGt, kX, kX), 8), address, product};
   add_clause(state, 1);
   if (is_fetch) {
     VtxFetchFields fetch;
     fetch.destination = 7;
-    Alu twice = MakeMove(7, false, 7, true);
-    twice.vector_opcode = AluVectorOpcode::kAdd;
+    ALU twice = MakeMove(7, false, 7, true);
+    twice.vector_opcode = ALUVectorOpcode::kAdd;
     const u32 first = program.AddBody(fetch);
     program.AddBody(twice);
     program.Add(Exec(first, 2, Sequence({true, false}), false, place == 2 || place == 4));
   } else {
-    Alu twice = MakeMove(7, false, 1, true);
-    twice.vector_opcode = AluVectorOpcode::kAdd;
+    ALU twice = MakeMove(7, false, 1, true);
+    twice.vector_opcode = ALUVectorOpcode::kAdd;
     add_clause(std::span(&twice, 1), 2);
   }
-  const Alu read[] = {sum, MakeAddressedRead(4, false, 16, 0b0001), set, clear};
+  const ALU read[] = {sum, MakeAddressedRead(4, false, 16, 0b0001), set, clear};
   add_clause(read, 3);
   u32 first = 0;
   for (size_t i = 0; i < exports.size(); ++i) {
@@ -341,10 +341,10 @@ std::vector<Bits4> RunYieldRecords(const ConsoleRecords& records, bool has_fetch
     std::vector<Bits4> outputs;
     if (is_pixel) {
       REQUIRE(!is_fetch);
-      const Alu exports[] = {MakeMove(0, true, 4, true)};
+      const ALU exports[] = {MakeMove(0, true, 4, true)};
       outputs = runner.RunPixel(MakeYieldProgram(place, false, exports), draws);
     } else {
-      const Alu exports[] = {MakeMove(0, true, 4, true), MakeMove(1, true, 7, true)};
+      const ALU exports[] = {MakeMove(0, true, 4, true), MakeMove(1, true, 7, true)};
       std::vector<rex::xenos::ShaderVertexElement> elements;
       if (is_fetch) {
         elements.push_back({rex::xenos::ShaderUsage::kPosition, 0, kYieldFetchAddress});
@@ -423,7 +423,7 @@ REX_TEST_CASE("F-YIELD-PREV: an emitted shader keeps its previous scalar over a 
 }
 
 REX_TEST_CASE("An element fetch before a label of the program counter loop compiles",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   rex::xenos::ShaderBindingLayout layout = shader_test::MakeTestLayout();
   for (auto& input : layout.vertex_inputs) {
     if (input.usage == rex::xenos::ShaderUsage::kTexCoord && input.usage_index == 1) {
@@ -448,14 +448,23 @@ REX_TEST_CASE("An element fetch before a label of the program counter loop compi
   const std::string text = rex::test::TranslateHLSL(program, fixture, layout);
   REQUIRE(text.find("switch (pc)") != std::string::npos);
   rex::test::HLSLCompiler compiler(layout);
+  // The object format of the device first, which is another one on an Apple host.
+  std::vector<rexglue::cli::ShaderTarget> targets = {rex::test::kHLSLRunTarget};
   for (const auto target :
        {rexglue::cli::ShaderTarget::kDXIL, rexglue::cli::ShaderTarget::kSPIRV}) {
-    CHECK_FALSE(compiler.Compile(text, rex::xenos::ShaderContainerType::kVertex, target).empty());
+    if (target != rex::test::kHLSLRunTarget) {
+      targets.push_back(target);
+    }
+  }
+  for (const auto target : targets) {
+    const std::vector<rex::u8> object =
+        compiler.Compile(text, rex::xenos::ShaderContainerType::kVertex, target);
+    CHECK_FALSE(object.empty());
   }
 }
 
 REX_TEST_CASE("An emitted loop with a count of 0 runs nothing and keeps the loop address",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   HLSLStageRunner runner(false);
   // The start address of the loop is 2, which a skipped loop must not leave in the loop address.
   constexpr u8 kStart = 2;
@@ -474,7 +483,7 @@ REX_TEST_CASE("An emitted loop with a count of 0 runs nothing and keeps the loop
 }
 
 REX_TEST_CASE("An emitted loop with a count of 0 inside a loop leaves the outer loop its count",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   HLSLStageRunner runner(false);
   struct Case {
     u8 outer;
@@ -502,7 +511,7 @@ REX_TEST_CASE("An emitted loop with a count of 0 inside a loop leaves the outer 
 }
 
 REX_TEST_CASE("Emitted structured control flow runs the blocks the run-time runs",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   HLSLStageRunner runner(false);
   std::vector<HLSLStageDraw> draws;
   for (const f32 input : {-1.0f, 0.0f, 2.0f}) {
@@ -559,7 +568,7 @@ REX_TEST_CASE("Emitted structured control flow runs the blocks the run-time runs
 }
 
 REX_TEST_CASE("Emitted switch form control flow repeats a block as the run-time does",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   HLSLStageRunner runner(false);
   // The block runs again while c0.x is above the counter. It runs once, twice and four times.
   std::vector<HLSLStageDraw> draws;
@@ -571,7 +580,7 @@ REX_TEST_CASE("Emitted switch form control flow repeats a block as the run-time 
   program.Add(Exec(4, 2, 0));
   program.Add(Jump(0, false, true, 0, true));
   program.Add(Exec(6, 1, 0, true));
-  for (const Alu& alu : CountAndCompare(true)) {
+  for (const ALU& alu : CountAndCompare(true)) {
     program.AddBody(alu);
   }
   program.AddBody(SetPredicateFromDifference());
@@ -583,7 +592,8 @@ REX_TEST_CASE("Emitted switch form control flow repeats a block as the run-time 
   CheckValue(outputs[2], {0.0f, 4.0f, 0.0f, 0.0f}, "four passes");
 }
 
-REX_TEST_CASE("An emitted shader ends at an early end as the run-time does", "[gpu][hlsl][dxc]") {
+REX_TEST_CASE("An emitted shader ends at an early end as the run-time does",
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   HLSLStageRunner runner(false);
   std::vector<HLSLStageDraw> draws;
   for (const f32 input : {-1.0f, 2.0f}) {
@@ -625,7 +635,7 @@ REX_TEST_CASE("An emitted shader ends at an early end as the run-time does", "[g
       program.Add(NeverJumpBack());
     }
     program.Add(Exec(8, 1, 0, true));
-    for (const Alu& alu : CountAndCompare(false)) {
+    for (const ALU& alu : CountAndCompare(false)) {
       program.AddBody(alu);
     }
     program.AddBody(SetPredicateFromDifference());

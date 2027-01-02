@@ -68,10 +68,10 @@ REX_API void SetCurrentThreadName(const std::string_view name);
 REX_API void SetCurrentThreadPriority(i32 priority);
 
 /** Yields the calling thread to the scheduler and issues a full memory barrier. */
-REX_API void MaybeYield();
+REX_API void YieldWithBarrier();
 
 /** Issues a full memory barrier. */
-REX_API void SyncMemory();
+REX_API void FullMemoryBarrier();
 
 /** Sleeps the calling thread for at least the duration. A duration of 0 yields. */
 REX_API void SleepFor(std::chrono::microseconds duration);
@@ -80,6 +80,12 @@ template <typename Rep, typename Period>
 void SleepFor(std::chrono::duration<Rep, Period> duration) {
   SleepFor(std::chrono::duration_cast<std::chrono::microseconds>(duration));
 }
+
+/**
+ * Sleeps the calling thread until the time, to well below 1 ms. Returns immediately when the time
+ * has passed.
+ */
+REX_API void SleepUntil(std::chrono::steady_clock::time_point time);
 
 /** Returns the CPU time the calling thread has used. It is kernel plus user time. */
 REX_API std::chrono::milliseconds GetCurrentThreadCPUTime();
@@ -145,7 +151,7 @@ struct ThreadPriority {
 #endif
 
 /** Thread object modeled on the Win32 thread. */
-class REX_API Thread : public WaitHandle {
+class REX_EXPORT_TYPE_INFO Thread : public WaitHandle {
  public:
   struct CreationParameters {
     size_t stack_size = 4_MiB;
@@ -158,18 +164,18 @@ class REX_API Thread : public WaitHandle {
    *
    * @return The thread, or null on failure.
    */
-  static std::unique_ptr<Thread> Create(CreationParameters params,
-                                        rex::MoveOnlyFunction<void()> start_routine);
+  REX_API static std::unique_ptr<Thread> Create(CreationParameters params,
+                                                rex::MoveOnlyFunction<void()> start_routine);
   /**
    * Returns the Thread object of the calling thread, wrapping threads Create did not start.
    */
-  static Thread* GetCallingThread();
+  REX_API static Thread* GetCallingThread();
 
   /**
    * Ends the calling thread without running destructors, signaling the thread object. Does not
    * return.
    */
-  static void Exit(int exit_code);
+  REX_API static void Exit(int exit_code);
 
   virtual u32 GetSystemID() const = 0;
 
@@ -275,7 +281,7 @@ REX_API u64 GetThreadCount();
  * @return The running thread. Its destructor requests stop and joins.
  */
 template <typename F>
-std::jthread Spawn(std::string_view name, F&& fn) {
+std::jthread StartHostThread(std::string_view name, F&& fn) {
   struct ExitCount {
     ~ExitCount() { detail::RemoveThread(); }
   };
@@ -312,34 +318,34 @@ namespace rex::platform {
 /**
  * Host OS fiber. Each guest fiber owns one Fiber. A switch keeps the whole C++ call stack.
  */
-struct REX_API Fiber {
+struct Fiber {
   /**
    * Converts the calling thread into a fiber.
    *
    * @return Fiber for the current execution context, or null on failure.
    */
-  static Fiber* ConvertCurrentThread();
+  REX_API static Fiber* ConvertCurrentThread();
 
   /**
    * Creates a fiber with its own host stack. The first switch to it calls entry(arg).
    *
    * @return The new fiber, or null on failure.
    */
-  static Fiber* Create(size_t stack_size, void (*entry)(void*), void* arg);
+  REX_API static Fiber* Create(size_t stack_size, void (*entry)(void*), void* arg);
 
   /** Suspends the current fiber and resumes target. Returns when another fiber switches back. */
-  static void SwitchTo(Fiber* target);
+  REX_API static void SwitchTo(Fiber* target);
 
   /**
    * Destroys the fiber. A created fiber must not be running. A converted thread fiber is destroyed
    * from its own thread and turns it back into a plain thread.
    */
-  void Destroy();
+  REX_API void Destroy();
 
   /**
    * Returns the fiber running on the calling thread, or null when the thread was never converted.
    */
-  static Fiber* GetCurrent();
+  REX_API static Fiber* GetCurrent();
 
  private:
 #if REX_PLATFORM_WIN32
@@ -365,7 +371,7 @@ struct REX_API Fiber {
 namespace rex {
 
 /** Unwinds a thread that runs recompiled code to its entry when it stops or exits. */
-struct REX_API ThreadStop {
+struct REX_EXPORT_TYPE_INFO ThreadStop {
   i32 exit_code = 0;
 };
 

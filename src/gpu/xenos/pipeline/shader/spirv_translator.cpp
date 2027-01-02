@@ -166,6 +166,7 @@ void SPIRVShaderTranslator::Reset() {
   sampler_bindings_.clear();
   texture_bindings_.clear();
   forced_filtering_texture_mask_ = 0;
+  base_map_fetch_texture_mask_ = 0;
 
   main_interface_.clear();
   var_main_registers_ = spv::NoResult;
@@ -289,6 +290,11 @@ void SPIRVShaderTranslator::StartTranslation() {
   spv::Id type_uint4_array_8 =
       builder_->makeArrayType(type_uint4, builder_->makeUintConstant(8), sizeof(u32) * 4);
   builder_->addDecoration(type_uint4_array_8, spv::Decoration::ArrayStride, sizeof(u32) * 4);
+  spv::Id type_float4_array_32 =
+      builder_->makeArrayType(type_float4, builder_->makeUintConstant(32), sizeof(f32) * 4);
+  builder_->addDecoration(type_float4_array_32, spv::Decoration::ArrayStride, sizeof(f32) * 4);
+  static_assert(offsetof(SystemConstants, texture_layer_border_colors) % 16 == 0,
+                "std140 requires 16-byte alignment for float4 arrays");
   static_assert(offsetof(SystemConstants, texture_conversion_bits) % 16 == 0,
                 "std140 requires 16-byte alignment for uint4 arrays");
   const SystemConstant system_constants[] = {
@@ -346,6 +352,8 @@ void SPIRVShaderTranslator::StartTranslation() {
       {"edram_blend_constant", offsetof(SystemConstants, edram_blend_constant), type_float4},
       {"texture_conversion_bits", offsetof(SystemConstants, texture_conversion_bits),
        type_uint4_array_8},
+      {"texture_layer_border_colors", offsetof(SystemConstants, texture_layer_border_colors),
+       type_float4_array_32},
   };
   id_vector_temp_.clear();
   id_vector_temp_.reserve(rex::CountOf(system_constants));
@@ -1306,6 +1314,7 @@ void SPIRVShaderTranslator::PostTranslation() {
       !spirv_shader->bindings_setup_entered_.test_and_set(std::memory_order_relaxed)) {
     spirv_shader->translated_texture_bindings_.clear();
     spirv_shader->forced_filtering_texture_mask_ = forced_filtering_texture_mask_;
+    spirv_shader->base_map_fetch_texture_mask_ = base_map_fetch_texture_mask_;
     spirv_shader->translated_texture_bindings_.reserve(texture_bindings_.size());
     for (const TextureBinding& translator_binding : texture_bindings_) {
       SPIRVShader::TranslatedTextureBinding& shader_binding =
@@ -1315,6 +1324,10 @@ void SPIRVShaderTranslator::PostTranslation() {
       shader_binding.dimension = translator_binding.dimension;
       shader_binding.is_signed = translator_binding.is_signed;
       spirv_shader->used_texture_mask_ |= UINT32_C(1) << translator_binding.fetch_constant;
+      if (translator_binding.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+        spirv_shader->stacked_fetch_texture_mask_ |= UINT32_C(1)
+                                                     << translator_binding.fetch_constant;
+      }
     }
     spirv_shader->sampler_bindings_.clear();
     spirv_shader->sampler_bindings_.reserve(sampler_bindings_.size());
@@ -1680,25 +1693,23 @@ void SPIRVShaderTranslator::ProcessAllocInstruction(const ParsedAllocInstruction
   }
 }
 
-spv::Id SPIRVShaderTranslator::SPIRVSmearScalarResultOrConstant(spv::Id scalar,
+spv::Id SPIRVShaderTranslator::SPIRVSmearScalarResultOrConstant(SPIRVBuilder& builder,
+                                                                spv::Id scalar,
                                                                 spv::Id vector_type) {
-  bool is_constant = builder_->isConstant(scalar);
-  bool is_spec_constant = builder_->isSpecConstant(scalar);
+  bool is_constant = builder.isConstant(scalar);
+  bool is_spec_constant = builder.isSpecConstant(scalar);
   if (!is_constant && !is_spec_constant) {
-    return builder_->smearScalar(spv::NoPrecision, scalar, vector_type);
+    return builder.smearScalar(spv::NoPrecision, scalar, vector_type);
   }
-  REX_ASSERT(builder_->getTypeClass(builder_->getTypeId(scalar)) ==
-             builder_->getTypeClass(builder_->getScalarTypeId(vector_type)));
-  if (!builder_->isVectorType(vector_type)) {
-    REX_ASSERT(builder_->isScalarType(vector_type));
+  REX_ASSERT(builder.getTypeClass(builder.getTypeId(scalar)) ==
+             builder.getTypeClass(builder.getScalarTypeId(vector_type)));
+  if (!builder.isVectorType(vector_type)) {
+    REX_ASSERT(builder.isScalarType(vector_type));
     return scalar;
   }
-  u32 num_components = builder_->getNumTypeComponents(vector_type);
-  id_vector_inner_temp_.clear();
-  for (u32 i = 0; i < num_components; ++i) {
-    id_vector_inner_temp_.push_back(scalar);
-  }
-  return builder_->makeCompositeConstant(vector_type, id_vector_inner_temp_, is_spec_constant);
+  u32 num_components = builder.getNumTypeComponents(vector_type);
+  const std::vector<spv::Id> members(num_components, scalar);
+  return builder.makeCompositeConstant(vector_type, members, is_spec_constant);
 }
 
 u32 SPIRVShaderTranslator::GetPSParamGenInterpolator() const {
@@ -2737,7 +2748,7 @@ void SPIRVShaderTranslator::CompleteVertexOrTessEvalShaderInMain() {
                                       builder_->createLoad(input_vertex_index_, spv::NoPrecision)),
                                   type_uint2),
             builder_->createCompositeConstruct(type_uint2, id_vector_temp_)),
-        SPIRVSmearScalarResultOrConstant(const_uint_0_, type_uint2));
+        SPIRVSmearScalarResultOrConstant(*builder_, const_uint_0_, type_uint2));
 
     id_vector_temp_.clear();
     id_vector_temp_.push_back(builder_->makeIntConstant(kSystemConstantPointConstantDiameter));
@@ -2971,7 +2982,7 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
     }
   }
 
-  bool param_gen_needed =
+  bool param_gen_required =
       !is_depth_only_fragment_shader_ && GetPSParamGenInterpolator() != UINT32_MAX;
 
   if (!is_depth_only_fragment_shader_) {
@@ -2998,7 +3009,7 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
     }
 
     if (shader_modification.pixel.param_gen_point) {
-      if (param_gen_needed) {
+      if (param_gen_required) {
         input_point_coordinates_ = builder_->createVariable(
             spv::NoPrecision, spv::StorageClass::Input, type_float2, "xe_in_point_coordinates");
         builder_->addDecoration(input_point_coordinates_, spv::Decoration::Location,
@@ -3033,7 +3044,7 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
 
   bool memexport_resolution_scaled = GetCurrentShader().GetMemExportEMWritten() &&
                                      (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1);
-  if (edram_fragment_shader_interlock_ || param_gen_needed || memexport_resolution_scaled ||
+  if (edram_fragment_shader_interlock_ || param_gen_required || memexport_resolution_scaled ||
       float24_depth_from_fragment_coordinates || alpha_to_coverage_possible) {
     input_fragment_coordinates_ = builder_->createVariable(
         spv::NoPrecision, spv::StorageClass::Input, type_float4, "gl_FragCoord");
@@ -3043,7 +3054,7 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
   }
 
   if (edram_fragment_shader_interlock_ ||
-      (param_gen_needed && !GetSPIRVShaderModification().pixel.param_gen_point)) {
+      (param_gen_required && !GetSPIRVShaderModification().pixel.param_gen_point)) {
     input_front_facing_ = builder_->createVariable(spv::NoPrecision, spv::StorageClass::Input,
                                                    type_bool, "gl_FrontFacing");
     builder_->addDecoration(input_front_facing_, spv::Decoration::BuiltIn,
@@ -3188,13 +3199,13 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
     builder_->createNoResultOp(spv::Op::OpBeginInvocationInterlockEXT);
     FSIDepthStencilTest(msaa_samples, false);
     if (!is_depth_only_fragment_shader_) {
-      spv::Id quad_needs_execution = builder_->createBinOp(spv::Op::OpINotEqual, type_bool,
-                                                           main_fsi_sample_mask_, const_uint_0_);
+      spv::Id quad_requires_execution = builder_->createBinOp(spv::Op::OpINotEqual, type_bool,
+                                                              main_fsi_sample_mask_, const_uint_0_);
       if (features_.interlock_quad_swaps) {
         // Any pixel of the quad, through the horizontal then the vertical neighbor.
         builder_->addCapability(spv::Capability::GroupNonUniformQuad);
         spv::Id quad_pixels_executed =
-            builder_->createTriOp(spv::Op::OpSelect, type_uint, quad_needs_execution,
+            builder_->createTriOp(spv::Op::OpSelect, type_uint, quad_requires_execution,
                                   builder_->makeUintConstant(1), const_uint_0_);
         spv::Id scope_subgroup = builder_->makeUintConstant(spv::Scope::Subgroup);
         for (u32 direction = 0; direction < 2; ++direction) {
@@ -3203,26 +3214,26 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
               builder_->createTriOp(spv::Op::OpGroupNonUniformQuadSwap, type_uint, scope_subgroup,
                                     quad_pixels_executed, builder_->makeUintConstant(direction)));
         }
-        quad_needs_execution = builder_->createBinOp(spv::Op::OpINotEqual, type_bool,
-                                                     quad_pixels_executed, const_uint_0_);
+        quad_requires_execution = builder_->createBinOp(spv::Op::OpINotEqual, type_bool,
+                                                        quad_pixels_executed, const_uint_0_);
       } else {
         builder_->addCapability(spv::Capability::DerivativeControl);
-        quad_needs_execution = builder_->createBinOp(
-            spv::Op::OpLogicalOr, type_bool, quad_needs_execution,
+        quad_requires_execution = builder_->createBinOp(
+            spv::Op::OpLogicalOr, type_bool, quad_requires_execution,
             builder_->createBinOp(
                 spv::Op::OpFOrdNotEqual, type_bool,
                 builder_->createUnaryOp(
                     spv::Op::OpDPdxFine, type_float,
-                    builder_->createTriOp(spv::Op::OpSelect, type_float, quad_needs_execution,
+                    builder_->createTriOp(spv::Op::OpSelect, type_float, quad_requires_execution,
                                           const_float_1, const_float_0)),
                 const_float_0));
-        quad_needs_execution = builder_->createBinOp(
-            spv::Op::OpLogicalOr, type_bool, quad_needs_execution,
+        quad_requires_execution = builder_->createBinOp(
+            spv::Op::OpLogicalOr, type_bool, quad_requires_execution,
             builder_->createBinOp(
                 spv::Op::OpFOrdNotEqual, type_bool,
                 builder_->createUnaryOp(
                     spv::Op::OpDPdyCoarse, type_float,
-                    builder_->createTriOp(spv::Op::OpSelect, type_float, quad_needs_execution,
+                    builder_->createTriOp(spv::Op::OpSelect, type_float, quad_requires_execution,
                                           const_float_1, const_float_0)),
                 const_float_0));
       }
@@ -3230,7 +3241,7 @@ void SPIRVShaderTranslator::StartFragmentShaderInMain() {
       main_fsi_early_depth_stencil_execute_quad_merge_ = &builder_->makeNewBlock();
       builder_->createSelectionMerge(main_fsi_early_depth_stencil_execute_quad_merge_,
                                      spv::SelectionControlMask::DontFlatten);
-      builder_->createConditionalBranch(quad_needs_execution,
+      builder_->createConditionalBranch(quad_requires_execution,
                                         &main_fsi_early_depth_stencil_execute_quad,
                                         main_fsi_early_depth_stencil_execute_quad_merge_);
       builder_->setBuildPoint(&main_fsi_early_depth_stencil_execute_quad);
@@ -4288,7 +4299,7 @@ spv::Id SPIRVShaderTranslator::PWLGammaToLinear(spv::Id gamma, bool gamma_pre_sa
 
   spv::Id const_vector_0 = const_float_vectors_0[num_components - 1];
   spv::Id const_vector_1 =
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(1.0f), value_type);
+      SPIRVSmearScalarResultOrConstant(*builder_, builder_->makeFloatConstant(1.0f), value_type);
 
   if (!gamma_pre_saturated) {
     gamma = builder_->CreateTriBuiltinCall(value_type, ext_inst_glsl_std_450_, GLSLstd450NClamp,
@@ -4297,31 +4308,40 @@ spv::Id SPIRVShaderTranslator::PWLGammaToLinear(spv::Id gamma, bool gamma_pre_sa
 
   spv::Id is_piece_at_least_3 = builder_->createBinOp(
       spv::Op::OpFOrdGreaterThanEqual, bool_type, gamma,
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(192.0f / 255.0f), value_type));
+      SPIRVSmearScalarResultOrConstant(*builder_, builder_->makeFloatConstant(192.0f / 255.0f),
+                                       value_type));
   spv::Id scale_3_or_2 = builder_->createTriOp(
       spv::Op::OpSelect, value_type, is_piece_at_least_3,
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(8.0f / 1024.0f), value_type),
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(4.0f / 1024.0f), value_type));
-  spv::Id offset_3_or_2 = builder_->createTriOp(
-      spv::Op::OpSelect, value_type, is_piece_at_least_3,
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(-1024.0f), value_type),
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(-256.0f), value_type));
+      SPIRVSmearScalarResultOrConstant(*builder_, builder_->makeFloatConstant(8.0f / 1024.0f),
+                                       value_type),
+      SPIRVSmearScalarResultOrConstant(*builder_, builder_->makeFloatConstant(4.0f / 1024.0f),
+                                       value_type));
+  spv::Id offset_3_or_2 =
+      builder_->createTriOp(spv::Op::OpSelect, value_type, is_piece_at_least_3,
+                            SPIRVSmearScalarResultOrConstant(
+                                *builder_, builder_->makeFloatConstant(-1024.0f), value_type),
+                            SPIRVSmearScalarResultOrConstant(
+                                *builder_, builder_->makeFloatConstant(-256.0f), value_type));
 
   spv::Id is_piece_at_least_1 = builder_->createBinOp(
       spv::Op::OpFOrdGreaterThanEqual, bool_type, gamma,
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(64.0f / 255.0f), value_type));
+      SPIRVSmearScalarResultOrConstant(*builder_, builder_->makeFloatConstant(64.0f / 255.0f),
+                                       value_type));
   spv::Id scale_1_or_0 = builder_->createTriOp(
       spv::Op::OpSelect, value_type, is_piece_at_least_1,
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(2.0f / 1024.0f), value_type),
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(1.0f / 1024.0f), value_type));
+      SPIRVSmearScalarResultOrConstant(*builder_, builder_->makeFloatConstant(2.0f / 1024.0f),
+                                       value_type),
+      SPIRVSmearScalarResultOrConstant(*builder_, builder_->makeFloatConstant(1.0f / 1024.0f),
+                                       value_type));
   spv::Id offset_1_or_0 = builder_->createTriOp(
       spv::Op::OpSelect, value_type, is_piece_at_least_1,
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(-64.0f), value_type),
+      SPIRVSmearScalarResultOrConstant(*builder_, builder_->makeFloatConstant(-64.0f), value_type),
       const_vector_0);
 
   spv::Id is_piece_at_least_2 = builder_->createBinOp(
       spv::Op::OpFOrdGreaterThanEqual, bool_type, gamma,
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(96.0f / 255.0f), value_type));
+      SPIRVSmearScalarResultOrConstant(*builder_, builder_->makeFloatConstant(96.0f / 255.0f),
+                                       value_type));
   spv::Id scale = builder_->createTriOp(spv::Op::OpSelect, value_type, is_piece_at_least_2,
                                         scale_3_or_2, scale_1_or_0);
   spv::Id offset = builder_->createTriOp(spv::Op::OpSelect, value_type, is_piece_at_least_2,
@@ -4346,64 +4366,82 @@ spv::Id SPIRVShaderTranslator::PWLGammaToLinear(spv::Id gamma, bool gamma_pre_sa
   return linear;
 }
 
-spv::Id SPIRVShaderTranslator::LinearToPWLGamma(spv::Id linear, bool linear_pre_saturated) {
-  spv::Id value_type = builder_->getTypeId(linear);
-  REX_ASSERT(builder_->isFloatType(builder_->getScalarTypeId(value_type)));
-  bool is_vector = builder_->isVectorType(value_type);
-  REX_ASSERT(is_vector || builder_->isFloatType(value_type));
-  u32 num_components = builder_->getNumTypeComponents(value_type);
+spv::Id SPIRVShaderTranslator::LinearToPWLGamma(SPIRVBuilder& builder, spv::Id linear,
+                                                bool linear_pre_saturated,
+                                                spv::Id ext_inst_glsl_std_450,
+                                                bool no_contraction) {
+  spv::Id value_type = builder.getTypeId(linear);
+  REX_ASSERT(builder.isFloatType(builder.getScalarTypeId(value_type)));
+  bool is_vector = builder.isVectorType(value_type);
+  REX_ASSERT(is_vector || builder.isFloatType(value_type));
+  u32 num_components = builder.getNumTypeComponents(value_type);
   REX_ASSERT(num_components < 4);
-  spv::Id bool_type = type_bool_vectors[num_components - 1];
-
-  spv::Id const_vector_0 = const_float_vectors_0[num_components - 1];
-  spv::Id const_vector_1 =
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(1.0f), value_type);
-
-  if (!linear_pre_saturated) {
-    linear = builder_->CreateTriBuiltinCall(value_type, ext_inst_glsl_std_450_, GLSLstd450NClamp,
-                                            linear, const_vector_0, const_vector_1);
+  spv::Id bool_type = builder.makeBoolType();
+  if (is_vector) {
+    bool_type = builder.makeVectorType(bool_type, static_cast<int>(num_components));
   }
 
-  spv::Id is_piece_at_least_3 = builder_->createBinOp(
-      spv::Op::OpFOrdGreaterThanEqual, bool_type, linear,
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(512.0f / 1023.0f), value_type));
-  spv::Id scale_3_or_2 = builder_->createTriOp(
-      spv::Op::OpSelect, value_type, is_piece_at_least_3,
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(1023.0f / 8.0f), value_type),
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(1023.0f / 4.0f), value_type));
-  spv::Id offset_3_or_2 = builder_->createTriOp(
-      spv::Op::OpSelect, value_type, is_piece_at_least_3,
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(128.0f / 255.0f), value_type),
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(64.0f / 255.0f), value_type));
+  spv::Id const_vector_0 =
+      SPIRVSmearScalarResultOrConstant(builder, builder.makeFloatConstant(0.0f), value_type);
+  spv::Id const_vector_1 =
+      SPIRVSmearScalarResultOrConstant(builder, builder.makeFloatConstant(1.0f), value_type);
 
-  spv::Id is_piece_at_least_1 = builder_->createBinOp(
-      spv::Op::OpFOrdGreaterThanEqual, bool_type, linear,
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(64.0f / 1023.0f), value_type));
-  spv::Id scale_1_or_0 = builder_->createTriOp(
+  if (!linear_pre_saturated) {
+    linear = builder.CreateTriBuiltinCall(value_type, ext_inst_glsl_std_450, GLSLstd450NClamp,
+                                          linear, const_vector_0, const_vector_1);
+  }
+
+  spv::Id is_piece_at_least_3 =
+      builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, bool_type, linear,
+                          SPIRVSmearScalarResultOrConstant(
+                              builder, builder.makeFloatConstant(512.0f / 1023.0f), value_type));
+  spv::Id scale_3_or_2 =
+      builder.createTriOp(spv::Op::OpSelect, value_type, is_piece_at_least_3,
+                          SPIRVSmearScalarResultOrConstant(
+                              builder, builder.makeFloatConstant(1023.0f / 8.0f), value_type),
+                          SPIRVSmearScalarResultOrConstant(
+                              builder, builder.makeFloatConstant(1023.0f / 4.0f), value_type));
+  spv::Id offset_3_or_2 =
+      builder.createTriOp(spv::Op::OpSelect, value_type, is_piece_at_least_3,
+                          SPIRVSmearScalarResultOrConstant(
+                              builder, builder.makeFloatConstant(128.0f / 255.0f), value_type),
+                          SPIRVSmearScalarResultOrConstant(
+                              builder, builder.makeFloatConstant(64.0f / 255.0f), value_type));
+
+  spv::Id is_piece_at_least_1 =
+      builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, bool_type, linear,
+                          SPIRVSmearScalarResultOrConstant(
+                              builder, builder.makeFloatConstant(64.0f / 1023.0f), value_type));
+  spv::Id scale_1_or_0 = builder.createTriOp(
       spv::Op::OpSelect, value_type, is_piece_at_least_1,
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(1023.0f / 2.0f), value_type),
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(1023.0f), value_type));
-  spv::Id offset_1_or_0 = builder_->createTriOp(
-      spv::Op::OpSelect, value_type, is_piece_at_least_1,
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(32.0f / 255.0f), value_type),
-      const_vector_0);
+      SPIRVSmearScalarResultOrConstant(builder, builder.makeFloatConstant(1023.0f / 2.0f),
+                                       value_type),
+      SPIRVSmearScalarResultOrConstant(builder, builder.makeFloatConstant(1023.0f), value_type));
+  spv::Id offset_1_or_0 =
+      builder.createTriOp(spv::Op::OpSelect, value_type, is_piece_at_least_1,
+                          SPIRVSmearScalarResultOrConstant(
+                              builder, builder.makeFloatConstant(32.0f / 255.0f), value_type),
+                          const_vector_0);
 
-  spv::Id is_piece_at_least_2 = builder_->createBinOp(
-      spv::Op::OpFOrdGreaterThanEqual, bool_type, linear,
-      SPIRVSmearScalarResultOrConstant(builder_->makeFloatConstant(128.0f / 1023.0f), value_type));
-  spv::Id scale = builder_->createTriOp(spv::Op::OpSelect, value_type, is_piece_at_least_2,
-                                        scale_3_or_2, scale_1_or_0);
-  spv::Id offset = builder_->createTriOp(spv::Op::OpSelect, value_type, is_piece_at_least_2,
-                                         offset_3_or_2, offset_1_or_0);
+  spv::Id is_piece_at_least_2 =
+      builder.createBinOp(spv::Op::OpFOrdGreaterThanEqual, bool_type, linear,
+                          SPIRVSmearScalarResultOrConstant(
+                              builder, builder.makeFloatConstant(128.0f / 1023.0f), value_type));
+  spv::Id scale = builder.createTriOp(spv::Op::OpSelect, value_type, is_piece_at_least_2,
+                                      scale_3_or_2, scale_1_or_0);
+  spv::Id offset = builder.createTriOp(spv::Op::OpSelect, value_type, is_piece_at_least_2,
+                                       offset_3_or_2, offset_1_or_0);
 
-  return builder_->CreateNoContractionBinOp(
-      spv::Op::OpFAdd, value_type,
-      builder_->CreateNoContractionBinOp(
-          is_vector ? spv::Op::OpVectorTimesScalar : spv::Op::OpFMul, value_type,
-          builder_->CreateUnaryBuiltinCall(
-              value_type, ext_inst_glsl_std_450_, GLSLstd450Trunc,
-              builder_->CreateNoContractionBinOp(spv::Op::OpFMul, value_type, linear, scale)),
-          builder_->makeFloatConstant(1.0f / 255.0f)),
+  const auto bin_op = [&](spv::Op op, spv::Id left, spv::Id right) {
+    return no_contraction ? builder.CreateNoContractionBinOp(op, value_type, left, right)
+                          : builder.createBinOp(op, value_type, left, right);
+  };
+  return bin_op(
+      spv::Op::OpFAdd,
+      bin_op(is_vector ? spv::Op::OpVectorTimesScalar : spv::Op::OpFMul,
+             builder.CreateUnaryBuiltinCall(value_type, ext_inst_glsl_std_450, GLSLstd450Trunc,
+                                            bin_op(spv::Op::OpFMul, linear, scale)),
+             builder.makeFloatConstant(1.0f / 255.0f)),
       offset);
 }
 

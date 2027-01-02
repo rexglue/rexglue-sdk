@@ -31,11 +31,11 @@ namespace rex::platform {
 class TimerQueue;
 
 /** Pending timer in the process timer queue. */
-struct REX_API TimerQueueWaitItem {
+struct TimerQueueWaitItem {
   using clock = std::chrono::steady_clock;
 
   /**
-   * Creates a wait item. Use QueueTimerOnce or QueueTimerRecurring instead.
+   * Creates a wait item. Use QueueTimerOnce or QueueTimerRepeating instead.
    *
    * @param callback Function called on the dispatch thread.
    * @param parent_queue Queue that owns the item.
@@ -54,7 +54,7 @@ struct REX_API TimerQueueWaitItem {
    * Cancels the item. No callback runs after it returns. Blocks while the callback runs unless
    * called from that callback. Holding a lock the callback also takes can deadlock.
    */
-  void Disarm();
+  REX_API void Disarm();
 
   friend TimerQueue;
 
@@ -87,7 +87,7 @@ REX_API std::weak_ptr<TimerQueueWaitItem> QueueTimerOnce(std::function<void(void
  * @param interval Repeat interval, 0 for a single run.
  * @return Handle to the queued item, used to Disarm it.
  */
-REX_API std::weak_ptr<TimerQueueWaitItem> QueueTimerRecurring(
+REX_API std::weak_ptr<TimerQueueWaitItem> QueueTimerRepeating(
     std::function<void(void*)> callback, void* userdata, TimerQueueWaitItem::clock::time_point due,
     TimerQueueWaitItem::clock::duration interval);
 
@@ -98,7 +98,7 @@ class HighResolutionTimer {
  public:
   HighResolutionTimer(Key, std::chrono::milliseconds interval, std::function<void()> callback) {
     REX_ASSERT(callback != nullptr);
-    wait_item_ = QueueTimerRecurring([callback = std::move(callback)](void*) { callback(); },
+    wait_item_ = QueueTimerRepeating([callback = std::move(callback)](void*) { callback(); },
                                      nullptr, TimerQueueWaitItem::clock::now(), interval);
   }
 
@@ -121,9 +121,8 @@ class HighResolutionTimer {
  * Waitable timer modeled on the Win32 waitable timer. The optional callback runs as a user callback
  * on the thread that set the timer on Windows, and on the timer queue thread on POSIX.
  */
-class REX_API Timer : public WaitHandle {
+class REX_EXPORT_TYPE_INFO Timer : public WaitHandle {
  public:
-  using WindowsClock = rex::WinSystemClock;
   using SteadyClock = std::chrono::steady_clock;
 
   /**
@@ -131,14 +130,14 @@ class REX_API Timer : public WaitHandle {
    *
    * @return The timer, or null on failure.
    */
-  static std::unique_ptr<Timer> CreateManualResetTimer();
+  REX_API static std::unique_ptr<Timer> CreateManualResetTimer();
 
   /**
    * Creates a timer that resets after a wait on it completes.
    *
    * @return The timer, or null on failure.
    */
-  static std::unique_ptr<Timer> CreateSynchronizationTimer();
+  REX_API static std::unique_ptr<Timer> CreateSynchronizationTimer();
 
   /**
    * Arms the timer to fire once after a delay.
@@ -152,7 +151,7 @@ class REX_API Timer : public WaitHandle {
    *
    * @param opt_callback Function called when the timer fires, may be null.
    */
-  virtual bool SetOnceAt(WindowsClock::time_point due_time,
+  virtual bool SetOnceAt(HostSystemClock::time_point due_time,
                          std::function<void()> opt_callback = nullptr) = 0;
   /**
    * Arms the timer to fire once at a steady clock time.
@@ -174,7 +173,8 @@ class REX_API Timer : public WaitHandle {
    *
    * @param opt_callback Function called each time the timer fires, may be null.
    */
-  virtual bool SetRepeatingAt(WindowsClock::time_point due_time, std::chrono::milliseconds period,
+  virtual bool SetRepeatingAt(HostSystemClock::time_point due_time,
+                              std::chrono::milliseconds period,
                               std::function<void()> opt_callback = nullptr) = 0;
   /**
    * Arms the timer to fire at a steady clock time and then each period.

@@ -64,7 +64,7 @@ Result<void> kernel::TitleState::CreateSubsystems() {
   BeginServing();
   REX_TRY_VOID(CreateXAM());
 
-  kernel_guest_globals_ = memory_->SystemHeapAlloc(sizeof(KernelGuestGlobals));
+  kernel_guest_globals_ = memory_->Alloc(sizeof(KernelGuestGlobals));
   auto globals = memory_->TranslateVirtual<KernelGuestGlobals*>(kernel_guest_globals_);
   std::memset(globals, 0, sizeof(KernelGuestGlobals));
 
@@ -113,7 +113,7 @@ void kernel::TitleState::DestroySubsystems() {
     dispatcher_->Stop(std::chrono::milliseconds(GetRuntimeSettings().terminate_timeout_ms.Get()));
   }
   if (thread_registry_) {
-    std::vector<ThreadPin> threads = thread_registry_->All();
+    std::vector<ThreadPin> threads = thread_registry_->GetAll();
     for (ThreadPin& thread : threads) {
       thread->RequestStop();
       while (thread->GetSuspendCount() > 0 && thread->Resume() == X_STATUS_SUCCESS) {}
@@ -143,7 +143,7 @@ void kernel::TitleState::DestroySubsystems() {
     thread_registry_->DestroyFibers();
   }
   if (kernel_guest_globals_) {
-    memory_->SystemHeapFree(kernel_guest_globals_);
+    memory_->Free(kernel_guest_globals_);
     kernel_guest_globals_ = 0;
   }
   if (module_registry_) {
@@ -326,14 +326,14 @@ void kernel::TitleState::SetExecutableModule(X_HANDLE module_handle) {
   process->unk_1a = 17;
 
   u32 default_stack_size = 0;
-  module->OptHeader(kXEXHeaderDefaultStackSize, &default_stack_size);
+  module->GetOptHeader(kXEXHeaderDefaultStackSize, &default_stack_size);
   if (default_stack_size) {
     process->kernel_stack_size =
         ResolveGuestStackSize(default_stack_size, 0, kMinimumThreadStackSize);
   }
 
   XEXOptTLSInfo* tls_header = nullptr;
-  module->OptHeader(kXEXHeaderTLSInfo, &tls_header);
+  module->GetOptHeader(kXEXHeaderTLSInfo, &tls_header);
   if (tls_header) {
     process->tls_raw_data_size = tls_header->raw_data_size;
     SetProcessTLSVars(process, tls_header->slot_count, tls_header->data_size,
@@ -376,7 +376,8 @@ void kernel::TitleState::SetExecutableModule(X_HANDLE module_handle) {
 
 void kernel::TitleState::TerminateTitle() {
   REXSYS_DEBUG("TitleRuntime::TerminateTitle");
-  if (KernelThread::IsInThread() && terminate_claimed_.exchange(true, std::memory_order_acq_rel)) {
+  if (KernelThread::IsCallingThread() &&
+      terminate_claimed_.exchange(true, std::memory_order_acq_rel)) {
     KernelThread::GetCallingThread()->Exit(0);
   }
 
@@ -387,7 +388,7 @@ void kernel::TitleState::TerminateTitle() {
   const bool notification_overran = RunTitleTerminateNotifications(timeout);
   StopGuestThreads(timeout, notification_overran);
 
-  if (KernelThread::IsInThread()) {
+  if (KernelThread::IsCallingThread()) {
     KernelThread::GetCallingThread()->Exit(0);
   }
 }
@@ -400,8 +401,8 @@ void kernel::TitleState::StopGuestThreads(std::chrono::milliseconds timeout,
   }
 
   std::vector<ThreadPin> target_threads;
-  for (ThreadPin& thread : thread_registry_->All()) {
-    if (!KernelThread::IsInThread(thread.GetThread()) && thread->IsGuestThread()) {
+  for (ThreadPin& thread : thread_registry_->GetAll()) {
+    if (!KernelThread::IsCallingThread(thread.GetThread()) && thread->IsGuestThread()) {
       target_threads.push_back(std::move(thread));
     }
   }

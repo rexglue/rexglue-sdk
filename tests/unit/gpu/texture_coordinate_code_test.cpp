@@ -211,6 +211,32 @@ REX_TEST_CASE("The face steps give the face of a z coordinate and limit x and y 
   CHECK(!e.IsMisused());
 }
 
+REX_TEST_CASE("The center steps limit the coordinate of a cube fetch to the face", "[gpu]") {
+  CPUCodeEmitter e;
+  fetch::TexelCoordinateCodeEmitter coordinates(e);
+  constexpr f32 kNaN = std::numeric_limits<f32>::quiet_NaN();
+  constexpr f32 kInfinity = std::numeric_limits<f32>::infinity();
+  struct Case {
+    f32 coordinate;
+    u32 whole;
+    u32 fraction;
+  };
+  // A face coordinate is 1 to 2, and the center counts from 1.
+  constexpr Case kCases[] = {
+      {0.25f, 0, 0},           {-3.0f, 0, 0}, {1.0f, 0, 0},       {1.25f, 0, 0x40000000},
+      {1.875f, 0, 0xE0000000}, {2.0f, 1, 0},  {2.5f, 1, 0},       {1e30f, 1, 0},
+      {kInfinity, 1, 0},       {kNaN, 1, 0},  {-kInfinity, 0, 0}, {-kNaN, 0, 0},
+  };
+  for (const Case& c : kCases) {
+    CAPTURE(c.coordinate);
+    const auto normalized = coordinates.Normalized(std::bit_cast<u32>(c.coordinate));
+    const auto center = coordinates.LimitCenterToFace(coordinates.FromFaceStart(normalized));
+    CHECK(center.whole == c.whole);
+    CHECK(center.fraction == c.fraction);
+  }
+  CHECK(!e.IsMisused());
+}
+
 REX_TEST_CASE("The weight steps give the console's getWeights results (T-GETWEIGHTS)", "[gpu]") {
   const rex::test::ConsoleRecords records = rex::test::ReadConsoleRecords("T-GETWEIGHTS.txt");
   REQUIRE(records.issue == "T-GETWEIGHTS");

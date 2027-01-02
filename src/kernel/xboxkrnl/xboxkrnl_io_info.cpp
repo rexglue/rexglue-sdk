@@ -9,6 +9,8 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <optional>
+
 #include <rex/hash.h>
 #include <rex/filesystem/file_stat.h>
 #include <rex/filesystem/file_system.h>
@@ -34,6 +36,12 @@
 
 namespace rex::kernel::xboxkrnl {
 using namespace rex::kernel;
+
+/** The delete bit of an NT access mask. */
+constexpr u32 kDeleteAccess = 0x00010000;
+
+/** The highest IO priority that a file takes. */
+constexpr u32 kMaxIoPriority = 5;
 
 u32 GetQueryFileMinimumLength(u32 info_class) {
   switch (info_class) {
@@ -110,7 +118,7 @@ u32 NtQueryInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> i
       // The size can change outside NtSetInformationFile, as NtWriteFile can extend the file.
       file->file->Refresh();
 
-      const filesystem::FileStat entry = file->file->GetInfo();
+      const filesystem::FileInfo entry = file->file->GetInfo();
       auto info = info_ptr.As<X_FILE_NETWORK_OPEN_INFORMATION*>();
       info->creation_time = entry.create_time;
       info->last_access_time = entry.access_time;
@@ -203,16 +211,12 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
         break;
       }
 
-      filesystem::FileTimes times;
-      if (info->creation_time) {
-        times.create = info->creation_time;
-      }
-      if (info->last_access_time) {
-        times.access = info->last_access_time;
-      }
-      if (info->last_write_time) {
-        times.write = info->last_write_time;
-      }
+      const auto load = [](u64 time) {
+        return time != 0 && time != ~u64{0} ? std::optional<u64>(time) : std::nullopt;
+      };
+      const filesystem::FileTimes times{.create = load(info->creation_time),
+                                        .access = load(info->last_access_time),
+                                        .write = load(info->last_write_time)};
 
       if ((times.create || times.access || times.write) &&
           !file->file->SetTimes(times).has_value()) {
@@ -223,9 +227,18 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
       break;
     }
     case XFileDispositionInformation: {
+      constexpr u32 kGrantsDelete =
+          kDeleteAccess | std::to_underlying(filesystem::Access::kAllAccess);
+      if (!(std::to_underlying(file->file->GetAccess()) & kGrantsDelete)) {
+        result = X_STATUS_ACCESS_DENIED;
+        break;
+      }
       auto info = info_ptr.As<X_FILE_DISPOSITION_INFORMATION*>();
       bool delete_on_close = info->delete_file ? true : false;
-      file->file->SetDeleteOnClose(delete_on_close);
+      if (auto flagged = file->file->SetDeleteOnClose(delete_on_close); !flagged) {
+        result = ToXStatus(flagged.error());
+        break;
+      }
       out_length = 0;
       REXKRNL_WARN("NtSetInformationFile set the delete on close flag of {} to {}",
                    file->file->GetInfo().name, delete_on_close);
@@ -233,7 +246,12 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
     }
     case XFilePositionInformation: {
       auto info = info_ptr.As<X_FILE_POSITION_INFORMATION*>();
-      file->SetPosition(info->current_byte_offset);
+      const u64 position = info->current_byte_offset;
+      if (static_cast<i64>(position) < 0) {
+        result = X_STATUS_INVALID_PARAMETER;
+        break;
+      }
+      file->SetPosition(position);
       out_length = sizeof(*info);
       break;
     }
@@ -252,7 +270,7 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
 
       Pinned<FileObject> root;
       if (info->root_dir_handle) {
-        root = kernel::GetCurrent().GetObjectTable().Get<FileObject>(info->root_dir_handle);
+        root = kernel::GetCurrentRuntime().GetObjectTable().Get<FileObject>(info->root_dir_handle);
         if (!root) {
           return X_STATUS_INVALID_HANDLE;
         }
@@ -283,14 +301,25 @@ u32 NtSetInformationFile_entry(u32 file_handle, GuestPtrT<X_IO_STATUS_BLOCK> io_
       auto handle = static_cast<u32>(info->handle);
       auto key = static_cast<u32>(info->key);
       out_length = sizeof(*info);
-      auto port = kernel::GetCurrent().GetObjectTable().Get<IOCompletionObject>(handle);
+      auto port = kernel::GetCurrentRuntime().GetObjectTable().Get<IOCompletionObject>(handle);
       if (!port) {
         result = X_STATUS_INVALID_HANDLE;
       } else {
-        file->RegisterIOCompletionPort(kernel::GetCurrent(), key, port.GetHandle());
+        file->RegisterIOCompletionPort(kernel::GetCurrentRuntime(), key, port.GetHandle());
       }
       break;
     }
+    case XFileIoPriorityInformation: {
+      if (*info_ptr.As<be_u32*>() > kMaxIoPriority) {
+        result = X_STATUS_INVALID_PARAMETER;
+      }
+      break;
+    }
+    case XFileLinkInformation:
+    case XFileModeInformation:
+    case XFileMountPartitionsInformation:
+      result = X_STATUS_INVALID_PARAMETER;
+      break;
     default:
       REXKRNL_WARN("NtSetInformationFile class {} is unsupported", info_class);
       out_length = 0;
@@ -351,7 +380,7 @@ u32 NtQueryVolumeInformationFile_entry(u32 file_handle,
       break;
     }
     case XFileFsSizeInformation: {
-      const filesystem::VolumeStat volume = file->file->GetVolume();
+      const filesystem::VolumeInfo volume = file->file->GetVolume();
       auto info = info_ptr.As<X_FILE_FS_SIZE_INFORMATION*>();
       info->total_allocation_units = volume.total_allocation_units;
       info->available_allocation_units = volume.available_allocation_units;
@@ -362,7 +391,7 @@ u32 NtQueryVolumeInformationFile_entry(u32 file_handle,
       break;
     }
     case XFileFsAttributeInformation: {
-      const filesystem::VolumeStat volume = file->file->GetVolume();
+      const filesystem::VolumeInfo volume = file->file->GetVolume();
       const auto& name = volume.name;
       auto info = info_ptr.As<X_FILE_FS_ATTRIBUTE_INFORMATION*>();
       info->attributes = volume.attributes;

@@ -16,12 +16,11 @@
 #include "gpu/xenos/host/overlay.h"
 #include <rex/types.h>
 #include "gpu/xenos/host/presenter.h"
-#include "gpu/xenos/xenos_export.h"
 
 namespace rex {
 namespace gpu {
 
-class REX_GPU_XENOS_API OverlayDrawer : public gpu::IOverlayDrawer {
+class OverlayDrawer : public gpu::IOverlayDrawer {
  public:
   virtual ~OverlayDrawer() = default;
 

@@ -24,6 +24,7 @@
 
 using rex::gpu::Shader;
 using rex::gpu::SPIRVShaderTranslator;
+using rex::gpu::draw_state::GetTessellationInputControlPointCount;
 using namespace rex::gpu::vulkan;
 
 namespace {
@@ -57,7 +58,7 @@ REX_TEST_CASE("the tessellation endian swap matches the guest swap modes", "[gpu
   for (u32 value : values) {
     for (rex::xenos::Endian mode : modes) {
       CHECK(TessellationEndianSwap32(value, static_cast<u32>(mode)) ==
-            rex::xenos::GPUSwap(value, mode));
+            rex::xenos::SwapEndian(value, mode));
     }
   }
 }
@@ -75,9 +76,9 @@ REX_TEST_CASE("a guest float edge factor survives the tessellation endian swap a
   const u32 bits = std::bit_cast<u32>(factor);
   // 8-in-32 stores the factor big endian, 16-in-32 swaps its halves.
   CHECK(std::bit_cast<float>(TessellationEndianSwap32(
-            rex::xenos::GPUSwap(bits, rex::xenos::Endian::k8in32), 2)) == factor);
+            rex::xenos::SwapEndian(bits, rex::xenos::Endian::k8in32), 2)) == factor);
   CHECK(std::bit_cast<float>(TessellationEndianSwap32(
-            rex::xenos::GPUSwap(bits, rex::xenos::Endian::k16in32), 3)) == factor);
+            rex::xenos::SwapEndian(bits, rex::xenos::Endian::k16in32), 3)) == factor);
   // An integer conversion of the same bits is not the factor.
   CHECK(static_cast<float>(bits) != factor);
 }

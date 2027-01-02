@@ -16,6 +16,7 @@
 #include <bit>
 #include <cstring>
 #include <format>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -24,6 +25,7 @@
 #include <rex/types.h>
 #include <rex/xenos/texture.h>
 
+#include "gpu/border_size_records.h"
 #include "gpu/hlsl_device.h"
 #include "gpu/texel_fetch_records.h"
 #include "xenos/shader/texture_fetch_field.h"
@@ -35,6 +37,8 @@ using rex::f32;
 using rex::u32;
 using rex::u8;
 using rex::test::Bits4;
+using rex::test::BorderFetch;
+using rex::test::BorderRecords;
 using rex::test::CountDrawRecords;
 using rex::test::Float4;
 using rex::test::GetBits;
@@ -241,11 +245,184 @@ void CheckIssues(std::span<const std::string_view> issues) {
   }
 }
 
+/**
+ * One vertex for each record fetches from a texture whose clamp mode is the border on every axis.
+ * The third constant holds coordinate z, the linear filter, the texture and 1 for a texture with
+ * layers.
+ */
+constexpr const char* kBorderShader = R"(
+#include "rexglue_shader.hlsli"
+#include "stage_constants.hlsli"
+void main(
+    uint id : SV_VertexID,
+    out float4 oPos : SV_Position,
+    out float4 o0 : TEXCOORD0)
+{
+    uint4 first = readVertexConstant(id * 3u);
+    uint4 second = readVertexConstant(id * 3u + 1u);
+    uint4 third = readVertexConstant(id * 3u + 2u);
+    rexTextureFetch fetch;
+    fetch.words[0] = first.x;
+    fetch.words[1] = first.y;
+    fetch.words[2] = first.z;
+    fetch.words[3] = first.w;
+    fetch.words[4] = second.x;
+    fetch.words[5] = second.y;
+    float3 coordinate = asfloat(uint3(second.zw, third.x));
+    uint filter = third.y;
+    uint4 filters = uint4(filter, filter, 2u, 0u);
+    oPos = float4(0.0, 0.0, 0.0, 1.0);
+    uint2 zero2 = uint2(0u, 0u);
+    uint3 zero3 = uint3(0u, 0u, 0u);
+    if (third.w != 0u)
+    {
+        o0 = rexFetch3D(third.z, fetch, coordinate, true, zero3, filters, uint2(filter, filter),
+                        false, zero3, zero3, false, 0u, 0u);
+    }
+    else
+    {
+        o0 = rexFetch2D(third.z, fetch, coordinate.xy, true, zero2, filters, false, zero2, zero2,
+                        false, 0u, 0u);
+    }
+}
+)";
+
+/** The byte of the textures of T-BORDERPOINT, whose fetches read no texel. */
+constexpr u8 kUnreadByte = 0xA5;
+
+/** The fetch constant of a record. */
+std::array<u32, 6> MakeBorderConstant(const BorderFetch& record) {
+  constexpr u32 kClampBorder = 6;
+  constexpr u32 kLast = rex::test::kBorderTextureSize - 1;
+  constexpr u32 kLastLayer = rex::test::kBorderTextureLayers - 1;
+  const bool is_stacked = record.dimension == 1;
+  const bool is_volume = record.dimension == 2;
+  const u32 dimension = static_cast<u32>(is_volume ? rex::xenos::DataDimension::k3D
+                                                   : rex::xenos::DataDimension::k2DOrStacked);
+  u32 size = kLast | kLast << 13;
+  if (is_volume) {
+    size = kLast | kLast << 11 | kLastLayer << 22;
+  } else if (is_stacked) {
+    size |= kLastLayer << 26;
+  }
+  std::array<u32, 6> words = {kClampBorder << 10 | kClampBorder << 13 | kClampBorder << 16,
+                              record.format | static_cast<u32>(is_stacked) << 10,
+                              size,
+                              rex::test::kIdentitySwizzleWord | record.number_mode,
+                              0,
+                              record.border_color | dimension << 9};
+  for (u32 component = 0; component < 4; ++component) {
+    words[0] |= record.signs[component] << (2 + component * 2);
+  }
+  return words;
+}
+
+/** The view of the texture of a record, with the words of the fixture or with unread bytes. */
+HLSLTexture MakeBorderTexture(const BorderFetch& record, const BorderRecords& records) {
+  const rex::gpu::fetch::TextureFormatRow& row = fetch::kTextureFormatRows[record.format];
+  const ViewFormat& view = kViewFormats[GetViewFormat(record.format)];
+  const u32 layers = record.dimension == 0 ? 1 : rex::test::kBorderTextureLayers;
+  HLSLTexture texture;
+  texture.descriptor_index = record.GetTexture();
+  texture.format = view.format;
+  texture.width = rex::test::kBorderTextureSize >> row.unit_shift_x;
+  texture.height = rex::test::kBorderTextureSize >> row.unit_shift_y;
+  texture.depth_or_array_size = layers;
+  const size_t layer_size = size_t{texture.width} * texture.height * view.bytes;
+  std::vector<u8> bytes(layer_size * layers, kUnreadByte);
+  if (!records.textures.empty()) {
+    const std::vector<u32>& words = records.textures[record.GetTexture()];
+    REQUIRE(words.size() * 4 == bytes.size());
+    std::memcpy(bytes.data(), words.data(), bytes.size());
+  }
+  if (record.dimension == 2) {
+    texture.view_dimension = rex::test::HLSLViewDimension::k3D;
+  } else if (record.dimension == 1) {
+    texture.view_dimension = rex::test::HLSLViewDimension::k2DArray;
+  }
+  if (record.dimension != 1) {
+    texture.subresources.push_back(std::move(bytes));
+    return texture;
+  }
+  for (u32 layer = 0; layer < layers; ++layer) {
+    const auto first = bytes.begin() + static_cast<std::ptrdiff_t>(layer * layer_size);
+    texture.subresources.emplace_back(first, first + static_cast<std::ptrdiff_t>(layer_size));
+  }
+  return texture;
+}
+
+/** Runs every record of a border fixture through the reference header and checks each component. */
+void CheckBorderIssue(std::string_view issue) {
+  const BorderRecords records = rex::test::ReadBorderRecords(issue);
+  ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+  layout.interpolators = {{ShaderUsage::kTexCoord, 0, false}};
+  HLSLDevice device(layout);
+  HLSLCompiler compiler(layout);
+  const std::vector<u8> vertex_shader =
+      compiler.Compile(kBorderShader, ShaderContainerType::kVertex);
+
+  HLSLRun run;
+  run.vertex_shader = vertex_shader;
+  std::set<u32> textures;
+  for (const BorderFetch& record : records.fetches) {
+    if (textures.insert(record.GetTexture()).second) {
+      run.textures.push_back(MakeBorderTexture(record, records));
+    }
+  }
+  const std::vector<BorderFetch>& fetches = records.fetches;
+  size_t count = 0;
+  for (size_t first = 0; first < fetches.size(); first += count) {
+    count = CountDrawRecords(first, fetches.size(), kRecordsPerDraw,
+                             [&fetches](size_t i) { return fetches[i].GetTexture(); });
+    HLSLDraw& draw = run.draws.emplace_back();
+    draw.vertex_count = static_cast<u32>(count);
+    for (size_t i = first; i < first + count; ++i) {
+      const BorderFetch& record = fetches[i];
+      const std::array<u32, 6> words = MakeBorderConstant(record);
+      draw.vertex_constants.push_back(
+          rex::test::FromBits({words[0], words[1], words[2], words[3]}));
+      draw.vertex_constants.push_back(
+          rex::test::FromBits({words[4], words[5], record.coordinate[0], record.coordinate[1]}));
+      draw.vertex_constants.push_back(
+          rex::test::FromBits({record.coordinate[2], static_cast<u32>(record.is_linear),
+                               record.GetTexture(), static_cast<u32>(record.dimension != 0)}));
+    }
+  }
+
+  const std::vector<std::vector<Float4>> vertices = device.RunVertices(run);
+  REQUIRE(vertices.size() == fetches.size());
+  Score score;
+  score.records = fetches.size();
+  size_t reported = 0;
+  for (size_t i = 0; i < fetches.size(); ++i) {
+    const BorderFetch& record = fetches[i];
+    const Bits4 actual = GetBits(vertices[i][1]);
+    for (u32 component = 0; component < 4; ++component) {
+      const bool is_equal = actual[component] == record.result[component];
+      ++score.components;
+      score.matched += is_equal;
+      if (!is_equal && reported < 16) {
+        ++reported;
+        score.report += std::format(
+            "{} record {} format {} dimension {} linear {} component {} console {:08X} shader "
+            "{:08X}\n",
+            issue, i, record.format, record.dimension, record.is_linear, component,
+            record.result[component], actual[component]);
+      }
+    }
+  }
+  INFO(score.report);
+  INFO(std::format("{} matched {} of {} components in {} records", issue, score.matched,
+                   score.components, score.records));
+  CHECK(score.records != 0);
+  CHECK(score.matched == score.components);
+}
+
 }  // namespace
 
 REX_TEST_CASE(
     "The point fetch of the reference header equals the console for the texel decode issues",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr std::string_view kIssues[] = {
       "T-BIASED",    "T-INTEGER", "T-WIDEGRID", "T-REPEAT", "T-RGRG",   "T-EXPAND", "T-HALF",
       "T-SIGNFLOAT", "T-EXPADD",  "T-EXPSWZ",   "T-FRAC8",  "T-NOHOST", "T-FRAC4",  "T-POINT",
@@ -256,7 +433,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "The point fetch of the reference header equals the console for the gamma and "
     "depth issues",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr std::string_view kIssues[] = {
       "T-GAMMA8", "T-GAMMA1010", "T-GAMMA16", "T-GAMMA64", "T-GAMMAFLOAT", "T-DEPTHFLOAT",
   };
@@ -265,13 +442,27 @@ REX_TEST_CASE(
 
 REX_TEST_CASE(
     "The point fetch of the reference header equals the console for the video and MPEG issues",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr std::string_view kIssues[] = {"T-VIDEO", "T-MPEG"};
   CheckIssues(kIssues);
 }
 
 REX_TEST_CASE("The point fetch of the reference header equals the console for the block issues",
-              "[gpu][hlsl][dxc]") {
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr std::string_view kIssues[] = {"T-DXT1", "T-DXT3A", "T-DXT5A", "T-DXN", "T-POINTBLOCK"};
   CheckIssues(kIssues);
+}
+
+REX_TEST_CASE(
+    "T-BORDERPOINT the point fetches of border texels of the reference header equal the console in "
+    "every sign and number mode",
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
+  CheckBorderIssue("T-BORDERPOINT");
+}
+
+REX_TEST_CASE(
+    "T-BORDERSIGN the point and linear fetches of border texels of the reference header equal the "
+    "console in every sign and number mode",
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
+  CheckBorderIssue("T-BORDERSIGN");
 }

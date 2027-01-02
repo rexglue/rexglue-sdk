@@ -145,7 +145,7 @@ REX_FUNC(SetsResultToOne) {
 }
 
 REX_FUNC(PrintsAndRunsOriginal) {
-  auto& out = rex::kernel::GetCurrent().GetDebugOutput();
+  auto& out = rex::kernel::GetCurrentRuntime().GetDebugOutput();
   if (out.IsEnabled()) {
     if (auto text = PrintfCall::FromVarArgs(ctx, 1).Format()) {
       out.Write(*text, out.GetEncoding());

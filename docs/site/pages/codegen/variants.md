@@ -1,20 +1,16 @@
 # Variants
 
-A title can have several releases whose executables differ, such as a Western and an Asian release whose functions sit at other addresses. Each such release is a variant. One project can recompile every variant of its title into one executable. At launch the executable runs the variant whose code matches the game files, and refuses any other game executable before guest code runs.
+Many games were released in several versions, such as a Western and an Asian release. The code of these releases differs, and the same function is at another address in each one. In the SDK, each release is a variant of the game.
 
-A project that supports one release needs no variant tables, and nothing on this page applies to it.
+One project can support several variants. Codegen translates the XEX of each variant, and the build puts all of them into one program. When the program starts a game, it selects the variant that matches the game files. You write your hooks once for all variants.
 
-## How a Variant Is Identified
-
-The [section digest](../runtime/lifecycle.md#load) of the executable identifies a variant. It changes only when the code changes. Every disc and every pressing of the same code has the same section digest. The media ID of the XEX header differs between discs and between pressings and does not identify the code.
-
-Codegen reads the section digest of the executable of each variant. `TitleRuntime::Load` reads the section digest of the game executable and selects the variant with the same digest (see [Load](../runtime/lifecycle.md#load)).
+A project that supports a single release does not need variants.
 
 ## Adding a Variant
 
-These steps turn the project `foobar` with one entrypoint into a project with two variants, `global` and `asia`.
+The following steps change the project `foobar` from one release to two, with the names `global` and `asia`.
 
-1. Replace `[entrypoint]` with one `[variant.<name>]` table per variant, and set `out_directory_path` at the top level. See [Variants](../reference/manifest.md#variants) for the keys and rules.
+1. In the manifest, replace the `[entrypoint]` table with a table for each variant. Set the output folder at the top level:
 
     ```toml
     out_directory_path = "generated"
@@ -32,73 +28,111 @@ These steps turn the project `foobar` with one entrypoint into a project with tw
     includes = ["config/asia/functions.toml", "config/asia/addresses.toml"]
     ```
 
-2. Move every entry keyed by a guest address, such as `[functions]`, `[shim]` or `[[midasm_hook]]`, from the top level of the manifest into the files that each variant includes. Each variant has its own addresses, and codegen refuses these entries at the top level.
-3. Give every hooked function the same name in the `[functions]` table of each variant. A hook binds to that name in every variant.
-4. Name each mid function hook site and branch target in an `[addresses]` table of each variant, and use the name in `REX_MIDASM_AT`.
+2. Move all tables that contain addresses, such as `[functions]` and `[shim]`, into the files that each variant includes, because the addresses differ.
+3. Name the functions that you hook. Use the same name in the `[functions]` table of each variant:
 
     ```toml
-    # config/global/addresses.toml
-    [addresses]
-    kScoreSite = 0x82000100
+    # config/global/functions.toml
+    [functions]
+    0x82009998 = { name = "LoadConfig" }
     ```
+
+    ```toml
+    # config/asia/functions.toml
+    [functions]
+    0x8200A5C0 = { name = "LoadConfig" }
+    ```
+
+4. Name the addresses of your mid function hooks in the same way. See [Named Addresses](#named-addresses).
+5. In `CMakeLists.txt`, change the output folder to the one from the manifest:
+
+    ```cmake
+    rexglue_project(foobar OUTPUT_DIR generated)
+    ```
+
+6. In `src/main.cpp`, include the header from the new folder and pass all variants to the app class:
 
     ```cpp
-    REX_MIDASM_AT(BumpCount, kScoreSite, before, r3, r4);
+    #include "generated/foobar_init.h"
+
+    class FoobarApp : public rex::app::TitleApp {
+     public:
+      FoobarApp() : TitleApp("foobar", GetRecompiledModules()) {}
+    };
     ```
 
-5. In `src/main.cpp`, pass every variant module to `TitleApp` with `GetRecompiledModules()` in place of `GetRecompiledModule()`.
+7. In `src/foobar_hooks.cpp`, change the include to `generated/foobar_funcs.h`.
+8. Build the project and run it with the files of each release. The log shows which variant the program selected:
 
-    ```cpp
-    FoobarApp() : TitleApp("foobar", GetRecompiledModules()) {}
+    ```
+    Variant asia, media ID 08058981, disc 1 of 3
     ```
 
-6. Point the build at the top level `out_directory_path`.
-    - In `CMakeLists.txt`, set the [`OUTPUT_DIR`](../reference/cmake.md#rexglue_project) of `rexglue_project` to that folder. A project made by `rexglue init` has `OUTPUT_DIR generated/default`. Change it to `OUTPUT_DIR generated`.
-    - In `src/main.cpp`, include `foobar_init.h` from that folder, `generated/foobar_init.h` in place of `generated/default/foobar_init.h`.
-7. Build the project. Codegen writes one generated tree per variant (see [Variants](generated-code.md#variants) under Generated Code).
+See [Variants](../reference/manifest.md#variants) in the manifest reference for all keys and the rules for names.
 
-Run the program with the files of either release. The log reports the selected variant and the disc of the game executable, with a line such as `Variant asia, media ID 08058981, disc 1 of 3`.
+## Selecting a Variant
+
+The program identifies a variant by the section digest of the XEX, which is a hash of its code and data. All discs of a release that contain the same code have the same digest. If the game files match no variant, the program reports an error and does not start the game.
+
+The program runs one variant at a time. To switch to the files of another release, change the setting `title.game_root` and request a [reload](../app/app-lifecycle.md#reload).
 
 ## Hooks and Host Code
 
-Hooks and host code compile once and serve every variant.
+A [function hook](hooks.md#function-hooks) or detour applies to the function with the same name in every variant. If a variant has no function with this name, the program does not link. A hook therefore cannot use a name such as `sub_82009998`, which contains an address.
 
-- A hook binds to the function of the same name in every variant. A hook on a function that one variant does not name fails the link with the undefined symbol `rex_named_<variant>_<name>`, such as `rex_named_asia_LoadConfig`. A `sub_` name stands for an address, and a hook on one fails the same way.
-- Generated code calls a hook with no extra step, as in a project with one release. On macOS each call to a hook takes one extra jump.
-- Host code that calls a guest function by name, such as the original of a `REX_DETOUR` or a function of `REX_IMPORT`, goes through one jump to the selected variant.
-- A function pointer that host code takes by name, such as `&__imp__LoadConfig`, points at that jump. A call through it reaches the selected variant. It never equals a pointer from the [function table](generated-code.md#function-table).
-- Every variant shares the kernel exports. Replace a kernel export with `REX_EXPORT` or its stub forms, never with `REX_HOOK`.
+`REX_IMPORT` calls the function in the variant that runs. Do not call a function of the game before the game loads. The program stops with the message `A guest function was called by name before Load`.
+
+Kernel functions are the same for all variants. Replace them with [`REX_EXPORT`](hooks.md#export-macros), not with `REX_HOOK`.
+
+In a project with variants, the address of a function that you name in C++, such as `&LoadConfig`, is never equal to its pointer in the [function table](generated-code.md#function-table). Do not compare the two.
 
 ### Named Addresses
 
-An [`[addresses]`](../reference/manifest.md#addresses) table names guest addresses, with its own values in each variant. Codegen writes the names into `foobar_addresses.h` for host code.
+An address in your code is different in each variant. Give it a name in the [`[addresses]`](../reference/manifest.md#addresses) table of each variant, and use the name in place of the number:
 
-- `REX_MIDASM_AT` takes a name as its address and as its branch target. With two or more variants, a literal address there fails codegen.
-- `REX_GUEST_GLOBAL` takes a name or a literal. With variants, an access through a name reads the address of the selected variant. A literal is the same address in every variant.
-- `rex::ppc::AddressOf(name)` returns the address of a name. Use it in place of a `constexpr` constant for an address that differs between variants.
+```toml
+# config/global/addresses.toml
+[addresses]
+kScoreSite = 0x82000100
+kFrameCount = 0x82A01234
+```
 
-With variants, `Load` sets every name when it selects the variant. A read of a name before `Load`, such as in a table that host code builds at static initialization, stops the program with the message "the guest address kScoreSite was read before Load". Build such tables after `Load`. A call by name before `Load` stops the program the same way, with the message "A guest function was called by name before Load".
+```toml
+# config/asia/addresses.toml
+[addresses]
+kScoreSite = 0x82000180
+kFrameCount = 0x82A05678
+```
 
-A project without variants can hold an `[addresses]` table at the top level. Its names are compile time constants.
+All variants must define the same names. You can use a name in these places:
+
+| Use | Example |
+|---|---|
+| Address or branch target of a [mid function hook](hooks.md#mid-function-hooks) | `REX_MIDASM_AT(BumpCount, kScoreSite, before, r3, r4);` |
+| Global variable of the game | `REX_GUEST_GLOBAL(be_u32, frame_count, kFrameCount);` |
+| Other code | `rex::ppc::AddressOf(kFrameCount)` |
+
+For the last two, include `foobar_addresses.h` from the output folder. `REX_GUEST_GLOBAL` is in `rex/kernel/memory_view.h`.
+
+The names have no value until the game loads. If your code reads one earlier, such as in the initialization of a global variable, the program stops with the message `the guest address kFrameCount was read before Load`.
+
+A project without variants can use the `[addresses]` table too. The names are then constants that are always available.
 
 ## Limits
 
-- A manifest holds at most eight variants.
-- A variant name is an identifier. Codegen refuses some names, such as `linux`, a name that starts with `_`, and a name that starts with another variant name and `_`. See [Variants](../reference/manifest.md#variants) for the rules.
-- A manifest with variants cannot list DLL modules.
-- Every variant needs a section digest, and two variants cannot share one.
-- A run of the app runs one variant. After a `Load` selects a variant, a `Load` of another variant fails until a [reload](../app/app-lifecycle.md#reload). A `Load` that fails after the variant module started keeps that variant selected. To switch games, change `title.game_root` and request a reload. The next run loads the variant whose digest matches.
-- Each variant compiles its whole generated tree. Every variant adds to the build time and to the size of the executable.
+- A project can have up to eight variants.
+- A project with variants cannot contain [DLL modules](../reference/glossary.md#dll-module).
+- Each variant must have a different section digest.
+- Each variant adds its own copy of the generated code, which increases the build time and the size of the program.
 
 ## Troubleshooting
 
-| Message | Cause |
+| Message | Solution |
 |---|---|
-| Undefined symbol `rex_named_asia_LoadConfig` at link | A hook names a function that the `[functions]` table of `asia` does not name. |
-| "variant 'asia' has no address name 'kScoreSite'", with a file and line | A `REX_MIDASM_AT` at that line uses a name that the `[addresses]` table of `asia` lacks. |
-| "a hook site needs an address name in a project with variants" | A `REX_MIDASM_AT` has a literal address or branch target. |
-| "Variant 'asia' has no address name 'kScoreSite', which variant 'global' has" | An `[addresses]` table lacks a name that another variant has. |
-| "Variants 'global' and 'asia' have the same section digest" | Two variant tables give the same executable. |
-| "no variant has the section digest ..., the variants are ..." | The game files are of a release that the project does not build. |
-| "the variant cannot be selected, the game executable is missing or has no section digest" | `title.entry` gives no executable under `game:`, or one without a XEX security header. |
-| "variant asia cannot load, variant global was selected earlier in this run, request a reload to switch" | An earlier `Load` selected another variant, including a `Load` that failed after the variant module started. |
+| Undefined symbol `rex_named_asia_LoadConfig` when the program links | Add the name `LoadConfig` to the `[functions]` table of the variant `asia`. |
+| `variant 'asia' has no address name 'kScoreSite'` | Add the name to the `[addresses]` table of the variant `asia`. |
+| `a hook site needs an address name in a project with variants` | Replace the number in `REX_MIDASM_AT` with a name. |
+| `Variants 'global' and 'asia' have the same section digest ...` | The two XEX files contain the same code. Remove one of the variants. |
+| `no variant has the section digest ..., the variants are ...` | The game files belong to a release that the project does not support. Set `title.game_root` to the files of a supported release, or [add a variant](#adding-a-variant) for this release. |
+| `the variant cannot be selected, the game executable is missing or has no section digest` | Check `title.game_root` and `title.entry`. |
+| `variant asia cannot load, variant global was selected earlier in this run, ...` | Request a [reload](../app/app-lifecycle.md#reload) before you load the files of another release. |

@@ -53,8 +53,8 @@ class IFileReader : public NonCopyable {
  * demand.
  *
  * A path is relative to the root of the tree, with backslash separators and no leading separator.
- * The root is the empty path. List and Open receive names exactly as List returned them. Stat may
- * receive a name in any letter case and matches it ignoring case.
+ * The root is the empty path. List and Open receive names exactly as List returned them.
+ * GetFileInfo may receive a name in any letter case and matches it ignoring case.
  *
  * Every error is built with rex::filesystem::BuildError. Any other error reaches the title as an
  * I/O failure. The filesystem never writes through the provider, and its calls may arrive from any
@@ -71,7 +71,7 @@ class IFileSystemProvider : public NonCopyable {
    * @return The name in the letter case of the tree, attributes with kDirectory for a folder, size
    *         and times, or kNotFound.
    */
-  [[nodiscard]] virtual Result<FileStat> Stat(std::string_view path) = 0;
+  [[nodiscard]] virtual Result<FileInfo> GetFileInfo(std::string_view path) = 0;
 
   /**
    * Returns the children of a folder.
@@ -81,7 +81,7 @@ class IFileSystemProvider : public NonCopyable {
    *         .., holds a separator or repeats an earlier name ignoring case is skipped with a
    *         warning.
    */
-  [[nodiscard]] virtual Result<std::vector<FileStat>> List(std::string_view path) = 0;
+  [[nodiscard]] virtual Result<std::vector<FileInfo>> List(std::string_view path) = 0;
 
   /**
    * Opens a file for reads.

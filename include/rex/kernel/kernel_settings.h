@@ -18,7 +18,7 @@
 
 namespace rex::kernel {
 
-class REX_KERNEL_API KernelSettings final : public SettingOwner {
+class REX_EXPORT_TYPE_INFO KernelSettings final : public SettingOwner {
  public:
   REX_SETTING(bool, headless, false, "System dialogs return immediately without showing");
   REX_SETTING(u32, user_language, 1, "XLanguage ID. When 0, the title reads the host language",
@@ -30,7 +30,7 @@ class REX_KERNEL_API KernelSettings final : public SettingOwner {
   REX_SETTING(std::string, debug_text_encoding, "utf8",
               "Encoding of narrow debug text of the title", Allowed("utf8", "shift_jis"));
 
-  KernelSettings();
+  REX_KERNEL_API KernelSettings();
 };
 
 }  // namespace rex::kernel

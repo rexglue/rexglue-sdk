@@ -45,7 +45,7 @@ Result<std::unique_ptr<Layer>> MakeProviderLayer(std::shared_ptr<IFileSystemProv
     return Err<std::unique_ptr<Layer>>(
         BuildError(FileSystemError::kNotFound, std::format("'{}' names no file provider", name)));
   }
-  auto root = provider->Stat({});
+  auto root = provider->GetFileInfo({});
   if (!root) {
     return Err<std::unique_ptr<Layer>>(ToFileSystemError(root.error()));
   }
@@ -207,9 +207,9 @@ Result<void> Provider::Build() {
   for (u32 index = 0; index < layers_.size(); ++index) {
     backings.push_back({index, std::string()});
   }
-  FileStat info;
+  FileInfo info;
   HostIDs ancestors;
-  if (const auto root = layers_.back()->Stat(std::string())) {
+  if (const auto root = layers_.back()->GetEntry(std::string())) {
     info = root->info;
     if (root->inode) {
       ancestors.emplace_back(root->device, root->inode);
@@ -377,7 +377,7 @@ void Provider::Retire(Node& node, u32 removed) {
   if (top_changed && !node.backings_.empty() && !node.IsDirectory()) {
     const Backing& top = node.backings_.front();
     if (const auto entry =
-            layers_[top.layer < removed ? top.layer : top.layer + 1]->Stat(top.path)) {
+            layers_[top.layer < removed ? top.layer : top.layer + 1]->GetEntry(top.path)) {
       node.info_.attributes = entry->info.attributes;
       node.info_.size = entry->info.size;
       node.info_.allocation_size = entry->info.allocation_size;
@@ -388,8 +388,8 @@ void Provider::Retire(Node& node, u32 removed) {
   }
 }
 
-VolumeStat Provider::GetVolume() const {
-  VolumeStat volume = layers_.back()->GetVolume();
+VolumeInfo Provider::GetVolume() const {
+  VolumeInfo volume = layers_.back()->GetVolume();
   if (write_root_.empty()) {
     return volume;
   }
@@ -444,7 +444,7 @@ Node* Provider::LookupMissing(Node& folder, std::string_view name) {
         IsWhiteout(string::utf8_join_guest_paths(folder.GetPath(), name))) {
       continue;
     }
-    const auto entry = layer.Stat(string::utf8_join_guest_paths(backing->path, name));
+    const auto entry = layer.GetEntry(string::utf8_join_guest_paths(backing->path, name));
     if (!entry) {
       continue;
     }

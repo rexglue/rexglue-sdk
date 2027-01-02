@@ -36,7 +36,7 @@ using rex::filesystem::FileAttributes;
 using rex::filesystem::FileSystemError;
 using rex::filesystem::MemoryLayer;
 using rex::filesystem::MountFlags;
-using rex::filesystem::Opened;
+using rex::filesystem::OpenResult;
 using rex::filesystem::ProviderType;
 using rex::filesystem::test::Fixture;
 
@@ -47,10 +47,10 @@ void MountMemory(Fixture& fixture, MountFlags flags = MountFlags::kWritable) {
       {std::string(kRoot), ProviderType::kMemory, {}, flags, {}, {}, {}, {}}));
 }
 
-Opened CreateMemoryFile(Fixture& fixture, std::string_view path) {
+OpenResult CreateMemoryFile(Fixture& fixture, std::string_view path) {
   return fixture.Open(path, {.disposition = Disposition::kCreate,
                              .access = Access::kReadAccess | Access::kWriteAccess,
-                             .create_directory = false,
+                             .require_directory = false,
                              .require_file = true});
 }
 
@@ -78,7 +78,7 @@ REX_TEST_CASE_METHOD(Fixture, "A memory mount creates, writes, reads, renames an
   REQUIRE(GetFileSystem().CreateDirectories("\\Device\\Mem\\a"));
   const std::vector<u8> bytes = Pattern(100000);
   {
-    Opened created = CreateMemoryFile(*this, "\\Device\\Mem\\a\\b.bin");
+    OpenResult created = CreateMemoryFile(*this, "\\Device\\Mem\\a\\b.bin");
     auto written = created.file->Write(bytes, 0);
     REQUIRE(written);
     CHECK(*written == bytes.size());
@@ -87,15 +87,15 @@ REX_TEST_CASE_METHOD(Fixture, "A memory mount creates, writes, reads, renames an
   REQUIRE(GetFileSystem().Rename("\\Device\\Mem\\a\\b.bin", "\\Device\\Mem\\a\\c.bin", false));
   CHECK(ReadAll(*Open("\\Device\\Mem\\a\\c.bin").file, bytes.size()) == bytes);
   REQUIRE(GetFileSystem().Remove("\\Device\\Mem\\a\\c.bin"));
-  auto stat = GetFileSystem().Stat("\\Device\\Mem\\a\\c.bin");
-  REQUIRE_FALSE(stat);
-  CHECK(CodeOf(stat.error()) == FileSystemError::kNotFound);
+  auto file_info = GetFileSystem().GetFileInfo("\\Device\\Mem\\a\\c.bin");
+  REQUIRE_FALSE(file_info);
+  CHECK(CodeOf(file_info.error()) == FileSystemError::kNotFound);
 }
 
 REX_TEST_CASE_METHOD(Fixture, "A memory file reads zero for bytes that were never written",
                      "[filesystem][memory]") {
   MountMemory(*this);
-  Opened created = CreateMemoryFile(*this, "\\Device\\Mem\\sparse.bin");
+  OpenResult created = CreateMemoryFile(*this, "\\Device\\Mem\\sparse.bin");
   const std::array<u8, 4> bytes{1, 2, 3, 4};
   REQUIRE(created.file->Write(bytes, 0x30000));
   std::array<u8, 16> read{};
@@ -111,7 +111,7 @@ REX_TEST_CASE_METHOD(Fixture,
                      "A name matches in any letter case and keeps the case it was created with",
                      "[filesystem][memory]") {
   MountMemory(*this);
-  { Opened created = CreateMemoryFile(*this, "\\Device\\Mem\\Save.DAT"); }
+  { OpenResult created = CreateMemoryFile(*this, "\\Device\\Mem\\Save.DAT"); }
   CHECK(GetFileSystem().Open("\\Device\\Mem\\save.dat", {}));
   auto list = GetFileSystem().List(kRoot, "");
   REQUIRE(list);
@@ -123,7 +123,7 @@ REX_TEST_CASE_METHOD(Fixture, "A memory file with an open handle cannot be remov
                      "[filesystem][memory]") {
   MountMemory(*this);
   {
-    Opened held = CreateMemoryFile(*this, "\\Device\\Mem\\held.bin");
+    OpenResult held = CreateMemoryFile(*this, "\\Device\\Mem\\held.bin");
     auto removed = GetFileSystem().Remove("\\Device\\Mem\\held.bin");
     REQUIRE_FALSE(removed);
     CHECK(CodeOf(removed.error()) == FileSystemError::kAccessDenied);
@@ -134,8 +134,8 @@ REX_TEST_CASE_METHOD(Fixture, "A memory file with an open handle cannot be remov
 REX_TEST_CASE_METHOD(Fixture, "Ten thousand open handles on a memory file all open",
                      "[filesystem][memory]") {
   MountMemory(*this);
-  { Opened created = CreateMemoryFile(*this, "\\Device\\Mem\\many.bin"); }
-  std::vector<Opened> handles;
+  { OpenResult created = CreateMemoryFile(*this, "\\Device\\Mem\\many.bin"); }
+  std::vector<OpenResult> handles;
   handles.reserve(10000);
   for (int i = 0; i < 10000; ++i) {
     auto opened = GetFileSystem().Open("\\Device\\Mem\\many.bin", {});
@@ -151,7 +151,7 @@ REX_TEST_CASE_METHOD(Fixture, "A memory mount without kWritable opens a write re
   auto created =
       GetFileSystem().Open("\\Device\\Mem\\new.bin", {.disposition = Disposition::kCreate,
                                                       .access = Access::kWriteAccess,
-                                                      .create_directory = false,
+                                                      .require_directory = false,
                                                       .require_file = true});
   CHECK_FALSE(created);
 }
@@ -160,13 +160,13 @@ REX_TEST_CASE_METHOD(Fixture, "The files of a memory mount are gone after Clear"
                      "[filesystem][memory]") {
   MountMemory(*this);
   {
-    Opened created = CreateMemoryFile(*this, "\\Device\\Mem\\gone.bin");
+    OpenResult created = CreateMemoryFile(*this, "\\Device\\Mem\\gone.bin");
     const std::array<u8, 4> bytes{1, 2, 3, 4};
     REQUIRE(created.file->Write(bytes, 0));
   }
   GetFileSystem().Clear();
   MountMemory(*this);
-  CHECK_FALSE(GetFileSystem().Stat("\\Device\\Mem\\gone.bin"));
+  CHECK_FALSE(GetFileSystem().GetFileInfo("\\Device\\Mem\\gone.bin"));
 }
 
 REX_TEST_CASE("A write past the capacity of a memory layer returns kDiskFull",
@@ -195,7 +195,7 @@ REX_TEST_CASE("A write past the capacity of a memory layer returns kDiskFull",
 REX_TEST_CASE("A memory layer reports its volume in units of its cluster size",
               "[filesystem][memory]") {
   const MemoryLayer layer({.capacity = 0x100000, .cluster_size = 0x4000});
-  const rex::filesystem::VolumeStat volume = layer.GetVolume();
+  const rex::filesystem::VolumeInfo volume = layer.GetVolume();
   CHECK(volume.name == "FATX");
   CHECK(volume.total_allocation_units == 0x40);
   CHECK(volume.sectors_per_allocation_unit == 0x20);
@@ -214,8 +214,8 @@ class HeldReadProvider final : public rex::filesystem::IFileSystemProvider {
   std::atomic<bool> entered{false};
   std::atomic<bool> released{false};
 
-  [[nodiscard]] rex::Result<rex::filesystem::FileStat> Stat(std::string_view path) override {
-    rex::filesystem::FileStat info;
+  [[nodiscard]] rex::Result<rex::filesystem::FileInfo> GetFileInfo(std::string_view path) override {
+    rex::filesystem::FileInfo info;
     if (path.empty()) {
       info.attributes = FileAttributes::kDirectory;
       return info;
@@ -226,11 +226,11 @@ class HeldReadProvider final : public rex::filesystem::IFileSystemProvider {
     return info;
   }
 
-  [[nodiscard]] rex::Result<std::vector<rex::filesystem::FileStat>> List(
+  [[nodiscard]] rex::Result<std::vector<rex::filesystem::FileInfo>> List(
       std::string_view path) override {
     (void)path;
-    REX_TRY(rex::filesystem::FileStat info, Stat("held.bin"));
-    return std::vector<rex::filesystem::FileStat>{info};
+    REX_TRY(rex::filesystem::FileInfo info, GetFileInfo("held.bin"));
+    return std::vector<rex::filesystem::FileInfo>{info};
   }
 
   [[nodiscard]] rex::Result<std::unique_ptr<rex::filesystem::IFileReader>> Open(
@@ -262,7 +262,7 @@ class HeldReadProvider final : public rex::filesystem::IFileSystemProvider {
 
 void CreateLockedFile(Fixture& fixture) {
   MountMemory(fixture);
-  Opened created = CreateMemoryFile(fixture, kLocked);
+  OpenResult created = CreateMemoryFile(fixture, kLocked);
   const std::array<u8, 4> bytes{1, 2, 3, 4};
   REQUIRE(created.file->Write(bytes, 0));
 }
@@ -335,7 +335,7 @@ REX_TEST_CASE_METHOD(Fixture,
                      "Another thread's read of an open file waits while a mount lock is held",
                      "[filesystem][memory]") {
   CreateLockedFile(*this);
-  Opened reader = Open(kLocked);
+  OpenResult reader = Open(kLocked);
   REQUIRE(GetFileSystem().LockMount(kRoot));
   std::atomic<bool> read{false};
   size_t count = 0;
@@ -360,15 +360,15 @@ REX_TEST_CASE_METHOD(Fixture,
   REQUIRE(GetFileSystem().LockMount(kRoot));
   REQUIRE(GetFileSystem().LockMount("\\Device\\Mem"));
   {
-    Opened opened = Open(kLocked, {.disposition = Disposition::kOpen,
-                                   .access = Access::kReadAccess | Access::kWriteAccess,
-                                   .create_directory = false,
-                                   .require_file = true});
+    OpenResult opened = Open(kLocked, {.disposition = Disposition::kOpen,
+                                       .access = Access::kReadAccess | Access::kWriteAccess,
+                                       .require_directory = false,
+                                       .require_file = true});
     const std::array<u8, 2> bytes{5, 6};
     CHECK(opened.file->Write(bytes, 4));
     CHECK(opened.file->GetInfo().size == 6);
   }
-  CHECK(GetFileSystem().Stat(kLocked));
+  CHECK(GetFileSystem().GetFileInfo(kLocked));
   CHECK(GetFileSystem().List(kRoot, ""));
   CHECK(GetFileSystem().UnlockMount(kRoot));
   CHECK(GetFileSystem().UnlockMount(kRoot));
@@ -382,7 +382,7 @@ REX_TEST_CASE_METHOD(Fixture,
   std::atomic<bool> returned{false};
   FileSystemError code = FileSystemError::kNone;
   std::jthread other([&] {
-    auto info = GetFileSystem().Stat(kLocked);
+    auto info = GetFileSystem().GetFileInfo(kLocked);
     code = info ? FileSystemError::kNone : CodeOf(info.error());
     returned = true;
   });
@@ -399,7 +399,7 @@ REX_TEST_CASE_METHOD(Fixture, "A mount lock waits for a read in flight on anothe
   auto tree = std::make_shared<HeldReadProvider>();
   REQUIRE(GetFileSystem().Mount(
       {"\\Device\\Held", ProviderType::kProvider, {}, MountFlags::kNone, {}, tree, {}, {}}));
-  Opened reader = Open("\\Device\\Held\\held.bin");
+  OpenResult reader = Open("\\Device\\Held\\held.bin");
   size_t count = 0;
   std::jthread read_thread([&] {
     std::array<u8, 1> bytes{};
@@ -426,4 +426,18 @@ REX_TEST_CASE_METHOD(Fixture, "A mount lock waits for a read in flight on anothe
   CHECK(locked);
   CHECK(lock_result);
   CHECK(unlock_result);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "A memory directory with a child cannot be removed",
+                     "[filesystem][memory]") {
+  MountMemory(*this);
+  REQUIRE(GetFileSystem().CreateDirectories("\\Device\\Mem\\a\\b"));
+
+  auto removed = GetFileSystem().Remove("\\Device\\Mem\\a");
+  REQUIRE_FALSE(removed);
+  CHECK(CodeOf(removed.error()) == FileSystemError::kDirectoryNotEmpty);
+  CHECK(GetFileSystem().GetFileInfo("\\Device\\Mem\\a\\b"));
+
+  REQUIRE(GetFileSystem().Remove("\\Device\\Mem\\a\\b"));
+  CHECK(GetFileSystem().Remove("\\Device\\Mem\\a"));
 }

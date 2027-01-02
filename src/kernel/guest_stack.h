@@ -44,7 +44,8 @@ struct GuestStack {
  * @param requested Requested stack bytes, 0 for the title default.
  * @param guest_default The title default from the process block, 0 for kDefaultGuestStackSize.
  * @param minimum The smallest size the caller allows.
- * @return The size rounded up to 4 KB and raised to the minimum.
+ * @return The size rounded up to 4 KB and raised to the minimum, or UINT32_MAX when the rounded
+ * size does not fit in 32 bits.
  */
 [[nodiscard]] u32 ResolveGuestStackSize(u32 requested, u32 guest_default, u32 minimum);
 

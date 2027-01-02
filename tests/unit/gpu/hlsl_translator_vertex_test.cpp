@@ -27,7 +27,7 @@ REX_TEST_CASE("A usage outside the usage table has no names and refuses the shad
 
   ShaderBindingLayout layout = MakeTestLayout();
   layout.interpolators.push_back({unknown, 0, false});
-  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+  const Emitted emitted = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Fixture{}, layout);
   CHECK_FALSE(emitted.ok);
   CHECK(emitted.error == "the usage 14 of an interpolator of the layout is not a known usage");
 }
@@ -87,7 +87,7 @@ REX_TEST_CASE("A shader override replaces the vertex input for one hash only",
 
   // Another shader keeps the table entry.
   Program other = program;
-  other.AddBody(VectorOp(AluVectorOpcode::kAdd));
+  other.AddBody(VectorOp(ALUVectorOpcode::kAdd));
   const Emitted table = Emit(other, fixture, layout);
   REQUIRE(table.ok);
   CHECK_HAS(table.text, "in float4 iPosition0 : POSITION0");
@@ -540,14 +540,14 @@ REX_TEST_CASE("A 16 bit float element arrives as its bits and is read with the e
 REX_TEST_CASE(
     "The alpha test is added to a pixel shader that writes color 0 and to no other shader",
     "[gpu][shader][hlsl]") {
-  Alu colour = VectorOp(AluVectorOpcode::kAdd, 0);
+  ALU colour = VectorOp(ALUVectorOpcode::kAdd, 0);
   colour.export_data = true;
   const Emitted with_test = Emit(One(colour), Pixel());
   REQUIRE(with_test.ok);
   CHECK_HAS(with_test.text, "rexAlphaTest(oC0.w);");
   CHECK_LACKS(with_test.text, "g_SpecConstants");
 
-  const Emitted vertex = Emit(One(VectorOp(AluVectorOpcode::kAdd)));
+  const Emitted vertex = Emit(One(VectorOp(ALUVectorOpcode::kAdd)));
   REQUIRE(vertex.ok);
   CHECK_LACKS(vertex.text, "rexAlphaTest");
 }
@@ -581,7 +581,7 @@ REX_TEST_CASE("A pixel shader reads its interpolators into their registers",
   fixture.interpolators = {{ShaderUsage::kTexCoord, 2, 0}, {ShaderUsage::kColor, 0, 1}};
   Program program;
   program.Add(Exec(0, 1, Sequence({false}), true));
-  Alu alu = VectorOp(AluVectorOpcode::kAdd, 3);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd, 3);
   program.AddBody(alu);
   const Emitted emitted = Emit(program, fixture);
   REQUIRE(emitted.ok);
@@ -629,10 +629,10 @@ std::vector<std::string> Semantics(const std::string& text, std::string_view dir
 
 REX_TEST_CASE("The pixel shader inputs equal the vertex shader outputs in order",
               "[gpu][shader][hlsl]") {
-  Alu position = VectorOp(AluVectorOpcode::kAdd, kExportPosition);
+  ALU position = VectorOp(ALUVectorOpcode::kAdd, kExportPosition);
   position.export_data = true;
   const Emitted vertex = Emit(One(position));
-  const Emitted pixel = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Pixel());
+  const Emitted pixel = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Pixel());
   REQUIRE(vertex.ok);
   REQUIRE(pixel.ok);
   const std::vector<std::string> outputs = Semantics(vertex.text, "out");
@@ -643,7 +643,7 @@ REX_TEST_CASE("The pixel shader inputs equal the vertex shader outputs in order"
 }
 
 REX_TEST_CASE("The front face input is the last input of a pixel shader", "[gpu][shader][hlsl]") {
-  Alu colour = VectorOp(AluVectorOpcode::kAdd, 0);
+  ALU colour = VectorOp(ALUVectorOpcode::kAdd, 0);
   colour.export_data = true;
   const Emitted pixel = Emit(One(colour), Pixel());
   REQUIRE(pixel.ok);
@@ -665,9 +665,9 @@ REX_TEST_CASE("A pixel shader writes the color outputs of its output mask and th
               "[gpu][shader][hlsl]") {
   Fixture fixture = Pixel();
   fixture.pixel_outputs = kPixelOutputColor0 | kPixelOutputColor2 | kPixelOutputDepth;
-  Alu colour = VectorOp(AluVectorOpcode::kAdd, 0);
+  ALU colour = VectorOp(ALUVectorOpcode::kAdd, 0);
   colour.export_data = true;
-  Alu depth = VectorOp(AluVectorOpcode::kAdd, kExportDepth, 0b0001);
+  ALU depth = VectorOp(ALUVectorOpcode::kAdd, kExportDepth, 0b0001);
   depth.export_data = true;
   Program program;
   program.Add(Exec(0, 2, Sequence({false, false}), true));
@@ -691,16 +691,16 @@ REX_TEST_CASE("A layout without the half pixel offset constant refuses a vertex 
     return constant.name == HLSLShaderTranslator::kHalfPixelOffset;
   });
 
-  const Emitted vertex = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+  const Emitted vertex = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Fixture{}, layout);
   CHECK_FALSE(vertex.ok);
   CHECK_HAS(vertex.error, "the layout has no shared constant g_HalfPixelOffset");
 
   layout.half_pixel_offset = false;
-  CHECK(Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout).ok);
+  CHECK(Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Fixture{}, layout).ok);
 }
 
 REX_TEST_CASE("The layout can turn the alpha test off", "[gpu][shader][hlsl]") {
-  Alu colour = VectorOp(AluVectorOpcode::kAdd, 0);
+  ALU colour = VectorOp(ALUVectorOpcode::kAdd, 0);
   colour.export_data = true;
   ShaderBindingLayout layout = MakeTestLayout();
   layout.alpha_test = false;
@@ -709,12 +709,49 @@ REX_TEST_CASE("The layout can turn the alpha test off", "[gpu][shader][hlsl]") {
   CHECK_LACKS(emitted.text, "rexAlphaTest");
 }
 
+REX_TEST_CASE("The alpha test variants put the alpha test under a macro and change nothing else",
+              "[gpu][shader][hlsl]") {
+  ALU color = VectorOp(ALUVectorOpcode::kAdd, 0);
+  color.export_data = true;
+  ShaderBindingLayout layout = MakeTestLayout();
+  layout.alpha_test_variants = true;
+
+  const Emitted with_key = Emit(One(color), Pixel(), layout);
+  REQUIRE(with_key.ok);
+  CHECK_HAS(with_key.text, "#ifndef REX_NO_ALPHA_TEST\n\trexAlphaTest(oC0.w);\n#endif\n");
+
+  const Emitted without_key = Emit(One(color), Pixel());
+  REQUIRE(without_key.ok);
+  CHECK_LACKS(without_key.text, "REX_NO_ALPHA_TEST");
+  std::string stripped = with_key.text;
+  const std::string_view under_macro =
+      "#ifndef REX_NO_ALPHA_TEST\n\trexAlphaTest(oC0.w);\n#endif\n";
+  const size_t at = stripped.rfind(under_macro);
+  REQUIRE(at != std::string::npos);
+  stripped.replace(at, under_macro.size(), "\trexAlphaTest(oC0.w);\n");
+  CHECK(stripped == without_key.text);
+
+  Fixture depth_only = Pixel();
+  depth_only.pixel_outputs = kPixelOutputDepth;
+  ALU depth = VectorOp(ALUVectorOpcode::kAdd, kExportDepth, 0b0001);
+  depth.export_data = true;
+  const Emitted no_color = Emit(One(depth), depth_only, layout);
+  REQUIRE(no_color.ok);
+  CHECK_LACKS(no_color.text, "rexAlphaTest");
+  CHECK_LACKS(no_color.text, "REX_NO_ALPHA_TEST");
+
+  const Emitted vertex = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Fixture{}, layout);
+  REQUIRE(vertex.ok);
+  CHECK_LACKS(vertex.text, "rexAlphaTest");
+  CHECK_LACKS(vertex.text, "REX_NO_ALPHA_TEST");
+}
+
 REX_TEST_CASE("A vertex shader exports the position and the interpolators", "[gpu][shader][hlsl]") {
   Fixture fixture;
   fixture.interpolators = {{ShaderUsage::kTexCoord, 3, 0}, {ShaderUsage::kColor, 1, 1}};
-  Alu position = VectorOp(AluVectorOpcode::kAdd, kExportPosition);
+  ALU position = VectorOp(ALUVectorOpcode::kAdd, kExportPosition);
   position.export_data = true;
-  Alu interpolator = VectorOp(AluVectorOpcode::kMul, 1, 0b0011);
+  ALU interpolator = VectorOp(ALUVectorOpcode::kMul, 1, 0b0011);
   interpolator.export_data = true;
   Program program;
   program.Add(Exec(0, 2, Sequence({false, false}), true));
@@ -730,7 +767,7 @@ REX_TEST_CASE("A vertex shader exports the position and the interpolators", "[gp
 }
 
 REX_TEST_CASE("A vertex shader limits the point size it writes", "[gpu][shader][hlsl]") {
-  Alu size = VectorOp(AluVectorOpcode::kAdd, kExportPointSize, 0b0001);
+  ALU size = VectorOp(ALUVectorOpcode::kAdd, kExportPointSize, 0b0001);
   size.export_data = true;
   const Emitted emitted = Emit(One(size));
   REQUIRE(emitted.ok);
@@ -742,7 +779,7 @@ REX_TEST_CASE("A vertex shader limits the point size it writes", "[gpu][shader][
 
 REX_TEST_CASE("A vertex shader limits a constant point size", "[gpu][shader][hlsl]") {
   // Both write masks of an export component write the constant 1.
-  Alu size = VectorOp(AluVectorOpcode::kAdd, kExportPointSize, 0b0001);
+  ALU size = VectorOp(ALUVectorOpcode::kAdd, kExportPointSize, 0b0001);
   size.scalar_mask = 0b0001;
   size.export_data = true;
   const Emitted emitted = Emit(One(size));
@@ -754,7 +791,7 @@ REX_TEST_CASE("A vertex shader limits a constant point size", "[gpu][shader][hls
 
 REX_TEST_CASE("A vertex shader that writes no point size exports the default",
               "[gpu][shader][hlsl]") {
-  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd)));
+  const Emitted emitted = Emit(One(VectorOp(ALUVectorOpcode::kAdd)));
   REQUIRE(emitted.ok);
   CHECK_STATEMENT(emitted.text, "oPointSize.size = (float)g_PointSize * 0.125;");
   CHECK_LACKS(emitted.text, "rexPointSizeEighths");
@@ -764,14 +801,14 @@ REX_TEST_CASE("A vertex shader that writes no point size exports the default",
   REQUIRE(output != std::string::npos);
   CHECK(output > emitted.text.find(": COLOR1,"));
 
-  const Emitted pixel = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Pixel());
+  const Emitted pixel = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Pixel());
   REQUIRE(pixel.ok);
   CHECK_LACKS(pixel.text, "oPointSize");
 }
 
 REX_TEST_CASE("A layout without a point size constant refuses a vertex shader",
               "[gpu][shader][hlsl]") {
-  Alu size = VectorOp(AluVectorOpcode::kAdd, kExportPointSize, 0b0001);
+  ALU size = VectorOp(ALUVectorOpcode::kAdd, kExportPointSize, 0b0001);
   size.export_data = true;
   for (const std::string_view name :
        {HLSLShaderTranslator::kPointSize, HLSLShaderTranslator::kPointSizeMin,
@@ -785,9 +822,9 @@ REX_TEST_CASE("A layout without a point size constant refuses a vertex shader",
     CHECK_FALSE(writes.ok);
     CHECK(writes.error == std::format("the layout has no shared constant {}", name));
     // A shader that writes no size reads no limit.
-    CHECK(Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout).ok ==
+    CHECK(Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Fixture{}, layout).ok ==
           (name != HLSLShaderTranslator::kPointSize));
-    CHECK(Emit(One(VectorOp(AluVectorOpcode::kAdd)), Pixel(), layout).ok);
+    CHECK(Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Pixel(), layout).ok);
   }
 }
 
@@ -805,7 +842,7 @@ REX_TEST_CASE("A write to the edge flag or the kill vertex export is refused",
   };
   for (const Case& test : cases) {
     INFO(test.mask);
-    Alu write = VectorOp(AluVectorOpcode::kAdd, kExportPointSize, test.mask);
+    ALU write = VectorOp(ALUVectorOpcode::kAdd, kExportPointSize, test.mask);
     write.export_data = true;
     const Emitted emitted = Emit(One(write));
     CHECK_FALSE(emitted.ok);
@@ -818,14 +855,14 @@ REX_TEST_CASE("An interpolator the layout lacks is refused", "[gpu][shader][hlsl
   fixture.interpolators = {{ShaderUsage::kTexCoord, 0, 0}};
   ShaderBindingLayout layout = MakeTestLayout();
   layout.interpolators.clear();
-  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd)), fixture, layout);
+  const Emitted emitted = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), fixture, layout);
   CHECK_FALSE(emitted.ok);
   CHECK_HAS(emitted.error, "the layout has no interpolator TexCoord0");
 }
 
 REX_TEST_CASE("An export to an interpolator the container lacks is refused",
               "[gpu][shader][hlsl]") {
-  Alu write = VectorOp(AluVectorOpcode::kAdd, 0);
+  ALU write = VectorOp(ALUVectorOpcode::kAdd, 0);
   write.export_data = true;
   const Emitted emitted = Emit(One(write));
   CHECK_FALSE(emitted.ok);
@@ -833,14 +870,14 @@ REX_TEST_CASE("An export to an interpolator the container lacks is refused",
 }
 
 REX_TEST_CASE("Memory export is refused", "[gpu][shader][hlsl]") {
-  Alu address = VectorOp(AluVectorOpcode::kAdd, kExportAddress);
+  ALU address = VectorOp(ALUVectorOpcode::kAdd, kExportAddress);
   address.export_data = true;
   const Emitted emitted = Emit(One(address));
   CHECK_FALSE(emitted.ok);
   CHECK(emitted.error == "memory export");
 
   // eM0 follows the export address register.
-  Alu data = VectorOp(AluVectorOpcode::kAdd, kExportAddress + 1);
+  ALU data = VectorOp(ALUVectorOpcode::kAdd, kExportAddress + 1);
   data.export_data = true;
   const Emitted written = Emit(One(data));
   CHECK_FALSE(written.ok);
@@ -848,7 +885,7 @@ REX_TEST_CASE("Memory export is refused", "[gpu][shader][hlsl]") {
 }
 
 REX_TEST_CASE("A vertex shader starts with the vertex index in r0.x", "[gpu][shader][hlsl]") {
-  const Emitted vertex = Emit(One(VectorOp(AluVectorOpcode::kAdd)));
+  const Emitted vertex = Emit(One(VectorOp(ALUVectorOpcode::kAdd)));
   REQUIRE(vertex.ok);
   CHECK_HAS(vertex.text, "in uint iVertexIndex : SV_VertexID");
   const std::string_view index =
@@ -856,7 +893,7 @@ REX_TEST_CASE("A vertex shader starts with the vertex index in r0.x", "[gpu][sha
       "g_VertexIndexMin), g_VertexIndexMax);";
   CHECK(InOrder(vertex.text, {"float4 r0 = 0.0;", index, "r2.xyzw = v;"}));
 
-  const Emitted pixel = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Pixel());
+  const Emitted pixel = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Pixel());
   REQUIRE(pixel.ok);
   CHECK_LACKS(pixel.text, "iVertexIndex");
   CHECK_LACKS(pixel.text, "g_VertexIndexOffset");
@@ -864,10 +901,10 @@ REX_TEST_CASE("A vertex shader starts with the vertex index in r0.x", "[gpu][sha
 
 REX_TEST_CASE("A trimmed vertex shader without register 0 takes no vertex index",
               "[gpu][shader][hlsl][trim]") {
-  Alu write = VectorOp(AluVectorOpcode::kAdd, 2);
+  ALU write = VectorOp(ALUVectorOpcode::kAdd, 2);
   write.src1_register = 3;
   write.src2_register = 3;
-  Alu read = VectorOp(AluVectorOpcode::kAdd, kExportPosition);
+  ALU read = VectorOp(ALUVectorOpcode::kAdd, kExportPosition);
   read.export_data = true;
   read.src1_register = 2;
   read.src2_register = 2;
@@ -891,10 +928,10 @@ REX_TEST_CASE("A layout without a vertex index constant refuses a vertex shader"
     std::erase_if(layout.shared_constants, [name](const rex::xenos::SharedConstant& constant) {
       return constant.name == name;
     });
-    const Emitted vertex = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Fixture{}, layout);
+    const Emitted vertex = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Fixture{}, layout);
     CHECK_FALSE(vertex.ok);
     CHECK(vertex.error == std::format("the layout has no shared constant {}", name));
-    CHECK(Emit(One(VectorOp(AluVectorOpcode::kAdd)), Pixel(), layout).ok);
+    CHECK(Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Pixel(), layout).ok);
   }
 }
 
@@ -995,7 +1032,7 @@ REX_TEST_CASE("A vertex fetch after a write to r0.x reads the vertex buffer",
   const auto emit = [&](u32 mask) {
     Program program;
     program.Add(Exec(0, 2, Sequence({false, true}), true));
-    program.AddBody(VectorOp(AluVectorOpcode::kAdd, 0, mask));
+    program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 0, mask));
     program.AddBody(fetch);
     return Emit(program, PositionFixture(2));
   };
@@ -1063,13 +1100,13 @@ REX_TEST_CASE("A mini fetch of a vertex buffer fetch reads at its index with a r
 
 REX_TEST_CASE("Trimming keeps the instruction that computes a vertex index",
               "[gpu][shader][hlsl][trim]") {
-  Alu index = VectorOp(AluVectorOpcode::kAdd, 1, 0b0001);
+  ALU index = VectorOp(ALUVectorOpcode::kAdd, 1, 0b0001);
   index.src1_register = 0;
   index.src2_register = 0;
   VtxFetchFields fetch;
   fetch.source = 1;
   fetch.destination = 2;
-  Alu read = VectorOp(AluVectorOpcode::kAdd, kExportPosition);
+  ALU read = VectorOp(ALUVectorOpcode::kAdd, kExportPosition);
   read.export_data = true;
   read.src1_register = 2;
   read.src2_register = 2;
@@ -1092,7 +1129,7 @@ REX_TEST_CASE("Trimming keeps the instruction that computes a vertex index",
 
 REX_TEST_CASE("A vertex buffer fetch that nothing reads reads no index",
               "[gpu][shader][hlsl][trim]") {
-  Alu index = VectorOp(AluVectorOpcode::kAdd, 1, 0b0001);
+  ALU index = VectorOp(ALUVectorOpcode::kAdd, 1, 0b0001);
   index.src1_register = 3;
   index.src2_register = 3;
   VtxFetchFields fetch;
@@ -1121,7 +1158,7 @@ REX_TEST_CASE("A trimmed full fetch leaves its index to a mini fetch that is rea
   VtxFetchFields mini;
   mini.destination = 3;
   mini.mini = true;
-  Alu read = VectorOp(AluVectorOpcode::kAdd, kExportPosition);
+  ALU read = VectorOp(ALUVectorOpcode::kAdd, kExportPosition);
   read.export_data = true;
   read.src1_register = 3;
   read.src2_register = 3;
@@ -1145,8 +1182,8 @@ REX_TEST_CASE("A vertex fetch in a loop that writes r0.x reads the vertex buffer
   fixture.elements = {{ShaderUsage::kPosition, 0, 2}};
   VtxFetchFields fetch;
   fetch.destination = 2;
-  const Alu write = VectorOp(AluVectorOpcode::kAdd, 0, 0b0001);
-  Alu other = VectorOp(AluVectorOpcode::kAdd, kExportPosition);
+  const ALU write = VectorOp(ALUVectorOpcode::kAdd, 0, 0b0001);
+  ALU other = VectorOp(ALUVectorOpcode::kAdd, kExportPosition);
   other.export_data = true;
   other.src1_register = 2;
   other.src2_register = 2;
@@ -1256,7 +1293,7 @@ REX_TEST_CASE("A mini fetch after a write to r0.x reads at the index of its full
   Program program;
   program.Add(Exec(0, 3, Sequence({true, false, true}), true));
   program.AddBody(full);
-  program.AddBody(VectorOp(AluVectorOpcode::kAdd, 0, 0b0001));
+  program.AddBody(VectorOp(ALUVectorOpcode::kAdd, 0, 0b0001));
   program.AddBody(mini);
   const Emitted emitted = Emit(program, fixture);
   REQUIRE(emitted.ok);

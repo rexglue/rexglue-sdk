@@ -56,11 +56,11 @@ bool IsThreadWaitingOnObject(u32 system_thread_id) {
     return false;
   }
   std::vector<std::byte> buffer(size_t{1} << 20);
-  ULONG needed = 0;
+  ULONG required = 0;
   LONG status = 0;
   while ((status = kQuery(SystemProcessInformation, buffer.data(),
-                          static_cast<ULONG>(buffer.size()), &needed)) == kInfoLengthMismatch) {
-    buffer.resize(std::max<size_t>(buffer.size() * 2, needed));
+                          static_cast<ULONG>(buffer.size()), &required)) == kInfoLengthMismatch) {
+    buffer.resize(std::max<size_t>(buffer.size() * 2, required));
   }
   if (status < 0) {
     return false;

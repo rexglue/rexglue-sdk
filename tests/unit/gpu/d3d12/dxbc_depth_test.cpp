@@ -38,12 +38,16 @@
 
 namespace {
 
+namespace shaders {
+#include "gpu/xenos/shaders/bytecode/d3d12_5_1/float24_round_ps.h"
+}  // namespace shaders
+
 using rex::f32;
 using rex::u32;
 using rex::u8;
+using rex::gpu::GeometryShaderKey;
+using rex::gpu::PipelineGeometryShader;
 using rex::gpu::d3d12::BuildGeometryShader;
-using rex::gpu::d3d12::GeometryShaderKey;
-using rex::gpu::d3d12::PipelineGeometryShader;
 using rex::test::WARPDepthDraw;
 using rex::test::WARPDevice;
 using rex::xenos::PrimitiveType;
@@ -181,8 +185,8 @@ REX_TEST_CASE("DXBC rounds exported float24 depth like the CPU conversion", "[gp
   REQUIRE_WARP(device);
   XenosOwner settings;
   // max oDepth.x, c0, c0.
-  const std::vector<u32> words = corpus::AssembleExecs({corpus::Alu(
-      ucode::AluVectorOpcode::kMax, std::to_underlying(ucode::ExportRegister::kPSDepth), true,
+  const std::vector<u32> words = corpus::AssembleExecs({corpus::ALU(
+      ucode::ALUVectorOpcode::kMax, std::to_underlying(ucode::ExportRegister::kPSDepth), true,
       0b0001, {0, false}, {0, false}, {0, true})});
   WARPDepthDraw draw;
   draw.vertex_shader = CompileCorners(0.5f, 0);
@@ -204,5 +208,39 @@ REX_TEST_CASE("DXBC rounds exported float24 depth like the CPU conversion", "[gp
     const std::vector<f32> depths = device.RunDepth(draw, kTargetSize, kTargetSize);
     CHECK(depths[2 * kTargetSize + 2] * 2.0f ==
           rex::xenos::Float20e4To32(rex::xenos::Float32To20e4(std::bit_cast<f32>(depth), true)));
+  }
+}
+
+REX_TEST_CASE("The float24 rounding pixel shader rounds depth like the CPU conversion", "[gpu]") {
+  REQUIRE_WARP(device);
+  // Ties above even and odd values, their neighbors, denormal 20e4 values and 1.
+  for (const u32 bits :
+       {0x3F000003u, 0x3F000004u, 0x3F000005u, 0x3F00000Cu, 0x3E028284u, 0x3B008084u, 0x38BC6FE4u,
+        0x37FDE010u, 0x37FDE030u, 0x3F7FFFFCu, 0x3F800000u}) {
+    CAPTURE(bits);
+    const f32 guest_depth = std::bit_cast<f32>(bits);
+    WARPDepthDraw draw;
+    // The vertex shader outputs what the pixel shader declares, with half of the guest depth.
+    draw.vertex_shader = WARPDevice::CompileVertexShader(std::format(R"(
+struct Output {{
+  float4 interpolators[16] : TEXCOORD0;
+  float3 point_parameters : TEXCOORD16;
+  float4 position : SV_Position;
+}};
+Output main(uint index : SV_VertexID) {{
+  Output output = (Output)0;
+  output.position = float4(index == 1 ? 0.5 : -0.5, index == 2 ? -0.5 : 0.5, {:.17g}, 1);
+  return output;
+}}
+)",
+                                                                     guest_depth * 0.5f));
+    if (draw.vertex_shader.empty()) {
+      SKIP("No shader compiler");
+    }
+    draw.pixel_shader.assign(std::begin(shaders::kFloat24RoundPS),
+                             std::end(shaders::kFloat24RoundPS));
+    const std::vector<f32> depths = device.RunDepth(draw, kTargetSize, kTargetSize);
+    CHECK(depths[2 * kTargetSize + 2] * 2.0f ==
+          rex::xenos::Float20e4To32(rex::xenos::Float32To20e4(guest_depth, true)));
   }
 }

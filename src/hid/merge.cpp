@@ -37,10 +37,10 @@ void ApplyRadial(f64 percentage, i16& axis_x, i16& axis_y) {
   const f64 theta = std::atan2(static_cast<f64>(axis_y), static_cast<f64>(axis_x));
   const f64 cutoff_x = std::cos(theta) * deadzone;
   const f64 cutoff_y = std::sin(theta) * deadzone;
-  if (axis_x > -cutoff_x && axis_x < cutoff_x) {
+  if (std::abs(static_cast<f64>(axis_x)) < std::abs(cutoff_x)) {
     axis_x = 0;
   }
-  if (axis_y > -cutoff_y && axis_y < cutoff_y) {
+  if (std::abs(static_cast<f64>(axis_y)) < std::abs(cutoff_y)) {
     axis_y = 0;
   }
 }
@@ -55,6 +55,19 @@ void MergeInto(rex::hid::PadState& dst, const rex::hid::PadState& src) {
   dst.thumb_ly = LargerMagnitude(dst.thumb_ly, src.thumb_ly);
   dst.thumb_rx = LargerMagnitude(dst.thumb_rx, src.thumb_rx);
   dst.thumb_ry = LargerMagnitude(dst.thumb_ry, src.thumb_ry);
+}
+
+u16 OppositeDirections(u16 buttons) {
+  u16 opposite = 0;
+  opposite |= (buttons & kPadDPadUp) ? kPadDPadDown : 0;
+  opposite |= (buttons & kPadDPadDown) ? kPadDPadUp : 0;
+  opposite |= (buttons & kPadDPadLeft) ? kPadDPadRight : 0;
+  opposite |= (buttons & kPadDPadRight) ? kPadDPadLeft : 0;
+  return opposite;
+}
+
+u16 CancelOppositeDirections(u16 buttons) {
+  return static_cast<u16>(buttons & ~OppositeDirections(buttons));
 }
 
 bool IsNeutral(const rex::hid::PadState& state) {
@@ -95,6 +108,19 @@ bool ActiveDeviceTracker::GetActive(u32 user, DeviceKey& out) const {
   }
   out = active_[user];
   return true;
+}
+
+void ActiveDeviceTracker::MoveSources(std::span<const std::optional<u32>> sources) {
+  for (u32 user = 0; user < kMaxUsers; ++user) {
+    if (!has_[user]) {
+      continue;
+    }
+    if (const std::optional<u32> source = sources[active_[user].source]) {
+      active_[user].source = *source;
+    } else {
+      has_[user] = false;
+    }
+  }
 }
 
 void ActiveDeviceTracker::Forget(const DeviceKey& key) {

@@ -16,11 +16,11 @@
 #include <utility>
 #include <vector>
 
+#include <rex/settings_registry.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/packet.h>
 
-#include "fake_driver_context.h"
 #include "fake_title_context.h"
 #include "gpu/xenos/null/null_xenos_graphics_driver.h"
 #include "test_memory.h"
@@ -57,12 +57,11 @@ rex::u32 GetNative(rex::kernel::GuestAddressSpace& memory, rex::u32 physical) {
 REX_TEST_CASE_METHOD(Fixture, "packets write and poll guest memory in every endian mode", "[gpu]") {
   auto& memory = rex::test::GetTestMemory();
   rex::test::FakeTitleContext title(memory);
-  rex::test::FakeDriverContext context;
   rex::gpu::null::NullXenosGraphicsDriver driver;
-  REQUIRE(driver.Initialize(context));
+  REQUIRE(driver.Connect(REX_SETTINGS(), nullptr));
   REQUIRE(driver.AttachTitle(rex::TitleInfo{}, title, title, title));
 
-  const rex::u32 block = memory.SystemHeapAlloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 block = memory.Alloc(0x4000, 0x1000, rex::kernel::kSystemHeapPhysical);
   REQUIRE(block != 0);
   const rex::u32 ring = memory.GetPhysicalAddress(block);
   const rex::u32 writeback = ring + 0x1000;
@@ -80,7 +79,7 @@ REX_TEST_CASE_METHOD(Fixture, "packets write and poll guest memory in every endi
     const auto endian = std::to_underlying(kEndians[i]);
     const rex::u32 base = area + i * kStride;
     const rex::u32 poll = base + 0x00;
-    *memory.TranslatePhysical<rex::u32*>(poll) = rex::xenos::GPUSwap(kPolledRef, kEndians[i]);
+    *memory.TranslatePhysical<rex::u32*>(poll) = rex::xenos::SwapEndian(kPolledRef, kEndians[i]);
     packets.insert(packets.end(),
                    {
                        rex::xenos::BuildPacketType3(rex::xenos::PM4_MEM_WRITE, 2),
@@ -136,10 +135,10 @@ REX_TEST_CASE_METHOD(Fixture, "packets write and poll guest memory in every endi
     CAPTURE(i);
     const Endian endian = kEndians[i];
     const rex::u32 base = area + i * kStride;
-    CHECK(GetNative(memory, base + 0x04) == rex::xenos::GPUSwap(0xCAFEF00Du, endian));
-    CHECK(GetNative(memory, base + 0x08) == rex::xenos::GPUSwap(0x12345678u, endian));
-    CHECK(GetNative(memory, base + 0x0C) == rex::xenos::GPUSwap(kSourceValue, endian));
-    CHECK(GetNative(memory, base + 0x10) == rex::xenos::GPUSwap(0x0BADF00Du, endian));
+    CHECK(GetNative(memory, base + 0x04) == rex::xenos::SwapEndian(0xCAFEF00Du, endian));
+    CHECK(GetNative(memory, base + 0x08) == rex::xenos::SwapEndian(0x12345678u, endian));
+    CHECK(GetNative(memory, base + 0x0C) == rex::xenos::SwapEndian(kSourceValue, endian));
+    CHECK(GetNative(memory, base + 0x10) == rex::xenos::SwapEndian(0x0BADF00Du, endian));
   }
   driver.DetachTitle();
   driver.Shutdown();

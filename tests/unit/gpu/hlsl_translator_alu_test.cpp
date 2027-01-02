@@ -16,7 +16,7 @@
 using namespace hlsl_translator_test;
 
 REX_TEST_CASE("A vector add writes the components of its write mask", "[gpu][shader][hlsl]") {
-  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd, 2, 0b0011)));
+  const Emitted emitted = Emit(One(VectorOp(ALUVectorOpcode::kAdd, 2, 0b0011)));
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text, "v = asfloat(rexAddBits(asuint(r0), asuint(r1)));");
   CHECK_HAS(emitted.text, "r2.xy = v.xy;");
@@ -24,11 +24,11 @@ REX_TEST_CASE("A vector add writes the components of its write mask", "[gpu][sha
 }
 
 REX_TEST_CASE("Operand swizzle, negate and absolute value are applied", "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd);
   alu.src1_register = 0x80 | 3;
-  alu.src1_swizzle = AluSwizzle(kW, kZ, kY, kX);
+  alu.src1_swizzle = ALUSwizzle(kW, kZ, kY, kX);
   alu.src1_negate = true;
-  alu.src2_swizzle = AluSwizzle(kX, kX, kX, kX);
+  alu.src2_swizzle = ALUSwizzle(kX, kX, kX, kX);
   const Emitted emitted = Emit(One(alu), Pixel());
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text, "v = -abs(r3.wzyx) + r1.xxxx;");
@@ -36,9 +36,9 @@ REX_TEST_CASE("Operand swizzle, negate and absolute value are applied", "[gpu][s
 
 REX_TEST_CASE("The exact mode applies the operand modifiers to the float bits in every operation",
               "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kMax);
+  ALU alu = VectorOp(ALUVectorOpcode::kMax);
   alu.src1_register = 0x80 | 3;
-  alu.src1_swizzle = AluSwizzle(kW, kZ, kY, kX);
+  alu.src1_swizzle = ALUSwizzle(kW, kZ, kY, kX);
   alu.src1_negate = true;
   alu.src2_negate = true;
   for (const bool pixel : {false, true}) {
@@ -65,44 +65,44 @@ REX_TEST_CASE("A vertex shader has the same code with and without exact arithmet
     // The first line names the arithmetic of the layout.
     return emitted.text.substr(emitted.text.find('\n'));
   };
-  constexpr u32 kVectorOpcodeCount = static_cast<u32>(AluVectorOpcode::kMaxA) + 1;
-  constexpr u32 kScalarOpcodeCount = static_cast<u32>(AluScalarOpcode::kRetainPrev) + 1;
+  constexpr u32 kVectorOpcodeCount = static_cast<u32>(ALUVectorOpcode::kMaxA) + 1;
+  constexpr u32 kScalarOpcodeCount = static_cast<u32>(ALUScalarOpcode::kRetainPrev) + 1;
   // Scalar opcode 41 has no operation.
   constexpr u32 kUnusedScalarOpcode = 41;
-  const auto check = [&get_code](Alu alu) {
+  const auto check = [&get_code](ALU alu) {
     alu.src1_negate = true;
     alu.src3_negate = true;
     CHECK(get_code(Emit(One(alu))) == get_code(EmitExact(One(alu))));
   };
   for (u32 opcode = 0; opcode < kVectorOpcodeCount; ++opcode) {
     INFO("vector opcode " << opcode);
-    check(VectorOp(static_cast<AluVectorOpcode>(opcode)));
+    check(VectorOp(static_cast<ALUVectorOpcode>(opcode)));
   }
   for (u32 opcode = 0; opcode < kScalarOpcodeCount; ++opcode) {
     if (opcode == kUnusedScalarOpcode) {
       continue;
     }
     INFO("scalar opcode " << opcode);
-    check(ScalarOp(static_cast<AluScalarOpcode>(opcode)));
+    check(ScalarOp(static_cast<ALUScalarOpcode>(opcode)));
   }
 }
 
-REX_TEST_CASE("A vertex shader with fast math takes the run-time forms", "[gpu][shader][hlsl]") {
+REX_TEST_CASE("A vertex shader with fast math takes the host forms", "[gpu][shader][hlsl]") {
   ShaderBindingLayout layout = MakeReferenceLayout();
   struct Case {
-    AluVectorOpcode opcode;
+    ALUVectorOpcode opcode;
     const char* expected;
   };
   const Case cases[] = {
-      {AluVectorOpcode::kAdd, "v = r0 + r1;"},
-      {AluVectorOpcode::kMul, "v = rexMul(r0, r1);"},
-      {AluVectorOpcode::kMad, "precise float4 m = rexMul(r0, r1);"},
-      {AluVectorOpcode::kDp4, "precise float4 p = rexMul(r0, r1);"},
-      {AluVectorOpcode::kFrc, "v = frac(r0);"},
-      {AluVectorOpcode::kSeq, "v = float4(r0 == r1);"},
-      {AluVectorOpcode::kDst, "v = float4(1.0, rexMul(va.y, vb.y), va.z, vb.w);"},
-      {AluVectorOpcode::kSetpGtPush, "v = (vx + 1.0).xxxx;"},
-      {AluVectorOpcode::kMaxA, "a0 = rexAddress(floor(vh));"},
+      {ALUVectorOpcode::kAdd, "v = r0 + r1;"},
+      {ALUVectorOpcode::kMul, "v = r0 * r1;"},
+      {ALUVectorOpcode::kMad, "precise float4 m = r0 * r1;"},
+      {ALUVectorOpcode::kDp4, "precise float4 p = r0 * r1;"},
+      {ALUVectorOpcode::kFrc, "v = frac(r0);"},
+      {ALUVectorOpcode::kSeq, "v = float4(r0 == r1);"},
+      {ALUVectorOpcode::kDst, "v = float4(1.0, va.y * vb.y, va.z, vb.w);"},
+      {ALUVectorOpcode::kSetpGtPush, "v = (float4)(vx + 1.0);"},
+      {ALUVectorOpcode::kMaxA, "a0 = rexAddress(floor(vh));"},
   };
   for (const Case& test : cases) {
     INFO(test.expected);
@@ -111,7 +111,7 @@ REX_TEST_CASE("A vertex shader with fast math takes the run-time forms", "[gpu][
     CHECK_STATEMENT(emitted.text, test.expected);
     CHECK_LACKS(emitted.text, "Bits(");
   }
-  Alu clamped = VectorOp(AluVectorOpcode::kAdd);
+  ALU clamped = VectorOp(ALUVectorOpcode::kAdd);
   clamped.vector_clamp = true;
   const Emitted saturated = Emit(One(clamped), Fixture{}, layout);
   REQUIRE(saturated.ok);
@@ -120,7 +120,7 @@ REX_TEST_CASE("A vertex shader with fast math takes the run-time forms", "[gpu][
 
 REX_TEST_CASE("The position output of a vertex shader is precise with both values",
               "[gpu][shader][hlsl]") {
-  const Program program = One(VectorOp(AluVectorOpcode::kDp4));
+  const Program program = One(VectorOp(ALUVectorOpcode::kDp4));
   const Emitted exact = Emit(program);
   REQUIRE(exact.ok);
   CHECK_HAS(exact.text, "out precise float4 oPos : SV_Position");
@@ -131,23 +131,24 @@ REX_TEST_CASE("The position output of a vertex shader is precise with both value
 }
 
 REX_TEST_CASE("A vertex shader with fast math declares its floats precise", "[gpu][shader][hlsl]") {
-  const Program program = One(VectorOp(AluVectorOpcode::kAdd));
+  const Program program = One(VectorOp(ALUVectorOpcode::kAdd));
   const ShaderBindingLayout layout = MakeReferenceLayout();
   const Emitted fast = Emit(program, Fixture{}, layout);
   REQUIRE(fast.ok);
   CHECK_STATEMENT(fast.text, "precise float4 r0 = 0.0;");
   CHECK_STATEMENT(fast.text, "precise float4 v;");
-  const Emitted address = Emit(One(VectorOp(AluVectorOpcode::kMaxA)), Fixture{}, layout);
+  const Emitted address = Emit(One(VectorOp(ALUVectorOpcode::kMaxA)), Fixture{}, layout);
   REQUIRE(address.ok);
   CHECK_STATEMENT(address.text, "precise float vh = va.w + 0.5;");
   CHECK_HAS(fast.text, "out precise rexPointSizeOutput oPointSize");
   const Emitted exact = Emit(program);
   REQUIRE(exact.ok);
   CHECK_STATEMENT(exact.text, "float4 v;");
-  // Host arithmetic of a pixel shader has a precise temporary, and its registers are not precise.
+  // Neither the temporary nor the registers of a pixel shader are precise.
   const Emitted pixel = Emit(program, Pixel(), layout);
   REQUIRE(pixel.ok);
-  CHECK_STATEMENT(pixel.text, "precise float4 v;");
+  CHECK_STATEMENT(pixel.text, "float4 v;");
+  CHECK_LACKS(pixel.text, "precise float4 v;");
   for (const Emitted& other : {exact, pixel}) {
     CHECK_LACKS(other.text, "precise float4 r0");
     CHECK_LACKS(other.text, "out precise rexPointSizeOutput");
@@ -155,7 +156,7 @@ REX_TEST_CASE("A vertex shader with fast math declares its floats precise", "[gp
 }
 
 REX_TEST_CASE("Saturation clamps the stored components only", "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd);
   alu.vector_clamp = true;
   const Emitted emitted = Emit(One(alu));
   REQUIRE(emitted.ok);
@@ -165,43 +166,43 @@ REX_TEST_CASE("Saturation clamps the stored components only", "[gpu][shader][hls
   CHECK_HAS(pixel.text, "r2.xyzw = saturate(v);");
 }
 
-REX_TEST_CASE("The fast vector operations of a pixel shader take the run-time forms",
+REX_TEST_CASE("The fast vector operations of a pixel shader take the host forms",
               "[gpu][shader][hlsl]") {
   struct Case {
-    AluVectorOpcode opcode;
+    ALUVectorOpcode opcode;
     const char* expected;
-    bool is_precise;
   };
   const Case cases[] = {
-      {AluVectorOpcode::kAdd, "v = r0 + r1;", true},
-      {AluVectorOpcode::kMul, "v = rexMul(r0, r1);", true},
-      {AluVectorOpcode::kMax, "v = rexMax(r0, r1);", false},
-      {AluVectorOpcode::kMin, "v = rexMin(r0, r1);", false},
-      {AluVectorOpcode::kSeq, "v = float4(r0 == r1);", false},
-      {AluVectorOpcode::kSgt, "v = float4(r0 > r1);", false},
-      {AluVectorOpcode::kSge, "v = float4(r0 >= r1);", false},
-      {AluVectorOpcode::kSne, "v = float4(!(r0 == r1));", false},
-      {AluVectorOpcode::kFrc, "v = frac(r0);", false},
-      {AluVectorOpcode::kTrunc, "v = trunc(r0);", false},
-      {AluVectorOpcode::kFloor, "v = floor(r0);", false},
-      {AluVectorOpcode::kMad, "precise float4 m = rexMul(r0, r1);", true},
-      {AluVectorOpcode::kMad, "v = m + r2;", true},
-      {AluVectorOpcode::kCndEq, "v = select(r0 == 0.0, r1, r2);", false},
-      {AluVectorOpcode::kCndGe, "v = select(r0 >= 0.0, r1, r2);", false},
-      {AluVectorOpcode::kCndGt, "v = select(r0 > 0.0, r1, r2);", false},
-      {AluVectorOpcode::kDp4, "precise float4 p = rexMul(r0, r1);", true},
-      {AluVectorOpcode::kDp4, "v = (p.x + p.y + p.z + p.w).xxxx;", true},
-      {AluVectorOpcode::kDp3, "v = (p.x + p.y + p.z).xxxx;", true},
-      {AluVectorOpcode::kDp2Add, "v = (p.x + p.y + r2.x).xxxx;", true},
-      {AluVectorOpcode::kMax4, "v = max(max(max(va.x, va.y), va.z), va.w).xxxx;", false},
-      {AluVectorOpcode::kDst, "v = float4(1.0, rexMul(va.y, vb.y), va.z, vb.w);", true},
+      {ALUVectorOpcode::kAdd, "v = r0 + r1;"},
+      {ALUVectorOpcode::kMul, "v = r0 * r1;"},
+      {ALUVectorOpcode::kMax, "v = rexMax(r0, r1);"},
+      {ALUVectorOpcode::kMin, "v = rexMin(r0, r1);"},
+      {ALUVectorOpcode::kSeq, "v = float4(r0 == r1);"},
+      {ALUVectorOpcode::kSgt, "v = float4(r0 > r1);"},
+      {ALUVectorOpcode::kSge, "v = float4(r0 >= r1);"},
+      {ALUVectorOpcode::kSne, "v = float4(!(r0 == r1));"},
+      {ALUVectorOpcode::kFrc, "v = frac(r0);"},
+      {ALUVectorOpcode::kTrunc, "v = trunc(r0);"},
+      {ALUVectorOpcode::kFloor, "v = floor(r0);"},
+      {ALUVectorOpcode::kMad, "float4 m = r0 * r1;"},
+      {ALUVectorOpcode::kMad, "v = m + r2;"},
+      {ALUVectorOpcode::kCndEq, "v = select(r0 == 0.0, r1, r2);"},
+      {ALUVectorOpcode::kCndGe, "v = select(r0 >= 0.0, r1, r2);"},
+      {ALUVectorOpcode::kCndGt, "v = select(r0 > 0.0, r1, r2);"},
+      {ALUVectorOpcode::kDp4, "float4 p = r0 * r1;"},
+      {ALUVectorOpcode::kDp4, "v = (float4)(p.x + p.y + p.z + p.w);"},
+      {ALUVectorOpcode::kDp3, "v = (float4)(p.x + p.y + p.z);"},
+      {ALUVectorOpcode::kDp2Add, "v = (float4)(p.x + p.y + r2.x);"},
+      {ALUVectorOpcode::kMax4, "v = (float4)rexMax(rexMax(rexMax(va.x, va.y), va.z), va.w);"},
+      {ALUVectorOpcode::kDst, "v = float4(1.0, va.y * vb.y, va.z, vb.w);"},
   };
   for (const Case& test : cases) {
     INFO(test.expected);
     const Emitted emitted = Emit(One(VectorOp(test.opcode)), Pixel());
     REQUIRE(emitted.ok);
     CHECK_STATEMENT(emitted.text, test.expected);
-    CHECK_STATEMENT(emitted.text, test.is_precise ? "precise float4 v;" : "float4 v;");
+    CHECK_STATEMENT(emitted.text, "float4 v;");
+    CHECK_LACKS(emitted.text, "precise ");
     CHECK_LACKS(emitted.text, "asuint");
   }
 }
@@ -209,18 +210,18 @@ REX_TEST_CASE("The fast vector operations of a pixel shader take the run-time fo
 REX_TEST_CASE("Sums and products are the integer functions in a vertex shader and in exact mode",
               "[gpu][shader][hlsl]") {
   struct Case {
-    AluVectorOpcode opcode;
+    ALUVectorOpcode opcode;
     const char* expected;
   };
   const Case cases[] = {
-      {AluVectorOpcode::kAdd, "v = asfloat(rexAddBits(asuint(r0), asuint(r1)));"},
-      {AluVectorOpcode::kMul, "v = asfloat(rexMulBits(asuint(r0), asuint(r1)));"},
-      {AluVectorOpcode::kMad, "v = asfloat(rexMadBits(asuint(r0), asuint(r1), asuint(r2)));"},
-      {AluVectorOpcode::kDp4, "v = asfloat(rexDot4Bits(asuint(r0), asuint(r1))).xxxx;"},
-      {AluVectorOpcode::kDp3, "v = asfloat(rexDot3Bits(asuint(r0.xyz), asuint(r1.xyz))).xxxx;"},
-      {AluVectorOpcode::kDp2Add,
-       "v = asfloat(rexDot2Bits(asuint(r0.xy), asuint(r1.xy), asuint(r2.x))).xxxx;"},
-      {AluVectorOpcode::kDst,
+      {ALUVectorOpcode::kAdd, "v = asfloat(rexAddBits(asuint(r0), asuint(r1)));"},
+      {ALUVectorOpcode::kMul, "v = asfloat(rexMulBits(asuint(r0), asuint(r1)));"},
+      {ALUVectorOpcode::kMad, "v = asfloat(rexMadBits(asuint(r0), asuint(r1), asuint(r2)));"},
+      {ALUVectorOpcode::kDp4, "v = (float4)asfloat(rexDot4Bits(asuint(r0), asuint(r1)));"},
+      {ALUVectorOpcode::kDp3, "v = (float4)asfloat(rexDot3Bits(asuint(r0.xyz), asuint(r1.xyz)));"},
+      {ALUVectorOpcode::kDp2Add,
+       "v = (float4)asfloat(rexDot2Bits(asuint(r0.xy), asuint(r1.xy), asuint(r2.x)));"},
+      {ALUVectorOpcode::kDst,
        "v = float4(1.0, asfloat(rexMulBits(asuint(va.y), asuint(vb.y))), va.z, vb.w);"},
   };
   struct Mode {
@@ -244,9 +245,9 @@ REX_TEST_CASE("Sums and products are the integer functions in a vertex shader an
 
 REX_TEST_CASE("The integer functions take the operand modifiers on the float bits",
               "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd);
   alu.src1_register = 0x80 | 3;
-  alu.src1_swizzle = AluSwizzle(kW, kZ, kY, kX);
+  alu.src1_swizzle = ALUSwizzle(kW, kZ, kY, kX);
   alu.src1_negate = true;
   alu.src2_negate = true;
   const Emitted emitted = EmitExact(One(alu));
@@ -258,22 +259,22 @@ REX_TEST_CASE("The integer functions take the operand modifiers on the float bit
 
 REX_TEST_CASE("The max4 of a pixel shader takes each source component once in component order",
               "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kMax4);
-  alu.src1_swizzle = AluSwizzle(kZ, kZ, kX, kZ);
+  ALU alu = VectorOp(ALUVectorOpcode::kMax4);
+  alu.src1_swizzle = ALUSwizzle(kZ, kZ, kX, kZ);
   const Emitted emitted = Emit(One(alu), Pixel());
   REQUIRE(emitted.ok);
   CHECK_STATEMENT(emitted.text, "float4 va = r0.zzxz;");
-  CHECK_STATEMENT(emitted.text, "v = max(va.z, va.x).xxxx;");
-  alu.src1_swizzle = AluSwizzle(kY, kY, kY, kY);
+  CHECK_STATEMENT(emitted.text, "v = (float4)rexMax(va.z, va.x);");
+  alu.src1_swizzle = ALUSwizzle(kY, kY, kY, kY);
   const Emitted one = Emit(One(alu), Pixel());
   REQUIRE(one.ok);
-  CHECK_STATEMENT(one.text, "v = va.x.xxxx;");
+  CHECK_STATEMENT(one.text, "v = (float4)va.x;");
 }
 
 REX_TEST_CASE("The exact max4 selects from w to x and skips a component equal to the last one",
               "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kMax4);
-  alu.src1_swizzle = AluSwizzle(kZ, kX, kX, kZ);
+  ALU alu = VectorOp(ALUVectorOpcode::kMax4);
+  alu.src1_swizzle = ALUSwizzle(kZ, kX, kX, kZ);
   const Emitted emitted = EmitExact(One(alu), Pixel());
   REQUIRE(emitted.ok);
   CHECK(InOrder(emitted.text, {"float4 va = r0.zxxz;", "float4 vb = rexFlush(va);",
@@ -285,27 +286,27 @@ REX_TEST_CASE("The exact max4 selects from w to x and skips a component equal to
 
 REX_TEST_CASE("The set predicate operations store the predicate and the pushed value",
               "[gpu][shader][hlsl]") {
-  const Emitted pixel = Emit(One(VectorOp(AluVectorOpcode::kSetpGtPush)), Pixel());
+  const Emitted pixel = Emit(One(VectorOp(ALUVectorOpcode::kSetpGtPush)), Pixel());
   REQUIRE(pixel.ok);
   CHECK_HAS(pixel.text, "bool vp = va.w == 0.0 && vb.w > 0.0;");
   CHECK_HAS(pixel.text, "float vx = (va.x == 0.0 && vb.x > 0.0) ? -1.0 : va.x;");
-  CHECK_HAS(pixel.text, "v = (vx + 1.0).xxxx;");
+  CHECK_HAS(pixel.text, "v = (float4)(vx + 1.0);");
   CHECK_HAS(pixel.text, "p0 = vp;");
-  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kSetpGtPush)));
+  const Emitted emitted = Emit(One(VectorOp(ALUVectorOpcode::kSetpGtPush)));
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text, "bool vp = rexFlush(va.w) == 0.0 && rexFlush(vb.w) > 0.0;");
   CHECK_HAS(emitted.text,
             "float vx = (rexFlush(va.x) == 0.0 && rexFlush(vb.x) > 0.0) ? -1.0 : va.x;");
-  CHECK_HAS(emitted.text, "v = asfloat(rexAddBits(asuint(vx), 0x3F800000u)).xxxx;");
+  CHECK_HAS(emitted.text, "v = (float4)asfloat(rexAddBits(asuint(vx), 0x3F800000u));");
   CHECK_HAS(emitted.text, "p0 = vp;");
 }
 
 REX_TEST_CASE("The maxa operation sets the address register", "[gpu][shader][hlsl]") {
-  const Emitted pixel = Emit(One(VectorOp(AluVectorOpcode::kMaxA)), Pixel());
+  const Emitted pixel = Emit(One(VectorOp(ALUVectorOpcode::kMaxA)), Pixel());
   REQUIRE(pixel.ok);
   CHECK_HAS(pixel.text, "v = rexMax(va, vb);");
   CHECK_STATEMENT(pixel.text, "a0 = rexAddress(floor(va.w + 0.5));");
-  const Emitted exact = Emit(One(VectorOp(AluVectorOpcode::kMaxA)));
+  const Emitted exact = Emit(One(VectorOp(ALUVectorOpcode::kMaxA)));
   REQUIRE(exact.ok);
   CHECK_HAS(exact.text, "v = select(rexFlush(va) >= rexFlush(vb), va, vb);");
   CHECK_STATEMENT(exact.text,
@@ -319,13 +320,12 @@ REX_TEST_CASE("The address register is limited to -256 and 256 and is -256 for a
       header,
       "int rexAddress(float value)\n{\n    return (int)(value >= -256.0 ? min(value, 256.0) : "
       "-256.0);\n}\n");
-  CHECK_LACKS(header, "255.0");
   for (const bool exact : {false, true}) {
     for (const bool pixel : {false, true}) {
       ShaderBindingLayout layout = MakeTestLayout();
       layout.accuracy.pixel_math = exact ? Accuracy::kExact : Accuracy::kFast;
       const Emitted emitted =
-          Emit(One(ScalarOp(AluScalarOpcode::kMaxAsf)), pixel ? Pixel() : Fixture{}, layout);
+          Emit(One(ScalarOp(ALUScalarOpcode::kMaxAsf)), pixel ? Pixel() : Fixture{}, layout);
       REQUIRE(emitted.ok);
       CHECK_STATEMENT(emitted.text, exact || !pixel ? "a0 = rexAddress(floor(rexFlush(sa)));"
                                                     : "a0 = rexAddress(floor(sa));");
@@ -337,12 +337,12 @@ REX_TEST_CASE("The address register is limited to -256 and 256 and is -256 for a
 
 REX_TEST_CASE("A cube operation calls the cube function with the direction",
               "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kCube);
-  alu.src1_swizzle = AluSwizzle(kZ, kZ, kX, kY);
+  ALU alu = VectorOp(ALUVectorOpcode::kCube);
+  alu.src1_swizzle = ALUSwizzle(kZ, kZ, kX, kY);
   Program program;
   program.Add(Exec(0, 2, Sequence({false, false}), true));
   program.AddBody(alu);
-  program.AddBody(VectorOp(AluVectorOpcode::kCube, 3));
+  program.AddBody(VectorOp(ALUVectorOpcode::kCube, 3));
   const Emitted emitted = Emit(program, Pixel());
   REQUIRE(emitted.ok);
   CHECK_HAS(emitted.text, "v = cube(float4((r0.zzxy).zwx, 0.0));");
@@ -352,13 +352,13 @@ REX_TEST_CASE("A cube operation calls the cube function with the direction",
   CHECK_HAS(vertex.text, "float4 va = float4((r0.zzxy).zwx, 0.0);");
   CHECK_HAS(vertex.text,
             "v = cube(va, asfloat(asuint(va) ^ 0x80000000u), rexFlush(va), "
-            "asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
+            "asfloat(rexMulBits(asuint(va), asuint((float4)2.0))).xyz);");
   const Emitted exact = EmitExact(program, Pixel());
   REQUIRE(exact.ok);
   CHECK_HAS(exact.text, "float4 va = float4((r0.zzxy).zwx, 0.0);");
   CHECK_HAS(exact.text,
             "v = cube(va, asfloat(asuint(va) ^ 0x80000000u), rexFlush(va), "
-            "asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
+            "asfloat(rexMulBits(asuint(va), asuint((float4)2.0))).xyz);");
   CHECK_LACKS(emitted.text, "cubeMapData");
   CHECK_LACKS(emitted.text, "CubeMapData");
   CHECK_LACKS(emitted.text, "REX_MAX_CUBE_MAP_DIRECTIONS");
@@ -403,21 +403,21 @@ REX_TEST_CASE(
 
 REX_TEST_CASE("A kill discards in place on Direct3D 12 and at the end of the shader on Vulkan",
               "[gpu][shader][hlsl]") {
-  const Emitted vector = Emit(One(VectorOp(AluVectorOpcode::kKillGt)), Pixel());
+  const Emitted vector = Emit(One(VectorOp(ALUVectorOpcode::kKillGt)), Pixel());
   REQUIRE(vector.ok);
   CHECK(InOrder(vector.text,
                 {"#ifdef __spirv__", "bool pixelKilled = false;", "#endif",
-                 "bool vk = any(r0 > r1);", "v = (vk ? 1.0 : 0.0).xxxx;", "if (vk)", "{",
+                 "bool vk = any(r0 > r1);", "v = (float4)(vk ? 1.0 : 0.0);", "if (vk)", "{",
                  "#ifdef __spirv__", "pixelKilled = true;", "#else", "discard;", "#endif", "}",
                  "#ifdef __spirv__", "if (pixelKilled)", "{", "discard;", "}", "#endif"}));
-  const Emitted scalar = Emit(One(ScalarOp(AluScalarOpcode::kKillsOne)), Pixel());
+  const Emitted scalar = Emit(One(ScalarOp(ALUScalarOpcode::kKillsOne)), Pixel());
   REQUIRE(scalar.ok);
   CHECK(InOrder(scalar.text,
                 {"#ifdef __spirv__", "bool pixelKilled = false;", "#endif",
                  "bool sk = r1.x == 1.0;", "s = sk ? 1.0 : 0.0;", "if (sk)", "{",
                  "#ifdef __spirv__", "pixelKilled = true;", "#else", "discard;", "#endif", "}",
                  "#ifdef __spirv__", "if (pixelKilled)", "{", "discard;", "}", "#endif"}));
-  const Emitted none = Emit(One(VectorOp(AluVectorOpcode::kAdd)), Pixel());
+  const Emitted none = Emit(One(VectorOp(ALUVectorOpcode::kAdd)), Pixel());
   REQUIRE(none.ok);
   CHECK_LACKS(none.text, "pixelKilled");
   CHECK_LACKS(none.text, "discard;");
@@ -428,8 +428,8 @@ REX_TEST_CASE("A killed pixel is discarded at an end in the middle of the shader
   Program program;
   program.Add(CondExec(5, true, 0, 1, Sequence({false}), true));
   program.Add(CondExec(130, false, 1, 1, Sequence({false})));
-  program.AddBody(VectorOp(AluVectorOpcode::kKillNe));
-  program.AddBody(VectorOp(AluVectorOpcode::kMul, 3));
+  program.AddBody(VectorOp(ALUVectorOpcode::kKillNe));
+  program.AddBody(VectorOp(ALUVectorOpcode::kMul, 3));
   const Emitted emitted = Emit(program, Pixel());
   REQUIRE(emitted.ok);
   CHECK(InOrder(emitted.text, {"if (BOOL_BIT(5))", "{", "pixelKilled = true;", "#ifdef __spirv__",
@@ -455,7 +455,7 @@ REX_TEST_CASE("A kill after the exec that wrote the color of a pixel discards no
        {Case::kLate, Case::kSameExec, Case::kPartial, Case::kPredicated, Case::kConditional,
         Case::kAfterJump, Case::kSecondColor, Case::kRewritten}) {
     CAPTURE(static_cast<u32>(test));
-    Alu color = VectorOp(AluVectorOpcode::kMax, 0);
+    ALU color = VectorOp(ALUVectorOpcode::kMax, 0);
     color.export_data = true;
     color.vector_mask = test == Case::kPartial ? 0b0111 : 0b1111;
     color.predicated = test == Case::kPredicated;
@@ -472,7 +472,7 @@ REX_TEST_CASE("A kill after the exec that wrote the color of a pixel discards no
       program.Add(Exec(1, writes_twice ? 2 : 1, 0, true));
     }
     program.AddBody(color);
-    program.AddBody(ScalarOp(AluScalarOpcode::kKillsGt));
+    program.AddBody(ScalarOp(ALUScalarOpcode::kKillsGt));
     if (test == Case::kSecondColor || test == Case::kRewritten) {
       color.vector_dest = test == Case::kSecondColor ? 1 : 0;
       program.AddBody(color);
@@ -489,14 +489,14 @@ REX_TEST_CASE("A kill after the exec that wrote the color of a pixel discards no
 
 REX_TEST_CASE("A kill in a vertex shader computes its result and discards nothing",
               "[gpu][shader][hlsl]") {
-  const Emitted vector = Emit(One(VectorOp(AluVectorOpcode::kKillGt)));
+  const Emitted vector = Emit(One(VectorOp(ALUVectorOpcode::kKillGt)));
   REQUIRE(vector.ok);
   CHECK_STATEMENT(vector.text, "bool vk = any(rexFlush(r0) > rexFlush(r1));");
-  CHECK_STATEMENT(vector.text, "v = (vk ? 1.0 : 0.0).xxxx;");
+  CHECK_STATEMENT(vector.text, "v = (float4)(vk ? 1.0 : 0.0);");
   CHECK_LACKS(vector.text, "if (vk)");
   CHECK_LACKS(vector.text, "discard;");
   CHECK_LACKS(vector.text, "pixelKilled");
-  const Emitted scalar = Emit(One(ScalarOp(AluScalarOpcode::kKillsOne)));
+  const Emitted scalar = Emit(One(ScalarOp(ALUScalarOpcode::kKillsOne)));
   REQUIRE(scalar.ok);
   CHECK_STATEMENT(scalar.text, "bool sk = rexFlush(r1.x) == 1.0;");
   CHECK_STATEMENT(scalar.text, "s = sk ? 1.0 : 0.0;");
@@ -505,74 +505,28 @@ REX_TEST_CASE("A kill in a vertex shader computes its result and discards nothin
   CHECK_LACKS(scalar.text, "pixelKilled");
 }
 
-REX_TEST_CASE("A fast product of an operand with itself is a plain product",
-              "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kMul);
-  alu.src2_register = 0;
-  const Emitted square = Emit(One(alu), Pixel());
-  REQUIRE(square.ok);
-  CHECK_STATEMENT(square.text, "v = r0 * r0;");
-
-  alu.src2_swizzle = AluSwizzle(kX, kZ, kY, kW);
-  const Emitted mixed = Emit(One(alu), Pixel());
-  REQUIRE(mixed.ok);
-  CHECK_STATEMENT(mixed.text, "v.xw = r0.xw * r0.xzyw.xw;");
-  CHECK_STATEMENT(mixed.text, "v.yz = rexMul(r0.yz, r0.xzyw.yz);");
-
-  alu.src2_swizzle = AluSwizzle(kX, kY, kZ, kW);
-  alu.src2_negate = true;
-  const Emitted negated = Emit(One(alu), Pixel());
-  REQUIRE(negated.ok);
-  CHECK_STATEMENT(negated.text, "v = rexMul(r0, -r0);");
-
-  Alu scalar = ScalarOp(AluScalarOpcode::kMuls);
-  scalar.src3_swizzle = ScalarSwizzle(kX, kX);
-  const Emitted squared = Emit(One(scalar), Pixel());
-  REQUIRE(squared.ok);
-  CHECK_STATEMENT(squared.text, "s = r1.x * r1.x;");
-}
-
-REX_TEST_CASE("A fast product with a normal literal tests the other operand alone",
-              "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kMul);
-  alu.src2_register = 7;
-  alu.src2_temp = false;
-  Fixture fixture = Pixel();
-  fixture.floats = {{256 + 7, {0x40000000, 0x3F000000, 0xC0000000, 0x00800000}}};
-  const Emitted normal = Emit(One(alu), fixture);
-  REQUIRE(normal.ok);
-  CHECK_STATEMENT(normal.text, "v = rexMulK(r0, c7);");
-
-  // A zero and a denormal component keep the rule.
-  fixture.floats = {{256 + 7, {0x40000000, 0x00000000, 0x007FFFFF, 0x3F000000}}};
-  const Emitted mixed = Emit(One(alu), fixture);
-  REQUIRE(mixed.ok);
-  CHECK_STATEMENT(mixed.text, "v.xw = rexMulK(r0.xw, c7.xw);");
-  CHECK_STATEMENT(mixed.text, "v.yz = rexMul(r0.yz, c7.yz);");
-}
-
-REX_TEST_CASE("The fast scalar operations of a pixel shader take the run-time forms",
+REX_TEST_CASE("The fast scalar operations of a pixel shader take the host forms",
               "[gpu][shader][hlsl]") {
   struct Case {
-    AluScalarOpcode opcode;
+    ALUScalarOpcode opcode;
     const char* expected;
   };
   const Case cases[] = {
-      {AluScalarOpcode::kAdds, "s = r1.x + r1.y;"},
-      {AluScalarOpcode::kSubs, "s = r1.x - r1.y;"},
-      {AluScalarOpcode::kAddsPrev, "s = r1.x + ps;"},
-      {AluScalarOpcode::kSubsPrev, "s = r1.x - ps;"},
-      {AluScalarOpcode::kMuls, "s = rexMul(r1.x, r1.y);"},
-      {AluScalarOpcode::kMulsPrev, "s = rexMul(r1.x, ps);"},
-      {AluScalarOpcode::kMulsPrev2,
-       "s = (ps > -REX_FLT_MAX && r1.y > 0.0) ? rexMul(r1.x, ps) : -REX_FLT_MAX;"},
-      {AluScalarOpcode::kSeqs, "s = (r1.x == 0.0) ? 1.0 : 0.0;"},
-      {AluScalarOpcode::kSgts, "s = (r1.x > 0.0) ? 1.0 : 0.0;"},
-      {AluScalarOpcode::kSges, "s = (r1.x >= 0.0) ? 1.0 : 0.0;"},
-      {AluScalarOpcode::kSnes, "s = (!(r1.x == 0.0)) ? 1.0 : 0.0;"},
-      {AluScalarOpcode::kFrcs, "s = frac(r1.x);"},
-      {AluScalarOpcode::kTruncs, "s = trunc(r1.x);"},
-      {AluScalarOpcode::kFloors, "s = floor(r1.x);"},
+      {ALUScalarOpcode::kAdds, "s = r1.x + r1.y;"},
+      {ALUScalarOpcode::kSubs, "s = r1.x - r1.y;"},
+      {ALUScalarOpcode::kAddsPrev, "s = r1.x + ps;"},
+      {ALUScalarOpcode::kSubsPrev, "s = r1.x - ps;"},
+      {ALUScalarOpcode::kMuls, "s = r1.x * r1.y;"},
+      {ALUScalarOpcode::kMulsPrev, "s = r1.x * ps;"},
+      {ALUScalarOpcode::kMulsPrev2,
+       "s = (ps > -REX_FLT_MAX && r1.y > 0.0) ? r1.x * ps : -REX_FLT_MAX;"},
+      {ALUScalarOpcode::kSeqs, "s = (r1.x == 0.0) ? 1.0 : 0.0;"},
+      {ALUScalarOpcode::kSgts, "s = (r1.x > 0.0) ? 1.0 : 0.0;"},
+      {ALUScalarOpcode::kSges, "s = (r1.x >= 0.0) ? 1.0 : 0.0;"},
+      {ALUScalarOpcode::kSnes, "s = (!(r1.x == 0.0)) ? 1.0 : 0.0;"},
+      {ALUScalarOpcode::kFrcs, "s = frac(r1.x);"},
+      {ALUScalarOpcode::kTruncs, "s = trunc(r1.x);"},
+      {ALUScalarOpcode::kFloors, "s = floor(r1.x);"},
   };
   for (const Case& test : cases) {
     INFO(test.expected);
@@ -585,56 +539,61 @@ REX_TEST_CASE("The fast scalar operations of a pixel shader take the run-time fo
   }
 }
 
-REX_TEST_CASE("The scalar estimates of a pixel shader take the run-time forms",
-              "[gpu][shader][hlsl]") {
+REX_TEST_CASE("The fast scalar estimates take the host forms", "[gpu][shader][hlsl]") {
   struct Case {
-    AluScalarOpcode opcode;
+    ALUScalarOpcode opcode;
     const char* expected;
   };
   const Case cases[] = {
-      {AluScalarOpcode::kExp, "s = rexReduceFloatPrecision(exp2(r1.x));"},
-      {AluScalarOpcode::kLogc, "s = rexLogc(r1.x);"},
-      {AluScalarOpcode::kLog, "s = rexReduceFloatPrecision(log2(r1.x));"},
-      {AluScalarOpcode::kRcpc, "s = rexRcpc(r1.x);"},
-      {AluScalarOpcode::kRcpf, "s = rexRcpf(r1.x);"},
-      {AluScalarOpcode::kRcp, "s = rexReduceFloatPrecision(1.0 / r1.x);"},
-      {AluScalarOpcode::kRsqc, "s = rexRsqc(r1.x);"},
-      {AluScalarOpcode::kRsqf, "s = rexRsqf(r1.x);"},
-      {AluScalarOpcode::kRsq, "s = rexRsq(r1.x);"},
-      {AluScalarOpcode::kSqrt, "s = rexReduceFloatPrecision(sqrt(r1.x));"},
+      {ALUScalarOpcode::kExp, "s = rexExp(r1.x);"},
+      {ALUScalarOpcode::kLogc, "s = rexLogc(r1.x);"},
+      {ALUScalarOpcode::kLog, "s = rexLog(r1.x);"},
+      {ALUScalarOpcode::kRcpc, "s = rexRcpc(r1.x);"},
+      {ALUScalarOpcode::kRcpf, "s = rexRcpf(r1.x);"},
+      {ALUScalarOpcode::kRcp, "s = rexRcp(r1.x);"},
+      {ALUScalarOpcode::kRsqc, "s = rexRsqc(r1.x);"},
+      {ALUScalarOpcode::kRsqf, "s = rexRsqf(r1.x);"},
+      {ALUScalarOpcode::kRsq, "s = rexRsq(r1.x);"},
+      {ALUScalarOpcode::kSqrt, "s = sqrt(r1.x);"},
   };
+  const ShaderBindingLayout layout = MakeReferenceLayout();
   for (const Case& test : cases) {
     INFO(test.expected);
-    const Emitted emitted = Emit(One(ScalarOp(test.opcode)), Pixel());
-    REQUIRE(emitted.ok);
-    CHECK_STATEMENT(emitted.text, test.expected);
-    CHECK_STATEMENT(emitted.text, "precise float s;");
+    const Emitted pixel = Emit(One(ScalarOp(test.opcode)), Pixel());
+    REQUIRE(pixel.ok);
+    CHECK_STATEMENT(pixel.text, test.expected);
+    CHECK_STATEMENT(pixel.text, "float s;");
+    CHECK_LACKS(pixel.text, "precise float s;");
+    const Emitted vertex = Emit(One(ScalarOp(test.opcode)), Fixture{}, layout);
+    REQUIRE(vertex.ok);
+    CHECK_STATEMENT(vertex.text, test.expected);
+    CHECK_STATEMENT(vertex.text, "precise float s;");
   }
 }
 
 REX_TEST_CASE("The exact scalar estimates replace the results that the console gives exactly",
               "[gpu][shader][hlsl]") {
   struct Case {
-    AluScalarOpcode opcode;
+    ALUScalarOpcode opcode;
     const char* host;
     const char* expected;
   };
   const Case cases[] = {
-      {AluScalarOpcode::kExp, "exp2(sf)", "rexExpBits(asuint(sa), asuint(sr))"},
-      {AluScalarOpcode::kLogc, "log2(sf)",
+      {ALUScalarOpcode::kExp, "exp2(sf)", "rexExpBits(asuint(sa), asuint(sr))"},
+      {ALUScalarOpcode::kLogc, "log2(sf)",
        "rexLimitNegativeInfinityBits(rexLogBits(asuint(sa), asuint(sr)))"},
-      {AluScalarOpcode::kLog, "log2(sf)", "rexLogBits(asuint(sa), asuint(sr))"},
-      {AluScalarOpcode::kRcpc, "1.0 / sf",
+      {ALUScalarOpcode::kLog, "log2(sf)", "rexLogBits(asuint(sa), asuint(sr))"},
+      {ALUScalarOpcode::kRcpc, "1.0 / sf",
        "rexLimitInfinityBits(rexRcpBits(asuint(sa), asuint(sr)))"},
-      {AluScalarOpcode::kRcpf, "1.0 / sf",
+      {ALUScalarOpcode::kRcpf, "1.0 / sf",
        "rexZeroInfinityBits(rexRcpBits(asuint(sa), asuint(sr)))"},
-      {AluScalarOpcode::kRcp, "1.0 / sf", "rexRcpBits(asuint(sa), asuint(sr))"},
-      {AluScalarOpcode::kRsqc, "1.0 / sq",
+      {ALUScalarOpcode::kRcp, "1.0 / sf", "rexRcpBits(asuint(sa), asuint(sr))"},
+      {ALUScalarOpcode::kRsqc, "1.0 / sq",
        "rexLimitInfinityBits(rexRsqBits(asuint(sa), asuint(sr)))"},
-      {AluScalarOpcode::kRsqf, "1.0 / sq",
+      {ALUScalarOpcode::kRsqf, "1.0 / sq",
        "rexZeroInfinityBits(rexRsqBits(asuint(sa), asuint(sr)))"},
-      {AluScalarOpcode::kRsq, "1.0 / sq", "rexRsqBits(asuint(sa), asuint(sr))"},
-      {AluScalarOpcode::kSqrt, "sqrt(sf)", "rexSqrtBits(asuint(sa), asuint(sr))"},
+      {ALUScalarOpcode::kRsq, "1.0 / sq", "rexRsqBits(asuint(sa), asuint(sr))"},
+      {ALUScalarOpcode::kSqrt, "sqrt(sf)", "rexSqrtBits(asuint(sa), asuint(sr))"},
   };
   for (const Case& test : cases) {
     INFO(test.expected);
@@ -644,7 +603,10 @@ REX_TEST_CASE("The exact scalar estimates replace the results that the console g
       const std::string host = std::format("precise float sr = {};", test.host);
       const std::string result = std::format("s = asfloat({});", test.expected);
       CHECK(InOrder(emitted.text, {"float sa = r1.x;", "float sf = rexFlush(sa);", host, result}));
-      CHECK_LACKS(emitted.text, "rexReduceFloatPrecision(");
+      for (const char* fast :
+           {"rexRcp(", "rexRcpc(", "rexRsq(", "rexRsqc(", "rexLog(", "rexLogc(", "rexExp("}) {
+        CHECK_LACKS(emitted.text, fast);
+      }
     }
   }
 }
@@ -656,10 +618,10 @@ REX_TEST_CASE("The sine and the cosine take the host functions in both modes and
     for (const bool exact : {false, true}) {
       ShaderBindingLayout layout = MakeTestLayout();
       layout.accuracy.pixel_math = exact ? Accuracy::kExact : Accuracy::kFast;
-      const Emitted sine = Emit(One(ScalarOp(AluScalarOpcode::kSin)), fixture, layout);
+      const Emitted sine = Emit(One(ScalarOp(ALUScalarOpcode::kSin)), fixture, layout);
       REQUIRE(sine.ok);
       CHECK_STATEMENT(sine.text, "s = sin(r1.x);");
-      const Emitted cosine = Emit(One(ScalarOp(AluScalarOpcode::kCos)), fixture, layout);
+      const Emitted cosine = Emit(One(ScalarOp(ALUScalarOpcode::kCos)), fixture, layout);
       REQUIRE(cosine.ok);
       CHECK_STATEMENT(cosine.text, "s = cos(r1.x);");
     }
@@ -670,18 +632,18 @@ REX_TEST_CASE(
     "The scalar sums and products are the integer functions in a vertex shader and in exact mode",
     "[gpu][shader][hlsl]") {
   struct Case {
-    AluScalarOpcode opcode;
+    ALUScalarOpcode opcode;
     const char* expected;
   };
   const Case cases[] = {
-      {AluScalarOpcode::kAdds, "s = asfloat(rexAddBits(asuint(r1.x), asuint(r1.y)));"},
-      {AluScalarOpcode::kSubs,
+      {ALUScalarOpcode::kAdds, "s = asfloat(rexAddBits(asuint(r1.x), asuint(r1.y)));"},
+      {ALUScalarOpcode::kSubs,
        "s = asfloat(rexAddBits(asuint(r1.x), (asuint(r1.y) ^ 0x80000000u)));"},
-      {AluScalarOpcode::kAddsPrev, "s = asfloat(rexAddBits(asuint(r1.x), asuint(ps)));"},
-      {AluScalarOpcode::kSubsPrev,
+      {ALUScalarOpcode::kAddsPrev, "s = asfloat(rexAddBits(asuint(r1.x), asuint(ps)));"},
+      {ALUScalarOpcode::kSubsPrev,
        "s = asfloat(rexAddBits(asuint(r1.x), (asuint(ps) ^ 0x80000000u)));"},
-      {AluScalarOpcode::kMuls, "s = asfloat(rexMulBits(asuint(r1.x), asuint(r1.y)));"},
-      {AluScalarOpcode::kMulsPrev, "s = asfloat(rexMulBits(asuint(r1.x), asuint(ps)));"},
+      {ALUScalarOpcode::kMuls, "s = asfloat(rexMulBits(asuint(r1.x), asuint(r1.y)));"},
+      {ALUScalarOpcode::kMulsPrev, "s = asfloat(rexMulBits(asuint(r1.x), asuint(ps)));"},
   };
   struct Mode {
     bool is_exact;
@@ -698,7 +660,7 @@ REX_TEST_CASE(
       CHECK_STATEMENT(emitted.text, test.expected);
       CHECK_LACKS(emitted.text, "precise float s;");
     }
-    const Emitted previous = Emit(One(ScalarOp(AluScalarOpcode::kMulsPrev2)), fixture, layout);
+    const Emitted previous = Emit(One(ScalarOp(ALUScalarOpcode::kMulsPrev2)), fixture, layout);
     REQUIRE(previous.ok);
     CHECK_STATEMENT(previous.text,
                     "s = (ps > -REX_FLT_MAX && rexFlush(r1.y) > 0.0) ? "
@@ -707,44 +669,55 @@ REX_TEST_CASE(
 }
 
 REX_TEST_CASE(
-    "The reference header text of the exact functions holds the multiply, reciprocal and "
-    "logarithm code",
+    "The reference header text holds the fast reciprocal, logarithm and exponent functions",
     "[gpu][shader][hlsl]") {
   const std::string& header = rex::test::GetReferenceShaderText();
-  CHECK_HAS(header, "#define REX_FLT_MIN asfloat(0x00800000u)");
-  CHECK_HAS(
-      header,
-      "precise T r = select(min(abs(a), abs(b)) < REX_FLT_MIN, (T)0.0, a * b);\n    return r;");
-  CHECK_HAS(header, "precise T r = select(abs(a) < REX_FLT_MIN, (T)0.0, a * k);\n    return r;");
   CHECK_LACKS(header, "rsqrt");
   CHECK_HAS(header,
-            "float rexRsq(float a)\n{\n\tprecise float root = sqrt(a);\n\tprecise float result = "
-            "1.0 / root;\n\treturn rexReduceFloatPrecision(result);\n}\n");
+            "float rexRcp(float a)\n{\n\treturn rexMin(rexMax(1.0 / a, -REX_FLT_MAX), "
+            "REX_FLT_MAX);\n}\n");
   CHECK_HAS(header,
-            "float rexRcpc(float a)\n{\n\tprecise float result = 1.0 / a;\n\treturn "
-            "asfloat(rexLimitInfinityBits(rexReduceFloatPrecisionBits(asuint(result))));\n}\n");
+            "float rexRcpc(float a)\n{\n\treturn clamp(1.0 / a, -REX_FLT_MAX, REX_FLT_MAX);\n}\n");
   CHECK_HAS(header,
-            "float rexRcpf(float a)\n{\n\tprecise float result = 1.0 / a;\n\treturn "
-            "asfloat(rexZeroInfinityBits(rexReduceFloatPrecisionBits(asuint(result))));\n}\n");
-  CHECK_HAS(header, "return asfloat(rexLimitInfinityBits(asuint(rexRsq(a))));");
-  CHECK_HAS(header, "return asfloat(rexZeroInfinityBits(asuint(rexRsq(a))));");
+            "float rexRcpf(float a)\n{\n\tfloat result = 1.0 / a;\n\treturn isinf(result) ? 0.0 : "
+            "result;\n}\n");
   CHECK_HAS(header,
-            "asfloat(rexLimitNegativeInfinityBits(rexReduceFloatPrecisionBits(asuint(log2(a)))))");
+            "float rexRsq(float a)\n{\n\treturn rexMin(rexMax(1.0 / sqrt(a), -REX_FLT_MAX), "
+            "REX_FLT_MAX);\n}\n");
+  CHECK_HAS(header,
+            "float rexRsqc(float a)\n{\n\treturn clamp(1.0 / sqrt(a), -REX_FLT_MAX, "
+            "REX_FLT_MAX);\n}\n");
+  CHECK_HAS(header,
+            "float rexRsqf(float a)\n{\n\tfloat result = 1.0 / sqrt(a);\n\treturn isinf(result) ? "
+            "0.0 : result;\n}\n");
+  CHECK_HAS(header,
+            "float rexLog(float a)\n{\n\treturn rexMin(rexMax(log2(a), -REX_FLT_MAX), "
+            "REX_FLT_MAX);\n}\n");
+  CHECK_HAS(header, "float rexLogc(float a)\n{\n\treturn max(log2(a), -REX_FLT_MAX);\n}\n");
+  CHECK_HAS(header,
+            "float rexExp(float a)\n{\n\treturn rexMin(rexMax(exp2(a), -REX_FLT_MAX), "
+            "REX_FLT_MAX);\n}\n");
+  const std::span<const rex::xenos::ReferenceShaderFile> files =
+      rex::xenos::GetReferenceShaderFiles();
+  const auto arithmetic = std::ranges::find(files, rex::xenos::kReferenceShaderArithmeticName,
+                                            &rex::xenos::ReferenceShaderFile::name);
+  REQUIRE(arithmetic != files.end());
+  CHECK_LACKS(std::string(arithmetic->text), "precise ");
 }
 
 REX_TEST_CASE("The scalar set predicate operations store the predicate", "[gpu][shader][hlsl]") {
   struct Case {
-    AluScalarOpcode opcode;
+    ALUScalarOpcode opcode;
     const char* expected;
   };
   const Case cases[] = {
-      {AluScalarOpcode::kSetpEq, "bool sp = rexFlush(r1.x) == 0.0;"},
-      {AluScalarOpcode::kSetpNe, "bool sp = !(rexFlush(r1.x) == 0.0);"},
-      {AluScalarOpcode::kSetpGt, "bool sp = rexFlush(r1.x) > 0.0;"},
-      {AluScalarOpcode::kSetpGe, "bool sp = rexFlush(r1.x) >= 0.0;"},
-      {AluScalarOpcode::kSetpInv, "s = sp ? 0.0 : ((rexFlush(sa) == 0.0) ? 1.0 : sa);"},
-      {AluScalarOpcode::kSetpPop, "float st = asfloat(rexAddBits(asuint(r1.x), 0xBF800000u));"},
-      {AluScalarOpcode::kSetpRstr, "bool sp = rexFlush(sa) == 0.0;"},
+      {ALUScalarOpcode::kSetpEq, "bool sp = rexFlush(r1.x) == 0.0;"},
+      {ALUScalarOpcode::kSetpNe, "bool sp = !(rexFlush(r1.x) == 0.0);"},
+      {ALUScalarOpcode::kSetpGt, "bool sp = rexFlush(r1.x) > 0.0;"},
+      {ALUScalarOpcode::kSetpGe, "bool sp = rexFlush(r1.x) >= 0.0;"},
+      {ALUScalarOpcode::kSetpInv, "s = sp ? 0.0 : ((rexFlush(sa) == 0.0) ? 1.0 : sa);"},
+      {ALUScalarOpcode::kSetpPop, "float st = asfloat(rexAddBits(asuint(r1.x), 0xBF800000u));"},
+      {ALUScalarOpcode::kSetpRstr, "bool sp = rexFlush(sa) == 0.0;"},
   };
   for (const Case& test : cases) {
     INFO(test.expected);
@@ -753,7 +726,7 @@ REX_TEST_CASE("The scalar set predicate operations store the predicate", "[gpu][
     CHECK_HAS(emitted.text, test.expected);
     CHECK_HAS(emitted.text, "p0 = sp;");
   }
-  const Emitted clear = Emit(One(ScalarOp(AluScalarOpcode::kSetpClr)));
+  const Emitted clear = Emit(One(ScalarOp(ALUScalarOpcode::kSetpClr)));
   REQUIRE(clear.ok);
   CHECK_HAS(clear.text, "s = REX_FLT_MAX;");
   CHECK_HAS(clear.text, "p0 = false;");
@@ -761,8 +734,8 @@ REX_TEST_CASE("The scalar set predicate operations store the predicate", "[gpu][
 
 REX_TEST_CASE("The predicate of the vector operation stays beside a scalar set predicate",
               "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kSetpGtPush);
-  for (const AluScalarOpcode opcode : {AluScalarOpcode::kSetpEq, AluScalarOpcode::kSetpClr}) {
+  ALU alu = VectorOp(ALUVectorOpcode::kSetpGtPush);
+  for (const ALUScalarOpcode opcode : {ALUScalarOpcode::kSetpEq, ALUScalarOpcode::kSetpClr}) {
     alu.scalar_opcode = opcode;
     const Emitted emitted = Emit(One(alu));
     REQUIRE(emitted.ok);
@@ -773,17 +746,17 @@ REX_TEST_CASE("The predicate of the vector operation stays beside a scalar set p
 }
 
 REX_TEST_CASE("The scalar maxas operations set the address register", "[gpu][shader][hlsl]") {
-  const Emitted rounded = Emit(One(ScalarOp(AluScalarOpcode::kMaxAs)), Pixel());
+  const Emitted rounded = Emit(One(ScalarOp(ALUScalarOpcode::kMaxAs)), Pixel());
   REQUIRE(rounded.ok);
   CHECK_STATEMENT(rounded.text, "a0 = rexAddress(floor(sa + 0.5));");
-  const Emitted floored = Emit(One(ScalarOp(AluScalarOpcode::kMaxAsf)), Pixel());
+  const Emitted floored = Emit(One(ScalarOp(ALUScalarOpcode::kMaxAsf)), Pixel());
   REQUIRE(floored.ok);
   CHECK_STATEMENT(floored.text, "a0 = rexAddress(floor(sa));");
-  const Emitted exact = Emit(One(ScalarOp(AluScalarOpcode::kMaxAs)));
+  const Emitted exact = Emit(One(ScalarOp(ALUScalarOpcode::kMaxAs)));
   REQUIRE(exact.ok);
   CHECK_STATEMENT(exact.text,
                   "a0 = rexAddress(floor(asfloat(rexAddBits(asuint(sa), 0x3F000000u))));");
-  const Emitted exact_floored = Emit(One(ScalarOp(AluScalarOpcode::kMaxAsf)));
+  const Emitted exact_floored = Emit(One(ScalarOp(ALUScalarOpcode::kMaxAsf)));
   REQUIRE(exact_floored.ok);
   CHECK_STATEMENT(exact_floored.text, "a0 = rexAddress(floor(rexFlush(sa)));");
 }
@@ -792,7 +765,7 @@ REX_TEST_CASE("A scalar operation with a constant takes the constant as its left
               "[gpu][shader][hlsl]") {
   Fixture fixture;
   fixture.constants = {{"g_Scale", ConstantRegisterSet::kFloat, 4, 1}};
-  Alu alu = ScalarOp(AluScalarOpcode::kMulsc0);
+  ALU alu = ScalarOp(ALUScalarOpcode::kMulsc0);
   alu.src3_register = 4;
   alu.src3_temp = false;
   // The temporary register 4 sits in bits 2 to 5 of the swizzle field, its component y in bits 0
@@ -805,7 +778,7 @@ REX_TEST_CASE("A scalar operation with a constant takes the constant as its left
   pixel_fixture.constants = fixture.constants;
   const Emitted pixel = Emit(One(alu), pixel_fixture);
   REQUIRE(pixel.ok);
-  CHECK_HAS(pixel.text, "s = rexMul(g_Scale.x, r");
+  CHECK_HAS(pixel.text, "s = g_Scale.x * r");
   const Emitted exact = EmitExact(One(alu), pixel_fixture);
   REQUIRE(exact.ok);
   CHECK_HAS(exact.text, "s = asfloat(rexMulBits(asuint(g_Scale.x), asuint(r");
@@ -815,7 +788,7 @@ REX_TEST_CASE("A constant with the name of a local takes the name of its registe
               "[gpu][shader][hlsl]") {
   Fixture fixture;
   fixture.constants = {{"s", ConstantRegisterSet::kFloat, 4, 1}};
-  Alu scalar = ScalarOp(AluScalarOpcode::kMulsc0);
+  ALU scalar = ScalarOp(ALUScalarOpcode::kMulsc0);
   scalar.src3_register = 4;
   scalar.src3_temp = false;
   scalar.src3_swizzle = 4u | kY | (((kX - 3) & 3u) << 6);
@@ -826,7 +799,7 @@ REX_TEST_CASE("A constant with the name of a local takes the name of its registe
   CHECK_LACKS(multiply.text, "float4 s :");
 
   fixture.constants = {{"v", ConstantRegisterSet::kFloat, 6, 1}};
-  Alu vector = VectorOp(AluVectorOpcode::kAdd);
+  ALU vector = VectorOp(ALUVectorOpcode::kAdd);
   vector.src1_register = 6;
   vector.src1_temp = false;
   const Emitted add = Emit(One(vector), fixture);
@@ -838,10 +811,10 @@ REX_TEST_CASE("A constant with the name of a local takes the name of its registe
 
 REX_TEST_CASE("Constant names that the emitted code or HLSL holds take the register",
               "[gpu][shader][hlsl]") {
-  Alu vector = VectorOp(AluVectorOpcode::kAdd);
+  ALU vector = VectorOp(ALUVectorOpcode::kAdd);
   vector.src1_register = 9;
   vector.src1_temp = false;
-  for (const char* name : {"c4", "r0", "float4", "register", "saturate", "oTexCoord1", "rexMul",
+  for (const char* name : {"c4", "r0", "float4", "register", "saturate", "oTexCoord1", "rexMax",
                            "element2", "g_PushConstants", "x", "xyz", "value", "textureIndex",
                            "vertexIndex3", "g_VertexElements", "row"}) {
     CAPTURE(name);
@@ -863,8 +836,8 @@ REX_TEST_CASE("Constant names that the emitted code or HLSL holds take the regis
 
 REX_TEST_CASE("A constant form with equal components reads the register for both operands",
               "[gpu][shader][hlsl]") {
-  Alu alu;
-  alu.scalar_opcode = AluScalarOpcode::kMulsc1;
+  ALU alu;
+  alu.scalar_opcode = ALUScalarOpcode::kMulsc1;
   alu.scalar_dest = 2;
   alu.scalar_mask = 0b0001;
   alu.src3_register = 5;
@@ -872,23 +845,23 @@ REX_TEST_CASE("A constant form with equal components reads the register for both
   // The constant component is the W slot and the register component the X slot. Bit 2 of the
   // swizzle field and the low bit of the opcode select register 5.
   constexpr u32 kRegisterBit2 = 1u << 2;
-  alu.src3_swizzle = AluSwizzle(kY, kY, kZ, kY) | kRegisterBit2;
+  alu.src3_swizzle = ALUSwizzle(kY, kY, kZ, kY) | kRegisterBit2;
   const Emitted equal = Emit(One(alu), Pixel());
   REQUIRE(equal.ok);
   CHECK_HAS(equal.text, "s = r5.y * r5.y;");
-  alu.src3_swizzle = AluSwizzle(kX, kY, kZ, kY) | kRegisterBit2;
+  alu.src3_swizzle = ALUSwizzle(kX, kY, kZ, kY) | kRegisterBit2;
   const Emitted other = Emit(One(alu), Pixel());
   REQUIRE(other.ok);
-  CHECK_HAS(other.text, "rexMul(c5.y, ");
+  CHECK_HAS(other.text, "s = c5.y * r");
 }
 
 REX_TEST_CASE("A two operand scalar operation beside mad takes b from the third swizzle slot",
               "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kMad);
-  alu.scalar_opcode = AluScalarOpcode::kMaxs;
+  ALU alu = VectorOp(ALUVectorOpcode::kMad);
+  alu.scalar_opcode = ALUScalarOpcode::kMaxs;
   alu.scalar_dest = 3;
   alu.scalar_mask = 0b0001;
-  alu.src3_swizzle = AluSwizzle(kX, kY, kZ, kW);
+  alu.src3_swizzle = ALUSwizzle(kX, kY, kZ, kW);
   const Emitted vertex = Emit(One(alu));
   REQUIRE(vertex.ok);
   CHECK_STATEMENT(vertex.text, "float sa = r2.w;");
@@ -896,7 +869,7 @@ REX_TEST_CASE("A two operand scalar operation beside mad takes b from the third 
   const Emitted pixel = Emit(One(alu), Pixel());
   REQUIRE(pixel.ok);
   CHECK_LACKS(pixel.text, "r2.z");
-  alu.vector_opcode = AluVectorOpcode::kAdd;
+  alu.vector_opcode = ALUVectorOpcode::kAdd;
   const Emitted add = Emit(One(alu));
   REQUIRE(add.ok);
   CHECK_STATEMENT(add.text, "float sb = r2.x;");
@@ -904,8 +877,8 @@ REX_TEST_CASE("A two operand scalar operation beside mad takes b from the third 
 
 REX_TEST_CASE("Both halves of a paired instruction compute before either is stored",
               "[gpu][shader][hlsl]") {
-  Alu alu = VectorOp(AluVectorOpcode::kMul, 1, 0b1111);
-  alu.scalar_opcode = AluScalarOpcode::kAdds;
+  ALU alu = VectorOp(ALUVectorOpcode::kMul, 1, 0b1111);
+  alu.scalar_opcode = ALUScalarOpcode::kAdds;
   alu.scalar_dest = 3;
   alu.scalar_mask = 0b0001;
   alu.src3_register = 1;
@@ -924,8 +897,8 @@ REX_TEST_CASE("Both halves of a paired instruction compute before either is stor
 REX_TEST_CASE("A half that writes nothing is skipped, so register 0 filler reads nothing",
               "[gpu][shader][hlsl]") {
   // The compiler pairs a real scalar operation with a vector max on r0 with an empty mask.
-  Alu alu = ScalarOp(AluScalarOpcode::kMuls);
-  alu.vector_opcode = AluVectorOpcode::kMax;
+  ALU alu = ScalarOp(ALUScalarOpcode::kMuls);
+  alu.vector_opcode = ALUVectorOpcode::kMax;
   alu.vector_mask = 0;
   const Emitted emitted = Emit(One(alu));
   REQUIRE(emitted.ok);
@@ -947,7 +920,7 @@ REX_TEST_CASE("A scalar result stores the one value in every component it writes
   };
   for (const Case& test : cases) {
     INFO(test.expected);
-    const Emitted emitted = Emit(One(ScalarOp(AluScalarOpcode::kAdds, 2, test.mask)));
+    const Emitted emitted = Emit(One(ScalarOp(ALUScalarOpcode::kAdds, 2, test.mask)));
     REQUIRE(emitted.ok);
     CHECK_STATEMENT(emitted.text, test.expected);
     CHECK_STATEMENT(emitted.text, "ps = s;");
@@ -956,7 +929,7 @@ REX_TEST_CASE("A scalar result stores the one value in every component it writes
 }
 
 REX_TEST_CASE("A clamped scalar result saturates the value once", "[gpu][shader][hlsl]") {
-  Alu alu = ScalarOp(AluScalarOpcode::kAdds, 2, 0b0110);
+  ALU alu = ScalarOp(ALUScalarOpcode::kAdds, 2, 0b0110);
   alu.scalar_clamp = true;
   const Emitted emitted = Emit(One(alu));
   REQUIRE(emitted.ok);
@@ -968,13 +941,13 @@ REX_TEST_CASE("A clamped scalar result saturates the value once", "[gpu][shader]
   alu.export_data = true;
   const Emitted trimmed = EmitTrimmed(One(alu), Pixel());
   REQUIRE(trimmed.ok);
-  CHECK_STATEMENT(trimmed.text, "oC0.yz = saturate(s);");
+  CHECK_STATEMENT(trimmed.text, "oC0.yz = saturate(r1.x + r1.y);");
 }
 
 REX_TEST_CASE("A predicated scalar operation writes the previous scalar outside its predicate",
               "[gpu][shader][hlsl]") {
-  Alu alu = ScalarOp(AluScalarOpcode::kSetpGt);
-  alu.vector_opcode = AluVectorOpcode::kMul;
+  ALU alu = ScalarOp(ALUScalarOpcode::kSetpGt);
+  alu.vector_opcode = ALUVectorOpcode::kMul;
   alu.vector_dest = 3;
   alu.src2_register = 1;
   alu.vector_mask = 0b1111;
@@ -988,8 +961,8 @@ REX_TEST_CASE("A predicated scalar operation writes the previous scalar outside 
 }
 
 REX_TEST_CASE("A saturated retain_prev saturates the previous scalar", "[gpu][shader][hlsl]") {
-  Alu alu;
-  alu.scalar_opcode = AluScalarOpcode::kRetainPrev;
+  ALU alu;
+  alu.scalar_opcode = ALUScalarOpcode::kRetainPrev;
   alu.scalar_clamp = true;
   const Emitted emitted = Emit(One(alu));
   REQUIRE(emitted.ok);
@@ -1009,8 +982,8 @@ REX_TEST_CASE("The retained previous scalar stores in any component", "[gpu][sha
   };
   for (const Case& test : cases) {
     INFO(test.expected);
-    Alu alu;
-    alu.scalar_opcode = AluScalarOpcode::kRetainPrev;
+    ALU alu;
+    alu.scalar_opcode = ALUScalarOpcode::kRetainPrev;
     alu.scalar_dest = 2;
     alu.scalar_mask = test.mask;
     const Emitted emitted = Emit(One(alu));
@@ -1021,7 +994,7 @@ REX_TEST_CASE("The retained previous scalar stores in any component", "[gpu][sha
 }
 
 REX_TEST_CASE("A scalar result into a pixel color output stores one value", "[gpu][shader][hlsl]") {
-  Alu alu = ScalarOp(AluScalarOpcode::kAdds, 0, 0b1100);
+  ALU alu = ScalarOp(ALUScalarOpcode::kAdds, 0, 0b1100);
   alu.export_data = true;
   const Emitted emitted = Emit(One(alu), Pixel());
   REQUIRE(emitted.ok);
@@ -1029,7 +1002,7 @@ REX_TEST_CASE("A scalar result into a pixel color output stores one value", "[gp
 }
 
 REX_TEST_CASE("A vector result selects its components by swizzle", "[gpu][shader][hlsl]") {
-  const Emitted emitted = Emit(One(VectorOp(AluVectorOpcode::kAdd, 2, 0b0110)));
+  const Emitted emitted = Emit(One(VectorOp(ALUVectorOpcode::kAdd, 2, 0b0110)));
   REQUIRE(emitted.ok);
   CHECK_STATEMENT(emitted.text, "r2.yz = v.yz;");
 }
@@ -1055,7 +1028,7 @@ REX_TEST_CASE("A single entry inside an array reads the array", "[gpu][shader][h
     const FixtureConstant alias{"edgeColor", ConstantRegisterSet::kFloat, 21, 1};
     fixture.constants = alias_first ? std::vector<FixtureConstant>{alias, matrix}
                                     : std::vector<FixtureConstant>{matrix, alias};
-    Alu alu = VectorOp(AluVectorOpcode::kMul);
+    ALU alu = VectorOp(ALUVectorOpcode::kMul);
     alu.src1_register = 21;
     alu.src1_temp = false;
     alu.src2_register = 20;
@@ -1076,7 +1049,7 @@ REX_TEST_CASE("A relative read of a table constant names no constant", "[gpu][sh
   Fixture fixture;
   fixture.constants = {{"edgeColor", ConstantRegisterSet::kFloat, 21, 1},
                        {"g_mWorld", ConstantRegisterSet::kFloat, 20, 4}};
-  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd);
   alu.src1_register = 21;
   alu.src1_temp = false;
   alu.const_0_relative = true;
@@ -1094,7 +1067,7 @@ REX_TEST_CASE("Two arrays that overlap in part are refused with both names",
   Fixture fixture;
   fixture.constants = {{"g_First", ConstantRegisterSet::kFloat, 10, 4},
                        {"g_Second", ConstantRegisterSet::kFloat, 12, 4}};
-  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd);
   alu.src1_register = 11;
   alu.src1_temp = false;
   alu.src2_register = 14;
@@ -1111,7 +1084,7 @@ REX_TEST_CASE("Two arrays that overlap in part are fine while only one is read",
   Fixture fixture;
   fixture.constants = {{"g_First", ConstantRegisterSet::kFloat, 10, 4},
                        {"g_Second", ConstantRegisterSet::kFloat, 12, 4}};
-  Alu alu = VectorOp(AluVectorOpcode::kAdd);
+  ALU alu = VectorOp(ALUVectorOpcode::kAdd);
   alu.src1_register = 11;
   alu.src1_temp = false;
   const Emitted emitted = Emit(One(alu), fixture);
@@ -1149,26 +1122,26 @@ REX_TEST_CASE(
     "The vector compares, moves and rounding read flushed operands where the shader flushes",
     "[gpu][shader][hlsl]") {
   struct Case {
-    AluVectorOpcode opcode;
+    ALUVectorOpcode opcode;
     const char* flushed;
     const char* host;
   };
   const Case cases[] = {
-      {AluVectorOpcode::kSeq, "v = float4(rexFlush(r0) == rexFlush(r1));", "v = float4(r0 == r1);"},
-      {AluVectorOpcode::kSgt, "v = float4(rexFlush(r0) > rexFlush(r1));", "v = float4(r0 > r1);"},
-      {AluVectorOpcode::kSge, "v = float4(rexFlush(r0) >= rexFlush(r1));", "v = float4(r0 >= r1);"},
-      {AluVectorOpcode::kSne, "v = float4(!(rexFlush(r0) == rexFlush(r1)));",
+      {ALUVectorOpcode::kSeq, "v = float4(rexFlush(r0) == rexFlush(r1));", "v = float4(r0 == r1);"},
+      {ALUVectorOpcode::kSgt, "v = float4(rexFlush(r0) > rexFlush(r1));", "v = float4(r0 > r1);"},
+      {ALUVectorOpcode::kSge, "v = float4(rexFlush(r0) >= rexFlush(r1));", "v = float4(r0 >= r1);"},
+      {ALUVectorOpcode::kSne, "v = float4(!(rexFlush(r0) == rexFlush(r1)));",
        "v = float4(!(r0 == r1));"},
-      {AluVectorOpcode::kFrc, "v = asfloat(rexFrcBits(asuint(r0)));", "v = frac(r0);"},
-      {AluVectorOpcode::kFloor, "v = floor(rexFlush(r0));", "v = floor(r0);"},
-      {AluVectorOpcode::kTrunc, "v = trunc(r0);", "v = trunc(r0);"},
-      {AluVectorOpcode::kCndEq, "v = select(rexFlush(r0) == 0.0, r1, r2);",
+      {ALUVectorOpcode::kFrc, "v = asfloat(rexFrcBits(asuint(r0)));", "v = frac(r0);"},
+      {ALUVectorOpcode::kFloor, "v = floor(rexFlush(r0));", "v = floor(r0);"},
+      {ALUVectorOpcode::kTrunc, "v = trunc(r0);", "v = trunc(r0);"},
+      {ALUVectorOpcode::kCndEq, "v = select(rexFlush(r0) == 0.0, r1, r2);",
        "v = select(r0 == 0.0, r1, r2);"},
-      {AluVectorOpcode::kCndGe, "v = select(rexFlush(r0) >= 0.0, r1, r2);",
+      {ALUVectorOpcode::kCndGe, "v = select(rexFlush(r0) >= 0.0, r1, r2);",
        "v = select(r0 >= 0.0, r1, r2);"},
-      {AluVectorOpcode::kCndGt, "v = select(rexFlush(r0) > 0.0, r1, r2);",
+      {ALUVectorOpcode::kCndGt, "v = select(rexFlush(r0) > 0.0, r1, r2);",
        "v = select(r0 > 0.0, r1, r2);"},
-      {AluVectorOpcode::kKillGt, "bool vk = any(rexFlush(r0) > rexFlush(r1));",
+      {ALUVectorOpcode::kKillGt, "bool vk = any(rexFlush(r0) > rexFlush(r1));",
        "bool vk = any(r0 > r1);"},
   };
   for (const Case& test : cases) {
@@ -1187,7 +1160,7 @@ REX_TEST_CASE("The vector max and min select the unflushed operand by the flushe
   for (const FlushMode& mode : kFlushModes) {
     for (const bool is_max : {true, false}) {
       const Emitted emitted =
-          EmitInMode(One(VectorOp(is_max ? AluVectorOpcode::kMax : AluVectorOpcode::kMin)), mode);
+          EmitInMode(One(VectorOp(is_max ? ALUVectorOpcode::kMax : ALUVectorOpcode::kMin)), mode);
       REQUIRE(emitted.ok);
       if (mode.flushes) {
         CHECK_STATEMENT(emitted.text, "float4 va = r0;");
@@ -1204,25 +1177,25 @@ REX_TEST_CASE("The vector max and min select the unflushed operand by the flushe
 REX_TEST_CASE("The scalar compares, rounding and set predicates read flushed operands",
               "[gpu][shader][hlsl]") {
   struct Case {
-    AluScalarOpcode opcode;
+    ALUScalarOpcode opcode;
     const char* flushed;
     const char* host;
   };
   const Case cases[] = {
-      {AluScalarOpcode::kSeqs, "s = (rexFlush(r1.x) == 0.0) ? 1.0 : 0.0;",
+      {ALUScalarOpcode::kSeqs, "s = (rexFlush(r1.x) == 0.0) ? 1.0 : 0.0;",
        "s = (r1.x == 0.0) ? 1.0 : 0.0;"},
-      {AluScalarOpcode::kSnes, "s = (!(rexFlush(r1.x) == 0.0)) ? 1.0 : 0.0;",
+      {ALUScalarOpcode::kSnes, "s = (!(rexFlush(r1.x) == 0.0)) ? 1.0 : 0.0;",
        "s = (!(r1.x == 0.0)) ? 1.0 : 0.0;"},
-      {AluScalarOpcode::kFrcs, "s = asfloat(rexFrcBits(asuint(r1.x)));", "s = frac(r1.x);"},
-      {AluScalarOpcode::kFloors, "s = floor(rexFlush(r1.x));", "s = floor(r1.x);"},
-      {AluScalarOpcode::kTruncs, "s = trunc(r1.x);", "s = trunc(r1.x);"},
-      {AluScalarOpcode::kSetpGe, "bool sp = rexFlush(r1.x) >= 0.0;", "bool sp = r1.x >= 0.0;"},
-      {AluScalarOpcode::kSetpInv, "bool sp = rexFlush(sa) == 1.0;", "bool sp = sa == 1.0;"},
-      {AluScalarOpcode::kSetpRstr, "bool sp = rexFlush(sa) == 0.0;", "bool sp = sa == 0.0;"},
-      {AluScalarOpcode::kSetpPop, "float st = asfloat(rexAddBits(asuint(r1.x), 0xBF800000u));",
+      {ALUScalarOpcode::kFrcs, "s = asfloat(rexFrcBits(asuint(r1.x)));", "s = frac(r1.x);"},
+      {ALUScalarOpcode::kFloors, "s = floor(rexFlush(r1.x));", "s = floor(r1.x);"},
+      {ALUScalarOpcode::kTruncs, "s = trunc(r1.x);", "s = trunc(r1.x);"},
+      {ALUScalarOpcode::kSetpGe, "bool sp = rexFlush(r1.x) >= 0.0;", "bool sp = r1.x >= 0.0;"},
+      {ALUScalarOpcode::kSetpInv, "bool sp = rexFlush(sa) == 1.0;", "bool sp = sa == 1.0;"},
+      {ALUScalarOpcode::kSetpRstr, "bool sp = rexFlush(sa) == 0.0;", "bool sp = sa == 0.0;"},
+      {ALUScalarOpcode::kSetpPop, "float st = asfloat(rexAddBits(asuint(r1.x), 0xBF800000u));",
        "float st = r1.x - 1.0;"},
-      {AluScalarOpcode::kKillsGe, "bool sk = rexFlush(r1.x) >= 0.0;", "bool sk = r1.x >= 0.0;"},
-      {AluScalarOpcode::kMulsPrev2, "(ps > -REX_FLT_MAX && rexFlush(r1.y) > 0.0) ? ",
+      {ALUScalarOpcode::kKillsGe, "bool sk = rexFlush(r1.x) >= 0.0;", "bool sk = r1.x >= 0.0;"},
+      {ALUScalarOpcode::kMulsPrev2, "(ps > -REX_FLT_MAX && rexFlush(r1.y) > 0.0) ? ",
        "(ps > -REX_FLT_MAX && r1.y > 0.0) ? "},
   };
   for (const Case& test : cases) {
@@ -1241,7 +1214,7 @@ REX_TEST_CASE("The scalar max and min select the unflushed operand by the flushe
   for (const FlushMode& mode : kFlushModes) {
     for (const bool is_max : {true, false}) {
       const Emitted emitted =
-          EmitInMode(One(ScalarOp(is_max ? AluScalarOpcode::kMaxs : AluScalarOpcode::kMins)), mode);
+          EmitInMode(One(ScalarOp(is_max ? ALUScalarOpcode::kMaxs : ALUScalarOpcode::kMins)), mode);
       REQUIRE(emitted.ok);
       if (mode.flushes) {
         CHECK_STATEMENT(emitted.text, "float sa = r1.x;");
@@ -1258,10 +1231,10 @@ REX_TEST_CASE("The scalar max and min select the unflushed operand by the flushe
 
 REX_TEST_CASE("The address floors flush only the maxasf operand", "[gpu][shader][hlsl]") {
   for (const FlushMode& mode : kFlushModes) {
-    const Emitted maxa = EmitInMode(One(VectorOp(AluVectorOpcode::kMaxA)), mode);
+    const Emitted maxa = EmitInMode(One(VectorOp(ALUVectorOpcode::kMaxA)), mode);
     REQUIRE(maxa.ok);
     CHECK_LACKS(maxa.text, "floor(rexFlush(");
-    const Emitted maxas = EmitInMode(One(ScalarOp(AluScalarOpcode::kMaxAs)), mode);
+    const Emitted maxas = EmitInMode(One(ScalarOp(ALUScalarOpcode::kMaxAs)), mode);
     REQUIRE(maxas.ok);
     CHECK_LACKS(maxas.text, "floor(rexFlush(");
     if (mode.flushes) {
@@ -1269,7 +1242,7 @@ REX_TEST_CASE("The address floors flush only the maxasf operand", "[gpu][shader]
     } else {
       CHECK_STATEMENT(maxas.text, "s = rexMax(sa, r1.y);");
     }
-    const Emitted maxasf = EmitInMode(One(ScalarOp(AluScalarOpcode::kMaxAsf)), mode);
+    const Emitted maxasf = EmitInMode(One(ScalarOp(ALUScalarOpcode::kMaxAsf)), mode);
     REQUIRE(maxasf.ok);
     CHECK_STATEMENT(maxasf.text, mode.flushes ? "a0 = rexAddress(floor(rexFlush(sa)));"
                                               : "a0 = rexAddress(floor(sa));");
@@ -1279,14 +1252,14 @@ REX_TEST_CASE("The address floors flush only the maxasf operand", "[gpu][shader]
 REX_TEST_CASE("The cube operation flushes the compare components and not the results",
               "[gpu][shader][hlsl]") {
   for (const FlushMode& mode : kFlushModes) {
-    const Emitted emitted = EmitInMode(One(VectorOp(AluVectorOpcode::kCube)), mode);
+    const Emitted emitted = EmitInMode(One(VectorOp(ALUVectorOpcode::kCube)), mode);
     REQUIRE(emitted.ok);
     if (!mode.flushes) {
       CHECK_STATEMENT(emitted.text, "v = cube(float4((r0).zwx, 0.0));");
     } else {
       CHECK_STATEMENT(emitted.text,
                       "v = cube(va, asfloat(asuint(va) ^ 0x80000000u), rexFlush(va), "
-                      "asfloat(rexMulBits(asuint(va), asuint((2.0).xxxx))).xyz);");
+                      "asfloat(rexMulBits(asuint(va), asuint((float4)2.0))).xyz);");
     }
   }
 }
@@ -1294,13 +1267,13 @@ REX_TEST_CASE("The cube operation flushes the compare components and not the res
 REX_TEST_CASE("An ALU operation with no known opcode is refused", "[gpu][shader][hlsl]") {
   for (const u32 opcode : {30u, 31u}) {
     INFO(opcode);
-    const Emitted vector = Emit(One(VectorOp(static_cast<AluVectorOpcode>(opcode))));
+    const Emitted vector = Emit(One(VectorOp(static_cast<ALUVectorOpcode>(opcode))));
     CHECK_FALSE(vector.ok);
     CHECK(vector.error == "an unknown ALU vector operation");
   }
   for (const u32 opcode : {41u, 51u, 63u}) {
     INFO(opcode);
-    const Emitted scalar = Emit(One(ScalarOp(static_cast<AluScalarOpcode>(opcode))));
+    const Emitted scalar = Emit(One(ScalarOp(static_cast<ALUScalarOpcode>(opcode))));
     CHECK_FALSE(scalar.ok);
     CHECK(scalar.error == "an unknown ALU scalar operation");
   }

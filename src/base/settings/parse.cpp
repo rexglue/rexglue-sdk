@@ -50,11 +50,11 @@ bool ParseNumber(std::string_view text, T& out) {
 namespace detail {
 
 bool ParseSetting(std::string_view text, bool& out) {
-  if (text == "1" || string::utf8_equal_case(text, "true")) {
+  if (text == "1" || string::utf8_equal_ignore_case(text, "true")) {
     out = true;
     return true;
   }
-  if (text == "0" || string::utf8_equal_case(text, "false")) {
+  if (text == "0" || string::utf8_equal_ignore_case(text, "false")) {
     out = false;
     return true;
   }

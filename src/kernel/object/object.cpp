@@ -51,14 +51,12 @@ rex::platform::WaitHandle* HandleOf(ObjectData& data) {
   return std::visit(
       [](auto& object) -> rex::platform::WaitHandle* {
         using T = std::decay_t<decltype(object)>;
-        if constexpr (std::is_same_v<T, EventObject>) {
+        if constexpr (std::is_same_v<T, EventObject> || std::is_same_v<T, TimerObject>) {
           return object.event.get();
         } else if constexpr (std::is_same_v<T, SemaphoreObject>) {
           return object.semaphore.get();
         } else if constexpr (std::is_same_v<T, MutantObject>) {
           return object.mutant.get();
-        } else if constexpr (std::is_same_v<T, TimerObject>) {
-          return object.timer.get();
         } else if constexpr (std::is_same_v<T, NotifyListenerObject>) {
           return object.wait_handle.get();
         } else if constexpr (std::is_same_v<T, FileObject>) {
@@ -83,6 +81,29 @@ WaitTarget TargetOf(TitleRuntime& runtime, const ObjectPin& object) {
   return target;
 }
 
+/** Waits again after each user callback until a stop request or, if alertable, a user APC. */
+template <typename Wait, typename IsCallback>
+auto WaitAcrossWakes(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
+                     IsCallback is_callback) {
+  using clock = std::chrono::steady_clock;
+  const bool infinite = timeout == std::chrono::milliseconds::max();
+  const auto deadline = infinite ? clock::time_point::max() : clock::now() + timeout;
+  while (true) {
+    auto result = wait(timeout);
+    if (!is_callback(result)) {
+      return result;
+    }
+    KernelThread::ThrowIfStopRequested();
+    if (alertable && KernelThread::GetCallingThread()->HasPendingAPCs()) {
+      return result;
+    }
+    if (!infinite) {
+      timeout = std::max(std::chrono::ceil<std::chrono::milliseconds>(deadline - clock::now()),
+                         std::chrono::milliseconds(0));
+    }
+  }
+}
+
 template <typename Wait, typename IsCallback>
 auto WaitGuest(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
                IsCallback is_callback) {
@@ -94,23 +115,22 @@ auto WaitGuest(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
       return Result{rex::platform::WaitResult::kUserCallback, 0};
     }
   }
-  using clock = std::chrono::steady_clock;
-  const bool infinite = timeout == std::chrono::milliseconds::max();
-  const auto deadline = infinite ? clock::time_point::max() : clock::now() + timeout;
-  while (true) {
-    auto result = wait(timeout);
-    if (!is_callback(result)) {
-      return result;
-    }
-    KernelThread::CheckStop();
-    if (alertable) {
-      return result;
-    }
-    if (!infinite) {
-      timeout = std::max(std::chrono::ceil<std::chrono::milliseconds>(deadline - clock::now()),
-                         std::chrono::milliseconds(0));
-    }
+  return WaitAcrossWakes(alertable, timeout, wait, is_callback);
+}
+
+/**
+ * Removes one hold of the calling thread, before the caller releases the host mutant. False when
+ * the calling thread is not the owner.
+ */
+bool ReleaseHold(MutantObject& mutant) {
+  std::lock_guard lock(mutant.state_mutex);
+  if (mutant.owner_thread_id.load() != KernelThread::GetCallingThread()->GetThreadID()) {
+    return false;
   }
+  if (mutant.hold_count.fetch_sub(1) == 1) {
+    mutant.owner_thread_id = 0;
+  }
+  return true;
 }
 
 bool IsCallback(rex::platform::WaitResult result) {
@@ -130,7 +150,7 @@ X_STATUS MapResult(rex::platform::WaitResult result) {
     case rex::platform::WaitResult::kUserCallback:
       return X_STATUS_USER_APC;
     case rex::platform::WaitResult::kTimeout:
-      rex::platform::MaybeYield();
+      rex::platform::YieldWithBarrier();
       return X_STATUS_TIMEOUT;
     default:
       return X_STATUS_ABANDONED_WAIT_0;
@@ -163,7 +183,7 @@ u64 RemainingTicks(i64 timeout_ticks) {
     return 0 - static_cast<u64>(timeout_ticks);
   }
   if (timeout_ticks > 0) {
-    const u64 now = Clock::QueryGuestSystemTime();
+    const u64 now = Clock::GetGuestSystemTime();
     const u64 deadline = static_cast<u64>(timeout_ticks);
     return deadline > now ? deadline - now : 0;
   }
@@ -205,7 +225,7 @@ ObjectBlock AllocObjectBlock(kernel::GuestAddressSpace* memory, u32 size, u32 ty
   const u32 total_size = options.name_length
                              ? ((size + 3) & ~3u) + options.name_length + 2 * header_size
                              : size + header_size;
-  const u32 thread_shift = options.thread ? 8 : 0;
+  const u32 thread_shift = options.is_thread_object ? 8 : 0;
   u32 mem = 0;
   if (workspace) {
     mem = workspace->Allocate(total_size, false).value_or(0);
@@ -218,7 +238,7 @@ ObjectBlock AllocObjectBlock(kernel::GuestAddressSpace* memory, u32 size, u32 ty
       mem += thread_shift;
     }
   } else {
-    mem = memory->SystemHeapAlloc(total_size);
+    mem = memory->Alloc(total_size);
   }
   if (!mem) {
     return {};
@@ -237,18 +257,20 @@ void FreeObjectBlock(kernel::GuestAddressSpace* memory, u32 address, WorkspaceHe
   if (workspace) {
     workspace->Free(block);
   } else if (!memory->GetPool().Free(block % 32 == 16 ? block - 8 : block)) {
-    memory->SystemHeapFree(block);
+    memory->Free(block);
   }
 }
 
-X_STATUS Wait(TitleRuntime& runtime, const ObjectPin& object, [[maybe_unused]] u32 wait_reason,
-              [[maybe_unused]] u32 processor_mode, u32 alertable, u64* opt_timeout) {
+X_STATUS WaitPinnedObject(TitleRuntime& runtime, const ObjectPin& object,
+                          [[maybe_unused]] u32 wait_reason, u32 processor_mode, u32 alertable,
+                          u64* opt_timeout) {
+  alertable = alertable && processor_mode;
   WaitTarget target = TargetOf(runtime, object);
   if (!target.handle) {
     return X_STATUS_SUCCESS;
   }
   const auto timeout = TimeoutOf(opt_timeout);
-  KernelThread::CheckStop();
+  KernelThread::ThrowIfStopRequested();
   KernelThread::WriteKernelTime();
   auto result = WaitGuest(
       alertable, timeout,
@@ -256,7 +278,7 @@ X_STATUS Wait(TitleRuntime& runtime, const ObjectPin& object, [[maybe_unused]] u
         return rex::platform::Wait(target.handle, true, left);
       },
       IsCallback);
-  KernelThread::CheckStop();
+  KernelThread::ThrowIfStopRequested();
   const X_STATUS status = MapResult(result);
   if ((status == X_STATUS_SUCCESS || status == X_STATUS_ABANDONED_WAIT_0) && target.mutant &&
       target.mutant->OnAcquired(target.handle)) {
@@ -267,26 +289,46 @@ X_STATUS Wait(TitleRuntime& runtime, const ObjectPin& object, [[maybe_unused]] u
 
 X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
                        const ObjectPin& wait_object, [[maybe_unused]] u32 wait_reason,
-                       [[maybe_unused]] u32 processor_mode, u32 alertable, u64* opt_timeout) {
+                       u32 processor_mode, u32 alertable, u64* opt_timeout) {
+  if (std::holds_alternative<TimerObject>(signal_object.GetData())) {
+    return X_STATUS_OBJECT_TYPE_MISMATCH;
+  }
+  alertable = alertable && processor_mode;
   WaitTarget signal = TargetOf(runtime, signal_object);
   WaitTarget wait = TargetOf(runtime, wait_object);
   if (!wait.handle) {
     return X_STATUS_SUCCESS;
   }
-  KernelThread::CheckStop();
+  KernelThread::ThrowIfStopRequested();
   KernelThread::WriteKernelTime();
+  if (signal.mutant && !ReleaseHold(*signal.mutant)) {
+    return X_STATUS_MUTANT_NOT_OWNED;
+  }
+  // A pending user APC ends the wait part only, after the signal.
+  KernelThread* thread = KernelThread::GetCallingThread();
+  if (alertable && thread->HasPendingAPCs()) {
+    thread->GetThread()->QueueUserCallback([] {});
+  }
   bool signaled = !signal.handle;
-  auto result = WaitGuest(
+  bool signal_failed = false;
+  auto result = WaitAcrossWakes(
       alertable, TimeoutOf(opt_timeout),
       [&](std::chrono::milliseconds left) {
         if (signaled) {
           return rex::platform::Wait(wait.handle, true, left);
         }
         signaled = true;
-        return rex::platform::SignalAndWait(signal.handle, wait.handle, true, left);
+        const auto first = rex::platform::SignalAndWait(signal.handle, wait.handle, true, left);
+        signal_failed = first == rex::platform::WaitResult::kFailed;
+        return first;
       },
       IsCallback);
-  KernelThread::CheckStop();
+  KernelThread::ThrowIfStopRequested();
+  if (signal_failed) {
+    return std::holds_alternative<SemaphoreObject>(signal_object.GetData())
+               ? X_STATUS_SEMAPHORE_LIMIT_EXCEEDED
+               : X_STATUS_UNSUCCESSFUL;
+  }
   const X_STATUS status = MapResult(result);
   if ((status == X_STATUS_SUCCESS || status == X_STATUS_ABANDONED_WAIT_0) && wait.mutant &&
       wait.mutant->OnAcquired(wait.handle)) {
@@ -295,9 +337,10 @@ X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
   return status;
 }
 
-X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects, u32 wait_type,
-                      [[maybe_unused]] u32 wait_reason, [[maybe_unused]] u32 processor_mode,
-                      u32 alertable, u64* opt_timeout) {
+X_STATUS WaitPinnedObjects(TitleRuntime& runtime, std::span<const ObjectPin> objects, u32 wait_type,
+                           [[maybe_unused]] u32 wait_reason, u32 processor_mode, u32 alertable,
+                           u64* opt_timeout) {
+  alertable = alertable && processor_mode;
   std::vector<WaitTarget> targets;
   targets.reserve(objects.size());
   std::vector<rex::platform::WaitHandle*> wait_handles;
@@ -316,7 +359,7 @@ X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects,
     return X_STATUS_SUCCESS;
   }
   const auto timeout = TimeoutOf(opt_timeout);
-  KernelThread::CheckStop();
+  KernelThread::ThrowIfStopRequested();
   KernelThread::WriteKernelTime();
   if (wait_type) {
     std::pair<rex::platform::WaitResult, size_t> result{rex::platform::WaitResult::kSuccess,
@@ -335,7 +378,7 @@ X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects,
         result = polled;
       }
     }
-    KernelThread::CheckStop();
+    KernelThread::ThrowIfStopRequested();
     switch (result.first) {
       case rex::platform::WaitResult::kSuccess:
         if (targets[result.second].mutant &&
@@ -346,7 +389,7 @@ X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects,
       case rex::platform::WaitResult::kUserCallback:
         return X_STATUS_USER_APC;
       case rex::platform::WaitResult::kTimeout:
-        rex::platform::MaybeYield();
+        rex::platform::YieldWithBarrier();
         return X_STATUS_TIMEOUT;
       case rex::platform::WaitResult::kFailed:
         return X_STATUS_UNSUCCESSFUL;
@@ -363,7 +406,7 @@ X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects,
         return rex::platform::WaitAll(wait_handles.data(), wait_handles.size(), true, left);
       },
       IsCallback);
-  KernelThread::CheckStop();
+  KernelThread::ThrowIfStopRequested();
   switch (result) {
     case rex::platform::WaitResult::kSuccess: {
       bool abandoned = false;
@@ -377,7 +420,7 @@ X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects,
     case rex::platform::WaitResult::kUserCallback:
       return X_STATUS_USER_APC;
     case rex::platform::WaitResult::kTimeout:
-      rex::platform::MaybeYield();
+      rex::platform::YieldWithBarrier();
       return X_STATUS_TIMEOUT;
     default:
       for (WaitTarget& target : targets) {

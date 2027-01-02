@@ -1,137 +1,89 @@
 # UI
 
-The UI system holds the window of the program. It opens the window, receives its keyboard, mouse and window events, draws the SDK overlays on top of each frame, and shows message boxes and prompts. The Xbox 360 had no window, so nothing in the game calls the UI system. It serves the program, the overlays and the XAM dialogs. A dialog is an ImGui window drawn in the program window, and a prompt is a dialog that puts a question to the user.
+The UI system provides the window of your program and everything that the SDK draws on top of the game. This includes the settings and console overlays, prompts, and the dialogs that a game opens, such as the on-screen keyboard. The UI system can show the message boxes and file dialogs of the operating system.
 
-`App::GetUI()` returns the UI system as `IUISystem`, and the `rexui` system library provides it. The UI system runs on the UI thread, the thread that called `App::Init`.
+You can use the UI system to add overlays and dialogs of your own, ask the user a question, and receive window events. The user interface inside the window is drawn with [Dear ImGui](https://github.com/ocornut/imgui).
 
-## Drivers
-
-The UI system reaches the host through a UI driver, an `IUIDriver` in a driver module named after the driver, such as `rexui-sdl3`. A UI driver provides the native window and its events, the native message boxes and file dialogs, the list of displays, the host locales and the clipboard. It never draws. The graphics driver draws the frame into the window, and the UI system draws the overlays on top with ImGui.
-
-`ui.driver` selects the UI driver. The SDK includes the SDL3 driver, `sdl3`, which adds the `ui.sdl.video_driver` setting. The value `none` starts no UI driver. A driver loads only for a program that requires a UI. A program that does not require one runs headless and opens no window, whatever `ui.driver` names.
-
-A program states whether it needs a window in `AppSysRequirements::ui`. `TitleApp` needs one, because the game draws into it. When a program needs a window and none opens, startup fails with a `kConfig` error. So `ui.driver = none` works only in a program that needs no window.
-
-## Host Locales
-
-`IUISystem::GetPreferredLocales` lists the host locales, most preferred first, as `rex::platform::HostLocale` values with a lowercase language and an uppercase country. It is empty when the program runs headless. `rex::platform::GetPreferredLocales` reads the same list from the operating system and needs no UI driver. It uses the preferred UI languages on Windows, `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG` on Linux, and the preferred languages of the system on macOS.
-
-The game language is `kernel.user_language`, an XLanguage ID, such as 1 for English. At 0, XAM picks the language from the host locales. It takes the first locale that maps to a game language, and English when none maps. The locales come from the UI driver, and from the operating system when the driver gives none. To follow the language of the user's system, set `kernel.user_language` to 0 at the [title layer](../app/settings.md#layers) in `OnConfigure`.
-
-`rex::xam::GetLanguageForLocales` makes the same choice for a set of languages that a game accepts. It returns the first of these that applies:
-
-1. the language of the first locale that maps into the set
-2. the first language of the set
-3. English, when the set is empty
+In your app class, `GetUI()` returns the UI system as `rex::ui::IUISystem` from `rex/ui/ui_system.h`. In other code, call `REX_UI()`, which returns null when no UI system is running. Call the functions on the UI thread unless the API reference allows any thread. See [UI Thread](../app/app-lifecycle.md#ui-thread) for how to run code there.
 
 ## Window
 
-The `ui.*` settings set the window size, the fullscreen mode, the display and the aspect ratio. See [ui](../reference/cvars.md#ui) in the settings reference for the list.
+The window opens when the program starts. You can change it with settings:
 
-The video mode is the display mode that the game reads, which is the resolution and refresh rate it renders for. The game reads it once at launch, and a change to a `ui.video_mode_*` setting applies at the next start.
-
-The video mode size comes from the first of these that is set:
-
-1. `ui.video_mode_width` and `ui.video_mode_height`, when either is set
-2. `ui.resolution`
-3. `ui.window_width` and `ui.window_height`, when both are above 0
-4. The defaults of the two video mode size settings
-
-The window takes its size from the first of these that is set:
-
-1. `ui.window_width` and `ui.window_height`, when both are above 0
-2. `ui.resolution`
-3. The video mode size
-
-A write of the value that a setting holds is not a change and does not resize the window. After the user resized the window by hand, the settings hold the old size, and selecting that size in a menu does nothing. Call `IUISystem::ApplyWindowSize` to size the window from the settings again.
-
-`IUISystem::GetDisplays` lists the displays as `rex::ui::Monitor` values. `x`, `y`, `width` and `height` give the bounds of a display in desktop coordinates. `usable_x`, `usable_y`, `usable_width` and `usable_height` give the area a window can cover, without the taskbar or a dock. When the driver cannot read that area, they equal the bounds.
-
-### Native Window
-
-`IUISystem::GetNativeWindow` returns the native handles of the window as a `rex::NativeWindow`, for a project that presents with its own renderer. The call fails with `kNotFound` when the window is not open. The `type` field gives the host window system, and the comments of `rex/platform/native_window.h` give what the other fields hold for each type.
-
-On Android the native window changes while the program runs. The app loses its window surface when it goes to the background and gets a new `ANativeWindow` when it returns. While the app has no surface, the call succeeds with the type `kNone` and a null `window`. A project with its own renderer calls `GetNativeWindow` again after each `kMinimized` and `kRestored` [event](#events), and creates its surface again when the window differs from the one it has. A graphics driver receives each new window through [`SetSurface`](graphics.md#presenting).
-
-### Headless
-
-The UI system runs headless when no display is available. That happens in three cases:
-
-- `ui.driver` is `none`.
-- The UI driver reports no display, such as SDL3 with `ui.sdl.video_driver = dummy`, or when SDL cannot start its video subsystem.
-- The window fails to open. The UI system logs a warning.
-
-`IUISystem::IsHeadless` reports this state. While headless:
-
-| Call | Result |
+| Goal | Setting |
 |---|---|
-| `ShowMessage` | Logs the message. Unless `ui.driver` is `none`, it shows it too, in a native box on Windows and as a line on stderr elsewhere. |
-| `ShowChoice`, `ShowFileDialog` | Return an error. |
-| `ShowPrompt` | Completes immediately as canceled, because a prompt needs an open window. |
-| `GetDisplays` | Returns an empty list. |
+| Switch between fullscreen and a window | `ui.fullscreen` |
+| Use exclusive fullscreen | `ui.fullscreen_exclusive` |
+| Choose the display | `ui.monitor` |
+| Set the resolution of the window and the game together | `ui.resolution` |
+| Set the size of the window | `ui.window_width` and `ui.window_height` |
+| Keep a fixed shape or a smallest size | `ui.aspect_ratio`, `ui.min_width` and `ui.min_height` |
+| Set the title | `ui.window_title` |
+| Hide the mouse pointer when it does not move | `ui.cursor_hide_delay` |
 
-`ui.driver = none` changes one more thing. When a `TitleApp` fails to start before a window opens, it shows the error in a native message box and the crash reporter shows a dialog. With `none` in the config or on the command line, it shows neither. The protected `App::IsHeadlessRequested` reports this choice.
+For example, the following command starts the program in a window of 1600 by 900 pixels:
 
-## Frame Loop
-
-The UI thread runs the frame loop. `App::RunFrame` runs one pass. It runs the work posted with `IUISystem::PostTask`, waits up to 16 ms for window events, and delivers them. The default `App::OnRun` calls `RunFrame` until shutdown, and `TitleApp` runs the same loop while the game runs.
-
-`IUISystem::RunSynchronous` runs a function on the UI thread and waits for it. Called on the UI thread, it runs the function immediately. After the UI system stops, it returns false and does not run the function.
-
-A close request from the window calls `rex::app::RequestShutdown`. During shutdown, the UI thread keeps running posted work while it waits for the present thread and the guest threads to stop, so a thread that waits for the UI thread does not block the shutdown.
-
-## Events
-
-Code outside the input system receives window events through a listener. Implement `IUIEventListener` and add it with `IUISystem::AddEventListener`, which returns a `ScopeGuard` that removes it when destroyed.
-
-- `OnUIEvent` receives the window events, such as resize, focus and close, as `UIEvent`.
-- `OnInputEvent` receives the keyboard and mouse events as `InputEvent`.
-- A press of Shift, Ctrl or Alt has the key of its side in `InputEvent::key`, such as `VirtualKey::kLShift`. `MatchesKey(VirtualKey::kShift, event.key)` is true for both sides.
-- To consume a key press or a character, set `handled` on the event. The overlay hotkeys and the input system then do not receive it. A key release always reaches the input system, whatever `handled` holds.
-- Wheel events carry fractional wheel steps in `scroll_x` and `scroll_y`.
-
-A keyboard or mouse event from the UI driver takes this path:
-
-```mermaid
-flowchart TD
-    D["UI driver"] --> U["IUISystem"]
-    U --> C{"Held by overlay or dialog?"}
-    C -- no --> L["Event listeners"]
-    C -- yes --> G["ImGui"]
-    L --> G
-    G -- release --> I
-    G --> A{"Key press or character handled?"}
-    A -- yes --> X(["Not sent to IInputSystem"])
-    A -- no --> H{"Overlay hotkey?"}
-    H -- yes --> O["Toggle overlay"]
-    H -- no --> F{"Press held by overlay or dialog?"}
-    F -- yes --> X
-    F -- no --> I["IInputSystem"]
+```
+mygame --ui.fullscreen=false --ui.window_width=1600 --ui.window_height=900
 ```
 
-1. An open overlay or dialog holds the keyboard or the mouse while ImGui requests that device, such as while a text field has focus. A press, character, motion or wheel turn on a held device skips the listeners.
-2. ImGui receives every event, so the overlays can react to it.
-3. A key press that no listener handled and that matches an overlay hotkey toggles that overlay and goes no further.
-4. The input system receives the event unless an overlay or dialog holds the device, or a listener handled a key press or a character. Key and button releases always reach it, so no key stays pressed.
+The window changes immediately when you change one of these settings. The game uses a new `ui.resolution` only after the next start, as explained in [Window Size and Video Mode](#window-size-and-video-mode). See [Settings](../app/settings.md#ui) for the values and defaults.
 
-A window event goes to the listeners first. The UI system then passes resize and focus changes to the input system, and focus changes to the audio system for `apu.mute_unfocused`. See [Blocking Game Input While UI Is Open](input.md#blocking-game-input-while-ui-is-open) for how the console overlay and prompts hide the controllers from the game.
+When the user closes the window, the program shuts down.
+
+### Window Size and Video Mode
+
+The window size and the video mode can be different. The video mode is the resolution and refresh rate that the console reports to the game. The game reads it at launch, so a change applies at the next start.
+
+To set the video mode, use `ui.video_mode_width`, `ui.video_mode_height` and `ui.video_mode_refresh_rate`. If you set only the window size or only the video mode, the SDK uses that size for both. Each size comes from the first of these settings that has a value:
+
+| Order | Window size | Video mode |
+|---|---|---|
+| 1 | `ui.window_width` and `ui.window_height`, when both are above 0 | `ui.video_mode_width` and `ui.video_mode_height`, when at least one is set |
+| 2 | `ui.resolution` | `ui.resolution` |
+| 3 | `ui.video_mode_width` and `ui.video_mode_height` | `ui.window_width` and `ui.window_height`, when both are above 0 |
+| 4 | | The defaults of the video mode settings |
+
+The settings do not change when the user resizes the window by hand. To return the window to the size in the settings, call `ApplyWindowSize`.
+
+To offer a list of displays in a menu, call `GetMonitors`. Each entry contains the name, position and size of a display, the area without the taskbar or dock, and the `index` that `ui.monitor` expects.
+
+### Using the Window in Your Own Renderer {#native-window}
+
+If your project draws with its own renderer, call `GetNativeWindow` to get the handles that the graphics API needs:
+
+```cpp
+const auto window = GetUI().GetNativeWindow();
+if (window && window->type == rex::NativeWindow::Type::kWin32) {
+  auto hwnd = static_cast<HWND>(window->window);
+  // Create the surface or swap chain.
+}
+```
+
+The `type` field tells you which window system the handles belong to. The comments in `rex/platform/native_window.h` explain the fields for each type. The function returns an error when no window is open.
+
+On Android, the window changes while the program runs. The app loses it in the background and gets a new one when it returns. Call `GetNativeWindow` again after each `kMinimized` and `kRestored` [event](#events). While the app has no window, the type is `kNone`. Create your surface again when the window is a different one.
 
 ## Overlays and Dialogs
 
-An overlay is an SDK window that ImGui draws on top of the game. A hotkey shows and hides it. The SDK has four:
+An overlay is a window that the user shows and hides with a hotkey. The SDK has four:
 
-| Overlay | Hotkey | Shows |
+| Overlay | Default key | Contents |
 |---|---|---|
 | Debug | F3 | Frame times and statistics |
-| Settings | F4 | The settings, for editing |
+| Settings | F4 | The settings of the program, which the user can change |
 | Achievements | F7 | The achievements of the game |
-| Console | Backtick | The log, and a command line for settings and commands |
+| Console | Backtick | The log and a command line for settings and commands |
 
-Each hotkey is a `ui.bind.*` setting, such as `ui.bind.console`. `IUISystem::ShowOverlay` and `IUISystem::ToggleOverlay` take an overlay name, which is `debug`, `settings`, `achievements`, `console` or the name of an added overlay. Overlays and dialogs draw only when `IUISystem::DrawOverlays` runs. The graphics system calls it once per present, so a program with no graphics driver shows none unless its own renderer calls it. While a game unloads, `DrawOverlays` returns without a frame.
+To change a hotkey, use the setting `ui.bind.` followed by the name of the overlay, such as `ui.bind.console`. To open an overlay from code, call `SetOverlayVisible` or `ToggleOverlay` with its name in lowercase:
+
+```cpp
+GetUI().SetOverlayVisible("settings", true);
+```
 
 ### Adding an Overlay
 
-Call `IUISystem::AddOverlays` from `OnInit`. The example adds an overlay that shows the frame rate.
+Derive a class from `rex::ui::DialogBase` and draw the overlay in `Draw`. Then add it in `OnInit`. The following overlay shows the frame rate:
 
 ```cpp
 #include <memory>
@@ -145,50 +97,75 @@ class StatsOverlay final : public rex::ui::DialogBase {
     ImGui::Begin("Stats");
     ImGui::Text("%.1f fps", io.Framerate);
     ImGui::End();
-    return true;  // False closes the overlay.
+    return true;  // Return false to close the overlay.
   }
 };
 
-static std::unique_ptr<rex::ui::IDialog> MakeStats(rex::ui::IUISystem&) {
+static std::unique_ptr<rex::ui::IDialog> CreateStats(rex::ui::IUISystem&) {
   return std::make_unique<StatsOverlay>();
 }
 
 static constexpr rex::ui::OverlayConfig kOverlays[] = {
-    {"stats", {rex::VirtualKey::kF9}, MakeStats},
+    {"stats", {rex::VirtualKey::kF10}, CreateStats},
 };
 
+// overlays_ is a rex::ScopeGuard member of MyApp.
 rex::Result<void> MyApp::OnInit() {
-  return GetUI().AddOverlays(kOverlays);
+  if (GetUI().HasWindow()) {
+    REX_TRY(overlays_, GetUI().AddOverlays(kOverlays));
+  }
+  return rex::Ok();
+}
+
+void MyApp::OnShutdown() {
+  overlays_.Reset();
 }
 ```
 
-- `AddOverlays` fails when no window is open or when a name is taken.
-- The factory function runs on the UI thread.
-- `DialogBase` implements every `IDialog` function except `Draw`. Override `WantsExclusiveInput` to block game input while the overlay shows.
-- The name creates the hotkey setting, here `ui.bind.stats`. A chord of `kNone` registers no hotkey.
+The name of the overlay creates its hotkey setting, which is `ui.bind.stats` in this example. An overlay with the key `kNone` has no hotkey. A key press that opens or closes an overlay does not reach the game or `IInputSystem`, so choose a key that no key binding uses.
+
+`AddOverlays` returns a guard. Keep it for as long as you need the overlays, and release it on the UI thread to remove them. The call fails when no window is open or when an overlay with the same name exists.
+
+By default, the game continues to receive controller input while your overlay is open. To block it, override `BlocksTitleInput` and return true.
 
 ### Adding a Dialog
 
-A dialog is an ImGui window without a hotkey. `IUISystem::AddDialog` has two forms.
+A dialog is a window without a hotkey. Use the same base class and add the dialog with `AddDialog`. The UI system can hold the dialog for you, which is useful for a dialog that closes itself:
 
-| Form | Lifetime | Use it for |
+```cpp
+GetUI().AddDialog(std::make_unique<WelcomeDialog>());
+```
+
+The UI system removes the dialog when `Draw` returns false.
+
+If the dialog is a member of your app class, pass a reference and keep the guard that `AddDialog` returns. Release the guard to remove the dialog, and do so before you destroy the dialog:
+
+```cpp
+welcome_guard_ = GetUI().AddDialog(welcome_);
+```
+
+Without a window, `AddDialog` does nothing.
+
+### Drawing Overlays with Your Own Renderer
+
+The graphics system draws the overlays and dialogs with each frame. If your project draws without a graphics module, implement `rex::IOverlayRenderer` from `rex/overlay_renderer.h` and call `DrawOverlays` once for each frame that you present. Until you do so, overlays, dialogs and prompts are not visible.
+
+When your renderer creates a new device, call `ResetOverlayTextures` before you draw the overlays with it.
+
+## Prompts and Message Boxes {#prompts-and-messages}
+
+The UI system can show a message or a question in several ways:
+
+| Goal | Function | Waits for the user |
 |---|---|---|
-| Takes a reference, returns a `ScopeGuard` | You keep the dialog. Destroying the guard removes it. Destroy the guard before the dialog. | A dialog that is a member of your app. |
-| Takes a `std::unique_ptr` | The UI system holds the dialog and destroys it after `Draw` returns false. | A dialog that closes itself, such as an error box. |
+| Ask a question or request text inside the window | `ShowPrompt` | No |
+| Write a message to the log and show it in a message box of the operating system | `ShowMessage` | Yes |
+| Offer several buttons in a message box of the operating system | `ShowChoice` | Yes |
+| Let the user choose files or folders | `ShowFileDialog` | Yes |
 
-A dialog whose `WantsExclusiveInput` returns true blocks game input while it is added, as an open overlay does. The UI system reads the function again after each drawn frame, and the dialog releases the block by returning false. `IUISystem::IsExclusiveInputActive` is true while an overlay, a dialog or a prompt blocks game input.
+You can call these functions on any thread.
 
-## Prompts and Messages
-
-| Call | Behavior |
-|---|---|
-| `IUISystem::ShowMessage` | Logs a message and shows it in a native message box. While headless it uses the message box of the platform, unless `ui.driver` is `none`. |
-| `IUISystem::ShowChoice` | Shows a native message box with buttons and returns the index of the button pressed. |
-| `IUISystem::ShowFileDialog` | Shows the native open or save dialog and returns the chosen paths. |
-| `IUISystem::ShowPrompt` | Shows an ImGui prompt in the window and calls back once, later, on the UI thread, with the answer. |
-| `IUISystem::CancelPrompts` | Completes every open prompt as canceled. |
-
-A prompt does not block the calling thread. The function you pass runs once on the UI thread with the result.
+A prompt appears on top of the game, in fullscreen too. Pass a function that receives the answer:
 
 ```cpp
 GetUI().ShowPrompt(
@@ -200,8 +177,98 @@ GetUI().ShowPrompt(
     });
 ```
 
-- `result.canceled` is true when no button completed the prompt, such as when no window is open or `CancelPrompts` ran.
-- `result.button` is the index of the pressed button.
-- With `text_input` set in the `PromptConfig`, the prompt has a text field, and `result.text` holds its content.
+The UI system calls the function once, on the UI thread. `button` is the index of the button that the user pressed. `canceled` is true when the prompt closed without an answer, such as when no window is open. The game receives no controller input while the prompt is open.
 
-See [Headless](#headless) for what these calls do without a display.
+To request text, set `text_input` to true. The prompt then has a text field and the buttons OK and Cancel, and it ignores the `buttons` list. `text` contains the input of the user, and `canceled` is true when the user pressed Cancel.
+
+`CancelPrompts` cancels all open prompts. It closes the dialogs that the UI system holds for you too.
+
+On Android, `ShowFileDialog` returns the content URI of each document instead of a file path, and it cannot select folders.
+
+## Window Events {#events}
+
+To react to the window, the keyboard or the mouse, implement `rex::ui::IUIEventListener` and add it with `AddEventListener`:
+
+```cpp
+#include <rex/ui/ui_event.h>
+
+class PauseKey final : public rex::ui::IUIEventListener {
+ public:
+  void OnUIEvent(const rex::ui::UIEvent& event) override {
+    if (event.GetType() == rex::ui::UIEvent::Type::kMinimized) {
+      // The user minimized the window.
+    }
+  }
+
+  void OnInputEvent(rex::InputEvent& event) override {
+    if (event.type == rex::InputEvent::Type::kKeyDown && event.key == rex::VirtualKey::kPause) {
+      event.handled = true;
+    }
+  }
+};
+
+// listener_ is a rex::ScopeGuard member of MyApp, and pause_key_ is a PauseKey member.
+listener_ = GetUI().AddEventListener(pause_key_);
+```
+
+Release the guard before you destroy the listener. Both functions run on the UI thread.
+
+Set `handled` on a key press to stop it. The overlay hotkeys and the game then do not receive it. This works for key presses and typed characters only. Key releases always reach the game, so no key stays pressed.
+
+While an overlay or dialog uses the keyboard or the mouse, such as when the user types in a text field, the listener receives no presses, characters or movement from that device.
+
+The keyboard reports the left and right modifier keys separately, such as `kLShift`. To accept both sides, call `rex::MatchesKey(rex::VirtualKey::kShift, event.key)`.
+
+To read the current state of a key instead of an event, see [Reading Input in a Program](input.md#reading-input-in-a-program).
+
+## System Language {#host-locales}
+
+`GetPreferredLocales` returns the languages that the user prefers in the operating system, with the most preferred language first. Use it to choose the language of your own menus. The list is empty in `OnConfigure` and in a program without a window. In these cases, call `rex::platform::GetPreferredLocales` from `rex/platform/locale.h`, which reads the languages from the operating system.
+
+To run the game in the same language, set `kernel.user_language` to 0 in `OnConfigure`:
+
+```cpp
+rex::Result<void> MyApp::OnConfigure(rex::SettingsRegistry& settings) {
+  return settings.SetText(rex::SettingLayer::kTitle, "kernel.user_language", "0");
+}
+```
+
+The game then gets the first preferred language that the console supports, or English if there is none.
+
+If a game supports only some languages, call `rex::xam::GetLanguageForLocales` from `rex/xam/language.h`. Pass the list from `rex::platform::GetPreferredLocales` and the list of the languages that the game supports. The function returns the first preferred language that the game supports, or the first language in your list if there is none. Write the result to `kernel.user_language` as a number.
+
+## Running Without a Window {#headless}
+
+Set `ui.driver` to `none` to run a program without a window, for example on a server or in an automated test. This is called headless mode. To run a game without a GPU as well, use the null graphics module:
+
+```
+mygame --ui.driver=none --gpu.driver=rexgpu-xenos-null
+```
+
+A program with no UI module in its [module list](../reference/cmake.md#module-list) runs headless too, and so does a [tool action](../app/app-lifecycle.md#tool-runs).
+
+`IsHeadless` returns true in this mode, and the functions of the UI system behave as follows:
+
+| Function | Result without a window |
+|---|---|
+| `ShowMessage` | Writes the message to the log. |
+| `ShowPrompt` | Cancels the prompt immediately. |
+| `ShowChoice`, `ShowFileDialog`, `AddOverlays`, `GetNativeWindow` | Return an error. |
+| `GetMonitors`, `GetPreferredLocales` | Return an empty list. |
+
+With any value of `ui.driver` other than `none`, `ShowMessage` logs the message, and shows a message box on Windows or writes the message to the standard error stream on other systems. This applies to a tool action and to a program that derives from `App`. To write the messages only to the log, set `ui.driver` to `none`.
+
+With `none`, a game that fails to start shows no message box, and the crash reporter shows no dialog. Read the log to find the reason.
+
+## Replacing the UI Module
+
+The module `rexui-sdl3` creates the window with SDL3. To use a different window library, write a module that implements `rex::ui::IUIDriver` from `rex/ui/ui_driver.h`. The module provides the window and its events, message boxes and file dialogs, the list of displays, the preferred languages and the clipboard. It does not draw. See [Replace an SDK Module](../modules/creating-modules.md#replace-an-sdk-module).
+
+## Troubleshooting
+
+| Problem | Solution |
+|---|---|
+| The program does not start and reports `ui.driver selects a driver, but it has no display or the window did not open`. | Start the program in a desktop session, or set `ui.driver` to `none`. Remove `ui.sdl.video_driver` if it is set to `dummy`. |
+| Overlays do not appear. | Select a graphics module with video output in `gpu.driver`. With your own renderer, call `DrawOverlays`. |
+| A hotkey does nothing. | Check the `ui.bind` settings. A listener that sets `handled` stops the hotkey. |
+| The window opens on the wrong display. | Set `ui.monitor`. The log contains a warning when the number is higher than the number of displays. |

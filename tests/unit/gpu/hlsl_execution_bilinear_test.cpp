@@ -269,7 +269,7 @@ u32 GetCoordinate(u32 whole, u32 sixty_fourths) {
 REX_TEST_CASE(
     "T-FILTER a bilinear fetch of the reference header equals the console for 16_16, "
     "16_16_16_16, 16_16_FLOAT, 16_16_16_16_FLOAT and 32_FLOAT textures",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   using rex::xenos::TextureFormat;
   const std::vector<FilterTexture> textures = rex::test::ReadFilterTextures();
   std::vector<HLSLTexture> views;
@@ -290,7 +290,7 @@ REX_TEST_CASE(
 
 REX_TEST_CASE(
     "T-GAMMAFILT a bilinear fetch of the reference header equals the console for gamma textures",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   // Each format has one texture two texels high, with the four texels of fetch i at columns 2 i
   // and 2 i + 1.
   std::array<std::vector<std::array<u32, 8>>, 64> texels;
@@ -352,7 +352,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "T-VIDEOFILT a bilinear fetch of the reference header equals the console for the video "
     "formats",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   const ConsoleRecords records = ReadConsoleRecords("T-VIDEOFILT.txt");
   REQUIRE(records.issue == "T-VIDEOFILT");
   REQUIRE(records.column_count == 11);
@@ -384,7 +384,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "T-FILTERSWZ and T-BORDERW a fetch of the reference header equals the console under the "
     "fetch constant swizzle and with a border color",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   constexpr u32 kFormat = static_cast<u32>(rex::xenos::TextureFormat::k_8_8_8_8);
   std::vector<HLSLTexture> views;
   std::vector<Fetch> fetches;
@@ -428,7 +428,7 @@ REX_TEST_CASE(
 REX_TEST_CASE(
     "A bilinear fetch of the reference header at a texel center equals the point fetch in every "
     "format, sign mode and number mode",
-    "[gpu][hlsl][dxc]") {
+    "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
   // Each format has a texture of 8 by 8 view elements of random bits. A fetch at the center of a
   // texel gives the first tap of each axis the full weight.
   constexpr u32 kUnits = 8;

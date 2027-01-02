@@ -47,11 +47,11 @@ struct CountingListener final : rex::IPhysicalWriteListener {
 class PhysicalBlock {
  public:
   PhysicalBlock(rex::kernel::GuestAddressSpace& memory, rex::u32 size) : memory_(memory) {
-    address_ = memory.SystemHeapAlloc(size, 0x1000, rex::kernel::kSystemHeapPhysical);
+    address_ = memory.Alloc(size, 0x1000, rex::kernel::kSystemHeapPhysical);
     REQUIRE(address_ != 0);
     physical_ = memory.GetPhysicalAddress(address_);
   }
-  ~PhysicalBlock() { memory_.SystemHeapFree(address_); }
+  ~PhysicalBlock() { memory_.Free(address_); }
 
   rex::u32 GetPhysical() const { return physical_; }
 

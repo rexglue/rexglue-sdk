@@ -11,7 +11,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <utility>
 
@@ -19,8 +21,9 @@
 #include <rex/chrono.h>
 #include <rex/platform/perf.h>
 #include "gpu/xenos/pipeline/texture/cache.h"
+#include "gpu/xenos/texture_border_color.h"
 #include "gpu/xenos/texture_fixed_conversion.h"
-#include "gpu/xenos/texture_lacking_components.h"
+#include "xenos/texture_lacking_components.h"
 #include <rex/xenos/texture.h>
 #include <rex/xenos/register.h>
 #include <rex/xenos/fetch.h>
@@ -169,7 +172,7 @@ u32 GetTwosComplementComponents(const xenos::TextureFetch& fetch,
     return 0;
   }
   const xenos::FormatInfo& format_info = *xenos::FormatInfo::Get(fetch.format);
-  const u8 signs = xenos::SwizzleSigns(fetch);
+  const u8 signs = xenos::GetSwizzledSigns(fetch);
   u32 components = 0;
   for (u32 i = 0; i < 4; ++i) {
     const u32 source_component = (fetch.swizzle >> (i * 3)) & 0b111;
@@ -339,13 +342,13 @@ void TextureCache::ClearCache() {
 }
 
 void TextureCache::CompletedSubmissionUpdated(u64 completed_submission_index) {
-  u64 current_time = rex::Clock::QueryHostUptimeMillis();
+  u64 current_time = rex::Clock::GetHostUptimeMillis();
   // The render to texture limit is included in the soft and hard limits at 1x.
-  u32 limit_scaled_resolve_add_mb = settings_.texture_cache_memory_limit_render_to_texture.Get() *
+  u32 limit_scaled_resolve_add_mb = settings_.texture_cache_render_to_texture_limit_mb.Get() *
                                     (GetDrawResolutionScaleX() * GetDrawResolutionScaleY() - 1);
-  u32 limit_soft_mb = settings_.texture_cache_memory_limit_soft.Get() + limit_scaled_resolve_add_mb;
-  u32 limit_hard_mb = settings_.texture_cache_memory_limit_hard.Get() + limit_scaled_resolve_add_mb;
-  u32 limit_soft_lifetime = settings_.texture_cache_memory_limit_soft_lifetime.Get() * 1000;
+  u32 limit_soft_mb = settings_.texture_cache_soft_limit_mb.Get() + limit_scaled_resolve_add_mb;
+  u32 limit_hard_mb = settings_.texture_cache_hard_limit_mb.Get() + limit_scaled_resolve_add_mb;
+  u32 limit_soft_lifetime = settings_.texture_cache_soft_limit_lifetime_seconds.Get() * 1000;
   bool destroyed_any = false;
   while (texture_used_first_ != nullptr) {
     u64 total_host_memory_usage_mb =
@@ -382,11 +385,31 @@ void TextureCache::CompletedSubmissionUpdated(u64 completed_submission_index) {
 void TextureCache::BeginSubmission(u64 new_submission_index) {
   REX_ASSERT(new_submission_index > current_submission_index_);
   current_submission_index_ = new_submission_index;
-  current_submission_time_ = rex::Clock::QueryHostUptimeMillis();
+  current_submission_time_ = rex::Clock::GetHostUptimeMillis();
 }
 
 void TextureCache::BeginFrame() {
   ResetTextureBindings();
+  std::memset(unsupported_format_features_used_, 0, sizeof(unsupported_format_features_used_));
+}
+
+void TextureCache::EndFrame() {
+  bool unsupported_header_written = false;
+  for (u32 i = 0; i < 64; ++i) {
+    u32 unsupported_features = unsupported_format_features_used_[i];
+    if (!unsupported_features) {
+      continue;
+    }
+    if (!unsupported_header_written) {
+      REXGPU_ERROR("Unsupported texture formats used in the frame");
+      unsupported_header_written = true;
+    }
+    REXGPU_ERROR("* {}{}{}{}", xenos::FormatInfo::Get(static_cast<xenos::TextureFormat>(i))->name,
+                 unsupported_features & kUnsupportedResourceBit ? " resource" : "",
+                 unsupported_features & kUnsupportedUnormBit ? " unsigned" : "",
+                 unsupported_features & kUnsupportedSnormBit ? " signed" : "");
+    unsupported_format_features_used_[i] = 0;
+  }
 }
 
 void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled) {
@@ -467,15 +490,13 @@ bool TextureCache::PrepareTextureLoad(Texture& texture, PendingTextureLoad& pend
   if (base_outdated) {
     PendingSharedMemoryRange pending_range;
     pending_range.start = texture_key.base_page << 12;
-    pending_range.length =
-        static_cast<u32>(rex::RoundUpPow2(texture.GetGuestBaseSize(), UINT32_C(16)));
+    pending_range.length = static_cast<u32>(rex::AlignUp(texture.GetGuestBaseSize(), UINT32_C(16)));
     pending_ranges_out[pending_range_count_out++] = pending_range;
   }
   if (mips_outdated) {
     PendingSharedMemoryRange pending_range;
     pending_range.start = texture_key.mip_page << 12;
-    pending_range.length =
-        static_cast<u32>(rex::RoundUpPow2(texture.GetGuestMipsSize(), UINT32_C(16)));
+    pending_range.length = static_cast<u32>(rex::AlignUp(texture.GetGuestMipsSize(), UINT32_C(16)));
     pending_ranges_out[pending_range_count_out++] = pending_range;
   }
 
@@ -517,7 +538,8 @@ bool TextureCache::CommitPreparedTextureLoad(const PendingTextureLoad& pending_l
   return true;
 }
 
-void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask) {
+void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask,
+                                   u32 base_map_fetch_texture_mask) {
   const auto& regs = GetRegisterFile();
 
   if (texture_became_outdated_.exchange(false, std::memory_order_acquire)) {
@@ -530,6 +552,8 @@ void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_t
   texture_bindings_in_sync_ &=
       ~((forced_filtering_texture_mask ^ texture_bindings_forced_filtering_) & used_texture_mask &
         texture_bindings_twos_complement_);
+  texture_bindings_in_sync_ &=
+      ~((base_map_fetch_texture_mask ^ texture_bindings_base_map_fetch_) & used_texture_mask);
 
   u32 bindings_changed = 0;
   // Up to two textures per binding and two ranges per texture.
@@ -578,7 +602,10 @@ void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_t
       Texture* old_texture = binding.texture;
       Texture* old_texture_signed = binding.texture_signed;
       bool outdated = (outdated_check & index_bit) && IsTextureBindingOutdated(binding);
-      GetTextureKeyFromFetchConstant(fetch, binding.key, &binding.swizzled_signs);
+      GetTextureKeyFromFetchConstant(fetch, binding.key, &binding.swizzled_signs,
+                                     (base_map_fetch_texture_mask & index_bit) != 0);
+      texture_bindings_base_map_fetch_ = (texture_bindings_base_map_fetch_ & ~index_bit) |
+                                         (base_map_fetch_texture_mask & index_bit);
       texture_bindings_in_sync_ |= index_bit;
       for (u32& mask : texture_bindings_by_dimension_) {
         mask &= ~index_bit;
@@ -612,13 +639,13 @@ void TextureCache::RequestTextures(u32 used_texture_mask, u32 forced_filtering_t
           }
         }
       }
-      const u8 unsigned_signs = xenos::SwizzleSigns(fetch) ^ binding.swizzled_signs;
+      const u8 unsigned_signs = xenos::GetSwizzledSigns(fetch) ^ binding.swizzled_signs;
       u32 unsigned_mask = 0;
       for (u32 i = 0; i < 4; ++i) {
         unsigned_mask |= u32((unsigned_signs >> (i * 2)) & 0b11 ? 1 : 0) << i;
       }
       binding.conversion_bits =
-          GetTextureConversionBits(fetch, xenos::SwizzleSigns(fetch), unsigned_mask);
+          GetTextureConversionBits(fetch, xenos::GetSwizzledSigns(fetch), unsigned_mask);
 
       bool key_changed = binding.key != old_key;
       bool any_sign_was_not_signed = xenos::HasNonSignedComponent(old_swizzled_signs);
@@ -935,14 +962,14 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
       return false;
     }
     const xenos::FormatInfo* format_info = xenos::FormatInfo::Get(key.format);
-    u32 rebased_pitch_texels = std::max(rex::next_pow2(old_width) >> 1, UINT32_C(1));
-    rebased_pitch_texels = rex::RoundUpPow2(rebased_pitch_texels, format_info->block_width);
-    rebased_pitch_texels = rex::RoundUpPow2(rebased_pitch_texels, xenos::kTextureTileWidthHeight);
+    u32 rebased_pitch_texels = std::max(std::bit_ceil(old_width) >> 1, UINT32_C(1));
+    rebased_pitch_texels = rex::AlignUp(rebased_pitch_texels, format_info->block_width);
+    rebased_pitch_texels = rex::AlignUp(rebased_pitch_texels, xenos::kTextureTileWidthHeight);
     if (!key.tiled) {
       u32 rebased_pitch_blocks = rebased_pitch_texels / format_info->block_width;
       u32 rebased_row_pitch_bytes = rebased_pitch_blocks * format_info->GetBytesPerBlock();
       rebased_row_pitch_bytes =
-          rex::RoundUpPow2(rebased_row_pitch_bytes, xenos::kTextureLinearRowAlignmentBytes);
+          rex::AlignUp(rebased_row_pitch_bytes, xenos::kTextureLinearRowAlignmentBytes);
       rebased_pitch_blocks = rebased_row_pitch_bytes / format_info->GetBytesPerBlock();
       rebased_pitch_texels = rebased_pitch_blocks * format_info->block_width;
     }
@@ -1161,8 +1188,8 @@ bool TextureCache::IsGammaConvertedOnLoad(xenos::TextureFormat format, bool poin
 }
 
 void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fetch,
-                                                  TextureKey& key_out,
-                                                  u8* swizzled_signs_out) const {
+                                                  TextureKey& key_out, u8* swizzled_signs_out,
+                                                  bool base_map_fetched) const {
   key_out.Invalidate();
   if (swizzled_signs_out != nullptr) {
     *swizzled_signs_out =
@@ -1228,7 +1255,7 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
   u32 base_page, mip_page, mip_max_level;
   xenos::GetSubresourcesFromFetchConstant(fetch, &width_minus_1, &height_minus_1,
                                           &depth_or_array_size_minus_1, &base_page, &mip_page,
-                                          nullptr, &mip_max_level);
+                                          nullptr, &mip_max_level, base_map_fetched);
   if (base_page == 0 && mip_page == 0) {
     return;
   }
@@ -1285,6 +1312,7 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
   key_out.width_minus_1 = width_minus_1;
   key_out.height_minus_1 = height_minus_1;
   key_out.depth_or_array_size_minus_1 = depth_or_array_size_minus_1;
+  key_out.stacked = fetch.dimension == xenos::DataDimension::k2DOrStacked && fetch.stacked;
   key_out.pitch = fetch.pitch;
   key_out.mip_max_level = mip_max_level;
   key_out.tiled = fetch.tiled;
@@ -1295,7 +1323,7 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
   key_out.is_valid = 1;
 
   if (swizzled_signs_out != nullptr) {
-    *swizzled_signs_out = xenos::SwizzleSigns(fetch);
+    *swizzled_signs_out = xenos::GetSwizzledSigns(fetch);
     if (IsGammaConvertedOnLoad(fetch.format, IsTextureFetchPointSampled(fetch))) {
       const xenos::TextureSign signs[] = {
           xenos::GetComponentSign(fetch, 0), xenos::GetComponentSign(fetch, 1),
@@ -1328,6 +1356,33 @@ void TextureCache::GetTextureKeyFromFetchConstant(const xenos::TextureFetch& fet
       }
     }
   }
+}
+
+u32 TextureCache::GetSamplerBorderValues(const xenos::TextureFetch& fetch,
+                                         bool forced_filtering) const {
+  // All unsigned components of a fixed-point format have the unsigned fractions.
+  if (!GetTextureBorderFloatBits(fetch.format) && fetch.sign_x == xenos::TextureSign::kUnsigned &&
+      fetch.sign_y == xenos::TextureSign::kUnsigned &&
+      fetch.sign_z == xenos::TextureSign::kUnsigned &&
+      fetch.sign_w == xenos::TextureSign::kUnsigned) {
+    return 0;
+  }
+  TextureKey key;
+  u8 swizzled_signs;
+  GetTextureKeyFromFetchConstant(fetch, key, &swizzled_signs);
+  if (!key.is_valid) {
+    return 0;
+  }
+  const u32 twos_complement_components = key.linear_components || forced_filtering
+                                             ? 0
+                                             : GetTwosComplementComponents(fetch, key.format);
+  return GetTextureBorderValues(fetch, swizzled_signs, twos_complement_components);
+}
+
+std::array<f32, 4> TextureCache::GetActiveTextureLayerBorderColor(u32 fetch_constant_index) const {
+  const xenos::TextureFetch fetch = GetRegisterFile().GetTextureFetch(fetch_constant_index);
+  return GetTextureLayerBorderColor(
+      fetch, GetSamplerBorderValues(fetch, IsTextureBindingForcedFiltering(fetch_constant_index)));
 }
 
 void TextureCache::ResetTextureBindings(bool from_destructor) {
@@ -1381,17 +1436,17 @@ bool TextureCache::IsTextureBindingOutdated(const TextureBinding& binding) const
   if (!binding.key.is_valid) {
     return false;
   }
-  bool needs_texture = true;
-  bool needs_texture_signed = false;
+  bool requires_texture = true;
+  bool requires_texture_signed = false;
   if (IsSignedVersionSeparateForFormat(binding.key)) {
-    needs_texture = xenos::HasNonSignedComponent(binding.swizzled_signs);
-    needs_texture_signed = xenos::HasSignedComponent(binding.swizzled_signs);
+    requires_texture = xenos::HasNonSignedComponent(binding.swizzled_signs);
+    requires_texture_signed = xenos::HasSignedComponent(binding.swizzled_signs);
   }
   auto is_outdated = [](const Texture* texture) {
     return texture == nullptr || texture->GetOutdatedMask() != 0;
   };
-  return (needs_texture && is_outdated(binding.texture)) ||
-         (needs_texture_signed && is_outdated(binding.texture_signed));
+  return (requires_texture && is_outdated(binding.texture)) ||
+         (requires_texture_signed && is_outdated(binding.texture_signed));
 }
 
 void TextureCache::UpdateTexturesTotalHostMemoryUsage(u64 add, u64 subtract) {

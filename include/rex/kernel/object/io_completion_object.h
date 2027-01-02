@@ -39,7 +39,7 @@
 namespace rex::kernel {
 
 /** A completed request queued on an IO completion port. */
-struct IONotification {
+struct IOCompletionPacket {
   u32 key;         /**< Completion key of the port registration the file was bound with. */
   u32 apc_context; /**< APC context the title passed to the IO call. */
   u32 status;      /**< X_STATUS result of the IO call. */
@@ -47,28 +47,32 @@ struct IONotification {
 };
 
 struct IOCompletionObject {
-  /** Maximum count of the notification semaphore, so the queue holds at most this many entries. */
-  static constexpr u32 kMaxNotifications = 1024;
+  /** Maximum count of the packet semaphore, so the queue holds at most this many entries. */
+  static constexpr u32 kMaxPackets = 1024;
 
   REX_KERNEL_API IOCompletionObject();
 
-  std::mutex notification_lock;
-  /** Completed requests in arrival order, one per release of notification_semaphore. */
-  std::queue<IONotification> notifications;
-  /** Counts the queued notifications, waited on to receive the next one. */
-  std::unique_ptr<rex::platform::Semaphore> notification_semaphore;
+  std::mutex packet_lock;
+  /** Completed requests in arrival order, one per release of packet_semaphore. */
+  std::queue<IOCompletionPacket> packets;
+  /** Counts the queued packets, waited on to receive the next one. */
+  std::unique_ptr<rex::platform::Semaphore> packet_semaphore;
 
-  /** Queues a notification and wakes one waiter. */
-  REX_KERNEL_API void Queue(const IONotification& notification);
+  /** Queues a packet and wakes one waiter. */
+  void Queue(const IOCompletionPacket& packet) {
+    std::lock_guard<std::mutex> lock(packet_lock);
+    packets.push(packet);
+    packet_semaphore->Release(1, nullptr);
+  }
 
   /**
-   * Waits for a notification and dequeues it.
+   * Waits for a packet and dequeues it.
    *
    * @param wait_ticks The timeout in 100 nanosecond ticks, negative for relative.
-   * @param out_notification Receives the notification when one arrived.
-   * @return True when the wait ended because a notification was received.
+   * @param out_packet Receives the packet when one arrived.
+   * @return True when the wait ended because a packet was received.
    */
-  REX_KERNEL_API bool Wait(u64 wait_ticks, IONotification* out_notification);
+  REX_KERNEL_API bool Wait(u64 wait_ticks, IOCompletionPacket* out_packet);
 };
 
 }  // namespace rex::kernel

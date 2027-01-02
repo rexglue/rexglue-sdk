@@ -113,18 +113,18 @@ REX_TEST_CASE("Earlier eM writes reach every branch of a shader", "[gpu]") {
 REX_TEST_CASE("A memexport element takes the vector result in the components of no write mask",
               "[gpu]") {
   namespace detail = rex::test::ucode_corpus_detail;
-  using Vector = rex::xenos::ucode::AluVectorOpcode;
+  using Vector = rex::xenos::ucode::ALUVectorOpcode;
   constexpr u32 kExportData1 =
       std::to_underlying(rex::xenos::ucode::ExportRegister::kExportData0) + 1;
   const auto parse = [](u32 dest, u32 vector_mask, u32 scalar_mask, bool has_constant_0) {
     detail::Instruction instruction =
-        detail::Alu(Vector::kMax, dest, true, vector_mask, {1, true}, {1, true}, {0, true},
-                    rex::xenos::ucode::AluScalarOpcode::kRetainPrev, 0, scalar_mask);
+        detail::ALU(Vector::kMax, dest, true, vector_mask, {1, true}, {1, true}, {0, true},
+                    rex::xenos::ucode::ALUScalarOpcode::kRetainPrev, 0, scalar_mask);
     // The relative scalar destination.
     instruction.words[0] |= u32{has_constant_0} << 14;
-    const auto op = std::bit_cast<rex::xenos::ucode::AluInstruction>(instruction.words);
+    const auto op = std::bit_cast<rex::xenos::ucode::ALUInstruction>(instruction.words);
     rex::gpu::ParsedALUInstruction parsed;
-    rex::gpu::ParseAluInstruction(op, rex::xenos::ShaderType::kVertex, parsed);
+    rex::gpu::ParseALUInstruction(op, rex::xenos::ShaderType::kVertex, parsed);
     parsed.AddFirstWriteComponents();
     return parsed;
   };
@@ -420,24 +420,24 @@ REX_TEST_CASE("Memexporting draws copy guest indices only when an export may wri
   const std::vector<draw_state::MemExportRange> ranges = {
       draw_state::MemExportRange(0x1000, 0x400), draw_state::MemExportRange(0x2000, 0x100)};
   // The export ranges are 0x4000 to 0x4400 and 0x8000 to 0x8100 in bytes.
-  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x5000, 0x200, false, ranges, kSize));
-  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x4400, 0x200, false, ranges, kSize));
-  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x3E00, 0x200, false, ranges, kSize));
-  CHECK(draw_state::IsMemExportIndexSnapshotNeeded(0x3E00, 0x202, false, ranges, kSize));
-  CHECK(draw_state::IsMemExportIndexSnapshotNeeded(0x43FE, 0x2, false, ranges, kSize));
-  CHECK(draw_state::IsMemExportIndexSnapshotNeeded(0x80F0, 0x20, false, ranges, kSize));
+  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotRequired(0x5000, 0x200, false, ranges, kSize));
+  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotRequired(0x4400, 0x200, false, ranges, kSize));
+  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotRequired(0x3E00, 0x200, false, ranges, kSize));
+  CHECK(draw_state::IsMemExportIndexSnapshotRequired(0x3E00, 0x202, false, ranges, kSize));
+  CHECK(draw_state::IsMemExportIndexSnapshotRequired(0x43FE, 0x2, false, ranges, kSize));
+  CHECK(draw_state::IsMemExportIndexSnapshotRequired(0x80F0, 0x20, false, ranges, kSize));
   // An index range spanning a whole export range overlaps it.
-  CHECK(draw_state::IsMemExportIndexSnapshotNeeded(0x7000, 0x2000, false, ranges, kSize));
+  CHECK(draw_state::IsMemExportIndexSnapshotRequired(0x7000, 0x2000, false, ranges, kSize));
   // Exports that may write anywhere need the copy, and no indices need none.
-  CHECK(draw_state::IsMemExportIndexSnapshotNeeded(0x5000, 0x200, true, ranges, kSize));
-  CHECK(draw_state::IsMemExportIndexSnapshotNeeded(0x5000, 0x200, true, {}, kSize));
-  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x4000, 0, true, ranges, kSize));
-  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x4000, 0x200, false, {}, kSize));
+  CHECK(draw_state::IsMemExportIndexSnapshotRequired(0x5000, 0x200, true, ranges, kSize));
+  CHECK(draw_state::IsMemExportIndexSnapshotRequired(0x5000, 0x200, true, {}, kSize));
+  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotRequired(0x4000, 0, true, ranges, kSize));
+  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotRequired(0x4000, 0x200, false, {}, kSize));
   // An export base in a mirror of physical memory still aliases the indices.
   const std::vector<draw_state::MemExportRange> mirrored = {
       draw_state::MemExportRange((u32{0xA0000000} >> 2) | 0x1000, 0x400)};
-  CHECK(draw_state::IsMemExportIndexSnapshotNeeded(0x4100, 0x20, false, mirrored, kSize));
-  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotNeeded(0x5000, 0x20, false, mirrored, kSize));
+  CHECK(draw_state::IsMemExportIndexSnapshotRequired(0x4100, 0x20, false, mirrored, kSize));
+  CHECK_FALSE(draw_state::IsMemExportIndexSnapshotRequired(0x5000, 0x20, false, mirrored, kSize));
 }
 
 REX_TEST_CASE("A memexporting shader selects synchronous pipeline creation", "[gpu]") {

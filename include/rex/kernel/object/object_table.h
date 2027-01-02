@@ -37,9 +37,10 @@ struct AddOptions {
 
 /**
  * Owns every kernel object and maps handle values to them. Handles are 0xF8000000 plus 4 times
- * the slot. The pseudo handle 0xFFFFFFFF translates to 0 and 0xFFFFFFFE to the calling thread.
+ * the slot. The pseudo handle 0xFFFFFFFF names no object. 0xFFFFFFFE names the calling thread, and
+ * closing it changes nothing.
  */
-REX_DECLARE_INTERFACE(IObjectTable, 6)
+REX_DECLARE_INTERFACE(IObjectTable, 7)
   virtual ~IObjectTable() = default;
 
   /**
@@ -195,7 +196,7 @@ REX_DECLARE_INTERFACE(IObjectTable, 6)
   /**
    * Pins the object behind a guest dispatch header, and creates it on first use for an event,
    * mutant, semaphore or timer header. A created object is held by the table, with no handle and no
-   * pointer reference, until ForgetAddress.
+   * pointer reference, until ReleaseResolvedObject.
    *
    * @param address The guest address of the dispatch header.
    * @param as_type The dispatcher object type to create, -1 for the type in the header.
@@ -210,7 +211,7 @@ REX_DECLARE_INTERFACE(IObjectTable, 6)
    *
    * @param address The guest address of the dispatch header.
    */
-  virtual void ForgetAddress(u32 address) = 0;
+  virtual void ReleaseResolvedObject(u32 address) = 0;
 
   /**
    * Constructs an object in place and gives it its first handle.
@@ -251,7 +252,7 @@ REX_DECLARE_INTERFACE(IObjectTable, 6)
 
   /** Pins every `KernelObject` that holds a T, once per `KernelObject`. */
   template <typename T>
-  [[nodiscard]] std::vector<Pinned<T>> All() {
+  [[nodiscard]] std::vector<Pinned<T>> GetAll() {
     std::vector<Pinned<T>> results;
     for (ObjectPin& slot : GetAll()) {
       Pinned<T> pin(std::move(slot));
@@ -281,7 +282,7 @@ REX_DECLARE_INTERFACE(IObjectTable, 6)
  * @param table The table that issued the handle.
  */
 inline void CloseOwned(IObjectTable& table, X_HANDLE handle) noexcept {
-  log::NoThrow(log::system, [&] {
+  log::RunAndLogExceptions(log::system, [&] {
     if (auto closed = table.Close(handle); !closed) {
       REXSYS_WARN("Handle {:08X} did not close, {}", handle, closed.error().message);
     }

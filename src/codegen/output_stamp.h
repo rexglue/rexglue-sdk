@@ -46,7 +46,7 @@ struct OutputStamp {
  * Hashes everything that can change emitted output for one module. A missing input contributes a
  * marker, so a file appearing later still changes the fingerprint.
  *
- * @param sdk_version SDK version as floor plus channel, such as "0.10.0-dev".
+ * @param sdk_version The full SDK version, such as "0.10.0-dev.g1a2b3c4d5".
  */
 std::string ComputeInputFingerprint(std::span<const std::filesystem::path> input_files,
                                     std::string_view sdk_version,

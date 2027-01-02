@@ -22,8 +22,8 @@ namespace rex::filesystem {
 namespace {
 
 u64 ToFileTime(time_t seconds) {
-  return WinSystemClock::ToFileTime(
-      WinSystemClock::from_sys(std::chrono::sys_seconds{std::chrono::seconds{seconds}}));
+  return HostSystemClock::ToFileTime(
+      HostSystemClock::from_sys(std::chrono::sys_seconds{std::chrono::seconds{seconds}}));
 }
 
 HostFileStat FromStat(std::filesystem::path name, const struct stat& st) {
@@ -114,7 +114,10 @@ Result<std::unique_ptr<HostFile>> HostFile::OpenExisting(const std::filesystem::
   } else if (want_write) {
     mode = O_WRONLY;
   }
-  const int handle = open(path.c_str(), mode);
+  int handle = open(path.c_str(), mode);
+  if (handle == -1 && errno == EISDIR) {
+    handle = open(path.c_str(), O_RDONLY);
+  }
   if (handle == -1) {
     const int error = errno;
     FileSystemError code = FileSystemError::kIO;

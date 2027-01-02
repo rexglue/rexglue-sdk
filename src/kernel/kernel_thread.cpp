@@ -37,6 +37,7 @@
 #include <rex/kernel/object/kernel_thread.h>
 #include <rex/platform/thread.h>
 #include <rex/platform/sync.h>
+#include <rex/platform/timer.h>
 #include <rex/ppc/vec128.h>
 #include <rex/utility.h>
 #include <rex/kernel/title_runtime.h>
@@ -60,7 +61,7 @@ constexpr u8 kMaxSuspendCount = 0x7F;
 /** Frees a KAPC from the kernel pool, or from the system heap for an APC that EnqueueAPC made. */
 void FreeAPC(GuestAddressSpace* memory, u32 address) {
   if (!memory->GetPool().Free(address)) {
-    memory->SystemHeapFree(address);
+    memory->Free(address);
   }
 }
 
@@ -108,9 +109,9 @@ KernelThread::~KernelThread() {
   }
   thread_.reset();
 
-  StateOf(*runtime_).GetAddressSpace()->SystemHeapFree(scratch_address_);
+  StateOf(*runtime_).GetAddressSpace()->Free(scratch_address_);
   FreeStack();
-  StateOf(*runtime_).GetAddressSpace()->SystemHeapFree(pcr_address_);
+  StateOf(*runtime_).GetAddressSpace()->Free(pcr_address_);
   FreeObjectBlock(GetAddressSpace(), guest_object_ptr_);
 }
 
@@ -133,11 +134,11 @@ KernelThread* GetBoundCurrentThread() {
 
 }  // namespace
 
-bool KernelThread::IsInThread() {
+bool KernelThread::IsCallingThread() {
   return GetBoundCurrentThread() != nullptr;
 }
 
-bool KernelThread::IsInThread(const KernelThread* other) {
+bool KernelThread::IsCallingThread(const KernelThread* other) {
   return GetBoundCurrentThread() == other;
 }
 
@@ -149,7 +150,7 @@ KernelThread* KernelThread::GetCallingThread() {
   return thread;
 }
 
-void KernelThread::CheckStop() {
+void KernelThread::ThrowIfStopRequested() {
   KernelThread* self = GetBoundCurrentThread();
   if (!self || self->exiting_ || !self->IsRunning()) {
     return;
@@ -200,12 +201,12 @@ void KernelThread::SleepFor(std::chrono::microseconds duration) {
     return;
   }
   const auto deadline = std::chrono::steady_clock::now() + duration;
-  CheckStop();
+  ThrowIfStopRequested();
   for (auto left = duration; left.count() > 0;
        left = std::chrono::duration_cast<std::chrono::microseconds>(
            deadline - std::chrono::steady_clock::now())) {
     (void)rex::platform::AlertableSleep(left);
-    CheckStop();
+    ThrowIfStopRequested();
   }
 }
 
@@ -311,7 +312,7 @@ void KernelThread::InitializeGuestObject() {
   kthread->msr_mask = 0xFDFFD7FF;
   // current_cpu is set by SetActiveCPU.
   kthread->stack_alloc_base = stack_base_;
-  kthread->create_time = Clock::QueryGuestSystemTime();
+  kthread->create_time = Clock::GetGuestSystemTime();
 
   kernel::InitializeListHead(&kthread->timer_list, GetAddressSpace());
 
@@ -382,7 +383,7 @@ X_STATUS KernelThread::Create() {
   stack_base_ = stack->base;
 
   scratch_size_ = 4 * 16;
-  scratch_address_ = GetAddressSpace()->SystemHeapAlloc(scratch_size_);
+  scratch_address_ = GetAddressSpace()->Alloc(scratch_size_);
 
   tls_static_address_ = stack_base_;
   tls_dynamic_address_ = stack_base_ + data_size;
@@ -395,7 +396,7 @@ X_STATUS KernelThread::Create() {
 
   // The console has no per thread PCR, its KPCR is per processor, so no pool or budget count
   // matches this block.
-  pcr_address_ = GetAddressSpace()->SystemHeapAlloc(0x2D8);
+  pcr_address_ = GetAddressSpace()->Alloc(0x2D8);
   if (!pcr_address_) {
     REXSYS_WARN("Unable to allocate thread state block");
     return X_STATUS_NO_MEMORY;
@@ -477,9 +478,11 @@ X_STATUS KernelThread::Create() {
 
     rex::platform::SetCallerThreadID(GetHandle());
 
-    thread_->SetName(thread_name_);
-
-    REX_PROFILE_THREAD(thread_name_.c_str());
+    {
+      std::lock_guard lock(thread_lock_);
+      thread_->SetName(thread_name_);
+      REX_PROFILE_THREAD(thread_name_.c_str());
+    }
     REX_PERF_INC("active_threads");
 
     current_thread_tls = this;
@@ -506,7 +509,7 @@ X_STATUS KernelThread::Create() {
     REXSYS_FAIL(X_STATUS_NO_MEMORY, "CreateThread failed");
   }
 
-  if (thread_name_.empty()) {
+  if (GetName().empty()) {
     SetName(std::format("XThread{:04X}", thread_->GetSystemID()));
   }
 
@@ -556,10 +559,10 @@ void KernelThread::WriteExitState(u32 exit_code) {
   auto* thread = GetGuestObject<X_KTHREAD>();
   thread->terminated = 1;
   thread->thread_state = kKThreadStateTerminated;
-  if (IsInThread(this)) {
+  if (IsCallingThread(this)) {
     StoreKernelTime();
   }
-  thread->exit_time = Clock::QueryGuestSystemTime();
+  thread->exit_time = Clock::GetGuestSystemTime();
   thread->exit_status = exit_code;
   thread->header.signal_state = 1;
   const u32 process_address = thread->process;
@@ -604,8 +607,29 @@ void KernelThread::Finish(int exit_code) {
   }
   exiting_ = true;
 
-  GetGuestObject<X_KTHREAD>()->terminated = 1;
+  auto* kthread = GetGuestObject<X_KTHREAD>();
+  kthread->terminated = 1;
+  auto* ctx = thread_state_->GetContext();
+  const auto old_irql =
+      kernel::xboxkrnl::KeKfAcquireSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock);
+  kthread->may_queue_apcs = 0;
+  kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock, old_irql);
   RundownAPCs();
+  for (const auto& expiry : set_timers_) {
+    if (auto item = expiry.lock()) {
+      item->Disarm();
+    }
+  }
+  set_timers_.clear();
+  // Only the thread fiber ends with the thread. Another thread can still run a created fiber.
+  if (const u32 fiber_address = kthread->fiber_ptr) {
+    const auto fiber = registry_->FindFiber(fiber_address);
+    if (fiber && fiber->is_thread_fiber && fiber->host_fiber == main_fiber_) {
+      registry_->UnregisterFiber(fiber_address);
+      GetAddressSpace()->Free(fiber_address);
+      kthread->fiber_ptr = 0u;
+    }
+  }
   WriteExitState(static_cast<u32>(exit_code));
   FreeStack();
   if (main_fiber_) {
@@ -621,7 +645,7 @@ void KernelThread::ReleaseSelf() {
   }
   ThreadRegistry* registry = registry_;
   running_ = false;
-  if (IsInThread(this)) {
+  if (IsCallingThread(this)) {
     current_thread_tls = nullptr;
   }
   registry->MarkExited(*this);
@@ -629,7 +653,7 @@ void KernelThread::ReleaseSelf() {
 }
 
 void KernelThread::ReleaseReference() {
-  log::NoThrow(log::system, [this] {
+  log::RunAndLogExceptions(log::system, [this] {
     IObjectTable& table = runtime_->GetObjectTable();
     ObjectPin self = table.GetByAddress(guest_object_ptr_);
     if (!self) {
@@ -645,10 +669,10 @@ void KernelThread::ReleaseReference() {
 
 int KernelThread::Execute() {
   REXSYS_DEV("Execute thid {} (handle={:08X}, '{}', native={:08X})", thread_id_, GetHandle(),
-             thread_name_, thread_->GetSystemID());
+             GetName(), thread_->GetSystemID());
 
   thread_state_->GetContext()->fpscr.InitHost();
-  CheckStop();
+  ThrowIfStopRequested();
 
   if (host_fn_) {
     return host_fn_();
@@ -708,7 +732,9 @@ int KernelThread::Execute() {
     ctx->r10.u64 = args[7];
 
   // Windows requires the thread to be a fiber before CreateFiber.
-  main_fiber_ = rex::platform::Fiber::ConvertCurrentThread();
+  if (!main_fiber_) {
+    main_fiber_ = rex::platform::Fiber::ConvertCurrentThread();
+  }
 
   REXSYS_DEV("KernelThread::Execute - Calling function at {:08X}", address);
   const u32 root_r1 = rex::ppc::OpenCallFrame(*ctx, base, 0);
@@ -725,15 +751,16 @@ void KernelThread::EnterCriticalRegion() {
 }
 
 void KernelThread::LeaveCriticalRegion() {
-  auto kthread = GetGuestObject<X_KTHREAD>();
-  auto apc_disable_count = ++kthread->apc_disable_count;
-  if (apc_disable_count == 0) {
-    // APCs are not delivered here because they could fire in the wrong context.
-  }
+  GetGuestObject<X_KTHREAD>()->apc_disable_count++;
 }
 
 void KernelThread::EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, u32 arg2) {
-  u32 apc_ptr = GetAddressSpace()->SystemHeapAlloc(XAPC::kSize);
+  EnqueueAPC(normal_routine, normal_context, arg1, arg2, nullptr);
+}
+
+void KernelThread::EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, u32 arg2,
+                              std::shared_ptr<const void> timer) {
+  u32 apc_ptr = GetAddressSpace()->Alloc(XAPC::kSize);
   if (!apc_ptr) {
     REXSYS_WARN("EnqueueAPC: allocation failed (thid={}, normal={:08X})", thread_id_,
                 normal_routine);
@@ -750,8 +777,31 @@ void KernelThread::EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, 
   }
   PPCContext* queue_ctx = caller->GetContext();
 
+  auto kthread = GetGuestObject<X_KTHREAD>();
+  const bool linked = timer != nullptr;
+  // Linked before the insert to prevent a delivery that leaves the link behind.
+  if (linked) {
+    const auto old_irql =
+        kernel::xboxkrnl::KeKfAcquireSpinLock(*GetAddressSpace(), queue_ctx, &kthread->apc_lock);
+    timer_apcs_.insert_or_assign(apc_ptr, std::move(timer));
+    kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), queue_ctx, &kthread->apc_lock,
+                                          old_irql);
+  }
+
   if (!kernel::xboxkrnl::KeInsertQueueApc(*GetAddressSpace(), apc, arg1, arg2, 0, queue_ctx)) {
-    GetAddressSpace()->SystemHeapFree(apc_ptr);
+    if (linked) {
+      const auto old_irql =
+          kernel::xboxkrnl::KeKfAcquireSpinLock(*GetAddressSpace(), queue_ctx, &kthread->apc_lock);
+      timer_apcs_.erase(apc_ptr);
+      kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), queue_ctx, &kthread->apc_lock,
+                                            old_irql);
+    }
+    GetAddressSpace()->Free(apc_ptr);
+    if (GetGuestObject<X_KTHREAD>()->terminated) {
+      REXSYS_DEBUG("EnqueueAPC: the thread has ended (thid={}, normal={:08X})", thread_id_,
+                   normal_routine);
+      return;
+    }
     REXSYS_ERROR(
         "EnqueueAPC: queue rejected (thid={}, normal={:08X}, ctx={:08X}, arg1={:08X}, "
         "arg2={:08X})",
@@ -762,13 +812,42 @@ void KernelThread::EnqueueAPC(u32 normal_routine, u32 normal_context, u32 arg1, 
   thread_->QueueUserCallback([]() {});
 }
 
+void KernelThread::RemoveTimerAPCs(const void* timer) {
+  kernel::ThreadState* caller = kernel::ThreadState::Get();
+  if (!caller) {
+    return;
+  }
+  auto mem = GetAddressSpace();
+  auto* ctx = caller->GetContext();
+  auto kthread = GetGuestObject<X_KTHREAD>();
+  std::vector<u32> removed;
+
+  const auto old_irql = kernel::xboxkrnl::KeKfAcquireSpinLock(*mem, ctx, &kthread->apc_lock);
+  std::erase_if(timer_apcs_, [&](const auto& link) {
+    if (link.second.get() != timer) {
+      return false;
+    }
+    XAPC* apc = mem->TranslateVirtual<XAPC*>(link.first);
+    if (apc->enqueued) {
+      kernel::RemoveEntryList(&apc->list_entry, mem);
+      apc->enqueued = 0;
+      removed.push_back(link.first);
+    }
+    return true;
+  });
+  kernel::xboxkrnl::KeKfReleaseSpinLock(*mem, ctx, &kthread->apc_lock, old_irql);
+
+  for (const u32 apc_ptr : removed) {
+    FreeAPC(mem, apc_ptr);
+  }
+}
+
 bool KernelThread::HasPendingAPCs() {
   auto* ctx = thread_state_->GetContext();
   auto kthread = GetGuestObject<X_KTHREAD>();
   auto old_irql =
       kernel::xboxkrnl::KeKfAcquireSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock);
-  const bool pending =
-      !kthread->apc_lists[1].empty(GetAddressSpace()) && kthread->apc_disable_count == 0;
+  const bool pending = !kthread->apc_lists[1].empty(GetAddressSpace());
   kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock, old_irql);
   return pending;
 }
@@ -798,31 +877,33 @@ void KernelThread::DeliverAPCs() {
       kernel::xboxkrnl::KeKfAcquireSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock);
   auto& user_apc_queue = kthread->apc_lists[1];
 
-  while (!user_apc_queue.empty(mem) && kthread->apc_disable_count == 0) {
+  while (!user_apc_queue.empty(mem)) {
     REX_PERF_INC("apc_queue_depth");
     XAPC* apc = user_apc_queue.HeadObject(mem);
-    u32 apc_ptr = mem->HostToGuestVirtual(apc);
+    u32 apc_ptr = mem->HostToGuestAddress(apc);
 
     kernel::RemoveEntryList(&apc->list_entry, mem);
     apc->enqueued = 0;
+    timer_apcs_.erase(apc_ptr);
 
-    kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock, old_irql);
-
+    // The title can queue the APC again with new arguments once the lock is free.
     auto* args = mem->TranslateVirtual<XAPC_DISPATCH_ARGS*>(scratch_address_);
     args->normal_routine = apc->normal_routine;
     args->normal_context = apc->normal_context;
     args->arg1 = apc->arg1;
     args->arg2 = apc->arg2;
+    const u32 kernel_routine = apc->kernel_routine;
 
-    if (apc->kernel_routine != XAPC::kDummyKernelRoutine) {
-      if (dispatcher->GetFunction(apc->kernel_routine)) {
+    kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock, old_irql);
+
+    if (kernel_routine != XAPC::kDummyKernelRoutine) {
+      if (dispatcher->GetFunction(kernel_routine)) {
         u64 kernel_args[] = {apc_ptr, scratch_address_ + 0, scratch_address_ + 4,
                              scratch_address_ + 8, scratch_address_ + 12};
-        dispatcher->ExecuteTrap(thread_state_.get(), apc->kernel_routine, kernel_args,
+        dispatcher->ExecuteTrap(thread_state_.get(), kernel_routine, kernel_args,
                                 rex::CountOf(kernel_args));
       } else {
-        REXSYS_ERROR("DeliverAPCs: kernel_routine {:08X} not found",
-                     static_cast<u32>(apc->kernel_routine));
+        REXSYS_ERROR("DeliverAPCs: kernel_routine {:08X} not found", kernel_routine);
       }
     } else {
       FreeAPC(mem, apc_ptr);
@@ -865,11 +946,13 @@ void KernelThread::RundownAPCs() {
 
     while (!apc_queue.empty(mem)) {
       XAPC* apc = apc_queue.HeadObject(mem);
-      u32 apc_ptr = mem->HostToGuestVirtual(apc);
-      bool needs_freeing = apc->kernel_routine == XAPC::kDummyKernelRoutine;
+      u32 apc_ptr = mem->HostToGuestAddress(apc);
+      bool requires_freeing = apc->kernel_routine == XAPC::kDummyKernelRoutine;
+      const bool has_rundown = apc->rundown_routine != 0;
 
       kernel::RemoveEntryList(&apc->list_entry, mem);
       apc->enqueued = 0;
+      timer_apcs_.erase(apc_ptr);
 
       kernel::xboxkrnl::KeKfReleaseSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock, old_irql);
 
@@ -886,8 +969,10 @@ void KernelThread::RundownAPCs() {
         }
       }
 
-      if (needs_freeing) {
+      if (requires_freeing) {
         FreeAPC(mem, apc_ptr);
+      } else if (mode == 1 && !has_rundown) {
+        mem->GetPool().Free(apc_ptr);
       }
 
       old_irql = kernel::xboxkrnl::KeKfAcquireSpinLock(*GetAddressSpace(), ctx, &kthread->apc_lock);
@@ -1026,7 +1111,7 @@ X_STATUS KernelThread::Resume(u32* out_suspend_count) {
 }
 
 X_STATUS KernelThread::Suspend(u32* out_suspend_count) {
-  if (IsInThread(this)) {
+  if (IsCallingThread(this)) {
     return SelfSuspend(out_suspend_count);
   }
   auto guest_thread = GetGuestObject<X_KTHREAD>();
@@ -1052,7 +1137,7 @@ X_STATUS KernelThread::Suspend(u32* out_suspend_count) {
 }
 
 X_STATUS KernelThread::SelfSuspend(u32* out_suspend_count) {
-  CheckStop();
+  ThrowIfStopRequested();
   auto guest_thread = GetGuestObject<X_KTHREAD>();
   {
     std::unique_lock lock(suspend_wait_->mutex);
@@ -1069,7 +1154,7 @@ X_STATUS KernelThread::SelfSuspend(u32* out_suspend_count) {
     }
     WaitForResume(lock);
   }
-  CheckStop();
+  ThrowIfStopRequested();
   return X_STATUS_SUCCESS;
 }
 
@@ -1100,21 +1185,26 @@ void SetDelayObserverForTest(DelayObserver observer) {
   g_delay_observer.store(observer, std::memory_order_release);
 }
 
-X_STATUS KernelThread::Delay([[maybe_unused]] u32 processor_mode, u32 alertable,
-                             u64 interval) const {
+X_STATUS KernelThread::Delay(u32 processor_mode, u32 alertable, u64 interval) const {
+  alertable = alertable && processor_mode;
   const auto duration = DelayFromTicks(static_cast<i64>(interval));
-  CheckStop();
+  ThrowIfStopRequested();
   WriteKernelTime();
   if (alertable) {
     ObserveDelay(duration, true);
-    auto result = rex::platform::AlertableSleep(duration);
-    CheckStop();
-    switch (result) {
-      default:
-      case rex::platform::SleepResult::kSuccess:
+    const auto deadline = std::chrono::steady_clock::now() + duration;
+    for (auto left = duration;;) {
+      const auto result = rex::platform::AlertableSleep(left);
+      ThrowIfStopRequested();
+      if (result != rex::platform::SleepResult::kAlerted) {
         return X_STATUS_SUCCESS;
-      case rex::platform::SleepResult::kAlerted:
+      }
+      if (GetCallingThread()->HasPendingAPCs()) {
         return X_STATUS_USER_APC;
+      }
+      left = std::max(
+          std::chrono::ceil<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now()),
+          std::chrono::microseconds::zero());
     }
   } else {
     if (duration == std::chrono::microseconds::zero()) {
@@ -1123,14 +1213,14 @@ X_STATUS KernelThread::Delay([[maybe_unused]] u32 processor_mode, u32 alertable,
       if (priority_ < 0) {
         rex::platform::SleepFor(std::chrono::microseconds(100));
       } else {
-        rex::platform::MaybeYield();
+        rex::platform::YieldWithBarrier();
       }
     } else {
-      rex::platform::MaybeYield();
+      rex::platform::YieldWithBarrier();
       ObserveDelay(duration, false);
       SleepFor(duration);
     }
-    CheckStop();
+    ThrowIfStopRequested();
   }
 
   return X_STATUS_SUCCESS;

@@ -2,11 +2,13 @@
 #define REXGLUE_SHADER_TEXTURE_HLSLI
 
 // The texture functions of the slots that are not exact, which read float views with host samplers,
-// and the functions that read no view. Each function returns 0 when the fetch constant holds
-// another data dimension than the instruction reads. A 1D texture is a view of height 1, read at the
-// center of its row. tfetch3D and getWeights3D take a stacked and a 3D texture, and a tfetchCube
-// takes the face in z.
+// and the functions that read no view. A 1D texture is a view of height 1, read at the center of its
+// row. The tfetch functions of a fast slot are one host sample of a normalized coordinate. tfetch3D
+// and its forms take the fetch constant for a stacked or a 3D texture. The tfetch functions of a
+// fetch constant slot, getWeights and getCompTexLOD return 0 when the fetch constant holds another
+// data dimension than the instruction reads. A cube fetch takes the face in z.
 
+#ifndef __METAL_VERSION__
 Texture2D<float4> g_Texture2DDescriptorHeap[] : register(t0, space0);
 Texture3D<float4> g_Texture3DDescriptorHeap[] : register(t0, space1);
 TextureCube<float4> g_TextureCubeDescriptorHeap[] : register(t0, space2);
@@ -15,19 +17,19 @@ SamplerState g_SamplerDescriptorHeap[] : register(s0, space3);
 [[vk::binding(1, 1)]]
 #endif
 Texture2DArray<float4> g_Texture2DArrayDescriptorHeap[] : register(t0, space4);
+#endif
 
 // The normalized coordinate of one axis with the offset of the instruction, in halves of a texel.
 float rexHostNormalized(float coordinate, float size, bool isUnnormalized, uint offset, uint clampMode)
 {
     if (isUnnormalized)
     {
-        precise float texels = rexHostUnnormalizedTexels(coordinate, size, rexHostCountsTexels(clampMode));
+        float texels = rexHostUnnormalizedTexels(coordinate, size, rexHostCountsTexels(clampMode));
         if (offset != 0u)
         {
             texels += (float)(int)offset * 0.5;
         }
-        precise float normalized = texels / size;
-        return normalized;
+        return texels / size;
     }
     if (offset != 0u)
     {
@@ -78,11 +80,11 @@ float rexHostGradientScale(float size, bool isUnnormalized, uint clampMode)
 }
 
 // The size of mip level 0 of a 2D texture, or of the level that an unnormalized coordinate counts
-// texels of.
+// texels of. A base map with a base address reads level 0.
 float2 rexHostSize2D(rexTextureFetch fetch, bool isUnnormalized)
 {
     uint2 size = rexGetTextureSize(fetch).xy;
-    if (isUnnormalized)
+    if (isUnnormalized && (rexGetTextureFilter(fetch, 2u) != 2u || rexGetTextureBasePage(fetch) == 0u))
     {
         uint lowest = rexGetTextureMipLimit(fetch, 0u);
         uint highest = rexGetTextureMipLimit(fetch, 1u);
@@ -121,7 +123,7 @@ float4 rexHostResult(float4 value, rexTextureFetch fetch)
 {
     int exponentBias = rexGetTextureExponentBias(fetch);
     // The high bit of a sign field is set for the unsigned biased and the gamma mode.
-    [branch] if ((fetch.words[0] & 0x2A8u) != 0u || exponentBias != 0)
+    REX_BRANCH if ((fetch.words[0] & 0x2A8u) != 0u || exponentBias != 0)
     {
         value.x = rexHostComponent(value.x, fetch, 0u, exponentBias);
         value.y = rexHostComponent(value.y, fetch, 1u, exponentBias);
@@ -135,11 +137,63 @@ float4 rexHostResult(float4 value, rexTextureFetch fetch)
 float rexHostSwizzled(float4 color, rexTextureFetch fetch, uint component)
 {
     uint source = rexGetTextureSwizzle(fetch, component);
-    if (source < 4u)
-    {
-        return color[source];
-    }
+    if (source == 0u) return color.x;
+    if (source == 1u) return color.y;
+    if (source == 2u) return color.z;
+    if (source == 3u) return color.w;
     return source == 5u ? 1.0 : 0.0;
+}
+
+// The size of the level nearest to the level of detail of a fetch within the lowest and the highest
+// level in levelLimits. The level of detail is the given one, plus that of the gradients. A texture
+// with one level reads level 0.
+float2 rexHostLevelSize2D(uint textureIndex, float2 gradientH, float2 gradientV, bool hasGradients, uint2 levelLimits, REX_INOUT(float) level)
+{
+    uint width;
+    uint height;
+    uint levelCount;
+    g_Texture2DDescriptorHeap[textureIndex].GetDimensions(0u, width, height, levelCount);
+    if (levelCount == 1u)
+    {
+        level = 0.0;
+    }
+    else
+    {
+        if (hasGradients)
+        {
+            float2 texelsH = gradientH * float2(width, height);
+            float2 texelsV = gradientV * float2(width, height);
+            level += 0.5 * log2(max(max(dot(texelsH, texelsH), dot(texelsV, texelsV)), 1.0e-30));
+        }
+        float highest = (float)min(levelLimits.y, levelCount - 1u);
+        uint nearest = (uint)clamp(floor(level + 0.5), min((float)levelLimits.x, highest), highest);
+        g_Texture2DDescriptorHeap[textureIndex].GetDimensions(nearest, width, height, levelCount);
+    }
+    return float2(width, height);
+}
+
+// The center of the texel that a point filter reads, where every filter of a sampler gives that texel.
+// isHalfway is true for an axis whose clamp mode ends halfway to the border.
+float2 rexHostPointCoordinate2D(uint textureIndex, float2 texCoord, bool2 isHalfway, float2 gradientH, float2 gradientV, bool hasGradients, uint2 levelLimits, REX_INOUT(float) level)
+{
+    float2 size = rexHostLevelSize2D(textureIndex, gradientH, gradientV, hasGradients, levelLimits, level);
+    float2 texel;
+    texel.x = floor(rexHostCut(texCoord.x, size.x) / 64.0);
+    texel.y = floor(rexHostCut(texCoord.y, size.y) / 64.0);
+    texel = select(isHalfway, min(texel, size - 1.0), texel);
+    return (texel + 0.5) / size;
+}
+
+// The centers of the first and the last of the four texels that a linear filter reads.
+float4 rexHostLinearCoordinates2D(uint textureIndex, float2 texCoord, float2 gradientH, float2 gradientV, bool hasGradients, uint2 levelLimits, REX_INOUT(float) level, REX_OUT(float2) weights)
+{
+    float2 size = rexHostLevelSize2D(textureIndex, gradientH, gradientV, hasGradients, levelLimits, level);
+    float2 texels;
+    texels.x = rexHostCut(texCoord.x, size.x) / 64.0 - 0.5;
+    texels.y = rexHostCut(texCoord.y, size.y) / 64.0 - 0.5;
+    float2 first = floor(texels);
+    weights = texels - first;
+    return float4((first + 0.5) / size, (first + 1.5) / size);
 }
 
 float4 rexHostSample2D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float2 coordinate, float2 gradientH, float2 gradientV, uint mipFilter, bool hasComputedLOD, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
@@ -161,7 +215,7 @@ float4 rexHostSample2D(uint textureIndex, uint samplerIndex, rexTextureFetch fet
     return rexHostResult(value, fetch);
 }
 
-float4 tfetch1D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float texCoord, bool isUnnormalized, uint offset, uint4 filters, bool hasComputedLOD, rexGradients gradients, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
+float4 tfetch1DFetchConstant(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float texCoord, bool isUnnormalized, uint offset, uint4 filters, bool hasComputedLOD, rexGradients gradients, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
 {
     if (rexGetTextureDimension(fetch) != 0u)
     {
@@ -170,7 +224,7 @@ float4 tfetch1D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, flo
     float size = (float)rexGetTextureSize(fetch).x;
     uint clampMode = rexGetTextureClampMode(fetch, 0u);
     float u = rexHostAxis(texCoord, size, isUnnormalized, offset, clampMode);
-    [branch] if ((clampMode & 4u) != 0u)
+    REX_BRANCH if ((clampMode & 4u) != 0u)
     {
         u = rexHostHalfwayClamp(u, size, clampMode);
     }
@@ -180,7 +234,7 @@ float4 tfetch1D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, flo
     return rexHostSample2D(textureIndex, samplerIndex, fetch, float2(u, 0.5), gradientH, gradientV, filters.z, hasComputedLOD, hasRegisterLOD, registerLOD, instructionBias);
 }
 
-float4 tfetch2D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float2 texCoord, bool isUnnormalized, uint2 offset, uint4 filters, bool hasComputedLOD, rexGradients gradients, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
+float4 tfetch2DFetchConstant(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float2 texCoord, bool isUnnormalized, uint2 offset, uint4 filters, bool hasComputedLOD, rexGradients gradients, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
 {
     if (rexGetTextureDimension(fetch) != 1u)
     {
@@ -188,19 +242,50 @@ float4 tfetch2D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, flo
     }
     float2 size = rexHostSize2D(fetch, isUnnormalized);
     uint2 clampMode = uint2(rexGetTextureClampMode(fetch, 0u), rexGetTextureClampMode(fetch, 1u));
+    // A filter of the instruction, which the sampler of the fetch constant can lack.
+    bool isPoint = filters.x == 0u && filters.y == 0u;
+    bool isLinear = filters.x == 1u && filters.y == 1u;
+    bool hasOwnFilter = isPoint || isLinear;
     float2 uv;
-    uv.x = rexHostAxis(texCoord.x, size.x, isUnnormalized, offset.x, clampMode.x);
-    uv.y = rexHostAxis(texCoord.y, size.y, isUnnormalized, offset.y, clampMode.y);
-    [branch] if (((clampMode.x | clampMode.y) & 4u) != 0u)
+    uv.x = hasOwnFilter ? rexHostNormalized(texCoord.x, size.x, isUnnormalized, offset.x, clampMode.x) : rexHostAxis(texCoord.x, size.x, isUnnormalized, offset.x, clampMode.x);
+    uv.y = hasOwnFilter ? rexHostNormalized(texCoord.y, size.y, isUnnormalized, offset.y, clampMode.y) : rexHostAxis(texCoord.y, size.y, isUnnormalized, offset.y, clampMode.y);
+    REX_BRANCH if (((clampMode.x | clampMode.y) & 4u) != 0u)
     {
         uv.x = rexHostHalfwayClamp(uv.x, size.x, clampMode.x);
         uv.y = rexHostHalfwayClamp(uv.y, size.y, clampMode.y);
     }
     float2 scale = float2(rexHostGradientScale(size.x, isUnnormalized, clampMode.x), rexHostGradientScale(size.y, isUnnormalized, clampMode.y));
-    return rexHostSample2D(textureIndex, samplerIndex, fetch, uv, asfloat(gradients.horizontal.xy) * scale, asfloat(gradients.vertical.xy) * scale, filters.z, hasComputedLOD, hasRegisterLOD, registerLOD, instructionBias);
+    float2 gradientH = asfloat(gradients.horizontal.xy) * scale;
+    float2 gradientV = asfloat(gradients.vertical.xy) * scale;
+    if (hasOwnFilter)
+    {
+        float level = filters.z == 2u ? 0.0 : rexHostLOD(fetch, hasRegisterLOD, registerLOD, instructionBias);
+        bool hasGradients = hasComputedLOD && filters.z != 2u;
+        uint2 levelLimits = uint2(rexGetTextureMipLimit(fetch, 0u), rexGetTextureMipLimit(fetch, 1u));
+        // The sampler of a base map reads the lowest level alone.
+        if (rexGetTextureFilter(fetch, 2u) == 2u)
+        {
+            if (rexGetTextureBasePage(fetch) != 0u)
+            {
+                levelLimits.x = 0u;
+            }
+            levelLimits.y = levelLimits.x;
+        }
+        if (isLinear)
+        {
+            float2 weights;
+            float4 texels = rexHostLinearCoordinates2D(textureIndex, uv, gradientH, gradientV, hasGradients, levelLimits, level, weights);
+            float4 upper = lerp(rexHostResult(g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], texels.xy, level), fetch), rexHostResult(g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], texels.zy, level), fetch), weights.x);
+            float4 lower = lerp(rexHostResult(g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], texels.xw, level), fetch), rexHostResult(g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], texels.zw, level), fetch), weights.x);
+            return lerp(upper, lower, weights.y);
+        }
+        float2 center = rexHostPointCoordinate2D(textureIndex, uv, (clampMode & 6u) == 4u, gradientH, gradientV, hasGradients, levelLimits, level);
+        return rexHostResult(g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], center, level), fetch);
+    }
+    return rexHostSample2D(textureIndex, samplerIndex, fetch, uv, gradientH, gradientV, filters.z, hasComputedLOD, hasRegisterLOD, registerLOD, instructionBias);
 }
 
-float4 tfetch3D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 offset, uint4 filters, uint2 volumeFilters, bool hasComputedLOD, rexGradients gradients, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
+float4 tfetch3DFetchConstant(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 offset, uint4 filters, uint2 volumeFilters, bool hasComputedLOD, rexGradients gradients, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
 {
     uint dimension = rexGetTextureDimension(fetch);
     if (dimension != 1u && dimension != 2u)
@@ -212,7 +297,7 @@ float4 tfetch3D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, flo
     float2 uv;
     uv.x = rexHostAxis(texCoord.x, size.x, isUnnormalized, offset.x, clampMode.x);
     uv.y = rexHostAxis(texCoord.y, size.y, isUnnormalized, offset.y, clampMode.y);
-    [branch] if (((clampMode.x | clampMode.y) & 4u) != 0u)
+    REX_BRANCH if (((clampMode.x | clampMode.y) & 4u) != 0u)
     {
         uv.x = rexHostHalfwayClamp(uv.x, size.x, clampMode.x);
         uv.y = rexHostHalfwayClamp(uv.y, size.y, clampMode.y);
@@ -229,7 +314,7 @@ float4 tfetch3D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, flo
     if (dimension == 2u)
     {
         float w = rexHostAxis(texCoord.z, size.z, isUnnormalized, offset.z, clampMode.z);
-        [branch] if ((clampMode.z & 4u) != 0u)
+        REX_BRANCH if ((clampMode.z & 4u) != 0u)
         {
             w = rexHostHalfwayClamp(w, size.z, clampMode.z);
         }
@@ -282,16 +367,25 @@ float4 tfetch3D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, flo
     return rexHostResult(value, fetch);
 }
 
-// The face coordinates of a cube map in 0 to 1, without the cut, and the face.
+// The face coordinates of a cube map, limited to 0 to 1 before the offset adds, without the cut,
+// and the face.
 float3 rexHostFaceCoordinates(rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 offset)
 {
     float2 size = (float2)rexGetTextureSize(fetch).xy;
-    precise float s = rexHostNormalized(texCoord.x, size.x, isUnnormalized, offset.x, rexGetTextureClampMode(fetch, 0u)) - 1.0;
-    precise float t = rexHostNormalized(texCoord.y, size.y, isUnnormalized, offset.y, rexGetTextureClampMode(fetch, 1u)) - 1.0;
+    precise float s = saturate(rexHostNormalized(texCoord.x, size.x, isUnnormalized, 0u, rexGetTextureClampMode(fetch, 0u)) - 1.0);
+    precise float t = saturate(rexHostNormalized(texCoord.y, size.y, isUnnormalized, 0u, rexGetTextureClampMode(fetch, 1u)) - 1.0);
+    if (offset.x != 0u)
+    {
+        s += (float)(int)offset.x * 0.5 / size.x;
+    }
+    if (offset.y != 0u)
+    {
+        t += (float)(int)offset.y * 0.5 / size.y;
+    }
     return float3(s, t, (float)rexHostCubeFace(asuint(texCoord.z)));
 }
 
-float4 tfetchCube(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 offset, uint4 filters, bool hasComputedLOD, rexGradients gradients, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
+float4 tfetchCubeFetchConstant(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 offset, uint4 filters, bool hasComputedLOD, rexGradients gradients, bool hasRegisterLOD, uint registerLOD, uint instructionBias)
 {
     if (rexGetTextureDimension(fetch) != 3u)
     {
@@ -303,10 +397,12 @@ float4 tfetchCube(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, f
     uv.x = rexHostFetchCoordinate(rexHostCut(face.x, size.x), size.x);
     uv.y = rexHostFetchCoordinate(rexHostCut(face.y, size.y), size.y);
     uint2 clampMode = uint2(rexGetTextureClampMode(fetch, 0u), rexGetTextureClampMode(fetch, 1u));
+    // A coordinate on an edge of the face can select the neighboring face.
+    float2 margin = float2(rexHostFetchCoordinate(0.0, size.x), rexHostFetchCoordinate(0.0, size.y));
+    uv = clamp(uv, margin, 1.0 - margin);
     // The clamp modes apply to what the filter takes past an edge of the face.
-    [branch] if (((clampMode.x | clampMode.y) & 4u) != 0u)
+    REX_BRANCH if (((clampMode.x | clampMode.y) & 4u) != 0u)
     {
-        uv = saturate(uv);
         uv.x = rexHostHalfwayClamp(uv.x, size.x, clampMode.x);
         uv.y = rexHostHalfwayClamp(uv.y, size.y, clampMode.y);
     }
@@ -352,6 +448,236 @@ rexGradients rexGetHostCubeRegisterGradients(rexTextureFetch fetch, float3 texCo
     float2 v = asfloat(gradientV.xy) * scale;
     float3 origin = rexHostCubeDirection(0.0, 0.0, face);
     return rexMakeGradients(asuint(rexHostCubeDirection(h.x, h.y, face) - origin), asuint(rexHostCubeDirection(v.x, v.y, face) - origin));
+}
+
+// The normalized coordinate of a fetch of a fast slot with an offset or an unnormalized coordinate.
+float rexGetHostCoordinate1D(rexTextureFetch fetch, float texCoord, bool isUnnormalized, uint offset)
+{
+    float size = (float)rexGetTextureSize(fetch).x;
+    return rexHostNormalized(texCoord, size, isUnnormalized, offset, rexGetTextureClampMode(fetch, 0u));
+}
+
+float2 rexGetHostCoordinate2D(rexTextureFetch fetch, float2 texCoord, bool isUnnormalized, uint2 offset)
+{
+    float2 size = rexHostSize2D(fetch, isUnnormalized);
+    float2 result;
+    result.x = rexHostNormalized(texCoord.x, size.x, isUnnormalized, offset.x, rexGetTextureClampMode(fetch, 0u));
+    result.y = rexHostNormalized(texCoord.y, size.y, isUnnormalized, offset.y, rexGetTextureClampMode(fetch, 1u));
+    return result;
+}
+
+float3 rexGetHostCoordinate3D(rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 offset)
+{
+    float3 size = (float3)rexGetTextureSize(fetch);
+    float3 result;
+    result.x = rexHostNormalized(texCoord.x, size.x, isUnnormalized, offset.x, rexGetTextureClampMode(fetch, 0u));
+    result.y = rexHostNormalized(texCoord.y, size.y, isUnnormalized, offset.y, rexGetTextureClampMode(fetch, 1u));
+    result.z = rexHostNormalized(texCoord.z, size.z, isUnnormalized, offset.z, rexGetTextureClampMode(fetch, 2u));
+    return result;
+}
+
+float3 rexGetHostCoordinateCube(rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 offset)
+{
+    float2 size = (float2)rexGetTextureSize(fetch).xy;
+    float3 result;
+    result.x = rexHostNormalized(texCoord.x, size.x, isUnnormalized, offset.x, rexGetTextureClampMode(fetch, 0u));
+    result.y = rexHostNormalized(texCoord.y, size.y, isUnnormalized, offset.y, rexGetTextureClampMode(fetch, 1u));
+    result.z = texCoord.z;
+    return result;
+}
+
+// The direction of a cube coordinate as the cube instruction leaves it, face coordinates of 1 to 2.
+float3 rexGetHostCubeDirection(float3 texCoord)
+{
+    return rexHostCubeDirection(texCoord.x - 1.0, texCoord.y - 1.0, rexHostCubeFace(asuint(texCoord.z)));
+}
+
+// The layer of a stacked texture that holds w. Clamp modes 0 and 1 repeat the layers.
+float3 rexGetHostLayerCoordinate(rexTextureFetch fetch, float3 texCoord)
+{
+    int depth = (int)rexGetTextureSize(fetch).z;
+    int layer = (int)floor(texCoord.z * (float)depth);
+    if (rexGetTextureClampMode(fetch, 2u) < 2u)
+    {
+        layer = (layer % depth + depth) % depth;
+    }
+    return float3(texCoord.xy, (float)clamp(layer, 0, depth - 1));
+}
+
+rexGradients rexScaleHostGradients(rexGradients gradients, float bias)
+{
+    float scale = exp2(bias);
+    return rexMakeGradients(asuint(asfloat(gradients.horizontal) * scale), asuint(asfloat(gradients.vertical) * scale));
+}
+
+// The gradient registers of a fetch with an unnormalized coordinate, in normalized coordinates.
+rexGradients rexGetHostTexelGradients1D(rexTextureFetch fetch, uint3 gradientH, uint3 gradientV)
+{
+    float size = (float)rexGetTextureSize(fetch).x;
+    float3 scale = float3(rexHostGradientScale(size, true, rexGetTextureClampMode(fetch, 0u)), 1.0, 1.0);
+    return rexMakeGradients(asuint(asfloat(gradientH) * scale), asuint(asfloat(gradientV) * scale));
+}
+
+rexGradients rexGetHostTexelGradients2D(rexTextureFetch fetch, uint3 gradientH, uint3 gradientV)
+{
+    float2 size = rexHostSize2D(fetch, true);
+    float3 scale = float3(rexHostGradientScale(size.x, true, rexGetTextureClampMode(fetch, 0u)), rexHostGradientScale(size.y, true, rexGetTextureClampMode(fetch, 1u)), 1.0);
+    return rexMakeGradients(asuint(asfloat(gradientH) * scale), asuint(asfloat(gradientV) * scale));
+}
+
+rexGradients rexGetHostTexelGradients3D(rexTextureFetch fetch, uint3 gradientH, uint3 gradientV)
+{
+    float3 size = (float3)rexGetTextureSize(fetch);
+    float3 scale = float3(rexHostGradientScale(size.x, true, rexGetTextureClampMode(fetch, 0u)), rexHostGradientScale(size.y, true, rexGetTextureClampMode(fetch, 1u)), rexHostGradientScale(size.z, true, rexGetTextureClampMode(fetch, 2u)));
+    return rexMakeGradients(asuint(asfloat(gradientH) * scale), asuint(asfloat(gradientV) * scale));
+}
+
+float4 tfetch1D(uint textureIndex, uint samplerIndex, float texCoord)
+{
+    return g_Texture2DDescriptorHeap[textureIndex].Sample(g_SamplerDescriptorHeap[samplerIndex], float2(texCoord, 0.5));
+}
+
+float4 tfetch1DBias(uint textureIndex, uint samplerIndex, float texCoord, float bias)
+{
+    return g_Texture2DDescriptorHeap[textureIndex].SampleBias(g_SamplerDescriptorHeap[samplerIndex], float2(texCoord, 0.5), bias);
+}
+
+float4 tfetch1DLevel(uint textureIndex, uint samplerIndex, float texCoord, float level)
+{
+    return g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], float2(texCoord, 0.5), level);
+}
+
+float4 tfetch1DGrad(uint textureIndex, uint samplerIndex, float texCoord, rexGradients gradients)
+{
+    return g_Texture2DDescriptorHeap[textureIndex].SampleGrad(g_SamplerDescriptorHeap[samplerIndex], float2(texCoord, 0.5), float2(asfloat(gradients.horizontal.x), 0.0), float2(asfloat(gradients.vertical.x), 0.0));
+}
+
+float4 tfetch2D(uint textureIndex, uint samplerIndex, float2 texCoord)
+{
+    return g_Texture2DDescriptorHeap[textureIndex].Sample(g_SamplerDescriptorHeap[samplerIndex], texCoord);
+}
+
+float4 tfetch2DBias(uint textureIndex, uint samplerIndex, float2 texCoord, float bias)
+{
+    return g_Texture2DDescriptorHeap[textureIndex].SampleBias(g_SamplerDescriptorHeap[samplerIndex], texCoord, bias);
+}
+
+float4 tfetch2DLevel(uint textureIndex, uint samplerIndex, float2 texCoord, float level)
+{
+    return g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], texCoord, level);
+}
+
+float4 tfetch2DGrad(uint textureIndex, uint samplerIndex, float2 texCoord, rexGradients gradients)
+{
+    return g_Texture2DDescriptorHeap[textureIndex].SampleGrad(g_SamplerDescriptorHeap[samplerIndex], texCoord, asfloat(gradients.horizontal.xy), asfloat(gradients.vertical.xy));
+}
+
+float4 tfetch2DPointGrad(uint textureIndex, uint samplerIndex, float2 texCoord, rexGradients gradients)
+{
+    float level = 0.0;
+    float2 center = rexHostPointCoordinate2D(textureIndex, texCoord, bool2(false, false), asfloat(gradients.horizontal.xy), asfloat(gradients.vertical.xy), true, uint2(0u, 15u), level);
+    return g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], center, level);
+}
+
+float4 tfetch2DPoint(uint textureIndex, uint samplerIndex, float2 texCoord)
+{
+    return tfetch2DPointGrad(textureIndex, samplerIndex, texCoord, rexGetHostGradients(float3(texCoord, 0.0)));
+}
+
+float4 tfetch2DPointBias(uint textureIndex, uint samplerIndex, float2 texCoord, float bias)
+{
+    return tfetch2DPointGrad(textureIndex, samplerIndex, texCoord, rexScaleHostGradients(rexGetHostGradients(float3(texCoord, 0.0)), bias));
+}
+
+float4 tfetch2DPointLevel(uint textureIndex, uint samplerIndex, float2 texCoord, float level)
+{
+    float2 center = rexHostPointCoordinate2D(textureIndex, texCoord, bool2(false, false), float2(0.0, 0.0), float2(0.0, 0.0), false, uint2(0u, 15u), level);
+    return g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], center, level);
+}
+
+float4 tfetch2DLinearGrad(uint textureIndex, uint samplerIndex, float2 texCoord, rexGradients gradients)
+{
+    float level = 0.0;
+    float2 weights;
+    float4 texels = rexHostLinearCoordinates2D(textureIndex, texCoord, asfloat(gradients.horizontal.xy), asfloat(gradients.vertical.xy), true, uint2(0u, 15u), level, weights);
+    float4 upper = lerp(g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], texels.xy, level), g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], texels.zy, level), weights.x);
+    float4 lower = lerp(g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], texels.xw, level), g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], texels.zw, level), weights.x);
+    return lerp(upper, lower, weights.y);
+}
+
+float4 tfetch2DLinear(uint textureIndex, uint samplerIndex, float2 texCoord)
+{
+    return tfetch2DLinearGrad(textureIndex, samplerIndex, texCoord, rexGetHostGradients(float3(texCoord, 0.0)));
+}
+
+float4 tfetch2DLinearBias(uint textureIndex, uint samplerIndex, float2 texCoord, float bias)
+{
+    return tfetch2DLinearGrad(textureIndex, samplerIndex, texCoord, rexScaleHostGradients(rexGetHostGradients(float3(texCoord, 0.0)), bias));
+}
+
+float4 tfetch2DLinearLevel(uint textureIndex, uint samplerIndex, float2 texCoord, float level)
+{
+    float2 weights;
+    float4 texels = rexHostLinearCoordinates2D(textureIndex, texCoord, float2(0.0, 0.0), float2(0.0, 0.0), false, uint2(0u, 15u), level, weights);
+    float4 upper = lerp(g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], texels.xy, level), g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], texels.zy, level), weights.x);
+    float4 lower = lerp(g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], texels.xw, level), g_Texture2DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], texels.zw, level), weights.x);
+    return lerp(upper, lower, weights.y);
+}
+
+float4 tfetchCube(uint textureIndex, uint samplerIndex, float3 texCoord)
+{
+    return g_TextureCubeDescriptorHeap[textureIndex].Sample(g_SamplerDescriptorHeap[samplerIndex], rexGetHostCubeDirection(texCoord));
+}
+
+float4 tfetchCubeBias(uint textureIndex, uint samplerIndex, float3 texCoord, float bias)
+{
+    return g_TextureCubeDescriptorHeap[textureIndex].SampleBias(g_SamplerDescriptorHeap[samplerIndex], rexGetHostCubeDirection(texCoord), bias);
+}
+
+float4 tfetchCubeLevel(uint textureIndex, uint samplerIndex, float3 texCoord, float level)
+{
+    return g_TextureCubeDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], rexGetHostCubeDirection(texCoord), level);
+}
+
+float4 tfetchCubeGrad(uint textureIndex, uint samplerIndex, float3 texCoord, rexGradients gradients)
+{
+    return g_TextureCubeDescriptorHeap[textureIndex].SampleGrad(g_SamplerDescriptorHeap[samplerIndex], rexGetHostCubeDirection(texCoord), asfloat(gradients.horizontal), asfloat(gradients.vertical));
+}
+
+float4 tfetch3D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float3 texCoord)
+{
+    REX_BRANCH if (rexGetTextureDimension(fetch) == 1u)
+    {
+        return g_Texture2DArrayDescriptorHeap[textureIndex].Sample(g_SamplerDescriptorHeap[samplerIndex], rexGetHostLayerCoordinate(fetch, texCoord));
+    }
+    return g_Texture3DDescriptorHeap[textureIndex].Sample(g_SamplerDescriptorHeap[samplerIndex], texCoord);
+}
+
+float4 tfetch3DBias(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float3 texCoord, float bias)
+{
+    REX_BRANCH if (rexGetTextureDimension(fetch) == 1u)
+    {
+        return g_Texture2DArrayDescriptorHeap[textureIndex].SampleBias(g_SamplerDescriptorHeap[samplerIndex], rexGetHostLayerCoordinate(fetch, texCoord), bias);
+    }
+    return g_Texture3DDescriptorHeap[textureIndex].SampleBias(g_SamplerDescriptorHeap[samplerIndex], texCoord, bias);
+}
+
+float4 tfetch3DLevel(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float3 texCoord, float level)
+{
+    REX_BRANCH if (rexGetTextureDimension(fetch) == 1u)
+    {
+        return g_Texture2DArrayDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], rexGetHostLayerCoordinate(fetch, texCoord), level);
+    }
+    return g_Texture3DDescriptorHeap[textureIndex].SampleLevel(g_SamplerDescriptorHeap[samplerIndex], texCoord, level);
+}
+
+float4 tfetch3DGrad(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float3 texCoord, rexGradients gradients)
+{
+    REX_BRANCH if (rexGetTextureDimension(fetch) == 1u)
+    {
+        return g_Texture2DArrayDescriptorHeap[textureIndex].SampleGrad(g_SamplerDescriptorHeap[samplerIndex], rexGetHostLayerCoordinate(fetch, texCoord), asfloat(gradients.horizontal.xy), asfloat(gradients.vertical.xy));
+    }
+    return g_Texture3DDescriptorHeap[textureIndex].SampleGrad(g_SamplerDescriptorHeap[samplerIndex], texCoord, asfloat(gradients.horizontal), asfloat(gradients.vertical));
 }
 
 float4 getCompTexLOD1D(uint textureIndex, uint samplerIndex, rexTextureFetch fetch, float texCoord, bool isUnnormalized)
@@ -443,10 +769,11 @@ float3 rexGetHostWeightsCoordinate3D(rexTextureFetch fetch, float3 texCoord, boo
 float3 rexGetHostWeightsCoordinateCube(rexTextureFetch fetch, float3 texCoord, bool isUnnormalized, uint3 offset)
 {
     float2 size = (float2)rexGetTextureSize(fetch).xy;
-    float3 face = rexHostFaceCoordinates(fetch, texCoord, isUnnormalized, offset);
+    precise float s = rexHostNormalized(texCoord.x, size.x, isUnnormalized, offset.x, rexGetTextureClampMode(fetch, 0u)) - 1.0;
+    precise float t = rexHostNormalized(texCoord.y, size.y, isUnnormalized, offset.y, rexGetTextureClampMode(fetch, 1u)) - 1.0;
     float3 result;
-    result.x = 1.0 + rexHostWeightsCoordinate(rexHostCut(face.x, size.x), size.x);
-    result.y = 1.0 + rexHostWeightsCoordinate(rexHostCut(face.y, size.y), size.y);
+    result.x = 1.0 + rexHostWeightsCoordinate(rexHostCut(s, size.x), size.x);
+    result.y = 1.0 + rexHostWeightsCoordinate(rexHostCut(t, size.y), size.y);
     result.z = texCoord.z;
     if (offset.z != 0u)
     {

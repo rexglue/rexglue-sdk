@@ -72,6 +72,9 @@ struct GuestFiber {
   u32 guest_context_addr;
   u32 guest_stack_bottom; /**< First byte of the guest stack allocation, 0 for a thread fiber. */
   bool is_thread_fiber;   /**< True for ConvertThreadToFiber, whose stack the thread owns. */
+  PPCFunc* start_fn = nullptr; /**< Function a created fiber runs, null for a thread fiber. */
+  /** Register file the fiber runs on, without ownership for a thread fiber. */
+  std::shared_ptr<PPCContext> context = nullptr;
 };
 
 /** Waits on host and guest objects for XAM. A wait on a guest thread throws ThreadStop when the
@@ -93,6 +96,7 @@ class IObjectWaiter {
    * Waits on the object a guest handle names, succeeding at once for a type without a wait handle.
    *
    * @param handle The handle, pseudo handles are translated.
+   * @param processor_mode 0 for kernel mode, where no user APC ends the wait, and 1 for user mode.
    * @param alertable Nonzero when a user APC ends the wait.
    * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
    * @return X_STATUS_SUCCESS, X_STATUS_USER_APC, X_STATUS_TIMEOUT, X_STATUS_ABANDONED_WAIT_0, or
@@ -107,6 +111,7 @@ class IObjectWaiter {
    *
    * @param handles The handles, pseudo handles are translated.
    * @param wait_type 0 to wait for any object, 1 to wait for all of them.
+   * @param processor_mode 0 for kernel mode, where no user APC ends the wait, and 1 for user mode.
    * @param alertable Nonzero when a user APC ends the wait.
    * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
    * @return The status of the wait, or X_STATUS_INVALID_PARAMETER when a handle names no object.
@@ -126,7 +131,7 @@ class IObjectWaiter {
 };
 
 /** Owns every `KernelThread`, finds them by ID or handle, and keeps the TLS slots and fibers. */
-REX_DECLARE_INTERFACE(IThreadRegistry, 4)
+REX_DECLARE_INTERFACE(IThreadRegistry, 7)
   virtual ~IThreadRegistry() = default;
 
   /**
@@ -134,7 +139,8 @@ REX_DECLARE_INTERFACE(IThreadRegistry, 4)
    *
    * @return The creation handle, or the status of the allocation or the thread creation.
    */
-  [[nodiscard]] virtual Result<X_HANDLE> Launch(std::unique_ptr<KernelThread> thread) = 0;
+  [[nodiscard]] virtual Result<X_HANDLE> StartKernelThread(
+      std::unique_ptr<KernelThread> thread) = 0;
 
   /**
    * Starts a guest thread that runs a title task, with a 0 stack size, no trampoline and no flags.
@@ -168,7 +174,7 @@ REX_DECLARE_INTERFACE(IThreadRegistry, 4)
    */
   [[nodiscard]] virtual ThreadPin FindByHandle(X_HANDLE handle) = 0;
 
-  [[nodiscard]] virtual std::vector<ThreadPin> All() = 0;
+  [[nodiscard]] virtual std::vector<ThreadPin> GetAll() = 0;
 
   /**
    * Claims a TLS slot in the process of the calling guest thread under the guest TLS spinlock.
@@ -229,7 +235,7 @@ namespace rex::kernel {
  * The values an overlapped completion writes. An empty extended error is the result, and an empty
  * length is 0 on success and 0xFFFFFFFF on failure.
  */
-struct CompletionOptions {
+struct OverlappedResult {
   X_RESULT result;
   std::optional<u32> extended_error =
       std::nullopt;                         /**< The extended error, empty for the result. */
@@ -237,31 +243,31 @@ struct CompletionOptions {
 };
 
 /** Completes overlapped operations. */
-REX_DECLARE_INTERFACE(IOverlappedDispatcher, 1)
+REX_DECLARE_INTERFACE(IOverlappedDispatcher, 2)
   virtual ~IOverlappedDispatcher() = default;
 
   /**
    * Completes an overlapped operation on the calling thread.
    *
    * @param overlapped The guest address of the XOVERLAPPED.
-   * @param options The result, extended error and length to write.
+   * @param overlapped_result The result, extended error and length to write.
    */
-  virtual void Complete(u32 overlapped, const CompletionOptions& options) = 0;
+  virtual void Complete(u32 overlapped, const OverlappedResult& overlapped_result) = 0;
 
   /**
    * Runs the writes that complete an overlapped block, result first and then event.
-   * Observe sees both writes or neither.
+   * ReadCompletion sees both writes or neither.
    *
-   * @param publish Stores the result and sets the event.
+   * @param write Stores the result and sets the event.
    */
-  virtual void Publish(rex::MoveOnlyFunction<void()> publish) = 0;
+  virtual void WriteCompletion(rex::MoveOnlyFunction<void()> write) = 0;
 
   /**
    * Runs the reads that observe an overlapped block. A result seen as complete has its event set.
    *
-   * @param observe Reads the result.
+   * @param read Reads the result.
    */
-  virtual u32 Observe(rex::MoveOnlyFunction<u32()> observe) = 0;
+  virtual u32 ReadCompletion(rex::MoveOnlyFunction<u32()> read) = 0;
 
   /**
    * Marks an overlapped operation pending. On the dispatch thread it runs pre, waits 100 ms, runs
@@ -269,26 +275,40 @@ REX_DECLARE_INTERFACE(IOverlappedDispatcher, 1)
    *
    * @param overlapped The guest address of the XOVERLAPPED.
    * @param work The function that does the operation.
-   * @param options The result, extended error and length to write.
+   * @param overlapped_result The result, extended error and length to write.
    * @param pre Runs before the work, may be empty.
    * @param post Runs after the completion, may be empty.
    */
   virtual void CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<void()> work,
-                                const CompletionOptions& options,
+                                const OverlappedResult& overlapped_result,
                                 rex::MoveOnlyFunction<void()> pre = {},
                                 rex::MoveOnlyFunction<void()> post = {}) = 0;
 
   /**
-   * Like the overload above, but the work returns the options.
+   * Like the overload above, but the work returns the overlapped result.
    *
    * @param overlapped The guest address of the XOVERLAPPED.
    * @param work The work, returning the result, extended error and length to write.
    * @param pre Runs before the work, may be empty.
    * @param post Runs after the completion, may be empty.
    */
-  virtual void CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<CompletionOptions()> work,
+  virtual void CompleteDeferred(u32 overlapped, rex::MoveOnlyFunction<OverlappedResult()> work,
                                 rex::MoveOnlyFunction<void()> pre = {},
                                 rex::MoveOnlyFunction<void()> post = {}) = 0;
+
+  /**
+   * Like CompleteDeferred, for the system UI, which can wait for the user. The work runs on a
+   * second kernel thread, one call at a time in call order, and the deferred completions do not
+   * wait for it.
+   *
+   * @param overlapped The guest address of the XOVERLAPPED.
+   * @param work The work, returning the result, extended error and length to write.
+   * @param pre Runs before the work, may be empty.
+   * @param post Runs after the completion, may be empty.
+   */
+  virtual void CompletePrompt(u32 overlapped, rex::MoveOnlyFunction<OverlappedResult()> work,
+                              rex::MoveOnlyFunction<void()> pre = {},
+                              rex::MoveOnlyFunction<void()> post = {}) = 0;
 };
 
 /** Queues DPCs and runs them one at a time. */

@@ -26,6 +26,7 @@
 
 #include <rex/platform.h>
 #include <rex/platform/thread.h>
+#include <rex/ppc/context.h>
 #include <rex/types.h>
 #include <rex/utility.h>
 
@@ -44,17 +45,14 @@ struct SEHScope {
 };
 #endif
 
-struct SEHThreadState {
-  u32 code = 0;               /**< Exception code in Windows EXCEPTION_ form. */
-  uintptr_t info[2] = {0, 0}; /**< Access type and fault address. */
-#if !REX_PLATFORM_WIN32
-  SEHScope* top = nullptr;
-  u32 host_depth = 0; /**< The number of host frames that recompiled code called into. */
-#endif
-};
-
 /** Returns the SEH state of the calling thread. */
+#if REX_PLATFORM_WIN32
 REX_PPC_API SEHThreadState& GetSEHThreadState();
+#else
+inline SEHThreadState& GetSEHThreadState() {
+  return rex::ppc::detail::GetCallingThread().seh;
+}
+#endif
 
 /**
  * Filter for the Windows __except clause that captures the exception. Always 0 on POSIX.
@@ -69,7 +67,7 @@ REX_PPC_API int SEHFilter(u32 code, void* exception_pointers);
 [[noreturn]] REX_PPC_API void SEHRethrow();
 
 /** Installs the SIGSEGV, SIGBUS, SIGFPE and SIGILL handlers once on POSIX. No effect on Windows. */
-REX_PPC_API void SEHInitialize();
+REX_PPC_API void InitializeSEH();
 
 #if !REX_PLATFORM_WIN32
 /**
@@ -78,7 +76,7 @@ REX_PPC_API void SEHInitialize();
  * @param scope The scope REX_SEH_TRY opens.
  */
 inline void SEHEnter(SEHScope& scope) {
-  SEHThreadState& state = GetSEHThreadState();
+  SEHThreadState& state = rex::ppc::detail::ReloadCallingThread().seh;
   scope.outer = state.top;
   scope.host_depth = state.host_depth;
   state.top = &scope;
@@ -90,7 +88,7 @@ inline void SEHEnter(SEHScope& scope) {
  * @param scope The scope REX_SEH_TRY opened.
  */
 inline void SEHLeave(SEHScope& scope) {
-  SEHThreadState& state = GetSEHThreadState();
+  SEHThreadState& state = rex::ppc::detail::ReloadCallingThread().seh;
   if (state.top == &scope) {
     state.top = scope.outer;
   }
@@ -100,7 +98,7 @@ inline void SEHLeave(SEHScope& scope) {
 class HostCallDepth : public NonCopyable {
  public:
   HostCallDepth() { ++GetSEHThreadState().host_depth; }
-  ~HostCallDepth() { --GetSEHThreadState().host_depth; }
+  ~HostCallDepth() { --rex::ppc::detail::ReloadCallingThread().seh.host_depth; }
 };
 #endif
 
@@ -163,7 +161,7 @@ inline void InitializeSEHThread() {
 }
 
 inline void InitializeSEH() {
-  platform::SEHInitialize();
+  platform::InitializeSEH();
 }
 
 #if REX_PLATFORM_WIN32

@@ -19,6 +19,7 @@
 #include <thread>
 
 #include <rex/platform.h>
+#include <rex/kernel/types/io.h>
 #include <rex/kernel/types/thread.h>
 #include <rex/kernel/xboxkrnl.h>
 #include <rex/kernel/function_dispatcher.h>
@@ -29,6 +30,7 @@
 #include <rex/platform/thread.h>
 #include <rex/kernel/types/status.h>
 #include <rex/kernel/object/object_table.h>
+#include <rex/kernel/object/timer_object.h>
 
 #include "kernel_fixture.h"
 #include "kernel/title_state.h"
@@ -90,6 +92,11 @@ REX_TEST_CASE("semaphores: create release wait and limit", "[kernel][semaphores]
           rex::kernel::X_STATUS_SEMAPHORE_LIMIT_EXCEEDED);
     CHECK(c.Load32(previous) == 0xCDCDCDCD);
     CHECK(c.Kernel("NtReleaseSemaphore", {0xF8001230, 1, previous}) == kInvalidHandle);
+    CHECK(c.Kernel("NtReleaseSemaphore", {0xF8001230, 0, previous}) ==
+          rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(c.Kernel("NtReleaseSemaphore", {handle, 0xFFFFFFFF, previous}) ==
+          rex::kernel::X_STATUS_INVALID_PARAMETER);
+    CHECK(c.Load32(previous) == 0xCDCDCDCD);
     CHECK(c.Kernel("NtClose", {handle}) == 0);
   });
 }
@@ -198,12 +205,93 @@ REX_TEST_CASE("timers: create set wait cancel", "[kernel][timers]") {
     const u32 state_ptr = c.Alloc(4);
     c.Store32(state_ptr, 0xAABBCCDDu);
     CHECK(c.Kernel("NtCancelTimer", {handle, state_ptr}) == 0);
-    CHECK(c.Load32(state_ptr) == 0x00BBCCDDu);
+    CHECK(c.Load32(state_ptr) == 0x01BBCCDDu);
     CHECK(c.Kernel("NtCancelTimer", {handle, 0}) == 0);
     CHECK(c.Kernel("NtSetTimerEx", {handle, c.AllocQuad(-100000), 0, 1, 0, 1, 0, 0}) ==
           rex::kernel::X_STATUS_TIMER_RESUME_IGNORED);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, c.AllocQuad(-5000000)}) == 0);
     CHECK(c.Kernel("NtSetTimerEx", {0xF8001230, c.AllocQuad(-100000), 0, 1, 0, 0, 0, 0}) ==
           kInvalidHandle);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+
+    // A notification timer is type 0, a synchronization timer type 1.
+    for (const u32 type : {0u, 1u}) {
+      REQUIRE(c.Kernel("NtCreateTimer", {handle_ptr, 0, type}) == 0);
+      const u32 timer = c.Load32(handle_ptr);
+      const auto object = c.GetRuntime().GetObjectTable().Get<rex::kernel::TimerObject>(timer);
+      REQUIRE(object);
+      const auto cancel = [&c, timer, state_ptr] {
+        CHECK(c.Kernel("NtCancelTimer", {timer, state_ptr}) == 0);
+        return c.Load8(state_ptr);
+      };
+      const auto set = [&c, timer](rex::i64 due, u32 period_ms) {
+        return c.Kernel("NtSetTimerEx", {timer, c.AllocQuad(due), 0, 1, 0, 0, period_ms, 0});
+      };
+      const auto poll = [&c, timer] {
+        return c.Kernel("NtWaitForSingleObjectEx", {timer, 1, 0, Poll(c)});
+      };
+
+      CHECK(cancel() == 0);
+      CHECK(set(-100000000, 0) == 0);
+      CHECK(cancel() == 0);
+      CHECK(poll() == kTimeout);
+      CHECK(set(-10000, 0) == 0);
+      // A wait on the object would take the signal of a synchronization timer.
+      REQUIRE(WaitUntil([&] { return object->expiry.expired(); }));
+      CHECK(cancel() == 1);
+      CHECK(cancel() == 1);
+      CHECK(poll() == 0);
+      CHECK(cancel() == (type == 0 ? 1 : 0));
+      for (const rex::i64 due : {0, 1}) {
+        for (const u32 period_ms : {0u, 60000u}) {
+          CHECK(set(due, period_ms) == 0);
+          CHECK(cancel() == 1);
+          CHECK(poll() == 0);
+        }
+      }
+      for (const u32 previous_state : {type == 0 ? 1u : 0u, 1u}) {
+        c.Store32(state_ptr, 0xAABBCCDDu);
+        CHECK(c.Kernel("NtSetTimerEx", {timer, c.AllocQuad(0), 0, 1, 0, 0, 0, state_ptr}) == 0);
+        CHECK(c.Load32(state_ptr) == (previous_state << 24 | 0x00BBCCDDu));
+      }
+      if (type == 0) {
+        CHECK(set(-10000, 1000) == 0);
+        CHECK(c.Kernel("NtWaitForSingleObjectEx", {timer, 1, 0, c.AllocQuad(-50000000)}) == 0);
+        CHECK(cancel() == 1);
+      }
+      CHECK(c.Kernel("NtClose", {timer}) == 0);
+    }
+  });
+}
+
+REX_TEST_CASE("timers: a timer is canceled when the thread that set it ends", "[kernel][timers]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 handle_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtCreateTimer", {handle_ptr, 0, 0}) == 0);
+    const u32 handle = c.Load32(handle_ptr);
+    const auto set = [handle](Caller& t, rex::i64 due, u32 period_ms) {
+      return t.Kernel("NtSetTimerEx", {handle, t.AllocQuad(due), 0, 1, 0, 0, period_ms, 0});
+    };
+    for (const u32 period_ms : {0u, 100u}) {
+      rex::test::Join(
+          c, c.Spawn([set, period_ms](Caller& t) { CHECK(set(t, -5000000, period_ms) == 0); }));
+      CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, c.AllocQuad(-10000000)}) ==
+            kTimeout);
+    }
+
+    auto armed = std::make_shared<std::atomic<bool>>(false);
+    auto release = std::make_shared<std::atomic<bool>>(false);
+    const u32 thread = c.Spawn([set, armed, release](Caller& t) {
+      CHECK(set(t, -100000000, 0) == 0);
+      armed->store(true);
+      CHECK(WaitUntil([&] { return release->load(); }));
+    });
+    CHECK(WaitUntil([&] { return armed->load(); }));
+    CHECK(set(c, -5000000, 0) == 0);
+    release->store(true);
+    rex::test::Join(c, thread);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {handle, 1, 0, c.AllocQuad(-50000000)}) == 0);
     CHECK(c.Kernel("NtClose", {handle}) == 0);
   });
 }
@@ -240,8 +328,92 @@ REX_TEST_CASE("timers: completion routine runs as an APC on the setting thread",
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {c.Load32(event_ptr), 1, 1, c.AllocQuad(-5000000)}) ==
           rex::kernel::X_STATUS_USER_APC);
     CHECK(g_routine_calls == 1);
+    CHECK(c.Kernel("NtSetTimerEx", {handle, c.AllocQuad(0), routine, 1, 0, 0, 0, 0}) == 0);
+    CHECK(c.Kernel("KeDelayExecutionThread", {1, 1, Poll(c)}) == rex::kernel::X_STATUS_USER_APC);
+    CHECK(g_routine_calls == 2);
     c.Kernel("NtClose", {handle});
     c.Kernel("NtClose", {c.Load32(event_ptr)});
+  });
+}
+
+namespace {
+
+std::atomic<u32> g_routine_args;
+
+void CollectRoutineArg(PPCContext& ctx, u8*) {
+  g_routine_args |= ctx.r3.u32;
+  ctx.r3.u64 = 0;
+}
+
+/**
+ * Expires a timer set with argument 1 on the calling thread, cancels it or sets it again, and
+ * checks that only the routine of a later NtSetTimerEx, with argument 2, runs.
+ *
+ * @param set_again True to set the same timer again, false to cancel it.
+ * @param hold_dispatcher True to cancel or set again before the dispatch thread queues the APC.
+ */
+void ReplaceExpiredTimer(Caller& c, bool set_again, bool hold_dispatcher) {
+  g_routine_args = 0;
+  const u32 routine =
+      StateOf(c.GetRuntime()).GetFunctionDispatcher()->AllocateThunk(&CollectRoutineArg, 0);
+  const u32 handle_ptr = c.Alloc(4);
+  REQUIRE(c.Kernel("NtCreateTimer", {handle_ptr, 0, 0}) == 0);
+  const u32 timer = c.Load32(handle_ptr);
+  REQUIRE(c.Kernel("NtCreateTimer", {handle_ptr, 0, 0}) == 0);
+  const u32 other = c.Load32(handle_ptr);
+  const auto set = [&c, routine](u32 handle, u32 arg) {
+    return c.Kernel("NtSetTimerEx", {handle, c.AllocQuad(-10000), routine, 1, arg, 0, 0, 0});
+  };
+
+  auto release = std::make_shared<std::atomic<bool>>(false);
+  if (hold_dispatcher) {
+    StateOf(c.GetRuntime())
+        .GetOverlappedDispatcher()
+        .CompleteDeferred(
+            c.Alloc(sizeof(rex::kernel::XOVERLAPPED)), [] {}, rex::kernel::OverlappedResult{},
+            [release] { WaitUntil([&] { return release->load(); }); });
+  }
+
+  REQUIRE(set(timer, 1) == 0);
+  if (hold_dispatcher) {
+    REQUIRE(c.Kernel("NtWaitForSingleObjectEx", {timer, 1, 0, c.AllocQuad(-50000000)}) == 0);
+  } else {
+    REQUIRE(
+        WaitUntil([] { return rex::kernel::KernelThread::GetCallingThread()->HasPendingAPCs(); }));
+  }
+  if (set_again) {
+    CHECK(set(timer, 2) == 0);
+  } else {
+    CHECK(c.Kernel("NtCancelTimer", {timer, 0}) == 0);
+    CHECK(set(other, 2) == 0);
+  }
+  release->store(true);
+
+  // The dispatch thread queues in expiry order, so the later APC follows any APC of argument 1.
+  CHECK(WaitUntil([] { return rex::kernel::KernelThread::GetCallingThread()->HasPendingAPCs(); }));
+  c.Kernel("KeDelayExecutionThread", {1, 1, Poll(c)});
+  CHECK(g_routine_args == 2);
+  CHECK(c.Kernel("NtClose", {timer}) == 0);
+  CHECK(c.Kernel("NtClose", {other}) == 0);
+}
+
+}  // namespace
+
+REX_TEST_CASE("timers: NtCancelTimer cancels the completion routine of an expired timer",
+              "[kernel][timers][apc]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    ReplaceExpiredTimer(c, false, false);
+    ReplaceExpiredTimer(c, false, true);
+  });
+}
+
+REX_TEST_CASE("timers: NtSetTimerEx cancels the completion routine of an expired timer",
+              "[kernel][timers][apc]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    ReplaceExpiredTimer(c, true, false);
+    ReplaceExpiredTimer(c, true, true);
   });
 }
 
@@ -263,6 +435,27 @@ u32 WaitAll(Caller& c, std::initializer_list<u32> objects, i64 timeout) {
 }
 
 }  // namespace
+
+REX_TEST_CASE("events: KeWaitForMultipleObjects takes at most 64 objects", "[kernel][events]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kEventSize = 0x10;
+    constexpr u32 kMostObjects = 64;
+    const u32 events = c.Alloc((kMostObjects + 1) * kEventSize);
+    const u32 array = c.Alloc((kMostObjects + 1) * 4);
+    for (u32 i = 0; i <= kMostObjects; ++i) {
+      c.Kernel("KeInitializeEvent", {events + i * kEventSize, 0, 0});
+      c.Store32(array + i * 4, events + i * kEventSize);
+    }
+    c.Kernel("KeSetEvent", {events + (kMostObjects - 1) * kEventSize, 0, 0});
+    const auto wait_any = [&c, array](u32 count) {
+      return c.Kernel("KeWaitForMultipleObjects", {count, array, 1, 0, 1, 0, Poll(c), 0});
+    };
+
+    CHECK(wait_any(kMostObjects) == kMostObjects - 1);
+    CHECK(wait_any(kMostObjects + 1) == rex::kernel::X_STATUS_INVALID_PARAMETER);
+  });
+}
 
 REX_TEST_CASE("mutants: a Ke mutant initialized with an owner is owned by the caller",
               "[kernel][mutants]") {
@@ -483,12 +676,13 @@ REX_TEST_CASE("interrupts: KeQueryInterruptTime grows in 100 ns units", "[kernel
   });
 }
 
-REX_TEST_CASE("timers: a Ke timer with an absolute due time of 0 expires at once",
+REX_TEST_CASE("timers: a Ke timer with an absolute due time of 0 expires inside the call",
               "[kernel][timers]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 timer = KeTimer(c, 0);
     CHECK(c.Kernel("KeSetTimer", {timer, 0, 0}) == 0);
+    CHECK(c.Kernel("KeCancelTimer", {timer}) == 0);
     CHECK(WaitTimer(c, timer, -10000000) == 0);
   });
 }
@@ -1472,3 +1666,108 @@ REX_TEST_CASE("A set of an auto-reset event whose waiter is stopping leaves the 
 #endif
 
 }  // namespace handoff_tests
+
+REX_TEST_CASE("timers: sets from 2 threads leave no expiry after the timer closed",
+              "[kernel][timers]") {
+  static std::atomic<u32> g_expiries;
+  g_expiries = 0;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    constexpr u32 kSets = 500;
+    const u32 routine = StateOf(c.GetRuntime())
+                            .GetFunctionDispatcher()
+                            ->AllocateThunk(
+                                +[](PPCContext& ctx, u8*) {
+                                  ++g_expiries;
+                                  ctx.r3.u64 = 0;
+                                },
+                                0);
+    const u32 handle_ptr = c.Alloc(4);
+    REQUIRE(c.Kernel("NtCreateTimer", {handle_ptr, 0, 0}) == 0);
+    const u32 handle = c.Load32(handle_ptr);
+    auto refused = std::make_shared<std::atomic<u32>>(0);
+    const auto set_many = [handle, routine, refused](Caller& t) {
+      const u32 due = t.AllocQuad(-10000);
+      for (u32 i = 0; i < kSets; ++i) {
+        if (t.Kernel("NtSetTimerEx", {handle, due, routine, 1, 0, 0, 1, 0}) != 0) {
+          ++*refused;
+        }
+      }
+    };
+    const auto run_apcs = [](Caller& t) {
+      const u32 interval = t.AllocQuad(-10000);
+      const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+      while (std::chrono::steady_clock::now() < until) {
+        t.Kernel("KeDelayExecutionThread", {1, 1, interval});
+      }
+    };
+
+    auto other_set = std::make_shared<std::atomic<bool>>(false);
+    auto stop = std::make_shared<std::atomic<bool>>(false);
+    const u32 other = c.Spawn([set_many, other_set, stop](Caller& t) {
+      set_many(t);
+      other_set->store(true);
+      const u32 interval = t.AllocQuad(-10000);
+      while (!stop->load()) {
+        t.Kernel("KeDelayExecutionThread", {1, 1, interval});
+      }
+    });
+    set_many(c);
+    CHECK(WaitUntil([&] { return other_set->load(); }));
+    CHECK(*refused == 0);
+    CHECK(c.Kernel("NtClose", {handle}) == 0);
+
+    run_apcs(c);
+    const u32 expiries = g_expiries;
+    run_apcs(c);
+    CHECK(g_expiries == expiries);
+
+    stop->store(true);
+    rex::test::Join(c, other);
+  });
+}
+
+REX_TEST_CASE("timers: a KeCancelTimer beside a KeSetTimer leaves the KTIMER and the expiry alike",
+              "[kernel][timers]") {
+  constexpr u32 kRounds = 5000;
+  constexpr u32 kQuit = 0xFFFFFFFF;
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    const u32 timer = KeTimer(c, 0);
+    auto object = c.GetRuntime().GetObjectTable().Resolve<rex::kernel::TimerObject>(timer);
+    REQUIRE(object);
+
+    std::atomic<u32> go{0};
+    std::atomic<u32> canceled{0};
+    const u32 canceler = c.Spawn([&](Caller& s) {
+      u32 seen = 0;
+      for (;;) {
+        u32 round = 0;
+        while ((round = go.load(std::memory_order_acquire)) == seen) {}
+        if (round == kQuit) {
+          return;
+        }
+        seen = round;
+        s.Kernel("KeCancelTimer", {timer});
+        canceled.store(round, std::memory_order_release);
+      }
+    });
+
+    u32 unlike = 0;
+    for (u32 round = 1; round <= kRounds; ++round) {
+      go.store(round, std::memory_order_release);
+      c.Kernel("KeSetTimer", {timer, static_cast<u64>(-1000000000), 0});
+      while (canceled.load(std::memory_order_acquire) != round) {
+        std::this_thread::yield();
+      }
+      const bool inserted = c.Load8(timer + 3) != 0;
+      if (inserted == object->expiry.expired()) {
+        ++unlike;
+      }
+      c.Kernel("KeCancelTimer", {timer});
+    }
+    go.store(kQuit, std::memory_order_release);
+    Join(c, canceler);
+    CHECK(unlike == 0);
+  });
+}

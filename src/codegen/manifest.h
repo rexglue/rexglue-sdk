@@ -63,11 +63,11 @@ struct VariantConfig {
 /** The `[shaders]` section for compiled shaders that codegen builds into a shader cache. */
 struct ShadersConfig {
   std::string input;  /**< A file that holds shaders, or a folder searched recursively. */
-  std::string layout; /**< Shader binding layout file, empty for the reference. */
+  std::string layout; /**< Shader binding layout file, empty for the default. */
   std::vector<std::string> include_directories; /**< Folders DXC searches for `#include`. */
   std::string out_directory_path;               /**< Folder that receives the generated files. */
-  std::vector<std::string> targets;             /**< `dxil` and `spirv`, empty for both. */
-  std::string dxc_directory;                    /**< Folder searched first for DXC, or empty. */
+  std::vector<std::string> targets; /**< `dxil`, `spirv`, `metal`; empty for dxil and spirv. */
+  std::string dxc_directory;        /**< Folder searched first for DXC, or empty. */
 };
 
 struct ManifestConfig {

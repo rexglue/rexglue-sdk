@@ -22,7 +22,7 @@ struct SDL_Window;
 
 namespace rex::ui::sdl3 {
 
-std::vector<Monitor> GetSDLDisplays();
+std::vector<Monitor> GetSDLMonitors();
 
 std::vector<platform::HostLocale> GetSDLPreferredLocales();
 

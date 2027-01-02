@@ -63,18 +63,18 @@ std::filesystem::path GetAppRoot(std::string_view app_name) {
   return GetUserConfigFolder(app_name);
 }
 
-bool IsDeviceName(std::string_view stem) {
+bool IsReservedDeviceName(std::string_view stem) {
   while (!stem.empty() && stem.back() == ' ') {
     stem.remove_suffix(1);
   }
   for (const std::string_view name : {"CON", "PRN", "AUX", "NUL"}) {
-    if (string::utf8_equal_case(stem, name)) {
+    if (string::utf8_equal_ignore_case(stem, name)) {
       return true;
     }
   }
   if (stem.size() == 4 && stem[3] >= '1' && stem[3] <= '9') {
-    return string::utf8_equal_case(stem.substr(0, 3), "COM") ||
-           string::utf8_equal_case(stem.substr(0, 3), "LPT");
+    return string::utf8_equal_ignore_case(stem.substr(0, 3), "COM") ||
+           string::utf8_equal_ignore_case(stem.substr(0, 3), "LPT");
   }
   return false;
 }
@@ -94,7 +94,7 @@ std::string SanitizeFolderName(std::string_view name, std::string_view fallback)
   }
   out = out.substr(first, out.find_last_not_of(" .") - first + 1);
   const size_t stem_end = out.find('.');
-  if (IsDeviceName(std::string_view(out).substr(0, stem_end))) {
+  if (IsReservedDeviceName(std::string_view(out).substr(0, stem_end))) {
     out.insert(stem_end == std::string::npos ? out.size() : stem_end, 1, '_');
   }
   return out;
@@ -120,8 +120,8 @@ Result<HostFileInfo> GetHostFileInfo(const std::filesystem::path& path) {
     return Err<HostFileInfo>(IOError("cannot find", path));
   }
   HostFileInfo info{.name = string::PathToUTF8(path.filename()),
-                    .directory = std::filesystem::is_directory(status)};
-  if (!info.directory) {
+                    .is_directory = std::filesystem::is_directory(status)};
+  if (!info.is_directory) {
     info.size = std::filesystem::file_size(path, ec);
     if (ec) {
       return Err<HostFileInfo>(IOError("cannot size", path));
@@ -242,7 +242,7 @@ std::filesystem::path ResolveEntryCase(const std::filesystem::path& parent, std:
   }
   const std::filesystem::directory_iterator end;
   for (std::filesystem::directory_iterator it(parent, ec); !ec && it != end; it.increment(ec)) {
-    if (string::utf8_equal_case(string::PathToUTF8(it->path().filename()), name)) {
+    if (string::utf8_equal_ignore_case(string::PathToUTF8(it->path().filename()), name)) {
       return it->path();
     }
   }

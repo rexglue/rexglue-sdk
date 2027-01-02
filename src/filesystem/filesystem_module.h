@@ -26,12 +26,12 @@ namespace rex::filesystem {
 
 class FileSystemModule final : public Module, public IFileSystemFactory {
  public:
-  REX_MODULE_NAME("rexfilesystem")
+  REX_MODULE_NAME(rex::modules::kFilesystem)
   REX_SERVES(::rex::filesystem::IFileSystemFactory)
-  REX_NEEDS(ILogger)
+  REX_REQUIRES(ILogger)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override {
-    memory::SetTagName(kFilesystem, "Filesystem");
+    memory::SetTagName(kFilesystemMemoryTag, "Filesystem");
     logger_ = factory.Get<ILogger>();
     return logger_->AddCategories(log::kFileSystemLog);
   }
@@ -79,8 +79,8 @@ class FileSystemModule final : public Module, public IFileSystemFactory {
     return ReadSTFSHeader(path);
   }
 
-  Result<std::array<u8, 0x14>> ReadImageDigest(IFileSystemProvider& source,
-                                               std::string_view entry) override {
+  Result<std::array<u8, 0x14>> ReadSectionDigest(IFileSystemProvider& source,
+                                                 std::string_view entry) override {
     auto open = [&source](std::string_view path) -> Result<HeaderSource> {
       auto reader = source.Open(path);
       if (!reader) {
@@ -92,11 +92,13 @@ class FileSystemModule final : public Module, public IFileSystemFactory {
                           }};
     };
     const std::string patch_path = std::string(entry) + "p";
-    return ReadDigest(open, entry,
-                      source.Stat(patch_path) ? std::string_view(patch_path) : std::string_view());
+    return ReadDigest(
+        open, entry,
+        source.GetFileInfo(patch_path) ? std::string_view(patch_path) : std::string_view());
   }
 
-  Result<std::array<u8, 0x14>> ReadImageDigest(IFileSystem& files, std::string_view path) override {
+  Result<std::array<u8, 0x14>> ReadSectionDigest(IFileSystem& files,
+                                                 std::string_view path) override {
     auto open = [&files](std::string_view file_path) -> Result<HeaderSource> {
       auto opened = files.Open(file_path, OpenOptions{});
       if (!opened) {
@@ -108,8 +110,9 @@ class FileSystemModule final : public Module, public IFileSystemFactory {
                           }};
     };
     const std::string patch_path = std::string(path) + "p";
-    return ReadDigest(open, path,
-                      files.Stat(patch_path) ? std::string_view(patch_path) : std::string_view());
+    return ReadDigest(
+        open, path,
+        files.GetFileInfo(patch_path) ? std::string_view(patch_path) : std::string_view());
   }
 
  private:

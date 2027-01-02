@@ -58,7 +58,7 @@ int SEHFilter(u32 code, void* ep) {
   std::unreachable();
 }
 
-void SEHInitialize() {
+void InitializeSEH() {
   g_seh_initialized.store(true, std::memory_order_relaxed);
 }
 

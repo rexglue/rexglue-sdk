@@ -34,13 +34,17 @@ namespace rex::log {
 
 class DetailAccess {
  public:
-  static std::atomic<u16>& Slot(const LogCategory& category) { return category.slot_; }
+  static std::atomic<const std::atomic<Level>*>& LevelPointer(const LogCategory& category) {
+    return category.level_;
+  }
 };
 
 namespace {
 
+/** The effective level of every slot, written by the logger when a level changes. */
+constinit std::array<std::atomic<Level>, kMaxCategories> g_slot_levels{};
+
 thread_local u32 t_sinks_depth = 0;
-thread_local u64 t_sequence = 0;
 
 struct InSinks {
   InSinks() { ++t_sinks_depth; }
@@ -135,7 +139,7 @@ class LetterFlag final : public spdlog::custom_flag_formatter {
  public:
   void format(const spdlog::details::log_msg& message, const std::tm&,
               spdlog::memory_buf_t& out) override {
-    out.push_back(LevelLetter(LevelOf(message)));
+    out.push_back(GetLevelLetter(LevelOf(message)));
   }
 
   std::unique_ptr<custom_flag_formatter> clone() const override {
@@ -257,14 +261,11 @@ class SinkLogger final : public spdlog::logger {
  public:
   explicit SinkLogger(Logger::State& state) : spdlog::logger("rex"), state_(state) {}
 
-  void Emit(const Message& message) {
-    t_sequence = message.sequence;
-    log_it_(ToLogMessage(message), true, false);
-  }
+  void Emit(const Message& message) { log_it_(ToLogMessage(message), true, false); }
 
  protected:
   void sink_it_(const spdlog::details::log_msg& message) override {
-    state_.Dispatch(message, t_sequence);
+    state_.Dispatch(message);
     if (should_flush_(message)) {
       flush_();
     }
@@ -286,18 +287,15 @@ class SinkLogger final : public spdlog::logger {
   return Err<Level>(ErrorCategory::kConfig, std::format("unknown log level '{}'", text));
 }
 
-std::string_view LevelName(Level level) {
+std::string_view GetLevelName(Level level) {
   const auto index = static_cast<size_t>(std::to_underlying(level));
   return index < kLevelNames.size() ? kLevelNames[index] : kLevelNames.back();
 }
 
 namespace detail {
 
-constinit SlotLevel g_slot_levels[kMaxCategories];
-
-Level ResolveCategoryLevel(const LogCategory& category) {
-  Logger::State& logger = GetLoggerInstance();
-  return logger.GetSlotLevel(logger.Resolve(category));
+const std::atomic<Level>& ResolveCategoryLevel(const LogCategory& category) {
+  return g_slot_levels[GetLoggerInstance().Resolve(category)];
 }
 
 void Write(const LogCategory& category, Level level, std::string_view text) {
@@ -309,8 +307,7 @@ void Write(const LogCategory& category, Level level, std::string_view text) {
 #endif
   Logger::State& logger = GetLoggerInstance();
   logger.Write(Message{level, category.GetName(), text, std::chrono::system_clock::now(),
-                       platform::GetCallerSystemThreadID(),
-                       logger.sequence.fetch_add(1, std::memory_order_relaxed) + 1});
+                       platform::GetCallerSystemThreadID()});
 }
 
 void WriteArgs(const LogCategory& category, Level level, std::string_view fmt,
@@ -330,36 +327,6 @@ void WriteFailure(const LogCategory& category, const char* what) noexcept {
   } catch (...) {
     std::fprintf(stderr, "log message dropped, %s\n", what);
   }
-}
-
-namespace {
-
-Level NextStubLevel(std::atomic_flag& seen) noexcept {
-  if (seen.test(std::memory_order_relaxed)) {
-    return Level::kDev;
-  }
-  return seen.test_and_set(std::memory_order_relaxed) ? Level::kDev : Level::kWarn;
-}
-
-}  // namespace
-
-void WriteStub(const LogCategory& category, std::atomic_flag& seen, std::string_view name,
-               std::string_view detail) {
-  const Level level = NextStubLevel(seen);
-  if (!category.IsEnabled(level)) {
-    return;
-  }
-  Write(category, level,
-        detail.empty() ? std::format("{} stub", name) : std::format("{} stub, {}", name, detail));
-}
-
-void WriteStubValue(const LogCategory& category, std::atomic_flag& seen, std::string_view name,
-                    u32 value) {
-  const Level level = NextStubLevel(seen);
-  if (!category.IsEnabled(level)) {
-    return;
-  }
-  Write(category, level, std::format("{} stub, returning {:#x}", name, value));
 }
 
 }  // namespace detail
@@ -399,8 +366,8 @@ Logger::State::State(Logger& logger)
       pattern(logger.pattern.GetDefaultText()),
       start_time(std::chrono::system_clock::now()) {
   slots.reserve(log::kMaxCategories);
-  for (auto& slot_level : log::detail::g_slot_levels) {
-    slot_level.level.store(log::Level::kInfo, std::memory_order_relaxed);
+  for (auto& slot_level : log::g_slot_levels) {
+    slot_level.store(log::Level::kInfo, std::memory_order_relaxed);
   }
   engine->flush_on(spdlog::level::warn);
   CreateLocked(log::core.GetName(), log::core.GetDescription());
@@ -433,7 +400,7 @@ u16 Logger::State::CreateLocked(std::string_view name, std::string_view descript
 
 void Logger::State::RecomputeLocked(u16 slot) {
   const log::Level resolved = slots[slot].explicit_level.value_or(default_level);
-  log::detail::g_slot_levels[slot].level.store(resolved, std::memory_order_release);
+  log::g_slot_levels[slot].store(resolved, std::memory_order_release);
 }
 
 void Logger::State::RecomputeAllLocked() {
@@ -454,7 +421,8 @@ u16 Logger::State::Resolve(const log::LogCategory& category) {
       created = true;
     }
   }
-  log::DetailAccess::Slot(category).store(slot, std::memory_order_release);
+  log::DetailAccess::LevelPointer(category).store(&log::g_slot_levels[slot],
+                                                  std::memory_order_release);
   if (created) {
     REXLOG_WARN("log category {} is not registered", category.GetName());
   }
@@ -482,7 +450,8 @@ Result<void> Logger::State::AddCategories(std::span<const log::LogCategory* cons
       entry.registered = true;
       entry.description = std::string(category->GetDescription());
       RecomputeLocked(*slot);
-      log::DetailAccess::Slot(*category).store(*slot, std::memory_order_release);
+      log::DetailAccess::LevelPointer(*category).store(&log::g_slot_levels[*slot],
+                                                       std::memory_order_release);
       added.emplace_back(std::string(name), entry.description);
     }
   }
@@ -628,11 +597,11 @@ void Logger::State::Replay(spdlog::sinks::sink& sink, bool notice) {
   }
 }
 
-void Logger::State::Dispatch(const spdlog::details::log_msg& message, u64 message_sequence) {
+void Logger::State::Dispatch(const spdlog::details::log_msg& message) {
   std::lock_guard lock(sinks_mutex);
   const log::InSinks in_sinks;
-  Keep(log::ToMessage(message, message_sequence));
-  dispatch_sequence = message_sequence;
+  dispatch_sequence = ++sequence;
+  Keep(log::ToMessage(message, dispatch_sequence));
   for (const auto& sink : sinks) {
     log::SafeLog(*sink, message);
   }
@@ -659,19 +628,15 @@ bool Logger::State::LockSinks(std::unique_lock<std::mutex>& lock,
 
 bool Logger::State::TryWrite(const log::LogCategory& category, log::Level severity,
                              std::string_view text, std::chrono::milliseconds timeout) {
-  const log::Message message{severity,
-                             category.GetName(),
-                             text,
-                             std::chrono::system_clock::now(),
-                             platform::GetCallerSystemThreadID(),
-                             sequence.fetch_add(1, std::memory_order_relaxed) + 1};
+  const log::Message message{severity, category.GetName(), text, std::chrono::system_clock::now(),
+                             platform::GetCallerSystemThreadID()};
   std::unique_lock lock(sinks_mutex, std::defer_lock);
   if (!LockSinks(lock, timeout)) {
     return false;
   }
   const log::InSinks in_sinks;
   const spdlog::details::log_msg line = log::ToLogMessage(message);
-  dispatch_sequence = message.sequence;
+  dispatch_sequence = ++sequence;
   for (const auto& sink : sinks) {
     log::SafeLog(*sink, line);
   }
@@ -769,7 +734,7 @@ Result<void> Logger::State::OpenFile(const std::filesystem::path& log_root,
   if (const std::filesystem::path named(owner.file_name.Get()); named.is_absolute()) {
     config.path = named;
   }
-  config.folder_budget = static_cast<u64>(owner.folder_budget.Get());
+  config.max_old_log_bytes = static_cast<u64>(owner.max_old_log_bytes.Get());
   const std::chrono::seconds interval(owner.flush_interval.Get());
 
   std::string file_error;

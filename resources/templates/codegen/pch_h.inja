@@ -58,6 +58,15 @@ extern const rex::ppc::PPCCallUsage kPPCCallUsage[];{% endif %}
   REX_EXTERN(__imp__##name)
 #endif
 
+#ifndef DEFINE_REX_SHIMMED_FUNC
+#define DEFINE_REX_SHIMMED_FUNC(name, shim)                                  \
+  REX_EXTERN(shim);                                                          \
+  extern "C" __attribute__((noinline)) REX_FUNC(name) {                      \
+    REX_MUSTTAIL return shim(ctx, base);                                     \
+  }                                                                          \
+  REX_RECOMPILED_CODE_SECTION REX_EXTERN(__imp__##name)
+#endif
+
 #ifndef DEFINE_REX_FUNC
 #if defined(__APPLE__)
 // Mach-O/ld64 has no overridable alias: __attribute__((alias)) is rejected on
@@ -130,18 +139,18 @@ extern const rex::ppc::PPCCallUsage kPPCCallUsage[];{% endif %}
 {% include "codegen/_stack_access.inja" %}
 
 
-#define REX_GPU_LOAD32(addr) rex::ppc::detail::mmio_slots[0].read(rex::ppc::detail::mmio_slots[0].context, (addr))
+#define REX_GPU_LOAD32(addr) rex::ppc::detail::kMMIOSlots[0].read(rex::ppc::detail::kMMIOSlots[0].context, (addr))
 #define REX_GPU_STORE32(addr, val) \
-  rex::ppc::detail::mmio_slots[0].write(rex::ppc::detail::mmio_slots[0].context, (addr), static_cast<u32>(val))
-#define REX_APU_LOAD32(addr) rex::ppc::detail::mmio_slots[1].read(rex::ppc::detail::mmio_slots[1].context, (addr))
+  rex::ppc::detail::kMMIOSlots[0].write(rex::ppc::detail::kMMIOSlots[0].context, (addr), static_cast<u32>(val))
+#define REX_APU_LOAD32(addr) rex::ppc::detail::kMMIOSlots[1].read(rex::ppc::detail::kMMIOSlots[1].context, (addr))
 #define REX_APU_STORE32(addr, val) \
-  rex::ppc::detail::mmio_slots[1].write(rex::ppc::detail::mmio_slots[1].context, (addr), static_cast<u32>(val))
+  rex::ppc::detail::kMMIOSlots[1].write(rex::ppc::detail::kMMIOSlots[1].context, (addr), static_cast<u32>(val))
 
 #define REX_MM_STORE_U8(addr, val)                                                                      \
   do {                                                                                                  \
     u32 _mmio_addr = (addr);                                                                            \
     if (rex::ppc::IsMMIOBlockAddress(_mmio_addr)) {                                                          \
-      rex::ppc::MMIONarrowStore(_mmio_addr, 1);                                                         \
+      rex::ppc::AbortNarrowMMIOStore(_mmio_addr, 1);                                                    \
     } else {                                                                                            \
       *reinterpret_cast<volatile u8*>(base + _mmio_addr + REX_PHYS_HOST_OFFSET(_mmio_addr)) = (val);    \
     }                                                                                                   \
@@ -151,7 +160,7 @@ extern const rex::ppc::PPCCallUsage kPPCCallUsage[];{% endif %}
   do {                                                                                                  \
     u32 _mmio_addr = (addr);                                                                            \
     if (rex::ppc::IsMMIOBlockAddress(_mmio_addr)) {                                                          \
-      rex::ppc::MMIONarrowStore(_mmio_addr, 2);                                                         \
+      rex::ppc::AbortNarrowMMIOStore(_mmio_addr, 2);                                                    \
     } else {                                                                                            \
       *reinterpret_cast<volatile u16*>(base + _mmio_addr + REX_PHYS_HOST_OFFSET(_mmio_addr)) =          \
           __builtin_bswap16(val);                                                                       \
@@ -234,7 +243,7 @@ extern const rex::ppc::PPCCallUsage kPPCCallUsage[];{% endif %}
 
 #define REX_UNIMPLEMENTED(addr, opcode) ::rex::ppc::UnimplementedInstruction(opcode)
 
-#define REX_QUERY_TIMEBASE() rex::Clock::QueryGuestTickCount()
+#define REX_QUERY_TIMEBASE() rex::Clock::GetGuestTickCount()
 
 
 #define ppc_setjmp(guest_buf_addr) (setjmp(::rex::ppc::GetJumpBuffer(guest_buf_addr)))

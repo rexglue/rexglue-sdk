@@ -11,6 +11,7 @@
 
 #include "xam/xam_state.h"
 #include "xam/xam_ui.h"
+#include <limits>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
 #include <rex/memory/mapped_ptr.h>
@@ -32,14 +33,14 @@ using namespace rex::kernel;
 constexpr u64 kOneGB = 1024ull * 1024ull * 1024ull;
 
 static const rex::xam::PlaceholderDevice kDummyHDDDeviceInfo = {
-    rex::xam::DummyDeviceID::kHDD,
+    rex::xam::PlaceholderDeviceID::kHDD,
     rex::xam::DeviceType::kHDD,
     20ull * kOneGB,
     3ull * kOneGB,
     u"Dummy HDD",
 };
 static const rex::xam::PlaceholderDevice kDummyODDDeviceInfo = {
-    rex::xam::DummyDeviceID::kODD,
+    rex::xam::PlaceholderDeviceID::kODD,
     rex::xam::DeviceType::kODD,
     7ull * kOneGB,
     0ull * kOneGB,
@@ -126,8 +127,12 @@ u32 XamContentCreateDeviceEnumerator_entry([[maybe_unused]] u32 content_type,
                                            MappedU32 buffer_size_ptr, MappedU32 handle_out) {
   REX_ASSERT(handle_out != nullptr);
 
+  const u64 buffer_size = u64{sizeof(X_CONTENT_DEVICE_DATA)} * max_count;
+  if (buffer_size > std::numeric_limits<u32>::max()) {
+    return kernel::X_ERROR_INVALID_PARAMETER;
+  }
   if (buffer_size_ptr) {
-    *buffer_size_ptr = sizeof(X_CONTENT_DEVICE_DATA) * max_count;
+    *buffer_size_ptr = static_cast<u32>(buffer_size);
   }
 
   StaticItemList items(max_count, sizeof(X_CONTENT_DEVICE_DATA));

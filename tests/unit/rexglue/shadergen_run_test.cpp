@@ -28,6 +28,7 @@
 #include "gpu/shader_container_builder.h"
 #include "object_app.h"
 #include "shadergen/dxc_tool.h"
+#include "shadergen/metal_tool.h"
 #include "shadergen/hlsl_translator.h"
 #include "shadergen/shadergen_cache.h"
 #include "shadergen/shadergen_layout.h"
@@ -84,8 +85,10 @@ struct RunFolder {
   [[nodiscard]] fs::path GetOutput() const { return folder.path / "out"; }
 
   /** Runs over the input folder, or over one file of it when a name is given. */
-  RunResult Run(ShaderRunMode mode, const std::string& layout, const char* file = nullptr) const {
+  RunResult Run(ShaderRunMode mode, const std::string& layout, const char* file = nullptr,
+                const std::vector<std::string>& targets = {}) const {
     ShaderRunOptions options;
+    options.targets = targets;
     options.path = (file ? folder.path / "in" / file : folder.path / "in").generic_string();
     options.output = GetOutput().generic_string();
     if (!layout.empty()) {
@@ -116,9 +119,9 @@ TexFetchFields TapFetch(rex::u32 destination) {
   return fetch;
 }
 
-Alu TapCompare(rex::u32 destination, rex::u32 tap, rex::u32 ref) {
-  Alu alu;
-  alu.vector_opcode = AluVectorOpcode::kSgt;
+ALU TapCompare(rex::u32 destination, rex::u32 tap, rex::u32 ref) {
+  ALU alu;
+  alu.vector_opcode = ALUVectorOpcode::kSgt;
   alu.vector_dest = destination;
   alu.vector_mask = 0b0001;
   alu.src1_register = tap;
@@ -127,8 +130,8 @@ Alu TapCompare(rex::u32 destination, rex::u32 tap, rex::u32 ref) {
 }
 
 /** Exports the register to color 0, so the trimmed shader keeps the instructions that wrote it. */
-Alu ExportColor(rex::u32 source) {
-  Alu alu;
+ALU ExportColor(rex::u32 source) {
+  ALU alu;
   alu.vector_dest = 0;
   alu.vector_mask = 0b1111;
   alu.export_data = true;
@@ -167,8 +170,8 @@ Program MakeManyTapProgram() {
 
 /** A pixel shader that has no fetch, so a compare rule cannot rewrite it. */
 Program MakeAddProgram() {
-  Alu alu;
-  alu.vector_opcode = AluVectorOpcode::kAdd;
+  ALU alu;
+  alu.vector_opcode = ALUVectorOpcode::kAdd;
   alu.vector_dest = 0;
   alu.vector_mask = 0b1111;
   alu.export_data = true;
@@ -248,8 +251,8 @@ REX_TEST_CASE("A rule that lists a shader it rewrote nothing in fails the run",
 
 REX_TEST_CASE("A literal rule fails the run for a listed literal that the shader does not have",
               "[rexglue][shadergen]") {
-  Alu alu;
-  alu.vector_opcode = AluVectorOpcode::kAdd;
+  ALU alu;
+  alu.vector_opcode = ALUVectorOpcode::kAdd;
   alu.vector_dest = 0;
   alu.vector_mask = 0b1111;
   alu.export_data = true;
@@ -480,6 +483,30 @@ REX_TEST_CASE("The summary of a run counts the instructions of each exact textur
                                   FormatHash(add_hash) + " reads no texture from a slot"));
 }
 
+REX_TEST_CASE("The summary of a run counts the instructions of each fetch constant texture rule",
+              "[rexglue][shadergen]") {
+  RunFolder files;
+  const rex::u64 add_hash = files.Add("add.bin", MakeAddProgram(), MakeShadowFixture());
+  files.Add("tap.bin", MakeTapProgram(), MakeShadowFixture());
+  const std::string layout = "[[fetch_constant_texture]]\n";
+  const RunResult run = files.Run(ShaderRunMode::kHLSL, layout);
+  INFO(run.text);
+  CHECK(run.result);
+  CHECK(Mentions(run.text, "  rule [[fetch_constant_texture]] number 1: 1 shaders, "));
+
+  const RunResult unused = files.Run(ShaderRunMode::kHLSL, layout + "slots = [31]\n");
+  REQUIRE_FALSE(unused.result);
+  CHECK(
+      Mentions(unused.text,
+               "error: [[fetch_constant_texture]] number 1: the rule rewrote nothing in the run"));
+
+  const RunResult listed = files.Run(
+      ShaderRunMode::kHLSL, layout + std::format("shaders = [\"{}\"]\n", FormatHash(add_hash)));
+  REQUIRE_FALSE(listed.result);
+  CHECK(Mentions(listed.text, "error: [[fetch_constant_texture]] number 1: the shader " +
+                                  FormatHash(add_hash) + " reads no texture from a slot"));
+}
+
 REX_TEST_CASE("A disasm run prints the microcode and writes it to a file", "[rexglue][shadergen]") {
   const RunFolder folder;
   const rex::u64 hash = folder.Add("tap.pso", MakeTapProgram(), MakeShadowFixture());
@@ -503,6 +530,7 @@ REX_TEST_CASE("A run that fails a check writes no cache files", "[rexglue][shade
     return fs::exists(out / rexglue::cli::kShaderCacheFileName) ||
            fs::exists(out / rexglue::cli::kShaderCacheDXILFileName) ||
            fs::exists(out / rexglue::cli::kShaderCacheSPIRVFileName) ||
+           fs::exists(out / rexglue::cli::kShaderCacheMetalFileName) ||
            fs::exists(out / rexglue::cli::kSharedConstantsHeaderFileName);
   };
 
@@ -514,6 +542,16 @@ REX_TEST_CASE("A run that fails a check writes no cache files", "[rexglue][shade
   CHECK(Mentions(failed_check.text, "is in no file of the run"));
   CHECK(fs::is_directory(unknown.GetOutput()));
   CHECK_FALSE(has_cache_files(unknown));
+}
+
+REX_TEST_CASE("A build run refuses the metal target with the XD3D layout", "[rexglue][shadergen]") {
+  RunFolder files;
+  files.Add("a.bin", MakeAddProgram(), MakeShadowFixture());
+  const RunResult run =
+      files.Run(ShaderRunMode::kBuild, "base = \"xd3d\"\n", nullptr, {"dxil", "metal"});
+  REQUIRE_FALSE(run.result);
+  CHECK(run.result.error().category == rex::ErrorCategory::kConfig);
+  CHECK(Mentions(run.result.error().message, "does not support the metal target"));
 }
 
 REX_TEST_CASE("A build run that succeeds writes the cache files and the shared constants header",
@@ -536,6 +574,156 @@ REX_TEST_CASE("A build run that succeeds writes the cache files and the shared c
     REQUIRE(fs::is_regular_file(path));
     CHECK(fs::file_size(path) > 0);
   }
+  // The file of the Metal target, which was not built, is written empty.
+  const fs::path metal = files.GetOutput() / rexglue::cli::kShaderCacheMetalFileName;
+  REQUIRE(fs::is_regular_file(metal));
+  CHECK(fs::file_size(metal) == 0);
+  CHECK(Mentions(run.text, "  dxc: "));
+  CHECK(Mentions(run.text, "  targets: dxil, spirv\n"));
+  CHECK_FALSE(Mentions(run.text, "  metal: "));
+}
+
+#ifdef __APPLE__
+
+REX_TEST_CASE("A build run for Metal writes the libraries and empty files for the other targets",
+              "[rexglue][shadergen][metal]") {
+  if (auto tool = rexglue::cli::FindMetal("macosx"); !tool) {
+    SKIP(tool.error().message);
+  }
+  RunFolder files;
+  files.Add("a.bin", MakeAddProgram(), MakeShadowFixture());
+  files.Add("v.bin", MakeVertexProgram(), MakeVertexFixture(ShaderUsage::kPosition));
+  const RunResult run =
+      files.Run(ShaderRunMode::kBuild, "alpha_test_variants = true\n", nullptr, {"metal"});
+  INFO(run.text);
+  REQUIRE(run.result);
+  CHECK(Mentions(run.text, "  metal: Apple metal version "));
+  CHECK(Mentions(run.text, "  metal path: "));
+  CHECK(Mentions(run.text, "  targets: metal\n"));
+  CHECK_FALSE(Mentions(run.text, "  dxc: "));
+  CHECK(Mentions(run.text, "  shaders with and without the alpha test: 1\n"));
+
+  const fs::path out = files.GetOutput();
+  for (const char* name :
+       {rexglue::cli::kShaderCacheFileName, rexglue::cli::kShaderCacheMetalFileName,
+        rexglue::cli::kSharedConstantsHeaderFileName}) {
+    INFO(name);
+    REQUIRE(fs::is_regular_file(out / name));
+    CHECK(fs::file_size(out / name) > 0);
+  }
+  for (const char* name :
+       {rexglue::cli::kShaderCacheDXILFileName, rexglue::cli::kShaderCacheSPIRVFileName}) {
+    INFO(name);
+    REQUIRE(fs::is_regular_file(out / name));
+    CHECK(fs::file_size(out / name) == 0);
+  }
+  const std::string source = rex::test::ReadText(out / rexglue::cli::kShaderCacheFileName);
+  CHECK(Mentions(source, "#embed \"shader_cache_metal.bin\""));
+  CHECK(Mentions(source, "constexpr u8 kDXIL[1] = {0};"));
+  CHECK(Mentions(source, "constexpr rex::xenos::ShaderCacheEntry kEntries[2] = {"));
+}
+
+REX_TEST_CASE(
+    "The manifest step builds the Metal target, skips an unchanged run and builds a "
+    "changed layout",
+    "[rexglue][shadergen][manifest][metal]") {
+  if (auto tool = rexglue::cli::FindMetal("macosx"); !tool) {
+    SKIP(tool.error().message);
+  }
+  RunFolder files;
+  files.Add("a.bin", MakeAddProgram(), MakeShadowFixture());
+  files.Add("v.bin", MakeVertexProgram(), MakeVertexFixture(ShaderUsage::kPosition));
+  rex::test::WriteText(files.folder.path / "layout.toml", "");
+  rex::codegen::ShadersConfig config;
+  config.input = "in";
+  config.layout = "layout.toml";
+  config.out_directory_path = "out";
+  config.targets = {"metal"};
+
+  int builds = 0;
+  int dxc_queries = 0;
+  std::string text;
+  rexglue::cli::ShaderBuildHooks hooks;
+  hooks.get_dxc_version = [&](const fs::path&) -> rex::Result<std::string> {
+    ++dxc_queries;
+    return std::string("dxc");
+  };
+  hooks.get_metal_version = [](const rexglue::cli::ShaderBuildJob&) -> rex::Result<std::string> {
+    auto tool = rexglue::cli::FindMetal("macosx");
+    if (!tool) {
+      return rex::Err<std::string>(tool.error());
+    }
+    return tool->version;
+  };
+  hooks.build = [&](const rexglue::cli::ShaderBuildJob& job,
+                    rexglue::cli::ShaderBuildReport& report) -> rex::Result<void> {
+    ++builds;
+    ShaderRunOptions options;
+    options.path = job.input.generic_string();
+    options.output = job.output.generic_string();
+    options.layout = job.layout.generic_string();
+    options.targets = job.targets;
+    return RunShadergen(
+        ShaderRunMode::kBuild, options, [&text](std::string_view part) { text += part; }, &report);
+  };
+  const auto run = [&] {
+    return rexglue::cli::BuildManifestShaders(config, files.folder.path, "tool", 7, 1, hooks,
+                                              false);
+  };
+
+  auto first = run();
+  INFO(text);
+  INFO((first ? std::string() : first.error().message));
+  REQUIRE(first);
+  CHECK(first->built);
+  const fs::path metal = files.GetOutput() / rexglue::cli::kShaderCacheMetalFileName;
+  REQUIRE(fs::is_regular_file(metal));
+  CHECK(fs::file_size(metal) > 0);
+  CHECK(fs::is_regular_file(files.GetOutput() / rexglue::cli::kShaderCacheStampFileName));
+  const std::string first_library = rex::test::ReadText(metal);
+
+  auto second = run();
+  REQUIRE(second);
+  CHECK_FALSE(second->built);
+  CHECK(builds == 1);
+
+  rex::test::WriteText(files.folder.path / "layout.toml",
+                       "[compile.metal]\nminimum_os = \"14.0\"\n");
+  auto third = run();
+  INFO((third ? std::string() : third.error().message));
+  REQUIRE(third);
+  CHECK(third->built);
+  CHECK(builds == 2);
+  CHECK(rex::test::ReadText(metal) != first_library);
+  auto fourth = run();
+  REQUIRE(fourth);
+  CHECK_FALSE(fourth->built);
+  CHECK(builds == 2);
+  CHECK(dxc_queries == 0);
+}
+
+#endif  // __APPLE__
+
+REX_TEST_CASE("A build run counts the objects with and without the alpha test",
+              "[rexglue][shadergen][dxc]") {
+  auto dxc = rexglue::cli::FindDxc({});
+  INFO((dxc ? std::string() : dxc.error().message));
+  REQUIRE(dxc);
+
+  RunFolder files;
+  files.Add("a.bin", MakeAddProgram(), MakeShadowFixture());
+  const RunResult one = files.Run(ShaderRunMode::kBuild, "");
+  INFO(one.text);
+  REQUIRE(one.result);
+  CHECK(Mentions(one.text, "  shaders compiled: 1 of 1\n  objects per target: 1\n"));
+  CHECK_FALSE(Mentions(one.text, "shaders with and without the alpha test"));
+
+  const RunResult two = files.Run(ShaderRunMode::kBuild, "alpha_test_variants = true\n");
+  INFO(two.text);
+  REQUIRE(two.result);
+  CHECK(Mentions(two.text,
+                 "  shaders compiled: 1 of 1\n  objects per target: 2\n"
+                 "  shaders with and without the alpha test: 1\n"));
 }
 
 REX_TEST_CASE("A refused shader does not hide the errors of the layout rules",
@@ -721,7 +909,7 @@ REX_TEST_CASE("A damaged XEX fails a run and a patch in a folder is skipped",
   Place(image, 0x100, BuildShader(MakeAddProgram(), MakeShadowFixture()));
   const std::vector<rex::u8> xex = PackXEX(image);
 
-  rex::filesystem::IFileSystemFactory* factory = REX_FILES();
+  rex::filesystem::IFileSystemFactory* factory = REX_FILESYSTEM_FACTORY();
   REQUIRE(factory);
   const auto base = factory->ParseXEX(xex);
   REQUIRE(base);

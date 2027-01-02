@@ -69,7 +69,7 @@ Result<void> APU::Setup() {
     return 0;
   });
   thread->SetName("Audio Worker");
-  auto launched = runtime_.GetThreadRegistry().Launch(std::move(thread));
+  auto launched = runtime_.GetThreadRegistry().StartKernelThread(std::move(thread));
   if (!launched) {
     worker_running_ = false;
     return std::unexpected(launched.error());
@@ -104,6 +104,8 @@ void APU::WorkerMain() {
         std::lock_guard lock(mutex_);
         client_callback = clients_[index].callback;
         client_callback_arg = clients_[index].wrapped_callback_arg;
+        running_callback_arg_ = client_callback_arg;
+        callback_thread_ = std::this_thread::get_id();
       }
       if (client_callback) {
         REX_PROFILE_SCOPE_TEXT("apu", "rex::kernel::APU->client_callback");
@@ -112,6 +114,7 @@ void APU::WorkerMain() {
             KernelThread::GetCallingThread()->GetThreadState(), client_callback, args,
             std::size(args));
       }
+      FinishCallback();
       pumped = true;
     }
 
@@ -125,6 +128,19 @@ void APU::WorkerMain() {
     }
   }
   worker_running_ = false;
+}
+
+void APU::FinishCallback() {
+  std::lock_guard lock(mutex_);
+  if (free_running_callback_arg_) {
+    StateOf(runtime_).GetAddressSpace()->Free(running_callback_arg_);
+  }
+  running_callback_arg_ = 0;
+  free_running_callback_arg_ = false;
+  if (callback_returned_) {
+    callback_returned_->Set();
+    callback_returned_.reset();
+  }
 }
 
 void APU::StopWorker() {
@@ -154,6 +170,8 @@ void APU::StopWorker() {
     CloseOwned(runtime_.GetObjectTable(), worker_thread_);
     worker_thread_ = 0;
   }
+  // A stop can end the worker inside a callback.
+  FinishCallback();
 }
 
 void APU::Shutdown() {
@@ -164,9 +182,7 @@ void APU::Shutdown() {
       continue;
     }
     audio_->CloseStream(client.stream);
-    if (client.wrapped_callback_arg) {
-      StateOf(runtime_).GetAddressSpace()->SystemHeapFree(client.wrapped_callback_arg);
-    }
+    StateOf(runtime_).GetAddressSpace()->Free(client.wrapped_callback_arg);
     client = {};
   }
 }
@@ -182,31 +198,54 @@ Result<u32> APU::RegisterClient(u32 callback, u32 callback_arg) {
     return Err<u32>(StatusError(X_STATUS_NO_MEMORY));
   }
   const u32 index = static_cast<u32>(free - clients_.begin());
+  const u32 block = StateOf(runtime_).GetAddressSpace()->Alloc(0x4);
+  if (!block) {
+    REXAPU_ERROR("no guest memory is left, a render client is refused");
+    return Err<u32>(StatusError(X_STATUS_NO_MEMORY));
+  }
   platform::Semaphore* semaphore = semaphores_[index].get();
   auto stream = audio_->OpenStream([semaphore] { semaphore->Release(1, nullptr); });
   if (!stream) {
+    StateOf(runtime_).GetAddressSpace()->Free(block);
     REXAPU_ERROR("the audio system refused a stream, {}", stream.error().message);
     return Err<u32>(StatusError(X_STATUS_UNSUCCESSFUL));
   }
   semaphore->Release(static_cast<i32>(queued_frames_), nullptr);
-  const u32 ptr = StateOf(runtime_).GetAddressSpace()->SystemHeapAlloc(0x4);
-  *StateOf(runtime_).GetAddressSpace()->TranslateVirtual<be_u32*>(ptr) = callback_arg;
-  *free = {*stream, callback, callback_arg, ptr, true};
+  *StateOf(runtime_).GetAddressSpace()->TranslateVirtual<be_u32*>(block) = callback_arg;
+  *free = {*stream, callback, callback_arg, block, true};
   return index;
 }
 
-void APU::UnregisterClient(u32 index) {
+bool APU::UnregisterClient(u32 index) {
   REX_PROFILE_SCOPE("apu");
-  std::lock_guard lock(mutex_);
-  if (index >= kMaxClients || !clients_[index].in_use) {
-    return;
+  std::shared_ptr<platform::Event> callback_returned;
+  {
+    std::lock_guard lock(mutex_);
+    if (index >= kMaxClients || !clients_[index].in_use) {
+      return false;
+    }
+    audio_->CloseStream(clients_[index].stream);
+    const u32 block = clients_[index].wrapped_callback_arg;
+    if (block == running_callback_arg_) {
+      free_running_callback_arg_ = true;
+      if (std::this_thread::get_id() != callback_thread_) {
+        if (!callback_returned_) {
+          callback_returned_ = platform::Event::CreateManualResetEvent(false);
+        }
+        callback_returned = callback_returned_;
+      }
+    } else {
+      StateOf(runtime_).GetAddressSpace()->Free(block);
+    }
+    clients_[index] = {};
+    platform::Semaphore* semaphore = semaphores_[index].get();
+    while (platform::Wait(semaphore, false, std::chrono::milliseconds(0)) ==
+           platform::WaitResult::kSuccess) {}
   }
-  audio_->CloseStream(clients_[index].stream);
-  StateOf(runtime_).GetAddressSpace()->SystemHeapFree(clients_[index].wrapped_callback_arg);
-  clients_[index] = {};
-  platform::Semaphore* semaphore = semaphores_[index].get();
-  while (platform::Wait(semaphore, false, std::chrono::milliseconds(0)) ==
-         platform::WaitResult::kSuccess) {}
+  if (callback_returned) {
+    WaitHostObject(callback_returned.get(), std::chrono::milliseconds::max());
+  }
+  return true;
 }
 
 void APU::SubmitFrame(u32 index, u32 samples_ptr) {
@@ -229,7 +268,8 @@ void APU::SubmitFrame(u32 index, u32 samples_ptr) {
       client.faded = true;
     }
   }
-  if (auto submitted = audio_->Submit(client.stream, frame); !submitted && !client.refused_logged) {
+  if (auto submitted = audio_->SubmitFrame(client.stream, frame);
+      !submitted && !client.refused_logged) {
     client.refused_logged = true;
     REXAPU_WARN("the audio system refused a frame for client {}, {}", index,
                 submitted.error().message);

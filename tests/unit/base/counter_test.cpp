@@ -35,7 +35,7 @@ namespace {
 
 /** Closes the counters CSV when a test ends, so its folder can be removed. */
 struct CSVCloser {
-  ~CSVCloser() { rex::platform::SetCSVLogPath({}); }
+  ~CSVCloser() { rex::platform::OpenCSVLog({}); }
 };
 
 std::vector<std::string> ReadLines(const std::filesystem::path& path) {
@@ -67,8 +67,8 @@ void RegisterSharedTestCounters() {
 
 void WriteFrames(int count) {
   for (int i = 0; i < count; ++i) {
-    rex::platform::ResetFrameCounters();
-    rex::platform::WriteCSVFrame();
+    rex::platform::SnapshotFrameCounters();
+    rex::platform::WriteCSVLogRow();
   }
 }
 
@@ -104,9 +104,9 @@ REX_TEST_CASE("A frame snapshot zeroes accumulators and keeps gauges", "[base][p
   rex::platform::SetCounter(accumulator, 5);
   rex::platform::IncrementCounter(accumulator, 2);
   rex::platform::SetCounter(gauge, 9);
-  rex::platform::ResetFrameCounters();
-  CHECK(rex::platform::GetSnapshotCounter(accumulator) == 7);
-  CHECK(rex::platform::GetSnapshotCounter(gauge) == 9);
+  rex::platform::SnapshotFrameCounters();
+  CHECK(rex::platform::GetCounterSnapshot(accumulator) == 7);
+  CHECK(rex::platform::GetCounterSnapshot(gauge) == 9);
   CHECK(rex::platform::GetCounter(accumulator) == 0);
   CHECK(rex::platform::GetCounter(gauge) == 9);
 }
@@ -139,14 +139,14 @@ REX_TEST_CASE(
   rex::test::TempFolder folder("rex_counters_csv_");
   const std::filesystem::path csv = folder.path / "run" / "counters.csv";
   CSVCloser closer;
-  rex::platform::SetCSVLogPath(csv);
+  rex::platform::OpenCSVLog(csv);
   REQUIRE(std::filesystem::exists(csv));
   const bool late = RegisterCounter("test_counter_csv_late").has_value();
   if (!late) {
     WARN("the counter table is full, so the late counter is not checked");
   }
   WriteFrames(2);
-  rex::platform::SetCSVLogPath({});
+  rex::platform::OpenCSVLog({});
 
   const std::vector<std::string> lines = ReadLines(csv);
   REQUIRE(lines.size() == 3);
@@ -165,21 +165,21 @@ REX_TEST_CASE("An empty counters CSV path writes nothing and a reopen starts at 
               "[base]") {
   rex::test::TempFolder folder("rex_counters_csv_");
   CSVCloser closer;
-  rex::platform::SetCSVLogPath({});
+  rex::platform::OpenCSVLog({});
   WriteFrames(1);
 
   const std::filesystem::path unused = folder.path / "unused.csv";
-  rex::platform::SetCSVLogPath(unused);
-  rex::platform::SetCSVLogPath({});
+  rex::platform::OpenCSVLog(unused);
+  rex::platform::OpenCSVLog({});
   CHECK(std::filesystem::file_size(unused) == 0);
 
   const std::filesystem::path first = folder.path / "first.csv";
   const std::filesystem::path second = folder.path / "second.csv";
-  rex::platform::SetCSVLogPath(first);
+  rex::platform::OpenCSVLog(first);
   WriteFrames(3);
-  rex::platform::SetCSVLogPath(second);
+  rex::platform::OpenCSVLog(second);
   WriteFrames(1);
-  rex::platform::SetCSVLogPath({});
+  rex::platform::OpenCSVLog({});
   WriteFrames(1);
 
   const std::vector<std::string> first_lines = ReadLines(first);
@@ -208,12 +208,12 @@ REX_TEST_CASE("The counters CSV ends at the frame that meets the run limit", "[b
   rex::test::TempFolder folder("rex_counters_csv_");
   const std::filesystem::path csv = folder.path / "limit.csv";
   CSVCloser closer;
-  rex::platform::SetCSVLogPath(csv);
+  rex::platform::OpenCSVLog(csv);
   for (rex::u64 i = 0; i < 6; ++i) {
     WriteFrames(1);
     rex::platform::detail::OnRunFrameEndAt(i * 16'000'000);
   }
-  rex::platform::CloseCSV();
+  rex::platform::CloseCSVLog();
 
   const std::vector<std::string> lines = ReadLines(csv);
   REQUIRE(lines.size() == 4);

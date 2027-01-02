@@ -34,7 +34,7 @@ namespace xam {
 namespace apps {
 
 /** XAM app 0xFE, which serves content enumeration messages. */
-class XAMApp : public rex::xam::XAMApplet {
+class XAMApp : public rex::xam::XAMAppBase {
  public:
   /**
    * @param title The kernel interfaces of the title the app serves.
@@ -48,7 +48,7 @@ class XAMApp : public rex::xam::XAMApplet {
 };
 
 /** XGI app 0xFB, which serves XGI messages such as user contexts and properties. */
-class XGIApp : public rex::xam::XAMApplet {
+class XGIApp : public rex::xam::XAMAppBase {
  public:
   /**
    * @param title The kernel interfaces of the title the app serves.
@@ -63,7 +63,7 @@ class XGIApp : public rex::xam::XAMApplet {
 };
 
 /** XLiveBase app 0xFC, which serves online service queries such as the logon ID and NAT type. */
-class XLiveBaseApp : public rex::xam::XAMApplet {
+class XLiveBaseApp : public rex::xam::XAMAppBase {
  public:
   /**
    * @param title The kernel interfaces of the title the app serves.
@@ -74,7 +74,7 @@ class XLiveBaseApp : public rex::xam::XAMApplet {
 };
 
 /** XMP app 0xFA, which serves the music player state and title playlists. */
-class XMPApp : public rex::xam::XAMApplet {
+class XMPApp : public rex::xam::XAMAppBase {
  public:
   /** Playback state reported to the title. */
   enum class State : u8 {

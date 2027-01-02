@@ -13,8 +13,8 @@
 
 #include <catch2/benchmark/catch_benchmark.hpp>
 
-#include <bitset>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <random>
 #include <unordered_map>
@@ -29,10 +29,13 @@
 #include "gpu/xenos/command_processor.h"
 #include "gpu/xenos/null/null_xenos_graphics_driver.h"
 #include "test_memory.h"
+#include "ucode_corpus.h"
+#include "xenos/shader/shader.h"
 
 namespace {
 
 using rex::u32;
+using rex::u64;
 using rex::xenos::Register;
 using rex::xenos::RegisterFile;
 
@@ -42,23 +45,7 @@ constexpr u32 Reg(Register reg) {
   return std::to_underlying(reg);
 }
 
-/** The shader constant ranges a backend takes in bulk when a run stays inside one of them. */
-constexpr std::pair<u32, u32> kConstantRanges[] = {
-    {Reg(Register::SHADER_CONSTANT_000_X), Reg(Register::SHADER_CONSTANT_511_W)},
-    {Reg(Register::SHADER_CONSTANT_FETCH_00_0), Reg(Register::SHADER_CONSTANT_FETCH_31_5)},
-    {Reg(Register::SHADER_CONSTANT_BOOL_000_031), Reg(Register::SHADER_CONSTANT_LOOP_31)},
-};
-
-bool IsConstant(u32 index) {
-  for (const auto& [first, last] : kConstantRanges) {
-    if (index >= first && index <= last) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** A command processor with no worker that mirrors a backend's register hooks. */
+/** A command processor with no worker that counts its register writes. */
 class RegisterRunCommandProcessor final : public rex::gpu::CommandProcessor {
  public:
   RegisterRunCommandProcessor(rex::gpu::null::NullXenosGraphicsDriver& driver,
@@ -70,31 +57,20 @@ class RegisterRunCommandProcessor final : public rex::gpu::CommandProcessor {
   void WriteRegister(u32 index, u32 value) override {
     ++write_register_calls;
     CommandProcessor::WriteRegister(index, value);
-    if (IsConstant(index)) {
-      constant_dirty.set(index);
-    }
   }
 
-  void WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) override {
-    if (!num_registers) {
-      return;
-    }
-    const u32 end_index = start_index + num_registers - 1;
-    for (const auto& [first, last] : kConstantRanges) {
-      if (start_index >= first && end_index <= last) {
-        rex::memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
-        for (u32 i = start_index; i <= end_index; ++i) {
-          constant_dirty.set(i);
-        }
-        return;
-      }
-    }
-    CommandProcessor::WriteRegistersFromMem(start_index, base, num_registers);
-  }
-
+  using CommandProcessor::ConstantBuffer;
+  using CommandProcessor::current_constant_buffers_up_to_date_;
+  using CommandProcessor::current_float_constant_map_pixel_;
+  using CommandProcessor::current_float_constant_map_vertex_;
+  using CommandProcessor::frame_open_;
   using CommandProcessor::GetGammaRamp256EntryTable;
   using CommandProcessor::GetGammaRampPWLRGB;
+  using CommandProcessor::IsConstantBufferUpToDate;
   using CommandProcessor::ReadRegisterValue;
+  using CommandProcessor::UpdateFloatConstantMaps;
+  using CommandProcessor::vertex_buffers_in_sync_;
+  using CommandProcessor::WriteRegistersFromMem;
 
   const std::unordered_map<u32, u32>& ExtendedRegisters() const {
     return extended_register_values_;
@@ -103,7 +79,6 @@ class RegisterRunCommandProcessor final : public rex::gpu::CommandProcessor {
   u32 write_register_calls = 0;
   u32 table_writes = 0;
   u32 pwl_writes = 0;
-  std::bitset<RegisterFile::kRegisterCount> constant_dirty;
 
  protected:
   bool SetupContext() override { return true; }
@@ -177,7 +152,9 @@ void CheckSameState(Harness& a, Harness& b) {
   CHECK(a.cp.table_writes == b.cp.table_writes);
   CHECK(a.cp.pwl_writes == b.cp.pwl_writes);
   CHECK(Stores(a) == Stores(b));
-  CHECK(a.cp.constant_dirty == b.cp.constant_dirty);
+  CHECK(a.cp.current_constant_buffers_up_to_date_ == b.cp.current_constant_buffers_up_to_date_);
+  CHECK(a.cp.vertex_buffers_in_sync_[0] == b.cp.vertex_buffers_in_sync_[0]);
+  CHECK(a.cp.vertex_buffers_in_sync_[1] == b.cp.vertex_buffers_in_sync_[1]);
 }
 
 /** Writes the run through WriteRegistersFromMem on `bulk` and one register at a time on `ref`. */
@@ -204,7 +181,7 @@ std::vector<u32> Sequence(u32 count, u32 seed) {
 
 u32 AllocateScratchPage() {
   auto& memory = rex::test::GetTestMemory();
-  const u32 block = memory.SystemHeapAlloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
+  const u32 block = memory.Alloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
   return memory.GetPhysicalAddress(block);
 }
 
@@ -305,7 +282,67 @@ REX_TEST_CASE_METHOD(Fixture,
   CHECK(calls(0x0570, 0x20) == 8);
   // Four float constants and four fetch constants, which the backends hook.
   CHECK(calls(Reg(Register::SHADER_CONSTANT_511_W) - 3, 8) == 8);
-  CHECK(cp.constant_dirty.count() == 8);
+  CHECK(calls(Reg(Register::SHADER_CONSTANT_000_X), 0x400) == 0);
+  CHECK(calls(Reg(Register::SHADER_CONSTANT_FETCH_00_0), 6) == 0);
+  CHECK(calls(Reg(Register::SHADER_CONSTANT_BOOL_000_031), 8) == 0);
+}
+
+REX_TEST_CASE_METHOD(Fixture, "a shader constant write marks the constant buffers that read it",
+                     "[gpu][xenos][register_run]") {
+  using Buffer = RegisterRunCommandProcessor::ConstantBuffer;
+  constexpr u32 kAllBuffers = 0x1F;
+  constexpr u32 kFirst = Reg(Register::SHADER_CONSTANT_000_X);
+  auto bulk = std::make_unique<Harness>();
+  auto ref = std::make_unique<Harness>();
+
+  const auto set_maps = [&](u64 vertex_0, u64 vertex_3, u64 pixel_0, u64 pixel_all) {
+    for (RegisterRunCommandProcessor* cp : {&bulk->cp, &ref->cp}) {
+      cp->frame_open_ = true;
+      for (u32 i = 0; i < 4; ++i) {
+        cp->current_float_constant_map_vertex_[i] = 0;
+        cp->current_float_constant_map_pixel_[i] = pixel_all;
+      }
+      cp->current_float_constant_map_vertex_[0] = vertex_0;
+      cp->current_float_constant_map_vertex_[3] = vertex_3;
+      cp->current_float_constant_map_pixel_[0] |= pixel_0;
+    }
+  };
+  const auto run = [&](u32 start, u32 count) {
+    INFO("run at " << std::hex << start << ", " << std::dec << count << " registers");
+    bulk->cp.current_constant_buffers_up_to_date_ = kAllBuffers;
+    ref->cp.current_constant_buffers_up_to_date_ = kAllBuffers;
+    WriteBoth(*bulk, *ref, start, Sequence(count, 0x3F800000));
+    CheckSameState(*bulk, *ref);
+    return bulk->cp.current_constant_buffers_up_to_date_;
+  };
+  const auto without = [](std::initializer_list<Buffer> buffers) {
+    u32 mask = kAllBuffers;
+    for (Buffer buffer : buffers) {
+      mask &= ~(u32{1} << std::to_underlying(buffer));
+    }
+    return mask;
+  };
+
+  set_maps(0b10, u64{1} << 63, 0b1, 0);
+  CHECK(run(kFirst, 4) == kAllBuffers);
+  CHECK(run(kFirst + 4, 4) == without({Buffer::kFloatVertex}));
+  CHECK(run(kFirst + 8, 4) == kAllBuffers);
+  // Constants 255 and 256, the last vertex constant and the first pixel constant.
+  CHECK(run(kFirst + 255 * 4, 8) == without({Buffer::kFloatVertex, Buffer::kFloatPixel}));
+  CHECK(run(kFirst + 256 * 4, 1) == without({Buffer::kFloatPixel}));
+
+  // With every pixel constant read, constant 0 is what reads out of the range give.
+  set_maps(0, 0, 0, UINT64_MAX);
+  CHECK(run(kFirst, 4) == without({Buffer::kFloatPixel}));
+  CHECK(run(kFirst, 1) == without({Buffer::kFloatPixel}));
+  CHECK(run(kFirst + 4, 4) == kAllBuffers);
+
+  CHECK(run(Reg(Register::SHADER_CONSTANT_BOOL_000_031), 4) == without({Buffer::kBoolLoop}));
+  CHECK(run(Reg(Register::SHADER_CONSTANT_FETCH_00_0) + 6, 6) == without({Buffer::kFetch}));
+
+  bulk->cp.frame_open_ = false;
+  ref->cp.frame_open_ = false;
+  CHECK(run(kFirst, 0x800) == kAllBuffers);
 }
 
 REX_TEST_CASE_METHOD(Fixture,
@@ -345,6 +382,28 @@ REX_TEST_CASE_METHOD(Fixture,
     cp.WriteRegistersFromMem(0x2000, block.data(), 0x400);
     return cp.write_register_calls;
   };
+  cp.frame_open_ = true;
+  for (u32 i = 0; i < 4; ++i) {
+    cp.current_float_constant_map_vertex_[i] = 0xF0F0F0F0F0F0F0F0;
+    cp.current_float_constant_map_pixel_[i] = 0x0F0F0F0F0F0F0F0F;
+  }
+  std::vector<u32> constants = ToRing(Sequence(0x40, 0x3F800000));
+  BENCHMARK("16 float constants, one register at a time") {
+    WritePerRegister(cp, Reg(Register::SHADER_CONSTANT_000_X), constants.data(), 0x40);
+    return cp.write_register_calls;
+  };
+  BENCHMARK("16 float constants, as a run") {
+    cp.WriteRegistersFromMem(Reg(Register::SHADER_CONSTANT_000_X), constants.data(), 0x40);
+    return cp.write_register_calls;
+  };
+  BENCHMARK("one fetch constant, as a run") {
+    cp.WriteRegistersFromMem(Reg(Register::SHADER_CONSTANT_FETCH_00_0), constants.data(), 6);
+    return cp.write_register_calls;
+  };
+  BENCHMARK("8 bool constants, as a run") {
+    cp.WriteRegistersFromMem(Reg(Register::SHADER_CONSTANT_BOOL_000_031), constants.data(), 8);
+    return cp.write_register_calls;
+  };
   BENCHMARK("old: 0x0570-0x058F, across the scratch registers") {
     WritePerRegister(cp, 0x0570, scratch.data(), 0x20);
     return cp.write_register_calls;
@@ -355,4 +414,41 @@ REX_TEST_CASE_METHOD(Fixture,
   };
   CHECK(h->title.GetStores().empty());
   CHECK(h->driver.GetRegisterFile()->values[0x23FF] == rex::memory::load<be_u32>(&block[0x3FF]));
+}
+
+REX_TEST_CASE_METHOD(Fixture, "a change of float constant usage invalidates the float buffers",
+                     "[gpu][xenos][register_run]") {
+  using Buffer = RegisterRunCommandProcessor::ConstantBuffer;
+  auto h = std::make_unique<Harness>();
+  auto& cp = h->cp;
+  const std::vector<u32> vertex_ucode =
+      rex::test::BuildMemExportVertexUcode(rex::test::SecondMemExportStream::kConstant, false);
+  const std::vector<u32> pixel_ucode = rex::test::BuildTrivialPixelUcode();
+  rex::gpu::Shader vertex(rex::xenos::ShaderType::kVertex, 1, vertex_ucode.data(),
+                          vertex_ucode.size(), std::endian::native);
+  rex::gpu::Shader pixel(rex::xenos::ShaderType::kPixel, 2, pixel_ucode.data(), pixel_ucode.size(),
+                         std::endian::native);
+  rex::string::StringBuffer disassembly;
+  vertex.AnalyzeUcode(disassembly, {});
+  pixel.AnalyzeUcode(disassembly, {});
+  REQUIRE(vertex.GetConstantRegisterMap().float_count != 0);
+  REQUIRE(pixel.GetConstantRegisterMap().float_count == 0);
+  const auto invalidate_none = [&] { cp.current_constant_buffers_up_to_date_ = 0x1F; };
+
+  invalidate_none();
+  cp.UpdateFloatConstantMaps(vertex, &pixel);
+  CHECK_FALSE(cp.IsConstantBufferUpToDate(Buffer::kFloatVertex));
+  CHECK(cp.IsConstantBufferUpToDate(Buffer::kFloatPixel));
+  CHECK(std::memcmp(cp.current_float_constant_map_vertex_,
+                    vertex.GetConstantRegisterMap().float_bitmap,
+                    sizeof(cp.current_float_constant_map_vertex_)) == 0);
+
+  invalidate_none();
+  cp.UpdateFloatConstantMaps(vertex, nullptr);
+  CHECK(cp.current_constant_buffers_up_to_date_ == 0x1F);
+
+  BENCHMARK("float constant maps of an unchanged pair of shaders") {
+    cp.UpdateFloatConstantMaps(vertex, &pixel);
+    return cp.current_constant_buffers_up_to_date_;
+  };
 }

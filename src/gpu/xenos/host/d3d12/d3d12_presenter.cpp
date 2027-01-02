@@ -296,7 +296,7 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
   ID3D12Resource* back_buffer = paint_context_.swap_chain_buffers[back_buffer_index].Get();
   bool back_buffer_acquired = false;
   bool back_buffer_bound = false;
-  bool back_buffer_clear_needed = true;
+  bool back_buffer_clear_required = true;
   constexpr f32 kBackBufferClearColor[] = {0.0f, 0.0f, 0.0f, 1.0f};
 
   GuestOutputProperties guest_output_properties;
@@ -490,7 +490,7 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
             static_cast<UINT>(guest_output_flow.letterbox_clear_rectangle_count),
             letterbox_clear_d3d12_rectangles);
       }
-      back_buffer_clear_needed = false;
+      back_buffer_clear_required = false;
     }
   }
 
@@ -520,9 +520,9 @@ Presenter::PaintResult D3D12Presenter::DriverPaintAndPresent(bool execute_ui_dra
     back_buffer_acquired = true;
   }
 
-  if (back_buffer_clear_needed) {
+  if (back_buffer_clear_required) {
     command_list->ClearRenderTargetView(back_buffer_rtv, kBackBufferClearColor, 0, nullptr);
-    back_buffer_clear_needed = false;
+    back_buffer_clear_required = false;
   }
 
   if (execute_ui_drawers) {

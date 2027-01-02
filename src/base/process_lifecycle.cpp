@@ -37,17 +37,17 @@ IInterfaceFactory* GetAppInterfaceFactory() {
   return g_api_factory.load();
 }
 
-u64 GetAppInterfaceGeneration() {
-  return g_interface_generation.load();
+const std::atomic<u64>& GetAppInterfaceCounter() {
+  return g_interface_generation;
 }
 
-void ForgetAppInterfaces() {
+void ResetAppInterfaces() {
   g_interface_generation.fetch_add(1);
 }
 
 void SetAPIFactory(IInterfaceFactory* factory) {
   g_api_factory.store(factory);
-  ForgetAppInterfaces();
+  ResetAppInterfaces();
 }
 
 }  // namespace detail

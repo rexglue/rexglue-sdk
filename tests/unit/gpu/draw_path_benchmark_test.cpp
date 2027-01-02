@@ -98,7 +98,7 @@ REX_TEST_CASE("Choosing whether to analyze a shader that is already analyzed",
   XenosOwner settings;
   AnalyzedShader shader(rex::xenos::ShaderType::kVertex, 1, kUcode.data(), kUcode.size());
   rex::string::StringBuffer disasm;
-  shader.AnalyzeUcode(disasm, settings.dump_shaders.Get());
+  shader.AnalyzeUcode(disasm, settings.shader_dump_path.Get());
   REQUIRE(shader.IsUcodeAnalyzed());
   rex::u64 old_checks = 0;
   rex::u64 new_checks = 0;
@@ -106,9 +106,9 @@ REX_TEST_CASE("Choosing whether to analyze a shader that is already analyzed",
   BENCHMARK("baseline: an empty loop body") {
     return 0;
   };
-  BENCHMARK("old: dump_shaders.Get() then AnalyzeUcode on an analyzed shader") {
+  BENCHMARK("old: shader_dump_path.Get() then AnalyzeUcode on an analyzed shader") {
     ++old_checks;
-    const std::string path = settings.dump_shaders.Get();
+    const std::string path = settings.shader_dump_path.Get();
     length = path.size();
     shader.AnalyzeUcode(disasm, path);
     return path.size();
@@ -117,7 +117,7 @@ REX_TEST_CASE("Choosing whether to analyze a shader that is already analyzed",
     ++new_checks;
     return shader.IsUcodeAnalyzed() ? 1 : 0;
   };
-  WARN("shader analyzed: " << shader.IsUcodeAnalyzed() << ", dump_shaders length: " << length
+  WARN("shader analyzed: " << shader.IsUcodeAnalyzed() << ", shader_dump_path length: " << length
                            << ", old calls: " << old_checks << ", new calls: " << new_checks
                            << ". This times the two operations the function chooses between, not "
                               "the pipeline cache call.");
@@ -129,7 +129,7 @@ REX_TEST_CASE("Analyzing the ucode of fresh corpus shaders", "[gpu][shader][benc
   const auto corpus = rex::test::MakeCorpus(64, 0x5EED);
   XenosOwner settings;
   rex::string::StringBuffer disasm;
-  const std::string path = settings.dump_shaders.Get();
+  const std::string path = settings.shader_dump_path.Get();
   const auto make_set = [&corpus] {
     std::vector<std::unique_ptr<rex::gpu::Shader>> set;
     set.reserve(corpus.size());
@@ -176,7 +176,7 @@ REX_TEST_CASE("Analyzing the ucode of fresh corpus shaders", "[gpu][shader][benc
     });
   };
   WARN("gpu dev log enabled: " << rex::log::gpu.IsEnabled(rex::log::Level::kDev)
-                               << ", dump_shaders length: " << path.size());
+                               << ", shader_dump_path length: " << path.size());
   REQUIRE(!last_sets.empty());
   for (const auto& shader : last_sets.back()) {
     CHECK(shader->IsUcodeAnalyzed());

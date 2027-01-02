@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -32,6 +33,9 @@ class Layer;
 class Node;
 class Provider;
 class WildcardMatcher;
+
+/** The delete bit of an NT access mask. */
+inline constexpr Access kDeleteAccess{0x00010000};
 
 /**
  * Reports whether access allows reading.
@@ -60,6 +64,14 @@ class WildcardMatcher;
  * @return False for an empty name, a dot, a dot dot or a name with a separator or a colon.
  */
 [[nodiscard]] bool IsSafeName(std::string_view name);
+
+/**
+ * Builds the error of a request on a node that is marked for deletion.
+ *
+ * @param path The path of the marked node.
+ * @return A runtime error that carries the delete pending status.
+ */
+[[nodiscard]] rex::Error BuildDeletePendingError(std::string_view path);
 
 /** Byte access of an open node, served by its layer. */
 class NodeStream {
@@ -91,7 +103,7 @@ class NodeStream {
   [[nodiscard]] virtual Result<void> Flush();
 
   /** Returns the whole node as read only bytes, or kUnsupported. */
-  [[nodiscard]] virtual Result<std::span<const u8>> View();
+  [[nodiscard]] virtual Result<std::span<const u8>> GetBytes();
 
   /** Returns the size the layer reports when the stream is opened, or empty when the node has it.
    */
@@ -125,7 +137,7 @@ class Node final : public NonCopyable {
    * @param info The name, attributes, sizes and times.
    * @param backings The layers that hold the path, top first.
    */
-  Node(Provider& provider, Node* parent, std::string path, const FileStat& info,
+  Node(Provider& provider, Node* parent, std::string path, const FileInfo& info,
        std::vector<Backing> backings);
 
   ~Node();
@@ -151,8 +163,16 @@ class Node final : public NonCopyable {
   /** Reports whether the mount of the node refuses writes. */
   [[nodiscard]] bool IsReadOnly() const;
 
-  /** Sets or withdraws a delete on close request. */
-  void SetDeleteOnClose(bool delete_on_close);
+  /**
+   * Sets or withdraws a delete on close request.
+   *
+   * @return Ok when withdrawn. A request returns kDirectoryNotEmpty for a directory with a child,
+   *         or kAccessDenied for a mount root or a read only mount.
+   */
+  [[nodiscard]] Result<void> SetDeleteOnClose(bool delete_on_close);
+
+  /** True when a delete on close request is set. */
+  [[nodiscard]] bool IsDeletePending() const;
 
   /** Returns the count of open files and walks on the node and its descendants. */
   [[nodiscard]] u32 GetOpenCount() const { return open_count_; }
@@ -162,11 +182,30 @@ class Node final : public NonCopyable {
 
   /**
    * Removes one open file or walk from the count. At the last close the node is deleted when delete
-   * on close is set, and a detached node is freed. The node may be gone when this returns.
+   * on close is set, and a detached node is freed. A deletion that fails withdraws the request. The
+   * node may be gone when this returns.
    */
   void ReleaseOpen();
 
-  [[nodiscard]] FileStat GetInfo() const;
+  /**
+   * Checks a new open against the open files of the node. An access that does not read, execute,
+   * write or delete is not checked, and neither is the game mount, a read only mount or the raw
+   * root of a disk partition.
+   *
+   * @param access The access bits of the new open.
+   * @param share The accesses the new open lets the other handles have.
+   * @return Ok, or kSharingViolation when an open file does not share what the new open does, or
+   *         the new open does not share what an open file does.
+   */
+  [[nodiscard]] Result<void> CheckShare(Access access, ShareAccess share) const;
+
+  /** Counts the access and the share access of one open file. */
+  void AddShare(Access access, ShareAccess share);
+
+  /** Removes what AddShare counted, with the same arguments. */
+  void RemoveShare(Access access, ShareAccess share);
+
+  [[nodiscard]] FileInfo GetInfo() const;
 
   /** Returns the layers that hold the node, top first. */
   [[nodiscard]] const std::vector<Backing>& GetBackings() const { return backings_; }
@@ -189,11 +228,14 @@ class Node final : public NonCopyable {
   [[nodiscard]] Node* ResolvePath(std::string_view path);
 
   /**
-   * Returns the next child at or after index that matches, or null when none is left.
+   * Returns the next matching child added after the one with a sequence number, or null when none
+   * is left.
    *
-   * @param index The child index to start at, advanced past the returned child.
+   * @param sequence The number to start after, 0 for the first child. Receives the number of the
+   *                 last child passed.
+   * @param position Receives the index after the last child passed.
    */
-  [[nodiscard]] Node* IterateChildren(const WildcardMatcher& matcher, size_t* index);
+  [[nodiscard]] Node* IterateChildren(const WildcardMatcher& matcher, u64* sequence, u64* position);
 
   /** Adds a child the provider built. No layer change is made. */
   Node* AddChild(std::unique_ptr<Node> child);
@@ -208,7 +250,8 @@ class Node final : public NonCopyable {
    * Creates a child in the write layer.
    *
    * @param attributes kDirectory for a directory, kNormal for a file.
-   * @return The child, kAccessDenied on a read only mount or when the layer refuses, kExists.
+   * @return The child, kAccessDenied on a read only mount or when the layer refuses, kExists, or
+   * the delete pending error when this directory is marked for deletion.
    */
   [[nodiscard]] Result<Node*> CreateChild(std::string_view name, FileAttributes attributes);
 
@@ -216,7 +259,7 @@ class Node final : public NonCopyable {
    * Deletes a child from the write layer.
    *
    * @return kAccessDenied on a read only mount, when the child or a descendant is open, or when the
-   *         layer refuses.
+   *         layer refuses. kDirectoryNotEmpty for a directory with a child.
    */
   [[nodiscard]] Result<void> DeleteChild(Node& child);
 
@@ -235,7 +278,8 @@ class Node final : public NonCopyable {
    * @param replace_existing True to replace a closed file with that name.
    * @return kAccessDenied on a read only mount, for the root, for a folder with an open file below
    *         it, or for an open or directory target, kInvalidPath when new_parent is the node or
-   *         below it, kExists, or the layer error.
+   *         below it, kExists, the delete pending error when new_parent is marked for deletion, or
+   *         the layer error.
    */
   [[nodiscard]] Result<void> MoveTo(Node& new_parent, std::string_view name, bool replace_existing);
 
@@ -305,8 +349,21 @@ class Node final : public NonCopyable {
   void GrowSize(u64 size);
 
  private:
+  /** The open files that read, write or delete. Each array is in the order of the share bits. */
+  struct ShareCounts {
+    u32 open = 0;
+    std::array<u32, 3> used{};   /**< Files that read, that write and that delete. */
+    std::array<u32, 3> shared{}; /**< Files that share reads, writes and deletes. */
+  };
+
+  /** Adds step to each count of share_counts_ that an open with these arguments is part of. */
+  void CountShare(Access access, ShareAccess share, u32 step);
+
   /** Returns the backing in a layer, or null. */
   [[nodiscard]] const Backing* FindBacking(u32 layer) const;
+
+  /** Reports whether a child is left after the ones that the layers lost. */
+  [[nodiscard]] bool HasChildren();
 
   /**
    * Returns the backing in the write layer. A folder without one is created there with its missing
@@ -314,14 +371,20 @@ class Node final : public NonCopyable {
    */
   [[nodiscard]] Result<Backing> EnsureWriteBacking();
 
-  FileStat info_;                               /**< Name, paths, attributes, sizes and times. */
+  /** Puts a child behind the other children and gives it the next sequence number. */
+  Node* AppendChild(std::unique_ptr<Node> child);
+
+  FileInfo info_;                               /**< Name, paths, attributes, sizes and times. */
   std::vector<std::unique_ptr<Node>> children_; /**< Children in insertion order. */
   std::vector<Backing> backings_;  /**< Top first. Never empty for a node in the tree. */
   std::atomic<u32> generation_{0}; /**< Raised when the top backing changes. */
   Provider* provider_;
   Node* parent_;
   u32 open_count_ = 0;
+  ShareCounts share_counts_;
   bool delete_on_close_ = false;
+  u64 sequence_ = 0;      /**< Number of the node among the additions to its parent. */
+  u64 last_sequence_ = 0; /**< Number of the child added last. */
 };
 
 }  // namespace rex::filesystem

@@ -19,18 +19,18 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"xenos.readback_resolve", "gpu.xenos.readback_resolve"},
     {"xenos.readback_memexport", "gpu.xenos.readback_memexport"},
     {"xenos.query_occlusion_fake_sample_count", "gpu.xenos.query_occlusion_fake_sample_count"},
-    {"xenos.dump_shaders", "gpu.xenos.dump_shaders"},
+    {"xenos.dump_shaders", "gpu.xenos.shader_dump_path"},
     {"xenos.swap_post_effect", "gpu.xenos.swap_post_effect"},
     {"xenos.store_shaders", "gpu.xenos.store_shaders"},
     {"xenos.mrt_edram_used_range_clamp_to_min", "gpu.xenos.mrt_edram_used_range_clamp_to_min"},
     {"xenos.execute_unclipped_draw_vs_on_cpu_for_psi_render_backend",
      "gpu.xenos.execute_unclipped_draw_vs_on_cpu_for_psi_render_backend"},
     {"xenos.texture_cache_memory_limit_render_to_texture",
-     "gpu.xenos.texture_cache_memory_limit_render_to_texture"},
-    {"xenos.texture_cache_memory_limit_soft", "gpu.xenos.texture_cache_memory_limit_soft"},
-    {"xenos.texture_cache_memory_limit_hard", "gpu.xenos.texture_cache_memory_limit_hard"},
+     "gpu.xenos.texture_cache_render_to_texture_limit_mb"},
+    {"xenos.texture_cache_memory_limit_soft", "gpu.xenos.texture_cache_soft_limit_mb"},
+    {"xenos.texture_cache_memory_limit_hard", "gpu.xenos.texture_cache_hard_limit_mb"},
     {"xenos.texture_cache_memory_limit_soft_lifetime",
-     "gpu.xenos.texture_cache_memory_limit_soft_lifetime"},
+     "gpu.xenos.texture_cache_soft_limit_lifetime_seconds"},
     {"xenos.pre_mask_resolve_l2_block", "gpu.xenos.pre_mask_resolve_l2_block"},
     {"xenos.force_convert_line_loops_to_strips", "gpu.xenos.force_convert_line_loops_to_strips"},
     {"xenos.force_convert_quad_lists_to_triangle_lists",
@@ -85,7 +85,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"runtime.kernel.command_line", "kernel.command_line"},
     {"filesystem.game_mount_flags", ""},
     {"profiler", "perf.profiler"},
-    {"single_instance", "app.single_instance"},
+    {"single_instance", "app.instance_lock"},
     {"d3d12.allow_tearing", "gpu.d3d12.allow_tearing"},
     {"d3d12.debug", "gpu.d3d12.debug"},
     {"d3d12.break_on_error", "gpu.d3d12.break_on_error"},
@@ -133,7 +133,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"vulkan.prefer_fill_mode_non_solid", "gpu.vulkan.prefer_fill_mode_non_solid"},
     {"xenos.vulkan_readback_resolve", "gpu.vulkan.readback_resolve"},
     {"xenos.vulkan_readback_memexport", "gpu.vulkan.readback_memexport"},
-    {"xenos.vulkan_async_skip_incomplete_frames", "gpu.vulkan.async_skip_incomplete_frames"},
+    {"xenos.vulkan_async_skip_incomplete_frames", "gpu.xenos.async_skip_incomplete_frames"},
     {"xenos.vulkan_submit_on_primary_buffer_end", "gpu.vulkan.submit_on_primary_buffer_end"},
     {"xenos.vulkan_dynamic_rendering", "gpu.vulkan.dynamic_rendering"},
     {"xenos.vulkan_pipeline_creation_threads", "gpu.vulkan.pipeline_creation_threads"},
@@ -143,13 +143,12 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"xenos.vulkan_force_expand_rectangle_lists_in_vs",
      "gpu.vulkan.force_expand_rectangle_lists_in_vs"},
     {"xenos.vulkan_force_convert_quad_lists_to_triangle_lists",
-     "gpu.vulkan.force_convert_quad_lists_to_triangle_lists"},
-    {"xenos.vulkan_render_target_path", "gpu.vulkan.render_target_path"},
+     "gpu.xenos.force_convert_quad_lists_to_triangle_lists"},
+    {"xenos.vulkan_render_target_path", "gpu.vulkan.render_target_emulation"},
     {"xenos.vulkan_sparse_shared_memory", "gpu.vulkan.sparse_shared_memory"},
     {"audio_maxqframes", "apu.max_queued_frames"},
     {"audio_mute", "apu.mute"},
     {"ffmpeg_verbose", "runtime.ffmpeg_verbose"},
-    {"clock_no_scaling", "clock.no_scaling"},
     {"log_level", "log.level"},
     {"log_file", "log.file_name"},
     {"log_flush_interval", "log.flush_interval"},
@@ -158,10 +157,10 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"hid.sdl.background_events", "hid.background_input"},
     {"left_stick_deadzone_percentage", "hid.left_stick_deadzone"},
     {"right_stick_deadzone_percentage", "hid.right_stick_deadzone"},
-    {"mnk_mode", "hid.mnk_mode"},
-    {"mnk_mouse", "hid.mnk_mouse"},
-    {"mnk_sensitivity", "hid.mnk_sensitivity"},
-    {"mnk_passthrough", "hid.mnk_passthrough"},
+    {"mnk_mode", "hid.keyboard_as_pad"},
+    {"mnk_mouse", "hid.mouse_as_right_stick"},
+    {"mnk_sensitivity", "hid.mouse_sensitivity"},
+    {"mnk_passthrough", "hid.keystroke_passthrough"},
     {"keybind_a", "hid.keybind_a"},
     {"keybind_b", "hid.keybind_b"},
     {"keybind_x", "hid.keybind_x"},
@@ -188,7 +187,7 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"keybind_start", "hid.keybind_start"},
     {"keybind_guide", "hid.keybind_guide"},
     {"writable_code_segments", "runtime.writable_code_segments"},
-    {"protect_zero", "runtime.protect_zero"},
+    {"protect_zero", "runtime.protect_null_page"},
     {"protect_on_release", "runtime.protect_on_release"},
     {"scribble_heap", "runtime.scribble_heap"},
     {"ignore_thread_priorities", "runtime.ignore_thread_priorities"},
@@ -246,9 +245,67 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"xenos.allow_invalid_fetch_constants", ""},
 };
 
+// The old values are -1 for the choice of the title, 0 for off and 1 to 5 for 1x to 16x.
+std::optional<std::string> ConvertAnisotropicOverride(std::string_view text) {
+  constexpr std::array<std::string_view, 7> kLevels = {"0", "1", "1", "2", "4", "8", "16"};
+  i32 value = 0;
+  if (!detail::ParseSetting(text, value) || value < -1 || value > 5) {
+    return std::nullopt;
+  }
+  const i32 index = value + 1;
+  return std::string(kLevels[static_cast<size_t>(index)]);
+}
+
+std::optional<std::string> InvertBool(std::string_view text) {
+  bool value = false;
+  if (!detail::ParseSetting(text, value)) {
+    return std::nullopt;
+  }
+  return value ? "false" : "true";
+}
+
+constexpr RenamedSetting kRenamedSettings[] = {
+    {"app.single_instance", "app.instance_lock"},
+    {"apu.center", "apu.center_gain"},
+    {"apu.lfe", "apu.lfe_gain"},
+    {"apu.peak_limit", "apu.peak_mute_threshold"},
+    {"apu.surround", "apu.surround_gain"},
+    {"clock.no_scaling", "clock.time_scaling", InvertBool},
+    {"clock_no_scaling", "clock.time_scaling", InvertBool},
+    {"gpu.anisotropic_override", "gpu.anisotropy", ConvertAnisotropicOverride},
+    {"gpu.vulkan.async_skip_incomplete_frames", "gpu.xenos.async_skip_incomplete_frames"},
+    {"gpu.vulkan.force_convert_quad_lists_to_triangle_lists",
+     "gpu.xenos.force_convert_quad_lists_to_triangle_lists"},
+    {"gpu.vulkan.render_target_path", "gpu.vulkan.render_target_emulation"},
+    {"gpu.xenos.dump_shaders", "gpu.xenos.shader_dump_path"},
+    {"gpu.xenos.texture_cache_memory_limit_hard", "gpu.xenos.texture_cache_hard_limit_mb"},
+    {"gpu.xenos.texture_cache_memory_limit_render_to_texture",
+     "gpu.xenos.texture_cache_render_to_texture_limit_mb"},
+    {"gpu.xenos.texture_cache_memory_limit_soft", "gpu.xenos.texture_cache_soft_limit_mb"},
+    {"gpu.xenos.texture_cache_memory_limit_soft_lifetime",
+     "gpu.xenos.texture_cache_soft_limit_lifetime_seconds"},
+    {"hid.mnk_mode", "hid.keyboard_as_pad"},
+    {"hid.mnk_mouse", "hid.mouse_as_right_stick"},
+    {"hid.mnk_passthrough", "hid.keystroke_passthrough"},
+    {"hid.mnk_sensitivity", "hid.mouse_sensitivity"},
+    {"hid.shared_pads", "hid.all_pads_as_user_0"},
+    {"log.folder_budget", "log.max_old_log_bytes"},
+    {"runtime.heap_size_mb", "runtime.shim_heap_segment_mb"},
+    {"runtime.protect_zero", "runtime.protect_null_page"},
+    {"ui.cursor_timeout", "ui.cursor_hide_delay"},
+    {"ui.title", "ui.window_title"},
+};
+
 }  // namespace
 
+std::span<const RenamedSetting> GetRenamedSettings() {
+  return kRenamedSettings;
+}
+
 void RegisterAliases(SettingsRegistry& settings) {
+  for (const RenamedSetting& renamed : kRenamedSettings) {
+    settings.AddAlias(renamed.old_name, renamed.new_name);
+  }
   for (const auto& [old_name, new_name] : kAliases) {
     settings.AddAlias(old_name, new_name);
   }

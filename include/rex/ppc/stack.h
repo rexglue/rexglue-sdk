@@ -57,17 +57,11 @@ template <typename T>
 inline constexpr bool kHoldsHostPointer = HoldsHostPointer<std::remove_cv_t<T>>::value;
 
 /**
- * Returns the innermost open StackFrame of the calling thread, shared by every module, null when
- * none is open.
- */
-REX_PPC_API StackFrame*& GetInnermostStackFrame();
-
-/**
  * Returns the register file and memory base of the calling thread, whose register file must be
  * bound.
  */
-inline BoundThread GetBoundThreadChecked() {
-  const BoundThread bound = GetBoundThread();
+inline BoundContext GetBoundContextChecked() {
+  const BoundContext bound = GetBoundContext();
   REX_ASSERT(bound.ctx != nullptr, "StackFrame needs a thread state bound to the calling thread");
   return bound;
 }
@@ -75,13 +69,13 @@ inline BoundThread GetBoundThreadChecked() {
 }  // namespace detail
 
 /**
- * Guest stack space pushed during a scope, released at scope exit. Frames close in reverse order
- * and none stays open across a guest SwitchToFiber.
+ * Guest stack space pushed during a scope, released at scope exit. The frames of a fiber close in
+ * reverse order.
  */
 class StackFrame : public rex::NonCopyable {
  public:
   /** Binds the context and memory of the calling thread and saves r1. */
-  StackFrame() : StackFrame(detail::GetBoundThreadChecked()) {}
+  StackFrame() : StackFrame(detail::GetBoundContextChecked()) {}
 
   /**
    * Binds a context and saves its r1.
@@ -90,16 +84,16 @@ class StackFrame : public rex::NonCopyable {
    * @param base Guest memory base.
    */
   StackFrame(PPCContext& ctx, u8* base)
-      : ctx_(ctx), base_(base), saved_r1_(ctx.r1.u32), previous_(detail::GetInnermostStackFrame()) {
-    detail::GetInnermostStackFrame() = this;
+      : ctx_(ctx), base_(base), saved_r1_(ctx.r1.u32), previous_(ctx.stack_frame) {
+    ctx.stack_frame = this;
   }
 
   /** Restores r1. */
   ~StackFrame() {
-    REX_ASSERT(detail::GetInnermostStackFrame() == this,
+    REX_ASSERT(ctx_.stack_frame == this,
                "StackFrame closed out of order, an inner frame is still open");
     ctx_.r1.u32 = saved_r1_;
-    detail::GetInnermostStackFrame() = previous_;
+    ctx_.stack_frame = previous_;
   }
 
   /**
@@ -114,7 +108,7 @@ class StackFrame : public rex::NonCopyable {
     static_assert(!detail::kHoldsHostPointer<T>,
                   "StackFrame cannot push a pointer or a MappedPtr, it would copy a host address");
     const u32 address = Allocate(sizeof(T));
-    T* host = rex::memory::GuestPtr<T*>(base_, address);
+    T* host = rex::memory::GuestToHostPointer<T*>(base_, address);
     std::memset(static_cast<void*>(host), 0, sizeof(T));
     return memory::MappedPtr<T>(host, address);
   }
@@ -132,7 +126,7 @@ class StackFrame : public rex::NonCopyable {
     static_assert(!detail::kHoldsHostPointer<T>,
                   "StackFrame cannot push a pointer or a MappedPtr, it would copy a host address");
     const u32 address = Allocate(sizeof(T));
-    T* host = rex::memory::GuestPtr<T*>(base_, address);
+    T* host = rex::memory::GuestToHostPointer<T*>(base_, address);
     if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>) {
       const T swapped = rex::byte_swap(value);
       std::memcpy(static_cast<void*>(host), &swapped, sizeof(T));
@@ -149,7 +143,7 @@ class StackFrame : public rex::NonCopyable {
    */
   memory::MappedPtr<char> PushString(std::string_view text) {
     const u32 address = Allocate(static_cast<u32>(text.size()) + 1);
-    char* host = rex::memory::GuestPtr<char*>(base_, address);
+    char* host = rex::memory::GuestToHostPointer<char*>(base_, address);
     std::memcpy(host, text.data(), text.size());
     host[text.size()] = '\0';
     return memory::MappedPtr<char>(host, address);
@@ -162,7 +156,7 @@ class StackFrame : public rex::NonCopyable {
    */
   memory::MappedPtr<be_u16> PushWideString(std::u16string_view text) {
     const u32 address = Allocate((static_cast<u32>(text.size()) + 1) * sizeof(u16));
-    be_u16* host = rex::memory::GuestPtr<be_u16*>(base_, address);
+    be_u16* host = rex::memory::GuestToHostPointer<be_u16*>(base_, address);
     std::ranges::transform(text, host,
                            [](char16_t unit) { return be_u16(static_cast<u16>(unit)); });
     host[text.size()] = u16{0};
@@ -177,7 +171,7 @@ class StackFrame : public rex::NonCopyable {
   memory::MappedPtr<u8> PushBytes(std::span<const u8> bytes) {
     REX_ASSERT(!bytes.empty(), "PushBytes needs at least 1 byte");
     const u32 address = Allocate(static_cast<u32>(bytes.size()));
-    u8* host = rex::memory::GuestPtr<u8*>(base_, address);
+    u8* host = rex::memory::GuestToHostPointer<u8*>(base_, address);
     std::memcpy(host, bytes.data(), bytes.size());
     return memory::MappedPtr<u8>(host, address);
   }
@@ -190,7 +184,7 @@ class StackFrame : public rex::NonCopyable {
   u8* GetBase() const { return base_; }
 
  private:
-  explicit StackFrame(BoundThread bound) : StackFrame(*bound.ctx, bound.base) {}
+  explicit StackFrame(BoundContext bound) : StackFrame(*bound.ctx, bound.base) {}
 
   u32 Allocate(u32 size) {
     const u32 new_r1 = ctx_.r1.u32 - detail::stack_align(size);

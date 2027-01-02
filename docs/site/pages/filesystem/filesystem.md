@@ -1,252 +1,425 @@
 # Filesystem
 
-A game opens its files by guest paths such as `game:\data\a.bin`. On the Xbox 360 these paths point to the disc, the hard disk or a content package. The SDK filesystem resolves each guest path to a host file, or to a file inside a container file such as a disc image.
+A program built with the SDK works with two sets of files. The program has its own files, such as the config file, the logs and the saved games. The game has its data files, which can be a folder, a package or a disc image. You choose the location of both with settings.
 
-`TitleRuntime::Load` creates the filesystem of the game, a `rex::filesystem::IFileSystem` from the `rexfilesystem` system library, and `TitleRuntime::GetFileSystem` returns it. The kernel file exports, such as `NtCreateFile`, and the XAM content calls use the same object. A failed call returns a `FileSystemError` code from `rex/filesystem/file_system_error.h`. See [Folders and Storage](folders-and-storage.md) for the settings that choose the host folders.
+A game opens files with Xbox 360 paths such as `game:\data\a.bin`. The SDK maps these guest paths to files on the host. You can change the map to add files, replace files of the game or load the game from a source of your own.
 
-## Links and Mounts
+## Program Folders {#app-folders}
 
-The Xbox 360 kernel identifies each storage device by a device path, such as `\Device\Harddisk0\Partition1` for the game partition. Games rarely use device paths. They use short names such as `game:` and `update:`, which the kernel maps to device paths.
+These settings choose where the program keeps its own files:
 
-The filesystem resolves a guest path in two steps and keeps one table for each:
-
-- A link maps a short name to a device path. The link `game:` stands for `\Device\Harddisk0\Partition1`.
-- A mount maps a device path to a source, the folder, container file or object that holds the files under that path. The source of the game partition is the host folder in `title.game_root`, or the package or disc image file that the setting gives.
-
-So the link turns `game:\data\a.bin` into `\Device\Harddisk0\Partition1\data\a.bin`, and the mount turns that into the host file `data/a.bin` under `title.game_root`.
-
-`IFileSystem::Link` adds a link, and `IFileSystem::Mount` adds a mount from a `MountEntry`. The entry holds the device path, the type of the source (`ProviderType`), the host folder or container file, and the flags. A mount is read only unless its flags hold `MountFlags::kWritable`. `Mount` fails with:
-
-- `kMountExists` when the path is mounted, compared ignoring case.
-- `kNotFound` when the source does not exist.
-- `kCorrupt` when the source is not the container type the entry gives.
-
-## Mount Types
-
-The `type` of a `MountEntry`, a `ProviderType`, sets where the files of the mount come from:
-
-| Type | Serves |
+| Setting | Contents |
 |---|---|
-| `kHostDirectory` | A host folder. It writes to the folder when the mount is writable. |
-| `kSTFS` | An STFS or SVOD package. It never writes. |
-| `kDiscImage` | A GDFX disc image. It never writes. |
-| `kNull` | Empty files at the paths that the entry lists in `null_paths`. |
-| `kMemory` | Files held in host memory. They are gone when the mount is removed. |
-| `kProvider` | A file tree that a project supplies from code. See [File System Providers](#file-system-providers). |
+| `app.root` | Base folder that contains the other locations by default |
+| `app.config_file` | [Config file](../app/settings.md) |
+| `app.log_root` | [Log files](../app/logging.md) |
+| `app.user_root` | [Saved games, content packages and profile data](#saves-and-content) |
+| `app.cache_root` | [Saved shaders and pipelines](#saved-shaders-and-pipelines) and temporary [writes of the game](#writes-to-a-package-or-disc-image) |
 
-### Host Directories
+For example, the following command keeps the saved games on another disk:
 
-A host directory mount lists the folder when it is mounted, and checks the host folder again when a lookup finds no entry, so it finds files that were added after the mount. Names match ignoring case. A writable mount creates a missing folder, and a read only mount on a missing folder fails with `kNotFound`.
+```
+mygame --app.user_root=D:\saves
+```
 
-A host directory mount refuses a name that contains a control character or any of `: < > " | ? * \ /`, because Windows cannot store those characters in a file name.
+Set the folders in `OnConfigure` of your app class, on the command line, in the environment or in the [config file](../app/settings.md#config-file). For `app.config_file`, use only `OnConfigure` or the command line. Use an absolute path for `app.user_root`. If the path is relative and the program changes its working directory, the saved data can end up in two folders. See [Settings](../app/settings.md#app) for the defaults.
 
-### Containers
+To read a folder from code, use the settings objects. `REX_PATHS()` returns the settings `config_file`, `user_root` and `cache_root`:
 
-A container mount reads three formats:
+```cpp
+#include <rex/path_settings.h>
 
-- STFS, the package format of downloaded content and saves.
-- SVOD, the format of a disc installed to the hard disk.
-- GDFX, the filesystem of an Xbox 360 disc image.
+const std::filesystem::path saves = REX_PATHS().user_root.Get();
+```
 
-The `source` of a container mount can be the container file or a folder that holds one.
+`root` and `log_root` are members of your app class.
 
-[`rexglue vfs dump`](../reference/cli.md#vfs-dump) extracts the files of a container to a host folder.
+### App Folder
 
-## Standard Mounts
+When you do not set `app.root`, the program keeps its files in the app folder. This is the folder of the executable.
 
-When `title.game_root` is set, `TitleRuntime::Load` calls `IFileSystem::ConfigureStandardMounts` with a `StandardMounts` that holds the game root, the update root and the game flags. The call clears every mount and link and adds these mounts in order:
+The program uses a separate folder instead if it cannot write to the folder of the executable, or if it runs as a macOS app bundle, a Linux AppImage or an Android app. This folder has the name of the app and is in the following location:
 
-| Mount | Links | Contents |
+| Platform | Location |
+|---|---|
+| Windows | `%APPDATA%` |
+| macOS | `~/Library/Application Support` |
+| Linux | `$XDG_CONFIG_HOME`, or `~/.config` if the variable is not set |
+| Android | External files folder of the app, as explained in [Files on the Device](../reference/android.md#files-on-the-device) |
+
+### Single Instance
+
+Two copies of a program that use the same folders can overwrite each other's files. To allow only one running copy, set `app.instance_lock` to a name that is unique to your program:
+
+```cpp
+rex::Result<void> MyApp::OnConfigure(rex::SettingsRegistry&) {
+  return instance_lock.Set("com.example.mygame");
+}
+```
+
+A second copy with the same name does not start. See [Exit Codes](../reference/errors.md#exit-codes) for the code that it returns.
+
+## Game Files {#game-folders}
+
+Set `title.game_root` to the location of the game:
+
+```
+mygame --title.game_root=assets
+```
+
+The game can be in one of these forms:
+
+- A folder that contains the files of the game
+- A disc image in the [GDFX](../reference/glossary.md#gdfx) format, often with the extension `.iso`
+- A package in the [STFS](../reference/glossary.md#stfs) format, which is used for downloaded games and content, or in the [SVOD](../reference/glossary.md#svod) format, which is used for discs installed to storage. An SVOD package can consist of a header file and a folder with the same name and the extension `.data`. Select the header file and keep the folder next to it.
+
+The SDK detects the format of a file from its contents, and the file name can have any extension. To extract a disc image or a package to a folder, use [`rexglue vfs dump`](../reference/cli.md#vfs-dump).
+
+These settings control the game files:
+
+| Setting | Purpose |
+|---|---|
+| `title.game_root` | Selects the game. |
+| `title.update_root` | Selects the files that the game reads as `update:`. |
+| `title.game_vfs_overlay` | Selects files that replace files of the game. See [VFS Overlays](#vfs-overlays). |
+| `title.game_writable` | Lets the game change the files in its folder. |
+| `title.game_vfs_write_overlay` | Selects a folder for the changes that the game makes to a package or disc image. |
+| `title.metadata_root` | Selects the folder of the [achievement metadata](#metadata). |
+| `title.entry` | Selects the executable of the game. |
+| `title.imports` | Lists other files of the game that the executable can import from. |
+
+Relative paths start from the working directory. See [Settings](../app/settings.md#title) for the values, the defaults and when a change is possible.
+
+The patch of a title update belongs next to the executable of the game, not in `title.update_root`. See [Runtime](../runtime/index.md#load).
+
+### Writes by the Game {#writes-to-a-package-or-disc-image}
+
+Some games create or change files next to their data. The form of the game determines where these changes go:
+
+| Game files | Setting | Result |
 |---|---|---|
-| `\Device\Harddisk0\Partition1` | `game:` and `d:` | The folder in `title.game_root`, or the package or disc image file that the setting gives. A folder is writable only when `title.game_writable` is true. A package or a disc image never changes and takes writes in a [write folder](#writes-to-a-package-or-disc-image). |
-| `\Device\Harddisk0\PartitionUpdate` | `update:` | The folder, package or disc image in `title.update_root`, read only. It is added only when that path exists. |
-| `\Device\Harddisk0` | None | A writable memory mount with one file, `\Partition0`, of 0x80000 zero bytes. The file stands for the bytes of the hard disk before its first partition. |
-| `\Device\Harddisk0\Cache0` | None | A writable memory mount of 2 GiB, for the first cache partition. A game can open the device path itself and read or write the partition as raw bytes. |
-| `\Device\Harddisk0\Cache1` | None | The same, for the second cache partition. |
+| Folder | None | The game cannot write to the folder. |
+| Folder | `title.game_writable = true` | The game changes the files in the folder. |
+| Package or disc image | None | The changes go to a temporary folder and are lost when the game ends. |
+| Package or disc image | `title.game_vfs_write_overlay` | The changes go to the folder that you select and are available at the next start. |
 
-With an empty `title.game_root`, `Load` logs a warning and adds no mounts. A `title.game_root` that is neither a folder nor a readable package or GDFX disc image fails `Load`.
+The SDK never changes a package or a disc image. The temporary folder is `game_writes` in `app.cache_root`. If `app.cache_root` is empty, the game cannot write to a package or disc image.
 
-When the source is a file, the filesystem detects its type from the first bytes. A file with a CON, LIVE or PIRS header mounts as `kSTFS`, which serves SVOD packages too. A GDFX volume mounts as `kDiscImage`. Any other file fails with `kCorrupt` and a message that lists the STFS, SVOD and GDFX formats. A failed update mount logs a warning, and `Load` continues without it.
+When you select a folder with `title.game_vfs_write_overlay`, these rules apply:
 
-- `Load` reads `title.game_writable` once. Set it before `Load` runs, in `OnConfigure`, the config file or the command line.
-- The files of the three memory mounts are gone when the game exits.
-- No link points at `cache:` until the game mounts its cache partition with `XMountUtilityDrive`.
-- A read only mount refuses to create files. An open for writing on a read only mount gets read access instead, and the filesystem logs a warning.
+- The setting has no effect when the game files are in a folder.
+- The SDK creates the folder if it does not exist. The parent folder must exist.
+- The first write to a file copies the whole file to the folder. If the game renames a folder, the SDK copies every file in it.
+- The file `.rexwhiteouts` lists the paths that the game deleted or renamed. While the game is closed, you can delete this file to restore them.
+- Files with the extension `.rexpart` are incomplete copies. The SDK removes them at the next start.
 
-### Locking a Mount
+When a game opens a file for writing in a place that is read only, the SDK opens the file for reading and logs a warning.
 
-`IFileSystem::LockMount` makes the file operations of every other thread on a mount wait, and `IFileSystem::UnlockMount` lets them continue. The lock control of an [STFS device](../appendix/file-exports.md#stfs-devices) takes the same lock.
+### Achievement Metadata {#metadata}
 
-- `LockMount` returns once the operations that other threads had in progress on the mount have ended.
-- The thread that holds the lock can use the mount, and can lock it again. Each `LockMount` needs one `UnlockMount`.
-- Removing a locked mount releases the lock. The waiting operations then fail with `kNoMount`. Files that are open keep working.
+The SDK reads the names, descriptions and icons of achievements from the file `achievements.toml` and the folder `icons` next to it. [`rexglue init achievements`](../reference/cli.md#init-achievements) creates both. The game runs without them.
+
+If `title.metadata_root` is set, the SDK searches only that folder. Otherwise, it uses the first of these locations that contains the file:
+
+1. The folder `metadata` in `title.game_root`
+2. The folder `metadata` next to `title.game_root`
+3. The folder `title.game_root`
+
+The SDK does not read metadata from a package or a disc image. Put the `metadata` folder next to the file instead.
+
+## Saves and Content
+
+The SDK stores the data that belongs to a user in `app.user_root`. Saved games and downloaded content are both stored as content packages:
+
+| Data | Path in `app.user_root` |
+|---|---|
+| Content package | `<XUID>/<title ID>/<content type>/<name>` |
+| Header of a package | `<XUID>/<title ID>/Headers/<content type>/<name>.header` |
+| Information about an installed package | `<XUID>/<title ID>/Headers/<content type>/<name>.package.toml` |
+| Enabled and disabled packages | `content_state.toml` |
+| Profile settings of a game | `<title ID>/profile/<profile name>/<setting ID>` |
+| Unlocked achievements | `achievements/<title ID>.toml` |
+| History of the console overlay | `console_history.txt` |
+
+The paths contain these values:
+
+| Value | Meaning |
+|---|---|
+| `<XUID>` | ID of the profile that the package belongs to, with 16 hexadecimal digits. Downloaded content belongs to no profile and uses `0000000000000000`. |
+| `<title ID>` | ID of the game, with eight hexadecimal digits |
+| `<content type>` | Type of the package, with eight hexadecimal digits, such as `00000001` for a saved game or `00000002` for downloaded content |
+| `<name>` | File name of the package |
+| `<profile name>` | Name of the profile, such as `User` |
+| `<setting ID>` | ID of the profile setting, with eight hexadecimal digits |
+
+The default profile has the name `User` and the XUID `B13EBABEBABEBABE`. If a game with the title ID `12345678` creates a saved game named `save0`, the files are in this folder:
+
+```
+B13EBABEBABEBABE/12345678/00000001/save0
+```
+
+A saved game is a normal folder. You can copy it to make a backup. A package can contain an image named `__thumbnail.png`.
+
+To install downloaded content from a package file, call `InstallContent` on the content manager. See [Downloadable Content](../runtime/kernel.md#downloadable-content).
+
+## Saved Shaders and Pipelines
+
+The Xenos graphics modules save the shaders and pipelines of each game in the folder `shaders/shareable` of `app.cache_root`. On the next start, they prepare them while the game loads. If `app.cache_root` is empty, they save nothing. You can delete the files while the game is closed.
+
+## Guest Paths {#links-and-mounts}
+
+A guest path starts with a short name such as `game:`, which the SDK resolves in two steps:
+
+1. A link maps the short name to a device path. For example, `game:` stands for `\Device\Harddisk0\Partition1`.
+2. A mount maps the device path to a source of files, such as a host folder or a disc image.
+
+With `title.game_root` set to the folder `assets`, the path `game:\data\a.bin` leads to the host file `assets/data/a.bin`.
+
+Names match regardless of uppercase and lowercase letters, on every platform. If several links or mounts match a path, the longest one applies.
+
+When a game loads, the SDK creates these mounts:
+
+| Link | Device path | Contents |
+|---|---|---|
+| `game:`, `d:` | `\Device\Harddisk0\Partition1` | Game files from `title.game_root` |
+| `update:` | `\Device\Harddisk0\PartitionUpdate` | Files from `title.update_root`, read only. Exists only when the setting contains a valid path. |
+| None | `\Device\Harddisk0` | The file `Partition0`, which represents the start of the hard disk |
+| None | `\Device\Harddisk0\Cache0` and `\Device\Harddisk0\Cache1` | Cache partitions of 2 GiB each |
+
+The hard disk and cache mounts are in memory, and their contents are lost when the game ends. A game that uses a cache partition creates its own link to it, usually `cache:`.
+
+Each content package that a game opens gets a mount such as `\Device\Content\1` and a link with a name that the game chooses, such as `save:`.
+
+### Opening a File
+
+Your code can open files by their guest paths. Call `GetFileSystem` on the title runtime while a game is loaded:
+
+```cpp
+#include <vector>
+
+#include <rex/filesystem/file_system.h>
+#include <rex/kernel/title_runtime.h>
+#include <rex/logging/log_category.h>
+
+rex::Result<void> MyApp::OnTitleLaunch(rex::kernel::TitleRuntime& title) {
+  rex::filesystem::IFileSystem& files = title.GetFileSystem();
+
+  REX_TRY(rex::filesystem::OpenResult opened, files.Open("game:\\data\\a.bin", {}));
+  std::vector<rex::u8> data(opened.file->GetInfo().size);
+  REX_TRY(const size_t count, opened.file->Read(data, 0));
+  REXLOG_INFO("read {} bytes", count);
+  return rex::Ok();
+}
+```
+
+The file closes when the `IFile` object is destroyed. Close all files before the game unloads.
+
+A failed call returns an error with a `FileSystemError` code. Call `rex::filesystem::CodeOf` to get the code from the error. [Export Status Codes](../appendix/file-exports.md) lists the status that a game receives for each code.
+
+### Adding a Mount
+
+To give a game or your own code access to more files, add a mount and a link. In this example, `files` is the filesystem from the previous section:
+
+```cpp
+rex::filesystem::MountEntry entry;
+entry.path = "\\Device\\Extras";
+entry.source = "extras";
+entry.flags = rex::filesystem::MountFlags::kWritable;
+
+REX_TRY_VOID(files.Mount(entry));
+REX_TRY_VOID(files.AddSymbolicLink("extras:", entry.path));
+```
+
+A mount is read only unless you set `kWritable`. All mounts and links are removed when the game unloads.
+
+The `type` of the entry selects the source of the files:
+
+| Type | Source |
+|---|---|
+| `kHostDirectory` | Host folder. This is the default. A writable mount creates the folder if it does not exist. |
+| `kSTFS` | STFS or SVOD package, always read only |
+| `kDiscImage` | Disc image, always read only |
+| `kMemory` | Files in memory, which are lost when the mount is removed |
+| `kNull` | Empty files with the names in `null_paths` |
+| `kProvider` | [File system provider](#file-system-providers) |
+
+For `kSTFS`, the source can be the package or a folder that contains it.
+
+A file in a host folder cannot have a name that contains a control character or one of the characters `: < > " | ? * \ /`. This rule applies on every platform.
 
 ## VFS Overlays
 
-A VFS overlay is a read only source laid over a mount. It is a host folder, an STFS or SVOD package or a GDFX disc image, detected as for the game root. `MountEntry::vfs_overlays` lists the overlays of one mount, first overlay on top, and `StandardMounts::vfs_overlays` lists those of the game mount.
+A VFS overlay adds files to a game or replaces them without changing the game files. Use it for modifications, translations and test data. An overlay can be a folder, a package or a disc image with the same folder structure as the game.
 
-- A lookup searches the VFS overlays from the top and the game source last. The first source that holds the path provides the file.
-- A folder listing holds each name once. When a file and a folder have the same name in two sources, the listing keeps the upper one and the filesystem logs a warning.
-- A missing overlay folder fails the mount with `kNotFound`, and a file that is no container fails with `kCorrupt`.
-- The mount reads an overlay folder once, when the mount is made. A file added to the folder later is not found. Only the game source is checked again for new files.
-- Writes go to the game source. A writable game folder creates new files in the game folder, and the overlay folders never change.
-- Deleting a file that an overlay holds hides it until the mount is made again.
+To replace `game:\data\a.bin`, create the file `mods/data/a.bin` and select the folder:
 
-`TitleRuntime::SetVFSOverlays` passes a list of overlays to `Load`, and the setting `title.game_vfs_overlay` gives one more folder, package or disc image, which goes above the list. Both apply only to the game mount.
+```
+mygame --title.game_root=assets --title.game_vfs_overlay=mods
+```
+
+To use several overlays, pass them to the title runtime before you launch the game. The first one has priority:
+
+```cpp
+rex::Result<void> MyApp::OnInit() {
+  std::vector<rex::filesystem::MountSource> overlays;
+  overlays.push_back({.path = "mods/textures"});
+  overlays.push_back({.path = "mods/fixes"});
+  return GetTitleRuntime().SetVFSOverlays(std::move(overlays));
+}
+```
+
+The overlay in `title.game_vfs_overlay` has priority over this list.
+
+The following rules apply:
+
+- A folder listing contains the files of the game and of all overlays, with each name once.
+- The SDK reads the file list of an overlay when it adds the overlay. It does not find files that you add to the folder later.
+- The game never changes an overlay. Changes to a file go to the [write folder](#writes-to-a-package-or-disc-image) of a package or disc image.
+- In a writable game folder, avoid overlays for files that the game changes. The changed file goes to the game folder, and the overlay hides it at the next start. If the game folder contains the same file as the overlay, the game can replace the whole file, but a write to the existing file fails.
+- The game does not load if an overlay does not exist or is not a valid package or disc image.
 
 ### Changing Overlays While the Game Runs
 
-`IFileSystem::AddVFSOverlay` lays a source over a mount, and `IFileSystem::RemoveVFSOverlay` takes one off. The mount path can be a link such as `game:`.
+Call `AddVFSOverlay` and `RemoveVFSOverlay` on the filesystem:
 
-- An added overlay goes on top and is read when it is added.
-- After a removal, each path comes from the next source below. A file that only the removed overlay held is gone from the mount.
-- A file that is open keeps reading the source it was opened from.
-- To pick up a file that was added to an overlay folder, remove the overlay and add it again.
+```cpp
+const rex::filesystem::MountSource overlay{.path = "mods/fixes"};
+
+REX_TRY_VOID(files.AddVFSOverlay("game:", overlay));
+// ...
+REX_TRY_VOID(files.RemoveVFSOverlay("game:", overlay));
+```
+
+The new overlay has priority over the others. A file that the game has open does not change until the game opens it again.
+
+To make the SDK find new files in an overlay folder, remove the overlay and add it again.
 
 ## File System Providers
 
-A project can supply a file tree from code by implementing `IFileSystemProvider` (`rex/filesystem/file_system_provider.h`). The tree can be the game, a VFS overlay or a mount at any path.
+A file system provider supplies files from your code. Use one to read an archive format that the SDK does not support, or to create files while the program runs. A provider can be a VFS overlay, a mount or the whole game.
 
-A provider implements three functions. Each path is relative to the root of the tree, with backslash separators and no leading separator, and the root is the empty path.
+Implement `IFileSystemProvider` for the file tree and `IFileReader` for an open file. The following provider contains one file, `options.txt`:
 
-| Function | Returns |
-|---|---|
-| `Stat(path)` | The `FileStat` of a file or folder (name, attributes, size and times), or `kNotFound`. |
-| `List(path)` | One `FileStat` for each child of a folder, or `kNotFound`. |
-| `Open(path)` | An `IFileReader` for a file, or `kNotFound`. |
+```cpp
+#include <algorithm>
+#include <cstring>
+#include <memory>
+#include <span>
+#include <string_view>
+#include <vector>
 
-An `IFileReader` has two functions. `GetSize` returns the length of the file, which the filesystem reads once per open. `Read(buffer, offset)` fills the buffer from the offset and returns the count of bytes read.
+#include <rex/filesystem/file_system_error.h>
+#include <rex/filesystem/file_system_provider.h>
+#include <rex/string/text.h>
 
-- The filesystem can call a provider from any thread.
-- Build every error with `rex::filesystem::BuildError`. Any other error reaches the game as `kIO`, and the filesystem logs a warning. A read that returns more bytes than the buffer holds is `kIO` too.
-- `TitleApp::CreateGameSource` returns the tree for the game. `LaunchTitle` calls it before `TitleRuntime::Load`, passes the tree to `TitleRuntime::SetGameSource`, and then neither requires nor checks `title.game_root`. A restart calls it again.
-- `StandardMounts::provider` and `MountEntry::provider` with `ProviderType::kProvider` mount a tree directly. `MountSource::provider` lays one over a mount as a VFS overlay, and `RemoveVFSOverlay` matches it by pointer.
-- The mount lists the whole tree when it is made. `List` and `Open` receive names as `List` returned them. `Stat` can receive a name in any letter case and must match it ignoring case. A file that appears after the mount is found when the game opens it.
-- The tree is read only. Writes go to a write folder as for a package or disc image.
-- `IFileSystemFactory::ReadImageDigest(source, entry)` returns the section digest of the executable at `entry` in a provider, with its title update applied when the patch file beside it exists. It reads the headers only. An installer compares it with the digests of the releases it supports. `TitleRuntime::Load` checks the same value (see [Load](../runtime/lifecycle.md#load)).
+namespace fs = rex::filesystem;
 
-## Writes to a Package or Disc Image
+constexpr std::string_view kName = "options.txt";
+constexpr std::string_view kText = "difficulty=hard";
 
-A package, a disc image, a provider tree and a VFS overlay never change. A game source of that kind can take writes through a write folder. `StandardMounts::vfs_write_overlay` and `MountEntry::vfs_write_overlay` set the folder, and the setting `title.game_vfs_write_overlay` sets it for the game.
+class OptionsReader final : public fs::IFileReader {
+ public:
+  rex::u64 GetSize() const override { return kText.size(); }
 
-- With no write folder set, the mount uses `StandardMounts::scratch_root`. `TitleRuntime::Load` sets it to the folder `game_writes` under `app.cache_root`. The mount empties the scratch folder when it is made and again when it is destroyed, so every write is lost at exit.
-- With no write folder and no scratch folder, such a source is read only and an open for writing gets read access.
-- An open for writing copies nothing. The first write or length change copies the whole file into the write folder, and a handle that was open before the write reads the copy from then on. The copy is made under the name `<name>.rexpart` and takes its final name when it is complete. A copy that fails leaves no file, and the write fails with `kIO`.
-- A new file, a set of attributes or times and a truncate copy no bytes. A truncate makes an empty file in the write folder.
-- A deleted or renamed path of the source is hidden for as long as the write folder lives. A write folder that is not the scratch folder keeps the hidden paths in `.rexwhiteouts` at its root, one lowercase path on each line, so a deleted file stays gone at the next start.
-- A rename of a folder copies every file of the source below it into the write folder first and logs one line with the byte count.
-- The free space of the volume is the free space of the host volume of the write folder.
-- A folder game source ignores `vfs_write_overlay` and takes its writes in place when its flags hold `kWritable`.
+  rex::Result<size_t> Read(std::span<rex::u8> buffer, rex::u64 offset) override {
+    if (offset >= kText.size()) {
+      return size_t{0};
+    }
+    const size_t start = static_cast<size_t>(offset);
+    const size_t count = std::min(buffer.size(), kText.size() - start);
+    std::memcpy(buffer.data(), kText.data() + start, count);
+    return count;
+  }
+};
 
-At the start of a mount the files named `*.rexpart` in a write folder are removed, and `List` never returns them or `.rexwhiteouts`.
+class OptionsProvider final : public fs::IFileSystemProvider {
+ public:
+  rex::Result<fs::FileInfo> GetFileInfo(std::string_view path) override {
+    fs::FileInfo info;
+    if (path.empty()) {
+      info.attributes = fs::FileAttributes::kDirectory;
+      return info;
+    }
+    if (!rex::string::utf8_equal_ignore_case(path, kName)) {
+      return rex::Err<fs::FileInfo>(NotFound());
+    }
+    info.name = kName;
+    info.attributes = fs::FileAttributes::kNormal;
+    info.size = kText.size();
+    return info;
+  }
 
-## Path Resolution
+  rex::Result<std::vector<fs::FileInfo>> List(std::string_view path) override {
+    if (!path.empty()) {
+      return rex::Err<std::vector<fs::FileInfo>>(NotFound());
+    }
+    REX_TRY(fs::FileInfo file, GetFileInfo(kName));
+    return std::vector<fs::FileInfo>{file};
+  }
 
-The filesystem resolves a guest path in these steps:
+  rex::Result<std::unique_ptr<fs::IFileReader>> Open(std::string_view path) override {
+    if (path != kName) {
+      return rex::Err<std::unique_ptr<fs::IFileReader>>(NotFound());
+    }
+    return std::unique_ptr<fs::IFileReader>(std::make_unique<OptionsReader>());
+  }
 
-```mermaid
-flowchart TD
-    A["Guest path"] --> B["Canonicalize"]
-    B --> C{"Link matches?"}
-    C -- yes --> D{"64 links used?"}
-    D -- yes --> X1["kInvalidPath"]
-    D -- no --> E["Replace with target"]
-    E --> C
-    C -- no --> F{"Mount matches?"}
-    F -- no --> X2["kNoMount"]
-    F -- yes --> G["Source lookup"]
-    G --> H{"Found?"}
-    H -- no --> X3["kNotFound or kPathNotFound"]
-    H -- yes --> I["File"]
+ private:
+  static rex::Error NotFound() {
+    return fs::BuildError(fs::FileSystemError::kNotFound, "no such file");
+  }
+};
 ```
 
-1. Canonicalizing removes `.` and `..` components. Either slash separates components. A `..` never removes a component that ends in a colon, so `game:\..` stays on `game:`.
-2. The link with the longest name that is a prefix of the path is replaced with its target, and the search starts again on the new path. After 64 replacements the path fails with `kInvalidPath`, which ends a loop of links.
-3. The mount with the longest path that is a prefix of the path receives the rest of the path.
-4. The mount looks up the rest of the path in its source. A missing last component fails with `kNotFound`. A missing folder before it, or a file where a folder belongs, fails with `kPathNotFound`.
+Follow these rules when you write a provider:
 
-Links and mounts match whole components and ignore ASCII case. So `game:` matches `game:\x` and `GAME:\x`, but not `game:x`.
+- Paths are relative to the root of the tree and use backslashes. The root is the empty path.
+- `GetFileInfo` must ignore the difference between uppercase and lowercase letters. `List` and `Open` receive names as `List` returned them.
+- The SDK reads the whole tree through `List` when it adds the provider. If the provider is a mount or the whole game, the SDK finds a file that appears later when the game opens it. If the provider is a VFS overlay, the SDK finds the file only after you remove the overlay and add it again.
+- Calls can come from any thread.
+- Create every error with `rex::filesystem::BuildError`. The game receives any other error as a general I/O error.
 
-## Opening a File
+### Using a Provider
 
-A game opens a file with the kernel export `NtCreateFile`. The export calls `IFileSystem::Open` and wraps the result in a `FileObject` from `rex/kernel/object/file_object.h`, the kernel object behind the guest file handle. `NtOpenFile` calls `NtCreateFile` to open an existing file.
+You can use a provider in three ways:
 
-The object attributes of the call can give an open directory handle as the root. The path is then relative to that directory, and the export calls `IFileSystem::OpenRelative`. Two open handles on the same path share one entry of the filesystem, which holds the size and the times, so a change through one handle shows through the other.
-
-`IFile::View` returns the contents of an open file as a span of memory, without a copy. It works on host files and on container files that are stored in one contiguous extent. For any other file it fails with `kUnsupported`.
-
-### Disposition
-
-The disposition of an open selects what the open does when the path exists and when it is absent.
-
-| Disposition | Path exists | Path absent |
-|---|---|---|
-| `kSupersede` | Replace | Create |
-| `kOpen` | Open | Fail with `kNotFound`, or `kPathNotFound` when a folder is missing |
-| `kCreate` | Fail with `kExists` | Create |
-| `kOpenIf` | Open | Create |
-| `kOverwrite` | Truncate | Fail with `kNotFound`, or `kPathNotFound` when a folder is missing |
-| `kOverwriteIf` | Truncate | Create |
-
-The open returns an `OpenAction` that reports what it did. `NtCreateFile` writes the action into the IO status block.
-
-| `OpenAction` | Reported when |
+| Use | How to set it |
 |---|---|
-| `kSuperseded` | An entry was replaced |
-| `kOpened` | An entry was opened |
-| `kCreated` | An entry was created |
-| `kOverwritten` | An entry was truncated |
-| `kExists` | `NtCreateFile` failed because the entry exists |
-| `kDoesNotExist` | `NtCreateFile` failed for any other reason |
+| VFS overlay | Set `provider` in a `MountSource` instead of `path`. |
+| Mount | Set `type` to `kProvider` and `provider` in a `MountEntry`. |
+| Whole game | Return the provider from `CreateTitleFileSystemProvider` in your app class. |
 
-Two `OpenOptions` fields select the type of entry:
+The provider replaces `title.game_root` when it supplies the whole game:
 
-- `create_directory` creates a directory instead of a file.
-- `require_file` fails the open with `kIsDirectory` when the path is a directory.
-
-See [Open Status Codes](../appendix/file-exports.md#open-status-codes) for the status that each failure returns to the game.
-
-### Allocation Size
-
-A file entry reports its `size` and its `allocation_size`, the space it takes on the device. The allocation size is `size` rounded up to the unit of the device:
-
-- 512 bytes (`kBytesPerSector`) for host folders and GDFX images.
-- 4 KiB blocks for STFS and SVOD packages.
-
-### Directory Listing
-
-`IFileSystem::List` walks the children of a directory and filters them with a wildcard pattern. Patterns follow the Windows NT rules and ignore case. They accept the DOS wildcards `<`, `>` and `"`, and `*.*` matches every name.
-
-## IO Completion
-
-On the console a read or write can finish after the call returns. The game then gets the result through the IO status block, a guest structure that receives the status and the byte count, through an event that it waits on, or through an APC, a function queued to run on its thread.
-
-The SDK runs every read and write on the calling thread and finishes the work before the export returns. Even so, `NtReadFile`, `NtReadFileScatter` and `NtWriteFile` return `X_STATUS_PENDING` in two cases, both on a handle opened for asynchronous IO. The status block, the event and the APC are then complete when the export returns.
-
-| Device | Returns pending |
-|---|---|
-| An [STFS device](../appendix/file-exports.md#stfs-devices) | Every request, buffered or not, with any final status (success, `X_STATUS_END_OF_FILE` or an error) |
-| Any other device | A request that succeeds on a handle opened with no intermediate buffering |
-
-After a pending return, the status block holds the final status and the byte count. Every other request returns its final status from the call, and so does every request on a synchronous handle.
-
-A bad handle, or a handle opened without the data access that the request needs, fails before the request reaches the file. The call then writes no status block and sets no event.
-
-`NtReadFile` runs these steps:
-
-```mermaid
-flowchart TD
-    A["NtReadFile"] --> B["Read the file"]
-    B --> C["Notify completion ports"]
-    C --> D["Set the file event"]
-    D --> E{"Error, not pending?"}
-    E -- yes --> R["Return the status"]
-    E -- no --> F["Write the status block"]
-    F --> G["Queue the APC"]
-    G --> H["Set the caller event"]
-    H --> R
+```cpp
+rex::Result<std::shared_ptr<rex::filesystem::IFileSystemProvider>> MyApp::CreateTitleFileSystemProvider() {
+  return std::make_shared<ArchiveProvider>();
+}
 ```
 
-After every read, failed or not, the file object notifies the IO completion ports that the file is bound to and sets its own event. When the status is not an error, or the request returns pending, the export then writes the status block, queues the APC and sets the event that the caller passed, each when the caller passed one. End of file is an error status. A read at the end of a file that does not return pending returns `X_STATUS_END_OF_FILE` and leaves the status block unchanged. `NtWriteFile` runs the same steps.
+In this example, `ArchiveProvider` is a provider that you write for the archive format of the game.
 
-XAM operations that report into an `XOVERLAPPED` block complete through the [dispatcher](../runtime/kernel.md#dispatcher) instead.
+A provider is read only. Changes that the game makes go to a write folder, as for a package or disc image.
+
+An installer often needs to know which release of a game the user selected. To find out, call `ReadSectionDigest` on `REX_FILESYSTEM_FACTORY()` from `rex/filesystem/file_system_factory.h`. It returns the section digest of the executable in a provider, which is a hash that identifies the release. If a title update patch is next to the executable, the digest is that of the updated executable. See [Matching the Executable](../runtime/index.md#matching-the-executable).
+
+## Asynchronous Reads and Writes {#io-completion}
+
+A game can request a read or write and continue to run while the console performs the transfer. The game then receives the result through a status block, an event or a callback.
+
+The SDK finishes each read and write before the call returns. Some calls return `X_STATUS_PENDING` as on the console, but the data and the result are available at that time. A hook on one of these calls does not need to wait. See [Pending Requests](../appendix/file-exports.md#pending-requests) for the calls that return this status.
+
+## Troubleshooting
+
+Some messages refer to `title.game_root` and `title.update_root` by their older names, `game_data_root` and `update_data_root`.
+
+| Log message | Solution |
+|---|---|
+| `... is not an STFS, SVOD or GDFX image` | The file is in a format that the SDK does not support, or it is damaged. Extract the game to a folder and select the folder. |
+| `SVOD lists ... data fragments, ...` | Copy the whole `.data` folder next to the header file of the package. |
+| `VFS overlay '...' does not exist` | Check the path of the overlay. A relative path starts from the working directory. |
+| `the parent of VFS write overlay '...' does not exist` | Create the parent folder of `title.game_vfs_write_overlay`. |
+| `update_data_root is not mounted, ...` | The game runs without `update:`. The file in `title.update_root` is damaged, or it is not a package or disc image. |
+| `no mount covers '...'` | The game uses a path that has no mount. If the path starts with `update:`, set `title.update_root` to a path that exists. Otherwise, [add a mount](#adding-a-mount). |
+| `'...' is read only, opening it for read` | The game tries to write to a read only location. See [Writes by the Game](#writes-to-a-package-or-disc-image). |
+| `'...' is a file in one layer and a folder in another, the first one wins` | An overlay and the game use the same name for a file and a folder. Rename the entry in the overlay. |

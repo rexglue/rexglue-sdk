@@ -25,15 +25,16 @@ class VulkanXenosGraphicsDriver : public XenosGraphicsDriverBase {
   VulkanXenosGraphicsDriver();
   ~VulkanXenosGraphicsDriver() override;
 
-  [[nodiscard]] Result<void> Initialize(IDriverContext& context) override;
-  void Shutdown() override;
+  [[nodiscard]] Result<void> Connect(ISettingsRegistry& registry,
+                                     GraphicsSettings* graphics) override;
+  void Disconnect() override;
 
   const VulkanSettings& GetVulkanSettings() const { return vulkan_settings_; }
 
-  std::string_view GetName() const override { return "vulkan"; }
+  bool RequiresVulkanSurface() const override { return true; }
 
  protected:
-  void CreateProvider(bool with_presentation) override;
+  [[nodiscard]] Result<void> CreateProvider(bool with_presentation) override;
 
  private:
   std::unique_ptr<CommandProcessor> CreateCommandProcessor() override;

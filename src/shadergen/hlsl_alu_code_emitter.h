@@ -28,7 +28,6 @@
 #include "xenos/shader/alu_precision_code.h"
 #include "xenos/shader/alu_saturate_code.h"
 #include "xenos/shader/float16_code.h"
-#include "xenos/shader/shader.h"
 
 namespace rex::gpu {
 
@@ -73,42 +72,6 @@ Emitter::Value EmitMultiplyHigh(Emitter& e, const typename Emitter::Value& a,
   const Value sum = e.Int(IntOp::kAdd, high_high, low_high_high);
   const Value sum_high_low = e.Int(IntOp::kAdd, sum, high_low_high);
   return e.Int(IntOp::kAdd, sum_high_low, middle_carry);
-}
-
-/**
- * Emits the rounding of a host result to fewer mantissa bits, to nearest with halfway values away
- * from zero. Infinity and NaN keep their bits, and a result that would round to infinity keeps its
- * truncated value.
- *
- * @tparam Emitter An emitter of alu_precision_code.h.
- * @param e The emitter.
- * @param bits The float bits of the host result.
- * @param mantissa_bits The mantissa bits to keep, 1 to 22.
- * @return The float bits of the rounded result.
- */
-template <typename Emitter>
-Emitter::Value EmitReduceFloatPrecision(Emitter& e, const typename Emitter::Value& bits,
-                                        u32 mantissa_bits) {
-  using Value = Emitter::Value;
-  using alu::IntCompare;
-  using alu::IntOp;
-  const u32 truncate_bits = 23 - mantissa_bits;
-  const u32 discarded_mask = (u32{1} << truncate_bits) - 1;
-  const u32 round_bit = u32{1} << (truncate_bits - 1);
-  const Value exponent_mask = e.Constant(UINT32_C(0x7F800000));
-  const Value truncated = e.Int(IntOp::kAnd, bits, e.Constant(~discarded_mask));
-  const Value rounded_up = e.Int(IntOp::kAdd, truncated, e.Constant(u32{1} << truncate_bits));
-  const Value rounded_up_exponent = e.Int(IntOp::kAnd, rounded_up, exponent_mask);
-  const Value is_rounded_up_special =
-      e.Compare(IntCompare::kEqual, rounded_up_exponent, exponent_mask);
-  const Value rounded = e.Select(is_rounded_up_special, truncated, rounded_up);
-  const Value discarded = e.Int(IntOp::kAnd, bits, e.Constant(discarded_mask));
-  const Value is_half_or_more =
-      e.Compare(IntCompare::kGreater, discarded, e.Constant(round_bit - 1));
-  const Value nearest = e.Select(is_half_or_more, rounded, truncated);
-  const Value exponent = e.Int(IntOp::kAnd, bits, exponent_mask);
-  const Value is_special = e.Compare(IntCompare::kEqual, exponent, exponent_mask);
-  return e.Select(is_special, bits, nearest);
 }
 
 /**
@@ -179,8 +142,10 @@ class HLSLShaderTranslator::ALUCodeEmitter {
    * Creates an emitter.
    *
    * @param lines Receives the statements, each indented by one tab.
+   * @param float_type The type of the temporaries of the float steps.
    */
-  explicit ALUCodeEmitter(std::string& lines) : lines_(lines) {}
+  explicit ALUCodeEmitter(std::string& lines, std::string_view float_type = "precise float")
+      : lines_(lines), float_type_(float_type) {}
 
   Value Constant(u32 value) { return values_.emplace_back(std::format("0x{:08X}u", value)); }
   Value Int(alu::IntOp op, const Value& a, const Value& b) {
@@ -265,37 +230,35 @@ class HLSLShaderTranslator::ALUCodeEmitter {
   }
 
   /**
-   * The float steps of the host sampler reads. Every temporary is precise, so that dxc keeps the
-   * order of the operations.
+   * The float steps of the host sampler reads. Each temporary has the float type of the emitter,
+   * and with a precise type dxc keeps the order of the operations.
    */
   Float FloatConstant(f32 value) {
     return values_.emplace_back(std::format("asfloat(0x{:08X}u)", std::bit_cast<u32>(value)));
   }
   Float FloatAdd(const Float& a, const Float& b) {
-    return Declare("precise float", std::format("{} + {}", a, b));
+    return Declare(float_type_, std::format("{} + {}", a, b));
   }
   Float FloatSubtract(const Float& a, const Float& b) {
-    return Declare("precise float", std::format("{} - {}", a, b));
+    return Declare(float_type_, std::format("{} - {}", a, b));
   }
   Float FloatMultiply(const Float& a, const Float& b) {
-    return Declare("precise float", std::format("{} * {}", a, b));
+    return Declare(float_type_, std::format("{} * {}", a, b));
   }
   Float FloatDivide(const Float& a, const Float& b) {
-    return Declare("precise float", std::format("{} / {}", a, b));
+    return Declare(float_type_, std::format("{} / {}", a, b));
   }
   Float FloatMin(const Float& a, const Float& b) {
-    return Declare("precise float", std::format("min({}, {})", a, b));
+    return Declare(float_type_, std::format("min({}, {})", a, b));
   }
   Float FloatMax(const Float& a, const Float& b) {
-    return Declare("precise float", std::format("max({}, {})", a, b));
+    return Declare(float_type_, std::format("max({}, {})", a, b));
   }
-  Float FloatAbs(const Float& a) { return Declare("precise float", std::format("abs({})", a)); }
-  Float FloatFloor(const Float& a) { return Declare("precise float", std::format("floor({})", a)); }
-  Float FloatTruncate(const Float& a) {
-    return Declare("precise float", std::format("trunc({})", a));
-  }
+  Float FloatAbs(const Float& a) { return Declare(float_type_, std::format("abs({})", a)); }
+  Float FloatFloor(const Float& a) { return Declare(float_type_, std::format("floor({})", a)); }
+  Float FloatTruncate(const Float& a) { return Declare(float_type_, std::format("trunc({})", a)); }
   Float CopySign(const Float& magnitude, const Float& sign) {
-    return Declare("precise float",
+    return Declare(float_type_,
                    std::format("asfloat((asuint({}) & 0x7FFFFFFFu) | (asuint({}) & 0x80000000u))",
                                magnitude, sign));
   }
@@ -306,7 +269,7 @@ class HLSLShaderTranslator::ALUCodeEmitter {
     return Declare("bool", std::format("{} >= {}", a, b));
   }
   Float FloatSelect(const Value& condition, const Float& if_true, const Float& if_false) {
-    return Declare("precise float", std::format("{} ? {} : {}", condition, if_true, if_false));
+    return Declare(float_type_, std::format("{} ? {} : {}", condition, if_true, if_false));
   }
 
  private:
@@ -317,6 +280,7 @@ class HLSLShaderTranslator::ALUCodeEmitter {
   }
 
   std::string& lines_;
+  std::string_view float_type_;
   std::deque<std::string> values_;
   u32 count_ = 0;
 };
@@ -329,9 +293,10 @@ class HLSLShaderTranslator::ALUCodeEmitter {
  * - `rexFrcBits` takes and returns float bits, as `uint` or for each component of a `uint4`.
  * - `rexDot2Bits`, `rexDot3Bits` and `rexDot4Bits` take the bits of two vectors, `rexDot2Bits` an
  * addend too, and return the bits of the sum.
- * - `rexReduceFloatPrecision` rounds a host result to kTranscendentalMantissaBits.
- * - `rexLogc`, `rexRcpc`, `rexRcpf`, `rexRsq`, `rexRsqc` and `rexRsqf` return the rounded result
- *   of the operation with its infinity rule.
+ * - `rexRcp`, `rexRsq`, `rexLog` and `rexExp` return the host result of the operation limited to
+ *   the finite floats, and the lowest finite float for a NaN. `rexRcpc` and `rexRsqc` clamp the
+ *   host result to the finite floats, `rexLogc` gives the lowest finite float for negative
+ *   infinity, and `rexRcpf` and `rexRsqf` return 0 for an infinite result.
  * - `rexRcpBits`, `rexRsqBits`, `rexSqrtBits`, `rexLogBits` and `rexExpBits` take the float bits
  *   of the operand and of the host result, and return the bits of the console result by the steps
  *   of alu_estimate_code.h.
@@ -401,9 +366,6 @@ inline std::string RenderALUFunctions() {
                  });
   }
 
-  add_function("uint rexReduceFloatPrecisionBits(uint a)", [](Emitter& e) {
-    return EmitReduceFloatPrecision(e, "a", kTranscendentalMantissaBits);
-  });
   add_function("uint rexLimitInfinityBits(uint a)",
                [](Emitter& e) { return EmitLimitInfinity(e, "a"); });
   add_function("uint rexLimitNegativeInfinityBits(uint a)",
@@ -452,38 +414,43 @@ inline std::string RenderALUFunctions() {
       "{\n"
       "\treturn asfloat(rexSaturateBits(asuint(a)));\n"
       "}\n"
-      "\nfloat rexReduceFloatPrecision(float a)\n"
+      "\nfloat rexRcp(float a)\n"
       "{\n"
-      "\treturn asfloat(rexReduceFloatPrecisionBits(asuint(a)));\n"
-      "}\n"
-      "\nfloat rexLogc(float a)\n"
-      "{\n"
-      "\treturn "
-      "asfloat(rexLimitNegativeInfinityBits(rexReduceFloatPrecisionBits(asuint(log2(a)))));\n"
+      "\treturn rexMin(rexMax(1.0 / a, -REX_FLT_MAX), REX_FLT_MAX);\n"
       "}\n"
       "\nfloat rexRcpc(float a)\n"
       "{\n"
-      "\tprecise float result = 1.0 / a;\n"
-      "\treturn asfloat(rexLimitInfinityBits(rexReduceFloatPrecisionBits(asuint(result))));\n"
+      "\treturn clamp(1.0 / a, -REX_FLT_MAX, REX_FLT_MAX);\n"
       "}\n"
       "\nfloat rexRcpf(float a)\n"
       "{\n"
-      "\tprecise float result = 1.0 / a;\n"
-      "\treturn asfloat(rexZeroInfinityBits(rexReduceFloatPrecisionBits(asuint(result))));\n"
+      "\tfloat result = 1.0 / a;\n"
+      "\treturn isinf(result) ? 0.0 : result;\n"
       "}\n"
       "\nfloat rexRsq(float a)\n"
       "{\n"
-      "\tprecise float root = sqrt(a);\n"
-      "\tprecise float result = 1.0 / root;\n"
-      "\treturn rexReduceFloatPrecision(result);\n"
+      "\treturn rexMin(rexMax(1.0 / sqrt(a), -REX_FLT_MAX), REX_FLT_MAX);\n"
       "}\n"
       "\nfloat rexRsqc(float a)\n"
       "{\n"
-      "\treturn asfloat(rexLimitInfinityBits(asuint(rexRsq(a))));\n"
+      "\treturn clamp(1.0 / sqrt(a), -REX_FLT_MAX, REX_FLT_MAX);\n"
       "}\n"
       "\nfloat rexRsqf(float a)\n"
       "{\n"
-      "\treturn asfloat(rexZeroInfinityBits(asuint(rexRsq(a))));\n"
+      "\tfloat result = 1.0 / sqrt(a);\n"
+      "\treturn isinf(result) ? 0.0 : result;\n"
+      "}\n"
+      "\nfloat rexLog(float a)\n"
+      "{\n"
+      "\treturn rexMin(rexMax(log2(a), -REX_FLT_MAX), REX_FLT_MAX);\n"
+      "}\n"
+      "\nfloat rexLogc(float a)\n"
+      "{\n"
+      "\treturn max(log2(a), -REX_FLT_MAX);\n"
+      "}\n"
+      "\nfloat rexExp(float a)\n"
+      "{\n"
+      "\treturn rexMin(rexMax(exp2(a), -REX_FLT_MAX), REX_FLT_MAX);\n"
       "}\n";
 
   out += "\n#endif\n";

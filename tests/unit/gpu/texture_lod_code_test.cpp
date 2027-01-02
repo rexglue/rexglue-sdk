@@ -299,6 +299,34 @@ void CheckComputedLevels(std::string_view name) {
   CHECK(!is_misused);
 }
 
+/** Checks every gradient component of every quad of a fixture. */
+void CheckGradients(std::string_view name) {
+  const ConsoleRecords records = ReadConsoleRecords(name);
+  REQUIRE(records.columns ==
+          "cube,left_x,left_y,right_x,right_y,below_x,below_y,dudx,dudy,dvdx,dvdy");
+  size_t matched = 0;
+  bool is_misused = false;
+  for (size_t i = 0; i < records.count; ++i) {
+    CPUCodeEmitter e((i & 1) != 0);
+    fetch::QuadGradientCodeEmitter<CPUCodeEmitter> gradients(e);
+    const std::span<const u32> record = records.GetRecord(i);
+    std::array<u32, 6> pixels;
+    for (size_t k = 0; k < 6; ++k) {
+      pixels[k] = record[0] ? gradients.LimitFaceCoordinate(record[1 + k]) : record[1 + k];
+    }
+    const u32 operand_mask = record[0] ? UINT32_C(0xFFFFFFFF) : UINT32_C(0xFFFFFF80);
+    const std::array<u32, 4> result = {gradients.Difference(pixels[2], pixels[0], operand_mask),
+                                       gradients.Difference(pixels[4], pixels[0], operand_mask),
+                                       gradients.Difference(pixels[3], pixels[1], operand_mask),
+                                       gradients.Difference(pixels[5], pixels[1], operand_mask)};
+    matched += result == std::array<u32, 4>{record[7], record[8], record[9], record[10]};
+    is_misused |= e.IsMisused();
+  }
+  CHECK(records.count != 0);
+  CHECK(matched == records.count);
+  CHECK(!is_misused);
+}
+
 }  // namespace
 
 REX_TEST_CASE("T-LOD the level steps give the console's getCompTexLOD result", "[gpu]") {
@@ -314,28 +342,17 @@ REX_TEST_CASE("T-LOD-PIXEL the level steps give the console's level of a pixel f
 }
 
 REX_TEST_CASE("T-LOD the gradient steps give the console's getGradients result", "[gpu]") {
-  const ConsoleRecords records = ReadConsoleRecords("T-LOD.gradients.txt");
-  REQUIRE(records.columns ==
-          "cube,left_x,left_y,right_x,right_y,below_x,below_y,dudx,dudy,dvdx,dvdy");
-  size_t matched = 0;
-  bool is_misused = false;
-  for (size_t i = 0; i < records.count; ++i) {
-    CPUCodeEmitter e((i & 1) != 0);
-    fetch::QuadGradientCodeEmitter<CPUCodeEmitter> gradients(e);
-    const std::span<const u32> record = records.GetRecord(i);
-    std::array<u32, 6> pixels;
-    for (size_t k = 0; k < 6; ++k) {
-      pixels[k] = record[0] ? gradients.LimitFaceCoordinate(record[1 + k]) : record[1 + k];
-    }
-    const std::array<u32, 4> result = {
-        gradients.Difference(pixels[2], pixels[0]), gradients.Difference(pixels[4], pixels[0]),
-        gradients.Difference(pixels[3], pixels[1]), gradients.Difference(pixels[5], pixels[1])};
-    matched += result == std::array<u32, 4>{record[7], record[8], record[9], record[10]};
-    is_misused |= e.IsMisused();
-  }
-  CHECK(records.count != 0);
-  CHECK(matched == records.count);
-  CHECK(!is_misused);
+  CheckGradients("T-LOD.gradients.txt");
+}
+
+REX_TEST_CASE("T-QUADCUT both coordinates of a gradient are cut to the bits of the larger one",
+              "[gpu]") {
+  CheckGradients("T-QUADCUT.txt");
+}
+
+REX_TEST_CASE("T-CUBEGRAD the gradient steps take the exact difference of two cube coordinates",
+              "[gpu]") {
+  CheckGradients("T-CUBEGRAD.txt");
 }
 
 REX_TEST_CASE("The quad read steps give the corners of a quad from the differences of its pixels",

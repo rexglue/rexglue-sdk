@@ -98,7 +98,7 @@ void ApplyEarlySettings(const CLIArgList& args) {
 }
 
 void ParseCommandLine(const CLIArgList& args, std::span<const CLIAction> actions,
-                      std::vector<CLIActionHit>* hits) {
+                      std::vector<CLIActionMatch>* hits) {
   SettingsRegistry& settings = REX_SETTINGS();
   const auto set = [&](std::string_view name, std::string_view text) {
     if (auto result = settings.SetText(SettingLayer::kCommandLine, name, text); !result) {

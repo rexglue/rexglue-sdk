@@ -22,7 +22,7 @@ std::filesystem::path ResolveUnlockSavePath(const std::filesystem::path& user_ro
 }
 
 u64 AchievementManager::GetCurrentFileTime() {
-  return WinSystemClock::ToFileTime(WinSystemClock::from_sys(std::chrono::system_clock::now()));
+  return HostSystemClock::ToFileTime(HostSystemClock::from_sys(std::chrono::system_clock::now()));
 }
 
 Result<void> AchievementManager::RegisterAchievement(Achievement info) {

@@ -40,6 +40,8 @@ inline constexpr u32 kPageSize64KiB = 64 * 1024;
 
 inline constexpr u32 kPageSize16MiB = 16 * 1024 * 1024;
 
+class TitleRuntime;
+
 }  // namespace rex::kernel
 
 namespace rex::kernel::detail {
@@ -60,6 +62,106 @@ struct PointeeAlignment<T, false> {
   static constexpr u32 kValue = static_cast<u32>(alignof(T));
 };
 
+/** What a checked access to guest memory reads. */
+struct GuestMapping {
+  u8* membase; /**< The guest virtual membase. */
+  /**
+   * The current protection of each 4 KiB page of the 4 GiB address space, 0 in no heap and on an
+   * uncommitted page.
+   */
+  const std::atomic<u8>* page_access;
+};
+
+/** Returns the end of the guest address space heap that holds the address, 0 when none does. */
+constexpr u32 GetHeapEnd(u32 address) {
+  if (address < 0x40000000) {
+    return 0x40000000;
+  }
+  if (address < 0x7F000000) {
+    return 0x7F000000;
+  }
+  if (address < 0x80000000 || address >= 0xFFD00000) {
+    return 0;
+  }
+  if (address < 0x90000000) {
+    return 0x90000000;
+  }
+  if (address < 0xA0000000) {
+    return 0xA0000000;
+  }
+  if (address < 0xC0000000) {
+    return 0xC0000000;
+  }
+  if (address < 0xE0000000) {
+    return 0xE0000000;
+  }
+  return 0xFFD00000;
+}
+
+/** True when a heap of the guest address space holds the address. */
+inline bool IsHeapAddress(u32 address) {
+  return GetHeapEnd(address) != 0;
+}
+
+/** True when a heap holds the address and its page grants every required bit. */
+inline bool IsPageAccessible(const std::atomic<u8>* page_access, u32 address, u32 required) {
+  return (page_access[address >> 12].load(std::memory_order_acquire) & required) == required &&
+         (required != 0 || IsHeapAddress(address));
+}
+
+/**
+ * Translates a guest virtual address to a host pointer only when the title could access it.
+ *
+ * @return The host pointer, null when the address is 0, misaligned, in no heap, or on a page that
+ * lacks a required bit.
+ */
+template <typename T>
+T TryTranslateGuest(const GuestMapping& mapping, u32 address, u32 required) {
+  static_assert(std::is_pointer_v<T>, "TryTranslateVirtual returns a pointer type");
+  constexpr u32 kAlignment = PointeeAlignment<std::remove_pointer_t<T>>::kValue;
+  if (address == 0 || address % kAlignment != 0 ||
+      !IsPageAccessible(mapping.page_access, address, required)) {
+    return nullptr;
+  }
+  return rex::memory::GuestToHostPointer<T>(mapping.membase, address);
+}
+
+/** Pointers into the kernel library that each binary reads without a call. */
+struct RuntimeSlots {
+  /** Set from Initialize of the guest address space to its destructor. */
+  std::atomic<const GuestMapping*> process_mapping;
+  /** Set while GetProcessRuntime returns a runtime. */
+  std::atomic<const GuestMapping*> title_mapping;
+  /** The runtime GetProcessRuntime returns. */
+  std::atomic<TitleRuntime*> runtime;
+};
+
+/** Returns the slots, which exist for the life of the process. Cold. */
+REX_KERNEL_API const RuntimeSlots& GetRuntimeSlots();
+
+/** The slots as GetRuntimeSlots returns them, one copy for each binary. */
+inline constinit std::atomic<const RuntimeSlots*> kept_runtime_slots{nullptr};
+
+/** Returns the slots without a call after the first one in a binary. */
+inline const RuntimeSlots& GetKeptRuntimeSlots() {
+  const RuntimeSlots* slots = kept_runtime_slots.load(std::memory_order_relaxed);
+  if (slots == nullptr) [[unlikely]] {
+    slots = &GetRuntimeSlots();
+    kept_runtime_slots.store(slots, std::memory_order_relaxed);
+  }
+  return *slots;
+}
+
+/** Returns the mapping of the guest address space, null when none exists. */
+inline const GuestMapping* GetGuestMapping() {
+  return GetKeptRuntimeSlots().process_mapping.load(std::memory_order_acquire);
+}
+
+/** Returns the mapping of the guest address space of the process runtime, null without one. */
+inline const GuestMapping* GetTitleGuestMapping() {
+  return GetKeptRuntimeSlots().title_mapping.load(std::memory_order_acquire);
+}
+
 }  // namespace rex::kernel::detail
 
 namespace rex::kernel {
@@ -69,7 +171,7 @@ class GuestAddressSpace;
 class WorkspaceHeap;
 class KernelPool;
 
-/** Selects the heap that SystemHeapAlloc takes memory from and what it counts the pages as. */
+/** Selects the heap that Alloc takes memory from and what it counts the pages as. */
 enum SystemHeapFlag : u8 {
   kSystemHeapVirtual = 1 << 0,
   kSystemHeapPhysical = 1 << 1,
@@ -89,20 +191,19 @@ class ISystemHeap {
    *
    * @param system_heap_flags SystemHeapFlag bits.
    */
-  virtual u32 SystemHeapAlloc(u32 size, u32 alignment = 0x20,
-                              u32 system_heap_flags = kSystemHeapDefault) = 0;
+  virtual u32 Alloc(u32 size, u32 alignment = 0x20, u32 system_heap_flags = kSystemHeapDefault) = 0;
 
   /**
-   * Frees memory allocated with SystemHeapAlloc.
+   * Frees memory allocated with Alloc.
    *
    * @param out_region_size Receives the size of the freed region.
    */
-  virtual void SystemHeapFree(u32 address, u32* out_region_size = nullptr) = 0;
+  virtual void Free(u32 address, u32* out_region_size = nullptr) = 0;
 
   [[nodiscard]] virtual bool IsAddressMapped(u32 address) const = 0;
 
   /**
-   * Allocates contiguous physical memory for the title. SystemHeapFree releases it.
+   * Allocates contiguous physical memory for the title. Free releases it.
    *
    * @param size The size in bytes, rounded up to the page size.
    * @param page_size The page size in bytes: 4 KiB, 64 KiB or 16 MiB.
@@ -139,7 +240,7 @@ enum MemoryProtectFlag : u8 {
 };
 
 /** Equivalent to the Win32 MEMORY_BASIC_INFORMATION struct. */
-struct HeapAllocation {
+struct HeapRegionInfo {
   u32 base_address; /**< Base address of the queried pages. */
   /** Base address of the allocation range that contains base_address. */
   u32 allocation_base;
@@ -174,10 +275,10 @@ union PageEntry {
 };
 static_assert(sizeof(PageEntry) == 8);
 
-class REX_KERNEL_API BaseHeap {
+class REX_EXPORT_TYPE_INFO BaseHeap {
  public:
   /** Does not release committed pages, which Dispose does. */
-  virtual ~BaseHeap();
+  REX_KERNEL_API virtual ~BaseHeap();
 
   /** Returns the heap offset relative to membase, without the host_address_offset adjustment. */
   u32 GetHeapBase() const { return heap_base_; }
@@ -200,7 +301,7 @@ class REX_KERNEL_API BaseHeap {
   }
 
   /** Disposes and decommits all memory and clears the page table. */
-  virtual void Dispose();
+  REX_KERNEL_API virtual void Dispose();
 
   u32 GetTotalPageCount() const { return static_cast<u32>(page_table_.size()); }
 
@@ -213,7 +314,7 @@ class REX_KERNEL_API BaseHeap {
   /**
    * Plots the committed bytes on the profiler graph. Does nothing for a heap that views another.
    */
-  void PlotProfile() const;
+  REX_KERNEL_API void PlotProfile() const;
 
   /**
    * Allocates pages anywhere in the heap. Fails when not enough contiguous pages are found.
@@ -223,8 +324,8 @@ class REX_KERNEL_API BaseHeap {
    * @param top_down True to allocate from the top of the heap.
    * @param out_address Receives the allocated guest address.
    */
-  virtual bool Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect, bool top_down,
-                     u32* out_address);
+  REX_KERNEL_API virtual bool Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect,
+                                    bool top_down, u32* out_address);
 
   /**
    * Allocates pages at an address. Fails when the pages are allocated.
@@ -233,8 +334,8 @@ class REX_KERNEL_API BaseHeap {
    * @param allocation_type MemoryAllocationFlag bits.
    * @param protect MemoryProtectFlag bits.
    */
-  virtual bool AllocFixed(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
-                          u32 protect);
+  REX_KERNEL_API virtual bool AllocFixed(u32 base_address, u32 size, u32 alignment,
+                                         u32 allocation_type, u32 protect);
 
   /**
    * Allocates pages within an address range. Fails when not enough contiguous pages are found.
@@ -244,8 +345,9 @@ class REX_KERNEL_API BaseHeap {
    * @param top_down True to allocate from the top of the range.
    * @param out_address Receives the allocated guest address.
    */
-  virtual bool AllocRange(u32 low_address, u32 high_address, u32 size, u32 alignment,
-                          u32 allocation_type, u32 protect, bool top_down, u32* out_address);
+  REX_KERNEL_API virtual bool AllocRange(u32 low_address, u32 high_address, u32 size, u32 alignment,
+                                         u32 allocation_type, u32 protect, bool top_down,
+                                         u32* out_address);
 
   /**
    * Allocates from the system portion, the top of a virtual heap. A physical heap uses Alloc.
@@ -255,18 +357,18 @@ class REX_KERNEL_API BaseHeap {
    * @param top_down True to allocate from the top of the heap.
    * @param out_address Receives the allocated guest address.
    */
-  virtual bool AllocSystemHeap(u32 size, u32 alignment, u32 allocation_type, u32 protect,
-                               bool top_down, u32* out_address);
+  REX_KERNEL_API virtual bool AllocSystemRange(u32 size, u32 alignment, u32 allocation_type,
+                                               u32 protect, bool top_down, u32* out_address);
 
   /** Decommits pages in the given range. Partially overlapped pages are decommitted. */
-  virtual bool Decommit(u32 address, u32 size);
+  REX_KERNEL_API virtual bool Decommit(u32 address, u32 size);
 
   /**
    * Decommits and releases pages in the given range. Partially overlapped pages are released.
    *
    * @param out_region_size Receives the size of the released region.
    */
-  virtual bool Release(u32 address, u32* out_region_size = nullptr);
+  REX_KERNEL_API virtual bool Release(u32 address, u32* out_region_size = nullptr);
 
   /**
    * Releases the pages of a range inside one region, trimming or splitting it. Partially
@@ -277,7 +379,7 @@ class REX_KERNEL_API BaseHeap {
    * @param out_size Receives the size of the released pages in bytes.
    * @return True on success, false when the range is not all inside one allocated region.
    */
-  bool ReleaseRange(u32 address, u32 size, u32* out_address, u32* out_size);
+  REX_KERNEL_API bool ReleaseRange(u32 address, u32 size, u32* out_address, u32* out_size);
 
   /**
    * Modifies the protection mode of pages within the given range.
@@ -285,28 +387,32 @@ class REX_KERNEL_API BaseHeap {
    * @param protect MemoryProtectFlag bits.
    * @param old_protect Receives the previous protection.
    */
-  virtual bool Protect(u32 address, u32 size, u32 protect, u32* old_protect = nullptr);
+  REX_KERNEL_API virtual bool Protect(u32 address, u32 size, u32 protect,
+                                      u32* old_protect = nullptr);
 
   /**
    * Returns information about the given region of pages.
    *
    * @param out_info Receives the region information.
    */
-  bool QueryRegionInfo(u32 base_address, HeapAllocation* out_info);
+  REX_KERNEL_API bool QueryRegionInfo(u32 base_address, HeapRegionInfo* out_info);
 
   /**
    * Returns the size of the region containing the given address.
    *
    * @param out_size Receives the size in bytes.
    */
-  bool QuerySize(u32 address, u32* out_size);
+  REX_KERNEL_API bool QuerySize(u32 address, u32* out_size);
 
   /**
    * Returns the current protection mode of the region containing the given address.
    *
    * @param out_protect Receives the MemoryProtectFlag bits.
    */
-  bool QueryProtect(u32 address, u32* out_protect);
+  bool QueryProtect(u32 address, u32* out_protect) {
+    u32 state;
+    return QueryProtect(address, out_protect, &state);
+  }
 
   /**
    * Returns the current protection mode and the state of the page containing the given address.
@@ -314,10 +420,27 @@ class REX_KERNEL_API BaseHeap {
    * @param out_protect Receives the MemoryProtectFlag bits.
    * @param out_state Receives the MemoryAllocationFlag bits of the page state.
    */
-  bool QueryProtect(u32 address, u32* out_protect, u32* out_state);
+  bool QueryProtect(u32 address, u32* out_protect, u32* out_state) {
+    const u32 page_number = (address - heap_base_) >> page_size_shift_;
+    if (page_number >= page_table_.size()) {
+      LogQueryProtectOutOfRange();
+      *out_protect = 0;
+      *out_state = 0;
+      return false;
+    }
+    PageEntry page_entry;
+    page_entry.qword =
+        std::atomic_ref<u64>(page_table_[page_number].qword).load(std::memory_order_acquire);
+    *out_protect = page_entry.current_protect;
+    *out_state = page_entry.state;
+    return true;
+  }
 
-  /** Returns the strictest readability and writability for the range. */
-  rex::memory::PageAccess QueryRangeAccess(u32 low_address, u32 high_address);
+  /**
+   * Returns the strictest readability and writability for the range, no access on an uncommitted
+   * page.
+   */
+  REX_KERNEL_API rex::memory::PageAccess QueryRangeAccess(u32 low_address, u32 high_address);
 
   /**
    * Returns the host access for a host page, the union of the committed title protection of its
@@ -326,7 +449,7 @@ class REX_KERNEL_API BaseHeap {
    *
    * @param host_page_number Host page number from the heap host base, with GetHostAddressOffset().
    */
-  rex::memory::PageAccess GetHostPageAccess(u32 host_page_number) const;
+  REX_KERNEL_API rex::memory::PageAccess GetHostPageAccess(u32 host_page_number) const;
 
   /**
    * Reapplies the host access the heap grants to a faulting host page, under the heap mutex. The
@@ -335,12 +458,12 @@ class REX_KERNEL_API BaseHeap {
    * @param is_write True for a write, false for a read.
    * @return True when the heap allows the access and the host page now permits it.
    */
-  bool ReapplyHostPageAccess(void* host_address, bool is_write);
+  REX_KERNEL_API bool ReapplyHostPageAccess(void* host_address, bool is_write);
 
  protected:
   friend class PhysicalHeap;
 
-  BaseHeap();
+  REX_KERNEL_API BaseHeap();
 
   /**
    * Returns the union of the committed guest protection of the guest pages in a host page, ignoring
@@ -349,7 +472,7 @@ class REX_KERNEL_API BaseHeap {
    * @param host_page_number Host page number from the heap host base, with GetHostAddressOffset().
    * @return The host access the guest protection allows.
    */
-  rex::memory::PageAccess GetHostPageGuestAccess(u32 host_page_number) const;
+  REX_KERNEL_API rex::memory::PageAccess GetHostPageGuestAccess(u32 host_page_number) const;
 
   /**
    * Reconciles host page access with guest page protection. The caller holds the memory watch lock
@@ -359,34 +482,36 @@ class REX_KERNEL_API BaseHeap {
    * @param end_page_number Last guest page of the range.
    * @return True when the host protection was updated.
    */
-  bool SyncHostPageAccess(u32 start_page_number, u32 end_page_number);
+  REX_KERNEL_API bool SyncHostPageAccess(u32 start_page_number, u32 end_page_number);
 
   /**
    * Takes the memory watch lock for operations that reconcile host page access.
    *
    * @return The held lock, or an empty lock when guest pages are at least host page sized.
    */
-  virtual std::unique_lock<rex::platform::RankedMutex> AcquireHostPageReconcileLock() const;
+  REX_KERNEL_API virtual std::unique_lock<rex::platform::RankedMutex> AcquireHostPageReconcileLock()
+      const;
 
   /**
    * Returns the first address of the range reserved for system allocations, the end of the heap for
    * a heap without a reserved range. Title allocations end one byte below it.
    */
-  u32 GetSystemRangeBase() const;
+  REX_KERNEL_API u32 GetSystemRangeBase() const;
 
-  bool AllocFixedLocked(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
-                        u32 protect);
+  REX_KERNEL_API bool AllocFixedLocked(u32 base_address, u32 size, u32 alignment,
+                                       u32 allocation_type, u32 protect);
 
-  bool AllocRangeLocked(u32 low_address, u32 high_address, u32 size, u32 alignment,
-                        u32 allocation_type, u32 protect, bool top_down, u32* out_address);
+  REX_KERNEL_API bool AllocRangeLocked(u32 low_address, u32 high_address, u32 size, u32 alignment,
+                                       u32 allocation_type, u32 protect, bool top_down,
+                                       u32* out_address);
 
-  bool DecommitLocked(u32 address, u32 size);
+  REX_KERNEL_API bool DecommitLocked(u32 address, u32 size);
 
-  bool ReleaseLocked(u32 address, u32* out_region_size);
+  REX_KERNEL_API bool ReleaseLocked(u32 address, u32* out_region_size);
 
-  bool ReleaseRangeLocked(u32 address, u32 size, u32* out_address, u32* out_size);
+  REX_KERNEL_API bool ReleaseRangeLocked(u32 address, u32 size, u32* out_address, u32* out_size);
 
-  bool ProtectLocked(u32 address, u32 size, u32 protect, u32* old_protect);
+  REX_KERNEL_API bool ProtectLocked(u32 address, u32 size, u32 protect, u32* old_protect);
 
   /**
    * Checks that a range can be protected: it is not empty, lies inside the heap, stays in one
@@ -398,7 +523,8 @@ class REX_KERNEL_API BaseHeap {
    * @param out_end_page The page number holding the last byte.
    * @return True when the range can be protected.
    */
-  bool CheckProtectRangeLocked(u32 address, u32 size, u32* out_start_page, u32* out_end_page);
+  REX_KERNEL_API bool CheckProtectRangeLocked(u32 address, u32 size, u32* out_start_page,
+                                              u32* out_end_page);
 
   /**
    * Reports whether a host page is write watched, so SyncHostPageAccess and ProtectLocked must not
@@ -411,12 +537,18 @@ class REX_KERNEL_API BaseHeap {
   /**
    * Counts a page as committed and reports it to the profiler memory pool of the heap.
    */
-  void OnPageCommitted(u32 page_number);
+  REX_KERNEL_API void OnPageCommitted(u32 page_number);
 
   /**
    * Counts a page as decommitted and reports it to the profiler memory pool of the heap.
    */
-  void OnPageDecommitted(u32 page_number);
+  REX_KERNEL_API void OnPageDecommitted(u32 page_number);
+
+  /**
+   * Writes a page table entry, then the access byte of each 4 KiB page it covers, 0 for an
+   * uncommitted page. The caller holds the heap mutex.
+   */
+  REX_KERNEL_API void StorePageEntry(u32 page_number, PageEntry entry);
 
   /**
    * Initializes the heap properties and allocates the page table.
@@ -424,8 +556,9 @@ class REX_KERNEL_API BaseHeap {
    * @param heap_base The heap offset relative to membase.
    * @param host_address_offset The offset added to guest addresses to give host addresses.
    */
-  void Initialize(kernel::GuestAddressSpace* memory, u8* membase, HeapType heap_type, u32 heap_base,
-                  u32 heap_size, u32 page_size, u32 host_address_offset = 0);
+  REX_KERNEL_API void Initialize(kernel::GuestAddressSpace* memory, u8* membase, HeapType heap_type,
+                                 u32 heap_base, u32 heap_size, u32 page_size,
+                                 u32 host_address_offset = 0);
 
   kernel::GuestAddressSpace*
       memory_; /**< Guest address space that owns the heap, source of the host page size. */
@@ -446,30 +579,35 @@ class REX_KERNEL_API BaseHeap {
   const char* profile_plot_ = nullptr;
   std::recursive_mutex heap_mutex_; /**< Guards the page table and the counters of the heap. */
   std::vector<PageEntry> page_table_;
+  /** The access bytes of the address space, null for the heap of the physical membase. */
+  std::atomic<u8>* page_access_ = nullptr;
+
+ private:
+  REX_KERNEL_API void LogQueryProtectOutOfRange() const;
 };
 
-class REX_KERNEL_API VirtualHeap : public BaseHeap {
+class REX_EXPORT_TYPE_INFO VirtualHeap : public BaseHeap {
  public:
-  VirtualHeap();
-  ~VirtualHeap() override;
+  REX_KERNEL_API VirtualHeap();
+  REX_KERNEL_API ~VirtualHeap() override;
 
   /**
    * Initializes the heap properties and allocates the page table.
    *
    * @param heap_base The heap offset relative to membase.
    */
-  void Initialize(kernel::GuestAddressSpace* memory, u8* membase, HeapType heap_type, u32 heap_base,
-                  u32 heap_size, u32 page_size);
+  REX_KERNEL_API void Initialize(kernel::GuestAddressSpace* memory, u8* membase, HeapType heap_type,
+                                 u32 heap_base, u32 heap_size, u32 page_size);
 };
 
 /**
  * A heap for memory mapped to physical ranges, used by hardware wired to memory. It allocates
  * through a parent heap in the guest virtual address space, 1:1 with the physical address space.
  */
-class REX_KERNEL_API PhysicalHeap : public BaseHeap {
+class REX_EXPORT_TYPE_INFO PhysicalHeap : public BaseHeap {
  public:
-  PhysicalHeap();
-  ~PhysicalHeap() override;
+  REX_KERNEL_API PhysicalHeap();
+  REX_KERNEL_API ~PhysicalHeap() override;
 
   /**
    * Initializes the heap properties and allocates the page table.
@@ -477,8 +615,9 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * @param heap_base The heap offset relative to membase.
    * @param parent_heap The heap that performs allocation in the guest virtual address space.
    */
-  void Initialize(kernel::GuestAddressSpace* memory, u8* membase, HeapType heap_type, u32 heap_base,
-                  u32 heap_size, u32 page_size, VirtualHeap* parent_heap);
+  REX_KERNEL_API void Initialize(kernel::GuestAddressSpace* memory, u8* membase, HeapType heap_type,
+                                 u32 heap_base, u32 heap_size, u32 page_size,
+                                 VirtualHeap* parent_heap);
 
   /**
    * Allocates pages in the parent heap and maps them at the matching address of this heap. A commit
@@ -489,8 +628,8 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * @param top_down Ignored, allocation always runs from the top of the heap.
    * @param out_address Receives the allocated guest address.
    */
-  bool Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect, bool top_down,
-             u32* out_address) override;
+  REX_KERNEL_API bool Alloc(u32 size, u32 alignment, u32 allocation_type, u32 protect,
+                            bool top_down, u32* out_address) override;
   /**
    * Allocates pages at the given address in the parent heap and in this heap. A commit of pages the
    * parent heap did not have committed then calls the write listeners for the whole range.
@@ -499,8 +638,8 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * @param allocation_type MemoryAllocationFlag bits.
    * @param protect MemoryProtectFlag bits.
    */
-  bool AllocFixed(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
-                  u32 protect) override;
+  REX_KERNEL_API bool AllocFixed(u32 base_address, u32 size, u32 alignment, u32 allocation_type,
+                                 u32 protect) override;
   /**
    * Allocates pages within an address range in the parent heap and in this heap. A commit then
    * calls the write listeners for the whole range, watched or not.
@@ -510,8 +649,9 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * @param top_down True to allocate from the top of the range.
    * @param out_address Receives the allocated guest address.
    */
-  bool AllocRange(u32 low_address, u32 high_address, u32 size, u32 alignment, u32 allocation_type,
-                  u32 protect, bool top_down, u32* out_address) override;
+  REX_KERNEL_API bool AllocRange(u32 low_address, u32 high_address, u32 size, u32 alignment,
+                                 u32 allocation_type, u32 protect, bool top_down,
+                                 u32* out_address) override;
   /**
    * Allocates with Alloc, as physical heaps have no system portion.
    *
@@ -520,20 +660,20 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * @param top_down Ignored, allocation always runs from the top of the heap.
    * @param out_address Receives the allocated guest address.
    */
-  bool AllocSystemHeap(u32 size, u32 alignment, u32 allocation_type, u32 protect, bool top_down,
-                       u32* out_address) override;
+  REX_KERNEL_API bool AllocSystemRange(u32 size, u32 alignment, u32 allocation_type, u32 protect,
+                                       bool top_down, u32* out_address) override;
   /**
    * Decommits pages in the parent heap and in this heap, first calling the write listeners for
    * the whole range, watched or not.
    */
-  bool Decommit(u32 address, u32 size) override;
+  REX_KERNEL_API bool Decommit(u32 address, u32 size) override;
   /**
    * Releases the region in the parent heap and in this heap, first calling the write listeners
    * for the whole range, watched or not.
    *
    * @param out_region_size Receives the size of the released region.
    */
-  bool Release(u32 base_address, u32* out_region_size = nullptr) override;
+  REX_KERNEL_API bool Release(u32 base_address, u32* out_region_size = nullptr) override;
   /**
    * Changes protection in the parent heap and in this heap. When the range becomes writable, it
    * invalidates the watched pages and arms the pages watched while the title could not write them.
@@ -541,7 +681,8 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * @param protect MemoryProtectFlag bits.
    * @param old_protect Receives the previous protection.
    */
-  bool Protect(u32 address, u32 size, u32 protect, u32* old_protect = nullptr) override;
+  REX_KERNEL_API bool Protect(u32 address, u32 size, u32 protect,
+                              u32* old_protect = nullptr) override;
 
   /**
    * Enables write invalidation notifications for the system pages of a physical range.
@@ -549,8 +690,9 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * @param enable_invalidation_notifications True to notify when the title writes the range.
    * @param enable_data_providers True to enable data providers, which are unsupported.
    */
-  void EnableAccessCallbacks(u32 physical_address, u32 length,
-                             bool enable_invalidation_notifications, bool enable_data_providers);
+  REX_KERNEL_API void EnableAccessCallbacks(u32 physical_address, u32 length,
+                                            bool enable_invalidation_notifications,
+                                            bool enable_data_providers);
   /**
    * Triggers the physical memory access callbacks of the watched pages in a range.
    *
@@ -558,8 +700,8 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * @param unprotect True to restore host write access.
    * @return True when any page in the range was watched.
    */
-  bool TriggerCallbacks(u32 virtual_address, u32 length, bool is_write, bool unwatch_exact_range,
-                        bool unprotect = true);
+  REX_KERNEL_API bool TriggerCallbacks(u32 virtual_address, u32 length, bool is_write,
+                                       bool unwatch_exact_range, bool unprotect = true);
 
   /**
    * Same as TriggerCallbacks, called with the watch lock held.
@@ -567,15 +709,15 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * @param invalidate_unwatched True to call the callbacks even when no page in the range is
    * watched.
    */
-  bool TriggerCallbacksLocked(u32 virtual_address, u32 length, bool is_write,
-                              bool unwatch_exact_range, bool unprotect = true,
-                              bool invalidate_unwatched = false);
+  REX_KERNEL_API bool TriggerCallbacksLocked(u32 virtual_address, u32 length, bool is_write,
+                                             bool unwatch_exact_range, bool unprotect = true,
+                                             bool invalidate_unwatched = false);
 
   /**
    * Reports whether a page in a range is watched, or was watched while the title could not write
    * it. Called with the watch lock held.
    */
-  bool IsWriteWatchRequestedLocked(u32 virtual_address, u32 length) const;
+  REX_KERNEL_API bool IsWriteWatchRequestedLocked(u32 virtual_address, u32 length) const;
 
   /**
    * Ends the watches of the pages in a range without calling the callbacks, and restores host
@@ -583,17 +725,17 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    *
    * @return True when any page in the range was watched.
    */
-  bool UnwatchLocked(u32 virtual_address, u32 length);
+  REX_KERNEL_API bool UnwatchLocked(u32 virtual_address, u32 length);
 
   /**
    * Translates a guest address in this heap to its physical address.
    *
    * @return The physical address, offset by 0x1000 in the 0xE0000000 view.
    */
-  u32 GetPhysicalAddress(u32 address) const;
+  REX_KERNEL_API u32 GetPhysicalAddress(u32 address) const;
 
  protected:
-  bool IsHostPageWriteWatched(u32 host_page_number) const override;
+  REX_KERNEL_API bool IsHostPageWriteWatched(u32 host_page_number) const override;
 
   /**
    * Takes the memory watch lock when this heap or its parent has guest pages smaller than host
@@ -601,7 +743,8 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    *
    * @return The held lock, or an empty lock when neither does.
    */
-  std::unique_lock<rex::platform::RankedMutex> AcquireHostPageReconcileLock() const override;
+  REX_KERNEL_API std::unique_lock<rex::platform::RankedMutex> AcquireHostPageReconcileLock()
+      const override;
 
   VirtualHeap* parent_heap_; /**< Virtual heap whose pages back this physical heap. */
 
@@ -614,7 +757,7 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    *
    * @param host_page_number Host page counted from the heap base, including the host offset.
    */
-  bool HasCommittedGuestPage(u32 host_page_number) const;
+  REX_KERNEL_API bool HasCommittedGuestPage(u32 host_page_number) const;
 
   /**
    * Arms the watch of the host pages over a range of guest pages that were watched while the title
@@ -624,27 +767,30 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    * @param start_page_number First guest page of the range.
    * @param end_page_number Last guest page of the range.
    */
-  void ArmPendingWatchesLocked(u32 start_page_number, u32 end_page_number);
+  REX_KERNEL_API void ArmPendingWatchesLocked(u32 start_page_number, u32 end_page_number);
 
   /** Alloc without the write listener call. */
-  bool AllocPages(u32 size, u32 alignment, u32 allocation_type, u32 protect, u32* out_address);
+  REX_KERNEL_API bool AllocPages(u32 size, u32 alignment, u32 allocation_type, u32 protect,
+                                 u32* out_address);
   /**
    * AllocFixed without the write listener call.
    *
    * @param out_new_runs Receives the runs of the range, as view address and length, whose pages
    * were not committed in the parent heap.
    */
-  bool AllocFixedPages(u32 base_address, u32 size, u32 alignment, u32 allocation_type, u32 protect,
-                       std::vector<std::pair<u32, u32>>* out_new_runs);
+  REX_KERNEL_API bool AllocFixedPages(u32 base_address, u32 size, u32 alignment,
+                                      u32 allocation_type, u32 protect,
+                                      std::vector<std::pair<u32, u32>>* out_new_runs);
   /** AllocRange without the write listener call. */
-  bool AllocRangePages(u32 low_address, u32 high_address, u32 size, u32 alignment,
-                       u32 allocation_type, u32 protect, bool top_down, u32* out_address);
+  REX_KERNEL_API bool AllocRangePages(u32 low_address, u32 high_address, u32 size, u32 alignment,
+                                      u32 allocation_type, u32 protect, bool top_down,
+                                      u32* out_address);
   /**
    * Calls the write listeners for newly committed pages, watched or not. The GPU may have taken
    * them as valid while no title owned them, and such pages carry no write watch. Takes the watch
    * lock, so it runs with no heap lock held.
    */
-  void InvalidateCommittedPages(u32 address, u32 size, u32 allocation_type);
+  REX_KERNEL_API void InvalidateCommittedPages(u32 address, u32 size, u32 allocation_type);
 
   /** Watch flags for 64 system pages. */
   struct SystemPageFlagsBlock {
@@ -662,17 +808,19 @@ class REX_KERNEL_API PhysicalHeap : public BaseHeap {
    *
    * @return False when no byte of the range is in the heap.
    */
-  bool GetSystemPageRange(u32 virtual_address, u32 length, u32* out_first, u32* out_last) const;
+  REX_KERNEL_API bool GetSystemPageRange(u32 virtual_address, u32 length, u32* out_first,
+                                         u32* out_last) const;
 
   /**
    * Clears the watch flags of a run of host pages, first restoring host write access to the
    * watched pages the title can write when unprotect is true.
    */
-  void UnwatchSystemPagesLocked(u32 system_page_first, u32 system_page_last, bool unprotect);
+  REX_KERNEL_API void UnwatchSystemPagesLocked(u32 system_page_first, u32 system_page_last,
+                                               bool unprotect);
 
   /** Reports whether one of the flags is set for a host page in a range. */
-  bool AnySystemPageFlag(u64 SystemPageFlagsBlock::* flags, u32 system_page_first,
-                         u32 system_page_last) const;
+  REX_KERNEL_API bool AnySystemPageFlag(u64 SystemPageFlagsBlock::* flags, u32 system_page_first,
+                                        u32 system_page_last) const;
 
   /** Guarded by GuestAddressSpace::LockWatches(). */
   std::vector<SystemPageFlagsBlock> system_page_flags_;
@@ -691,11 +839,11 @@ enum class AccessViolationResult : u8 {
  * The guest address space, backed by a memory mapped file at a fixed host address. It is split into
  * ranges, each a BaseHeap that is a VirtualHeap or a PhysicalHeap.
  */
-class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
+class REX_EXPORT_TYPE_INFO GuestAddressSpace : public ISystemHeap {
  public:
   /** Constructs the memory system and registers it as the active instance. */
-  GuestAddressSpace();
-  ~GuestAddressSpace();
+  REX_KERNEL_API GuestAddressSpace();
+  REX_KERNEL_API ~GuestAddressSpace();
 
   /** Returns the kernel pool behind ExAllocatePoolTypeWithTag and the kernel object blocks. */
   KernelPool& GetPool() const { return *pool_; }
@@ -705,12 +853,15 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
    *
    * @return False when the host address space cannot be reserved or the file mapping fails.
    */
-  bool Initialize();
+  REX_KERNEL_API bool Initialize();
 
   /** Returns the path of the memory mapped file that backs all memory. */
-  const std::filesystem::path& GetFileName() const { return file_name_; }
+  const std::filesystem::path& GetBackingFilePath() const { return file_name_; }
 
   u8* GetVirtualMembase() const { return virtual_membase_; }
+
+  /** Returns what checked accesses read, valid while this object exists. */
+  const detail::GuestMapping& GetMapping() const { return guest_mapping_; }
 
   /** Returns the translator for guest virtual addresses, which does not depend on this object. */
   rex::memory::GuestMembase GetMembase() const {
@@ -726,7 +877,7 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
     assert(!LookupHeap(guest_address) ||
            LookupHeap(guest_address)->GetHostAddressOffset() ==
                rex::memory::detail::PhysicalHostOffset(guest_address));
-    return rex::memory::GuestPtr<T>(virtual_membase_, guest_address);
+    return rex::memory::GuestToHostPointer<T>(virtual_membase_, guest_address);
   }
 
   /**
@@ -738,18 +889,7 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
    */
   template <typename T = u8*>
   T TryTranslateVirtual(u32 guest_address, u32 required = kMemoryProtectRead) const {
-    static_assert(std::is_pointer_v<T>, "TryTranslateVirtual returns a pointer type");
-    constexpr u32 kAlignment = detail::PointeeAlignment<std::remove_pointer_t<T>>::kValue;
-    if (guest_address == 0 || guest_address % kAlignment != 0) {
-      return nullptr;
-    }
-    const BaseHeap* heap = LookupHeap(guest_address);
-    u32 protect = 0;
-    if (heap == nullptr || !const_cast<BaseHeap*>(heap)->QueryProtect(guest_address, &protect) ||
-        (protect & required) != required) {
-      return nullptr;
-    }
-    return rex::memory::GuestPtr<T>(virtual_membase_, guest_address);
+    return detail::TryTranslateGuest<T>(guest_mapping_, guest_address, required);
   }
 
   u8* GetPhysicalMembase() const { return physical_membase_; }
@@ -763,20 +903,20 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
   /**
    * Translates a host address to a guest virtual address.
    */
-  u32 HostToGuestVirtual(const void* host_address) const;
+  REX_KERNEL_API u32 HostToGuestAddress(const void* host_address) const;
 
   /**
    * Returns the guest physical address for a guest virtual address, or UINT32_MAX when it cannot be
    * obtained.
    */
-  u32 GetPhysicalAddress(u32 address) const;
+  REX_KERNEL_API u32 GetPhysicalAddress(u32 address) const;
 
-  void Zero(u32 address, u32 size) const;
+  REX_KERNEL_API void Zero(u32 address, u32 size) const;
 
-  void Fill(u32 address, u32 size, u8 value) const;
+  REX_KERNEL_API void Fill(u32 address, u32 size, u8 value) const;
 
   /** Copies a non overlapping range of guest memory, like memcpy. */
-  void Copy(u32 dest, u32 src, u32 size) const;
+  REX_KERNEL_API void Copy(u32 dest, u32 src, u32 size) const;
 
   /**
    * Resolves a host access violation inside guest memory.
@@ -786,7 +926,7 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
    * @return kMMIOMiss for a register block, kResumed when the write watch resolved the fault,
    *         otherwise kUnhandled.
    */
-  AccessViolationResult HandleAccessViolation(void* host_address, bool is_write);
+  REX_KERNEL_API AccessViolationResult HandleAccessViolation(void* host_address, bool is_write);
 
   /**
    * Callback for physical memory invalidation notifications. Callbacks are one shot, may fire
@@ -811,21 +951,21 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
    *
    * @return A handle for unregistering.
    */
-  void* RegisterPhysicalMemoryInvalidationCallback(PhysicalMemoryInvalidationCallback callback,
-                                                   void* callback_context);
+  REX_KERNEL_API void* RegisterPhysicalMemoryInvalidationCallback(
+      PhysicalMemoryInvalidationCallback callback, void* callback_context);
   /**
    * Unregisters a callback added with RegisterPhysicalMemoryInvalidationCallback.
    *
    * @param callback_handle The handle returned at registration.
    */
-  void UnregisterPhysicalMemoryInvalidationCallback(void* callback_handle);
+  REX_KERNEL_API void UnregisterPhysicalMemoryInvalidationCallback(void* callback_handle);
 
   /**
    * Enables physical memory access callbacks for a memory range, snapped to system page boundaries.
    */
-  void EnablePhysicalMemoryAccessCallbacks(u32 physical_address, u32 length,
-                                           bool enable_invalidation_notifications,
-                                           bool enable_data_providers);
+  REX_KERNEL_API void EnablePhysicalMemoryAccessCallbacks(u32 physical_address, u32 length,
+                                                          bool enable_invalidation_notifications,
+                                                          bool enable_data_providers);
 
   /**
    * Allocates virtual memory from the system heap, kept apart from title memory but reachable with
@@ -834,24 +974,47 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
    *
    * @param system_heap_flags SystemHeapFlag bits.
    */
-  u32 SystemHeapAlloc(u32 size, u32 alignment = 0x20,
-                      u32 system_heap_flags = kSystemHeapDefault) override;
+  REX_KERNEL_API u32 Alloc(u32 size, u32 alignment = 0x20,
+                           u32 system_heap_flags = kSystemHeapDefault) override;
 
-  void SystemHeapFree(u32 address, u32* out_region_size = nullptr) override;
+  REX_KERNEL_API void Free(u32 address, u32* out_region_size = nullptr) override;
 
-  u32 AllocPhysical(u32 size, u32 page_size, u32 protect, u32 min_address, u32 max_address,
-                    u32 alignment) override;
+  REX_KERNEL_API u32 AllocPhysical(u32 size, u32 page_size, u32 protect, u32 min_address,
+                                   u32 max_address, u32 alignment) override;
 
   bool IsAddressMapped(u32 address) const override { return LookupHeap(address) != nullptr; }
 
-  const BaseHeap* LookupHeap(u32 address) const;
+  const BaseHeap* LookupHeap(u32 address) const {
+    if (address < 0x40000000) {
+      return &heaps_.v00000000;
+    }
+    if (address < 0x7F000000) {
+      return &heaps_.v40000000;
+    }
+    if (address < 0x80000000 || address >= 0xFFD00000) {
+      return nullptr;
+    }
+    if (address < 0x90000000) {
+      return &heaps_.v80000000;
+    }
+    if (address < 0xA0000000) {
+      return &heaps_.v90000000;
+    }
+    if (address < 0xC0000000) {
+      return &heaps_.va0000000;
+    }
+    if (address < 0xE0000000) {
+      return &heaps_.vc0000000;
+    }
+    return &heaps_.ve0000000;
+  }
 
   BaseHeap* LookupHeap(u32 address) {
     return const_cast<BaseHeap*>(
         const_cast<const kernel::GuestAddressSpace*>(this)->LookupHeap(address));
   }
 
-  BaseHeap* LookupHeapByType(bool physical, u32 page_size);
+  REX_KERNEL_API BaseHeap* LookupHeapByType(bool physical, u32 page_size);
 
   /**
    * @param unreserved_pages Receives the unreserved page count.
@@ -859,31 +1022,31 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
    * @param used_pages Receives the used page count.
    * @param reserved_bytes Receives the reserved size in bytes.
    */
-  void GetHeapsPageStats(const BaseHeap* const* provided_heaps, size_t heaps_count,
-                         u32& unreserved_pages, u32& reserved_pages, u32& used_pages,
-                         u32& reserved_bytes);
+  REX_KERNEL_API void GetHeapsPageStats(const BaseHeap* const* provided_heaps, size_t heaps_count,
+                                        u32& unreserved_pages, u32& reserved_pages, u32& used_pages,
+                                        u32& reserved_bytes);
 
-  VirtualHeap* GetPhysicalHeap();
+  REX_KERNEL_API VirtualHeap* GetPhysicalHeap();
 
   /**
    * Sets the title memory budget.
    *
    * @param megabytes Budget in MiB, 0 for no cap.
    */
-  void SetBudget(u32 megabytes);
+  REX_KERNEL_API void SetBudget(u32 megabytes);
 
   /** Returns the title pages counted against the budget. The count is in 4 KB units. */
-  [[nodiscard]] u32 GetTitlePages() const;
+  [[nodiscard]] REX_KERNEL_API u32 GetTitlePages() const;
 
   /**
    * @return The budget in 4 KB units, 0 when uncapped.
    */
-  [[nodiscard]] u32 GetBudgetPages() const;
+  [[nodiscard]] REX_KERNEL_API u32 GetBudgetPages() const;
 
   /**
    * Plots heap, allocator pool and title memory use on the profiler graphs. Call it once per frame.
    */
-  void PlotProfile();
+  REX_KERNEL_API void PlotProfile();
 
   /**
    * Initializes the per module function dispatch table at table_base (IMAGE_BASE + IMAGE_SIZE
@@ -892,20 +1055,20 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
    *
    * @param code_base The first guest address of the code.
    */
-  bool InitializeFunctionTable(u32 code_base, u32 code_size, u32 table_base);
+  REX_KERNEL_API bool InitializeFunctionTable(u32 code_base, u32 code_size, u32 table_base);
   /**
    * Removes the function table of a module and releases its pages.
    *
    * @param code_base The first guest address of the code, as given to InitializeFunctionTable.
    * @return False when no table is registered for code_base.
    */
-  bool DestroyFunctionTable(u32 code_base);
+  REX_KERNEL_API bool DestroyFunctionTable(u32 code_base);
   /**
    * Sets the host function for a guest address.
    *
    * @return False when guest_address is outside every registered module range.
    */
-  bool SetFunction(u32 guest_address, PPCFunc* host_function);
+  REX_KERNEL_API bool SetFunction(u32 guest_address, PPCFunc* host_function);
 
   /**
    * Takes the lock that guards the physical memory watch state of the heaps and of every
@@ -944,6 +1107,8 @@ class REX_KERNEL_API GuestAddressSpace : public ISystemHeap {
   u32 system_allocation_granularity_ = 0;
   u8* virtual_membase_ = nullptr;
   u8* physical_membase_ = nullptr;
+  std::unique_ptr<std::atomic<u8>[]> page_access_;
+  detail::GuestMapping guest_mapping_{};
 
   struct FunctionTableEntry {
     u32 table_base;

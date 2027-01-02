@@ -18,9 +18,9 @@
 namespace rex {
 
 /** The app.* paths that modules read, built on app.root and app.name. */
-class REX_API PathSettings final : public SettingOwner {
+class REX_EXPORT_TYPE_INFO PathSettings final : public SettingOwner {
  public:
-  PathSettings();
+  REX_API PathSettings();
 
   REX_SETTING(std::filesystem::path, config_file, "{app.root}/{app.name}.toml", "Config file",
               kInitOnly, kNoSave);

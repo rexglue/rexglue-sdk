@@ -40,8 +40,14 @@ PREDEFINED             = __attribute__(x)= \
                          WIN32=1 \
                          _M_AMD64=1 \
                          REX_API= \
+                         REX_PPC_API= \
+                         REX_HID_API= \
+                         REX_UI_API= \
                          REX_KERNEL_API= \
-                         REX_GPU_XENOS_API= \
+                         REX_APP_API= \
+                         REX_XAM_API= \
+                         REX_GPU_XD3D_API= \
+                         REX_EXPORT_TYPE_INFO= \
                          REX_IMGUI_API= \
                          REX_EXPORT= \
                          REX_IMPORT= \

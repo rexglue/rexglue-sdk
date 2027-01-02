@@ -11,8 +11,10 @@
 
 #include <bit>
 #include <algorithm>
+#include <array>
 #include <cstdarg>
 #include <cstring>
+#include <span>
 #include <sstream>
 #include <utility>
 
@@ -28,7 +30,6 @@
 #include "gpu/xenos/d3d12/tessellation.h"
 #include <rex/title.h>
 #include <rex/xenos/register.h>
-#include "gpu/xenos/draw_range_gather.h"
 #include "gpu/xenos/draw_state.h"
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
@@ -694,7 +695,7 @@ ID3D12Resource* D3D12CommandProcessor::RequestScratchGPUBuffer(u32 size,
     return scratch_buffer_;
   }
 
-  size = rex::RoundUpPow2(size, kScratchBufferSizeIncrement);
+  size = rex::AlignUp(size, kScratchBufferSizeIncrement);
 
   const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
   ID3D12Device* device = provider.GetDevice();
@@ -733,7 +734,7 @@ void D3D12CommandProcessor::SetExternalPipeline(ID3D12PipelineState* pipeline) {
     current_guest_pipeline_ = nullptr;
     deferred_command_list_.D3DSetPipelineState(pipeline);
     // The dynamic depth bias may not survive a pipeline without the flag.
-    ff_depth_bias_update_needed_ = true;
+    ff_depth_bias_update_required_ = true;
   }
 }
 
@@ -747,39 +748,39 @@ void D3D12CommandProcessor::SetExternalGraphicsRootSignature(ID3D12RootSignature
 }
 
 void D3D12CommandProcessor::SetViewport(const D3D12_VIEWPORT& viewport) {
-  ff_viewport_update_needed_ |= ff_viewport_.TopLeftX != viewport.TopLeftX;
-  ff_viewport_update_needed_ |= ff_viewport_.TopLeftY != viewport.TopLeftY;
-  ff_viewport_update_needed_ |= ff_viewport_.Width != viewport.Width;
-  ff_viewport_update_needed_ |= ff_viewport_.Height != viewport.Height;
-  ff_viewport_update_needed_ |= ff_viewport_.MinDepth != viewport.MinDepth;
-  ff_viewport_update_needed_ |= ff_viewport_.MaxDepth != viewport.MaxDepth;
-  if (ff_viewport_update_needed_) {
+  ff_viewport_update_required_ |= ff_viewport_.TopLeftX != viewport.TopLeftX;
+  ff_viewport_update_required_ |= ff_viewport_.TopLeftY != viewport.TopLeftY;
+  ff_viewport_update_required_ |= ff_viewport_.Width != viewport.Width;
+  ff_viewport_update_required_ |= ff_viewport_.Height != viewport.Height;
+  ff_viewport_update_required_ |= ff_viewport_.MinDepth != viewport.MinDepth;
+  ff_viewport_update_required_ |= ff_viewport_.MaxDepth != viewport.MaxDepth;
+  if (ff_viewport_update_required_) {
     ff_viewport_ = viewport;
     deferred_command_list_.D3DRSSetViewport(ff_viewport_);
-    ff_viewport_update_needed_ = false;
+    ff_viewport_update_required_ = false;
   }
 }
 
 void D3D12CommandProcessor::SetScissorRect(const D3D12_RECT& scissor_rect) {
-  ff_scissor_update_needed_ |= ff_scissor_.left != scissor_rect.left;
-  ff_scissor_update_needed_ |= ff_scissor_.top != scissor_rect.top;
-  ff_scissor_update_needed_ |= ff_scissor_.right != scissor_rect.right;
-  ff_scissor_update_needed_ |= ff_scissor_.bottom != scissor_rect.bottom;
-  if (ff_scissor_update_needed_) {
+  ff_scissor_update_required_ |= ff_scissor_.left != scissor_rect.left;
+  ff_scissor_update_required_ |= ff_scissor_.top != scissor_rect.top;
+  ff_scissor_update_required_ |= ff_scissor_.right != scissor_rect.right;
+  ff_scissor_update_required_ |= ff_scissor_.bottom != scissor_rect.bottom;
+  if (ff_scissor_update_required_) {
     ff_scissor_ = scissor_rect;
     deferred_command_list_.D3DRSSetScissorRect(ff_scissor_);
-    ff_scissor_update_needed_ = false;
+    ff_scissor_update_required_ = false;
   }
 }
 
 void D3D12CommandProcessor::SetStencilReference(u32 stencil_ref) {
-  ff_stencil_ref_update_needed_ |=
+  ff_stencil_ref_update_required_ |=
       ff_stencil_ref_ != stencil_ref || ff_stencil_ref_back_ != stencil_ref;
-  if (ff_stencil_ref_update_needed_) {
+  if (ff_stencil_ref_update_required_) {
     ff_stencil_ref_ = stencil_ref;
     ff_stencil_ref_back_ = stencil_ref;
     deferred_command_list_.D3DOMSetStencilRef(stencil_ref);
-    ff_stencil_ref_update_needed_ = false;
+    ff_stencil_ref_update_required_ = false;
   }
 }
 
@@ -1114,6 +1115,7 @@ bool D3D12CommandProcessor::SetupContext() {
   if (!texture_cache_) {
     REXGPU_FAIL(false, "Failed to initialize the texture cache");
   }
+  common_texture_cache_ = texture_cache_.get();
 
   pipeline_cache_ = std::make_unique<PipelineCache>(*this, *register_file_, *render_target_cache_,
                                                     bindless_resources_used_);
@@ -1592,6 +1594,7 @@ void D3D12CommandProcessor::ShutdownContext() {
   gamma_ramp_upload_buffer_.Reset();
   gamma_ramp_buffer_.Reset();
 
+  common_texture_cache_ = nullptr;
   texture_cache_.reset();
 
   pipeline_cache_.reset();
@@ -1658,135 +1661,6 @@ void D3D12CommandProcessor::ShutdownContext() {
   CommandProcessor::ShutdownContext();
 }
 
-void D3D12CommandProcessor::WriteRegister(u32 index, u32 value) {
-  CommandProcessor::WriteRegister(index, value);
-
-  if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) &&
-      index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_511_W)) {
-    if (frame_open_) {
-      u32 float_constant_index =
-          (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
-      if (float_constant_index >= 256) {
-        float_constant_index -= 256;
-        if (current_float_constant_map_pixel_[float_constant_index >> 6] &
-            (1ull << (float_constant_index & 63))) {
-          cbuffer_binding_float_pixel_.up_to_date = false;
-        }
-      } else {
-        // What reads out of the range of the pixel shader's constants give.
-        if (!float_constant_index && Shader::ConstantRegisterMap::HasOutOfRangeFloatConstant(
-                                         current_float_constant_map_pixel_)) {
-          cbuffer_binding_float_pixel_.up_to_date = false;
-        }
-        if (current_float_constant_map_vertex_[float_constant_index >> 6] &
-            (1ull << (float_constant_index & 63))) {
-          cbuffer_binding_float_vertex_.up_to_date = false;
-        }
-      }
-    }
-  } else if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_BOOL_000_031) &&
-             index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_LOOP_31)) {
-    cbuffer_binding_bool_loop_.up_to_date = false;
-  } else if (index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0) &&
-             index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_31_5)) {
-    cbuffer_binding_fetch_.up_to_date = false;
-    if (texture_cache_ != nullptr) {
-      texture_cache_->TextureFetchConstantWritten(
-          (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)) / 6);
-    }
-    InvalidateVertexBufferResidency(
-        (index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)) / 2);
-  }
-}
-
-void D3D12CommandProcessor::WriteRegistersFromMem(u32 start_index, u32* base, u32 num_registers) {
-  if (!num_registers) {
-    return;
-  }
-  u32 end_index = start_index + num_registers - 1;
-
-  auto range_has_any_constant_usage = [](const u64* usage_map, u32 first_constant,
-                                         u32 last_constant) -> bool {
-    if (first_constant > last_constant) {
-      return false;
-    }
-    u32 first_word = first_constant >> 6;
-    u32 last_word = last_constant >> 6;
-    u32 first_bit = first_constant & 63;
-    u32 last_bit = last_constant & 63;
-    if (first_word == last_word) {
-      u32 bit_count = last_bit - first_bit + 1;
-      u64 mask = bit_count == 64 ? UINT64_MAX : ((UINT64_C(1) << bit_count) - 1) << first_bit;
-      return (usage_map[first_word] & mask) != 0;
-    }
-    if (usage_map[first_word] & (UINT64_MAX << first_bit)) {
-      return true;
-    }
-    for (u32 word = first_word + 1; word < last_word; ++word) {
-      if (usage_map[word]) {
-        return true;
-      }
-    }
-    u64 last_mask = last_bit == 63 ? UINT64_MAX : ((UINT64_C(1) << (last_bit + 1)) - 1);
-    return (usage_map[last_word] & last_mask) != 0;
-  };
-
-  if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) &&
-      end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_511_W)) {
-    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
-    if (frame_open_) {
-      u32 first_float_constant =
-          (start_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
-      u32 last_float_constant =
-          (end_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X)) >> 2;
-      if (!first_float_constant && Shader::ConstantRegisterMap::HasOutOfRangeFloatConstant(
-                                       current_float_constant_map_pixel_)) {
-        cbuffer_binding_float_pixel_.up_to_date = false;
-      }
-      if (first_float_constant < 256) {
-        u32 last_vertex_constant = std::min(last_float_constant, 255u);
-        if (range_has_any_constant_usage(current_float_constant_map_vertex_, first_float_constant,
-                                         last_vertex_constant)) {
-          cbuffer_binding_float_vertex_.up_to_date = false;
-        }
-      }
-      if (last_float_constant >= 256) {
-        u32 first_pixel_constant = first_float_constant >= 256 ? first_float_constant - 256 : 0;
-        u32 last_pixel_constant = last_float_constant - 256;
-        if (range_has_any_constant_usage(current_float_constant_map_pixel_, first_pixel_constant,
-                                         last_pixel_constant)) {
-          cbuffer_binding_float_pixel_.up_to_date = false;
-        }
-      }
-    }
-    return;
-  }
-
-  if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_BOOL_000_031) &&
-      end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_LOOP_31)) {
-    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
-    cbuffer_binding_bool_loop_.up_to_date = false;
-    return;
-  }
-
-  if (start_index >= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0) &&
-      end_index <= std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_31_5)) {
-    memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
-    cbuffer_binding_fetch_.up_to_date = false;
-    u32 first_fetch_dword =
-        start_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0);
-    u32 last_fetch_dword =
-        end_index - std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0);
-    if (texture_cache_) {
-      texture_cache_->TextureFetchConstantsWritten(first_fetch_dword / 6, last_fetch_dword / 6);
-    }
-    InvalidateVertexBufferResidencyRange(first_fetch_dword / 2, last_fetch_dword / 2);
-    return;
-  }
-
-  CommandProcessor::WriteRegistersFromMem(start_index, base, num_registers);
-}
-
 void D3D12CommandProcessor::OnGammaRamp256EntryTableValueWritten() {
   gamma_ramp_256_entry_table_up_to_date_ = false;
 }
@@ -1816,6 +1690,11 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
   }
   REX_PROFILE_GPU_RUN_END(deferred_command_list_.GetProfileZones());
 
+  if (ShouldSkipIncompleteFrame()) {
+    EndSubmission(true);
+    return;
+  }
+
   D3D12_SHADER_RESOURCE_VIEW_DESC swap_texture_srv_desc;
   xenos::TextureFormat frontbuffer_format;
   u32 frontbuffer_width_unscaled = 0, frontbuffer_height_unscaled = 0;
@@ -1832,44 +1711,15 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
   }
   D3D12_RESOURCE_DESC swap_texture_desc = swap_texture_resource->GetDesc();
   // Swap textures may be allocation padded, so use the swap packet region scaled to the source.
-  u32 source_width_scaled = static_cast<u32>(swap_texture_desc.Width);
-  u32 source_height_scaled = static_cast<u32>(swap_texture_desc.Height);
-  auto get_active_swap_dimension = [](u32 packet_unscaled, u32 source_unscaled,
-                                      u32 source_scaled) -> u32 {
-    if (!source_scaled) {
-      return 0;
-    }
-    u32 active_unscaled = packet_unscaled ? packet_unscaled : source_unscaled;
-    if (!active_unscaled) {
-      return source_scaled;
-    }
-    if (source_unscaled) {
-      active_unscaled = std::min(active_unscaled, source_unscaled);
-      u64 active_scaled =
-          (static_cast<u64>(active_unscaled) * source_scaled + (source_unscaled >> 1)) /
-          source_unscaled;
-      return static_cast<u32>(std::clamp<u64>(active_scaled, 1, source_scaled));
-    }
-    return std::min(active_unscaled, source_scaled);
-  };
-  u32 guest_output_width =
-      get_active_swap_dimension(frontbuffer_width, frontbuffer_width_unscaled, source_width_scaled);
-  u32 guest_output_height = get_active_swap_dimension(
-      frontbuffer_height, frontbuffer_height_unscaled, source_height_scaled);
-  if (!guest_output_width) {
-    guest_output_width = source_width_scaled
-                             ? source_width_scaled
-                             : (frontbuffer_width ? frontbuffer_width : frontbuffer_width_unscaled);
-  }
-  if (!guest_output_height) {
-    guest_output_height = source_height_scaled ? source_height_scaled
-                                               : (frontbuffer_height ? frontbuffer_height
-                                                                     : frontbuffer_height_unscaled);
-  }
-  bool swap_source_scaled = frontbuffer_width_unscaled && frontbuffer_height_unscaled &&
-                            (source_width_scaled != frontbuffer_width_unscaled ||
-                             source_height_scaled != frontbuffer_height_unscaled);
-  if (texture_cache_->IsDrawResolutionScaled() && !swap_source_scaled) {
+  const SwapTexture source{frontbuffer_width_unscaled, frontbuffer_height_unscaled,
+                           static_cast<u32>(swap_texture_desc.Width),
+                           static_cast<u32>(swap_texture_desc.Height), frontbuffer_format};
+  const GuestOutputFrame frame = GetGuestOutputFrame(
+      frontbuffer_width, frontbuffer_height, source, title_info_.video_mode.width,
+      title_info_.video_mode.height, GetXenosSettings().present_aspect.Get());
+  const u32 guest_output_width = frame.width;
+  const u32 guest_output_height = frame.height;
+  if (texture_cache_->IsDrawResolutionScaled() && !frame.source_scaled) {
     static bool draw_scale_swap_unscaled_logged = false;
     if (!draw_scale_swap_unscaled_logged) {
       draw_scale_swap_unscaled_logged = true;
@@ -1881,14 +1731,10 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
     }
   }
 
-  const VideoMode video_mode = title_info_.video_mode;
-  u32 display_width = std::max(static_cast<u32>(1), video_mode.width);
-  u32 display_height = std::max(static_cast<u32>(1), video_mode.height);
-  TryParsePresentAspect(GetXenosSettings().present_aspect.Get(), display_width, display_height);
-
   presenter->RefreshGuestOutput(
-      guest_output_width, guest_output_height, display_width, display_height,
-      [this, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource, guest_output_width,
+      guest_output_width, guest_output_height, frame.display_width, frame.display_height,
+      [this, &swap_texture_srv_desc, use_pwl_gamma_ramp = frame.pwl_gamma_ramp,
+       swap_texture_resource, guest_output_width,
        guest_output_height](gpu::Presenter::GuestOutputRefreshContext& context) -> bool {
         const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
         ID3D12Device* device = provider.GetDevice();
@@ -1934,11 +1780,6 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
             }
           }
         }
-
-        // 8_8_8_8 output uses the 256 entry table gamma ramp, 2_10_10_10 uses the PWL gamma ramp.
-        bool use_pwl_gamma_ramp =
-            frontbuffer_format == xenos::TextureFormat::k_2_10_10_10 ||
-            frontbuffer_format == xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16;
 
         context.SetIs8bpc(!use_pwl_gamma_ramp && !use_fxaa);
 
@@ -2142,8 +1983,7 @@ void D3D12CommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 
 }
 
 void D3D12CommandProcessor::OnPrimaryBufferEnd() {
-  if (GetD3D12Settings().submit_on_primary_buffer_end.Get() && submission_open_ &&
-      CanEndSubmissionImmediately()) {
+  if (GetD3D12Settings().submit_on_primary_buffer_end.Get() && submission_open_) {
     EndSubmission(false);
   }
 }
@@ -2187,7 +2027,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
       pixel_shader = static_cast<D3D12Shader*>(GetActivePixelShader());
       if (pixel_shader) {
         pipeline_cache_->AnalyzeShaderUCode(*pixel_shader);
-        if (!draw_state::IsPixelShaderNeededWithRasterization(*pixel_shader, regs)) {
+        if (!draw_state::IsPixelShaderRequiredWithRasterization(*pixel_shader, regs)) {
           pixel_shader = nullptr;
         }
       }
@@ -2286,7 +2126,11 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
           render_target_cache_->IsLastUpdateTransferSkipped())) {
     return false;
   }
-  if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
+  bool pipeline_pending = false;
+  if (pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle, &pipeline_pending) == nullptr) {
+    if (pipeline_pending) {
+      MarkFrameIncomplete();
+    }
     return true;
   }
   // The async placeholder root signature may have been replaced since ConfigurePipeline read it.
@@ -2299,7 +2143,11 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   u32 forced_filtering_texture_mask =
       vertex_shader->GetForcedFilteringTextureMaskAfterTranslation() |
       (pixel_shader != nullptr ? pixel_shader->GetForcedFilteringTextureMaskAfterTranslation() : 0);
-  texture_cache_->RequestTextures(used_texture_mask, forced_filtering_texture_mask);
+  u32 base_map_fetch_texture_mask =
+      vertex_shader->GetBaseMapFetchTextureMaskAfterTranslation() |
+      (pixel_shader != nullptr ? pixel_shader->GetBaseMapFetchTextureMaskAfterTranslation() : 0);
+  texture_cache_->RequestTextures(used_texture_mask, forced_filtering_texture_mask,
+                                  base_map_fetch_texture_mask);
   texture_cache_->LogDimensionMismatches(used_texture_mask,
                                          vertex_shader->GetTextureMasksByDimension());
   if (pixel_shader != nullptr) {
@@ -2312,7 +2160,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
     deferred_command_list_.SetPipelineStateHandle(pipeline_handle);
     current_guest_pipeline_ = pipeline_handle;
     current_external_pipeline_ = nullptr;
-    ff_depth_bias_update_needed_ = true;
+    ff_depth_bias_update_required_ = true;
   }
 
   u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
@@ -2347,74 +2195,28 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
                            normalized_color_mask, bound_depth_and_color_render_target_bits,
                            ps_writes_depth);
 
-  UpdateSystemConstantValues(memexport_used, primitive_polygonal,
-                             primitive_processing_result.line_loop_closing_index,
-                             primitive_processing_result.host_shader_index_endian, viewport_info,
-                             used_texture_mask, normalized_depth_control, normalized_color_mask);
+  UpdateSystemConstantValues(
+      memexport_used, primitive_polygonal, primitive_processing_result.line_loop_closing_index,
+      primitive_processing_result.host_shader_index_endian, viewport_info, used_texture_mask,
+      vertex_shader->GetStackedFetchTextureMaskAfterTranslation() |
+          (pixel_shader != nullptr ? pixel_shader->GetStackedFetchTextureMaskAfterTranslation()
+                                   : 0),
+      normalized_depth_control, normalized_color_mask);
 
   if (!UpdateBindings(vertex_shader, pixel_shader, root_signature, memexport_used)) {
     return false;
   }
   // Must not call anything that can change the descriptor heap from now on.
 
-  memexport_ranges_.clear();
-  if (memexport_used_vertex) {
-    draw_state::AddMemExportRanges(regs, *vertex_shader, memexport_ranges_);
-  }
-  if (memexport_used_pixel) {
-    draw_state::AddMemExportRanges(regs, *pixel_shader, memexport_ranges_);
-  }
-
-  const Shader::ConstantRegisterMap& constant_map_vertex = vertex_shader->GetConstantRegisterMap();
-  RevalidateVertexBufferResidency(shared_memory_->GetInvalidationGeneration());
-  draw_request_ranges_.clear();
-  u64 vfetch_gathered[2] = {};
-  // Pixel shaders fetch vertices too, at indices they compute.
-  constexpr u32 kNoPixelFetches[3] = {};
-  GatherVertexFetchRanges(
-      constant_map_vertex.vertex_fetch_bitmap,
-      pixel_shader ? pixel_shader->GetConstantRegisterMap().vertex_fetch_bitmap : kNoPixelFetches,
-      vertex_buffers_in_sync_, [&regs](u32 index) { return regs.GetVertexFetch(index); },
-      draw_request_ranges_, vfetch_gathered);
-  REX_PERF_ADD("vertex_fetch_range_requests", static_cast<i64>(draw_request_ranges_.size()));
-
-  if (memexport_used) {
-    shared_memory_->ApplyCommandProcessorWrites();
-  }
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    draw_request_ranges_.emplace_back(memexport_range.base_address_dwords << 2,
-                                      memexport_range.size_bytes);
-  }
-  if (!shared_memory_->RequestRanges(draw_request_ranges_.data(), draw_request_ranges_.size())) {
-    REXGPU_FAIL(false,
-                "Failed to request the vertex buffers and memexport streams of a draw in the "
-                "shared memory");
-  }
-  vertex_buffers_in_sync_[0] |= vfetch_gathered[0];
-  vertex_buffers_in_sync_[1] |= vfetch_gathered[1];
-  const bool memexport_whole_memory =
-      memexport_used &&
-      draw_state::IsMemExportWholeMemory(draw_state::ClassifyMemExportDestinations(
-          (memexport_used_vertex && vertex_shader->HasUnknownMemExportStream()) ||
-              (memexport_used_pixel && pixel_shader->HasUnknownMemExportStream()),
-          memexport_ranges_.size(),
-          (!memexport_used_vertex ||
-           draw_state::AreMemExportRangesComplete(regs, *vertex_shader)) &&
-              (!memexport_used_pixel ||
-               draw_state::AreMemExportRangesComplete(regs, *pixel_shader))));
-  if (memexport_whole_memory) {
-    REX_PERF_INC("memexport_whole_memory_draws");
-    if (!shared_memory_->RequestRange(0, SharedMemory::kBufferSize)) {
-      REXGPU_FAIL(false,
-                  "Failed to request full shared memory residency for unresolved "
-                  "memexport destinations");
-    }
+  bool memexport_whole_memory = false;
+  if (!RequestDrawMemory(*shared_memory_, *vertex_shader, pixel_shader, memexport_whole_memory)) {
+    return false;
   }
 
   D3D_PRIMITIVE_TOPOLOGY primitive_topology;
   if (primitive_processing_result.IsTessellated()) {
     primitive_topology =
-        GetTessellationPatchTopology(primitive_processing_result.host_primitive_type,
+        GetTessellationPatchTopology(primitive_processing_result.host_vertex_shader_type,
                                      primitive_processing_result.tessellation_mode);
     if (primitive_topology == D3D_PRIMITIVE_TOPOLOGY_UNDEFINED) {
       REXGPU_ERROR(
@@ -2539,16 +2341,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   }
 
   if (memexport_used) {
-    shared_memory_->MarkUAVWritesCommitNeeded();
-    if (memexport_whole_memory) {
-      // An export may write outside the known streams, so invalidation covers all of memory.
-      shared_memory_->RangeWrittenByGPU(0, SharedMemory::kBufferSize);
-    } else {
-      for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-        shared_memory_->RangeWrittenByGPU(memexport_range.base_address_dwords << 2,
-                                          memexport_range.size_bytes);
-      }
-    }
+    shared_memory_->MarkUAVWritesCommitRequired();
+    MarkMemExportWritten(*shared_memory_, memexport_whole_memory);
     if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
       u32 memexport_total_size = 0;
       for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
@@ -2600,15 +2394,7 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size) {
     return true;
   }
 
-  const u8* readback_bytes = reinterpret_cast<const u8*>(readback_mapping);
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    if (u8* memexport_destination = GetPhysicalForWriteback(
-            physical_memory_, primitive_processor_.get(), memexport_range.base_address_dwords << 2,
-            memexport_range.size_bytes)) {
-      std::memcpy(memexport_destination, readback_bytes, memexport_range.size_bytes);
-    }
-    readback_bytes += memexport_range.size_bytes;
-  }
+  WriteBackMemExport(primitive_processor_.get(), reinterpret_cast<const u8*>(readback_mapping));
 
   D3D12_RANGE readback_write_range = {};
   readback_buffer->Unmap(0, &readback_write_range);
@@ -2693,15 +2479,8 @@ bool D3D12CommandProcessor::IssueDrawMemexportReadbackFastPath(u32 total_size) {
     return true;
   }
 
-  const u8* readback_bytes = static_cast<const u8*>(readback.mapped_data[read_index]);
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    if (u8* memexport_destination = GetPhysicalForWriteback(
-            physical_memory_, primitive_processor_.get(), memexport_range.base_address_dwords << 2,
-            memexport_range.size_bytes)) {
-      std::memcpy(memexport_destination, readback_bytes, memexport_range.size_bytes);
-    }
-    readback_bytes += memexport_range.size_bytes;
-  }
+  WriteBackMemExport(primitive_processor_.get(),
+                     reinterpret_cast<const u8*>(readback.mapped_data[read_index]));
   readback.current_index = read_index;
   return true;
 }
@@ -2876,13 +2655,13 @@ bool D3D12CommandProcessor::IssueCopyReadbackResolvePath() {
 
     const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
     ID3D12Device* device = provider.GetDevice();
-    u32 aligned_source_length = rex::RoundUpPow2(
-        static_cast<u32>(source_length), static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
+    u32 aligned_source_length = rex::AlignUp(static_cast<u32>(source_length),
+                                             static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
     gpu::d3d12::objects::CreateBufferRawSRV(device, downscale_descriptors[0].first,
                                             scaled_resolve_buffer, aligned_source_length,
                                             source_offset);
     u32 aligned_written_length =
-        rex::RoundUpPow2(written_length, static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
+        rex::AlignUp(written_length, static_cast<u32>(D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT));
     gpu::d3d12::objects::CreateBufferRawUAV(device, downscale_descriptors[1].first,
                                             resolve_downscale_buffer_.Get(), aligned_written_length,
                                             0);
@@ -2997,9 +2776,9 @@ void D3D12CommandProcessor::CheckSubmissionFence(u64 await_submission) {
     if (queue_operations_done_since_submission_signal_) {
       UINT64 fence_value = ++queue_operations_since_submission_fence_last_;
       ID3D12CommandQueue* direct_queue = GetD3D12Provider().GetDirectQueue();
-      if (SUCCEEDED(direct_queue->Signal(queue_operations_since_submission_fence_, fence_value) &&
-                    SUCCEEDED(queue_operations_since_submission_fence_->SetEventOnCompletion(
-                        fence_value, fence_completion_event_)))) {
+      if (SUCCEEDED(direct_queue->Signal(queue_operations_since_submission_fence_, fence_value)) &&
+          SUCCEEDED(queue_operations_since_submission_fence_->SetEventOnCompletion(
+              fence_value, fence_completion_event_))) {
         REX_PERF_INC("command_buffer_stalls");
         wait_for_fence_event();
         queue_operations_done_since_submission_signal_ = false;
@@ -3177,11 +2956,11 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
     deferred_command_list_.GetProfileZones().BeginSubmission(gpu_profile_zones_->IsConnected());
 #endif
 
-    ff_viewport_update_needed_ = true;
-    ff_scissor_update_needed_ = true;
-    ff_blend_factor_update_needed_ = true;
-    ff_stencil_ref_update_needed_ = true;
-    ff_depth_bias_update_needed_ = true;
+    ff_viewport_update_required_ = true;
+    ff_scissor_update_required_ = true;
+    ff_blend_factor_update_required_ = true;
+    ff_stencil_ref_update_required_ = true;
+    ff_depth_bias_update_required_ = true;
     host_viewport_cache_.Invalidate();
     current_guest_pipeline_ = nullptr;
     current_external_pipeline_ = nullptr;
@@ -3205,14 +2984,11 @@ bool D3D12CommandProcessor::BeginSubmission(bool is_guest_command) {
 
   if (is_opening_frame) {
     frame_open_ = true;
+    frame_incomplete_ = false;
 
     std::memset(current_float_constant_map_vertex_, 0, sizeof(current_float_constant_map_vertex_));
     std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
-    cbuffer_binding_system_.up_to_date = false;
-    cbuffer_binding_float_vertex_.up_to_date = false;
-    cbuffer_binding_float_pixel_.up_to_date = false;
-    cbuffer_binding_bool_loop_.up_to_date = false;
-    cbuffer_binding_fetch_.up_to_date = false;
+    current_constant_buffers_up_to_date_ = 0;
     current_shared_memory_binding_is_uav_.reset();
     if (bindless_resources_used_) {
       cbuffer_binding_descriptor_indices_vertex_.up_to_date = false;
@@ -3387,11 +3163,6 @@ bool D3D12CommandProcessor::EndSubmission(bool is_swap) {
   return true;
 }
 
-bool D3D12CommandProcessor::CanEndSubmissionImmediately() const {
-  return !submission_open_ || GetXenosSettings().async_shader_compilation.Get() ||
-         !pipeline_cache_->IsCreatingPipelines();
-}
-
 void D3D12CommandProcessor::ClearCommandAllocatorCache() {
   while (command_allocator_submitted_first_) {
     auto next = command_allocator_submitted_first_->next;
@@ -3438,34 +3209,22 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
         regs, normalized_color_mask, bound_depth_and_color_render_target_bits,
         GetD3D12Provider().IsAlphaBlendFactorSupported(), blend_factor);
     // Bit pattern comparison instead of != so NaN does not invalidate it on every draw.
-    ff_blend_factor_update_needed_ |= !AreBitsEqual(ff_blend_factor_, blend_factor);
-    if (ff_blend_factor_update_needed_) {
+    ff_blend_factor_update_required_ |= !AreBitsEqual(ff_blend_factor_, blend_factor);
+    if (ff_blend_factor_update_required_) {
       std::memcpy(ff_blend_factor_, blend_factor, sizeof(f32) * 4);
       deferred_command_list_.D3DOMSetBlendFactor(ff_blend_factor_);
-      ff_blend_factor_update_needed_ = false;
+      ff_blend_factor_update_required_ = false;
     }
 
-    // Xenos has a stencil reference for each face. Where the device has them too (D3D12 options
-    // 14), a draw with back faces gets RB_STENCILREFMASK_BF's reference for them, as in the Vulkan
-    // backend. Otherwise there is one reference for both faces, the back one only when drawing
-    // only back faces.
-    u32 stencil_ref =
-        regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK).stencilref;
-    u32 stencil_ref_back = stencil_ref;
-    if (primitive_polygonal && normalized_depth_control.backface_enable) {
-      stencil_ref_back =
-          regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF).stencilref;
-    }
-    if (!GetD3D12Provider().IsIndependentFrontAndBackStencilRefMaskSupported()) {
-      auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
-      if (pa_su_sc_mode_cntl.cull_front && !pa_su_sc_mode_cntl.cull_back) {
-        stencil_ref = stencil_ref_back;
-      }
-      stencil_ref_back = stencil_ref;
-    }
-    ff_stencil_ref_update_needed_ |=
+    const draw_state::StencilReferenceMasks stencil_ref_masks =
+        draw_state::GetStencilReferenceMasks(
+            regs, primitive_polygonal, normalized_depth_control,
+            GetD3D12Provider().IsIndependentFrontAndBackStencilRefMaskSupported());
+    u32 stencil_ref = stencil_ref_masks.front.stencilref;
+    u32 stencil_ref_back = stencil_ref_masks.back.stencilref;
+    ff_stencil_ref_update_required_ |=
         ff_stencil_ref_ != stencil_ref || ff_stencil_ref_back_ != stencil_ref_back;
-    if (ff_stencil_ref_update_needed_) {
+    if (ff_stencil_ref_update_required_) {
       ff_stencil_ref_ = stencil_ref;
       ff_stencil_ref_back_ = stencil_ref_back;
       if (stencil_ref == stencil_ref_back) {
@@ -3474,7 +3233,7 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
         deferred_command_list_.D3DOMSetFrontAndBackStencilRef(ff_stencil_ref_,
                                                               ff_stencil_ref_back_);
       }
-      ff_stencil_ref_update_needed_ = false;
+      ff_stencil_ref_update_required_ = false;
     }
 
     // Guest pipelines have the dynamic depth bias flag here, and the pipeline is already bound.
@@ -3487,15 +3246,15 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
           depth_bias.slope_scaled *
           static_cast<f32>(std::max(render_target_cache_->GetDrawResolutionScaleX(),
                                     render_target_cache_->GetDrawResolutionScaleY()));
-      ff_depth_bias_update_needed_ |=
+      ff_depth_bias_update_required_ |=
           std::bit_cast<u32>(ff_depth_bias_) != std::bit_cast<u32>(depth_bias_constant) ||
           std::bit_cast<u32>(ff_depth_bias_slope_scaled_) !=
               std::bit_cast<u32>(depth_bias_slope_scaled);
-      if (ff_depth_bias_update_needed_) {
+      if (ff_depth_bias_update_required_) {
         ff_depth_bias_ = depth_bias_constant;
         ff_depth_bias_slope_scaled_ = depth_bias_slope_scaled;
         deferred_command_list_.D3DRSSetDepthBias(ff_depth_bias_, 0.0f, ff_depth_bias_slope_scaled_);
-        ff_depth_bias_update_needed_ = false;
+        ff_depth_bias_update_required_ = false;
       }
     }
   }
@@ -3504,97 +3263,46 @@ void D3D12CommandProcessor::UpdateFixedFunctionState(
 void D3D12CommandProcessor::UpdateSystemConstantValues(
     bool shared_memory_is_uav, bool primitive_polygonal, u32 line_loop_closing_index,
     xenos::Endian index_endian, const draw_state::HostViewport& viewport_info,
-    u32 used_texture_mask, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
-    u32 normalized_color_mask) {
+    u32 used_texture_mask, u32 stacked_fetch_texture_mask,
+    xenos::reg::RB_DEPTHCONTROL normalized_depth_control, u32 normalized_color_mask) {
   const xenos::RegisterFile& regs = *register_file_;
-  auto pa_cl_clip_cntl = regs.Get<xenos::reg::PA_CL_CLIP_CNTL>();
-  auto pa_cl_vte_cntl = regs.Get<xenos::reg::PA_CL_VTE_CNTL>();
-  auto pa_su_sc_mode_cntl = regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>();
-  auto rb_alpha_ref = regs.Get<f32>(xenos::Register::RB_ALPHA_REF);
   auto rb_colorcontrol = regs.Get<xenos::reg::RB_COLORCONTROL>();
-  auto rb_depth_info = regs.Get<xenos::reg::RB_DEPTH_INFO>();
   auto rb_stencilrefmask = regs.Get<xenos::reg::RB_STENCILREFMASK>();
   auto rb_stencilrefmask_bf =
       regs.Get<xenos::reg::RB_STENCILREFMASK>(xenos::Register::RB_STENCILREFMASK_BF);
   auto rb_surface_info = regs.Get<xenos::reg::RB_SURFACE_INFO>();
-  auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
   u32 vgt_indx_offset = regs.Get<xenos::reg::VGT_INDX_OFFSET>().indx_offset;
-  u32 vgt_max_vtx_indx = regs.Get<xenos::reg::VGT_MAX_VTX_INDX>().max_indx;
-  u32 vgt_min_vtx_indx = regs.Get<xenos::reg::VGT_MIN_VTX_INDX>().min_indx;
 
-  bool edram_rov_used =
+  const bool edram_rov_used =
       render_target_cache_->GetPath() == RenderTargetCache::Path::kPixelShaderInterlock;
-  u32 draw_resolution_scale_x = texture_cache_->GetDrawResolutionScaleX();
-  u32 draw_resolution_scale_y = texture_cache_->GetDrawResolutionScaleY();
-
-  // Fully overlapping render targets are not excluded, dynamic control flow may pick one of them.
-  xenos::reg::RB_COLOR_INFO color_infos[4];
-  f32 rt_clamp[4][4];
-  // Both UINT32_MAX when no component present in the render target is written.
-  u32 rt_keep_masks[4][2];
-  for (u32 i = 0; i < 4; ++i) {
-    auto color_info =
-        regs.Get<xenos::reg::RB_COLOR_INFO>(xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[i]);
-    color_infos[i] = color_info;
-    if (edram_rov_used) {
-      RenderTargetCache::GetPSIColorClampsAndKeepMasks(
-          color_info.color_format, (normalized_color_mask >> (i * 4)) & 0b1111, rt_clamp[i][0],
-          rt_clamp[i][1], rt_clamp[i][2], rt_clamp[i][3], rt_keep_masks[i][0], rt_keep_masks[i][1]);
-    }
-  }
-
-  // Depth and stencil are disabled if they alias a color render target.
-  bool depth_stencil_enabled =
-      normalized_depth_control.stencil_enable || normalized_depth_control.z_enable;
-  if (edram_rov_used && depth_stencil_enabled) {
-    for (u32 i = 0; i < 4; ++i) {
-      if (rb_depth_info.depth_base == color_infos[i].color_base &&
-          (rt_keep_masks[i][0] != UINT32_MAX || rt_keep_masks[i][1] != UINT32_MAX)) {
-        depth_stencil_enabled = false;
-        break;
-      }
-    }
-  }
-
-  bool dirty = false;
-
-  u32 flags = 0;
+  const draw_state::SystemConstantResult result = draw_state::UpdateSystemConstants(
+      regs,
+      draw_state::SystemConstantInputs{
+          .viewport = viewport_info,
+          .normalized_depth_control = normalized_depth_control,
+          .normalized_color_mask = normalized_color_mask,
+          .used_texture_mask = used_texture_mask,
+          .stacked_fetch_texture_mask = stacked_fetch_texture_mask,
+          .line_loop_closing_index = line_loop_closing_index,
+          .primitive_polygonal = primitive_polygonal,
+          .pixel_shader_interlock = edram_rov_used,
+          .gamma_render_target_as_unorm16 = render_target_cache_->IsGammaRenderTargetAsUnorm16(),
+          .fixed_rg16_truncated = render_target_cache_->IsFixed16TruncatedToMinus1To1(),
+          .fixed_rgba16_truncated = render_target_cache_->IsFixed16TruncatedToMinus1To1(),
+          .swizzle_layer_borders_to_host = false,
+          .layer_borders_uploaded = system_constants_layer_borders_uploaded_},
+      *texture_cache_, system_constants_);
+  system_constants_layer_borders_used_ = result.layer_borders_used;
+  bool dirty = result.dirty;
+  u32 flags = result.flags;
   // A resource cannot be in UAV and read only states at once, so memexport requires a UAV.
   if (shared_memory_is_uav) {
     flags |= DXBCShaderTranslator::kSysFlagSharedMemoryIsUAV;
   }
-  // VTX_XY_FMT and VTX_Z_FMT mean pre divided by W0, VTX_W0_FMT means W0 is not 1/W0.
-  if (pa_cl_vte_cntl.vtx_xy_fmt) {
-    flags |= DXBCShaderTranslator::kSysFlagXYDividedByW;
-  }
-  if (pa_cl_vte_cntl.vtx_z_fmt) {
-    flags |= DXBCShaderTranslator::kSysFlagZDividedByW;
-  }
-  if (pa_cl_vte_cntl.vtx_w0_fmt) {
-    flags |= DXBCShaderTranslator::kSysFlagWNotReciprocal;
-  }
-  if (primitive_polygonal) {
-    flags |= DXBCShaderTranslator::kSysFlagPrimitivePolygonal;
-  }
-  if (draw_state::IsPrimitiveLine(regs)) {
-    flags |= DXBCShaderTranslator::kSysFlagPrimitiveLine;
-  }
-  if (rb_depth_info.depth_format == xenos::DepthRenderTargetFormat::kD24FS8) {
-    flags |= DXBCShaderTranslator::kSysFlagDepthFloat24;
-  }
-  xenos::CompareFunction alpha_test_function = rb_colorcontrol.alpha_test_enable
-                                                   ? rb_colorcontrol.alpha_func
-                                                   : xenos::CompareFunction::kAlways;
-  flags |= static_cast<u32>(alpha_test_function)
-           << DXBCShaderTranslator::kSysFlagAlphaPassIfLessShift;
-  if (!render_target_cache_->IsGammaRenderTargetAsUnorm16()) {
-    for (u32 i = 0; i < 4; ++i) {
-      if (color_infos[i].color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) {
-        flags |= DXBCShaderTranslator::kSysFlagConvertColor0ToGamma << i;
-      }
-    }
-  }
-  if (edram_rov_used && depth_stencil_enabled) {
+  const xenos::CompareFunction alpha_test_function = rb_colorcontrol.alpha_test_enable
+                                                         ? rb_colorcontrol.alpha_func
+                                                         : xenos::CompareFunction::kAlways;
+  if (edram_rov_used && result.depth_stencil_enabled) {
     flags |= DXBCShaderTranslator::kSysFlagROVDepthStencil;
     if (normalized_depth_control.z_enable) {
       flags |= static_cast<u32>(normalized_depth_control.zfunc)
@@ -3619,112 +3327,11 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
   dirty |= system_constants_.flags != flags;
   system_constants_.flags = flags;
 
-  // The tessellation factor range is offset by 1.0.
-  draw_state::HostTessellationFactorRange tessellation_factor_range =
-      draw_state::GetHostTessellationFactorRange(regs);
-  dirty |= system_constants_.tessellation_factor_range_min != tessellation_factor_range.min;
-  system_constants_.tessellation_factor_range_min = tessellation_factor_range.min;
-  dirty |= system_constants_.tessellation_factor_range_max != tessellation_factor_range.max;
-  system_constants_.tessellation_factor_range_max = tessellation_factor_range.max;
-
-  // The line loop closing index is 0 when drawing other primitives or using an index buffer.
-  dirty |= system_constants_.line_loop_closing_index != line_loop_closing_index;
-  system_constants_.line_loop_closing_index = line_loop_closing_index;
-
   dirty |= system_constants_.vertex_index_endian != index_endian;
   system_constants_.vertex_index_endian = index_endian;
 
   dirty |= system_constants_.vertex_index_offset != vgt_indx_offset;
   system_constants_.vertex_index_offset = vgt_indx_offset;
-
-  dirty |= system_constants_.vertex_index_min != vgt_min_vtx_indx;
-  dirty |= system_constants_.vertex_index_max != vgt_max_vtx_indx;
-  system_constants_.vertex_index_min = vgt_min_vtx_indx;
-  system_constants_.vertex_index_max = vgt_max_vtx_indx;
-
-  // The used user clip planes are tightly packed, the shader knows only the total count.
-  if (!pa_cl_clip_cntl.clip_disable) {
-    f32* user_clip_plane_write_ptr = system_constants_.user_clip_planes[0];
-    u32 user_clip_planes_remaining = pa_cl_clip_cntl.ucp_ena;
-    u32 user_clip_plane_index;
-    while (rex::bit_scan_forward(user_clip_planes_remaining, &user_clip_plane_index)) {
-      user_clip_planes_remaining &= ~(UINT32_C(1) << user_clip_plane_index);
-      const u32 user_clip_plane_reg =
-          std::to_underlying(xenos::Register::PA_CL_UCP_0_X) + user_clip_plane_index * 4;
-      const f32 user_clip_plane_regs[4] = {
-          regs.Get<f32>(user_clip_plane_reg),
-          regs.Get<f32>(user_clip_plane_reg + 1),
-          regs.Get<f32>(user_clip_plane_reg + 2),
-          regs.Get<f32>(user_clip_plane_reg + 3),
-      };
-      if (!AreBitsEqual(std::span<const f32>(user_clip_plane_write_ptr, 4), user_clip_plane_regs)) {
-        dirty = true;
-        std::ranges::copy(user_clip_plane_regs, user_clip_plane_write_ptr);
-      }
-      user_clip_plane_write_ptr += 4;
-    }
-  }
-
-  for (u32 i = 0; i < 3; ++i) {
-    dirty |= system_constants_.ndc_scale[i] != viewport_info.ndc_scale[i];
-    dirty |= system_constants_.ndc_offset[i] != viewport_info.ndc_offset[i];
-    system_constants_.ndc_scale[i] = viewport_info.ndc_scale[i];
-    system_constants_.ndc_offset[i] = viewport_info.ndc_offset[i];
-  }
-
-  if (vgt_draw_initiator.prim_type == xenos::PrimitiveType::kPointList) {
-    auto pa_su_point_minmax = regs.Get<xenos::reg::PA_SU_POINT_MINMAX>();
-    auto pa_su_point_size = regs.Get<xenos::reg::PA_SU_POINT_SIZE>();
-    f32 point_vertex_diameter_min = static_cast<f32>(pa_su_point_minmax.min_size) * (2.0f / 16.0f);
-    f32 point_vertex_diameter_max = static_cast<f32>(pa_su_point_minmax.max_size) * (2.0f / 16.0f);
-    f32 point_constant_diameter_x = static_cast<f32>(pa_su_point_size.width) * (2.0f / 16.0f);
-    f32 point_constant_diameter_y = static_cast<f32>(pa_su_point_size.height) * (2.0f / 16.0f);
-    dirty |= system_constants_.point_vertex_diameter_min != point_vertex_diameter_min;
-    dirty |= system_constants_.point_vertex_diameter_max != point_vertex_diameter_max;
-    dirty |= system_constants_.point_constant_diameter[0] != point_constant_diameter_x;
-    dirty |= system_constants_.point_constant_diameter[1] != point_constant_diameter_y;
-    system_constants_.point_vertex_diameter_min = point_vertex_diameter_min;
-    system_constants_.point_vertex_diameter_max = point_vertex_diameter_max;
-    system_constants_.point_constant_diameter[0] = point_constant_diameter_x;
-    system_constants_.point_constant_diameter[1] = point_constant_diameter_y;
-    // 2 because 1 in NDC is half the viewport axis, 0.5 for the diameter to radius conversion.
-    f32 point_screen_diameter_to_ndc_radius_x =
-        (static_cast<f32>(draw_resolution_scale_x)) /
-        static_cast<f32>(std::max(viewport_info.xy_extent[0], u32{1}));
-    f32 point_screen_diameter_to_ndc_radius_y =
-        (static_cast<f32>(draw_resolution_scale_y)) /
-        static_cast<f32>(std::max(viewport_info.xy_extent[1], u32{1}));
-    dirty |= system_constants_.point_screen_diameter_to_ndc_radius[0] !=
-             point_screen_diameter_to_ndc_radius_x;
-    dirty |= system_constants_.point_screen_diameter_to_ndc_radius[1] !=
-             point_screen_diameter_to_ndc_radius_y;
-    system_constants_.point_screen_diameter_to_ndc_radius[0] =
-        point_screen_diameter_to_ndc_radius_x;
-    system_constants_.point_screen_diameter_to_ndc_radius[1] =
-        point_screen_diameter_to_ndc_radius_y;
-  }
-
-  u32 textures_resolution_scaled = 0;
-  u32 textures_remaining = used_texture_mask;
-  u32 texture_index;
-  while (rex::bit_scan_forward(textures_remaining, &texture_index)) {
-    textures_remaining &= ~(static_cast<u32>(1) << texture_index);
-    u32& texture_signs_uint = system_constants_.texture_swizzled_signs[texture_index >> 2];
-    u32 texture_signs_shift = (texture_index & 3) * 8;
-    u8 texture_signs = texture_cache_->GetActiveTextureSwizzledSigns(texture_index);
-    u32 texture_signs_shifted = static_cast<u32>(texture_signs) << texture_signs_shift;
-    u32 texture_signs_mask = static_cast<u32>(0b11111111) << texture_signs_shift;
-    dirty |= (texture_signs_uint & texture_signs_mask) != texture_signs_shifted;
-    texture_signs_uint = (texture_signs_uint & ~texture_signs_mask) | texture_signs_shifted;
-    u32 texture_conversion_bits = texture_cache_->GetActiveTextureConversionBits(texture_index);
-    dirty |= system_constants_.texture_conversion_bits[texture_index] != texture_conversion_bits;
-    system_constants_.texture_conversion_bits[texture_index] = texture_conversion_bits;
-    textures_resolution_scaled |=
-        static_cast<u32>(texture_cache_->IsActiveTextureResolutionScaled(texture_index))
-        << texture_index;
-  }
-  dirty |= system_constants_.textures_resolution_scaled != textures_resolution_scaled;
-  system_constants_.textures_resolution_scaled = textures_resolution_scaled;
 
   // Log2 of sample count, for alpha to mask and for ROV EDRAM addressing with MSAA.
   u32 sample_count_log2_x = rb_surface_info.msaa_samples >= xenos::MSAASamples::k4X ? 1 : 0;
@@ -3734,107 +3341,8 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
   system_constants_.sample_count_log2[0] = sample_count_log2_x;
   system_constants_.sample_count_log2[1] = sample_count_log2_y;
 
-  dirty |= system_constants_.alpha_test_reference != rb_alpha_ref;
-  system_constants_.alpha_test_reference = rb_alpha_ref;
-  u32 alpha_to_mask =
-      rb_colorcontrol.alpha_to_mask_enable ? (rb_colorcontrol.value >> 24) | (1 << 8) : 0;
-  dirty |= system_constants_.alpha_to_mask != alpha_to_mask;
-  system_constants_.alpha_to_mask = alpha_to_mask;
-
-  u32 edram_tile_dwords_scaled = xenos::kEDRAMTileWidthSamples * xenos::kEDRAMTileHeightSamples *
-                                 (draw_resolution_scale_x * draw_resolution_scale_y);
-
   if (edram_rov_used) {
-    u32 edram_32bpp_tile_pitch_dwords_scaled =
-        ((rb_surface_info.surface_pitch *
-          (rb_surface_info.msaa_samples >= xenos::MSAASamples::k4X ? 2 : 1)) +
-         (xenos::kEDRAMTileWidthSamples - 1)) /
-        xenos::kEDRAMTileWidthSamples * edram_tile_dwords_scaled;
-    dirty |= system_constants_.edram_32bpp_tile_pitch_dwords_scaled !=
-             edram_32bpp_tile_pitch_dwords_scaled;
-    system_constants_.edram_32bpp_tile_pitch_dwords_scaled = edram_32bpp_tile_pitch_dwords_scaled;
-  }
-
-  for (u32 i = 0; i < 4; ++i) {
-    xenos::reg::RB_COLOR_INFO color_info = color_infos[i];
-    // Exponent bias is in bits 20:25 of RB_COLOR_INFO.
-    i32 color_exp_bias = color_info.color_exp_bias;
-    if (color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16 ||
-        color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16) {
-      if (render_target_cache_->GetPath() == RenderTargetCache::Path::kHostRenderTargets &&
-          !render_target_cache_->IsFixed16TruncatedToMinus1To1()) {
-        // Remap from -32...32 to -1...1, losing blending correctness but keeping the range.
-        color_exp_bias -= 5;
-      }
-    }
-    auto color_exp_bias_scale =
-        std::bit_cast<f32>(static_cast<i32>(0x3F800000 + (color_exp_bias << 23)));
-    dirty |= system_constants_.color_exp_bias[i] != color_exp_bias_scale;
-    system_constants_.color_exp_bias[i] = color_exp_bias_scale;
-    if (edram_rov_used) {
-      dirty |= system_constants_.edram_rt_keep_mask[i][0] != rt_keep_masks[i][0];
-      system_constants_.edram_rt_keep_mask[i][0] = rt_keep_masks[i][0];
-      dirty |= system_constants_.edram_rt_keep_mask[i][1] != rt_keep_masks[i][1];
-      system_constants_.edram_rt_keep_mask[i][1] = rt_keep_masks[i][1];
-      if (rt_keep_masks[i][0] != UINT32_MAX || rt_keep_masks[i][1] != UINT32_MAX) {
-        u32 rt_base_dwords_scaled = color_info.color_base * edram_tile_dwords_scaled;
-        dirty |= system_constants_.edram_rt_base_dwords_scaled[i] != rt_base_dwords_scaled;
-        system_constants_.edram_rt_base_dwords_scaled[i] = rt_base_dwords_scaled;
-        u32 format_flags = RenderTargetCache::AddPSIColorFormatFlags(color_info.color_format);
-        dirty |= system_constants_.edram_rt_format_flags[i] != format_flags;
-        system_constants_.edram_rt_format_flags[i] = format_flags;
-        // Float comparisons would make NaNs always set the dirty flag.
-        dirty |= !AreBitsEqual(system_constants_.edram_rt_clamp[i], rt_clamp[i]);
-        std::memcpy(system_constants_.edram_rt_clamp[i], rt_clamp[i], 4 * sizeof(f32));
-        u32 blend_factors_ops = draw_state::GetInterlockBlendFactorsOps(
-            regs[xenos::reg::RB_BLENDCONTROL::kRTRegisterIndices[i]]);
-        dirty |= system_constants_.edram_rt_blend_factors_ops[i] != blend_factors_ops;
-        system_constants_.edram_rt_blend_factors_ops[i] = blend_factors_ops;
-      }
-    }
-  }
-
-  if (edram_rov_used) {
-    u32 depth_base_dwords_scaled = rb_depth_info.depth_base * edram_tile_dwords_scaled;
-    dirty |= system_constants_.edram_depth_base_dwords_scaled != depth_base_dwords_scaled;
-    system_constants_.edram_depth_base_dwords_scaled = depth_base_dwords_scaled;
-
-    // Non polygons use the front offset (POLY_OFFSET_PARA_ENABLED), polygons use front and back.
-    f32 poly_offset_front_scale = 0.0f, poly_offset_front_offset = 0.0f;
-    f32 poly_offset_back_scale = 0.0f, poly_offset_back_offset = 0.0f;
-    if (primitive_polygonal) {
-      if (pa_su_sc_mode_cntl.poly_offset_front_enable) {
-        poly_offset_front_scale = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_SCALE);
-        poly_offset_front_offset = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_OFFSET);
-      }
-      if (pa_su_sc_mode_cntl.poly_offset_back_enable) {
-        poly_offset_back_scale = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_BACK_SCALE);
-        poly_offset_back_offset = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_BACK_OFFSET);
-      }
-    } else {
-      if (pa_su_sc_mode_cntl.poly_offset_para_enable) {
-        poly_offset_front_scale = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_SCALE);
-        poly_offset_front_offset = regs.Get<f32>(xenos::Register::PA_SU_POLY_OFFSET_FRONT_OFFSET);
-        poly_offset_back_scale = poly_offset_front_scale;
-        poly_offset_back_offset = poly_offset_front_offset;
-      }
-    }
-    // Non square scaling takes the max to revert the worst case, as less bias means Z fighting.
-    f32 poly_offset_scale_factor =
-        xenos::kPolygonOffsetScaleSubpixelUnit *
-        static_cast<f32>(std::max(draw_resolution_scale_x, draw_resolution_scale_y));
-    poly_offset_front_scale *= poly_offset_scale_factor;
-    poly_offset_back_scale *= poly_offset_scale_factor;
-    dirty |= system_constants_.edram_poly_offset_front_scale != poly_offset_front_scale;
-    system_constants_.edram_poly_offset_front_scale = poly_offset_front_scale;
-    dirty |= system_constants_.edram_poly_offset_front_offset != poly_offset_front_offset;
-    system_constants_.edram_poly_offset_front_offset = poly_offset_front_offset;
-    dirty |= system_constants_.edram_poly_offset_back_scale != poly_offset_back_scale;
-    system_constants_.edram_poly_offset_back_scale = poly_offset_back_scale;
-    dirty |= system_constants_.edram_poly_offset_back_offset != poly_offset_back_offset;
-    system_constants_.edram_poly_offset_back_offset = poly_offset_back_offset;
-
-    if (depth_stencil_enabled && normalized_depth_control.stencil_enable) {
+    if (result.depth_stencil_enabled && normalized_depth_control.stencil_enable) {
       dirty |= system_constants_.edram_stencil_front_reference != rb_stencilrefmask.stencilref;
       system_constants_.edram_stencil_front_reference = rb_stencilrefmask.stencilref;
       dirty |= system_constants_.edram_stencil_front_read_mask != rb_stencilrefmask.stencilmask;
@@ -3864,22 +3372,11 @@ void D3D12CommandProcessor::UpdateSystemConstantValues(
                     4 * sizeof(u32));
       }
     }
-
-    dirty |=
-        system_constants_.edram_blend_constant[0] != regs.Get<f32>(xenos::Register::RB_BLEND_RED);
-    system_constants_.edram_blend_constant[0] = regs.Get<f32>(xenos::Register::RB_BLEND_RED);
-    dirty |=
-        system_constants_.edram_blend_constant[1] != regs.Get<f32>(xenos::Register::RB_BLEND_GREEN);
-    system_constants_.edram_blend_constant[1] = regs.Get<f32>(xenos::Register::RB_BLEND_GREEN);
-    dirty |=
-        system_constants_.edram_blend_constant[2] != regs.Get<f32>(xenos::Register::RB_BLEND_BLUE);
-    system_constants_.edram_blend_constant[2] = regs.Get<f32>(xenos::Register::RB_BLEND_BLUE);
-    dirty |=
-        system_constants_.edram_blend_constant[3] != regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA);
-    system_constants_.edram_blend_constant[3] = regs.Get<f32>(xenos::Register::RB_BLEND_ALPHA);
   }
 
-  cbuffer_binding_system_.up_to_date &= !dirty;
+  if (dirty) {
+    InvalidateConstantBuffer(ConstantBuffer::kSystem);
+  }
 }
 
 bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
@@ -3924,47 +3421,27 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
              regs[std::to_underlying(xenos::Register::SQ_VS_CONST)] == 0x00000000);
   REX_ASSERT(regs[std::to_underlying(xenos::Register::SQ_PS_CONST)] == 0x000FF100 ||
              regs[std::to_underlying(xenos::Register::SQ_PS_CONST)] == 0x00000000);
-  const Shader::ConstantRegisterMap& float_constant_map_vertex =
-      vertex_shader->GetConstantRegisterMap();
-  u32 float_constant_count_vertex = float_constant_map_vertex.float_count;
-  for (u32 i = 0; i < 4; ++i) {
-    if (current_float_constant_map_vertex_[i] != float_constant_map_vertex.float_bitmap[i]) {
-      current_float_constant_map_vertex_[i] = float_constant_map_vertex.float_bitmap[i];
-      // With no float constants any buffer can be reused, so do not invalidate.
-      if (float_constant_count_vertex) {
-        cbuffer_binding_float_vertex_.up_to_date = false;
-      }
-    }
-  }
-  u32 float_constant_count_pixel = 0;
-  if (pixel_shader != nullptr) {
-    const Shader::ConstantRegisterMap& float_constant_map_pixel =
-        pixel_shader->GetConstantRegisterMap();
-    float_constant_count_pixel = float_constant_map_pixel.float_count;
-    for (u32 i = 0; i < 4; ++i) {
-      if (current_float_constant_map_pixel_[i] != float_constant_map_pixel.float_bitmap[i]) {
-        current_float_constant_map_pixel_[i] = float_constant_map_pixel.float_bitmap[i];
-        if (float_constant_count_pixel) {
-          cbuffer_binding_float_pixel_.up_to_date = false;
-        }
-      }
-    }
-  } else {
-    std::memset(current_float_constant_map_pixel_, 0, sizeof(current_float_constant_map_pixel_));
-  }
+  UpdateFloatConstantMaps(*vertex_shader, pixel_shader);
+  const u32 float_constant_count_vertex = vertex_shader->GetConstantRegisterMap().float_count;
+  const u32 float_constant_count_pixel =
+      pixel_shader != nullptr ? pixel_shader->GetConstantRegisterMap().float_count : 0;
 
-  if (!cbuffer_binding_system_.up_to_date) {
+  if (!IsConstantBufferUpToDate(ConstantBuffer::kSystem)) {
     u8* system_constants = constant_buffer_pool_->Request(
         frame_current_, sizeof(system_constants_), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT,
         nullptr, nullptr, &cbuffer_binding_system_.address);
     if (system_constants == nullptr) {
       return false;
     }
-    std::memcpy(system_constants, &system_constants_, sizeof(system_constants_));
-    cbuffer_binding_system_.up_to_date = true;
+    std::memcpy(system_constants, &system_constants_,
+                system_constants_layer_borders_used_
+                    ? sizeof(system_constants_)
+                    : DXBCShaderTranslator::kSystemConstantsSizeBeforeLayerBorders);
+    system_constants_layer_borders_uploaded_ = system_constants_layer_borders_used_;
+    current_constant_buffers_up_to_date_ |= 1u << std::to_underlying(ConstantBuffer::kSystem);
     current_graphics_root_up_to_date_ &= ~(1u << root_parameter_system_constants);
   }
-  if (!cbuffer_binding_float_vertex_.up_to_date) {
+  if (!IsConstantBufferUpToDate(ConstantBuffer::kFloatVertex)) {
     // A valid binding is required even without float constants, so allocate an empty buffer.
     u8* float_constants = constant_buffer_pool_->Request(
         frame_current_,
@@ -3976,10 +3453,10 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
     }
     draw_state::CopyFloatConstants(regs, xenos::ShaderType::kVertex,
                                    current_float_constant_map_vertex_, float_constants);
-    cbuffer_binding_float_vertex_.up_to_date = true;
+    current_constant_buffers_up_to_date_ |= 1u << std::to_underlying(ConstantBuffer::kFloatVertex);
     current_graphics_root_up_to_date_ &= ~(1u << root_parameter_float_constants_vertex);
   }
-  if (!cbuffer_binding_float_pixel_.up_to_date) {
+  if (!IsConstantBufferUpToDate(ConstantBuffer::kFloatPixel)) {
     u8* float_constants = constant_buffer_pool_->Request(
         frame_current_, sizeof(f32) * 4 * std::max(float_constant_count_pixel, static_cast<u32>(1)),
         D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT, nullptr, nullptr,
@@ -3989,10 +3466,10 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
     }
     draw_state::CopyFloatConstants(regs, xenos::ShaderType::kPixel,
                                    current_float_constant_map_pixel_, float_constants);
-    cbuffer_binding_float_pixel_.up_to_date = true;
+    current_constant_buffers_up_to_date_ |= 1u << std::to_underlying(ConstantBuffer::kFloatPixel);
     current_graphics_root_up_to_date_ &= ~(1u << root_parameter_float_constants_pixel);
   }
-  if (!cbuffer_binding_bool_loop_.up_to_date) {
+  if (!IsConstantBufferUpToDate(ConstantBuffer::kBoolLoop)) {
     constexpr u32 kBoolLoopConstantsSize = (8 + 32) * sizeof(u32);
     u8* bool_loop_constants = constant_buffer_pool_->Request(
         frame_current_, kBoolLoopConstantsSize, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT,
@@ -4003,10 +3480,10 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
     std::memcpy(bool_loop_constants,
                 &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_BOOL_000_031)],
                 kBoolLoopConstantsSize);
-    cbuffer_binding_bool_loop_.up_to_date = true;
+    current_constant_buffers_up_to_date_ |= 1u << std::to_underlying(ConstantBuffer::kBoolLoop);
     current_graphics_root_up_to_date_ &= ~(1u << root_parameter_bool_loop_constants);
   }
-  if (!cbuffer_binding_fetch_.up_to_date) {
+  if (!IsConstantBufferUpToDate(ConstantBuffer::kFetch)) {
     constexpr u32 kFetchConstantsSize = 32 * 6 * u32{sizeof(u32)};
     u8* fetch_constants = constant_buffer_pool_->Request(
         frame_current_, kFetchConstantsSize, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT,
@@ -4017,7 +3494,7 @@ bool D3D12CommandProcessor::UpdateBindings(const D3D12Shader* vertex_shader,
     std::memcpy(fetch_constants,
                 &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_FETCH_00_0)],
                 kFetchConstantsSize);
-    cbuffer_binding_fetch_.up_to_date = true;
+    current_constant_buffers_up_to_date_ |= 1u << std::to_underlying(ConstantBuffer::kFetch);
     current_graphics_root_up_to_date_ &= ~(1u << root_parameter_fetch_constants);
   }
 
@@ -4582,7 +4059,7 @@ ID3D12Resource* D3D12CommandProcessor::RequestReadbackBuffer(u32 size) {
   if (size == 0) {
     return nullptr;
   }
-  size = rex::RoundUpPow2(size, kReadbackBufferSizeIncrement);
+  size = rex::AlignUp(size, kReadbackBufferSizeIncrement);
   if (size > readback_buffer_size_) {
     const gpu::d3d12::D3D12Provider& provider = GetD3D12Provider();
     ID3D12Device* device = provider.GetDevice();

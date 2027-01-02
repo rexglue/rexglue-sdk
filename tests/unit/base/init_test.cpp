@@ -18,6 +18,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <rex/gpu/graphics_system.h>
@@ -27,9 +28,9 @@
 #include <rex/platform/perf.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
+#include <rex/ui_thread.h>
 
 #include "base/logger_control.h"
-#include "base/module_loader.h"
 #include "base/settings/settings_control.h"
 #include "benchmark_pool.h"
 #include "file_text.h"
@@ -52,13 +53,30 @@ using rex::test::init_test::IInitExample;
 
 using Events = std::vector<std::string>;
 
+class PreInitCounter final : public rex::Module {
+ public:
+  REX_MODULE_NAME(rex::ModuleName("pre_init_counter"))
+
+  [[nodiscard]] rex::Result<void> PreInit(rex::IModuleManager&) override {
+    ++pre_inits;
+    return rex::Ok();
+  }
+  [[nodiscard]] rex::Result<void> Init() override {
+    ++inits;
+    return rex::Ok();
+  }
+
+  int pre_inits = 0;
+  int inits = 0;
+};
+
 class InitModule final : public rex::Module, public IInitExample {
  public:
   InitModule(std::string name, Events& events, bool serves)
       : name_(std::move(name)), events_(events), serves_(serves) {}
 
-  std::string_view GetName() const override { return name_; }
-  rex::ModuleNeeds GetNeeds() const override { return {required, init_after, {}}; }
+  const rex::ModuleName& GetName() const override { return module_name_; }
+  rex::ModuleRequirements GetRequirements() const override { return {required, init_after, {}}; }
   std::span<const rex::InterfaceType> GetServedInterfaces() const override {
     static constexpr rex::InterfaceType kServed[] = {IInitExample::kInterface};
     return serves_ ? std::span<const rex::InterfaceType>(kServed)
@@ -105,6 +123,7 @@ class InitModule final : public rex::Module, public IInitExample {
 
  private:
   std::string name_;
+  rex::ModuleName module_name_{name_};
   Events& events_;
   bool serves_;
 };
@@ -119,7 +138,7 @@ class CoreSettings final : public rex::SettingOwner {
 
 class CoreModule final : public rex::Module {
  public:
-  REX_MODULE_NAME("reload_core")
+  REX_MODULE_NAME(rex::ModuleName("reload_core"))
 
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     ++connects;
@@ -147,20 +166,41 @@ class CoreModule final : public rex::Module {
   bool connected = false;
 };
 
-/** The private control interfaces, taken at plugin selection. */
+/** A module compiled into the program that starts with it. */
+rex::DeclaredModule Required(rex::IModule& module) {
+  return {.name = module.GetName(), .is_required = true, .compiled_in = &module};
+}
+
+/** A required module compiled into the program that stays across a reload. */
+rex::DeclaredModule Kept(rex::IModule& module) {
+  return {.name = module.GetName(),
+          .is_required = true,
+          .keep_on_reload = true,
+          .compiled_in = &module};
+}
+
+/** A required module library. */
+rex::DeclaredModule Library(const char* name) {
+  return {.name = rex::ModuleName(name), .is_required = true};
+}
+
+/** A required module library that stays across a reload. */
+rex::DeclaredModule KeptLibrary(const char* name) {
+  return {.name = rex::ModuleName(name), .is_required = true, .keep_on_reload = true};
+}
+
+/** The private interfaces of the systems, taken at plugin selection. */
 struct Controls {
   rex::ISettingsRegistryControl* settings = nullptr;
   rex::ILoggerControl* logger = nullptr;
 };
 
 void CaptureControls(rex::Config& config, Controls& controls) {
-  config.select_plugins =
-      [&controls](
-          rex::IInterfaceFactory&,
-          rex::IInterfaceFactory& private_factory) -> rex::Result<std::vector<std::string>> {
+  config.on_connected = [&controls](rex::IInterfaceFactory&,
+                                    rex::IInterfaceFactory& private_factory) -> rex::Result<void> {
     controls.settings = private_factory.Get<rex::ISettingsRegistryControl>();
     controls.logger = private_factory.Get<rex::ILoggerControl>();
-    return std::vector<std::string>{};
+    return rex::Ok();
   };
 }
 
@@ -176,16 +216,15 @@ std::vector<std::filesystem::path> FilesUnder(const std::filesystem::path& folde
 
 }  // namespace
 
-REX_TEST_CASE("UnloadToCore keeps the core modules connected and inited", "[base][init]") {
+REX_TEST_CASE("UnloadNonCoreModules keeps the core modules connected and inited", "[base][init]") {
   Events events;
   CoreModule core;
   InitModule a("a", events, true);
   rex::Config config;
-  config.core_code_modules = {&core};
-  config.code_modules = {&a};
+  config.modules = {Kept(core), Required(a)};
   REQUIRE(rex::Init(config));
   REQUIRE(REX_INTERFACE(IInitExample) != nullptr);
-  rex::UnloadToCore();
+  rex::UnloadNonCoreModules();
   CHECK(core.connects == 1);
   CHECK(core.inits == 1);
   CHECK(core.disconnects == 0);
@@ -197,18 +236,18 @@ REX_TEST_CASE("UnloadToCore keeps the core modules connected and inited", "[base
   CHECK_FALSE(core.connected);
 }
 
-REX_TEST_CASE("Init after UnloadToCore starts the modules above core again", "[base][init]") {
+REX_TEST_CASE("Init after UnloadNonCoreModules starts the modules above core again",
+              "[base][init]") {
   Events events;
   CoreModule core;
   InitModule a("a", events, true);
   InitModule b("b", events, true);
   rex::Config config;
-  config.core_code_modules = {&core};
-  config.code_modules = {&a};
+  config.modules = {Kept(core), Required(a)};
   REQUIRE(rex::Init(config));
-  rex::UnloadToCore();
+  rex::UnloadNonCoreModules();
   events.clear();
-  config.code_modules = {&b};
+  config.modules = {Kept(core), Required(b)};
   REQUIRE(rex::Init(config));
   const Events expected = {"connect b", "init b"};
   CHECK(events == expected);
@@ -218,19 +257,19 @@ REX_TEST_CASE("Init after UnloadToCore starts the modules above core again", "[b
   rex::Shutdown();
 }
 
-REX_TEST_CASE("a setting value and the log file survive UnloadToCore", "[base][init]") {
+REX_TEST_CASE("a setting value and the log file survive UnloadNonCoreModules", "[base][init]") {
   const rex::test::TempFolder folder;
   CoreModule core;
   Controls controls;
   rex::Config config;
-  config.core_code_modules = {&core};
+  config.modules = {Kept(core)};
   CaptureControls(config, controls);
   REQUIRE(rex::Init(config));
   REQUIRE(controls.logger->OpenFile(folder.path, "reload"));
   REQUIRE(core.settings.level.Set(rex::SettingLayer::kRuntime, 9));
   const std::vector<std::filesystem::path> before = FilesUnder(folder.path);
   REQUIRE(before.size() == 1);
-  rex::UnloadToCore();
+  rex::UnloadNonCoreModules();
   REQUIRE(rex::Init(config));
   CHECK(core.settings.level.Get() == 9);
   const std::string marker = "reload marker after the second Init";
@@ -250,21 +289,21 @@ REX_TEST_CASE("a reload keeps the counters CSV open and its run info", "[base]")
   const std::filesystem::path csv = folder.path / "counters.csv";
   CoreModule core;
   rex::Config config;
-  config.core_code_modules = {&core};
+  config.modules = {Kept(core)};
   REQUIRE(rex::Init(config));
-  rex::UnloadToCore();
+  rex::UnloadNonCoreModules();
   REQUIRE(REX_SETTINGS().SetText("perf.counters_csv", csv.string()));
   REQUIRE(rex::Init(config));
   rex::platform::SetRunInfo("kept_key", "1");
   for (int i = 0; i < 2; ++i) {
-    rex::platform::ResetFrameCounters();
-    rex::platform::WriteCSVFrame();
+    rex::platform::SnapshotFrameCounters();
+    rex::platform::WriteCSVLogRow();
   }
-  rex::UnloadToCore();
+  rex::UnloadNonCoreModules();
   REQUIRE(rex::Init(config));
   for (int i = 0; i < 2; ++i) {
-    rex::platform::ResetFrameCounters();
-    rex::platform::WriteCSVFrame();
+    rex::platform::SnapshotFrameCounters();
+    rex::platform::WriteCSVLogRow();
   }
   rex::platform::SetRunInfo("closed_key", "1");
   rex::Shutdown();
@@ -289,36 +328,35 @@ REX_TEST_CASE("a reload keeps the counters CSV open and its run info", "[base]")
 }
 #endif
 
-REX_TEST_CASE("UnloadToCore lifts the init-only freeze", "[base][init]") {
+REX_TEST_CASE("UnloadNonCoreModules lifts the init-only freeze", "[base][init]") {
   CoreModule core;
   Controls controls;
   rex::Config config;
-  config.core_code_modules = {&core};
+  config.modules = {Kept(core)};
   CaptureControls(config, controls);
   REQUIRE(rex::Init(config));
   controls.settings->Freeze(rex::SettingMode::kInitOnly);
   CHECK_FALSE(core.settings.startup.Set(rex::SettingLayer::kRuntime, 2));
-  rex::UnloadToCore();
+  rex::UnloadNonCoreModules();
   CHECK(core.settings.startup.Set(rex::SettingLayer::kRuntime, 3));
   CHECK(core.settings.startup.Get() == 3);
   rex::Shutdown();
 }
 
-REX_TEST_CASE("Init after UnloadToCore refuses another core list", "[base][init]") {
+REX_TEST_CASE("Init after UnloadNonCoreModules refuses another core list", "[base][init]") {
   Events events;
   CoreModule core;
   InitModule other("other_core", events, false);
   rex::Config config;
-  config.core_code_modules = {&core};
+  config.modules = {Kept(core)};
   REQUIRE(rex::Init(config));
-  rex::UnloadToCore();
-  config.core_code_modules = {&other};
+  rex::UnloadNonCoreModules();
+  config.modules = {Kept(other)};
   auto started = rex::Init(config);
   REQUIRE_FALSE(started);
   CHECK(started.error().message.find("other_core") != std::string::npos);
   CHECK(started.error().message.find("reload_core") != std::string::npos);
-  config.core_code_modules = {&core};
-  config.core_modules = {"rexmodule-test-good"};
+  config.modules = {Kept(core), KeptLibrary("rexmodule-test-good")};
   started = rex::Init(config);
   REQUIRE_FALSE(started);
   CHECK(started.error().message.find("rexmodule-test-good") != std::string::npos);
@@ -326,18 +364,17 @@ REX_TEST_CASE("Init after UnloadToCore refuses another core list", "[base][init]
   rex::Shutdown();
 }
 
-REX_TEST_CASE("a failed run start after UnloadToCore keeps core held", "[base][init]") {
+REX_TEST_CASE("a failed run start after UnloadNonCoreModules keeps core held", "[base][init]") {
   Events events;
   CoreModule core;
   InitModule a("a", events, false);
   InitModule b("b", events, true);
   rex::Config config;
-  config.core_code_modules = {&core};
-  config.code_modules = {&a};
+  config.modules = {Kept(core), Required(a)};
   REQUIRE(rex::Init(config));
-  rex::UnloadToCore();
+  rex::UnloadNonCoreModules();
   b.fail_init = true;
-  config.code_modules = {&b};
+  config.modules = {Kept(core), Required(b)};
   events.clear();
   auto started = rex::Init(config);
   REQUIRE_FALSE(started);
@@ -360,8 +397,7 @@ REX_TEST_CASE("rex::Init reports a missing library before any module connects", 
   Events events;
   InitModule a("a", events, false);
   rex::Config config;
-  config.code_modules = {&a};
-  config.modules = {"rexmod-test-nomodule-missing"};
+  config.modules = {Required(a), Library("rexmod-test-nomodule-missing")};
   auto started = rex::Init(config);
   REQUIRE_FALSE(started);
   CHECK(started.error().message.find("not found") != std::string::npos);
@@ -369,13 +405,13 @@ REX_TEST_CASE("rex::Init reports a missing library before any module connects", 
   rex::Shutdown();
 }
 
-REX_TEST_CASE("a core code module takes the position of the library it replaces", "[base][init]") {
+REX_TEST_CASE("a module compiled in starts at its place in the module list", "[base][init]") {
   Events events;
   InitModule middle("middle", events, false);
   middle.required = {ITestService::kInterface};
   rex::Config config;
-  config.core_modules = {"rexmodule-test-good", "middle", "rexmodule-test-reload"};
-  config.core_code_modules = {&middle};
+  config.modules = {KeptLibrary("rexmodule-test-good"), Kept(middle),
+                    KeptLibrary("rexmodule-test-reload")};
   REQUIRE(rex::Init(config));
   CHECK(REX_INTERFACE(ITestService) != nullptr);
   CHECK(REX_INTERFACE(rex::test::IReloadService) != nullptr);
@@ -384,14 +420,56 @@ REX_TEST_CASE("a core code module takes the position of the library it replaces"
   rex::Shutdown();
 }
 
-REX_TEST_CASE("UnloadToCore keeps the libraries above core mapped until Shutdown", "[base][init]") {
+REX_TEST_CASE("a module compiled in takes the place of the library of its name", "[base][init]") {
+  Events events;
+  InitModule replacement("rexmodule-test-reload", events, false);
   rex::Config config;
-  config.modules = {"rexmodule-test-reload"};
+  config.modules = {Required(replacement)};
+  REQUIRE(rex::Init(config));
+  CHECK(REX_INTERFACE(rex::test::IReloadService) == nullptr);
+  const Events expected = {"connect rexmodule-test-reload", "init rexmodule-test-reload"};
+  CHECK(events == expected);
+  rex::Shutdown();
+}
+
+REX_TEST_CASE("rex::Init refuses a module compiled in under another name", "[base][init]") {
+  Events events;
+  InitModule a("a", events, false);
+  rex::Config config;
+  config.modules = {{.name = rex::ModuleName("b"), .is_required = true, .compiled_in = &a}};
+  const auto started = rex::Init(config);
+  REQUIRE_FALSE(started);
+  CHECK(started.error().message ==
+        "the module list has 'b', and the module compiled in has the name 'a'");
+  CHECK(events.empty());
+  rex::Shutdown();
+}
+
+REX_TEST_CASE("a module compiled in that is not required starts only when it is loaded",
+              "[base][init]") {
+  Events events;
+  InitModule driver("driver", events, true);
+  rex::Config config;
+  config.modules = {{.name = driver.GetName(), .compiled_in = &driver}};
+  REQUIRE(rex::Init(config));
+  CHECK(events.empty());
+  rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
+  REQUIRE(modules != nullptr);
+  REQUIRE(modules->Load(driver.GetName()));
+  const Events expected = {"connect driver", "init driver"};
+  CHECK(events == expected);
+  rex::Shutdown();
+}
+
+REX_TEST_CASE("UnloadNonCoreModules keeps the libraries above core mapped until Shutdown",
+              "[base][init]") {
+  rex::Config config;
+  config.modules = {Library("rexmodule-test-reload")};
   REQUIRE(rex::Init(config));
   auto* service = REX_INTERFACE(rex::test::IReloadService);
   REQUIRE(service != nullptr);
   std::unique_ptr<rex::test::IReloadObject> held = service->MakeObject();
-  rex::UnloadToCore();
+  rex::UnloadNonCoreModules();
   CHECK(REX_INTERFACE(rex::test::IReloadService) == nullptr);
   held.reset();
   CHECK(service->GetDestroyedCount() == 1);
@@ -404,15 +482,16 @@ REX_TEST_CASE("UnloadToCore keeps the libraries above core mapped until Shutdown
   rex::Shutdown();
 }
 
-REX_TEST_CASE("Init after UnloadToCore closes the libraries above core before it loads modules",
-              "[base][init]") {
+REX_TEST_CASE(
+    "Init after UnloadNonCoreModules closes the libraries above core before it loads modules",
+    "[base][init]") {
   rex::Config config;
-  config.modules = {"rexmodule-test-reload"};
+  config.modules = {Library("rexmodule-test-reload")};
   REQUIRE(rex::Init(config));
   auto* service = REX_INTERFACE(rex::test::IReloadService);
   REQUIRE(service != nullptr);
   std::unique_ptr<rex::test::IReloadObject> held = service->MakeObject();
-  rex::UnloadToCore();
+  rex::UnloadNonCoreModules();
   held.reset();
   REQUIRE(rex::Init(config));
   service = REX_INTERFACE(rex::test::IReloadService);
@@ -422,14 +501,14 @@ REX_TEST_CASE("Init after UnloadToCore closes the libraries above core before it
   rex::Shutdown();
 }
 
-REX_TEST_CASE("a core library stays connected across UnloadToCore", "[base][init]") {
+REX_TEST_CASE("a core library stays connected across UnloadNonCoreModules", "[base][init]") {
   rex::Config config;
-  config.core_modules = {"rexmodule-test-reload"};
+  config.modules = {KeptLibrary("rexmodule-test-reload")};
   REQUIRE(rex::Init(config));
   auto* service = REX_INTERFACE(rex::test::IReloadService);
   REQUIRE(service != nullptr);
   CHECK(service->GetConnectCount() == 1);
-  rex::UnloadToCore();
+  rex::UnloadNonCoreModules();
   REQUIRE(rex::Init(config));
   service = REX_INTERFACE(rex::test::IReloadService);
   REQUIRE(service != nullptr);
@@ -437,51 +516,47 @@ REX_TEST_CASE("a core library stays connected across UnloadToCore", "[base][init
   rex::Shutdown();
 }
 
-REX_TEST_CASE("a module above core sees the API interfaces while UnloadToCore shuts it down",
-              "[base][init]") {
+REX_TEST_CASE(
+    "a module above core sees the API interfaces while UnloadNonCoreModules shuts it down",
+    "[base][init]") {
   Events events;
   InitModule a("a", events, true);
   bool seen = false;
   a.on_shutdown = [&] { seen = REX_INTERFACE(IInitExample) != nullptr; };
   rex::Config config;
-  config.code_modules = {&a};
+  config.modules = {Required(a)};
   REQUIRE(rex::Init(config));
-  rex::UnloadToCore();
+  rex::UnloadNonCoreModules();
   CHECK(seen);
   rex::Shutdown();
 }
 
-REX_TEST_CASE("a module cannot be added while the modules above core are unloaded",
+REX_TEST_CASE("a module cannot be registered while the modules above core are unloaded",
               "[base][init]") {
   Events events;
   CoreModule core;
   InitModule a("a", events, false);
-  rex::IModuleLoader* loader = nullptr;
   rex::Config config;
-  config.core_code_modules = {&core};
-  config.select_plugins =
-      [&loader](rex::IInterfaceFactory&,
-                rex::IInterfaceFactory& private_factory) -> rex::Result<std::vector<std::string>> {
-    loader = private_factory.Get<rex::IModuleLoader>();
-    return std::vector<std::string>{};
-  };
+  config.modules = {Kept(core)};
   REQUIRE(rex::Init(config));
-  REQUIRE(loader != nullptr);
-  rex::UnloadToCore();
-  CHECK_FALSE(loader->Add(a));
+  rex::IModuleManager* modules = REX_INTERFACE(rex::IModuleManager);
+  REQUIRE(modules != nullptr);
+  rex::UnloadNonCoreModules();
+  CHECK_FALSE(modules->Register(a));
   CHECK(events.empty());
   REQUIRE(rex::Init(config));
-  CHECK(loader->Add(a));
+  CHECK(modules->Register(a));
+  CHECK(modules->Load(a.GetName()));
   rex::Shutdown();
 }
 
-REX_TEST_CASE("Shutdown after UnloadToCore ends both sessions", "[base][init]") {
+REX_TEST_CASE("Shutdown after UnloadNonCoreModules ends both sessions", "[base][init]") {
   CoreModule core;
   rex::Config config;
-  config.core_code_modules = {&core};
+  config.modules = {Kept(core)};
   REQUIRE(rex::Init(config));
   REQUIRE(core.settings.level.Set(rex::SettingLayer::kRuntime, 9));
-  rex::UnloadToCore();
+  rex::UnloadNonCoreModules();
   rex::Shutdown();
   CHECK_FALSE(core.connected);
   REQUIRE(rex::Init(config));
@@ -494,7 +569,7 @@ REX_TEST_CASE("rex::Init loads exactly the listed modules in order", "[base][ini
   InitModule a("a", events, false);
   InitModule b("b", events, false);
   rex::Config config;
-  config.code_modules = {&a, &b};
+  config.modules = {Required(a), Required(b)};
   REQUIRE(rex::Init(config));
   CHECK(REX_INTERFACE(rex::gpu::IGraphicsSystem) == nullptr);
   rex::Shutdown();
@@ -510,7 +585,7 @@ REX_TEST_CASE("rex::Init starts a module listed before the module it requires af
   InitModule server("server", events, true);
   user.required = {IInitExample::kInterface};
   rex::Config config;
-  config.code_modules = {&user, &server};
+  config.modules = {Required(user), Required(server)};
   REQUIRE(rex::Init(config));
   rex::Shutdown();
   const Events expected = {"connect server",  "connect user",     "init server",
@@ -526,7 +601,7 @@ REX_TEST_CASE("rex::Init starts a module listed first after the module it inits 
   InitModule server("server", events, true);
   user.init_after = {IInitExample::kInterface};
   rex::Config config;
-  config.code_modules = {&user, &server};
+  config.modules = {Required(user), Required(server)};
   REQUIRE(rex::Init(config));
   rex::Shutdown();
   const Events expected = {"connect server",  "connect user",     "init server",
@@ -542,7 +617,7 @@ REX_TEST_CASE("rex::Init accepts the same modules listed in the order they requi
   InitModule server("server", events, true);
   user.required = {IInitExample::kInterface};
   rex::Config config;
-  config.code_modules = {&server, &user};
+  config.modules = {Required(server), Required(user)};
   REQUIRE(rex::Init(config));
   rex::Shutdown();
 }
@@ -551,7 +626,7 @@ REX_TEST_CASE("rex::Shutdown leaves no module loaded", "[base][init]") {
   Events events;
   InitModule a("a", events, true);
   rex::Config config;
-  config.code_modules = {&a};
+  config.modules = {Required(a)};
   REQUIRE(rex::Init(config));
   CHECK(REX_INTERFACE(IInitExample) != nullptr);
   rex::Shutdown();
@@ -565,10 +640,10 @@ REX_TEST_CASE("rex::Shutdown leaves no module loaded", "[base][init]") {
 REX_TEST_CASE("a program that lists no rexgpu never loads it", "[base][init]") {
   bool graphics_seen = true;
   rex::Config config;
-  config.select_plugins = [&](rex::IInterfaceFactory& factory,
-                              rex::IInterfaceFactory&) -> rex::Result<std::vector<std::string>> {
+  config.on_connected = [&](rex::IInterfaceFactory& factory,
+                            rex::IInterfaceFactory&) -> rex::Result<void> {
     graphics_seen = factory.Get<rex::gpu::IGraphicsSystem>() != nullptr;
-    return std::vector<std::string>{};
+    return rex::Ok();
   };
   REQUIRE(rex::Init(config));
   CHECK_FALSE(graphics_seen);
@@ -576,25 +651,35 @@ REX_TEST_CASE("a program that lists no rexgpu never loads it", "[base][init]") {
   rex::Shutdown();
 }
 
-REX_TEST_CASE("rex::Init loads the plugins the callback names before any module inits",
+REX_TEST_CASE("rex::Init runs on_connected after the modules connect and before they init",
               "[base][init]") {
   Events events;
   InitModule a("a", events, false);
-  ITestService* at_callback = nullptr;
   rex::Config config;
-  config.code_modules = {&a};
-  config.select_plugins = [&](rex::IInterfaceFactory& factory,
-                              rex::IInterfaceFactory&) -> rex::Result<std::vector<std::string>> {
-    at_callback = factory.Get<ITestService>();
+  config.modules = {Required(a)};
+  config.on_connected = [&](rex::IInterfaceFactory&, rex::IInterfaceFactory&) -> rex::Result<void> {
     events.push_back("callback");
-    return std::vector<std::string>{"rexmodule-test-good"};
+    return rex::Ok();
   };
   REQUIRE(rex::Init(config));
-  CHECK(at_callback == nullptr);
-  CHECK(a.service_at_init != nullptr);
-  CHECK(REX_INTERFACE(ITestService) != nullptr);
   const Events expected = {"connect a", "callback", "init a"};
   CHECK(events == expected);
+  rex::Shutdown();
+}
+
+REX_TEST_CASE("pre_init false starts the modules without their PreInit", "[base][init]") {
+  PreInitCounter module;
+  rex::Config config;
+  config.modules = {Required(module)};
+  config.pre_init = false;
+  REQUIRE(rex::Init(config));
+  CHECK(module.pre_inits == 0);
+  CHECK(module.inits == 1);
+  rex::Shutdown();
+  config.pre_init = true;
+  REQUIRE(rex::Init(config));
+  CHECK(module.pre_inits == 1);
+  CHECK(module.inits == 2);
   rex::Shutdown();
 }
 
@@ -602,10 +687,9 @@ REX_TEST_CASE("a callback error stops rex::Init before any module inits", "[base
   Events events;
   InitModule a("a", events, false);
   rex::Config config;
-  config.code_modules = {&a};
-  config.select_plugins = [](rex::IInterfaceFactory&,
-                             rex::IInterfaceFactory&) -> rex::Result<std::vector<std::string>> {
-    return rex::Err<std::vector<std::string>>(rex::ErrorCategory::kConfig, "refused");
+  config.modules = {Required(a)};
+  config.on_connected = [](rex::IInterfaceFactory&, rex::IInterfaceFactory&) -> rex::Result<void> {
+    return rex::Err(rex::ErrorCategory::kConfig, "refused");
   };
   auto started = rex::Init(config);
   REQUIRE_FALSE(started);
@@ -619,7 +703,7 @@ REX_TEST_CASE("AppInterfaces::Get never returns a private interface", "[base][in
   Events events;
   InitModule a("a", events, true);
   rex::Config config;
-  config.code_modules = {&a};
+  config.modules = {Required(a)};
   REQUIRE(rex::Init(config));
   CHECK(REX_INTERFACE(rex::ISettingsRegistryControl) == nullptr);
   CHECK(REX_INTERFACE(IInitExample) != nullptr);
@@ -631,17 +715,16 @@ REX_TEST_CASE("the private factory of Init finds the interfaces the public one h
   Events events;
   InitModule a("a", events, true);
   rex::Config config;
-  config.code_modules = {&a};
+  config.modules = {Required(a)};
   rex::ISettingsRegistryControl* public_found = nullptr;
   bool selected = false;
   rex::ISettingsRegistryControl* private_found = nullptr;
-  config.select_plugins =
-      [&](rex::IInterfaceFactory& factory,
-          rex::IInterfaceFactory& private_factory) -> rex::Result<std::vector<std::string>> {
+  config.on_connected = [&](rex::IInterfaceFactory& factory,
+                            rex::IInterfaceFactory& private_factory) -> rex::Result<void> {
     selected = true;
     public_found = factory.Get<rex::ISettingsRegistryControl>();
     private_found = private_factory.Get<rex::ISettingsRegistryControl>();
-    return std::vector<std::string>{};
+    return rex::Ok();
   };
   REQUIRE(rex::Init(config));
   CHECK(selected);
@@ -650,21 +733,21 @@ REX_TEST_CASE("the private factory of Init finds the interfaces the public one h
   rex::Shutdown();
 }
 
-REX_TEST_CASE("rex::Stop leaves AppInterfaces::Get null and the modules disconnected",
+REX_TEST_CASE("rex::ShutdownModules leaves AppInterfaces::Get null and the modules disconnected",
               "[base][init]") {
   Events events;
   InitModule a("a", events, true);
   rex::Config config;
-  config.code_modules = {&a};
-  rex::Stop();
+  config.modules = {Required(a)};
+  rex::ShutdownModules();
   CHECK(events.empty());
   REQUIRE(rex::Init(config));
   CHECK(REX_INTERFACE(IInitExample) != nullptr);
-  rex::Stop();
+  rex::ShutdownModules();
   CHECK(REX_INTERFACE(IInitExample) == nullptr);
   const Events stopped = {"connect a", "init a", "shutdown a", "disconnect a"};
   CHECK(events == stopped);
-  rex::Stop();
+  rex::ShutdownModules();
   rex::Shutdown();
   CHECK(events == stopped);
 }
@@ -673,7 +756,7 @@ REX_TEST_CASE("REX_INTERFACE keeps a found interface until the app changes", "[b
   Events events;
   InitModule a("a", events, true);
   rex::Config config;
-  config.code_modules = {&a};
+  config.modules = {Required(a)};
   REQUIRE(rex::Init(config));
   IInitExample* first = REX_INTERFACE(IInitExample);
   const int asked = a.asked;
@@ -681,14 +764,14 @@ REX_TEST_CASE("REX_INTERFACE keeps a found interface until the app changes", "[b
   CHECK(REX_INTERFACE(IInitExample) == first);
   CHECK(a.asked == asked);
 
-  rex::detail::ForgetAppInterfaces();
+  rex::detail::ResetAppInterfaces();
   CHECK(REX_INTERFACE(IInitExample) == first);
   CHECK(a.asked == asked + 1);
   rex::Shutdown();
   CHECK(REX_INTERFACE(IInitExample) == nullptr);
 
   InitModule b("b", events, true);
-  config.code_modules = {&b};
+  config.modules = {Required(b)};
   REQUIRE(rex::Init(config));
   CHECK(REX_INTERFACE(IInitExample) == static_cast<IInitExample*>(&b));
   CHECK(b.asked == 1);
@@ -700,7 +783,7 @@ REX_TEST_CASE("REX_INTERFACE does not keep a missing interface", "[base][init]")
   InitModule a("a", events, true);
   a.answers = false;
   rex::Config config;
-  config.code_modules = {&a};
+  config.modules = {Required(a)};
   REQUIRE(rex::Init(config));
   CHECK(REX_INTERFACE(IInitExample) == nullptr);
   a.answers = true;
@@ -715,7 +798,7 @@ REX_TEST_CASE("REX_INTERFACE lookup cost", "[base][init][benchmark]") {
   Events events;
   InitModule a("a", events, true);
   rex::Config config;
-  config.code_modules = {&a};
+  config.modules = {Required(a)};
   REQUIRE(rex::Init(config));
   REQUIRE(REX_INTERFACE(IInitExample) == static_cast<IInitExample*>(&a));
 
@@ -744,5 +827,76 @@ REX_TEST_CASE("REX_INTERFACE lookup cost", "[base][init][benchmark]") {
   BENCHMARK("REX_INTERFACE, 4 threads, 20000 calls each") {
     lookup_four->Run();
   };
+  rex::Shutdown();
+}
+
+namespace {
+
+/** A UI system that counts the calls it takes. */
+class CountingUIModule final : public rex::Module, public rex::IUIThread {
+ public:
+  REX_MODULE_NAME(rex::ModuleName("counting_ui"))
+  REX_SERVES(rex::IUIThread)
+
+  bool IsUIThread() const override { return false; }
+  void PostTask(rex::MoveOnlyFunction<void()>) override { ++posts; }
+  bool RunSynchronous(rex::MoveOnlyFunction<void()>) override {
+    ++waits;
+    return true;
+  }
+
+  int posts = 0;
+  int waits = 0;
+};
+
+}  // namespace
+
+REX_TEST_CASE("IUIThread runs on the thread of rex::Init while no UI system runs", "[base][init]") {
+  CoreModule core;
+  rex::Config config;
+  config.modules = {Kept(core)};
+  REQUIRE(rex::Init(config));
+  rex::IUIThread* ui = REX_INTERFACE(rex::IUIThread);
+  REQUIRE(ui != nullptr);
+  int ran = 0;
+  CHECK(ui->IsUIThread());
+  ui->PostTask([&ran] { ++ran; });
+  const bool waited = ui->RunSynchronous([&ran] { ++ran; });
+  CHECK(waited);
+  CHECK(ran == 2);
+  bool other_is_ui = true;
+  bool other_waited = true;
+  std::jthread([&] {
+    other_is_ui = ui->IsUIThread();
+    ui->PostTask([&ran] { ++ran; });
+    other_waited = ui->RunSynchronous([&ran] { ++ran; });
+  }).join();
+  CHECK_FALSE(other_is_ui);
+  CHECK_FALSE(other_waited);
+  CHECK(ran == 2);
+  rex::Shutdown();
+}
+
+REX_TEST_CASE("IUIThread goes to the UI system while it runs", "[base][init]") {
+  CoreModule core;
+  CountingUIModule module;
+  rex::Config config;
+  config.modules = {Kept(core), Required(module)};
+  REQUIRE(rex::Init(config));
+  rex::IUIThread* ui = REX_INTERFACE(rex::IUIThread);
+  REQUIRE(ui != nullptr);
+  CHECK(ui != static_cast<rex::IUIThread*>(&module));
+  int ran = 0;
+  ui->PostTask([&ran] { ++ran; });
+  const bool waited = ui->RunSynchronous([&ran] { ++ran; });
+  CHECK(waited);
+  CHECK_FALSE(ui->IsUIThread());
+  CHECK(module.posts == 1);
+  CHECK(module.waits == 1);
+  CHECK(ran == 0);
+  rex::UnloadNonCoreModules();
+  ui->PostTask([&ran] { ++ran; });
+  CHECK(module.posts == 1);
+  CHECK(ran == 1);
   rex::Shutdown();
 }

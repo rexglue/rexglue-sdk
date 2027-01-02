@@ -20,6 +20,7 @@ set(SHADERGEN_SOURCES
     shadergen_run.cpp
     manifest_shaders.cpp
     dxc_tool.cpp
+    metal_tool.cpp
     run_process.cpp
 )
 
@@ -27,7 +28,7 @@ set(SHADERGEN_SOURCES
 # rexglue_shader_arithmetic.hlsli, rexglue_shader_texture.hlsli and
 # rexglue_shader_exact_texture.hlsli and written into raw string literals that
 # shader_binding_layout.cpp includes.
-foreach (reference_part arithmetic texture exact_texture)
+foreach (reference_part arithmetic texture exact_texture xd3d)
   set(REFERENCE_PART_FILE "${CMAKE_CURRENT_SOURCE_DIR}/rexglue_shader_${reference_part}.hlsli")
   set_property(
     DIRECTORY

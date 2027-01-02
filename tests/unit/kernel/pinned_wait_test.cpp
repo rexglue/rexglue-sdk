@@ -56,7 +56,7 @@ REX_TEST_CASE("Wait on a type without a wait handle succeeds at once", "[kernel]
     }
     const rex::kernel::ObjectPin object = table.Get(*added);
     REQUIRE(object);
-    CHECK(rex::kernel::Wait(c.GetRuntime(), object, 3, 1, 0, nullptr) ==
+    CHECK(rex::kernel::WaitPinnedObject(c.GetRuntime(), object, 3, 1, 0, nullptr) ==
           rex::kernel::X_STATUS_SUCCESS);
     CHECK(table.Close(*added));
   });
@@ -82,7 +82,7 @@ REX_TEST_CASE("Wait keeps the object alive when its handle closes mid wait",
       started->set_value();
       // 2 s relative, well past the close 100 ms in.
       u64 timeout = static_cast<u64>(-20000000);
-      result->set_value(rex::kernel::Wait(w.GetRuntime(), object, 3, 1, 0, &timeout));
+      result->set_value(rex::kernel::WaitPinnedObject(w.GetRuntime(), object, 3, 1, 0, &timeout));
     });
     running.wait();
     std::this_thread::sleep_for(std::chrono::milliseconds(100));

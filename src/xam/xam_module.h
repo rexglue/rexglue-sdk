@@ -42,8 +42,8 @@ const XAMSettings& GetXAMSettings();
 /** The XAM module. It serves the title events, the title managers and the language detection. */
 class XAMModule final : public Module {
  public:
-  REX_MODULE_NAME("rexxam")
-  REX_NEEDS(ISettingsRegistry, ILogger)
+  REX_MODULE_NAME(rex::modules::kXAM)
+  REX_REQUIRES(ISettingsRegistry, ILogger)
 
   std::span<const InterfaceType> GetServedInterfaces() const override;
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;

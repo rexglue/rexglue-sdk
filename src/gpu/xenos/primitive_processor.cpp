@@ -331,14 +331,14 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out,
   }
   const bool is_immediate = vgt_draw_initiator.source_select == xenos::SourceSelect::kImmediate;
   if (is_immediate) {
-    const u32 needed_dwords = vgt_draw_initiator.index_size == xenos::IndexFormat::kInt16
-                                  ? (guest_draw_vertex_count + 1) / 2
-                                  : guest_draw_vertex_count;
-    if (immediate_indices.size() < needed_dwords) {
+    const u32 required_dwords = vgt_draw_initiator.index_size == xenos::IndexFormat::kInt16
+                                    ? (guest_draw_vertex_count + 1) / 2
+                                    : guest_draw_vertex_count;
+    if (immediate_indices.size() < required_dwords) {
       REXGPU_FAIL(false,
                   "Primitive processor: {} immediate indices take {} dwords, but the draw packet "
                   "holds {}",
-                  guest_draw_vertex_count, needed_dwords, immediate_indices.size());
+                  guest_draw_vertex_count, required_dwords, immediate_indices.size());
     }
     if (!guest_draw_vertex_count) {
       result_out = {};
@@ -346,7 +346,7 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out,
     }
   }
   u32 line_loop_closing_index = 0;
-  u32 guest_index_base = 0, guest_index_buffer_needed_bytes = 0;
+  u32 guest_index_base = 0, guest_index_buffer_required_bytes = 0;
   CachedResult cacheable;
   cacheable.host_draw_vertex_count = guest_draw_vertex_count;
   cacheable.host_primitive_reset_enabled = false;
@@ -402,13 +402,13 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out,
       guest_index_base =
           ToPhysicalAddress(regs[std::to_underlying(xenos::Register::VGT_DMA_BASE)]) &
           ~static_cast<u32>((1 << index_size_log2) - 1);
-      guest_index_buffer_needed_bytes = guest_draw_vertex_count << index_size_log2;
+      guest_index_buffer_required_bytes = guest_draw_vertex_count << index_size_log2;
       if (guest_index_base > SharedMemory::kBufferSize ||
-          SharedMemory::kBufferSize - guest_index_base < guest_index_buffer_needed_bytes) {
+          SharedMemory::kBufferSize - guest_index_base < guest_index_buffer_required_bytes) {
         REXGPU_ERROR(
             "Primitive processor: Index buffer at 0x{:08X}, 0x{:X} bytes "
             "required, is out of the physical memory bounds",
-            guest_index_base, guest_index_buffer_needed_bytes);
+            guest_index_base, guest_index_buffer_required_bytes);
         REX_ASSERT_ALWAYS();
         return false;
       }
@@ -618,8 +618,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out,
           case xenos::PrimitiveType::k2DLineStrip:
           case xenos::PrimitiveType::k2DTriStrip:
             guest_primitive_reset_index_guest_endian =
-                xenos::GPUSwap(regs.Get<xenos::reg::VGT_MULTI_PRIM_IB_RESET_INDX>().reset_indx,
-                               guest_index_endian);
+                xenos::SwapEndian(regs.Get<xenos::reg::VGT_MULTI_PRIM_IB_RESET_INDX>().reset_indx,
+                                  guest_index_endian);
             guest_primitive_reset_enabled =
                 guest_index_format == xenos::IndexFormat::kInt16
                     ? guest_primitive_reset_index_guest_endian <= UINT16_MAX
@@ -633,7 +633,7 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out,
     }
 
     u32 index_size_log2 = guest_index_format == xenos::IndexFormat::kInt16 ? 1 : 2;
-    guest_index_buffer_needed_bytes = guest_draw_vertex_count << index_size_log2;
+    guest_index_buffer_required_bytes = guest_draw_vertex_count << index_size_log2;
     // The base is aligned, masked here for safety. Mirrors above 512 MB are physical memory too.
     if (!is_immediate) {
       guest_index_base =
@@ -641,11 +641,11 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out,
           ~static_cast<u32>((1 << index_size_log2) - 1);
     }
     if (guest_index_base > SharedMemory::kBufferSize ||
-        SharedMemory::kBufferSize - guest_index_base < guest_index_buffer_needed_bytes) {
+        SharedMemory::kBufferSize - guest_index_base < guest_index_buffer_required_bytes) {
       REXGPU_ERROR(
           "Primitive processor: Index buffer at 0x{:08X}, 0x{:X} bytes "
           "required, is out of the physical memory bounds",
-          guest_index_base, guest_index_buffer_needed_bytes);
+          guest_index_base, guest_index_buffer_required_bytes);
       REX_ASSERT_ALWAYS();
       return false;
     }
@@ -655,7 +655,7 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out,
         return immediate_indices.data();
       }
       return GetPhysicalForRead(physical_memory_, guest_index_base,
-                                guest_index_buffer_needed_bytes);
+                                guest_index_buffer_required_bytes);
     };
     const u32 coalignment_address =
         is_immediate ? static_cast<u32>(reinterpret_cast<uintptr_t>(immediate_indices.data()))
@@ -665,9 +665,10 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out,
 
     cacheable.host_index_format = guest_index_format;
     cacheable.host_shader_index_endian = guest_index_endian;
-    u32 guest_index_mask_guest_endian = guest_index_format == xenos::IndexFormat::kInt16
-                                            ? UINT16_MAX
-                                            : GPUSwap(xenos::kVertexIndexMask, guest_index_endian);
+    u32 guest_index_mask_guest_endian =
+        guest_index_format == xenos::IndexFormat::kInt16
+            ? UINT16_MAX
+            : SwapEndian(xenos::kVertexIndexMask, guest_index_endian);
     if (host_primitive_type != guest_primitive_type) {
       // Reset and swap happen in conversion, as indirection only reads shared memory.
       CacheTransaction cache_transaction(
@@ -922,13 +923,13 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out,
           if (adaptive_tessellation) {
             // Masking would drop the sign and the exponent of the float factors.
             for (u32 i = 0; i < guest_draw_vertex_count; ++i) {
-              host_indices[i] =
-                  TessellationFactorTo24Bit(xenos::GPUSwap(guest_indices[i], guest_index_endian));
+              host_indices[i] = TessellationFactorTo24Bit(
+                  xenos::SwapEndian(guest_indices[i], guest_index_endian));
             }
           } else {
             for (u32 i = 0; i < guest_draw_vertex_count; ++i) {
               host_indices[i] =
-                  xenos::GPUSwap(guest_indices[i], guest_index_endian) & xenos::kVertexIndexMask;
+                  xenos::SwapEndian(guest_indices[i], guest_index_endian) & xenos::kVertexIndexMask;
             }
           }
           cacheable.index_buffer_type = ProcessedIndexBufferType::kHostConverted;
@@ -946,7 +947,8 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out,
           return false;
         }
         if (guest_index_format == xenos::IndexFormat::kInt16 || adaptive_tessellation) {
-          std::memcpy(host_indices_ptr, immediate_indices.data(), guest_index_buffer_needed_bytes);
+          std::memcpy(host_indices_ptr, immediate_indices.data(),
+                      guest_index_buffer_required_bytes);
         } else {
           auto host_indices = static_cast<u32*>(host_indices_ptr);
           for (u32 i = 0; i < guest_draw_vertex_count; ++i) {
@@ -960,11 +962,11 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out,
 
   if (cacheable.index_buffer_type == ProcessedIndexBufferType::kGuestDMA ||
       cacheable.index_buffer_type == ProcessedIndexBufferType::kHostBuiltinForDMA) {
-    if (!shared_memory_.RequestRange(guest_index_base, guest_index_buffer_needed_bytes)) {
+    if (!shared_memory_.RequestRange(guest_index_base, guest_index_buffer_required_bytes)) {
       REXGPU_FAIL(false,
                   "PrimitiveProcessor: Failed to request index buffer 0x{:08X}, 0x{:X} "
                   "bytes needed, in the shared memory",
-                  guest_index_base, guest_index_buffer_needed_bytes);
+                  guest_index_base, guest_index_buffer_required_bytes);
     }
   }
 
@@ -985,130 +987,6 @@ bool PrimitiveProcessor::Process(ProcessingResult& result_out,
   result_out.host_primitive_reset_enabled = cacheable.host_primitive_reset_enabled;
   result_out.host_index_buffer_handle = cacheable.host_index_buffer_handle;
   return true;
-}
-
-#define REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH(ConverterName, ...) \
-  template void PrimitiveProcessor::ConverterName(                                           \
-      u32* dest, const u32* source, u32 source_index_count,                                  \
-      const To24NonSwappingIndexTransform& index_transform __VA_OPT__(, ) __VA_ARGS__);      \
-  template void PrimitiveProcessor::ConverterName(                                           \
-      u32* dest, const u32* source, u32 source_index_count,                                  \
-      const To24Swapping8In16IndexTransform& index_transform __VA_OPT__(, ) __VA_ARGS__);    \
-  template void PrimitiveProcessor::ConverterName(                                           \
-      u32* dest, const u32* source, u32 source_index_count,                                  \
-      const To24Swapping8In32IndexTransform& index_transform __VA_OPT__(, ) __VA_ARGS__);    \
-  template void PrimitiveProcessor::ConverterName(                                           \
-      u32* dest, const u32* source, u32 source_index_count,                                  \
-      const To24Swapping16In32IndexTransform& index_transform __VA_OPT__(, ) __VA_ARGS__);
-/**
- * Instantiates an index converter for 16 bit and 32 bit sources with every index transform.
- *
- * @param ConverterName Name of the PrimitiveProcessor converter member template to instantiate.
- * @param ... The types of its parameters after the transform.
- *
- * @code
- * REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(TriangleFanToList)
- * @endcode
- */
-#define REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(ConverterName, ...)                   \
-  template void PrimitiveProcessor::ConverterName(                                              \
-      u16* dest, const u16* source, u32 source_index_count,                                     \
-      const PassthroughIndexTransform& index_transform __VA_OPT__(, ) __VA_ARGS__);             \
-  template void PrimitiveProcessor::ConverterName(                                              \
-      u32* dest, const u32* source, u32 source_index_count,                                     \
-      const PassthroughIndexTransform& index_transform __VA_OPT__(, ) __VA_ARGS__);             \
-  REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH(ConverterName __VA_OPT__(, ) \
-                                                                       __VA_ARGS__)
-REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(TriangleFanToList, FanFirstVertex)
-REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(TriangleStripToList)
-REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH(LineLoopToStrip)
-REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(LineStripToList)
-REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadListToTriangleList, bool)
-REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadStripToTriangleList, bool)
-REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION(QuadStripToQuadList)
-#undef REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION_NO_PASSTHROUGH
-#undef REXGPU_PRIMITIVE_PROCESSOR_INSTANTIATE_CONVERSION
-
-void PrimitiveProcessor::LineLoopToStrip(
-    u16* dest, const u16* source, u32 source_index_count,
-    [[maybe_unused]] const PassthroughIndexTransform& index_transform) {
-  if (source_index_count <= 1) {
-    // To match GetLineLoopStripIndexCount.
-    return;
-  }
-  std::memcpy(dest, source, sizeof(*source) * source_index_count);
-  dest[source_index_count] = source[0];
-}
-void PrimitiveProcessor::LineLoopToStrip(
-    u32* dest, const u32* source, u32 source_index_count,
-    [[maybe_unused]] const PassthroughIndexTransform& index_transform) {
-  if (source_index_count <= 1) {
-    // To match GetLineLoopStripIndexCount.
-    return;
-  }
-  std::memcpy(dest, source, sizeof(*source) * source_index_count);
-  dest[source_index_count] = source[0];
-}
-
-template <std::invocable<u32> F>
-u32 PrimitiveProcessor::GetMultiPrimitiveHostIndexCountAndRanges(
-    const F& single_primitive_guest_to_host_count, const u16* source, u32 source_index_count,
-    u16 reset_index_guest_endian, std::deque<SinglePrimitiveRange>& ranges_append_out) {
-  u32 host_total_index_count = 0;
-  u32 guest_index_offset = 0;
-  for (;;) {
-    u32 guest_primitive_offset = guest_index_offset;
-    while (guest_index_offset < source_index_count) {
-      if (source[guest_index_offset] == reset_index_guest_endian) {
-        break;
-      }
-      ++guest_index_offset;
-    }
-    u32 guest_primitive_index_count = guest_index_offset - guest_primitive_offset;
-    u32 host_primitive_index_count =
-        single_primitive_guest_to_host_count(guest_primitive_index_count);
-    if (host_primitive_index_count) {
-      ranges_append_out.emplace_back(guest_primitive_offset, guest_primitive_index_count,
-                                     host_primitive_index_count);
-      host_total_index_count += host_primitive_index_count;
-    }
-    if (guest_index_offset >= source_index_count) {
-      break;
-    }
-    ++guest_index_offset;
-  }
-  return host_total_index_count;
-}
-
-template <std::invocable<u32> F>
-u32 PrimitiveProcessor::GetMultiPrimitiveHostIndexCountAndRanges(
-    const F& single_primitive_guest_to_host_count, const u32* source, u32 source_index_count,
-    u32 reset_index_guest_endian, u32 low_bits_mask_guest_endian,
-    std::deque<SinglePrimitiveRange>& ranges_append_out) {
-  u32 host_total_index_count = 0;
-  u32 guest_index_offset = 0;
-  for (;;) {
-    u32 guest_primitive_offset = guest_index_offset;
-    while (guest_index_offset < source_index_count) {
-      if ((source[guest_index_offset] & low_bits_mask_guest_endian) == reset_index_guest_endian) {
-        break;
-      }
-      ++guest_index_offset;
-    }
-    u32 guest_primitive_index_count = guest_index_offset - guest_primitive_offset;
-    u32 host_primitive_index_count =
-        single_primitive_guest_to_host_count(guest_primitive_index_count);
-    if (host_primitive_index_count) {
-      ranges_append_out.emplace_back(guest_primitive_offset, guest_primitive_index_count,
-                                     host_primitive_index_count);
-      host_total_index_count += host_primitive_index_count;
-    }
-    if (guest_index_offset >= source_index_count) {
-      break;
-    }
-    ++guest_index_offset;
-  }
-  return host_total_index_count;
 }
 
 PrimitiveProcessor::CacheTransaction::CacheTransaction(PrimitiveProcessor& processor, CacheKey key)
@@ -1223,7 +1101,7 @@ PhysicalRange PrimitiveProcessor::OnPhysicalWrite(PhysicalRange range, bool exac
   if (!exact_range) {
     // Invalidate whole buckets for access callbacks, which cuts access violation handling.
     physical_address_start &= ~(kCacheBucketSizeBytes - 1);
-    physical_address_end = rex::RoundUpPow2(physical_address_end, kCacheBucketSizeBytes);
+    physical_address_end = rex::AlignUp(physical_address_end, kCacheBucketSizeBytes);
   }
   bool any_invalidated = false;
   u32 bucket_index_first = physical_address_start >> kCacheBucketSizeBytesLog2;

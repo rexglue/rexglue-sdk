@@ -13,24 +13,23 @@
 
 #include <vector>
 
-#include <rex/driver.h>
 #include <rex/hid/pad.h>
 #include <rex/memory/host.h>
+#include <rex/module.h>
 #include <rex/result.h>
 #include <rex/types.h>
 
 namespace rex::hid {
 
 /** The memory tag of input devices, named "HID". */
-inline constexpr memory::Tag kHID{6};
+inline constexpr memory::Tag kHIDMemoryTag{6};
 
 /**
  * A source of pads that reports devices and their raw state, with the guide button and no deadzone
  * or masking. InputSystem makes one call at a time, from any thread.
  */
-class IInputDriver : public IDriver {
- public:
-  /** Returns a counter that changes whenever a pad connects or disconnects. */
+REX_DECLARE_INTERFACE(IInputDriver, 1)
+/** Returns a counter that changes whenever a pad connects or disconnects. */
   virtual u64 GetDeviceRevision() const = 0;
 
   /**

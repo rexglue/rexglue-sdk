@@ -1,8 +1,10 @@
 #include "kernel/title_context.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -203,6 +205,35 @@ Result<void> TitleContext::RaiseGraphicsInterrupt(u32 source, u32 cpu) {
   return {};
 }
 
+Result<void> TitleContext::RunInterruptRoutine(u32 address, std::span<const u64> arguments,
+                                               u32 cpu) {
+  if (!t_host_thread) {
+    return Err(ErrorCategory::kRuntime, "the calling thread did not come from StartHostThread");
+  }
+  std::array<u64, 5> args{};
+  if (address == 0 || arguments.size() > args.size()) {
+    return Err(ErrorCategory::kRuntime,
+               "an interrupt routine needs an address and at most 5 arguments");
+  }
+  if (cpu > 5 && cpu != 0xFFFFFFFF) {
+    return Err(ErrorCategory::kRuntime,
+               std::format("the guest has no CPU {} to run an interrupt routine", cpu));
+  }
+  if (StateOf(runtime_).IsTerminatingTitle()) {
+    return {};
+  }
+  if (StateOf(runtime_).GetFunctionDispatcher()->GetFunction(address) == nullptr) {
+    return Err(ErrorCategory::kRuntime,
+               std::format("no guest function at {:08X} to run as an interrupt routine", address));
+  }
+  std::ranges::copy(arguments, args.begin());
+  kernel::KernelThread* thread = kernel::KernelThread::GetCallingThread();
+  thread->SetActiveCPU(static_cast<u8>(cpu == 0xFFFFFFFF ? 2 : cpu));
+  StateOf(runtime_).GetFunctionDispatcher()->ExecuteInterrupt(thread->GetThreadState(), address,
+                                                              args.data(), arguments.size());
+  return {};
+}
+
 Result<ScopeGuard> TitleContext::StartHostThread(std::string_view name,
                                                  MoveOnlyFunction<void(std::stop_token)> fn) {
   auto stop = std::make_shared<std::stop_source>();
@@ -215,7 +246,7 @@ Result<ScopeGuard> TitleContext::StartHostThread(std::string_view name,
                                                          return 0;
                                                        });
   thread->SetName(name);
-  auto launched = runtime_.GetThreadRegistry().Launch(std::move(thread));
+  auto launched = runtime_.GetThreadRegistry().StartKernelThread(std::move(thread));
   if (!launched) {
     return std::unexpected(launched.error());
   }

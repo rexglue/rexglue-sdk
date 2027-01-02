@@ -21,10 +21,12 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <rex/ppc/image.h>
@@ -42,6 +44,7 @@
 #include <rex/filesystem/xdbf.h>
 #include <rex/kernel/guest_allocator.h>
 #include <rex/kernel/guest_memory.h>
+#include <rex/kernel/heap.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/kernel/kernel_settings.h>
 #include <rex/kernel/title_exit.h>
@@ -63,13 +66,19 @@ namespace apu {
 class IAudioSystem;
 }  // namespace apu
 namespace gpu {
-class IGraphicsControl;
+class IGraphicsSystemImpl;
 }  // namespace gpu
 namespace kernel {
 class TitleContext;
+namespace xd3d {
+class DeviceBase;
+}  // namespace xd3d
+
+/** Sets the device the XD3D shims call, null without a title. */
+void SetRunningDevice(xd3d::DeviceBase* device);
 }  // namespace kernel
 namespace ui {
-class IUIControl;
+class IUISystemImpl;
 class IUISystem;
 }  // namespace ui
 
@@ -103,6 +112,13 @@ class WorkspaceHeap;
 }  // namespace kernel
 
 namespace kernel {
+
+namespace detail {
+
+/** The slots GetRuntimeSlots returns. */
+extern constinit RuntimeSlots g_runtime_slots;
+
+}  // namespace detail
 
 /**
  * Everything one TitleRuntime owns, and the operations that load, run and stop the title. The
@@ -152,6 +168,23 @@ class TitleState : public ITitleExit,
    */
   void Unload(TitleUnloadReason reason);
 
+  /** Returns whether a Launch or an Unload is in progress. */
+  bool IsChanging() const { return launching_ || unloading_.load(); }
+
+  /** Returns the recompiled code Load selected, null when there is none. */
+  IRecompiledImage* GetImage() const { return image_; }
+
+  /**
+   * Calls OnTitleLaunch of a module that started after Launch began to call the others, and holds
+   * the module for OnTitleUnload. Does nothing before that and from the unload of the title on.
+   *
+   * @return Ok, or the error of OnTitleLaunch.
+   */
+  [[nodiscard]] Result<void> AddTitleEvents(ITitleEvents& events);
+
+  /** Calls OnTitleUnload of a module that got OnTitleLaunch and releases it. */
+  void RemoveTitleEvents(ITitleEvents& events);
+
   /** Returns whether the title is loaded. It is true between Load and Unload. */
   bool IsLoaded() const;
 
@@ -175,7 +208,7 @@ class TitleState : public ITitleExit,
    * @param selector The function, or null for tool mode.
    * @return Ok, or kRuntime while a title is loaded.
    */
-  [[nodiscard]] Result<void> SetImageSelector(ImageSelector selector);
+  [[nodiscard]] Result<void> SetRecompiledImageSelector(RecompiledImageSelector selector);
 
   /** Returns whether the title is running. It is true between Launch and Unload. */
   bool IsRunning() const;
@@ -198,7 +231,7 @@ class TitleState : public ITitleExit,
    */
   kernel::GuestAddressSpace* GetAddressSpace() const { return memory_.get(); }
 
-  GuestMemory& GetGuestMemory() const { return *guest_memory_; }
+  GuestMemory& GetGuestMemory() const { return owner_.GetGuestMemory(); }
 
   /**
    * @return The file system, null before Load.
@@ -207,6 +240,18 @@ class TitleState : public ITitleExit,
 
   /** Returns the STFS devices the title created over cache partitions. */
   STFSDeviceRegistry& GetSTFSDevices() { return stfs_devices_; }
+
+  /** Adds the address of a device that IoCreateDevice allocated. */
+  void AddIODevice(u32 device) {
+    std::lock_guard lock(io_devices_mutex_);
+    io_devices_.insert(device);
+  }
+
+  /** Removes a device address. False when AddIODevice did not add it. */
+  bool RemoveIODevice(u32 device) {
+    std::lock_guard lock(io_devices_mutex_);
+    return io_devices_.erase(device) != 0;
+  }
 
   /** Returns the runtime that is loaded in the process, null when none is loaded. */
   [[nodiscard]] static TitleRuntime* GetActive();
@@ -419,20 +464,28 @@ class TitleState : public ITitleExit,
   KernelSettings& GetKernelSettings() const;
 
   kernel::shim::GuestHeap heap;
+  kernel::shim::PrivateHeapRegistry private_heaps;
   std::atomic<u32> fiber_count{0}; /**< Fibers created, for unique IDs. */
   std::atomic<u32> audio_submit_logs{0};
+  /** Guards the thunk caches of every module. */
+  std::mutex thunk_cache_mutex;
+  /**
+   * Held by a guest virtual memory commit from its page query to the end of its zero fill, and by
+   * NtFreeVirtualMemory, NtProtectVirtualMemory and MmSetAddressProtect around their page changes.
+   */
+  rex::platform::RankedMutex virtual_commit_mutex{rex::platform::lock_rank::kObjectState};
 
-  [[nodiscard]] Result<void> AttachSystems(gpu::IGraphicsControl* graphics, rex::ui::IUISystem* ui,
-                                           ui::IUIControl* ui_control,
-                                           rex::hid::IInputSystem* input,
-                                           rex::apu::IAudioSystem* audio,
-                                           const VideoMode& video_mode);
+  [[nodiscard]] Result<void> AttachSystems(
+      gpu::IGraphicsSystemImpl* graphics, rex::ui::IUISystem* ui, ui::IUISystemImpl* ui_system_impl,
+      rex::hid::IInputSystem* input, rex::apu::IAudioSystem* audio, const VideoMode& video_mode,
+      std::span<xd3d::DeviceBase* const> devices = {});
 
  private:
   TitleRuntime& owner_;
 
   [[nodiscard]] Result<void> LoadKernel();
   [[nodiscard]] Result<void> InstallImage();
+  [[nodiscard]] Result<void> AttachDevice(std::span<xd3d::DeviceBase* const> devices);
   void DetachSystems();
 
   void ResolveRoots();
@@ -476,10 +529,12 @@ class TitleState : public ITitleExit,
   std::atomic<bool> title_launched_{false};
   TitleUnloadReason unload_reason_ = TitleUnloadReason::kAppStop;
   std::vector<ITitleEvents*> title_events_;
+  /** True from the first OnTitleLaunch of Launch until Shutdown calls OnTitleUnload. */
+  bool title_events_open_ = false;
   std::atomic<bool> unloading_{false};
   bool launching_ = false;
 
-  ImageSelector selector_;
+  RecompiledImageSelector selector_;
   IRecompiledImage* image_ = nullptr;
   bool running_ = false;
   std::jthread monitor_;
@@ -495,7 +550,7 @@ class TitleState : public ITitleExit,
   std::filesystem::path metadata_root_;
 
   rex::ui::IUISystem* ui_ = nullptr;
-  ui::IUIControl* ui_control_ = nullptr;
+  ui::IUISystemImpl* ui_control_ = nullptr;
   rex::kernel::XLanguage user_language_ = rex::kernel::XLanguage::kEnglish;
   bool tool_mode_ = false;
   VideoMode video_mode_;
@@ -512,10 +567,11 @@ class TitleState : public ITitleExit,
   bool attached_ = false;
 
   std::unique_ptr<kernel::GuestAddressSpace> memory_;
-  GuestMemory* guest_memory_ = nullptr;
   std::unique_ptr<kernel::FunctionDispatcher> function_dispatcher_;
   std::unique_ptr<filesystem::IFileSystem> file_system_;
   STFSDeviceRegistry stfs_devices_;
+  std::mutex io_devices_mutex_;
+  std::unordered_set<u32> io_devices_; /**< Guest addresses, guarded by io_devices_mutex_. */
   ISettingsRegistryControl* settings_control_ = nullptr;
   std::unique_ptr<kernel::ObjectTable> object_table_;
   std::unique_ptr<kernel::ThreadRegistry> thread_registry_;
@@ -532,9 +588,11 @@ class TitleState : public ITitleExit,
   std::atomic<bool> terminate_claimed_{false};
   rex::platform::RankedMutex terminate_mutex_{rex::platform::LockRank::kLeaf};
   std::vector<u32> terminate_registrations_;
-  gpu::IGraphicsControl* graphics_ = nullptr;
+  gpu::IGraphicsSystemImpl* graphics_ = nullptr;
   bool graphics_attached_ = false;
   std::unique_ptr<kernel::APU> apu_;
+  std::unique_ptr<xd3d::DeviceBase> device_; /**< The device of a title that no module gives one. */
+  xd3d::DeviceBase* running_device_ = nullptr;
 };
 
 /** Returns the kernel instance of a runtime, for the kernel, XAM and tests. */

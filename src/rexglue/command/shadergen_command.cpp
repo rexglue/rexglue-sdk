@@ -58,10 +58,12 @@ rex::Result<void> BuildShaderCache(const ShaderBuildJob& job, ShaderBuildReport&
   options.path = PathToGenericUTF8(job.input);
   options.output = PathToGenericUTF8(job.output);
   options.layout = PathToGenericUTF8(job.layout);
+  options.has_xd3d_driver = job.has_xd3d_driver;
   for (const std::filesystem::path& directory : job.include_directories) {
     options.include_directories.push_back(PathToGenericUTF8(directory));
   }
   options.targets = job.targets;
+  options.skip_metal = job.skip_metal;
   options.dxc_directory = PathToGenericUTF8(job.dxc_directory);
   return RunShadergen(ShaderRunMode::kBuild, options, Print, &report);
 }
@@ -144,7 +146,7 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
       ->check(CLI::ExistingPath);
   hlsl->add_option("--output", hlsl_options->output,
                    "The folder that receives one .hlsl file per shader named by hash, the files of "
-                   "the reference header and shared_constants.hlsli")
+                   "the shader header and shared_constants.hlsli")
       ->required()
       ->type_name("FOLDER");
   hlsl->add_option("--layout", hlsl_options->layout,
@@ -163,7 +165,8 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
       shadergen
           ->add_subcommand("build",
                            "Translate the compiled shaders in a file or a folder to HLSL and "
-                           "compile them with DXC")
+                           "compile them with DXC or, for the metal target, Apple's Metal "
+                           "compiler")
           ->fallthrough();
   build
       ->add_option(
@@ -174,7 +177,7 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
   build
       ->add_option("--output", build_options->output,
                    "The folder that receives shader_cache.cpp, shader_cache_dxil.bin, "
-                   "shader_cache_spirv.bin and shared_constants.h")
+                   "shader_cache_spirv.bin, shader_cache_metal.bin and shared_constants.h")
       ->required()
       ->type_name("FOLDER");
   build
@@ -184,18 +187,20 @@ void RegisterShadergen(CLI::App& parent, const CLIContext& ctx, DeferredAction& 
       ->type_name("FOLDER");
   build
       ->add_option("--layout", build_options->layout,
-                   "A TOML file that lists where the shader finds its inputs and how DXC is "
-                   "called. Without it the reference layout is used")
+                   "A TOML file that lists where the shader finds its inputs and how the "
+                   "compilers are called. Without it the reference layout is used")
       ->check(CLI::ExistingFile)
       ->type_name("FILE");
   build
       ->add_option("--include-directory", build_options->include_directories,
-                   "A folder DXC searches for #include files. Repeat the option for more folders")
+                   "A folder the compilers search for #include files. Repeat the option for more "
+                   "folders")
       ->type_name("DIR");
   build
       ->add_option("--target", build_options->targets,
-                   "A target to compile for, dxil or spirv. Repeat the option for both. Without it "
-                   "both are built")
+                   "A target to compile for: dxil, spirv or metal. Repeat the option for more "
+                   "targets. Without it dxil and spirv are built. The metal target needs macOS "
+                   "with the Metal compiler of Xcode")
       ->type_name("TARGET");
   build
       ->add_option("--dxc-directory", build_options->dxc_directory,

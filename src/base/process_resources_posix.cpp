@@ -157,7 +157,7 @@ Result<OpenFileLimit> RaiseOpenFileLimit() {
   return result;
 }
 
-std::string DescribeResourceUse() {
+std::string GetResourceUsageText() {
   rlimit limit{};
   const long descriptor_limit =
       ::getrlimit(RLIMIT_NOFILE, &limit) == 0 ? static_cast<long>(limit.rlim_cur) : -1;

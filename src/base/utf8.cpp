@@ -179,7 +179,7 @@ size_t utf8_hash_fnv1a(const std::string_view view) {
   return HashFNV1a<false>(view);
 }
 
-size_t utf8_hash_fnv1a_case(const std::string_view view) {
+size_t utf8_hash_fnv1a_ignore_case(const std::string_view view) {
   return HashFNV1a<true>(view);
 }
 
@@ -265,7 +265,7 @@ bool utf8_equal_z(const std::string_view left, const std::string_view right) {
   return (left_it == left_end || *left_it == 0) && (right_it == right_end || *right_it == 0);
 }
 
-bool utf8_equal_case(const std::string_view left, const std::string_view right) {
+bool utf8_equal_ignore_case(const std::string_view left, const std::string_view right) {
   if (left.empty()) {
     return right.empty();
   } else if (right.empty()) {
@@ -276,7 +276,7 @@ bool utf8_equal_case(const std::string_view left, const std::string_view right) 
   return std::equal(left_begin, left_end, right_begin, right_end, EqualASCIICase);
 }
 
-bool utf8_equal_case_z(const std::string_view left, const std::string_view right) {
+bool utf8_equal_ignore_case_z(const std::string_view left, const std::string_view right) {
   if (left.empty()) {
     return right.empty();
   } else if (right.empty()) {
@@ -314,8 +314,8 @@ std::string_view::size_type utf8_find_any_of(const std::string_view haystack,
   return static_cast<std::string_view::size_type>(ByteLength(haystack_begin, it));
 }
 
-std::string_view::size_type utf8_find_any_of_case(const std::string_view haystack,
-                                                  const std::string_view needles) {
+std::string_view::size_type utf8_find_any_of_ignore_case(const std::string_view haystack,
+                                                         const std::string_view needles) {
   if (needles.empty()) {
     return static_cast<std::string_view::size_type>(0);
   } else if (haystack.empty()) {
@@ -333,8 +333,8 @@ std::string_view::size_type utf8_find_any_of_case(const std::string_view haystac
   return static_cast<std::string_view::size_type>(ByteLength(haystack_begin, it));
 }
 
-std::string_view::size_type utf8_find_first_of(const std::string_view haystack,
-                                               const std::string_view needle) {
+std::string_view::size_type utf8_find(const std::string_view haystack,
+                                      const std::string_view needle) {
   if (needle.empty()) {
     return static_cast<std::string_view::size_type>(0);
   } else if (haystack.empty()) {
@@ -369,8 +369,8 @@ std::string_view::size_type utf8_find_first_of(const std::string_view haystack,
   return std::string_view::npos;
 }
 
-std::string_view::size_type utf8_find_first_of_case(const std::string_view haystack,
-                                                    const std::string_view needle) {
+std::string_view::size_type utf8_find_ignore_case(const std::string_view haystack,
+                                                  const std::string_view needle) {
   if (needle.empty()) {
     return static_cast<std::string_view::size_type>(0);
   } else if (haystack.empty()) {
@@ -430,7 +430,7 @@ bool utf8_starts_with(const std::string_view haystack, const std::string_view ne
   return std::equal(needle_begin, needle_end, sub_start, sub_end);
 }
 
-bool utf8_starts_with_case(const std::string_view haystack, const std::string_view needle) {
+bool utf8_starts_with_ignore_case(const std::string_view haystack, const std::string_view needle) {
   if (needle.empty()) {
     return true;
   } else if (haystack.empty()) {
@@ -480,7 +480,7 @@ bool utf8_ends_with(const std::string_view haystack, const std::string_view need
   return std::equal(needle_begin, needle_end, sub_start, sub_end);
 }
 
-bool utf8_ends_with_case(const std::string_view haystack, const std::string_view needle) {
+bool utf8_ends_with_ignore_case(const std::string_view haystack, const std::string_view needle) {
   if (needle.empty()) {
     return true;
   } else if (haystack.empty()) {

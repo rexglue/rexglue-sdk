@@ -15,6 +15,7 @@
 #include "object_app.h"
 
 #include <array>
+#include <chrono>
 #include <exception>
 #include <functional>
 #include <map>
@@ -26,12 +27,9 @@
 #include <rex/hid/input_driver.h>
 #include <rex/hid/pad.h>
 #include <rex/hid/input_system.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
 #include <rex/ui/ui_system.h>
 
+#include "hid/tap_latch.h"
 #include "temp_folder.h"
 
 namespace rex::test_input {
@@ -48,6 +46,7 @@ struct FakeState {
   std::map<u64, u16> presses;
   u64 revision = 1;
   std::vector<rex::hid::PadVibration> vibrations;
+  bool fail_init = false;
 };
 
 inline std::array<FakeState, 2> g_fake;
@@ -61,11 +60,17 @@ inline rex::hid::PadDevice MakePad(u64 id, i32 xinput_slot, const char* name = "
 }
 
 template <int N>
-class FakeDriver final : public rex::hid::IInputDriver {
+class FakeDriver final : public rex::Module, public rex::hid::IInputDriver {
  public:
-  std::string_view GetName() const override { return N == 0 ? "fake_a" : "fake_b"; }
-  rex::Result<void> Initialize(rex::IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  REX_MODULE_NAME(rex::ModuleName(N == 0 ? "rexhid-fake_a" : "rexhid-fake_b"))
+  REX_SERVES(rex::hid::IInputDriver)
+
+  rex::Result<void> Init() override {
+    if (g_fake[N].fail_init) {
+      return rex::Err(rex::ErrorCategory::kPlatform, "no device");
+    }
+    return {};
+  }
   u64 GetDeviceRevision() const override { return g_fake[N].revision; }
   void EnumerateDevices(std::vector<rex::hid::PadDevice>& out) override { out = g_fake[N].devices; }
   rex::Result<rex::hid::PadState> GetDeviceState(rex::hid::PadDeviceID id) override {
@@ -90,22 +95,19 @@ class FakeDriver final : public rex::hid::IInputDriver {
   }
 };
 
-template <int N>
-std::unique_ptr<rex::IDriver> Create() {
-  return std::make_unique<FakeDriver<N>>();
-}
-
-class FakeProvider final : public rex::Module, public rex::IDriverModule {
+class FakeProvider final : public rex::Module {
  public:
-  REX_MODULE_NAME("fake")
-  REX_SERVES(rex::IDriverModule)
+  REX_MODULE_NAME(rex::ModuleName("fake"))
 
-  std::span<const rex::DriverRegistration> GetDrivers() const override { return kDrivers; }
+  [[nodiscard]] rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
+    auto* modules = factory.Get<rex::IModuleManager>();
+    REX_TRY_VOID(modules->Register(a_));
+    return modules->Register(b_);
+  }
 
  private:
-  static constexpr std::array<rex::DriverRegistration, 2> kDrivers = {
-      rex::DriverRegistration{rex::DriverType::kInput, "fake_a", {}, &Create<0>},
-      rex::DriverRegistration{rex::DriverType::kInput, "fake_b", {}, &Create<1>}};
+  FakeDriver<0> a_;
+  FakeDriver<1> b_;
 };
 
 class InputApp final : public rex::test::ObjectApp<rex::app::App> {
@@ -125,16 +127,20 @@ class InputApp final : public rex::test::ObjectApp<rex::app::App> {
   }
 
  protected:
-  void OnRegisterModules(std::vector<rex::IModule*>& providers) override {
-    ObjectApp::OnRegisterModules(providers);
-    providers.push_back(&provider_);
+  std::vector<rex::DeclaredModule> DeclareModules() override {
+    std::vector<rex::DeclaredModule> list = ObjectApp::DeclareModules();
+    list.push_back({.name = provider_.GetName(), .is_required = true, .compiled_in = &provider_});
+    list.push_back({.name = rex::ModuleName("rexhid-fake_a")});
+    list.push_back({.name = rex::ModuleName("rexhid-fake_b")});
+    list.push_back({.name = rex::ModuleName("rexhid-nosuch"), .is_on_demand = true});
+    return list;
   }
 
   rex::Result<void> OnConfigure(rex::SettingsRegistry&) override {
     REX_TRY_VOID(root.SetText(rex::SettingLayer::kTitle, folder_.path.string()));
     REX_TRY_VOID(GetInput().GetSettings().drivers.SetText(rex::SettingLayer::kTitle, names_));
-    REX_TRY_VOID(GetInput().GetSettings().shared_pads.SetText(rex::SettingLayer::kTitle,
-                                                              shared_ ? "true" : "false"));
+    REX_TRY_VOID(GetInput().GetSettings().all_pads_as_user_0.SetText(rex::SettingLayer::kTitle,
+                                                                     shared_ ? "true" : "false"));
     return rex::Ok();
   }
 
@@ -171,6 +177,24 @@ inline rex::hid::PadState Buttons(u16 buttons) {
   rex::hid::PadState state;
   state.buttons = buttons;
   return state;
+}
+
+/**
+ * Runs a sequence of pad reads until one run takes no longer than the gap a kept press survives,
+ * and returns what that run returned. The sequence must give the same result on every run.
+ */
+template <typename Sequence>
+auto ReadWithinTapGap(const Sequence& sequence) {
+  constexpr int kAttempts = 20;
+  for (int attempt = 0; attempt < kAttempts; ++attempt) {
+    const auto start = std::chrono::steady_clock::now();
+    auto result = sequence();
+    if (std::chrono::steady_clock::now() - start <= rex::hid::detail::TapLatch::kReaderGap) {
+      return result;
+    }
+  }
+  FAIL("no run of the pad reads fit into the gap");
+  return sequence();
 }
 
 }  // namespace rex::test_input

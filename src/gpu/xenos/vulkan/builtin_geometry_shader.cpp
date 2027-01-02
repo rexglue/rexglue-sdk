@@ -27,7 +27,6 @@
 #include <rex/xenos/state.h>
 #include "gpu/xenos/pipeline/shader/spirv_builder.h"
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
-#include "gpu/xenos/vulkan/geometry_shader_distances.h"
 
 namespace rex::gpu::vulkan {
 

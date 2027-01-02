@@ -54,12 +54,12 @@ class ScopedTitleInputBlock : public rex::NonCopyable {
  public:
   ScopedTitleInputBlock() : input_(CurrentXAM().GetInput()) {
     if (input_) {
-      input_->AcquireUIBlock();
+      input_->BlockTitleInput();
     }
   }
   ~ScopedTitleInputBlock() {
     if (input_) {
-      input_->ReleaseUIBlock();
+      input_->UnblockTitleInput();
     }
   }
 
@@ -136,13 +136,13 @@ kernel::X_RESULT XAMDispatchPrompt(ui::PromptConfig config, Close close, u32 ove
       post();
       return result;
     }
-    CurrentTitle().overlapped_dispatcher.CompleteDeferred(
+    CurrentTitle().overlapped_dispatcher.CompletePrompt(
         overlapped,
         [run = std::move(run)]() mutable {
           u32 extended_error = 0;
           u32 length = 0;
           const kernel::X_RESULT result = run(extended_error, length);
-          return kernel::CompletionOptions{
+          return kernel::OverlappedResult{
               .result = result, .extended_error = extended_error, .length = length};
         },
         pre, post);
@@ -158,10 +158,10 @@ kernel::X_RESULT XAMDispatchPrompt(ui::PromptConfig config, Close close, u32 ove
       post();
       return result;
     }
-    CurrentTitle().overlapped_dispatcher.CompleteDeferred(
+    CurrentTitle().overlapped_dispatcher.CompletePrompt(
         overlapped,
         [run = std::move(run)]() mutable {
-          return kernel::CompletionOptions{.result = run(), .length = 0};
+          return kernel::OverlappedResult{.result = run(), .length = 0};
         },
         pre, post);
     return kernel::X_ERROR_IO_PENDING;
@@ -185,10 +185,10 @@ kernel::X_RESULT XAMDispatchHeadless(const std::function<kernel::X_RESULT()>& ru
     post();
     return result;
   } else {
-    CurrentTitle().overlapped_dispatcher.CompleteDeferred(
+    CurrentTitle().overlapped_dispatcher.CompletePrompt(
         overlapped,
         [run_callback]() {
-          return kernel::CompletionOptions{.result = run_callback(), .length = 0};
+          return kernel::OverlappedResult{.result = run_callback(), .length = 0};
         },
         pre, post);
     return kernel::X_ERROR_IO_PENDING;
@@ -232,8 +232,9 @@ u32 ShowMessageBox(MappedWString title_ptr, MappedWString text_ptr, u32 button_c
   } else {
     ui::PromptConfig config{
         .title = title.empty() ? "Message Box" : title, .body = text_str, .buttons = buttons};
-    auto close = [result_ptr, active_button](const ui::PromptResult& prompt) -> kernel::X_RESULT {
-      *result_ptr = prompt.canceled ? static_cast<u32>(active_button) : prompt.button;
+    auto close = [result_ptr](const ui::PromptResult& prompt) -> kernel::X_RESULT {
+      constexpr u32 kMessageBoxCancelId = 0xFFFFFFFF;
+      *result_ptr = prompt.canceled ? kMessageBoxCancelId : prompt.button;
       return kernel::X_ERROR_SUCCESS;
     };
     result = XAMDispatchPrompt(std::move(config), close, overlapped.GetGuestAddress());
@@ -356,7 +357,7 @@ u32 XamShowDeviceSelectorUI_entry(u32 user_index, u32 content_type, u32 content_
                device_id_ptr.GetGuestAddress(), overlapped.GetGuestAddress());
   return XAMDispatchHeadless(
       [device_id_ptr]() -> kernel::X_RESULT {
-        // 0x00000001 is DummyDeviceID::kHDD.
+        // 0x00000001 is PlaceholderDeviceID::kHDD.
         *device_id_ptr = 0x00000001;
         return kernel::X_ERROR_SUCCESS;
       },

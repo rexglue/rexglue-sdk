@@ -18,6 +18,7 @@
 #include <type_traits>
 #include <utility>
 
+#include <rex/kernel/guest_memory.h>
 #include <rex/kernel/heap.h>
 #include <rex/ppc/image.h>
 #include <rex/types.h>
@@ -34,6 +35,12 @@ namespace detail {
 template <typename T>
 concept GuestScalar = std::is_arithmetic_v<T> && !std::is_same_v<T, bool>;
 
+/** A big endian number as the title stores it. */
+template <typename T>
+concept BigEndianGuestScalar = requires {
+  typename T::value_type;
+} && std::same_as<T, BE<typename T::value_type>> && GuestScalar<typename T::value_type>;
+
 }  // namespace detail
 
 /**
@@ -42,14 +49,16 @@ concept GuestScalar = std::is_arithmetic_v<T> && !std::is_same_v<T, bool>;
  */
 class MemoryView {
  public:
-  explicit MemoryView(const GuestAddressSpace& memory)
-      : memory_(&memory), membase_(memory.GetMembase()) {}
+  explicit MemoryView(const GuestAddressSpace& memory) : MemoryView(memory.GetMapping()) {}
 
-  u8* GetVirtualMembase() const { return membase_.GetBase(); }
+  /** Builds a view from the mapping of a guest address space. */
+  explicit MemoryView(const detail::GuestMapping& mapping) : mapping_(mapping) {}
+
+  u8* GetVirtualMembase() const { return mapping_.membase; }
 
   template <typename T = u8*>
   T TranslateVirtual(u32 address) const {
-    return membase_.TranslateVirtual<T>(address);
+    return rex::memory::GuestToHostPointer<T>(mapping_.membase, address);
   }
 
   /**
@@ -62,14 +71,14 @@ class MemoryView {
    */
   template <typename T = u8*>
   T TryTranslateVirtual(u32 address, u32 required = kMemoryProtectRead) const {
-    return memory_->TryTranslateVirtual<T>(address, required);
+    return detail::TryTranslateGuest<T>(mapping_, address, required);
   }
 
   /**
    * Translates a host address inside the guest virtual address space to a guest virtual address.
    */
-  u32 HostToGuestVirtual(const void* host_address) const {
-    return membase_.HostToGuestVirtual(host_address);
+  u32 HostToGuestAddress(const void* host_address) const {
+    return rex::memory::HostToGuestAddress(mapping_.membase, host_address);
   }
 
   /**
@@ -156,7 +165,7 @@ class MemoryView {
    */
   std::optional<std::string_view> TryGetCString(u32 address,
                                                 size_t max_length = std::string_view::npos) const {
-    const char* start = memory_->TryTranslateVirtual<const char*>(address);
+    const char* start = TryTranslateVirtual<const char*>(address);
     if (start == nullptr) {
       return std::nullopt;
     }
@@ -168,7 +177,7 @@ class MemoryView {
         break;
       }
       if (length != 0 && current % kBlock == 0 &&
-          memory_->TryTranslateVirtual<const char*>(static_cast<u32>(current)) != start + length) {
+          TryTranslateVirtual<const char*>(static_cast<u32>(current)) != start + length) {
         break;
       }
       const size_t block = static_cast<size_t>(kBlock - current % kBlock);
@@ -185,13 +194,20 @@ class MemoryView {
  private:
   bool IsAccessible(u32 address, u32 size, u32 required) const {
     const u32 last = address + (size - 1);
-    return last >= address && memory_->TryTranslateVirtual<const u8*>(address, required) &&
-           memory_->TryTranslateVirtual<const u8*>(last, required);
+    if (address == 0 || last < address ||
+        !detail::IsPageAccessible(mapping_.page_access, address, required)) {
+      return false;
+    }
+    return (address ^ last) < 0x1000 ||
+           detail::IsPageAccessible(mapping_.page_access, last, required);
   }
 
-  const GuestAddressSpace* memory_;
-  rex::memory::GuestMembase membase_;
+  detail::GuestMapping mapping_;
 };
+
+inline MemoryView GuestMemory::GetView() const {
+  return MemoryView(*mapping_);
+}
 
 }  // namespace rex::kernel
 
@@ -201,11 +217,11 @@ namespace detail {
 
 /** The memory view of the process runtime, nothing when no title is loaded. */
 inline std::optional<MemoryView> GetProcessView() {
-  const GuestMemory* memory = GetProcessGuestMemory();
-  if (memory == nullptr) {
+  const GuestMapping* mapping = GetTitleGuestMapping();
+  if (mapping == nullptr) {
     return std::nullopt;
   }
-  return memory->GetView();
+  return MemoryView(*mapping);
 }
 
 /**
@@ -260,6 +276,22 @@ T TryGuestLoad(u32 address, T fallback) {
 }
 
 /**
+ * Writes a big endian value through the process runtime only when the title could write every byte.
+ *
+ * @tparam T The number to write.
+ * @param address The guest virtual address, any alignment.
+ * @param value The value in native byte order.
+ * @return True when the value was written, false when no title is loaded or the title could not
+ * write the address.
+ */
+template <typename T>
+  requires(GuestScalar<T>)
+bool TryGuestStore(u32 address, T value) {
+  const std::optional<MemoryView> view = GetProcessView();
+  return view && view->TryStore<T>(address, value);
+}
+
+/**
  * Resolves a guest address that a derived global provides through GetAddress. The derived global
  * is the template argument.
  *
@@ -274,20 +306,16 @@ struct GuestGlobalAccess {
 
  public:
   /**
-   * Resolves the value through the guest memory of the calling thread, or of the process runtime
-   * on a thread with no guest state. Stops the process when neither exists.
+   * Resolves the value through the guest address space, from any thread. Stops the process when
+   * none exists.
    */
   T* GetHost() const {
-    if (auto* thread_state = rex::kernel::ThreadState::Get()) {
-      return rex::memory::GuestPtr<T*>(thread_state->GetAddressSpace()->GetVirtualMembase(),
-                                       Derived::GetAddress());
-    }
-    const std::optional<MemoryView> view = GetProcessView();
-    REXSYS_CHECK(view.has_value(), "GetHost needs a guest thread or a loaded title");
-    return view->TranslateVirtual<T*>(Derived::GetAddress());
+    const GuestMapping* mapping = GetGuestMapping();
+    REXSYS_CHECK(mapping != nullptr, "GetHost needs a guest address space");
+    return rex::memory::GuestToHostPointer<T*>(mapping->membase, Derived::GetAddress());
   }
 
-  /** Resolves the value through a memory view, for a host thread with no bound runtime. */
+  /** Resolves the value through a memory view. */
   T* GetHost(const rex::kernel::MemoryView& view) const {
     return view.TranslateVirtual<T*>(Derived::GetAddress());
   }
@@ -296,15 +324,12 @@ struct GuestGlobalAccess {
    * Like GetHost, but checks that the title could read the value.
    *
    * @return The host pointer, null when the address is in no heap or its page is not readable, or
-   * when the calling thread has no guest state and no title is loaded.
+   * when no guest address space exists.
    */
   T* TryGetHost() const {
-    auto* thread_state = rex::kernel::ThreadState::Get();
-    if (thread_state != nullptr && thread_state->GetAddressSpace() != nullptr) {
-      return thread_state->GetAddressSpace()->TryTranslateVirtual<T*>(Derived::GetAddress());
-    }
-    const std::optional<MemoryView> view = GetProcessView();
-    return view ? view->TryTranslateVirtual<T*>(Derived::GetAddress()) : nullptr;
+    const GuestMapping* mapping = GetGuestMapping();
+    return mapping ? TryTranslateGuest<T*>(*mapping, Derived::GetAddress(), kMemoryProtectRead)
+                   : nullptr;
   }
 
   /**
@@ -316,9 +341,47 @@ struct GuestGlobalAccess {
     return view.TryTranslateVirtual<T*>(Derived::GetAddress());
   }
 
+  /**
+   * Reads the big endian number of the global only when the title could read every byte, through
+   * the memory GetHost uses.
+   *
+   * @param fallback The value to return when nothing could be read.
+   * @return The value in native byte order, the fallback when no guest address space exists or the
+   * title could not read the value.
+   */
+  template <BigEndianGuestScalar Value = T>
+  Value::value_type TryLoad(Value::value_type fallback) const {
+    const std::optional<MemoryView> view = GetAddressSpaceView();
+    return view
+               ? view->TryLoad<typename Value::value_type>(Derived::GetAddress()).value_or(fallback)
+               : fallback;
+  }
+
+  /**
+   * Writes the big endian number of the global only when the title could write every byte, through
+   * the memory GetHost uses.
+   *
+   * @param value The value in native byte order.
+   * @return True when the value was written.
+   */
+  template <BigEndianGuestScalar Value = T>
+  bool TryStore(Value::value_type value) const {
+    const std::optional<MemoryView> view = GetAddressSpaceView();
+    return view && view->TryStore<typename Value::value_type>(Derived::GetAddress(), value);
+  }
+
   T* operator->() const { return GetHost(); }
 
   T& operator*() const { return *GetHost(); }
+
+ private:
+  static std::optional<MemoryView> GetAddressSpaceView() {
+    const GuestMapping* mapping = GetGuestMapping();
+    if (mapping == nullptr) {
+      return std::nullopt;
+    }
+    return MemoryView(*mapping);
+  }
 };
 
 }  // namespace detail
@@ -536,3 +599,19 @@ using GuestGlobalType = detail::GuestGlobalSelect<T, Address>::Type;
  */
 #define REX_GUEST_LOAD(type, address, fallback) \
   ::rex::kernel::detail::TryGuestLoad<type>(address, fallback)
+
+/**
+ * Writes a big endian value through the process runtime from any thread, as MemoryView::TryStore
+ * does.
+ *
+ * @param type The type of the number, such as u32.
+ * @param address The guest virtual address, any alignment.
+ * @param value The value in native byte order.
+ * @return True when the value was written.
+ *
+ * @code
+ * bool written = REX_GUEST_STORE(u32, address, 100);
+ * @endcode
+ */
+#define REX_GUEST_STORE(type, address, value) \
+  ::rex::kernel::detail::TryGuestStore<type>(address, value)

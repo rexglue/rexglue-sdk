@@ -38,33 +38,6 @@ class VulkanTextureCache final : public TextureCache {
                               VulkanCommandProcessor& command_processor,
                               VkPipelineStageFlags guest_shader_pipeline_stages);
 
-  union SamplerParameters {
-    u32 value;
-    struct {
-      xenos::ClampMode clamp_x : 3;
-      xenos::ClampMode clamp_y : 3;
-      xenos::ClampMode clamp_z : 3;
-      xenos::BorderColor border_color : 2;
-      u32 mag_linear : 1;
-      u32 min_linear : 1;
-      u32 mip_linear : 1;
-      xenos::AnisoFilter aniso_filter : 3;
-      u32 mip_min_level : 4;
-      u32 mip_base_map : 1; /**< True when fetching is limited to mip_min_level. */
-      /** Border W is 1, only set with a border clamp mode. */
-      u32 force_bc_w_to_max : 1;
-    };
-
-    SamplerParameters() : value(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(value)); }
-    struct Hasher {
-      size_t operator()(const SamplerParameters& parameters) const {
-        return std::hash<u32>{}(parameters.value);
-      }
-    };
-    bool operator==(const SamplerParameters& parameters) const { return value == parameters.value; }
-    bool operator!=(const SamplerParameters& parameters) const { return value != parameters.value; }
-  };
-
   static std::unique_ptr<VulkanTextureCache> Create(
       const xenos::RegisterFile& register_file, const XenosSettings& settings,
       VulkanSharedMemory& shared_memory, u32 draw_resolution_scale_x, u32 draw_resolution_scale_y,
@@ -82,8 +55,6 @@ class VulkanTextureCache final : public TextureCache {
   ~VulkanTextureCache();
 
   void BeginSubmission(u64 new_submission_index) override;
-  void BeginFrame() override;
-  void EndFrame();
 
   /**
    * Creates and untiles the textures shaders need and enqueues their transition to the sampled
@@ -92,13 +63,17 @@ class VulkanTextureCache final : public TextureCache {
    * @param used_texture_mask Mask of used fetch constants.
    * @param forced_filtering_texture_mask Mask of the fetch constants that a texture fetch of a
    *     used shader filters even where the constant has point filters.
+   * @param base_map_fetch_texture_mask Mask of the fetch constants that a texture fetch of a used
+   *     shader reads with the base map mip filter.
    */
-  void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0) override;
+  void RequestTextures(u32 used_texture_mask, u32 forced_filtering_texture_mask = 0,
+                       u32 base_map_fetch_texture_mask = 0) override;
 
   VkImageView GetActiveBindingOrNullImageView(u32 fetch_constant_index,
                                               xenos::FetchOpDimension dimension, bool is_signed);
 
-  SamplerParameters GetSamplerParameters(const VulkanShader::SamplerBinding& binding) const;
+  SamplerParameters GetSamplerParameters(const VulkanShader::SamplerBinding& binding,
+                                         u32 forced_filtering_texture_mask) const;
 
   /**
    * A kStorageBufferCompute set over all of shared memory, or VK_NULL_HANDLE if the device cannot
@@ -131,13 +106,14 @@ class VulkanTextureCache final : public TextureCache {
    * @param format_out Receives the texture format.
    * @param width_unscaled_out Receives the unscaled width when not null.
    * @param height_unscaled_out Receives the unscaled height when not null.
-   * @param swap_source_needs_rb_swap_out Receives whether red and blue are swapped, when not null.
+   * @param swap_source_requires_rb_swap_out Receives whether red and blue are swapped, when not
+   * null.
    */
   VkImageView RequestSwapTexture(u32& width_scaled_out, u32& height_scaled_out,
                                  xenos::TextureFormat& format_out,
                                  u32* width_unscaled_out = nullptr,
                                  u32* height_unscaled_out = nullptr,
-                                 bool* swap_source_needs_rb_swap_out = nullptr);
+                                 bool* swap_source_requires_rb_swap_out = nullptr);
 
   bool GetScaledResolveRange(u32 start_unscaled, u32 length_unscaled,
                              u32 length_scaled_alignment_log2, u64& start_scaled_out,
@@ -275,8 +251,7 @@ class VulkanTextureCache final : public TextureCache {
 
     std::unordered_map<ViewKey, VkImageView, ViewKey::Hasher> views_;
     std::unique_ptr<VulkanTexture> texture_3d_as_2d_;
-    VkImageView image_view_3d_as_2d_unsigned_ = VK_NULL_HANDLE;
-    VkImageView image_view_3d_as_2d_signed_ = VK_NULL_HANDLE;
+    std::unordered_map<ViewKey, VkImageView, ViewKey::Hasher> views_3d_as_2d_;
   };
 
   struct VulkanTextureBinding {
@@ -299,23 +274,6 @@ class VulkanTextureCache final : public TextureCache {
     std::pair<const SamplerParameters, Sampler>* used_next;
   };
 
-  static constexpr bool AreDimensionsCompatible(xenos::FetchOpDimension binding_dimension,
-                                                xenos::DataDimension resource_dimension) {
-    switch (binding_dimension) {
-      case xenos::FetchOpDimension::k1D:
-      case xenos::FetchOpDimension::k2D:
-        return resource_dimension == xenos::DataDimension::k1D ||
-               resource_dimension == xenos::DataDimension::k2DOrStacked ||
-               resource_dimension == xenos::DataDimension::k3D;
-      case xenos::FetchOpDimension::k3DOrStacked:
-        return resource_dimension == xenos::DataDimension::k3D;
-      case xenos::FetchOpDimension::kCube:
-        return resource_dimension == xenos::DataDimension::kCube;
-      default:
-        return false;
-    }
-  }
-
   /**
    * Creates the host formats, load pipelines, null images and sampler limit. Takes every sampler
    * allocation slot of the VkDevice except 16 kept for the overlay and the UI samplers.
@@ -333,8 +291,6 @@ class VulkanTextureCache final : public TextureCache {
   bool AllocateScaledResolveBuffer(u64 start_scaled, u64 length_scaled);
   void GetScaledResolveUsageMasks(VkPipelineStageFlags& stage_mask_out,
                                   VkAccessFlags& access_mask_out, bool write) const;
-
-  xenos::ClampMode NormalizeClampMode(xenos::ClampMode clamp_mode) const;
 
   VulkanCommandProcessor& command_processor_;
   VkPipelineStageFlags guest_shader_pipeline_stages_;
@@ -366,13 +322,6 @@ class VulkanTextureCache final : public TextureCache {
   bool null_images_cleared_ = false;
 
   std::array<VulkanTextureBinding, xenos::kTextureFetchConstantCount> vulkan_texture_bindings_;
-
-  enum : u8 {
-    kUnsupportedResourceBit = 1,
-    kUnsupportedUnormBit = kUnsupportedResourceBit << 1,
-    kUnsupportedSnormBit = kUnsupportedUnormBit << 1,
-  };
-  u8 unsupported_format_features_used_[64] = {};
 
   u32 sampler_max_count_;
 

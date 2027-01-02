@@ -142,6 +142,13 @@ rex::Result<std::string> RenderSharedConstantsShader(
     out += "\n" + RenderTextureFetchWordMacro(*fetch_constants, false);
   }
   out += "\n#endif\n\n";
+  if (!layout.vertex_formats.empty()) {
+    out += "#define REX_VERTEX_FORMATS\n";
+    for (const rex::xenos::VertexFormat format : layout.vertex_formats) {
+      out += std::format("#define REX_VERTEX_FORMAT_{}\n", static_cast<u32>(format));
+    }
+    out += "\n";
+  }
   out += "#endif\n";
   return out;
 }
@@ -201,6 +208,8 @@ rex::Result<std::string> RenderSharedConstantsHeader(
                        rex::xenos::GetVertexInputDXGIFormat(input));
     out += std::format("inline constexpr u32 k{}{}VulkanFormat = {};\n", stem, input.usage_index,
                        rex::xenos::GetVertexInputVulkanFormat(input));
+    out += std::format("inline constexpr u32 k{}{}MetalFormat = {};\n", stem, input.usage_index,
+                       rex::xenos::GetVertexInputMetalFormat(input));
   }
   out += "\n}  // namespace rex::shader\n";
   return out;

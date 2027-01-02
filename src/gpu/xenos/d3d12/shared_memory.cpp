@@ -75,7 +75,7 @@ bool D3D12SharedMemory::Initialize() {
     }
   }
   buffer_gpu_address_ = buffer_->GetGPUVirtualAddress();
-  buffer_uav_writes_commit_needed_ = false;
+  buffer_uav_writes_commit_required_ = false;
 
   D3D12_DESCRIPTOR_HEAP_DESC buffer_descriptor_heap_desc;
   buffer_descriptor_heap_desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
@@ -133,8 +133,8 @@ bool D3D12SharedMemory::Initialize() {
       buffer_, DXGI_FORMAT_R32G32B32A32_UINT, kBufferSize >> 4);
 
   upload_buffer_pool_ = std::make_unique<gpu::d3d12::D3D12UploadBufferPool>(
-      provider, rex::RoundUpPow2(gpu::d3d12::D3D12UploadBufferPool::kDefaultPageSize,
-                                 static_cast<size_t>(1) << GetPageSizeLog2()));
+      provider, rex::AlignUp(gpu::d3d12::D3D12UploadBufferPool::kDefaultPageSize,
+                             static_cast<size_t>(1) << GetPageSizeLog2()));
 
   return true;
 }
@@ -170,21 +170,21 @@ void D3D12SharedMemory::CompletedSubmissionUpdated() {
 
 void D3D12SharedMemory::BeginSubmission() {
   // ExecuteCommandLists is a full UAV barrier.
-  buffer_uav_writes_commit_needed_ = false;
+  buffer_uav_writes_commit_required_ = false;
 }
 
 void D3D12SharedMemory::CommitUAVWritesAndTransitionBuffer(D3D12_RESOURCE_STATES new_state) {
   if (buffer_state_ == new_state) {
-    if (new_state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS && buffer_uav_writes_commit_needed_) {
+    if (new_state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS && buffer_uav_writes_commit_required_) {
       command_processor_.PushUAVBarrier(buffer_);
-      buffer_uav_writes_commit_needed_ = false;
+      buffer_uav_writes_commit_required_ = false;
     }
     return;
   }
   command_processor_.PushTransitionBarrier(buffer_, buffer_state_, new_state);
   buffer_state_ = new_state;
   // A transition from UAV to any state commits the writes implicitly.
-  buffer_uav_writes_commit_needed_ = false;
+  buffer_uav_writes_commit_required_ = false;
 }
 
 void D3D12SharedMemory::WriteRawSRVDescriptor(D3D12_CPU_DESCRIPTOR_HANDLE handle) {

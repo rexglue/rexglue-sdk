@@ -56,6 +56,7 @@ struct DXBCOptions {
   bool fuzzy_alpha_epsilon = false;
   bool scaled_texture_offsets = true;
   MathAccuracy vertex_math = MathAccuracy::kFast;
+  MathAccuracy pixel_math = MathAccuracy::kFast;
   /**
    * A tfetch on a fetch constant that a getWeights of the shader reads keeps the coordinate cut
    * with both values.
@@ -79,30 +80,9 @@ class DXBCShaderTranslator : public ShaderTranslator {
      * Layout version in 0xYYYYMMDD form, added to PipelineDescription::kVersion for the pipeline
      * storage version. Only ever increase it, on incompatible layout changes.
      */
-    static constexpr u32 kVersion = 0x20261222;
+    static constexpr u32 kVersion = 0x20261227;
 
-    // NOLINTNEXTLINE(performance-enum-size): packed key bit field, MSVC packs per type
-    enum class DepthStencilMode : u32 {
-      kNoModifiers,
-      /**
-       * Enables [earlydepthstencil] when alpha test and alpha to coverage are disabled, ignored if
-       * the shader blocks early Z writes.
-       */
-      kEarlyHint,
-      /**
-       * Converts depth to the nearest 32 bit float exactly representable as 20e4, rounding towards
-       * zero, for invariance when the guest reuploads a resolved depth buffer to EDRAM.
-       *
-       * Allows SV_DepthLessEqual for early Z culling. MSAA needs per sample depth, so the pixel
-       * shader runs at sample frequency. Viewport depth bounds must be snapped to float24.
-       */
-      kFloat24Truncating,
-      /**
-       * Like kFloat24Truncating but rounds to nearest with ties up and always writes SV_Depth,
-       * since rounding up gives a bigger value.
-       */
-      kFloat24Rounding,
-    };
+    using DepthStencilMode = draw_state::PixelShaderDepthStencilMode;
 
     u64 value;
     struct VertexShaderModification {
@@ -508,6 +488,13 @@ class DXBCShaderTranslator : public ShaderTranslator {
     /** GetTextureConversionBits of every texture fetch constant. */
     alignas(16) u32 texture_conversion_bits[32];
 
+    /**
+     * GetTextureLayerBorderColor of every texture fetch constant. Set only for the constants that
+     * a 3D or stacked fetch of the draw samples with a layer border, and uploaded only for a draw
+     * with one. Stays last.
+     */
+    f32 texture_layer_border_colors[32][4];
+
    private:
     friend class DXBCShaderTranslator;
 
@@ -562,11 +549,17 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
       kTextureConversionBits,
 
+      kTextureLayerBorderColors,
+
       kCount,
     };
     static_assert(std::to_underlying(Index::kCount) <= 64,
                   "Too many system constants, can't use uint64_t for usage bits");
   };
+
+  /** The bytes of SystemConstants that a draw without a texture layer border needs. */
+  static constexpr size_t kSystemConstantsSizeBeforeLayerBorders =
+      offsetof(SystemConstants, texture_layer_border_colors);
 
   enum class SRVSpace : u8 {
     /** Uses the SRVMainRegister t# layout. */
@@ -632,7 +625,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
 
   /**
    * Converts a color externally clamped to [0, 31.875] to 7e3 floating point in bits 0 to 9,
-   * rounding to nearest even.
+   * rounding to nearest with ties up.
    *
    * Source and destination may be the same, the temporary must differ from both.
    *
@@ -644,7 +637,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
                                      u32 f32_temp, u32 f32_temp_component, u32 temp_temp,
                                      u32 temp_temp_component);
   /**
-   * Like PreClampedFloat32To7e3 but clamps the input to [0, 31.875].
+   * Like PreClampedFloat32To7e3 but clamps the input to [0, 31.875] and takes a positive NaN as
+   * 31.875.
    *
    * @param f10_temp Temporary register receiving the 7e3 value.
    * @param f32_temp Temporary register holding the float32 source.
@@ -862,6 +856,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
   u32 GetBindlessTextureSRVIndex(xenos::FetchOpDimension dimension);
   /** The GetTextureConversionBits of a fetch constant. */
   dxbc::Src LoadTextureConversionBits(u32 tfetch_index);
+  /** Returns the layer border color of a fetch constant, a float4 system constant. */
+  dxbc::Src LoadTextureLayerBorderColor(u32 tfetch_index);
   /**
    * Decodes a component of the fetch result in place, as DecodeTextureUnsignedBiased.
    *
@@ -876,6 +872,26 @@ class DXBCShaderTranslator : public ShaderTranslator {
    */
   void ConvertTextureFixedPoint(u32 tfetch_index, bool point_sampling_possible,
                                 u32 result_components);
+  /**
+   * Loads the sizes of the axes of a fetch constant, in texels, to size_temp as integers. is_3d
+   * selects between the 3D and the stacked layout for a 3D or stacked fetch.
+   */
+  void LoadTextureSize(xenos::FetchOpDimension dimension, u32 tfetch_index, u32 axes, u32 size_temp,
+                       const dxbc::Src& is_3d);
+  /**
+   * Loads the face coordinates of a cube fetch with HasFaceOffset to XY of face_temp, limited to
+   * the face before the offset. ZW is scratch. size_axes are the axes whose sizes are in size_temp,
+   * which include those with an offset and, with unnormalized coordinates, both.
+   */
+  void LoadOffsetFaceCoordinate(const ParsedTextureFetchInstruction& instr, const dxbc::Src& coord,
+                                f32 offset_x, f32 offset_y, u32 scaled_axes, u32 size_temp,
+                                u32 size_axes, bool coordinate_snap, u32 face_temp);
+  /**
+   * Writes the coordinates of LoadOffsetFaceCoordinate to XY of coord_temp. An axis that counts
+   * texels keeps its coordinate with the offset, limited to the face.
+   */
+  void ApplyOffsetFaceCoordinate(const ParsedTextureFetchInstruction& instr, u32 face_temp,
+                                 u32 coord_temp);
   /**
    * Loads what unnormalized coordinates are multiplied by to be in texels: 1 for the axes whose
    * clamp modes are in xenos::kUnnormalizedCoordinateClampModes, and the size for the others.
@@ -912,6 +928,16 @@ class DXBCShaderTranslator : public ShaderTranslator {
    */
   void LoadVolumeFilter(const ParsedTextureFetchInstruction& instr, u32 size_and_is_3d_temp,
                         u32 grad_h_temp, u32 grad_v_temp, const dxbc::Src& lod, u32 volume_temp);
+  /**
+   * Replaces a mip level with the one that the sampler reads for a base map fetch, when the
+   * instruction or the fetch constant makes it one. That is level 0 with a base address, and the
+   * lowest level of the fetch constant, at least 1, without one.
+   *
+   * @param level_dest One component, an unsigned integer.
+   * @param level_src The same component.
+   */
+  void SelectBaseMapLevel(const ParsedTextureFetchInstruction& instr, const dxbc::Dest& level_dest,
+                          const dxbc::Src& level_src);
   /** Moves Z to the center of its slice in a 3D texture unless the depth filter is linear. */
   void SnapVolumeSlice(const ParsedTextureFetchInstruction& instr, u32 coord_temp,
                        u32 size_and_is_3d_temp, u32 volume_temp);
@@ -927,9 +953,10 @@ class DXBCShaderTranslator : public ShaderTranslator {
   /**
    * Clamps and mirrors the coordinates of the axes with halfway clamp modes and
    * kMirrorClampToBorder, whose samplers clamp to the border, and all of a cube map to its face.
+   * The sizes of axes outside size_axes are loaded in the branch that uses them.
    */
   void ClampTextureCoordinatesToBorder(const ParsedTextureFetchInstruction& instr, u32 coord_temp,
-                                       u32 size_and_is_3d_temp);
+                                       u32 size_and_is_3d_temp, u32 size_axes);
   /**
    * Allocates consecutive internal r# registers.
    *
@@ -1181,10 +1208,10 @@ class DXBCShaderTranslator : public ShaderTranslator {
    * done.
    *
    * @param operand Translator source operand to convert.
-   * @param needed_components Mask of components the caller reads.
+   * @param required_components Mask of components the caller reads.
    * @param temp_pushed_out Set when a system temporary was allocated.
    */
-  dxbc::Src LoadOperand(const InstructionOperand& operand, u32 needed_components,
+  dxbc::Src LoadOperand(const InstructionOperand& operand, u32 required_components,
                         bool& temp_pushed_out);
   /** Writes a0 or aL plus offset to system_temp_relative_index_.x. */
   void LoadRelativeIndex(InstructionStorageAddressingMode addressing_mode, u32 offset);
@@ -1266,15 +1293,16 @@ class DXBCShaderTranslator : public ShaderTranslator {
   void KillPixel(bool condition, const dxbc::Src& condition_src,
                  u8 memexport_em_potentially_written_before);
 
-  void ProcessVectorAluOperation(const ParsedALUInstruction& instr,
+  void ProcessVectorALUOperation(const ParsedALUInstruction& instr,
                                  u8 memexport_em_potentially_written_before, u32& result_swizzle,
                                  bool& predicate_written);
   /**
-   * Rounds a finite result of a host approximation to fewer mantissa bits. The exact precision
-   * and midpoint rounding of Xenos are not known.
+   * Where UsesExactMath is true, rounds a finite result of a host approximation to fewer
+   * mantissa bits, else emits nothing. The exact precision and midpoint rounding of Xenos are not
+   * known.
    *
    * @param dest Receives the rounded result. Infinity, NaN and signed zero are unchanged.
-   * @param value The float result.
+   * @param value The float result, which dest holds.
    * @param mantissa_bits The mantissa bits to keep, 1 to 22.
    */
   void ReduceFloatPrecision(const dxbc::Dest& dest, const dxbc::Src& value, u32 mantissa_bits);
@@ -1282,22 +1310,22 @@ class DXBCShaderTranslator : public ShaderTranslator {
   /** Emits the shared ALU code steps into new system temps, see alu_precision_code.h. */
   class ALUCodeEmitter;
   /**
-   * Writes a guest ALU sum or product to dest. Where UsesExactVertexMath is true, it is cut toward
+   * Writes a guest ALU sum or product to dest. Where UsesExactMath is true, it is cut toward
    * zero as the console does, with the steps of alu_precision_code.h, else it is the host's.
    */
   void EmitALUAdd(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
   void EmitALUMultiply(const dxbc::Dest& dest, const dxbc::Src& a, const dxbc::Src& b);
-  /** True in vertex shaders with the exact vertex_math option. */
-  bool UsesExactVertexMath() const {
-    return options_.vertex_math == MathAccuracy::kExact && IsVertexShader();
+  /** True when the math option of the stage is exact. */
+  bool UsesExactMath() const {
+    return (IsVertexShader() ? options_.vertex_math : options_.pixel_math) == MathAccuracy::kExact;
   }
   /**
-   * Returns the value a compare reads for an operand. Where UsesExactVertexMath is true, a
+   * Returns the value a compare reads for an operand. Where UsesExactMath is true, a
    * denormal reads as a zero of its sign, as on the console, with the steps of alu_flush_code.h in
    * temps of the emitter. An immediate is returned unchanged.
    */
   dxbc::Src ALUFlushCompareOperand(ALUCodeEmitter& emitter, const dxbc::Src& operand);
-  void ProcessScalarAluOperation(const ParsedALUInstruction& instr,
+  void ProcessScalarALUOperation(const ParsedALUInstruction& instr,
                                  u8 memexport_em_potentially_written_before,
                                  bool& predicate_written);
 
@@ -1350,6 +1378,7 @@ class DXBCShaderTranslator : public ShaderTranslator {
     kUint4,
     kFloat4Array4,
     kFloat4Array6,
+    kFloat4Array32,
     kFloat4ConstantArray,
     kUint4Array2,
     kUint4Array8,
@@ -1510,6 +1539,8 @@ class DXBCShaderTranslator : public ShaderTranslator {
   std::vector<TextureBinding> texture_bindings_;
   /** The fetch constants that a texture fetch of the shader filters, see IsFilteringForced. */
   u32 forced_filtering_texture_mask_;
+  /** The fetch constants that a texture fetch of the shader reads with the base map mip filter. */
+  u32 base_map_fetch_texture_mask_;
   std::unordered_map<u32, u32> texture_bindings_for_bindful_srv_indices_;
 
   u32 uav_count_;

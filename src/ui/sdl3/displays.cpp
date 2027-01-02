@@ -20,7 +20,7 @@
 
 namespace rex::ui::sdl3 {
 
-std::vector<Monitor> GetSDLDisplays() {
+std::vector<Monitor> GetSDLMonitors() {
   VideoScope video;
   if (!video.IsOk()) {
     return {};
@@ -30,7 +30,7 @@ std::vector<Monitor> GetSDLDisplays() {
   if (!ids) {
     return {};
   }
-  std::vector<Monitor> displays;
+  std::vector<Monitor> monitors;
   i32 index = 1;
   for (const SDL_DisplayID id :
        std::span<const SDL_DisplayID>(ids.get(), static_cast<size_t>(count))) {
@@ -60,9 +60,9 @@ std::vector<Monitor> GetSDLDisplays() {
     if (const f32 scale = SDL_GetDisplayContentScale(id); scale > 0.0f) {
       info.content_scale = scale;
     }
-    displays.push_back(std::move(info));
+    monitors.push_back(std::move(info));
   }
-  return displays;
+  return monitors;
 }
 
 std::vector<platform::HostLocale> GetSDLPreferredLocales() {

@@ -32,7 +32,7 @@
 using rex::u32;
 using rex::kernel::BaseHeap;
 using rex::kernel::GuestAddressSpace;
-using rex::kernel::HeapAllocation;
+using rex::kernel::HeapRegionInfo;
 using rex::kernel::PhysicalHeap;
 using rex::kernel::X_STATUS;
 using rex::test::Caller;
@@ -112,9 +112,9 @@ REX_TEST_CASE("Commits without the title flag and system heap blocks are not cou
   const u32 before = memory.GetTitlePages();
   u32 address = 0;
   REQUIRE(VirtualHeap4K(memory)->Alloc(0x10000, 4096, kCommit, kRW, false, &address));
-  const u32 system = memory.SystemHeapAlloc(0x10000);
+  const u32 system = memory.Alloc(0x10000);
   CHECK(memory.GetTitlePages() == before);
-  memory.SystemHeapFree(system);
+  memory.Free(system);
   REQUIRE(VirtualHeap4K(memory)->Release(address));
 }
 
@@ -217,7 +217,7 @@ REX_TEST_CASE("A failed alias pin returns the parent pages", "[kernel][budget]")
   REQUIRE(alias->Alloc(0x10000, 0x10000, reserve, kRW, true, &address));
   const u32 physical = alias->GetPhysicalAddress(address);
   REQUIRE(parent->Release(physical));
-  HeapAllocation info{};
+  HeapRegionInfo info{};
 
   CHECK_FALSE(alias->AllocFixed(address, 0x10000, 0x10000, reserve, kRW));
   REQUIRE(parent->QueryRegionInfo(physical, &info));
@@ -247,7 +247,7 @@ REX_TEST_CASE("A fixed physical allocation over a partly used range fails", "[ke
   const u32 before = memory.GetTitlePages();
 
   CHECK_FALSE(alias->AllocFixed(address, 0x2000, 0x1000, reserve, kRW));
-  HeapAllocation info{};
+  HeapRegionInfo info{};
   REQUIRE(parent->QueryRegionInfo(physical + 0x1000, &info));
   CHECK(info.state == 0);
   REQUIRE(parent->QueryRegionInfo(physical, &info));
@@ -381,8 +381,8 @@ REX_TEST_CASE("Loading an XEX keeps the other allocations in its heap", "[kernel
   BaseHeap* heap = memory.LookupHeap(0x82000000);
   REQUIRE(heap == memory.LookupHeap(0x80000000));
   REQUIRE(heap == memory.LookupHeap(0x8F100000));
-  HeapAllocation startup{};
-  HeapAllocation table{};
+  HeapRegionInfo startup{};
+  HeapRegionInfo table{};
   REQUIRE(heap->QueryRegionInfo(0x80000000, &startup));
   REQUIRE(heap->QueryRegionInfo(0x8F100000, &table));
   REQUIRE(startup.state != 0);
@@ -395,7 +395,7 @@ REX_TEST_CASE("Loading an XEX keeps the other allocations in its heap", "[kernel
   rex::kernel::XEXModule module(StateOf(runtime).GetFunctionDispatcher(), runtime);
   REQUIRE(module.Load("budget", "game:\\budget.xex", file.data(), file.size()));
 
-  HeapAllocation info{};
+  HeapRegionInfo info{};
   REQUIRE(heap->QueryRegionInfo(0x80000000, &info));
   CHECK(info.state == startup.state);
   REQUIRE(heap->QueryRegionInfo(0x8F100000, &info));
@@ -420,7 +420,7 @@ u32 DecommitVirtual(Caller& c, u32 address, u32 size, u32* out_address, u32* out
 }
 
 u32 PageState(BaseHeap* heap, u32 address) {
-  HeapAllocation info{};
+  HeapRegionInfo info{};
   CHECKED_ELSE(heap->QueryRegionInfo(address, &info)) {
     FAIL_CHECK("the check above failed");
     return 0;
@@ -429,6 +429,36 @@ u32 PageState(BaseHeap* heap, u32 address) {
 }
 
 }  // namespace
+
+REX_TEST_CASE("NtAllocateVirtualMemory past the budget leaves a fixed base unreserved",
+              "[kernel][budget]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    GuestAddressSpace& memory = *StateOf(c.GetRuntime()).GetAddressSpace();
+    BaseHeap* heap = memory.LookupHeap(0x40000000);
+    CHECKED_ELSE(PageState(heap, 0x40000000) == 0) {
+      FAIL_CHECK("the check above failed");
+      return;
+    }
+    const u32 base_ptr = c.Alloc(4);
+    const u32 size_ptr = c.Alloc(4);
+    const auto allocate = [&] {
+      c.Store32(base_ptr, 0x40000000);
+      c.Store32(size_ptr, 0x200000);
+      return c.Kernel("NtAllocateVirtualMemory", {base_ptr, size_ptr, 0x3000, 0x04, 0});
+    };
+    const u32 before = memory.GetTitlePages();
+    memory.SetBudget(before / 256 + 1);
+    CHECK(allocate() == 0xC0000017);
+    CHECK(PageState(heap, 0x40000000) == 0);
+    CHECK(memory.GetTitlePages() == before);
+    memory.SetBudget(0);
+    CHECK(allocate() == 0);
+    CHECK(PageState(heap, 0x40000000) == kCommit);
+    FreeVirtual(c, 0x40000000);
+    memory.SetBudget(480);
+  });
+}
 
 REX_TEST_CASE("A decommit of size 0 at a region base succeeds and changes nothing",
               "[kernel][budget]") {
@@ -503,7 +533,7 @@ REX_TEST_CASE("A decommit of size 0 inside a region succeeds and changes nothing
   });
 }
 
-REX_TEST_CASE("A decommit range that crosses a page boundary decommits both pages",
+REX_TEST_CASE("A decommit starts at the next page and stays inside its region",
               "[kernel][budget]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
@@ -519,12 +549,14 @@ REX_TEST_CASE("A decommit range that crosses a page boundary decommits both page
     u32 address = 0;
     u32 size = 0;
     CHECK(DecommitVirtual(c, region + 0xFFF, 2, &address, &size) == 0);
-    CHECK(address == region);
-    CHECK(size == 0x2000);
-    CHECK(PageState(heap, region) == rex::kernel::kMemoryAllocationReserve);
+    CHECK(address == region + 0x1000);
+    CHECK(size == 0x1000);
+    CHECK(DecommitVirtual(c, region + 0x2000, 0x2000, &address, &size) == 0xC000001A);
+    CHECK(DecommitVirtual(c, region, 0xFFFFF000, &address, &size) == 0xC000000D);
+    CHECK(PageState(heap, region) == kCommit);
     CHECK(PageState(heap, region + 0x1000) == rex::kernel::kMemoryAllocationReserve);
     CHECK(PageState(heap, region + 0x2000) == kCommit);
-    CHECK(memory.GetTitlePages() == before - 2);
+    CHECK(memory.GetTitlePages() == before - 1);
 
     CHECKED_ELSE(heap->Release(region)) {
       FAIL_CHECK("the check above failed");
@@ -592,15 +624,26 @@ REX_TEST_CASE("A release with a nonzero size frees that range", "[kernel][budget
 
     const u32 base_ptr = c.Alloc(4);
     const u32 size_ptr = c.Alloc(4);
-    c.Store32(base_ptr, region + 0x1000);
-    c.Store32(size_ptr, 0x1000);
-    CHECK(c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, 0x8000, 0}) == 0);
+    const auto release = [&](u32 address, u32 size) {
+      c.Store32(base_ptr, address);
+      c.Store32(size_ptr, size);
+      return c.Kernel("NtFreeVirtualMemory", {base_ptr, size_ptr, 0x8000, 0});
+    };
+    CHECK(release(region + 0x2000, 0x2000) == 0xC000001A);
+    CHECK(release(region + 0x1000, 0) == 0xC000009F);
+    CHECK(release(region + 0xFFF, 2) == 0);
     CHECK(c.Load32(base_ptr) == region + 0x1000);
     CHECK(c.Load32(size_ptr) == 0x1000);
     CHECK(PageState(heap, region) == kCommit);
     CHECK(PageState(heap, region + 0x1000) == 0);
     CHECK(PageState(heap, region + 0x2000) == kCommit);
     CHECK(memory.GetTitlePages() == before - 1);
+    CHECK(release(region + 0x1000, 0) == 0xC00000A0);
+    CHECK(release(region + 0xFFF, 0) == 0xC00000A0);
+    CHECK(release(region, 0xFFFFF000) == 0xC000000D);
+    u32 address = 0;
+    u32 size = 0;
+    CHECK(DecommitVirtual(c, region + 0x1000, 0x1000, &address, &size) == 0xC00000A0);
 
     CHECKED_ELSE(heap->Release(region)) {
       FAIL_CHECK("the check above failed");

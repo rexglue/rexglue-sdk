@@ -62,10 +62,35 @@ OverlayRegistry::Entry* OverlayRegistry::Find(std::string_view name) {
   return it == entries_.end() ? nullptr : &*it;
 }
 
-Result<void> OverlayRegistry::Add(std::span<const OverlayConfig> table) {
+void OverlayRegistry::Remove(std::span<const std::string> names) {
+  bool removed = false;
+  for (const std::string& name : names) {
+    Entry* entry = Find(name);
+    if (!entry) {
+      continue;
+    }
+    Entry leaving = std::move(*entry);
+    entries_.erase(entries_.begin() + (entry - entries_.data()));
+    if (leaving.bound) {
+      binds_.Unregister(leaving.name);
+    }
+    drawer_.RetireDialog(std::move(leaving.overlay));
+    removed = true;
+  }
+  if (removed && on_change_) {
+    on_change_();
+  }
+}
+
+Result<ScopeGuard> OverlayRegistry::Add(std::span<const OverlayConfig> table) {
+  std::vector<std::string> added;
+  const auto fail = [&](std::string message) {
+    Remove(added);
+    return Err<ScopeGuard>(ErrorCategory::kConfig, std::move(message));
+  };
   for (const OverlayConfig& config : table) {
     if (Find(config.name)) {
-      return Err<void>(ErrorCategory::kConfig, std::format("overlay '{}' exists", config.name));
+      return fail(std::format("overlay '{}' exists", config.name));
     }
     std::unique_ptr<IDialog> overlay;
     if (config.create) {
@@ -75,10 +100,8 @@ Result<void> OverlayRegistry::Add(std::span<const OverlayConfig> table) {
       overlay = it->create(context_);
     }
     if (!overlay) {
-      return Err<void>(
-          ErrorCategory::kConfig,
-          std::format("overlay '{}' has no create function and is not a standard overlay",
-                      config.name));
+      return fail(std::format("overlay '{}' has no create function and is not a standard overlay",
+                              config.name));
     }
     Entry entry;
     entry.name = std::string(config.name);
@@ -89,9 +112,14 @@ Result<void> OverlayRegistry::Add(std::span<const OverlayConfig> table) {
                       [this, name = entry.name] { Toggle(name); });
       entry.bound = true;
     }
+    added.push_back(entry.name);
     entries_.push_back(std::move(entry));
   }
-  return Ok();
+  return ScopeGuard([this, held = std::weak_ptr<const bool>(alive_), names = std::move(added)] {
+    if (!held.expired()) {
+      Remove(names);
+    }
+  });
 }
 
 void OverlayRegistry::Show(std::string_view name, bool visible) {
@@ -127,7 +155,7 @@ IDialog* OverlayRegistry::Get(std::string_view name) {
 
 bool OverlayRegistry::IsExclusiveVisible() const {
   return std::ranges::any_of(entries_, [this](const Entry& entry) {
-    return drawer_.Contains(*entry.overlay) && entry.overlay->WantsExclusiveInput();
+    return drawer_.Contains(*entry.overlay) && entry.overlay->BlocksTitleInput();
   });
 }
 

@@ -156,158 +156,163 @@
 #endif
 
 /**
- * Marks a declaration that rexbase exports.
+ * Makes the compiler reject an export macro on a class or a variable.
  *
  * @code
- * class REX_API Clock;
- * REX_API void Break();
+ * #define REX_API __attribute__((visibility("default"))) REX_DETAIL_FUNCTION_ONLY
+ * @endcode
+ */
+#define REX_DETAIL_FUNCTION_ONLY __attribute__((no_speculative_load_hardening))
+
+/**
+ * Marks a function that rexbase exports.
+ *
+ * @code
+ * REX_API void BreakIntoDebugger();
  * @endcode
  */
 #if REX_PLATFORM_WIN32
 #if defined(REX_BUILDING_BASE)
-#define REX_API __declspec(dllexport)
+#define REX_API __declspec(dllexport) REX_DETAIL_FUNCTION_ONLY
 #else
-#define REX_API __declspec(dllimport)
+#define REX_API __declspec(dllimport) REX_DETAIL_FUNCTION_ONLY
 #endif
 #else
-#define REX_API __attribute__((visibility("default")))
+#define REX_API __attribute__((visibility("default"))) REX_DETAIL_FUNCTION_ONLY
 #endif
 
 /**
- * Marks a declaration that rexppc exports.
+ * Marks a function that rexppc exports.
  *
  * @code
- * REX_PPC_API void AttachMMIO(MMIOBlock block, const MMIORecipient& recipient);
+ * REX_PPC_API void AttachMMIO(MMIOBlock block, const MMIOHandler& handler);
  * @endcode
  */
 #if REX_PLATFORM_WIN32
 #if defined(REX_BUILDING_PPC)
-#define REX_PPC_API __declspec(dllexport)
+#define REX_PPC_API __declspec(dllexport) REX_DETAIL_FUNCTION_ONLY
 #else
-#define REX_PPC_API __declspec(dllimport)
+#define REX_PPC_API __declspec(dllimport) REX_DETAIL_FUNCTION_ONLY
 #endif
 #else
-#define REX_PPC_API __attribute__((visibility("default")))
-#endif
-
-/**
- * Marks a declaration that rexapu exports.
- *
- * @code
- * REX_APU_API class AudioSettings;
- * @endcode
- */
-#if REX_PLATFORM_WIN32
-#if defined(REX_BUILDING_APU)
-#define REX_APU_API __declspec(dllexport)
-#else
-#define REX_APU_API __declspec(dllimport)
-#endif
-#else
-#define REX_APU_API __attribute__((visibility("default")))
+#define REX_PPC_API __attribute__((visibility("default"))) REX_DETAIL_FUNCTION_ONLY
 #endif
 
 /**
- * Marks a declaration that rexhid exports.
+ * Marks a function that rexhid exports.
  *
  * @code
- * REX_HID_API class InputSettings;
+ * REX_HID_API std::span<const VirtualKey> GetBindableKeys();
  * @endcode
  */
 #if REX_PLATFORM_WIN32
 #if defined(REX_BUILDING_HID)
-#define REX_HID_API __declspec(dllexport)
+#define REX_HID_API __declspec(dllexport) REX_DETAIL_FUNCTION_ONLY
 #else
-#define REX_HID_API __declspec(dllimport)
+#define REX_HID_API __declspec(dllimport) REX_DETAIL_FUNCTION_ONLY
 #endif
 #else
-#define REX_HID_API __attribute__((visibility("default")))
-#endif
-
-/**
- * Marks a declaration that rexgpu exports.
- *
- * @code
- * REX_GPU_API class GraphicsSettings;
- * @endcode
- */
-#if REX_PLATFORM_WIN32
-#if defined(REX_BUILDING_GPU)
-#define REX_GPU_API __declspec(dllexport)
-#else
-#define REX_GPU_API __declspec(dllimport)
-#endif
-#else
-#define REX_GPU_API __attribute__((visibility("default")))
+#define REX_HID_API __attribute__((visibility("default"))) REX_DETAIL_FUNCTION_ONLY
 #endif
 
 /**
- * Marks a declaration that rexui exports.
+ * Marks a function that rexui exports.
  *
  * @code
- * REX_UI_API class UISettings;
+ * REX_UI_API void ApplyDefaultStyle(ImGuiStyle& imgui_style, const Palette& palette,
+ *                                  const Metrics& metrics);
  * @endcode
  */
 #if REX_PLATFORM_WIN32
 #if defined(REX_BUILDING_UI)
-#define REX_UI_API __declspec(dllexport)
+#define REX_UI_API __declspec(dllexport) REX_DETAIL_FUNCTION_ONLY
 #else
-#define REX_UI_API __declspec(dllimport)
+#define REX_UI_API __declspec(dllimport) REX_DETAIL_FUNCTION_ONLY
 #endif
 #else
-#define REX_UI_API __attribute__((visibility("default")))
+#define REX_UI_API __attribute__((visibility("default"))) REX_DETAIL_FUNCTION_ONLY
 #endif
 
 /**
- * Marks a declaration that rexapp exports.
+ * Marks a function that rexapp exports.
  *
  * @code
- * class REX_APP_API App;
+ * REX_APP_API void RequestReload();
  * @endcode
  */
 #if REX_PLATFORM_WIN32
 #if defined(REX_BUILDING_APP)
-#define REX_APP_API __declspec(dllexport)
+#define REX_APP_API __declspec(dllexport) REX_DETAIL_FUNCTION_ONLY
 #else
-#define REX_APP_API __declspec(dllimport)
+#define REX_APP_API __declspec(dllimport) REX_DETAIL_FUNCTION_ONLY
 #endif
 #else
-#define REX_APP_API __attribute__((visibility("default")))
+#define REX_APP_API __attribute__((visibility("default"))) REX_DETAIL_FUNCTION_ONLY
 #endif
 
 /**
- * Marks a declaration that rexkernel exports.
+ * Marks a function that rexkernel exports.
  *
  * @code
- * class REX_KERNEL_API GuestAddressSpace;
  * REX_KERNEL_API std::span<const ExportEntry> Exports(ExportModule module);
  * @endcode
  */
 #if REX_PLATFORM_WIN32
 #if defined(REX_BUILDING_KERNEL)
-#define REX_KERNEL_API __declspec(dllexport)
+#define REX_KERNEL_API __declspec(dllexport) REX_DETAIL_FUNCTION_ONLY
 #else
-#define REX_KERNEL_API __declspec(dllimport)
+#define REX_KERNEL_API __declspec(dllimport) REX_DETAIL_FUNCTION_ONLY
 #endif
 #else
-#define REX_KERNEL_API __attribute__((visibility("default")))
+#define REX_KERNEL_API __attribute__((visibility("default"))) REX_DETAIL_FUNCTION_ONLY
 #endif
 
 /**
- * Marks a declaration that rexxam exports.
+ * Marks a function that rexxam exports.
  *
  * @code
- * class REX_XAM_API XAMApplet;
+ * REX_XAM_API void RegisterApp(std::unique_ptr<XAMAppBase> app);
  * @endcode
  */
 #if REX_PLATFORM_WIN32
 #if defined(REX_BUILDING_XAM)
-#define REX_XAM_API __declspec(dllexport)
+#define REX_XAM_API __declspec(dllexport) REX_DETAIL_FUNCTION_ONLY
 #else
-#define REX_XAM_API __declspec(dllimport)
+#define REX_XAM_API __declspec(dllimport) REX_DETAIL_FUNCTION_ONLY
 #endif
 #else
-#define REX_XAM_API __attribute__((visibility("default")))
+#define REX_XAM_API __attribute__((visibility("default"))) REX_DETAIL_FUNCTION_ONLY
+#endif
+
+/**
+ * Marks a function that rexgpu-xd3d exports.
+ *
+ * @code
+ * REX_GPU_XD3D_API RenderDevice* GetTitleRenderDevice();
+ * @endcode
+ */
+#if REX_PLATFORM_WIN32
+#if defined(REX_BUILDING_GPU_XD3D)
+#define REX_GPU_XD3D_API __declspec(dllexport) REX_DETAIL_FUNCTION_ONLY
+#else
+#define REX_GPU_XD3D_API __declspec(dllimport) REX_DETAIL_FUNCTION_ONLY
+#endif
+#else
+#define REX_GPU_XD3D_API __attribute__((visibility("default"))) REX_DETAIL_FUNCTION_ONLY
+#endif
+
+/**
+ * Exports the type information of a class with virtual functions, or of one that is thrown, for
+ * use in other libraries. The functions of the class need their own export macro.
+ *
+ * @code
+ * class REX_EXPORT_TYPE_INFO RenderDevice : public kernel::xd3d::DeviceBase {
+ * @endcode
+ */
+#if REX_PLATFORM_WIN32
+#define REX_EXPORT_TYPE_INFO
+#else
+#define REX_EXPORT_TYPE_INFO __attribute__((type_visibility("default")))
 #endif
 
 /**

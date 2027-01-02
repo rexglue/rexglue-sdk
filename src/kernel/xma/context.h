@@ -13,6 +13,7 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <mutex>
 
 #include <rex/kernel/heap.h>
@@ -66,8 +67,8 @@ struct XMA_CONTEXT_DATA {
    */
   u32 loop_subframe_skip : 3;
   u32 subframe_decode_count : 4;
-  /** Extra output blocks reserved per decoded frame */
-  u32 output_buffer_padding : 3;
+  /** Subframe of the frame at the read offset that the decoder outputs next */
+  u32 current_subframe : 3;
   u32 sample_rate : 2; /**< Index into kIdToSampleRate */
   u32 is_stereo : 1;
   u32 unk_dword_1_c : 1;
@@ -111,7 +112,7 @@ struct XMA_CONTEXT_DATA {
                           sizeof(XMA_CONTEXT_DATA) / 4);
   }
 
-  void Store(void* ptr) {
+  void Store(void* ptr) const {
     memory::copy_and_swap(reinterpret_cast<u32*>(ptr), reinterpret_cast<const u32*>(this),
                           sizeof(XMA_CONTEXT_DATA) / 4);
   }
@@ -144,19 +145,40 @@ struct XMA_CONTEXT_DATA {
   }
 
   u32 GetCurrentInputBufferPacketCount() const { return GetInputBufferPacketCount(current_buffer); }
-
-  bool IsConsumeOnlyContext() const {
-    return (input_buffer_0_packet_count | input_buffer_1_packet_count) == 0;
-  }
 };
 REX_STATIC_ASSERT_SIZE(XMA_CONTEXT_DATA, 64);
 
-struct PacketFrame {
-  u8 frame_count = 0;
-  u8 current_frame = 0;
-  u32 current_frame_size = 0;
+/**
+ * Changes one dword of a context in guest memory with a compare and exchange, so that a write to
+ * other bits of it stays.
+ *
+ * @param context_ptr The context in guest memory.
+ * @param index The dword to change.
+ * @param change Sets fields of the dword. It runs again when the dword changed meanwhile, and what
+ * it does to other dwords is dropped.
+ */
+template <typename Change>
+void ChangeXMAContextDword(void* context_ptr, size_t index, Change&& change) {
+  using Words = std::array<u32, sizeof(XMA_CONTEXT_DATA) / sizeof(u32)>;
+  be_u32& guest = static_cast<be_u32*>(context_ptr)[index];
+  u32 stored = guest.Load(std::memory_order_acquire);
+  while (true) {
+    Words words{};
+    words[index] = stored;
+    auto fields = std::bit_cast<XMA_CONTEXT_DATA>(words);
+    change(fields);
+    const u32 changed = std::bit_cast<Words>(fields)[index];
+    if (changed == stored || guest.CompareExchange(stored, changed, std::memory_order_acq_rel)) {
+      return;
+    }
+  }
+}
 
-  bool IsLastFrameInPacket() const { return frame_count == 0 || current_frame == frame_count - 1; }
+/** A frame of the input buffer. The bit offset is from the start of its packet. */
+struct PacketFrame {
+  u32 packet_index = 0;
+  u32 bit_offset = 0;
+  u32 size = 0;
 };
 
 static constexpr int kIdToSampleRate[4] = {24000, 32000, 44100, 48000};
@@ -182,15 +204,14 @@ class XMAContext {
 
   static const u32 kOutputBytesPerBlock = 256;
   static const u32 kOutputMaxSizeBytes = 31 * kOutputBytesPerBlock;
-  static const u32 kMaxFrameSizeInBits = 0x4000 - kBitsPerPacketHeader;
 
-  /**
-   * Start padding the bitstream declares, which the xmaframes decoder emits as output.
-   * Uncorrected, each loop wrap loses its final 192 samples.
-   */
-  static const u32 kDecoderStartPadding = 192;
-  static_assert(kDecoderStartPadding < kSamplesPerFrame,
-                "start padding must fit inside 1 decoded frame");
+  static constexpr u32 kSubframesPerFrame = 4;
+  static constexpr u32 kOverlapValues = 64;
+
+  static constexpr u32 kErrorOutputFull = 1;
+  static constexpr u32 kErrorOutputRoom = 2;
+  static constexpr u32 kErrorInputInvalid = 4;
+  static constexpr u32 kErrorFrameSplit = 8;
 
   /**
    * Reports whether the read offset sits on the loop end. A loop end below the packet header means
@@ -210,9 +231,10 @@ class XMAContext {
   int Setup(u32 id, kernel::GuestAddressSpace* memory, u32 guest_ptr);
   bool Work();
 
+  /** Stores a new context and resets what the decoder keeps of the last stream. */
+  void Initialize(const XMA_CONTEXT_DATA& data);
   void Enable();
   bool WaitIdle(bool poll);
-  void Clear();
   void Disable();
   void Release();
 
@@ -236,34 +258,19 @@ class XMAContext {
 
  private:
   static void SwapInputBuffer(XMA_CONTEXT_DATA* data);
+  static void EndInputBuffer(XMA_CONTEXT_DATA* data);
   static int GetSampleRate(int id);
-  static i16 GetPacketNumber(size_t size, size_t bit_offset);
-  static u32 GetCurrentInputBufferSize(XMA_CONTEXT_DATA* data);
 
-  PacketFrame GetPacketInfo(u8* packet, u32 frame_offset);
-  u32 GetAmountOfBitsToRead(u32 remaining_stream_bits, u32 frame_size);
-  const u8* GetNextPacket(XMA_CONTEXT_DATA* data, u32 next_packet_index,
-                          u32 current_input_packet_count) const;
-  u32 GetNextPacketReadOffset(u8* buffer, u32 next_packet_index, u32 current_input_packet_count);
-  u8* GetCurrentInputBuffer(XMA_CONTEXT_DATA* data) const;
+  void SkipToNextPacket(XMA_CONTEXT_DATA* data, u32 packet_index) const;
+  u32 FindFrame(XMA_CONTEXT_DATA* data, PacketFrame* frame);
+  void AdvanceFrame(XMA_CONTEXT_DATA* data, const PacketFrame& frame) const;
 
-  /**
-   * Decodes the stream. The decoder emits the start padding as output, so each block is realigned
-   * by carrying the tail of the previous decoded block into the head of the next one.
-   *
-   * @param data The context data.
-   */
-  void Decode(XMA_CONTEXT_DATA* data);
-  u8 Consume(memory::RingBuffer* output_rb, const XMA_CONTEXT_DATA* data);
-  void UpdateLoopStatus(XMA_CONTEXT_DATA* data);
-  void ClearLocked(XMA_CONTEXT_DATA* data);
-  /**
-   * Discards the MDCT overlap add tail so a freed or reinitialized context starts a new stream.
-   * A flush does not clear it because the xmaframes decoder declares no flush callback.
-   */
-  void ResetDecoderState();
+  /** Writes the output blocks of one kick. */
+  void DecodeStream(XMA_CONTEXT_DATA* data);
+  bool DecodeFrame(const XMA_CONTEXT_DATA& data, const PacketFrame& frame);
+  void LoadOverlap(const XMA_CONTEXT_DATA& data);
+  void SaveOverlap(const XMA_CONTEXT_DATA& data);
 
-  memory::RingBuffer PrepareOutputRingBuffer(XMA_CONTEXT_DATA* data);
   int PrepareDecoder(int sample_rate, bool is_two_channel);
   void PreparePacket(u32 frame_size, u32 frame_padding);
   bool DecodePacket(AVCodecContext* av_context, const AVPacket* av_packet, AVFrame* av_frame) const;
@@ -295,30 +302,14 @@ class XMAContext {
   AVCodecContext* av_context_ = nullptr;
   AVFrame* av_frame_ = nullptr;
 
-  /** Holds two packets of data for split frame handling. */
-  std::array<u8, size_t{kBytesPerPacketData} * 2> input_buffer_;
+  /** Data of the packet at the read offset and of the next one, with room for a 64 bit read. */
+  std::array<u8, size_t{kBytesPerPacketData} * 2 + 8> input_buffer_;
   /** First byte holds the bit offset */
   std::array<u8, 1 + 4096> xma_frame_;
-  /** Realigned output frame built from carry_frame_ and decoded_frame_, up to two channels. */
-  std::array<u8, size_t{kBytesPerFrameChannel} * 2> raw_frame_;
-  /** Freshly decoded block, before start padding realignment */
-  std::array<u8, size_t{kBytesPerFrameChannel} * 2> decoded_frame_;
-  /** Tail of the previous decoded block, awaiting the next block padding head */
-  std::array<u8, size_t{kBytesPerFrameChannel} * 2> carry_frame_;
-
-  i32 remaining_subframe_blocks_in_output_buffer_ = 0;
-  u8 current_frame_remaining_subframes_ = 0;
-
-  u8 loop_frame_output_limit_ = 0;
-  bool loop_start_skip_pending_ = false;
-
-  bool carry_valid_ = false;
-  /**
-   * Pending limit and skip belong to the frame being assembled,
-   * so they apply one decode after the frame they belong to.
-   */
-  u8 pending_output_limit_ = 0;
-  u8 pending_start_skip_ = 0;
+  /** The decoded frame of the running kick, up to two channels. */
+  std::array<u8, size_t{kBytesPerFrameChannel} * 2> frame_;
+  /** What the last finished frame leaves for the next one, in the order of the work buffer. */
+  std::array<std::array<i32, kOverlapValues>, 2> overlap_{};
 };
 
 }  // namespace rex::kernel

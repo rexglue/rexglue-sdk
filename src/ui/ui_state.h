@@ -87,7 +87,7 @@ struct UISystem::State {
   rex::apu::IAudioSystem* audio = nullptr;
   rex::gpu::IGraphicsSystem* graphics = nullptr;
   MoveOnlyFunction<void(u32, u32)> resize_handler;
-  MoveOnlyFunction<void(const NativeWindow&)> window_handler;
+  MoveOnlyFunction<void(const NativeWindow&)> native_window_changed_handler;
   /** The native window the window handler last received, or the one at the window opening. */
   NativeWindow reported_window;
   std::thread::id ui_thread;
@@ -98,8 +98,9 @@ struct UISystem::State {
   std::atomic<bool> focused{false};
   std::atomic<bool> stopping{false};
   /** Set while a title unloads. DrawOverlays builds no frame while set. */
-  std::atomic<bool> title_stopping{false};
+  std::atomic<bool> title_unloading{false};
   std::atomic<bool> stopped{false};
+  std::atomic<bool> reset_textures{false};
   std::atomic<bool> quit{false};
   std::atomic<u32> dialog_count{0};
   std::atomic<u32> overlay_visible_count{0};
@@ -108,6 +109,8 @@ struct UISystem::State {
   std::condition_variable post_wake;
   std::deque<MoveOnlyFunction<void()>> posts;
   u32 sync_calls = 0;
+  /** The calls of IUIDriver::WakeUp that run now. Guarded by post_mutex. */
+  u32 wake_calls = 0;
   /** The waiting calls that DrawOverlays posted. Guarded by post_mutex. */
   std::vector<std::shared_ptr<SyncWait>> refusable;
   std::condition_variable sync_idle;
@@ -126,6 +129,7 @@ struct UISystem::State {
   ILogger* logger = nullptr;
   ui::BindTable binds;
   std::unique_ptr<ui::OverlayRegistry> overlays;
+  ScopeGuard standard_overlays;
   std::unique_ptr<ui::ModuleOverlayContext> overlay_context;
   std::unique_ptr<log::LogCaptureSink> log_capture;
   ScopeGuard log_capture_guard;
@@ -143,6 +147,7 @@ struct UISystem::State {
 
   u32 window_width = 0;
   u32 window_height = 0;
+  bool minimized = false;
   f32 content_scale = 1.0f;
   PointerMode applied_pointer_mode = PointerMode::kFree;
   bool cursor_hidden_by_timeout = false;
@@ -175,6 +180,7 @@ struct UISystem::State {
   std::optional<std::pair<u32, u32>> applied_size;
   std::optional<AppliedLimits> applied_limits;
   std::optional<std::string> applied_title;
+  std::string default_title;
 
   AppliedFullscreen ResolveFullscreen() const;
   AppliedLimits ResolveLimits() const;
@@ -198,7 +204,7 @@ struct UISystem::State {
   bool IsOverlayCapturingInput(bool keyboard) const;
   bool IsHeldByOverlay(const InputEvent& event) const;
   void ApplyPointerMode(PointerMode mode);
-  void UpdateCursorTimeout();
+  void UpdateCursorHideDelay();
   void SyncOverlayBlock();
   void DestroyPrompts() const;
   void CreateImGui();

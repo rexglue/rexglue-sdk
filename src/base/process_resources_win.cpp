@@ -20,7 +20,7 @@ Result<OpenFileLimit> RaiseOpenFileLimit() {
   return OpenFileLimit{};
 }
 
-std::string DescribeResourceUse() {
+std::string GetResourceUsageText() {
   DWORD handles = 0;
   if (!GetProcessHandleCount(GetCurrentProcess(), &handles)) {
     return "handles unknown";

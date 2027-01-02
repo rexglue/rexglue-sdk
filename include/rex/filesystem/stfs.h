@@ -121,11 +121,11 @@ struct STFSHashEntry {
 
   [[nodiscard]] u32 GetLevelNFreeBlockCount() const { return info_raw & 0x7FFF; }
 
-  void SetLevelNNumBlocksFree(u32 value) { info_raw = (info_raw & ~0x7FFFu) | (value & 0x7FFF); }
+  void SetLevelNFreeBlockCount(u32 value) { info_raw = (info_raw & ~0x7FFFu) | (value & 0x7FFF); }
 
-  [[nodiscard]] u32 GetLevelNNumBlocksUnk() const { return (info_raw >> 15) & 0x7FFF; }
+  [[nodiscard]] u32 GetLevelNUnknownBlockCount() const { return (info_raw >> 15) & 0x7FFF; }
 
-  void SetLevelNNumBlocksUnk(u32 value) {
+  void SetLevelNUnknownBlockCount(u32 value) {
     info_raw = (info_raw & ~0x3FFF8000u) | ((value & 0x7FFF) << 15);
   }
 
@@ -142,7 +142,7 @@ struct STFSHashEntry {
 
   [[nodiscard]] bool IsLevelNWritable() const { return (info_raw & 0x80000000) != 0; }
 
-  void SetLevelNWriteable(bool value) {
+  void SetLevelNWritable(bool value) {
     info_raw = (info_raw & ~0x80000000u) | (value ? 0x80000000u : 0u);
   }
 };
@@ -521,7 +521,7 @@ struct ContainerExtent {
 
 struct ContainerNode {
   /** Name (empty for the root), attributes, sizes and times. The path fields stay empty. */
-  FileStat info;
+  FileInfo info;
   u32 parent = 0;                       /**< Index of the parent, 0 for the root. */
   std::vector<u32> children;            /**< Indices of the children in order. */
   std::vector<ContainerExtent> extents; /**< File bytes in order, empty for a directory. */
@@ -573,7 +573,7 @@ class IContainerImage {
                                             std::span<u8> buffer) const = 0;
 
   /** Returns the bytes of a file node without a copy, empty when the file is not one extent. */
-  [[nodiscard]] virtual std::span<const u8> View(const ContainerNode& node) const = 0;
+  [[nodiscard]] virtual std::span<const u8> GetBytes(const ContainerNode& node) const = 0;
 
   /**
    * Writes every node under a host folder, removing the output when a step fails.

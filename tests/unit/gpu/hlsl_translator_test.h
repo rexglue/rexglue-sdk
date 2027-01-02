@@ -48,6 +48,8 @@ struct Emitted {
   std::string text;
   std::string error;
   u32 vertex_buffer_inputs = 0;
+  u32 fetch_constant_textures = 0;
+  u32 cube_textures = 0;
 };
 
 inline Emitted EmitWith(const Program& program, Fixture fixture, const ShaderBindingLayout& layout,
@@ -62,6 +64,8 @@ inline Emitted EmitWith(const Program& program, Fixture fixture, const ShaderBin
   if (result) {
     emitted.text = result->text;
     emitted.vertex_buffer_inputs = result->vertex_buffer_inputs;
+    emitted.fetch_constant_textures = result->fetch_constant_textures;
+    emitted.cube_textures = result->cube_textures;
   } else {
     emitted.error = result.error().message;
   }
@@ -103,7 +107,7 @@ inline Emitted EmitExact(const Program& program, Fixture fixture = Fixture{}) {
 }
 
 /** A program with one exec that ends the shader, holding the given ALU instruction. */
-inline Program One(const Alu& alu) {
+inline Program One(const ALU& alu) {
   Program program;
   program.Add(Exec(0, 1, Sequence({false}), true));
   program.AddBody(alu);
@@ -117,8 +121,8 @@ inline Fixture Pixel() {
   return fixture;
 }
 
-inline Alu VectorOp(AluVectorOpcode opcode, u32 destination = 2, u32 mask = 0b1111) {
-  Alu alu;
+inline ALU VectorOp(ALUVectorOpcode opcode, u32 destination = 2, u32 mask = 0b1111) {
+  ALU alu;
   alu.vector_opcode = opcode;
   alu.vector_dest = destination;
   alu.vector_mask = mask;
@@ -130,11 +134,11 @@ inline Alu VectorOp(AluVectorOpcode opcode, u32 destination = 2, u32 mask = 0b11
 
 /** The scalar operand swizzle that selects a as the component a and b as the component b. */
 inline u32 ScalarSwizzle(u32 a, u32 b) {
-  return AluSwizzle(b, kY, kZ, a);
+  return ALUSwizzle(b, kY, kZ, a);
 }
 
-inline Alu ScalarOp(AluScalarOpcode opcode, u32 destination = 2, u32 mask = 0b0001) {
-  Alu alu;
+inline ALU ScalarOp(ALUScalarOpcode opcode, u32 destination = 2, u32 mask = 0b0001) {
+  ALU alu;
   alu.scalar_opcode = opcode;
   alu.scalar_dest = destination;
   alu.scalar_mask = mask;

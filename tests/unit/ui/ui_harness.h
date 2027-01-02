@@ -26,20 +26,15 @@
 
 #include <rex/app/app.h>
 #include <rex/apu/audio_system.h>
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/driver_registration.h>
-#include <rex/driver_module.h>
 #include <rex/platform/native_window.h>
 #include <rex/cli.h>
 #include <rex/hid/input_system.h>
 #include <rex/ui/ui_driver.h>
 #include <rex/ui/dialog.h>
+#include <rex/ui/ui_system_impl.h>
 #include <rex/ui/window.h>
 #include <rex/ui/ui_event.h>
 #include <rex/ui/ui_system.h>
-
-#include "ui/ui_control.h"
 
 #include "../hid/input_harness.h"
 #include "temp_folder.h"
@@ -65,6 +60,7 @@ struct FakeUIData {
   u32 min_height = 0;
   ui::AspectRatio ratio = ui::AspectRatio::kStretch;
   std::string title;
+  std::string opened_title;
   std::string clipboard;
   PointerMode pointer_mode = PointerMode::kFree;
   bool cursor_visible = true;
@@ -74,10 +70,11 @@ struct FakeUIData {
   int set_size_calls = 0;
   int wake_calls = 0;
   std::vector<platform::HostLocale> locales;
-  std::vector<ui::Monitor> displays;
+  std::vector<ui::Monitor> monitors;
   std::vector<std::string> boxes;
   u32 box_choice = 0;
   std::thread::id thread_of_last_call;
+  std::function<void()> on_wake;
   std::deque<std::function<void(rex::ui::IUIEventListener&)>> script;
 };
 
@@ -90,11 +87,13 @@ struct FakeUIState : FakeUIData {
 
 inline FakeUIState g_ui;
 
-class FakeUIDriver : public rex::ui::IUIDriver {
+class FakeUIDriver : public Module, public rex::ui::IUIDriver {
  public:
-  std::string_view GetName() const override { return "fake"; }
-  Result<void> Initialize(IDriverContext&) override { return {}; }
-  void Shutdown() override {}
+  explicit FakeUIDriver(ModuleName name = ModuleName("rexui-fake")) : name_(name) {}
+
+  const ModuleName& GetName() const override { return name_; }
+  REX_SERVES(rex::ui::IUIDriver)
+
   bool HasDisplay() const override { return g_ui.has_display; }
   Result<void> OpenWindow(const rex::ui::WindowConfig& config) override {
     if (g_ui.open_fails) {
@@ -102,6 +101,7 @@ class FakeUIDriver : public rex::ui::IUIDriver {
     }
     g_ui.window_open = true;
     g_ui.title = config.title;
+    g_ui.opened_title = config.title;
     g_ui.fullscreen = config.fullscreen;
     g_ui.exclusive = config.fullscreen_exclusive;
     g_ui.monitor = config.monitor;
@@ -113,17 +113,17 @@ class FakeUIDriver : public rex::ui::IUIDriver {
     return {};
   }
   void CloseUIWindow() override { g_ui.window_open = false; }
-  void SetTitle(std::string_view title) override {
+  void SetWindowTitle(std::string_view title) override {
     g_ui.thread_of_last_call = std::this_thread::get_id();
     g_ui.title = std::string(title);
   }
-  void SetSize(u32 width, u32 height) override {
+  void SetWindowSize(u32 width, u32 height) override {
     g_ui.thread_of_last_call = std::this_thread::get_id();
     ++g_ui.set_size_calls;
     g_ui.width = width;
     g_ui.height = height;
   }
-  void SetLimits(u32 min_width, u32 min_height, ui::AspectRatio ratio) override {
+  void SetWindowSizeLimits(u32 min_width, u32 min_height, ui::AspectRatio ratio) override {
     g_ui.min_width = min_width;
     g_ui.min_height = min_height;
     g_ui.ratio = ratio;
@@ -174,6 +174,9 @@ class FakeUIDriver : public rex::ui::IUIDriver {
     return !g_ui.quit;
   }
   void WakeUp() override {
+    if (g_ui.on_wake) {
+      g_ui.on_wake();
+    }
     {
       std::lock_guard lock(g_ui.mutex);
       g_ui.woken = true;
@@ -181,7 +184,7 @@ class FakeUIDriver : public rex::ui::IUIDriver {
     }
     g_ui.cv.notify_all();
   }
-  Result<u32> ShowMessageBox(MessageType, std::string_view title, std::string_view,
+  Result<u32> ShowMessageBox(MessageBoxType, std::string_view title, std::string_view,
                              std::span<const std::string>) override {
     g_ui.boxes.emplace_back(title);
     return g_ui.box_choice;
@@ -189,26 +192,25 @@ class FakeUIDriver : public rex::ui::IUIDriver {
   Result<std::vector<std::filesystem::path>> ShowFileDialog(const ui::FileDialogConfig&) override {
     return std::vector<std::filesystem::path>{};
   }
-  std::vector<ui::Monitor> GetDisplays() override { return g_ui.displays; }
+  std::vector<ui::Monitor> GetMonitors() override { return g_ui.monitors; }
   std::vector<platform::HostLocale> GetPreferredLocales() override { return g_ui.locales; }
   std::string GetClipboardText() override { return g_ui.clipboard; }
   void SetClipboardText(std::string_view text) override { g_ui.clipboard = std::string(text); }
-};
-
-inline std::unique_ptr<IDriver> CreateFakeUI() {
-  return std::make_unique<FakeUIDriver>();
-}
-
-class FakeUIProvider final : public Module, public IDriverModule {
- public:
-  REX_MODULE_NAME("fake_ui")
-  REX_SERVES(IDriverModule)
-
-  std::span<const DriverRegistration> GetDrivers() const override { return kDrivers; }
 
  private:
-  static constexpr std::array<DriverRegistration, 1> kDrivers = {
-      DriverRegistration{DriverType::kUI, "fake", {}, &CreateFakeUI}};
+  ModuleName name_;
+};
+
+class FakeUIProvider final : public Module {
+ public:
+  REX_MODULE_NAME(rex::ModuleName("fake_ui"))
+
+  [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override {
+    return factory.Get<IModuleManager>()->Register(driver_);
+  }
+
+ private:
+  FakeUIDriver driver_;
 };
 
 inline void Deliver(std::function<void(rex::ui::IUIEventListener&)> step) {
@@ -271,41 +273,50 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
 
   std::string input_drivers;
   bool without_input = false;
+  /** Modules the app registers after the driver modules. */
+  std::vector<rex::IModule*> extra_modules;
   std::function<void(rex::ui::IUISystem&)> configure;
   std::function<void(rex::ui::IUISystem&)> body;
   std::function<void()> on_release;
+  std::function<std::string()> window_title;
 
   Result<void> Start() { return Init(CLIArgList::Parse(std::vector<std::string>{})); }
 
   bool Pump() { return RunFrame(); }
 
-  ui::IUIControl* GetUIControl() { return GetControlFactory().Get<ui::IUIControl>(); }
+  ui::IUISystemImpl* GetUIControl() {
+    return GetPrivateInterfaceFactory().Get<ui::IUISystemImpl>();
+  }
 
  protected:
-  AppSysRequirements GetRequirements() const override {
-    AppSysRequirements needs;
-    needs.ui = display_;
-    return needs;
-  }
-
-  void OnModules(std::vector<std::string>& modules) override {
+  std::vector<DeclaredModule> DeclareModules() override {
+    std::vector<DeclaredModule> list = ObjectApp::DeclareModules();
     if (without_input) {
-      std::erase(modules, "rexhid");
+      std::erase_if(
+          list, [](const DeclaredModule& module) { return module.name == rex::modules::kInput; });
     }
-    ObjectApp::OnModules(modules);
-  }
-
-  void OnRegisterModules(std::vector<IModule*>& providers) override {
-    ObjectApp::OnRegisterModules(providers);
-    providers.push_back(&provider_);
-    providers.push_back(&input_provider_);
+    for (IModule* module :
+         {static_cast<IModule*>(&provider_), static_cast<IModule*>(&input_provider_)}) {
+      list.push_back({.name = module->GetName(), .is_required = true, .compiled_in = module});
+    }
+    for (IModule* module : extra_modules) {
+      list.push_back({.name = module->GetName(), .is_required = true, .compiled_in = module});
+    }
+    if (display_) {
+      list.push_back({.name = ModuleName("rexui-fake")});
+    }
+    if (!input_drivers.empty()) {
+      list.push_back({.name = ModuleName("rexhid-fake_a"), .is_on_demand = true});
+      list.push_back({.name = ModuleName("rexhid-fake_b"), .is_on_demand = true});
+    }
+    return list;
   }
 
   Result<void> OnConfigure(SettingsRegistry& settings) override {
     REX_TRY_VOID(settings.SetText(SettingLayer::kTitle, "kernel.user_language", "0"));
     REX_TRY_VOID(root.SetText(SettingLayer::kTitle, folder_.path.string()));
     if (display_) {
-      REX_TRY_VOID(GetUI().GetSettings().driver.SetText(SettingLayer::kTitle, "fake"));
+      REX_TRY_VOID(GetUI().GetSettings().driver.SetText(SettingLayer::kTitle, "rexui-fake"));
     }
     if (!input_drivers.empty()) {
       test_input::g_fake = {};
@@ -317,7 +328,11 @@ class UIApp final : public rex::test::ObjectApp<rex::app::App> {
     return Ok();
   }
 
-  void OnRelease() override {
+  std::string GetWindowTitle() override {
+    return window_title ? window_title() : ObjectApp::GetWindowTitle();
+  }
+
+  void OnShutdownEnd() override {
     if (on_release) {
       on_release();
     }

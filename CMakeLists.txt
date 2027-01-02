@@ -1,5 +1,5 @@
 # ReXGlue SDK Recompilation Toolkit
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.30)
 
 if (APPLE)
   set(REXGLUE_LANGUAGES C CXX OBJC OBJCXX)
@@ -29,12 +29,14 @@ endif ()
 
 project(
   ReXGlue
-  VERSION 0.16.0
+  VERSION 0.17.0
   LANGUAGES ${REXGLUE_LANGUAGES}
   DESCRIPTION "Xbox 360 Recompilation SDK"
 )
 # Floor only. Bump MAJOR.MINOR for API changes. Patch is derived from git tags
 # in cmake/rex_version.cmake. See docs/RELEASING.md.
+
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 # Build Options
 # Group targets into folders in IDEs. A consumer that adds the SDK as a subdirectory keeps its own
@@ -294,7 +296,10 @@ if (REXGLUE_ENABLE_SANITIZERS)
       "Enabling UndefinedBehaviorSanitizer (UBSan only - ASan conflicts with custom memory mapping)"
   )
   # ASan does not work with the custom mmap at 0x100000000, so only UBSan is used
-  add_compile_options(-fsanitize=undefined -fno-sanitize=vptr -fno-omit-frame-pointer -g)
+  add_compile_options(
+    -fsanitize=undefined -fno-sanitize=vptr -fno-sanitize-recover=undefined -fno-omit-frame-pointer
+    -g
+  )
   add_link_options(-fsanitize=undefined -fno-sanitize=vptr)
 endif ()
 
@@ -327,6 +332,7 @@ add_subdirectory(src/apu)
 add_subdirectory(src/hid)
 add_subdirectory(src/ui)
 add_subdirectory(src/kernel)
+add_subdirectory(src/gpu/xd3d)
 add_subdirectory(src/xam)
 add_subdirectory(src/xbdm)
 add_subdirectory(src/app)

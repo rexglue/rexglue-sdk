@@ -26,7 +26,7 @@ void VulkanSubmissionTracker::FenceAcquisition::Release() noexcept {
   }
   REX_ASSERT(submission_tracker_->fence_acquired_ == fence_);
   if (fence_ != VK_NULL_HANDLE) {
-    log::NoThrow(log::gpu, [this] {
+    log::RunAndLogExceptions(log::gpu, [this] {
       if (signal_failed_) {
         submission_tracker_->fences_reclaimed_.push_back(fence_);
       } else {

@@ -16,9 +16,9 @@
 #include <string_view>
 #include <vector>
 
-#include <rex/driver.h>
 #include <rex/input_keys.h>
 #include <rex/memory/host.h>
+#include <rex/module.h>
 #include <rex/result.h>
 #include <rex/types.h>
 #include <rex/platform/locale.h>
@@ -31,20 +31,19 @@
 namespace rex::ui {
 
 /** The memory tag of windowing and the UI, named "UI". */
-inline constexpr memory::Tag kUI{5};
+inline constexpr memory::Tag kUIMemoryTag{5};
 
 /**
  * A windowing library with one window, the event pump, native dialogs, displays, locales and the
  * clipboard. UISystem makes every call on the UI thread except WakeUp. A driver owns only its own
  * ui.<name>.* settings and never draws.
  */
-class IUIDriver : public IDriver {
- public:
-  /**
-   * Reports whether a display exists.
-   *
-   * @return False on a dummy video driver, where UISystem is headless.
-   */
+REX_DECLARE_INTERFACE(IUIDriver, 1)
+/**
+ * Reports whether a display exists.
+ *
+ * @return False on a dummy video driver, where UISystem is headless.
+ */
   virtual bool HasDisplay() const = 0;
 
   /**
@@ -55,16 +54,16 @@ class IUIDriver : public IDriver {
 
   virtual void CloseUIWindow() = 0;
 
-  virtual void SetTitle(std::string_view title) = 0;
+  virtual void SetWindowTitle(std::string_view title) = 0;
 
   /**
    * Sets the client size of the window. A maximized window is restored first. A window in
    * fullscreen or minimized keeps the size and takes it when it returns to its normal state.
    */
-  virtual void SetSize(u32 width, u32 height) = 0;
+  virtual void SetWindowSize(u32 width, u32 height) = 0;
 
   /** Sets the smallest client size and the shape kept on resize. */
-  virtual void SetLimits(u32 min_width, u32 min_height, ui::AspectRatio ratio) = 0;
+  virtual void SetWindowSizeLimits(u32 min_width, u32 min_height, ui::AspectRatio ratio) = 0;
 
   /**
    * Enters or leaves fullscreen on a display.
@@ -130,7 +129,7 @@ class IUIDriver : public IDriver {
    * @param buttons The button labels, one OK button when empty.
    * @return The index of the button chosen, or an error when it could not show.
    */
-  [[nodiscard]] virtual Result<u32> ShowMessageBox(MessageType type, std::string_view title,
+  [[nodiscard]] virtual Result<u32> ShowMessageBox(MessageBoxType type, std::string_view title,
                                                    std::string_view body,
                                                    std::span<const std::string> buttons) = 0;
 
@@ -143,7 +142,7 @@ class IUIDriver : public IDriver {
   [[nodiscard]] virtual Result<std::vector<std::filesystem::path>> ShowFileDialog(
       const ui::FileDialogConfig& config) = 0;
 
-  virtual std::vector<ui::Monitor> GetDisplays() = 0;
+  virtual std::vector<ui::Monitor> GetMonitors() = 0;
 
   /**
    * Lists the host's preferred locales, most preferred first.

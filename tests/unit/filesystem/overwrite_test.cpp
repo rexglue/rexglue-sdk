@@ -14,6 +14,8 @@
 
 #include "rex_test.h"
 
+#include <rex/filesystem/file_system_error.h>
+
 #include "filesystem/fixture.h"
 
 namespace {
@@ -43,7 +45,7 @@ class ScopedRoot : public Fixture {
                                    {},
                                    {},
                                    {}}));
-    REQUIRE(GetFileSystem().Link("test:", kMountPath));
+    REQUIRE(GetFileSystem().AddSymbolicLink("test:", kMountPath));
   }
 
   std::filesystem::path GetHostPath() const { return GetTemp() / "savegame.dat"; }
@@ -91,4 +93,20 @@ REX_TEST_CASE_METHOD(ScopedRoot, "Supersede of a file held open by a reader keep
   reader.file.reset();
 
   CHECK(std::filesystem::exists(GetHostPath()));
+}
+
+REX_TEST_CASE_METHOD(ScopedRoot, "A replacing open of a directory keeps the directory",
+                     "[filesystem][overwrite]") {
+  const std::filesystem::path kept = GetTemp() / "folder" / "kept.dat";
+  WriteHost(kept, kOriginal);
+
+  for (const Disposition disposition :
+       {Disposition::kSupersede, Disposition::kOverwrite, Disposition::kOverwriteIf}) {
+    const auto opened = GetFileSystem().Open(
+        "test:\\folder", {.disposition = disposition, .access = Access::kWriteAccess});
+    REQUIRE_FALSE(opened);
+    CHECK(rex::filesystem::CodeOf(opened.error()) ==
+          rex::filesystem::FileSystemError::kIsDirectory);
+    CHECK(std::filesystem::file_size(kept) == kOriginal.size());
+  }
 }

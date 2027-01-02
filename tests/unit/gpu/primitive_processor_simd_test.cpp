@@ -24,7 +24,7 @@
 
 #include "fake_title_context.h"
 #include "gpu_test_double.h"
-#include "gpu/xenos/index_conversion.h"
+#include "xenos/index_conversion.h"
 #include "xenos/physical_memory.h"
 #include "gpu/xenos/primitive_processor.h"
 #include "gpu/xenos/shared_memory.h"
@@ -228,7 +228,7 @@ void CheckReplaceResetIndex32To24() {
         INFO("count " << count << " source " << offset << " dest " << dest_offset);
         for (u32 i = 0; i < count; ++i) {
           const u32 index = values[i] & kMask24;
-          const u32 want = index != kReset32 ? rex::xenos::GPUSwap(index, HostSwap) : UINT32_MAX;
+          const u32 want = index != kReset32 ? rex::xenos::SwapEndian(index, HostSwap) : UINT32_MAX;
           REQUIRE(dest.start[i] == want);
         }
       }
@@ -460,7 +460,7 @@ std::vector<PatchDraw> DrawQuadPatches(const std::vector<u32>& host_words,
 
   auto* guest = memory.TranslatePhysical<u32*>(kPatchBase);
   for (size_t i = 0; i < host_words.size(); ++i) {
-    guest[i] = rex::xenos::GPUSwap(host_words[i], endian);
+    guest[i] = rex::xenos::SwapEndian(host_words[i], endian);
   }
   const u32 count = static_cast<u32>(host_words.size());
   rex::xenos::reg::VGT_DRAW_INITIATOR initiator{};

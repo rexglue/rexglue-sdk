@@ -191,8 +191,8 @@ REX_API bool UnmapFileView(FileMappingHandle handle, void* base_address, size_t 
  *
  * @return The pointer with the upper 32 bits cleared.
  */
-inline void* LowAddress(void* address) {
-  // NOLINTNEXTLINE(performance-no-int-to-ptr): LowAddress truncates a host pointer
+inline void* TruncateTo32Bits(void* address) {
+  // NOLINTNEXTLINE(performance-no-int-to-ptr): TruncateTo32Bits truncates a host pointer
   return reinterpret_cast<void*>(reinterpret_cast<u64>(address) & 0xFFFFFFFF);
 }
 
@@ -201,7 +201,7 @@ inline void* LowAddress(void* address) {
 namespace rex::memory {
 
 /** A file, or a range of a file, mapped into host memory. */
-class REX_API MappedMemory : public rex::NonCopyable {
+class REX_EXPORT_TYPE_INFO MappedMemory : public rex::NonCopyable {
  public:
   enum class Mode : u8 {
     kRead,
@@ -215,8 +215,8 @@ class REX_API MappedMemory : public rex::NonCopyable {
    * @param length Byte count of the range, or 0 to map to the end of the file.
    * @return The mapping, or null on failure.
    */
-  static std::unique_ptr<MappedMemory> Open(const std::filesystem::path& path, Mode mode,
-                                            size_t offset = 0, size_t length = 0);
+  REX_API static std::unique_ptr<MappedMemory> Open(const std::filesystem::path& path, Mode mode,
+                                                    size_t offset = 0, size_t length = 0);
 
   MappedMemory() = default;
 
@@ -266,7 +266,7 @@ class REX_API MappedMemory : public rex::NonCopyable {
 };
 
 /** Append only writer over fixed size mapped files named path.N. */
-class REX_API ChunkedMappedMemoryWriter {
+class REX_EXPORT_TYPE_INFO ChunkedMappedMemoryWriter {
  public:
   virtual ~ChunkedMappedMemoryWriter() = default;
 
@@ -276,9 +276,9 @@ class REX_API ChunkedMappedMemoryWriter {
    * @param chunk_size Byte size of each chunk, rounded up to the allocation granularity.
    * @param low_address_space True to map chunks below 4 GiB, which Allocate refuses on macOS.
    */
-  static std::unique_ptr<ChunkedMappedMemoryWriter> Open(const std::filesystem::path& path,
-                                                         size_t chunk_size,
-                                                         bool low_address_space = false);
+  REX_API static std::unique_ptr<ChunkedMappedMemoryWriter> Open(const std::filesystem::path& path,
+                                                                 size_t chunk_size,
+                                                                 bool low_address_space = false);
 
   /**
    * Reserves space in the current chunk, opening a new chunk when it is full.

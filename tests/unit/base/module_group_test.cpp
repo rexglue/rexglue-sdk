@@ -69,8 +69,10 @@ class FakeModule final : public rex::Module, public IExample, public IOrder {
   FakeModule(std::string name, std::vector<std::string>& events, int value = 0)
       : name_(std::move(name)), events_(events), value_(value) {}
 
-  std::string_view GetName() const override { return name_; }
-  rex::ModuleNeeds GetNeeds() const override { return {required, init_after, after_modules}; }
+  const rex::ModuleName& GetName() const override { return module_name_; }
+  rex::ModuleRequirements GetRequirements() const override {
+    return {required, init_after, after_modules};
+  }
   std::span<const rex::InterfaceType> GetServedInterfaces() const override {
     static constexpr rex::InterfaceType kExample[] = {IExample::kInterface};
     static constexpr rex::InterfaceType kOrder[] = {IOrder::kInterface};
@@ -127,7 +129,7 @@ class FakeModule final : public rex::Module, public IExample, public IOrder {
   int asked = 0;
   std::vector<rex::InterfaceType> required;
   std::vector<rex::InterfaceType> init_after;
-  std::vector<std::string_view> after_modules;
+  std::vector<rex::ModuleName> after_modules;
   /** When not empty, the served list in place of the one serves and serves_order choose. */
   std::vector<rex::InterfaceType> served_types;
   IExample* seen = nullptr;
@@ -136,14 +138,15 @@ class FakeModule final : public rex::Module, public IExample, public IOrder {
 
  private:
   std::string name_;
+  rex::ModuleName module_name_{name_};
   std::vector<std::string>& events_;
   int value_;
 };
 
 class BaseServicesModule final : public rex::Module {
  public:
-  REX_MODULE_NAME("base_services")
-  REX_NEEDS(rex::ISettingsRegistry, rex::ILogger)
+  REX_MODULE_NAME(rex::ModuleName("base_services"))
+  REX_REQUIRES(rex::ISettingsRegistry, rex::ILogger)
 
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     settings = factory.Get<rex::ISettingsRegistry>();
@@ -286,7 +289,8 @@ REX_TEST_CASE("a module added before the module it requires starts after it, and
   CHECK(events == expected);
 }
 
-REX_TEST_CASE("modules whose needs are met start in the order they were added", "[base][module]") {
+REX_TEST_CASE("modules whose requirements are met start in the order they were added",
+              "[base][module]") {
   Events events;
   FakeModule a("a", events);
   FakeModule b("b", events);
@@ -305,7 +309,8 @@ REX_TEST_CASE("modules whose needs are met start in the order they were added", 
   group.Disconnect();
 }
 
-REX_TEST_CASE("FindAll returns the interfaces in the order the needs set", "[base][module]") {
+REX_TEST_CASE("FindAll returns the interfaces in the order the requirements set",
+              "[base][module]") {
   Events events;
   FakeModule first("first", events, 1);
   first.serves = true;
@@ -373,8 +378,9 @@ REX_TEST_CASE("a module that requires an interface several modules serve starts 
   group.Disconnect();
 }
 
-REX_TEST_CASE("modules whose needs form a cycle fail connect naming each module and interface",
-              "[base][module]") {
+REX_TEST_CASE(
+    "modules whose requirements form a cycle fail connect naming each module and interface",
+    "[base][module]") {
   Events events;
   FakeModule a("a", events);
   a.serves = true;
@@ -387,10 +393,12 @@ REX_TEST_CASE("modules whose needs form a cycle fail connect naming each module 
   REQUIRE(group.Add(b));
   auto connected = group.Connect();
   REQUIRE_FALSE(connected);
-  CHECK(connected.error().message ==
-        std::format("the needs of modules 'a', 'b' form a cycle, 'a' needs {} version 1 from 'b', "
-                    "'b' starts after 'a' for {} version 3",
-                    IOrder::kInterface.name, IExample::kInterface.name));
+  CHECK(
+      connected.error().message ==
+      std::format(
+          "the requirements of modules 'a', 'b' form a cycle, 'a' requires {} version 1 from 'b', "
+          "'b' starts after 'a' for {} version 3",
+          IOrder::kInterface.name, IExample::kInterface.name));
   CHECK(events.empty());
 }
 
@@ -600,7 +608,7 @@ REX_TEST_CASE("load refuses a library that is no module and names the symbol", "
 
 REX_TEST_CASE("a module that requires a version nobody serves fails to connect", "[base][module]") {
   rex::ModuleGroup group;
-  REQUIRE(group.Load("rexmodule-test-needsnewer"));
+  REQUIRE(group.Load("rexmodule-test-requiresnewer"));
   auto connected = group.Connect();
   REQUIRE_FALSE(connected);
   CHECK(connected.error().message.find("requires") != std::string::npos);
@@ -616,7 +624,7 @@ REX_TEST_CASE("a module that serves another version of IModule is refused naming
   REQUIRE_FALSE(loaded);
   const std::string& message = loaded.error().message;
   CHECK(message.find("rexmodule-test-othermodule") != std::string::npos);
-  CHECK(message.find(std::format("serves {} version 3, and this host needs version {}",
+  CHECK(message.find(std::format("serves {} version 3, and this host requires version {}",
                                  rex::IModule::kInterface.name,
                                  rex::IModule::kInterface.version)) != std::string::npos);
   CHECK(message.find("builds:") == std::string::npos);
@@ -626,7 +634,7 @@ REX_TEST_CASE("a failure names the builds when the host and the modules differ",
   rex::ModuleGroup group;
   REQUIRE(group.Load("rexmodule-test-otherbuild"));
   REQUIRE(group.Load("rexmodule-test-unknownbuild"));
-  REQUIRE(group.Load("rexmodule-test-needsnewer"));
+  REQUIRE(group.Load("rexmodule-test-requiresnewer"));
   auto connected = group.Connect();
   REQUIRE_FALSE(connected);
   const std::string& message = connected.error().message;
@@ -636,7 +644,7 @@ REX_TEST_CASE("a failure names the builds when the host and the modules differ",
   CHECK(builds.find(REXGLUE_BUILD_IDENTITY) != std::string::npos);
   CHECK(builds.find("rexmodule-test-otherbuild 0.0.0-other") != std::string::npos);
   CHECK(builds.find("rexmodule-test-unknownbuild unknown") != std::string::npos);
-  CHECK(builds.find("rexmodule-test-needsnewer " REXGLUE_BUILD_IDENTITY) != std::string::npos);
+  CHECK(builds.find("rexmodule-test-requiresnewer " REXGLUE_BUILD_IDENTITY) != std::string::npos);
   CHECK(message.find("requires rex::test::ITestService version 2, and the host and the earlier "
                      "modules serve it only at version 1") != std::string::npos);
   // The line ends the message.
@@ -698,8 +706,9 @@ REX_TEST_CASE("a failing batch shuts down and removes the whole batch", "[base][
   CHECK(events == expected);
 }
 
-REX_TEST_CASE("UnloadToCore shuts down and disconnects the modules above core, last added first",
-              "[base][module]") {
+REX_TEST_CASE(
+    "UnloadNonCoreModules shuts down and disconnects the modules above core, last added first",
+    "[base][module]") {
   Events events;
   FakeModule a("A", events);
   FakeModule b("B", events);
@@ -713,7 +722,7 @@ REX_TEST_CASE("UnloadToCore shuts down and disconnects the modules above core, l
   REQUIRE(group.Connect());
   REQUIRE(group.Init());
   events.clear();
-  group.UnloadToCore();
+  group.UnloadNonCoreModules();
   const Events expected = {"shutdown C", "shutdown B", "disconnect C", "disconnect B"};
   CHECK(events == expected);
   CHECK(group.GetModuleCount() == 3);
@@ -726,7 +735,7 @@ REX_TEST_CASE("UnloadToCore shuts down and disconnects the modules above core, l
   CHECK(events == rest);
 }
 
-REX_TEST_CASE("a module added after UnloadToCore starts with the next Connect and Init",
+REX_TEST_CASE("a module added after UnloadNonCoreModules starts with the next Connect and Init",
               "[base][module]") {
   Events events;
   FakeModule a("A", events);
@@ -739,7 +748,7 @@ REX_TEST_CASE("a module added after UnloadToCore starts with the next Connect an
   REQUIRE(group.Add(b));
   REQUIRE(group.Connect());
   REQUIRE(group.Init());
-  group.UnloadToCore();
+  group.UnloadNonCoreModules();
   group.RemoveUnloaded();
   events.clear();
   REQUIRE(group.Add(d));
@@ -781,8 +790,9 @@ REX_TEST_CASE("a cycle above core fails Connect and leaves the core connected", 
   CHECK(events == after_disconnect);
 }
 
-REX_TEST_CASE("a need the core meets sets no order above core, before and after UnloadToCore",
-              "[base][module]") {
+REX_TEST_CASE(
+    "a need the core meets sets no order above core, before and after UnloadNonCoreModules",
+    "[base][module]") {
   Events events;
   FakeModule core("core", events, 5);
   core.serves = true;
@@ -808,7 +818,7 @@ REX_TEST_CASE("a need the core meets sets no order above core, before and after 
     CHECK(events == expected);
     REQUIRE(user.seen != nullptr);
     CHECK(user.seen->GetValue() == 5);
-    group.UnloadToCore();
+    group.UnloadNonCoreModules();
     group.RemoveUnloaded();
   }
   group.Disconnect();
@@ -826,14 +836,14 @@ REX_TEST_CASE("a failed Connect above core leaves the core connected", "[base][m
   REQUIRE(group.Add(b));
   REQUIRE(group.Connect());
   REQUIRE(group.Init());
-  group.UnloadToCore();
+  group.UnloadNonCoreModules();
   group.RemoveUnloaded();
   REQUIRE(group.Add(d));
   events.clear();
   REQUIRE_FALSE(group.Connect());
   const Events expected = {"connect D"};
   CHECK(events == expected);
-  group.UnloadToCore();
+  group.UnloadNonCoreModules();
   events.clear();
   group.Disconnect();
   const Events rest = {"shutdown A", "disconnect A"};
@@ -852,7 +862,7 @@ REX_TEST_CASE("a failed Init above core leaves the core inited", "[base][module]
   REQUIRE(group.Add(b));
   REQUIRE(group.Connect());
   REQUIRE(group.Init());
-  group.UnloadToCore();
+  group.UnloadNonCoreModules();
   group.RemoveUnloaded();
   REQUIRE(group.Add(d));
   REQUIRE(group.Connect());
@@ -860,7 +870,7 @@ REX_TEST_CASE("a failed Init above core leaves the core inited", "[base][module]
   REQUIRE_FALSE(group.Init());
   const Events expected = {"init D", "disconnect D"};
   CHECK(events == expected);
-  group.UnloadToCore();
+  group.UnloadNonCoreModules();
   events.clear();
   group.Disconnect();
   const Events rest = {"shutdown A", "disconnect A"};
@@ -887,7 +897,7 @@ REX_TEST_CASE("a failed Init above core unwinds only the modules above core", "[
   CHECK(events == rest);
 }
 
-REX_TEST_CASE("UnloadToCore keeps the libraries mapped and RemoveUnloaded closes them",
+REX_TEST_CASE("UnloadNonCoreModules keeps the libraries mapped and RemoveUnloaded closes them",
               "[base][module]") {
   Events events;
   FakeModule a("A", events);
@@ -902,7 +912,7 @@ REX_TEST_CASE("UnloadToCore keeps the libraries mapped and RemoveUnloaded closes
   REQUIRE(service != nullptr);
   CHECK(service->GetConnectCount() == 1);
   std::unique_ptr<rex::test::IReloadObject> held = service->MakeObject();
-  group.UnloadToCore();
+  group.UnloadNonCoreModules();
   CHECK(group.GetModuleCount() == 2);
   CHECK(group.Get<IReloadService>() == nullptr);
   held.reset();
@@ -948,8 +958,8 @@ REX_TEST_CASE("a module finds ISettingsRegistry and ILogger at Connect", "[base]
 
 class InitAfterModule final : public rex::Module {
  public:
-  REX_MODULE_NAME("init_after")
-  REX_INIT_AFTER(IExample)
+  REX_MODULE_NAME(rex::ModuleName("init_after"))
+  REX_START_AFTER_INTERFACE(IExample)
 };
 
 REX_TEST_CASE("a module connects and inits when nothing serves an interface it inits after",
@@ -965,7 +975,7 @@ REX_TEST_CASE("a module connects and inits when nothing serves an interface it i
 
 class HiddenModule final : public rex::Module, public IHidden {
  public:
-  REX_MODULE_NAME("hidden")
+  REX_MODULE_NAME(rex::ModuleName("hidden"))
   REX_SERVES(IHidden)
 
   int GetValue() const override { return 9; }
@@ -1007,7 +1017,7 @@ REX_TEST_CASE("the private interfaces of an unloaded module are not found", "[ba
   REQUIRE(group.Connect());
   REQUIRE(group.Init());
   REQUIRE(group.GetPrivateFactory().Get<IHidden>() != nullptr);
-  group.UnloadToCore();
+  group.UnloadNonCoreModules();
   CHECK(group.GetPrivateFactory().Get<IHidden>() == nullptr);
   group.Disconnect();
 }
@@ -1042,7 +1052,7 @@ REX_TEST_CASE("a private interface asked at another version through the public f
 
 class TwoVersionModule final : public rex::Module {
  public:
-  REX_MODULE_NAME("two_versions")
+  REX_MODULE_NAME(rex::ModuleName("two_versions"))
 
   static constexpr rex::InterfaceType kNewer{IExample::kInterface.name,
                                              IExample::kInterface.version + 1};
@@ -1094,7 +1104,7 @@ REX_TEST_CASE("a name served at two versions is found at each", "[base][module]"
 
 class UnlistedModule final : public rex::Module, public IExample {
  public:
-  REX_MODULE_NAME("unlisted")
+  REX_MODULE_NAME(rex::ModuleName("unlisted"))
 
   rex::IInterface* QueryInterface(std::string_view name, rex::u32 version) override {
     return rex::FindModuleInterface<IExample>(*this, name, version);
@@ -1115,7 +1125,7 @@ REX_TEST_CASE("an interface a module answers without listing is never found", "[
 /** Serves IExample and reports what lookups find while it connects, inits and disconnects. */
 class WatchedModule final : public rex::Module, public IExample {
  public:
-  REX_MODULE_NAME("watched")
+  REX_MODULE_NAME(rex::ModuleName("watched"))
   REX_SERVES(IExample)
 
   WatchedModule(rex::ModuleGroup& group, FakeModule& other) : group_(group), other_(other) {}
@@ -1234,8 +1244,8 @@ class AfterA final : public rex::Module {
  public:
   explicit AfterA(Events& events) : events_(events) {}
 
-  REX_MODULE_NAME("b")
-  REX_AFTER_MODULE("a")
+  REX_MODULE_NAME(rex::ModuleName("b"))
+  REX_START_AFTER_MODULE(rex::ModuleName("a"))
 
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {
     events_.emplace_back("connect b");
@@ -1257,8 +1267,8 @@ class AfterTwo final : public rex::Module {
  public:
   explicit AfterTwo(Events& events) : events_(events) {}
 
-  REX_MODULE_NAME("c")
-  REX_AFTER_MODULE("a", "b")
+  REX_MODULE_NAME(rex::ModuleName("c"))
+  REX_START_AFTER_MODULE(rex::ModuleName("a"), rex::ModuleName("b"))
 
   rex::Result<void> Connect(rex::IInterfaceFactory&) override {
     events_.emplace_back("connect c");
@@ -1271,7 +1281,7 @@ class AfterTwo final : public rex::Module {
 
 }  // namespace
 
-REX_TEST_CASE("a module starts after the module REX_AFTER_MODULE names and stops before it",
+REX_TEST_CASE("a module starts after the module REX_START_AFTER_MODULE names and stops before it",
               "[base][module]") {
   Events events;
   AfterA b(events);
@@ -1290,10 +1300,12 @@ REX_TEST_CASE("a module starts after the module REX_AFTER_MODULE names and stops
   CHECK(events == expected);
 }
 
-REX_TEST_CASE("REX_AFTER_MODULE with two names starts the module after both", "[base][module]") {
+REX_TEST_CASE("REX_START_AFTER_MODULE with two names starts the module after both",
+              "[base][module]") {
   Events events;
   AfterTwo c(events);
-  CHECK(std::ranges::equal(c.GetNeeds().after_modules, std::vector<std::string_view>{"a", "b"}));
+  CHECK(std::ranges::equal(c.GetRequirements().after_modules,
+                           std::vector{rex::ModuleName("a"), rex::ModuleName("b")}));
   FakeModule b("b", events);
   FakeModule a("a", events);
   rex::ModuleGroup group;
@@ -1309,7 +1321,7 @@ REX_TEST_CASE("REX_AFTER_MODULE with two names starts the module after both", "[
 REX_TEST_CASE("a module that starts after a name no module has fails Connect", "[base][module]") {
   Events events;
   FakeModule a("a", events);
-  a.after_modules = {"missing"};
+  a.after_modules = {rex::ModuleName("missing")};
   rex::ModuleGroup group;
   REQUIRE(group.Add(a));
   auto connected = group.Connect();
@@ -1322,7 +1334,7 @@ REX_TEST_CASE("a module that starts after a name no module has fails Connect", "
 REX_TEST_CASE("a module that starts after itself fails Connect", "[base][module]") {
   Events events;
   FakeModule a("a", events);
-  a.after_modules = {"a"};
+  a.after_modules = {rex::ModuleName("a")};
   rex::ModuleGroup group;
   REQUIRE(group.Add(a));
   auto connected = group.Connect();
@@ -1335,7 +1347,7 @@ REX_TEST_CASE("a cycle through a module name and an interface names both steps",
   Events events;
   FakeModule a("a", events);
   a.serves = true;
-  a.after_modules = {"b"};
+  a.after_modules = {rex::ModuleName("b")};
   FakeModule b("b", events);
   b.required.push_back(IExample::kInterface);
   rex::ModuleGroup group;
@@ -1343,10 +1355,11 @@ REX_TEST_CASE("a cycle through a module name and an interface names both steps",
   REQUIRE(group.Add(b));
   auto connected = group.Connect();
   REQUIRE_FALSE(connected);
-  CHECK(connected.error().message ==
-        std::format("the needs of modules 'a', 'b' form a cycle, 'a' starts after module 'b', "
-                    "'b' needs {} version {} from 'a'",
-                    IExample::kInterface.name, IExample::kInterface.version));
+  CHECK(
+      connected.error().message ==
+      std::format("the requirements of modules 'a', 'b' form a cycle, 'a' starts after module 'b', "
+                  "'b' requires {} version {} from 'a'",
+                  IExample::kInterface.name, IExample::kInterface.version));
   CHECK(events.empty());
 }
 
@@ -1355,7 +1368,7 @@ REX_TEST_CASE("a module above core that starts after a core module name connects
   Events events;
   FakeModule core("core", events);
   FakeModule user("user", events);
-  user.after_modules = {"core"};
+  user.after_modules = {rex::ModuleName("core")};
   rex::ModuleGroup group;
   REQUIRE(group.Add(core));
   REQUIRE(group.ConnectCore());
@@ -1371,7 +1384,7 @@ REX_TEST_CASE("a core module that starts after a module above core fails Connect
               "[base][module]") {
   Events events;
   FakeModule core("core", events);
-  core.after_modules = {"above"};
+  core.after_modules = {rex::ModuleName("above")};
   rex::ModuleGroup group;
   REQUIRE(group.Add(core));
   auto connected = group.ConnectCore();
@@ -1386,9 +1399,9 @@ REX_TEST_CASE("an Add into a running group fails for a name no connected module 
   Events events;
   FakeModule a("a", events);
   FakeModule late("late", events);
-  late.after_modules = {"missing"};
+  late.after_modules = {rex::ModuleName("missing")};
   FakeModule after_a("after_a", events);
-  after_a.after_modules = {"a"};
+  after_a.after_modules = {rex::ModuleName("a")};
   rex::ModuleGroup group;
   REQUIRE(group.Add(a));
   REQUIRE(group.Connect());
@@ -1438,7 +1451,7 @@ REX_TEST_CASE("a module that starts after its own name starts after another modu
               "[base][module]") {
   Events events;
   FakeModule user("x", events);
-  user.after_modules = {"x"};
+  user.after_modules = {rex::ModuleName("x")};
   FakeModule other("x", events);
   other.serves = true;
   rex::ModuleGroup group;
@@ -1456,7 +1469,7 @@ REX_TEST_CASE("a module starts after a waiting module of a name a connected modu
   Events events;
   FakeModule core("a", events);
   FakeModule user("user", events);
-  user.after_modules = {"a"};
+  user.after_modules = {rex::ModuleName("a")};
   FakeModule waiting("a", events);
   waiting.serves = true;
   rex::ModuleGroup group;
@@ -1478,7 +1491,7 @@ REX_TEST_CASE(
   Events events;
   FakeModule base("base", events);
   FakeModule b("b", events);
-  b.after_modules = {"a"};
+  b.after_modules = {rex::ModuleName("a")};
   FakeModule a("a", events);
   rex::ModuleGroup group;
   REQUIRE(group.Add(base));
@@ -1499,7 +1512,7 @@ REX_TEST_CASE("an Add of several modules into a running group fails for a name n
   FakeModule base("base", events);
   FakeModule a("a", events);
   FakeModule late("late", events);
-  late.after_modules = {"missing"};
+  late.after_modules = {rex::ModuleName("missing")};
   rex::ModuleGroup group;
   REQUIRE(group.Add(base));
   REQUIRE(group.Connect());
@@ -1523,7 +1536,7 @@ class AddsOnInit final : public rex::Module {
  public:
   AddsOnInit(rex::ModuleGroup& group, rex::IModule& added) : group_(group), added_(added) {}
 
-  REX_MODULE_NAME("adder")
+  REX_MODULE_NAME(rex::ModuleName("adder"))
 
   rex::Result<void> Init() override {
     add_result = group_.Add(added_);
@@ -1537,6 +1550,34 @@ class AddsOnInit final : public rex::Module {
   rex::IModule& added_;
 };
 
+/** AddsOnInit that reports its calls to an event list. */
+class AddsOnInitLogged final : public rex::Module {
+ public:
+  AddsOnInitLogged(rex::ModuleGroup& group, rex::IModule& added, std::vector<std::string>& events)
+      : group_(group), added_(added), events_(events) {}
+
+  REX_MODULE_NAME(rex::ModuleName("adder"))
+
+  rex::Result<void> Connect(rex::IInterfaceFactory&) override {
+    events_.push_back("connect adder");
+    return {};
+  }
+  void Disconnect() override { events_.push_back("disconnect adder"); }
+  rex::Result<void> Init() override {
+    add_result = group_.Add(added_);
+    events_.push_back("init adder");
+    return {};
+  }
+  void Shutdown() override { events_.push_back("shutdown adder"); }
+
+  rex::Result<void> add_result;
+
+ private:
+  rex::ModuleGroup& group_;
+  rex::IModule& added_;
+  std::vector<std::string>& events_;
+};
+
 }  // namespace
 
 REX_TEST_CASE("a module that starts after a module still joining a running group fails its Add",
@@ -1544,7 +1585,7 @@ REX_TEST_CASE("a module that starts after a module still joining a running group
   Events events;
   FakeModule base("base", events);
   FakeModule user("user", events);
-  user.after_modules = {"adder"};
+  user.after_modules = {rex::ModuleName("adder")};
   rex::ModuleGroup group;
   AddsOnInit adder(group, user);
   REQUIRE(group.Add(base));
@@ -1556,6 +1597,56 @@ REX_TEST_CASE("a module that starts after a module still joining a running group
         "module 'user' starts after module 'adder', and no module 'adder' is connected");
   REQUIRE(group.Add(user));
   const Events expected = {"connect base", "init base", "connect user", "init user"};
+  CHECK(events == expected);
+  group.Shutdown();
+  group.Disconnect();
+}
+
+REX_TEST_CASE("Shutdown follows the Init order and Disconnect the connect order",
+              "[base][module]") {
+  Events events;
+  FakeModule system("system", events);
+  system.serves = true;
+  FakeModule driver("driver", events);
+  driver.serves = true;
+  rex::ModuleGroup group;
+  AddsOnInitLogged adder(group, driver, events);
+  REQUIRE(group.Add(system));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  REQUIRE(group.Add(adder));
+  REQUIRE(adder.add_result);
+  CHECK(group.FindAll<IExample>() == std::vector<IExample*>{&system, &driver});
+  events.clear();
+  group.Shutdown();
+  group.Disconnect();
+  const Events expected = {"shutdown adder",    "shutdown driver",  "shutdown system",
+                           "disconnect driver", "disconnect adder", "disconnect system"};
+  CHECK(events == expected);
+}
+
+REX_TEST_CASE("a failing second module of a batch removes the batch and what it added",
+              "[base][module]") {
+  Events events;
+  FakeModule base("base", events);
+  FakeModule extra("extra", events);
+  FakeModule second("second", events);
+  second.fail_init = true;
+  rex::ModuleGroup group;
+  AddsOnInitLogged first(group, extra, events);
+  REQUIRE(group.Add(base));
+  REQUIRE(group.Connect());
+  REQUIRE(group.Init());
+  events.clear();
+  const std::array<rex::IModule*, 2> batch = {&first, &second};
+  auto added = group.Add(batch);
+  REQUIRE_FALSE(added);
+  CHECK(added.error().message == "module 'second' failed to init, refused init");
+  CHECK(group.GetModuleCount() == 1);
+  const Events expected = {"connect adder",     "connect second",  "connect extra",
+                           "init extra",        "init adder",      "init second",
+                           "shutdown adder",    "shutdown extra",  "disconnect extra",
+                           "disconnect second", "disconnect adder"};
   CHECK(events == expected);
   group.Shutdown();
   group.Disconnect();

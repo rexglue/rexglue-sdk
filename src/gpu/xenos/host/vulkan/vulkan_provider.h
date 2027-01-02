@@ -12,6 +12,7 @@
 #pragma once
 
 #include <memory>
+#include <rex/result.h>
 #include <rex/settings_registry.h>
 
 #include "gpu/xenos/host/graphics_provider.h"
@@ -35,10 +36,11 @@ class VulkanProvider : public GraphicsProvider {
    * @param with_presentation True to create the instance with surface support.
    * @param device_index The physical device to use, or -1 to choose.
    * @param settings The gpu.vulkan settings, which must outlive the provider.
-   * @return The provider, or null when no usable device exists.
+   * @return The provider, or the reason no usable device exists.
    */
-  static std::unique_ptr<VulkanProvider> Create(bool with_gpu_emulation, bool with_presentation,
-                                                i32 device_index, const VulkanSettings& settings);
+  static Result<std::unique_ptr<VulkanProvider>> Create(bool with_gpu_emulation,
+                                                        bool with_presentation, i32 device_index,
+                                                        const VulkanSettings& settings);
 
   const VulkanSettings& GetSettings() const { return *settings_; }
 

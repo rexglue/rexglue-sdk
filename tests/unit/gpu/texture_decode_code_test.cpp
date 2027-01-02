@@ -65,11 +65,10 @@ std::array<u32, 4> Fetch(CPUCodeEmitter& e, const TexelFetchRecord& record) {
       decoder.PositionOffset(unit.position, row.position_shift, row.position_flip);
   const std::array<u32, 4> signs = read_all(fetch::kTextureSignFields);
   const std::array<u32, 4> decoded = rex::test::DecodeTexel(
-      e, row, record.words, position_offset, signs, read(fetch::kTextureNumberModeField));
+      e, row, record.words, position_offset, signs, read(fetch::kTextureNumberModeField),
+      tap.is_border, read(fetch::kTextureBorderFields[0]), read(fetch::kTextureBorderFields[1]));
   const std::array<u32, 4> swizzle = read_all(fetch::kTextureSwizzleFields);
-  return decoder.Result(decoded, tap.is_border, read(fetch::kTextureBorderFields[0]),
-                        read(fetch::kTextureBorderFields[1]),
-                        read(fetch::kTextureExponentBiasField), swizzle);
+  return decoder.Finish(decoded, read(fetch::kTextureExponentBiasField), swizzle);
 }
 
 /** What a fixture was scored on. */
@@ -401,10 +400,9 @@ REX_TEST_CASE("The swizzle steps pick a component, 0 for selector 4 and 1 for se
 
 REX_TEST_CASE("A border tap of a point fetch reads the border color with the exponent bias",
               "[gpu]") {
-  // The results of the channel values 16 and 128, and of 128 with an exponent bias of 2.
-  constexpr u32 kSixteen = 0x3D808000;
-  constexpr u32 kHalf = 0x3F008100;
-  constexpr u32 kHalfTimesFour = 0x40008100;
+  // A full byte of the border color gives the byte of 1 in the float, and another byte gives 0.
+  constexpr u32 kTopByteOfOne = 0x3F000000;
+  constexpr u32 kFour = 0x40800000;
   CPUCodeEmitter e;
   TexelFetchRecord record;
   // Clamp mode 6 along x, and a texel outside the texture.
@@ -415,14 +413,17 @@ REX_TEST_CASE("A border tap of a point fetch reads the border color with the exp
   record.words[0] = 0x12345678;
   CHECK(Fetch(e, record) == std::array<u32, 4>{0, 0, 0, 0});
   record.fetch[5] = 4;
-  CHECK(Fetch(e, record) == std::array<u32, 4>{0, 0, 0, kOne});
+  CHECK(Fetch(e, record) ==
+        std::array<u32, 4>{kTopByteOfOne, kTopByteOfOne, kTopByteOfOne, kTopByteOfOne});
+  record.fetch[5] = 1;
+  CHECK(Fetch(e, record) == std::array<u32, 4>{kOne, kOne, kOne, kOne});
   record.fetch[5] = 2;
-  CHECK(Fetch(e, record) == std::array<u32, 4>{kHalf, kSixteen, kHalf, 0});
+  CHECK(Fetch(e, record) == std::array<u32, 4>{0, 0, 0, 0});
   record.fetch[5] = 3;
-  CHECK(Fetch(e, record) == std::array<u32, 4>{kSixteen, kHalf, kHalf, 0});
-  record.fetch[5] = 2;
+  CHECK(Fetch(e, record) == std::array<u32, 4>{0, 0, 0, 0});
+  record.fetch[5] = 1;
   record.fetch[3] |= 2 << 13;
-  CHECK(Fetch(e, record)[0] == kHalfTimesFour);
+  CHECK(Fetch(e, record)[0] == kFour);
   record.texel_x = 0;
   record.fetch[3] = rex::test::kIdentitySwizzleWord;
   CHECK(Fetch(e, record) == std::array<u32, 4>{0x12345678, 0x12345678, 0x12345678, 0x12345678});

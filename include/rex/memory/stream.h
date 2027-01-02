@@ -9,13 +9,15 @@
  *              See LICENSE file in the project root for full license text.
  *
  * @remarks     Derived from Xenia's xenia/base/bit_stream.h, xenia/base/byte_stream.h and
- *              xenia/base/ring_buffer.h (Ben Vanik, 2015-2020).
+ *              xenia/base/ring_buffer.h (Ben Vanik, 2015-2021).
  */
 
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -29,14 +31,14 @@
 namespace rex::memory {
 
 /** Bit cursor over a buffer the caller owns. Bits are read most significant bit first. */
-class REX_API BitStream {
+class BitStream {
  public:
   /**
    * Wraps a buffer.
    *
    * @param size_in_bits Size of buffer in bits.
    */
-  BitStream(u8* buffer, size_t size_in_bits);
+  BitStream(u8* buffer, size_t size_in_bits) : buffer_(buffer), size_bits_(size_in_bits) {}
   ~BitStream() = default;
 
   const u8* GetBuffer() const { return buffer_; }
@@ -47,12 +49,15 @@ class REX_API BitStream {
 
   size_t GetSizeBits() const { return size_bits_; }
 
-  void Advance(size_t num_bits);
+  void Advance(size_t num_bits) { SetOffset(offset_bits_ + num_bits); }
 
   /** Moves the cursor, clamped to the buffer size. */
-  void SetOffset(size_t offset_bits);
+  void SetOffset(size_t offset_bits) {
+    REX_ASSERT(!(offset_bits > size_bits_));
+    offset_bits_ = std::min(offset_bits, size_bits_);
+  }
 
-  size_t GetBitsRemaining() const;
+  size_t GetBitsRemaining() const { return size_bits_ - offset_bits_; }
 
   /**
    * Reads bits at the cursor without moving it.
@@ -60,7 +65,25 @@ class REX_API BitStream {
    * @param num_bits Bit count, 0 to 57.
    * @return The bits, right aligned.
    */
-  u64 Peek(size_t num_bits);
+  u64 Peek(size_t num_bits) {
+    // A 64 bit load holds at most 57 bits at any bit offset.
+    REX_ASSERT(!(num_bits > 57));
+    REX_ASSERT(!(offset_bits_ + num_bits > size_bits_));
+    if (num_bits == 0) {
+      return 0;
+    }
+
+    size_t offset_bytes = offset_bits_ >> 3;
+    size_t rel_offset_bits = offset_bits_ - (offset_bytes << 3);
+
+    u64 bits = memory::load<be_u64>(buffer_ + offset_bytes);
+
+    bits >>= 64 - (rel_offset_bits + num_bits);
+
+    bits &= (1ULL << num_bits) - 1;
+
+    return bits;
+  }
 
   /**
    * Reads bits at the cursor and moves past them.
@@ -68,7 +91,12 @@ class REX_API BitStream {
    * @param num_bits Bit count, 0 to 57.
    * @return The bits, right aligned.
    */
-  u64 Read(size_t num_bits);
+  u64 Read(size_t num_bits) {
+    u64 val = Peek(num_bits);
+    Advance(num_bits);
+
+    return val;
+  }
 
   /**
    * Writes bits at the cursor and moves past them.
@@ -76,14 +104,74 @@ class REX_API BitStream {
    * @param val Bits to write, right aligned.
    * @param num_bits Bit count, 0 to 57.
    */
-  bool Write(u64 val, size_t num_bits);
+  bool Write(u64 val, size_t num_bits) {
+    REX_ASSERT(!(num_bits > 57));
+    REX_ASSERT(!(offset_bits_ + num_bits > size_bits_));
+
+    size_t offset_bytes = offset_bits_ >> 3;
+    size_t rel_offset_bits = offset_bits_ - (offset_bytes << 3);
+
+    u64 mask = (1ULL << num_bits) - 1;
+    mask <<= 64 - (rel_offset_bits + num_bits);
+    mask = ~mask;
+
+    val <<= 64 - (rel_offset_bits + num_bits);
+
+    u64 bits = memory::load<be_u64>(buffer_ + offset_bytes);
+
+    bits &= mask;
+
+    bits |= val;
+
+    memory::store(buffer_ + offset_bytes, be_u64(bits));
+
+    Advance(num_bits);
+
+    return true;
+  }
 
   /**
    * Copies bits from the cursor into a byte buffer and moves past them.
    *
    * @return Bit offset of the cursor within its byte before the copy.
    */
-  size_t Copy(u8* dest_buffer, size_t num_bits);
+  size_t Copy(u8* dest_buffer, size_t num_bits) {
+    size_t offset_bytes = offset_bits_ >> 3;
+    size_t rel_offset_bits = offset_bits_ - (offset_bytes << 3);
+    size_t bits_left = num_bits;
+    size_t out_offset_bytes = 0;
+
+    if (rel_offset_bits) {
+      u64 bits = Peek(8 - rel_offset_bits);
+      u8 clear_mask = ~((static_cast<u8>(1) << rel_offset_bits) - 1);
+      dest_buffer[out_offset_bytes] &= clear_mask;
+      dest_buffer[out_offset_bytes] |= static_cast<u8>(bits);
+
+      bits_left -= 8 - rel_offset_bits;
+      Advance(8 - rel_offset_bits);
+      out_offset_bytes++;
+    }
+
+    if (bits_left >= 8) {
+      std::memcpy(dest_buffer + out_offset_bytes, buffer_ + offset_bytes + out_offset_bytes,
+                  bits_left / 8);
+      out_offset_bytes += (bits_left / 8);
+      Advance((bits_left / 8) * 8);
+      bits_left -= (bits_left / 8) * 8;
+    }
+
+    if (bits_left) {
+      u64 bits = Peek(bits_left);
+      bits <<= 8 - bits_left;
+
+      u8 clear_mask = ((static_cast<u8>(1) << bits_left) - 1);
+      dest_buffer[out_offset_bytes] &= clear_mask;
+      dest_buffer[out_offset_bytes] |= static_cast<u8>(bits);
+      Advance(bits_left);
+    }
+
+    return rel_offset_bits;
+  }
 
  private:
   u8* buffer_ = nullptr;
@@ -92,31 +180,31 @@ class REX_API BitStream {
 };
 
 /** Byte cursor over a buffer the caller owns. Values are copied in host byte order. */
-class REX_API ByteStream {
+class ByteStream {
  public:
   /**
    * Wraps a buffer.
    *
    * @param offset Initial cursor position in bytes.
    */
-  ByteStream(u8* data, size_t data_length, size_t offset = 0);
+  REX_API ByteStream(u8* data, size_t data_length, size_t offset = 0);
   ~ByteStream() = default;
 
-  void Advance(size_t num_bytes);
+  REX_API void Advance(size_t num_bytes);
 
   /**
    * Copies bytes from the cursor into a buffer and moves past them.
    *
    * @param buf Destination. Its size is the byte count.
    */
-  void Read(std::span<u8> buf);
+  REX_API void Read(std::span<u8> buf);
 
   /**
    * Copies bytes from a buffer to the cursor and moves past them.
    *
    * @param buf Source. Its size is the byte count.
    */
-  void Write(std::span<const u8> buf);
+  REX_API void Write(std::span<const u8> buf);
 
   /** Copies bytes from the cursor into a buffer and moves past them. */
   void Read(void* buf, size_t len) { return Read(std::span<u8>(reinterpret_cast<u8*>(buf), len)); }
@@ -186,9 +274,10 @@ using RingSizeT = u32;
  * Ring buffer of bytes over memory the caller owns. The buffer is empty when the read and write
  * offsets are equal.
  */
-class REX_API RingBuffer {
+class RingBuffer {
  public:
-  RingBuffer(u8* buffer, size_t capacity);
+  RingBuffer(u8* buffer, size_t capacity)
+      : buffer_(buffer), capacity_(static_cast<RingSizeT>(capacity)) {}
 
   u8* GetBuffer() const { return buffer_; }
 
@@ -216,7 +305,7 @@ class REX_API RingBuffer {
   void SetReadOffset(size_t offset) { read_offset_ = static_cast<RingSizeT>(offset) % capacity_; }
 
   /** Returns the number of bytes between the read and write offsets. */
-  RingSizeT GetReadCount() const {
+  RingSizeT GetReadableSize() const {
     RingSizeT read_offs = read_offset_;
     RingSizeT write_offs = write_offset_;
     RingSizeT cap = capacity_;
@@ -245,7 +334,7 @@ class REX_API RingBuffer {
    * Returns the number of bytes that can be written. It is the full capacity when the buffer is
    * empty.
    */
-  RingSizeT GetWriteCount() const {
+  RingSizeT GetWritableSize() const {
     RingSizeT read_offs = read_offset_;
     RingSizeT write_offs = write_offset_;
     RingSizeT cap = capacity_;
@@ -259,10 +348,28 @@ class REX_API RingBuffer {
   }
 
   /** Moves the read offset forward, wrapping at the capacity. */
-  void AdvanceRead(size_t count);
+  void AdvanceRead(size_t count) {
+    RingSizeT cnt = static_cast<RingSizeT>(count);
+    if (read_offset_ + cnt < capacity_) {
+      read_offset_ += cnt;
+    } else {
+      RingSizeT left_half = capacity_ - read_offset_;
+      RingSizeT right_half = cnt - left_half;
+      read_offset_ = right_half;
+    }
+  }
 
   /** Moves the write offset forward, wrapping at the capacity. */
-  void AdvanceWrite(size_t count);
+  void AdvanceWrite(size_t count) {
+    RingSizeT cnt = static_cast<RingSizeT>(count);
+    if (write_offset_ + cnt < capacity_) {
+      write_offset_ += cnt;
+    } else {
+      RingSizeT left_half = capacity_ - write_offset_;
+      RingSizeT right_half = cnt - left_half;
+      write_offset_ = right_half;
+    }
+  }
 
   /** Bytes at the read offset, split in two parts when they wrap. */
   struct ReadRange {
@@ -277,14 +384,32 @@ class REX_API RingBuffer {
    *
    * @param count Byte count, clamped to the capacity.
    */
-  ReadRange BeginRead(size_t count);
+  ReadRange BeginRead(size_t count) {
+    RingSizeT cnt = static_cast<RingSizeT>(std::min(count, static_cast<size_t>(capacity_)));
+    if (!cnt) {
+      return {nullptr, nullptr, 0, 0};
+    }
+    if (read_offset_ + cnt < capacity_) {
+      return {buffer_ + read_offset_, nullptr, cnt, 0};
+    } else {
+      RingSizeT left_half = capacity_ - read_offset_;
+      RingSizeT right_half = cnt - left_half;
+      return {buffer_ + read_offset_, buffer_, left_half, right_half};
+    }
+  }
 
   /**
    * Moves the read offset past a range BeginRead returned.
    *
    * @param read_range Range BeginRead returned.
    */
-  void EndRead(ReadRange read_range);
+  void EndRead(ReadRange read_range) {
+    if (read_range.second) {
+      read_offset_ = read_range.second_length;
+    } else {
+      read_offset_ += read_range.first_length;
+    }
+  }
 
   /**
    * Copies bytes from the read offset into a buffer and moves the read offset past them.
@@ -292,7 +417,34 @@ class REX_API RingBuffer {
    * @param count Byte count, clamped to the capacity.
    * @return Bytes copied.
    */
-  size_t Read(u8* buffer, size_t count);
+  size_t Read(u8* buffer, size_t count) {
+    count = std::min(count, static_cast<size_t>(capacity_));
+    if (!count) {
+      return 0;
+    }
+
+    RingSizeT cnt = static_cast<RingSizeT>(count);
+
+    if (read_offset_ < write_offset_) {
+      REX_ASSERT(read_offset_ + cnt <= write_offset_);
+    } else if (read_offset_ + cnt >= capacity_) {
+      RingSizeT left_half = capacity_ - read_offset_;
+      REX_ASSERT(cnt - left_half <= write_offset_);
+    }
+
+    if (read_offset_ + cnt < capacity_) {
+      std::memcpy(buffer, buffer_ + read_offset_, cnt);
+      read_offset_ += cnt;
+    } else {
+      RingSizeT left_half = capacity_ - read_offset_;
+      RingSizeT right_half = cnt - left_half;
+      std::memcpy(buffer, buffer_ + read_offset_, left_half);
+      std::memcpy(buffer + left_half, buffer_, right_half);
+      read_offset_ = right_half;
+    }
+
+    return count;
+  }
 
   /**
    * Copies bytes from the read offset into a typed buffer and moves the read offset past them.
@@ -334,7 +486,34 @@ class REX_API RingBuffer {
    * @param count Byte count, clamped to the capacity.
    * @return Bytes copied.
    */
-  size_t Write(const u8* buffer, size_t count);
+  size_t Write(const u8* buffer, size_t count) {
+    count = std::min(count, static_cast<size_t>(capacity_));
+    if (!count) {
+      return 0;
+    }
+
+    RingSizeT cnt = static_cast<RingSizeT>(count);
+
+    if (write_offset_ < read_offset_) {
+      REX_ASSERT(write_offset_ + cnt <= read_offset_);
+    } else if (write_offset_ + cnt >= capacity_) {
+      RingSizeT left_half = capacity_ - write_offset_;
+      REX_ASSERT(cnt - left_half <= read_offset_);
+    }
+
+    if (write_offset_ + cnt < capacity_) {
+      std::memcpy(buffer_ + write_offset_, buffer, cnt);
+      write_offset_ += cnt;
+    } else {
+      RingSizeT left_half = capacity_ - write_offset_;
+      RingSizeT right_half = cnt - left_half;
+      std::memcpy(buffer_ + write_offset_, buffer, left_half);
+      std::memcpy(buffer_, buffer + left_half, right_half);
+      write_offset_ = right_half;
+    }
+
+    return count;
+  }
 
   /**
    * Copies bytes from a typed buffer to the write offset and moves the write offset past them.

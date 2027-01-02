@@ -259,7 +259,7 @@ bool Build<PPC_INST_FNMSUBS>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_FRES>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(false);
-  if (ctx.GetConfig().vector_math.fres == VectorMath::kFast) {
+  if (ctx.GetConfig().accuracy.fres == Accuracy::kFast) {
     ctx.Println("	{}.f64 = f64(f32(1.0 / {}.f64));", ctx.F(ctx.insn.operands[0]),
                 ctx.F(ctx.insn.operands[1]));
     return true;
@@ -272,7 +272,7 @@ bool Build<PPC_INST_FRES>(BuilderContext& ctx) {
 template <>
 bool Build<PPC_INST_FRSQRTE>(BuilderContext& ctx) {
   ctx.EmitSetFlushMode(false);
-  if (ctx.GetConfig().vector_math.frsqrte == VectorMath::kFast) {
+  if (ctx.GetConfig().accuracy.frsqrte == Accuracy::kFast) {
     ctx.Println("	{}.f64 = f64(f32(1.0 / std::sqrt({}.f64)));", ctx.F(ctx.insn.operands[0]),
                 ctx.F(ctx.insn.operands[1]));
     return true;

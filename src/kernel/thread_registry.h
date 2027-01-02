@@ -127,7 +127,7 @@ class ThreadRegistry final : public IThreadRegistry, public IObjectWaiter {
   ThreadRegistry(TitleRuntime& runtime, ObjectTable& table);
   ~ThreadRegistry() override;
 
-  [[nodiscard]] Result<X_HANDLE> Launch(std::unique_ptr<KernelThread> thread) override;
+  [[nodiscard]] Result<X_HANDLE> StartKernelThread(std::unique_ptr<KernelThread> thread) override;
   [[nodiscard]] Result<X_HANDLE> CreateTaskThread(u32 start_address, u32 start_context) override;
   [[nodiscard]] ICallingThread* GetCallingThread() override;
   [[nodiscard]] IObjectWaiter& GetObjectWaiter() override { return *this; }
@@ -142,7 +142,7 @@ class ThreadRegistry final : public IThreadRegistry, public IObjectWaiter {
   void SleepCurrentThread(std::chrono::microseconds duration) override;
   ThreadPin Find(u32 thread_id) override;
   ThreadPin FindByHandle(X_HANDLE handle) override;
-  std::vector<ThreadPin> All() override;
+  std::vector<ThreadPin> GetAll() override;
   std::optional<u32> AllocateTLS(PPCContext* context) override;
   void FreeTLS(PPCContext* context, u32 slot) override;
   std::optional<GuestFiber> FindFiber(u32 address) override;

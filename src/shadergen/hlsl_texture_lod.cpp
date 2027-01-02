@@ -55,7 +55,8 @@ std::string RenderComputedLevel(std::string_view name, size_t axis_count) {
                                               std::span(kGradientsV).first(axis_count),
                                               std::span(kSizeLogs).first(axis_count));
   return std::format(
-      "\nuint {0}(uint{1} gradientH, uint{1} gradientV, uint{1} sizeLog, out bool isHorizontal)\n"
+      "\nuint {0}(uint{1} gradientH, uint{1} gradientV, uint{1} sizeLog, REX_OUT(bool) "
+      "isHorizontal)\n"
       "{{\n"
       "{2}"
       "\tisHorizontal = {3};\n"
@@ -107,6 +108,9 @@ std::string RenderGradients() {
     const Value limited = gradients.LimitFaceCoordinate(bits);
     return e.Select(Value("isCube"), limited, bits);
   };
+  const Value exact_mask = e.Constant(UINT32_C(0xFFFFFFFF));
+  const Value cut_mask = e.Constant(UINT32_C(0xFFFFFF80));
+  const Value operand_mask = e.Select(Value("isCube"), exact_mask, cut_mask);
   std::array<Value, 4> results;
   static constexpr std::array<std::array<std::string_view, 3>, 2> kPixels = {{
       {"topLeft.x", "topRight.x", "bottomLeft.x"},
@@ -116,8 +120,8 @@ std::string RenderGradients() {
     const Value start = get_coordinate(kPixels[axis][0]);
     const Value right = get_coordinate(kPixels[axis][1]);
     const Value below = get_coordinate(kPixels[axis][2]);
-    results[axis * 2] = gradients.Difference(right, start);
-    results[axis * 2 + 1] = gradients.Difference(below, start);
+    results[axis * 2] = gradients.Difference(right, start, operand_mask);
+    results[axis * 2 + 1] = gradients.Difference(below, start, operand_mask);
   }
   return std::format(
       "\nuint4 rexGetGradients(uint2 topLeft, uint2 topRight, uint2 bottomLeft, bool isCube)\n"
@@ -207,8 +211,8 @@ std::string RenderQuadRead() {
     results[corner] = get_vector(bits);
   }
   return std::format(
-      "\nvoid rexReadQuad(uint3 bits, float2 pixel, out uint3 topLeft, out uint3 topRight, out "
-      "uint3 bottomLeft)\n"
+      "\nvoid rexReadQuad(uint3 bits, float2 pixel, REX_OUT(uint3) topLeft, REX_OUT(uint3) "
+      "topRight, REX_OUT(uint3) bottomLeft)\n"
       "{{\n"
       "{}"
       "{}"
@@ -224,8 +228,9 @@ std::string RenderQuadGradients() {
   std::string lines;
   Emitter e(lines);
   fetch::QuadGradientCodeEmitter<Emitter> gradients(e);
-  const Value horizontal = gradients.Difference(Value("topRight.z"), Value("topLeft.z"));
-  const Value vertical = gradients.Difference(Value("bottomLeft.z"), Value("topLeft.z"));
+  const Value cut_mask = e.Constant(UINT32_C(0xFFFFFF80));
+  const Value horizontal = gradients.Difference(Value("topRight.z"), Value("topLeft.z"), cut_mask);
+  const Value vertical = gradients.Difference(Value("bottomLeft.z"), Value("topLeft.z"), cut_mask);
   return std::format(
       "\nstruct rexGradients\n"
       "{{\n"
@@ -379,8 +384,8 @@ std::string RenderCoordinate() {
   const auto coordinate = fetch::EmitAxisCoordinate(e, Value("coordinate"), Value("clampMode"),
                                                     Value("isUnnormalized"));
   return std::format(
-      "\nvoid rexGetNormalizedCoordinate(uint coordinate, uint clampMode, bool isUnnormalized, out "
-      "uint2 normalized, out uint texelCount)\n"
+      "\nvoid rexGetNormalizedCoordinate(uint coordinate, uint clampMode, bool isUnnormalized, "
+      "REX_OUT(uint2) normalized, REX_OUT(uint) texelCount)\n"
       "{{\n"
       "{}"
       "\tnormalized = uint2({}, {});\n"
@@ -399,8 +404,7 @@ std::string RenderLevelCoordinate() {
       fetch::EmitLevelCoordinate(e, axis, Value("offset"), Value("size"), Value("clampMode"));
   return std::format(
       "\nuint rexGetLevelCoordinate(uint2 normalized, uint texelCount, uint offset, uint size, "
-      "uint "
-      "clampMode, out bool isNegative)\n"
+      "uint clampMode, REX_OUT(bool) isNegative)\n"
       "{{\n"
       "{}"
       "\tisNegative = {};\n"

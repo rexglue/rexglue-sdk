@@ -46,7 +46,7 @@ struct HLSLStageDraw {
 
 /** Adds instructions to a program in execs of four, the last of which ends the shader. */
 inline void AddEndingExecs(shader_test::Program& program,
-                           std::span<const shader_test::Alu> instructions) {
+                           std::span<const shader_test::ALU> instructions) {
   constexpr size_t kExecSize = 4;
   for (size_t first = 0; first < instructions.size(); first += kExecSize) {
     const size_t count = std::min(kExecSize, instructions.size() - first);
@@ -61,9 +61,9 @@ inline void AddEndingExecs(shader_test::Program& program,
 }
 
 /** A vector instruction that reads the constants `first` to `first` + 2 into export register 0. */
-inline shader_test::Alu MakeConstantVector(shader_test::AluVectorOpcode opcode,
+inline shader_test::ALU MakeConstantVector(shader_test::ALUVectorOpcode opcode,
                                            rex::u32 mask = 0b1111, rex::u32 first = 0) {
-  shader_test::Alu alu;
+  shader_test::ALU alu;
   alu.vector_opcode = opcode;
   alu.vector_dest = 0;
   alu.vector_mask = mask;
@@ -78,18 +78,18 @@ inline shader_test::Alu MakeConstantVector(shader_test::AluVectorOpcode opcode,
 }
 
 /** A scalar instruction that takes a and b from two components of a constant. */
-inline shader_test::Alu MakeConstantScalar(shader_test::AluScalarOpcode opcode, rex::u32 constant,
+inline shader_test::ALU MakeConstantScalar(shader_test::ALUScalarOpcode opcode, rex::u32 constant,
                                            rex::u32 a, rex::u32 b) {
-  shader_test::Alu alu;
+  shader_test::ALU alu;
   alu.scalar_opcode = opcode;
   alu.src3_register = constant;
   alu.src3_temp = false;
-  alu.src3_swizzle = shader_test::AluSwizzle(b, shader_test::kY, shader_test::kZ, a);
+  alu.src3_swizzle = shader_test::ALUSwizzle(b, shader_test::kY, shader_test::kZ, a);
   return alu;
 }
 
 /** Sends the scalar result of an instruction to one component of export register 0. */
-inline shader_test::Alu ToExportComponent(shader_test::Alu alu, rex::u32 component) {
+inline shader_test::ALU ToExportComponent(shader_test::ALU alu, rex::u32 component) {
   alu.export_data = true;
   alu.vector_dest = 0;
   alu.scalar_mask = 1u << component;
@@ -97,17 +97,17 @@ inline shader_test::Alu ToExportComponent(shader_test::Alu alu, rex::u32 compone
 }
 
 /** Sends the scalar result of an instruction to component x of a register. */
-inline shader_test::Alu ToRegister(shader_test::Alu alu, rex::u32 register_index) {
+inline shader_test::ALU ToRegister(shader_test::ALU alu, rex::u32 register_index) {
   alu.scalar_dest = register_index;
   alu.scalar_mask = 0b0001;
   return alu;
 }
 
 /** A vector move from a constant or a register into a register or an export register. */
-inline shader_test::Alu MakeMove(rex::u32 destination, bool is_export, rex::u32 source,
+inline shader_test::ALU MakeMove(rex::u32 destination, bool is_export, rex::u32 source,
                                  bool is_register, rex::u32 mask = 0b1111) {
-  shader_test::Alu alu;
-  alu.vector_opcode = shader_test::AluVectorOpcode::kMax;
+  shader_test::ALU alu;
+  alu.vector_opcode = shader_test::ALUVectorOpcode::kMax;
   alu.vector_dest = destination;
   alu.vector_mask = mask;
   alu.export_data = is_export;
@@ -130,9 +130,12 @@ class HLSLStageRunner {
   static constexpr size_t kVertexOutputCount = 3;
   using VertexOutputs = std::array<Bits4, kVertexOutputCount>;
 
-  /** @param is_exact True for exact `accuracy.pixel_math` in the layout of the emitted HLSL. */
-  explicit HLSLStageRunner(bool is_exact)
-      : layout_(MakeLayout(is_exact)), device_(layout_), compiler_(layout_) {}
+  /**
+   * @param is_exact True for exact `accuracy.pixel_math` in the layout of the emitted HLSL.
+   * @param is_exact_vertex True for exact `accuracy.vertex_math` in that layout.
+   */
+  explicit HLSLStageRunner(bool is_exact, bool is_exact_vertex = true)
+      : layout_(MakeLayout(is_exact, is_exact_vertex)), device_(layout_), compiler_(layout_) {}
 
   const rex::xenos::ShaderBindingLayout& GetLayout() const { return layout_; }
 
@@ -190,6 +193,11 @@ class HLSLStageRunner {
     literals_ = std::move(literals);
   }
 
+  /** Sets arguments of the pixel shader compiles of the later runs, after the ones of the build. */
+  void SetPixelArguments(std::vector<std::string> arguments) {
+    pixel_arguments_ = std::move(arguments);
+  }
+
   /** Sets the textures that the pixel shaders of the later runs read. */
   void SetTextures(std::vector<HLSLTexture> textures) { textures_ = std::move(textures); }
 
@@ -215,8 +223,8 @@ class HLSLStageRunner {
       fixture.elements = {{rex::xenos::ShaderUsage::kPosition, 0, 1}};
       shader_test::VtxFetchFields fetch;
       fetch.destination = 1;
-      shader_test::Alu position;
-      position.vector_opcode = shader_test::AluVectorOpcode::kMax;
+      shader_test::ALU position;
+      position.vector_opcode = shader_test::ALUVectorOpcode::kMax;
       position.vector_dest = 62;
       position.vector_mask = 0b1111;
       position.export_data = true;
@@ -234,7 +242,8 @@ class HLSLStageRunner {
     fixture.pixel_outputs = rex::xenos::kPixelOutputColor0;
     fixture.floats = literals_;
     const std::vector<rex::u8> shader = compiler_.Compile(TranslateHLSL(program, fixture, layout_),
-                                                          rex::xenos::ShaderContainerType::kPixel);
+                                                          rex::xenos::ShaderContainerType::kPixel,
+                                                          kHLSLRunTarget, pixel_arguments_);
 
     const rex::u32 count = static_cast<rex::u32>(draws.size());
     const rex::u32 height = (count + kTargetWidth - 1) / kTargetWidth;
@@ -290,10 +299,13 @@ class HLSLStageRunner {
   static constexpr const char* kLoopConstantsName = "g_LoopConstants";
 
   /** The reference layout with the loop constants of a draw in the shared block. */
-  static rex::xenos::ShaderBindingLayout MakeLayout(bool is_exact) {
+  static rex::xenos::ShaderBindingLayout MakeLayout(bool is_exact, bool is_exact_vertex) {
     rex::xenos::ShaderBindingLayout layout = shader_test::MakeTestLayout();
+    layout.alpha_test_variants = true;
     layout.accuracy.pixel_math =
         is_exact ? rex::xenos::Accuracy::kExact : rex::xenos::Accuracy::kFast;
+    layout.accuracy.vertex_math =
+        is_exact_vertex ? rex::xenos::Accuracy::kExact : rex::xenos::Accuracy::kFast;
     rex::u32 offset = 4 * layout.descriptor_table_bytes;
     for (const rex::xenos::SharedConstant& constant : layout.shared_constants) {
       offset = std::max(offset, constant.offset + rex::xenos::GetSharedConstantSize(constant));
@@ -301,10 +313,10 @@ class HLSLStageRunner {
     offset = (offset + 15) / 16 * 16;
     layout.shared_constants.push_back(
         {kLoopConstantsName, rex::xenos::SharedConstantType::kInt4, offset, 4});
-    // An array of the shared block is a macro with an argument for SPIR-V.
+    // An array of the shared block is a macro with an argument for SPIR-V and for Metal.
     layout.loop_constant_expression =
         std::string(kLoopConstantsName) +
-        (kHLSLRunTarget == rexglue::cli::ShaderTarget::kSPIRV ? "({index})" : "[{index}]");
+        (kHLSLRunTarget == rexglue::cli::ShaderTarget::kDXIL ? "[{index}]" : "({index})");
     return layout;
   }
 
@@ -342,6 +354,7 @@ class HLSLStageRunner {
   HLSLDevice device_;
   HLSLCompiler compiler_;
   std::vector<rex::u8> position_shader_;
+  std::vector<std::string> pixel_arguments_;
   std::vector<shader_test::FixtureFloat> literals_;
   std::vector<HLSLTexture> textures_;
   std::vector<HLSLVertexBuffer> vertex_buffers_;

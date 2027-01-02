@@ -44,7 +44,7 @@ class TitleRuntime;
 namespace rex::kernel {
 
 /** Magic value at the start of the extra block of an XAM enumerator. */
-constexpr memory::FourCCT kStashSignature = memory::make_fourcc('R', 'E', 'X', '\0');
+constexpr memory::FourCC kStashSignature = memory::make_fourcc('R', 'E', 'X', '\0');
 
 enum class ObjectType : u8 {
   kEvent,
@@ -98,34 +98,40 @@ class ObjectPin;
  * Waits on a pinned object. A type without a wait handle succeeds at once.
  *
  * @param object A pin on the object, which is not empty.
+ * @param processor_mode 0 for kernel mode, where no user APC ends the wait, and 1 for user mode.
  * @param alertable Nonzero when a user APC ends the wait.
  * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
  * @return X_STATUS_SUCCESS, X_STATUS_USER_APC, X_STATUS_TIMEOUT, or X_STATUS_ABANDONED_WAIT_0.
  */
-REX_KERNEL_API X_STATUS Wait(TitleRuntime& runtime, const ObjectPin& object, u32 wait_reason,
-                             u32 processor_mode, u32 alertable, u64* opt_timeout);
+REX_KERNEL_API X_STATUS WaitPinnedObject(TitleRuntime& runtime, const ObjectPin& object,
+                                         u32 wait_reason, u32 processor_mode, u32 alertable,
+                                         u64* opt_timeout);
 
 /**
  * Waits on several pinned objects.
  *
  * @param objects Pins on the objects, none of them empty.
  * @param wait_type Nonzero to wait for any object, 0 to wait for all.
+ * @param processor_mode 0 for kernel mode, where no user APC ends the wait, and 1 for user mode.
  * @param alertable Nonzero when a user APC ends the wait.
  * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
- * @return The index of the signaled object for a wait on any, or the status Wait returns.
+ * @return The index of the signaled object for a wait on any, or the status WaitPinnedObject
+ * returns.
  */
-REX_KERNEL_API X_STATUS WaitMultiple(TitleRuntime& runtime, std::span<const ObjectPin> objects,
-                                     u32 wait_type, u32 wait_reason, u32 processor_mode,
-                                     u32 alertable, u64* opt_timeout);
+REX_KERNEL_API X_STATUS WaitPinnedObjects(TitleRuntime& runtime, std::span<const ObjectPin> objects,
+                                          u32 wait_type, u32 wait_reason, u32 processor_mode,
+                                          u32 alertable, u64* opt_timeout);
 
 /**
  * Signals one pinned object and waits on another as a single operation.
  *
  * @param signal_object A pin on the object to signal, which is not empty.
  * @param wait_object A pin on the object to wait on, which is not empty.
+ * @param processor_mode 0 for kernel mode, where no user APC ends the wait, and 1 for user mode.
  * @param alertable Nonzero when a user APC ends the wait.
  * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
- * @return The status as Wait returns it.
+ * @return The status as WaitPinnedObject returns it. A signal that fails returns its failure status
+ * without a wait, such as X_STATUS_MUTANT_NOT_OWNED or X_STATUS_SEMAPHORE_LIMIT_EXCEEDED.
  */
 REX_KERNEL_API X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
                                       const ObjectPin& wait_object, u32 wait_reason,
@@ -247,6 +253,6 @@ class PublishedPtr {
 
 namespace rex::kernel {
 
-inline constexpr memory::Tag kRuntime{2};
+inline constexpr memory::Tag kRuntimeMemoryTag{2};
 
 }  // namespace rex::kernel

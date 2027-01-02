@@ -45,7 +45,7 @@
 namespace rex::xam {
 
 /** Base class of an XAM app, which receives messages dispatched by app ID. */
-class REX_XAM_API XAMApplet {
+class REX_EXPORT_TYPE_INFO XAMAppBase {
  public:
   u32 GetAppID() const { return app_id_; }
 
@@ -57,14 +57,14 @@ class REX_XAM_API XAMApplet {
   virtual rex::kernel::X_HRESULT DispatchMessageSync(u32 message, u32 buffer_ptr,
                                                      u32 buffer_length) = 0;
 
-  virtual ~XAMApplet() = default;
+  virtual ~XAMAppBase() = default;
 
  protected:
   /**
    * @param title The kernel interfaces of the title the app serves.
    * @param app_id The ID the app is registered under.
    */
-  XAMApplet(const XAMKernelInterfaces& title, u32 app_id);
+  REX_XAM_API XAMAppBase(const XAMKernelInterfaces& title, u32 app_id);
 
   XAMKernelInterfaces title_;
   /** Translates the message buffer addresses. */
@@ -72,14 +72,14 @@ class REX_XAM_API XAMApplet {
   u32 app_id_;
 };
 
-class AppManager {
+class XAMAppManager {
  public:
   /**
    * Adds an app, whose ID must not be registered yet.
    *
    * @param app The app, owned by the manager afterwards.
    */
-  REX_XAM_API void RegisterApp(std::unique_ptr<XAMApplet> app);
+  REX_XAM_API void RegisterApp(std::unique_ptr<XAMAppBase> app);
 
   /**
    * Sends a message to the app with the given ID.
@@ -102,8 +102,8 @@ class AppManager {
                                                           u32 buffer_length);
 
  private:
-  std::vector<std::unique_ptr<XAMApplet>> apps_;
-  std::unordered_map<u32, XAMApplet*> app_lookup_;
+  std::vector<std::unique_ptr<XAMAppBase>> apps_;
+  std::unordered_map<u32, XAMAppBase*> app_lookup_;
 };
 
 }  // namespace rex::xam

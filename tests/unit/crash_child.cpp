@@ -121,18 +121,18 @@ namespace {
   Throw();
 }
 
-rex::u32 DescribeForCrashChild(rex::u64 address, std::span<char> out) {
+rex::u32 FormatForCrashChild(rex::u64 address, std::span<char> out) {
   return static_cast<rex::u32>(std::format_to_n(out.data(), static_cast<std::ptrdiff_t>(out.size()),
-                                                "crash child describer {}", address)
+                                                "crash child formatter {}", address)
                                    .size);
 }
 
 std::atomic<bool> g_fault_other_thread{false};
 
-rex::u32 DescribeWhileAnotherThreadFaults(rex::u64, std::span<char> out) {
+rex::u32 FormatWhileAnotherThreadFaults(rex::u64, std::span<char> out) {
   g_fault_other_thread = true;
   std::this_thread::sleep_for(std::chrono::milliseconds(300));
-  constexpr std::string_view kText = "crash child concurrent describer";
+  constexpr std::string_view kText = "crash child concurrent formatter";
   const auto end = std::ranges::copy(kText.substr(0, out.size()), out.begin()).out;
   return static_cast<rex::u32>(end - out.begin());
 }
@@ -168,7 +168,7 @@ int RunWatchBurst() {
   constexpr rex::u32 kPages = 100;
   const auto host_page = static_cast<rex::u32>(rex::memory::GetPageSize());
   const rex::u32 address =
-      memory.SystemHeapAlloc(host_page * kPages, host_page, rex::kernel::kSystemHeapPhysical);
+      memory.Alloc(host_page * kPages, host_page, rex::kernel::kSystemHeapPhysical);
   if (!address) {
     return 2;
   }
@@ -203,8 +203,7 @@ int RunWatchRace() {
     return 2;
   }
   const auto host_page = static_cast<rex::u32>(rex::memory::GetPageSize());
-  const rex::u32 address =
-      memory.SystemHeapAlloc(host_page, host_page, rex::kernel::kSystemHeapPhysical);
+  const rex::u32 address = memory.Alloc(host_page, host_page, rex::kernel::kSystemHeapPhysical);
   if (!address) {
     return 2;
   }
@@ -329,8 +328,8 @@ int RunStackPushPastLimit() {
   alignas(64) static rex::u8 memory[0x1000] = {};
   PPCContext ctx{};
   ctx.r13.u32 = 0x100;
-  *rex::memory::GuestPtr<be_u32*>(memory, 0x170) = 0x800;
-  *rex::memory::GuestPtr<be_u32*>(memory, 0x174) = 0x400;
+  *rex::memory::GuestToHostPointer<be_u32*>(memory, 0x170) = 0x800;
+  *rex::memory::GuestToHostPointer<be_u32*>(memory, 0x174) = 0x400;
   ctx.r1.u32 = 0x800;
   rex::ppc::StackFrame frame(ctx, memory);
   frame.Push<u32>(1);
@@ -348,7 +347,7 @@ constexpr rex::u32 kNewerVersion = IVersioned::kInterface.version + 1;
 
 class VersionedModule final : public rex::Module, public IVersioned {
  public:
-  REX_MODULE_NAME("versioned")
+  REX_MODULE_NAME(rex::ModuleName("versioned"))
   REX_SERVES(IVersioned)
 
   int GetValue() const override { return 1; }
@@ -356,7 +355,7 @@ class VersionedModule final : public rex::Module, public IVersioned {
 
 class NewerUserModule final : public rex::Module {
  public:
-  REX_MODULE_NAME("newer_user")
+  REX_MODULE_NAME(rex::ModuleName("newer_user"))
 
   rex::Result<void> Connect(rex::IInterfaceFactory& factory) override {
     factory_ = &factory;
@@ -401,6 +400,10 @@ int Run(std::string_view mode) {
     WriteNull();
   } else if (mode == "abort") {
     std::abort();
+#if REX_PLATFORM_WIN32
+  } else if (mode == "invalid-argument") {
+    _invalid_parameter_noinfo();
+#endif
   } else if (mode == "stack-overflow") {
     return Recurse(0);
   } else if (mode == "mmio") {
@@ -426,8 +429,7 @@ int Run(std::string_view mode) {
         return 2;
       }
       const auto host_page = static_cast<rex::u32>(rex::memory::GetPageSize());
-      const rex::u32 address =
-          memory.SystemHeapAlloc(host_page, host_page, rex::kernel::kSystemHeapPhysical);
+      const rex::u32 address = memory.Alloc(host_page, host_page, rex::kernel::kSystemHeapPhysical);
       auto* host = memory.TranslateVirtual<volatile rex::u32*>(address);
       // NOLINTNEXTLINE(performance-no-int-to-ptr): rounds the host pointer down to its page
       auto* page = reinterpret_cast<rex::u8*>(reinterpret_cast<rex::host_addr_t>(host) &
@@ -458,8 +460,7 @@ int Run(std::string_view mode) {
     if (!memory.Initialize()) {
       return 2;
     }
-    const rex::u32 address =
-        memory.SystemHeapAlloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
+    const rex::u32 address = memory.Alloc(0x1000, 0x1000, rex::kernel::kSystemHeapPhysical);
     void* handle = memory.RegisterPhysicalMemoryInvalidationCallback(IgnoreInvalidation, nullptr);
     memory.EnablePhysicalMemoryAccessCallbacks(memory.GetPhysicalAddress(address), 0x1000, true,
                                                false);
@@ -489,11 +490,11 @@ int Run(std::string_view mode) {
     return RunInterfaceVersionMiss(mode);
   } else if (mode == "foreign-thread") {
     std::thread([] { WriteNull(); }).join();
-  } else if (mode == "describer") {
-    rex::platform::SetCrashAddressDescriber(DescribeForCrashChild);
+  } else if (mode == "formatter") {
+    rex::platform::SetCrashAddressFormatter(FormatForCrashChild);
     WriteNull();
   } else if (mode == "concurrent") {
-    rex::platform::SetCrashAddressDescriber(DescribeWhileAnotherThreadFaults);
+    rex::platform::SetCrashAddressFormatter(FormatWhileAnotherThreadFaults);
     std::thread([] {
       while (!g_fault_other_thread) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));

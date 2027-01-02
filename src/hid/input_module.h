@@ -11,14 +11,9 @@
 #pragma once
 
 #include <memory>
-#include <span>
-#include <string>
-#include <string_view>
 #include <vector>
 
-#include <rex/driver.h>
-#include <rex/driver_context.h>
-#include <rex/app_info.h>
+#include <rex/hid/input_driver.h>
 #include <rex/logging/log_category.h>
 #include <rex/logging/logger.h>
 #include <rex/module.h>
@@ -28,32 +23,35 @@
 
 namespace rex::hid {
 
-/**
- * Serves the system and its control interface, selects the drivers at Init and stops them at
- * Shutdown.
- */
-class InputModule final : public Module {
+/** Serves the input system and loads the driver modules that hid.drivers lists. */
+class InputModule final : public Module, public IModuleEvents {
  public:
-  REX_MODULE_NAME("rexhid")
-  REX_SERVES_FROM(GetOrCreateSystem(), ::rex::hid::IInputSystem)
-  REX_NEEDS(IDriverContext, IAppInfo, ISettingsRegistry, ILogger)
+  REX_MODULE_NAME(rex::modules::kInput)
+  REX_REQUIRES(ISettingsRegistry, ILogger)
 
   [[nodiscard]] Result<void> Connect(IInterfaceFactory& factory) override;
   void Disconnect() override;
+  [[nodiscard]] Result<void> PreInit(IModuleManager& modules) override;
   [[nodiscard]] Result<void> Init() override;
   void Shutdown() override;
+
+  std::span<const InterfaceType> GetServedInterfaces() const override;
+  IInterface* QueryInterface(std::string_view name, u32 version) override;
+
+  /** Adds a driver that arrives after the drivers the system holds. */
+  Result<void> OnModuleLoad(const ModuleName& name) override;
+  /** Releases the driver that leaves. */
+  void OnModuleUnload(const ModuleName& name) override;
 
  private:
   InputSystem& GetOrCreateSystem();
 
-  const rex::AppSysRequirements* needs_ = nullptr;
   std::unique_ptr<InputSystem> system_;
   bool retired_ = false;
-  IInterfaceFactory* factory_ = nullptr;
   ISettingsRegistry* settings_ = nullptr;
   ILogger* logger_ = nullptr;
-  IDriverContext* context_ = nullptr;
-  std::vector<std::unique_ptr<IDriver>> drivers_;
+  IModuleManager* modules_ = nullptr;
+  std::vector<IInputDriver*> drivers_;
 };
 
 }  // namespace rex::hid
