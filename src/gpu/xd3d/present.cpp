@@ -864,7 +864,7 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
   PresentManagerData& manager_data = *GetImpl().present;
   bool waits = false;
   {
-    std::lock_guard lock(impl.mutex);
+    std::unique_lock lock(impl.mutex);
     waits = impl.IsRunning();
     if (waits) {
       auto& textures = device.GetTextureManager().GetImpl();
@@ -935,14 +935,18 @@ i32 PresentManager::Swap(u32 texture, [[maybe_unused]] u32 scaler) {
         manager_data.image_ready.notify_all();
       }
 
-      impl.AdvanceFrame();
-      impl.DrainDestroyQueue();
-      textures.DestroyIdleSurfaces();
-      textures.DestroyIdleTextures();
-      device.GetBufferManager().GetImpl().DestroyIdleBuffers();
-      GetRenderDevice().GetShaderManager().GetImpl().SavePipelines();
-      GetImpl().UpdateFrameSize(true, aspect);
-      device.GetDrawManager().GetImpl().MarkAllDirty();
+      impl.WaitForNextFrame(lock);
+      // The title can be gone after the wait.
+      if (impl.IsAttached()) {
+        impl.AdvanceFrame();
+        impl.DrainDestroyQueue();
+        textures.DestroyIdleSurfaces();
+        textures.DestroyIdleTextures();
+        device.GetBufferManager().GetImpl().DestroyIdleBuffers();
+        GetRenderDevice().GetShaderManager().GetImpl().SavePipelines();
+        GetImpl().UpdateFrameSize(true, aspect);
+        device.GetDrawManager().GetImpl().MarkAllDirty();
+      }
     }
     waits = waits || impl.host.IsLost();
   }

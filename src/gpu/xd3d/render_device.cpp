@@ -284,6 +284,18 @@ u64 RenderDevice::Impl::SubmitList() {
   return value;
 }
 
+void RenderDevice::Impl::WaitForNextFrame(std::unique_lock<RendererMutex>& lock) {
+  if (mutex.GetDepth() != 1) {
+    return;
+  }
+  const u64 value = frames.GetNextFrameValue();
+  waiting_threads.fetch_add(1);
+  lock.unlock();
+  frames.WaitForValue(value);
+  lock.lock();
+  waiting_threads.fetch_sub(1);
+}
+
 void RenderDevice::Impl::AdvanceFrame() {
   SubmitList();
   frames.AdvanceFrame();

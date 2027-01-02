@@ -545,7 +545,8 @@ struct RenderDevice::Impl {
   const kernel::MemoryView* title_view = nullptr;  // attached_view, null without a title
   std::atomic<bool> stopped{true};
   std::atomic<u32> references{0};
-  bool abandoned = false;  // a stopped thread held the mutex, nothing is destroyed
+  std::atomic<u32> waiting_threads{0};  // in WaitForNextFrame
+  bool abandoned = false;               // a stopped thread held the mutex, nothing is destroyed
   std::unique_ptr<kernel::GuestAllocator> heap;
   std::shared_mutex registry_mutex;  // for declarations, which PreparePipeline reads
   // Only AddTexture, RemoveTexture and ClearTextures change the textures and their entries.
@@ -628,6 +629,9 @@ struct RenderDevice::Impl {
   // Also does the work of the first call for a list.
   CommandList* BeginCommandList();
   u64 SubmitList();
+  // Waits for the GPU as AdvanceFrame, which has no wait then. Releases the mutex meanwhile, when
+  // the caller does not hold it a second time, so that other threads can use the renderer.
+  void WaitForNextFrame(std::unique_lock<RendererMutex>& lock);
   void AdvanceFrame();
 };
 

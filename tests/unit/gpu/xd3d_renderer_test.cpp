@@ -3212,6 +3212,50 @@ REX_TEST_CASE("the XD3D renderer measures the GPU time of its frames", "[gpu]") 
   CHECK(device.GetGPUFrameTime().value_or(0.0) > 0.0);
 }
 
+REX_TEST_CASE("other threads use the XD3D renderer while a swap waits for the GPU", "[gpu]") {
+  constexpr rex::u32 kSize = 1024;
+  constexpr int kDraws = 1000;
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  device.GetStateManager().SetRenderTarget(0, CreateSurfaceOf(device, kSize, kSize));
+  std::atomic<int> created{0};
+  std::jthread loader([&](const std::stop_token& stop) {
+    xd3d::BufferManager& buffers = device.GetBufferManager();
+    while (!stop.stop_requested()) {
+      const rex::u32 buffer = buffers.CreateVertexBuffer(0x100, 0, 0);
+      buffers.LockVertexBuffer(buffer, 0, 0, 0);
+      buffers.UnlockVertexBuffer(buffer);
+      device.ReleaseResource(buffer);
+      created.fetch_add(1);
+      std::this_thread::sleep_for(1ms);
+    }
+  });
+
+  // A fast GPU has no long wait, and a busy computer can stop the loader in some frames.
+  int long_waits = 0;
+  int blocked = 0;
+  for (int frame = 0; frame < 10; ++frame) {
+    for (int i = 0; i < kDraws; ++i) {
+      CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+    }
+    created.store(0);
+    const auto start = std::chrono::steady_clock::now();
+    Swap(device);
+    const int created_in_swap = created.load();
+    if (std::chrono::steady_clock::now() - start > 20ms) {
+      ++long_waits;
+      blocked += created_in_swap < 3 ? 1 : 0;
+    }
+  }
+  loader.request_stop();
+  loader.join();
+  CAPTURE(long_waits);
+  CHECK(blocked <= long_waits / 2);
+}
+
 REX_TEST_CASE("each XD3D swap waits for its own vertical blank", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

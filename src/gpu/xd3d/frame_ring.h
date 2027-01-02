@@ -63,7 +63,11 @@ class FrameRing : public NonCopyable {
   u64 GetListNumber() const { return list_number_; }
   u64 Submit(const nri::FenceSubmitDesc* wait = nullptr,
              const nri::FenceSubmitDesc* signal = nullptr);
+  // Waits for the GPU to finish the submit of GetNextFrameValue.
   void AdvanceFrame();
+  u64 GetNextFrameValue() const { return frames_[(frame_index_ + 1) % kFrameCount].value; }
+  // Any thread. False when the command thread can still use the objects of the value.
+  bool WaitForValue(u64 value);
   void WaitIdle();
   // Only after WaitIdle and with no open list.
   void DestroyCompleted();
@@ -110,8 +114,6 @@ class FrameRing : public NonCopyable {
   };
 
   [[nodiscard]] bool CreateChunk(UploadChunk& chunk, u64 size);
-  // False when the command thread can still use the objects of the value.
-  bool WaitForValue(u64 value);
   void Free(DeferredResources& deferred);
   static void Leak(DeferredResources& deferred);
   bool UsesStream() const { return stream_ != nullptr && !direct_; }

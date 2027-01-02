@@ -233,8 +233,8 @@ void XD3DGraphicsDriver::DetachTitle() {
   // Without a time limit, the memory of the title ends after this function.
   textures.WaitForLoadReads();
   std::unique_lock lock(impl.mutex, std::defer_lock);
-  const auto try_lock = [&lock, &textures] {
-    if (lock.try_lock() && textures.HasLoadingThreads()) {
+  const auto try_lock = [&lock, &textures, &impl] {
+    if (lock.try_lock() && (textures.HasLoadingThreads() || impl.waiting_threads.load() != 0)) {
       lock.unlock();
     }
     return lock.owns_lock();
