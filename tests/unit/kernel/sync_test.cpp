@@ -249,6 +249,11 @@ REX_TEST_CASE("timers: create set wait cancel", "[kernel][timers]") {
           CHECK(poll() == 0);
         }
       }
+      for (const u32 previous_state : {type == 0 ? 1u : 0u, 1u}) {
+        c.Store32(state_ptr, 0xAABBCCDDu);
+        CHECK(c.Kernel("NtSetTimerEx", {timer, c.AllocQuad(0), 0, 1, 0, 0, 0, state_ptr}) == 0);
+        CHECK(c.Load32(state_ptr) == (previous_state << 24 | 0x00BBCCDDu));
+      }
       if (type == 0) {
         CHECK(set(-10000, 1000) == 0);
         CHECK(c.Kernel("NtWaitForSingleObjectEx", {timer, 1, 0, c.AllocQuad(-50000000)}) == 0);

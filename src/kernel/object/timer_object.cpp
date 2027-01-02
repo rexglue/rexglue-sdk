@@ -12,6 +12,7 @@
 #include <functional>
 #include <mutex>
 #include <utility>
+#include <vector>
 
 #include <rex/chrono.h>
 #include <rex/logging/log_category.h>
@@ -59,6 +60,14 @@ bool QueueExpiry(TimerObject& timer, TitleRuntime& runtime, i64 due_time, u32 sc
     return false;
   }
   return true;
+}
+
+/** Removes an expiry and every expiry that has ended from the timers a thread set. */
+void RemoveExpiry(std::vector<std::weak_ptr<rex::platform::TimerQueueWaitItem>>& set_timers,
+                  const std::weak_ptr<rex::platform::TimerQueueWaitItem>& expiry) {
+  std::erase_if(set_timers, [&expiry](const auto& item) {
+    return item.expired() || (!item.owner_before(expiry) && !expiry.owner_before(item));
+  });
 }
 
 }  // namespace
@@ -152,9 +161,7 @@ X_STATUS TimerObject::Set(TitleRuntime& runtime, i64 due_time, u32 period_ms, u3
     return X_STATUS_UNSUCCESSFUL;
   }
   auto& set_timers = KernelThread::GetCallingThread()->set_timers_;
-  std::erase_if(set_timers, [&previous](const auto& item) {
-    return item.expired() || (!item.owner_before(previous) && !previous.owner_before(item));
-  });
+  RemoveExpiry(set_timers, previous);
   set_timers.push_back(expiry);
   return resume ? X_STATUS_TIMER_RESUME_IGNORED : X_STATUS_SUCCESS;
 }
@@ -189,7 +196,11 @@ X_STATUS TimerObject::SetDPC(TitleRuntime& runtime, u32 ktimer, i64 due_time, u3
 
 i32 TimerObject::Cancel() {
   const std::lock_guard lock(set_mutex);
+  const std::weak_ptr<rex::platform::TimerQueueWaitItem> previous = expiry;
   Disarm(*this);
+  if (KernelThread::IsCallingThread()) {
+    RemoveExpiry(KernelThread::GetCallingThread()->set_timers_, previous);
+  }
   CancelRoutine();
   return event->IsSignaled() ? 1 : 0;
 }
