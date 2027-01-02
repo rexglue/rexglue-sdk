@@ -7219,6 +7219,31 @@ REX_TEST_CASE("XD3D surfaces at one EDRAM base keep the picture that was drawn t
   CHECK(texels.CountResolved(third, kRed, kWidth, kHeight) == kTargetPixels);
 }
 
+REX_TEST_CASE("an XD3D surface takes its picture back when the surface that took it is destroyed",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  const auto bind = [&device](rex::u32 surface) {
+    device.GetStateManager().SetRenderTarget(0, surface);
+    constexpr std::array<rex::f32, 8> kNoArea{};
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kNoArea));
+  };
+  const rex::u32 first = CreateTitleSurface(device, 0);
+  const rex::u32 second = CreateTitleSurface(device, 0);
+  ClearSurface(device, first, kGreenClear);
+  bind(second);
+  WriteTitleSurface(device, second, 100, kWidth, kHeight);
+  bind(second);
+  // A surface without a header is destroyed after 900 swaps.
+  for (int i = 0; i < 920; ++i) {
+    Swap(device);
+  }
+  CHECK(texels.CountResolved(first, kGreen, kWidth, kHeight) == kTargetPixels);
+}
+
 REX_TEST_CASE("XD3D surfaces of the title at one EDRAM base pass on one image", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);

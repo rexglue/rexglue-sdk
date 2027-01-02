@@ -1916,6 +1916,13 @@ void TextureManager::Impl::ExchangeImages(HostTexture& first, HostTexture& secon
 
 void TextureManager::Impl::DestroyReleasedSurface(HostTexture& surface) {
   auto& render = owner.GetRenderDevice().GetImpl();
+  // A surface of the title can have passed its picture on to this one.
+  for (HostTexture* other : std::vector(textures->surfaces)) {
+    if (other->title_surface && other->takes_content && !other->released &&
+        FindContentSource(*other) == &surface) {
+      CopyStartContent(*other);
+    }
+  }
   CopyPendingResolvesFrom(surface);
   textures->RemoveSurface(surface);
   DestroyHostResources(render.frames, surface, render.texture_generation);
