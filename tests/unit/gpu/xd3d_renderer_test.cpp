@@ -24,6 +24,7 @@
 #include <functional>
 #include <future>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -71,6 +72,7 @@
 #include "gpu/shader_container_builder.h"
 #include "gpu/vulkan_test_device.h"
 #include "gpu/xd3d/format.h"
+#include "gpu/xenos/texture_value_rows.h"
 #include "kernel/test_access.h"
 #include "kernel/title_fixture.h"
 #include "kernel/title_image.h"
@@ -9275,6 +9277,166 @@ REX_TEST_CASE("the gamma curve of the XD3D renderer is that of a fetch constant 
     CHECK(xd3d::GetLinearByte(code) == gamma.Byte(code));
   }
   CHECK_FALSE(emitter.IsMisused());
+}
+
+constexpr rex::u32 kValueSwizzle = 0 | (1u << 3) | (2u << 6) | (3u << 9);
+
+/** Packs the sources of result components x to w, 4 for the constant 0 and 5 for 1. */
+constexpr rex::u32 GetValueSwizzle(rex::u32 x, rex::u32 y, rex::u32 z, rex::u32 w) {
+  return x | (y << 3) | (z << 6) | (w << 9);
+}
+
+rex::xenos::TextureFetch GetValueFetch(rex::xenos::TextureFormat format, rex::u32 signs,
+                                       bool is_integer, rex::i32 exponent,
+                                       rex::u32 swizzle = kValueSwizzle) {
+  rex::xenos::TextureFetch fetch{};
+  fetch.dword_0 = signs << 2;
+  fetch.format = format;
+  fetch.num_format = is_integer ? 1 : 0;
+  fetch.swizzle = swizzle;
+  fetch.exp_adjust = exponent;
+  return fetch;
+}
+
+/** Gives the source of a texture whose view is selected with the words of its fetch constant. */
+xd3d::TextureValueSource GetValueSource(const rex::xenos::TextureFetch& fetch, nri::Format format) {
+  const rex::u32 format_word = static_cast<rex::u32>(fetch.format) |
+                               (((fetch.dword_0 >> 2) & 0xFF) << xd3d::kSignShift) |
+                               (rex::u32{fetch.num_format} << xd3d::kNumFormatShift) |
+                               (rex::u32{fetch.swizzle} << xd3d::kSwizzleShift);
+  return {.fetch = fetch, .view_format = format_word, .format = format};
+}
+
+REX_TEST_CASE(
+    "the value rows of the XD3D renderer follow the signs, the number format and the "
+    "swizzle of the fetch constant",
+    "[gpu]") {
+  using Format = rex::xenos::TextureFormat;
+  using Row = rex::gpu::TextureValueRow;
+  constexpr rex::f32 kNoLimit = -std::numeric_limits<rex::f32>::infinity();
+  constexpr Row kSame;
+  constexpr rex::u32 kBiased = 0xAA;
+  constexpr rex::u32 kSigned = 0x55;
+  constexpr auto kByteScale = static_cast<rex::f32>(255.0 / 127.0);
+  constexpr auto kByteOffset = static_cast<rex::f32>(-128.0 / 127.0);
+  constexpr auto kWordScale = static_cast<rex::f32>(65535.0 / 32767.0);
+  constexpr auto kWordOffset = static_cast<rex::f32>(-32768.0 / 32767.0);
+  constexpr Row kBiasedByte{kByteScale, kByteOffset, -1.0f};
+  constexpr Row kBiasedWord{kWordScale, kWordOffset, -1.0f};
+  const auto scaled = [&](rex::f32 scale) { return Row{scale, -0.0f, kNoLimit}; };
+  const auto all = [](const Row& row) { return std::array<Row, 4>{row, row, row, row}; };
+
+  struct Case {
+    std::string_view name;
+    xd3d::TextureValueSource source;
+    std::array<Row, 4> rows;
+    bool is_complete = true;
+  };
+  std::vector<Case> cases;
+  const auto add = [&](std::string_view name, const rex::xenos::TextureFetch& fetch,
+                       nri::Format format, const std::array<Row, 4>& rows,
+                       bool is_complete = true) -> Case& {
+    return cases.emplace_back(name, GetValueSource(fetch, format), rows, is_complete);
+  };
+
+  add("unsigned fractions", GetValueFetch(Format::k_8_8_8_8, 0, false, 0), nri::Format::RGBA8_UNORM,
+      all(kSame));
+  add("integers of 16 bits with constants",
+      GetValueFetch(Format::k_16_16_16_16, 0, true, -11, GetValueSwizzle(0, 1, 4, 5)),
+      nri::Format::RGBA16_UNORM,
+      {scaled(65535.0f / 2048.0f), scaled(65535.0f / 2048.0f), kSame, kSame});
+  {
+    const Row biased{65535.0f / 32768.0f, -1.0f, kNoLimit};
+    add("biased integers of 16 bits with an unsigned fourth",
+        GetValueFetch(Format::k_16_16_16_16, 0x2A, true, -15), nri::Format::RGBA16_UNORM,
+        {biased, biased, biased, scaled(65535.0f / 32768.0f)});
+  }
+  add("biased fractions of a block format", GetValueFetch(Format::k_DXT4_5, kBiased, false, 0),
+      nri::Format::BC3_RGBA_UNORM, all(kBiasedByte));
+  add("fractions of 16 bits with an exponent", GetValueFetch(Format::k_16_16_16_16, 0, false, 6),
+      nri::Format::RGBA16_UNORM, all(scaled(64.0f)));
+  add("fractions of 10 bits with an exponent",
+      GetValueFetch(Format::k_2_10_10_10_AS_16_16_16_16, 0, false, -1),
+      nri::Format::R10_G10_B10_A2_UNORM, all(scaled(0.5f)));
+  add("signed fractions with a signed view", GetValueFetch(Format::k_8_8_8_8, kSigned, false, 2),
+      nri::Format::RGBA8_UNORM, all(scaled(4.0f)));
+  add("signed fractions without a signed view", GetValueFetch(Format::k_8_8_8_8, kSigned, false, 2),
+      nri::Format::BGRA8_UNORM, all(scaled(4.0f)), false);
+  add("signed and unsigned fractions", GetValueFetch(Format::k_8_8_8_8, 0x05, false, 0),
+      nri::Format::RGBA8_UNORM, all(kSame), false);
+  add("signed integers", GetValueFetch(Format::k_16_16_16_16, kSigned, true, 0),
+      nri::Format::RGBA16_UNORM, all(kSame), false);
+  add("integers of a packed format", GetValueFetch(Format::k_5_6_5, 0, true, 0),
+      nri::Format::RGBA8_UNORM, all(kSame), false);
+  add("gamma fractions with an sRGB view", GetValueFetch(Format::k_8_8_8_8, 0x3F, false, 0),
+      nri::Format::RGBA8_UNORM, all(kSame));
+  add("gamma fractions without an sRGB view", GetValueFetch(Format::k_16_16_16_16, 0x3F, false, 0),
+      nri::Format::RGBA16_UNORM, all(kSame), false);
+  add("floats with signs", GetValueFetch(Format::k_16_16_16_16_FLOAT, kBiased, false, 3),
+      nri::Format::RGBA16_SFLOAT, all(scaled(8.0f)));
+  add("expanded floats with biased signs",
+      GetValueFetch(Format::k_16_16_16_16_EXPAND, kBiased, false, 3), nri::Format::RGBA16_SFLOAT,
+      all(scaled(8.0f)), false);
+  add("two components of 16 bits read from the third and fourth",
+      GetValueFetch(Format::k_16_16, 0x82, false, 0, GetValueSwizzle(2, 3, 0, 1)),
+      nri::Format::RG16_UNORM, {kBiasedWord, kSame, kBiasedWord, kSame});
+  add("two block components read from the third and fourth",
+      GetValueFetch(Format::k_DXN, 0x82, false, 0, GetValueSwizzle(2, 3, 0, 1)),
+      nri::Format::BC5_RG_UNORM, {kBiasedByte, kSame, kBiasedByte, kSame});
+  add("integers of a texture that holds the numbers",
+      GetValueFetch(Format::k_16_16_16_16, 0, true, -11), nri::Format::RGBA16_UNORM,
+      all(scaled(1.0f / 2048.0f)))
+      .source.holds_numbers = true;
+  add("an exponent of the texture", GetValueFetch(Format::k_16_16_16_16, 0, false, -1),
+      nri::Format::RGBA16_UNORM, all(scaled(4.0f)))
+      .source.exponent = 3;
+  add("integers of a fetch constant slot", GetValueFetch(Format::k_16_16_16_16, 0, true, -11),
+      nri::Format::RGBA16_UNORM, all(scaled(65535.0f)))
+      .source.fetch_constant = true;
+  {
+    Case& surface = add("integers of a fetch constant slot with an exponent of the texture",
+                        GetValueFetch(Format::k_16_16_16_16, 0, true, -11),
+                        nri::Format::RGBA16_UNORM, all(scaled(4.0f)));
+    surface.source.exponent = 2;
+    surface.source.holds_numbers = true;
+    surface.source.fetch_constant = true;
+  }
+  add("biased fractions of a fetch constant slot with an exponent of the texture",
+      GetValueFetch(Format::k_16_16_16_16, kBiased, false, 2), nri::Format::RGBA16_UNORM,
+      all(scaled(0.5f)))
+      .source.exponent = -1;
+  cases.back().source.fetch_constant = true;
+  add("biased fractions of a fetch constant slot",
+      GetValueFetch(Format::k_16_16_16_16, kBiased, false, 2), nri::Format::RGBA16_UNORM,
+      all(kSame))
+      .source.fetch_constant = true;
+  add("biased integers of a fetch constant slot",
+      GetValueFetch(Format::k_16_16_16_16, kBiased, true, 0), nri::Format::RGBA16_UNORM, all(kSame),
+      false)
+      .source.fetch_constant = true;
+  add("a signed view of unsigned fractions", GetValueFetch(Format::k_8_8_8_8, 0, false, 0),
+      nri::Format::RGBA8_UNORM, all(kSame), false)
+      .source.view_format |= kSigned << xd3d::kSignShift;
+
+  for (const Case& value_case : cases) {
+    CAPTURE(value_case.name);
+    const xd3d::TextureValueRows rows = xd3d::GetTextureValueRows(value_case.source);
+    bool has_rows = false;
+    for (size_t component = 0; component < 4; ++component) {
+      CAPTURE(component);
+      const Row& row = value_case.rows[component];
+      CHECK(rows.scale[component] == row.scale);
+      CHECK(rows.offset[component] == row.offset);
+      CHECK(rows.limit[component] == row.limit);
+      has_rows |= row != kSame;
+    }
+    CHECK(rows.is_complete == value_case.is_complete);
+    const xd3d::TextureValueNeed need = !value_case.is_complete
+                                            ? xd3d::TextureValueNeed::kUnsupported
+                                        : has_rows ? xd3d::TextureValueNeed::kRows
+                                                   : xd3d::TextureValueNeed::kNone;
+    CHECK(xd3d::GetTextureValueNeed(value_case.source) == need);
+  }
 }
 
 REX_TEST_CASE("an XD3D volume of one component of 8 bits has the gamma curve in a 3D fetch only",
