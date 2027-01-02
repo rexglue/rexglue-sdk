@@ -8038,12 +8038,12 @@ REX_TEST_CASE("an XD3D title header adds the levels before its first one", "[gpu
 
   SECTION("a resolve to the first level stays") {
     const TitleTexture texture = create_texture(0, 1);
-    rex::u64 pixels = CountTexturePixels(device, texture);
-    CHECK(pixels == 0);
+    // The shader reads level 0, whose texels are undefined before the resolve.
+    std::ignore = CountTexturePixels(device, texture);
     ClearToGray(device);
     ResolveTarget(device, texture.address);
     set_first_level(texture, 0);
-    pixels = CountTexturePixels(device, texture);
+    const rex::u64 pixels = CountTexturePixels(device, texture);
     CHECK(pixels == kTargetPixels);
   }
   SECTION("a level that the header removed is read again") {
