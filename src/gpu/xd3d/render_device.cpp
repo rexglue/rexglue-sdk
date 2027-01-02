@@ -241,6 +241,9 @@ CommandList* RenderDevice::Impl::BeginCommandList() {
         "Command list", TracyFunction, TracyFile, static_cast<uint32_t>(TracyLine), 0};
     profile_zones.BeginSubmission(list, open_list_number, kZonesPerList, &kListLocation);
 #endif
+    if (buffer_manager != nullptr) {
+      buffer_manager->CopyStaticData(*list);
+    }
     for (OpenEvent& event : open_events) {
       list->BeginEvent(event.name.c_str());
 #ifdef REXGLUE_ENABLE_PROFILING

@@ -48,6 +48,12 @@ inline constexpr nri::AccessLayoutStage kStateCopyDestination{
     nri::AccessBits::COPY_DESTINATION, nri::Layout::COPY_DESTINATION, nri::StageBits::COPY};
 inline constexpr nri::AccessLayoutStage kStatePresent{nri::AccessBits::NONE, nri::Layout::PRESENT,
                                                       nri::StageBits::NONE};
+inline constexpr nri::AccessStage kBufferCopyDestination{nri::AccessBits::COPY_DESTINATION,
+                                                         nri::StageBits::COPY};
+inline constexpr nri::AccessStage kBufferDrawRead{
+    nri::AccessBits::VERTEX_BUFFER | nri::AccessBits::INDEX_BUFFER |
+        nri::AccessBits::SHADER_RESOURCE,
+    nri::StageBits::INDEX_INPUT | nri::StageBits::VERTEX_SHADER};
 
 struct BufferRef {
   nri::Buffer* buffer = nullptr;

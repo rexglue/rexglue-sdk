@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -166,6 +167,24 @@ inline constexpr u32 kIndexMask = 0xFFFFFF;
 // Writes the data in host byte order, 32 bit indices with the 24 bits that a draw uses.
 void CopyBufferData(const BufferEncoding& encoding, void* output, std::span<const std::byte> data);
 
+struct BufferUse {
+  u64 last_use = 0;  // the last submit that reads the data, 0 for none
+  u32 version = 0;   // raised when the data moves to other host memory
+};
+
+// The wait of uploaded data for its copy to video memory.
+struct StaticWait {
+  static constexpr u32 kMinSubmits = 8;
+  static constexpr u32 kMaxSubmits = 1024;
+
+  u64 upload_serial = 0;      // of the last upload, which ends the wait of an earlier one
+  u64 upload_submit = 0;      // the submit value at the last upload
+  u32 submits = kMinSubmits;  // the submits without an upload before the copy
+
+  // The title changed data that was in video memory, and the next copy waits longer.
+  void Extend() { submits = std::min(submits * 8, kMaxSubmits); }
+};
+
 struct BufferResource : NonCopyable {
   struct SpareSlice {
     BufferSlice slice;
@@ -179,7 +198,9 @@ struct BufferResource : NonCopyable {
   bool preloaded = false;  // no draw used the data since the title set its address
   u64 preloaded_hash = 0;  // of the data at that time, 0 when it is not known
   BufferSlice slice;       // the data on the host, empty before the first upload
-  u64 last_use = 0;        // the last submit that reads the slice, 0 for none
+  BufferUse use;
+  StaticWait wait;
+  bool in_block = false;  // BufferManagerData::UploadedRange::separate
   // Earlier slices of data that the title wrote again while the GPU read it.
   std::vector<SpareSlice> spares;
 };
@@ -825,6 +846,8 @@ struct BufferManager::Impl {
   void DestroyHostData(BufferResource& buffer) const;
   // Each swap. Destroys the buffers of title headers that are gone, a while after their last use.
   void DestroyIdleBuffers() const;
+  // At the start of a list. Moves data that the title did not change for a while to video memory.
+  void CopyStaticData(CommandList& list) const;
   // Loads the table entry that a draw with the buffer reads into the cache.
   void PrefetchBuffer(u32 header) const;
 };
