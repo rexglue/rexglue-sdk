@@ -228,7 +228,7 @@ When you rename a setting, add the old name as an alias. Existing config files a
 settings.AddAlias("mixer.volume", "mixer.gain");
 ```
 
-If you remove a setting, pass an empty string as the new name. The program then ignores the old name and logs a warning. Aliases do not apply to environment variables.
+If you remove a setting, pass an empty string as the new name. The program then ignores the old name and logs a warning. An alias that you add does not apply to environment variables.
 
 ## Using Settings in Code
 
@@ -841,11 +841,41 @@ The older option `--modules` has no effect and logs a warning. Select modules wi
 
 ### Renamed Settings {#old-names}
 
-You can use the old names in the config file, on the command line and in the console. In the environment, only the old name `REX_GPU_ANISOTROPIC_OVERRIDE` works. The program logs a warning with the new name when it finds an old name in the config file or on the command line.
+You can use the old names in the config file, on the command line and in the console. The program logs a warning with the new name when it finds an old name in the config file or on the command line.
 
-To remove the warnings, use **Save to config**, which replaces the old names in the file with the new names, or rename the keys yourself. If the file has an entry under both names, the program uses the value under the new name.
+To remove the warnings, use **Save to config**, which replaces the old names in the file with the new names, or rename the keys yourself. The old names of a module that is not loaded stay in the file, such as `gpu.vulkan.render_target_path` in a program that runs with Direct3D 12. If the file has an entry under both names, the program uses the value under the new name.
 
-The values of `gpu.anisotropic_override` change with the name:
+These names are from version 0.16.1. Their environment variables work too, such as `REX_HID_MNK_MODE`, and the program logs the same warning for them.
+
+| Old name | New name |
+|---|---|
+| `app.single_instance` | `app.instance_lock` |
+| `apu.center` | `apu.center_gain` |
+| `apu.lfe` | `apu.lfe_gain` |
+| `apu.peak_limit` | `apu.peak_mute_threshold` |
+| `apu.surround` | `apu.surround_gain` |
+| `clock.no_scaling` | `clock.time_scaling`, with the opposite value |
+| `gpu.anisotropic_override` | `gpu.anisotropy`, with a converted value |
+| `gpu.vulkan.async_skip_incomplete_frames` | `gpu.xenos.async_skip_incomplete_frames` |
+| `gpu.vulkan.force_convert_quad_lists_to_triangle_lists` | `gpu.xenos.force_convert_quad_lists_to_triangle_lists` |
+| `gpu.vulkan.render_target_path` | `gpu.vulkan.render_target_emulation` |
+| `gpu.xenos.dump_shaders` | `gpu.xenos.shader_dump_path` |
+| `gpu.xenos.texture_cache_memory_limit_hard` | `gpu.xenos.texture_cache_hard_limit_mb` |
+| `gpu.xenos.texture_cache_memory_limit_render_to_texture` | `gpu.xenos.texture_cache_render_to_texture_limit_mb` |
+| `gpu.xenos.texture_cache_memory_limit_soft` | `gpu.xenos.texture_cache_soft_limit_mb` |
+| `gpu.xenos.texture_cache_memory_limit_soft_lifetime` | `gpu.xenos.texture_cache_soft_limit_lifetime_seconds` |
+| `hid.mnk_mode` | `hid.keyboard_as_pad` |
+| `hid.mnk_mouse` | `hid.mouse_as_right_stick` |
+| `hid.mnk_passthrough` | `hid.keystroke_passthrough` |
+| `hid.mnk_sensitivity` | `hid.mouse_sensitivity` |
+| `hid.shared_pads` | `hid.all_pads_as_user_0` |
+| `log.folder_budget` | `log.max_old_log_bytes` |
+| `runtime.heap_size_mb` | `runtime.shim_heap_segment_mb` |
+| `runtime.protect_zero` | `runtime.protect_null_page` |
+| `ui.cursor_timeout` | `ui.cursor_hide_delay` |
+| `ui.title` | `ui.window_title` |
+
+The program inverts the value of `clock.no_scaling` and converts the value of `gpu.anisotropic_override`:
 
 | `gpu.anisotropic_override` | `gpu.anisotropy` |
 |---|---|
@@ -856,7 +886,7 @@ The values of `gpu.anisotropic_override` change with the name:
 | `4` | `8` |
 | `5` | `16` |
 
-The other old names are:
+These names are older:
 
 | Old name | New name |
 |---|---|
@@ -944,7 +974,6 @@ The other old names are:
 | `xenos.vulkan_readback_resolve` | `gpu.vulkan.readback_resolve` |
 | `xenos.vulkan_readback_memexport` | `gpu.vulkan.readback_memexport` |
 | `xenos.vulkan_async_skip_incomplete_frames` | `gpu.xenos.async_skip_incomplete_frames` |
-| `gpu.vulkan.async_skip_incomplete_frames` | `gpu.xenos.async_skip_incomplete_frames` |
 | `xenos.vulkan_submit_on_primary_buffer_end` | `gpu.vulkan.submit_on_primary_buffer_end` |
 | `xenos.vulkan_dynamic_rendering` | `gpu.vulkan.dynamic_rendering` |
 | `xenos.vulkan_pipeline_creation_threads` | `gpu.vulkan.pipeline_creation_threads` |
@@ -952,7 +981,6 @@ The other old names are:
 | `xenos.vulkan_force_expand_point_sprites_in_vs` | `gpu.vulkan.force_expand_point_sprites_in_vs` |
 | `xenos.vulkan_force_expand_rectangle_lists_in_vs` | `gpu.vulkan.force_expand_rectangle_lists_in_vs` |
 | `xenos.vulkan_force_convert_quad_lists_to_triangle_lists` | `gpu.xenos.force_convert_quad_lists_to_triangle_lists` |
-| `gpu.vulkan.force_convert_quad_lists_to_triangle_lists` | `gpu.xenos.force_convert_quad_lists_to_triangle_lists` |
 | `xenos.vulkan_render_target_path` | `gpu.vulkan.render_target_emulation` |
 | `xenos.vulkan_sparse_shared_memory` | `gpu.vulkan.sparse_shared_memory` |
 | `hid.mappings_file` | `hid.sdl.mappings_file` |
@@ -975,6 +1003,7 @@ The other old names are:
 | `audio_maxqframes` | `apu.max_queued_frames` |
 | `audio_mute` | `apu.mute` |
 | `ffmpeg_verbose` | `runtime.ffmpeg_verbose` |
+| `clock_no_scaling` | `clock.time_scaling`, with the opposite value |
 | `log_level` | `log.level` |
 | `log_file` | `log.file_name` |
 | `log_flush_interval` | `log.flush_interval` |
@@ -1043,7 +1072,6 @@ The program ignores a value under one of these names and logs a warning. The [ol
 | `max_seh_scope_entries` | `rexglue codegen` option `--max-seh-scope-entries` |
 | `backward_scan_limit` | `rexglue codegen` option `--backward-scan-limit` |
 | `max_jump_table_entries` | `rexglue codegen` option `--max-jump-table-entries` |
-| `clock_no_scaling` | `clock.time_scaling`, with the opposite value |
 | `license_mask` | `kernel.license_mask` |
 | `user_country` | `kernel.user_country` |
 | `user_language` | `kernel.user_language` |
