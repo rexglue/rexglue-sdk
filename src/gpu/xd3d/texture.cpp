@@ -1726,11 +1726,13 @@ void TextureManager::Impl::Destroy(HostTexture& texture) {
       }
     }
   };
-  for (const auto& [address, other] : render.textures) {
-    unview(*other);
-  }
-  for (const auto& other : textures->project_textures) {
-    unview(*other);
+  if (texture.is_view) {
+    for (const auto& [address, other] : render.textures) {
+      unview(*other);
+    }
+    for (const auto& other : textures->project_textures) {
+      unview(*other);
+    }
   }
   for (HostTexture*& view : texture.dimension_textures) {
     view = nullptr;
@@ -3371,6 +3373,9 @@ void TextureManager::SetTextureForDimension(HostTexture& texture, TextureDimensi
       other == nullptr && dimension == TextureDimension::k2D ? texture.first_slice.get() : other;
   if (view != selected) {
     view = selected;
+    if (other != nullptr) {
+      other->is_view = true;
+    }
     render.texture_generation.fetch_add(1, std::memory_order_relaxed);
   }
 }
