@@ -862,7 +862,7 @@ void BufferManager::Impl::GetReadVertexBinding(u32 header, u32 offset,
   auto& render = owner.GetRenderDevice().GetImpl();
   const BufferRange range = LookUpBuffer(render, *buffers, header, read.has_value());
   BufferResource* const buffer = range.rewritten;
-  if (buffer == nullptr || offset >= range.size) {
+  if (buffer == nullptr || !read || offset >= range.size) {
     SetVertexBinding(range, offset, binding);
     return;
   }

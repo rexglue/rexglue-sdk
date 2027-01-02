@@ -5526,7 +5526,7 @@ REX_TEST_CASE("each XD3D buffer keeps its vertices while the title creates and r
     bool full = false;
   };
   std::vector<Buffer> live;
-  std::minstd_rand random;
+  std::mt19937 random(1);
   const auto create = [&](bool full) {
     // Up to 512 KB. Ones follow the vertices, to cover pixels in a draw of other data.
     const rex::u32 size = (32u << random() % 15) + 16 * (random() % 8);
