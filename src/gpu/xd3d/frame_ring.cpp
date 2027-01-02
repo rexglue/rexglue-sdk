@@ -13,7 +13,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstring>
+#include <iterator>
 #include <utility>
 
 #include <rex/assert.h>
@@ -37,6 +39,21 @@ constexpr std::chrono::seconds kSubmitTimeout{5};
 constexpr u32 kMaxProcessorsWithoutCommandThread = 6;
 // The frames in a row with a full stream after which auto changes to direct calls.
 constexpr u32 kFullStreamFramesBeforeDirectCalls = 60;
+// DestroyUnused destroys this many textures and buffers of each kind, and all above the limit.
+constexpr size_t kDestroysPerFrame = 24;
+constexpr size_t kMaxUnusedObjects = 512;
+
+// Takes the objects that one frame destroys.
+template <typename T>
+std::vector<NRIPtr<T>> TakeUnused(std::deque<NRIPtr<T>>& unused) {
+  const size_t excess = unused.size() - std::min(unused.size(), kMaxUnusedObjects);
+  const size_t count = std::min(unused.size(), std::max(excess, kDestroysPerFrame));
+  const auto end = unused.begin() + static_cast<std::ptrdiff_t>(count);
+  std::vector<NRIPtr<T>> taken(std::make_move_iterator(unused.begin()),
+                               std::make_move_iterator(end));
+  unused.erase(unused.begin(), end);
+  return taken;
+}
 
 }  // namespace
 
@@ -101,6 +118,14 @@ void FrameRing::Destroy() {
       }
       Leak(frame.deferred);
     }
+    for (auto& texture : unused_textures_) {
+      Abandon(texture);
+    }
+    for (auto& buffer : unused_buffers_) {
+      Abandon(buffer);
+    }
+    unused_textures_.clear();
+    unused_buffers_.clear();
     Abandon(fence_);
     Abandon(zero_buffer_);
   } else {
@@ -313,13 +338,24 @@ bool FrameRing::IsComplete(u64 value) const {
 void FrameRing::Free(DeferredResources& deferred) {
   // A view is destroyed before its resource.
   deferred.views.clear();
-  deferred.textures.clear();
-  deferred.buffers.clear();
   for (const u32 slot : deferred.texture_slots) {
     device_->FreeTextureSlot(slot);
   }
   for (const u32 slot : deferred.vertex_buffer_slots) {
     device_->FreeVertexBufferSlot(slot);
+  }
+  std::lock_guard lock(deferred_mutex_);
+  std::ranges::move(deferred.textures, std::back_inserter(unused_textures_));
+  std::ranges::move(deferred.buffers, std::back_inserter(unused_buffers_));
+}
+
+void FrameRing::DestroyUnused() {
+  std::vector<NRIPtr<nri::Texture>> textures;
+  std::vector<NRIPtr<nri::Buffer>> buffers;
+  {
+    std::lock_guard lock(deferred_mutex_);
+    textures = TakeUnused(unused_textures_);
+    buffers = TakeUnused(unused_buffers_);
   }
 }
 
@@ -347,6 +383,9 @@ void FrameRing::DestroyCompleted() {
     }
     Free(deferred);
   }
+  std::lock_guard lock(deferred_mutex_);
+  unused_textures_.clear();
+  unused_buffers_.clear();
 }
 
 bool FrameRing::CreateChunk(UploadChunk& chunk, u64 size) {

@@ -14058,6 +14058,33 @@ REX_TEST_CASE("idle XD3D textures of many changed title headers are destroyed", 
   }
 }
 
+REX_TEST_CASE("the XD3D renderer runs on after a title destroys hundreds of textures at once",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  constexpr int kTextures = 700;
+  for (int round = 0; round < 3; ++round) {
+    std::vector<rex::u32> created;
+    created.reserve(kTextures);
+    for (int i = 0; i < kTextures; ++i) {
+      created.push_back(CreateColorTexture(device));
+    }
+    CHECK(CountTargetPixels(device) == kTargetPixels);
+    for (const rex::u32 texture : created) {
+      CHECK(device.ReleaseResource(texture) == 0);
+    }
+    for (int frame = 0; frame < 4; ++frame) {
+      CHECK(CountTargetPixels(device) == kTargetPixels);
+    }
+    CHECK(std::ranges::none_of(created, [&device](rex::u32 texture) {
+      return device.GetResourceType(texture) == kTextureResource;
+    }));
+  }
+}
+
 REX_TEST_CASE("an idle XD3D surface of the title stays while a texture stage uses it", "[gpu]") {
   OverrideTextureRenderDevice device;
   XD3DRendererFixture renderer(device);

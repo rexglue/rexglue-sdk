@@ -655,8 +655,9 @@ struct RenderDevice::Impl {
   // Also does the work of the first call for a list.
   CommandList* BeginCommandList();
   u64 SubmitList();
-  // Waits for the GPU as AdvanceFrame, which has no wait then. Releases the mutex meanwhile, when
-  // the caller does not hold it a second time, so that other threads can use the renderer.
+  // Waits for the GPU as AdvanceFrame, which has no wait then, and destroys unused host objects.
+  // Releases the mutex meanwhile, when the caller does not hold it a second time, so that other
+  // threads can use the renderer.
   void WaitForNextFrame(std::unique_lock<RendererMutex>& lock);
   void AdvanceFrame();
 };

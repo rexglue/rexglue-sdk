@@ -1508,6 +1508,7 @@ void PresentManager::Impl::EndPresent() const {
     manager_data.swap_chain_outdated = true;
   }
   manager_data.ring.AdvanceFrame();
+  manager_data.ring.DestroyUnused();
   ++manager_data.frame_index;
 }
 
