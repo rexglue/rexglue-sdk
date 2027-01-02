@@ -13,6 +13,7 @@
 
 #include <array>
 #include <atomic>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string_view>
@@ -63,10 +64,17 @@ class FrameRing : public NonCopyable {
   u64 GetListNumber() const { return list_number_; }
   u64 Submit(const nri::FenceSubmitDesc* wait = nullptr,
              const nri::FenceSubmitDesc* signal = nullptr);
+  // Waits for the GPU to finish the submit of GetNextFrameValue.
   void AdvanceFrame();
+  u64 GetNextFrameValue() const { return frames_[(frame_index_ + 1) % kFrameCount].value; }
+  // Any thread. False when the command thread can still use the objects of the value.
+  bool WaitForValue(u64 value);
   void WaitIdle();
   // Only after WaitIdle and with no open list.
   void DestroyCompleted();
+  // Any thread, no lock. Destroys a part of the textures and buffers that the GPU finished, because
+  // the graphics API needs long for each. Call it once per frame.
+  void DestroyUnused();
   bool IsComplete(u64 value) const;
   u64 GetSubmitValue() const { return submitted_value_ + 1; }
   nri::Buffer& GetZeroBuffer() const { return *zero_buffer_; }
@@ -110,8 +118,7 @@ class FrameRing : public NonCopyable {
   };
 
   [[nodiscard]] bool CreateChunk(UploadChunk& chunk, u64 size);
-  // False when the command thread can still use the objects of the value.
-  bool WaitForValue(u64 value);
+  // Destroys the views, and the rest in the next calls of DestroyUnused.
   void Free(DeferredResources& deferred);
   static void Leak(DeferredResources& deferred);
   bool UsesStream() const { return stream_ != nullptr && !direct_; }
@@ -134,6 +141,9 @@ class FrameRing : public NonCopyable {
   u64 submitted_value_ = 0;
   std::atomic<bool> stopped_{false};
   std::mutex deferred_mutex_;
+  // Under the mutex, the first ones go first.
+  std::deque<NRIPtr<nri::Texture>> unused_textures_;
+  std::deque<NRIPtr<nri::Buffer>> unused_buffers_;
 };
 
 }  // namespace rex::gpu::xd3d

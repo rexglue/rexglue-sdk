@@ -3212,6 +3212,50 @@ REX_TEST_CASE("the XD3D renderer measures the GPU time of its frames", "[gpu]") 
   CHECK(device.GetGPUFrameTime().value_or(0.0) > 0.0);
 }
 
+REX_TEST_CASE("other threads use the XD3D renderer while a swap waits for the GPU", "[gpu]") {
+  constexpr rex::u32 kSize = 1024;
+  constexpr int kDraws = 1000;
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  device.GetStateManager().SetRenderTarget(0, CreateSurfaceOf(device, kSize, kSize));
+  std::atomic<int> created{0};
+  std::jthread loader([&](const std::stop_token& stop) {
+    xd3d::BufferManager& buffers = device.GetBufferManager();
+    while (!stop.stop_requested()) {
+      const rex::u32 buffer = buffers.CreateVertexBuffer(0x100, 0, 0);
+      buffers.LockVertexBuffer(buffer, 0, 0, 0);
+      buffers.UnlockVertexBuffer(buffer);
+      device.ReleaseResource(buffer);
+      created.fetch_add(1);
+      std::this_thread::sleep_for(1ms);
+    }
+  });
+
+  // A fast GPU has no long wait, and a busy computer can stop the loader in some frames.
+  int long_waits = 0;
+  int blocked = 0;
+  for (int frame = 0; frame < 10; ++frame) {
+    for (int i = 0; i < kDraws; ++i) {
+      CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+    }
+    created.store(0);
+    const auto start = std::chrono::steady_clock::now();
+    Swap(device);
+    const int created_in_swap = created.load();
+    if (std::chrono::steady_clock::now() - start > 20ms) {
+      ++long_waits;
+      blocked += created_in_swap < 3 ? 1 : 0;
+    }
+  }
+  loader.request_stop();
+  loader.join();
+  CAPTURE(long_waits);
+  CHECK(blocked <= long_waits / 2);
+}
+
 REX_TEST_CASE("each XD3D swap waits for its own vertical blank", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
@@ -13976,6 +14020,96 @@ REX_TEST_CASE("an idle XD3D surface of a changed title header is destroyed", "[g
   // The type is 0 for a header without a surface of the renderer.
   CHECK(device.GetResourceType(changed) == 0);
   CHECK(device.GetResourceType(kept) == kSurfaceResource);
+}
+
+REX_TEST_CASE("idle XD3D textures of many changed title headers are destroyed", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  constexpr size_t kTextures = 600;
+  const rex::u32 texels = AllocateTitleTexels(device, 160, kTextures * 0x1000 + kTitleTexelBytes);
+  std::vector<TitleTexture> created;
+  for (rex::u32 i = 0; i < kTextures; ++i) {
+    created.push_back(CreateTitleTexture(device, texels + i * 0x1000));
+    REQUIRE(textures.GetHostTexture(created.back().address));
+  }
+  // The view of another texture stays without a header.
+  xd3d::HostTexture* const view = textures.GetHostTexture(created[1].address);
+  textures.SetTextureForDimension(*textures.GetHostTexture(created[0].address),
+                                  xd3d::TextureDimension::k2D, view);
+  const auto is_changed = [](size_t index) { return index % 2 == 1; };
+  for (size_t i = 0; i < created.size(); ++i) {
+    if (is_changed(i)) {
+      ChangeHeader(created[i], [](rex::xenos::TextureFetch& fetch) { fetch.size_2d.width += 32; });
+    }
+  }
+
+  for (int i = 0; i < kIdleSwaps; ++i) {
+    Swap(device);
+  }
+
+  for (size_t i = 0; i < created.size(); ++i) {
+    CAPTURE(i);
+    const bool stays = !is_changed(i) || i == 1;
+    CHECK(device.GetResourceType(created[i].address) == (stays ? kTextureResource : 0));
+  }
+}
+
+REX_TEST_CASE("the XD3D renderer runs on after a title destroys hundreds of textures at once",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  constexpr int kTextures = 700;
+  for (int round = 0; round < 3; ++round) {
+    std::vector<rex::u32> created;
+    created.reserve(kTextures);
+    for (int i = 0; i < kTextures; ++i) {
+      created.push_back(CreateColorTexture(device));
+    }
+    CHECK(CountTargetPixels(device) == kTargetPixels);
+    for (const rex::u32 texture : created) {
+      CHECK(device.ReleaseResource(texture) == 0);
+    }
+    for (int frame = 0; frame < 4; ++frame) {
+      CHECK(CountTargetPixels(device) == kTargetPixels);
+    }
+    CHECK(std::ranges::none_of(created, [&device](rex::u32 texture) {
+      return device.GetResourceType(texture) == kTextureResource;
+    }));
+  }
+}
+
+REX_TEST_CASE("cost of the releases of an XD3D frame", "[gpu][benchmark]") {
+  constexpr int kObjects = 1000;
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  std::vector<rex::u32> objects;
+  // The textures go after the two frames that can use them.
+  BENCHMARK_ADVANCED("4 swaps after the title released 1000 textures")
+  (Catch::Benchmark::Chronometer meter) {
+    for (int i = 0; i < kObjects; ++i) {
+      objects.push_back(CreateColorTexture(device));
+    }
+    CHECK(CountTargetPixels(device) == kTargetPixels);
+    for (const rex::u32 object : objects) {
+      device.ReleaseResource(object);
+    }
+    objects.clear();
+    meter.measure([&] {
+      for (int i = 0; i < 4; ++i) {
+        Swap(device);
+      }
+    });
+  };
 }
 
 REX_TEST_CASE("an idle XD3D surface of the title stays while a texture stage uses it", "[gpu]") {

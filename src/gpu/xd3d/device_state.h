@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -130,6 +131,7 @@ struct HostTextureBase : NonCopyable {
   std::optional<bool> copy_swaps_red_blue;
   const HostTexture* copy_source = nullptr;
   HostTexture* dimension_textures[4] = {};
+  bool is_view = false;    // another texture can have it in dimension_textures
   u32 locked_address = 0;  // the guest memory that LockRect returned
   u32 lock_count = 0;
   bool locked_for_write = false;  // by one of the open locks
@@ -522,6 +524,30 @@ inline constexpr size_t kMinTextureEntries = 1024;
 // Of the cleanups of the caches of title headers.
 inline constexpr u64 kMaxIdleSubmits = 256;
 
+// Visits a part of a hash map in each swap, to find the idle entries without a long frame. All
+// parts take at most kMaxIdleSubmits swaps.
+class CleanupCursor {
+ public:
+  // Calls the function, which must not change the map, for the entries of the next buckets. Returns
+  // true after the last bucket.
+  template <typename Map, typename Function>
+  bool Visit(Map& map, const Function& function) {
+    const size_t bucket_count = map.bucket_count();
+    const size_t end = std::min(next_ + bucket_count / kMaxIdleSubmits + 1, bucket_count);
+    for (; next_ < end; ++next_) {
+      std::for_each(map.begin(next_), map.end(next_), function);
+    }
+    if (next_ >= bucket_count) {
+      next_ = 0;
+      return true;
+    }
+    return false;
+  }
+
+ private:
+  size_t next_ = 0;
+};
+
 struct RenderDevice::Impl {
   explicit Impl(RenderDevice& owner);
 
@@ -545,7 +571,8 @@ struct RenderDevice::Impl {
   const kernel::MemoryView* title_view = nullptr;  // attached_view, null without a title
   std::atomic<bool> stopped{true};
   std::atomic<u32> references{0};
-  bool abandoned = false;  // a stopped thread held the mutex, nothing is destroyed
+  std::atomic<u32> waiting_threads{0};  // in WaitForNextFrame
+  bool abandoned = false;               // a stopped thread held the mutex, nothing is destroyed
   std::unique_ptr<kernel::GuestAllocator> heap;
   std::shared_mutex registry_mutex;  // for declarations, which PreparePipeline reads
   // Only AddTexture, RemoveTexture and ClearTextures change the textures and their entries.
@@ -628,6 +655,10 @@ struct RenderDevice::Impl {
   // Also does the work of the first call for a list.
   CommandList* BeginCommandList();
   u64 SubmitList();
+  // Waits for the GPU as AdvanceFrame, which has no wait then, and destroys unused host objects.
+  // Releases the mutex meanwhile, when the caller does not hold it a second time, so that other
+  // threads can use the renderer.
+  void WaitForNextFrame(std::unique_lock<RendererMutex>& lock);
   void AdvanceFrame();
 };
 
@@ -696,8 +727,9 @@ struct TextureManager::Impl {
                             u32 sample_count, bool swap_red_blue = false) const;
   void RecreateSurfaces();
   void DestroyIdleSurfaces();
-  // Destroys textures of the title that no call used for a while, when their headers are gone or,
-  // above a count, when they have no host content. Bound textures and targets stay.
+  // Each swap, for a part of the textures. Destroys textures of the title that no call used for a
+  // while, when their headers are gone or, above a count, when they have no host content. Bound
+  // textures and targets stay.
   void DestroyIdleTextures();
   void PrepareForSampling(HostTexture& texture);
   // With replaces_content, the caller overwrites every pixel of the target.
@@ -811,7 +843,8 @@ struct BufferManager::Impl {
   void ResetRecentRanges() const;
   // Destroys the spare host buffers of a header, with their slots.
   void DestroyDynamicBuffer(u32 header) const;
-  // Destroys the host buffers of title headers that are gone, a while after their last use.
+  // Each swap, for a part of the buffers. Destroys the host buffers of title headers that are gone,
+  // a while after their last use.
   void DestroyIdleBuffers() const;
   // Loads the table entry that a draw with the buffer reads into the cache.
   void PrefetchBuffer(u32 header) const;
