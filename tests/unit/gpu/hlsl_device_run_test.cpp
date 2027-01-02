@@ -11,6 +11,7 @@
 
 #include "rex_test.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <format>
@@ -329,6 +330,102 @@ void main(
   CheckBits({0x80000003, 0xFFFFFFF0, 0x7F800002, 0x00FFFFFF}, vertices[0][3], 3);
   CheckBits({0x11111111, 0x22222222, 0x33333333, 0x44444444}, vertices[0][4], 4);
   CheckBits(fetch_row, vertices[0][5], 5);
+}
+
+REX_TEST_CASE("The XD3D alpha test gives coverage on both sides of the reference",
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
+  if (rex::test::kHLSLRunTarget == rexglue::cli::ShaderTarget::kMetal) {
+    SKIP("the header of the XD3D layout has no Metal form");
+  }
+  ShaderBindingLayout layout = MakeShortLayout();
+  u32 end = 0;
+  for (const rex::xenos::SharedConstant& constant : layout.shared_constants) {
+    end = std::max(end, constant.offset + rex::xenos::GetSharedConstantSize(constant));
+  }
+  end = (end + 15) / 16 * 16;
+  layout.shared_constants.push_back(
+      {"g_VertexInputTypes", rex::xenos::SharedConstantType::kUint4, end, 4});
+  layout.shared_constants.push_back(
+      {"g_AlphaToCoverage", rex::xenos::SharedConstantType::kUint, end + 64, 0});
+  HLSLDevice device(layout);
+  HLSLCompiler compiler(layout);
+
+  constexpr u32 kLess = 1;
+  constexpr u32 kEqual = 2;
+  constexpr u32 kLessEqual = 3;
+  constexpr u32 kGreater = 4;
+  constexpr u32 kGreaterEqual = 6;
+  constexpr u32 kAlways = 7;
+  constexpr f32 kDiscarded = rex::test::kHLSLClearValue;
+  struct Case {
+    u32 function;
+    f32 reference;
+    f32 alpha;
+    f32 width;
+    u32 alpha_to_coverage;
+    f32 expected;
+  };
+  constexpr Case kCases[] = {
+      {kGreater, 0.5f, 0.375f, 0.25f, 1, kDiscarded},
+      {kGreater, 0.5f, 0.4375f, 0.25f, 1, 0.25f},
+      {kGreaterEqual, 0.5f, 0.5f, 0.25f, 1, 0.5f},
+      {kGreaterEqual, 0.5f, 0.5625f, 0.25f, 1, 0.75f},
+      {kGreater, 0.5f, 0.625f, 0.25f, 1, 1.0f},
+      {kLess, 0.5f, 0.375f, 0.25f, 1, 1.0f},
+      {kLess, 0.5f, 0.4375f, 0.25f, 1, 0.75f},
+      {kLessEqual, 0.5f, 0.5625f, 0.25f, 1, 0.25f},
+      {kLessEqual, 0.5f, 0.625f, 0.25f, 1, kDiscarded},
+      {kGreater, 0.0f, 0.0f, 0.0f, 1, kDiscarded},
+      {kGreaterEqual, 1.0f, 1.0f, 0.0f, 1, 1.0f},
+      {kLess, 1.0f, 1.0f, 0.0f, 1, kDiscarded},
+      {kEqual, 0.5f, 0.5f, 0.25f, 1, 1.0f},
+      {kAlways, 0.5f, 0.25f, 0.25f, 1, 0.25f},
+      {kGreater, 0.5f, 0.4375f, 0.25f, 0, kDiscarded},
+      {kGreater, 0.5f, 0.5625f, 0.25f, 0, 0.5625f},
+  };
+
+  const std::vector<u8> vertex_shader =
+      compiler.Compile(kPassVertexShader, ShaderContainerType::kVertex);
+  const std::vector<u8> pixel_shader = compiler.Compile(
+      R"(
+#include "stage_constants.hlsli"
+#include "rexglue_shader_xd3d.hlsli"
+void main(
+    in float4 iPos : SV_Position,
+    in float4 iTexCoord0 : TEXCOORD0,
+    in float4 iTexCoord1 : TEXCOORD1,
+    out float4 oC0 : SV_Target0)
+{
+    // Alpha, its change for each pixel and the center of the pixel.
+    float4 values = asfloat(readPixelConstant(0u));
+    oC0 = float4(1.0, 1.0, 1.0, values.x + (iPos.x - values.z) * values.y);
+    rexAlphaTest(oC0.w);
+}
+)",
+      ShaderContainerType::kPixel);
+  HLSLRun run;
+  run.vertex_shader = vertex_shader;
+  run.pixel_shader = pixel_shader;
+  run.vertex_inputs = {{ShaderUsage::kPosition, 0, 16, MakePixelPositions(std::size(kCases))},
+                       {ShaderUsage::kTexCoord, 0, 16, MakePixelPositions(std::size(kCases))}};
+  for (size_t i = 0; i < std::size(kCases); ++i) {
+    HLSLDraw& draw = run.draws.emplace_back();
+    draw.pixel_constants = {
+        Float4{kCases[i].alpha, kCases[i].width, static_cast<f32>(i) + 0.5f, 0.0f}};
+    draw.first_vertex = static_cast<u32>(i);
+    HLSLSharedConstants shared(layout);
+    shared.Set("g_VertexIndexMax", u32{0xFFFFFF});
+    shared.Set("g_PointSize", rex::test::kOnePixelPointSize);
+    shared.Set("g_AlphaTestFunction", kCases[i].function);
+    shared.Set("g_AlphaTestReference", kCases[i].reference);
+    shared.Set("g_AlphaToCoverage", kCases[i].alpha_to_coverage);
+    draw.shared_constants = shared.GetBytes();
+  }
+  const std::vector<Float4> pixels = device.RunPixels(run, kTargetWidth, 1);
+  for (size_t i = 0; i < std::size(kCases); ++i) {
+    INFO("case " << i);
+    CHECK(pixels[i][3] == kCases[i].expected);
+  }
 }
 
 REX_TEST_CASE("An HLSL float vertex attribute reaches the vertex capture with its bits",

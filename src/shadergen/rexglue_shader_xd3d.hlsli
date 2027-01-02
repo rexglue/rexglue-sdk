@@ -306,15 +306,38 @@ cbuffer SharedConstants : register(b2, space10)
 #endif
 SamplerComparisonState g_ComparisonSampler : register(s0, space10);
 
-// With g_AlphaToCoverage set, the alpha of a pixel that passes the test gives its coverage.
+float rexAlphaTestCoverage(uint function, float reference, float alpha, float alphaWidth)
+{
+    uint order = function & 5u;
+    // True for a width of 0, an infinity and a NaN.
+    bool isFlat = asuint(alphaWidth) - 1u >= 0x7F7FFFFFu;
+    if (isFlat || (order != 1u && order != 4u))
+    {
+        rexAlphaTestCompare(function, reference, alpha);
+        return function == 7u ? alpha : 1.0;
+    }
+    float margin = order == 4u ? alpha - reference : reference - alpha;
+    float coverage = saturate(margin / max(alphaWidth, 0.0001) + 0.5);
+    if (coverage == 0.0)
+    {
+        discard;
+    }
+    return coverage;
+}
+
+// With g_AlphaToCoverage set, the distance of the alpha from the reference gives the coverage of a
+// pixel, half of it at the reference. Without an alpha test the alpha is the coverage.
 #undef rexAlphaTest
 #define rexAlphaTest(alpha) \
     { \
-        float coverage = saturate(((alpha) - g_AlphaTestReference) / max(fwidth(alpha), 0.0001) + 0.5); \
-        rexAlphaTestCompare(g_AlphaTestFunction, g_AlphaTestReference, (alpha)); \
         if (g_AlphaToCoverage != 0u) \
         { \
-            oC0.w = coverage; \
+            oC0.w = rexAlphaTestCoverage(g_AlphaTestFunction, g_AlphaTestReference, (alpha), \
+                                         fwidth(alpha)); \
+        } \
+        else \
+        { \
+            rexAlphaTestCompare(g_AlphaTestFunction, g_AlphaTestReference, (alpha)); \
         } \
     }
 

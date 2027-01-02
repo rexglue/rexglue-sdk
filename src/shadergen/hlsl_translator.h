@@ -39,7 +39,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 43;
+inline constexpr u32 kHLSLTranslatorRevision = 44;
 
 /**
  * Returns the HLSL function rexDecodeVertexInput, which converts the words of a vertex element by
@@ -92,7 +92,8 @@ inline constexpr u32 kHLSLTranslatorRevision = 43;
  *   `g_VertexElements`, which holds a row for each location of such an input.
  * - The function `rexAlphaTest(alpha)`, which a pixel shader with the alpha test calls with the
  *   alpha of the first color output. It discards the pixel that fails the compare function in
- *   `g_AlphaTestFunction` against `g_AlphaTestReference`.
+ *   `g_AlphaTestFunction` against `g_AlphaTestReference`. In the XD3D layout it gives the pixel a
+ *   coverage instead when `g_AlphaToCoverage` is set.
  * - The macro named by `bool_macro`, which tests a bool by its index in the unified file of 256
  *   bools (vertex 0 to 127, pixel 128 to 255).
  * - The function `cube`, which returns the console result of the cube operation. The result holds
