@@ -280,6 +280,7 @@ class REX_EXPORT_TYPE_INFO KernelThread : public ICallingThread, public rex::Non
   /**
    * Sleeps the calling thread.
    *
+   * @param processor_mode 0 for kernel mode, where no user APC ends the sleep, and 1 for user mode.
    * @param alertable True when the sleep ends on a user APC.
    * @param interval The interval in 100 nanosecond ticks, negative for relative.
    * @return X_STATUS_SUCCESS, or X_STATUS_USER_APC.

@@ -1185,8 +1185,8 @@ void SetDelayObserverForTest(DelayObserver observer) {
   g_delay_observer.store(observer, std::memory_order_release);
 }
 
-X_STATUS KernelThread::Delay([[maybe_unused]] u32 processor_mode, u32 alertable,
-                             u64 interval) const {
+X_STATUS KernelThread::Delay(u32 processor_mode, u32 alertable, u64 interval) const {
+  alertable = alertable && processor_mode;
   const auto duration = DelayFromTicks(static_cast<i64>(interval));
   ThrowIfStopRequested();
   WriteKernelTime();

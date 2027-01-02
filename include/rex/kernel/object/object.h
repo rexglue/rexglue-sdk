@@ -98,6 +98,7 @@ class ObjectPin;
  * Waits on a pinned object. A type without a wait handle succeeds at once.
  *
  * @param object A pin on the object, which is not empty.
+ * @param processor_mode 0 for kernel mode, where no user APC ends the wait, and 1 for user mode.
  * @param alertable Nonzero when a user APC ends the wait.
  * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
  * @return X_STATUS_SUCCESS, X_STATUS_USER_APC, X_STATUS_TIMEOUT, or X_STATUS_ABANDONED_WAIT_0.
@@ -111,6 +112,7 @@ REX_KERNEL_API X_STATUS WaitPinnedObject(TitleRuntime& runtime, const ObjectPin&
  *
  * @param objects Pins on the objects, none of them empty.
  * @param wait_type Nonzero to wait for any object, 0 to wait for all.
+ * @param processor_mode 0 for kernel mode, where no user APC ends the wait, and 1 for user mode.
  * @param alertable Nonzero when a user APC ends the wait.
  * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
  * @return The index of the signaled object for a wait on any, or the status WaitPinnedObject
@@ -125,6 +127,7 @@ REX_KERNEL_API X_STATUS WaitPinnedObjects(TitleRuntime& runtime, std::span<const
  *
  * @param signal_object A pin on the object to signal, which is not empty.
  * @param wait_object A pin on the object to wait on, which is not empty.
+ * @param processor_mode 0 for kernel mode, where no user APC ends the wait, and 1 for user mode.
  * @param alertable Nonzero when a user APC ends the wait.
  * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
  * @return The status as WaitPinnedObject returns it. A signal that fails returns its failure status

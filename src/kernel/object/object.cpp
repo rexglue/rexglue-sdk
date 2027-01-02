@@ -262,8 +262,9 @@ void FreeObjectBlock(kernel::GuestAddressSpace* memory, u32 address, WorkspaceHe
 }
 
 X_STATUS WaitPinnedObject(TitleRuntime& runtime, const ObjectPin& object,
-                          [[maybe_unused]] u32 wait_reason, [[maybe_unused]] u32 processor_mode,
-                          u32 alertable, u64* opt_timeout) {
+                          [[maybe_unused]] u32 wait_reason, u32 processor_mode, u32 alertable,
+                          u64* opt_timeout) {
+  alertable = alertable && processor_mode;
   WaitTarget target = TargetOf(runtime, object);
   if (!target.handle) {
     return X_STATUS_SUCCESS;
@@ -288,10 +289,11 @@ X_STATUS WaitPinnedObject(TitleRuntime& runtime, const ObjectPin& object,
 
 X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
                        const ObjectPin& wait_object, [[maybe_unused]] u32 wait_reason,
-                       [[maybe_unused]] u32 processor_mode, u32 alertable, u64* opt_timeout) {
+                       u32 processor_mode, u32 alertable, u64* opt_timeout) {
   if (std::holds_alternative<TimerObject>(signal_object.GetData())) {
     return X_STATUS_OBJECT_TYPE_MISMATCH;
   }
+  alertable = alertable && processor_mode;
   WaitTarget signal = TargetOf(runtime, signal_object);
   WaitTarget wait = TargetOf(runtime, wait_object);
   if (!wait.handle) {
@@ -336,8 +338,9 @@ X_STATUS SignalAndWait(TitleRuntime& runtime, const ObjectPin& signal_object,
 }
 
 X_STATUS WaitPinnedObjects(TitleRuntime& runtime, std::span<const ObjectPin> objects, u32 wait_type,
-                           [[maybe_unused]] u32 wait_reason, [[maybe_unused]] u32 processor_mode,
-                           u32 alertable, u64* opt_timeout) {
+                           [[maybe_unused]] u32 wait_reason, u32 processor_mode, u32 alertable,
+                           u64* opt_timeout) {
+  alertable = alertable && processor_mode;
   std::vector<WaitTarget> targets;
   targets.reserve(objects.size());
   std::vector<rex::platform::WaitHandle*> wait_handles;
