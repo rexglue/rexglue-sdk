@@ -102,6 +102,8 @@ struct HostTextureBase : NonCopyable {
   u64 linear_copy_serial = 0;
   bool linear_copy_refused = false;  // until the next load of the title memory
   nri::AccessLayoutStage state = kStateUndefined;
+  f32 clear_depth = 1.0f;                // the fast clear value of the host texture
+  std::optional<f32> first_clear_depth;  // of the whole depth target, none before the first clear
   f32 scale_x = 1.0f;
   f32 scale_y = 1.0f;
   bool content_undefined = true;
@@ -358,6 +360,8 @@ bool IsGammaSurface(const HostTexture& texture);
 bool HasLinearValues(const HostTexture& texture);
 // The host format of a title texture that no project replaced.
 HostFormat GetDefaultHostFormat(const HostTexture& texture);
+// The farthest depth of a title format, 0 for k_24_8_FLOAT.
+f32 GetFarDepth(u32 title_format);
 // True when a resolve of the surface to the texture stores the values of 2_10_10_10_FLOAT.
 bool ClampsResolvedColor(const HostTexture& surface, const HostTexture& texture);
 // True when red and blue are exchanged in the channels of the texture, after the title changed the
@@ -702,6 +706,9 @@ struct TextureManager::Impl {
   void PrepareForSampling(HostTexture& texture);
   // With replaces_content, the caller overwrites every pixel of the target.
   void PrepareForRendering(HostTexture& target, bool replaces_content = false);
+  // Creates a depth target again when its first clear has another value than the fast one. For a
+  // clear that replaces the whole content, after PrepareForRendering.
+  void PrepareForDepthClear(HostTexture& target, f32 depth) const;
   // Copies the picture that a surface starts with. False when nothing is copied.
   bool CopyStartContent(HostTexture& target) const;
   // Before the first resolve, draw or host write after a load of the title memory.

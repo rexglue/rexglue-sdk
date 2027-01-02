@@ -813,6 +813,10 @@ bool CreateHostResources(HostDevice& host, HostTexture& texture, const std::stri
   desc.mipNum = static_cast<nri::Dim_t>(std::max(info.levels, 1u));
   desc.layerNum = static_cast<nri::Dim_t>(GetLayerCount(info));
   desc.sampleNum = static_cast<nri::Sample_t>(std::max(info.sample_count, 1u));
+  if (depth) {
+    texture.clear_depth = texture.first_clear_depth.value_or(GetFarDepth(texture.title_format));
+    desc.optimizedClearValue.depthStencil = {texture.clear_depth, 0};
+  }
   texture.texture = host.CreateTexture(desc, name);
   if (texture.texture == nullptr) {
     return false;
@@ -2549,6 +2553,24 @@ void TextureManager::Impl::ClearUndefinedVolume(HostTexture& volume) const {
     UploadSubresource(*list, render.frames, volume, level, 0, zeros.data(), 0, 0,
                       xenos::Endian::kNone, TexelSource::kProject);
   }
+}
+
+void TextureManager::Impl::PrepareForDepthClear(HostTexture& target, f32 depth) const {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  if (!IsDepth(target.info.format) || target.attachment == nullptr || target.info.levels > 1 ||
+      GetLayerCount(target.info) > 1) {
+    return;
+  }
+  // A title that clears to two values does not create the target in each frame.
+  if (!target.first_clear_depth) {
+    target.first_clear_depth = depth;
+  }
+  if (render.host.IsVulkan() || target.first_clear_depth != depth || target.clear_depth == depth) {
+    return;
+  }
+  RecreateHostResources(render.host, render.frames, target, target.scale_x, target.scale_y,
+                        target.info.format, target.info.sample_count, render.texture_generation);
+  target.content_undefined = false;
 }
 
 bool TextureManager::Impl::CopyStartContent(HostTexture& target) const {

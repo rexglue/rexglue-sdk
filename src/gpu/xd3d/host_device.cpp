@@ -34,6 +34,10 @@
 #endif
 
 #include "gpu/xd3d/command_list.h"
+#if REX_PLATFORM_WIN32
+#include "gpu/xd3d/d3d12_depth_bias.h"
+#endif
+#include "gpu/xd3d/format.h"
 #if REX_PLATFORM_MAC
 #include "gpu/vulkan_moltenvk.h"
 #endif
@@ -486,6 +490,10 @@ Result<void> HostDevice::CreateDevice(i32 adapter, bool validation) {
     anisotropic_point_mip_ = SupportsAnisotropicPointMip(*device);
     shared_buffer_size_ =
         SupportsTightAlignment(*device) ? 0 : D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    auto* const native = static_cast<ID3D12Device*>(g_nri.GetDeviceNativeObject(device));
+    if (!info.features.dynamicDepthBias && native != nullptr && !InstallDepthBiasFilter(*native)) {
+      REXGPU_WARN("Draws with a depth bias are missing on this graphics driver");
+    }
   }
 #endif
   comparison_sampler_ =
@@ -733,6 +741,9 @@ void HostDevice::Destroy() {
   if (device_ == nullptr) {
     return;
   }
+#if REX_PLATFORM_WIN32
+  RemoveDepthBiasFilter();
+#endif
   if (IsLost()) {
     // A wait on a lost device can block for ever.
     for (auto& sampler : fixed_samplers_) {
@@ -776,8 +787,10 @@ NRIPtr<nri::Texture> HostDevice::CreateTexture(const nri::TextureDesc& desc,
   nri::TextureDesc cleared = desc;
   const bool depth = (desc.usage & nri::TextureUsageBits::DEPTH_STENCIL_ATTACHMENT) != 0;
   const bool color = (desc.usage & nri::TextureUsageBits::COLOR_ATTACHMENT) != 0;
-  if (depth) {
-    cleared.optimizedClearValue.depthStencil = {1.0f, 0};
+  // NRI creates a typeless texture for any other usage. The drivers of AMD compress most color
+  // formats only in a typed texture, whose views all have its format.
+  if (!IsVulkan() && color && HasOneViewFormat(desc.format)) {
+    cleared.usage |= nri::TextureUsageBits::SHADING_RATE_ATTACHMENT;
   }
   return CreateObject<nri::Texture>(*this, "texture", name, [&](nri::Texture*& texture) {
     // A suballocated attachment needs a discard or a clear before its first use.

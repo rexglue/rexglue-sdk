@@ -263,6 +263,10 @@ nri::Format GetLinearFormat(u32 title_format, nri::Format format) {
   }
 }
 
+bool HasOneViewFormat(nri::Format format) {
+  return format == nri::Format::R10_G10_B10_A2_UNORM || nri::nriGetFormatProps(format)->isFloat;
+}
+
 bool RequiresLinearCopy(u32 title_format) {
   if (rex::xenos::GetBaseFormat(GetTitleFormat(title_format)) != xenos::TextureFormat::k_8 ||
       ((title_format >> kNumFormatShift) & 1) != 0) {
