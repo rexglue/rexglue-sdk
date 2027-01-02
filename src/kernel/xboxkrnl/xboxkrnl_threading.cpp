@@ -847,9 +847,8 @@ void KeInitializeTimerEx_entry(GuestPtrT<X_KTIMER> timer_ptr, u32 timer_type, u3
 
 u32 NtSetTimerEx_entry(u32 timer_handle, MappedU64 due_time_ptr, MappedVoid routine_ptr,
                        u32 unk_one, MappedVoid routine_arg, u32 resume, u32 period_ms,
-                       u32 unk_zero) {
+                       GuestPtrT<u8> previous_state_ptr) {
   REX_ASSERT(unk_one == 1);
-  REX_ASSERT(unk_zero == 0);
 
   u64 due_time = *due_time_ptr;
 
@@ -857,9 +856,13 @@ u32 NtSetTimerEx_entry(u32 timer_handle, MappedU64 due_time_ptr, MappedVoid rout
 
   auto timer = kernel::GetCurrentRuntime().GetObjectTable().Get<TimerObject>(timer_handle);
   if (timer) {
+    const i32 previous_state = timer->Cancel();
     result = timer->Set(kernel::GetCurrentRuntime(), static_cast<i64>(due_time), period_ms,
                         routine_ptr.GetGuestAddress(), routine_arg.GetGuestAddress(),
                         resume ? true : false);
+    if (previous_state_ptr.GetGuestAddress() != 0) {
+      *previous_state_ptr = static_cast<u8>(previous_state);
+    }
   } else {
     result = X_STATUS_INVALID_HANDLE;
   }
