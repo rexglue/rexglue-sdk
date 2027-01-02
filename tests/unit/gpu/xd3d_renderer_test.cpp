@@ -5601,12 +5601,24 @@ REX_TEST_CASE("XD3D copies vertices and indices that do not change to video memo
                CreateIndices(device, kTitleIndex16, std::array<rex::be_u16, 4>{})};
     write = [&, write_buffer](const auto& positions) { write_buffer(vertices[0], positions); };
   }
-  SECTION("of title headers") {
-    const rex::u32 data = write_headers();
-    write = [&, data](const auto& positions) {
+  const auto write_title_buffer = [&](rex::u32 data) {
+    return [&, data](const auto& positions) {
       std::ranges::copy(positions, view.TranslateVirtual<rex::be_f32*>(data));
       device.UnlockDeviceResource(vertices[0], 0, 0);
     };
+  };
+  SECTION("of title headers") {
+    write = write_title_buffer(write_headers());
+  }
+  SECTION("of title headers that got their address long before the first draw") {
+    write = write_title_buffer(write_headers());
+    for (const rex::u32 header : {vertices[0], vertices[1], indices[0], indices[1]}) {
+      buffers.OffsetResourceAddress(header, 0);
+    }
+    for (int i = 0; i < 20; ++i) {
+      Swap(device);
+      CHECK(device.GetFrameStatistics().value_or(xd3d::FrameStatistics{}).copies == 0);
+    }
   }
   SECTION("in a memory block") {
     const rex::u32 data = write_headers();

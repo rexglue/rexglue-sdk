@@ -599,9 +599,12 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
       entry->preloaded_hash = HashBuffer(memory, *entry);
     }
     UploadBuffer(host, frames, manager_data, memory, *entry);
-  } else if (!preload && std::exchange(entry->preloaded, false) &&
-             (entry->preloaded_hash == 0 || entry->preloaded_hash != HashBuffer(memory, *entry))) {
-    AddChange(*entry, {.begin = 0, .end = entry->size});
+  } else if (!preload && std::exchange(entry->preloaded, false)) {
+    if (entry->preloaded_hash == 0 || entry->preloaded_hash != HashBuffer(memory, *entry)) {
+      AddChange(*entry, {.begin = 0, .end = entry->size});
+    } else {
+      AddWaitingUpload(host, frames, manager_data, entry->wait, header, false);
+    }
   }
   return UseResource(host, frames, manager_data, memory, *entry, draw_uploads);
 }
@@ -986,8 +989,9 @@ void BufferManager::Impl::CopyStaticData(CommandList& list) const {
   };
   const auto copy_buffer = [&](BufferResource* buffer,
                                const BufferManagerData::WaitingUpload& upload) {
+    // The title can still write preloaded data, and its first draw adds the buffer again.
     if (buffer == nullptr || buffer->wait.upload_serial != upload.serial ||
-        !buffer->changed.IsEmpty() || !is_ready(buffer->wait, upload)) {
+        !buffer->changed.IsEmpty() || buffer->preloaded || !is_ready(buffer->wait, upload)) {
       return;
     }
     if (const BufferSlice video =
