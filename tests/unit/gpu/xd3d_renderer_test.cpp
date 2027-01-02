@@ -7003,6 +7003,69 @@ REX_TEST_CASE("an XD3D surface with more samples has the pixels of a larger one 
   }
 }
 
+REX_TEST_CASE("an XD3D resolve to a texture of integers stores the color as a part of the largest",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  DrawTitleImage library;
+  std::optional<TexelCounter> texels;
+  std::optional<TitleTexture> texture;
+  const auto attach = [&](const rex::xenos::ShaderCache& (*cache)()) {
+    library.image.shader_cache = cache;
+    renderer.RequireAttach(library);
+    texels.emplace(device);
+    texture = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+  };
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  const auto set_header = [&](bool integer, rex::xenos::TextureSign sign) {
+    ChangeHeader(*texture, [&](rex::xenos::TextureFetch& fetch) {
+      fetch.format = rex::xenos::TextureFormat::k_16_16_16_16;
+      fetch.num_format = integer ? 1 : 0;
+      fetch.exp_adjust = -11;
+      fetch.sign_x = sign;
+    });
+  };
+  const auto count = [&](const Color& surface_color, rex::i32 exponent, const Color& expected) {
+    const rex::u32 surface = textures.CreateSurface(
+        kWidth, kHeight, static_cast<rex::u32>(rex::xenos::TextureFormat::k_16_16_16_16_FLOAT), 0,
+        0);
+    REQUIRE(surface != 0);
+    xd3d::HostTexture* const host = textures.GetHostTexture(surface);
+    REQUIRE(host);
+    textures.ClearTexture(*host,
+                          {surface_color[0], surface_color[1], surface_color[2], surface_color[3]});
+    device.GetStateManager().SetRenderTarget(0, surface);
+    textures.Resolve(static_cast<rex::u32>(exponent) << 26, {}, texture->address, {}, 0, 0, {}, 1.0,
+                     0, 0);
+    return texels->Count(texture->address, expected, kWidth, kHeight);
+  };
+  constexpr rex::i32 kExponent = 11;
+  constexpr rex::f32 kPart = 2048.0f / 65535.0f;
+
+  SECTION("a layout with the value rows") {
+    attach(&GetValueRowCache);
+    for (const auto sign :
+         {rex::xenos::TextureSign::kUnsigned, rex::xenos::TextureSign::kUnsignedBiased}) {
+      CAPTURE(static_cast<rex::u32>(sign));
+      set_header(true, sign);
+      CHECK(count({2.0f, 0.5f, 8.0f, 32.0f}, kExponent,
+                  {2.0f * kPart, 0.5f * kPart, 8.0f * kPart, 1.0f}) == kTargetPixels);
+      // The integers have 16 bits and no sign.
+      CHECK(count({64.0f, -1.0f, 16.0f, 0.0f}, kExponent, {1.0f, 0.0f, 16.0f * kPart, 0.0f}) ==
+            kTargetPixels);
+      set_header(false, sign);
+      CHECK(count({3.0f, 1.0f, 2.0f, 4.0f}, -2, {0.75f, 0.25f, 0.5f, 1.0f}) == kTargetPixels);
+    }
+  }
+
+  SECTION("a layout without the value rows") {
+    attach(&GetDrawShaderCache);
+    set_header(true, rex::xenos::TextureSign::kUnsigned);
+    CHECK(count({3.0f, 1.0f, 2.0f, 4.0f}, -2, {0.75f, 0.25f, 0.5f, 1.0f}) == kTargetPixels);
+    CHECK(count({2.0f, 0.5f, 8.0f, 32.0f}, -5, {0.0625f, 0.015625f, 0.25f, 1.0f}) == kTargetPixels);
+  }
+}
+
 REX_TEST_CASE("an XD3D resolve applies the exponent bias of the surface", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
