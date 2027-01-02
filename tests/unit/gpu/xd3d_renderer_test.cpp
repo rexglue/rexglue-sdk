@@ -6516,6 +6516,94 @@ REX_TEST_CASE("CPU cost of an XD3D draw", "[gpu][benchmark]") {
   };
 }
 
+// The first case has the time of the GPU, and the others the time of the thread that draws.
+REX_TEST_CASE("cost of the buffers of an XD3D frame", "[gpu][benchmark]") {
+  constexpr rex::u32 kStride = 2 * sizeof(rex::be_f32);
+  constexpr rex::u32 kRingSize = 0x200000;
+  constexpr rex::u32 kPartSize = 0x1000;
+  constexpr int kParts = 16;
+  constexpr int kPasses = 8;
+  const rex::u32 static_size = 0x10000;
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  xd3d::StateManager& states = device.GetStateManager();
+  // Every position is zero, and the draws cover no pixel.
+  const auto create_buffer = [&](rex::u32 size) {
+    const rex::u32 buffer = buffers.CreateVertexBuffer(size, 0, 0);
+    REQUIRE(buffer != 0);
+    std::memset(device.GetMemory().GetView().TranslateVirtual<rex::u8*>(
+                    buffers.LockVertexBuffer(buffer, 0, 0, 0)),
+                0, size);
+    buffers.UnlockVertexBuffer(buffer);
+    return buffer;
+  };
+  const auto draw = [&](rex::u32 buffer, rex::u32 offset, rex::u32 vertex_count) {
+    states.SetStreamSource(0, buffer, offset, kStride, 0);
+    device.GetDrawManager().DrawVertices(
+        static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleList), 0, vertex_count);
+  };
+  const auto finish_frames = [&] {
+    const rex::u64 covered = CountTargetPixels(device);
+    CHECK(covered == kTargetPixels);
+  };
+
+  const rex::u32 static_buffer = create_buffer(static_size);
+  for (int i = 0; i < 20; ++i) {
+    draw(static_buffer, 0, 3);
+    finish_frames();
+  }
+  BENCHMARK("8 draws of all vertices of a buffer that does not change") {
+    for (int i = 0; i < kPasses; ++i) {
+      draw(static_buffer, 0, static_size / kStride / 3 * 3);
+    }
+    Swap(device);
+  };
+
+  const rex::u32 ring = create_buffer(kRingSize);
+  const auto fill_ring = [&](rex::u32 locked_size) {
+    for (int i = 0; i < kParts; ++i) {
+      const rex::u32 offset = static_cast<rex::u32>(i) * kPartSize;
+      buffers.LockVertexBuffer(ring, locked_size != 0 ? offset : 0, locked_size, 0);
+      buffers.UnlockVertexBuffer(ring);
+      draw(ring, offset, kPartSize / kStride / 3 * 3);
+    }
+  };
+  for (const rex::u32 locked_size : {0u, kPartSize}) {
+    const std::string name = locked_size != 0 ? "16 locks of 4 KB in a buffer of 2 MB with a draw"
+                                              : "16 locks of a buffer of 2 MB with a draw of 4 KB";
+    BENCHMARK_ADVANCED(name.c_str())(Catch::Benchmark::Chronometer meter) {
+      finish_frames();
+      meter.measure([&] { fill_ring(locked_size); });
+    };
+  }
+
+  constexpr int kObjects = 1000;
+  std::vector<rex::u32> objects;
+  const auto release_objects = [&] {
+    for (const rex::u32 object : objects) {
+      device.ReleaseResource(object);
+    }
+    objects.clear();
+  };
+  BENCHMARK_ADVANCED("1000 new buffers of 256 bytes with a draw")
+  (Catch::Benchmark::Chronometer meter) {
+    release_objects();
+    finish_frames();
+    finish_frames();
+    meter.measure([&] {
+      for (int i = 0; i < kObjects; ++i) {
+        objects.push_back(buffers.CreateVertexBuffer(256, 0, 0));
+        draw(objects.back(), 0, 3);
+      }
+    });
+  };
+  release_objects();
+}
+
 REX_TEST_CASE("the XD3D title size comes from the back buffer or the video mode", "[gpu]") {
   FrameRenderDevice device;
   XD3DRendererFixture renderer(device);
