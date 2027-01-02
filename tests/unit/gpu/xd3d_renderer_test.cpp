@@ -14085,6 +14085,33 @@ REX_TEST_CASE("the XD3D renderer runs on after a title destroys hundreds of text
   }
 }
 
+REX_TEST_CASE("cost of the releases of an XD3D frame", "[gpu][benchmark]") {
+  constexpr int kObjects = 1000;
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  std::vector<rex::u32> objects;
+  // The textures go after the two frames that can use them.
+  BENCHMARK_ADVANCED("4 swaps after the title released 1000 textures")
+  (Catch::Benchmark::Chronometer meter) {
+    for (int i = 0; i < kObjects; ++i) {
+      objects.push_back(CreateColorTexture(device));
+    }
+    CHECK(CountTargetPixels(device) == kTargetPixels);
+    for (const rex::u32 object : objects) {
+      device.ReleaseResource(object);
+    }
+    objects.clear();
+    meter.measure([&] {
+      for (int i = 0; i < 4; ++i) {
+        Swap(device);
+      }
+    });
+  };
+}
+
 REX_TEST_CASE("an idle XD3D surface of the title stays while a texture stage uses it", "[gpu]") {
   OverrideTextureRenderDevice device;
   XD3DRendererFixture renderer(device);
