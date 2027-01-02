@@ -14022,6 +14022,42 @@ REX_TEST_CASE("an idle XD3D surface of a changed title header is destroyed", "[g
   CHECK(device.GetResourceType(kept) == kSurfaceResource);
 }
 
+REX_TEST_CASE("idle XD3D textures of many changed title headers are destroyed", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::TextureManager& textures = device.GetTextureManager();
+  constexpr size_t kTextures = 600;
+  const rex::u32 texels = AllocateTitleTexels(device, 160, kTextures * 0x1000 + kTitleTexelBytes);
+  std::vector<TitleTexture> created;
+  for (rex::u32 i = 0; i < kTextures; ++i) {
+    created.push_back(CreateTitleTexture(device, texels + i * 0x1000));
+    REQUIRE(textures.GetHostTexture(created.back().address));
+  }
+  // The view of another texture stays without a header.
+  xd3d::HostTexture* const view = textures.GetHostTexture(created[1].address);
+  textures.SetTextureForDimension(*textures.GetHostTexture(created[0].address),
+                                  xd3d::TextureDimension::k2D, view);
+  const auto is_changed = [](size_t index) { return index % 2 == 1; };
+  for (size_t i = 0; i < created.size(); ++i) {
+    if (is_changed(i)) {
+      ChangeHeader(created[i], [](rex::xenos::TextureFetch& fetch) { fetch.size_2d.width += 32; });
+    }
+  }
+
+  for (int i = 0; i < kIdleSwaps; ++i) {
+    Swap(device);
+  }
+
+  for (size_t i = 0; i < created.size(); ++i) {
+    CAPTURE(i);
+    const bool stays = !is_changed(i) || i == 1;
+    CHECK(device.GetResourceType(created[i].address) == (stays ? kTextureResource : 0));
+  }
+}
+
 REX_TEST_CASE("an idle XD3D surface of the title stays while a texture stage uses it", "[gpu]") {
   OverrideTextureRenderDevice device;
   XD3DRendererFixture renderer(device);

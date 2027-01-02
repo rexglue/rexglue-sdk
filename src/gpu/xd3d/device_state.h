@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -523,6 +524,30 @@ inline constexpr size_t kMinTextureEntries = 1024;
 // Of the cleanups of the caches of title headers.
 inline constexpr u64 kMaxIdleSubmits = 256;
 
+// Visits a part of a hash map in each swap, to find the idle entries without a long frame. All
+// parts take at most kMaxIdleSubmits swaps.
+class CleanupCursor {
+ public:
+  // Calls the function, which must not change the map, for the entries of the next buckets. Returns
+  // true after the last bucket.
+  template <typename Map, typename Function>
+  bool Visit(Map& map, const Function& function) {
+    const size_t bucket_count = map.bucket_count();
+    const size_t end = std::min(next_ + bucket_count / kMaxIdleSubmits + 1, bucket_count);
+    for (; next_ < end; ++next_) {
+      std::for_each(map.begin(next_), map.end(next_), function);
+    }
+    if (next_ >= bucket_count) {
+      next_ = 0;
+      return true;
+    }
+    return false;
+  }
+
+ private:
+  size_t next_ = 0;
+};
+
 struct RenderDevice::Impl {
   explicit Impl(RenderDevice& owner);
 
@@ -701,8 +726,9 @@ struct TextureManager::Impl {
                             u32 sample_count, bool swap_red_blue = false) const;
   void RecreateSurfaces();
   void DestroyIdleSurfaces();
-  // Destroys textures of the title that no call used for a while, when their headers are gone or,
-  // above a count, when they have no host content. Bound textures and targets stay.
+  // Each swap, for a part of the textures. Destroys textures of the title that no call used for a
+  // while, when their headers are gone or, above a count, when they have no host content. Bound
+  // textures and targets stay.
   void DestroyIdleTextures();
   void PrepareForSampling(HostTexture& texture);
   // With replaces_content, the caller overwrites every pixel of the target.
@@ -816,7 +842,8 @@ struct BufferManager::Impl {
   void ResetRecentRanges() const;
   // Destroys the spare host buffers of a header, with their slots.
   void DestroyDynamicBuffer(u32 header) const;
-  // Destroys the host buffers of title headers that are gone, a while after their last use.
+  // Each swap, for a part of the buffers. Destroys the host buffers of title headers that are gone,
+  // a while after their last use.
   void DestroyIdleBuffers() const;
   // Loads the table entry that a draw with the buffer reads into the cache.
   void PrefetchBuffer(u32 header) const;

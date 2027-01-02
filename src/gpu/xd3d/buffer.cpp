@@ -94,7 +94,7 @@ struct BufferManagerData {
   std::map<u32, MemoryBlock> blocks;
   std::unordered_map<u32, std::unique_ptr<BufferResource>> title_buffers;
   std::unordered_map<u32, DynamicBuffer> dynamic_buffers;
-  u64 last_cleanup = 0;  // the submit of the last search for idle buffers
+  CleanupCursor cleanup;  // in title_buffers
   // Changes when a header can have another host buffer without a change of its words.
   u64 generation = 1;
   // A hash table with linear probing, at most half full. The size is a power of two.
@@ -752,23 +752,23 @@ void BufferManager::Impl::DestroyIdleBuffers() const {
   auto& render = owner.GetRenderDevice().GetImpl();
   const kernel::GuestMemory& memory = owner.GetDevice().GetMemory();
   const u64 submit = render.frames.GetSubmitValue();
-  if (submit - buffers->last_cleanup < kMaxIdleSubmits) {
-    return;
-  }
-  buffers->last_cleanup = submit;
   const bool crowded = buffers->title_buffers.size() > kMaxTitleBuffers;
-  const size_t destroyed = std::erase_if(buffers->title_buffers, [&](auto& entry) {
-    auto& [header, buffer] = entry;
+  std::vector<u32> idle;
+  buffers->cleanup.Visit(buffers->title_buffers, [&](const auto& entry) {
+    const auto& [header, buffer] = entry;
     BufferResource current;
-    if (buffer->last_use + kMaxIdleSubmits >= submit ||
-        (!crowded && ReadHeader(memory, header, current) && HasSameData(*buffer, current))) {
-      return false;
+    if (buffer->last_use + kMaxIdleSubmits < submit &&
+        (crowded || !ReadHeader(memory, header, current) || !HasSameData(*buffer, current))) {
+      idle.push_back(header);
     }
-    RemoveDynamicBuffer(render.frames, *buffers, header);
-    DestroyBufferDeferred(render.frames, buffer->buffer, buffer->vertex_buffer_slot);
-    return true;
   });
-  if (destroyed != 0) {
+  for (const u32 header : idle) {
+    const auto found = buffers->title_buffers.find(header);
+    RemoveDynamicBuffer(render.frames, *buffers, header);
+    DestroyBufferDeferred(render.frames, found->second->buffer, found->second->vertex_buffer_slot);
+    buffers->title_buffers.erase(found);
+  }
+  if (!idle.empty()) {
     ResetRecentRanges();
   }
 }

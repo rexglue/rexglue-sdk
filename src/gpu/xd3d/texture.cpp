@@ -86,8 +86,9 @@ struct TextureManagerData {
   std::vector<PooledTexture> pool;
   std::vector<HostTexture*> surfaces;  // every surface that the title created, pooled or not
   u32 title_surface_count = 0;         // the surfaces with title_surface
+  u32 level_surface_count = 0;         // the surfaces of GetSurfaceLevel
   u64 last_write_serial = 0;
-  u64 last_cleanup = 0;  // the submit value of the last DestroyIdleTextures
+  CleanupCursor cleanup;  // in textures_by_layout
   std::unordered_map<u64, u32> sampler_slots;
   std::vector<NRIPtr<nri::Descriptor>> samplers;
   // The slots of sampler_slots by the whole sampler state.
@@ -1694,6 +1695,7 @@ void TextureManager::Impl::Destroy(HostTexture& texture) {
   }
 
   if (IsLevelSurface(texture)) {
+    --textures->level_surface_count;
     auto* header =
         render.owner.GetMemory().GetView().TranslateVirtual<kernel::xd3d::SurfaceHeader*>(
             texture.title_address);
@@ -3041,43 +3043,55 @@ void TextureManager::Impl::DestroyIdleSurfaces() {
 void TextureManager::Impl::DestroyIdleTextures() {
   auto& render = owner.GetRenderDevice().GetImpl();
   const u64 submit = render.frames.GetSubmitValue();
-  if (submit - textures->last_cleanup < kMaxIdleSubmits) {
-    return;
-  }
-  textures->last_cleanup = submit;
   const bool crowded = textures->textures_by_layout.size() > kMaxTitleTextures;
   const StateManager::Impl& states = owner.GetRenderDevice().GetStateManager().GetImpl();
   const kernel::GuestMemory& memory = render.owner.GetMemory();
+  std::vector<std::pair<std::array<u32, 6>, HostTexture*>> visited;
+  const bool visited_all = textures->cleanup.Visit(
+      textures->textures_by_layout, [&visited](const auto& entry) { visited.push_back(entry); });
 
-  // The textures that a level surface or the view of another texture uses.
-  std::unordered_set<const HostTexture*> used;
-  const auto add_views = [&used](const HostTexture& texture) {
-    for (const HostTexture* view : texture.dimension_textures) {
-      if (view != nullptr && view != texture.first_slice.get()) {
-        used.insert(view);
+  // The textures that a level surface or the view of another texture uses. Found only when a
+  // texture is idle, because it takes a walk over all textures.
+  std::optional<std::unordered_set<const HostTexture*>> used;
+  const auto find_used = [&] {
+    used.emplace();
+    const auto add_views = [&used](const HostTexture& texture) {
+      for (const HostTexture* view : texture.dimension_textures) {
+        if (view != nullptr && view != texture.first_slice.get()) {
+          used->insert(view);
+        }
       }
+    };
+    for (const auto& [address, texture] : render.textures) {
+      add_views(*texture);
+      if (IsLevelSurface(*texture)) {
+        const auto words = memory.Load<kernel::xd3d::SurfaceHeader>(address);
+        HostTexture* const parent = words ? render.FindTexture(words->surface_info) : nullptr;
+        if (parent != nullptr) {
+          used->insert(&GetSharedTexture(*parent));
+        }
+      }
+    }
+    for (const auto& texture : textures->project_textures) {
+      add_views(*texture);
     }
   };
-  for (const auto& [address, texture] : render.textures) {
-    add_views(*texture);
-    if (IsLevelSurface(*texture)) {
-      const auto words = memory.Load<kernel::xd3d::SurfaceHeader>(address);
-      HostTexture* const parent = words ? render.FindTexture(words->surface_info) : nullptr;
-      if (parent != nullptr) {
-        used.insert(&GetSharedTexture(*parent));
-      }
+  const auto is_used = [&](const HostTexture* texture) {
+    if (!texture->is_view && textures->level_surface_count == 0) {
+      return false;
     }
-  }
-  for (const auto& texture : textures->project_textures) {
-    add_views(*texture);
-  }
+    if (!used) {
+      find_used();
+    }
+    return used->contains(texture);
+  };
 
   const auto is_bound = [&states](const HostTexture& header) {
     const u32 address = header.title_address;
     return std::ranges::contains(states.textures, address) ||
            std::ranges::contains(states.targets, address) || states.depth == address;
   };
-  for (const auto& [layout, texture] : textures->textures_by_layout) {
+  for (const auto& [layout, texture] : visited) {
     if (texture->sharing_headers.empty()) {
       continue;
     }
@@ -3103,8 +3117,8 @@ void TextureManager::Impl::DestroyIdleTextures() {
   }
 
   std::vector<HostTexture*> idle;
-  for (const auto& [layout, texture] : textures->textures_by_layout) {
-    if (texture->last_use + kMaxIdleSubmits >= submit || used.contains(texture) ||
+  for (const auto& [layout, texture] : visited) {
+    if (texture->last_use + kMaxIdleSubmits >= submit ||
         std::ranges::contains(states.title_textures, texture) ||
         std::ranges::contains(states.project_textures, texture) ||
         AnyTitleHeader(*texture, is_bound) || texture->resolve_source != nullptr ||
@@ -3121,7 +3135,7 @@ void TextureManager::Impl::DestroyIdleTextures() {
       const auto words = memory.Load<kernel::xd3d::TextureHeader>(header.title_address);
       return words && GetTexelLayout(ReadFetch(*words), texture->info.levels) == layout;
     };
-    if (unused || !AnyTitleHeader(*texture, is_current)) {
+    if ((unused || !AnyTitleHeader(*texture, is_current)) && !is_used(texture)) {
       idle.push_back(texture);
     }
   }
@@ -3131,6 +3145,10 @@ void TextureManager::Impl::DestroyIdleTextures() {
       Destroy(*header);
     }
     Destroy(*texture);
+  }
+
+  if (!visited_all) {
+    return;
   }
 
   // An idle title surface goes when its header changed or when there are too many. Its content
@@ -3147,16 +3165,21 @@ void TextureManager::Impl::DestroyIdleTextures() {
       surface->last_use = submit;
     }
     if (surface->last_use + kMaxIdleSubmits >= submit || surface->released ||
-        used.contains(surface) || std::ranges::contains(states.title_textures, surface) ||
+        std::ranges::contains(states.title_textures, surface) ||
         std::ranges::contains(states.project_textures, surface) ||
         surface->resolve_source != nullptr || !surface->resolve_destinations.empty()) {
       continue;
     }
     const bool changed = LoadTitleSurface(memory, surface->title_address) != surface->title_surface;
-    (changed ? stale : unchanged).push_back(surface);
+    if (!changed) {
+      unchanged.push_back(surface);
+    } else if (!is_used(surface)) {
+      stale.push_back(surface);
+    }
   }
   const size_t kept = title_surfaces - stale.size();
   if (kept > kMaxTitleSurfaces) {
+    std::erase_if(unchanged, is_used);
     std::ranges::sort(unchanged, {}, &HostTexture::last_use);
     const size_t excess = std::min(kept - kMaxTitleSurfaces, unchanged.size());
     stale.insert(stale.end(), unchanged.begin(),
@@ -4076,6 +4099,7 @@ u32 TextureManager::GetSurfaceLevel(u32 texture, u32 level) {
   surface->title_format = parent->title_format;
   surface->surface = true;
   render.AddTexture(address, std::move(surface));
+  ++GetImpl().textures->level_surface_count;
   auto* resource = view.TranslateVirtual<kernel::xd3d::ResourceHeader*>(texture);
   resource->reference_count = resource->reference_count + 1;
   return address;
@@ -4161,6 +4185,7 @@ void TextureManager::OnDetachTitle() {
       impl.textures->ResetTitleSurface(*surface);
     }
     impl.textures->surfaces.clear();
+    impl.textures->level_surface_count = 0;
     impl.textures->textures_by_layout.clear();
     impl.textures->loads.clear();
     if (render.host.IsCreated()) {
