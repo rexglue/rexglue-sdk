@@ -508,6 +508,16 @@ xenos::TextureFetch GetTextureValueFetch(const xenos::TextureFetch& fetch) {
   return value;
 }
 
+u32 GetTextureValueSlots(const xenos::ShaderLayout& layout) {
+  const auto rows =
+      std::ranges::find(layout.constants, "g_TextureValues", &xenos::ShaderLayoutConstant::name);
+  if (rows == layout.constants.end() ||
+      u64{rows->offset} + rows->size > layout.shared_constants_size) {
+    return 0;
+  }
+  return rows->size / kTextureValueSlotBytes;
+}
+
 nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format, bool bgra) {
   using Swizzle = nri::ComponentSwizzle;
   if (title_format == 0) {

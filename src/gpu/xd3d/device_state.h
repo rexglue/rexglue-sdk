@@ -1039,6 +1039,8 @@ struct ShaderManager::Impl {
   // The total in the high half and the built count in the low half, one load reads both.
   std::atomic<u64> pipeline_progress{0};
   const xenos::ShaderLayout& GetLayout() const;
+  // The slots that the value rows of the layout hold, 0 without the rows.
+  u32 GetTextureValueSlots() const;
   // Any thread. Empty for an unknown hash.
   std::span<const u8> GetBytecode(u64 hash, bool alpha_test) const;
   // False for a shader of the project and for one that the project replaced.

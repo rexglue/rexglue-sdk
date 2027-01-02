@@ -671,6 +671,12 @@ float4 main(float4 position : SV_Position) : SV_Target0
           std::max(shared_constants_size_, (constant.offset + size + 15) / 16 * 16);
       constants_.push_back({.name = constant.name, .offset = constant.offset, .size = size});
     }
+    value_constants_ = constants_;
+    value_constants_.push_back(
+        {.name = "g_TextureValues", .offset = shared_constants_size_, .size = kValueRowBytes});
+    few_value_constants_ = constants_;
+    few_value_constants_.push_back(
+        {.name = "g_TextureValues", .offset = shared_constants_size_, .size = kFewValueRowBytes});
     for (const rex::xenos::VertexInputBinding& binding : layout_.vertex_inputs) {
       inputs_.push_back({.usage = static_cast<rex::u8>(binding.usage),
                          .usage_index = binding.usage_index,
@@ -772,6 +778,26 @@ float4 main(float4 position : SV_Position) : SV_Target0
   xd3d::ShaderBytecode GetSecondLevelTexelShader() const {
     return {.d3d12 = second_level_texel_.dxil, .vulkan = second_level_texel_.spirv};
   }
+  /**
+   * The layout of the draw shaders with the value rows of 32 slots after the other constants, or
+   * of 2 slots with `few`.
+   */
+  std::unique_ptr<const rex::xenos::ShaderCache> CreateValueRowCache(
+      std::span<const rex::xenos::ShaderCacheEntry> entries,
+      std::span<const rex::xenos::ShaderVertexInput> inputs, bool few = false) const {
+    const rex::u32 row_bytes = few ? kFewValueRowBytes : kValueRowBytes;
+    return std::make_unique<const rex::xenos::ShaderCache>(
+        entries,
+        rex::xenos::CompressedShaderObjects{.bytes = files_.dxil, .size = files_.dxil_size},
+        rex::xenos::CompressedShaderObjects{.bytes = files_.spirv, .size = files_.spirv_size},
+        rex::xenos::CompressedShaderObjects{},
+        rex::xenos::ShaderLayout{.constants = few ? few_value_constants_ : value_constants_,
+                                 .inputs = inputs,
+                                 .shared_constants_size = shared_constants_size_ + row_bytes,
+                                 .texture_slot_count = layout_.descriptor_table_bytes / 4,
+                                 .constant_register_space = 10});
+  }
+
   /** Discards every pixel unless component x of pixel constant 0 has the bits of kConstantNaN. */
   xd3d::ShaderBytecode GetNaNConstantShader() const {
     return {.d3d12 = nan_constant_.dxil, .vulkan = nan_constant_.spirv};
@@ -779,7 +805,12 @@ float4 main(float4 position : SV_Position) : SV_Target0
 
  private:
   const rex::xenos::ShaderBindingLayout layout_ = MakeProjectLayout();
+  // Three rows of four floats for each of 32 slots.
+  static constexpr rex::u32 kValueRowBytes = 1536;
+  static constexpr rex::u32 kFewValueRowBytes = 96;
   std::vector<rex::xenos::ShaderLayoutConstant> constants_;
+  std::vector<rex::xenos::ShaderLayoutConstant> value_constants_;
+  std::vector<rex::xenos::ShaderLayoutConstant> few_value_constants_;
   std::vector<rex::xenos::ShaderVertexInput> inputs_;
   rex::u32 shared_constants_size_ = 0;
   rexglue::cli::ShaderCacheFiles files_;
@@ -874,6 +905,24 @@ const rex::xenos::ShaderCache& GetVertexFetchConstantCache() {
       CreateChangedEntries(true, ReadFetchConstant);
   static const auto kCache =
       GetDrawShaders().CreateCache(kEntries, GetDrawShaderCache().GetLayout().inputs);
+  return *kCache;
+}
+
+const rex::xenos::ShaderCache& GetValueRowCache() {
+  static const auto kCache = GetDrawShaders().CreateValueRowCache(
+      GetDrawShaderCache().GetEntries(), GetDrawShaderCache().GetLayout().inputs);
+  return *kCache;
+}
+
+const rex::xenos::ShaderCache& GetFewValueRowCache() {
+  static const auto kCache = GetDrawShaders().CreateValueRowCache(
+      GetDrawShaderCache().GetEntries(), GetDrawShaderCache().GetLayout().inputs, true);
+  return *kCache;
+}
+
+const rex::xenos::ShaderCache& GetFetchConstantValueRowCache() {
+  static const auto kCache = GetDrawShaders().CreateValueRowCache(
+      GetFetchConstantCache().GetEntries(), GetDrawShaderCache().GetLayout().inputs);
   return *kCache;
 }
 
@@ -9437,6 +9486,215 @@ REX_TEST_CASE(
                                                    : xd3d::TextureValueNeed::kNone;
     CHECK(xd3d::GetTextureValueNeed(value_case.source) == need);
   }
+}
+
+using ValueRowSet = std::array<std::array<rex::f32, 4>, 3>;
+
+constexpr rex::f32 kNoValueLimit = -std::numeric_limits<rex::f32>::infinity();
+
+// The scale, the offset and the limit of each component.
+constexpr ValueRowSet GetValueRowSet(rex::f32 scale, rex::f32 offset, rex::f32 limit) {
+  return {{{scale, scale, scale, scale},
+           {offset, offset, offset, offset},
+           {limit, limit, limit, limit}}};
+}
+
+constexpr ValueRowSet kSameValues = GetValueRowSet(1.0f, -0.0f, kNoValueLimit);
+
+// The bits of the value rows of a slot in the constants of the value row cache.
+std::array<rex::u32, 12> ReadValueRowBits(std::span<const std::byte> constants, rex::u32 slot) {
+  const auto& layout = GetValueRowCache().GetLayout().constants;
+  const auto found =
+      std::ranges::find(layout, "g_TextureValues", &rex::xenos::ShaderLayoutConstant::name);
+  REQUIRE(found != layout.end());
+  return ReadConstant<std::array<rex::u32, 12>>(
+      constants, found->offset + slot * static_cast<rex::u32>(sizeof(ValueRowSet)));
+}
+
+std::array<rex::u32, 12> GetValueRowBits(const ValueRowSet& rows) {
+  return std::bit_cast<std::array<rex::u32, 12>>(rows);
+}
+
+// A texture of four components of 16 bits with the signs and the number format of the word.
+rex::u32 CreateValueTexture(xd3d::RenderDevice& device, rex::u32 format_fields) {
+  constexpr rex::u32 kTextureType = 3;
+  constexpr rex::u32 kWordFormat =
+      static_cast<rex::u32>(rex::xenos::TextureFormat::k_16_16_16_16) | kColorSwizzle;
+  const rex::u32 texture = device.GetTextureManager().CreateTexture(
+      kWidth, kHeight, 1, 1, 0, kWordFormat | format_fields, 0, kTextureType);
+  REQUIRE(texture != 0);
+  return texture;
+}
+
+// Sets the exponent bias in the fetch constant of a slot.
+void SetValueExponent(xd3d::RenderDevice& device, rex::u32 slot, rex::i32 exponent) {
+  auto& words = device.GetConstants()->texture_fetch[slot];
+  rex::xenos::TextureFetch fetch{};
+  fetch.dword_3 = words[3];
+  fetch.exp_adjust = exponent;
+  words[3] = fetch.dword_3;
+}
+
+// Attaches a title with a cache that has the value rows and keeps the constants of each draw.
+struct ValueRowDraws {
+  explicit ValueRowDraws(const rex::xenos::ShaderCache& (*cache)() = &GetValueRowCache)
+      : renderer(device) {
+    library.image.shader_cache = cache;
+    renderer.RequireAttach(library);
+    PrepareDraws(device);
+    device.draw_manager->fill_constants = [this](std::span<std::byte> constants) {
+      block.assign(constants.begin(), constants.end());
+    };
+  }
+
+  std::array<rex::u32, 12> Draw(rex::u32 slot) {
+    const bool drawn =
+        DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip);
+    CHECK(drawn);
+    return ReadValueRowBits(block, slot);
+  }
+
+  OverrideDrawRenderDevice device;
+  XD3DRendererFixture renderer;
+  DrawTitleImage library;
+  std::vector<std::byte> block;
+};
+
+constexpr rex::u32 kIntegerFields = 1u << xd3d::kNumFormatShift;
+constexpr auto kWordScale11 = static_cast<rex::f32>(65535.0 / 2048.0);
+
+REX_TEST_CASE("an XD3D draw writes the value rows of each bound texture", "[gpu]") {
+  ValueRowDraws draws;
+  xd3d::StateManager& states = draws.device.GetStateManager();
+  states.SetTexture(0, CreateValueTexture(draws.device, kIntegerFields), 0);
+  SetValueExponent(draws.device, 0, -11);
+  states.SetTexture(1, CreateColorTexture(draws.device), 0);
+
+  const auto integers = draws.Draw(0);
+  CHECK(integers == GetValueRowBits(GetValueRowSet(kWordScale11, -0.0f, kNoValueLimit)));
+  CHECK(ReadValueRowBits(draws.block, 1) == GetValueRowBits(kSameValues));
+  // Slot 2 has no texture, and the renderer writes no slot after the last of the title.
+  for (const rex::u32 slot : {2u, 25u, 26u, 31u}) {
+    CAPTURE(slot);
+    CHECK(ReadValueRowBits(draws.block, slot) == GetValueRowBits(kSameValues));
+  }
+}
+
+REX_TEST_CASE("the value rows follow a change of the bound texture and of the exponent bias",
+              "[gpu]") {
+  constexpr rex::u32 kBiasedFields = 0xAAu << xd3d::kSignShift;
+  constexpr auto kBiasedScale = static_cast<rex::f32>(65535.0 / 32767.0 * 4.0);
+  constexpr auto kBiasedOffset = static_cast<rex::f32>(-32768.0 / 32767.0 * 4.0);
+  ValueRowDraws draws;
+  xd3d::StateManager& states = draws.device.GetStateManager();
+  states.SetTexture(3, CreateValueTexture(draws.device, kIntegerFields), 0);
+  SetValueExponent(draws.device, 3, -11);
+  auto rows = draws.Draw(3);
+  CHECK(rows == GetValueRowBits(GetValueRowSet(kWordScale11, -0.0f, kNoValueLimit)));
+
+  SetValueExponent(draws.device, 3, 0);
+  rows = draws.Draw(3);
+  CHECK(rows == GetValueRowBits(GetValueRowSet(65535.0f, -0.0f, kNoValueLimit)));
+
+  states.SetTexture(3, CreateValueTexture(draws.device, kBiasedFields), 0);
+  SetValueExponent(draws.device, 3, 2);
+  rows = draws.Draw(3);
+  CHECK(rows == GetValueRowBits(GetValueRowSet(kBiasedScale, kBiasedOffset, -4.0f)));
+
+  states.SetTexture(3, 0, 0);
+  states.SetTexture(3, CreateColorTexture(draws.device), 0);
+  rows = draws.Draw(3);
+  CHECK(rows == GetValueRowBits(kSameValues));
+}
+
+// The warnings of a bind of a new texture of four components of 16 bits to a slot.
+std::vector<std::string> GetValueBindWarnings(ValueRowDraws& draws, rex::u32 slot,
+                                              rex::u32 format_fields) {
+  const rex::u32 texture = CreateValueTexture(draws.device, format_fields);
+  rex::log::LogCaptureSink sink;
+  auto sink_guard = REX_LOGGER().AddSink(sink);
+  const rex::u64 last = sink.GetLatestSequence();
+  draws.device.GetStateManager().SetTexture(slot, texture, 0);
+  sink_guard.Reset();
+  std::vector<rex::log::CapturedMessage> messages;
+  sink.CopySince(last, messages);
+  std::vector<std::string> warnings;
+  for (const rex::log::CapturedMessage& message : messages) {
+    if (message.level == rex::log::Level::kWarn) {
+      warnings.emplace_back(message.text);
+    }
+  }
+  return warnings;
+}
+
+REX_TEST_CASE("XD3D logs a texture whose values the value rows do not give", "[gpu]") {
+  constexpr rex::u32 kSignedIntegerFields = (0x55u << xd3d::kSignShift) | kIntegerFields;
+  constexpr std::string_view kNotGiven = "which the value rows do not give";
+  constexpr std::string_view kNoRows = "rules hold no rows for slot 3";
+  constexpr std::string_view kNotApplied = "which a fast texture fetch does not apply";
+  const auto has = [](const std::vector<std::string>& warnings, std::string_view text) {
+    return std::ranges::any_of(warnings,
+                               [&](const std::string& warning) { return warning.contains(text); });
+  };
+
+  SECTION("rows of every slot") {
+    ValueRowDraws draws;
+    auto warnings = GetValueBindWarnings(draws, 3, kSignedIntegerFields);
+    CHECK(has(warnings, kNotGiven));
+    CHECK_FALSE(has(warnings, kNoRows));
+    CHECK_FALSE(has(warnings, kNotApplied));
+    warnings = GetValueBindWarnings(draws, 3, kIntegerFields);
+    CHECK_FALSE(has(warnings, kNotGiven));
+    CHECK_FALSE(has(warnings, kNoRows));
+    CHECK_FALSE(has(warnings, kNotApplied));
+  }
+
+  SECTION("rows of two slots") {
+    ValueRowDraws draws(&GetFewValueRowCache);
+    auto warnings = GetValueBindWarnings(draws, 3, kIntegerFields);
+    CHECK(has(warnings, kNoRows));
+    CHECK_FALSE(has(warnings, kNotGiven));
+    CHECK_FALSE(has(warnings, kNotApplied));
+    warnings = GetValueBindWarnings(draws, 1, kIntegerFields);
+    CHECK_FALSE(has(warnings, kNoRows));
+    CHECK(draws.Draw(1) == GetValueRowBits(GetValueRowSet(65535.0f, -0.0f, kNoValueLimit)));
+  }
+}
+
+REX_TEST_CASE("the value rows of a project texture are the identity", "[gpu]") {
+  ValueRowDraws draws;
+  xd3d::StateManager& states = draws.device.GetStateManager();
+  states.SetTexture(0, CreateValueTexture(draws.device, kIntegerFields), 0);
+  SetValueExponent(draws.device, 0, -11);
+  auto rows = draws.Draw(0);
+  CHECK(rows == GetValueRowBits(GetValueRowSet(kWordScale11, -0.0f, kNoValueLimit)));
+
+  xd3d::HostTexture* project = draws.device.GetTextureManager().CreateHostTexture(
+      "project", {.width = kWidth, .height = kHeight, .format = xd3d::HostFormat::kRGBA8});
+  REQUIRE(project);
+  states.SetHostTexture(0, project);
+  rows = draws.Draw(0);
+  CHECK(rows == GetValueRowBits(kSameValues));
+
+  states.SetHostTexture(0, nullptr);
+  rows = draws.Draw(0);
+  CHECK(rows == GetValueRowBits(GetValueRowSet(kWordScale11, -0.0f, kNoValueLimit)));
+}
+
+REX_TEST_CASE("the value rows of a fetch constant slot hold the largest integer only", "[gpu]") {
+  ValueRowDraws draws(&GetFetchConstantValueRowCache);
+  xd3d::StateManager& states = draws.device.GetStateManager();
+  states.SetPixelShader(CreateTitleShader(draws.device, GetTitleShaderContainer(false), false));
+  for (const rex::u32 slot : {0u, 1u}) {
+    states.SetTexture(slot, CreateValueTexture(draws.device, kIntegerFields), 0);
+    SetValueExponent(draws.device, slot, -11);
+  }
+
+  const auto rows = draws.Draw(0);
+  CHECK(rows == GetValueRowBits(GetValueRowSet(65535.0f, -0.0f, kNoValueLimit)));
+  // The shaders read slot 1 by the fast method.
+  CHECK(ReadValueRowBits(draws.block, 1) ==
+        GetValueRowBits(GetValueRowSet(kWordScale11, -0.0f, kNoValueLimit)));
 }
 
 REX_TEST_CASE("an XD3D volume of one component of 8 bits has the gamma curve in a 3D fetch only",

@@ -17,6 +17,7 @@
 #include <rex/types.h>
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
+#include <rex/xenos/shader_cache.h>
 #include <rex/xenos/state.h>
 
 #include "gpu/xd3d/nri.h"
@@ -119,6 +120,10 @@ REX_GPU_XD3D_API TextureValueRows GetTextureValueRows(const TextureValueSource& 
 REX_GPU_XD3D_API TextureValueNeed GetTextureValueNeed(const TextureValueSource& source);
 /** Returns the fetch constant with only the fields that the rows of a slot are given from. */
 xenos::TextureFetch GetTextureValueFetch(const xenos::TextureFetch& fetch);
+/** The bytes of the value rows of a slot: the scale, the offset and the limit of four floats. */
+inline constexpr u32 kTextureValueSlotBytes = 48;
+/** Returns the slots that the value rows of a layout hold, 0 without the rows. */
+u32 GetTextureValueSlots(const xenos::ShaderLayout& layout);
 
 /** With `bgra`, the first component of the title is in the blue channel of the host format. */
 nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format, bool bgra);
