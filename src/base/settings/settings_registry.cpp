@@ -40,11 +40,11 @@ std::string ToUpperEnv(std::string_view name) {
 
 Result<std::string> ConvertAliasValue(std::string_view name, std::string_view resolved,
                                       std::string_view text) {
-  for (const ScaledAlias& alias : GetScaledAliases()) {
-    if (alias.old_name != name || alias.new_name != resolved) {
+  for (const RenamedSetting& renamed : GetRenamedSettings()) {
+    if (renamed.old_name != name || renamed.new_name != resolved || !renamed.convert) {
       continue;
     }
-    if (auto converted = alias.convert(text)) {
+    if (auto converted = renamed.convert(text)) {
       return *converted;
     }
     return Err<std::string>(ErrorCategory::kConfig,
@@ -175,9 +175,12 @@ void SettingsRegistry::ApplyEnvironment() {
     state_->env_active = true;
   }
   // Before the new names, which win over the old ones.
-  for (const ScaledAlias& alias : GetScaledAliases()) {
-    if (auto env = platform::GetEnvironmentValue(ToUpperEnv(alias.old_name))) {
-      if (auto r = SetText(SettingLayer::kEnvironment, alias.old_name, *env); !r) {
+  for (const RenamedSetting& renamed : GetRenamedSettings()) {
+    if (!renamed.old_name.contains('.')) {
+      continue;
+    }
+    if (auto env = platform::GetEnvironmentValue(ToUpperEnv(renamed.old_name))) {
+      if (auto r = SetText(SettingLayer::kEnvironment, renamed.old_name, *env); !r) {
         state_->AddNotice(r.error().GetDescription());
       }
     }

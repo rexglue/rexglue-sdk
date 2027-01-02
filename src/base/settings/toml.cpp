@@ -36,6 +36,11 @@ std::vector<std::string_view> SplitName(std::string_view name) {
   return parts;
 }
 
+bool IsRenamedFullName(std::string_view name) {
+  return name.contains('.') &&
+         std::ranges::contains(GetRenamedSettings(), name, &RenamedSetting::old_name);
+}
+
 Result<toml::table*> TableFor(toml::table& root, std::string_view name) {
   const std::vector<std::string_view> parts = SplitName(name);
   toml::table* table = &root;
@@ -222,6 +227,8 @@ Result<void> SettingsRegistry::Save(const std::filesystem::path& file) const {
       return std::ranges::find(leaves, name, &std::pair<std::string, std::string>::first) !=
              leaves.end();
     };
+    std::ranges::stable_partition(leaves,
+                                  [](const auto& leaf) { return !IsRenamedFullName(leaf.first); });
     for (const auto& [old_name, old_text] : leaves) {
       const auto alias = state_->aliases.find(old_name);
       if (alias == state_->aliases.end() || state_->settings.contains(old_name)) {
@@ -237,14 +244,15 @@ Result<void> SettingsRegistry::Save(const std::filesystem::path& file) const {
         if (!table) {
           return std::unexpected(table.error());
         }
-        const auto scaled =
-            std::ranges::find_if(GetScaledAliases(), [&](const ScaledAlias& candidate) {
-              return candidate.old_name == old_name && candidate.new_name == new_name;
+        const auto renamed =
+            std::ranges::find_if(GetRenamedSettings(), [&](const RenamedSetting& candidate) {
+              return candidate.old_name == old_name && candidate.new_name == new_name &&
+                     candidate.convert;
             });
-        if (scaled == GetScaledAliases().end()) {
+        if (renamed == GetRenamedSettings().end()) {
           (*table)->insert_or_assign(std::string(SplitName(new_name).back()),
                                      root.at_path(old_name));
-        } else if (const auto converted = scaled->convert(old_text)) {
+        } else if (const auto converted = renamed->convert(old_text)) {
           REX_TRY_VOID(InsertValue(**table, *target->second, *converted));
         }
       }
@@ -301,9 +309,11 @@ Result<void> SettingsRegistry::Load(const std::filesystem::path& file, SettingLa
     return alias != state_->aliases.end() && !state_->settings.contains(name) ? alias->second
                                                                               : name;
   };
-  // The last value of a setting wins, which is the one under its new name.
-  std::ranges::stable_partition(
+  // The last value of a setting wins, which is the one under its newest name.
+  const auto new_names = std::ranges::stable_partition(
       leaves, [&](const auto& leaf) { return resolve_alias(leaf.first) != leaf.first; });
+  std::ranges::stable_partition(leaves.begin(), new_names.begin(),
+                                [](const auto& leaf) { return !IsRenamedFullName(leaf.first); });
   for (auto& [name, text] : leaves) {
     if (resolve_alias(name) == kConfigFileSetting) {
       state_->AddNotice(std::format("{}: {} cannot be set from the config file, so it is ignored",

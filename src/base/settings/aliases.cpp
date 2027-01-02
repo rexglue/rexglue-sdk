@@ -134,7 +134,6 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
     {"xenos.vulkan_readback_resolve", "gpu.vulkan.readback_resolve"},
     {"xenos.vulkan_readback_memexport", "gpu.vulkan.readback_memexport"},
     {"xenos.vulkan_async_skip_incomplete_frames", "gpu.xenos.async_skip_incomplete_frames"},
-    {"gpu.vulkan.async_skip_incomplete_frames", "gpu.xenos.async_skip_incomplete_frames"},
     {"xenos.vulkan_submit_on_primary_buffer_end", "gpu.vulkan.submit_on_primary_buffer_end"},
     {"xenos.vulkan_dynamic_rendering", "gpu.vulkan.dynamic_rendering"},
     {"xenos.vulkan_pipeline_creation_threads", "gpu.vulkan.pipeline_creation_threads"},
@@ -145,14 +144,11 @@ constexpr std::pair<const char*, const char*> kAliases[] = {
      "gpu.vulkan.force_expand_rectangle_lists_in_vs"},
     {"xenos.vulkan_force_convert_quad_lists_to_triangle_lists",
      "gpu.xenos.force_convert_quad_lists_to_triangle_lists"},
-    {"gpu.vulkan.force_convert_quad_lists_to_triangle_lists",
-     "gpu.xenos.force_convert_quad_lists_to_triangle_lists"},
     {"xenos.vulkan_render_target_path", "gpu.vulkan.render_target_emulation"},
     {"xenos.vulkan_sparse_shared_memory", "gpu.vulkan.sparse_shared_memory"},
     {"audio_maxqframes", "apu.max_queued_frames"},
     {"audio_mute", "apu.mute"},
     {"ffmpeg_verbose", "runtime.ffmpeg_verbose"},
-    {"clock_no_scaling", ""},
     {"log_level", "log.level"},
     {"log_file", "log.file_name"},
     {"log_flush_interval", "log.flush_interval"},
@@ -260,19 +256,55 @@ std::optional<std::string> ConvertAnisotropicOverride(std::string_view text) {
   return std::string(kLevels[static_cast<size_t>(index)]);
 }
 
-constexpr ScaledAlias kScaledAliases[] = {
+std::optional<std::string> InvertBool(std::string_view text) {
+  bool value = false;
+  if (!detail::ParseSetting(text, value)) {
+    return std::nullopt;
+  }
+  return value ? "false" : "true";
+}
+
+constexpr RenamedSetting kRenamedSettings[] = {
+    {"app.single_instance", "app.instance_lock"},
+    {"apu.center", "apu.center_gain"},
+    {"apu.lfe", "apu.lfe_gain"},
+    {"apu.peak_limit", "apu.peak_mute_threshold"},
+    {"apu.surround", "apu.surround_gain"},
+    {"clock.no_scaling", "clock.time_scaling", InvertBool},
+    {"clock_no_scaling", "clock.time_scaling", InvertBool},
     {"gpu.anisotropic_override", "gpu.anisotropy", ConvertAnisotropicOverride},
+    {"gpu.vulkan.async_skip_incomplete_frames", "gpu.xenos.async_skip_incomplete_frames"},
+    {"gpu.vulkan.force_convert_quad_lists_to_triangle_lists",
+     "gpu.xenos.force_convert_quad_lists_to_triangle_lists"},
+    {"gpu.vulkan.render_target_path", "gpu.vulkan.render_target_emulation"},
+    {"gpu.xenos.dump_shaders", "gpu.xenos.shader_dump_path"},
+    {"gpu.xenos.texture_cache_memory_limit_hard", "gpu.xenos.texture_cache_hard_limit_mb"},
+    {"gpu.xenos.texture_cache_memory_limit_render_to_texture",
+     "gpu.xenos.texture_cache_render_to_texture_limit_mb"},
+    {"gpu.xenos.texture_cache_memory_limit_soft", "gpu.xenos.texture_cache_soft_limit_mb"},
+    {"gpu.xenos.texture_cache_memory_limit_soft_lifetime",
+     "gpu.xenos.texture_cache_soft_limit_lifetime_seconds"},
+    {"hid.mnk_mode", "hid.keyboard_as_pad"},
+    {"hid.mnk_mouse", "hid.mouse_as_right_stick"},
+    {"hid.mnk_passthrough", "hid.keystroke_passthrough"},
+    {"hid.mnk_sensitivity", "hid.mouse_sensitivity"},
+    {"hid.shared_pads", "hid.all_pads_as_user_0"},
+    {"log.folder_budget", "log.max_old_log_bytes"},
+    {"runtime.heap_size_mb", "runtime.shim_heap_segment_mb"},
+    {"runtime.protect_zero", "runtime.protect_null_page"},
+    {"ui.cursor_timeout", "ui.cursor_hide_delay"},
+    {"ui.title", "ui.window_title"},
 };
 
 }  // namespace
 
-std::span<const ScaledAlias> GetScaledAliases() {
-  return kScaledAliases;
+std::span<const RenamedSetting> GetRenamedSettings() {
+  return kRenamedSettings;
 }
 
 void RegisterAliases(SettingsRegistry& settings) {
-  for (const ScaledAlias& alias : kScaledAliases) {
-    settings.AddAlias(alias.old_name, alias.new_name);
+  for (const RenamedSetting& renamed : kRenamedSettings) {
+    settings.AddAlias(renamed.old_name, renamed.new_name);
   }
   for (const auto& [old_name, new_name] : kAliases) {
     settings.AddAlias(old_name, new_name);

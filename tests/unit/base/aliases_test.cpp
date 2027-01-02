@@ -216,7 +216,7 @@ constexpr OldName kOldCvars[] = {
     {"xenos.use_fuzzy_alpha_epsilon", "gpu.d3d12.use_fuzzy_alpha_epsilon"},
     {"xenos.vulkan_pipeline_creation_threads", "gpu.vulkan.pipeline_creation_threads"},
     {"audio_mute", "apu.mute"},
-    {"clock_no_scaling", ""},
+    {"clock_no_scaling", "clock.time_scaling"},
     {"log_level", "log.level"},
     {"log_file", "log.file_name"},
     {"log_flush_interval", "log.flush_interval"},
@@ -224,6 +224,30 @@ constexpr OldName kOldCvars[] = {
     {"keybind_dpad_up", "hid.keybind_dpad_up"},
     {"protect_zero", "runtime.protect_null_page"},
     {"window_width", "ui.window_width"},
+    {"app.single_instance", "app.instance_lock"},
+    {"apu.center", "apu.center_gain"},
+    {"apu.lfe", "apu.lfe_gain"},
+    {"apu.peak_limit", "apu.peak_mute_threshold"},
+    {"apu.surround", "apu.surround_gain"},
+    {"clock.no_scaling", "clock.time_scaling"},
+    {"gpu.vulkan.render_target_path", "gpu.vulkan.render_target_emulation"},
+    {"gpu.xenos.dump_shaders", "gpu.xenos.shader_dump_path"},
+    {"gpu.xenos.texture_cache_memory_limit_hard", "gpu.xenos.texture_cache_hard_limit_mb"},
+    {"gpu.xenos.texture_cache_memory_limit_render_to_texture",
+     "gpu.xenos.texture_cache_render_to_texture_limit_mb"},
+    {"gpu.xenos.texture_cache_memory_limit_soft", "gpu.xenos.texture_cache_soft_limit_mb"},
+    {"gpu.xenos.texture_cache_memory_limit_soft_lifetime",
+     "gpu.xenos.texture_cache_soft_limit_lifetime_seconds"},
+    {"hid.mnk_mode", "hid.keyboard_as_pad"},
+    {"hid.mnk_mouse", "hid.mouse_as_right_stick"},
+    {"hid.mnk_passthrough", "hid.keystroke_passthrough"},
+    {"hid.mnk_sensitivity", "hid.mouse_sensitivity"},
+    {"hid.shared_pads", "hid.all_pads_as_user_0"},
+    {"log.folder_budget", "log.max_old_log_bytes"},
+    {"runtime.heap_size_mb", "runtime.shim_heap_segment_mb"},
+    {"runtime.protect_zero", "runtime.protect_null_page"},
+    {"ui.cursor_timeout", "ui.cursor_hide_delay"},
+    {"ui.title", "ui.window_title"},
 };
 
 constexpr OldName kOldFields[] = {
@@ -310,7 +334,9 @@ void CheckNotice(rex::log::LogCaptureSink& sink, const OldName& old) {
   const std::string_view target = old.target;
   const std::string text = target.empty() ? name + " was removed and is ignored"
                                           : name + " is now " + std::string(target);
-  CHECK(Count(sink, text) == 1);
+  std::vector<rex::log::CapturedMessage> entries;
+  sink.CopySince(0, entries);
+  CHECK(std::ranges::count(entries, text, &rex::log::CapturedMessage::text) == 1);
 }
 
 /** Sets each driver setting a check changed back to none, so no driver module loads. */
@@ -408,6 +434,53 @@ REX_TEST_CASE("an old anisotropy value converts from the environment", "[base][a
   REQUIRE(app.Start());
   CHECK(GetAnisotropy() == "16");
   CHECK(REX_SETTINGS().Find("gpu.anisotropy").value()->GetLayer() == SettingLayer::kEnvironment);
+  app.Finish();
+}
+
+REX_TEST_CASE("an old clock.no_scaling value is inverted", "[base][aliases]") {
+  HarnessApp app;
+  const std::filesystem::path file = app.folder / "old.toml";
+  app.configure = [&](rex::SettingsRegistry& settings) -> rex::Result<void> {
+    const auto get_time_scaling = [] {
+      return REX_SETTINGS().Find("clock.time_scaling").value()->GetText();
+    };
+    std::ofstream(file, std::ios::binary)
+        << "clock_no_scaling = false\n[clock]\nno_scaling = true\n";
+    CHECK(settings.Load(file, SettingLayer::kFile));
+    CHECK(get_time_scaling() == "false");
+    const std::vector<std::string> args = {"--no-clock.no_scaling"};
+    rex::app::detail::ParseCommandLine(rex::CLIArgList::Parse(args));
+    CHECK(get_time_scaling() == "true");
+    // The file keeps its own value under the new key.
+    CHECK(settings.Save(file));
+    std::ifstream in(file, std::ios::binary);
+    const std::string saved(std::istreambuf_iterator<char>(in), {});
+    CHECK(saved.find("no_scaling") == std::string::npos);
+    CHECK(saved.find("time_scaling = false") != std::string::npos);
+    return rex::Ok();
+  };
+  REQUIRE(app.Start());
+  app.Finish();
+}
+
+REX_TEST_CASE("the environment variable of an old full name sets the new setting",
+              "[base][aliases]") {
+  REQUIRE(rex::platform::SetEnvironmentValue("REX_UI_CURSOR_TIMEOUT", "5"));
+  REQUIRE(rex::platform::SetEnvironmentValue("REX_CLOCK_NO_SCALING", "true"));
+  const rex::ScopeGuard clear([] {
+    (void)rex::platform::UnsetEnvironmentValue("REX_UI_CURSOR_TIMEOUT");
+    (void)rex::platform::UnsetEnvironmentValue("REX_CLOCK_NO_SCALING");
+  });
+  HarnessApp app;
+  REQUIRE(app.Start());
+  const std::pair<const char*, const char*> expected[] = {{"ui.cursor_hide_delay", "5"},
+                                                          {"clock.time_scaling", "false"}};
+  for (const auto& [name, text] : expected) {
+    INFO(name);
+    rex::SettingBase* setting = REX_SETTINGS().Find(name).value();
+    CHECK(setting->GetText() == text);
+    CHECK(setting->GetLayer() == SettingLayer::kEnvironment);
+  }
   app.Finish();
 }
 
