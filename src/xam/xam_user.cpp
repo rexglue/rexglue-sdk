@@ -161,6 +161,18 @@ u32 GetSettingDataSize(u32 setting_id) {
   return type == Setting::Type::kUnicode || type == Setting::Type::kBinary ? key.size : 0;
 }
 
+/** Fails with X_ERROR_FUNCTION_FAILED and the error in the overlapped block or the last error. */
+u32 FailWithExtendedError(u32 overlapped, kernel::X_HRESULT error) {
+  if (overlapped) {
+    CurrentTitle().overlapped_dispatcher.Complete(
+        overlapped,
+        {.result = kernel::X_ERROR_FUNCTION_FAILED, .extended_error = static_cast<u32>(error)});
+    return kernel::X_ERROR_IO_PENDING;
+  }
+  CurrentTitle().threads.GetCallingThread()->SetLastError(static_cast<u32>(error));
+  return kernel::X_ERROR_FUNCTION_FAILED;
+}
+
 bool IsValidSettingId(u32 setting_id) {
   rex::xam::UserProfile::Setting::Key key;
   key.value = setting_id;
@@ -220,13 +232,9 @@ u32 XamUserReadProfileSettingsEx([[maybe_unused]] u32 title_id, u32 user_index, 
   }
 
   if (!by_xuid && user_index) {
-    if (overlapped) {
-      CurrentTitle().overlapped_dispatcher.Complete(
-          CurrentTitle().membase.HostToGuestAddress(overlapped),
-          {.result = kernel::X_ERROR_NO_SUCH_USER});
-      return kernel::X_ERROR_IO_PENDING;
-    }
-    return kernel::X_ERROR_NO_SUCH_USER;
+    return FailWithExtendedError(
+        overlapped ? CurrentTitle().membase.HostToGuestAddress(overlapped) : 0,
+        kernel::X_E_NO_SUCH_USER);
   }
 
   auto& user_profile = CurrentXAM().GetUserProfile();
@@ -357,12 +365,7 @@ u32 XamUserWriteProfileSettings_entry([[maybe_unused]] u32 title_id, u32 user_in
   }
 
   if (user_index) {
-    if (overlapped) {
-      CurrentTitle().overlapped_dispatcher.Complete(overlapped.GetGuestAddress(),
-                                                    {.result = kernel::X_ERROR_NO_SUCH_USER});
-      return kernel::X_ERROR_IO_PENDING;
-    }
-    return kernel::X_ERROR_NO_SUCH_USER;
+    return FailWithExtendedError(overlapped.GetGuestAddress(), kernel::X_E_NOTFOUND);
   }
 
   auto& user_profile = CurrentXAM().GetUserProfile();
