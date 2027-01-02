@@ -26,6 +26,9 @@
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
 
+#if REX_PLATFORM_WIN32
+#include "gpu/xd3d/d3d12_depth_bias.h"
+#endif
 #include "gpu/xd3d/device_state.h"
 #include "gpu/xenos/host/d3d12/d3d12_settings.h"
 #include "gpu/xenos/host/vulkan/vulkan_settings.h"
@@ -173,6 +176,10 @@ void XD3DGraphicsDriver::Shutdown() {
     } else {
       impl.frames.AbandonThread();
     }
+#if REX_PLATFORM_WIN32
+    // The Direct3D device stays in the process, and this module can be unloaded.
+    RemoveDepthBiasFilter();
+#endif
     Abandon(own_device_);
     device_ = nullptr;
     return;
