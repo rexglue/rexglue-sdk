@@ -6541,8 +6541,9 @@ REX_TEST_CASE("cost of the buffers of an XD3D frame", "[gpu][benchmark]") {
     buffers.UnlockVertexBuffer(buffer);
     return buffer;
   };
-  const auto draw = [&](rex::u32 buffer, rex::u32 offset, rex::u32 vertex_count) {
-    states.SetStreamSource(0, buffer, offset, kStride, 0);
+  const auto draw = [&](rex::u32 buffer, rex::u32 offset, rex::u32 vertex_count,
+                        rex::u32 stride = kStride) {
+    states.SetStreamSource(0, buffer, offset, stride, 0);
     device.GetDrawManager().DrawVertices(
         static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleList), 0, vertex_count);
   };
@@ -6557,8 +6558,10 @@ REX_TEST_CASE("cost of the buffers of an XD3D frame", "[gpu][benchmark]") {
     finish_frames();
   }
   BENCHMARK("8 draws of all vertices of a buffer that does not change") {
+    // Each vertex is in another cache line, to wait for the memory more than for the shader.
+    constexpr rex::u32 kCacheLine = 64;
     for (int i = 0; i < kPasses; ++i) {
-      draw(static_buffer, 0, static_size / kStride / 3 * 3);
+      draw(static_buffer, 0, static_size / kCacheLine / 3 * 3, kCacheLine);
     }
     Swap(device);
   };
