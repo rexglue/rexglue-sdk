@@ -1572,8 +1572,17 @@ bool HasPixelsAsSamples(const HostTexture& source, const HostTexture& target) {
          source.title_height == target.title_height * rows;
 }
 
-// True when a color surface can start with the pixels of the source.
+// True when a surface can start with the pixels of the source. Depth surfaces share their pixels
+// only for a header of the title, and only between equal host textures.
 bool HasSamePixels(const HostTexture& source, const HostTexture& target) {
+  if (IsDepth(source.info.format) && IsDepth(target.info.format)) {
+    return (source.title_surface || target.title_surface) &&
+           GetTitleFormat(source.title_format) == GetTitleFormat(target.title_format) &&
+           source.title_width == target.title_width && source.title_height == target.title_height &&
+           source.title_sample_count == target.title_sample_count &&
+           source.info.width == target.info.width && source.info.height == target.info.height &&
+           source.info.sample_count == target.info.sample_count;
+  }
   return !IsDepth(source.info.format) && !IsDepth(target.info.format) &&
          ((source.title_width == target.title_width &&
            source.title_height == target.title_height) ||
@@ -1860,8 +1869,60 @@ void TextureManager::Impl::CopyPendingResolvesFrom(HostTexture& source) {
   }
 }
 
+bool TextureManager::Impl::CanExchangeImages(const HostTexture& first, const HostTexture& second) {
+  // The views of a surface have no signed or sRGB format, and those of a texture can have one.
+  const auto has_same_view_format = [](const HostTexture& texture) {
+    return GetSampledFormat(texture.title_format, texture.format) == texture.format &&
+           GetLinearFormat(texture.title_format, texture.format) == texture.format;
+  };
+  const auto is_plain = [&has_same_view_format](const HostTexture& texture) {
+    return texture.texture != nullptr && texture.attachment != nullptr &&
+           texture.info.dimension == TextureDimension::k2D && texture.info.levels == 1 &&
+           texture.linear_copy == nullptr && (!texture.surface || has_same_view_format(texture));
+  };
+  return is_plain(first) && is_plain(second) && first.format == second.format &&
+         first.info.format == second.info.format && first.info.width == second.info.width &&
+         first.info.height == second.info.height &&
+         first.info.sample_count == second.info.sample_count && first.bgra == second.bgra;
+}
+
+void TextureManager::Impl::ExchangeImages(HostTexture& first, HostTexture& second) const {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  if (CommandList* list = render.GetCommandList()) {
+    list->UnbindTarget(first.texture.get());
+    list->UnbindTarget(second.texture.get());
+  }
+  // Each view stays with its host texture, for the next exchange.
+  for (HostTexture* texture : {&first, &second}) {
+    SampledView current;
+    ExchangeView(*texture, current);
+    texture->title_format = current.title_format;
+    texture->other_views.push_back(std::move(current));
+  }
+  std::swap(first.texture, second.texture);
+  std::swap(first.attachment, second.attachment);
+  std::swap(first.other_views, second.other_views);
+  std::swap(first.state, second.state);
+  std::swap(first.content_undefined, second.content_undefined);
+  for (HostTexture* texture : {&first, &second}) {
+    if (SampledView* view = GetCachedView(render.host, *texture, texture->title_format)) {
+      ExchangeView(*texture, *view);
+      texture->other_views.erase(texture->other_views.begin() +
+                                 (view - texture->other_views.data()));
+    }
+  }
+  render.texture_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
 void TextureManager::Impl::DestroyReleasedSurface(HostTexture& surface) {
   auto& render = owner.GetRenderDevice().GetImpl();
+  // A surface of the title can have passed its picture on to this one.
+  for (HostTexture* other : std::vector(textures->surfaces)) {
+    if (other->title_surface && other->takes_content && !other->released &&
+        FindContentSource(*other) == &surface) {
+      CopyStartContent(*other);
+    }
+  }
   CopyPendingResolvesFrom(surface);
   textures->RemoveSurface(surface);
   DestroyHostResources(render.frames, surface, render.texture_generation);
@@ -2551,6 +2612,17 @@ void TextureManager::Impl::ClearUndefinedVolume(HostTexture& volume) const {
   }
 }
 
+bool TextureManager::Impl::MovesContent(const HostTexture& source,
+                                        const HostTexture& target) const {
+  const StateManager::Impl& states = owner.GetRenderDevice().GetStateManager().GetImpl();
+  const bool bound =
+      source.title_address != 0 && (std::ranges::contains(states.targets, source.title_address) ||
+                                    states.depth == source.title_address);
+  return target.edram_base && (source.title_surface || target.title_surface) && !bound &&
+         !source.takes_content && source.resolve_destinations.empty() &&
+         CanExchangeImages(source, target);
+}
+
 bool TextureManager::Impl::CopyStartContent(HostTexture& target) const {
   if (!target.takes_content || target.texture == nullptr) {
     return false;
@@ -2573,6 +2645,13 @@ bool TextureManager::Impl::CopyStartContent(HostTexture& target) const {
   }
   if (source == nullptr || source->texture == nullptr) {
     return false;
+  }
+  if (MovesContent(*source, target)) {
+    ExchangeImages(*source, target);
+    target.write_serial = std::exchange(source->write_serial, 0);
+    source->takes_content = true;
+    owner.GetRenderDevice().GetDrawManager().GetImpl().MarkAllDirty();
+    return true;
   }
   list->UnbindTargets();
   // The source can have a start content of its own that is not copied yet.
@@ -3815,7 +3894,8 @@ void TextureManager::Impl::ResetSurface(u32 address, u32 width, u32 height, u32 
 
   // The other surfaces and the textures take the old content before it is destroyed.
   for (HostTexture* other : textures->surfaces) {
-    if (other->content_source == surface) {
+    if (other->content_source == surface ||
+        (other != surface && other->takes_content && HasSamePlace(*other, *surface))) {
       CopyStartContent(*other);
       other->content_source = nullptr;
     }

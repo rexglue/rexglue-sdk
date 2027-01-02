@@ -528,7 +528,9 @@ void StateManager::SetDepthStencilSurface(u32 surface) {
   }
   Impl& impl = GetImpl();
   impl.SetTargetAddress(impl.depth, surface);
-  GetRenderDevice().GetTextureManager().GetImpl().CancelSurfaceDestroy(surface);
+  TextureManager::Impl& textures = GetRenderDevice().GetTextureManager().GetImpl();
+  textures.CancelSurfaceDestroy(surface);
+  textures.ShareTitleContent(surface);
   if (impl.targets[0] == 0) {
     impl.SetDefaultViewport();
   }

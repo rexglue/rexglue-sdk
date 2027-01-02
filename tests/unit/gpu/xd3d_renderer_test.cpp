@@ -2070,6 +2070,12 @@ void WriteTitleSurface(xd3d::RenderDevice& device, rex::u32 address, rex::u32 ba
   header->format = kColorFormat;
 }
 
+rex::u32 CreateTitleSurface(xd3d::RenderDevice& device, rex::u32 base) {
+  const rex::u32 surface = AllocateTitleHeader(device);
+  WriteTitleSurface(device, surface, base, kWidth, kHeight);
+  return surface;
+}
+
 constexpr rex::u32 kLockCountStep = 0x100;
 constexpr rex::u32 kRingBufferOffset = 0x30;
 
@@ -7211,6 +7217,144 @@ REX_TEST_CASE("XD3D surfaces at one EDRAM base keep the picture that was drawn t
   ClearSurface(device, CreateSurfaceAt(device, 0, kWidth, 2 * kHeight), kGreenClear);
   const rex::u32 third = CreateSurfaceAt(device, 0, kWidth, kHeight);
   CHECK(texels.CountResolved(third, kRed, kWidth, kHeight) == kTargetPixels);
+}
+
+REX_TEST_CASE("an XD3D surface takes its picture back when the surface that took it is destroyed",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  const auto bind = [&device](rex::u32 surface) {
+    device.GetStateManager().SetRenderTarget(0, surface);
+    constexpr std::array<rex::f32, 8> kNoArea{};
+    CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kNoArea));
+  };
+  const rex::u32 first = CreateTitleSurface(device, 0);
+  const rex::u32 second = CreateTitleSurface(device, 0);
+  ClearSurface(device, first, kGreenClear);
+  bind(second);
+  WriteTitleSurface(device, second, 100, kWidth, kHeight);
+  bind(second);
+  // A surface without a header is destroyed after 900 swaps.
+  for (int i = 0; i < 920; ++i) {
+    Swap(device);
+  }
+  CHECK(texels.CountResolved(first, kGreen, kWidth, kHeight) == kTargetPixels);
+}
+
+REX_TEST_CASE("XD3D surfaces of the title at one EDRAM base pass on one image", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 first = CreateTitleSurface(device, 0);
+  const rex::u32 second = CreateTitleSurface(device, 0);
+  const kernel_xd3d::Rect half{.left = 0, .top = 0, .right = kWidth / 2, .bottom = kHeight};
+  const auto clear_half = [&](rex::u32 surface, rex::u32 color) {
+    states.SetRenderTarget(0, surface);
+    device.GetDrawManager().Clear(1,
+                                  rex::memory::MappedPtr<const kernel_xd3d::Rect>::FromHost(&half),
+                                  kClearTarget, color, 1.0, 0, 0);
+  };
+  const auto check_halves = [&](rex::u32 texture, const Color& left, const Color& right) {
+    CHECK(texels.Count(texture, left, kWidth, kHeight) == kTargetPixels / 2);
+    CHECK(texels.Count(texture, right, kWidth, kHeight) == kTargetPixels / 2);
+  };
+  const auto resolve = [&](rex::u32 surface) {
+    const rex::u32 texture = texels.CreateTexture(kWidth, kHeight);
+    states.SetRenderTarget(0, surface);
+    ResolveTarget(device, texture);
+    return texture;
+  };
+  ClearSurface(device, first, kGreenClear);
+  const rex::u32 image = GetSurfaceIndex(device, first);
+
+  SECTION("in each frame") {
+    for (int frame = 0; frame < 3; ++frame) {
+      CAPTURE(frame);
+      ClearSurface(device, first, kGreenClear);
+      REQUIRE(GetSurfaceIndex(device, first) == image);
+      clear_half(second, kRedClear);
+      CHECK(GetSurfaceIndex(device, second) == image);
+      clear_half(first, kGreenClear);
+      CHECK(GetSurfaceIndex(device, first) == image);
+      Swap(device);
+    }
+    clear_half(second, kRedClear);
+    check_halves(resolve(second), kRed, kGreen);
+    check_halves(resolve(first), kRed, kGreen);
+  }
+  SECTION("a read of the first surface") {
+    clear_half(second, kRedClear);
+    check_halves(first, kRed, kGreen);
+  }
+  SECTION("a resolved surface keeps its image") {
+    const rex::u32 texture = resolve(first);
+    clear_half(second, kRedClear);
+    CHECK(GetSurfaceIndex(device, second) != image);
+    CHECK(texels.Count(texture, kGreen, kWidth, kHeight) == kTargetPixels);
+    check_halves(resolve(second), kRed, kGreen);
+  }
+  SECTION("a bound surface keeps its image") {
+    states.SetRenderTarget(1, first);
+    clear_half(second, kRedClear);
+    CHECK(GetSurfaceIndex(device, first) == image);
+    states.SetRenderTarget(1, 0);
+    check_halves(resolve(second), kRed, kGreen);
+  }
+  SECTION("with a third surface") {
+    const rex::u32 third = CreateTitleSurface(device, 0);
+    clear_half(second, kRedClear);
+    check_halves(resolve(third), kRed, kGreen);
+    clear_half(third, kGreenClear);
+    CHECK(texels.Count(resolve(first), kGreen, kWidth, kHeight) == kTargetPixels);
+    CHECK(texels.Count(resolve(second), kGreen, kWidth, kHeight) == kTargetPixels);
+  }
+  SECTION("the header of the surface with the picture gets another base") {
+    clear_half(second, kRedClear);
+    WriteTitleSurface(device, second, 100, kWidth, kHeight);
+    states.SetRenderTarget(0, second);
+    check_halves(resolve(first), kRed, kGreen);
+  }
+}
+
+REX_TEST_CASE("XD3D depth surfaces of the title at one EDRAM base share their depth", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDepthDraws(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const auto create = [&](rex::u32 base) {
+    const rex::u32 surface = CreateTitleSurface(device, base);
+    device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::SurfaceHeader*>(surface)->format =
+        kDepthFormat;
+    return surface;
+  };
+  const rex::u32 first = create(0);
+  const rex::u32 second = create(0);
+  const rex::u32 other = create(100);
+  const auto clear = [&](rex::u32 surface, rex::f64 depth) {
+    states.SetDepthStencilSurface(surface);
+    device.GetDrawManager().Clear(0, {}, kClearDepth, 0, depth, 0, 0);
+  };
+  // The draws pass where the depth is above 0.
+  const auto count_far_pixels = [&](rex::u32 surface) {
+    states.SetDepthStencilSurface(surface);
+    return CountTargetPixels(device);
+  };
+  for (int frame = 0; frame < 2; ++frame) {
+    CAPTURE(frame);
+    clear(first, 0.0);
+    CHECK(count_far_pixels(second) == 0);
+    CHECK(count_far_pixels(other) == kTargetPixels);
+    clear(second, 1.0);
+    CHECK(count_far_pixels(first) == kTargetPixels);
+  }
 }
 
 REX_TEST_CASE("the XD3D renderer counts the references of its device", "[gpu]") {
