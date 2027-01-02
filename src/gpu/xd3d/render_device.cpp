@@ -205,12 +205,8 @@ void RenderDevice::Impl::DrainDestroyQueue() {
       owner.GetTextureManager().GetImpl().Destroy(*texture);
     } else if (BufferResource* buffer = FindBuffer(address)) {
       owner.GetStateManager().GetImpl().UnbindBuffer(address);
-      frames.DestroyDeferred(std::move(buffer->buffer));
-      if (buffer->vertex_buffer_slot != 0) {
-        frames.FreeVertexBufferSlotDeferred(buffer->vertex_buffer_slot);
-      }
       FreeGuestMemory(buffer->data_address);
-      owner.GetBufferManager().GetImpl().DestroyDynamicBuffer(address);
+      owner.GetBufferManager().GetImpl().DestroyHostData(*buffer);
       owner.GetBufferManager().GetImpl().ResetRecentRanges();
       buffers.erase(address);
     } else if (shaders.erase(address) == 0) {

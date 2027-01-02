@@ -85,8 +85,6 @@ class HostDevice : public NonCopyable {
   u32 GetMaxAnisotropy() const { return max_anisotropy_; }
   // True when an anisotropic sampler can have a point mip filter.
   bool HasAnisotropicPointMip() const { return anisotropic_point_mip_; }
-  /** The least size of a buffer that shares a heap, 0 when buffers of all sizes share heaps. */
-  u32 GetSharedBufferSize() const { return shared_buffer_size_; }
   nri::Device& Get() const { return *device_; }
   nri::Queue& GetQueue() const { return *queue_; }
   const nri::PipelineLayout& GetPipelineLayout() const { return *layout_; }
@@ -150,7 +148,6 @@ class HostDevice : public NonCopyable {
   bool geometry_shader_ = false;
   bool comparison_sampler_ = false;
   bool anisotropic_point_mip_ = false;
-  u32 shared_buffer_size_ = 0;
   u32 max_anisotropy_ = 1;
   u32 supported_sample_counts_ = 1;
   u32 max_texture_size_ = 0;

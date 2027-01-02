@@ -153,19 +153,6 @@ bool HasDXGIDebugLayer() {
   factory->Release();
   return true;
 }
-
-// True when a small buffer needs less than the alignment of a heap slot.
-bool SupportsTightAlignment(const nri::Device& device) {
-  constexpr u64 kSmallSize = 256;
-  const nri::BufferDesc desc{.size = kSmallSize,
-                             .structureStride = {},
-                             .usage = nri::BufferUsageBits::VERTEX,
-                             .byteAddress = {},
-                             .shared = {}};
-  nri::MemoryDesc memory{};
-  g_nri.GetBufferMemoryDesc2(device, desc, nri::MemoryLocation::HOST_UPLOAD, memory);
-  return memory.alignment < D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
-}
 #endif
 
 std::optional<AdapterIdentity> GetVulkanIdentity(const std::filesystem::path& loader_path,
@@ -484,8 +471,6 @@ Result<void> HostDevice::CreateDevice(i32 adapter, bool validation) {
 #if REX_PLATFORM_WIN32
   if (!IsVulkan()) {
     anisotropic_point_mip_ = SupportsAnisotropicPointMip(*device);
-    shared_buffer_size_ =
-        SupportsTightAlignment(*device) ? 0 : D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
   }
 #endif
   comparison_sampler_ =

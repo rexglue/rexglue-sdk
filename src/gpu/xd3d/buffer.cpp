@@ -68,13 +68,6 @@ struct BufferManagerData {
     bool index_32bit = false;
     bool from_title_header = false;  // false for a buffer of the renderer
   };
-  struct DynamicBuffer {
-    u32 size = 0;
-    u32 next = 0;
-    std::array<NRIPtr<nri::Buffer>, 2> spares;
-    std::array<u32, 2> slots{};
-    std::array<u64, 2> last_use{};  // BufferResource::last_use of the spares
-  };
   struct UploadedRange {
     u32 size = 0;
     BufferEncoding encoding;
@@ -82,18 +75,16 @@ struct BufferManagerData {
     bool changed = false;  // the title wrote the memory after the upload
     // Holds the data after a change that the block could not take during a use by the GPU.
     std::unique_ptr<BufferResource> separate;
-    DynamicBuffer separate_spares;
   };
   struct MemoryBlock {
     u32 size = 0;
     u32 largest_range = 0;  // also of the separate buffers
-    NRIPtr<nri::Buffer> buffer;
-    u32 vertex_buffer_slot = 0;
+    BufferSlice slice;
     std::map<u32, UploadedRange> ranges;
   };
+  BufferPool pool;
   std::map<u32, MemoryBlock> blocks;
   std::unordered_map<u32, std::unique_ptr<BufferResource>> title_buffers;
-  std::unordered_map<u32, DynamicBuffer> dynamic_buffers;
   u64 last_cleanup = 0;  // the submit of the last search for idle buffers
   // Changes when a header can have another host buffer without a change of its words.
   u64 generation = 1;
@@ -126,6 +117,7 @@ constexpr u32 kVertexFetchSizeFlags = 0x10000002;
 constexpr u32 kIndexFormatShift = 29;
 // Above this count, idle buffers are destroyed even when their header has not changed.
 constexpr size_t kMaxTitleBuffers = 16384;
+constexpr size_t kMaxSpareSlices = 4;
 
 // The format has the byte order in the low two bits and a flag for 32 bit indices above them.
 BufferEncoding GetIndexEncoding(u32 format) {
@@ -140,138 +132,62 @@ nri::MemoryLocation StaticLocation(const HostDevice& host) {
   return device ? nri::MemoryLocation::DEVICE_UPLOAD : nri::MemoryLocation::HOST_UPLOAD;
 }
 
-NRIPtr<nri::Buffer> CreateGeometryBuffer(HostDevice& host, u32 size, nri::BufferUsageBits usage,
-                                         nri::MemoryLocation location, const char* name,
-                                         u32& vertex_buffer_slot) {
-  const bool vertex = (usage & nri::BufferUsageBits::VERTEX) != 0;
-  const u32 used_size = rex::AlignUp(std::max(size, 4u), 4u);
-  const nri::BufferDesc desc{.size = std::max(used_size, host.GetSharedBufferSize()),
-                             .structureStride = {},
-                             .usage = usage,
-                             .byteAddress = vertex,
-                             .shared = {}};
-  NRIPtr<nri::Buffer> buffer = host.CreateBuffer(desc, location, name);
-  vertex_buffer_slot = 0;
-  if (buffer != nullptr && desc.size > used_size) {
-    // A draw can read past the data, up to the end of the buffer.
-    const u64 unused_size = desc.size - used_size;
-    if (void* const unused = GetNRI().MapBuffer(*buffer, used_size, unused_size)) {
-      std::memset(unused, 0, unused_size);
-      GetNRI().UnmapBuffer(*buffer);
-    }
-  }
-  if (buffer == nullptr || !vertex || host.IsVulkan()) {
-    return buffer;
-  }
-  const nri::BufferViewDesc view{.buffer = buffer.get(),
-                                 .type = nri::BufferView::BYTE_ADDRESS_BUFFER,
-                                 .offset = 0,
-                                 .size = used_size,
-                                 .format = {},
-                                 .structureStride = {}};
-  const NRIPtr<nri::Descriptor> descriptor = host.CreateBufferView(view, name);
-  vertex_buffer_slot = descriptor != nullptr ? host.AllocateVertexBufferSlot(*descriptor) : 0;
-  if (vertex_buffer_slot == 0) {
-    REXGPU_WARN_FIRST(4, "No descriptor is left for a new vertex buffer, shaders cannot read it");
-  }
-  return buffer;
-}
-
-void DestroyBufferDeferred(FrameRing& frames, NRIPtr<nri::Buffer>& buffer,
-                           u32& vertex_buffer_slot) {
-  if (vertex_buffer_slot != 0) {
-    frames.FreeVertexBufferSlotDeferred(vertex_buffer_slot);
-    vertex_buffer_slot = 0;
-  }
-  frames.DestroyDeferred(std::move(buffer));
-}
-
-void WriteBuffer(FrameRing& frames, nri::Buffer& buffer, u64 offset,
-                 std::span<const std::byte> data, const BufferEncoding& encoding) {
-  if (data.empty()) {
-    return;
-  }
-  void* mapped = GetNRI().MapBuffer(buffer, offset, data.size());
-  if (mapped == nullptr) {
-    REXGPU_WARN_FIRST(4, "Mapping a buffer failed");
-    return;
-  }
-  CopyBufferData(encoding, mapped, data);
-  GetNRI().UnmapBuffer(buffer);
+void WriteSlice(FrameRing& frames, const BufferSlice& slice, u32 offset,
+                std::span<const std::byte> data, const BufferEncoding& encoding) {
+  CopyBufferData(encoding, slice.memory + offset, data);
   frames.CountUpload(data.size());
 }
 
-nri::BufferUsageBits UsageOf(bool index) {
-  return index ? nri::BufferUsageBits::INDEX
-               : nri::BufferUsageBits::VERTEX | nri::BufferUsageBits::SHADER_RESOURCE;
+// Keeps the slice that the GPU reads for a later upload and takes another one. False on failure.
+bool TakeSpareSlice(HostDevice& host, FrameRing& frames, BufferPool& pool, BufferResource& buffer) {
+  std::vector<BufferResource::SpareSlice>& spares = buffer.spares;
+  auto spare = std::ranges::find_if(
+      spares, [&frames](const auto& other) { return frames.IsComplete(other.last_use); });
+  if (spare == spares.end()) {
+    const BufferSlice added = pool.Allocate(host, nri::MemoryLocation::HOST_UPLOAD, buffer.size);
+    if (!added) {
+      return false;
+    }
+    if (spares.size() == kMaxSpareSlices) {
+      pool.Free(frames, spares.front().slice);
+      spares.erase(spares.begin());
+    }
+    spare = spares.insert(spares.end(), {.slice = added, .last_use = 0});
+  }
+  const BufferResource::SpareSlice next = *spare;
+  spares.erase(spare);
+  spares.push_back({.slice = buffer.slice, .last_use = buffer.last_use});
+  buffer.slice = next.slice;
+  buffer.last_use = 0;
+  return true;
 }
 
 // False when nothing was uploaded.
-bool UploadBuffer(HostDevice& host, FrameRing& frames, const kernel::GuestMemory& memory,
-                  BufferResource& buffer, BufferManagerData::DynamicBuffer& dynamic_buffer) {
+bool UploadBuffer(HostDevice& host, FrameRing& frames, BufferPool& pool,
+                  const kernel::GuestMemory& memory, BufferResource& buffer) {
   const auto data = memory.GetReadOnlySpan(buffer.data_address, buffer.size);
   if (!data) {
     REXGPU_WARN_FIRST(8, "The data of a buffer at {:08X} is not readable", buffer.data_address);
     return false;
   }
-  if (buffer.buffer == nullptr) {
-    buffer.buffer = CreateGeometryBuffer(host, buffer.size, UsageOf(buffer.is_index_buffer),
-                                         StaticLocation(host), "buffer", buffer.vertex_buffer_slot);
-  } else if (!frames.IsComplete(buffer.last_use) && !buffer.rewritten) {
-    buffer.rewritten = true;
-    dynamic_buffer.size = buffer.size;
-    for (size_t i = 0; i < dynamic_buffer.spares.size(); ++i) {
-      dynamic_buffer.spares[i] = CreateGeometryBuffer(
-          host, buffer.size, UsageOf(buffer.is_index_buffer), nri::MemoryLocation::HOST_UPLOAD,
-          "rewritten buffer", dynamic_buffer.slots[i]);
-    }
-    u32 slot = 0;
-    NRIPtr<nri::Buffer> first =
-        CreateGeometryBuffer(host, buffer.size, UsageOf(buffer.is_index_buffer),
-                             nri::MemoryLocation::HOST_UPLOAD, "rewritten buffer", slot);
-    DestroyBufferDeferred(frames, buffer.buffer, buffer.vertex_buffer_slot);
-    buffer.buffer = std::move(first);
-    buffer.vertex_buffer_slot = slot;
-    buffer.last_use = 0;
-  } else if (!frames.IsComplete(buffer.last_use)) {
-    const u32 next = dynamic_buffer.next;
-    if (dynamic_buffer.spares[next] == nullptr ||
-        !frames.IsComplete(dynamic_buffer.last_use[next])) {
-      DestroyBufferDeferred(frames, dynamic_buffer.spares[next], dynamic_buffer.slots[next]);
-      dynamic_buffer.spares[next] = CreateGeometryBuffer(
-          host, buffer.size, UsageOf(buffer.is_index_buffer), nri::MemoryLocation::HOST_UPLOAD,
-          "rewritten buffer", dynamic_buffer.slots[next]);
-      dynamic_buffer.last_use[next] = 0;
-    }
-    if (dynamic_buffer.spares[next] == nullptr) {
-      return false;
-    }
-    std::swap(buffer.buffer, dynamic_buffer.spares[next]);
-    std::swap(buffer.vertex_buffer_slot, dynamic_buffer.slots[next]);
-    dynamic_buffer.last_use[next] = std::exchange(buffer.last_use, 0);
-    dynamic_buffer.next = (next + 1) % static_cast<u32>(dynamic_buffer.spares.size());
-  }
-  if (buffer.buffer == nullptr) {
+  if (!buffer.slice) {
+    buffer.slice = pool.Allocate(host, StaticLocation(host), buffer.size);
+  } else if (!frames.IsComplete(buffer.last_use) && !TakeSpareSlice(host, frames, pool, buffer)) {
     return false;
   }
-  WriteBuffer(frames, *buffer.buffer, 0, *data, buffer.encoding);
+  if (!buffer.slice) {
+    return false;
+  }
+  WriteSlice(frames, buffer.slice, 0, *data, buffer.encoding);
   return true;
 }
 
-void DestroySpares(FrameRing& frames, BufferManagerData::DynamicBuffer& dynamic_buffer) {
-  for (size_t i = 0; i < dynamic_buffer.spares.size(); ++i) {
-    DestroyBufferDeferred(frames, dynamic_buffer.spares[i], dynamic_buffer.slots[i]);
+void FreeSlices(const FrameRing& frames, BufferPool& pool, BufferResource& buffer) {
+  pool.Free(frames, buffer.slice);
+  for (BufferResource::SpareSlice& spare : buffer.spares) {
+    pool.Free(frames, spare.slice);
   }
-  dynamic_buffer = {};
-}
-
-void RemoveDynamicBuffer(FrameRing& frames, BufferManagerData& manager_data, u32 header) {
-  const auto found = manager_data.dynamic_buffers.find(header);
-  if (found == manager_data.dynamic_buffers.end()) {
-    return;
-  }
-  DestroySpares(frames, found->second);
-  manager_data.dynamic_buffers.erase(found);
+  buffer.spares.clear();
 }
 
 std::map<u32, BufferManagerData::MemoryBlock>::iterator FindBlock(BufferManagerData& manager_data,
@@ -321,21 +237,22 @@ bool ReadHeader(const kernel::GuestMemory& memory, u32 header, BufferResource& r
   return result.data_address != 0;
 }
 
-void DestroySeparateBuffer(FrameRing& frames, BufferManagerData::UploadedRange& range) {
+void DestroySeparateBuffer(const FrameRing& frames, BufferPool& pool,
+                           BufferManagerData::UploadedRange& range) {
   if (range.separate != nullptr) {
-    DestroySpares(frames, range.separate_spares);
-    DestroyBufferDeferred(frames, range.separate->buffer, range.separate->vertex_buffer_slot);
+    FreeSlices(frames, pool, *range.separate);
     range.separate.reset();
   }
 }
 
-void DestroyBlockResources(FrameRing& frames, BufferManagerData::MemoryBlock& block) {
+void DestroyBlockResources(const FrameRing& frames, BufferPool& pool,
+                           BufferManagerData::MemoryBlock& block) {
   for (auto& [offset, range] : block.ranges) {
-    DestroySeparateBuffer(frames, range);
+    DestroySeparateBuffer(frames, pool, range);
   }
   block.ranges.clear();
   block.largest_range = 0;
-  DestroyBufferDeferred(frames, block.buffer, block.vertex_buffer_slot);
+  pool.Free(frames, block.slice);
 }
 
 // Calls the function for each range that overlaps the bytes, until it returns false.
@@ -363,7 +280,7 @@ bool IsInUse(const FrameRing& frames, BufferManagerData::MemoryBlock& block, u32
 // Returns true when it replaced the data of a range that has another encoding.
 bool WriteBlock(FrameRing& frames, BufferManagerData::MemoryBlock& block, u32 offset,
                 std::span<const std::byte> data, BufferManagerData::UploadedRange& range) {
-  WriteBuffer(frames, *block.buffer, offset, data, range.encoding);
+  WriteSlice(frames, block.slice, offset, data, range.encoding);
   range.changed = false;
   bool replaced = false;
   VisitOverlaps(block, offset, range.size, [&](BufferManagerData::UploadedRange& other) {
@@ -378,9 +295,9 @@ bool WriteBlock(FrameRing& frames, BufferManagerData::MemoryBlock& block, u32 of
 
 // Uploads the ranges that overlap the title memory from address to end again. Returns true when a
 // range needs another lookup before its next use.
-bool UpdateBlock(FrameRing& frames, const kernel::GuestMemory& memory, u32 base,
+bool UpdateBlock(FrameRing& frames, BufferPool& pool, const kernel::GuestMemory& memory, u32 base,
                  BufferManagerData::MemoryBlock& block, u32 address, u64 end) {
-  if (block.buffer == nullptr) {
+  if (!block.slice) {
     return false;
   }
   bool outdated = false;
@@ -396,7 +313,7 @@ bool UpdateBlock(FrameRing& frames, const kernel::GuestMemory& memory, u32 base,
     range.changed = true;
     if (range.separate != nullptr &&
         range.separate->last_use + kMaxIdleSubmits < frames.GetSubmitValue()) {
-      DestroySeparateBuffer(frames, range);
+      DestroySeparateBuffer(frames, pool, range);
       outdated = true;
     }
     if (range.separate != nullptr || IsInUse(frames, block, offset, range.size)) {
@@ -416,7 +333,7 @@ BufferRange UseSeparateBuffer(HostDevice& host, FrameRing& frames, BufferManager
   if (range.separate != nullptr && (range.separate->size < buffer.size ||
                                     range.separate->is_index_buffer != buffer.is_index_buffer ||
                                     range.separate->encoding != buffer.encoding)) {
-    DestroySeparateBuffer(frames, range);
+    DestroySeparateBuffer(frames, manager_data.pool, range);
     ++manager_data.generation;
   }
   if (range.separate == nullptr) {
@@ -427,14 +344,14 @@ BufferRange UseSeparateBuffer(HostDevice& host, FrameRing& frames, BufferManager
     range.separate->is_index_buffer = buffer.is_index_buffer;
     range.separate->encoding = buffer.encoding;
   }
-  if (range.changed || range.separate->buffer == nullptr) {
-    range.changed = !UploadBuffer(host, frames, memory, *range.separate, range.separate_spares);
+  if (range.changed || !range.separate->slice) {
+    range.changed = !UploadBuffer(host, frames, manager_data.pool, memory, *range.separate);
     ++manager_data.generation;
   }
-  return {.buffer = range.separate->buffer.get(),
-          .offset = 0,
+  return {.buffer = range.separate->slice.buffer,
+          .offset = range.separate->slice.offset,
           .size = buffer.size,
-          .vertex_buffer_slot = range.separate->vertex_buffer_slot,
+          .vertex_buffer_slot = range.separate->slice.vertex_buffer_slot,
           .encoding = buffer.encoding,
           .last_use = &range.separate->last_use};
 }
@@ -449,13 +366,9 @@ BufferRange UseBlock(HostDevice& host, FrameRing& frames, BufferManagerData& man
                       buffer.data_address, buffer.size);
     return {.encoding = buffer.encoding};
   }
-  if (block.buffer == nullptr) {
-    block.buffer =
-        CreateGeometryBuffer(host, block.size,
-                             nri::BufferUsageBits::VERTEX | nri::BufferUsageBits::INDEX |
-                                 nri::BufferUsageBits::SHADER_RESOURCE,
-                             StaticLocation(host), "memory block", block.vertex_buffer_slot);
-    if (block.buffer == nullptr) {
+  if (!block.slice) {
+    block.slice = manager_data.pool.Allocate(host, StaticLocation(host), block.size);
+    if (!block.slice) {
       return {.encoding = buffer.encoding};
     }
   }
@@ -480,10 +393,10 @@ BufferRange UseBlock(HostDevice& host, FrameRing& frames, BufferManagerData& man
   if (range.separate != nullptr) {
     return UseSeparateBuffer(host, frames, manager_data, memory, range, buffer);
   }
-  return {.buffer = block.buffer.get(),
-          .offset = offset,
+  return {.buffer = block.slice.buffer,
+          .offset = block.slice.offset + offset,
           .size = buffer.size,
-          .vertex_buffer_slot = block.vertex_buffer_slot,
+          .vertex_buffer_slot = block.slice.vertex_buffer_slot,
           .encoding = buffer.encoding,
           .last_use = &range.last_use};
 }
@@ -503,13 +416,13 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
                            const kernel::GuestMemory& memory, BufferResource* registered,
                            u32 header, bool preload = false) {
   if (registered != nullptr) {
-    if (registered->buffer == nullptr) {
-      UploadBuffer(host, frames, memory, *registered, manager_data.dynamic_buffers[header]);
+    if (!registered->slice) {
+      UploadBuffer(host, frames, manager_data.pool, memory, *registered);
     }
-    return {.buffer = registered->buffer.get(),
-            .offset = 0,
+    return {.buffer = registered->slice.buffer,
+            .offset = registered->slice.offset,
             .size = registered->size,
-            .vertex_buffer_slot = registered->vertex_buffer_slot,
+            .vertex_buffer_slot = registered->slice.vertex_buffer_slot,
             .encoding = registered->encoding,
             .last_use = &registered->last_use};
   }
@@ -531,9 +444,8 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
   }
   if (entry == nullptr || !HasSameData(*entry, current)) {
     if (entry != nullptr) {
-      DestroyBufferDeferred(frames, entry->buffer, entry->vertex_buffer_slot);
+      FreeSlices(frames, manager_data.pool, *entry);
     }
-    RemoveDynamicBuffer(frames, manager_data, header);
     entry = std::make_unique<BufferResource>();
     entry->title_address = header;
     entry->data_address = current.data_address;
@@ -544,15 +456,15 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
       entry->preloaded = true;
       entry->preloaded_hash = HashBuffer(memory, *entry);
     }
-    UploadBuffer(host, frames, memory, *entry, manager_data.dynamic_buffers[header]);
+    UploadBuffer(host, frames, manager_data.pool, memory, *entry);
   } else if (!preload && std::exchange(entry->preloaded, false) &&
              (entry->preloaded_hash == 0 || entry->preloaded_hash != HashBuffer(memory, *entry))) {
-    UploadBuffer(host, frames, memory, *entry, manager_data.dynamic_buffers[header]);
+    UploadBuffer(host, frames, manager_data.pool, memory, *entry);
   }
-  return {.buffer = entry->buffer.get(),
-          .offset = 0,
+  return {.buffer = entry->slice.buffer,
+          .offset = entry->slice.offset,
           .size = entry->size,
-          .vertex_buffer_slot = entry->vertex_buffer_slot,
+          .vertex_buffer_slot = entry->slice.vertex_buffer_slot,
           .encoding = entry->encoding,
           .last_use = &entry->last_use};
 }
@@ -745,14 +657,15 @@ void BufferManager::Impl::ResetRecentRanges() const {
   ++buffers->generation;
 }
 
-void BufferManager::Impl::DestroyDynamicBuffer(u32 header) const {
-  RemoveDynamicBuffer(owner.GetRenderDevice().GetImpl().frames, *buffers, header);
+void BufferManager::Impl::DestroyHostData(BufferResource& buffer) const {
+  FreeSlices(owner.GetRenderDevice().GetImpl().frames, buffers->pool, buffer);
 }
 
 void BufferManager::Impl::DestroyIdleBuffers() const {
   auto& render = owner.GetRenderDevice().GetImpl();
   const kernel::GuestMemory& memory = owner.GetDevice().GetMemory();
   const u64 submit = render.frames.GetSubmitValue();
+  buffers->pool.Update(render.frames);
   if (submit - buffers->last_cleanup < kMaxIdleSubmits) {
     return;
   }
@@ -765,8 +678,7 @@ void BufferManager::Impl::DestroyIdleBuffers() const {
         (!crowded && ReadHeader(memory, header, current) && HasSameData(*buffer, current))) {
       return false;
     }
-    RemoveDynamicBuffer(render.frames, *buffers, header);
-    DestroyBufferDeferred(render.frames, buffer->buffer, buffer->vertex_buffer_slot);
+    FreeSlices(render.frames, buffers->pool, *buffer);
     return true;
   });
   if (destroyed != 0) {
@@ -793,8 +705,8 @@ bool BufferManager::Impl::UploadRendererBuffer(u32 buffer) const {
     if (ReadHeader(memory, buffer, current) && current.size != 0) {
       if (const auto block = FindBlock(*buffers, current.data_address);
           block != buffers->blocks.end()) {
-        if (UpdateBlock(render.frames, memory, block->first, block->second, current.data_address,
-                        u64{current.data_address} + current.size)) {
+        if (UpdateBlock(render.frames, buffers->pool, memory, block->first, block->second,
+                        current.data_address, u64{current.data_address} + current.size)) {
           ResetRecentRanges();
         }
       }
@@ -803,9 +715,9 @@ bool BufferManager::Impl::UploadRendererBuffer(u32 buffer) const {
     resource = found != buffers->title_buffers.end() ? found->second.get() : nullptr;
   }
   if (resource != nullptr) {
-    const nri::Buffer* const previous = resource->buffer.get();
-    UploadBuffer(render.host, render.frames, memory, *resource, buffers->dynamic_buffers[buffer]);
-    if (resource->buffer.get() != previous) {
+    const u64 previous = resource->slice.address;
+    UploadBuffer(render.host, render.frames, buffers->pool, memory, *resource);
+    if (resource->slice.address != previous) {
       ResetRecentRanges();
     }
   }
@@ -825,7 +737,7 @@ bool BufferManager::TrackPhysicalMemory(u32 address, u32 size) {
   }
   BufferManagerData& manager_data = *GetImpl().buffers;
   BufferManagerData::MemoryBlock& block = manager_data.blocks[address];
-  DestroyBlockResources(render.frames, block);
+  DestroyBlockResources(render.frames, manager_data.pool, block);
   block.size = size;
   ++manager_data.generation;
   return true;
@@ -843,7 +755,7 @@ void BufferManager::UntrackPhysicalMemory(u32 address) {
     return;
   }
   const u32 size = found->second.size;
-  DestroyBlockResources(render.frames, found->second);
+  DestroyBlockResources(render.frames, manager_data.pool, found->second);
   manager_data.blocks.erase(found);
   ++manager_data.generation;
   std::erase_if(manager_data.title_buffers, [&](auto& entry) {
@@ -851,8 +763,7 @@ void BufferManager::UntrackPhysicalMemory(u32 address) {
     if (buffer.data_address - address >= size) {
       return false;
     }
-    RemoveDynamicBuffer(render.frames, manager_data, entry.first);
-    DestroyBufferDeferred(render.frames, buffer.buffer, buffer.vertex_buffer_slot);
+    FreeSlices(render.frames, manager_data.pool, buffer);
     return true;
   });
 }
@@ -868,14 +779,13 @@ void BufferManager::SyncPhysicalMemory(u32 address, u32 size) {
   const u64 end = u64{address} + size;
   bool outdated = false;
   for (auto& [base, block] : manager_data.blocks) {
-    outdated |= UpdateBlock(render.frames, memory, base, block, address, end);
+    outdated |= UpdateBlock(render.frames, manager_data.pool, memory, base, block, address, end);
   }
   for (const auto& [header, buffer] : manager_data.title_buffers) {
     if (buffer->data_address < end && u64{buffer->data_address} + buffer->size > address) {
-      const nri::Buffer* const previous = buffer->buffer.get();
-      UploadBuffer(render.host, render.frames, memory, *buffer,
-                   manager_data.dynamic_buffers[header]);
-      outdated |= buffer->buffer.get() != previous;
+      const u64 previous = buffer->slice.address;
+      UploadBuffer(render.host, render.frames, manager_data.pool, memory, *buffer);
+      outdated |= buffer->slice.address != previous;
     }
   }
   if (outdated) {
@@ -903,7 +813,6 @@ u32 BufferManager::CreateVertexBuffer(u32 size, [[maybe_unused]] u32 usage,
   buffer->title_address = address;
   buffer->data_address = data;
   buffer->size = size;
-  RemoveDynamicBuffer(render.frames, *GetImpl().buffers, address);
   GetImpl().ResetRecentRanges();
   render.buffers[address] = std::move(buffer);
   return address;
@@ -932,7 +841,6 @@ u32 BufferManager::CreateIndexBuffer(u32 size, [[maybe_unused]] u32 usage, u32 f
   buffer->size = size;
   buffer->is_index_buffer = true;
   buffer->encoding = GetIndexEncoding(format);
-  RemoveDynamicBuffer(render.frames, *GetImpl().buffers, address);
   GetImpl().ResetRecentRanges();
   render.buffers[address] = std::move(buffer);
   return address;
@@ -997,20 +905,12 @@ void BufferManager::OnDetachTitle() {
     if (render.host.IsCreated()) {
       BufferManagerData& manager_data = *GetImpl().buffers;
       for (const auto& [address, buffer] : render.buffers) {
-        DestroyBufferDeferred(render.frames, buffer->buffer, buffer->vertex_buffer_slot);
-      }
-      for (const auto& [header, buffer] : manager_data.title_buffers) {
-        DestroyBufferDeferred(render.frames, buffer->buffer, buffer->vertex_buffer_slot);
-      }
-      for (auto& [base, block] : manager_data.blocks) {
-        DestroyBlockResources(render.frames, block);
-      }
-      for (auto& [header, dynamic_buffer] : manager_data.dynamic_buffers) {
-        DestroySpares(render.frames, dynamic_buffer);
+        buffer->slice = {};
+        buffer->spares.clear();
       }
       manager_data.title_buffers.clear();
       manager_data.blocks.clear();
-      manager_data.dynamic_buffers.clear();
+      manager_data.pool.Clear(render.frames);
       ++manager_data.generation;
     }
   }

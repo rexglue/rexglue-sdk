@@ -42,6 +42,7 @@
 #include <rex/xenos/shader_cache.h>
 #include <rex/xenos/state.h>
 
+#include "gpu/xd3d/buffer_pool.h"
 #include "gpu/xd3d/command_list.h"
 #include "gpu/xd3d/format.h"
 #include "gpu/xd3d/frame_ring.h"
@@ -166,17 +167,21 @@ inline constexpr u32 kIndexMask = 0xFFFFFF;
 void CopyBufferData(const BufferEncoding& encoding, void* output, std::span<const std::byte> data);
 
 struct BufferResource : NonCopyable {
+  struct SpareSlice {
+    BufferSlice slice;
+    u64 last_use = 0;
+  };
   u32 title_address = 0;
   u32 data_address = 0;
   u32 size = 0;
   bool is_index_buffer = false;
   BufferEncoding encoding;
-  bool rewritten = false;
   bool preloaded = false;  // no draw used the data since the title set its address
   u64 preloaded_hash = 0;  // of the data at that time, 0 when it is not known
-  NRIPtr<nri::Buffer> buffer;
-  u32 vertex_buffer_slot = 0;  // Direct3D 12 raw view, 0 for none
-  u64 last_use = 0;            // the last submit that reads the buffer, 0 for none
+  BufferSlice slice;       // the data on the host, empty before the first upload
+  u64 last_use = 0;        // the last submit that reads the slice, 0 for none
+  // Earlier slices of data that the title wrote again while the GPU read it.
+  std::vector<SpareSlice> spares;
 };
 
 struct ShaderResource {
@@ -816,9 +821,9 @@ struct BufferManager::Impl {
   bool UploadRendererBuffer(u32 buffer) const;
   // After the host buffer of a header was destroyed or replaced.
   void ResetRecentRanges() const;
-  // Destroys the spare host buffers of a header, with their slots.
-  void DestroyDynamicBuffer(u32 header) const;
-  // Destroys the host buffers of title headers that are gone, a while after their last use.
+  // Frees the host memory of a buffer.
+  void DestroyHostData(BufferResource& buffer) const;
+  // Each swap. Destroys the buffers of title headers that are gone, a while after their last use.
   void DestroyIdleBuffers() const;
   // Loads the table entry that a draw with the buffer reads into the cache.
   void PrefetchBuffer(u32 header) const;

@@ -27,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -5509,6 +5510,53 @@ REX_TEST_CASE("each XD3D draw uses its own buffer when a title has thousands of 
   REQUIRE(buffers.TrackPhysicalMemory(full, 0x1000));
   for (int pass = 0; pass < 2; ++pass) {
     CHECK(draw_from(0) == kBuffers / kFullDistance * kTargetPixels);
+  }
+}
+
+REX_TEST_CASE("each XD3D buffer keeps its vertices while the title creates and releases others",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  struct Buffer {
+    rex::u32 address = 0;
+    bool full = false;
+  };
+  std::vector<Buffer> live;
+  std::minstd_rand random;
+  const auto create = [&](bool full) {
+    // Up to 512 KB. Ones follow the vertices, to cover pixels in a draw of other data.
+    const rex::u32 size = (32u << random() % 15) + 16 * (random() % 8);
+    const rex::u32 address = buffers.CreateVertexBuffer(size, 0, 0);
+    REQUIRE(address != 0);
+    auto* words = device.GetMemory().GetView().TranslateVirtual<rex::be_f32*>(
+        buffers.LockVertexBuffer(address, 0, 0, 0));
+    std::ranges::fill(std::span(words, size / sizeof(rex::be_f32)), rex::be_f32(1.0f));
+    std::ranges::copy(full ? kTargetStrip : std::array<rex::f32, 8>{}, words);
+    buffers.UnlockVertexBuffer(address);
+    live.push_back({address, full});
+  };
+  for (int frame = 0; frame < 40; ++frame) {
+    CAPTURE(frame);
+    for (int i = 0; i < 12; ++i) {
+      create(random() % 2 == 0);
+    }
+    while (live.size() > 30) {
+      const size_t index = random() % live.size();
+      device.ReleaseResource(live[index].address);
+      live.erase(live.begin() + static_cast<std::ptrdiff_t>(index));
+    }
+    const rex::u64 pixels = CountPixels(device, [&] {
+      for (const Buffer& buffer : live) {
+        device.GetStateManager().SetStreamSource(0, buffer.address, 0, 2 * sizeof(rex::be_f32), 0);
+        DrawStrip(device);
+      }
+    });
+    CHECK(pixels ==
+          static_cast<rex::u64>(std::ranges::count(live, true, &Buffer::full)) * kTargetPixels);
   }
 }
 
@@ -13600,13 +13648,17 @@ REX_TEST_CASE("XD3D uses the descriptors of buffers again whose title headers ar
       CreateTitleShader(device, GetTitleShaderContainer(true), true));
   constexpr rex::u32 kFrames = 1200;
   constexpr rex::u32 kHeaderBytes = sizeof(kernel_xd3d::BufferHeader);
-  const rex::Result<rex::u32> headers =
-      device.GetMemory().Allocate(0x10000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  // Smaller buffers share a host buffer and its descriptor.
+  constexpr rex::u32 kVertexBytes = 0x48000;
+  const rex::Result<rex::u32> headers = device.GetMemory().Allocate(
+      0xF000 + kVertexBytes, 0x1000, rex::kernel::GuestProtect::kReadWrite);
   REQUIRE(headers);
   static_assert(kFrames * kHeaderBytes < 0xF000);
   for (rex::u32 frame = 0; frame < kFrames; ++frame) {
     const rex::u32 header = *headers + frame * kHeaderBytes;
     WriteTitleVertices(device, header, *headers + 0xF000, MakeTitleStrip(kTargetStrip));
+    device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::BufferHeader*>(header)->size =
+        kVertexBytes;
     device.GetStateManager().SetStreamSource(0, header, 0, 2 * sizeof(rex::be_f32), 0);
     DrawStrip(device);
     Swap(device);
