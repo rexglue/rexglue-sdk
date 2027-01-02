@@ -7358,6 +7358,43 @@ REX_TEST_CASE("an XD3D resolve keeps its picture when the surface takes a later 
   }
 }
 
+REX_TEST_CASE("an XD3D surface copies its resolves before it takes a later picture", "[gpu]") {
+  static constexpr rex::u32 kHalfFormat =
+      static_cast<rex::u32>(rex::xenos::TextureFormat::k_16_16_16_16_FLOAT) | kColorSwizzle;
+  // A copy to the second format draws, and samples the surface.
+  const rex::u32 format = GENERATE(kColorFormat, kHalfFormat);
+  CAPTURE(format);
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  const TexelCounter texels(device);
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::u32 first = CreateTitleSurface(device, 0);
+  const rex::u32 second = CreateTitleSurface(device, 0);
+  const rex::u32 resolved = texels.CreateTexture(kWidth, kHeight, format);
+  ClearSurface(device, first, kGreenClear);
+  ResolveTarget(device, resolved);
+  ClearSurface(device, second, kRedClear);
+  states.SetRenderTarget(0, first);
+
+  SECTION("for a draw to the surface") {
+    const kernel_xd3d::Rect half{.left = 0, .top = 0, .right = kWidth / 2, .bottom = kHeight};
+    device.GetDrawManager().Clear(1,
+                                  rex::memory::MappedPtr<const kernel_xd3d::Rect>::FromHost(&half),
+                                  kClearTarget, kGreenClear, 1.0, 0, 0);
+    CHECK(texels.CountResolved(first, kRed, kWidth, kHeight) == kTargetPixels / 2);
+  }
+  SECTION("for a read of the texture") {}
+  SECTION("for the index of the texture") {
+    const rex::u32 index = GetSurfaceIndex(device, resolved);
+    CHECK(index != GetSurfaceIndex(device, first));
+    CHECK(index == GetSurfaceIndex(device, resolved));
+    CHECK(texels.CountResolved(first, kRed, kWidth, kHeight) == kTargetPixels);
+  }
+  CHECK(texels.Count(resolved, kGreen, kWidth, kHeight) == kTargetPixels);
+}
+
 REX_TEST_CASE("an XD3D texture takes the image of a surface that the title clears", "[gpu]") {
   using rex::xenos::TextureFormat;
   FrameRenderDevice device;

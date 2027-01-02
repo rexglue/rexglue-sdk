@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <rex/kernel/guest_memory.h>
@@ -261,6 +262,8 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
     return;
   }
   const u64 source_serial = source->write_serial;
+  // A copy pass samples the source, which takes a later picture only after the copy.
+  const bool takes_content = std::exchange(source->takes_content, false);
   const u32 level = std::min(destination.resolve_level, destination.info.levels - 1);
   const u32 layer = std::min(destination.resolve_layer, GetLayerCount(destination.info) - 1);
   const u32 width = std::min(source->title_width, GetLevelSize(destination.title_width, level));
@@ -278,6 +281,7 @@ void TextureManager::Impl::CopyPendingResolve(HostTexture& destination) {
                .color_scale = destination.resolve_exponent_scale,
                .sample_mask = destination.resolve_sample_mask},
               destination.resolve_swaps_red_blue);
+  source->takes_content = takes_content;
   SetLastWritten(destination);
   destination.copied_source_serial = source_serial;
   destination.copied_write_serial = destination.write_serial;

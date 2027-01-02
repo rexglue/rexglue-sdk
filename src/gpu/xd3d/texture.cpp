@@ -2055,8 +2055,8 @@ HostTexture* TextureManager::Impl::GetSampleSource(HostTexture& texture,
   // With one host sample in the source, a resolve has no selection of samples.
   const bool same =
       source->texture != nullptr && source->slot != 0 && !source->content_undefined &&
-      texture.resolve_level == 0 && texture.resolve_layer == 0 && texture.info.levels == 1 &&
-      texture.info.dimension == TextureDimension::k2D &&
+      !source->takes_content && texture.resolve_level == 0 && texture.resolve_layer == 0 &&
+      texture.info.levels == 1 && texture.info.dimension == TextureDimension::k2D &&
       source->info.dimension == TextureDimension::k2D && source->info.levels == 1 &&
       source->info.width == texture.info.width && source->info.height == texture.info.height &&
       source->info.sample_count == 1 && source->title_width == texture.title_width &&
