@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -42,6 +43,7 @@
 #include <rex/xenos/shader_cache.h>
 #include <rex/xenos/state.h>
 
+#include "gpu/xd3d/buffer_pool.h"
 #include "gpu/xd3d/command_list.h"
 #include "gpu/xd3d/format.h"
 #include "gpu/xd3d/frame_ring.h"
@@ -57,6 +59,7 @@ namespace rex::gpu::xd3d {
 inline constexpr u32 kVertexInputCount = 16;
 
 inline constexpr u32 kLockNoGPUCacheInvalidation = 0x2;
+inline constexpr u32 kLockReadOnly = 0x10;
 
 // The view of a texture for the signs, the number format and the swizzle of one title format.
 struct SampledView {
@@ -165,18 +168,75 @@ inline constexpr u32 kIndexMask = 0xFFFFFF;
 // Writes the data in host byte order, 32 bit indices with the 24 bits that a draw uses.
 void CopyBufferData(const BufferEncoding& encoding, void* output, std::span<const std::byte> data);
 
+// The bytes of a buffer from begin to the one before end.
+struct DataRange {
+  u32 begin = 0;
+  u32 end = 0;
+
+  bool IsEmpty() const { return begin >= end; }
+  // Covers the other range too, with the bytes between them.
+  void Add(const DataRange& other) {
+    if (IsEmpty()) {
+      *this = other;
+    } else if (!other.IsEmpty()) {
+      begin = std::min(begin, other.begin);
+      end = std::max(end, other.end);
+    }
+  }
+};
+
+struct BufferUse {
+  u64 last_use = 0;  // the last submit that reads the data, 0 for none
+  u32 version = 0;   // raised when the data moves to other host memory
+};
+
+// The wait of uploaded data for its copy to video memory.
+struct StaticWait {
+  static constexpr u32 kMinSubmits = 8;
+  static constexpr u32 kMaxSubmits = 1024;
+
+  u64 upload_serial = 0;      // of the last upload, which ends the wait of an earlier one
+  u64 upload_submit = 0;      // the submit value at the last upload
+  u32 submits = kMinSubmits;  // the submits without an upload before the copy
+
+  // The title changed data that was in video memory, and the next copy waits longer.
+  void Extend() { submits = std::min(submits * 8, kMaxSubmits); }
+};
+
 struct BufferResource : NonCopyable {
+  struct SpareSlice {
+    BufferSlice slice;
+    u64 last_use = 0;
+    DataRange outdated;  // the title changed these bytes after the last upload to the slice
+  };
+  // The bytes that a draw read, in the memory of one frame.
+  struct DrawUpload {
+    DataRange range;
+    UploadAllocation memory;
+    u64 frame = 0;  // FrameRing::GetFrameNumber
+    u64 change_count = 0;
+  };
   u32 title_address = 0;
   u32 data_address = 0;
   u32 size = 0;
   bool is_index_buffer = false;
   BufferEncoding encoding;
-  bool rewritten = false;
   bool preloaded = false;  // no draw used the data since the title set its address
   u64 preloaded_hash = 0;  // of the data at that time, 0 when it is not known
-  NRIPtr<nri::Buffer> buffer;
-  u32 vertex_buffer_slot = 0;  // Direct3D 12 raw view, 0 for none
-  u64 last_use = 0;            // the last submit that reads the buffer, 0 for none
+  BufferSlice slice;       // the data on the host, empty before the first upload
+  DataRange changed;       // the title changed these bytes after the last upload to the slice
+  BufferUse use;
+  StaticWait wait;
+  bool in_block = false;  // BufferManagerData::UploadedRange::separate
+  // The title changed the data while the GPU read it. The next changes wait for a draw, which
+  // uploads only the bytes that it reads.
+  bool rewritten = false;
+  u64 change_count = 0;
+  u64 draw_upload_size = 0;  // of all draws since the last change
+  u64 draw_upload_submit = 0;
+  DrawUpload draw_upload;
+  // Earlier slices of data that the title wrote again while the GPU read it.
+  std::vector<SpareSlice> spares;
 };
 
 struct ShaderResource {
@@ -571,6 +631,11 @@ struct RenderDevice::Impl {
   std::vector<OpenEvent> open_events;
   u64 open_list_number = 0;
   GPUFrameTimer frame_timer;
+  std::chrono::nanoseconds pipeline_wait{};  // since the last swap
+  u32 pipeline_waits = 0;
+  u64 frame_count = 0;
+  mutable std::mutex statistics_mutex;  // a leaf lock
+  std::optional<FrameStatistics> statistics;
 #ifdef REXGLUE_ENABLE_PROFILING
   GPUProfileZones<ProfileTimestamps> profile_zones;
   // The last list of each frame slot.
@@ -629,6 +694,8 @@ struct RenderDevice::Impl {
   CommandList* BeginCommandList();
   u64 SubmitList();
   void AdvanceFrame();
+  void UpdateStatistics();
+  void ResetStatistics();
 };
 
 // A texture that GetHostTexture returns again for the same header while both serials are equal.
@@ -800,8 +867,16 @@ struct BufferManager::Impl {
     u32 vertex_buffer_slot = 0;
     u64 address = 0;
   };
-  void GetVertexBinding(u32 header, u32 offset, Binding& binding) const;
-  void GetIndexBinding(u32 header, BufferEncoding& encoding, Binding& binding) const;
+  // False for a rewritten buffer with changed data, which requires GetReadVertexBinding.
+  bool GetVertexBinding(u32 header, u32 offset, Binding& binding) const;
+  // Uploads the changed data of a rewritten buffer. `read` has the bytes of the buffer that the
+  // draw reads, none when they are not known.
+  void GetReadVertexBinding(u32 header, u32 offset, std::optional<DataRange> read,
+                            Binding& binding) const;
+  // Without a buffer for a rewritten buffer with changed data, of which the draw uploads its
+  // indices itself. A count of UINT32_MAX gets the buffer in any case.
+  void GetIndexBinding(u32 header, u32 index_count, BufferEncoding& encoding,
+                       Binding& binding) const;
   // Returns at least size bytes, which can end past the size in the header, or an empty span.
   std::span<const std::byte> GetIndexMemory(u32 header, u64 size) const;
   // Uploads a buffer again. Returns true when the renderer created the buffer. The unlock function
@@ -809,10 +884,12 @@ struct BufferManager::Impl {
   bool UploadRendererBuffer(u32 buffer) const;
   // After the host buffer of a header was destroyed or replaced.
   void ResetRecentRanges() const;
-  // Destroys the spare host buffers of a header, with their slots.
-  void DestroyDynamicBuffer(u32 header) const;
-  // Destroys the host buffers of title headers that are gone, a while after their last use.
+  // Frees the host memory of a buffer.
+  void DestroyHostData(BufferResource& buffer) const;
+  // Each swap. Destroys the buffers of title headers that are gone, a while after their last use.
   void DestroyIdleBuffers() const;
+  // At the start of a list. Moves data that the title did not change for a while to video memory.
+  void CopyStaticData(CommandList& list) const;
   // Loads the table entry that a draw with the buffer reads into the cache.
   void PrefetchBuffer(u32 header) const;
 };
@@ -989,8 +1066,15 @@ struct DrawManager::Impl {
   // draw that writes to a target is not recorded again.
   void CountCoveredSamples(DrawCall::Impl& draw, const DrawCallState& state);
   // Returns false when a vertex buffer view would start before its buffer.
-  bool FillVertexInput(const DrawCall::Impl& draw, const StateManager::Impl& states,
-                       const BufferManager::Impl& buffers);
+  bool FillVertexInput(const DrawCall::Impl& draw, const DrawCallState& state,
+                       const StateManager::Impl& states, const BufferManager::Impl& buffers);
+  // Gets the vertices of one stream.
+  void BindStream(const DrawCall::Impl& draw, const DrawCallState& state,
+                  const StateManager::Impl& states, const BufferManager::Impl& buffers, u32 slot);
+  // Returns the bytes of a stream that the draw reads, none when they are not known.
+  std::optional<DataRange> FindReadVertices(const DrawCall::Impl& draw, const DrawCallState& state,
+                                            const BufferManager::Impl& buffers, u32 slot,
+                                            u32 offset, u32 stride) const;
   // Records the draw with the bound state and the filled vertex input.
   bool RecordVertices(CommandList& list, const DrawCall::Impl& draw, const DrawCallState& state,
                       const RenderTargets& targets, TextureManager::Impl& textures,

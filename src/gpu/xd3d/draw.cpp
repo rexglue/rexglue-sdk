@@ -145,11 +145,13 @@ struct DrawCall::Impl {
   u32 stride = 0;
   u32 vertex_address = 0;
   bool project_vertices = false;
-  std::vector<std::byte> vertex_copy;  // of GetVertices, empty before its first call
-  UploadAllocation vertices{};         // stream 0, empty for the bound stream
-  BufferRef indices{};                 // empty for a draw without indices
-  u32 index_header = 0;                // the title buffer that holds indices, 0 for an upload
-  u64 index_submit = 0;                // the submit that index_header was looked up for
+  std::vector<std::byte> vertex_copy;       // of GetVertices, empty before its first call
+  UploadAllocation vertices{};              // stream 0, empty for the bound stream
+  BufferRef indices{};                      // empty for a draw without indices
+  std::span<const std::byte> index_memory;  // of the title, empty for the one of index_header
+  BufferEncoding index_encoding;
+  u32 index_header = 0;  // the title buffer that holds indices, 0 for an upload
+  u64 index_submit = 0;  // the submit that index_header was looked up for
   nri::IndexType index_type = nri::IndexType::UINT32;
   u32 index_count = 0;
   u32 first_index = 0;
@@ -651,7 +653,7 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
   if (call.indexed) {
     if (call.indices.empty()) {
       index_submit = rs.frames.GetSubmitValue();
-      buffers.GetIndexBinding(states.indices, encoding, index_data);
+      buffers.GetIndexBinding(states.indices, call.count, encoding, index_data);
     } else {
       encoding = {.endian = call.wide_indices ? xenos::Endian::k8in32 : xenos::Endian::k8in16,
                   .index_32bit = call.wide_indices};
@@ -762,6 +764,8 @@ bool DrawManager::Impl::Draw(const DrawArguments& call) {
                       .vertex_address = call.vertex_address,
                       .project_vertices = call.project_vertices,
                       .vertex_copy = {},
+                      .index_memory = index_memory,
+                      .index_encoding = encoding,
                       .primitive_restart = mode.multi_prim_ib_ena != 0,
                       .vertex_shader_hash = derived.title_vertex_shader_hash,
                       .pixel_shader_hash = derived.title_pixel_shader_hash};
@@ -899,7 +903,69 @@ u64 UpdateStateSerial(DrawManagerData& draws, const DrawCallState& state,
 
 }  // namespace
 
-bool DrawManager::Impl::FillVertexInput(const DrawCall::Impl& draw,
+std::optional<DataRange> DrawManager::Impl::FindReadVertices(const DrawCall::Impl& draw,
+                                                             const DrawCallState& state,
+                                                             const BufferManager::Impl& buffers,
+                                                             u32 slot, u32 offset,
+                                                             u32 stride) const {
+  const xenos::ShaderCache* const cache = owner.GetRenderDevice().GetShaderCache();
+  const xenos::ShaderCacheEntry* const shader =
+      cache != nullptr ? cache->FindEntry(state.vertex_shader_hash) : nullptr;
+  if (shader != nullptr && shader->vertex_buffer_inputs != 0) {
+    return std::nullopt;
+  }
+  i64 first = draw.start;
+  i64 last = first + draw.count - 1;
+  if (draw.indexed) {
+    const u64 index_size = draw.index_encoding.index_32bit ? sizeof(u32) : sizeof(u16);
+    const std::span<const std::byte> memory =
+        draw.index_memory.empty()
+            ? buffers.GetIndexMemory(draw.index_header, (u64{draw.start} + draw.count) * index_size)
+            : draw.index_memory;
+    if (memory.empty()) {
+      return std::nullopt;
+    }
+    draws->indices.resize(draw.count);
+    ReadIndices(memory, draw.index_encoding, draw.start, draws->short_indices, draws->indices);
+    const u32 reset_index = draw.registers->primitive_reset_index &
+                            (draw.index_encoding.index_32bit ? kIndexMask : 0xFFFFu);
+    u32 largest = 0;
+    for (const u32 index : draws->indices) {
+      const bool resets = draw.primitive_restart && index == reset_index;
+      largest = std::max(largest, resets ? 0 : index);
+    }
+    // From index 0, so that no vertex buffer view starts before its buffer.
+    first = draw.base_vertex;
+    last = first + largest;
+  }
+  u32 vertex_size = stride;
+  for (const nri::VertexAttributeDesc& attribute : draw.declaration->attributes) {
+    if (attribute.streamIndex == slot) {
+      constexpr u32 kLargestAttribute = 16;
+      vertex_size = std::max(vertex_size, attribute.offset + kLargestAttribute);
+    }
+  }
+  const i64 begin = i64{offset} + first * stride;
+  const i64 end = i64{offset} + last * stride + vertex_size;
+  if (begin < 0 || end > i64{UINT32_MAX}) {
+    return std::nullopt;
+  }
+  return DataRange{.begin = static_cast<u32>(begin), .end = static_cast<u32>(end)};
+}
+
+void DrawManager::Impl::BindStream(const DrawCall::Impl& draw, const DrawCallState& state,
+                                   const StateManager::Impl& states,
+                                   const BufferManager::Impl& buffers, u32 slot) {
+  const StateManager::Impl::Stream& stream = states.streams[slot];
+  if (!buffers.GetVertexBinding(stream.buffer, stream.offset, input.streams[slot])) {
+    buffers.GetReadVertexBinding(
+        stream.buffer, stream.offset,
+        FindReadVertices(draw, state, buffers, slot, stream.offset, stream.stride),
+        input.streams[slot]);
+  }
+}
+
+bool DrawManager::Impl::FillVertexInput(const DrawCall::Impl& draw, const DrawCallState& state,
                                         const StateManager::Impl& states,
                                         const BufferManager::Impl& buffers) {
   for (u32 left = input.stream_mask; left != 0; left &= left - 1) {
@@ -911,7 +977,6 @@ bool DrawManager::Impl::FillVertexInput(const DrawCall::Impl& draw,
   input.declaration = draw.declaration;
   for (u32 left = draw.declaration->stream_mask; left != 0; left &= left - 1) {
     const u32 slot = static_cast<u32>(std::countr_zero(left));
-    const StateManager::Impl::Stream& stream = states.streams[slot];
     if (slot == 0 && draw.vertices.memory != nullptr) {
       input.streams[0] = {.buffer = draw.vertices.buffer,
                           .size = draw.vertices.size,
@@ -919,8 +984,8 @@ bool DrawManager::Impl::FillVertexInput(const DrawCall::Impl& draw,
                           .address = draw.vertices.address};
       input.strides[0] = draw.stride;
     } else if (states.HasStreamData(slot)) {
-      buffers.GetVertexBinding(stream.buffer, stream.offset, input.streams[slot]);
-      input.strides[slot] = stream.stride;
+      BindStream(draw, state, states, buffers, slot);
+      input.strides[slot] = states.streams[slot].stride;
     }
   }
   input.vertex_index_offset = draw.indexed ? draw.base_vertex : static_cast<i32>(draw.start);
@@ -993,7 +1058,7 @@ bool DrawManager::Impl::RecordVertices(CommandList& list, const DrawCall::Impl& 
     if (draw.index_header != 0 && draw.index_submit != rs.frames.GetSubmitValue()) {
       BufferEncoding encoding;
       BufferManager::Impl::Binding binding;
-      buffers.GetIndexBinding(draw.index_header, encoding, binding);
+      buffers.GetIndexBinding(draw.index_header, UINT32_MAX, encoding, binding);
       indices = binding.buffer;
       if (indices.buffer == nullptr) {
         return false;
@@ -1077,7 +1142,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
   bool constants_updated = false;
   u64 updated_transition_count = 0;
   if (has_last_values() && has_bound_state()) {
-    const bool offset_bindings = FillVertexInput(draw, states, buffers);
+    const bool offset_bindings = FillVertexInput(draw, state, states, buffers);
     if (HasEqualStrides(draws->key_strides, input.strides,
                         draws->key_stream_mask | input.stream_mask)) {
       const HostTexture& target = *draw.targets.GetMainTarget();
@@ -1161,7 +1226,7 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
       CopySwappedWords(memory, draw.vertex_copy.empty() ? draw.source_vertices : draw.vertex_copy);
     }
 
-    const bool offset_bindings = FillVertexInput(draw, states, buffers);
+    const bool offset_bindings = FillVertexInput(draw, state, states, buffers);
 
     const RecordedState::Values values{
         .declaration = draw.declaration->hash,
@@ -1208,10 +1273,9 @@ bool DrawManager::Impl::RecordDraw(DrawCall::Impl& draw, const DrawCallState& st
     }
     if (reopened()) {
       for (u32 slot = 0; slot < kernel::xd3d::kStreamCount; ++slot) {
-        const StateManager::Impl::Stream& stream = states.streams[slot];
         if (input.streams[slot].buffer.buffer != nullptr &&
             input.streams[slot].buffer.buffer != draw.vertices.buffer.buffer) {
-          buffers.GetVertexBinding(stream.buffer, stream.offset, input.streams[slot]);
+          BindStream(draw, state, states, buffers, slot);
         }
       }
     }

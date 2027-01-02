@@ -48,6 +48,12 @@ inline constexpr nri::AccessLayoutStage kStateCopyDestination{
     nri::AccessBits::COPY_DESTINATION, nri::Layout::COPY_DESTINATION, nri::StageBits::COPY};
 inline constexpr nri::AccessLayoutStage kStatePresent{nri::AccessBits::NONE, nri::Layout::PRESENT,
                                                       nri::StageBits::NONE};
+inline constexpr nri::AccessStage kBufferCopyDestination{nri::AccessBits::COPY_DESTINATION,
+                                                         nri::StageBits::COPY};
+inline constexpr nri::AccessStage kBufferDrawRead{
+    nri::AccessBits::VERTEX_BUFFER | nri::AccessBits::INDEX_BUFFER |
+        nri::AccessBits::SHADER_RESOURCE,
+    nri::StageBits::INDEX_INPUT | nri::StageBits::VERTEX_SHADER};
 
 struct BufferRef {
   nri::Buffer* buffer = nullptr;
@@ -117,6 +123,9 @@ class CommandList : public NonCopyable {
 
   nri::CommandBuffer* Buffer() const { return buffer_.get(); }
 
+  // The draws and the copies since Begin.
+  u32 GetDrawCount() const { return draw_count_; }
+  u32 GetCopyCount() const { return copy_count_; }
   u64 GetTransitionCount() const { return transition_count_; }
   // Raised when a target, the pipeline, the viewport, the scissor rectangle, the stencil reference
   // or the blend constants change, and when a pass ends.
@@ -216,6 +225,8 @@ class CommandList : public NonCopyable {
   // The record of a list without a stream.
   std::vector<u64> record_;
   bool vulkan_ = false;
+  u32 draw_count_ = 0;
+  u32 copy_count_ = 0;
   u64 transition_count_ = 0;
   u64 bind_count_ = 0;
 

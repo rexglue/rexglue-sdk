@@ -11,6 +11,7 @@ set(REXGPU_XD3D_SOURCES
     resolve.cpp
     texture_file.cpp
     buffer.cpp
+    buffer_pool.cpp
     state.cpp
     draw.cpp
     constant_buffer.cpp

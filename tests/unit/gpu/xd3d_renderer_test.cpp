@@ -27,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -3212,6 +3213,51 @@ REX_TEST_CASE("the XD3D renderer measures the GPU time of its frames", "[gpu]") 
   CHECK(device.GetGPUFrameTime().value_or(0.0) > 0.0);
 }
 
+REX_TEST_CASE("the XD3D renderer counts the work of its frames", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  CHECK_FALSE(device.GetFrameStatistics().has_value());
+  PrepareDraws(device);
+  const auto draw_frame = [&device](int draws) {
+    for (int i = 0; i < draws; ++i) {
+      CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+    }
+    Swap(device);
+    const std::optional<xd3d::FrameStatistics> statistics = device.GetFrameStatistics();
+    REQUIRE(statistics);
+    return *statistics;
+  };
+
+  const xd3d::FrameStatistics first = draw_frame(1);
+  CHECK(first.frame == 1);
+  CHECK(first.pipeline_waits == 1);
+  CHECK(first.pipeline_wait_ms > 0.0);
+  const xd3d::FrameStatistics empty = draw_frame(0);
+  CHECK(empty.frame == 2);
+  CHECK(empty.draws == 0);
+  CHECK(empty.copies == 0);
+  CHECK(empty.uploaded_bytes == 0);
+  CHECK(empty.pipeline_waits == 0);
+  const xd3d::FrameStatistics full = draw_frame(3);
+  CHECK(full.draws == 3);
+  CHECK(full.copies == 0);
+  CHECK(full.uploaded_bytes >= 3 * sizeof(kTargetStrip));
+
+  constexpr std::array<rex::u8, 4> kTexel{};
+  const TitleTexture texture = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+  WriteTexels(device, texture, kTexel);
+  const xd3d::FrameStatistics upload = draw_frame(0);
+  CHECK(upload.copies >= 1);
+  CHECK(upload.uploaded_bytes >= kTargetPixels * sizeof(kTexel));
+  rex::f64 command_thread_ms = 0.0;
+  for (int i = 0; i < 4; ++i) {
+    command_thread_ms += draw_frame(1).command_thread_ms;
+  }
+  CHECK(command_thread_ms > 0.0);
+}
+
 REX_TEST_CASE("each XD3D swap waits for its own vertical blank", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
@@ -5467,6 +5513,395 @@ REX_TEST_CASE("each XD3D draw uses its own buffer when a title has thousands of 
   }
 }
 
+REX_TEST_CASE("each XD3D buffer keeps its vertices while the title creates and releases others",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  struct Buffer {
+    rex::u32 address = 0;
+    bool full = false;
+  };
+  std::vector<Buffer> live;
+  std::mt19937 random(1);
+  const auto create = [&](bool full) {
+    // Up to 512 KB. Ones follow the vertices, to cover pixels in a draw of other data.
+    const rex::u32 size = (32u << random() % 15) + 16 * (random() % 8);
+    const rex::u32 address = buffers.CreateVertexBuffer(size, 0, 0);
+    REQUIRE(address != 0);
+    auto* words = device.GetMemory().GetView().TranslateVirtual<rex::be_f32*>(
+        buffers.LockVertexBuffer(address, 0, 0, 0));
+    std::ranges::fill(std::span(words, size / sizeof(rex::be_f32)), rex::be_f32(1.0f));
+    std::ranges::copy(full ? kTargetStrip : std::array<rex::f32, 8>{}, words);
+    buffers.UnlockVertexBuffer(address);
+    live.push_back({address, full});
+  };
+  for (int frame = 0; frame < 40; ++frame) {
+    CAPTURE(frame);
+    for (int i = 0; i < 12; ++i) {
+      create(random() % 2 == 0);
+    }
+    while (live.size() > 30) {
+      const size_t index = random() % live.size();
+      device.ReleaseResource(live[index].address);
+      live.erase(live.begin() + static_cast<std::ptrdiff_t>(index));
+    }
+    const rex::u64 pixels = CountPixels(device, [&] {
+      for (const Buffer& buffer : live) {
+        device.GetStateManager().SetStreamSource(0, buffer.address, 0, 2 * sizeof(rex::be_f32), 0);
+        DrawStrip(device);
+      }
+    });
+    CHECK(pixels ==
+          static_cast<rex::u64>(std::ranges::count(live, true, &Buffer::full)) * kTargetPixels);
+  }
+}
+
+REX_TEST_CASE("XD3D copies vertices and indices that do not change to video memory", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  const std::array<rex::be_u16, 4> order{0, 1, 2, 3};
+  // Draws with the second vertex or index buffer have no area.
+  std::array<rex::u32, 2> vertices{};
+  std::array<rex::u32, 2> indices{};
+  std::function<void(const std::array<rex::f32, 8>&)> write;
+  const auto write_headers = [&] {
+    const rex::u32 headers = AllocateTitleHeader(device);
+    const rex::u32 data = headers + 0x800;
+    vertices = {headers, headers + 0x20};
+    indices = {headers + 0x40, headers + 0x60};
+    WriteTitleVertices(device, vertices[0], data, MakeTitleStrip(kTargetStrip));
+    WriteTitleVertices(device, vertices[1], data + 0x20, std::array<rex::be_f32, 8>{});
+    WriteTitleIndices(device, indices[0], data + 0x40, kTitleIndex16, order);
+    WriteTitleIndices(device, indices[1], data + 0x48, kTitleIndex16, std::array<rex::be_u16, 4>{});
+    return data;
+  };
+  SECTION("of the renderer") {
+    const auto write_buffer = [&](rex::u32 buffer, const std::array<rex::f32, 8>& positions) {
+      std::ranges::copy(positions, view.TranslateVirtual<rex::be_f32*>(
+                                       buffers.LockVertexBuffer(buffer, 0, 0, 0)));
+      buffers.UnlockVertexBuffer(buffer);
+    };
+    for (rex::u32& buffer : vertices) {
+      buffer = buffers.CreateVertexBuffer(sizeof(kTargetStrip), 0, 0);
+      REQUIRE(buffer != 0);
+      write_buffer(buffer, {});
+    }
+    write_buffer(vertices[0], kTargetStrip);
+    indices = {CreateIndices(device, kTitleIndex16, order),
+               CreateIndices(device, kTitleIndex16, std::array<rex::be_u16, 4>{})};
+    write = [&, write_buffer](const auto& positions) { write_buffer(vertices[0], positions); };
+  }
+  const auto write_title_buffer = [&](rex::u32 data) {
+    return [&, data](const auto& positions) {
+      std::ranges::copy(positions, view.TranslateVirtual<rex::be_f32*>(data));
+      device.UnlockDeviceResource(vertices[0], 0, 0);
+    };
+  };
+  SECTION("of title headers") {
+    write = write_title_buffer(write_headers());
+  }
+  SECTION("of title headers that got their address long before the first draw") {
+    write = write_title_buffer(write_headers());
+    for (const rex::u32 header : {vertices[0], vertices[1], indices[0], indices[1]}) {
+      buffers.OffsetResourceAddress(header, 0);
+    }
+    for (int i = 0; i < 20; ++i) {
+      Swap(device);
+      CHECK(device.GetFrameStatistics().value_or(xd3d::FrameStatistics{}).copies == 0);
+    }
+  }
+  SECTION("in a memory block") {
+    const rex::u32 data = write_headers();
+    REQUIRE(buffers.TrackPhysicalMemory(data, 0x800));
+    write = [&, data](const auto& positions) {
+      std::ranges::copy(positions, view.TranslateVirtual<rex::be_f32*>(data));
+      buffers.SyncPhysicalMemory(data, sizeof(kTargetStrip));
+    };
+  }
+
+  rex::u32 copies = 0;
+  const auto draw_frames = [&](int count, rex::u64 expected) {
+    for (int frame = 0; frame < count; ++frame) {
+      CAPTURE(frame);
+      const rex::u64 pixels = CountPixels(device, [&] {
+        for (const rex::u32 vertex_buffer : vertices) {
+          for (const rex::u32 index_buffer : indices) {
+            states.SetStreamSource(0, vertex_buffer, 0, 2 * sizeof(rex::be_f32), 0);
+            states.SetIndices(index_buffer);
+            device.GetDrawManager().DrawIndexedVertices(
+                static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleStrip), 0, 0, 4);
+          }
+        }
+      });
+      CHECK(pixels == expected);
+      const std::optional<xd3d::FrameStatistics> statistics = device.GetFrameStatistics();
+      REQUIRE(statistics);
+      copies += statistics->copies;
+    }
+  };
+
+  draw_frames(4, kTargetPixels);
+  CHECK(copies == 0);
+  draw_frames(16, kTargetPixels);
+  // One copy for each buffer, or none when the processor writes to video memory itself.
+  const bool copied = copies != 0;
+  CHECK(copies == (copied ? 4 : 0));
+  copies = 0;
+  draw_frames(4, kTargetPixels);
+  CHECK(copies == 0);
+
+  write(kLeftStrip);
+  draw_frames(20, kTargetPixels / 2);
+  CHECK(copies == 0);
+  write({});
+  draw_frames(1, 0);
+  write(kTargetStrip);
+  draw_frames(80, kTargetPixels);
+  CHECK(copies == (copied ? 1 : 0));
+}
+
+REX_TEST_CASE("XD3D uploads only the bytes of a buffer that the title locked", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  constexpr rex::u32 kSize = 0x40000;
+  constexpr rex::u32 kStripSize = sizeof(kTargetStrip);
+  constexpr std::array<rex::u32, 2> kOffsets{0x40, 0x20000};
+  rex::u32 buffer = 0;
+  rex::u32 data = 0;
+  std::function<void(rex::u32, rex::u32)> end_write;
+  const auto create_title_buffer = [&] {
+    const rex::Result<rex::u32> address =
+        device.GetMemory().Allocate(kSize + 0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+    REQUIRE(address);
+    buffer = *address;
+    data = buffer + 0x1000;
+    WriteTitleVertices(device, buffer, data, std::array<rex::be_f32, 8>{});
+    view.TranslateVirtual<kernel_xd3d::BufferHeader*>(buffer)->size = kSize;
+  };
+  const auto lock_title_buffer = [&](rex::u32 offset, rex::u32 size) {
+    buffers.LockVertexBuffer(buffer, offset, size, 0);
+    device.UnlockDeviceResource(buffer, 0, 0);
+  };
+  SECTION("of the renderer") {
+    buffer = buffers.CreateVertexBuffer(kSize, 0, 0);
+    REQUIRE(buffer != 0);
+    data = buffers.LockVertexBuffer(buffer, 0, 0, 0);
+    REQUIRE(data != 0);
+    std::memset(view.TranslateVirtual<rex::u8*>(data), 0, kSize);
+    buffers.UnlockVertexBuffer(buffer);
+    end_write = [&](rex::u32 offset, rex::u32 size) {
+      CHECK(buffers.LockVertexBuffer(buffer, offset, size, 0) == data + offset);
+      buffers.UnlockVertexBuffer(buffer);
+    };
+  }
+  SECTION("of a title header") {
+    create_title_buffer();
+    end_write = lock_title_buffer;
+  }
+  SECTION("of a title header in a memory block") {
+    create_title_buffer();
+    REQUIRE(buffers.TrackPhysicalMemory(data, kSize));
+    end_write = lock_title_buffer;
+  }
+  SECTION("of a memory block") {
+    create_title_buffer();
+    REQUIRE(buffers.TrackPhysicalMemory(data, kSize));
+    end_write = [&](rex::u32 offset, rex::u32 size) {
+      buffers.SyncPhysicalMemory(data + offset, size);
+    };
+  }
+
+  std::array<bool, 2> full{};
+  rex::u64 expected = 0;
+  const auto draw = [&] {
+    for (size_t strip = 0; strip < full.size(); ++strip) {
+      device.GetStateManager().SetStreamSource(0, buffer, kOffsets[strip], 2 * sizeof(rex::be_f32),
+                                               0);
+      DrawStrip(device);
+      expected += full[strip] ? kTargetPixels : 0;
+    }
+  };
+  const auto write = [&](size_t strip, bool value) {
+    full[strip] = value;
+    std::ranges::copy(MakeTitleStrip(value ? kTargetStrip : std::array<rex::f32, 8>{}),
+                      view.TranslateVirtual<rex::be_f32*>(data + kOffsets[strip]));
+    end_write(kOffsets[strip], kStripSize);
+  };
+  // Returns the uploaded bytes of a frame that writes one strip several times between its draws.
+  const auto run_frame = [&](size_t strip, int writes) {
+    expected = 0;
+    const rex::u64 pixels = CountPixels(device, [&] {
+      draw();
+      for (int i = 0; i < writes; ++i) {
+        write(strip, !full[strip]);
+        draw();
+      }
+    });
+    CHECK(pixels == expected);
+    const std::optional<xd3d::FrameStatistics> statistics = device.GetFrameStatistics();
+    REQUIRE(statistics);
+    return statistics->uploaded_bytes;
+  };
+
+  CHECK(run_frame(0, 0) >= kSize);
+  for (int frame = 0; frame < 12; ++frame) {
+    CAPTURE(frame);
+    run_frame(static_cast<size_t>(frame % 2), frame % 3);
+  }
+  for (int frame = 0; frame < 12; ++frame) {
+    CAPTURE(frame);
+    const rex::u64 uploaded = run_frame(0, 1);
+    CAPTURE(uploaded);
+    // The spare host memory of the buffer gets the bytes of both strips once. The constants of the
+    // draws count too.
+    CHECK((frame < 8 || uploaded < 0x8000));
+  }
+  constexpr rex::u32 kReadOnly = 0x10;
+  buffers.LockVertexBuffer(buffer, 0, 0, kReadOnly);
+  device.UnlockDeviceResource(buffer, 0, 0);
+  CHECK(run_frame(0, 0) < kSize);
+}
+
+// The title fills the buffers from the start several times in each frame, and its unlocks do not
+// tell which bytes it wrote.
+REX_TEST_CASE("XD3D uploads only what the draws read from a buffer that the title fills in parts",
+              "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  xd3d::StateManager& states = device.GetStateManager();
+  const rex::kernel::MemoryView view = device.GetMemory().GetView();
+  constexpr rex::u32 kVertexBytes = 0x40000;
+  constexpr rex::u32 kIndexBytes = 0x10000;
+  constexpr rex::u32 kStride = 2 * sizeof(rex::be_f32);
+  constexpr auto kStripType = static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleStrip);
+  constexpr auto kQuadType = static_cast<rex::u32>(rex::xenos::PrimitiveType::kQuadList);
+  rex::u32 vertices = 0;
+  rex::u32 indices = 0;
+  rex::u32 vertex_data = 0;
+  rex::u32 index_data = 0;
+  const auto create_title_buffers = [&] {
+    const rex::Result<rex::u32> address = device.GetMemory().Allocate(
+        0x1000 + kVertexBytes + kIndexBytes, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+    REQUIRE(address);
+    vertices = *address;
+    indices = vertices + 0x20;
+    vertex_data = vertices + 0x1000;
+    index_data = vertex_data + kVertexBytes;
+    WriteTitleVertices(device, vertices, vertex_data, std::array<rex::be_f32, 8>{});
+    WriteTitleIndices(device, indices, index_data, kTitleIndex16, std::array<rex::be_u16, 4>{});
+    view.TranslateVirtual<kernel_xd3d::BufferHeader*>(vertices)->size = kVertexBytes;
+    view.TranslateVirtual<kernel_xd3d::BufferHeader*>(indices)->size = kIndexBytes;
+  };
+  SECTION("of the renderer") {
+    vertices = buffers.CreateVertexBuffer(kVertexBytes, 0, 0);
+    indices = buffers.CreateIndexBuffer(kIndexBytes, 0, kTitleIndex16, 0);
+    REQUIRE(vertices != 0);
+    REQUIRE(indices != 0);
+    vertex_data = buffers.LockVertexBuffer(vertices, 0, 0, 0);
+    index_data = buffers.LockIndexBuffer(indices, 0, 0, 0);
+    buffers.UnlockVertexBuffer(vertices);
+    buffers.UnlockIndexBuffer(indices);
+  }
+  SECTION("of title headers") {
+    create_title_buffers();
+  }
+  SECTION("of title headers in a memory block") {
+    create_title_buffers();
+    REQUIRE(buffers.TrackPhysicalMemory(vertex_data, kVertexBytes + kIndexBytes));
+  }
+
+  rex::u32 vertex_offset = 0;
+  rex::u32 index_offset = 0;
+  bool full = false;
+  rex::u64 expected = 0;
+  const auto write = [&](bool value) {
+    full = value;
+    std::ranges::copy(value ? kTargetStrip : std::array<rex::f32, 8>{},
+                      view.TranslateVirtual<rex::be_f32*>(vertex_data + vertex_offset));
+    device.UnlockDeviceResource(vertices, 0, 0);
+  };
+  const auto write_indices = [&](const std::array<rex::u32, 4>& order) {
+    std::ranges::copy(order, view.TranslateVirtual<rex::be_u16*>(index_data + index_offset));
+    device.UnlockDeviceResource(indices, 0, 0);
+  };
+  const auto draw = [&](int kind) {
+    const rex::u32 vertex = vertex_offset / kStride;
+    const rex::u32 first_index = index_offset / sizeof(rex::be_u16);
+    states.SetStreamSource(0, vertices, kind == 0 ? vertex_offset : 0, kStride, 0);
+    states.SetIndices(indices);
+    if (kind == 0) {
+      device.GetDrawManager().DrawVertices(kStripType, 0, 4);
+    } else if (kind == 1) {
+      device.GetDrawManager().DrawVertices(kStripType, vertex, 4);
+    } else if (kind == 2) {
+      write_indices({0, 1, 2, 3});
+      device.GetDrawManager().DrawIndexedVertices(kStripType, static_cast<rex::i32>(vertex),
+                                                  first_index, 4);
+    } else {
+      write_indices({vertex, vertex + 1, vertex + 3, vertex + 2});
+      device.GetDrawManager().DrawIndexedVertices(kQuadType, 0, first_index, 4);
+    }
+    expected += full ? kTargetPixels : 0;
+  };
+  const auto run_frame = [&](const auto& draws) {
+    expected = 0;
+    const rex::u64 pixels = CountPixels(device, draws);
+    CHECK(pixels == expected);
+    const std::optional<xd3d::FrameStatistics> statistics = device.GetFrameStatistics();
+    REQUIRE(statistics);
+    return statistics->uploaded_bytes;
+  };
+
+  for (int frame = 0; frame < 8; ++frame) {
+    CAPTURE(frame);
+    const rex::u64 uploaded = run_frame([&] {
+      for (int i = 0; i < 12; ++i) {
+        // The sixth part restarts at the first bytes, which draws of this frame read.
+        vertex_offset = static_cast<rex::u32>(i % 6) * 0x1060;
+        index_offset = static_cast<rex::u32>(i % 6) * 0x108;
+        write((frame + i) % 3 != 0);
+        draw(i % 4);
+        if (i % 5 == 0) {
+          draw(i % 4);
+        }
+      }
+    });
+    CAPTURE(uploaded);
+    CHECK((frame < 2 || uploaded < kVertexBytes));
+  }
+  // The data stays when the title does not write it again.
+  for (const bool value : {true, false}) {
+    write(value);
+    for (int frame = 0; frame < 4; ++frame) {
+      CAPTURE(value, frame);
+      run_frame([&] {
+        for (int i = 0; i < 4; ++i) {
+          draw(i % 2);
+        }
+      });
+    }
+  }
+}
+
 REX_TEST_CASE("an XD3D draw reads the last buffer of a stream that the title set to null",
               "[gpu]") {
   xd3d::RenderDevice device;
@@ -6091,6 +6526,97 @@ REX_TEST_CASE("CPU cost of an XD3D draw", "[gpu][benchmark]") {
   (Catch::Benchmark::Chronometer meter) {
     measure(meter, [&] { draw_passed(kManyVertices); });
   };
+}
+
+// The first case has the time of the GPU, and the others the time of the thread that draws.
+REX_TEST_CASE("cost of the buffers of an XD3D frame", "[gpu][benchmark]") {
+  constexpr rex::u32 kStride = 2 * sizeof(rex::be_f32);
+  constexpr rex::u32 kRingSize = 0x200000;
+  constexpr rex::u32 kPartSize = 0x1000;
+  constexpr int kParts = 16;
+  constexpr int kPasses = 8;
+  const rex::u32 static_size = 0x10000;
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  PrepareDraws(device);
+  xd3d::BufferManager& buffers = device.GetBufferManager();
+  xd3d::StateManager& states = device.GetStateManager();
+  // Every position is zero, and the draws cover no pixel.
+  const auto create_buffer = [&](rex::u32 size) {
+    const rex::u32 buffer = buffers.CreateVertexBuffer(size, 0, 0);
+    REQUIRE(buffer != 0);
+    std::memset(device.GetMemory().GetView().TranslateVirtual<rex::u8*>(
+                    buffers.LockVertexBuffer(buffer, 0, 0, 0)),
+                0, size);
+    buffers.UnlockVertexBuffer(buffer);
+    return buffer;
+  };
+  const auto draw = [&](rex::u32 buffer, rex::u32 offset, rex::u32 vertex_count,
+                        rex::u32 stride = kStride) {
+    states.SetStreamSource(0, buffer, offset, stride, 0);
+    device.GetDrawManager().DrawVertices(
+        static_cast<rex::u32>(rex::xenos::PrimitiveType::kTriangleList), 0, vertex_count);
+  };
+  const auto finish_frames = [&] {
+    const rex::u64 covered = CountTargetPixels(device);
+    CHECK(covered == kTargetPixels);
+  };
+
+  const rex::u32 static_buffer = create_buffer(static_size);
+  for (int i = 0; i < 20; ++i) {
+    draw(static_buffer, 0, 3);
+    finish_frames();
+  }
+  BENCHMARK("8 draws of all vertices of a buffer that does not change") {
+    // Each vertex is in another cache line, to wait for the memory more than for the shader.
+    constexpr rex::u32 kCacheLine = 64;
+    for (int i = 0; i < kPasses; ++i) {
+      draw(static_buffer, 0, static_size / kCacheLine / 3 * 3, kCacheLine);
+    }
+    Swap(device);
+  };
+
+  const rex::u32 ring = create_buffer(kRingSize);
+  const auto fill_ring = [&](rex::u32 locked_size) {
+    for (int i = 0; i < kParts; ++i) {
+      const rex::u32 offset = static_cast<rex::u32>(i) * kPartSize;
+      buffers.LockVertexBuffer(ring, locked_size != 0 ? offset : 0, locked_size, 0);
+      buffers.UnlockVertexBuffer(ring);
+      draw(ring, offset, kPartSize / kStride / 3 * 3);
+    }
+  };
+  for (const rex::u32 locked_size : {0u, kPartSize}) {
+    const std::string name = locked_size != 0 ? "16 locks of 4 KB in a buffer of 2 MB with a draw"
+                                              : "16 locks of a buffer of 2 MB with a draw of 4 KB";
+    BENCHMARK_ADVANCED(name.c_str())(Catch::Benchmark::Chronometer meter) {
+      finish_frames();
+      meter.measure([&] { fill_ring(locked_size); });
+    };
+  }
+
+  constexpr int kObjects = 1000;
+  std::vector<rex::u32> objects;
+  const auto release_objects = [&] {
+    for (const rex::u32 object : objects) {
+      device.ReleaseResource(object);
+    }
+    objects.clear();
+  };
+  BENCHMARK_ADVANCED("1000 new buffers of 256 bytes with a draw")
+  (Catch::Benchmark::Chronometer meter) {
+    release_objects();
+    finish_frames();
+    finish_frames();
+    meter.measure([&] {
+      for (int i = 0; i < kObjects; ++i) {
+        objects.push_back(buffers.CreateVertexBuffer(256, 0, 0));
+        draw(objects.back(), 0, 3);
+      }
+    });
+  };
+  release_objects();
 }
 
 REX_TEST_CASE("the XD3D title size comes from the back buffer or the video mode", "[gpu]") {
@@ -13555,13 +14081,17 @@ REX_TEST_CASE("XD3D uses the descriptors of buffers again whose title headers ar
       CreateTitleShader(device, GetTitleShaderContainer(true), true));
   constexpr rex::u32 kFrames = 1200;
   constexpr rex::u32 kHeaderBytes = sizeof(kernel_xd3d::BufferHeader);
-  const rex::Result<rex::u32> headers =
-      device.GetMemory().Allocate(0x10000, 0x1000, rex::kernel::GuestProtect::kReadWrite);
+  // Smaller buffers share a host buffer and its descriptor.
+  constexpr rex::u32 kVertexBytes = 0x48000;
+  const rex::Result<rex::u32> headers = device.GetMemory().Allocate(
+      0xF000 + kVertexBytes, 0x1000, rex::kernel::GuestProtect::kReadWrite);
   REQUIRE(headers);
   static_assert(kFrames * kHeaderBytes < 0xF000);
   for (rex::u32 frame = 0; frame < kFrames; ++frame) {
     const rex::u32 header = *headers + frame * kHeaderBytes;
     WriteTitleVertices(device, header, *headers + 0xF000, MakeTitleStrip(kTargetStrip));
+    device.GetMemory().GetView().TranslateVirtual<kernel_xd3d::BufferHeader*>(header)->size =
+        kVertexBytes;
     device.GetStateManager().SetStreamSource(0, header, 0, 2 * sizeof(rex::be_f32), 0);
     DrawStrip(device);
     Swap(device);

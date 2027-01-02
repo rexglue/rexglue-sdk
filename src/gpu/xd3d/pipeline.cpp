@@ -685,6 +685,10 @@ const nri::Pipeline* ShaderManager::Impl::GetPipeline(const PipelineKey& key) {
   if (entry.state == BuildState::kUnbuilt && start < entry.retry_time) {
     return nullptr;
   }
+  const ScopeGuard count_wait([start, &render = owner.GetRenderDevice().GetImpl()] {
+    render.pipeline_wait += std::chrono::steady_clock::now() - start;
+    ++render.pipeline_waits;
+  });
   [[maybe_unused]] const std::string name = GetPipelineName(key);
   if (entry.state == BuildState::kBuilding) {
     REX_PROFILE_SCOPE_TEXT("ShaderManager::WaitForPipeline", name.c_str());

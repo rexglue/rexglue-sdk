@@ -585,6 +585,8 @@ bool CommandList::Begin(const nri::DescriptorPool& pool) {
   root_addresses_ = {};
   texture_barriers_.clear();
   buffer_barriers_.clear();
+  draw_count_ = 0;
+  copy_count_ = 0;
   nri.ResetCommandAllocator(*allocator_);
   if (nri.BeginCommandBuffer(*buffer_, &pool) != nri::Result::SUCCESS) {
     return false;
@@ -753,6 +755,7 @@ void CommandList::CopyTexture(nri::Texture* destination, nri::Texture* source,
                               const nri::TextureRegionDesc* destination_region,
                               const nri::TextureRegionDesc* source_region) {
   ClosePassAndFlushBarriers();
+  ++copy_count_;
   auto* command = Add<CopyTextureCommand>();
   command->destination = destination;
   command->source = source;
@@ -769,6 +772,7 @@ void CommandList::CopyTexture(nri::Texture* destination, nri::Texture* source,
 
 void CommandList::CopyBuffer(const BufferRef& destination, const BufferRef& source, u64 size) {
   ClosePassAndFlushBarriers();
+  ++copy_count_;
   auto* command = Add<CopyBufferCommand>();
   command->destination = destination;
   command->source = source;
@@ -787,6 +791,7 @@ void CommandList::ZeroBuffer(const BufferRef& destination, u64 size) {
 void CommandList::UploadTexture(nri::Texture* destination, const nri::TextureRegionDesc& region,
                                 nri::Buffer* source, const nri::TextureDataLayoutDesc& data) {
   ClosePassAndFlushBarriers();
+  ++copy_count_;
   auto* command = Add<UploadTextureCommand>();
   command->destination = destination;
   command->source = source;
@@ -958,6 +963,7 @@ void CommandList::SetIndexBuffer(const BufferRef& indices, nri::IndexType type) 
 void CommandList::Draw(const nri::DrawDesc& draw) {
   OpenPass();
   if (pass_open_) {
+    ++draw_count_;
     auto* command = Add<DrawCommand>();
     command->draw = draw;
     Finish(command->header);
@@ -967,6 +973,7 @@ void CommandList::Draw(const nri::DrawDesc& draw) {
 void CommandList::DrawIndexed(const nri::DrawIndexedDesc& draw) {
   OpenPass();
   if (pass_open_) {
+    ++draw_count_;
     auto* command = Add<DrawIndexedCommand>();
     command->draw = draw;
     Finish(command->header);

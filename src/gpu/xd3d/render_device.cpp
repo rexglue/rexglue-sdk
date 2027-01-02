@@ -11,8 +11,10 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cstring>
 #include <format>
+#include <tuple>
 #include <utility>
 
 #include <rex/assert.h>
@@ -203,12 +205,8 @@ void RenderDevice::Impl::DrainDestroyQueue() {
       owner.GetTextureManager().GetImpl().Destroy(*texture);
     } else if (BufferResource* buffer = FindBuffer(address)) {
       owner.GetStateManager().GetImpl().UnbindBuffer(address);
-      frames.DestroyDeferred(std::move(buffer->buffer));
-      if (buffer->vertex_buffer_slot != 0) {
-        frames.FreeVertexBufferSlotDeferred(buffer->vertex_buffer_slot);
-      }
       FreeGuestMemory(buffer->data_address);
-      owner.GetBufferManager().GetImpl().DestroyDynamicBuffer(address);
+      owner.GetBufferManager().GetImpl().DestroyHostData(*buffer);
       owner.GetBufferManager().GetImpl().ResetRecentRanges();
       buffers.erase(address);
     } else if (shaders.erase(address) == 0) {
@@ -243,6 +241,9 @@ CommandList* RenderDevice::Impl::BeginCommandList() {
         "Command list", TracyFunction, TracyFile, static_cast<uint32_t>(TracyLine), 0};
     profile_zones.BeginSubmission(list, open_list_number, kZonesPerList, &kListLocation);
 #endif
+    if (buffer_manager != nullptr) {
+      buffer_manager->CopyStaticData(*list);
+    }
     for (OpenEvent& event : open_events) {
       list->BeginEvent(event.name.c_str());
 #ifdef REXGLUE_ENABLE_PROFILING
@@ -287,12 +288,38 @@ u64 RenderDevice::Impl::SubmitList() {
 void RenderDevice::Impl::AdvanceFrame() {
   SubmitList();
   frames.AdvanceFrame();
+  UpdateStatistics();
   frame_timer.AdvanceFrame();
 #ifdef REXGLUE_ENABLE_PROFILING
   frame_last_lists[frame_index] = open_list_number;
   frame_index = (frame_index + 1) % kFrameCount;
   profile_zones.CompleteSubmissions(host.IsLost() ? UINT64_MAX : frame_last_lists[frame_index]);
 #endif
+}
+
+void RenderDevice::Impl::UpdateStatistics() {
+  using Milliseconds = std::chrono::duration<f64, std::milli>;
+  const FrameWork work = frames.TakeWork();
+  const FrameStatistics frame{
+      .frame = ++frame_count,
+      .command_thread_ms = Milliseconds(work.command_thread).count(),
+      .gpu_wait_ms = Milliseconds(work.gpu_wait).count(),
+      .pipeline_wait_ms = Milliseconds(std::exchange(pipeline_wait, {})).count(),
+      .pipeline_waits = std::exchange(pipeline_waits, 0),
+      .draws = work.draws,
+      .copies = work.copies,
+      .uploaded_bytes = work.uploaded_bytes};
+  std::lock_guard lock(statistics_mutex);
+  statistics = frame;
+}
+
+void RenderDevice::Impl::ResetStatistics() {
+  std::ignore = frames.TakeWork();
+  pipeline_wait = {};
+  pipeline_waits = 0;
+  frame_count = 0;
+  std::lock_guard lock(statistics_mutex);
+  statistics.reset();
 }
 
 RenderDevice::RenderDevice() : impl_(std::make_unique<Impl>(*this)) {
@@ -426,6 +453,12 @@ std::optional<f64> RenderDevice::GetGPUFrameTime() const {
     return std::nullopt;
   }
   return milliseconds;
+}
+
+std::optional<FrameStatistics> RenderDevice::GetFrameStatistics() const {
+  const Impl& impl = GetImpl();
+  std::lock_guard lock(impl.statistics_mutex);
+  return impl.statistics;
 }
 
 bool RenderDevice::IsVulkan() const {
@@ -823,6 +856,7 @@ void RenderDevice::OnDetachTitle() {
   impl.profile_zones.Shutdown();
 #endif
   impl.frame_timer.Reset();
+  impl.ResetStatistics();
   impl.heap.reset();
   impl.frames.DestroyCompleted();
 }

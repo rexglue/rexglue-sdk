@@ -107,6 +107,10 @@ class CommandRing : public NonCopyable {
 
   // Any thread.
   void Stop();
+  // Any thread. Returns the time that the reader worked on records since the last call.
+  std::chrono::nanoseconds TakeBusyTime() {
+    return std::chrono::nanoseconds(busy_ns_.exchange(0, std::memory_order_relaxed));
+  }
 
   // Reader. Calls handler for each record. Returns after a stop when no published record is left,
   // or when handler returns false.
@@ -140,6 +144,7 @@ class CommandRing : public NonCopyable {
   alignas(64) std::atomic<u64> read_{0};
   alignas(64) std::atomic<u32> reader_waiting_{0};
   std::atomic<u32> writer_waiting_{0};
+  std::atomic<i64> busy_ns_{0};
   std::atomic<bool> stop_{false};
 };
 
@@ -280,6 +285,7 @@ void CommandRing::Read(Handler handler) {
       continue;
     }
     REX_PROFILE_SCOPE("CommandRing::Read");
+    const auto start = std::chrono::steady_clock::now();
     u64 released = read;
     while (read != end) {
       const auto& header = *reinterpret_cast<const CommandHeader*>(base_ + (read & mask_));
@@ -292,6 +298,8 @@ void CommandRing::Read(Handler handler) {
         released = read;
       }
     }
+    const std::chrono::nanoseconds busy = std::chrono::steady_clock::now() - start;
+    busy_ns_.fetch_add(busy.count(), std::memory_order_relaxed);
     Release(read);
   }
 }
