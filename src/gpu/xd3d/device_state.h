@@ -209,6 +209,13 @@ struct BufferResource : NonCopyable {
     u64 last_use = 0;
     DataRange outdated;  // the title changed these bytes after the last upload to the slice
   };
+  // The bytes that a draw read, in the memory of one frame.
+  struct DrawUpload {
+    DataRange range;
+    UploadAllocation memory;
+    u64 frame = 0;  // FrameRing::GetFrameNumber
+    u64 change_count = 0;
+  };
   u32 title_address = 0;
   u32 data_address = 0;
   u32 size = 0;
@@ -221,6 +228,13 @@ struct BufferResource : NonCopyable {
   BufferUse use;
   StaticWait wait;
   bool in_block = false;  // BufferManagerData::UploadedRange::separate
+  // The title changed the data while the GPU read it. The next changes wait for a draw, which
+  // uploads only the bytes that it reads.
+  bool rewritten = false;
+  u64 change_count = 0;
+  u64 draw_upload_size = 0;  // of all draws since the last change
+  u64 draw_upload_submit = 0;
+  DrawUpload draw_upload;
   // Earlier slices of data that the title wrote again while the GPU read it.
   std::vector<SpareSlice> spares;
 };
@@ -853,8 +867,16 @@ struct BufferManager::Impl {
     u32 vertex_buffer_slot = 0;
     u64 address = 0;
   };
-  void GetVertexBinding(u32 header, u32 offset, Binding& binding) const;
-  void GetIndexBinding(u32 header, BufferEncoding& encoding, Binding& binding) const;
+  // False for a rewritten buffer with changed data, which requires GetReadVertexBinding.
+  bool GetVertexBinding(u32 header, u32 offset, Binding& binding) const;
+  // Uploads the changed data of a rewritten buffer. `read` has the bytes of the buffer that the
+  // draw reads, none when they are not known.
+  void GetReadVertexBinding(u32 header, u32 offset, std::optional<DataRange> read,
+                            Binding& binding) const;
+  // Without a buffer for a rewritten buffer with changed data, of which the draw uploads its
+  // indices itself. A count of UINT32_MAX gets the buffer in any case.
+  void GetIndexBinding(u32 header, u32 index_count, BufferEncoding& encoding,
+                       Binding& binding) const;
   // Returns at least size bytes, which can end past the size in the header, or an empty span.
   std::span<const std::byte> GetIndexMemory(u32 header, u64 size) const;
   // Uploads a buffer again. Returns true when the renderer created the buffer. The unlock function
@@ -1044,8 +1066,15 @@ struct DrawManager::Impl {
   // draw that writes to a target is not recorded again.
   void CountCoveredSamples(DrawCall::Impl& draw, const DrawCallState& state);
   // Returns false when a vertex buffer view would start before its buffer.
-  bool FillVertexInput(const DrawCall::Impl& draw, const StateManager::Impl& states,
-                       const BufferManager::Impl& buffers);
+  bool FillVertexInput(const DrawCall::Impl& draw, const DrawCallState& state,
+                       const StateManager::Impl& states, const BufferManager::Impl& buffers);
+  // Gets the vertices of one stream.
+  void BindStream(const DrawCall::Impl& draw, const DrawCallState& state,
+                  const StateManager::Impl& states, const BufferManager::Impl& buffers, u32 slot);
+  // Returns the bytes of a stream that the draw reads, none when they are not known.
+  std::optional<DataRange> FindReadVertices(const DrawCall::Impl& draw, const DrawCallState& state,
+                                            const BufferManager::Impl& buffers, u32 slot,
+                                            u32 offset, u32 stride) const;
   // Records the draw with the bound state and the filled vertex input.
   bool RecordVertices(CommandList& list, const DrawCall::Impl& draw, const DrawCallState& state,
                       const RenderTargets& targets, TextureManager::Impl& textures,

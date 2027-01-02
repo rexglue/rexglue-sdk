@@ -72,6 +72,8 @@ class FrameRing : public NonCopyable {
   CommandList* GetOpenList() const { return open_; }
   bool IsOpen() const { return open_ != nullptr; }
   u64 GetListNumber() const { return list_number_; }
+  // Changes in AdvanceFrame, after which the memory of Allocate can have other data.
+  u64 GetFrameNumber() const { return frame_number_; }
   u64 Submit(const nri::FenceSubmitDesc* wait = nullptr,
              const nri::FenceSubmitDesc* signal = nullptr);
   void AdvanceFrame();
@@ -146,6 +148,7 @@ class FrameRing : public NonCopyable {
   u32 frame_index_ = 0;
   CommandList* open_ = nullptr;
   u64 list_number_ = 0;
+  u64 frame_number_ = 0;
   u64 submitted_value_ = 0;
   FrameWork work_;
   std::atomic<bool> stopped_{false};

@@ -44,6 +44,7 @@ struct BufferRange {
   BufferEncoding encoding;
   BufferUse* use = nullptr;
   u64 address = 0;
+  BufferResource* rewritten = nullptr;  // has changed data, and the fields above have no buffer
 };
 
 constexpr size_t kMinRecentRanges = 4096;
@@ -118,7 +119,6 @@ struct BufferManagerData {
   // A hash table with linear probing, at most half full. The size is a power of two.
   std::vector<RecentRange> recent_ranges = std::vector<RecentRange>(kMinRecentRanges);
   size_t recent_range_count = 0;
-  RecentRange missing_range;  // the result of a lookup without a buffer
 };
 static_assert(sizeof(BufferManagerData::RecentRange) == kCacheLineSize);
 
@@ -145,6 +145,8 @@ constexpr u32 kIndexFormatShift = 29;
 // Above this count, idle buffers are destroyed even when their header has not changed.
 constexpr size_t kMaxTitleBuffers = 16384;
 constexpr size_t kMaxSpareSlices = 4;
+// A smaller rewritten buffer is uploaded at the unlock.
+constexpr u32 kMinDrawUploadBuffer = 16 * 1024;
 // The work of one list for the copies to video memory. The last copy can exceed the size.
 constexpr size_t kMaxVideoCopies = 256;
 constexpr u64 kMaxVideoCopySize = u64{8} * 1024 * 1024;
@@ -220,6 +222,7 @@ bool TakeSpareSlice(HostDevice& host, FrameRing& frames, BufferPool& pool, Buffe
   buffer.changed = next.outdated;
   buffer.use.last_use = 0;
   ++buffer.use.version;
+  buffer.rewritten = true;
   return true;
 }
 
@@ -228,6 +231,14 @@ void AddChange(BufferResource& buffer, const DataRange& range) {
   for (BufferResource::SpareSlice& spare : buffer.spares) {
     spare.outdated.Add(range);
   }
+  ++buffer.change_count;
+  buffer.draw_upload_size = 0;
+}
+
+// True when a draw can upload the part that it reads.
+bool UsesDrawUploads(const BufferResource& buffer) {
+  return buffer.rewritten && buffer.slice && !buffer.changed.IsEmpty() &&
+         buffer.size >= kMinDrawUploadBuffer;
 }
 
 // Uploads the changed bytes, or all bytes to a new slice. False when nothing was uploaded.
@@ -261,6 +272,34 @@ bool UploadBuffer(HostDevice& host, FrameRing& frames, BufferManagerData& manage
   AddWaitingUpload(host, frames, manager_data, buffer.wait,
                    buffer.in_block ? buffer.data_address : buffer.title_address, buffer.in_block);
   return true;
+}
+
+// After a change, which a rewritten buffer keeps for the next draw.
+void UpdateBuffer(HostDevice& host, FrameRing& frames, BufferManagerData& manager_data,
+                  const kernel::GuestMemory& memory, BufferResource& buffer) {
+  if (UsesDrawUploads(buffer)) {
+    ++buffer.use.version;
+  } else if (!buffer.slice || !buffer.changed.IsEmpty()) {
+    UploadBuffer(host, frames, manager_data, memory, buffer);
+  }
+}
+
+// Returns the data on the host, or a rewritten buffer with changed data when `draw_uploads` is set.
+BufferRange UseResource(HostDevice& host, FrameRing& frames, BufferManagerData& manager_data,
+                        const kernel::GuestMemory& memory, BufferResource& buffer,
+                        bool draw_uploads) {
+  if (draw_uploads && UsesDrawUploads(buffer)) {
+    return {.size = buffer.size, .encoding = buffer.encoding, .rewritten = &buffer};
+  }
+  if (!buffer.slice || !buffer.changed.IsEmpty()) {
+    UploadBuffer(host, frames, manager_data, memory, buffer);
+  }
+  return {.buffer = buffer.slice.buffer,
+          .offset = buffer.slice.offset,
+          .size = buffer.size,
+          .vertex_buffer_slot = buffer.slice.vertex_buffer_slot,
+          .encoding = buffer.encoding,
+          .use = &buffer.use};
 }
 
 void FreeSlices(const FrameRing& frames, BufferPool& pool, BufferResource& buffer) {
@@ -423,7 +462,9 @@ void UpdateBlock(HostDevice& host, FrameRing& frames, BufferManagerData& manager
       range.wait.Extend();
     }
     if (range.separate != nullptr &&
-        range.separate->use.last_use + kMaxIdleSubmits < frames.GetSubmitValue()) {
+        std::max(range.separate->use.last_use, range.separate->draw_upload_submit) +
+                kMaxIdleSubmits <
+            frames.GetSubmitValue()) {
       DestroySeparateBuffer(frames, manager_data.pool, range);
       ++manager_data.generation;
     }
@@ -439,8 +480,8 @@ void UpdateBlock(HostDevice& host, FrameRing& frames, BufferManagerData& manager
 
 BufferRange UseSeparateBuffer(HostDevice& host, FrameRing& frames, BufferManagerData& manager_data,
                               const kernel::GuestMemory& memory,
-                              BufferManagerData::UploadedRange& range,
-                              const BufferResource& buffer) {
+                              BufferManagerData::UploadedRange& range, const BufferResource& buffer,
+                              bool draw_uploads) {
   if (range.separate != nullptr && (range.separate->size < buffer.size ||
                                     range.separate->is_index_buffer != buffer.is_index_buffer ||
                                     range.separate->encoding != buffer.encoding)) {
@@ -455,22 +496,19 @@ BufferRange UseSeparateBuffer(HostDevice& host, FrameRing& frames, BufferManager
     range.separate->is_index_buffer = buffer.is_index_buffer;
     range.separate->encoding = buffer.encoding;
     range.separate->in_block = true;
+    range.separate->rewritten = true;
     ++range.use.version;
   }
-  if (!range.separate->slice || !range.separate->changed.IsEmpty()) {
-    UploadBuffer(host, frames, manager_data, memory, *range.separate);
-  }
-  return {.buffer = range.separate->slice.buffer,
-          .offset = range.separate->slice.offset,
-          .size = buffer.size,
-          .vertex_buffer_slot = range.separate->slice.vertex_buffer_slot,
-          .encoding = buffer.encoding,
-          .use = &range.separate->use};
+  BufferRange result =
+      UseResource(host, frames, manager_data, memory, *range.separate, draw_uploads);
+  result.size = buffer.size;
+  return result;
 }
 
 BufferRange UseBlock(HostDevice& host, FrameRing& frames, BufferManagerData& manager_data,
                      const kernel::GuestMemory& memory, u32 base,
-                     BufferManagerData::MemoryBlock& block, const BufferResource& buffer) {
+                     BufferManagerData::MemoryBlock& block, const BufferResource& buffer,
+                     bool draw_uploads) {
   const u32 offset = buffer.data_address - base;
   if (buffer.size > block.size - offset) {
     REXGPU_WARN_FIRST(8,
@@ -490,7 +528,7 @@ BufferRange UseBlock(HostDevice& host, FrameRing& frames, BufferManagerData& man
       (range.size < buffer.size || range.encoding != buffer.encoding)) {
     FreeVideoCopy(frames, manager_data.pool, block, range);
     if (IsInUse(frames, block, offset, std::max(range.size, buffer.size))) {
-      return UseSeparateBuffer(host, frames, manager_data, memory, range, buffer);
+      return UseSeparateBuffer(host, frames, manager_data, memory, range, buffer, draw_uploads);
     }
     // A header with another size or encoding can use the range too.
     ++range.use.version;
@@ -501,7 +539,7 @@ BufferRange UseBlock(HostDevice& host, FrameRing& frames, BufferManagerData& man
   if (range.separate != nullptr ||
       (!range.video && !range.changed.IsEmpty() &&
        !WriteBlock(host, frames, manager_data, memory, base, block, offset, range))) {
-    return UseSeparateBuffer(host, frames, manager_data, memory, range, buffer);
+    return UseSeparateBuffer(host, frames, manager_data, memory, range, buffer, draw_uploads);
   }
   const BufferSlice& slice = range.video ? range.video : block.slice;
   return {.buffer = slice.buffer,
@@ -525,17 +563,9 @@ u64 HashBuffer(const kernel::GuestMemory& memory, const BufferResource& buffer) 
 // With `preload`, the title set the address of the data, which it can write until the first draw.
 BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerData& manager_data,
                            const kernel::GuestMemory& memory, BufferResource* registered,
-                           u32 header, bool preload = false) {
+                           u32 header, bool draw_uploads, bool preload = false) {
   if (registered != nullptr) {
-    if (!registered->slice || !registered->changed.IsEmpty()) {
-      UploadBuffer(host, frames, manager_data, memory, *registered);
-    }
-    return {.buffer = registered->slice.buffer,
-            .offset = registered->slice.offset,
-            .size = registered->size,
-            .vertex_buffer_slot = registered->slice.vertex_buffer_slot,
-            .encoding = registered->encoding,
-            .use = &registered->use};
+    return UseResource(host, frames, manager_data, memory, *registered, draw_uploads);
   }
   BufferResource current;
   if (header == 0 || !ReadHeader(memory, header, current)) {
@@ -546,7 +576,8 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
   }
   if (const auto block = FindBlock(manager_data, current.data_address);
       block != manager_data.blocks.end()) {
-    return UseBlock(host, frames, manager_data, memory, block->first, block->second, current);
+    return UseBlock(host, frames, manager_data, memory, block->first, block->second, current,
+                    draw_uploads);
   }
   std::unique_ptr<BufferResource>& entry = manager_data.title_buffers[header];
   if (preload && entry != nullptr) {
@@ -571,16 +602,8 @@ BufferRange GetBufferRange(HostDevice& host, FrameRing& frames, BufferManagerDat
   } else if (!preload && std::exchange(entry->preloaded, false) &&
              (entry->preloaded_hash == 0 || entry->preloaded_hash != HashBuffer(memory, *entry))) {
     AddChange(*entry, {.begin = 0, .end = entry->size});
-    UploadBuffer(host, frames, manager_data, memory, *entry);
-  } else if (!entry->changed.IsEmpty()) {
-    UploadBuffer(host, frames, manager_data, memory, *entry);
   }
-  return {.buffer = entry->slice.buffer,
-          .offset = entry->slice.offset,
-          .size = entry->size,
-          .vertex_buffer_slot = entry->slice.vertex_buffer_slot,
-          .encoding = entry->encoding,
-          .use = &entry->use};
+  return UseResource(host, frames, manager_data, memory, *entry, draw_uploads);
 }
 
 // Returns the index where the search for the entry of a header starts.
@@ -639,67 +662,123 @@ bool HasEqualWords(const kernel::MemoryView& view, const kernel::GuestMemory& me
   return words && is_equal(*words);
 }
 
-const BufferManagerData::RecentRange& GetMissingRange(BufferManagerData& manager_data,
-                                                      const BufferEncoding& encoding) {
-  manager_data.missing_range.endian = static_cast<u8>(encoding.endian);
-  manager_data.missing_range.index_32bit = encoding.index_32bit;
-  return manager_data.missing_range;
+// Returns the data of the last draw with the buffer, null when the data needs another lookup. Valid
+// until the next call of LookUpBuffer.
+template <typename Render>
+const BufferManagerData::RecentRange* FindCurrentRange(Render& render,
+                                                       BufferManagerData& manager_data,
+                                                       u32 header) {
+  const BufferManagerData::RecentRange& recent =
+      FindRecentRange(manager_data.recent_ranges, header);
+  if (header == 0 || recent.header != header || !IsCurrent(manager_data, recent) ||
+      (recent.from_title_header &&
+       !HasEqualWords(*render.title_view, *render.title_memory, recent))) {
+    return nullptr;
+  }
+  recent.use->last_use = render.frames.GetSubmitValue();
+  return &recent;
 }
 
-// The entry is valid until the next call.
+// Without a buffer when the header has no data, and for a rewritten buffer, which only a call with
+// `draw_uploads` returns.
 template <typename Render>
-const BufferManagerData::RecentRange& UseBuffer(Render& render, BufferManagerData& manager_data,
-                                                u32 header) {
+BufferRange LookUpBuffer(Render& render, BufferManagerData& manager_data, u32 header,
+                         bool draw_uploads) {
   if (header == 0) {
-    return GetMissingRange(manager_data, {});
+    return {};
   }
   BufferManagerData::RecentRange* recent = &FindRecentRange(manager_data.recent_ranges, header);
-  bool found = recent->header == header && IsCurrent(manager_data, *recent);
-  if (found && recent->from_title_header) {
-    found = HasEqualWords(*render.title_view, *render.title_memory, *recent);
+  recent->generation = 0;
+  BufferResource* const registered = render.FindBuffer(header);
+  kernel::xd3d::BufferHeader title_header{};
+  if (registered == nullptr) {
+    const auto words = render.title_memory->template Load<kernel::xd3d::BufferHeader>(header);
+    if (!words) {
+      return {};
+    }
+    title_header = *words;
   }
-  if (!found) {
-    recent->generation = 0;
-    BufferResource* const registered = render.FindBuffer(header);
-    kernel::xd3d::BufferHeader title_header{};
-    if (registered == nullptr) {
-      const auto words = render.title_memory->template Load<kernel::xd3d::BufferHeader>(header);
-      if (!words) {
-        return GetMissingRange(manager_data, {});
-      }
-      title_header = *words;
-    }
-    BufferRange range = GetBufferRange(render.host, render.frames, manager_data,
-                                       *render.title_memory, registered, header);
-    if (range.buffer == nullptr) {
-      return GetMissingRange(manager_data, range.encoding);
-    }
-    range.address = GetNRI().GetBufferDeviceAddress(*range.buffer) + range.offset;
-    if (recent->header == 0) {
-      if ((manager_data.recent_range_count + 1) * 2 > manager_data.recent_ranges.size()) {
-        RebuildRecentRanges(manager_data, render.frames.GetSubmitValue());
-        recent = &FindRecentRange(manager_data.recent_ranges, header);
-      }
-      ++manager_data.recent_range_count;
-    }
-    *recent = {.generation = manager_data.generation,
-               .version = range.use->version,
-               .buffer = range.buffer,
-               .use = range.use,
-               .address = range.address,
-               .header = header,
-               .title_common = title_header.resource.common,
-               .title_address = title_header.address,
-               .title_size = title_header.size,
-               .offset = range.offset,
-               .size = range.size,
-               .vertex_buffer_slot = range.vertex_buffer_slot,
-               .endian = static_cast<u8>(range.encoding.endian),
-               .index_32bit = range.encoding.index_32bit,
-               .from_title_header = registered == nullptr};
+  BufferRange range = GetBufferRange(render.host, render.frames, manager_data, *render.title_memory,
+                                     registered, header, draw_uploads);
+  if (range.buffer == nullptr) {
+    return range;
   }
-  recent->use->last_use = render.frames.GetSubmitValue();
-  return *recent;
+  range.address = GetNRI().GetBufferDeviceAddress(*range.buffer) + range.offset;
+  range.use->last_use = render.frames.GetSubmitValue();
+  if (recent->header == 0) {
+    if ((manager_data.recent_range_count + 1) * 2 > manager_data.recent_ranges.size()) {
+      RebuildRecentRanges(manager_data, render.frames.GetSubmitValue());
+      recent = &FindRecentRange(manager_data.recent_ranges, header);
+    }
+    ++manager_data.recent_range_count;
+  }
+  *recent = {.generation = manager_data.generation,
+             .version = range.use->version,
+             .buffer = range.buffer,
+             .use = range.use,
+             .address = range.address,
+             .header = header,
+             .title_common = title_header.resource.common,
+             .title_address = title_header.address,
+             .title_size = title_header.size,
+             .offset = range.offset,
+             .size = range.size,
+             .vertex_buffer_slot = range.vertex_buffer_slot,
+             .endian = static_cast<u8>(range.encoding.endian),
+             .index_32bit = range.encoding.index_32bit,
+             .from_title_header = registered == nullptr};
+  return range;
+}
+
+// The range is a RecentRange or a BufferRange.
+template <typename Range, typename Binding>
+void SetVertexBinding(const Range& range, u32 offset, Binding& binding) {
+  if (range.buffer == nullptr || offset >= range.size) {
+    binding = {};
+    return;
+  }
+  binding = {.buffer = {range.buffer, u64{range.offset} + offset},
+             .size = range.size - offset,
+             .vertex_buffer_slot = range.vertex_buffer_slot,
+             .address = range.address + offset};
+}
+
+// False when the draws since the last change read more than the whole buffer.
+bool CountDrawUpload(const FrameRing& frames, BufferResource& buffer, u64 size) {
+  if (buffer.draw_upload_size + size > buffer.size) {
+    return false;
+  }
+  buffer.draw_upload_size += size;
+  buffer.draw_upload_submit = frames.GetSubmitValue();
+  return true;
+}
+
+// Uploads a part of a buffer to memory of this frame, or returns the last upload that has it. Null
+// when an upload of the whole buffer is better.
+const BufferResource::DrawUpload* UploadForDraw(FrameRing& frames,
+                                                const kernel::GuestMemory& memory,
+                                                BufferResource& buffer, const DataRange& range) {
+  BufferResource::DrawUpload& last = buffer.draw_upload;
+  if (last.frame == frames.GetFrameNumber() && last.change_count == buffer.change_count &&
+      last.memory.memory != nullptr && last.range.begin <= range.begin &&
+      last.range.end >= range.end) {
+    return &last;
+  }
+  const u32 size = range.end - range.begin;
+  const auto data = memory.GetReadOnlySpan(buffer.data_address + range.begin, size);
+  if (!data || !CountDrawUpload(frames, buffer, size)) {
+    return nullptr;
+  }
+  const UploadAllocation upload = frames.Allocate(size, kDataAlignment);
+  if (upload.memory == nullptr) {
+    return nullptr;
+  }
+  CopyBufferData(buffer.encoding, upload.memory, *data);
+  last = {.range = range,
+          .memory = upload,
+          .frame = frames.GetFrameNumber(),
+          .change_count = buffer.change_count};
+  return &last;
 }
 
 void BeginLock(BufferManagerData& manager_data, u32 header, u32 offset, u32 size, u32 flags) {
@@ -766,32 +845,75 @@ void CopyBufferData(const BufferEncoding& encoding, void* output, std::span<cons
 BufferManager::Impl::Impl(BufferManager& owner)
     : owner(owner), buffers(CreateBufferManagerData()) {}
 
-void BufferManager::Impl::GetVertexBinding(u32 header, u32 offset, Binding& binding) const {
+bool BufferManager::Impl::GetVertexBinding(u32 header, u32 offset, Binding& binding) const {
   auto& render = owner.GetRenderDevice().GetImpl();
-  const BufferManagerData::RecentRange& range = UseBuffer(render, *buffers, header);
-  if (range.buffer == nullptr || offset >= range.size) {
-    binding = {};
-    return;
+  if (const auto* const recent = FindCurrentRange(render, *buffers, header)) {
+    SetVertexBinding(*recent, offset, binding);
+    return true;
   }
-  binding = {.buffer = {range.buffer, u64{range.offset} + offset},
-             .size = range.size - offset,
-             .vertex_buffer_slot = range.vertex_buffer_slot,
-             .address = range.address + offset};
+  const BufferRange range = LookUpBuffer(render, *buffers, header, true);
+  SetVertexBinding(range, offset, binding);
+  return range.rewritten == nullptr;
 }
 
-void BufferManager::Impl::GetIndexBinding(u32 header, BufferEncoding& encoding,
-                                          Binding& binding) const {
+void BufferManager::Impl::GetReadVertexBinding(u32 header, u32 offset,
+                                               std::optional<DataRange> read,
+                                               Binding& binding) const {
   auto& render = owner.GetRenderDevice().GetImpl();
-  const BufferManagerData::RecentRange& range = UseBuffer(render, *buffers, header);
-  encoding = {.endian = static_cast<xenos::Endian>(range.endian), .index_32bit = range.index_32bit};
-  if (range.buffer == nullptr) {
-    binding = {};
+  const BufferRange range = LookUpBuffer(render, *buffers, header, read.has_value());
+  BufferResource* const buffer = range.rewritten;
+  if (buffer == nullptr || offset >= range.size) {
+    SetVertexBinding(range, offset, binding);
     return;
   }
-  binding = {.buffer = {range.buffer, range.offset},
-             .size = range.size,
-             .vertex_buffer_slot = range.vertex_buffer_slot,
-             .address = range.address};
+  const DataRange words = GetWords(read->begin, read->end, buffer->size);
+  if (words.end <= buffer->changed.begin || words.begin >= buffer->changed.end) {
+    // The title did not change what the draw reads.
+    buffer->use.last_use = render.frames.GetSubmitValue();
+    binding = {.buffer = {buffer->slice.buffer, u64{buffer->slice.offset} + offset},
+               .size = range.size - offset,
+               .vertex_buffer_slot = buffer->slice.vertex_buffer_slot,
+               .address = buffer->slice.address + offset};
+    return;
+  }
+  const BufferResource::DrawUpload* const upload =
+      UploadForDraw(render.frames, *render.title_memory, *buffer, words);
+  if (upload == nullptr) {
+    SetVertexBinding(LookUpBuffer(render, *buffers, header, false), offset, binding);
+    return;
+  }
+  // The offset can be below 0, before it is added to the one of the first vertex.
+  const u64 start = u64{offset} - upload->range.begin;
+  binding = {.buffer = {upload->memory.buffer.buffer, upload->memory.buffer.offset + start},
+             .size = range.size - offset,
+             .vertex_buffer_slot = 0,
+             .address = upload->memory.address + start};
+}
+
+void BufferManager::Impl::GetIndexBinding(u32 header, u32 index_count, BufferEncoding& encoding,
+                                          Binding& binding) const {
+  auto& render = owner.GetRenderDevice().GetImpl();
+  const auto bind = [&encoding, &binding](const auto& range, const BufferEncoding& range_encoding) {
+    encoding = range_encoding;
+    binding = {.buffer = {range.buffer, range.offset},
+               .size = range.buffer != nullptr ? range.size : 0,
+               .vertex_buffer_slot = range.vertex_buffer_slot,
+               .address = range.address};
+  };
+  if (const auto* const recent = FindCurrentRange(render, *buffers, header)) {
+    bind(*recent, {.endian = static_cast<xenos::Endian>(recent->endian),
+                   .index_32bit = recent->index_32bit});
+    return;
+  }
+  const BufferRange range = LookUpBuffer(render, *buffers, header, true);
+  if (range.rewritten != nullptr &&
+      !CountDrawUpload(
+          render.frames, *range.rewritten,
+          u64{index_count} * (range.encoding.index_32bit ? sizeof(u32) : sizeof(u16)))) {
+    bind(LookUpBuffer(render, *buffers, header, false), range.encoding);
+    return;
+  }
+  bind(range, range.encoding);
 }
 
 std::span<const std::byte> BufferManager::Impl::GetIndexMemory(u32 header, u64 size) const {
@@ -865,13 +987,14 @@ void BufferManager::Impl::CopyStaticData(CommandList& list) const {
   const auto copy_buffer = [&](BufferResource* buffer,
                                const BufferManagerData::WaitingUpload& upload) {
     if (buffer == nullptr || buffer->wait.upload_serial != upload.serial ||
-        !is_ready(buffer->wait, upload)) {
+        !buffer->changed.IsEmpty() || !is_ready(buffer->wait, upload)) {
       return;
     }
     if (const BufferSlice video =
             CopyToVideoMemory(render.host, manager_data, buffer->slice, copies)) {
       FreeSlices(render.frames, manager_data.pool, *buffer);
       buffer->slice = video;
+      buffer->rewritten = false;
       ++buffer->use.version;
       copied_size += video.size;
     }
@@ -976,9 +1099,7 @@ bool BufferManager::Impl::UploadRendererBuffer(u32 buffer) const {
   }
   if (resource != nullptr) {
     AddChange(*resource, GetWords(written.begin, written.end, resource->size));
-    if (!resource->slice || !resource->changed.IsEmpty()) {
-      UploadBuffer(render.host, render.frames, *buffers, memory, *resource);
-    }
+    UpdateBuffer(render.host, render.frames, *buffers, memory, *resource);
   }
   return own;
 }
@@ -1044,7 +1165,7 @@ void BufferManager::SyncPhysicalMemory(u32 address, u32 size) {
     if (start < end && start + buffer->size > address) {
       AddChange(*buffer,
                 GetWords(std::max(u64{address}, start) - start, end - start, buffer->size));
-      UploadBuffer(render.host, render.frames, manager_data, memory, *buffer);
+      UpdateBuffer(render.host, render.frames, manager_data, memory, *buffer);
     }
   }
 }
@@ -1164,7 +1285,7 @@ void BufferManager::OffsetResourceAddress(u32 resource, u32 base_address) {
     return;
   }
   GetBufferRange(render.host, render.frames, *GetImpl().buffers, GetDevice().GetMemory(), nullptr,
-                 resource, true);
+                 resource, false, true);
   GetImpl().ResetRecentRanges();
 }
 

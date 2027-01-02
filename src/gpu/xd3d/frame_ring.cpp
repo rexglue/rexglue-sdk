@@ -251,6 +251,7 @@ void FrameRing::AdvanceFrame() {
   } else {
     Leak(deferred);
   }
+  ++frame_number_;
   frame.used = 0;
   frame.chunk = 0;
   frame.offset = 0;
