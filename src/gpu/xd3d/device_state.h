@@ -571,6 +571,11 @@ struct RenderDevice::Impl {
   std::vector<OpenEvent> open_events;
   u64 open_list_number = 0;
   GPUFrameTimer frame_timer;
+  std::chrono::nanoseconds pipeline_wait{};  // since the last swap
+  u32 pipeline_waits = 0;
+  u64 frame_count = 0;
+  mutable std::mutex statistics_mutex;  // a leaf lock
+  std::optional<FrameStatistics> statistics;
 #ifdef REXGLUE_ENABLE_PROFILING
   GPUProfileZones<ProfileTimestamps> profile_zones;
   // The last list of each frame slot.
@@ -629,6 +634,8 @@ struct RenderDevice::Impl {
   CommandList* BeginCommandList();
   u64 SubmitList();
   void AdvanceFrame();
+  void UpdateStatistics();
+  void ResetStatistics();
 };
 
 // A texture that GetHostTexture returns again for the same header while both serials are equal.

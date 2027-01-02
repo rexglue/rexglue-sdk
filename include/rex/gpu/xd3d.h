@@ -998,6 +998,22 @@ class REX_EXPORT_TYPE_INFO PresentManager : public kernel::xd3d::PresentManagerB
   std::unique_ptr<Impl> impl_;
 };
 
+/** The work of one title frame, from one swap to the next. */
+struct FrameStatistics {
+  u64 frame = 0; /**< The number of the frame since the title was loaded, from 1. */
+  /**
+   * The milliseconds the command thread worked on the commands, 0 while the thread that draws calls
+   * the graphics API itself.
+   */
+  f64 command_thread_ms = 0.0;
+  f64 gpu_wait_ms = 0.0;      /**< The milliseconds the swap waited for the GPU. */
+  f64 pipeline_wait_ms = 0.0; /**< The milliseconds draws waited for a pipeline. */
+  u32 pipeline_waits = 0;     /**< The draws that waited for a pipeline. */
+  u32 draws = 0;              /**< The draws on the host, with those of full screen passes. */
+  u32 copies = 0;             /**< The copies of textures and buffers on the host. */
+  u64 uploaded_bytes = 0;     /**< The bytes of textures, buffers and constants for the GPU. */
+};
+
 namespace detail {
 
 /**
@@ -1018,7 +1034,7 @@ REX_GPU_XD3D_API void DestroyRenderDevice(std::unique_ptr<RenderDevice> device);
  */
 class REX_EXPORT_TYPE_INFO RenderDevice : public kernel::xd3d::DeviceBase {
  public:
-  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<RenderDevice>, 3};
+  static constexpr InterfaceType kInterface{::rex::detail::kTypeName<RenderDevice>, 4};
 
   REX_GPU_XD3D_API RenderDevice();
   REX_GPU_XD3D_API ~RenderDevice() override;
@@ -1045,6 +1061,8 @@ class REX_EXPORT_TYPE_INFO RenderDevice : public kernel::xd3d::DeviceBase {
    * @return The time, empty until a frame was measured or when the device has no timestamps.
    */
   REX_GPU_XD3D_API std::optional<f64> GetGPUFrameTime() const;
+  /** Returns the work of the last swapped frame, empty before the first swap. Any thread. */
+  REX_GPU_XD3D_API std::optional<FrameStatistics> GetFrameStatistics() const;
 
   /** True when the host API is Vulkan. Valid after the driver started. */
   REX_GPU_XD3D_API bool IsVulkan() const;

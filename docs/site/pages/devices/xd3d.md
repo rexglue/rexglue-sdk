@@ -142,6 +142,7 @@ An override can call the function of its base class to keep the original behavio
 | Change how long the game waits after a frame | `PresentManager::WaitAfterSwap`. The function of the base class waits for the vertical blank or the window, as the interval of the game requires, and for `gpu.frame_limit`. To wait until a time of your own, call `rex::platform::SleepUntil` from `rex/platform/thread.h`. |
 | Show a frame of your own between two frames of the game | `PresentManager::WaitAfterSwap`. Return without a call to the function of the base class while you swap this frame. In a game with asynchronous swaps, for which `PresentManager::HasAsynchronousSwaps` returns true, your frame takes as long as a frame of the game. |
 | Show the time that the GPU needs for a frame | `RenderDevice::GetGPUFrameTime` |
+| Show the waits, draws, copies and uploaded bytes of a frame | `RenderDevice::GetFrameStatistics` |
 | Name a group of commands in a GPU capture and in [Tracy](../contributing/profiling-with-tracy.md#gpu-zones) | `RenderDevice::BeginGPUEvent` |
 
 In a function that your own code calls, get the running device with `REX_XD3D_RENDER_DEVICE()` from `rex/gpu/xd3d.h`. The macro returns null when no game is loaded or another graphics module runs.

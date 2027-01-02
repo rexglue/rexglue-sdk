@@ -13,9 +13,11 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <rex/result.h>
@@ -37,6 +39,15 @@ struct UploadAllocation {
   nri::Descriptor* view = nullptr;
   u64 address = 0;
   u32 size = 0;
+};
+
+// The work between two calls of FrameRing::AdvanceFrame.
+struct FrameWork {
+  std::chrono::nanoseconds command_thread{};
+  std::chrono::nanoseconds gpu_wait{};
+  u64 uploaded_bytes = 0;
+  u32 draws = 0;
+  u32 copies = 0;
 };
 
 class FrameRing : public NonCopyable {
@@ -72,6 +83,10 @@ class FrameRing : public NonCopyable {
   nri::Buffer& GetZeroBuffer() const { return *zero_buffer_; }
 
   UploadAllocation Allocate(u32 size, u32 alignment);
+  // Counts an upload to other memory than that of Allocate.
+  void CountUpload(u64 size) { work_.uploaded_bytes += size; }
+  // After AdvanceFrame. Returns the work since the last call.
+  FrameWork TakeWork() { return std::exchange(work_, {}); }
 
   // Any thread.
   void DestroyDeferred(NRIPtr<nri::Texture> texture);
@@ -132,6 +147,7 @@ class FrameRing : public NonCopyable {
   CommandList* open_ = nullptr;
   u64 list_number_ = 0;
   u64 submitted_value_ = 0;
+  FrameWork work_;
   std::atomic<bool> stopped_{false};
   std::mutex deferred_mutex_;
 };

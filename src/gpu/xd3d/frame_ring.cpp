@@ -52,6 +52,7 @@ Result<void> FrameRing::Create(HostDevice& device, std::string_view command_thre
   may_use_direct_calls_ = command_thread == "auto";
   direct_ = false;
   waiting_frames_ = 0;
+  work_ = {};
   const NRIFunctions& nri = GetNRI();
 
   zero_buffer_ = device.CreateBuffer({.size = kZeroBufferSize,
@@ -173,6 +174,8 @@ u64 FrameRing::Submit(const nri::FenceSubmitDesc* wait, const nri::FenceSubmitDe
   }
   REX_PROFILE_SCOPE("FrameRing::Submit");
   CommandList* list = std::exchange(open_, nullptr);
+  work_.draws += list->GetDrawCount();
+  work_.copies += list->GetCopyCount();
   const bool lost = device_->IsLost();
   if (UsesStream()) {
     REX_ASSERT(wait == nullptr && signal == nullptr);
@@ -231,7 +234,12 @@ void FrameRing::AdvanceFrame() {
   Submit();
   const u32 next = (frame_index_ + 1) % kFrameCount;
   Frame& frame = frames_[next];
+  const auto start = std::chrono::steady_clock::now();
   const bool idle = WaitForValue(frame.value);
+  work_.gpu_wait += std::chrono::steady_clock::now() - start;
+  if (stream_ != nullptr) {
+    work_.command_thread += stream_->GetRing().TakeBusyTime();
+  }
   DeferredResources deferred;
   {
     std::lock_guard lock(deferred_mutex_);
@@ -387,6 +395,7 @@ UploadAllocation FrameRing::Allocate(u32 size, u32 alignment) {
   if (device_ == nullptr || device_->IsLost() || size == 0) {
     return {};
   }
+  CountUpload(size);
   if (size > kUploadChunkSize) {
     UploadChunk chunk;
     if (!CreateChunk(chunk, size)) {

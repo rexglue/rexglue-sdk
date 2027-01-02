@@ -186,8 +186,8 @@ void DestroyBufferDeferred(FrameRing& frames, NRIPtr<nri::Buffer>& buffer,
   frames.DestroyDeferred(std::move(buffer));
 }
 
-void WriteBuffer(nri::Buffer& buffer, u64 offset, std::span<const std::byte> data,
-                 const BufferEncoding& encoding) {
+void WriteBuffer(FrameRing& frames, nri::Buffer& buffer, u64 offset,
+                 std::span<const std::byte> data, const BufferEncoding& encoding) {
   if (data.empty()) {
     return;
   }
@@ -198,6 +198,7 @@ void WriteBuffer(nri::Buffer& buffer, u64 offset, std::span<const std::byte> dat
   }
   CopyBufferData(encoding, mapped, data);
   GetNRI().UnmapBuffer(buffer);
+  frames.CountUpload(data.size());
 }
 
 nri::BufferUsageBits UsageOf(bool index) {
@@ -253,7 +254,7 @@ bool UploadBuffer(HostDevice& host, FrameRing& frames, const kernel::GuestMemory
   if (buffer.buffer == nullptr) {
     return false;
   }
-  WriteBuffer(*buffer.buffer, 0, *data, buffer.encoding);
+  WriteBuffer(frames, *buffer.buffer, 0, *data, buffer.encoding);
   return true;
 }
 
@@ -360,9 +361,9 @@ bool IsInUse(const FrameRing& frames, BufferManagerData::MemoryBlock& block, u32
 }
 
 // Returns true when it replaced the data of a range that has another encoding.
-bool WriteBlock(BufferManagerData::MemoryBlock& block, u32 offset, std::span<const std::byte> data,
-                BufferManagerData::UploadedRange& range) {
-  WriteBuffer(*block.buffer, offset, data, range.encoding);
+bool WriteBlock(FrameRing& frames, BufferManagerData::MemoryBlock& block, u32 offset,
+                std::span<const std::byte> data, BufferManagerData::UploadedRange& range) {
+  WriteBuffer(frames, *block.buffer, offset, data, range.encoding);
   range.changed = false;
   bool replaced = false;
   VisitOverlaps(block, offset, range.size, [&](BufferManagerData::UploadedRange& other) {
@@ -403,7 +404,7 @@ bool UpdateBlock(FrameRing& frames, const kernel::GuestMemory& memory, u32 base,
       continue;
     }
     const auto data = memory.GetReadOnlySpan(base + offset, range.size);
-    outdated |= !data || WriteBlock(block, offset, *data, range);
+    outdated |= !data || WriteBlock(frames, block, offset, *data, range);
   }
   return outdated;
 }
@@ -470,7 +471,7 @@ BufferRange UseBlock(HostDevice& host, FrameRing& frames, BufferManagerData& man
     range.size = buffer.size;
     range.encoding = buffer.encoding;
     if (const auto data = memory.GetReadOnlySpan(buffer.data_address, buffer.size)) {
-      outdated |= WriteBlock(block, offset, *data, range);
+      outdated |= WriteBlock(frames, block, offset, *data, range);
     }
     if (outdated) {
       ++manager_data.generation;

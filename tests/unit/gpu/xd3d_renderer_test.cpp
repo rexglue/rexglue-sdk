@@ -3212,6 +3212,51 @@ REX_TEST_CASE("the XD3D renderer measures the GPU time of its frames", "[gpu]") 
   CHECK(device.GetGPUFrameTime().value_or(0.0) > 0.0);
 }
 
+REX_TEST_CASE("the XD3D renderer counts the work of its frames", "[gpu]") {
+  xd3d::RenderDevice device;
+  XD3DRendererFixture renderer(device);
+  const DrawTitleImage library;
+  renderer.RequireAttach(library);
+  CHECK_FALSE(device.GetFrameStatistics().has_value());
+  PrepareDraws(device);
+  const auto draw_frame = [&device](int draws) {
+    for (int i = 0; i < draws; ++i) {
+      CHECK(DrawPositions(device, rex::xenos::PrimitiveType::kTriangleStrip, kTargetStrip));
+    }
+    Swap(device);
+    const std::optional<xd3d::FrameStatistics> statistics = device.GetFrameStatistics();
+    REQUIRE(statistics);
+    return *statistics;
+  };
+
+  const xd3d::FrameStatistics first = draw_frame(1);
+  CHECK(first.frame == 1);
+  CHECK(first.pipeline_waits == 1);
+  CHECK(first.pipeline_wait_ms > 0.0);
+  const xd3d::FrameStatistics empty = draw_frame(0);
+  CHECK(empty.frame == 2);
+  CHECK(empty.draws == 0);
+  CHECK(empty.copies == 0);
+  CHECK(empty.uploaded_bytes == 0);
+  CHECK(empty.pipeline_waits == 0);
+  const xd3d::FrameStatistics full = draw_frame(3);
+  CHECK(full.draws == 3);
+  CHECK(full.copies == 0);
+  CHECK(full.uploaded_bytes >= 3 * sizeof(kTargetStrip));
+
+  constexpr std::array<rex::u8, 4> kTexel{};
+  const TitleTexture texture = CreateTitleTexture(device, AllocateTitleTexels(device, 0));
+  WriteTexels(device, texture, kTexel);
+  const xd3d::FrameStatistics upload = draw_frame(0);
+  CHECK(upload.copies >= 1);
+  CHECK(upload.uploaded_bytes >= kTargetPixels * sizeof(kTexel));
+  rex::f64 command_thread_ms = 0.0;
+  for (int i = 0; i < 4; ++i) {
+    command_thread_ms += draw_frame(1).command_thread_ms;
+  }
+  CHECK(command_thread_ms > 0.0);
+}
+
 REX_TEST_CASE("each XD3D swap waits for its own vertical blank", "[gpu]") {
   xd3d::RenderDevice device;
   XD3DRendererFixture renderer(device);
