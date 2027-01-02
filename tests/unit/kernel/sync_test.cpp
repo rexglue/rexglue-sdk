@@ -242,6 +242,13 @@ REX_TEST_CASE("timers: create set wait cancel", "[kernel][timers]") {
       CHECK(cancel() == 1);
       CHECK(poll() == 0);
       CHECK(cancel() == (type == 0 ? 1 : 0));
+      for (const rex::i64 due : {0, 1}) {
+        for (const u32 period_ms : {0u, 60000u}) {
+          CHECK(set(due, period_ms) == 0);
+          CHECK(cancel() == 1);
+          CHECK(poll() == 0);
+        }
+      }
       if (type == 0) {
         CHECK(set(-10000, 1000) == 0);
         CHECK(c.Kernel("NtWaitForSingleObjectEx", {timer, 1, 0, c.AllocQuad(-50000000)}) == 0);
@@ -316,6 +323,9 @@ REX_TEST_CASE("timers: completion routine runs as an APC on the setting thread",
     CHECK(c.Kernel("NtWaitForSingleObjectEx", {c.Load32(event_ptr), 1, 1, c.AllocQuad(-5000000)}) ==
           rex::kernel::X_STATUS_USER_APC);
     CHECK(g_routine_calls == 1);
+    CHECK(c.Kernel("NtSetTimerEx", {handle, c.AllocQuad(0), routine, 1, 0, 0, 0, 0}) == 0);
+    CHECK(c.Kernel("KeDelayExecutionThread", {1, 1, Poll(c)}) == rex::kernel::X_STATUS_USER_APC);
+    CHECK(g_routine_calls == 2);
     c.Kernel("NtClose", {handle});
     c.Kernel("NtClose", {c.Load32(event_ptr)});
   });
@@ -661,12 +671,13 @@ REX_TEST_CASE("interrupts: KeQueryInterruptTime grows in 100 ns units", "[kernel
   });
 }
 
-REX_TEST_CASE("timers: a Ke timer with an absolute due time of 0 expires at once",
+REX_TEST_CASE("timers: a Ke timer with an absolute due time of 0 expires inside the call",
               "[kernel][timers]") {
   KernelFixture fixture;
   fixture.RunOnGuestThread([](Caller& c) {
     const u32 timer = KeTimer(c, 0);
     CHECK(c.Kernel("KeSetTimer", {timer, 0, 0}) == 0);
+    CHECK(c.Kernel("KeCancelTimer", {timer}) == 0);
     CHECK(WaitTimer(c, timer, -10000000) == 0);
   });
 }

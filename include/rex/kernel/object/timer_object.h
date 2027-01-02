@@ -78,7 +78,8 @@ struct TimerObject {
                                  u32 dpc);
 
   /**
-   * Arms a timer. A completion routine runs as an APC on the calling thread.
+   * Arms a timer. A completion routine runs as an APC on the calling thread. A timer with a due
+   * time in the past expires before the call returns.
    *
    * @param due_time A negative relative time in 100 nanosecond ticks, or an absolute file time.
    * @param period_ms The repeat period in milliseconds, 0 for a single shot.

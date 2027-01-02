@@ -9,7 +9,6 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
-#include <algorithm>
 #include <functional>
 #include <mutex>
 #include <utility>
@@ -40,10 +39,16 @@ void Disarm(TimerObject& timer) {
 bool QueueExpiry(TimerObject& timer, TitleRuntime& runtime, i64 due_time, u32 scaled_period,
                  std::function<void(void*)> callback) {
   using QueueClock = rex::platform::TimerQueueWaitItem::clock;
-  const rex::HundredNanoseconds wait = std::max(
-      rex::HundredNanoseconds::zero(),
+  rex::HundredNanoseconds wait =
       due_time < 0 ? rex::HundredNanoseconds(-due_time)
-                   : rex::GuestSystemClock::FromFileTime(due_time) - rex::GuestSystemClock::now());
+                   : rex::GuestSystemClock::FromFileTime(due_time) - rex::GuestSystemClock::now();
+  if (wait <= rex::HundredNanoseconds::zero()) {
+    callback(nullptr);
+    if (!scaled_period) {
+      return true;
+    }
+    wait = std::chrono::milliseconds(scaled_period);
+  }
   const auto due = QueueClock::now() + std::chrono::duration_cast<QueueClock::duration>(wait);
   timer.expiry = scaled_period
                      ? rex::platform::QueueTimerRepeating(std::move(callback), nullptr, due,
@@ -123,17 +128,22 @@ X_STATUS TimerObject::Set(TitleRuntime& runtime, i64 due_time, u32 period_ms, u3
       REXSYS_WARN("timer completion routine {:08X} dropped, the dispatcher is stopped", routine);
       return;
     }
-    dispatcher.Post(
-        [runtime, thread_id, routine, routine_arg, time_low, time_high, cancel_count, cancels] {
-          const ThreadPin thread = runtime->GetThreadRegistry().Find(thread_id);
-          const std::lock_guard queue_lock(cancel_count->mutex);
-          if (!thread || cancel_count->count != cancels) {
-            return;
-          }
-          REXSYS_DEBUG("Timer enqueuing APC to {:08X}({:08X}, {:08X}, {:08X})", routine,
-                       routine_arg, time_low, time_high);
-          thread->EnqueueAPC(routine, routine_arg, time_low, time_high, cancel_count);
-        });
+    auto queue_apc = [runtime, thread_id, routine, routine_arg, time_low, time_high, cancel_count,
+                      cancels] {
+      const ThreadPin thread = runtime->GetThreadRegistry().Find(thread_id);
+      const std::lock_guard queue_lock(cancel_count->mutex);
+      if (!thread || cancel_count->count != cancels) {
+        return;
+      }
+      REXSYS_DEBUG("Timer enqueuing APC to {:08X}({:08X}, {:08X}, {:08X})", routine, routine_arg,
+                   time_low, time_high);
+      thread->EnqueueAPC(routine, routine_arg, time_low, time_high, cancel_count);
+    };
+    if (KernelThread::IsCallingThread()) {
+      queue_apc();
+    } else {
+      dispatcher.Post(std::move(queue_apc));
+    }
   };
   if (routine) {
     routine_runtime_ = &runtime;
