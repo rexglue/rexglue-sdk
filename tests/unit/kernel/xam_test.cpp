@@ -566,6 +566,28 @@ REX_TEST_CASE("XAM: a profile read refuses more than 16 XUIDs and reports the ne
   });
 }
 
+REX_TEST_CASE("XAM: a profile call for an absent user fails with an extended error",
+              "[kernel][xam]") {
+  KernelFixture fixture;
+  fixture.RunOnGuestThread([](Caller& c) {
+    auto* const thread = rex::kernel::KernelThread::GetCallingThread();
+    const u32 setting_ids = c.Alloc(4);
+    c.Store32(setting_ids, kKnownSetting);
+    const u32 buffer = c.Alloc(0x400);
+    const u32 size_ptr = c.Alloc(4);
+    c.Store32(size_ptr, 0x400);
+    CHECK(c.XAM("XamUserReadProfileSettings", {0, 1, 0, 0, 1, setting_ids, size_ptr, buffer, 0}) ==
+          rex::kernel::X_ERROR_FUNCTION_FAILED);
+    CHECK(thread->GetLastError() == static_cast<u32>(rex::kernel::X_E_NO_SUCH_USER));
+
+    const u32 entry = c.Alloc(kEntrySize);
+    c.Store32(entry + 16, kKnownSetting);
+    CHECK(c.XAM("XamUserWriteProfileSettings", {0, 1, 1, entry, 0}) ==
+          rex::kernel::X_ERROR_FUNCTION_FAILED);
+    CHECK(thread->GetLastError() == static_cast<u32>(rex::kernel::X_E_NOTFOUND));
+  });
+}
+
 REX_TEST_CASE("XAM: an achievement enumerator starts at its offset", "[kernel][xam]") {
   KernelFixture fixture;
   for (u32 id = 1; id <= 3; ++id) {
