@@ -739,7 +739,10 @@ void TextureManager::CopyTexture(HostTexture& destination, HostTexture& source) 
     source.scale_x = static_cast<f32>(source.info.width);
     source.scale_y = static_cast<f32>(source.info.height);
   }
+  // The caller can read the source again, as an override of CopyResolve does.
+  const bool gives_image = std::exchange(source.gives_image, false);
   impl.CopyPixels(copy, {.swap_red_blue = swap_red_blue});
+  source.gives_image = gives_image;
   destination.scale_x = destination_scale.x;
   destination.scale_y = destination_scale.y;
   source.scale_x = source_scale.x;
