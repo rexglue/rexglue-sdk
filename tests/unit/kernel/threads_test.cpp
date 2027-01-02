@@ -687,7 +687,16 @@ REX_TEST_CASE("threads: an APC taken before a wait leaves the next alertable wai
     take_without_waiting();
     c.Kernel("KeLeaveCriticalRegion", {});
 
+    rex::kernel::KernelThread::GetCallingThread()->EnqueueAPC(routine, 0, 0, 0);
+    CHECK(c.Kernel("KeDelayExecutionThread", {0, 1, due}) == 0);
+    CHECK(c.Kernel("NtWaitForSingleObjectEx", {idle, 0, 1, due}) == rex::kernel::X_STATUS_TIMEOUT);
+    CHECK(c.Kernel("NtWaitForMultipleObjectsEx", {2, events, 0, 0, 1, due}) ==
+          rex::kernel::X_STATUS_TIMEOUT);
+    CHECK(c.Kernel("NtSignalAndWaitForSingleObjectEx", {other, idle, 0, 1, due}) ==
+          rex::kernel::X_STATUS_TIMEOUT);
     CHECK(g_apc_calls == 6);
+    CHECK(c.Kernel("KeDelayExecutionThread", {1, 1, due}) == rex::kernel::X_STATUS_USER_APC);
+    CHECK(g_apc_calls == 7);
     c.Kernel("NtClose", {idle});
     c.Kernel("NtClose", {other});
   });

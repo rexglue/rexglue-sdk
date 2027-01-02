@@ -96,6 +96,7 @@ class IObjectWaiter {
    * Waits on the object a guest handle names, succeeding at once for a type without a wait handle.
    *
    * @param handle The handle, pseudo handles are translated.
+   * @param processor_mode 0 for kernel mode, where no user APC ends the wait, and 1 for user mode.
    * @param alertable Nonzero when a user APC ends the wait.
    * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
    * @return X_STATUS_SUCCESS, X_STATUS_USER_APC, X_STATUS_TIMEOUT, X_STATUS_ABANDONED_WAIT_0, or
@@ -110,6 +111,7 @@ class IObjectWaiter {
    *
    * @param handles The handles, pseudo handles are translated.
    * @param wait_type 0 to wait for any object, 1 to wait for all of them.
+   * @param processor_mode 0 for kernel mode, where no user APC ends the wait, and 1 for user mode.
    * @param alertable Nonzero when a user APC ends the wait.
    * @param opt_timeout The timeout in 100 nanosecond ticks, null to wait forever.
    * @return The status of the wait, or X_STATUS_INVALID_PARAMETER when a handle names no object.

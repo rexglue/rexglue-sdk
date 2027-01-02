@@ -363,7 +363,7 @@ u32 KeQueryPerformanceFrequency_entry() {
 u32 KeDelayExecutionThread_entry(u32 processor_mode, u32 alertable, MappedU64 interval_ptr) {
   KernelThread* thread = KernelThread::GetCallingThread();
 
-  if (alertable && thread->HasPendingAPCs()) {
+  if (processor_mode && alertable && thread->HasPendingAPCs()) {
     thread->DeliverAPCs();
     return X_STATUS_USER_APC;
   }
