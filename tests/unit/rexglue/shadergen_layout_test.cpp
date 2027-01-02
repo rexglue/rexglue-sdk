@@ -1191,12 +1191,20 @@ REX_TEST_CASE("The tables that are empty by default appear as examples that pars
     turned_on += std::regex_match(line, match, example) ? match[1].str() : line;
     turned_on += '\n';
   }
+  // The value texture example reads rows that the reference table does not hold.
+  auto without_rows = rexglue::cli::ParseShaderBindingLayout(turned_on);
+  REQUIRE_FALSE(without_rows);
+  CHECK(Mentions(without_rows.error().message, "[[value_texture]] needs the shared constant"));
+  turned_on +=
+      "[[shared_constant]]\nname = \"g_TextureValues\"\ntype = \"float4\"\noffset = 1168\n"
+      "count = 12\n";
   auto layout = rexglue::cli::ParseShaderBindingLayout(turned_on);
   REQUIRE(layout);
   CHECK(layout->compare_fetch.size() == 1);
   CHECK(layout->literal_rules.size() == 2);
   CHECK(layout->exact_texture_rules.size() == 1);
   CHECK(layout->fetch_constant_texture_rules.size() == 1);
+  CHECK(layout->value_texture_rules.size() == 1);
   CHECK(layout->texture_classes.size() == 1);
   CHECK(layout->vertex_input_overrides.size() == 1);
   CHECK(layout->literal_rules[0].literals.size() == 3);
@@ -1268,6 +1276,119 @@ REX_TEST_CASE("The layout reads the fetch constant texture rules", "[rexglue][sh
   REQUIRE_FALSE(wrong);
   CHECK(Mentions(wrong.error().message, "[[fetch_constant_texture]] number 1"));
   CHECK(Mentions(wrong.error().message, "shaders, slots, allow_unused"));
+}
+
+REX_TEST_CASE("The layout reads the value texture rules", "[rexglue][shadergen]") {
+  auto layout = rexglue::cli::ParseShaderBindingLayout(
+      "base = \"xd3d\"\n"
+      "[[value_texture]]\n"
+      "[[value_texture]]\nshaders = [\"5\"]\nslots = [0, 31]\nallow_unused = true\n");
+  REQUIRE(layout);
+  REQUIRE(layout->value_texture_rules.size() == 2);
+  CHECK(layout->value_texture_rules[0] == rex::xenos::ValueTextureRule{});
+  CHECK(layout->value_texture_rules[1] == rex::xenos::ValueTextureRule{{5}, {0, 31}, true});
+
+  auto wrong =
+      rexglue::cli::ParseShaderBindingLayout("base = \"xd3d\"\n[[value_texture]]\nwords = []\n");
+  REQUIRE_FALSE(wrong);
+  CHECK(Mentions(wrong.error().message, "[[value_texture]] number 1"));
+  CHECK(Mentions(wrong.error().message, "shaders, slots, allow_unused"));
+}
+
+REX_TEST_CASE("A value texture rule adds the rows of its slots after the other shared constants",
+              "[rexglue][shadergen]") {
+  const auto base = rex::xenos::MakeXD3DLayout();
+  auto every = rexglue::cli::ParseShaderBindingLayout("base = \"xd3d\"\n[[value_texture]]\n");
+  REQUIRE(every);
+  REQUIRE(every->shared_constants.size() == base.shared_constants.size() + 1);
+  CHECK(every->shared_constants.back() ==
+        rex::xenos::SharedConstant{"g_TextureValues", rex::xenos::SharedConstantType::kFloat4, 2528,
+                                   96});
+  CHECK(rex::xenos::GetTextureValueSlotCount(*every) == 32);
+  for (const rex::xenos::SharedConstant& constant : base.shared_constants) {
+    INFO(constant.name);
+    const rex::xenos::SharedConstant* kept = every->FindSharedConstant(constant.name);
+    REQUIRE(kept != nullptr);
+    CHECK(*kept == constant);
+  }
+
+  // The highest slot of the rules bounds the rows.
+  auto listed = rexglue::cli::ParseShaderBindingLayout(
+      "base = \"xd3d\"\n[[value_texture]]\nslots = [0, 3]\n[[value_texture]]\nslots = [1]\n");
+  REQUIRE(listed);
+  CHECK(listed->shared_constants.back() ==
+        rex::xenos::SharedConstant{"g_TextureValues", rex::xenos::SharedConstantType::kFloat4, 2528,
+                                   12});
+  CHECK(rex::xenos::GetTextureValueSlotCount(*listed) == 4);
+
+  auto with_project = rexglue::cli::ParseShaderBindingLayout(
+      "base = \"xd3d\"\n[[value_texture]]\nslots = [0, 3]\n"
+      "[[shared_constant]]\nname = \"g_Scale\"\ntype = \"float4\"\noffset = 2560\ncount = 2\n");
+  REQUIRE(with_project);
+  const rex::xenos::SharedConstant* scale = with_project->FindSharedConstant("g_Scale");
+  REQUIRE(scale != nullptr);
+  CHECK(scale->offset == 2560);
+  CHECK(with_project->shared_constants.back() ==
+        rex::xenos::SharedConstant{"g_TextureValues", rex::xenos::SharedConstantType::kFloat4, 2592,
+                                   12});
+}
+
+REX_TEST_CASE("A layout without a value texture rule has the shared constants of the base",
+              "[rexglue][shadergen]") {
+  auto xd3d = rexglue::cli::ParseShaderBindingLayout("base = \"xd3d\"\n");
+  REQUIRE(xd3d);
+  CHECK(*xd3d == rex::xenos::MakeXD3DLayout());
+  CHECK(rex::xenos::GetTextureValueSlotCount(*xd3d) == 0);
+  auto reference = rexglue::cli::ParseShaderBindingLayout("");
+  REQUIRE(reference);
+  CHECK(*reference == rex::xenos::MakeReferenceLayout());
+
+  rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeXD3DLayout();
+  rex::xenos::AddTextureValueConstant(layout);
+  CHECK(layout == rex::xenos::MakeXD3DLayout());
+}
+
+REX_TEST_CASE(
+    "The rows of the value texture rules are the renderer's with the base xd3d and the "
+    "project's with another base",
+    "[rexglue][shadergen]") {
+  constexpr const char* kRows =
+      "[[shared_constant]]\nname = \"g_TextureValues\"\ntype = \"{}\"\noffset = 2528\n"
+      "count = {}\n";
+  for (const char* rules : {"", "[[value_texture]]\n"}) {
+    auto named = rexglue::cli::ParseShaderBindingLayout(
+        std::format("base = \"xd3d\"\n{}{}", rules, std::format(kRows, "float4", 6)));
+    REQUIRE_FALSE(named);
+    CHECK(
+        Mentions(named.error().message,
+                 "[[shared_constant]] number 1: the renderer of the SDK fills the shared constant "
+                 "'g_TextureValues'"));
+  }
+
+  auto missing = rexglue::cli::ParseShaderBindingLayout("[[value_texture]]\n");
+  REQUIRE_FALSE(missing);
+  CHECK(Mentions(missing.error().message,
+                 "[[value_texture]] needs the shared constant g_TextureValues of type float4 with "
+                 "3 rows for each slot"));
+  for (const auto& [type, count] :
+       {std::pair{"uint4", 6}, std::pair{"float4", 4}, std::pair{"float4", 0}}) {
+    INFO(type << " " << count);
+    auto wrong = rexglue::cli::ParseShaderBindingLayout(
+        std::format("[[value_texture]]\n{}", std::format(kRows, type, count)));
+    REQUIRE_FALSE(wrong);
+    CHECK(Mentions(wrong.error().message, "[[value_texture]] needs the shared constant"));
+  }
+
+  auto declared = rexglue::cli::ParseShaderBindingLayout(
+      std::format("[[value_texture]]\n{}", std::format(kRows, "float4", 6)));
+  REQUIRE(declared);
+  REQUIRE(declared->shared_constants.size() == 1);
+  CHECK(declared->shared_constants[0] ==
+        rex::xenos::SharedConstant{"g_TextureValues", rex::xenos::SharedConstantType::kFloat4, 2528,
+                                   6});
+  CHECK(rex::xenos::GetTextureValueSlotCount(*declared) == 2);
+  // Without a rule the project has a constant of its own with the name.
+  CHECK(rexglue::cli::ParseShaderBindingLayout(std::format(kRows, "uint4", 4)));
 }
 
 REX_TEST_CASE("The base xd3d gives the layout of an XD3D renderer", "[rexglue][shadergen]") {

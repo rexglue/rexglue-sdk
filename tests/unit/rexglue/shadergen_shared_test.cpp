@@ -308,6 +308,58 @@ REX_TEST_CASE("A layout without rows for the fetch constants gets no word macro 
   CHECK(rex::xenos::GetTextureFetchSlotCount(layout) == 0);
 }
 
+REX_TEST_CASE("The HLSL include gives the value row macro only for a layout with the rows",
+              "[rexglue][shadergen]") {
+  for (const bool is_xd3d : {false, true}) {
+    INFO(is_xd3d);
+    const rex::xenos::ShaderBindingLayout base =
+        is_xd3d ? rex::xenos::MakeXD3DLayout() : rex::xenos::MakeReferenceLayout();
+    rex::xenos::ShaderBindingLayout layout = base;
+    layout.value_texture_rules.push_back({{}, {0, 3}, false});
+    rex::xenos::AddTextureValueConstant(layout);
+    const rex::xenos::SharedConstant* rows = layout.FindSharedConstant("g_TextureValues");
+    REQUIRE(rows != nullptr);
+    CHECK(rows->count == 12);
+    auto shader = rexglue::cli::RenderSharedConstantsShader(layout);
+    REQUIRE(shader);
+    CHECK(Mentions(*shader,
+                   "#define REX_TEXTURE_VALUE(slot, row) "
+                   "g_TextureValues((slot) * 3u + (row))\n"));
+    CHECK(Mentions(*shader,
+                   "#define REX_TEXTURE_VALUE(slot, row) "
+                   "g_TextureValues[(slot) * 3u + (row)]\n"));
+    CHECK(Mentions(
+        *shader, std::format("float4 g_TextureValues[12] : packoffset(c{});", rows->offset / 16)));
+    auto header = rexglue::cli::RenderSharedConstantsHeader(layout);
+    REQUIRE(header);
+    CHECK(Mentions(*header, "  f32 g_TextureValues[12][4];\n"));
+
+    // The rows without a rule give no macro.
+    rex::xenos::ShaderBindingLayout only_rows = layout;
+    only_rows.value_texture_rules.clear();
+    auto only_rows_shader = rexglue::cli::RenderSharedConstantsShader(only_rows);
+    REQUIRE(only_rows_shader);
+    CHECK_FALSE(Mentions(*only_rows_shader, "REX_TEXTURE_VALUE"));
+    CHECK(Mentions(*only_rows_shader, "float4 g_TextureValues[12]"));
+
+    // A rule without the rows changes neither file.
+    rex::xenos::ShaderBindingLayout without = base;
+    without.value_texture_rules.push_back({});
+    auto base_shader = rexglue::cli::RenderSharedConstantsShader(base);
+    auto base_header = rexglue::cli::RenderSharedConstantsHeader(base);
+    REQUIRE(base_shader);
+    REQUIRE(base_header);
+    CHECK_FALSE(Mentions(*base_shader, "REX_TEXTURE_VALUE"));
+    CHECK_FALSE(Mentions(*base_shader, "g_TextureValues"));
+    auto without_shader = rexglue::cli::RenderSharedConstantsShader(without);
+    auto without_header = rexglue::cli::RenderSharedConstantsHeader(without);
+    REQUIRE(without_shader);
+    REQUIRE(without_header);
+    CHECK(*without_shader == *base_shader);
+    CHECK(*without_header == *base_header);
+  }
+}
+
 REX_TEST_CASE("The slot count of the fetch constants is the rows that hold six dwords each",
               "[rexglue][shadergen]") {
   rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();

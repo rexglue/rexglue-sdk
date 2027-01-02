@@ -39,7 +39,7 @@ namespace rex::gpu {
  * of the stamp of a manifest build, which builds the shader cache again when the stamp holds
  * another number. A change to the emitted text or to the reference header raises it.
  */
-inline constexpr u32 kHLSLTranslatorRevision = 44;
+inline constexpr u32 kHLSLTranslatorRevision = 45;
 
 /**
  * Returns the HLSL function rexDecodeVertexInput, which converts the words of a vertex element by
@@ -269,6 +269,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
     std::vector<u32> exact_texture;
     /** For each `fetch_constant_texture` rule, the texture instructions of its slots. */
     std::vector<u32> fetch_constant_texture;
+    /** For each `value_texture` rule, the fetches of its slots that apply the value rows. */
+    std::vector<u32> value_texture;
     /** For each texture class, the fetches that call its function. */
     std::vector<u32> texture_class;
     /** For each texture class, the fetches left to other classes because it has no function. */
@@ -636,6 +638,10 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   [[nodiscard]] bool IsFetchConstantSlot(u32 slot) const;
   /** Counts a texture instruction for the `fetch_constant_texture` rules of its slot. */
   void CountFetchConstantInstruction(u32 slot);
+  /** True when a `value_texture` rule applies to a slot of this shader. */
+  [[nodiscard]] bool IsValueSlot(u32 slot) const;
+  /** Counts a fetch that applies the value rows for the `value_texture` rules of its slot. */
+  void CountValueInstruction(u32 slot);
   /** Selects the slots that the shader reads with getWeights, which are fetch constant slots. */
   void SelectWeightsSlots();
 
@@ -649,13 +655,14 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   /**
    * Returns the call of a fetch of a fast slot, one host sample instruction.
    *
+   * @param is_value_slot Whether the call applies the value rows of the slot.
    * @param quad_statement Receives what every pixel of the quad runs before the predicate.
    * @param reads_fetch Set when the call or the statement reads the fetch constant.
    */
   [[nodiscard]] std::string GetFastFetch(const ParsedTextureFetchInstruction& instr,
                                          const FastFetchOperands& operands, bool has_computed_lod,
-                                         bool has_register_lod, std::string& quad_statement,
-                                         bool& reads_fetch);
+                                         bool has_register_lod, bool is_value_slot,
+                                         std::string& quad_statement, bool& reads_fetch);
   /** Selects the texture classes of each slot, in the order of the layout up to its limit. */
   void SelectTextureClasses();
   /** True when a predicate can end or skip a part of the shader for some pixels of a quad. */
@@ -848,6 +855,8 @@ class HLSLShaderTranslator final : public ShaderTranslator {
   bool uses_exact_textures_ = false;
   /** A texture fetch reads the fetch constants of the shared block. */
   bool reads_texture_fetch_constants_ = false;
+  /** A texture fetch applies the value rows of the shared block. */
+  bool uses_texture_values_ = false;
   /** The fetch constants that the shader reads with getWeights. */
   std::set<u32> weights_slots_;
   /** The shader has a vertex fetch. */

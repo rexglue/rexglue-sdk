@@ -32,6 +32,7 @@ struct ShaderManagerData {
   // Guards all below. The pipeline workers read them.
   std::shared_mutex mutex;
   const xenos::ShaderCache* cache = nullptr;
+  u32 texture_value_slots = 0;  // of g_TextureValues in the layout of the cache
   xenos::ShaderObjects objects;
   std::unordered_map<u64, ShaderBytecode> replaced_shaders;
   std::unordered_map<u64, ShaderBytecode> project_shaders;
@@ -162,6 +163,10 @@ ShaderManager::Impl::Impl(ShaderManager& owner)
 const xenos::ShaderLayout& ShaderManager::Impl::GetLayout() const {
   static constexpr xenos::ShaderLayout kEmpty{};
   return shaders != nullptr && shaders->cache != nullptr ? shaders->cache->GetLayout() : kEmpty;
+}
+
+u32 ShaderManager::Impl::GetTextureValueSlots() const {
+  return shaders != nullptr ? shaders->texture_value_slots : 0;
 }
 
 std::span<const u8> ShaderManager::Impl::GetBytecode(u64 hash, bool alpha_test) const {
@@ -620,6 +625,7 @@ Result<void> ShaderManager::OnAttachTitle() {
   {
     std::lock_guard shader_lock(impl.shaders->mutex);
     impl.shaders->cache = cache;
+    impl.shaders->texture_value_slots = GetTextureValueSlots(layout);
     impl.shaders->objects = std::move(objects);
   }
   return impl.StartPipelineThreads();
@@ -642,6 +648,7 @@ void ShaderManager::OnDetachTitle() {
   impl.shaders->literals.clear();
   impl.shaders->objects = {};
   impl.shaders->cache = nullptr;
+  impl.shaders->texture_value_slots = 0;
 }
 
 }  // namespace rex::gpu::xd3d

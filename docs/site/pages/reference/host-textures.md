@@ -66,7 +66,32 @@ Sign modes and the exponent bias depend on the method:
 | Biased sign mode | The view returns the value from -1 to 1. | The view returns the unsigned value, and the shader converts the filtered value. |
 | Exponent bias | The view returns the value with the bias. | The view returns the value without the bias, and the shader applies it. |
 
-If the host has no format for such a value, convert the texture data or list the slot in `[[fetch_constant_texture]]`. The XD3D renderer converts `8` textures with the gamma sign mode, as its [limits](../devices/xd3d.md#limits) describe.
+If the host has no format for such a value, convert the texture data or list the slot in `[[fetch_constant_texture]]`. The XD3D renderer converts `8` textures with the gamma sign mode, as its [limits](../devices/xd3d.md#limits) describe. For a [value slot](#value-slots), the view can return the stored value instead, and the rows of the slot give the biased value, the integer and the exponent bias.
+
+### Value Slots
+
+A slot that a [`[[value_texture]]`](shader-layout.md#value-textures) entry marks is a value slot. Its fetches calculate `sample * scale + offset`, and return the limit where the result is below the limit, with the three rows of the slot in the shared constant `g_TextureValues`. Row 3n holds the scale of slot n for the four components of the result, row 3n + 1 the offset and row 3n + 2 the limit.
+
+Write the rows of every slot that the constant holds before each draw:
+
+- For a texture whose view returns the value of the console, and for a slot without a texture, write the scale 1, the offset -0 and the limit negative infinity. The fetch then returns the bits of the sample. Do not leave the rows at 0, because the fetch then returns 0.
+- For any other texture, write the rows that convert the sample of your view. The table shows the rows for a view that returns the stored number n of b bits as `n / (2^b - 1)`. E is 2 to the power of the exponent bias.
+
+| Component of the fetch constant | Scale | Offset | Limit |
+|---|---|---|---|
+| Unsigned fraction | E | -0 | Negative infinity |
+| Unsigned integer | `(2^b - 1) * E` | -0 | Negative infinity |
+| Biased fraction | `(2^b - 1) / (2^(b-1) - 1) * E` | `-2^(b-1) / (2^(b-1) - 1) * E` | -E |
+| Biased integer | `(2^b - 1) * E` | `-2^(b-1) * E` | Negative infinity |
+
+A component that the swizzle of the fetch constant sets to 0 or 1 gets the rows 1, -0 and negative infinity. On a fetch constant slot, the shader applies the biased sign mode, the gamma sign mode and the exponent bias before the rows. The rows of such a slot hold only what the shader does not apply. This is the scale of an unsigned integer and an exponent bias that the fetch constant does not hold, such as that of a render target.
+
+The rows apply to the filtered sample. The results have these bounds:
+
+- An unsigned integer is exact when the host returns the correctly rounded `n / (2^b - 1)`.
+- A biased integer is exact when the host multiplies and adds in two steps. With a fused multiply and add, a 16 bit value differs by up to 0.002.
+- A biased fraction of an 8 bit component is within 0.000031 of the console value. The stored numbers 0 and 1 give -1, and 255 gives 1. The stored number 128 gives about 2^-23, where the console gives 0.
+- For a block format such as DXT1 or DXT4/5, the host returns the interpolated colors without rounding. The console rounds them to 8 bits first. A biased fraction can differ from the console by up to 0.004.
 
 ### Samplers {#samplers-of-fast-and-fetch-constant-slots}
 
@@ -114,7 +139,7 @@ A slot has one sampler. `shadergen` refuses a shader in which an instruction set
 Fast and fetch constant slots do not support the following textures. List their slots in `[[exact_texture]]`, or refuse the draw:
 
 - Textures with both signed and unsigned components
-- Textures with the integer number format
+- Textures with the integer number format, except in a [value slot](#value-slots)
 - Textures that store a border
 - `16_16_16_16_FLOAT`, `16_16_FLOAT` and `16_FLOAT` textures with values above 65504, which the console reads as finite numbers. You can convert them to 32 bit floats instead.
 

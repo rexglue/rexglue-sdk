@@ -42,6 +42,8 @@ struct HLSLStageDraw {
   std::array<rex::u32, 6> fetch_constant = {};
   /** The descriptor index of the texture of fetch constant 0 in every texture table. */
   rex::u32 texture = 0;
+  /** The rows of `g_TextureValues` from row 0, for a layout with the constant. */
+  std::vector<Float4> texture_values;
 };
 
 /** Adds instructions to a program in execs of four, the last of which ends the shader. */
@@ -137,6 +139,10 @@ class HLSLStageRunner {
   explicit HLSLStageRunner(bool is_exact, bool is_exact_vertex = true)
       : layout_(MakeLayout(is_exact, is_exact_vertex)), device_(layout_), compiler_(layout_) {}
 
+  /** @param layout The layout of the emitted HLSL, which gets the loop constants of a draw. */
+  explicit HLSLStageRunner(const rex::xenos::ShaderBindingLayout& layout)
+      : layout_(AddLoopConstants(layout)), device_(layout_), compiler_(layout_) {}
+
   const rex::xenos::ShaderBindingLayout& GetLayout() const { return layout_; }
 
   HLSLDevice& GetDevice() { return device_; }
@@ -201,6 +207,9 @@ class HLSLStageRunner {
   /** Sets the textures that the pixel shaders of the later runs read. */
   void SetTextures(std::vector<HLSLTexture> textures) { textures_ = std::move(textures); }
 
+  /** Sets the samplers that the pixel shaders of the later runs read. */
+  void SetSamplers(std::vector<HLSLSampler> samplers) { samplers_ = std::move(samplers); }
+
   /** Sets the vertex buffers that the vertex shaders of the later runs read. */
   void SetVertexBuffers(std::vector<HLSLVertexBuffer> buffers) {
     vertex_buffers_ = std::move(buffers);
@@ -264,6 +273,7 @@ class HLSLStageRunner {
     run.vertex_shader = position_shader_;
     run.pixel_shader = shader;
     run.textures = textures_;
+    run.samplers = samplers_;
     run.vertex_inputs.push_back(std::move(input));
     for (rex::u32 i = 0; i < count; ++i) {
       HLSLDraw& entry = run.draws.emplace_back();
@@ -306,6 +316,11 @@ class HLSLStageRunner {
         is_exact ? rex::xenos::Accuracy::kExact : rex::xenos::Accuracy::kFast;
     layout.accuracy.vertex_math =
         is_exact_vertex ? rex::xenos::Accuracy::kExact : rex::xenos::Accuracy::kFast;
+    return AddLoopConstants(std::move(layout));
+  }
+
+  /** A layout with the loop constants of a draw after its shared constants. */
+  static rex::xenos::ShaderBindingLayout AddLoopConstants(rex::xenos::ShaderBindingLayout layout) {
     rex::u32 offset = 4 * layout.descriptor_table_bytes;
     for (const rex::xenos::SharedConstant& constant : layout.shared_constants) {
       offset = std::max(offset, constant.offset + rex::xenos::GetSharedConstantSize(constant));
@@ -347,6 +362,9 @@ class HLSLStageRunner {
           HLSLDescriptorTable::kTextureCube}) {
       shared.SetDescriptorIndex(table, 0, draw.texture);
     }
+    for (rex::u32 i = 0; i < draw.texture_values.size(); ++i) {
+      shared.Set(rex::xenos::kTextureValuesName, draw.texture_values[i], i);
+    }
     return shared.GetBytes();
   }
 
@@ -357,6 +375,7 @@ class HLSLStageRunner {
   std::vector<std::string> pixel_arguments_;
   std::vector<shader_test::FixtureFloat> literals_;
   std::vector<HLSLTexture> textures_;
+  std::vector<HLSLSampler> samplers_;
   std::vector<HLSLVertexBuffer> vertex_buffers_;
 };
 

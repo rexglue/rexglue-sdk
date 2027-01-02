@@ -7,6 +7,7 @@
 #include <rex/xenos/format.h>
 #include <rex/xenos/texture.h>
 
+#include "gpu/xenos/texture_value_rows.h"
 #include "xenos/texture_lacking_components.h"
 
 namespace rex::gpu::xd3d {
@@ -22,6 +23,146 @@ u32 GetSwizzleSource(u32 title_format, u32 component) {
 
 xenos::TextureSign GetSign(u32 title_format, u32 source) {
   return static_cast<xenos::TextureSign>((title_format >> (kSignShift + source * 2)) & 3);
+}
+
+/** Returns the bits of a component of a fixed point format that the value rows scale, or 0. */
+u32 GetFixedBits(xenos::TextureFormat format) {
+  using Format = xenos::TextureFormat;
+  switch (rex::xenos::GetBaseFormat(format)) {
+    case Format::k_8:
+    case Format::k_8_8:
+    case Format::k_8_8_8_8:
+    case Format::k_DXT1:
+    case Format::k_DXT2_3:
+    case Format::k_DXT4_5:
+    case Format::k_DXN:
+    case Format::k_DXT5A:
+      return 8;
+    case Format::k_16:
+    case Format::k_16_16:
+    case Format::k_16_16_16_16:
+      return 16;
+    default:
+      return 0;
+  }
+}
+
+/** True for a format whose components the console reads as they are with any sign. */
+bool HasIgnoredSigns(xenos::TextureFormat format) {
+  using Format = xenos::TextureFormat;
+  switch (format) {
+    case Format::k_16_FLOAT:
+    case Format::k_16_16_FLOAT:
+    case Format::k_16_16_16_16_FLOAT:
+    case Format::k_32_FLOAT:
+    case Format::k_32_32_FLOAT:
+    case Format::k_32_32_32_32_FLOAT:
+    case Format::k_24_8_FLOAT:
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** True when the host stores the title format as floats or as depth. */
+bool IsFloatOrDepth(xenos::TextureFormat format) {
+  bool bgra = false;
+  const HostFormat stored = GetHostFormat(static_cast<u32>(format), bgra);
+  return IsDepth(stored) || nri::nriGetFormatProps(GetNRIFormat(stored))->isFloat;
+}
+
+/** What the rows of one component are given from. */
+struct ValueComponent {
+  TextureValueKind kind = TextureValueKind::kFraction;
+  f32 largest = 1.0f;
+  i32 exponent = 0;
+  bool is_complete = true;
+
+  /** True when the rows return the sample. */
+  bool IsIdentity() const { return kind == TextureValueKind::kFraction && exponent == 0; }
+};
+
+/** Returns the power of two that the rows of a slot multiply by. */
+i32 GetRowExponent(const TextureValueSource& source) {
+  return source.fetch_constant ? source.exponent : source.fetch.exp_adjust + source.exponent;
+}
+
+/** True when the fetch constant and the view select unsigned fractions with no exponent. */
+bool HasHostValues(const TextureValueSource& source) {
+  constexpr u32 kFetchSignMask = 0xFFu << 2;
+  return (source.fetch.dword_0 & kFetchSignMask) == 0 && source.fetch.num_format == 0 &&
+         (source.view_format & kSignAndNumFormatMask) == 0 && GetRowExponent(source) == 0;
+}
+
+std::array<ValueComponent, 4> GetValueComponents(const TextureValueSource& source) {
+  using Kind = TextureValueKind;
+  using Sign = xenos::TextureSign;
+  const xenos::TextureFetch& fetch = source.fetch;
+  const u32 bits = GetFixedBits(fetch.format);
+  const bool is_integer = fetch.num_format != 0;
+  const i32 exponent = GetRowExponent(source);
+  const u8 signs = rex::xenos::GetSwizzledSigns(fetch);
+  const bool has_ignored_signs = HasIgnoredSigns(fetch.format);
+  const bool is_float_or_depth = !has_ignored_signs && IsFloatOrDepth(fetch.format);
+  const bool view_signed = GetSampledFormat(source.view_format, source.format) != source.format;
+  const bool view_linear =
+      GetLinearFormat(source.view_format, source.format) != source.format ||
+      (source.format == nri::Format::R8_UNORM && RequiresLinearCopy(source.view_format));
+  const f32 fraction_largest = bits != 0 ? static_cast<f32>((1u << bits) - 1) : 1.0f;
+  // A texture that holds the numbers gives an unsigned integer as a fraction of 1.
+  const Kind integer_kind = source.holds_numbers ? Kind::kFraction : Kind::kInteger;
+  const f32 integer_largest = source.holds_numbers ? 1.0f : fraction_largest;
+
+  std::array<ValueComponent, 4> components;
+  for (u32 i = 0; i < 4; ++i) {
+    // A constant of the swizzle is not scaled.
+    if (((fetch.swizzle >> (i * 3)) & 7) >= 4) {
+      continue;
+    }
+    ValueComponent& component = components[i];
+    component.exponent = exponent;
+    const auto sign = static_cast<Sign>((signs >> (i * 2)) & 3);
+    if (has_ignored_signs) {
+      continue;
+    }
+    if (is_float_or_depth) {
+      component.is_complete = sign == Sign::kUnsigned && !is_integer;
+    } else if (source.fetch_constant) {
+      if (sign == Sign::kUnsigned) {
+        component.is_complete = !is_integer || bits != 0;
+        if (is_integer && bits != 0) {
+          component.kind = integer_kind;
+          component.largest = integer_largest;
+        }
+      } else {
+        component.is_complete = !is_integer && (sign != Sign::kSigned || view_signed);
+      }
+    } else {
+      switch (sign) {
+        case Sign::kUnsigned:
+          component.is_complete = !view_signed && (!is_integer || bits != 0);
+          if (component.is_complete && is_integer) {
+            component.kind = integer_kind;
+            component.largest = integer_largest;
+          }
+          break;
+        case Sign::kUnsignedBiased:
+          component.is_complete = !view_signed && bits != 0;
+          if (component.is_complete) {
+            component.kind = is_integer ? Kind::kBiasedInteger : Kind::kBiasedFraction;
+            component.largest = is_integer ? integer_largest : fraction_largest;
+          }
+          break;
+        case Sign::kSigned:
+          component.is_complete = !is_integer && view_signed;
+          break;
+        case Sign::kGamma:
+          component.is_complete = !is_integer && view_linear;
+          break;
+      }
+    }
+  }
+  return components;
 }
 
 }  // namespace
@@ -282,6 +423,14 @@ bool RequiresLinearCopy(u32 title_format) {
   return has_gamma;
 }
 
+u32 GetLargestInteger(u32 title_format) {
+  if (((title_format >> kNumFormatShift) & 1) == 0) {
+    return 0;
+  }
+  const u32 bits = GetFixedBits(GetTitleFormat(title_format));
+  return bits != 0 ? (1u << bits) - 1 : 0;
+}
+
 bool HasTitleValues(u32 title_format, nri::Format format) {
   if ((title_format & kSignAndNumFormatMask) == 0) {
     return true;
@@ -306,6 +455,67 @@ bool HasTitleValues(u32 title_format, nri::Format format) {
     }
   }
   return true;
+}
+
+TextureValueRows GetTextureValueRows(const TextureValueSource& source) {
+  constexpr TextureValueRow kIdentity;
+  TextureValueRows rows;
+  rows.scale.fill(kIdentity.scale);
+  rows.offset.fill(kIdentity.offset);
+  rows.limit.fill(kIdentity.limit);
+  if (HasHostValues(source)) {
+    return rows;
+  }
+  const u32 bits = GetFixedBits(source.fetch.format);
+  const std::array<ValueComponent, 4> components = GetValueComponents(source);
+  for (u32 i = 0; i < 4; ++i) {
+    const ValueComponent& component = components[i];
+    rows.is_complete &= component.is_complete;
+    if (component.IsIdentity()) {
+      continue;
+    }
+    const TextureValueRow row =
+        GetTextureValueRow(component.kind, bits, component.largest, component.exponent);
+    rows.scale[i] = row.scale;
+    rows.offset[i] = row.offset;
+    rows.limit[i] = row.limit;
+  }
+  return rows;
+}
+
+TextureValueNeed GetTextureValueNeed(const TextureValueSource& source) {
+  if (HasHostValues(source)) {
+    return TextureValueNeed::kNone;
+  }
+  const std::array<ValueComponent, 4> components = GetValueComponents(source);
+  if (!std::ranges::all_of(components, &ValueComponent::is_complete)) {
+    return TextureValueNeed::kUnsupported;
+  }
+  return std::ranges::all_of(components, &ValueComponent::IsIdentity) ? TextureValueNeed::kNone
+                                                                      : TextureValueNeed::kRows;
+}
+
+xenos::TextureFetch GetTextureValueFetch(const xenos::TextureFetch& fetch) {
+  xenos::TextureFetch value{};
+  value.sign_x = fetch.sign_x;
+  value.sign_y = fetch.sign_y;
+  value.sign_z = fetch.sign_z;
+  value.sign_w = fetch.sign_w;
+  value.format = fetch.format;
+  value.num_format = fetch.num_format;
+  value.swizzle = fetch.swizzle;
+  value.exp_adjust = fetch.exp_adjust;
+  return value;
+}
+
+u32 GetTextureValueSlots(const xenos::ShaderLayout& layout) {
+  const auto rows =
+      std::ranges::find(layout.constants, "g_TextureValues", &xenos::ShaderLayoutConstant::name);
+  if (rows == layout.constants.end() ||
+      u64{rows->offset} + rows->size > layout.shared_constants_size) {
+    return 0;
+  }
+  return rows->size / kTextureValueSlotBytes;
 }
 
 nri::ComponentMapping GetSwizzle(u32 title_format, HostFormat format, bool bgra) {

@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <span>
 #include <tuple>
@@ -44,6 +45,13 @@ constexpr u32 kTableSampler = 3;
 constexpr f32 kLODBiasSteps = 32.0f;
 // Red, green, blue and alpha in this order, with the gamma sign mode for the colors.
 constexpr u32 kGammaView = (0x688u << kSwizzleShift) | (0x3Fu << kSignShift);
+constexpr f32 kNoValueLimit = -std::numeric_limits<f32>::infinity();
+// The scale, the offset and the limit of each component of a slot, in this order.
+using ValueRows = std::array<f32, 12>;
+constexpr ValueRows kIdentityValueRows = {
+    1.0f,  1.0f,  1.0f,          1.0f,          -0.0f,         -0.0f,
+    -0.0f, -0.0f, kNoValueLimit, kNoValueLimit, kNoValueLimit, kNoValueLimit};
+static_assert(sizeof(ValueRows) == kTextureValueSlotBytes);
 
 struct ByteRange {
   u32 offset = 0;
@@ -72,6 +80,8 @@ struct ConstantOffsets {
   u32 alpha_to_coverage = kernel::xd3d::kNoOffset;
   u32 clip_plane_cull_only = kernel::xd3d::kNoOffset;
   u32 clip_planes = kernel::xd3d::kNoOffset;
+  u32 texture_values = kernel::xd3d::kNoOffset;
+  u32 texture_value_slots = 0;            // that the value rows hold
   std::vector<ByteRange> project_ranges;  // of the members that the project added
 };
 
@@ -98,6 +108,18 @@ struct CachedSampler {
   u32 dword_0 = 0;
   u32 dword_4 = 0;
   u32 index = 0;
+};
+
+// The value rows of a slot and what they were given from.
+struct CachedValueRows {
+  std::array<u32, 6> fetch{};  // the fields that the rows are given from
+  u32 view_format = 0;
+  nri::Format format = nri::Format::UNKNOWN;
+  i32 exponent = 0;
+  bool holds_numbers = false;
+  bool fetch_constant = false;
+  bool has_source = false;  // false for a slot without a texture of the title
+  ValueRows rows = kIdentityValueRows;
 };
 
 // The values of the slots that each draw compares with those of the last draw.
@@ -163,6 +185,7 @@ struct ConstantBufferData {
   std::array<FloatBlock, 2> floats;
   RawBufferView raw_view;
   std::array<CachedSampler, kernel::xd3d::kTextureCount> samplers;
+  std::array<CachedValueRows, kernel::xd3d::kTextureCount> value_rows;
   DrawTextureSlots texture_slots;
 };
 
@@ -200,6 +223,7 @@ ConstantOffsets FindOffsets(const xenos::ShaderLayout& layout) {
       {"g_ClipPlaneCullOnly", &ConstantOffsets::clip_plane_cull_only},
       {"g_ClipPlanes", &ConstantOffsets::clip_planes},
       {"g_HalfPixelSize", &ConstantOffsets::half_pixel_size},
+      {"g_TextureValues", &ConstantOffsets::texture_values},
   };
   std::vector<ByteRange> added;
   for (const xenos::ShaderLayoutConstant& constant : layout.constants) {
@@ -214,6 +238,7 @@ ConstantOffsets FindOffsets(const xenos::ShaderLayout& layout) {
       offsets.*(found->second) = constant.offset;
     }
   }
+  offsets.texture_value_slots = GetTextureValueSlots(layout);
   std::ranges::sort(added, {}, &ByteRange::offset);
   for (const ByteRange& range : added) {
     std::vector<ByteRange>& merged = offsets.project_ranges;
@@ -577,6 +602,12 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
     for (u32 i = 0; i < table_slots; ++i) {
       put_null(i);
     }
+    for (u32 i = 0; i < offsets.texture_value_slots; ++i) {
+      write_constant(offsets.texture_values + i * kTextureValueSlotBytes, kIdentityValueRows);
+    }
+    if (offsets.texture_value_slots != 0) {
+      manager_data.value_rows = {};
+    }
   }
 
   if (constants_dirty) {
@@ -747,6 +778,38 @@ DrawManager::Impl::ConstantsUpdate DrawManager::Impl::UpdateSharedConstants(
       write_constant(offsets.texture_fetch + slot * 6 * static_cast<u32>(sizeof(u32)),
                      std::to_array<u32>({fetch.dword_0, fetch.dword_1, fetch.dword_2, fetch.dword_3,
                                          fetch.dword_4, fetch.dword_5}));
+    }
+    if (slot < offsets.texture_value_slots) {
+      CachedValueRows& cached = manager_data.value_rows[slot];
+      if (texture == nullptr || states.project_textures[slot] != nullptr) {
+        cached = {};
+      } else {
+        const TextureValueSource source{
+            .fetch = GetTextureValueFetch(fetch),
+            .view_format = states.GetTextureFormat(slot).value_or(texture->title_format),
+            .format = texture->format,
+            .exponent = texture->surface ? texture->exponent_bias : 0,
+            .holds_numbers = texture->surface,
+            .fetch_constant = fetch_constant_slot};
+        const auto fetch_words = std::bit_cast<std::array<u32, 6>>(source.fetch);
+        if (!cached.has_source || cached.fetch != fetch_words ||
+            cached.view_format != source.view_format || cached.format != source.format ||
+            cached.exponent != source.exponent || cached.holds_numbers != source.holds_numbers ||
+            cached.fetch_constant != source.fetch_constant) {
+          const TextureValueRows rows = GetTextureValueRows(source);
+          cached = {.fetch = fetch_words,
+                    .view_format = source.view_format,
+                    .format = source.format,
+                    .exponent = source.exponent,
+                    .holds_numbers = source.holds_numbers,
+                    .fetch_constant = source.fetch_constant,
+                    .has_source = true};
+          std::ranges::copy(rows.scale, cached.rows.begin());
+          std::ranges::copy(rows.offset, cached.rows.begin() + 4);
+          std::ranges::copy(rows.limit, cached.rows.begin() + 8);
+        }
+      }
+      write_constant(offsets.texture_values + slot * kTextureValueSlotBytes, cached.rows);
     }
   };
   const auto write_dirty_slots = [&] {

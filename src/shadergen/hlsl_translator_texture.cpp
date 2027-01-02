@@ -108,6 +108,14 @@ std::string_view GetSetFilter(const ParsedTextureFetchInstruction& instr) {
                                                                   : "";
 }
 
+/** The call that applies the value rows of a slot to the call of a fetch. */
+std::string WrapTextureValue(std::string call, u32 slot) {
+  return std::format(
+      "rexGetTextureValue({0}, REX_TEXTURE_VALUE({1}u, 0u), "
+      "REX_TEXTURE_VALUE({1}u, 1u), REX_TEXTURE_VALUE({1}u, 2u))",
+      call, slot);
+}
+
 }  // namespace
 
 void HLSLShaderTranslator::ForgetCompareTaps(u32 register_index, u32 component_mask) {
@@ -214,6 +222,18 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
     uses_exact_textures_ = true;
     CountExactInstruction(fetch_constant);
   }
+  const bool is_value_slot = is_fetch && !is_exact && IsValueSlot(fetch_constant);
+  if (is_value_slot) {
+    const u32 value_slot_count = xenos::GetTextureValueSlotCount(layout_);
+    if (fetch_constant >= value_slot_count) {
+      Refuse(
+          std::format("texture fetch from fetch constant {}, the shared constant {} holds {} slots",
+                      fetch_constant, xenos::kTextureValuesName, value_slot_count));
+      return;
+    }
+    CountValueInstruction(fetch_constant);
+    uses_texture_values_ = true;
+  }
   const xenos::SharedConstant* indexes =
       layout_.FindSharedConstant(xenos::kExactTextureIndexesName);
   const u32 index_element = form.table * slot_count + fetch_constant;
@@ -251,7 +271,7 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
   std::string expression;
   if (is_fast_fetch) {
     expression = GetFastFetch(instr, {fetch, resource, sampler, coordinate}, has_computed_lod,
-                              has_register_lod, quad_statement, reads_fetch);
+                              has_register_lod, is_value_slot, quad_statement, reads_fetch);
   } else {
     if (!is_exact && is_computed_lod) {
       quad_statement =
@@ -311,6 +331,9 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
         expression =
             std::format("tfetch{}{}({}, {}, {})", form.function,
                         is_exact ? "Exact" : "FetchConstant", resource, sampler, arguments);
+        if (is_value_slot) {
+          expression = WrapTextureValue(std::move(expression), fetch_constant);
+        }
       } else {
         expression = std::format("getWeights{}({})", form.function, arguments);
       }
@@ -405,7 +428,8 @@ void HLSLShaderTranslator::ProcessTextureFetchInstruction(
 std::string HLSLShaderTranslator::GetFastFetch(const ParsedTextureFetchInstruction& instr,
                                                const FastFetchOperands& operands,
                                                bool has_computed_lod, bool has_register_lod,
-                                               std::string& quad_statement, bool& reads_fetch) {
+                                               bool is_value_slot, std::string& quad_statement,
+                                               bool& reads_fetch) {
   const auto& attributes = instr.attributes;
   const FetchForm form = GetFetchForm(instr.dimension);
   const bool is_cube = instr.dimension == xenos::FetchOpDimension::kCube;
@@ -472,6 +496,9 @@ std::string HLSLShaderTranslator::GetFastFetch(const ParsedTextureFetchInstructi
   std::string call = std::format("tfetch{}{}{}({}, {}{}, {}{}{})", form.function,
                                  GetSetFilter(instr), suffix, operands.resource, operands.sampler,
                                  fetch_argument, location, argument.empty() ? "" : ", ", argument);
+  if (is_value_slot) {
+    call = WrapTextureValue(std::move(call), instr.operands[1].storage_index);
+  }
   if (samples_before_predicate) {
     quad_statement = std::format("float4 fetchSample = {};", call);
     return "fetchSample";
@@ -555,6 +582,21 @@ void HLSLShaderTranslator::CountFetchConstantInstruction(u32 slot) {
     const xenos::FetchConstantTextureRule& rule = layout_.fetch_constant_texture_rules[i];
     if (AppliesToSlot(rule.shaders, rule.slots, slot)) {
       ++report_.fetch_constant_texture[i];
+    }
+  }
+}
+
+bool HLSLShaderTranslator::IsValueSlot(u32 slot) const {
+  return std::ranges::any_of(layout_.value_texture_rules, [&](const xenos::ValueTextureRule& rule) {
+    return AppliesToSlot(rule.shaders, rule.slots, slot);
+  });
+}
+
+void HLSLShaderTranslator::CountValueInstruction(u32 slot) {
+  for (size_t i = 0; i < layout_.value_texture_rules.size(); ++i) {
+    const xenos::ValueTextureRule& rule = layout_.value_texture_rules[i];
+    if (AppliesToSlot(rule.shaders, rule.slots, slot)) {
+      ++report_.value_texture[i];
     }
   }
 }

@@ -2342,6 +2342,20 @@ Attachment TextureManager::Impl::GetAttachment(HostTexture& texture, const HostT
   return GetExistingAttachment(texture);
 }
 
+f32 TextureManager::Impl::GetNumberScale(const HostTexture& destination, u32 address) const {
+  const auto& render = owner.GetRenderDevice().GetImpl();
+  if (render.shader_manager == nullptr || render.shader_manager->GetTextureValueSlots() == 0) {
+    return 1.0f;
+  }
+  if (destination.surface || IsDepth(destination.info.format)) {
+    return 1.0f;
+  }
+  const std::optional<xenos::TextureFetch> fetch =
+      LoadTitleFetch(owner.GetRenderDevice().GetMemory(), address);
+  const u32 largest = fetch ? GetLargestInteger(TitleFormatOfFetch(*fetch)) : 0;
+  return largest != 0 ? 1.0f / static_cast<f32>(largest) : 1.0f;
+}
+
 bool TextureManager::Impl::FollowSourceScale(HostTexture& destination,
                                              const HostTexture& source) const {
   auto& render = owner.GetRenderDevice().GetImpl();

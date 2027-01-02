@@ -1658,3 +1658,293 @@ REX_TEST_CASE("The slots of the fetch constant texture rules apply the fetch con
   CHECK_HAS(exact.text, "r1.xyzw = tfetch2DExact(s3_Texture2DDescriptorIndex, ");
   CHECK(exact.fetch_constant_textures == 0);
 }
+
+namespace {
+
+constexpr std::string_view kValueFunction =
+    "float4 rexGetTextureValue(float4 value, float4 scale, float4 offset, float4 limit)\n"
+    "{\n"
+    "\tfloat4 scaled = value * scale + offset;\n"
+    "\treturn select(limit >= scaled, limit, scaled);\n"
+    "}\n\n";
+
+/** A layout with a value texture rule and the rows of its slots. */
+ShaderBindingLayout MakeValueLayout(ShaderBindingLayout layout, rex::xenos::ValueTextureRule rule) {
+  layout.value_texture_rules.push_back(std::move(rule));
+  rex::xenos::AddTextureValueConstant(layout);
+  return layout;
+}
+
+/** The rows that the fetch of a value slot passes after its call. */
+std::string GetValueRows(u32 slot) {
+  return std::format(
+      ", REX_TEXTURE_VALUE({0}u, 0u), REX_TEXTURE_VALUE({0}u, 1u), REX_TEXTURE_VALUE({0}u, 2u))",
+      slot);
+}
+
+/** The text without every copy of a part. */
+std::string Remove(std::string text, std::string_view part) {
+  for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at)) {
+    text.erase(at, part.size());
+  }
+  return text;
+}
+
+/** The text of a shader with the fetches of a value slot as they are without the rule. */
+std::string RemoveValueRows(const std::string& text, u32 slot) {
+  return Remove(Remove(Remove(text, kValueFunction), "rexGetTextureValue("), GetValueRows(slot));
+}
+
+}  // namespace
+
+REX_TEST_CASE("The slots of the value texture rules scale the fetch by the rows of the slot",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.constant = 3;
+  fetch.destination = 1;
+  TexFetchFields other = fetch;
+  other.constant = 2;
+  other.destination = 2;
+  const Program program = MakeFetchProgram({fetch, other});
+  ShaderBindingLayout layout = MakeValueLayout(MakeReferenceLayout(), {{}, {3}, false});
+  layout.value_texture_rules.push_back({{}, {4}, true});
+  REQUIRE(rex::xenos::GetTextureValueSlotCount(layout) == 4);
+  HLSLShaderTranslator::RuleReport report;
+  const Emitted emitted = EmitRules(program, Pixel(), layout, report);
+  REQUIRE(emitted.ok);
+  CHECK_HAS(emitted.text,
+            "r1.xyzw = rexGetTextureValue(tfetch2D(s3_Texture2DDescriptorIndex, "
+            "s3_SamplerDescriptorIndex, r0.xy), REX_TEXTURE_VALUE(3u, 0u), "
+            "REX_TEXTURE_VALUE(3u, 1u), REX_TEXTURE_VALUE(3u, 2u));");
+  CHECK_HAS(emitted.text, "r2.xyzw = tfetch2D(s2_Texture2DDescriptorIndex, ");
+  CHECK(CountText(emitted.text, kValueFunction) == 1);
+  CHECK(CountText(emitted.text, "rexGetTextureValue(") == 2);
+  CHECK(HasInOrder(emitted.text, {"\tREX_SHARED_CONSTANT_MEMBERS\n};\n", "#endif\n\n",
+                                  kValueFunction, "void main("}));
+  CHECK(report.value_texture == std::vector<u32>{1, 0});
+  CHECK(emitted.fetch_constant_textures == 0);
+
+  // Two fetches of the slot count twice and share the function.
+  other.constant = 3;
+  const Emitted twice = EmitRules(MakeFetchProgram({fetch, other}), Pixel(), layout, report);
+  REQUIRE(twice.ok);
+  CHECK(CountText(twice.text, kValueFunction) == 1);
+  CHECK(CountText(twice.text, "rexGetTextureValue(") == 3);
+  CHECK(report.value_texture == std::vector<u32>{2, 0});
+}
+
+REX_TEST_CASE("Every fast fetch form of a value slot holds the call of an unmarked slot",
+              "[gpu][shader][hlsl]") {
+  const ShaderBindingLayout base = MakeReferenceLayout();
+  const ShaderBindingLayout marked = MakeValueLayout(base, {});
+  std::vector<TexFetchFields> fetches;
+  for (const u32 dimension : {0u, 1u, 2u, 3u}) {
+    TexFetchFields fetch;
+    fetch.dimension = dimension;
+    fetch.destination = 1;
+    fetches.push_back(fetch);
+    TexFetchFields form = fetch;
+    form.lod_bias = 8;
+    fetches.push_back(form);
+    form.register_lod = true;
+    fetches.push_back(form);
+    form.computed_lod = false;
+    fetches.push_back(form);
+    form = fetch;
+    form.lod_bias = 8;
+    form.predicated = true;
+    form.predicate_condition = true;
+    fetches.push_back(form);
+    form.lod_bias = 0;
+    fetches.push_back(form);
+    form = fetch;
+    form.register_gradients = true;
+    fetches.push_back(form);
+    form.lod_bias = 8;
+    fetches.push_back(form);
+    form = fetch;
+    form.mip_filter = 2;
+    fetches.push_back(form);
+    form = fetch;
+    form.offset_x = 1;
+    fetches.push_back(form);
+    form = fetch;
+    form.unnormalized = true;
+    fetches.push_back(form);
+    form.register_gradients = true;
+    fetches.push_back(form);
+  }
+  for (const u32 filter : {0u, 1u}) {
+    TexFetchFields fetch;
+    fetch.destination = 1;
+    fetch.mag_filter = filter;
+    fetch.min_filter = filter;
+    fetches.push_back(fetch);
+    fetch.lod_bias = 8;
+    fetches.push_back(fetch);
+    fetch.mip_filter = 2;
+    fetches.push_back(fetch);
+  }
+  size_t statements = 0, samples = 0;
+  for (size_t i = 0; i < fetches.size(); ++i) {
+    for (const bool is_pixel : {false, true}) {
+      CAPTURE(i, is_pixel);
+      HLSLShaderTranslator::RuleReport report;
+      Program program;
+      program.Add(Exec(0, 1, Sequence({true}), true));
+      program.AddBody(fetches[i]);
+      const Fixture fixture = is_pixel ? Pixel() : Fixture{};
+      const Emitted plain = Emit(program, fixture, base);
+      const Emitted value = EmitRules(program, fixture, marked, report);
+      REQUIRE(plain.ok);
+      REQUIRE(value.ok);
+      CHECK(report.value_texture == std::vector<u32>{1});
+      CHECK(CountText(value.text, kValueFunction) == 1);
+      CHECK(CountText(value.text, "rexGetTextureValue(") == 2);
+      CHECK(CountText(value.text, GetValueRows(0)) == 1);
+      CHECK(RemoveValueRows(value.text, 0) == plain.text);
+      const bool is_sample =
+          CountText(value.text, "float4 fetchSample = rexGetTextureValue(tfetch") == 1;
+      samples += is_sample;
+      statements += !is_sample && CountText(value.text, "r1.xyzw = rexGetTextureValue(tfetch") == 1;
+    }
+  }
+  CHECK(samples == 2);
+  CHECK(statements + samples == 2 * fetches.size());
+}
+
+REX_TEST_CASE("A fetch constant slot of a value texture rule scales the fetch constant call",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.constant = 3;
+  fetch.destination = 1;
+  ShaderBindingLayout base = MakeReferenceLayout();
+  base.fetch_constant_texture_rules.push_back({{}, {3}, false});
+  const ShaderBindingLayout marked = MakeValueLayout(base, {{}, {3}, false});
+  HLSLShaderTranslator::RuleReport report;
+  const Program program = MakeFetchProgram({fetch});
+  const Emitted plain = Emit(program, Pixel(), base);
+  const Emitted value = EmitRules(program, Pixel(), marked, report);
+  REQUIRE(plain.ok);
+  REQUIRE(value.ok);
+  CHECK_HAS(value.text,
+            "r1.xyzw = rexGetTextureValue(tfetch2DFetchConstant("
+            "s3_Texture2DDescriptorIndex, s3_SamplerDescriptorIndex, "
+            "REX_TEXTURE_FETCH(3), ");
+  CHECK_HAS(value.text, "0u)" + GetValueRows(3) + ";");
+  CHECK(RemoveValueRows(value.text, 3) == plain.text);
+  CHECK(report.value_texture == std::vector<u32>{1});
+  CHECK(report.fetch_constant_texture == std::vector<u32>{1});
+  CHECK(value.fetch_constant_textures == 1u << 3);
+
+  // getWeights makes the slot a fetch constant slot, and only its fetch applies the rows.
+  TexFetchFields weights = fetch;
+  weights.opcode = GetOpcode(rex::xenos::ucode::FetchOpcode::kGetTextureWeights);
+  weights.destination = 3;
+  TexFetchFields level = fetch;
+  level.opcode = GetOpcode(rex::xenos::ucode::FetchOpcode::kGetTextureComputedLOD);
+  level.destination = 4;
+  const Program with_weights = MakeFetchProgram({fetch, weights, level});
+  const ShaderBindingLayout every = MakeValueLayout(MakeReferenceLayout(), {});
+  const Emitted unmarked = Emit(with_weights, Pixel(), MakeReferenceLayout());
+  const Emitted read = EmitRules(with_weights, Pixel(), every, report);
+  REQUIRE(unmarked.ok);
+  REQUIRE(read.ok);
+  CHECK_HAS(read.text, "r1.xyzw = rexGetTextureValue(tfetch2DFetchConstant(");
+  CHECK_HAS(read.text, "r3.xyzw = getWeights2D(");
+  CHECK(CountText(read.text, "rexGetTextureValue(") == 2);
+  CHECK(RemoveValueRows(read.text, 3) == unmarked.text);
+  CHECK(report.value_texture == std::vector<u32>{1});
+}
+
+REX_TEST_CASE("A value texture rule does not change an exact slot", "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.constant = 3;
+  fetch.destination = 1;
+  const Program program = MakeFetchProgram({fetch});
+  for (const bool is_rule : {false, true}) {
+    CAPTURE(is_rule);
+    ShaderBindingLayout base = MakeReferenceLayout();
+    if (is_rule) {
+      base.exact_texture_rules.push_back({{}, {3}, false});
+    } else {
+      base.accuracy.textures = rex::xenos::Accuracy::kExact;
+    }
+    const ShaderBindingLayout marked = MakeValueLayout(base, {});
+    HLSLShaderTranslator::RuleReport report;
+    const Emitted plain = Emit(program, Pixel(), base);
+    const Emitted value = EmitRules(program, Pixel(), marked, report);
+    REQUIRE(plain.ok);
+    REQUIRE(value.ok);
+    CHECK_HAS(value.text, "r1.xyzw = tfetch2DExact(s3_Texture2DDescriptorIndex, ");
+    CHECK(value.text == plain.text);
+    CHECK_LACKS(value.text, "rexGetTextureValue");
+    CHECK(report.value_texture == std::vector<u32>{0});
+  }
+}
+
+REX_TEST_CASE("A shader outside the value texture rules has the text of a layout without them",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.constant = 3;
+  fetch.destination = 1;
+  const Program program = MakeFetchProgram({fetch});
+  for (const bool is_xd3d : {false, true}) {
+    for (const bool is_pixel : {false, true}) {
+      CAPTURE(is_xd3d, is_pixel);
+      const ShaderBindingLayout base =
+          is_xd3d ? rex::xenos::MakeXD3DLayout() : MakeReferenceLayout();
+      const Fixture fixture = is_pixel ? Pixel() : Fixture{};
+      const Emitted plain = Emit(program, fixture, base);
+      REQUIRE(plain.ok);
+      CHECK_LACKS(plain.text, "rexGetTextureValue");
+      CHECK_LACKS(plain.text, "REX_TEXTURE_VALUE");
+      // A rule for another shader and a rule for another slot.
+      for (const rex::xenos::ValueTextureRule& rule :
+           {rex::xenos::ValueTextureRule{{0x0123456789ABCDEFull}, {}, true},
+            rex::xenos::ValueTextureRule{{}, {2}, true}}) {
+        HLSLShaderTranslator::RuleReport report;
+        const Emitted other = EmitRules(program, fixture, MakeValueLayout(base, rule), report);
+        REQUIRE(other.ok);
+        CHECK(other.text == plain.text);
+        CHECK(report.value_texture == std::vector<u32>{0});
+      }
+      HLSLShaderTranslator::RuleReport report;
+      const Emitted value = EmitRules(program, fixture, MakeValueLayout(base, {}), report);
+      REQUIRE(value.ok);
+      CHECK(value.text != plain.text);
+      CHECK(RemoveValueRows(value.text, 3) == plain.text);
+      CHECK(report.value_texture == std::vector<u32>{1});
+    }
+  }
+}
+
+REX_TEST_CASE("A fetch from a value slot past the rows of the shared constant is refused",
+              "[gpu][shader][hlsl]") {
+  TexFetchFields fetch;
+  fetch.constant = 3;
+  fetch.destination = 1;
+  const Program program = MakeFetchProgram({fetch});
+  ShaderBindingLayout layout = MakeReferenceLayout();
+  layout.value_texture_rules.push_back({});
+  const Emitted missing = Emit(program, Pixel(), layout);
+  CHECK_FALSE(missing.ok);
+  CHECK_HAS(missing.error,
+            "texture fetch from fetch constant 3, the shared constant g_TextureValues holds 0 "
+            "slots");
+
+  layout.shared_constants.push_back({std::string(rex::xenos::kTextureValuesName),
+                                     rex::xenos::SharedConstantType::kFloat4, 1168, 9});
+  const Emitted small = Emit(program, Pixel(), layout);
+  CHECK_FALSE(small.ok);
+  CHECK_HAS(small.error,
+            "texture fetch from fetch constant 3, the shared constant g_TextureValues holds 3 "
+            "slots");
+
+  layout.shared_constants.back().count = 12;
+  CHECK(Emit(program, Pixel(), layout).ok);
+  // A slot that the rules leave out needs no rows.
+  layout.shared_constants.back().count = 9;
+  layout.value_texture_rules = {{{}, {0, 2}, true}};
+  CHECK(Emit(program, Pixel(), layout).ok);
+}

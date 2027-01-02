@@ -58,8 +58,11 @@
 #include "gpu/console_view.h"
 #include "gpu/filter_records.h"
 #include "gpu/hlsl_device.h"
+#include "gpu/hlsl_execution.h"
 #include "gpu/lod_records.h"
+#include "gpu/texel_fetch_records.h"
 #include "gpu/xenos/texture_border_color.h"
+#include "gpu/xenos/texture_value_rows.h"
 #include "xenos/shader/texture_host_value_code.h"
 
 namespace {
@@ -1903,5 +1906,137 @@ REX_TEST_CASE("A fetch constant slot with its own filter reads the level of its 
     CHECK(std::abs(value[0] - 30.0f * x / 255.0f) <= 1.0e-6f);
     CHECK(std::abs(value[1] - 30.0f * y / 255.0f) <= 1.0e-6f);
     CHECK(std::abs(value[2] - static_cast<f32>(40 * level) / 255.0f) <= 1.0e-6f);
+  }
+}
+
+namespace {
+
+/** The point fetches of every texel of a 16 by 16 texture from slot 0 of a layout. */
+class ValueFetches {
+ public:
+  static constexpr u32 kSize = 16;
+
+  /** @param is_value_slot Whether a value texture rule selects the slot. */
+  explicit ValueFetches(bool is_value_slot) : runner_(MakeValueLayout(is_value_slot)) {
+    HLSLTexture texture;
+    texture.is_float = true;
+    texture.format = rex::test::kHLSLR8G8B8A8Unorm;
+    texture.width = kSize;
+    texture.height = kSize;
+    std::vector<u8>& bytes = texture.subresources.emplace_back();
+    for (u32 code = 0; code < kSize * kSize; ++code) {
+      bytes.insert(bytes.end(), 4, static_cast<u8>(code));
+    }
+    runner_.SetTextures({std::move(texture)});
+    runner_.SetSamplers({HLSLSampler{}});
+  }
+
+  /**
+   * @param rows The scale, the offset and the limit of the slot, or none for a layout without them.
+   * @return The fetched value of each code from 0 to 255.
+   */
+  std::vector<Bits4> Run(const std::vector<Float4>& rows) {
+    using shader_test::Exec;
+    using shader_test::Sequence;
+    shader_test::Program program;
+    program.AddBody(rex::test::MakeMove(0, false, 0, false));
+    shader_test::TexFetchFields fetch;
+    fetch.destination = 2;
+    fetch.computed_lod = false;
+    program.AddBody(fetch);
+    program.AddBody(rex::test::MakeMove(0, true, 2, true));
+    program.Add(Exec(0, 3, Sequence({false, true, false}), true));
+    std::vector<rex::test::HLSLStageDraw> draws;
+    for (u32 y = 0; y < kSize; ++y) {
+      for (u32 x = 0; x < kSize; ++x) {
+        rex::test::HLSLStageDraw& draw = draws.emplace_back();
+        draw.constants = {Float4{(static_cast<f32>(x) + 0.5f) / kSize,
+                                 (static_cast<f32>(y) + 0.5f) / kSize, 0.0f, 0.0f}};
+        draw.texture_values = rows;
+      }
+    }
+    return runner_.RunPixel(program, draws);
+  }
+
+ private:
+  static rex::xenos::ShaderBindingLayout MakeValueLayout(bool is_value_slot) {
+    rex::xenos::ShaderBindingLayout layout = rex::xenos::MakeReferenceLayout();
+    if (is_value_slot) {
+      layout.value_texture_rules.push_back({{}, {0}, false});
+      rex::xenos::AddTextureValueConstant(layout);
+    }
+    return layout;
+  }
+
+  rex::test::HLSLStageRunner runner_;
+};
+
+/** The three rows of a slot with one row for every component. */
+std::vector<Float4> MakeValueRows(const rex::gpu::TextureValueRow& row) {
+  return {Float4{row.scale, row.scale, row.scale, row.scale},
+          Float4{row.offset, row.offset, row.offset, row.offset},
+          Float4{row.limit, row.limit, row.limit, row.limit}};
+}
+
+}  // namespace
+
+REX_TEST_CASE("T-BIASED a fetch of a value slot gives the console's biased fractions",
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
+  constexpr u32 kFormat8888 = 6;
+  // The console value of each stored number that the file holds without an exponent bias.
+  std::map<u32, u32> console;
+  for (const rex::test::TexelFetchRecord& record :
+       rex::test::ReadTexelFetchRecords("T-BIASED.txt", "T-BIASED")) {
+    TextureFetch fetch{};
+    fetch.dword_3 = record.fetch[3];
+    REQUIRE(record.GetFormat() == kFormat8888);
+    REQUIRE(std::has_single_bit(record.mask));
+    const u32 component = static_cast<u32>(std::countr_zero(record.mask));
+    REQUIRE(record.GetSign(component) == static_cast<u32>(TextureSign::kUnsignedBiased));
+    if (fetch.exp_adjust != 0) {
+      continue;
+    }
+    const rex::gpu::fetch::TextureFormatChannel& channel =
+        rex::gpu::fetch::kTextureFormatRows[kFormat8888].components[component];
+    const u32 code = (record.words[channel.word] >> channel.offset) & 0xFF;
+    const auto [entry, is_new] = console.emplace(code, record.result[component]);
+    CHECK(entry->second == record.result[component]);
+  }
+  REQUIRE(console.contains(0));
+  REQUIRE(console.contains(0xFF));
+  REQUIRE(console.size() >= 4);
+
+  ValueFetches fetches(true);
+  const std::vector<Bits4> values = fetches.Run(MakeValueRows(
+      rex::gpu::GetTextureValueRow(rex::gpu::TextureValueKind::kBiasedFraction, 8, 255.0f, 0)));
+  REQUIRE(values.size() == 256);
+  for (const auto& [code, bits] : console) {
+    for (u32 component = 0; component < 4; ++component) {
+      CAPTURE(code, component);
+      const f32 value = std::bit_cast<f32>(values[code][component]);
+      CHECK(std::abs(value - std::bit_cast<f32>(bits)) <= 3.1e-5f);
+    }
+  }
+  CHECK(values[0] == std::bit_cast<Bits4>(Float4{-1.0f, -1.0f, -1.0f, -1.0f}));
+  CHECK(values[1] == values[0]);
+  CHECK(values[255] == std::bit_cast<Bits4>(Float4{1.0f, 1.0f, 1.0f, 1.0f}));
+  // The fractions rise with the stored number above the limit.
+  for (u32 code = 2; code < 256; ++code) {
+    CAPTURE(code);
+    CHECK(std::bit_cast<f32>(values[code][0]) > std::bit_cast<f32>(values[code - 1][0]));
+  }
+}
+
+REX_TEST_CASE("A fetch of a value slot with identity rows equals the fetch of an unmarked slot",
+              "[gpu][hlsl]" REX_HLSL_RUN_TAG) {
+  const std::vector<Bits4> plain = ValueFetches(false).Run({});
+  const std::vector<Bits4> value =
+      ValueFetches(true).Run(MakeValueRows(rex::gpu::TextureValueRow{}));
+  REQUIRE(plain.size() == 256);
+  CHECK(value == plain);
+  for (u32 code = 0; code < plain.size(); ++code) {
+    CAPTURE(code);
+    CHECK(std::abs(std::bit_cast<f32>(plain[code][0]) - static_cast<f32>(code) / 255.0f) <=
+          1.0e-6f);
   }
 }

@@ -55,6 +55,14 @@ std::string RenderTextureFetchWordMacro(const SharedConstant& constant, bool is_
                                  constant.name, row, component);
 }
 
+/** The macro that reads one value row of a texture slot. */
+std::string RenderTextureValueMacro(const SharedConstant& constant, bool is_vulkan) {
+  const std::string index = std::format("(slot) * {}u + (row)", rex::xenos::kTextureValueRows);
+  return is_vulkan
+             ? std::format("#define REX_TEXTURE_VALUE(slot, row) {}({})\n", constant.name, index)
+             : std::format("#define REX_TEXTURE_VALUE(slot, row) {}[{}]\n", constant.name, index);
+}
+
 /** The host views of the texture formats, which every texture of the fetch constants needs. */
 std::string RenderTextureViews() {
   std::string out =
@@ -121,6 +129,11 @@ rex::Result<std::string> RenderSharedConstantsShader(
   if (has_fetch_words) {
     out += "\n" + RenderTextureFetchWordMacro(*fetch_constants, true);
   }
+  const SharedConstant* values = layout.FindSharedConstant(rex::xenos::kTextureValuesName);
+  const bool has_values = !layout.value_texture_rules.empty() && values && values->count;
+  if (has_values) {
+    out += (has_fetch_words ? "" : "\n") + RenderTextureValueMacro(*values, true);
+  }
   out += "\n#else\n\n";
   out += "#define REX_SHARED_CONSTANT_MEMBERS";
   for (size_t i = 0; i < sorted.size(); ++i) {
@@ -140,6 +153,9 @@ rex::Result<std::string> RenderSharedConstantsShader(
   out += "\n";
   if (has_fetch_words) {
     out += "\n" + RenderTextureFetchWordMacro(*fetch_constants, false);
+  }
+  if (has_values) {
+    out += (has_fetch_words ? "" : "\n") + RenderTextureValueMacro(*values, false);
   }
   out += "\n#endif\n\n";
   if (!layout.vertex_formats.empty()) {

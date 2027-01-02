@@ -690,6 +690,9 @@ struct TextureManager::Impl {
   u32 GetSamplerSlot(const SamplerState& sampler) const;
   // The source is the render target of the resolve that decides the scale, null for a draw.
   Attachment GetAttachment(HostTexture& texture, const HostTexture* source = nullptr);
+  // What a color is multiplied by for a resolve to the texture with a header at the address. An
+  // integer format stores the color as it is, and the host format stores a part of the largest.
+  f32 GetNumberScale(const HostTexture& destination, u32 address) const;
   // False when the resolve of the whole source does not cover the whole destination.
   bool FollowSourceScale(HostTexture& destination, const HostTexture& source) const;
   void RecreateWithContents(HostTexture& texture, f32 scale_x, f32 scale_y, HostFormat format,
@@ -780,7 +783,8 @@ struct TextureManager::Impl {
   // Creates the host texture of a title header again as a render target, with its content.
   void MakeRenderTarget(HostTexture& texture, bool bgra);
   void CopyPendingResolve(HostTexture& destination);
-  void QueueResolve(HostTexture& destination, u32 flags, u32 level, u32 layer, bool swap_red_blue);
+  void QueueResolve(HostTexture& destination, u32 flags, u32 level, u32 layer, bool swap_red_blue,
+                    f32 number_scale);
   // Calls TextureManager::CopyResolve for a resolve.
   void CopyResolve(const ResolveCopy& copy, bool swap_red_blue) const;
   void CopyPixels(const ResolveCopy& copy, const ColorConversion& conversion) const;
@@ -1039,6 +1043,8 @@ struct ShaderManager::Impl {
   // The total in the high half and the built count in the low half, one load reads both.
   std::atomic<u64> pipeline_progress{0};
   const xenos::ShaderLayout& GetLayout() const;
+  // The slots that the value rows of the layout hold, 0 without the rows.
+  u32 GetTextureValueSlots() const;
   // Any thread. Empty for an unknown hash.
   std::span<const u8> GetBytecode(u64 hash, bool alpha_test) const;
   // False for a shader of the project and for one that the project replaced.

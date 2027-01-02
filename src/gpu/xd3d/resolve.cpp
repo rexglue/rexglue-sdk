@@ -310,7 +310,7 @@ bool TextureManager::Impl::PrepareResolveDestination(HostTexture& texture,
 }
 
 void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32 level, u32 layer,
-                                        bool swap_red_blue) {
+                                        bool swap_red_blue, f32 number_scale) {
   auto& render = owner.GetRenderDevice().GetImpl();
   auto& states = owner.GetRenderDevice().GetStateManager().GetImpl();
   const u32 address = (flags & kResolveDepthStencil) != 0
@@ -336,7 +336,7 @@ void TextureManager::Impl::QueueResolve(HostTexture& destination, u32 flags, u32
     std::erase(destination.resolve_source->resolve_destinations, &destination);
   }
   HashTitleMemory(destination);
-  const f32 exponent_scale = std::ldexp(1.0f, GetResolveExponent(flags, *source));
+  const f32 exponent_scale = std::ldexp(number_scale, GetResolveExponent(flags, *source));
   const bool changed = destination.resolve_source != source || destination.resolve_level != level ||
                        destination.resolve_layer != layer ||
                        destination.resolve_swaps_red_blue != swap_red_blue ||
@@ -409,8 +409,9 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
     const bool swap_red_blue = impl.PrepareResolveDestination(
         *to, *from,
         whole && from->title_width >= to->title_width && from->title_height >= to->title_height);
+    const f32 number_scale = impl.GetNumberScale(*to, texture);
     if (whole && !to->volume) {
-      impl.QueueResolve(*to, flags, level, slice, swap_red_blue);
+      impl.QueueResolve(*to, flags, level, slice, swap_red_blue, number_scale);
       if (clear_target || clear_depth) {
         impl.CopyPendingResolve(*to);
       }
@@ -424,7 +425,7 @@ i32 TextureManager::Resolve(u32 flags, MappedPtr<const kernel::xd3d::Rect> sourc
       const i32 height =
           std::min(bottom - top, static_cast<i32>(GetLevelSize(to->title_height, mip)) - y);
       if (width > 0 && height > 0) {
-        const f32 color_scale = std::ldexp(1.0f, GetResolveExponent(flags, *from));
+        const f32 color_scale = std::ldexp(number_scale, GetResolveExponent(flags, *from));
         impl.CopyResolve({.destination = to,
                           .level = mip,
                           .layer = std::min(slice, GetSliceCount(to->info, mip) - 1),
